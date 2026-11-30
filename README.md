@@ -61,7 +61,7 @@ Request fresh subscription quota observations from the enabled provider sources,
 bun run cli -- quota
 ```
 
-Codex uses the installed `codex app-server`. Claude uses an experimental Agent SDK API whose shape may change, so an incompatible or unavailable response is recorded as unsupported instead of failing the complete quota view. The provider clients own communication and authentication; after collection, `ai-usage` reads the newest durable observations.
+Codex uses the installed `codex app-server`. Claude uses an experimental Agent SDK API whose shape may change, so an incompatible or unavailable response is recorded as unsupported instead of failing the complete quota view. A Claude Code that is signed out is recorded as `auth-required` instead; the JSON feed (`quota --json`, `quota --stored --json`) and the web report carry that state. The provider clients own communication and authentication; after collection, `ai-usage` reads the newest durable observations.
 
 If one refresh fails and a durable observation exists, the command renders the available observations while the `cli.quota` diagnostic boundary is degraded. Without a durable observation, it reports `No stored provider usage-limit observation is available.` A paused source is distinct from provider unavailability; the command fails only when every provider quota source is paused and identifies the source IDs to re-enable.
 

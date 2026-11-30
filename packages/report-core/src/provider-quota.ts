@@ -370,6 +370,11 @@ export const normalizeCodexAppServerQuotaObservation = (
 };
 
 export interface NormalizeClaudeAgentSdkQuotaInput {
+  /**
+   * The session handshake's account description, as untrusted as `result`. It only ever explains why
+   * a reading has no windows; absent or unrecognised, the reading is classified as before.
+   */
+  account?: unknown;
   accountScope?: string | null;
   machineId: string;
   machineLabel?: string | null;
@@ -489,52 +494,84 @@ const claudeModelScopedWindows = (raw: unknown): ProviderLimitWindow[] => {
   return windows;
 };
 
+/** Every window the SDK's `rate_limits` member describes, first sighting of an id winning. */
+const claudeRateLimitWindows = (root: unknown): ProviderLimitWindow[] => {
+  if (!isRecord(root)) {
+    return [];
+  }
+  const windows = new Map<string, ProviderLimitWindow>();
+  // `limits[]` is preferred: it is the flat, extensible shape, and it alone carries severity.
+  for (const entry of Array.isArray(root.limits) ? root.limits : []) {
+    const window = claudeWindow(entry);
+    if (window && !windows.has(window.id)) {
+      windows.set(window.id, window);
+    }
+  }
+  if (windows.size === 0) {
+    const named = [
+      claudeNamedWindow(root.five_hour, 'session', '5h', '5h'),
+      claudeNamedWindow(root.seven_day, 'weekly_all', 'Weekly', 'weekly'),
+    ];
+    for (const window of named) {
+      if (window) {
+        windows.set(window.id, window);
+      }
+    }
+  }
+  for (const window of claudeModelScopedWindows(root.model_scoped)) {
+    if (!windows.has(window.id)) {
+      windows.set(window.id, window);
+    }
+  }
+  return [...windows.values()];
+};
+
+/**
+ * Whether the handshake account positively describes a first-party session with no credential at all.
+ * A signed-out session and an API-key or third-party one return the same empty usage payload; only the
+ * account tells them apart. Anything short of that evidence — no account, an API key in use, another
+ * provider, a subscription — is not signed out, so an unknown shape never asks the operator to sign in.
+ *
+ * Known limit: the quota session opens with `settingSources: []`, so a credential configured only in a
+ * Claude settings file (`env.ANTHROPIC_API_KEY`, `apiKeyHelper`, a Bedrock or Vertex switch) is
+ * invisible to it, and such a machine reads as signed out.
+ */
+const isSignedOutClaudeAccount = (account: unknown): boolean => {
+  if (!isRecord(account) || account.tokenSource !== 'none') {
+    return false;
+  }
+  const withoutApiKey = account.apiKeySource === undefined || account.apiKeySource === 'none';
+  const firstParty = account.apiProvider === undefined || account.apiProvider === 'firstParty';
+  return withoutApiKey && firstParty && account.subscriptionType === undefined;
+};
+
+/** Without windows there is nothing to measure: the account says whether signing in would change that. */
+const claudeWindowlessState = (account: unknown): ProviderStatusState =>
+  isSignedOutClaudeAccount(account) ? 'auth-required' : 'unsupported';
+
 /**
  * Normalises the Agent SDK's experimental usage payload. Everything is treated as untrusted: the API
  * is explicitly unstable, so a renamed or removed field must degrade to a window-less `unsupported`
- * observation rather than throw and take the whole refresh down with it.
+ * observation rather than throw and take the whole refresh down with it. A window-less reading from a
+ * session the handshake account shows to be signed out is `auth-required` instead; measured windows
+ * always win over the account.
  */
 export const normalizeClaudeAgentSdkQuotaObservation = (
   input: NormalizeClaudeAgentSdkQuotaInput,
-  // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
 ): ProviderQuotaObservation | null => {
   const observedAt = normalizeIsoTimestamp(input.observedAt);
   if (!(observedAt && nonEmptyString(input.machineId))) {
     return null;
   }
   const result = isRecord(input.result) ? input.result : {};
-  const root = result.rate_limits;
-  const windows = new Map<string, ProviderLimitWindow>();
-  if (isRecord(root)) {
-    // `limits[]` is preferred: it is the flat, extensible shape, and it alone carries severity.
-    for (const entry of Array.isArray(root.limits) ? root.limits : []) {
-      const window = claudeWindow(entry);
-      if (window && !windows.has(window.id)) {
-        windows.set(window.id, window);
-      }
-    }
-    if (windows.size === 0) {
-      const named = [
-        claudeNamedWindow(root.five_hour, 'session', '5h', '5h'),
-        claudeNamedWindow(root.seven_day, 'weekly_all', 'Weekly', 'weekly'),
-      ];
-      for (const window of named) {
-        if (window) {
-          windows.set(window.id, window);
-        }
-      }
-    }
-    for (const window of claudeModelScopedWindows(root.model_scoped)) {
-      if (!windows.has(window.id)) {
-        windows.set(window.id, window);
-      }
-    }
+  const normalizedWindows = claudeRateLimitWindows(result.rate_limits);
+  const measuredState: ProviderStatusState = normalizedWindows.some((window) => window.blocked) ? 'partial' : 'ok';
+  let state: ProviderStatusState = measuredState;
+  if (normalizedWindows.length === 0) {
+    state = claudeWindowlessState(input.account);
+  } else if (result.rate_limits_available === false) {
+    state = 'unsupported';
   }
-  const normalizedWindows = [...windows.values()];
-  const available = result.rate_limits_available !== false && normalizedWindows.length > 0;
-  const incomplete = normalizedWindows.length === 0 || normalizedWindows.some((window) => window.blocked);
-  const measuredState: ProviderStatusState = incomplete ? 'partial' : 'ok';
-  const state: ProviderStatusState = available ? measuredState : 'unsupported';
   return {
     accountScope: input.accountScope ?? null,
     machineId: input.machineId,
