@@ -1,0 +1,1107 @@
+# Plan 146: Deepen the collection seams — one Session reading per Harness, one result per pass, one cache entry contract, one Codex rollout list
+
+> **Executor instructions**: This plan is a program of seven packets. Execute
+> one packet at a time, in the order of "Packet order and parallelism", each on
+> its own branch. Every packet starts with an **interface proposal step that
+> the operator must approve before any code moves**: write the proposal, stop,
+> and wait. Run every verification command and confirm the expected result
+> before the next step. If a STOP condition occurs, stop and report; do not
+> improvise. When a packet is done, set its row in "Packet status" below and
+> append a dated execution note at the end of this file (plans are append-only:
+> never rewrite the body). Update this plan's row in `plans/README.md` when the
+> last packet is done.
+>
+> **Drift check (run first)**:
+> `git diff --stat bd020477..HEAD -- packages/local-machine/src/claude-session-analysis.ts packages/local-machine/src/claude-session-facts.ts packages/local-machine/src/codex-session-analysis.ts packages/local-machine/src/internal/codex-history.ts packages/local-machine/src/opencode-session-analysis.ts packages/local-machine/src/opencode-schema.ts packages/local-machine/src/local-history.ts packages/local-machine/src/testing/memory-storage.ts packages/local-machine/src/session-detail.ts packages/local-collectors/src/collectors packages/local-collectors/src/codex-history.ts packages/local-collectors/src/codex-quota-history.ts packages/local-collectors/src/collector-cache.ts packages/local-collectors/src/rtk-enrichment.ts packages/usage-engine-runtime/src/source-adapters.ts packages/report-core/src/session-detail.ts apps/web/src/lib/features/sessions/detail/rounds-model.ts docs/architecture.md`
+> Plans 129 and 130 are expected to have changed several of these files (that
+> is why they come first). For every symbol this plan cites, re-locate it by
+> name and compare with the excerpt here. A cited symbol that no longer exists,
+> or whose behaviour differs from the excerpt for a reason this plan does not
+> name, is a STOP.
+
+## Status
+
+- **Priority**: P2
+- **Effort**: L overall (A: M, B: S, C1: L, C2: M, D: M, E: S–M, F: M–L)
+- **Risk**: MED. A, C1 and E intentionally change stored row content for some sessions (listed per packet, each a fidelity gain); B, C2 and D are behaviour-preserving; F changes cache layout only.
+- **Depends on**: plans/129-collected-usage-never-overwritten-or-double-counted.md and plans/130-sources-degrade-per-file.md (same collector files). Packet D also waits for plans/145-engine-and-store-seams.md if 145 is in flight (both edit `source-adapters.ts`). Plan 142's packet "frozen identities" and its harness samples (TEST-07) should land first: the characterization tests here reuse them.
+- **Category**: tech-debt (architecture: module depth, seams, locality)
+- **Planned at**: commit `bd020477`, 2026-12-03
+- **Origin**: two-pass audit of 2026-12-03 (read-only, main at bd020477)
+
+## Why this matters
+
+Each Harness's local history is read by two code paths that must agree,
+because the product compares them: Session analysis (the detail drawer) is
+checked against the collected Usage row by `compareSessionProjectionFacts`
+(`apps/web/src/server/session-detail.server.ts:110`). Today they share the
+fact parser but each decides alone which file is the Session, with which byte
+budgets and which side inputs, so the consistency check measures reader drift
+instead of history drift. Collection itself offers three ways to collect (one
+unreachable in production) and a multi-harness orchestrator nobody ships, and
+each collector runs a hand-written cache protocol whose direct `fs` calls
+silently switch caching off under the in-memory test storage. After this plan
+a format, budget or selection rule lands once per Harness, the engine's
+session source is the only composition, and a cache entry stores everything a
+read returned.
+
+Vocabulary (from `CONTEXT.md`, binding): **Harness** (Claude Code, Codex,
+OpenCode, Cursor; avoid "source/tool"), **Collection source**, **Session**
+(avoid "transcript/thread" as a synonym; "transcript file" and "rollout file"
+name the native files), **Child session**, **Session analysis**, **Collected
+session** (the intermediate collector result "used by collectors that need
+shared row conversion"), **Usage row**, **Quota snapshot**. Design vocabulary:
+module, interface, seam, adapter, depth, locality, deletion test; one adapter
+is a hypothetical seam, two make it real.
+
+## Findings covered
+
+| Label | Statement | Resolved by | Audit / confirmed here |
+|---|---|---|---|
+| ARCH-12 | One Session reading per Harness, shared by collection and Session analysis | A (Claude), B (OpenCode), C1 + C2 (Codex) | audit re-read; I re-read every divergence below at `bd020477` |
+| A2 | Codex detail reader caps lines at 8 MiB against 32 MiB in collection | C1 | re-read; confirmed `codex-session-analysis.ts:52,156` vs `history-budgets.ts:12`, and the detail discards `oversizedLines` (`:158` keeps only `bytes`) |
+| A3 | Claude collection never passes `agent-*.meta.json` sidecars to the facts parser | A | re-read; confirmed `collectors/claude.ts:534,554-560` pass no `agentMetas`; only `claude-session-analysis.ts:115-118` reads them |
+| PERF-05 | Parse each Claude transcript file once | A (first half only) | re-read, not measured; confirmed double parse in both callers. Second half dropped (see "Findings re-checked and dropped") |
+| ARCH-13 | One complete result per collection pass; delete the unused multi-harness collection | D | re-read; confirmed by grep: no production caller of `collectSelectedHarnessResults`, `collectSelectedHarnessRows`, `enrichCollectorRowsWithRtkSavings*`, or `HarnessAdapter.collect` |
+| ARCH-14 | One collection cache owning what an entry holds and when it is valid | F | re-read ("to explore"); confirmed three layouts, three fingerprints, direct `fs` |
+| ARCH-15 | List Codex rollouts and read their recorded rate limits once | E | re-read; confirmed private walk `codex-quota-history.ts:139-141` and two decoders with different acceptance |
+
+## Current state
+
+All paths are repo-relative. LC = `packages/local-collectors/src`, LM =
+`packages/local-machine/src`, ER = `packages/usage-engine-runtime/src`.
+
+### Package roles (from `docs/architecture.md:408-447`, binding)
+
+- `@ai-usage/local-machine` owns "exact on-demand Claude, Codex, and OpenCode
+  session analysis" and "shared pure harness fact parsers"; "It does not
+  collect reports, cache Codex rollout data, import usage rows, open the usage
+  store … Exact detail readers are read-only and bypass collector caches."
+- `@ai-usage/local-collectors` "may use collector-private caches and the
+  neutral fact parsers from `local-machine` … Production apps never import it;
+  only `usage-engine-runtime` composes it."
+- "Claude, Codex, and OpenCode collection plus exact detail share one semantic
+  facts/parser owner per harness rather than competing interpretations."
+  (`docs/architecture.md:445-447`). This plan extends that sentence from the
+  parser to file selection, budgets, side inputs and ownership.
+- The web imports LM only (`apps/web/src/server/session-detail.server.ts:1`
+  imports `@ai-usage/local-machine/session-detail`), which is why the reading
+  modules belong in LM.
+- Session analysis anchors carry no paths: "paths and prompts are neither
+  anchor fields nor comparison inputs" (`docs/architecture.md:663-665`).
+
+The storage seam `LocalHistoryStorage` (`LM/local-history.ts:49-83`) has two
+adapters: the real one (`createLocalHistoryStorage`, `:780-830`) and
+`TestMemoryStorage` (`LM/testing/memory-storage.ts:46`). Two of its methods are
+optional because the memory adapter lacks them:
+
+```ts
+// LM/local-history.ts:61,80
+  readFileMetadata?: (filePath: string) => Effect.Effect<LocalHistoryFileMetadata, LocalHistoryError>;
+  readTextRange?: (
+```
+
+### Claude (packet A)
+
+Collection parses each file twice, without sidecars:
+
+```ts
+// LC/collectors/claude.ts:534
+    const parsed = parseClaudeTranscript({ isAgentFile, records, repository: null, sourceSessionId });
+// LC/collectors/claude.ts:551-560
+    const repository = resolveRepository(initialFacts.source.sourcePath);
+    ...
+    const facts = repository
+      ? (parseClaudeSessionFacts({
+          isAgentFile,
+          records,
+          repository,
+          sourcePathRepository: resolveRepository,
+          sourceSessionId,
+        }) ?? initialFacts)
+      : initialFacts;
+```
+
+Session analysis does the same double parse, with sidecars:
+
+```ts
+// LM/claude-session-analysis.ts:115-126
+    const metas = isAgentFile
+      ? { agentMetas: [], agentMetasUnreadable: 0 }
+      : yield* readClaudeAgentMetas(storage, path.join(path.dirname(transcript), sourceSessionId, 'subagents'));
+    const input = { ...metas, isAgentFile, records, sourceSessionId };
+    const initial = parseClaudeSessionFacts({ ...input, repository: null });
+    ...
+    const repository = readLocalGitRepository(initial.source.sourcePath);
+    const facts = repository
+      ? parseClaudeSessionFacts({ ...input, repository, sourcePathRepository: readLocalGitRepository })
+      : initial;
+```
+
+The parser uses `repository` only in the VCS step, after the launch folder
+(`sourcePath`) is known (`LM/claude-session-facts.ts:1843-1871`); `sourcePath`
+does not depend on `repository`. So "resolve the repository from the parser's
+own `sourcePath`, inside one parse" yields the same facts as today's two
+passes.
+
+Other Claude divergences:
+
+- Unparseable lines: collection counts them (`LC/collectors/claude.ts:509-514`,
+  `rejectedLines`); analysis drops them silently (`LM/claude-session-analysis.ts:104-110`)
+  and also discards the `readLines` result, so `oversizedLines` is lost (`:101-113`).
+- Copies of one Session (a sub-agent file copied under several parents):
+  analysis fails with `readClaudeSessionAnalysis.ambiguous`
+  (`LM/claude-session-analysis.ts:76-84`); collection keeps the most complete
+  copy (`selectClaudeTranscripts`, `LC/collectors/claude.ts:779-804`, order in
+  `compareClaudeCopies`, `:756-769`: more deduplicated usage, then later last
+  event, then path).
+- Without sidecars, a Workflow fan-out or a spawn whose tool result was dropped
+  counts as `resultsMissing` (`LM/claude-session-facts.ts:1693-1705`), so the
+  collector marks the parent's lineage incomplete
+  (`LC/collectors/claude.ts:572-574`, consumed by `reconcileClaudeLineage`
+  `:617-700`) and links fewer Child sessions than the detail shows.
+- The Claude per-file cache keys an entry on the transcript file's size and
+  mtime (`fileFingerprint`, `LC/collectors/claude.ts:321-331`) with version
+  `CLAUDE_CACHE_VERSION = 25` (`:121`; plan 130 A1 moves both into
+  `LC/collectors/claude-cache.ts`); sidecar files are outside that key.
+
+### OpenCode (packet B)
+
+The cross-schema message claim rule is the same closure twice:
+`LC/collectors/opencode.ts:305-327` and `LM/opencode-session-analysis.ts:586-606`
+(both: `claimedMessageIds`, per-schema `schemaMessageIds`, `claim(messageId)`).
+The analysis docstring contradicts its code:
+
+```ts
+// LM/opencode-session-analysis.ts:556-559
+ * Read one session from every schema the database holds, current schema first.
+ * A message found in the current schema is skipped in the legacy tables, since
+```
+
+while the code comment at `:582-584` says "Legacy first (`openCodeSchemaKinds`)".
+ADR 0090 (cross-harness usage ownership) governs which OpenCode messages
+belong to another Harness; do not change that rule.
+
+### Codex (packets C1, C2)
+
+- Line bound: `CODEX_DETAIL_MAX_LINE_BYTES = 8 * 1024 * 1024` (`LM/codex-session-analysis.ts:52`)
+  passed at `:156`; collection reads with the storage default
+  `HISTORY_LINE_MAX_BYTES` = 32 MiB (`LM/history-budgets.ts:12`,
+  `LM/local-history.ts:800`; collection call `LC/codex-history.ts:908`). Per-file
+  total: collection 1 GiB default (`HISTORY_JSONL_MAX_BYTES`), detail 128 MiB
+  across target and ancestors (`CODEX_DETAIL_MAX_TOTAL_BYTES`, `:50`).
+- Rollout chosen for a Session id, three rules:
+  1. detail: first listed file whose parsed id matches, exact stem first
+     (`indexCodexRolloutFiles` `:111-135`, loop `:150-166`);
+  2. collection ownership map: the larger cumulative counter
+     (`codexSessionsById`, `LC/codex-history.ts:1302-1312`);
+  3. collection emission: the last in session order
+     (`lastEmittedCodexSessions`, `LC/codex-history.ts:1399-1411`).
+- State-database metadata: collection retries three times on
+  `sqlite.identityChanged` and reports the failure (`readCodexThreadMetadata`,
+  `LC/codex-history.ts:239-313`); detail swallows every failure to `null`
+  (`LM/codex-session-analysis.ts:94,109,243`).
+- Usage ownership walked twice: `LC/codex-history.ts:1466-1487` and
+  `LM/codex-session-analysis.ts:190-232`.
+- LC imports 23 names from LM's `internal` module (`LC/codex-history.ts:5-29`,
+  plus a second import at `:30-59`), copies the mutable `CodexSession`
+  defensively (`cloneCodexSession`, `:315-354`) and revives it from cache. The
+  LM parser's own test is 67 lines (`LM/internal/codex-history-parser.test.ts`);
+  LM's Codex reader is tested from LC (`LC/codex-history.test.ts`, 4,455 lines,
+  imports `readCodexSessionAnalysis` and `createCodexSessionParser`).
+- Existing consistency tests to model after: `LC/codex-history.test.ts:767-774`,
+  `:1114-1126` and `LC/claude-history.test.ts:230-259` compare the collected
+  projection with the analysis projection.
+- ADR 0047 decision 3 (`docs/adr/0047-codex-compressed-rollout-discovery.md:73-77`):
+  one file per rollout stem, plain wins over its archive; "The session detail
+  index and the collector use that same list."
+
+### One result per pass (packet D)
+
+`HarnessAdapter` (`LC/collectors/index.ts:66-76`) is a real seam (four
+adapters, `:118-128`) but offers three ways to collect:
+
+```ts
+// LC/collectors/index.ts:66-69
+export interface HarnessAdapter {
+  collect: Effect.Effect<CollectorRow[], LocalHistoryError, LocalHistoryStorageService>;
+  collectResult?: Effect.Effect<HarnessAdapterCollection, LocalHistoryError, LocalHistoryStorageService>;
+```
+
+plus `createIncrementalCollector?`. Every adapter has `collectResult`, so the
+engine's fallback to `collect` (`ER/source-adapters.ts:362-368`) is
+unreachable. Production composition is `runSessionSource`
+(`ER/source-adapters.ts:741-822`) via `createSessionSource` (`:830`).
+No production caller (grep at `bd020477`, excluding tests):
+
+- `collectSelectedHarnessResults`, `collectSelectedHarnessRows`,
+  `collectAdapter`, `collectHarnessResult`, `HarnessCollectionResult`,
+  `SelectedHarnessCollectionResult` (`LC/collectors/index.ts:131-307`);
+- `enrichCollectorRowsWithRtkSavingsResult` / `enrichCollectorRowsWithRtkSavings`
+  (`LC/rtk-enrichment.ts:221-261`; the engine's `rtk.savings` source uses
+  `matchRtkSavingsWindows` and `rtkRowWindow` instead, `ER/source-adapters.ts:28-34,859-954`);
+- `collectClaude`, `collectCodex`, `collectOpenCode`, `collectCursor`
+  (rows-only variants; reachable only through `collect`).
+
+Tests that enter through them: `LC/db-collectors.test.ts` (1,566 lines),
+`LC/skill-observation-collection.integration.test.ts` (624),
+`ER/skill-observation-chain.integration.test.ts` (168),
+`LC/rtk-enrichment.test.ts` (98); rows-only variants also in
+`LC/codex-history.test.ts` (7 calls) and `LC/claude-history.test.ts` (11).
+
+Claude's retention notice is a second call the engine must remember:
+
+```ts
+// ER/source-adapters.ts:763-767
+    const retentionWarnings =
+      input.id === 'claude.sessions'
+        ? yield* collectClaudeRetentionWarnings.pipe(Effect.provideService(LocalHistoryStorage, input.storage))
+        : [];
+```
+
+Skill observability (ADR 0022) is enforced by the store
+(`packages/usage-store/src/skill-observation-store.ts:563-566,712,749,769,788`),
+not only by the orchestrator, so deleting the orchestrator's gating loses no
+production behaviour.
+
+### Codex rollout listing and recorded rate limits (packet E)
+
+```ts
+// LC/codex-quota-history.ts:139-141
+    const files = (yield* walkFiles(storage, historyPath(storage, '.codex', 'sessions'), (name) =>
+      name.endsWith('.jsonl'),
+    )).sort();
+```
+
+beside the shared `listCodexRolloutFiles` (`LM/internal/codex-history.ts:254-265`,
+one file per stem, active plus `archived_sessions`). Two decoders of the same
+record:
+
+- backfill `eventRateLimits` (`LC/codex-quota-history.ts:61-80`): requires
+  `payload.type === 'token_count'`, takes `payload.rate_limits ?? payload.info.rate_limits`
+  (any non-null value), string timestamp only;
+- latest reader `findLatestRawCodexRateLimits` (`LC/codex-history.ts:1548-1612`):
+  any payload, `payload.rate_limits` must be a record, timestamp string or number.
+
+The backfill reads byte ranges with a resumable cursor (`readRange`, `:23-31`)
+and ADR 0047 records that it "still read[s] plain rollouts only (their
+byte-range readers cannot address a compressed file)" (`docs/adr/0047-…md:168-170`).
+Plan 130 owns the `.zst` bug (A4/TEST-06); this packet owns only the shared list
+and the single decoder. `readFileMetadata`/`readTextRange` fallbacks at
+`LC/codex-quota-history.ts:18-31` exist only because the memory adapter lacks
+those methods.
+
+### Collection cache (packet F)
+
+- Three layouts: Claude JSON file of per-transcript entries
+  (`LC/collectors/claude.ts:51-83`); Codex SQLite `codex-session-cache.sqlite`
+  plus a resident index (`LC/codex-history.ts:142-164,570-600`); a shared DB-row
+  JSON cache for OpenCode and Cursor (`LC/collector-cache.ts:355-540`).
+- Three fingerprints: `fileFingerprint` (`LC/collectors/claude.ts:321-331`),
+  `codexFileStat` (`LC/codex-history.ts:359-366`), `dbStat` with WAL identity
+  (`LC/collector-cache.ts:310-344`).
+- All three use `node:fs` directly (`claude.ts:127,305,323`,
+  `codex-history.ts:361,600,1144`, `collector-cache.ts:323,327,382,386`). Under
+  `TestMemoryStorage` (home `/home/test`, not on disk) `fs.existsSync(storage.home)`
+  is false and the cache is silently off, so cache tests need temporary real
+  homes (`LC/codex-incremental-collection.test.ts`, `LC/db-collectors.integration.test.ts`).
+- The protocol each caller runs by hand (read cache, stat, hit test, read,
+  re-stat, store only if unchanged, write): OpenCode `opencode.ts:504-517,675-687`;
+  Cursor `cursor.ts:556-583`, which refuses to cache rows attributed while a
+  workspace read failed, because workspace databases are not in the key
+  (`:573-578`; pinned by `LC/db-collectors.integration.test.ts:299`).
+- Versions live next to each collector: Claude 25 (`claude.ts:121`), Codex 30
+  (`codex-history.ts:221`), OpenCode 18 (`opencode.ts:148`), Cursor 9 (`cursor.ts:59`).
+
+## Packet status
+
+| Packet | What | Status |
+|---|---|---|
+| D | One complete result per adapter; delete the multi-harness collection, `collect`, the rows-only variants and the row-level RTK join | TODO |
+| A | Claude Session reading module: one parse, sidecars in collection, one copy rule, loss counts in both readers | TODO |
+| B | OpenCode cross-schema claim rule once | TODO |
+| E | Codex quota readers take the shared rollout list and one rate-limit decoder | TODO |
+| C1 | Codex Session reading module: one budget set, one rollout choice, one metadata read, one ownership decision | TODO |
+| C2 | Immutable Codex Session facts owned by LM; delete the clone and the cross-package `internal` imports | TODO |
+| F | One collection cache entry contract and one fingerprint through the storage seam | TODO |
+
+### Packet order and parallelism
+
+1. **D** first: it shrinks the entry points so later tests cross one seam.
+2. Then **A**, **B** and **E** may run in parallel (disjoint files: A owns the
+   Claude files, B the OpenCode files, E `codex-quota-history.ts` plus the
+   rate-limit part of the two Codex files). E and C1 both touch
+   `LM/internal/codex-history.ts` and `LC/codex-history.ts`: E before C1.
+3. **C1**, then **C2** (same files).
+4. **F** last (it edits the cache half of every collector, so it must follow
+   A, B, C1 and C2).
+
+Shared files: `LC/collectors/claude.ts` (D, A, F), `LC/codex-history.ts`
+(E, C1, C2, F), `LC/collectors/opencode.ts` (B, F), `ER/source-adapters.ts`
+(D only), `LM/local-history.ts` and `LM/testing/memory-storage.ts` (E, F).
+
+## Operator decisions
+
+1. **Approve each packet's interface proposal** (required for every packet).
+   The executor writes it as an execution note at the end of this file:
+   module path, exported names with types, invariants, error modes, what is
+   deleted, the deletion-test argument, and the test seam. Recommended
+   defaults are given in each packet; the operator may amend them.
+2. **Accept the one-time row changes of packets A and C1.** A: Claude Usage
+   rows gain Child-session links from sidecars and lose some "lineage
+   incomplete" marks; bumping the Claude cache version re-parses every Claude
+   transcript file once (plan 126 measured a cold Claude pass at 9.7 s). C1: when
+   two Codex rollouts share a Session id and the last one in path order is not
+   the one with the larger counter, the emitted row switches to the more
+   complete reading. Both are fidelity gains under ADR 0016 ("collect
+   everything, present faithfully"). **Recommended: accept.** If refused,
+   packet A keeps sidecars out of collection (A3 stays open and is recorded as
+   such) and C1 keeps the emission rule "last in path order" for both readers.
+3. **Packet F go/no-go after its step F0.** ARCH-14 is "to explore": Codex
+   volume justified its SQLite store and resident index (plan 126), so only the
+   entry contract can be shared. **Recommended: go, limited to** (a) one entry
+   contract that stores everything a read returned, warnings included, and
+   lets a read declare itself uncacheable, (b) one fingerprint read through the
+   storage seam and no weaker than today's (step F0), (c) cache
+   persistence behind one small store seam with a file adapter and a memory
+   adapter. If F0 shows the contract saves fewer than two hand-run protocols,
+   record "not worth doing" and close the packet.
+
+## Design decisions (binding on the executor)
+
+1. **Reading modules live in `@ai-usage/local-machine`, caches stay in
+   `@ai-usage/local-collectors`.** This matches `docs/architecture.md:420-422`
+   (LM does not cache Codex rollout data; detail readers bypass caches).
+   Collection keeps the cache, the conversion to Collected sessions and Usage
+   rows, and the pass-level warnings.
+2. **One budget set per file.** For one input file both readers use the same
+   per-file total and per-line bound: `HISTORY_JSONL_MAX_BYTES` and
+   `HISTORY_LINE_MAX_BYTES` from `LM/history-budgets.ts`. The Codex detail's
+   128 MiB request budget remains, but applies only to ancestors read after the
+   target rollout (a drawer click must stay bounded; the target itself must
+   read exactly as collection reads it). Cost in the web process: lines stream
+   through the parser, so memory is the parser state plus one line (≤ 32 MiB);
+   the largest audited rollout is under 145 MB (`LM/history-budgets.ts:16-24`).
+   Step C1.3 measures it (threshold there); above the threshold the target
+   keeps a 128 MiB detail budget and reports the cut as `record-budget`
+   coverage instead.
+3. **Loss counts are never discarded.** A reading returns `oversizedLines`,
+   unparseable-line counts and side-input failures. Collection turns them into
+   warnings as today. Session analysis surfaces them as coverage: add the
+   reasons `'record-oversized'` and `'thread-metadata-unreadable'` to
+   `sessionDetailCoverageReasons` (`packages/report-core/src/session-detail.ts:196-213`)
+   with labels in `apps/web/src/lib/features/sessions/detail/rounds-model.ts`
+   (next to `'child-metadata-unreadable'`, `:111`). If the coverage model has no
+   slot where a file-level reason fits, STOP and propose one in the interface
+   note instead of dropping the count.
+4. **One copy rule per Harness, applied by the reading module.** Claude: the
+   collection rule `compareClaudeCopies` (most deduplicated usage, then later
+   last event, then path) moves into the Claude module, expressed on parsed
+   facts, and Session analysis applies it instead of failing as ambiguous.
+   Codex: the rollout with the larger cumulative counter (`maxTotal`), ties to
+   the last in sorted path order, for detail, ownership and emission alike.
+   Intended change: `codexSessionsById` keeps the first reading on equal
+   counters today (strict `<`, `LC/codex-history.ts:1307`).
+5. **The Claude parser resolves the repository inside its one parse, through
+   the existing `sourcePathRepository` field** (`LM/claude-session-facts.ts:108`);
+   no new field. New rule: when `repository` is null and `sourcePathRepository`
+   is given, the parser sets `repository = sourcePathRepository(sourcePath)` at
+   the VCS step. The only test call sites passing `sourcePathRepository`
+   (`LM/claude-session-facts.test.ts:639-653`) pass a non-null `repository`, so
+   no existing test changes meaning.
+6. **Sidecars become part of the Claude cache key.** An entry records a
+   fingerprint of the Session's `subagents` directory: names and sizes of the
+   `agent-*.meta.json` files (`LocalHistoryDirEntry` has `size` but no mtime,
+   `LM/local-history.ts:22-27`), within the existing budgets
+   `MAX_CLAUDE_AGENT_META_FILES = 512`, `MAX_CLAUDE_WORKFLOW_RUN_DIRECTORIES = 64`;
+   the entry is re-parsed when it differs, the way `repositoryKey` is re-checked
+   today. Bump `CLAUDE_CACHE_VERSION` (in `collectors/claude-cache.ts` after
+   plan 130 A1) to its current value + 1 at execution time, with a comment in
+   the existing style.
+7. **The rule "an emitted Usage row wins over a retirement" stays where it is.**
+   The collector rules decide among copies inside one Harness (Claude
+   `claude.ts:796-799`, Codex `codex-history.ts:1294-1298`, OpenCode
+   `opencode.ts:828`); the engine check (`ER/source-adapters.ts:597-605`) turns
+   a remaining conflict into a warning. They are not duplicates; ARCH-13's
+   claim that the rule should exist once is not adopted.
+8. **One rate-limit decoder, widen-only.** The decoder accepts a record when
+   `payload.rate_limits` or `payload.info.rate_limits` is an object and the
+   timestamp is a string or finite number that parses to a date. It does not
+   require `payload.type === 'token_count'`. Neither reader may lose a record
+   it accepts today; `normalizeCodexRateLimitStatus` (report-core) stays the
+   validation of the windows.
+9. **The backfill takes the shared list, restricted to the active `sessions`
+   directory and to what its byte-range reader can address** (as plan 130 left
+   it). `archived_sessions` stays out: source event keys contain the physical
+   directory (`LC/codex-quota-history.ts:217`; plan 130 decision 12 keeps
+   `<same directory>/<stem>.jsonl:<offset>`), Codex moves a file when it
+   archives it, and the store dedups on the exact key, else only against the
+   latest observation within 30 min (`packages/usage-store/src/provider-quota-store.ts:388-410`),
+   so an archived, already imported rollout would be re-inserted. No ADR change.
+10. **Make `readFileMetadata` and `readTextRange` required on
+    `LocalHistoryStorage`** and implement them in `TestMemoryStorage`; delete
+    the fallbacks in `LC/codex-quota-history.ts:18-31` and the optional call in
+    `LC/claude-desktop-sessions.ts:122`. Done in packet E (first user), reused by F.
+11. **No store schema change, no new collection source, no new public package
+    export without a stated reason.** A new LM module needs an `exports` entry
+    in `packages/local-machine/package.json`; the PR says why no existing module
+    fits (for Claude, `claude-session-analysis.ts` is extended rather than a
+    new file added, see packet A).
+12. **Two planes (ADR 0009) are untouched**: nothing here opens the usage
+    store; LM readers stay read-only.
+13. **Every packet that rewrites stored rows or bumps a collector cache version
+    (A, C1, F) adds a dated section to `docs/local-store-upgrade.md`** in the
+    style of `:370-381` (what changes, that the first collection re-reads the
+    history once, "Back up both stores before restarting the engine with this
+    change"). Its done criteria include the operator backup step: the
+    operator, not the executor, backs up the stores under `$HOME/.config/ai-usage`
+    before the first engine start on that change.
+
+## Findings re-checked and dropped
+
+- **PERF-05, second half** ("pass the stored transcript path through the
+  detail anchor" to avoid walking the projects tree): dropped. It contradicts
+  `docs/architecture.md:663-665` (paths are never anchor fields). The walk
+  (`LM/claude-session-analysis.ts:19-86`) runs once per drawer open and is
+  bounded by `HISTORY_SCAN_MAX_FILES`; nothing was measured that justifies
+  amending that rule.
+- **ARCH-13, "the emitted-row-wins rule is written four times"**: corrected,
+  see design decision 7.
+- **ARCH-14, "one rule change touched 19 files"** (commit `0c2d8230`): not
+  re-verified and not needed by any step.
+
+## Commands you will need
+
+| Purpose | Command | Expected |
+|---|---|---|
+| Format and autofix | `bun x ultracite fix` | exit 0 |
+| Fast static check | `bun run check` | exit 0 |
+| Lint (incl. package boundaries, public exports) | `bun run lint` | exit 0 |
+| Typecheck | `bun run typecheck` | exit 0 |
+| All package tests | `bun run test` | exit 0 |
+| One package | `bun run --cwd packages/local-collectors test` (also `packages/local-machine`, `packages/usage-engine-runtime`, `packages/report-core`) | exit 0 |
+| One test file | `cd packages/local-collectors && bun test src/claude-history.test.ts` (same form in other packages) | all pass |
+| Full gate | `bun run verify` | exit 0 |
+| Browser regressions (packets A, C1 only, coverage labels) | `bun run test:e2e` | exit 0 |
+
+Tooling pitfalls: inside `.claude/worktrees/*`, `bun run check` inspects 0
+files and reports success (until plan 140 lands), so run gates from the main
+checkout or a worktree outside `.claude/`. Agent shells may lack `node`; the
+repo expects Bun. The e2e stack uses fixed ports shared by all worktrees: never
+run two e2e suites at once.
+
+## Git workflow
+
+- One branch per packet: `refactor/collection-single-result` (D),
+  `refactor/claude-session-reading` (A), `refactor/opencode-claim-rule` (B),
+  `refactor/codex-rollout-list-for-quota` (E), `refactor/codex-session-reading`
+  (C1), `refactor/codex-session-facts-immutable` (C2),
+  `refactor/collection-cache-contract` (F).
+- Conventional commits in the log's style, e.g.
+  `refactor(collectors): return one complete result per harness adapter`,
+  `fix(local-machine): read Codex detail lines with the collection bound`.
+- Stage explicit paths only (`git add <path> …`), never `git add -A`: parallel
+  sessions share the worktree. Do not commit unless the operator asked; never
+  push or open a PR; no AI or agent attribution anywhere.
+
+---
+
+## Packet D — One complete result per adapter; delete the multi-harness collection (ARCH-13)
+
+**Files in scope**: `LC/collectors/index.ts`, `LC/collectors/claude.ts`,
+`LC/collectors/codex.ts`, `LC/collectors/opencode.ts`, `LC/collectors/cursor.ts`,
+`LC/rtk-enrichment.ts`, `LC/index.ts` (re-exports only),
+`ER/source-adapters.ts` (only `collectHarness` `:362-368` and the retention
+block `:763-767` and their imports), and the test files listed under
+"One result per pass" above.
+
+**Behaviour change**: none in production. Claude retention warnings move from
+an engine call into the Claude result; their text is unchanged.
+
+### Step D1: Interface proposal (operator gate)
+
+Recommended interface, to write as the execution note:
+
+```ts
+// LC/collectors/index.ts
+export interface HarnessAdapter {
+  collectResult: Effect.Effect<HarnessAdapterCollection, LocalHistoryError, LocalHistoryStorageService>;
+  createIncrementalCollector?: () => IncrementalHarnessCollector;
+  metadata: HarnessMetadata;
+}
+```
+
+`HarnessAdapterCollection` (`:37-56`) stays the one pass result. Kept exports:
+`HARNESS_ADAPTERS`, `selectedHarnessAdapters`, `HarnessSelection` (the engine
+uses them at `ER/source-adapters.ts:279,340,2356,2467`),
+`IncrementalHarnessCollector`, `HarnessAdapterCollection`. Deleted: everything
+in "No production caller" above, `stripCollectorMetadata` if nothing else
+imports it, and the `collectClaudeRetentionWarnings` re-export once the engine
+no longer needs it. Deletion test: removing them changes no production
+behaviour (grep-proven); `HarnessAdapter` itself stays because removing it would
+push four-way dispatch into the engine. Test seam: the adapter's
+`collectResult` for collector behaviour, `createSessionSource` for composition.
+
+**Verify**: the note exists at the end of this file; STOP until the operator
+approves.
+
+### Step D2: Move the retention notice into the Claude result
+
+In `collectClaudeResult` (`LC/collectors/claude.ts:806`), append the warnings of
+`collectClaudeRetentionWarnings` (`:409`) to the returned `warnings`, computed
+on every pass outside any cache. Delete the engine block
+`ER/source-adapters.ts:763-767` and drop `retentionWarnings` from the
+`sanitizeSourceWarnings` list (`:791-795`).
+
+**Verify**: `cd packages/usage-engine-runtime && bun test src/source-adapters.test.ts` → pass;
+add one test there (model after the existing `createSessionSource` tests in
+that file) proving a Claude session source pass over a `TestMemoryStorage` home
+with `cleanupPeriodDays` unset reports the retention warning once.
+
+### Step D3: Make `collectResult` required and delete `collect`
+
+Remove `collect` from the four adapter entries (`LC/collectors/index.ts:118-128`
+and the Cursor branch `:139-143`) and the engine fallback
+(`ER/source-adapters.ts:362-368`: call `adapter.collectResult` directly).
+Delete `collectClaude`, `collectCodex`, `collectOpenCode`, `collectCursor`.
+Migrate their test call sites to the `...Result` effect, mapping `.rows` in a
+local test helper.
+
+**Verify**: `bun run typecheck` → exit 0;
+`rg -n "collectClaude\b|collectCodex\b|collectOpenCode\b|collectCursor\b|adapter\.collect\b" packages`
+→ no match.
+
+### Step D4: Delete the orchestrator and the row-level RTK join, moving tests
+
+1. For each test in `LC/db-collectors.test.ts`,
+   `LC/skill-observation-collection.integration.test.ts` and
+   `ER/skill-observation-chain.integration.test.ts` that calls
+   `collectSelectedHarnessResults`/`Rows`: rewrite it against
+   `HARNESS_ADAPTERS[key].collectResult` (collector facts: rows, warnings,
+   observations, retirements) or against `createSessionSource` over a
+   disposable store (composition: what reaches the store). Assertions on the
+   orchestrator-only fields `status`, `observability`, `durationMs` are deleted,
+   naming the covering test: observability is enforced by
+   `packages/usage-store/src/skill-observation-store.ts` and its tests.
+2. In `LC/rtk-enrichment.test.ts`, delete the cases that enter through
+   `enrichCollectorRowsWithRtkSavings`; keep or add cases for
+   `matchRtkSavingsWindows`/`rtkRowWindow`, which production uses. If a deleted
+   case covered a matching rule no remaining test covers, re-express it on
+   `matchRtkSavingsWindows`.
+3. Delete the orchestrator code and the two RTK functions.
+
+**Verify**: `rg -n "collectSelectedHarness|enrichCollectorRowsWithRtkSavings|HarnessCollectionResult|SelectedHarnessCollectionResult" packages apps tools`
+→ no match; `bun run --cwd packages/local-collectors test` and
+`bun run --cwd packages/usage-engine-runtime test` → pass;
+`bun run lint` → exit 0 (public-exports checker included).
+
+**Done criteria (D)**: the greps above return nothing; `HarnessAdapter` has no
+`collect` field; `ER/source-adapters.ts` no longer imports
+`collectClaudeRetentionWarnings`; `bun run verify` → exit 0. If plan 144 already
+deleted some of these symbols, skip those deletions and say so in the note.
+
+---
+
+## Packet A — Claude Session reading module (ARCH-12 Claude, A3, PERF-05)
+
+**Files in scope**: `LM/claude-session-analysis.ts` (becomes the reading
+module), `LM/claude-session-facts.ts` (only the `sourcePathRepository` rule at
+the VCS step, `:1843-1871`), `LC/collectors/claude.ts`,
+`LC/collectors/claude-cache.ts` (created by plan 130 A1),
+`docs/local-store-upgrade.md` (design decision 13),
+`packages/report-core/src/session-detail.ts` (two
+coverage reasons), `apps/web/src/lib/features/sessions/detail/rounds-model.ts`
+(two labels), tests: `LM/claude-session-facts.test.ts`,
+`LC/claude-history.test.ts`, `LC/claude-collector-cache.test.ts`,
+`LC/claude-collector-attribution.test.ts`,
+`apps/web/src/lib/features/sessions/detail/rounds-model.test.ts`.
+
+**Intended row changes** (operator decision 2): Claude Usage rows gain
+sidecar-proven Child-session links; fewer parents carry "lineage incomplete".
+Token, cost, turn and call totals must not change. Workflow children reach
+`detailFacts.children` only (their interaction has `agentId = null`,
+`LM/claude-session-facts.ts:1688-1699,1739-1743`), while the collector derives
+declared children from spawn interactions alone (`LC/collectors/claude.ts:563-571`):
+derive `declaredChildSourceSessionIds` from `detailFacts.children` instead, or
+the "lineage incomplete" mark disappears while the children stay unlinked.
+
+### Step A1: Characterization tests first
+
+In `LC/claude-history.test.ts` (model after `:230-259`), add fixtures
+(synthetic records only; reuse plan 142's Claude sample if it landed). Fixture 1
+uses a real temporary home with a `.git` directory, as `makeHome`
+(`LC/claude-history.test.ts:26`) does, because repository resolution stats the
+real disk (`LM/local-git.ts:116-124`); fixtures 2–4 may use `TestMemoryStorage`:
+
+1. a plain transcript file in a git checkout (parse result with repository);
+2. a parent whose Workflow spawn result is absent but whose sidecar
+   `subagents/workflows/<run>/agent-<id>.meta.json` names the child;
+3. a sub-agent file copied under two parents (one a prefix of the other);
+4. a transcript file with one unparseable line (collection counts it today,
+   analysis drops it). Oversized-line loss is not built as a unit fixture
+   (32 MiB lines are too large); the storage-level count is already covered in
+   `LM/local-history.test.ts`, and step A4 only has to prove the count is
+   carried from `readLines` to the reading's `oversizedLines`, which a fake
+   storage returning a fixed `oversizedLines` can show.
+
+For each, assert today's collected row and today's analysis projection, and
+mark with a comment the assertions that A is expected to change (fixtures 2
+and 3). Run them green on unchanged code first.
+
+**Verify**: `cd packages/local-collectors && bun test src/claude-history.test.ts` → pass on unchanged code.
+
+### Step A2: Interface proposal (operator gate)
+
+Recommended shape, extending `LM/claude-session-analysis.ts` (it already owns
+sidecar reading and the transcript read):
+
+```ts
+export interface ClaudeSessionReading {
+  readonly parse: ClaudeTranscriptParseResult;      // one parse, repository resolved inside
+  readonly skillExtraction: SkillObservationExtraction;
+  readonly lines: number;
+  readonly unparseableLines: number;
+  readonly oversizedLines: number;
+  readonly sidecars: { readonly fingerprint: string; readonly unreadable: number };
+}
+export const readClaudeSessionFile: (
+  filePath: string,
+  options: { readonly resolveRepository: (sourcePath: string | null) => SessionVcsRepository | null },
+) => Effect.Effect<ClaudeSessionReading, LocalHistoryError, LocalHistoryStorage>;
+export const pickClaudeSessionCopy: <T extends { readonly filePath: string; readonly reading: ClaudeSessionReading }>(
+  copies: readonly T[],
+) => T | undefined;
+```
+
+`readClaudeSessionAnalysis` becomes: find files (tree walk unchanged) →
+`readClaudeSessionFile` each copy → `pickClaudeSessionCopy` → projection and
+detail, with coverage reasons for loss counts (design decision 3). The
+collector's `parseClaudeFile` (`LC/collectors/claude.ts:487-603`) calls
+`readClaudeSessionFile` and keeps only the conversion to a Collected session,
+the cache and the retirement flag; `selectClaudeTranscripts` (`:779-804`) uses
+`pickClaudeSessionCopy`. Deletion test: the collector's own line reading,
+double parse and copy ordering vanish; the analysis's own sidecar call and
+ambiguity failure vanish.
+
+**Verify**: proposal note exists; STOP until approved.
+
+### Step A3: One parse with an in-parse repository resolver
+
+Apply design decision 5 at `LM/claude-session-facts.ts:1843` (no new field;
+in A2's interface, `resolveRepository` is passed as `sourcePathRepository`).
+Add a test in `LM/claude-session-facts.test.ts`
+proving, for a fixture with two working folders of one clone, that one parse
+with the resolver equals today's two-step result (`parse(null)` then
+`parse(resolve(sourcePath))`), compared with `toEqual` on the whole facts value.
+
+**Verify**: `cd packages/local-machine && bun test src/claude-session-facts.test.ts` → pass.
+
+### Step A4: Build the reading module and switch both callers
+
+Implement step A2's interface. Apply design decisions 3, 4 and 6. Bump
+`CLAUDE_CACHE_VERSION` to its current value + 1 at execution time. Update the
+characterization assertions marked in A1 to the new expected values, and add:
+for fixtures 1–3, the collected projection equals the analysis projection
+(`compareSessionProjectionFacts(...).status === 'matches-report'`); for
+fixture 2, the child's Usage row carries the parent as
+`source.parentSourceSessionId` (projection facts carry no lineage,
+`packages/report-core/src/session-detail.ts:56-64`, so assert on rows).
+Write the `docs/local-store-upgrade.md` section (design decision 13).
+
+**Verify**:
+- `cd packages/local-collectors && bun test src/claude-history.test.ts src/claude-collector-cache.test.ts src/claude-collector-attribution.test.ts` → pass;
+- `rg -n "parseClaudeTranscript\(|parseClaudeSessionFacts\(" packages --glob '!*.test.ts'` → matches only inside `LM/claude-session-facts.ts` and `LM/claude-session-analysis.ts`;
+- `rg -n "readLines\(" packages/local-collectors/src/collectors/claude.ts` → no match for transcript reads (the prompt-history fallback may keep its own read; say so in the note).
+
+### Step A5: Cache invalidation by sidecars
+
+In `LC/claude-collector-cache.test.ts`, add: warm pass after adding a sidecar to
+an unchanged transcript file re-parses that file and links the child; warm pass
+with nothing changed parses nothing (assert through the existing cache-hit
+perf counters or by counting reads on a wrapping storage, as the file already
+does). Measure the warm-pass cost of the sidecar check: on a temporary home
+with 2,000 synthetic transcript files (half with a `subagents` directory),
+compare the `aiUsage.collect.claude` perf span of a warm pass before and after
+A (median of 5). Above +20 %, STOP and report.
+
+**Verify**: `cd packages/local-collectors && bun test src/claude-collector-cache.test.ts` → pass.
+
+**Done criteria (A)**: all A verifications pass; `bun run verify` → exit 0;
+`bun run test:e2e` → exit 0 (labels compile and render); the execution note
+lists the row changes observed on the fixtures.
+
+---
+
+## Packet B — OpenCode claim rule once (ARCH-12 OpenCode)
+
+**Files in scope**: `LM/opencode-schema.ts` (owns `openCodeSchemaKinds`; the
+rule joins it), `LM/opencode-session-analysis.ts`, `LC/collectors/opencode.ts`,
+`LM/opencode-session-analysis.test.ts`, `LC/opencode-session-facts.test.ts`.
+
+**Behaviour change**: none.
+
+### Step B1: Interface proposal (operator gate)
+
+Recommended: in `LM/opencode-schema.ts`
+
+```ts
+/** Messages already read from an earlier schema (legacy first, see openCodeSchemaKinds). */
+export interface OpenCodeMessageClaims {
+  /** Start reading one schema; returns its claim function. */
+  readonly beginSchema: () => (messageId: string | null) => boolean;
+}
+export const createOpenCodeMessageClaims: () => OpenCodeMessageClaims;
+```
+
+`beginSchema` folds the previous schema's ids into the claimed set (today done
+by hand after each schema loop). Deletion test: both closures and their
+bookkeeping vanish.
+
+**Verify**: note exists; STOP until approved.
+
+### Step B2: Replace both closures; fix the docstring
+
+Replace `LC/collectors/opencode.ts:305-327` and
+`LM/opencode-session-analysis.ts:582-606` with the shared module. Rewrite the
+docstring at `LM/opencode-session-analysis.ts:556-559` to match the code
+(legacy tables first; a message present in both schemas is read from its
+legacy original). Add a test in `LM/opencode-session-analysis.test.ts` and keep
+the existing collector test proving the same message id in both schemas is
+counted once by collection and analysis alike (reuse
+`LM/testing/opencode-v2-database` fixtures).
+
+**Verify**: `cd packages/local-machine && bun test src/opencode-session-analysis.test.ts` → pass;
+`cd packages/local-collectors && bun test src/opencode-session-facts.test.ts src/db-collectors.test.ts` → pass;
+`rg -n "claimedMessageIds" packages --glob '!*.test.ts'` → only `LM/opencode-schema.ts`.
+
+**Done criteria (B)**: the above plus `bun run verify` → exit 0.
+
+---
+
+## Packet E — Codex quota readers take the shared list and one decoder (ARCH-15)
+
+**Files in scope**: `LC/codex-quota-history.ts`, `LC/codex-history.ts`
+(`findLatestRawCodexRateLimits` only, `:1548-1612`), `LM/internal/codex-history.ts`
+(new decoder next to the listing), `LM/local-history.ts` (required methods),
+`LM/testing/memory-storage.ts`, `LC/claude-desktop-sessions.ts` (drop the optional
+call), tests `LC/codex-quota-history.test.ts`, `LC/codex-history.test.ts`
+(latest-quota cases), `LM/local-history.test.ts`.
+
+**Precondition**: plan 130 merged. Re-read `collectCodexRolloutQuotaBatch`: if
+130 already switched it to `listCodexRolloutFiles`, step E3 shrinks to the
+decoder.
+
+**Behaviour change**: each reader accepts the union of what both accept today
+(design decision 8). The backfill's file set does not change (design decision 9).
+
+### Step E1: Interface proposal (operator gate)
+
+Recommended, in `LM/internal/codex-history.ts`:
+
+```ts
+export interface CodexRecordedRateLimits { readonly rateLimits: Record<string, unknown>; readonly observedAt: Date }
+/** One recorded rate-limit snapshot from one rollout line, or null. Pure, total, widen-only. */
+export const decodeCodexRateLimitRecord: (record: unknown) => CodexRecordedRateLimits | null;
+```
+
+The backfill takes `listCodexRolloutFiles`, keeps only files under the active
+`sessions` directory that its reader can address, and ignores
+`archivedWalkFailure` (it reads nothing archived). Source event keys stay
+exactly as today (`LC/codex-quota-history.ts:217`, or as plan 130 left them).
+The byte cursor stays the backfill's own.
+
+**Verify**: note exists; STOP until approved.
+
+### Step E2: Required storage methods
+
+Make `readFileMetadata` and `readTextRange` required (design decision 10);
+implement them in `TestMemoryStorage` with the real adapter's semantics
+(`readTextRange` never decompresses; missing file fails with the same
+`LocalHistoryError` operation names as the real adapter). Delete the fallbacks.
+
+**Verify**: `cd packages/local-machine && bun test src/local-history.test.ts` → pass (add one memory-adapter case per method); `bun run typecheck` → exit 0.
+
+### Step E3: One list, one decoder
+
+Write decoder tests first (`LM/internal/codex-history-parser.test.ts` or a new
+`codex-rate-limits.test.ts` beside it): every shape either reader accepts
+today is accepted (type `token_count` with `rate_limits`; `info.rate_limits`;
+numeric timestamp; a non-`token_count` payload with `rate_limits`); invalid
+timestamps and non-object limits are rejected. Then switch both readers to the
+decoder and the backfill to the shared list. Add to `LC/codex-quota-history.test.ts`:
+a rollout imported once, then moved by Codex into `archived_sessions`, yields
+no new observation on the next batch, and every source event key of an
+unchanged active rollout equals the key before E; a `.zst` rollout is handled
+as plan 130 left it.
+
+**Verify**: `cd packages/local-collectors && bun test src/codex-quota-history.test.ts src/codex-history.test.ts` → pass;
+`rg -n "walkFiles\(" packages/local-collectors/src/codex-quota-history.ts` → no match;
+`rg -n "rate_limits" packages --glob '!*.test.ts' --glob '!**/node_modules/**'` → no match in `LC/codex-quota-history.ts` or `LC/codex-history.ts`.
+
+**Done criteria (E)**: the above; `bun run verify` → exit 0.
+
+---
+
+## Packet C1 — Codex Session reading module: one budget set, one rollout choice, one metadata read, one ownership decision (ARCH-12 Codex, A2)
+
+**Files in scope**: `LM/codex-session-analysis.ts`, `LM/internal/codex-history.ts`,
+a new `LM/codex-session-reading.ts` if the proposal needs one (reason: both
+existing files carry `legacy, plan 127` size suppressions or are the detail
+entry point), `LC/codex-history.ts`, `packages/local-machine/package.json`
+(export), `packages/report-core/src/session-detail.ts` and
+`apps/web/src/lib/features/sessions/detail/rounds-model.ts` (coverage reasons,
+if packet A did not already add them), `docs/architecture.md:410-422,445-447`,
+`docs/local-store-upgrade.md` (design decision 13), tests `LC/codex-history.test.ts`, `LC/codex-incremental-collection.test.ts`,
+`LM/internal/codex-history-parser.test.ts`.
+
+**Intended row changes** (operator decision 2): rows of Session ids carried by
+two rollouts may switch to the larger-counter reading. The detail now reads
+lines up to 32 MiB and reports dropped lines and state-database failures.
+
+### Step C1.1: Characterization tests first
+
+In `LC/codex-history.test.ts` (model after `:1114-1126`), one fixture each on
+`TestMemoryStorage`: plain rollout; `.jsonl.zst` rollout; resumed thread (two
+rollouts, one Session id, the earlier one with the larger counter); forked
+child; sidecar-only Child session (state database edge only); archived
+rollout. For each assert today's Usage row, today's analysis projection and
+their comparison status. Mark the assertions C1 is expected to change (the
+resumed-thread fixture). Green on unchanged code.
+
+**Verify**: `cd packages/local-collectors && bun test src/codex-history.test.ts` → pass.
+
+### Step C1.2: Interface proposal (operator gate)
+
+Recommended shape (all in LM, no cache):
+
+```ts
+export interface CodexRolloutReading {
+  readonly session: CodexSession;           // C2 makes this immutable
+  readonly path: string;                    // resolved read path (cache admission, LC/codex-history.ts:876)
+  readonly bytes: number;
+  readonly lines: number;
+  readonly parsedLines: number;
+  readonly skippedLines: number;
+  readonly rejectedMetricRecords: number;
+  readonly parseMs: number;
+  readonly oversizedLines: number;
+  readonly malformedLines: number;
+  /** Present only with captureDetail: what the detail calls today as parser.analysis (codex-session-analysis.ts:236). */
+  readonly analysis?: (ownership: CodexUsageOwnership, links?: CodexChildLinks) => LocalSessionAnalysis;
+}
+export const readCodexRollout: (filePath: string, options: { readonly captureDetail: boolean; readonly maxBytes?: number })
+  => Effect.Effect<CodexRolloutReading, LocalHistoryError, LocalHistoryStorage>;
+export const pickCodexReading: <T extends { readonly filePath: string; readonly session: CodexSession }>(readings: readonly T[]) => T | undefined;
+export const readCodexThreadMetadata: Effect.Effect<{ failure: LocalHistoryError | null; metadata: ReadonlyMap<string, CodexThreadMetadata> }, LocalHistoryError, LocalHistoryStorage>;
+export const decideCodexUsageOwnership: (session: CodexSession, byId: ReadonlyMap<string, CodexSession>, isUnreadable: (id: string) => boolean) => CodexUsageOwnership | 'deferred';
+```
+
+`readCodexThreadMetadata` moves from `LC/codex-history.ts:239-313` with its
+retry; the detail uses a per-id variant built on the same retry. Collection
+keeps the cache, the resident index (`LC/codex-history.ts:142-164`) and the
+conversion; it calls `readCodexRollout` on a cache miss. Deletion test: the
+detail's own index, budgets, metadata swallowing and ownership walk vanish;
+`codexSessionsById` and `lastEmittedCodexSessions` collapse into
+`pickCodexReading`.
+
+**Verify**: note exists; STOP until approved.
+
+### Step C1.3: Implement and switch both readers
+
+Apply design decisions 2, 3, 4. Update the marked characterization assertions;
+add for every fixture: collected projection equals analysis projection. Bump
+`CODEX_SESSION_CACHE_VERSION` only if a cached session's content changes
+(choice of rollout happens after the cache, so probably not; say which in the
+note). Update `docs/architecture.md:445-447` to say selection, budgets, side
+inputs and ownership have one owner per Harness. Write the
+`docs/local-store-upgrade.md` section (design decision 13).
+
+Measure decision 2's drawer cost before keeping it: in a Bun script outside the
+repository tree, call `readLocalSessionAnalysis` on a synthetic 512 MiB plain
+rollout (many 1 MiB lines) in a temporary home; record wall time and peak RSS
+growth in the execution note. Threshold: ≤ 10 s and ≤ 256 MiB RSS growth keeps
+decision 2; above it, apply decision 2's fallback (128 MiB target budget,
+`record-budget` coverage) and record it.
+
+**Verify**:
+- `cd packages/local-collectors && bun test src/codex-history.test.ts src/codex-incremental-collection.test.ts` → pass;
+- `rg -n "CODEX_DETAIL_MAX_LINE_BYTES|maxLineBytes: 8" packages` → no match;
+- `rg -n "Effect.catch\(\(\) => Effect.succeed\(null\)\)" packages/local-machine/src/codex-session-analysis.ts` → no match.
+
+**Done criteria (C1)**: the above; `bun run verify` → exit 0; `bun run test:e2e` → exit 0.
+
+---
+
+## Packet C2 — Immutable Codex Session facts owned by LM (ARCH-12 Codex, second half)
+
+**Files in scope**: `LM/internal/codex-history.ts`, `LM/codex-session-reading.ts`
+(or wherever C1 put the module), `LC/codex-history.ts`,
+`LC/codex-quota-history.ts` (its decoder import from packet E moves to the
+public module), `LM/package.json` exports, tests `LC/codex-history.test.ts`, `LM/internal/codex-history-parser.test.ts`.
+
+**Behaviour change**: none (byte-identical rows and detail on every C1 fixture).
+
+### Step C2.1: Interface proposal (operator gate)
+
+Recommended: `CodexSession` becomes `Readonly` deep (arrays `readonly`, dates
+not mutated); `mergeMetadata` (`LM/internal/codex-history.ts`, around
+`:2014-2041`) returns a new session; the collector stops writing fields after
+`finish()` (`LC/codex-history.ts:864`). `cloneCodexSession`
+(`LC/codex-history.ts:315-354`) is deleted if no mutation remains. LC imports
+only the reading module's public names; the `./internal/codex-history` export
+is removed from `packages/local-machine/package.json` if nothing outside LM
+imports it afterwards (LM's own tests import by relative path).
+
+### Step C2.2: Implement; move parser tests to LM
+
+Move the parser- and analysis-level cases of `LC/codex-history.test.ts` that do
+not involve the collector cache into an LM test file next to the reading
+module (replace, do not duplicate: delete each moved case from LC).
+
+**Verify**: `rg -n "@ai-usage/local-machine/internal/codex-history" packages apps` → no match outside LM;
+`rg -n "cloneCodexSession" packages` → no match;
+`bun run --cwd packages/local-machine test` and `bun run --cwd packages/local-collectors test` → pass;
+`bun run verify` → exit 0.
+
+---
+
+## Packet F — One collection cache entry contract (ARCH-14)
+
+**Files in scope**: `LC/collector-cache.ts`, the cache halves of
+`LC/collectors/claude.ts`, `LC/collectors/opencode.ts`, `LC/collectors/cursor.ts`,
+`LC/codex-history.ts`, `LC/collectors/claude-cache.ts` (plan 130 A1),
+`LM/local-history.ts` (only if F0 extends the metadata), `LM/testing/memory-storage.ts`,
+`docs/local-store-upgrade.md`, tests
+`LC/collector-cache.test.ts` (replaced), `LC/claude-collector-cache.test.ts`,
+`LC/codex-work-cache.test.ts`, `LC/codex-incremental-collection.test.ts`,
+`LC/db-collectors.integration.test.ts`.
+
+**Do not touch**: the Codex SQLite file's mode and the `bun:sqlite` import
+location (plan 136 owns K23/K26); the cache keys of ADR 0047 decision 5.
+
+### Step F0: Inventory and decision (operator decision 3)
+
+Write in the execution note, per collector: what an entry stores, what it
+fails to store (Cursor: rows attributed during a failed workspace read are not
+cached, `cursor.ts:573-578`), the fingerprint, the validity rule, and the
+hand-run protocol lines. The fingerprint must not weaken today's: database
+inputs compare dev, ino, size, mtime and the `-wal` file's identity
+(`LC/collector-cache.ts:310-344,495-505`), while `readFileMetadata` returns size
+and mtime only (`LM/local-history.ts:242-247`). Either extend
+`LocalHistoryFileMetadata` with `dev` and `ino` (and read `-wal` through it), or
+keep `dbStat` for databases. Propose the contract:
+
+```ts
+export interface CollectionCacheEntry<Reading> {
+  readonly fingerprint: string;        // no weaker than today's (see above)
+  readonly parserGeneration: number;
+  readonly reading: Reading;           // everything the read returned: rows, loss counts, retirements, warnings
+}
+// A read returns { reading, cacheable: boolean }; an uncacheable read is served but never stored.
+export interface CollectionCache<Reading> {
+  /** "reuse or read": returns the cached reading when the input is unchanged before and after the read. */
+  readonly resolve: (input: string, read: Effect.Effect<Reading, LocalHistoryError, LocalHistoryStorage>) => Effect.Effect<Reading, LocalHistoryError, LocalHistoryStorage>;
+  readonly prune: (liveInputs: ReadonlySet<string>) => void;
+}
+```
+
+with a persistence seam (file adapter for JSON layouts, the existing SQLite for
+Codex, a memory adapter for tests). STOP for the go/no-go.
+
+### Step F1: Warm-equals-cold tests through the collectors
+
+For each Harness, on `TestMemoryStorage` with the memory cache adapter: a warm
+pass returns exactly the cold pass's result (rows, warnings, observations,
+retirements, loss counts), and a changed input is re-read. These replace the
+helper-level `LC/collector-cache.test.ts` cases (delete each replaced case).
+
+### Step F2: Implement; collectors call `resolve`
+
+Delete the per-collector protocol code. Keep the Cursor rule as a property of
+the reading: a read may declare itself uncacheable (`cacheable: false`), and
+Cursor does so when a workspace read failed, because workspace databases are
+not in the key (`cursor.ts:573-578`; pinned by
+`LC/db-collectors.integration.test.ts:299`). Bump each collector's cache version
+to its current value + 1 at execution time, with a comment. Write the
+`docs/local-store-upgrade.md` section (design decision 13). Remove the direct
+`fs` calls of cache code listed in "Collection cache"; `node:fs` stays only in
+the file persistence adapter, in `dbStat`'s replacement (if F0 keeps it) and in
+the project-root resolver `LC/collectors/claude.ts:245-252` (a git lookup, not
+cache code).
+
+**Verify**: `rg -n "fs\.(existsSync|statSync|lstatSync)" packages/local-collectors/src/collectors packages/local-collectors/src/codex-history.ts`
+→ only the project-root resolver in `claude.ts`;
+`cd packages/local-collectors && bun test src/db-collectors.integration.test.ts` → pass (workspace-failure test included);
+`bun run --cwd packages/local-collectors test` → pass; `bun run verify` → exit 0.
+
+---
+
+## Test plan (all packets)
+
+- Every new test asserts through a seam: the adapter's `collectResult`, the
+  engine's `createSessionSource` over a disposable store, the LM reading
+  module, or `readLocalSessionAnalysis` (`LM/session-detail.ts:29`). No test
+  reads a source file and matches its text; no `.only`/`.skip`.
+- Fixtures are synthetic (`TestMemoryStorage`, `LM/testing/harness-home`,
+  `LM/testing/opencode-v2-database`); never copy real history.
+- The central regression for ARCH-12: for each fixture listed in A1 and C1.1,
+  `compareSessionProjectionFacts(collectedProjection, analysis.projection).status === 'matches-report'`.
+- Exemplars: `LC/codex-history.test.ts:1114-1126`, `LC/claude-history.test.ts:230-259`,
+  `ER/source-adapters.test.ts` for engine-seam tests.
+
+## Done criteria (whole plan)
+
+- [ ] Every packet row in "Packet status" is `DONE` or `REJECTED` with a reason.
+- [ ] `bun run verify` exits 0 on the final branch; `bun run test:e2e` exits 0 after A and C1.
+- [ ] `rg -n "collectSelectedHarness|enrichCollectorRowsWithRtkSavings|CODEX_DETAIL_MAX_LINE_BYTES|cloneCodexSession" packages apps` → no match.
+- [ ] `rg -n "parseClaudeTranscript\(" packages --glob '!*.test.ts'` → only LM.
+- [ ] `git status` shows only files listed in the packets' scopes.
+- [ ] A, C1 and F each added their `docs/local-store-upgrade.md` section, and
+      the execution note records that the operator was told to back up the
+      stores before the first engine start on each (design decision 13).
+- [ ] `plans/README.md` row for plan 146 updated.
+
+## STOP conditions
+
+- The interface proposal of a packet is not approved, or the operator amends it
+  in a way that contradicts a design decision here: implement the amended
+  version only after confirming which design decision it replaces.
+- A characterization test (A1, C1.1) cannot be written green on unchanged code:
+  the current behaviour differs from this plan's description.
+- Any token, cost, call or turn total of a Usage row changes on a fixture
+  (only lineage fields in A and the chosen rollout in C1 may change).
+- A step needs a usage-store schema change, a new collection source, or a
+  change to ADR 0089/0090/0091 retirement or ownership rules.
+- A step needs a path, prompt or new identity field in the Session analysis
+  anchor (contradicts `docs/architecture.md:663-665`).
+- Any step would open real history (`$HOME/.claude`, `$HOME/.codex`,
+  `$HOME/.local/share/opencode`, `$HOME/.cursor`) or the real usage store.
+- A new `legacy, plan 127` suppression would be needed, or a non-test file
+  would pass 1,000 lines.
+- Plan 129, 130 or 145 changed a cited function in a way this plan does not
+  anticipate.
+
+## Maintenance notes
+
+- After this plan a new Harness format rule (budget, file selection, side
+  input) belongs in that Harness's LM reading module; a collector change that
+  re-reads files itself is a regression of ARCH-12.
+- A sixth fact a collector reads must go into the cache entry's `reading`
+  (packet F), or warm passes will under-report it.
+- Reviewers: check that no loss count became silent (design decision 3), that
+  the Claude cache key covers sidecars, and that the copy rules are applied in
+  exactly one place per Harness.
+- Deferred: the Claude detail's projects-tree walk (see dropped findings); the
+  two shell-command tokenizers in LM (`claude-session-facts.ts:1070-1218`,
+  `codex-skill-observation.ts:988-1155`), a speculative candidate the audit did
+  not rank; reading compressed rollouts in the quota backfill (plan 130, and an
+  ADR 0047 amendment if done); adding `archived_sessions` to the backfill,
+  which first needs path-independent source event keys and a decision on the
+  keys already stored (design decision 9).
+- The engine's `changed:` computation (`ER/source-adapters.ts:810-818`) and the
+  source execution skeleton are plan 145 (ARCH-07, ARCH-10); this plan does not
+  touch them.
+
+## Execution notes
+
+(Append dated notes here: interface proposals, approvals, observed row changes.)
