@@ -10,7 +10,9 @@
 > maintain the index.
 >
 > **Drift check (run first)**:
-> `git diff --stat bd020477..HEAD -- packages/report-core/src/work-attempts.ts packages/report-core/src/delegation-result.ts packages/report-core/src/delegation-vocabulary.ts packages/local-collectors/src/claude-review-launcher.ts packages/local-collectors/src/claude-review-worker.ts packages/local-collectors/src/codex-review-launcher.ts packages/local-collectors/src/codex-review-worker.ts packages/local-collectors/src/review-worker.ts packages/local-collectors/src/opencode-usage-limits.ts packages/local-collectors/src/claude-agent-sdk.ts packages/local-collectors/src/codex-history.ts packages/local-collectors/src/private-storage.ts packages/local-machine/src/testing/fake-codex-review-app-server.ts packages/local-machine/src/machine-config.ts packages/usage-engine-runtime/src/source-adapters.ts packages/usage-engine-runtime/src/live.ts packages/usage-engine-control/src/runtime-paths.ts packages/effect-runtime/src/sanitize.ts apps/cli/src/usage-paths.ts tools/check-package-boundaries.ts tools/package-boundary-reviewed-rules.ts README.md`
+> `git diff --stat bd020477..HEAD -- packages/report-core/src/work-attempts.ts packages/report-core/src/delegation-result.ts packages/report-core/src/delegation-vocabulary.ts packages/local-collectors/src/claude-review-launcher.ts packages/local-collectors/src/claude-review-worker.ts packages/local-collectors/src/codex-review-launcher.ts packages/local-collectors/src/codex-review-worker.ts packages/local-collectors/src/review-worker.ts packages/local-collectors/src/opencode-usage-limits.ts packages/local-collectors/src/claude-agent-sdk.ts packages/local-collectors/src/codex-history.ts packages/local-collectors/src/private-storage.ts packages/local-machine/src/testing/fake-codex-review-app-server.ts packages/local-machine/src/machine-config.ts packages/usage-engine-runtime/src/source-adapters.ts packages/usage-engine-runtime/src/live.ts packages/usage-engine-control/src/runtime-paths.ts packages/effect-runtime/src/sanitize.ts apps/cli/src/usage-paths.ts tools/check-package-boundaries.ts tools/package-boundary-reviewed-rules.ts`
+> and, for the documentation targets that #114 created (refreshed at `e938dc29`):
+> `git diff --stat e938dc29..HEAD -- docs/reports.md docs/multi-machine.md`
 > If an in-scope file changed, re-locate every cited symbol by name and compare
 > the "Current state" excerpts with the live code. A cited symbol that no
 > longer exists, or an excerpt whose meaning changed, is a STOP.
@@ -28,6 +30,7 @@
   lifecycle in the same launcher files). See "Interactions with other plans".
 - **Category**: security
 - **Planned at**: commit `bd020477`, 2026-12-03
+- **Refreshed**: 2026-12-04 against `e938dc29` for the parts touched by #112, #114 and #115
 - **Origin**: two-pass audit of 2026-12-03 (read-only, main at bd020477)
 
 ## Why this matters
@@ -70,7 +73,7 @@ not to hold.
 | K20 | Repository `ai-usage.config.ts` is executed through `import()` from the operator cwd before the home-only field check | E | re-read. Confirmed: `machine-config.ts:574-602`; `runtime-paths.ts:48` defaults the config root to the operator cwd; the CLI (`apps/cli/src/usage-paths.ts:19-25`) passes that root to the engine it spawns (`apps/cli/src/usage-engine.ts:305`), which reads the merged config (`usage-engine-runtime/src/live.ts:1206`); the CLI has a `bin` entry (`apps/cli/package.json:6-8`). The MCP server already avoids this (`apps/mcp/src/main.ts:52-63`) |
 | K23 | `codex-session-cache.sqlite` is created without an owner-only mode | F | re-read. Confirmed: `codex-history.ts:569-573` (`mkdirSync` default mode, `new Database(dbPath)`). Severity corrected: the file lives in the same directory as the usage store, which `usage-store/src/private-storage.ts:93-102` already forces to 0700 |
 | K24 | Pattern-based log sanitizer; unsalted truncated SHA-256 account fingerprints; snapshots carry hostname and paths | F (sanitizer, snapshot note); fingerprint dropped | not measured. Confirmed: `sanitize.ts:19-21` patterns, `:103-105` strings truncated never scrubbed; fingerprint `executor-observations.ts:163-176` is decided by ADR 0057; `report-core/src/snapshot.ts:110-131` carries `hostname`, `sourcePath`, `artifactPath` |
-| K25 | Operator first name and real paths in tracked test files and docs | G | re-read. Confirmed 6 test files and 1 doc, plus 3 lines of `README.md` the audit missed; also a realistic organisation/repository pair in a doc comment and in tests |
+| K25 | Operator first name and real paths in tracked test files and docs | G | re-read. Confirmed 6 test files and 1 doc, plus 3 lines of `README.md` the audit missed; also a realistic organisation/repository pair in a doc comment and in tests. Partly done upstream, verified at `e938dc29`: #112 replaced the organisation/repository pair everywhere and #112/#114 made the README example paths neutral (now `docs/multi-machine.md:68-70`); the operator's first name remains in the 6 test files and 1 doc (37 lines) |
 | K26 | `bun:sqlite` is forbidden only to `mcp-adapter`; the boundary scanner is regex-based | H | re-read. Confirmed: `tools/check-package-boundaries.ts:70-75`; non-test imports today exist only in `usage-store` (`connections.ts:91`, `:163`, `:267`), `local-machine` (`local-history.ts:849`) and `local-collectors` (`codex-history.ts:571`); test files in other packages import it too |
 
 ## Packet status
@@ -83,7 +86,7 @@ not to hold.
 | D | Quota helpers run from an engine-owned private directory | 2 | TODO |
 | E | The CLI's config root is the installation, never the caller's cwd | 3 (after operator decision 1) | TODO |
 | F | Private Codex cache file; scrubbed log strings; snapshot content stated | 4 | TODO |
-| G | Personal data out of tracked files | 4 (after F) | TODO |
+| G | Personal data out of tracked files | 6 | TODO |
 | H | Only the three storage packages import `bun:sqlite` | 5 | TODO |
 
 Chains may run in parallel; packets inside a chain run in order. Shared files
@@ -92,9 +95,14 @@ that force the order:
 - A and C both edit `packages/local-collectors/src/review-worker.ts`
   (`DELEGATION_HARNESS_CONTROLS`).
 - B and C both amend ADRs and edit the status column of `docs/adr/README.md`.
-- F, G and E4 edit `README.md`; plan 135 packet C also edits it (environment
-  table row for `AI_USAGE_ROOT_DIR`): whichever of 135 C and 136 E lands
-  second updates that row.
+- Since #114 the root `README.md` is a quick start and this plan no longer
+  edits it: E4 edits `docs/reports.md`, F4 edits `docs/multi-machine.md`, G
+  edits neither, so F and G share no file any more and G is its own chain.
+  Plan 135 packet C owns the `## Environment variables` section of
+  `docs/development.md`, with a row for `AI_USAGE_ROOT_DIR`. Whichever of
+  135 C and 136 E lands second makes that row state the default then in
+  force: if 135 C has already landed, step E4 updates the row; if not, 135 C
+  writes the row with the new default.
 - D and E both touch `packages/usage-engine-runtime/src/live.ts` only if E's
   option C is chosen; with the recommended option A they share nothing.
 
@@ -358,30 +366,43 @@ Snapshots (`report-core/src/snapshot.ts:107-111`, `:117-131`) carry
 `source.hostname`, and per row `sourcePath` and `artifactPath`. `CONTEXT.md`
 ("Usage snapshot": "A portable multi-machine export of usage rows and machine
 provenance"; "Project source": identity "combines the machine and source
-path") makes paths product data. README section "1. Export a snapshot on the
-other machine" (`README.md:170`) does not say what a snapshot contains.
+path") makes paths product data. The section "Export a snapshot on the other
+machine" (`docs/multi-machine.md:8-21`; it moved out of the root `README.md`
+in #114) does not say what a snapshot contains.
 
 ### Packet G — personal data in tracked files
 
-At planning time, `git grep -l -I -i -e "$(basename "$HOME")" -- . ':!plans'`
-lists, besides `LICENSE` (copyright line, legitimate, keep):
+At `e938dc29`, `git grep -l -I -i -e "$(basename "$HOME")" -- . ':!plans'`
+lists, besides `LICENSE` (copyright line, legitimate, keep), seven files and
+37 matching lines, all carrying the operator's first name:
 
-- `README.md` (lines 230-232: three example `sourcePath` values with a real
-  user directory)
 - `apps/web/src/lib/features/report/core/report-warnings-model.test.ts`
-- `apps/web/src/lib/foundation/presentation/display-title.test.ts`
-- `apps/web/src/lib/foundation/skills-page-model.test.ts`
-- `apps/web/src/server/skills.server.test.ts`
-- `packages/local-machine/src/session-label.test.ts`
-- `packages/report-core/src/project-group.test.ts`
-- `docs/performance/web-session-deferred-optimizations.md`
+  (5 lines: 16, 20, 22, 73, 94; `/Users/<first name>/…` and
+  `/home/<first name>/…` paths)
+- `apps/web/src/lib/foundation/presentation/display-title.test.ts` (line 29:
+  a terminal prompt `<first name> @ <distribution>`)
+- `apps/web/src/lib/foundation/skills-page-model.test.ts` (3 lines: 343, 407,
+  414; `/Users/<first name>/…` paths; the same file already uses
+  `/home/user/…` elsewhere)
+- `apps/web/src/server/skills.server.test.ts` (19 lines, 523-870;
+  `/home/<first name>/…` paths)
+- `packages/local-machine/src/session-label.test.ts` (2 lines: 31, 37; the
+  checkout path inside two prompt fixtures)
+- `packages/report-core/src/project-group.test.ts` (4 lines: 57, 63, 69, 76;
+  the first name as the owner of the `gitRemote` value `<first name>/meridian`)
+- `docs/performance/web-session-deferred-optimizations.md` (3 lines: 58, 63,
+  69; the checkout path in shell commands)
 
-The doc comment at `apps/web/src/lib/features/work/work-thread-model.ts:127`
-quotes a realistic `organisation/repository` pair; the same pair (and the
-repository name alone, in either case) appears in several web test files and
-`README.md` examples. `plans/` is append-only history and is out of scope.
-The machine hostname appears in tracked files only as a generic distribution
-name (`flake.nix`, ADR 0070): nothing to change.
+Done upstream, verified at `e938dc29`: the root `README.md` example
+`sourcePath` values (old lines 230-232) moved to `docs/multi-machine.md:68-70`
+with a neutral user directory (#112, #114), and the realistic
+`organisation/repository` pair in the doc comment at
+`apps/web/src/lib/features/work/work-thread-model.ts:127` and in tests was
+replaced by the placeholder pair `acmecorp/Meridian` (#112); no occurrence of
+the pair #112 replaced remains outside `plans/`. `plans/` is append-only
+history and is out of scope. The machine hostname appears in tracked files
+only as a generic distribution name (`flake.nix`, ADR 0070, and the terminal
+prompt fixture above): nothing to change.
 
 ### Packet H — the SQLite driver boundary
 
@@ -420,8 +441,8 @@ runs it from any directory it is started in.
   of the caller's. Operators who run the CLI from the checkout (the documented
   `bun run cli` and the quota timer) see no change. Packet E as written.
 - **B**: keep the behaviour, document it ("the CLI executes
-  `ai-usage.config.ts` from its working directory") in `docs/architecture.md`.
-  Packet E reduces to that documentation step.
+  `ai-usage.config.ts` from its working directory") in `docs/reports.md`, at
+  the place step E4 names. Packet E reduces to that documentation step.
 - **C**: replace the TypeScript repository config by a JSON file that is parsed,
   never executed (`ai-usage.config.json`), keeping the cwd rule. Removes code
   execution entirely but changes a documented file format and needs a
@@ -488,13 +509,14 @@ reuses an accepted rule, and changes nothing for the documented invocation.
    string value before truncation. Keep `SENSITIVE_KEY` as is: it fails closed
    and its effect is visible (`[REDACTED]`); a key allow-list is speculative.
 10. **Fingerprints and snapshots (F).** No change to account fingerprints
-    (ADR 0057). No change to the snapshot format; add one README sentence
-    stating what a snapshot contains and that it is meant for the operator's
-    own machines.
+    (ADR 0057). No change to the snapshot format; add one sentence to
+    `docs/multi-machine.md` stating what a snapshot contains and that it is
+    meant for the operator's own machines.
 11. **Neutral fixtures (G).** Replace personal values by neutral ones:
     user directory `you` (`/home/you/…`, `/Users/you/…`, matching
-    `docs/delegation.md:201`), terminal prompt `user @ host`, organisation and
-    repository `acme/widgets` (`Widgets` where the case matters). Keep each
+    `docs/delegation.md:202` and `docs/work.md:117`), terminal prompt
+    `user @ host`, git remote owner `acmecorp` (the placeholder #112
+    introduced, as in `work-thread-model.ts:127`). Keep each
     test's structure and assertion strength; change only the literal values
     (and expectations derived from them).
 12. **SQLite boundary in the checker (H), not Biome.** A new reviewed rule
@@ -521,7 +543,7 @@ reuses an accepted rule, and changes nothing for the documented invocation.
 - **K24, hostname and paths in snapshots**: paths are product data
   (`CONTEXT.md`, "Project source"); the hostname is redundant but changing the
   portable snapshot format costs a compatibility path for no threat in a
-  single-operator, own-machines export. Reduced to the README sentence of
+  single-operator, own-machines export. Reduced to the snapshot sentence of
   decision 10.
 - **K25, hostname**: the only hostname match in tracked files is a generic
   distribution name (`flake.nix:5`, ADR 0070); nothing identifies the machine.
@@ -583,13 +605,14 @@ never skip hooks).
   `source-adapters.test.ts`, `live.ts` and the test that covers runtime start
   (`live.test.ts`). No other engine-runtime test file needs editing (D3).
 - E (option A): `apps/cli/src/usage-paths.ts`, `apps/cli/src/usage-paths.test.ts`
-  (create), the README sentence on the config root, a new ADR file and its row
-  in `docs/adr/README.md`.
+  (create), the sentence on the config root in `docs/reports.md`, a new ADR
+  file and its row in `docs/adr/README.md`; and, only if plan 135 packet C
+  has already landed, the `AI_USAGE_ROOT_DIR` row of the environment table
+  in `docs/development.md`.
 - F: `packages/local-collectors/src/private-storage.ts`, `codex-history.ts`,
   `codex-history.test.ts`, `private-storage.test.ts` (create); `packages/effect-runtime/src/sanitize.ts`,
-  `sanitize.test.ts`; `README.md` (snapshot sentence).
-- G: the files listed under "Packet G" in Current state, plus every tracked
-  non-`plans/` file the organisation/repository search of step G2 lists.
+  `sanitize.test.ts`; `docs/multi-machine.md` (snapshot sentence).
+- G: the seven files listed under "Packet G" in Current state.
 - H: `tools/package-boundary-reviewed-rules.ts`,
   `tools/check-package-boundaries.ts`, `tools/check-package-boundaries.test.ts`.
 
@@ -827,7 +850,7 @@ registry is built at `:1007`, and pass `quotaHelperDirectory` into
 **Verify**:
 `cd packages/local-collectors && bun test src/opencode-usage-limits.test.ts src/claude-agent-sdk.test.ts`
 → all pass; `git grep -n "tmpdir()" -- packages/local-collectors/src/opencode-usage-limits.ts packages/local-collectors/src/claude-agent-sdk.ts`
-→ no match; `cd packages/usage-engine-runtime && bun test src/live.test.ts` →
+→ no match; `cd packages/usage-engine-runtime && bun test src/live.test.ts src/source-adapters.test.ts` →
 all pass.
 
 ### Tests
@@ -898,17 +921,27 @@ working directory; the config root is `AI_USAGE_ROOT_DIR` or the installation,
 as for the MCP server; file arguments still resolve against the caller's cwd;
 consequence for `cursor import`. Add its row to `docs/adr/README.md`.
 
-**E4.** In `README.md`, next to the Cursor/config section that mentions
-`ai-usage.config.ts`, add one sentence: the repository config is read from the
-AI Usage installation (or `AI_USAGE_ROOT_DIR`), never from the directory the
-CLI is started in. Shared file with plan 135 packet C, which adds an
-environment table to `README.md` describing `AI_USAGE_ROOT_DIR` with today's
-default (the caller's cwd, `runtime-paths.ts:48`): whichever of 135 C and
-136 E lands second updates that row so it states the CLI default is the
-installation.
+**E4.** In `docs/reports.md`, section "Collection sources" (`:94-104`), after
+the sentence ending "repository config cannot enable background work"
+(`:102-103`), add one sentence: the repository config (`ai-usage.config.ts`)
+is read from the AI Usage installation (or `AI_USAGE_ROOT_DIR`), never from
+the directory the CLI is started in. Since #114 the root `README.md` is a
+quick start without configuration detail, and this paragraph is the living
+reference that already states what repository config may do (`docs/README.md`
+lists `reports.md` for the CLI and collection). Coordination with plan 135
+packet C, which owns the `## Environment variables` section of
+`docs/development.md`: if that section already exists when this packet runs,
+change its `AI_USAGE_ROOT_DIR` row (written with today's default, the
+caller's cwd, `runtime-paths.ts:48`) so it states that the CLI default is the
+installation; if the section does not exist yet, change nothing there, and
+plan 135 packet C writes the row with the default then in force.
 
 **Verify**: `cd apps/cli && bun test src/usage-paths.test.ts` → all pass;
-`cd apps/cli && bun test` → all pass.
+`cd apps/cli && bun test` → all pass;
+`git grep -n "AI_USAGE_ROOT_DIR" -- docs/reports.md` → one match, in the new
+sentence; if `docs/development.md` has an `## Environment variables` section,
+`git grep -n "AI_USAGE_ROOT_DIR" -- docs/development.md` → its row names the
+installation as the CLI default, not the caller's directory.
 
 ### Tests
 
@@ -934,7 +967,7 @@ Create `apps/cli/src/usage-paths.test.ts`, modelled on
 ### Done criteria
 
 - [ ] `apps/cli` tests pass; `bun run typecheck` exits 0.
-- [ ] New ADR present and indexed.
+- [ ] Option A: new ADR present and indexed.
 
 ## Packet F — private Codex cache, scrubbed log strings, snapshot content stated
 
@@ -953,14 +986,17 @@ Create `apps/cli/src/usage-paths.test.ts`, modelled on
 **F3.** In `sanitize.ts`, in the string branch of `sanitizeScalar`
 (`:103-105`), return `truncateString(scrubApprovedPublicString(value), maxStringBytes)`.
 
-**F4.** In `README.md`, under "1. Export a snapshot on the other machine"
-(`:170`), add: "A snapshot contains usage rows with their project paths,
-session titles, the machine label and the exporting machine's hostname; it is
-meant to move between your own machines, not to be shared."
+**F4.** In `docs/multi-machine.md`, section "Export a snapshot on the other
+machine" (`:8`), after the line "Transfer the file to this machine (AirDrop,
+scp, Syncthing, USB...)." (`:14`), add: "A snapshot contains usage rows with
+their project paths, session titles, the machine label and the exporting
+machine's hostname; it is meant to move between your own machines, not to be
+shared." (The section moved there from the root `README.md` in #114.)
 
 **Verify**:
-`cd packages/local-collectors && bun test src/codex-history.test.ts` and
-`cd packages/effect-runtime && bun test src/sanitize.test.ts` → all pass.
+`cd packages/local-collectors && bun test src/codex-history.test.ts src/private-storage.test.ts` and
+`cd packages/effect-runtime && bun test src/sanitize.test.ts` → all pass;
+`git grep -n "not to be shared" -- docs/multi-machine.md` → one match.
 
 ### Tests
 
@@ -992,30 +1028,26 @@ meant to move between your own machines, not to be shared."
 
 **G1.** List the files:
 `git grep -l -I -i -e "$(basename "$HOME")" -- . ':!plans' ':!LICENSE'`.
-Expect the eight files of "Packet G" in Current state. If the list differs
+Expect the seven files of "Packet G" in Current state. If the list differs
 (a new file, or `$HOME` is not the operator's home in your shell), use the
-eight listed paths and report the difference. Do not print the matched value
-in commit messages, logs or the report.
+seven listed paths and report the difference. Do not print the matched value
+in commit messages, logs or the report. (The former step on the
+organisation/repository pair of `work-thread-model.ts:127` was done by #112,
+verified at `e938dc29`; there is nothing left to search for.)
 
-**G2.** Read the doc comment at
-`apps/web/src/lib/features/work/work-thread-model.ts:127`; it names an
-organisation and a repository. List their occurrences with
-`git grep -n -I -i -e "<organisation>" -e "<repository>" -- . ':!plans'`
-(substitute the two names you read; do not write them into the plan, commit
-messages or report).
-
-**G3.** Replace values per design decision 11 in every listed file. Update
+**G2.** Replace values per design decision 11 in every listed file. Update
 expectations derived from those literals (for example a `~/projects/…`
-display path or a project short label). Keep the README example coherent
-(same three selectors, neutral directory and project names).
+display path or a project short label). In the doc, keep the commands
+runnable as examples (a neutral checkout path such as
+`/home/you/src/ai-usage`).
 
-**Verify**: the two greps of G1 and G2 return no match outside `plans/` and
-`LICENSE`; each touched test file passes with its package's single-file
-command (web files: `cd apps/web && bun run dev:prepare && bun test <file>`).
+**Verify**: the grep of G1 returns no match outside `plans/` and `LICENSE`;
+each touched test file passes with its package's single-file command (web
+files: `cd apps/web && bun run dev:prepare && bun test <file>`).
 
 ### Done criteria
 
-- [ ] G1 and G2 greps clean; `bun run test` exits 0.
+- [ ] G1 grep clean; `bun run test` exits 0.
 
 ## Packet H — only the storage packages import `bun:sqlite`
 

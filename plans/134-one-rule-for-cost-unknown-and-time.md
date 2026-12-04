@@ -1,6 +1,6 @@
 # Plan 134: One Rule for Cost, Unknown Values, Periods and Time Zone, in the CLI and the Web
 
-> **Executor instructions**: This plan is six packets (A–F). Each packet can be
+> **Executor instructions**: This plan is seven packets (A–G). Each packet can be
 > executed and reviewed alone, in the chain order given in "Packet status".
 > Follow each packet's steps in order and run every verification command;
 > confirm the expected result before moving on. If a STOP condition occurs,
@@ -9,7 +9,9 @@
 > otherwise report and let the orchestrator update `plans/README.md`.
 >
 > **Drift check (run first)**:
-> `git diff --stat bd020477..HEAD -- packages/report-core/src/analytics.ts packages/report-core/src/report-data.ts packages/report-core/src/session-query.ts packages/report-core/src/focused-report-query.ts packages/report-core/src/provider-status.ts packages/report-core/src/harness-metadata.ts packages/report-core/src/provenance.ts packages/report-data/src/project-projection.ts packages/usage-store/src/session-query-sqlite.ts packages/usage-store/src/focused-report-query-sqlite.ts apps/cli/src apps/web/src/lib/features/report/overview apps/web/src/lib/features/report/range/activity-explorer.svelte apps/web/src/lib/features/report/composition apps/web/src/lib/features/report/provider-status-model.ts apps/web/src/lib/features/shell/provider-quota-rail.ts apps/web/src/lib/features/sessions apps/web/src/lib/features/work apps/web/src/lib/features/sync/manual-transfer-model.ts apps/web/src/lib/features/delegation/delegation-model.ts apps/web/src/lib/foundation/presentation/format.ts apps/web/src/lib/foundation/session/session-analysis-model.ts apps/web/src/server/session-detail.server.ts README.md docs/adr/0045-desktop-quota-feed-through-the-cli.md`
+> `git diff --stat bd020477..HEAD -- packages/report-core/src/analytics.ts packages/report-core/src/report-data.ts packages/report-core/src/session-query.ts packages/report-core/src/focused-report-query.ts packages/report-core/src/provider-status.ts packages/report-core/src/harness-metadata.ts packages/report-core/src/provenance.ts packages/report-data/src/project-projection.ts packages/usage-store/src/session-query-sqlite.ts packages/usage-store/src/focused-report-query-sqlite.ts apps/cli/src apps/web/src/lib/features/report/overview apps/web/src/lib/features/report/range/activity-explorer.svelte apps/web/src/lib/features/report/composition apps/web/src/lib/features/report/provider-status-model.ts apps/web/src/lib/features/shell/provider-quota-rail.ts apps/web/src/lib/features/sessions apps/web/src/lib/features/work apps/web/src/lib/features/sync/manual-transfer-model.ts apps/web/src/lib/features/delegation/delegation-model.ts apps/web/src/lib/foundation/presentation/format.ts apps/web/src/lib/foundation/session/session-analysis-model.ts apps/web/src/server/session-detail.server.ts docs/adr/0045-desktop-quota-feed-through-the-cli.md`
+> and, for the guide that #114 created (refreshed at `e938dc29`):
+> `git diff --stat e938dc29..HEAD -- docs/reports.md`
 > If a file a packet touches changed, re-locate every cited symbol by name and
 > compare the "Current state" excerpts with the live code. A cited symbol that
 > no longer exists, or an excerpt whose logic changed, is a STOP for that
@@ -24,6 +26,7 @@
 - **Depends on**: none. Packet D's exit-code step waits for operator decision 1.
 - **Category**: bug
 - **Planned at**: commit `bd020477`, 2026-12-03
+- **Refreshed**: 2026-12-04 against `e938dc29` for the parts touched by #112, #114 and #115
 - **Origin**: two-pass audit of 2026-12-03 (read-only, main at bd020477)
 
 ## Why this matters
@@ -617,10 +620,10 @@ unknown campaign `$Actual`/`$Sub` (find them with
   prints them with `writeWarningsStderr` (`app.ts:539-542`). Source statuses:
   `'failed' | 'paused' | 'skipped' | 'success' | 'timed-out' | 'unavailable' | 'warning'`
   (`usage-read-model.ts:51`).
-- The exit-code contract is documented: `README.md:66` ("If one refresh fails
+- The exit-code contract is documented: `docs/reports.md:128` ("If one refresh fails
   and a durable observation exists, the command renders the available
   observations … the command fails only when every provider quota source is
-  paused") and `README.md:112` ("`quota --json` exits 1 when every provider
+  paused") and `docs/reports.md:178` ("`quota --json` exits 1 when every provider
   source is paused and 0 for a degraded refresh"); ADR 0045 says refresh
   commands "keep their exit-code contract". A refresh timer outside this
   repository runs `quota --json` every 12 minutes.
@@ -636,7 +639,7 @@ unknown campaign `$Actual`/`$Sub` (find them with
 `apps/web/src/lib/features/shell/provider-quota-rail.test.ts`,
 `apps/web/src/lib/features/report/provider-status-model.ts`,
 `apps/web/src/lib/features/report/provider-status-model.test.ts`; for
-decision 1 option B only: `README.md` lines 66 and 112 and a dated amendment
+decision 1 option B only: `docs/reports.md` lines 128 and 178 and a dated amendment
 note in `docs/adr/0045-desktop-quota-feed-through-the-cli.md` plus its row in
 `docs/adr/README.md`.
 
@@ -696,7 +699,7 @@ note in `docs/adr/0045-desktop-quota-feed-through-the-cli.md` plus its row in
    `warning` with a reading recovered from session logs 60 s earlier (current)
    and keeps exit 0. The stored readings and the JSON have already been
    printed. Document it at
-   `README.md:66` and `:112`, and add a dated amendment note to ADR 0045
+   `docs/reports.md:128` and `:178`, and add a dated amendment note to ADR 0045
    ("refresh exits 1 when no provider refreshed") with its row status in
    `docs/adr/README.md`. Test through `app` with the existing CLI test
    runtime (see `apps/cli/src/test-support/`), asserting stdout, stderr and
@@ -1004,7 +1007,7 @@ per-day labels.
 
 1. **Exit code of `ai-usage quota` when no provider refreshed (NUM-11).**
    The refresh timer outside this repository runs `quota --json` every 12
-   minutes; the current contract (README:66, :112, ADR 0045) is exit 0 for a
+   minutes; the current contract (`docs/reports.md:128`, `:178`, ADR 0045) is exit 0 for a
    degraded refresh.
    - **A** — stderr warnings only, exit codes unchanged. Packet D step 4 stops
      after `writeWarningsStderr`; no doc change. The timer's journal shows the
@@ -1015,7 +1018,7 @@ per-day labels.
      recovered a current reading stays 0; paused/unavailable-only runs keep
      today's behaviour.
      Stored readings and JSON are still printed. Packet D step 4 implements the
-     exit and amends README and ADR 0045. The timer unit goes "failed" when
+     exit and amends `docs/reports.md` and ADR 0045. The timer unit goes "failed" when
      every provider refresh fails, which is the signal the audit found missing.
      Because the timer configuration lives outside this repository, confirm
      the timer tolerates a non-zero exit (or wants one) before merging.

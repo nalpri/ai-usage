@@ -282,6 +282,23 @@ plan text, or rejected with evidence recorded in the plan. Findings that
 did not hold are listed in each plan under "Findings re-checked and dropped" and
 summarised at the end of this section so that they are not audited again.
 
+The audit read a local `main` at `bd020477`. The remote `main` was three commits
+ahead: `fb935d46` (#112, real project, organisation and issue-key names replaced
+with placeholders in fixtures, comments and examples), `b5056397` (#114, the
+root README cut to a quick start, its detail moved to `docs/development.md`,
+`docs/reports.md`, `docs/work.md` and `docs/multi-machine.md`) and `e938dc29`
+(#115, ADR link repairs). They change documents, fixtures and comments only, and
+#112 moves no line. On 2026-12-04 the six plans that cited the moved or repaired
+text were refreshed against `e938dc29` and carry a "Refreshed" line: 134, 135,
+136, 140, 141 and 151. Three pieces of work were already done by those commits:
+the ADR 0076 dead link and the snapshot count in the README (141 steps B4 and
+C2, now checks only), and the organisation and repository names in fixtures
+(136 packet G, which keeps the operator's first name in six test files and one
+document). The other plans keep `bd020477` as their drift-check base. Their
+check lists the files those commits touched; the cited lines and excerpts still
+hold, because every line #112 changed held one of the replaced names and none of
+plans 129-155 quotes them.
+
 ### Execution waves
 
 | Wave | Plans | Order inside the wave |

@@ -9,7 +9,9 @@
 > you and told you they maintain the index.
 >
 > **Drift check (run first)**:
-> `git diff --stat bd020477..HEAD -- packages/report-data/src/work-context-read.ts packages/report-data/src/work-context-read.test.ts packages/usage-store/src/work-thread-reads.ts packages/usage-store/src/work-thread-rows.ts packages/usage-store/src/work-thread-branches.ts packages/usage-store/src/work-thread-schema.ts packages/usage-store/src/reader.ts packages/mcp-adapter/src/index.ts apps/mcp/src/main.ts apps/cli/src/work-context.ts apps/cli/src/app.ts apps/cli/src/cli.ts packages/usage-store/src/work-thread-session-evidence.ts docs/adr/0058-harness-sessions-read-work-context-through-one-bounded-projection.md docs/mcp.md README.md CONTEXT.md`
+> `git diff --stat bd020477..HEAD -- packages/report-data/src/work-context-read.ts packages/report-data/src/work-context-read.test.ts packages/usage-store/src/work-thread-reads.ts packages/usage-store/src/work-thread-rows.ts packages/usage-store/src/work-thread-branches.ts packages/usage-store/src/work-thread-schema.ts packages/usage-store/src/reader.ts packages/mcp-adapter/src/index.ts apps/mcp/src/main.ts apps/cli/src/work-context.ts apps/cli/src/app.ts apps/cli/src/cli.ts packages/usage-store/src/work-thread-session-evidence.ts docs/adr/0058-harness-sessions-read-work-context-through-one-bounded-projection.md CONTEXT.md`
+> and, for the two guides #114 changed or created (refreshed at `e938dc29`):
+> `git diff --stat e938dc29..HEAD -- docs/mcp.md docs/work.md`
 > If any in-scope file changed since this plan was written, compare the
 > "Current state" excerpts against the live code before proceeding; on a
 > mismatch, treat it as a STOP condition. Plans 137 (Work read on one
@@ -25,6 +27,7 @@
 - **Depends on**: none. Coordinates with 137, 141, 149 (see "Maintenance notes").
 - **Category**: direction (design and first slice)
 - **Planned at**: commit `bd020477`, 2026-12-03
+- **Refreshed**: 2026-12-04 against `e938dc29` for the parts touched by #112, #114 and #115
 - **Origin**: two-pass audit of 2026-12-03 (read-only, main at bd020477)
 
 ## Why this matters
@@ -371,7 +374,7 @@ code changes, so no e2e run is required.
 - `apps/mcp/src/main.test.ts` (end-to-end over a seeded store)
 - `packages/mcp-adapter/src/index.ts` (tool description only; plus the input field if OD-3 (B)), `packages/mcp-adapter/src/index.test.ts` if it asserts the description
 - `apps/cli/src/cli.ts`, `apps/cli/src/cli.test.ts` and `apps/cli/src/app.ts` only if OD-3 (B) (the `--branch` flag: parsed in `cli.ts`, passed through in `app.ts`)
-- Docs: `docs/adr/<next>-*.md` (create), `docs/adr/0058-*.md` (amendment note), `docs/adr/README.md` (row), `docs/mcp.md` (row at `:21`), `README.md` (section 10, `:455-480`), `CONTEXT.md` (one sentence under **Branch evidence**)
+- Docs: `docs/adr/<next>-*.md` (create), `docs/adr/0058-*.md` (amendment note), `docs/adr/README.md` (row), `docs/mcp.md` (row at `:21`), `docs/work.md` (section "Give a harness session the Work context of its checkout", `:223-260`), `CONTEXT.md` (one sentence under **Branch evidence**)
 
 **Out of scope** (do NOT touch):
 - Any write path: `work-thread-commands.ts`, `work-thread-branches.ts`
@@ -694,13 +697,14 @@ See "Test plan". Write them alongside steps 3–6 (test-first is fine).
    threads (plan 151)" pointing at the new ADR and stating `schemaVersion` 2.
 3. `docs/adr/README.md`: add the row; amend the 0058 row's status cell
    ("amended by NNNN").
-4. `docs/mcp.md:21` and `README.md` section 10 (`:455-480`): mention the
+4. `docs/mcp.md:21` and `docs/work.md` section "Give a harness session the
+   Work context of its checkout" (`:223-260`): mention the
    `threads` section, version 2, and (B) the branch input.
 5. `CONTEXT.md` **Branch evidence**: one sentence — the Work context lists
    Work threads holding branches recorded in a checkout as candidates, never
    as a link (ADR NNNN).
 
-**Verify**: `rg -n "schemaVersion. 1" README.md docs/mcp.md` returns nothing
+**Verify**: `rg -n "schemaVersion. 1" docs/work.md docs/mcp.md` returns nothing
 for the Work context; every relative link in the new ADR resolves
 (`rg -o "\]\(([^)]+)\)" docs/adr/<new>.md` and check each path exists);
 `bun run check` exits 0.
@@ -784,6 +788,7 @@ returns the candidate thread; OD-3 (B): a mismatched `branches` length answers
 ## Done criteria
 
 - [ ] Step 2 answers recorded; if OD-1 (C), the plan row is `REJECTED` and nothing else changed.
+- [ ] OD-1 (B) only: the criteria below that name `work.context`, `WORK_CONTEXT_SCHEMA_VERSION` or `schemaVersion` 2 do not apply as written, because `work.context` stays at version 1; restate them for the `work.threads` tool in the execution note before step 4 and have the operator confirm them.
 - [ ] `cd packages/usage-store && bun test src/work-thread-store.test.ts` passes (plus the new file if created)
 - [ ] `cd packages/report-data && bun test src/work-context-read.test.ts` passes
 - [ ] `cd apps/cli && bun test src/work-context.test.ts` passes

@@ -11,13 +11,18 @@
 > to the reviewer who dispatched you.
 >
 > **Drift check (run first)**:
-> `git diff --stat bd020477..HEAD -- plans/README.md docs/adr/README.md docs/adr/0006-one-browser-regression-stack.md docs/adr/0063-durable-work-threads-and-personal-follow-up.md docs/adr/0073-ultracite-8-rule-policy.md docs/adr/0076-browser-boundary-orpc-contract-and-tanstack-query.md docs/architecture.md docs/future-work.md README.md docs/public-package-interfaces.md AGENTS.md packages/usage-engine-runtime/src/source-adapters.ts packages/local-collectors/src/codex-history.ts biome.json packages/report-core/src/source-control.ts apps/web/e2e apps/cli/src apps/mcp/src packages/mcp-adapter/src apps/web/src/lib/server/rpc`
+> `git diff --stat bd020477..HEAD -- plans/README.md docs/adr/README.md docs/adr/0006-one-browser-regression-stack.md docs/adr/0063-durable-work-threads-and-personal-follow-up.md docs/adr/0073-ultracite-8-rule-policy.md docs/architecture.md docs/future-work.md docs/public-package-interfaces.md AGENTS.md packages/usage-engine-runtime/src/source-adapters.ts packages/local-collectors/src/codex-history.ts biome.json packages/report-core/src/source-control.ts apps/web/e2e apps/cli/src apps/mcp/src packages/mcp-adapter/src apps/web/src/lib/server/rpc`
+> At `e938dc29` this lists `plans/README.md` and
+> `apps/web/e2e/work-e2e-fixture.spec.ts`; the spec differs only by #112's
+> in-place placeholder replacements and no packet relies on it.
 > `plans/README.md` is expected to differ from `bd020477` by exactly three
 > additions: one intro paragraph before "## Execution order & status", the 27
 > rows of plans 129–155 after the row of plan 128, and the section
 > "## 2026-12-03 two-pass audit (plans 129-155)" before the 2026-08-26
-> section (`git diff bd020477 -- plans/README.md | rg "^-[^-]"` → no output,
-> i.e. nothing removed). Those additions shift every later line, so Packet A
+> section, plus one in-place line replacement by #112 under "## Findings
+> considered and rejected" (the bullet starting "- Copy Meridian's HTTP/cache
+> event model"). `git diff bd020477 -- plans/README.md | rg "^-" | rg -v "^--- a/"` → that
+> one removed line only. Those additions shift every later line, so Packet A
 > locates rows by the plan number at the start of the row and prose by the
 > quoted phrase, never by line number. Any other change: compare the "Current state" excerpts of the packet
 > it touches with the live file; on a mismatch, treat it as a STOP condition.
@@ -26,10 +31,11 @@
 
 - **Priority**: P3
 - **Effort**: S
-- **Risk**: LOW (documentation only; one test reads `README.md`, see Packet C)
+- **Risk**: LOW (documentation only; no test reads a file this plan edits, see Packet C)
 - **Depends on**: none
 - **Category**: docs
 - **Planned at**: commit `bd020477`, 2026-12-03
+- **Refreshed**: 2026-12-04 against `e938dc29` for the parts touched by #112, #114 and #115
 - **Origin**: two-pass audit of 2026-12-03 (read-only, main at bd020477)
 
 ## Why this matters
@@ -38,9 +44,10 @@
 source, and agents resuming work read it first. At `bd020477` it reports as
 unmerged, "not pushed" or TODO at least 30 plans that are merged, delivered or
 deliberately removed, so an agent can hunt for branches that no longer matter or
-redo closed work. Four ADRs and five docs also contradict or blur the code (a clause no
-caller honours, an undocumented lint ratchet, a dead evidence link, wrong
-counts, a retired rule restated). After this plan, every status row matches
+redo closed work. Three ADRs and four docs also contradict or blur the code (a clause no
+caller honours, an undocumented lint ratchet, wrong counts, a retired rule
+restated); the dead ADR 0076 evidence link and the README snapshot count the
+audit also found were fixed upstream by #115 and #114. After this plan, every status row matches
 `git log` and the code, and every corrected document states what the code does.
 
 ## Findings covered
@@ -52,8 +59,8 @@ counts, a retired rule restated). After this plan, every status row matches
 | TOOL-03 (ADR index note) | `docs/adr/README.md:23-27` says ADRs 0049–0059 "land with PR #67"; #67 landed on 2026-10-25 | Packet B, step B1 | re-read. Confirmed (`4088634a`) |
 | TOOL-08 / ADR 0063 | ADR 0063 says "the web and the CLI read it"; no CLI command or MCP tool reads Work threads; it also still names the replication outbox ADR 0084 removed | Packet B, step B2 | re-read. Confirmed: a case-insensitive search for `work_thread` or `workThread` in `apps/cli`, `apps/mcp` and `packages/mcp-adapter` finds nothing; `work.context` reads `packages/report-data/src/work-context-read.ts`, which never touches `work_thread*` |
 | TOOL-08 / ADR 0073 | ADR 0073 claims to hold the reasons for `biome.json` rules but omits plan 127's complexity cap and file-length limit, two off rules, and still reports suppressions in a deleted file | Packet B, step B3 | re-read. Confirmed: `biome.json:48-51` (`noExcessiveLinesPerFile`), cap 20 from `node_modules/ultracite/config/biome/core/biome.jsonc:165`, `noBarrelFile` (`biome.json:41`) and `noNonNullAssertion` (`biome.json:45`) never mentioned; `docs/adr/0073-ultracite-8-rule-policy.md:204-207` cites `memory-workspace.ts`, deleted by #80 |
-| TOOL-08 / ADR 0076 | ADR 0076 links a file deleted in #80 | Packet B, step B4 | re-read. Confirmed: line 201 is the only broken relative link in `docs/`, `README.md`, `AGENTS.md`, `CONTEXT.md` (link scan in "Commands") |
-| TOOL-08 (same audit report) / ADR 0006 | ADR 0006 and `README.md:705` say four screenshots; the ordinary suite holds eight Linux baselines | Packet B step B5, Packet C step C2 | re-read. Confirmed: 4 in `apps/web/e2e/visual-regression.spec.ts-snapshots/`, 4 in `apps/web/e2e/compact-review.spec.ts-snapshots/` (`*-linux.png`) |
+| TOOL-08 / ADR 0076 | ADR 0076 links a file deleted in #80 | Done upstream by #115 (step B4 is a check only) | Confirmed at `bd020477` (line 201 was the only broken relative link). Fixed by #115, verified at `e938dc29`: `docs/adr/0076-browser-boundary-orpc-contract-and-tanstack-query.md:201` is now plain text and the link scan in "Commands" prints nothing |
+| TOOL-08 (same audit report) / ADR 0006 | ADR 0006 and `README.md:705` say four screenshots; the ordinary suite holds eight Linux baselines | Packet B step B5; README half done upstream by #114 (step C2 is a check only) | re-read. Confirmed: 4 in `apps/web/e2e/visual-regression.spec.ts-snapshots/`, 4 in `apps/web/e2e/compact-review.spec.ts-snapshots/` (`*-linux.png`). #114 moved the README sentence to `docs/development.md:152-153` and dropped the count ("and focused visual snapshots"), verified at `e938dc29` |
 | TOOL-08 (same audit report) | `docs/future-work.md:31-33` restates the promotion rule ADR 0021 retired | Packet C, step C3 | re-read. Confirmed against `docs/adr/0021-design-system-promotion-policy.md:3-14` |
 | K42 (first half) | `docs/architecture.md:739` says "exact eight-source catalogue"; the catalogue has 13 ids | Packet C, step C1 | re-read. Confirmed: `packages/report-core/src/source-control.ts:7-24` lists 13 ids; `parseSourceControlSnapshot` requires each exactly once (`:759-762`) |
 | Plan 145 writer (no audit label) | `docs/public-package-interfaces.md:250` says "the seven engine-owned durable source adapters"; the registry builds one scheduled source per catalogue id | Packet C, step C4 | re-read. Confirmed: not covered by C1 before this addition; `createScheduledSourceRegistry` (`packages/usage-engine-runtime/src/source-adapters.ts:2360`) returns a map keyed by `CollectionSourceId`, and the catalogue has 13 ids |
@@ -69,8 +76,7 @@ orchestrator).
 `docs/adr/README.md`, `docs/adr/0006-one-browser-regression-stack.md`,
 `docs/adr/0063-durable-work-threads-and-personal-follow-up.md`,
 `docs/adr/0073-ultracite-8-rule-policy.md`,
-`docs/adr/0076-browser-boundary-orpc-contract-and-tanstack-query.md`,
-`docs/architecture.md`, `README.md`, `docs/future-work.md`,
+`docs/architecture.md`, `docs/future-work.md`,
 `docs/public-package-interfaces.md`, `AGENTS.md` (lines 6–8 only;
 `.claude/CLAUDE.md` is a symlink to it, never edit the link).
 
@@ -81,7 +87,9 @@ conflict appears anyway, keep both edits.
 
 **Out of scope**: every plan file body (append-only history); the rows of
 plans 129–155; the rest of `AGENTS.md` (it already states the lint ratchet
-correctly); any
+correctly); the root `README.md`, `docs/development.md` and
+`docs/adr/0076-browser-boundary-orpc-contract-and-tanstack-query.md` (their
+findings were fixed upstream by #114 and #115); any
 source, test or configuration file, including `biome.json`; the
 `connections.ts` comment (plan 133); CLI help text (plan 134).
 
@@ -90,8 +98,8 @@ source, test or configuration file, including `biome.json`; the
 | Packet | What | Files | Status |
 | --- | --- | --- | --- |
 | A | Correct the plans index | `plans/README.md` | TODO |
-| B | Amend ADRs 0006, 0063, 0073; fix the 0076 link; fix the ADR index note | `docs/adr/README.md`, `docs/adr/0006-…`, `0063-…`, `0073-…`, `0076-…` | TODO |
-| C | Correct five docs | `docs/architecture.md`, `README.md`, `docs/future-work.md`, `docs/public-package-interfaces.md`, `AGENTS.md` | TODO |
+| B | Amend ADRs 0006, 0063, 0073; fix the ADR index note (the 0076 link was fixed by #115) | `docs/adr/README.md`, `docs/adr/0006-…`, `0063-…`, `0073-…` | TODO |
+| C | Correct four docs (the README snapshot count was fixed by #114) | `docs/architecture.md`, `docs/future-work.md`, `docs/public-package-interfaces.md`, `AGENTS.md` | TODO |
 
 The packets share no file and may run in parallel or in any order. One
 executor can do all three in one branch with one commit per packet.
@@ -119,15 +127,15 @@ executor can do all three in one branch with one commit per packet.
    amendment note in the record (style of
    `docs/adr/0009-sole-writer-usage-engine-and-direct-sqlite-readers.md:16-19`
    for a short note, of `docs/adr/0073-ultracite-8-rule-policy.md:158` for a
-   section); the original clause text is not rewritten. A dead **Evidence**
-   link is not a decision clause: it is replaced in place. Each amended record's
+   section); the original clause text is not rewritten. Each amended record's
    row in `docs/adr/README.md` gets the amendment in its Status cell. No new
    ADR: nothing here is a new decision (`docs/adr/README.md:28-35` defines
    "amended").
 6. **No drifting counts in prose.** Write "the complete source catalogue
-   (`collectionSourceIds`)" rather than "13 sources", and "a small, reviewed
-   set of visual snapshots" in `README.md`. The ADR 0006 amendment may state
-   the count because it is dated.
+   (`collectionSourceIds`)" rather than "13 sources". The test-suite sentence
+   that said "four focused visual snapshots" already carries no count since
+   #114 moved it to `docs/development.md:152-153`. The ADR 0006 amendment may
+   state the count because it is dated.
 7. **Reasons are not invented.** ADR 0073's amendment states the verifiable
    reason for `noBarrelFile` and says plainly that `noNonNullAssertion` has
    been off since the Ultracite adoption with no recorded reason. Turning it on
@@ -155,9 +163,8 @@ executor can do all three in one branch with one commit per packet.
 | --- | --- | --- |
 | Is a commit on `main`? | `git merge-base --is-ancestor <sha> HEAD && echo on-main` | `on-main` |
 | Show a merge | `git log -1 --format='%h %ad %s' --date=short <sha>` | the subject with the PR number |
-| Broken relative links | the link scan below | no output (at `bd020477` it prints only the ADR 0076 line 201 link) |
-| Stale phrases in the status table | the stale-phrase scan below | no output |
-| README-reading test | `cd apps/web && bun test src/lib/features/sources/first-run.test.ts` | all pass |
+| Broken relative links | the link scan below | no output (at `bd020477` it printed only the ADR 0076 line 201 link; #115 fixed it and at `e938dc29` it prints nothing) |
+| Stale phrases in the status table | the stale-phrase scan below | no output (11 lines before Packet A, at `bd020477` and at `e938dc29`) |
 | Whitespace | `git diff --check` | no output |
 | Scope | `git status --short` | only the files of the packets you executed |
 
@@ -193,8 +200,8 @@ docs-only commits; if the agent shell lacks `node`, put a `node` symlink to
 - Branch: `docs/realign-docs-adrs-and-plans-index`.
 - One commit per packet, conventional style as in `git log`:
   - A: `docs(plans): correct the status rows of merged, delivered and retired plans`
-  - B: `docs(adr): amend 0006, 0063 and 0073 and repair the 0076 evidence link`
-  - C: `docs: correct the source catalogue, snapshot count and retired design-system rule`
+  - B: `docs(adr): amend 0006, 0063 and 0073 and correct the index note`
+  - C: `docs: correct the source catalogue and retired design-system rule`
 - Stage explicit paths only (`git add plans/README.md`), never `git add -A`:
   other sessions may write to the same worktree.
 - Do not commit unless the operator asked; never push or open a PR; no AI or
@@ -258,7 +265,7 @@ Delivered-plan evidence in the code at `bd020477` (re-run in Step A1):
 | 078 | `rg -n "export const createSessionsExport" apps/web/src/lib/features/report/dashboard-breakdown-export.ts` | 1 hit (it serializes with `sessionCampaignCsv`, not the `serializedRowsToCSV` the plan's criteria named) |
 | 079 | `rg -n "'cursor'" apps/web/src/server/manual-merge-upload.server.ts; ls apps/web/src/server/machine-label.server.ts` | hits, file exists |
 | 080 | `rg -n "providerValueCompact" apps/web/src/lib/features/shell/provider-quota-rail.svelte; rg -n "1080x1920" apps/web/e2e/dashboard-presentation.spec.ts` | hits in both |
-| 081 | `rg -n "export const renderQuotaHistory" apps/cli/src/quota.ts; rg -n "quota --history" apps/cli/src/cli.ts` | 1 hit each |
+| 081 | `rg -n "export const renderQuotaHistory" apps/cli/src/quota.ts; rg -n "quota --history" apps/cli/src/cli.ts` | 1 hit in `quota.ts`; 3 hits in `cli.ts` (`:205`, `:335`, `:340`) |
 | 082 | `rg -n "memberSummaries" packages/report-core/src/focused-report-query.ts; rg -n "data-timeline-other-members" apps/web/src/lib/features/report/overview/activity-timeline.svelte` | hits in both |
 | 111–113 | `ls apps/web/src/lib/features/skills/worktable/skill-drawer.svelte packages/local-machine/src/skill-observation-extractors.test.ts` | both exist |
 | 115 retired | `ls docs/session-distillation.md; rg -li distillation packages` | file absent; no package hit |
@@ -420,11 +427,12 @@ Do not edit the rest of the section.
   ratchet. `noBarrelFile` and `noNonNullAssertion` have been off since before
   ADR 0073 (`git log -S noBarrelFile -- biome.json` → `fec73ab4`,
   `git log -S noNonNullAssertion -- biome.json` → `b5918002`).
-- `docs/adr/0076-browser-boundary-orpc-contract-and-tanstack-query.md:201`:
-  `- [Subrequest normalization](../../apps/web/src/lib/server/rpc/subrequest-normalization.server.ts)` (target absent on `main`).
-  The file was deleted by #80; the record's own amendment says so (`:165-170`)
-  and names its replacement, `createInProcessWebRpcClient`, defined in
-  `apps/web/src/lib/server/rpc/in-process-client.server.ts`.
+- `docs/adr/0076-browser-boundary-orpc-contract-and-tanstack-query.md:201`: at
+  `bd020477` a link to the deleted
+  `apps/web/src/lib/server/rpc/subrequest-normalization.server.ts`. #115
+  (`e938dc29`) replaced it in place with plain text ("Subrequest
+  normalization: `…/subrequest-normalization.server.ts`, removed by this ADR
+  (git history keeps it)"). Nothing is left to edit in this file.
 - `docs/adr/0006-one-browser-regression-stack.md:12`: "… and four high-value
   screenshots cover stable application states." Its existing amendment is at
   `:18`. The ordinary suite (`apps/web/playwright.config.ts:20-32` ignores
@@ -525,15 +533,15 @@ repository-wide" is unchanged: `git diff -U0 docs/adr/0073-ultracite-8-rule-poli
 `awk '/^### Rules turned off repository-wide/{f=1;next} /^### /{f=0} f' docs/adr/0073-ultracite-8-rule-policy.md | diff - <(git show bd020477:docs/adr/0073-ultracite-8-rule-policy.md | awk '/^### Rules turned off repository-wide/{f=1;next} /^### /{f=0} f')`
 → no output.
 
-#### Step B4: Repair the ADR 0076 evidence link
+#### Step B4: Confirm the ADR 0076 evidence link (done upstream)
 
-Replace the **Evidence** bullet that starts `- [Subrequest normalization]`
-(line 201 at `bd020477`; no earlier step edits this file) with:
-`- [In-process RPC client](../../apps/web/src/lib/server/rpc/in-process-client.server.ts), which replaced the deleted subrequest normalization (amendment above)`.
-Leave the mentions of `subrequest-normalization.server.ts` at `:43`, `:144`
-and `:170`: they record history.
+Done by #115 and verified at `e938dc29`: line 201 is plain text, no longer a
+link. Do not edit
+`docs/adr/0076-browser-boundary-orpc-contract-and-tanstack-query.md`.
 
-**Verify**: the "Broken relative links" command → no output.
+**Verify**: the "Broken relative links" command → no output;
+`git diff --stat -- docs/adr/0076-browser-boundary-orpc-contract-and-tanstack-query.md`
+→ no output.
 
 #### Step B5: Amend ADR 0006
 
@@ -562,14 +570,13 @@ becomes: "Accepted, amended 2026-10-24 (design-system fixture exception) and
 
 - [ ] Steps B1–B5 verifications pass.
 - [ ] `git diff --stat -- docs/adr` lists exactly `README.md`, `0006-…`,
-      `0063-…`, `0073-…`, `0076-…`.
+      `0063-…`, `0073-…`.
 - [ ] No original clause text removed: `git diff docs/adr | rg "^-" | rg -v "^---"`
-      shows only the replaced sentence of B1, the three Status cells and the
-      0076 `[Subrequest normalization]` evidence bullet.
+      shows only the replaced sentence of B1 and the three Status cells.
 
 ---
 
-## Packet C — Correct five docs
+## Packet C — Correct four docs
 
 ### Current state
 
@@ -580,8 +587,11 @@ becomes: "Accepted, amended 2026-10-24 (design-system fixture exception) and
   The catalogue `collectionSourceIds` (`packages/report-core/src/source-control.ts:7-24`)
   has 13 ids; `parseSourceControlSnapshot` accepts a snapshot only when it
   carries every id exactly once (`:759-762`).
-- `README.md:704-705`: "The ordinary suite includes request-policy coverage,
-  axe accessibility checks, and four focused visual snapshots."
+- The test-suite sentence that was at `README.md:704-705` at `bd020477`
+  ("… and four focused visual snapshots.") was moved by #114 to
+  `docs/development.md:152-153`, which reads "The ordinary suite includes
+  request-policy coverage, axe accessibility checks, and focused visual
+  snapshots." The count is gone; nothing is left to edit.
 - `docs/future-work.md:31-33`, under `## Design System`: three bullets ("Audit
   `@ai-usage/design-system/report` after another app exists…", "Promote
   genuinely reusable primitives … only when there is a concrete second
@@ -592,8 +602,10 @@ becomes: "Accepted, amended 2026-10-24 (design-system fixture exception) and
   exports only the Panda preset; one application consumer; "needs no record of
   its own").
 - `apps/web/src/lib/features/sources/first-run.test.ts:49` reads the root
-  `README.md` and checks its "Supported session sources" table. Packet C does
-  not touch that table, but runs the test.
+  `README.md` and checks its "Supported session sources" table (still in the
+  root README at `README.md:7` after #114). This plan no longer edits
+  `README.md`, and no test reads a file it edits, so the test is not one of its
+  checks.
 - `docs/public-package-interfaces.md:250`: "- `./source-adapters`: the seven
   engine-owned durable source adapters." The entry exports
   `createScheduledSourceRegistry`
@@ -619,16 +631,14 @@ Re-wrap the bullet to the file's line width; keep the rest of the sentence.
 **Verify**: `rg -n "eight-source" docs/architecture.md` → no hit;
 `rg -n "collectionSourceIds" docs/architecture.md` → at least 1 hit.
 
-#### Step C2: Fix the README snapshot count
+#### Step C2: Confirm the snapshot sentence carries no count (done upstream)
 
-Replace "and four focused visual snapshots." with "and a small, reviewed set of
-visual snapshots (ADR 0006)." Re-wrap the paragraph if needed.
+Done by #114 and verified at `e938dc29`: the sentence now lives at
+`docs/development.md:152-153` and says "focused visual snapshots" with no
+count. Edit neither `README.md` nor `docs/development.md`.
 
-**Verify**: `rg -n "four focused visual" README.md` → no hit;
-`cd apps/web && bun test src/lib/features/sources/first-run.test.ts` → all
-pass. If it fails resolving a `.svelte-kit` or `styled-system` module, run
-`bun run --cwd apps/web dev:prepare` once and rerun; a failure about the README
-table is a STOP.
+**Verify**: `rg -n "four focused visual" README.md docs/development.md` → no
+hit; `rg -n "and focused visual snapshots" docs/development.md` → 1 hit.
 
 #### Step C3: Delete the retired rule from future-work
 
@@ -669,7 +679,7 @@ earlier); `test -L .claude/CLAUDE.md && echo link` → `link`.
 
 - [ ] Steps C1–C5 verifications pass.
 - [ ] `git diff --stat` for this packet lists exactly `docs/architecture.md`,
-      `README.md`, `docs/future-work.md`, `docs/public-package-interfaces.md`,
+      `docs/future-work.md`, `docs/public-package-interfaces.md`,
       `AGENTS.md`.
 
 ---
@@ -678,9 +688,8 @@ earlier); `test -L .claude/CLAUDE.md && echo link` → `link`.
 
 No behaviour changes, so no test is added (repository rule: documentation-only
 changes need reference and diff checks). The checks are: the evidence commands
-of Step A1, the link scan, the stale-phrase scan, the per-step `rg` checks,
-`git diff --check`, and the one test that reads an edited file
-(`first-run.test.ts`).
+of Step A1, the link scan, the stale-phrase scan, the per-step `rg` checks
+and `git diff --check`. No test reads a file this plan edits.
 
 ## Done criteria (whole plan)
 
@@ -688,8 +697,8 @@ of Step A1, the link scan, the stale-phrase scan, the per-step `rg` checks,
 - [ ] The "Broken relative links" command prints nothing.
 - [ ] The "Stale phrases in the status table" command prints nothing.
 - [ ] `git diff --check` prints nothing.
-- [ ] `git status --short` lists only the eleven in-scope files.
-- [ ] `rg -n "/home/" plans/README.md docs/adr/README.md docs/adr/0006-one-browser-regression-stack.md docs/adr/0063-durable-work-threads-and-personal-follow-up.md docs/adr/0073-ultracite-8-rule-policy.md docs/adr/0076-browser-boundary-orpc-contract-and-tanstack-query.md docs/architecture.md README.md docs/future-work.md docs/public-package-interfaces.md AGENTS.md`
+- [ ] `git status --short` lists only the nine in-scope files.
+- [ ] `rg -n "/home/" plans/README.md docs/adr/README.md docs/adr/0006-one-browser-regression-stack.md docs/adr/0063-durable-work-threads-and-personal-follow-up.md docs/adr/0073-ultracite-8-rule-policy.md docs/architecture.md docs/future-work.md docs/public-package-interfaces.md AGENTS.md`
       → no hit introduced by this change.
 
 ## STOP conditions
@@ -707,7 +716,6 @@ Stop and report if:
   `packages/mcp-adapter`: the ADR 0063 amendment would be false; report it.
 - `biome.json` no longer matches the facts in Packet B (a limit changed, a rule
   turned on or off): rewrite nothing from this plan's text; report.
-- `first-run.test.ts` fails on the README table.
 - Any step seems to require a source, test or configuration change.
 
 ## Maintenance notes
@@ -716,7 +724,8 @@ Stop and report if:
   merges a plan's PR (or the next index edit after it) records the merge commit
   in the row.
 - When a recorded count in an ADR changes (screenshots, suppressions), add a
-  dated amendment; keep counts out of `README.md` and `docs/architecture.md`.
+  dated amendment; keep counts out of `README.md`, `docs/development.md` and
+  `docs/architecture.md`.
 - Deferred: whether to turn on `style/noNonNullAssertion` (a code change with
   its own diagnostics count, then an ADR 0073 amendment); a line-by-line audit
   of `docs/architecture.md` and the other docs the audit did not cover

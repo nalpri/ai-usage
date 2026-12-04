@@ -20,6 +20,7 @@
 - **Depends on**: none. Interacts with plan 147 (the bundle guard that packet B adds to `verify`) and plan 142 (hermetic tests); see "Maintenance notes".
 - **Category**: dx
 - **Planned at**: commit `bd020477`, 2026-12-03
+- **Refreshed**: 2026-12-04 against `e938dc29` for the parts touched by #112, #114 and #115
 - **Origin**: two-pass audit of 2026-12-03 (read-only, main at bd020477)
 
 ## Why this matters
@@ -50,7 +51,7 @@ where it pays.
 | TOOL-09 | CI actions on mutable tags | F2 | re-read; confirmed 13 `uses:` lines, one third-party (`oven-sh/setup-bun@v2`) |
 | PERF-08 | Browser CI jobs: one runner for 54 specs, demo + production + benchmark in one job, no caches | F1 | durations not measured (16 min is from operator memory); confirmed 54 spec files, `workers: process.env.CI ? 2 : 4`, five installs, two Chromium installs |
 | K44 | Leftover package directories containing only `.turbo` | H (operator step) | re-checked: 15 directories today (`apps/server` + 14 under `packages/`), all git-ignored |
-| K08 (third item) | `tsconfig.effect.json` is advisory | G (assessment) | re-read; advisory by documented intent (`AGENTS.md:55`, `README.md:633-636`); not a defect |
+| K08 (third item) | `tsconfig.effect.json` is advisory | G (assessment) | re-read; advisory by documented intent (`AGENTS.md:55`, `docs/development.md:91-94`); not a defect |
 
 ## Packet status
 
@@ -672,7 +673,7 @@ the YAML parse one-liner from F1 → exit 0.
   `"ignoreEffectErrorsInTscExitCode": false`; every rule is `warning` or
   `off` (`:11-38`); `include` covers `effect-runtime`, `local-machine`,
   `local-collectors`, `usage-engine-runtime` (`:42-47`).
-- Advisory by intent: `AGENTS.md:55`, `README.md:633-636`, commit `7b0dab7e`.
+- Advisory by intent: `AGENTS.md:55`, `docs/development.md:91-94`, commit `7b0dab7e`.
   `tools/check-effect.test.ts` asserts that a floating Effect is reported
   without failing the run.
 
@@ -696,8 +697,13 @@ Append `&& bun run check:effect` to `typecheck` in `package.json`. Add
 `tools/check-typescript-coverage.test.ts:137-141`. If `floatingEffect` is promoted, rewrite the second case of
 `tools/check-effect.test.ts` to use a rule still at `warning`, and add a case
 asserting that a floating Effect now fails (`exitCode` not 0).
+Then correct the sentences that still call the diagnostics advisory, so the
+documents describe the new gate: `docs/development.md:88-94` and `:112-114`,
+and `AGENTS.md:55` (edit `AGENTS.md`; `.claude/CLAUDE.md` is a symlink to
+it). These three places join the scope of this packet for option (b) only.
 
-**Verify (G3)**: `bun test tools/check-effect.test.ts tools/check-typescript-coverage.test.ts` → pass; `bun run typecheck` → exit 0.
+**Verify (G3)**: `bun test tools/check-effect.test.ts tools/check-typescript-coverage.test.ts` → pass; `bun run typecheck` → exit 0;
+`rg -n "advisory" docs/development.md AGENTS.md` → no line still says that `check:effect` is advisory or outside `verify`.
 
 ---
 

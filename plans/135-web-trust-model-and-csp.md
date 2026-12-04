@@ -10,7 +10,9 @@
 > dispatched you and told you they maintain the index.
 >
 > **Drift check (run first)**:
-> `git diff --stat bd020477..HEAD -- apps/web/src/hooks.server.ts apps/web/src/app.html apps/web/vite.config.ts apps/web/package.json apps/web/src/server/local-request-trust.server.ts apps/web/src/server/local-request-trust.server.test.ts apps/web/src/server/trusted-local-hook.server.ts apps/web/src/server/runtime-mode.server.ts apps/web/src/lib/server/rpc/request-policy-handler.ts apps/web/src/lib/server/rpc/request-policy.ts apps/web/src/lib/server/rpc/in-process-client.server.ts apps/web/src/lib/server/perf tools/start-production.ts tools/start-production.test.ts tools/check-web-production-start.ts tools/check-web-production-start.test.ts SECURITY.md README.md docs/architecture.md docs/adr/README.md`
+> `git diff --stat bd020477..HEAD -- apps/web/src/hooks.server.ts apps/web/src/app.html apps/web/vite.config.ts apps/web/package.json apps/web/src/server/local-request-trust.server.ts apps/web/src/server/local-request-trust.server.test.ts apps/web/src/server/trusted-local-hook.server.ts apps/web/src/server/runtime-mode.server.ts apps/web/src/lib/server/rpc/request-policy-handler.ts apps/web/src/lib/server/rpc/request-policy.ts apps/web/src/lib/server/rpc/in-process-client.server.ts apps/web/src/lib/server/perf tools/start-production.ts tools/start-production.test.ts tools/check-web-production-start.ts tools/check-web-production-start.test.ts SECURITY.md docs/architecture.md docs/adr/README.md`
+> and, for the two documents #114 rewrote or created (refreshed at `e938dc29`):
+> `git diff --stat e938dc29..HEAD -- README.md docs/development.md`
 > If any listed file changed, compare the "Current state" excerpts of the
 > packet you are about to run against the live code. A mismatch you cannot
 > explain is a STOP condition.
@@ -20,9 +22,10 @@
 - **Priority**: P1
 - **Effort**: M overall (A: M, B: S, C: S, D: S under option 1 / L under option 2, E: S)
 - **Risk**: MED for A (a CSP that is too strict blanks the UI or breaks hydration; the browser suites catch it), LOW for B, C, E, LOW–HIGH for D depending on the option chosen
-- **Depends on**: none. Plan 131 lands first when both are in flight (same `apps/web/src/hooks.server.ts`); plan 136 packet E shares `README.md`. See "Dependencies and shared files".
+- **Depends on**: none. Plan 131 lands first when both are in flight (same `apps/web/src/hooks.server.ts`); plan 136 packet E shares `docs/development.md`. See "Dependencies and shared files".
 - **Category**: security
 - **Planned at**: commit `bd020477`, 2026-12-03
+- **Refreshed**: 2026-12-04 against `e938dc29` for the parts touched by #112, #114 and #115
 - **Origin**: two-pass audit of 2026-12-03 (read-only, main at bd020477)
 
 ## Why this matters
@@ -86,7 +89,9 @@ Order and parallelism:
   which Packet A's steps require. No dependency on plan 140.
 - Plan 136 packet E changes the CLI's default for `AI_USAGE_ROOT_DIR` (from
   the caller's cwd, `packages/usage-engine-control/src/runtime-paths.ts:48`,
-  to the installation) and also edits `README.md`. Shared file: `README.md`.
+  to the installation) and also edits the environment-variables section this
+  plan's Packet C adds to `docs/development.md`. Shared file:
+  `docs/development.md`.
   Whichever of this plan's Packet C and plan 136 packet E lands second updates
   the `AI_USAGE_ROOT_DIR` row of the environment table to the default then in
   force.
@@ -703,13 +708,20 @@ that is a finding: STOP and report it rather than changing the code.
   (`.github/workflows/pr-checks.yml:159`).
 - `apps/web/src/lib/server/perf/` already holds
   `report-hydration-perf.ts` (the hydration byte counters the route resets).
-- Environment documentation: `README.md` (747 lines) mentions no
-  `AI_USAGE_*` variable. `docs/local-store-upgrade.md`, `docs/mcp.md`,
+- Environment documentation: the root `README.md` (103 lines since #114, a
+  quick start) and the four guides #114 split out of it
+  (`docs/development.md`, `docs/reports.md`, `docs/work.md`,
+  `docs/multi-machine.md`) mention no `AI_USAGE_*` variable (re-checked at
+  `e938dc29`: `rg -n "AI_USAGE_" README.md docs/development.md docs/reports.md docs/work.md docs/multi-machine.md`
+  prints nothing). `docs/local-store-upgrade.md`, `docs/mcp.md`,
   `docs/delegation.md` mention `AI_USAGE_DATABASE_PATH`/`AI_USAGE_HOME`;
   `docs/architecture.md:473` and `docs/public-package-interfaces.md:135,172`
-  mention `AI_USAGE_PERF`. Undocumented anywhere:
+  mention `AI_USAGE_PERF`. `AI_USAGE_CLAUDE_EXECUTABLE`
+  (`packages/local-collectors/src/claude-command.ts:15`) is described in one
+  decision record only
+  (`docs/adr/0053-first-read-only-review-attempt-launched-by-the-engine.md:84-86`),
+  in no operator guide. Undocumented anywhere:
   `AI_USAGE_CODEX_EXECUTABLE` (`packages/local-collectors/src/codex-review-worker.ts:42`),
-  `AI_USAGE_CLAUDE_EXECUTABLE` (`packages/local-collectors/src/claude-command.ts:15`),
   `AI_USAGE_TEMP_ROOT` and `AI_USAGE_ENGINE_PORT` (`tools/start-production.ts:117-118`, `:146-158`),
   `AI_USAGE_ENGINE_INSTANCE_ID` (set by the supervisor, `tools/start-production.ts:134`),
   `AI_USAGE_SVELTEKIT_PRIVATE_E2E_OVERRIDES`.
@@ -752,8 +764,18 @@ that is a finding: STOP and report it rather than changing the code.
 3. **No consolidation of the five `AI_USAGE_PERF` parsers here.** That
    belongs to plan 148 packet D3 (one typed environment reader), which runs
    after this packet; leave the five parsers untouched.
-4. **Environment table in `README.md`**, as a new `## Environment variables`
-   section placed after `## Useful options`. Two tables: "Operator settings"
+4. **Environment table in `docs/development.md`**, as a new
+   `## Environment variables` section placed after
+   `## Production build and start` (`docs/development.md:41`) and before
+   `## Checks` (`:52`). Reason: since #114 the root README is a quick start
+   that sends detail to `docs/`, and `docs/development.md` is the guide that
+   documents how to run and start the app (the old README's
+   `## Useful options` is now `## Options` at `docs/reports.md:37` and lists
+   CLI flags only).
+   Also extend the root README's pointer to that guide
+   (`README.md:87`, "run modes, checks, and the test suites") to
+   "run modes, environment variables, checks, and the test suites"; add no
+   other README text. Two tables: "Operator settings"
    (name, what it changes, default) and "Set by tooling; do not set by hand"
    (name, who sets it). Derive the list at execution time; do not copy a list
    from this plan blindly:
@@ -774,8 +796,9 @@ that is a finding: STOP and report it rather than changing the code.
 - `apps/web/src/lib/server/rpc/in-process-client.server.ts`
 - `apps/web/src/lib/server/perf/session-query-perf-route.server.ts` (create)
 - `apps/web/src/lib/server/perf/session-query-perf-route.server.test.ts` (create)
-- `README.md` (shared with plan 136 packet E: whichever lands second updates
-  the `AI_USAGE_ROOT_DIR` row to the CLI default then in force)
+- `docs/development.md` (shared with plan 136 packet E: whichever lands
+  second updates the `AI_USAGE_ROOT_DIR` row to the CLI default then in force)
+- `README.md` (the one-line pointer at `README.md:87` only)
 
 ### Steps
 
@@ -807,10 +830,12 @@ that is a finding: STOP and report it rather than changing the code.
    **Verify**: before the guard, only the missing-origin refusal case fails
    (today every `DELETE` returns 204, so the two admission cases already pass
    and stay as regressions); after the guard, the whole file passes.
-5. Write the README section (design decision 4).
+5. Write the `docs/development.md` section and the README pointer (design
+   decision 4).
    **Verify**: every `AI_USAGE_*` name from the derivation command is either
    in the new section or explicitly excluded in your execution note with the
-   reason; `bun run check` exits 0.
+   reason; `rg -n "environment variables" README.md` prints the pointer line;
+   `bun run check` exits 0.
 6. **Verify**: `bun run verify` exits 0; `bun run test:e2e` exits 0 (the dev
    suites that use the overrides still pass); then
    `bun run build && cd apps/web && bun run benchmark:session-scroll` exits 0
@@ -822,7 +847,7 @@ that is a finding: STOP and report it rather than changing the code.
 - [ ] `rg -n "AI_USAGE_SVELTEKIT_PRIVATE_E2E_OVERRIDES" apps/web/src --glob '!*.test.ts'` prints exactly one line, in `runtime-mode.server.ts`.
 - [ ] `rg -n "__ai-usage/perf" apps/web/src --glob '!*.test.ts'` prints only `session-query-perf-route.server.ts`.
 - [ ] `bun run verify`, `bun run test:e2e` and `bun run --cwd apps/web benchmark:session-scroll` exit 0.
-- [ ] `README.md` has an `## Environment variables` section listing every operator setting.
+- [ ] `docs/development.md` has an `## Environment variables` section listing every operator setting, and the root `README.md` pointer to that guide mentions it.
 
 ### STOP conditions
 
@@ -949,7 +974,7 @@ case applies, so the plan 144 executor can read it.
 ### Done criteria
 
 - [ ] The operator's answer to OD-1 is quoted in the execution note.
-- [ ] The ADR exists, is indexed, and `SECURITY.md` and `docs/architecture.md` link it.
+- [ ] The ADR exists and is indexed. Option 1 only: `SECURITY.md` and `docs/architecture.md` link it. Options 2 and 3: the execution note holds the scope of the follow-up plan.
 - [ ] `git diff --stat` shows only the files in scope.
 
 ### STOP conditions
@@ -1024,7 +1049,8 @@ case applies, so the plan 144 executor can read it.
   `script-src`.
 - Reviewers: check the `sequence(...)` order in `hooks.server.ts` (security
   headers must stay outside the trust check), that no directive gained
-  `unsafe-eval` or `strict-dynamic`, and that the README environment table
+  `unsafe-eval` or `strict-dynamic`, and that the environment table in
+  `docs/development.md`
   contains no real path.
 - Deferred: the typed environment reader (plan 148 packet D3); a per-start launch
   secret (a new plan, only if OD-1 picks option 2 or 3).
