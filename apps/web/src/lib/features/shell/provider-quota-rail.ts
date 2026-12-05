@@ -1,5 +1,9 @@
 import { type HarnessKey, harnessKeys } from '@ai-usage/report-core/harness-metadata';
 import {
+  type LimitWindowSeverity,
+  limitWindowRemainingPercent,
+  limitWindowSeverity,
+  limitWindowUsedPercent,
   type ProviderLimitWindow,
   type ProviderStatus,
   type ProviderStatusDataset,
@@ -12,7 +16,7 @@ import {
  * silently disappears from a fixed slot reads as "nothing to report" when the truth is "nothing is
  * being read" — so absence is rendered, not hidden.
  */
-export type ProviderQuotaSeverity = 'ok' | 'warning' | 'danger' | 'unknown';
+export type ProviderQuotaSeverity = LimitWindowSeverity;
 
 export interface ProviderQuotaRailWindow {
   blocked: boolean;
@@ -46,12 +50,6 @@ export interface ProviderQuotaRailEntry {
   windows: ProviderQuotaRailWindow[];
 }
 
-/**
- * Shared with the Overview panel's `toneFor`, deliberately: two readouts of the same number must not
- * turn amber at different points.
- */
-const WARNING_USED_PERCENT = 80;
-
 const RAIL_PROVIDER_LABELS: Record<HarnessKey, string> = {
   claude: 'Claude',
   codex: 'Codex',
@@ -62,7 +60,7 @@ const RAIL_PROVIDER_LABELS: Record<HarnessKey, string> = {
 const providerFamily = (key: string): string => key.split(':')[0] ?? key;
 
 const worstUsedPercent = (windows: readonly ProviderLimitWindow[]): number | null => {
-  const measured = windows.map((window) => window.usedPercent).filter((value) => value !== null);
+  const measured = windows.map(limitWindowUsedPercent).filter((value) => value !== null);
   return measured.length > 0 ? Math.max(...measured) : null;
 };
 
@@ -83,25 +81,15 @@ const nextResetAt = (windows: readonly ProviderLimitWindow[], now: Date): string
 };
 
 /**
- * One window's own pressure. The provider-level severity below folds the worst of these together,
- * but each window keeps its own so a five-hour allowance that is barely touched does not inherit the
- * alarm of an almost-spent weekly one.
+ * The provider folds the worst window into one severity, with the threshold every quota surface
+ * shares (`limitWindowSeverity`). Each window keeps its own below, so a five-hour allowance that is
+ * barely touched does not inherit the alarm of an almost-spent weekly one.
  */
-export const severityForWindow = (usedPercent: number | null, blocked: boolean): ProviderQuotaSeverity => {
-  if (blocked) {
-    return 'danger';
-  }
-  if (usedPercent === null) {
-    return 'unknown';
-  }
-  return usedPercent >= WARNING_USED_PERCENT ? 'warning' : 'ok';
-};
-
 const severityFor = (state: ProviderStatusState, windows: readonly ProviderLimitWindow[]): ProviderQuotaSeverity => {
   if (state === 'error' || state === 'auth-required' || windows.some((window) => window.blocked)) {
     return 'danger';
   }
-  return severityForWindow(worstUsedPercent(windows), false);
+  return limitWindowSeverity({ blocked: false, remainingPercent: null, usedPercent: worstUsedPercent(windows) });
 };
 
 const reasonFor = (status: ProviderStatus, windows: readonly ProviderLimitWindow[]): string => {
@@ -170,12 +158,12 @@ const toRailWindow = (window: ProviderLimitWindow): ProviderQuotaRailWindow => (
   blocked: window.blocked,
   id: window.id,
   label: window.label,
-  // Derived rather than trusted: providers disagree on which direction they publish, and a stored
-  // remaining figure that contradicts its own used figure would be worse than no figure at all.
-  remainingPercent: window.usedPercent === null ? null : Math.max(0, 100 - window.usedPercent),
+  // Providers disagree on which direction they publish; one rule reads either into both, so a
+  // remaining-only window never reads as unknown here and as a percentage elsewhere.
+  remainingPercent: limitWindowRemainingPercent(window),
   resetsAt: window.resetsAt,
-  severity: severityForWindow(window.usedPercent, window.blocked),
-  usedPercent: window.usedPercent,
+  severity: limitWindowSeverity(window),
+  usedPercent: limitWindowUsedPercent(window),
 });
 
 const toRailEntry = (key: HarnessKey, status: ProviderStatus, now: Date): ProviderQuotaRailEntry => {

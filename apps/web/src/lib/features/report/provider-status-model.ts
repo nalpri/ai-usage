@@ -1,12 +1,14 @@
 import {
   compareProviderStatusStates,
   earliestResetCreditExpiry,
+  limitWindowUsedPercent,
   type ProviderLimitWindow,
   type ProviderStatus,
   parseProviderStatusDataset,
   providerStatusKeyForUsage,
   providerStatusScopeKey,
   providerStatusWithFreshness,
+  QUOTA_WARNING_USED_PERCENT,
 } from '@ai-usage/report-core/provider-status';
 import type { DashboardRow } from '../../foundation/presentation/report-value';
 
@@ -133,7 +135,7 @@ const nextResetAtFor = (windows: ProviderLimitWindow[], now: Date | string) => {
 };
 
 const worstUsedPercentFor = (windows: ProviderLimitWindow[]) => {
-  const values = windows.map((window) => window.usedPercent).filter((value) => value !== null);
+  const values = windows.map(limitWindowUsedPercent).filter((value) => value !== null);
   return values.length ? Math.max(...values) : null;
 };
 
@@ -148,7 +150,7 @@ const toneFor = (provider: ProviderStatus, worstUsedPercent: number | null): Pro
   if (
     provider.state === 'stale' ||
     provider.state === 'partial' ||
-    (worstUsedPercent !== null && worstUsedPercent >= 80)
+    (worstUsedPercent !== null && worstUsedPercent >= QUOTA_WARNING_USED_PERCENT)
   ) {
     return 'warning';
   }

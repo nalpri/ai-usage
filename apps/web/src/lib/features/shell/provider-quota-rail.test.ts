@@ -75,6 +75,34 @@ describe('provider quota rail', () => {
     expect(severityAt(12, true)).toBe('danger');
   });
 
+  test('reads a window that reports only its remaining share into both directions', () => {
+    const codex = buildProviderQuotaRail(
+      dataset([
+        status({
+          key: 'codex',
+          windows: [
+            window({ id: '5h', label: '5h', remainingPercent: 25, usedPercent: null }),
+            window({ id: 'weekly', label: 'Weekly', remainingPercent: 15, usedPercent: null }),
+          ],
+        }),
+      ]),
+      NOW,
+    ).find((entry) => entry.key === 'codex');
+
+    expect(codex?.usedPercent).toBe(85);
+    expect(codex?.severity).toBe('warning');
+    expect(
+      codex?.windows.map(({ remainingPercent, severity, usedPercent }) => ({
+        remainingPercent,
+        severity,
+        usedPercent,
+      })),
+    ).toEqual([
+      { remainingPercent: 25, severity: 'ok', usedPercent: 75 },
+      { remainingPercent: 15, severity: 'warning', usedPercent: 85 },
+    ]);
+  });
+
   test('gives each window its own severity instead of the provider headline', () => {
     const entries = buildProviderQuotaRail(
       dataset([

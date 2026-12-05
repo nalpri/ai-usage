@@ -147,6 +147,48 @@ export const clampPercent = (value: unknown): number | null => {
 export const remainingPercentFromUsed = (usedPercent: number | null): number | null =>
   usedPercent === null ? null : Math.max(0, 100 - usedPercent);
 
+/**
+ * The consumed share at which a quota window warns, on every surface. There is no percentage
+ * "danger": red means blocked, which a provider states rather than a threshold guesses.
+ */
+export const QUOTA_WARNING_USED_PERCENT = 80;
+
+export type LimitWindowSeverity = 'danger' | 'warning' | 'ok' | 'unknown';
+
+type LimitWindowPercents = Pick<ProviderLimitWindow, 'remainingPercent' | 'usedPercent'>;
+
+/**
+ * The consumed share of a window: its used figure, else the complement of a remaining-only
+ * reading, else null. Unmeasured stays null; it is never a window at zero.
+ */
+export const limitWindowUsedPercent = (window: LimitWindowPercents): number | null => {
+  if (window.usedPercent !== null) {
+    return window.usedPercent;
+  }
+  return window.remainingPercent === null ? null : Math.max(0, 100 - window.remainingPercent);
+};
+
+/** The mirror of `limitWindowUsedPercent`: the remaining figure, else the complement of the used one. */
+export const limitWindowRemainingPercent = (window: LimitWindowPercents): number | null =>
+  window.remainingPercent ?? remainingPercentFromUsed(window.usedPercent);
+
+/**
+ * One window's own pressure: blocked is danger, an unmeasured window is unknown, and a measured
+ * one warns from `QUOTA_WARNING_USED_PERCENT`.
+ */
+export const limitWindowSeverity = (
+  window: LimitWindowPercents & Pick<ProviderLimitWindow, 'blocked'>,
+): LimitWindowSeverity => {
+  if (window.blocked) {
+    return 'danger';
+  }
+  const usedPercent = limitWindowUsedPercent(window);
+  if (usedPercent === null) {
+    return 'unknown';
+  }
+  return usedPercent >= QUOTA_WARNING_USED_PERCENT ? 'warning' : 'ok';
+};
+
 export const labelForLimitWindow = (limitSeconds: number | null, fallback = 'Quota window'): string =>
   quotaWindowLabel(quotaWindowDurationFromSeconds(limitSeconds), fallback);
 

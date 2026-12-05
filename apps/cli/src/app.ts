@@ -320,6 +320,10 @@ export const app = Effect.gen(function* () {
         }
         const latest = yield* fromPromise(() => readLatestProviderQuotas(runtime.paths.databasePath));
         yield* writeQuota(command.json, latest);
+        // A failed or timed-out refresh still prints the stored readings and exits 0 (a timer treats
+        // any other exit as a unit failure), but it is never silent: stdout stays the pure feed and
+        // the failures go to stderr, as the report command already does.
+        yield* writeWarningsStderr(sourceExecutionWarnings(sources));
         return { kind: 'refresh', latest, sources } as const;
       }),
     );
@@ -533,8 +537,12 @@ const writeStderr = (text: string): Effect.Effect<void> =>
  * The JSON feed drains through stdout like report's structured formats and is stamped with the time
  * of this read; the terminal view keeps its established Console.log output.
  */
-const writeQuota = (json: boolean, latest: readonly ProviderStatus[]): Effect.Effect<void> =>
-  json ? writeStdout(`${renderQuotaJson(quotaStatusDataset(latest, new Date()))}\n`) : Console.log(renderQuota(latest));
+const writeQuota = (json: boolean, latest: readonly ProviderStatus[]): Effect.Effect<void> => {
+  const now = new Date();
+  return json
+    ? writeStdout(`${renderQuotaJson(quotaStatusDataset(latest, now))}\n`)
+    : Console.log(renderQuota(latest, now));
+};
 
 const writeWarningsStderr = (warnings: UsageReportWarning[] | undefined): Effect.Effect<void> => {
   const output = renderWarnings(warnings);

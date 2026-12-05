@@ -1,6 +1,9 @@
 import { describe, expect, test } from 'bun:test';
 import {
   createProviderStatusDataset,
+  limitWindowRemainingPercent,
+  limitWindowSeverity,
+  limitWindowUsedPercent,
   mergeProviderStatusDatasets,
   normalizeCodexRateLimitStatus,
   normalizeProviderResetCredits,
@@ -10,6 +13,7 @@ import {
   parseProviderStatusDataset,
   providerStatusWithFeedFreshness,
   providerStatusWithFreshness,
+  QUOTA_WARNING_USED_PERCENT,
 } from './provider-status';
 
 const FIXTURE_GENERATED_AT = '2026-01-01T00:00:00.000Z';
@@ -67,6 +71,27 @@ describe('provider status', () => {
       const provider = providerStatusFixture({ source });
       expect(providerStatusWithFeedFreshness(provider, new Date(now.getTime() + 1))).toBe(provider);
     }
+  });
+
+  test('reads one consumed share, its mirror, and one severity rule from either published direction', () => {
+    const unmeasured = providerWindowFixture({ remainingPercent: null, usedPercent: null });
+    const remainingOnly = providerWindowFixture({ remainingPercent: 25, usedPercent: null });
+    const usedOnly = providerWindowFixture({ remainingPercent: null, usedPercent: 30 });
+
+    expect(limitWindowUsedPercent(unmeasured)).toBeNull();
+    expect(limitWindowRemainingPercent(unmeasured)).toBeNull();
+    expect(limitWindowSeverity(unmeasured)).toBe('unknown');
+    expect(limitWindowUsedPercent(remainingOnly)).toBe(75);
+    expect(limitWindowRemainingPercent(remainingOnly)).toBe(25);
+    expect(limitWindowUsedPercent(usedOnly)).toBe(30);
+    expect(limitWindowRemainingPercent(usedOnly)).toBe(70);
+    expect(limitWindowSeverity(usedOnly)).toBe('ok');
+    expect(limitWindowSeverity(providerWindowFixture({ remainingPercent: 21, usedPercent: null }))).toBe('ok');
+    expect(limitWindowSeverity(providerWindowFixture({ remainingPercent: 20, usedPercent: null }))).toBe('warning');
+    expect(limitWindowSeverity(providerWindowFixture({ usedPercent: QUOTA_WARNING_USED_PERCENT - 1 }))).toBe('ok');
+    expect(limitWindowSeverity(providerWindowFixture({ usedPercent: QUOTA_WARNING_USED_PERCENT }))).toBe('warning');
+    expect(limitWindowSeverity(providerWindowFixture({ usedPercent: 99 }))).toBe('warning');
+    expect(limitWindowSeverity({ ...unmeasured, blocked: true })).toBe('danger');
   });
 
   test('normalizes Codex usage payload windows', () => {

@@ -10,6 +10,9 @@ import { importProviderQuotaBatch, updateUsageMachineLabel } from '@ai-usage/usa
 import { Effect } from 'effect';
 import { type RunningCli, withCliSandbox } from './test-support/run-cli';
 
+const CODEX_REFRESH_FAILED_WARNING =
+  '! codex: Codex quota refresh failed; the last successful history remains available.';
+
 type StoredWideEvent = Omit<WideEventSnapshot, 'resource' | 'schemaVersion'> &
   (
     | { readonly resource?: never; readonly schemaVersion: 1 }
@@ -585,7 +588,7 @@ test('quota reports a paused policy without invoking the provider', async () => 
   });
 });
 
-test('quota persists a degraded boundary without polluting stderr when live refresh fails', async () => {
+test('quota persists a degraded boundary and names the failed live refresh on stderr', async () => {
   await withCliSandbox(async ({ root, runCli }) => {
     const profile = path.join(root, 'profile');
     const binaryDirectory = path.join(root, 'bin');
@@ -624,7 +627,8 @@ test('quota persists a degraded boundary without polluting stderr when live refr
     });
 
     expect(result.exitCode).toBe(0);
-    expect(result.stderr).toBe('');
+    expect(result.stdout).toContain('20%');
+    expect(result.stderr).toContain(CODEX_REFRESH_FAILED_WARNING);
     const events = await readWideEvents(logDirectory);
     const cliEvent = events.find((event) => event.resource?.surface === 'cli');
     expect(cliEvent?.boundary).toBe('cli.quota');
@@ -654,7 +658,7 @@ test('quota persists a failed boundary when refresh fails without durable data',
 
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toContain('No stored provider usage-limit observation is available.');
-    expect(result.stderr).toBe('');
+    expect(result.stderr).toContain(CODEX_REFRESH_FAILED_WARNING);
     const events = await readWideEvents(logDirectory);
     const cliEvent = events.find((event) => event.resource?.surface === 'cli');
     expect(cliEvent).toMatchObject({
@@ -790,11 +794,12 @@ test('quota --json refreshes into the feed and quota --stored reads it back with
     const env = { PATH: `${binaryDirectory}:${process.env.PATH ?? ''}` };
 
     // The refresh path: collect-fresh-quota through a bounded engine, then the same feed shape. The live
-    // provider fails, so the run is degraded and still exits 0 exactly as the human path does.
+    // provider fails, so the run is degraded and still exits 0 exactly as the human path does; the
+    // failure goes to stderr so stdout stays the pure feed.
     const refreshed = await runCli(['quota', '--json'], { env });
 
     expect(refreshed.exitCode).toBe(0);
-    expect(refreshed.stderr).toBe('');
+    expect(refreshed.stderr).toContain(CODEX_REFRESH_FAILED_WARNING);
     const refreshedFeed = parseQuotaFeed(refreshed.stdout);
     expect(refreshedFeed.providers).toEqual([
       expect.objectContaining({

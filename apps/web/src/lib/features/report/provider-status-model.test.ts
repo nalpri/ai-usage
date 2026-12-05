@@ -234,6 +234,47 @@ describe('provider status model', () => {
     });
   });
 
+  test('reads a window that reports only its remaining share as used, and warns at the shared threshold', () => {
+    const remainingOnly = (remainingPercent: number) =>
+      createProviderStatusDataset(
+        [
+          {
+            key: 'codex',
+            label: 'Codex',
+            generatedAt: '2026-01-01T00:00:00.000Z',
+            source: 'live-api',
+            state: 'ok',
+            windows: [
+              {
+                id: 'primary',
+                label: '5h',
+                blocked: false,
+                group: '5h',
+                limitSeconds: 18_000,
+                remainingPercent,
+                resetsAt: null,
+                scope: 'global',
+                usedPercent: null,
+              },
+            ],
+          },
+        ],
+        new Date('2026-01-01T00:00:00.000Z'),
+      );
+    const viewFor = (remainingPercent: number) =>
+      buildProviderStatusViews(
+        payload({
+          generatedAt: '2026-01-01T00:00:00.000Z',
+          datasets: { providerStatus: remainingOnly(remainingPercent) },
+        }),
+        [],
+        '2026-01-01T00:00:00.000Z',
+      )[0];
+
+    expect(viewFor(25)).toMatchObject({ tone: 'ok', worstUsedPercent: 75 });
+    expect(viewFor(20)).toMatchObject({ tone: 'warning', worstUsedPercent: 80 });
+  });
+
   test('ignores malformed reset-credit payloads without crashing provider views', () => {
     const providerStatus = createProviderStatusDataset(
       [
