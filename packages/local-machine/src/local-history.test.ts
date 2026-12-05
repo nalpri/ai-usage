@@ -108,10 +108,43 @@ test('visits UTF-8 lines incrementally and rejects invalid ones', async () => {
       storage.readLines(filePath, (line) => visited.push(line), { maxBytes: 18, maxLineBytes: 6 }),
     );
     expect(visited).toEqual(['first', 'second', 'last']);
-    expect(result).toEqual({ bytes: 18, lines: 3, oversizedLines: 0 });
+    expect(result).toEqual({ bytes: 18, carriageReturns: 1, lines: 3, oversizedLines: 0 });
 
     fs.writeFileSync(filePath, Uint8Array.from([0xff, 0x0a]));
     await expect(Effect.runPromise(storage.readLines(filePath, () => undefined))).rejects.toThrow();
+  } finally {
+    fs.rmSync(root, { force: true, recursive: true });
+  }
+});
+
+/**
+ * The reader strips a record's trailing carriage return, so a caller that needs each record's byte
+ * offset (the Codex quota backfill reading an archive) has to know how many it removed.
+ */
+test('reports the carriage returns it stripped, for a plain file, its archive and the test double', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'local-history-carriage-returns-'));
+  try {
+    const content = 'first\r\nsecond\nthird\r\n\r\nlast\r';
+    const visitedLines = ['first', 'second', 'third', '', 'last'];
+    const plainPath = path.join(root, 'history.jsonl');
+    const archivePath = path.join(root, 'history.jsonl.zst');
+    fs.writeFileSync(plainPath, content);
+    fs.writeFileSync(archivePath, Bun.zstdCompressSync(content));
+    const storage = createLocalHistoryStorage(root);
+    const memory = new TestMemoryStorage();
+    memory.writeText('history.jsonl', content);
+    memory.writeBytes('history.jsonl.zst', Bun.zstdCompressSync(content));
+    for (const [reader, filePath] of [
+      [storage, plainPath],
+      [storage, archivePath],
+      [memory, path.join(memory.home, 'history.jsonl')],
+      [memory, path.join(memory.home, 'history.jsonl.zst')],
+    ] as const) {
+      const visited: string[] = [];
+      const result = await Effect.runPromise(reader.readLines(filePath, (line) => visited.push(line)));
+      expect(visited).toEqual(visitedLines);
+      expect(result).toMatchObject({ carriageReturns: 4, lines: 5 });
+    }
   } finally {
     fs.rmSync(root, { force: true, recursive: true });
   }
@@ -136,7 +169,12 @@ test('drops a record over the line bound and keeps reading the rest of the file'
       storage.readLines(filePath, (line) => visited.push(line), { maxLineBytes: 1024 }),
     );
     expect(visited).toEqual(['first', 'last']);
-    expect(result).toEqual({ bytes: Buffer.byteLength(content, 'utf8'), lines: 2, oversizedLines: 1 });
+    expect(result).toEqual({
+      bytes: Buffer.byteLength(content, 'utf8'),
+      carriageReturns: 0,
+      lines: 2,
+      oversizedLines: 1,
+    });
   } finally {
     fs.rmSync(root, { force: true, recursive: true });
   }
@@ -154,7 +192,12 @@ test('counts an oversized trailing record that the file ends without terminating
       storage.readLines(filePath, (line) => visited.push(line), { maxLineBytes: 1024 }),
     );
     expect(visited).toEqual(['first']);
-    expect(result).toEqual({ bytes: Buffer.byteLength(content, 'utf8'), lines: 1, oversizedLines: 1 });
+    expect(result).toEqual({
+      bytes: Buffer.byteLength(content, 'utf8'),
+      carriageReturns: 0,
+      lines: 1,
+      oversizedLines: 1,
+    });
   } finally {
     fs.rmSync(root, { force: true, recursive: true });
   }
@@ -173,7 +216,12 @@ test('counts each oversized record separately when they are adjacent', async () 
       storage.readLines(filePath, (line) => visited.push(line), { maxLineBytes: 1024 }),
     );
     expect(visited).toEqual(['last']);
-    expect(result).toEqual({ bytes: Buffer.byteLength(content, 'utf8'), lines: 1, oversizedLines: 2 });
+    expect(result).toEqual({
+      bytes: Buffer.byteLength(content, 'utf8'),
+      carriageReturns: 0,
+      lines: 1,
+      oversizedLines: 2,
+    });
   } finally {
     fs.rmSync(root, { force: true, recursive: true });
   }
@@ -720,7 +768,12 @@ test('reads a zstd archive of history lines exactly like its plain form', async 
     expect(archiveVisited).toEqual(plainVisited);
     expect(archiveVisited).toEqual(['first', 'second', 'last']);
     expect(archive).toEqual(plain);
-    expect(archive).toEqual({ bytes: Buffer.byteLength(content, 'utf8'), lines: 3, oversizedLines: 1 });
+    expect(archive).toEqual({
+      bytes: Buffer.byteLength(content, 'utf8'),
+      carriageReturns: 1,
+      lines: 3,
+      oversizedLines: 1,
+    });
 
     // A zero-byte archive is damage, not an empty history: zstd of empty input
     // is a 9-byte frame, and Codex removes the plain source only after the
@@ -741,6 +794,7 @@ test('reads a zstd archive of history lines exactly like its plain form', async 
     fs.writeFileSync(emptyPlainPath, '');
     await expect(Effect.runPromise(storage.readLines(emptyPlainPath, () => undefined))).resolves.toEqual({
       bytes: 0,
+      carriageReturns: 0,
       lines: 0,
       oversizedLines: 0,
     });
@@ -754,7 +808,7 @@ test('reads a zstd archive of history lines exactly like its plain form', async 
     const emptyFrameVisited: string[] = [];
     await expect(
       Effect.runPromise(storage.readLines(emptyFramePath, (line) => emptyFrameVisited.push(line))),
-    ).resolves.toEqual({ bytes: 0, lines: 0, oversizedLines: 0 });
+    ).resolves.toEqual({ bytes: 0, carriageReturns: 0, lines: 0, oversizedLines: 0 });
     expect(emptyFrameVisited).toEqual([]);
   } finally {
     fs.rmSync(root, { force: true, recursive: true });
@@ -793,7 +847,7 @@ test('bounds an archive by its declared content size and by its compressed size'
 
     await expect(
       Effect.runPromise(storage.readLines(archivePath, () => undefined, { maxBytes: content.length })),
-    ).resolves.toEqual({ bytes: content.length, lines: 1, oversizedLines: 0 });
+    ).resolves.toEqual({ bytes: content.length, carriageReturns: 0, lines: 1, oversizedLines: 0 });
   } finally {
     fs.rmSync(root, { force: true, recursive: true });
   }
@@ -841,6 +895,7 @@ test('rejects corrupt and truncated archives as decompression failures with the 
     const storage = createLocalHistoryStorage(root);
     await expect(Effect.runPromise(storage.readLines(checksummedPath, () => undefined))).resolves.toEqual({
       bytes: 19,
+      carriageReturns: 0,
       lines: 3,
       oversizedLines: 0,
     });
@@ -916,7 +971,12 @@ test('streams an archive larger than one decoded chunk exactly like its plain fo
     expect(archiveVisited).toEqual(plainVisited);
     expect(archiveVisited[0]).toBe(`${'a'.repeat(65_535)}é`);
     expect(streamed).toEqual(plain);
-    expect(streamed).toEqual({ bytes: Buffer.byteLength(content, 'utf8'), lines: 2002, oversizedLines: 0 });
+    expect(streamed).toEqual({
+      bytes: Buffer.byteLength(content, 'utf8'),
+      carriageReturns: 0,
+      lines: 2002,
+      oversizedLines: 0,
+    });
   } finally {
     fs.rmSync(root, { force: true, recursive: true });
   }

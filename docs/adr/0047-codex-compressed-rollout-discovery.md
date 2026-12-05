@@ -15,6 +15,10 @@
 > most recently changed rollouts and is incomplete the way an unlisted
 > `archived_sessions` is. See "Amendment 2026-12-05: a listing over the file
 > budget is incomplete" below; it extends decisions 2 and 4.
+>
+> Amended 2026-12-05 (plan 130): the rollout quota backfill reads archives
+> whole. See "Amendment 2026-12-05: the quota backfill reads archives" below;
+> it supersedes the Consequences sentence on the backfill.
 
 ## Context
 
@@ -170,9 +174,11 @@ No configuration flag is added.
   detected as Codex history (detection and the cache still key on
   `sessions`); Codex creates `sessions` on its first run, so this is not
   expected in practice.
-- Distillation evidence and the rollout quota backfill still read plain
-  rollouts only (their byte-range readers cannot address a compressed file);
-  compressed rollouts are unavailable to them, as before this change.
+- Distillation evidence still reads plain rollouts only (its byte-range
+  reader cannot address a compressed file); compressed rollouts are
+  unavailable to it, as before this change. The rollout quota backfill reads
+  archives whole since the amendment of 2026-12-05 ("the quota backfill reads
+  archives").
 - `thread_history_1.sqlite` (per-turn projection of the same rollouts, with
   `subAgentActivity` and `collabAgentToolCall` items) is a future source for
   session lineage, not part of this decision.
@@ -312,3 +318,58 @@ file-based collector degrade per history file instead.
 in `packages/local-collectors/src/codex-history.test.ts` ("past the file
 budget", "retires no import while the file budget left the native rollout of
 its id out").
+
+## Amendment 2026-12-05: the quota backfill reads archives
+
+**Context.** The rollout quota backfill (`collectCodexRolloutQuotaBatch`)
+walked `.jsonl` only, because its byte-range reader cannot address a
+compressed file. Codex compresses every finished rollout, so a machine whose
+engine was not running during a session never backfilled that session's
+Quota snapshots, while the latest-quota reader already read archives.
+
+**Decision.**
+
+1. The backfill lists `.jsonl` and `.jsonl.zst` under `~/.codex/sessions`
+   and keeps one file per rollout stem with `resolveCodexRolloutFiles`
+   (decision 2: the plain file wins over its archive). `archived_sessions`
+   stays out of the backfill.
+2. An archive is read whole, once, through `readLines`: there is no partial
+   archive cursor and no per-batch byte slicing, because `readLines` cannot
+   stop early and slicing would decode the archive once per batch. An archive
+   is read only when the batch still has byte budget at its turn; its decoded
+   bytes are charged after the read. Its checkpoint records the size, mtime
+   and decoded bytes (`decodedBytes`), and an archive whose size and mtime
+   are unchanged and whose cursor carries `decodedBytes` is done. A failed or
+   rewritten archive is read again whole on a later batch.
+3. An event read from `<stem>.jsonl.zst` is keyed as the plain file would key
+   it: `<same directory>/<stem>.jsonl:<decoded byte offset>`. The store's
+   source-event lookup therefore counts a record the plain file already
+   imported as unchanged instead of inserting it twice.
+4. The offsets are tracked from the visited lines, so the read must account
+   for every decoded byte. `readLines` reports `carriageReturns`, the records
+   whose trailing `\r` it stripped. An archive with an oversized line fails
+   the batch with `quotaHistoryLineBudget`, exactly as a plain rollout does;
+   one with a stripped carriage return, or whose tracked total is neither the
+   decoded byte count nor that count plus one (a final line without a
+   newline), fails it with `quotaHistoryArchiveOffsets` rather than emit keys
+   that could duplicate stored events. Codex writes LF only.
+5. The store refuses a batch of more than 10,000 observations. A batch that
+   already holds a file ends before an archive whose snapshots would take it
+   past that bound, and the archive opens the next batch. An archive that
+   alone holds more in-window snapshots makes its batch fail at the store,
+   visibly, on every pass; the bound is not raised here.
+
+**Consequences.** The first backfill after this change decodes every archive
+changed within the backfill window (35 days by default) once, or twice when
+the observation bound defers it to the next batch; later batches skip it on
+its cursor. A final archive line
+without a newline is a finished record, so it is read, where the plain path
+waits for its newline.
+
+**Evidence.** `packages/local-collectors/src/codex-quota-history.ts`
+(`collectArchiveRolloutQuota`, `readArchiveQuotaEvents`),
+`packages/local-machine/src/local-history.ts` (`carriageReturns` in
+`createBoundedLineEmitter`); tests in
+`packages/local-collectors/src/codex-quota-history.test.ts` ("compressed
+rollouts") and `packages/local-machine/src/local-history.test.ts` ("reports
+the carriage returns it stripped").

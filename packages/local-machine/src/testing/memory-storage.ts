@@ -10,7 +10,7 @@ import {
 } from '@ai-usage/local-machine/local-history';
 import { Effect } from 'effect';
 
-const LINE_SEPARATOR = /\r?\n/;
+const TRAILING_CARRIAGE_RETURN = /\r$/;
 
 const databaseParameterKey = (parameter: LocalHistorySqlParameter): unknown => {
   if (typeof parameter === 'bigint') {
@@ -158,19 +158,22 @@ export class TestMemoryStorage implements LocalHistoryStorage {
         throw new Error('Fixture exceeds limit');
       }
       const content = decodeFixture(bytes);
+      let carriageReturns = 0;
       let lines = 0;
       let oversizedLines = 0;
-      for (const line of content.split(LINE_SEPARATOR)) {
-        // Mirrors the real reader: an oversized record is dropped and
-        // counted, never thrown.
+      for (const record of content.split('\n')) {
+        // Mirrors the real reader: a trailing carriage return is stripped and
+        // counted, and an oversized record is dropped and counted, never thrown.
+        const line = record.replace(TRAILING_CARRIAGE_RETURN, '');
         if (Buffer.byteLength(line, 'utf8') > (limits.maxLineBytes ?? Number.POSITIVE_INFINITY)) {
           oversizedLines++;
           continue;
         }
+        carriageReturns += Number(line.length < record.length);
         visit(line);
         lines++;
       }
-      return { bytes: Buffer.byteLength(content, 'utf8'), lines, oversizedLines };
+      return { bytes: Buffer.byteLength(content, 'utf8'), carriageReturns, lines, oversizedLines };
     };
     if (!filePath.endsWith('.zst')) {
       return Effect.try({

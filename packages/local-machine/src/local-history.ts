@@ -64,7 +64,9 @@ export interface LocalHistoryStorage {
   /**
    * `oversizedLines` counts records dropped for exceeding `maxLineBytes`. They
    * are reported rather than thrown so one unreadable record costs its own
-   * session detail instead of the whole collection source.
+   * session detail instead of the whole collection source. `carriageReturns`
+   * counts visited records whose trailing `\r` was stripped, so a caller that
+   * tracks byte offsets from the visited lines can tell its total is short.
    *
    * A path ending in `.zst` is read as a zstd archive of newline-delimited
    * text: `bytes` and both limits apply to the decompressed content, and a
@@ -77,7 +79,7 @@ export interface LocalHistoryStorage {
     filePath: string,
     visit: (line: string) => void,
     limits?: { maxBytes?: number; maxLineBytes?: number },
-  ) => Effect.Effect<{ bytes: number; lines: number; oversizedLines: number }, LocalHistoryError>;
+  ) => Effect.Effect<LocalHistoryLinesRead, LocalHistoryError>;
   readText: (filePath: string, maxBytes?: number) => Effect.Effect<string, LocalHistoryError>;
   readTextRange?: (
     filePath: string,
@@ -287,7 +289,17 @@ export const readRegularFileTextRange = (
   }
 };
 
+/** What one `readLines` read: decoded bytes, visited and oversized records, and stripped carriage returns. */
+export interface LocalHistoryLinesRead {
+  bytes: number;
+  carriageReturns: number;
+  lines: number;
+  oversizedLines: number;
+}
+
 export interface BoundedLineEmitter {
+  /** Visited records whose trailing carriage return was stripped. */
+  readonly carriageReturns: number;
   /**
    * Close the stream: an unterminated trailing record is emitted, or counted
    * as oversized when it had already passed the bound.
@@ -315,6 +327,7 @@ export interface BoundedLineEmitter {
  * per-piece UTF-8 byte counts add up to the record's.
  */
 export const createBoundedLineEmitter = (visit: (line: string) => void, maxLineBytes: number): BoundedLineEmitter => {
+  let carriageReturns = 0;
   let lines = 0;
   let oversizedLines = 0;
   let pendingPieces: string[] = [];
@@ -353,6 +366,7 @@ export const createBoundedLineEmitter = (visit: (line: string) => void, maxLineB
           oversizedLines++;
           continue;
         }
+        carriageReturns += Number(line.length < record.length);
         visit(line);
         lines++;
       }
@@ -376,10 +390,16 @@ export const createBoundedLineEmitter = (visit: (line: string) => void, maxLineB
         oversizedLines++;
         discardingOversizedLine = false;
       } else if (pendingPieces.length > 0) {
-        visit(pendingPieces.join('').replace(TRAILING_CARRIAGE_RETURN, ''));
+        const record = pendingPieces.join('');
+        const line = record.replace(TRAILING_CARRIAGE_RETURN, '');
+        carriageReturns += Number(line.length < record.length);
+        visit(line);
         lines++;
       }
       clearPending();
+    },
+    get carriageReturns() {
+      return carriageReturns;
     },
     get lines() {
       return lines;
@@ -395,7 +415,7 @@ export const visitRegularFileLines = (
   visit: (line: string) => void,
   maxBytes: number,
   maxLineBytes: number,
-): { bytes: number; lines: number; oversizedLines: number } => {
+): LocalHistoryLinesRead => {
   const before = fs.lstatSync(filePath);
   if (before.isSymbolicLink() || !before.isFile()) {
     throw new Error(`History input is not a regular file: ${filePath}`);
@@ -431,7 +451,12 @@ export const visitRegularFileLines = (
     if (after.isSymbolicLink() || after.dev !== opened.dev || after.ino !== opened.ino) {
       throw new Error(`History input changed while it was read: ${filePath}`);
     }
-    return { bytes, lines: emitter.lines, oversizedLines: emitter.oversizedLines };
+    return {
+      bytes,
+      carriageReturns: emitter.carriageReturns,
+      lines: emitter.lines,
+      oversizedLines: emitter.oversizedLines,
+    };
   } finally {
     fs.closeSync(descriptor);
   }
@@ -716,7 +741,7 @@ export const visitCompressedFileLines = async (
   maxBytes: number,
   maxLineBytes: number,
   signal?: AbortSignal,
-): Promise<{ bytes: number; lines: number; oversizedLines: number }> => {
+): Promise<LocalHistoryLinesRead> => {
   const before = fs.lstatSync(filePath);
   if (before.isSymbolicLink() || !before.isFile()) {
     throw new Error(`History input is not a regular file: ${filePath}`);
@@ -751,7 +776,12 @@ export const visitCompressedFileLines = async (
   );
   emitter.push(decoder.decode());
   emitter.finish();
-  return { bytes, lines: emitter.lines, oversizedLines: emitter.oversizedLines };
+  return {
+    bytes,
+    carriageReturns: emitter.carriageReturns,
+    lines: emitter.lines,
+    oversizedLines: emitter.oversizedLines,
+  };
 };
 
 const MAX_CONFIG_SYMLINK_DEPTH = 16;
