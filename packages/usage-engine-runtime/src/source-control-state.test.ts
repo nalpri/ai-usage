@@ -198,9 +198,15 @@ describe('source control state transitions', () => {
       const lostView = parseSourceControlSnapshot(sourceControlView(lost));
       expect(lostView.sources.find(({ id }) => id === 'claude.sessions')?.lifecycle).toBe('dormant');
 
+      // The skip keeps the reason detection gave: nothing about the policy is stale.
       const skipped = startSourceJobTransition(lost, queued.decision!, 12);
       expect(skipped.decision).toMatchObject({ run: false, staleRequeue: false });
-      expect(skipped.state.sources['claude.sessions']).toMatchObject({ lifecycle: 'dormant', queued: false });
+      expect(skipped.state.sources['claude.sessions']).toMatchObject({
+        lastOutcome: 'skipped',
+        lifecycle: 'dormant',
+        queued: false,
+        reason: reasonForAvailability(availability),
+      });
       expect(skipped.state.queueDepth).toBe(0);
 
       // Detection finding the input again before the job starts makes the same job runnable again.
@@ -213,12 +219,42 @@ describe('source control state transitions', () => {
     },
   );
 
-  test('keeps a queued source disabled after pick dormant when detection reports it again', () => {
+  test('keeps a queued source that was disabled before its job started dormant when detection reports it again', () => {
     const queued = admitSourceJob(detectedState('claude.sessions'), 'claude.sessions', true, 10, 'detection');
     const disabled = setSourcePolicyTransition(queued.state, 'claude.sessions', false, 11).state;
     const redetected = applyDetectionTransition(disabled, 'claude.sessions', detected, 12).state;
     expect(redetected.sources['claude.sessions']).toMatchObject({ enabled: false, lifecycle: 'dormant', queued: true });
     expect(() => parseSourceControlSnapshot(sourceControlView(redetected))).not.toThrow();
+  });
+
+  test('shows a queued source re-enabled before its job started as queued, since that job is requeued', () => {
+    const queued = admitSourceJob(detectedState('claude.sessions'), 'claude.sessions', true, 10, 'detection');
+    const disabled = setSourcePolicyTransition(queued.state, 'claude.sessions', false, 11).state;
+    expect(disabled.sources['claude.sessions']).toMatchObject({ lifecycle: 'dormant', queued: true });
+
+    const reEnabled = setSourcePolicyTransition(disabled, 'claude.sessions', true, 12);
+    expect(reEnabled.decision.shouldQueue).toBe(false);
+    expect(reEnabled.state.sources['claude.sessions']).toMatchObject({ lifecycle: 'queued', queued: true });
+    const view = parseSourceControlSnapshot(sourceControlView(reEnabled.state));
+    expect(view.sources.find(({ id }) => id === 'claude.sessions')?.lifecycle).toBe('queued');
+
+    // The job carries the old policy revision: it is skipped as stale and requeued, so a run follows.
+    const started = startSourceJobTransition(reEnabled.state, queued.decision!, 13);
+    expect(started.decision).toMatchObject({ run: false, staleRequeue: true });
+    expect(started.state.sources['claude.sessions'].reason.code).toBe('stale-policy');
+
+    const lost = applyDetectionTransition(
+      disabled,
+      'claude.sessions',
+      { availability: 'not-detected', reason: reasonForAvailability('not-detected') },
+      12,
+    ).state;
+    expect(setSourcePolicyTransition(lost, 'claude.sessions', true, 13).state.sources['claude.sessions']).toMatchObject(
+      {
+        lifecycle: 'dormant',
+        queued: true,
+      },
+    );
   });
 
   test.each(completionCases)('classifies %s source completion', (_label, completion, outcome, reason) => {
