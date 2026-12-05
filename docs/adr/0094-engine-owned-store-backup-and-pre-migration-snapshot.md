@@ -58,8 +58,9 @@ write a readonly database"), even though it writes only the destination.
    before the migration cannot see every change. `migrate(db, { beforeChange })`
    runs its steps in its `BEGIN IMMEDIATE` as before and, when the probe or any
    step reported a change on a store that had tables before the open, calls
-   `beforeChange` before it commits. An open with nothing to do commits once and
-   never calls it; a fresh store never calls it.
+   `beforeChange` before it commits, with the names of the steps that reported
+   a change. An open with nothing to do commits once and never calls it; a
+   fresh store never calls it.
 5. **The snapshot copies the store as it was.** The pre-migration snapshot
    runs under the writer lease, inside the writer open, while the migration
    transaction is held: it opens a read-only connection of its own and copies
@@ -77,17 +78,28 @@ write a readonly database"), even though it writes only the destination.
    `usage-store-<UTC yyyyMMddTHHmmssSSSZ>-schema<n>-<kind>.sqlite` and its
    manifest has the same name with `.json`. The manifest holds no path: `kind`
    (`manual` | `pre-migration`), `createdAt`, `sourceSchemaVersion`,
-   `targetSchemaVersion` (snapshots only), `bytes`, and the `sha256` of the copy.
+   `targetSchemaVersion` and `migrationDigest` (snapshots only, decision 7),
+   `bytes`, and the `sha256` of the copy.
    A manual backup refuses a taken name (`invalid-input`); a snapshot moves to
    the next free millisecond, so two stores sharing a directory, or a frozen
    clock, never fail a migration over a name.
 7. **A failed snapshot stops the migration.** The writer open fails with the
    existing reason `migration-failure`, and the store stays at its previous
    version. No new `UsageStoreErrorReason` exists. Repeated failing starts are
-   bounded: at three or more snapshot manifests of the same source and target
-   versions created in the last 24 hours, the open takes no further copy and
-   fails with `migration-failure` (snapshot limit reached, inspect the store).
-   One failure episode therefore keeps at most three copies.
+   bounded: at three or more snapshot manifests of the same migration created
+   in the last 24 hours, the open takes no further copy and fails with
+   `migration-failure` (snapshot limit reached, inspect the store). One failure
+   episode therefore keeps at most three copies. The same migration means the
+   same store (its file name), in the same state (its schema, `user_version`
+   and `migration.*` markers), about to be changed by the same steps toward the
+   same target version; the manifest records their SHA-256 as
+   `migrationDigest`. A failing start repeats all of them. A migration that
+   committed changed the schema or a marker, or ran other steps, so successive
+   code versions that each migrate the store, under one schema version or
+   across several, do not count against each other, and neither do two stores
+   of one directory. The exception is a later version's step of the same name
+   that changes rows only, without a marker, from the same state. A manifest
+   without a digest is not counted.
 8. **Snapshot directory.** Snapshots go to `<store dir>/backups/pre-migration/`.
    `<store dir>/backups/` may already exist with any mode, as the operator's own
    backups directory: it must be a real directory (not a symlink) owned by the

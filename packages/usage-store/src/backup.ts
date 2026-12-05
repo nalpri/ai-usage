@@ -6,7 +6,7 @@ import { isRecord } from '@ai-usage/report-core/datasets';
 import { Effect } from 'effect';
 import { withUsageStoreBackupSource } from './connections';
 import { UsageStoreError, usageStoreError, usageStoreReadError } from './errors';
-import { USAGE_STORE_SCHEMA_VERSION } from './migration';
+import { type MigrationChange, USAGE_STORE_SCHEMA_VERSION } from './migration';
 import { createTrackedSqliteDatabase, type RawSqliteDatabase, type SqliteDatabase } from './sqlite-database';
 
 // Store backups (ADR 0094). A copy is written with `VACUUM INTO`, which reads the source in one read
@@ -22,8 +22,9 @@ const CREATE_NEW_FILE_FLAGS = fs.constants.O_CREAT | fs.constants.O_EXCL | fs.co
 const ATTACHED_COPY_SCHEMA = 'usage_store_backup_copy';
 const DIGEST_CHUNK_BYTES = 1024 * 1024;
 const TIMESTAMP_SEPARATORS = /[-:.]/g;
+const SHA256_HEX = /^[0-9a-f]{64}$/;
 
-// Repeated failing starts (ADR 0094, decision 6): at this many pre-migration snapshots of the same
+// Repeated failing starts (ADR 0094, decision 7): at this many pre-migration snapshots of the same
 // migration within the window, the open takes no further copy and fails instead.
 const PRE_MIGRATION_SNAPSHOT_LIMIT = 3;
 const PRE_MIGRATION_SNAPSHOT_WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -38,6 +39,8 @@ export interface UsageStoreBackupManifest {
   readonly bytes: number;
   readonly createdAt: string;
   readonly kind: 'manual' | 'pre-migration';
+  /** Which migration followed the snapshot (see `migrationDigestOf`); pre-migration snapshots only. */
+  readonly migrationDigest?: string;
   readonly sha256: string;
   readonly sourceSchemaVersion: number;
   /** The schema the migration that followed the snapshot installs; pre-migration snapshots only. */
@@ -205,8 +208,9 @@ const removeFailedBackup = (created: readonly string[], cause: unknown): never =
 interface VerifiedCopyOptions {
   readonly directory: string;
   readonly kind: UsageStoreBackupManifest['kind'];
+  /** Pre-migration snapshots only, with `targetSchemaVersion`. */
+  readonly migration?: { readonly digest: string; readonly targetSchemaVersion: number };
   readonly now: Date;
-  readonly targetSchemaVersion?: number;
   readonly verification: 'integrity_check' | 'quick_check';
 }
 
@@ -247,7 +251,12 @@ const writeVerifiedCopy = (db: SqliteDatabase, options: VerifiedCopyOptions): Us
       kind: options.kind,
       createdAt,
       sourceSchemaVersion,
-      ...(options.targetSchemaVersion === undefined ? {} : { targetSchemaVersion: options.targetSchemaVersion }),
+      ...(options.migration === undefined
+        ? {}
+        : {
+            migrationDigest: options.migration.digest,
+            targetSchemaVersion: options.migration.targetSchemaVersion,
+          }),
       ...digestFile(copyPath),
     };
     const manifestDescriptor = openNewPrivateFile(manifestPath);
@@ -349,14 +358,44 @@ const preparePreMigrationDirectory = (dbPath: string): string => {
   return snapshots;
 };
 
-interface SnapshotMigration {
-  readonly sourceSchemaVersion: number;
-  readonly targetSchemaVersion: number;
-}
+// Two snapshots are of the same migration when the same store, in the same state, was about to be changed by
+// the same steps. A failing start repeats all three; a migration that committed leaves the store in a new
+// state, so a later code version's migration, even one under the same schema version, does not count as a
+// repeat of an earlier one (ADR 0094, decision 7, names the one exception). The state is the schema, its
+// version and the `migration.*` markers; the store is named by its file name, so two stores of one directory
+// keep separate counts. Everything is hashed: the manifest still holds no path.
+const migrationDigestOf = (
+  source: SqliteDatabase,
+  dbPath: string,
+  sourceSchemaVersion: number,
+  change: MigrationChange,
+): string => {
+  const schema = source.query('SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY type, name').all() as {
+    readonly name: unknown;
+    readonly type: unknown;
+  }[];
+  const markers = schema.some((entry) => entry.type === 'table' && entry.name === 'usage_store_metadata')
+    ? source.query("SELECT key, value FROM usage_store_metadata WHERE key LIKE 'migration.%' ORDER BY key").all()
+    : [];
+  return createHash('sha256')
+    .update(
+      JSON.stringify({
+        markers,
+        schema,
+        sourceSchemaVersion,
+        steps: change.steps,
+        store: path.basename(dbPath),
+        targetSchemaVersion: USAGE_STORE_SCHEMA_VERSION,
+      }),
+    )
+    .digest('hex');
+};
 
-// A manifest this module wrote for a pre-migration snapshot, or null. Anything else in the directory is not
-// a snapshot of this engine and is not counted.
-const readPreMigrationManifest = (target: string): (SnapshotMigration & { readonly createdAt: number }) | null => {
+// A manifest this module wrote for a pre-migration snapshot, or null. Anything else in the directory, a
+// manifest without a migration digest included, is not a snapshot this limit counts.
+const readPreMigrationManifest = (
+  target: string,
+): { readonly createdAt: number; readonly migrationDigest: string } | null => {
   const stat = fs.lstatSync(target, { throwIfNoEntry: false });
   if (!stat?.isFile() || stat.size > MAX_MANIFEST_BYTES) {
     return null;
@@ -370,23 +409,17 @@ const readPreMigrationManifest = (target: string): (SnapshotMigration & { readon
   if (
     !isRecord(value) ||
     value.kind !== 'pre-migration' ||
-    !Number.isSafeInteger(value.sourceSchemaVersion) ||
-    !Number.isSafeInteger(value.targetSchemaVersion) ||
+    typeof value.migrationDigest !== 'string' ||
+    !SHA256_HEX.test(value.migrationDigest) ||
     typeof value.createdAt !== 'string'
   ) {
     return null;
   }
   const createdAt = Date.parse(value.createdAt);
-  return Number.isFinite(createdAt)
-    ? {
-        createdAt,
-        sourceSchemaVersion: Number(value.sourceSchemaVersion),
-        targetSchemaVersion: Number(value.targetSchemaVersion),
-      }
-    : null;
+  return Number.isFinite(createdAt) ? { createdAt, migrationDigest: value.migrationDigest } : null;
 };
 
-const assertBelowSnapshotLimit = (directory: string, migration: SnapshotMigration, now: Date): void => {
+const assertBelowSnapshotLimit = (directory: string, migrationDigest: string, now: Date): void => {
   const names = fs.readdirSync(directory);
   if (names.length > MAX_SNAPSHOT_DIRECTORY_ENTRIES) {
     throw new Error('The pre-migration snapshot directory holds too many entries to inspect.');
@@ -395,12 +428,7 @@ const assertBelowSnapshotLimit = (directory: string, migration: SnapshotMigratio
   let recent = 0;
   for (const name of names.filter((candidate) => PRE_MIGRATION_MANIFEST_NAME.test(candidate))) {
     const manifest = readPreMigrationManifest(path.join(directory, name));
-    if (
-      manifest !== null &&
-      manifest.sourceSchemaVersion === migration.sourceSchemaVersion &&
-      manifest.targetSchemaVersion === migration.targetSchemaVersion &&
-      manifest.createdAt > windowStart
-    ) {
+    if (manifest !== null && manifest.migrationDigest === migrationDigest && manifest.createdAt > windowStart) {
       recent++;
     }
   }
@@ -434,21 +462,18 @@ const openSnapshotSource = (dbPath: string): SqliteDatabase => {
  * `<store dir>/backups/pre-migration/`, verified with `PRAGMA quick_check`, and is never deleted by code.
  * Any failure, including the repeated-start limit, throws a `UsageStoreSnapshotError`.
  */
-export const snapshotUsageStoreBeforeMigration = (dbPath: string, now = new Date()): void => {
+export const snapshotUsageStoreBeforeMigration = (dbPath: string, change: MigrationChange, now = new Date()): void => {
   try {
     const directory = preparePreMigrationDirectory(dbPath);
     const source = openSnapshotSource(dbPath);
     try {
-      const migration = {
-        sourceSchemaVersion: readUserVersion(source, 'main'),
-        targetSchemaVersion: USAGE_STORE_SCHEMA_VERSION,
-      };
-      assertBelowSnapshotLimit(directory, migration, now);
+      const digest = migrationDigestOf(source, dbPath, readUserVersion(source, 'main'), change);
+      assertBelowSnapshotLimit(directory, digest, now);
       writeVerifiedCopy(source, {
         directory,
         kind: 'pre-migration',
+        migration: { digest, targetSchemaVersion: USAGE_STORE_SCHEMA_VERSION },
         now,
-        targetSchemaVersion: migration.targetSchemaVersion,
         verification: 'quick_check',
       });
     } finally {

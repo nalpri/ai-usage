@@ -21,7 +21,7 @@ const FIXED_NOW = new Date('2026-12-05T10:00:00.000Z');
 const FIXED_STEM = 'usage-store-20261205T100000000Z-schema5-manual';
 const BACKUP_FILE_NAME = /^usage-store-\d{8}T\d{9}Z-schema\d+-(manual|pre-migration)\.sqlite$/;
 const SQLITE_EXTENSION = /\.sqlite$/;
-const TIMESTAMP_SEPARATORS = /[-:.]/g;
+const SHA256_HEX = /^[0-9a-f]{64}$/;
 
 afterEach(async () => {
   for (const root of temporaryRoots.splice(0)) {
@@ -302,6 +302,7 @@ describe('the pre-migration snapshot of the writer open', () => {
       bytes: (await lstat(copyPath)).size,
       createdAt: expect.any(String),
       kind: 'pre-migration',
+      migrationDigest: expect.stringMatching(SHA256_HEX),
       sha256: await sha256Of(copyPath),
       sourceSchemaVersion: 4,
       targetSchemaVersion: USAGE_STORE_SCHEMA_VERSION,
@@ -432,40 +433,59 @@ describe('the pre-migration snapshot of the writer open', () => {
 
   test('three snapshots of the same migration in the last 24 hours stop the open without a fourth', async () => {
     const { dbPath } = await createStore('usage-store-snapshot-limit-');
-    shapeSchemaFour(dbPath);
     const directory = snapshotDirectoryOf(dbPath);
-    await mkdir(directory, { mode: 0o700, recursive: true });
-    const writeManifest = async (hoursAgo: number, sourceSchemaVersion: number): Promise<void> => {
-      const createdAt = new Date(Date.now() - hoursAgo * 60 * 60 * 1000).toISOString();
-      const stem = `usage-store-${createdAt.replace(TIMESTAMP_SEPARATORS, '')}-schema${sourceSchemaVersion}-pre-migration`;
-      const manifest = {
-        bytes: 1,
-        createdAt,
-        kind: 'pre-migration',
-        sha256: '0'.repeat(64),
-        sourceSchemaVersion,
-        targetSchemaVersion: USAGE_STORE_SCHEMA_VERSION,
-      };
-      await writeFile(path.join(directory, `${stem}.json`), JSON.stringify(manifest), { mode: 0o600 });
-    };
-    // Snapshots of another migration, or older than the window, do not count.
-    await writeManifest(1, 3);
-    await writeManifest(30, 4);
-    await writeManifest(1, 4);
-    await writeManifest(2, 4);
-    const manifestsBefore = await entriesOf(directory);
+    // Each start below puts the store back at schema 4, as a restore of an older copy would, so every open
+    // repeats the same migration from the same store state.
+    shapeSchemaFour(dbPath);
+    // A snapshot of this migration older than the window does not count.
+    setSystemTime(new Date(Date.now() - 30 * 60 * 60 * 1000));
+    try {
+      await openWriter(dbPath);
+    } finally {
+      setSystemTime();
+    }
+    for (let start = 0; start < 3; start++) {
+      shapeSchemaFour(dbPath);
+      await openWriter(dbPath);
+    }
+    expect(await snapshotCopiesOf(dbPath)).toHaveLength(4);
+    const manifestsBefore = (await entriesOf(directory)).filter((name) => name.endsWith('.json'));
+    expect(manifestsBefore).toHaveLength(4);
 
-    await openWriter(dbPath);
-    expect(await snapshotCopiesOf(dbPath)).toHaveLength(1);
-
-    // That open took the third copy within the window. Put the store back at schema 4, as a restore of an
-    // older copy would: the next start finds three snapshots of this migration and stops.
     shapeSchemaFour(dbPath);
     expect(await openFailure(dbPath)).toBe('migration-failure');
-    expect(await snapshotCopiesOf(dbPath)).toHaveLength(1);
-    expect((await entriesOf(directory)).filter((name) => name.endsWith('.json'))).toHaveLength(
-      manifestsBefore.length + 1,
-    );
+    expect(await snapshotCopiesOf(dbPath)).toHaveLength(4);
+    expect((await entriesOf(directory)).filter((name) => name.endsWith('.json'))).toEqual(manifestsBefore);
     expect(userVersionOf(dbPath)).toBe(4);
+
+    // Another store of the same directory, in the same state, runs a migration of its own: it is not refused.
+    const sibling = `${dbPath}.sibling`;
+    await copyFile(dbPath, sibling);
+    await chmod(sibling, 0o600);
+    await openWriter(sibling);
+    expect(userVersionOf(sibling)).toBe(USAGE_STORE_SCHEMA_VERSION);
+    expect(await snapshotCopiesOf(dbPath)).toHaveLength(5);
+  });
+
+  test('successive migrations within one schema version each take a snapshot; they never count as repeats', async () => {
+    const { dbPath } = await createStore('usage-store-snapshot-successive-');
+    // Four code versions, each shipping one more migration under user_version 5: here, each marker step
+    // finding its work again. Every migration commits, so no start is a repeat of another.
+    for (const marker of FRESH_STORE_MIGRATION_KEYS) {
+      withDatabase(dbPath, (db) => db.query('UPDATE usage_store_metadata SET value = 0 WHERE key = ?').run(marker));
+      await openWriter(dbPath);
+    }
+
+    const copies = await snapshotCopiesOf(dbPath);
+    expect(copies).toHaveLength(FRESH_STORE_MIGRATION_KEYS.length);
+    expect(copies.every((name) => name.includes(`-schema${USAGE_STORE_SCHEMA_VERSION}-pre-migration`))).toBe(true);
+    const digests = await Promise.all(
+      copies.map(
+        async (name) =>
+          (await manifestOf(path.join(snapshotDirectoryOf(dbPath), name.replace(SQLITE_EXTENSION, '.json'))))
+            .migrationDigest,
+      ),
+    );
+    expect(new Set(digests).size).toBe(FRESH_STORE_MIGRATION_KEYS.length);
   });
 });
