@@ -1,5 +1,6 @@
 import { ORPCError, onError } from '@orpc/server';
 import { BodyLimitPlugin, RPCHandler } from '@orpc/server/fetch';
+import { observeRpcProcedure } from './procedure-observation.server';
 import { type EnforcedRpcRequest, enforceRpcRequestPolicy } from './request-policy-handler';
 import type { WebRpcRouterDependencies } from './router';
 import { createWebRpcRouter } from './router';
@@ -57,7 +58,10 @@ export const createWebRpcHttpHandler =
     try {
       const router = createWebRpcRouter(await createDependencies(request));
       const handler = new RPCHandler(router, {
-        clientInterceptors: [onError((error, { path, signal }) => logInternalProcedureFailure(error, path, signal))],
+        clientInterceptors: [
+          onError((error, { path, signal }) => logInternalProcedureFailure(error, path, signal)),
+          observeRpcProcedure('http'),
+        ],
         plugins: [new BodyLimitPlugin({ maxBodySize: MAX_RPC_BODY_BYTES })],
       });
       const { matched, response } = await handler.handle(request, { prefix: '/rpc' });

@@ -3,6 +3,7 @@ import { createRouterClient, ORPCError } from '@orpc/server';
 import { getServerRuntimeMode } from '../../../server/runtime-mode.server';
 import type { RuntimeMode } from '../../foundation/runtime-mode';
 import { type E2ESkillsFixtureVariant, e2eSkillsFixtureVariantForHeaders } from './e2e-fixture-profile';
+import { observeRpcProcedure } from './procedure-observation.server';
 import { rpcPolicyForPath } from './request-policy-handler';
 import { createWebRpcRouter, type WebRpcRouterDependencies } from './router';
 
@@ -64,6 +65,8 @@ export const createInProcessWebRpcClient = async (
         }
         return await next();
       },
+      // After the refusals above, so a procedure that never ran emits no event.
+      observeRpcProcedure('in-process'),
     ],
   });
 };
