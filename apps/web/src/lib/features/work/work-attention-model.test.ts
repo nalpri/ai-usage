@@ -149,6 +149,13 @@ describe('Work attention for a harness that declares no wait (ADR 0059)', () => 
     expect(workUndeclaredSituation(rootNamed('Headless Chrome CDP driving'))).toBe('no declaration');
     expect(workUndeclaredSituation({ ...codex, attention: 'none' })).toBe('activity only');
   });
+  test('names a harness without a collector by its label, not its key', () => {
+    const gemini = { ...codex, key: { ...codex.key, harness: 'gemini' } };
+    expect(workUndeclaredSituation(gemini)).toBe('wait unknown · not declared by Gemini');
+    expect(workRootNextAction(gemini)).toBe(
+      'Check the session in Gemini; this view cannot tell whether it waits on you.',
+    );
+  });
   test('a Codex row reads a plain title: no markdown marks, one line, the first sentence or about 90 characters', () => {
     const titled = (title: string) => workRootRowTitle({ ...codex, title });
     expect(titled('**Fix** the `parseRollout` reader')).toBe('Fix the parseRollout reader');

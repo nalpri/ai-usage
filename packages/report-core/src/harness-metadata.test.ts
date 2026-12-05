@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { HARNESS_METADATA, harnessDisplayLabel, harnessKeys, rowHarnessKey } from './harness-metadata';
+import { HARNESS_METADATA, harnessDisplayLabel, harnessKeys, isHarnessKey, rowHarnessKey } from './harness-metadata';
 
 describe('harness display labels', () => {
   test('names every registry key by its registry label', () => {
@@ -13,8 +13,14 @@ describe('harness display labels', () => {
     expect(harnessDisplayLabel('claude-code')).toBe('Claude Code');
   });
 
-  test('keeps a value outside the registry unchanged', () => {
-    expect(harnessDisplayLabel('gemini')).toBe('gemini');
+  test('names a harness that has no collector by its label, without making it a registry key', () => {
+    expect(harnessDisplayLabel('gemini')).toBe('Gemini');
+    expect(isHarnessKey('gemini')).toBe(false);
+    expect(harnessKeys).not.toContain('gemini');
+  });
+
+  test('keeps a value it knows no label for unchanged', () => {
+    expect(harnessDisplayLabel('some-new-harness')).toBe('some-new-harness');
     expect(harnessDisplayLabel('Claude Code')).toBe('Claude Code');
   });
 });

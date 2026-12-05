@@ -68,12 +68,19 @@ export const harnessMetadataForLabel = (label: string): HarnessMetadata | null =
 const DELEGATION_CLAUDE_KEY = 'claude-code';
 
 /**
- * The registry label of a harness key, in either spelling the codebase uses. Anything outside the
- * registry is returned unchanged: an unknown harness keeps the name it was given.
+ * Labels of harnesses Work can name that have no collector, so no registry entry. They are names
+ * only: never registry keys, so never a filter, CLI option or report note.
+ */
+const UNCOLLECTED_HARNESS_LABELS: ReadonlyMap<string, string> = new Map([['gemini', 'Gemini']]);
+
+/**
+ * The registry label of a harness key, in either spelling the codebase uses, or the label of a
+ * harness without a collector. Anything else is returned unchanged: an unknown harness keeps the
+ * name it was given.
  */
 export const harnessDisplayLabel = (value: string): string => {
   const key = value === DELEGATION_CLAUDE_KEY ? 'claude' : value;
-  return isHarnessKey(key) ? HARNESS_METADATA[key].label : value;
+  return isHarnessKey(key) ? HARNESS_METADATA[key].label : (UNCOLLECTED_HARNESS_LABELS.get(value) ?? value);
 };
 
 /** The parts of a usage row that name its harness: the stored label, and the source key when read. */
