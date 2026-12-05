@@ -14,6 +14,7 @@ const ignoredDirectories = new Set([
   '.git',
   '.output-build',
   '.output-dev',
+  '.stryker-tmp',
   '.svelte-kit',
   '.turbo',
   '.worktrees',
