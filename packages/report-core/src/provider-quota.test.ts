@@ -4,6 +4,7 @@ import {
   assessCodexReviewCapacity,
   codexQuotaWindowModel,
   downsampleProviderQuotaHistoryPoints,
+  normalizeClaudeAgentSdkQuotaObservation,
   normalizeCodexAppServerQuotaObservation,
   parseProviderQuotaHistoryRequest,
   parseProviderQuotaHistoryResult,
@@ -322,6 +323,94 @@ test('strictly parses observations and history request bounds', () => {
       to: '2026-07-15T10:00:00.000Z',
     }),
   ).toThrow();
+});
+
+describe('normalizeClaudeAgentSdkQuotaObservation account classification', () => {
+  const NO_PLAN_LIMITS = { rate_limits: null, rate_limits_available: false, subscription_type: null };
+  const PLAN_LIMITS = {
+    rate_limits: {
+      limits: [{ group: 'session', kind: 'session', percent: 12, resets_at: '2026-10-21T15:00:00.000Z', scope: null }],
+    },
+    rate_limits_available: true,
+    subscription_type: 'max',
+  };
+  const normalize = (result: unknown, account?: unknown) =>
+    normalizeClaudeAgentSdkQuotaObservation({
+      ...(account === undefined ? {} : { account }),
+      machineId: 'machine-1',
+      observedAt: '2026-10-21T12:00:00.000Z',
+      result,
+    });
+
+  test('reports a signed-out first-party session as auth-required with no windows and no plan', () => {
+    for (const account of [
+      { apiProvider: 'firstParty', tokenSource: 'none' },
+      { tokenSource: 'none' },
+      { apiKeySource: 'none', apiProvider: 'firstParty', tokenSource: 'none' },
+    ]) {
+      const reading = normalize(NO_PLAN_LIMITS, account);
+
+      expect(reading?.state).toBe('auth-required');
+      expect(reading?.windows).toEqual([]);
+      expect(reading?.plan).toBeNull();
+    }
+  });
+
+  test('keeps an API key session unsupported', () => {
+    const reading = normalize(NO_PLAN_LIMITS, {
+      apiKeySource: 'ANTHROPIC_API_KEY',
+      apiProvider: 'firstParty',
+      tokenSource: 'none',
+    });
+
+    expect(reading?.state).toBe('unsupported');
+    expect(reading?.windows).toEqual([]);
+  });
+
+  test('keeps a third-party provider session unsupported', () => {
+    expect(normalize(NO_PLAN_LIMITS, { apiProvider: 'bedrock' })?.state).toBe('unsupported');
+    expect(normalize(NO_PLAN_LIMITS, { apiProvider: 'bedrock', tokenSource: 'none' })?.state).toBe('unsupported');
+  });
+
+  test('keeps a signed-in session without plan limits unsupported', () => {
+    expect(normalize(NO_PLAN_LIMITS, { apiProvider: 'firstParty', tokenSource: 'oauth' })?.state).toBe('unsupported');
+    expect(
+      normalize(NO_PLAN_LIMITS, { apiProvider: 'firstParty', subscriptionType: 'Claude Max', tokenSource: 'none' })
+        ?.state,
+    ).toBe('unsupported');
+  });
+
+  test('keeps a missing or malformed account unsupported', () => {
+    for (const account of [undefined, null, 'none', 7, [], {}, { apiProvider: 'firstParty' }, { tokenSource: 0 }]) {
+      expect(normalize(NO_PLAN_LIMITS, account)?.state).toBe('unsupported');
+    }
+  });
+
+  test('lets normalized windows win over an account that looks signed out', () => {
+    const signedOut = { apiProvider: 'firstParty', tokenSource: 'none' };
+    const measured = normalize(PLAN_LIMITS, signedOut);
+
+    expect(measured?.state).toBe('ok');
+    expect(measured?.windows.map((window) => window.id)).toEqual(['session']);
+    expect(measured?.plan).toBe('max');
+
+    const exhausted = normalize(
+      { ...PLAN_LIMITS, rate_limits: { limits: [{ ...PLAN_LIMITS.rate_limits.limits[0], percent: 100 }] } },
+      signedOut,
+    );
+
+    expect(exhausted?.state).toBe('partial');
+  });
+
+  test('keeps windows reported as unavailable unsupported whatever the account says', () => {
+    const reading = normalize(
+      { ...PLAN_LIMITS, rate_limits_available: false },
+      { apiProvider: 'firstParty', tokenSource: 'none' },
+    );
+
+    expect(reading?.state).toBe('unsupported');
+    expect(reading?.windows.map((window) => window.id)).toEqual(['session']);
+  });
 });
 
 describe('projectLatestProviderQuotaObservation', () => {
