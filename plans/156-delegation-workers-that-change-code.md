@@ -1,7 +1,17 @@
-# 124 — Delegation workers that change code
+# 156 — Delegation workers that change code
+
+(was 124; 124 is taken by the multi-account delegation plan)
 
 Status: TODO. Proposed 2026-10-29 on top of `main` at `e759be2b` (plan 121 merged as PR #73);
 revised the same day after operator feedback (convenience first, trusted repositories).
+Refreshed 2026-12-05 against `main` at `4a032f50`: renumbered from 124 to 156; the cited files
+now carry their full paths (the job table DDL moved to `delegation-schema.ts`); D7 no longer
+names ADR 0086 or usage version 5 (main is at usage schema 5, set by plan 120 phase B, ADR 0084;
+ADR 0086 is the Cursor commit attribution retirement, and Jira sync landed as ADR 0088 without a
+version bump); the new ADR takes the next free number at execution time, not 0087 (now Svelte
+async rendering); D10 names the unique reserving index that forbids two parallel jobs on one
+target; the refusal reason and Work result destination use their current names; the
+verification no longer cites an `apps/web` tsc baseline that main does not document.
 Authorization when executed: branch, code, documentation, an ADR, disposable stores and disposable
 repositories, explicit commits. No real-store migration, no push, no pull request, no change to
 provider sign-ins unless the operator asks for that step.
@@ -67,24 +77,28 @@ corrections are folded into D3, D4 and D8.
   and the job says so. No snapshot commit: the result is the files left in place, with stats
   against the start SHA. Worker and caller edits cannot be told apart.
 - **D5 — The whole worker must have stopped.** Today the runner signals the harness child only
-  (`review-worker-process.ts`), and completion deletes the private directory (`delegation.ts`,
-  `track`). A test server or a detached descendant could keep writing after the job is "finished".
+  (`packages/local-collectors/src/review-worker-process.ts`), and completion deletes the private
+  directory (`packages/usage-engine-runtime/src/delegation.ts`, `track`). A test server or a detached descendant could keep writing after the job is "finished".
   ADR 0055's evidence rule is extended to the worker's whole process group or session before the
   snapshot commit, a continuation or a cleanup. Without proof of quiescence, the job does not
   finish and its workspace stays reserved; nothing is ever released because of age.
 - **D6 — ADR 0051 is amended.** Observation stays read-only. A delegation workspace component may
   create and remove worktrees and `ai-usage/delegation/*` branches in an admitted repository, and
   commit on those branches only. It never writes the operator's branches, the index of the
-  canonical checkout outside `in-place`, or any remote. The new ADR (0087 or the next free
-  number) records this and amends 0051, 0055 and 0077. ADR 0009 (the engine is the sole SQLite
+  canonical checkout outside `in-place`, or any remote. The new ADR (the next free ADR number
+  at execution time) records this and amends 0051, 0055 and 0077. ADR 0009 (the engine is the sole SQLite
   writer) is unchanged.
 - **D7 — Next usage schema version.** `delegation_jobs` enumerates `state`, `refusal_reason` and
-  `result_kind` in CHECK constraints (`delegation-store.ts`), and `CREATE TABLE IF NOT EXISTS`
-  cannot widen them. The job table is rebuilt, with workspace, branch, end commit, effective
-  execution options and `continuationOf` columns, at the next usage version, following
+  `result_kind` in CHECK constraints (`packages/usage-store/src/delegation-schema.ts`), and
+  `CREATE TABLE IF NOT EXISTS` cannot widen them. The job table is rebuilt, with workspace,
+  branch, end commit, effective execution options and `continuationOf` columns, at the next usage
+  version (ADR 0075 rule 2: a rebuild advances `user_version`), following
   `docs/local-store-upgrade.md` (forward-only transaction, widen-only readers, stopped-stack
-  backup). Coordinate the number with the ADR 0086 Jira sync branch, which takes usage version 5.
-  Old requests, results and "unsupported action" decisions stay readable unchanged.
+  backup). Main is at usage schema 5 (`USAGE_STORE_SCHEMA_VERSION` in
+  `packages/usage-store/src/migration.ts`, taken by plan 120 phase B); take the next free version
+  at execution time and coordinate it with the other plans that name usage schema 6 (plans 129
+  and 143 in PR #117, and plan 126's deferred schema change).
+  Old requests, results and `action-unsupported` refusals stay readable unchanged.
 - **D8 — Honest guarantees.** Each job records the requested options, the controls applied, the
   observed evidence and the limits.
   - With a shell, network and the operator's home credentials reachable, "a code-change worker
@@ -104,7 +118,10 @@ corrections are folded into D3, D4 and D8.
   continues from the branch instead. Continuations have their own limit inside a chain budget.
   Never use `--last`.
 - **D10 — Reservations across mutating actions.** Today a reservation compares action, checkout
-  and SHAs (`review-reservations.ts`). Two worktree jobs on the same start SHA may run in parallel.
+  and SHAs (`packages/usage-store/src/review-reservations.ts`), and the unique index
+  `idx_delegation_jobs_reserved_target` on `(machine_id, action, checkout_path, base_sha,
+  head_sha)` in `delegation-schema.ts` enforces it in the store, so the D7 rebuild replaces that
+  index too. Two worktree jobs on the same start SHA may run in parallel.
   `in-place` jobs conflict with every other mutating job on that checkout. Later `commit` and
   apply actions join the same mutating family.
 
@@ -128,7 +145,7 @@ corrections are folded into D3, D4 and D8.
 | P1 ADR, contract, store | New ADR (D3, D5, D6, D8). Vocabulary: `code-change` executable, its `execution` block, result kind, refusal reasons. Next usage version with migration tests on disposable stores. | TODO |
 | P2 workspace | Worktree and branch creation, snapshot commit after quiescence, `in-place` reservation, `delegation.cleanup`, mutating reservations (D10). | TODO |
 | P3 workers | Codex and Claude Code change workers together (operator decision, 2026-10-29), on the shared spawn helper and one shared adapter contract suite; native smoke for each on a disposable repository. A harness that fails P0 is left out without holding back the other. | TODO |
-| P4 edges | Policy (D2) and effective options (D1) in the qualification, the Manage › Delegation forms and the simulator. MCP and CLI: start with options, status, cleanup. Work › Delegation results: branch, stats, acceptance. Update `docs/delegation.md`. | TODO |
+| P4 edges | Policy (D2) and effective options (D1) in the qualification, the Manage › Delegation forms and the simulator. MCP and CLI: start with options, status, cleanup. My work → Delegation results (`/work/sessions`): branch, stats, acceptance. Update `docs/delegation.md`. | TODO |
 | P5 continuations | `continuationOf`, chain budget, native resume where P0(d) proved the options hold. | TODO |
 | Review | Independent adversarial review; fix the findings with regression tests. | TODO |
 
@@ -145,9 +162,11 @@ corrections are folded into D3, D4 and D8.
 
 ## Verification
 
-Per lot: the focused package tests, `bun run check`, typecheck of the touched packages (see the
-known `apps/web` tsc baseline), the shared worker contract suite, migration tests on disposable
-stores, and the delegation E2E. At the end, `bun run verify` and a native smoke in both directions
-(Claude Code caller → Codex worker, Codex caller → Claude Code worker) on a disposable repository:
+Per lot: the focused package tests, `bun run check`, typecheck of the touched packages
+(`bun run typecheck`), the shared worker contract suite
+(`packages/local-collectors/src/review-worker-contract.test.ts`), migration tests on disposable
+stores, and the delegation E2E (`apps/web/e2e/delegation.spec.ts`). At the end, `bun run verify`
+and a native smoke in both directions (Claude Code caller → Codex worker, Codex caller → Claude
+Code worker) on a disposable repository:
 the delegation branch carries the change, and the operator's branch and index are unchanged in
 `worktree` mode.
