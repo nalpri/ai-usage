@@ -121,33 +121,33 @@
   import ActivityExplorer from '../range/activity-explorer.svelte';
   import type { ExecutiveOverviewModel } from './executive-overview-model';
   import { explanationWithCaveat } from './period-comparison-presentation';
+  import { lowerBoundWindowLabel, type TimelineWindowPreview } from './timeline-window';
 
   let {
     activity,
-    draggedWindowApiValue = null,
+    draggedWindowPreview = null,
     model,
     modelsHref,
     onClearFilters = () => undefined,
     onOpenModels,
   }: {
     activity?: ComponentProps<typeof ActivityExplorer>;
-    draggedWindowApiValue?: number | null;
+    draggedWindowPreview?: TimelineWindowPreview | null;
     model: ExecutiveOverviewModel;
     modelsHref: string;
     onClearFilters?: () => void;
     onOpenModels: () => void;
   } = $props();
 
+  // A dragged window that leaves out part of its days, or a partially measured value, keeps its ≥.
   const displayedValue = $derived.by((): string => {
-    if (draggedWindowApiValue === null) {
+    if (draggedWindowPreview === null) {
       return model.primary.value.label;
     }
-    if (model.primary.provenance) {
-      return draggedWindowApiValue > 0 ? `≥ ${fmtMoney(draggedWindowApiValue)}` : '—';
-    }
-    return fmtMoney(draggedWindowApiValue);
+    const { apiValue, lowerBound } = draggedWindowPreview;
+    return lowerBoundWindowLabel(fmtMoney(apiValue), apiValue, lowerBound || model.primary.provenance !== null);
   });
-  const previewAttributes = $derived(draggedWindowApiValue === null ? {} : ({ 'aria-busy': 'true' } as const));
+  const previewAttributes = $derived(draggedWindowPreview === null ? {} : ({ 'aria-busy': 'true' } as const));
   const primaryComparison = $derived(model.primary.comparison);
   const primaryQualification = $derived.by((): string => {
     const periodSentence = `This estimate covers work ${model.primary.periodScope}.`;

@@ -43,6 +43,7 @@ const timeline = (grandTotal: number): FocusedTimelineData => ({
   maxBucketTokens: 1000,
   maxBucketTotal: grandTotal > 0 ? 10 : 0,
   priceMeasurement: measured,
+  rangeTotals: null,
   series: [
     { key: 'alpha', label: 'Alpha', priceMeasurement: measured, sessions: 1, tokens: 900, total: 9 },
     { key: 'beta', label: 'Beta', priceMeasurement: measured, sessions: 9, tokens: 100, total: 1 },

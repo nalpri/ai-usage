@@ -5,6 +5,7 @@ import {
   FOCUSED_REPORT_E2E_NINETY_DAY_COMPARISON_KEY,
   FOCUSED_REPORT_E2E_VISIBLE_TREND_KEY,
 } from '../src/lib/features/report/composition/focused-report-e2e-fixture';
+import { demoReportPayload } from '../src/lib/foundation/report-data';
 import { expect, openHydratedReport, reportViewsFor, test, waitForFocusedReportSettled } from './browser-test';
 import { createServerStateNetworkTrace } from './server-state-network';
 
@@ -1085,6 +1086,35 @@ test('reports legend shares and the range total over the selected window', async
   await waitForFocusedReportSettled(page);
   // Share mode made this a constant 100%.
   expect((await readLegend()).total).toBeNull();
+});
+
+test('totals exactly the selected days in the legend at Week granularity', async ({ page }) => {
+  // Sunday 24 May to Tuesday 9 June: the first and last week buckets both reach outside the range.
+  const from = '2026-05-24';
+  const to = '2026-06-09';
+  // The browser runs in UTC (playwright.config.ts), so the selected days are UTC days.
+  const fromTime = Date.parse(`${from}T00:00:00.000Z`);
+  const toTime = Date.parse(`${to}T23:59:59.999Z`);
+  const expectedSessions = demoReportPayload.rows.filter((row) => {
+    const time = Date.parse(row.activeDate ?? row.date ?? '');
+    return time >= fromTime && time <= toTime;
+  }).length;
+  expect(expectedSessions).toBeGreaterThan(0);
+
+  await openHydratedReport(page, `/?range=${from}..${to}`);
+  await waitForFocusedReportSettled(page);
+  const chartOptions = await openActivityExplorer(page);
+  await chartOptions.getByRole('radio', { exact: true, name: 'Week' }).click();
+  await waitForFocusedReportSettled(page);
+  await expect(
+    activityFor(page).getByText('Harness · Week · Estimated API-equivalent value', { exact: true }),
+  ).toBeVisible();
+  await activityMetricFor(page).getByRole('button', { exact: true, name: 'Sessions' }).click();
+  await waitForFocusedReportSettled(page);
+
+  const legend = activityFor(page).locator('[data-report-range-part="total-legend"]');
+  await expect(legend.locator('[data-report-range-total]')).toHaveText(`${expectedSessions} sessions`);
+  await expect(legend).not.toHaveAttribute('aria-busy', 'true');
 });
 
 test('fills harness series with their branded tokens rather than one hashed hue', async ({ page }) => {

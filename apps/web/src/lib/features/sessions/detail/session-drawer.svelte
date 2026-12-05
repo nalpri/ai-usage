@@ -54,6 +54,7 @@
     type TabItem,
     Tabs,
   } from '@ai-usage/design-system/svelte';
+  import { rowHarnessKey } from '@ai-usage/report-core/harness-metadata';
   import { provenanceForUsageRow } from '@ai-usage/report-core/provenance';
   import { campaignBadgeLabelForSessionRow, type SessionPresentationRow } from '@ai-usage/report-core/session-query';
   import { onDestroy, type Snippet, tick } from 'svelte';
@@ -456,7 +457,7 @@
             value={fmtMoney(chargedAmount)}
           />
         {/if}
-        {#if row.harness === 'Cursor' && row.costQuota !== null && row.costQuota !== undefined}
+        {#if rowHarnessKey(row) === 'cursor' && row.costQuota !== null && row.costQuota !== undefined}
           <!-- Only the Cursor export reports a quota-covered value. Applicability is the source, not
                the number: campaign totals reduce an absent quota to 0, so a non-null value alone
                would still print $0.00 under a Codex campaign. A Cursor zero stays visible. -->

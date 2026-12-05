@@ -1056,6 +1056,159 @@ describe('focused report query contracts', () => {
     expect(result.view.advancedSummary?.hasSessionShape).toBe(false);
   });
 
+  test('shows the smallest of several labels sharing one timeline key and says so', () => {
+    const request: FocusedOverviewRequest = {
+      includeAdvanced: false,
+      query: { ...overviewRequest.query, range: { from: null, to: null } },
+      timeline: { dimension: 'project', granularity: 'day' },
+    };
+    const projectTimeline = (sourceRows: SerializedRow[]) =>
+      projectFocusedOverview(sourceRows, support, request).timeline;
+    // "notes" and "Notes" normalize to one project key; the lowercase label is seen first.
+    const fixtures = {
+      differentDays: [row('lower', 1, 2, 'notes'), row('upper', 2, 3, 'Notes'), row('other', 3, 1, 'ai-usage')],
+      sameDay: [row('lower', 1, 2, 'notes'), row('upper', 1, 3, 'Notes'), row('other', 3, 1, 'ai-usage')],
+    };
+
+    for (const sourceRows of Object.values(fixtures)) {
+      const series = projectTimeline(sourceRows)?.series ?? [];
+
+      expect(series).toHaveLength(2);
+      expect(series.find(({ label }) => label === 'Notes')).toMatchObject({
+        label: 'Notes',
+        labelConflict: true,
+        sessions: 2,
+        total: 5,
+      });
+      expect(series.find(({ label }) => label === 'ai-usage')).not.toHaveProperty('labelConflict');
+    }
+
+    const result = projectFocusedOverview(fixtures.sameDay, support, request);
+    expect(parseFocusedReportQueryResult('overview', JSON.parse(JSON.stringify(result)), request)).toEqual(result);
+    const unflagged = JSON.parse(JSON.stringify(result));
+    unflagged.timeline.series[0].labelConflict = false;
+    expect(() => parseFocusedReportQueryResult('overview', unflagged, request)).toThrow(
+      'overview timeline series.labelConflict must be true when present',
+    );
+  });
+
+  test('totals exactly the requested local days at week and month granularity', () => {
+    const localRow = (index: number, month: number, day: number, project: string): SerializedRow => {
+      const activeDate = new Date(2026, month - 1, day, 12).toISOString();
+      return {
+        ...row(`range-${index}`, 1, index + 1, project),
+        activeDate,
+        date: activeDate,
+        endDate: activeDate,
+        harness: index % 2 === 0 ? 'Claude Code' : 'Codex',
+      };
+    };
+    const localRange = (from: [number, number], to: [number, number]) => ({
+      from: new Date(2026, from[0] - 1, from[1]).toISOString(),
+      to: new Date(2026, to[0] - 1, to[1], 23, 59, 59, 999).toISOString(),
+    });
+    const dayOf = (sourceRow: SerializedRow) => new Date(sourceRow.activeDate ?? '').getTime();
+    const overview = (
+      sourceRows: SerializedRow[],
+      range: { from: string | null; to: string | null },
+      timeline: FocusedOverviewRequest['timeline'],
+    ) =>
+      projectFocusedOverview(sourceRows, support, {
+        includeAdvanced: false,
+        query: { ...overviewRequest.query, range },
+        timeline,
+      });
+
+    // Monday 6 July to Sunday 19 July 2026, one session and one project per day: 14 keys fold into Other.
+    const weekRows = Array.from({ length: 14 }, (_, index) =>
+      localRow(index, 7, 6 + index, `project${String(index).padStart(2, '0')}`),
+    );
+    const weekRange = localRange([7, 8], [7, 14]);
+    const week = overview(weekRows, weekRange, { dimension: 'project', granularity: 'week' });
+    const weekTotals = week.timeline?.rangeTotals;
+    const inWeekRange = weekRows.filter(
+      (sourceRow) => dayOf(sourceRow) >= Date.parse(weekRange.from) && dayOf(sourceRow) <= Date.parse(weekRange.to),
+    );
+
+    expect(inWeekRange).toHaveLength(7);
+    expect(weekTotals).toMatchObject({
+      firstDay: '2026-07-08',
+      lastDay: '2026-07-14',
+      sessions: week.summary.sessionCount,
+      total: week.summary.totalCost,
+      unclassified: null,
+    });
+    expect(weekTotals?.priceMeasurement).toEqual(week.summary.priceMeasurement);
+    expect(week.summary.sessionCount).toBe(7);
+    const otherSeries = week.timeline?.series.find(({ memberKeys }) => memberKeys !== undefined);
+    expect(otherSeries).toBeDefined();
+    for (const series of week.timeline?.series ?? []) {
+      const memberKeys = new Set(series.memberKeys ?? [series.key]);
+      const expected = inWeekRange.filter((sourceRow) => memberKeys.has(sourceRow.project));
+      const entry = weekTotals?.byKey[series.key];
+      expect(entry?.sessions ?? 0).toBe(expected.length);
+      expect(entry?.cost ?? 0).toBe(expected.reduce((sum, sourceRow) => sum + sourceRow.costApprox, 0));
+    }
+    expect(Object.keys(weekTotals?.byKey ?? {}).every((key) => week.timeline?.series.some((s) => s.key === key))).toBe(
+      true,
+    );
+
+    // 25 June to 5 July 2026 across the month boundary; the range covers part of both month buckets.
+    const monthRows = Array.from({ length: 11 }, (_, index) =>
+      index < 6 ? localRow(index, 6, 25 + index, 'ai-usage') : localRow(index, 7, index - 5, 'ai-usage'),
+    );
+    const monthRange = localRange([6, 28], [7, 2]);
+    const monthly = overview(monthRows, monthRange, { dimension: 'harness', granularity: 'month' });
+
+    expect(monthly.timeline?.buckets).toHaveLength(2);
+    expect(monthly.summary.sessionCount).toBe(5);
+    expect(monthly.timeline?.rangeTotals).toMatchObject({
+      firstDay: '2026-06-28',
+      lastDay: '2026-07-02',
+      sessions: 5,
+      total: monthly.summary.totalCost,
+    });
+    expect(monthly.timeline?.rangeTotals?.priceMeasurement).toEqual(monthly.summary.priceMeasurement);
+
+    // An open side ends at the activity extent, never before the closed side.
+    const weekTimeline = { dimension: 'project', granularity: 'week' } as const;
+    expect(
+      overview(weekRows, { from: null, to: localRange([7, 6], [7, 10]).to }, weekTimeline).timeline?.rangeTotals,
+    ).toMatchObject({ firstDay: '2026-07-06', lastDay: '2026-07-10', sessions: 5 });
+    expect(
+      overview(weekRows, { from: localRange([8, 3], [8, 3]).from, to: null }, weekTimeline).timeline?.rangeTotals,
+    ).toMatchObject({ byKey: {}, firstDay: '2026-08-03', lastDay: '2026-08-03', sessions: 0, total: 0 });
+
+    // No range bound, or a bound that is not a local-day boundary, gets no range totals.
+    expect(
+      overview(weekRows, { from: null, to: null }, { dimension: 'project', granularity: 'week' }).timeline,
+    ).toMatchObject({ rangeTotals: null });
+    expect(
+      overview(weekRows, { from: '2026-04-14T12:00:00.000Z', to: null }, { dimension: 'project', granularity: 'week' })
+        .timeline,
+    ).toMatchObject({ rangeTotals: null });
+
+    // The strict result parser accepts the totals and rejects inverted days or an unknown series key.
+    const weekRequest: FocusedOverviewRequest = {
+      includeAdvanced: false,
+      query: { ...overviewRequest.query, range: weekRange },
+      timeline: { dimension: 'project', granularity: 'week' },
+    };
+    const serialized = () => JSON.parse(JSON.stringify(week));
+    expect(parseFocusedReportQueryResult('overview', serialized(), weekRequest)).toEqual(week);
+    const inverted = serialized();
+    inverted.timeline.rangeTotals.firstDay = '2026-07-15';
+    expect(() => parseFocusedReportQueryResult('overview', inverted, weekRequest)).toThrow(
+      'overview timeline.rangeTotals days are out of order',
+    );
+    const unknownKey = serialized();
+    const [firstEntry] = Object.values(unknownKey.timeline.rangeTotals.byKey);
+    unknownKey.timeline.rangeTotals.byKey.unknown = firstEntry;
+    expect(() => parseFocusedReportQueryResult('overview', unknownKey, weekRequest)).toThrow(
+      'overview timeline.rangeTotals contains an unknown series key',
+    );
+  });
+
   test('keeps partial known subtotals aligned between an identical summary and timeline range', () => {
     const partialSegmentedRow: SerializedRow = {
       ...row('partial-segmented', 3, 2),

@@ -140,9 +140,9 @@ test('reads the seeded registry through work.attention and renders its roots, fa
   await expect(coverage).toContainText('Claude Desktop registry · declared waits: collected');
   await expect(coverage.locator('[data-work-harness-coverage="codex"]')).toHaveText(CODEX_COVERAGE);
   await expect(coverage).toContainText('49 of 50 files parsed · 1 unsupported');
-  await expect(coverage).toContainText('Pull requests: 4 observed, 1 failed 30 min ago');
-  await expect(coverage).toContainText('Checkouts: 1 observed 40 min ago');
-  await expect(coverage.locator('[data-work-jira-coverage]')).toContainText('Jira: 2 observed, 1 failed 30 min ago');
+  await expect(coverage).toContainText('Pull requests: 4 observed, 1 failed 30m ago');
+  await expect(coverage).toContainText('Checkouts: 1 observed 40m ago');
+  await expect(coverage.locator('[data-work-jira-coverage]')).toContainText('Jira: 2 observed, 1 failed 30m ago');
   await expect(coverage.locator('[data-work-window]')).toContainText(
     `${HIDDEN_ROOTS} older root without pending declarations hidden (30-day window)`,
   );
@@ -200,37 +200,37 @@ test('reads the seeded registry through work.attention and renders its roots, fa
   await expect(rowNamed(page, CONTINUED_TITLE)).toContainText('work continued in a linked session');
   await expect(rowNamed(page, SATISFIED_TITLE)).toContainText('possibly answered · PR #117');
   await expect(rowNamed(page, SATISFIED_TITLE)).toContainText(
-    'PR #117 read failed (unauthenticated) · observed 30 min ago',
+    'PR #117 read failed (unauthenticated) · observed 30m ago',
   );
   await expect(rowNamed(page, MERGED_BEFORE_TITLE)).toContainText('possibly answered · PR #90');
-  await expect(rowNamed(page, MERGED_BEFORE_TITLE)).toContainText('PR #90 merged · observed 1 h ago');
-  await expect(rowNamed(page, MERGED_BEFORE_TITLE)).toContainText('Jira XYZ-2101 · To Do · observed 1 h ago');
+  await expect(rowNamed(page, MERGED_BEFORE_TITLE)).toContainText('PR #90 merged · observed 1h ago');
+  await expect(rowNamed(page, MERGED_BEFORE_TITLE)).toContainText('Jira XYZ-2101 · To Do · observed 1h ago');
   await expect(main.locator('[data-work-reconsider]').locator(rowNamed(page, STALE_TITLE))).toHaveCount(1);
   await expect(needsYou.last()).toContainText(STALE_TITLE);
-  await expect(rowNamed(page, STALE_TITLE)).toContainText('blocked · 40 d ago, no activity since');
+  await expect(rowNamed(page, STALE_TITLE)).toContainText('blocked · 40d ago, no activity since');
   await expect(rowNamed(page, STALE_TITLE)).toContainText(
     'Next: Nothing happened in it for over 7 days; answer or archive the session in Claude Desktop to settle it.',
   );
   await expect(rowNamed(page, STALE_TITLE)).not.toContainText('possibly answered');
   await expect(rowNamed(page, REVIEW_READY_TITLE)).toContainText(
-    'Jira XYZ-2090 · In Progress · 1 new reply · newest reply 6 h ago',
+    'Jira XYZ-2090 · In Progress · 1 new reply · newest reply 6h ago',
   );
 
   // The pull request GitHub showed awaiting review waits on others; the dirty worktree marks its roots.
   const completed = rowNamed(page, COMPLETED_TITLE);
   await expect(main.locator('[data-work-section="external-wait"]').locator(completed)).toHaveCount(1);
-  await expect(completed).toContainText('PR #118 checks pending · observed 2 h ago');
+  await expect(completed).toContainText('PR #118 checks pending · observed 2h ago');
   const blocked = rowNamed(page, BLOCKED_TITLE);
   await expect(main.locator('[data-work-section="human-request"]').locator(blocked)).toHaveCount(1);
   await expect(blocked).toContainText(BLOCKED_QUESTION);
-  await expect(blocked).toContainText('blocked · 1 h ago');
-  await expect(blocked).toContainText('checkout 2 modified · 1 untracked · 1 ahead · observed 40 min ago');
+  await expect(blocked).toContainText('blocked · 1h ago');
+  await expect(blocked).toContainText('checkout 2 modified · 1 untracked · 1 ahead · observed 40m ago');
   await expect(blocked).not.toContainText('auto title');
   await expect(main.locator('[data-work-section="optional-lead"]').locator(rowNamed(page, PROPOSAL_TITLE))).toHaveCount(
     1,
   );
   await expect(rowNamed(page, PROPOSAL_TITLE)).toContainText(
-    'Jira XYZ-1998 read failed (unauthenticated) · observed 30 min ago',
+    'Jira XYZ-1998 read failed (unauthenticated) · observed 30m ago',
   );
   await expectAxeClean(page);
 
@@ -372,7 +372,7 @@ test('keeps questions pending after dated messages, replacement declarations and
   // An unrelated pull request merged after the question changes nothing: a current block.
   const unrelated = rowNamed(page, UNRELATED_TITLE);
   await expect(unrelated).toHaveAttribute('data-work-standing', 'current');
-  await expect(unrelated).toContainText('PR #131 merged · observed 1 h ago');
+  await expect(unrelated).toContainText('PR #131 merged · observed 1h ago');
   await expect(main.locator('[data-work-reconsider]').locator(unrelated)).toHaveCount(0);
 
   // A dated message and a completed linked session do not establish an answer.
@@ -454,7 +454,7 @@ test('shows Codex sessions apart: wait unknown, never folded under a Desktop roo
   const worktree = rowNamed(page, CODEX_WORKTREE_TITLE);
   // Codex records the directory alone: the row is labelled by it, no origin checkout is inferred.
   await expect(worktree).toContainText('checkout-3 · fixture/checkout-3');
-  await expect(worktree).toContainText('checkout 2 modified · 1 untracked · 1 ahead · observed 40 min ago');
+  await expect(worktree).toContainText('checkout 2 modified · 1 untracked · 1 ahead · observed 40m ago');
   await expect(main.locator('[data-work-section="human-request"]').locator(worktree)).toHaveCount(0);
   await expect(rowNamed(page, CODEX_ROOT_TITLE)).toContainText('children 2');
   await capture(page, 'work-e2e-1440-codex-section.png');

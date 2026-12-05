@@ -106,7 +106,15 @@
   } from '../../../foundation/time-range-control-state';
   import ActivityTimeline from '../overview/activity-timeline.svelte';
   import { type MachineSeriesPresenter, presentTimelineValue, resolveTimelineMetric } from '../overview/timeline-model';
-  import { timelineRangeForSelection, visibleTimelineSummary } from '../overview/timeline-window';
+  import {
+    legendWindowSummary,
+    lowerBoundWindowLabel,
+    type RetainedWindowSummary,
+    selectedWindowSummary,
+    type TimelineWindowMode,
+    type TimelineWindowPreview,
+    timelineSelectionFor,
+  } from '../overview/timeline-window';
   import {
     brushAxisTicks,
     customRangeFromIndexes,
@@ -134,7 +142,7 @@
     }) => void;
     onRangeChange?: (range: DashboardDateRangeSearch) => void;
     /** Estimated API-equivalent value of the window being dragged, or null once the committed result arrives. */
-    onWindowPreview?: (apiValue: number | null) => void;
+    onWindowPreview?: (preview: TimelineWindowPreview | null) => void;
     presentCampaignSeries?: (series: FocusedTimelineSeries) => FocusedTimelineSeries;
     presentMachineSeries?: MachineSeriesPresenter;
     range: DashboardDateRangeSearch;
@@ -230,23 +238,31 @@
     activeProjection.maxIndex > 0 ? (index / activeProjection.maxIndex) * 100 : 0;
   const startPercent = $derived(percentFor(controlState.selectionIndexes[0]));
   const endPercent = $derived(percentFor(controlState.selectionIndexes[1]));
-  const visibleRange = $derived(
+  const windowMode = $derived<TimelineWindowMode>(controlState.interaction.type === 'idle' ? 'committed' : 'dragging');
+  const selection = $derived(
     timeline
-      ? timelineRangeForSelection(timeline.buckets, activeProjection.domainFirst, controlState.selectionIndexes)
+      ? timelineSelectionFor(timeline.buckets, activeProjection.domainFirst, controlState.selectionIndexes, dateDomain)
       : null,
   );
-  const draggedWindowApiValue = $derived(
-    timeline && visibleRange && controlState.interaction.type !== 'idle'
-      ? visibleTimelineSummary(timeline, visibleRange, 'cost').total
+  const visibleRange = $derived(selection?.buckets ?? null);
+  const draggedWindowSummary = $derived(
+    timeline && selection && windowMode === 'dragging'
+      ? selectedWindowSummary(timeline, selection, 'cost', 'dragging')
       : null,
   );
+  // Primitives, so the preview is only re-sent when its figure changes.
+  const draggedWindowApiValue = $derived(draggedWindowSummary?.total ?? null);
+  const draggedWindowLowerBound = $derived(draggedWindowSummary?.lowerBound ?? false);
 
   $effect(() => {
     const apiValue = draggedWindowApiValue;
+    const lowerBound = draggedWindowLowerBound;
     if (apiValue === null && previewAwaitsCommit) {
       return;
     }
-    onWindowPreview(apiValue);
+    // The preview is a fresh object each time, and parents pass an inline callback: tracking the
+    // callback would re-send the preview on every parent render, which renders the parent again.
+    untrack(() => onWindowPreview(apiValue === null ? null : { apiValue, lowerBound }));
   });
 
   const dimensionItems = focusedTimelineDimensionDefinitions;
@@ -275,11 +291,25 @@
     tokens: 'Tokens',
   };
   const resolvedMetric = $derived<ResolvedTimelineMetric>(resolveTimelineMetric(timeline, value));
-  const selectedWindowSummary = $derived(
-    timeline && visibleRange ? visibleTimelineSummary(timeline, visibleRange, resolvedMetric) : null,
+  const windowSummary = $derived(
+    timeline && selection ? selectedWindowSummary(timeline, selection, resolvedMetric, windowMode) : null,
   );
+  // Not state: the last exact summary only feeds the legend while the figure is a lower bound.
+  let lastExactWindowSummary: RetainedWindowSummary | null = null;
+  const legendSummary = $derived.by(() => {
+    if (!(timeline && windowSummary)) {
+      return null;
+    }
+    const current: RetainedWindowSummary = { metric: resolvedMetric, summary: windowSummary, timeline };
+    const legend = legendWindowSummary(current, lastExactWindowSummary);
+    if (!windowSummary.lowerBound) {
+      lastExactWindowSummary = current;
+    }
+    return legend;
+  });
   const selectedMetricSummary = $derived.by(() => {
-    const total = selectedWindowSummary?.total ?? 0;
+    const total = windowSummary?.total ?? 0;
+    const lowerBound = windowSummary?.lowerBound ?? false;
     if (value === 'share') {
       return { label: `${fmtPct(total > 0 ? 100 : 0)} of selected activity`, title: null };
     }
@@ -289,18 +319,19 @@
         total,
         value,
         resolvedMetric,
-        selectedWindowSummary?.priceMeasurement ?? {
+        windowSummary?.priceMeasurement ?? {
           knownCost: 0,
           state: 'zero',
           unpricedFreshTokens: 0,
         },
       );
+      const label = lowerBoundWindowLabel(presentation.label, total, lowerBound);
       return {
-        label: `${presentation.label} API value${presentation.provenance ? ` · ${presentation.provenance.label}` : ''}`,
+        label: `${label} API value${presentation.provenance ? ` · ${presentation.provenance.label}` : ''}`,
         title: presentation.provenance?.description ?? presentation.title,
       };
     }
-    return { label: `${fmtNum(total)} ${resolvedMetric}`, title: null };
+    return { label: lowerBoundWindowLabel(`${fmtNum(total)} ${resolvedMetric}`, total, lowerBound), title: null };
   });
   const chartSummary = $derived(
     `${focusedTimelineDimensionLabel(dimension)} · ${granularity[0]?.toUpperCase()}${granularity.slice(1)} · ${
@@ -464,6 +495,8 @@
     {onDimensionFilter}
     {...presentCampaignSeries ? { presentCampaignSeries } : {}}
     {...presentMachineSeries ? { presentMachineSeries } : {}}
+    {legendSummary}
+    summary={windowSummary}
     {timeline}
     {value}
     {visibleRange}

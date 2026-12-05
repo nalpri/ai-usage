@@ -37,6 +37,10 @@ export const sessionsExportScopeLabel = (
 export const sessionsExportButtonLabel = (rows: readonly SessionPresentationRow[]): string =>
   `Export ${rows.length.toLocaleString()} loaded campaign${rows.length === 1 ? '' : 's'}`;
 
+/** Whether a campaign amount is exact (true), a known subtotal (false) or unknown (null). */
+const campaignAmountComplete = (value: number | null | undefined, unknownCount: number | undefined): boolean | null =>
+  value === null || value === undefined ? null : unknownCount === undefined;
+
 const sessionCampaignExportRow = (row: SessionPresentationRow): SessionCampaignExportRow => {
   if (row.campaignKey === undefined || row.campaignVisibleCount === undefined || row.campaignTotalCount === undefined) {
     throw new Error('Sessions export requires top-level campaign presentation rows.');
@@ -48,9 +52,11 @@ const sessionCampaignExportRow = (row: SessionPresentationRow): SessionCampaignE
     campaignLabel: row.sessionLabel,
     campaignSessions: row.campaignTotalCount,
     costActual: row.costActual ?? null,
+    costActualComplete: campaignAmountComplete(row.costActual, row.campaignActualUnknownCount),
     costApprox: row.costApprox ?? null,
     costKnown: row.costKnown,
     costQuota: row.costQuota ?? null,
+    costQuotaComplete: campaignAmountComplete(row.costQuota, row.campaignQuotaUnknownCount),
     durationMs: row.durationMs,
     freshTokens: row.freshTokens,
     lineDelta: row.lineDelta,

@@ -231,12 +231,12 @@
 <script lang="ts">
   import { cx } from '@ai-usage/design-system/css';
   import type { SessionDetailPhase, SessionDetailResponse } from '@ai-usage/report-core/session-detail';
+  import { fmtMeasuredDuration } from '../../../foundation/presentation/format';
   import {
     buildSessionTimelineRows,
     buildTimelineScale,
     countActivityBursts,
     countLabel,
-    formatSessionDuration,
     phaseRenderKey,
     phaseTokenShare,
     phaseToneIndex,
@@ -387,7 +387,7 @@
   const rowLabel = (row: Extract<SessionTimelineRow, { kind: 'task' }>): string =>
     preview(row.prompts[0]?.text ?? '') || `${durationSemantics.rowNoun} ${row.index + 1}`;
   const rowDuration = (row: Extract<SessionTimelineRow, { kind: 'task' }>): string =>
-    row.durationMs === null ? 'Recorded duration unavailable' : formatSessionDuration(row.durationMs);
+    row.durationMs === null ? 'Recorded duration unavailable' : fmtMeasuredDuration(row.durationMs);
   const taskBounds = (
     row: Extract<SessionTimelineRow, { kind: 'task' }>,
   ): { readonly endAt: string; readonly startAt: string } | null => {
@@ -461,7 +461,7 @@
               <span
                 aria-hidden="true"
                 class={scaleBreakClass}
-                title={formatSessionDuration(scaleBreak.gapMs)}
+                title={fmtMeasuredDuration(scaleBreak.gapMs)}
                 style:left={`${scaleBreak.atPercent}%`}
                 >⫽</span
               >

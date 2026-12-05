@@ -238,9 +238,8 @@
   import type { SessionDetailUnavailableReason } from '@ai-usage/report-core/session-detail';
   import type { SessionPresentationRow } from '@ai-usage/report-core/session-query';
   import { tick } from 'svelte';
-  import { fmtCompact, fmtDate, fmtMoney, fmtNum } from '../../../foundation/presentation/format';
+  import { fmtCompact, fmtDate, fmtMeasuredDuration, fmtMoney, fmtNum } from '../../../foundation/presentation/format';
   import { apiValuePresentation } from '../../../foundation/presentation/report-value';
-  import { formatSessionDuration } from '../../../foundation/session/session-analysis-model';
   import type { SessionAnalysisError } from '../session-analysis-error';
   import {
     type ChildView,
@@ -353,8 +352,8 @@
   };
   const spanLabel = (round: Pick<RoundView, 'observedSpanMs' | 'recordedActiveMs'>): string =>
     round.recordedActiveMs === null
-      ? `${formatSessionDuration(round.observedSpanMs)} observed`
-      : `${formatSessionDuration(round.recordedActiveMs)} recorded`;
+      ? `${fmtMeasuredDuration(round.observedSpanMs)} observed`
+      : `${fmtMeasuredDuration(round.recordedActiveMs)} recorded`;
   const rowValue = (row: SessionPresentationRow | null): { primary: string; secondary: string } | null => {
     if (!row) {
       return null;

@@ -1,6 +1,17 @@
-import type { FocusedTimelineBucket, FocusedTimelineData } from '@ai-usage/report-core/focused-report-query';
+import type {
+  FocusedDateDomain,
+  FocusedTimelineBucket,
+  FocusedTimelineData,
+  FocusedTimelineRangeTotals,
+} from '@ai-usage/report-core/focused-report-query';
 import { type ApiPriceMeasurement, combineApiPriceMeasurements } from '@ai-usage/report-core/provenance';
-import { clampNumber, dateFromIndex } from '../../../foundation/date-range';
+import {
+  clampNumber,
+  dateFromIndex,
+  parseLocalDate,
+  shiftCalendarDays,
+  toDateInputValue,
+} from '../../../foundation/date-range';
 import type { ResolvedTimelineMetric } from '../../../foundation/overview-model';
 import type { TimeRangeIndexRange, TimeRangeSelectionIndexes } from '../../../foundation/time-range-control-state';
 
@@ -201,17 +212,186 @@ export interface VisibleTimelineSummary {
   totalsByKey: ReadonlyMap<string, number>;
 }
 
+/** Window totals; `lowerBound` marks a figure that leaves out part of the selected days. */
+export interface SelectedWindowSummary extends VisibleTimelineSummary {
+  lowerBound: boolean;
+}
+
+/** The window value the hero previews while the brush moves. */
+export interface TimelineWindowPreview {
+  apiValue: number;
+  lowerBound: boolean;
+}
+
+/** Whether the brush is at rest on a committed range or still moving. */
+export type TimelineWindowMode = 'committed' | 'dragging';
+
+/** First and last local `YYYY-MM-DD` days of a span. */
+export interface TimelineDaySpan {
+  firstDay: string;
+  lastDay: string;
+}
+
 /**
- * Totals for the selected window only. Legend shares and the range total both
- * read these, so a series carrying nothing inside the range reports zero instead
- * of borrowing its domain-wide figure.
+ * The brush selection: the buckets it touches, the local days it spans, and the
+ * days that carry any activity at all (null when the report states none).
  */
-export const visibleTimelineSummary = (
+export interface TimelineSelection extends TimelineDaySpan {
+  activity: TimelineDaySpan | null;
+  buckets: TimeRangeIndexRange;
+}
+
+const localDayOf = (value: string): string | null => {
+  const localDate = parseLocalDate(value);
+  if (localDate) {
+    return toDateInputValue(localDate);
+  }
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) ? toDateInputValue(date) : null;
+};
+
+const activityDays = (domain: FocusedDateDomain | null): TimelineDaySpan | null => {
+  const firstDay = domain ? localDayOf(domain.first) : null;
+  const lastDay = domain ? localDayOf(domain.last) : null;
+  return firstDay && lastDay ? { firstDay, lastDay } : null;
+};
+
+/** Maps the brush selection onto its buckets and the local days it covers. */
+export const timelineSelectionFor = (
+  buckets: readonly FocusedTimelineBucket[],
+  domainFirst: Date,
+  selectionIndexes: TimeRangeSelectionIndexes,
+  dateDomain: FocusedDateDomain | null,
+): TimelineSelection => ({
+  activity: activityDays(dateDomain),
+  buckets: timelineRangeForSelection(buckets, domainFirst, selectionIndexes),
+  firstDay: toDateInputValue(dateFromIndex(domainFirst, selectionIndexes[0])),
+  lastDay: toDateInputValue(dateFromIndex(domainFirst, selectionIndexes[1])),
+});
+
+/** The part of a span that carries activity; null when none of it does. */
+const activeDaysOf = (span: TimelineDaySpan, activity: TimelineDaySpan | null): TimelineDaySpan | null => {
+  if (activity === null) {
+    return span;
+  }
+  const firstDay = span.firstDay > activity.firstDay ? span.firstDay : activity.firstDay;
+  const lastDay = span.lastDay < activity.lastDay ? span.lastDay : activity.lastDay;
+  return firstDay > lastDay ? null : { firstDay, lastDay };
+};
+
+/** Two spans count the same activity when they agree on every day that has any. */
+const sameActiveDays = (left: TimelineDaySpan, right: TimelineDaySpan, activity: TimelineDaySpan | null): boolean => {
+  const leftActive = activeDaysOf(left, activity);
+  const rightActive = activeDaysOf(right, activity);
+  if (leftActive === null || rightActive === null) {
+    return leftActive === rightActive;
+  }
+  return leftActive.firstDay === rightActive.firstDay && leftActive.lastDay === rightActive.lastDay;
+};
+
+const bucketDays = (
+  bucket: FocusedTimelineBucket,
+  granularity: FocusedTimelineData['granularity'],
+): TimelineDaySpan => {
+  const first = bucketDate(bucket);
+  let last = first;
+  if (granularity === 'week') {
+    last = shiftCalendarDays(first, 6);
+  } else if (granularity === 'month') {
+    last = new Date(first.getFullYear(), first.getMonth() + 1, 0);
+  }
+  return { firstDay: toDateInputValue(first), lastDay: toDateInputValue(last) };
+};
+
+const summaryFromRangeTotals = (
+  totals: FocusedTimelineRangeTotals,
+  metric: ResolvedTimelineMetric,
+): SelectedWindowSummary => ({
+  gap: totals.unclassified ? timelineMetricValue(totals.unclassified, metric) : 0,
+  lowerBound: false,
+  priceMeasurement: totals.priceMeasurement,
+  total: timelineMetricValue(totals, metric),
+  totalsByKey: new Map(
+    Object.entries(totals.byKey).map(([key, entry]) => [key, timelineEntryMetricValue(entry, metric)]),
+  ),
+});
+
+/**
+ * Totals for the selected days only; legend shares, the range total and the hero
+ * preview all read them. A committed selection uses the server's totals of the
+ * exact days when they describe it; day buckets are exact by themselves. Otherwise
+ * (a drag at Week or Month, or a selection the server has not totalled yet) only
+ * buckets wholly inside the selection count, and leaving one out makes the figure
+ * a lower bound: prorating a partial bucket would invent a value.
+ */
+export const selectedWindowSummary = (
   timeline: FocusedTimelineData,
-  range: TimeRangeIndexRange,
+  selection: TimelineSelection,
+  metric: ResolvedTimelineMetric,
+  mode: TimelineWindowMode,
+): SelectedWindowSummary => {
+  const { rangeTotals } = timeline;
+  if (mode === 'committed' && rangeTotals && sameActiveDays(rangeTotals, selection, selection.activity)) {
+    return summaryFromRangeTotals(rangeTotals, metric);
+  }
+  if (timeline.granularity === 'day') {
+    return {
+      ...visibleTimelineSummary(timeline.buckets.slice(selection.buckets.from, selection.buckets.to + 1), metric),
+      lowerBound: false,
+    };
+  }
+  const touched = timeline.buckets.slice(selection.buckets.from, selection.buckets.to + 1);
+  const inside = touched.filter((bucket) => {
+    const active = activeDaysOf(bucketDays(bucket, timeline.granularity), selection.activity);
+    return active === null || (active.firstDay >= selection.firstDay && active.lastDay <= selection.lastDay);
+  });
+  return { ...visibleTimelineSummary(inside, metric), lowerBound: inside.length < touched.length };
+};
+
+/** The last exact window summary, kept so the legend does not churn while a figure is a lower bound. */
+export interface RetainedWindowSummary {
+  metric: ResolvedTimelineMetric;
+  summary: SelectedWindowSummary;
+  timeline: FocusedTimelineData;
+}
+
+/**
+ * What the legend lists series from and divides shares by. A lower-bound total
+ * would drop series and inflate shares, so while the figure is one the legend keeps
+ * the last exact summary of the same timeline and metric; it updates on commit.
+ */
+export const legendWindowSummary = (
+  current: RetainedWindowSummary,
+  retained: RetainedWindowSummary | null,
+): SelectedWindowSummary =>
+  current.summary.lowerBound &&
+  retained !== null &&
+  retained.timeline === current.timeline &&
+  retained.metric === current.metric
+    ? retained.summary
+    : current.summary;
+
+/**
+ * A window figure that leaves out part of the selection reads as a lower bound
+ * (ADR 0016): `≥ X`, or `—` when nothing is known. A label that already reads as
+ * one is kept.
+ */
+export const lowerBoundWindowLabel = (label: string, amount: number, lowerBound: boolean): string => {
+  if (!lowerBound || label.startsWith('≥') || label === '—') {
+    return label;
+  }
+  return amount > 0 ? `≥ ${label}` : '—';
+};
+
+/**
+ * Whole-bucket totals. Legend shares and the range total both read these, so a
+ * series carrying nothing inside the window reports zero instead of borrowing
+ * its domain-wide figure.
+ */
+const visibleTimelineSummary = (
+  visibleBuckets: readonly FocusedTimelineBucket[],
   metric: ResolvedTimelineMetric,
 ): VisibleTimelineSummary => {
-  const visibleBuckets = timeline.buckets.slice(range.from, range.to + 1);
   const totalsByKey = new Map<string, number>();
   let total = 0;
   let gap = 0;

@@ -94,6 +94,64 @@ test('assembles an exact served revision while filtering Cursor sessions and dro
   expect(result.payload.warnings?.map(({ message }) => message)).toEqual(['durable warning', 'fresh warning']);
 });
 
+test('declares the stored zone and sums the known API subtotal of served project groups', () => {
+  const priced = row('Codex', 'codex', 'priced-row');
+  const partial: SourcedRow = {
+    ...row('Codex', 'codex', 'partial-row'),
+    costActual: null,
+    costApprox: 4,
+    costKnown: false,
+    modelSegments: [
+      { costApprox: 4, costKnown: true, model: 'fixture-model', tokCr: 0, tokCw: 0, tokIn: 10, tokOut: 0 },
+      { costApprox: 0, costKnown: false, model: 'unpriced-model', tokCr: 0, tokCw: 0, tokIn: 0, tokOut: 5 },
+    ],
+    models: ['fixture-model', 'unpriced-model'],
+  };
+  const projectFields = { projectGroupId: 'group-a', projectSourceId: 'source-a', rawProject: 'fixture' };
+  const base = createUsageReportPayload(
+    prepareUsageReport([priced, partial], args()),
+    args(),
+    generatedAt,
+    undefined,
+    [],
+    undefined,
+    undefined,
+    undefined,
+    'Europe/Paris',
+  );
+  const support: FocusedReportSupport = {
+    ...base,
+    projectGroups: [
+      {
+        cache: 0,
+        cost: 0.1,
+        fresh: 30,
+        grouped: false,
+        id: 'group-a',
+        linesAdded: 0,
+        linesDeleted: 0,
+        name: 'fixture',
+        priced: 1,
+        sessions: 2,
+        sources: [],
+        tokens: 30,
+        tools: 0,
+        turns: 2,
+      },
+    ],
+  };
+
+  const result = createServedUsageReport({
+    args: args(),
+    rows: [priced, partial].map((sourceRow) => ({ ...serializeUsageRow(sourceRow), ...projectFields })),
+    selection: { harness: null, includeCursor: true },
+    support,
+  });
+
+  expect(result.payload.timeZone).toBe('Europe/Paris');
+  expect(result.payload.projectGroups?.[0]).toMatchObject({ cost: 4.1, priced: 1, sessions: 2 });
+});
+
 test('preserves report grouping metadata but exports raw ungrouped snapshot projects', () => {
   const sourceRow = row('Codex', 'codex', 'grouped-row');
   const serialized = {

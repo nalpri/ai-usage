@@ -131,6 +131,7 @@
     migrationTrendDown,
     migrationTrendUp,
     monthGridline,
+    ProvenanceMarker,
     timelineHoverLayer,
   } from '@ai-usage/design-system/svelte';
   import type { FocusedTimelineData, FocusedTimelineSeries } from '@ai-usage/report-core/focused-report-query';
@@ -157,25 +158,31 @@
   } from './timeline-model';
   import {
     classifiedBucketPriceMeasurement,
+    lowerBoundWindowLabel,
+    type SelectedWindowSummary,
     timelineBucketCenterPercent,
     timelineBucketLayout,
     timelineMonthTickId,
     timelinePlotLeft,
+    type VisibleTimelineSummary,
     visibleTimelineBars,
     visibleTimelineBounds,
     visibleTimelineMaximum,
     visibleTimelineMonthTicks,
-    visibleTimelineSummary,
   } from './timeline-window';
   import { originGapDescription } from './view-model';
 
   interface Props {
     activeSeriesKeys?: readonly string[];
+    /** What the legend lists and divides shares by; the last exact summary while `summary` is a lower bound. */
+    legendSummary?: VisibleTimelineSummary | null;
     machineFreshnessStatus?: string | null;
     onDimensionFilter?: (dimension: FocusedTimelineData['dimension'], key: string) => void;
     onInspect?: (index: number) => void;
     presentCampaignSeries?: CampaignSeriesPresenter;
     presentMachineSeries?: MachineSeriesPresenter;
+    /** Totals of the selected days, from `selectedWindowSummary`; empty when absent. */
+    summary?: SelectedWindowSummary | null;
     timeline: FocusedTimelineData | null;
     value: TimelineValue;
     /** Bucket indexes the report range selects; the whole domain when absent. */
@@ -193,6 +200,8 @@
     onInspect = () => undefined,
     presentCampaignSeries: campaignPresenter = unchangedCampaignSeries,
     presentMachineSeries: machinePresenter = unchangedMachineSeries,
+    summary: windowSummary = null,
+    legendSummary: retainedLegendSummary = null,
     timeline,
     value,
     visibleRange = null,
@@ -220,16 +229,23 @@
   // Scale against the tallest bucket inside the window, so narrowing the range
   // rescales the chart instead of flattening it against a domain-wide peak.
   const windowMaximum = $derived(timeline ? Math.max(1, visibleTimelineMaximum(timeline, visibleWindow, metric)) : 1);
-  const summary = $derived(
-    timeline
-      ? visibleTimelineSummary(timeline, visibleWindow, metric)
-      : { gap: 0, priceMeasurement: emptyPriceMeasurement, total: 0, totalsByKey: new Map<string, number>() },
+  const summary = $derived<SelectedWindowSummary>(
+    windowSummary ?? {
+      gap: 0,
+      lowerBound: false,
+      priceMeasurement: emptyPriceMeasurement,
+      total: 0,
+      totalsByKey: new Map<string, number>(),
+    },
   );
+  // A lower-bound total would drop series and inflate shares, so the legend may read
+  // the last exact summary while the brush moves.
+  const legendSummary = $derived<VisibleTimelineSummary>(retainedLegendSummary ?? summary);
   // A series carrying nothing in the window is noise, but an active filter must
   // stay visible so it can be cleared.
   const legendSeries = $derived(
     presentedSeries.filter(
-      (series) => (summary.totalsByKey.get(series.key) ?? 0) > 0 || activeSeriesKeys.includes(series.key),
+      (series) => (legendSummary.totalsByKey.get(series.key) ?? 0) > 0 || activeSeriesKeys.includes(series.key),
     ),
   );
   const monthTicks = $derived(timeline ? visibleTimelineMonthTicks(timeline, visibleWindow) : []);
@@ -382,15 +398,21 @@
   data-timeline-metric={metric}
 >
   {#if timeline && timeline.buckets.length > 0}
-    <ul aria-label={`${timeline.dimension} timeline legend`} class={legend} data-report-range-part="total-legend">
+    <ul
+      aria-busy={summary.lowerBound ? 'true' : undefined}
+      aria-label={`${timeline.dimension} timeline legend`}
+      class={legend}
+      data-report-range-part="total-legend"
+    >
       <!-- Only the session count earns a slot here. In value mode this restated the hero verbatim,
            and in share mode it was a constant 100%; the per-series shares below carry the split. -->
       {#if value !== 'share' && metric !== 'cost'}
         {@const summaryValue = presentedAmount(summary.total, summary.total, summary.priceMeasurement)}
-        <li class={rangeTotal} data-report-range-total title={summaryValue.title ?? undefined}>{summaryValue.label}</li>
+        {@const rangeTotalLabel = lowerBoundWindowLabel(summaryValue.label, summary.total, summary.lowerBound)}
+        <li class={rangeTotal} data-report-range-total title={summaryValue.title ?? undefined}>{rangeTotalLabel}</li>
       {/if}
       {#each legendSeries as series (series.key)}
-        {@const total = summary.totalsByKey.get(series.key) ?? 0}
+        {@const total = legendSummary.totalsByKey.get(series.key) ?? 0}
         {@const active = activeSeriesKeys.includes(series.key)}
         {@const filterable = timelineSeriesIsFilterable(timeline.dimension, series)}
         {@const marker = swatchFor(series.key)}
@@ -415,8 +437,20 @@
               style:background={marker.style?.background}
             ></span>
             {series.label}
-            <span class={percentage}>{fmtPct(timelineSharePercent(total, summary.total))}</span>
+            <span class={percentage}>{fmtPct(timelineSharePercent(total, legendSummary.total))}</span>
           </button>
+          {#if series.labelConflict}
+            <!-- Rows of this key carried more than one label; the server shows the smallest. -->
+            <ProvenanceMarker
+              facts={[
+                {
+                  description: `Several labels share this key; showing «${series.label}»`,
+                  label: 'Merged labels',
+                  severity: 'info',
+                },
+              ]}
+            />
+          {/if}
           {#if disclosure}
             <details data-timeline-other-members>
               <summary class={legendButton}>{disclosure.label}</summary>
@@ -429,10 +463,10 @@
           {/if}
         </li>
       {/each}
-      {#if timeline.unclassified && summary.gap > 0}
+      {#if timeline.unclassified && legendSummary.gap > 0}
         <li class={legendButton} data-origin-unclassified-legend title={originGapDescription(timeline.unclassified)}>
           <span aria-hidden="true" class={gapSwatch}></span>Not classified
-          <span class={percentage}>{fmtPct(timelineSharePercent(summary.gap, summary.total))}</span>
+          <span class={percentage}>{fmtPct(timelineSharePercent(legendSummary.gap, legendSummary.total))}</span>
         </li>
       {/if}
     </ul>

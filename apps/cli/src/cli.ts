@@ -9,7 +9,9 @@ import {
   harnessLabelList,
   isHarnessKey,
 } from '@ai-usage/report-core/harness-metadata';
+import { providerFamilyLabel } from '@ai-usage/report-core/provider-status';
 import type { ReportOptions, SortKey } from '@ai-usage/report-core/report-data';
+import { providerUsageSourceIds } from '@ai-usage/report-core/source-control';
 import { Effect } from 'effect';
 import { CliArgumentError } from './errors';
 
@@ -171,6 +173,11 @@ const parseHarness = (value: string): Effect.Effect<HarnessKey, CliArgumentError
     : Effect.fail(cliArgumentError(`--harness expects one of: ${harnessKeyList}`));
 };
 
+/** Derived from the source catalogue, so a provider wired up later is named without editing help. */
+const quotaProviderLabels = [...new Set(providerUsageSourceIds.map((id) => id.split('.')[0] ?? id))]
+  .map((family) => providerFamilyLabel(family))
+  .join(', ');
+
 export const helpText =
   `ai-usage — per-session token usage across ${harnessLabelList}\n\n` +
   'Usage: bun ai-usage.ts [report] [options]   |   bun ai-usage.ts quota [--stored] [--json]\n\n' +
@@ -183,7 +190,7 @@ export const helpText =
   '  delegation <command>   qualify, start, follow and cancel delegated read-only reviews\n' +
   '  projects list          summarize detected projects\n' +
   '  cursor import <csv>    copy a Cursor usage export into local ignored storage\n' +
-  '  quota                  subscription quota per provider (Claude, Codex)\n\n' +
+  `  quota                  subscription quota per provider (${quotaProviderLabels})\n\n` +
   'Options:\n' +
   '  --since <30d|12w|24h>  only sessions active since\n' +
   `  --harness <name>       ${harnessKeyList}\n` +

@@ -314,9 +314,9 @@ describe('Work attention dates and fact chips', () => {
     const minutes = new Date(Date.parse(WORK_DEMO_TIME) - 25 * 60_000).toISOString();
     const hours = new Date(Date.parse(WORK_DEMO_TIME) - 3 * 3_600_000).toISOString();
     const days = new Date(Date.parse(WORK_DEMO_TIME) - 40 * 86_400_000).toISOString();
-    expect(formatRelativeAge(minutes, WORK_DEMO_TIME)).toBe('25 min ago');
-    expect(formatRelativeAge(hours, WORK_DEMO_TIME)).toBe('3 h ago');
-    expect(formatRelativeAge(days, WORK_DEMO_TIME)).toBe('40 d ago');
+    expect(formatRelativeAge(minutes, WORK_DEMO_TIME)).toBe('25m ago');
+    expect(formatRelativeAge(hours, WORK_DEMO_TIME)).toBe('3h ago');
+    expect(formatRelativeAge(days, WORK_DEMO_TIME)).toBe('40d ago');
     expect(formatRelativeAge(WORK_DEMO_TIME, WORK_DEMO_TIME)).toBe('just now');
     expect(formatRelativeAge(null, WORK_DEMO_TIME)).toBe('undated');
   });

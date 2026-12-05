@@ -28,6 +28,26 @@ export const providerStatusKeyForUsage = (harness: string, provider: string): st
   return PROVIDER_KEY_PATTERNS.find(({ pattern }) => pattern.test(text))?.key ?? text.toLowerCase().trim();
 };
 
+/**
+ * Provider-family labels. Quota and billing belong to the provider (`CONTEXT.md` **Provider**), so
+ * Claude is "Claude" here, not the harness "Claude Code".
+ */
+const PROVIDER_FAMILY_LABELS = {
+  claude: 'Claude',
+  codex: 'Codex',
+  cursor: 'Cursor',
+  gemini: 'Gemini',
+  opencode: 'OpenCode',
+  rtk: 'RTK',
+} as const;
+
+const isProviderFamilyKey = (key: string): key is keyof typeof PROVIDER_FAMILY_LABELS =>
+  Object.hasOwn(PROVIDER_FAMILY_LABELS, key);
+
+/** The label of a provider family key; a family outside the table keeps `fallback`, its key by default. */
+export const providerFamilyLabel = (key: string, fallback: string = key): string =>
+  isProviderFamilyKey(key) ? PROVIDER_FAMILY_LABELS[key] : fallback;
+
 export const providerStatusScopeKey = (providerKey: string, machineId?: string): string =>
   `${providerKey.split(':')[0] ?? providerKey}|${machineId ?? ''}`;
 
@@ -146,6 +166,48 @@ export const clampPercent = (value: unknown): number | null => {
 
 export const remainingPercentFromUsed = (usedPercent: number | null): number | null =>
   usedPercent === null ? null : Math.max(0, 100 - usedPercent);
+
+/**
+ * The consumed share at which a quota window warns, on every surface. There is no percentage
+ * "danger": red means blocked, which a provider states rather than a threshold guesses.
+ */
+export const QUOTA_WARNING_USED_PERCENT = 80;
+
+export type LimitWindowSeverity = 'danger' | 'warning' | 'ok' | 'unknown';
+
+type LimitWindowPercents = Pick<ProviderLimitWindow, 'remainingPercent' | 'usedPercent'>;
+
+/**
+ * The consumed share of a window: its used figure, else the complement of a remaining-only
+ * reading, else null. Unmeasured stays null; it is never a window at zero.
+ */
+export const limitWindowUsedPercent = (window: LimitWindowPercents): number | null => {
+  if (window.usedPercent !== null) {
+    return window.usedPercent;
+  }
+  return window.remainingPercent === null ? null : Math.max(0, 100 - window.remainingPercent);
+};
+
+/** The mirror of `limitWindowUsedPercent`: the remaining figure, else the complement of the used one. */
+export const limitWindowRemainingPercent = (window: LimitWindowPercents): number | null =>
+  window.remainingPercent ?? remainingPercentFromUsed(window.usedPercent);
+
+/**
+ * One window's own pressure: blocked is danger, an unmeasured window is unknown, and a measured
+ * one warns from `QUOTA_WARNING_USED_PERCENT`.
+ */
+export const limitWindowSeverity = (
+  window: LimitWindowPercents & Pick<ProviderLimitWindow, 'blocked'>,
+): LimitWindowSeverity => {
+  if (window.blocked) {
+    return 'danger';
+  }
+  const usedPercent = limitWindowUsedPercent(window);
+  if (usedPercent === null) {
+    return 'unknown';
+  }
+  return usedPercent >= QUOTA_WARNING_USED_PERCENT ? 'warning' : 'ok';
+};
 
 export const labelForLimitWindow = (limitSeconds: number | null, fallback = 'Quota window'): string =>
   quotaWindowLabel(quotaWindowDurationFromSeconds(limitSeconds), fallback);

@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import {
+  fmtAge,
+  fmtBytes,
   fmtCompact,
   fmtCompactColumn,
   fmtCount,
@@ -7,6 +9,7 @@ import {
   fmtDateOnly,
   fmtDuration,
   fmtMaybeNum,
+  fmtMeasuredDuration,
   fmtMoney,
   fmtNum,
   fmtPct,
@@ -36,8 +39,54 @@ describe('framework-neutral presentation formatting', () => {
     expect(fmtDate(null)).toBe('—');
     expect(fmtDateOnly(null)).toBe('—');
     expect(fmtDuration(null)).toBe('—');
-    expect(fmtDuration(89 * 60_000)).toBe('89m');
-    expect(fmtDuration(90 * 60_000)).toBe('1.5h');
+  });
+
+  test('writes a measured duration in one notation, from seconds to hours, with no day unit', () => {
+    expect(fmtMeasuredDuration(0)).toBe('0m');
+    expect(fmtMeasuredDuration(1)).toBe('1s');
+    expect(fmtMeasuredDuration(499)).toBe('1s');
+    expect(fmtMeasuredDuration(40_000)).toBe('40s');
+    expect(fmtMeasuredDuration(59_499)).toBe('59s');
+    expect(fmtMeasuredDuration(59_500)).toBe('1m');
+    expect(fmtMeasuredDuration(60_000)).toBe('1m');
+    expect(fmtMeasuredDuration(45 * 60_000)).toBe('45m');
+    expect(fmtMeasuredDuration(59 * 60_000 + 29_000)).toBe('59m');
+    expect(fmtMeasuredDuration(59 * 60_000 + 30_000)).toBe('1h');
+    expect(fmtMeasuredDuration(60 * 60_000)).toBe('1h');
+    expect(fmtMeasuredDuration(90 * 60_000)).toBe('1h 30m');
+    expect(fmtMeasuredDuration(2 * 3_600_000)).toBe('2h');
+    expect(fmtMeasuredDuration(26 * 3_600_000 + 5 * 60_000)).toBe('26h 5m');
+  });
+
+  test('keeps a missing or zero duration absent and writes a positive one as measured', () => {
+    expect(fmtDuration(null)).toBe('—');
+    expect(fmtDuration(0)).toBe('—');
+    expect(fmtDuration(-1)).toBe('—');
+    expect(fmtDuration(Number.NaN)).toBe('—');
+    expect(fmtDuration(40_000)).toBe('40s');
+    expect(fmtDuration(89 * 60_000)).toBe('1h 29m');
+    expect(fmtDuration(90 * 60_000)).toBe('1h 30m');
+  });
+
+  test('writes an age in minutes under an hour, hours under two days and days beyond', () => {
+    expect(fmtAge(-5000)).toBe('just now');
+    expect(fmtAge(0)).toBe('just now');
+    expect(fmtAge(59_999)).toBe('just now');
+    expect(fmtAge(60_000)).toBe('1m ago');
+    expect(fmtAge(12 * 60_000)).toBe('12m ago');
+    expect(fmtAge(3_599_999)).toBe('59m ago');
+    expect(fmtAge(3_600_000)).toBe('1h ago');
+    expect(fmtAge(47 * 3_600_000 + 59 * 60_000)).toBe('47h ago');
+    expect(fmtAge(48 * 3_600_000)).toBe('2d ago');
+    expect(fmtAge(4 * 24 * 3_600_000 + 3_600_000)).toBe('4d ago');
+  });
+
+  test('writes bytes below one kibibyte exactly and kibibytes to one decimal', () => {
+    expect(fmtBytes(0)).toBe('0 B');
+    expect(fmtBytes(1023)).toBe('1023 B');
+    expect(fmtBytes(1024)).toBe('1 KB');
+    expect(fmtBytes(1536)).toBe('1.5 KB');
+    expect(fmtBytes(10_291)).toBe('10 KB');
   });
 
   test('uses one compact notation down comparable token columns', () => {
