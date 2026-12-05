@@ -15,6 +15,8 @@ import {
   type WorkThreadRow,
   type WorkThreadSourceStatus,
 } from '@ai-usage/report-core/work-thread-view';
+import { workThreadsListInputSchema } from '@ai-usage/web-contract/work-threads';
+import { safeParse } from 'valibot';
 import {
   createSyntheticWorkThreadStore,
   WORK_THREADS_FIXTURE_IDS,
@@ -214,6 +216,21 @@ describe('task presentation model', () => {
     ).toBe('20:44–09:05 +1d');
     expect(threadTimeRange('2026-11-08T08:24:00.000Z', null, 'Europe/Paris')).toBe('09:24');
   });
+  test('a hand-edited URL never sends a list request the contract refuses', () => {
+    const long = (character: string) => character.repeat(10_000);
+    const search = new URLSearchParams({ cursor: long('c'), project: long('p'), q: long('q'), start: long('s') });
+    search.append('cursor', long('d'));
+    const bounded = threadListQuery(search);
+    const cursors = threadPageCursors(search);
+    expect(cursors).toHaveLength(3);
+    for (const cursor of [bounded.cursor, ...cursors]) {
+      const input = { ...bounded, cursor };
+      expect(safeParse(workThreadsListInputSchema, input).issues).toBeUndefined();
+    }
+    // A cut cursor names no page the server issued; the server answers that as its own typed failure.
+    expect(bounded.project?.startsWith('ppp')).toBe(true);
+    expect(cursors[0]?.startsWith('sss')).toBe(true);
+  });
   test('filters and scroll survive task links and the return URL', () => {
     const url = new URL('http://localhost/work?tab=done&project=Example+shop&q=1487&cursor=next&scroll=550');
     const task = new URL(threadUrl(url, WORK_THREADS_FIXTURE_IDS.payments, '2026-10-24'), url);
@@ -299,9 +316,15 @@ describe('task presentation model', () => {
     if (!marker?.latest) {
       throw new Error('Expected a local marker');
     }
-    const other = { ...marker, latest: { ...marker.latest, checkoutPath: `${marker.latest.checkoutPath}-2` } };
+    const otherPath = `${marker.latest.checkoutPath}-2`;
+    const other = { ...marker, checkoutPath: otherPath, latest: { ...marker.latest, checkoutPath: otherPath } };
     expect(localMarkerKey(marker)).not.toBe(localMarkerKey(other));
     expect(localMarkerKey(marker).startsWith(marker.key)).toBe(true);
+    // Two worktrees of one branch, neither observed yet: only the marker's own path tells them apart.
+    const unobserved = { ...marker, latest: null, latestSuccessful: null };
+    expect(localMarkerKey({ ...unobserved, checkoutPath: '/repo/.claude/worktrees/a' })).not.toBe(
+      localMarkerKey({ ...unobserved, checkoutPath: '/repo/.claude/worktrees/b' }),
+    );
   });
   test('the list keeps explanations, not source and date captions, and shortens projects', () => {
     expect(projectShortLabel('acmecorp/Meridian')).toBe('Meridian');

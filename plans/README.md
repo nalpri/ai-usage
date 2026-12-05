@@ -84,6 +84,19 @@ limits enforceable with the existing debt suppressed in place, then splits
 campaigns page script and decomposes the seven worst functions. Every packet
 is behaviour-preserving and may not edit an existing test assertion.
 
+Plans 129-155 record the 2026-12-03 two-pass audit at `bd020477`: a first pass
+against 35 named engineering patterns, then a second pass with the improve
+categories and a deep-module architecture review. Twenty-seven plans cover every
+point the audit raised: collected usage that can be overwritten or counted twice
+(129, 130), failures the engine cannot name or bound (131, 132), a store with no
+backup command (133), cost and unknown values shown two ways (134), the web
+trust model and worker launches (135, 136), Work and web read paths (137-139),
+gates and documents that no longer say the truth (140-142), performance, dead
+code and module seams (143-146), validation with Effect Schema including the
+bundle guard and the MCP SDK (147-149), and six product-direction slices
+(150-155). Nothing was executed. Every plan writer re-opened the code and each
+plan then went through two review rounds; see the section below.
+
 ## Execution order & status
 
 Current continuation: [123 — Work thread convergence](123-work-thread-convergence.md), on
@@ -100,6 +113,33 @@ per-turn no-credit guarantee. Earlier delivery records remain historical.
 | 126 | [Usage-engine minute cycle — stop rebuilding everything every 60 seconds](126-engine-minute-cycle-cost.md) | P2 | M | none (planned at `a42fc803`) | DONE with deferrals (operator decisions 2026-11-18) on `perf/engine-minute-cycle-cost`, PR #103 merges Steps 0–4; Step 3a not executed (under the ≥ 20 % rule in Step 1), Step 5 not started. Step 4 on real data (two like-for-like pairs on byte-identical store copies): CPU per active minute 10.2–12.1 s → 7.7–8.2 s (means; −24 to −32 %), still above the ≤ 4.0 s target, publication alone 4.3–4.5 s; peak 1,187 MB → 875–909 MB (target met); `codex.sessions` −69 % CPU and −61 % ΔRSS per pass, `rtk.savings` −85 %, prepare step −51 %; publications 1.8–2.0 → 1.6 per minute, none woken by Codex; served content identical except the rows of sessions active after the copies. Operator decisions on the three STOPs: keep the Codex resident index and accept the idle RSS floor rise of 22–26 % (247–248 → 310–313 MB) over the 10 % budget, which it buys with 0.8 s CPU per minute and a lower peak; the publication frequency cap (Steps 3c and 5) and the per-revision shared-rows schema change are deferred to a separate future plan, as is the `datasets.providerStatus.generatedAt` clock that blocks the fingerprint-unchanged short-circuit. Review follow-up: a Codex pass whose archived walk failed, and the one after it, are complete passes, so incremental collection stays equal to a full one around a walk failure |
 | 127 | [Structural cleanliness — enforce complexity and file size, then pay down the worst of it](127-structural-cleanliness.md) | P2 | L | none (planned at `a1a902be`) | DONE on `refactor/structural-cleanliness` (2026-11-21, PR #105 open, not merged to main; `main` #104 merged in at `2acdac4d`, which took `index.ts` to 206 lines) — all five packets executed and adversarially reviewed with no confirmed defect; full gate plus e2e (411 + 3) green on the merged branch; 264 complexity and 33 file-length suppressions remain; one P4 criterion missed (script 450 lines, not under 350) and accepted |
 | 128 | [Cleanliness follow-ups — typed migration failures, store wiring, Work layout, test seams](128-cleanliness-follow-ups.md) | P2 | L | 127 (planned at `73606226`) | DONE on `refactor/cleanliness-follow-ups` (2026-11-22, PR #107 open, not merged) — ten packets executed and adversarially reviewed, confirmed findings fixed; full gate green except one e2e assertion that fails identically on `main` under Chrome 158; two pre-existing migration defects found, pinned by tests and left for the operator |
+| 129 | [Never overwrite or double count collected usage](129-collected-usage-never-overwritten-or-double-counted.md) | P1 | M | 142 packet A first; shares stored-JSON parse sites with 133 packet C (planned at `bd020477`) | TODO — packet B removes only the Cursor duplicates it can prove; the full fix (storing each row's turns, usage schema 6) and the failed-database-read behaviour are operator decisions; packet D is run by the operator on copies |
+| 130 | [A Source Degrades per File Instead of Failing Whole or Dropping Silently](130-sources-degrade-per-file.md) | P1 | M | 129 (same collector file) (planned at `bd020477`) | TODO — packet E needs the ADR 0047 amendment decision |
+| 131 | [Engine and web events carry the failure cause; commands, retention and merges leave a trace](131-engine-events-carry-the-cause.md) | P1 | L | none; lands before 132 and 145 (planned at `bd020477`) | TODO — operator decisions D1 (merge trace) and D2 (browser errors) |
+| 132 | [Bound every wait and every retry](132-bounded-waits-and-retries.md) | P1 | L | 131 first (same publication code) (planned at `bd020477`) | TODO — packet E waits for operator decision O1 |
+| 133 | [Back up the usage store, write config durably, and keep one bad JSON value from bricking a read](133-store-backup-and-durable-writes.md) | P1 | L | none; first plan of the batch that touches the store (planned at `bd020477`) | TODO — step A0 measures the snapshot time before any other step |
+| 134 | [One Rule for Cost, Unknown Values, Periods and Time Zone, in the CLI and the Web](134-one-rule-for-cost-unknown-and-time.md) | P1 | M | none; packet C lands before 138 packet J (planned at `bd020477`) | TODO — exit-code decision for `ai-usage quota` |
+| 135 | [Decide the web server's trust model, add a CSP, cover the request policy](135-web-trust-model-and-csp.md) | P1 | M | none; after 131 where both edit `hooks.server.ts` (planned at `bd020477`) | TODO — packet D waits for the trust-model decision |
+| 136 | [Harden worker launches, repository-config loading and local files](136-worker-launch-and-local-file-hardening.md) | P2 | M | none; before 145 (planned at `bd020477`) | TODO — packet E waits for decision 1; two operator checks with the real CLIs before merge |
+| 137 | [Read Work on one snapshot, assemble its rows at one seam, interpret it in one module](137-work-read-one-snapshot-one-seam.md) | P2 | L | 133 packet D; 138 packets A–G (planned at `bd020477`) | TODO — three operator decisions (ADR 0056 against ADR 0082, ADR 0092 point 5, `last_activity_at`) |
+| 138 | [Make Web States Tell the Truth — Freshness, Failures and Retry](138-web-states-tell-the-truth.md) | P2 | L | A–G, I: none; J after 134 packet C; E4 and H after 137; K after 142 packet A (planned at `bd020477`) | TODO — operator decisions for packets I and K |
+| 139 | [Give the web a pressed state, steady timing, one name per destination, reachable provenance and announced updates](139-ui-feel-wayfinding-announcements.md) | P3 | M | A, B, D, F: none; E after 137 and 138 (planned at `bd020477`) | TODO — Work naming decision (option A applies if unanswered) |
+| 140 | [Make the Gates Say the Truth — check, verify, Hooks, Dev Watch, CI](140-truthful-gates.md) | P1 | M | none; shares the CI workflow with 147 (planned at `bd020477`) | TODO |
+| 141 | [Bring Docs, ADRs and the Plans Index Back in Phase With the Code](141-docs-adrs-and-plans-index-in-phase.md) | P3 | S | none (planned at `bd020477`) | TODO |
+| 142 | [Hermetic Gates, Frozen Identities, Faithful Harness Samples](142-hermetic-tests-frozen-identities-faithful-samples.md) | P2 | L | none; packet A is a prerequisite of 129, 138 K, 143 E, 148 E and 155 B (planned at `bd020477`) | TODO — packet G waits for operator decision OD-1 |
+| 143 | [Serve report reads from SQL aggregates and stored identity](143-report-read-performance.md) | P2 | M | C after 137 packet A; E on 142 packet A; F before 145 (planned at `bd020477`) | TODO — every packet starts with a measurement and may end REJECTED (measured) |
+| 144 | [Delete what production never reaches, merge the copies, prune entry points](144-dead-code-duplicates-entry-points.md) | P3 | M | F2 after 137 packet D; B reads the 135 trust-model decision; A leaves 146 packet D's symbols alone (planned at `bd020477`) | TODO |
+| 145 | [Deepen the engine and store seams](145-engine-and-store-seams.md) | P2 | L | 131 and 132; F after 137 and 143; B not concurrent with 146 packet D (planned at `bd020477`) | TODO — the operator approves each packet's interface proposal first |
+| 146 | [Deepen the collection seams — one Session reading per Harness, one result per pass, one cache entry contract, one Codex rollout list](146-collection-seams.md) | P2 | L | 129 and 130; 142 first (planned at `bd020477`) | TODO — the operator approves each packet's interface proposal first; go/no-go on packet F |
+| 147 | [Replace the Hand-Moved Client Bundle Ceiling With a Delta Against the Base](147-client-bundle-guard-without-a-hand-moved-ceiling.md) | P2 | M | none; shares the CI workflow with 140 (planned at `bd020477`) | TODO — operator decision D1 (report only, or report plus a tripwire against the base) |
+| 148 | [Validate Every Boundary With Effect Schema](148-effect-schema-everywhere.md) | P2 | L | B and C after 147; D3 after 135; E after 133 and 142 packet A (planned at `bd020477`) | TODO — decided by the operator on 2026-12-03; phase 0 spike first |
+| 149 | [Move the MCP Server to SDK v2 and Express Its Tool Shapes in Effect Schema](149-mcp-sdk-v2-effect-schema-tool-shapes.md) | P2 | M | 148 phase A (conventions only); step 0 may run earlier (planned at `bd020477`) | TODO — step 0 gate: a scratch spike on SDK v2 and operator checks with the three client harnesses |
+| 150 | [Give a Work thread its volume of work](150-work-thread-volume.md) | P3 | M | 137 (planned at `bd020477`) | TODO — operator gate after step 0 |
+| 151 | [Let harness sessions see the Work thread they are working on](151-harness-sessions-see-their-work-thread.md) | P3 | M | none; stops if 149 landed first (planned at `bd020477`) | TODO — operator gate after step 1 |
+| 152 | [Close the delegation loop: from job to session to a per-route outcome](152-delegation-loop-job-session-route-outcome.md) | P3 | M | none (planned at `bd020477`) | TODO — packet B gated by decisions D1–D3 |
+| 153 | [Say Which Sessions Ran Without an Interactive Prompt](153-driven-by-facet.md) | P3 | S–M | none; Claude cache version shared with 129, 130, 146 and 154 (planned at `bd020477`) | TODO — operator census, then decisions D1–D4 |
+| 154 | [Decide which lineage evidence survives the transcript, and keep Claude launch instants before plan 116](154-lineage-evidence-that-survives-the-transcript.md) | P3 | S, then M | after 129 and 130 (same collector file) (planned at `bd020477`) | TODO — decision D1 first; step 4 only under option A |
+| 155 | [Surface facts that are collected and shown nowhere](155-surface-collected-but-unseen-facts.md) | P3 | M | packets 0 and A: none; B after 142 packet A (planned at `bd020477`) | TODO — decisions D1 (Desktop titles) and D2 (retired rows: default is not to build) |
 | 156 | [Delegation workers that change code](156-delegation-workers-that-change-code.md) (was 124; 124 is reserved by a multi-account delegation plan on an unmerged branch and has no file on `main`) | P1 | XL | 121 (PR #73 merged); next usage schema version agreed at execution time with the other plans that name usage schema 6 (refreshed at `4a032f50`) | TODO |
 | 001 | Integrate Skill Management Into ai-usage | P1 | L | - | DONE |
 | 002 | Skills Inventory UI — Multi-Axis Redesign of `/skills` | P1 | L | 001 | DONE |
@@ -230,6 +270,197 @@ build phase).
 integrated; that work is not available on `main` until the row moves to `DONE`.
 ADR `Accepted` status records a settled architecture decision and is independent
 of this implementation status.
+
+## 2026-12-03 two-pass audit (plans 129-155)
+
+Written on 2026-12-03 at `bd020477` from a read-only audit. No source file was
+changed and no plan was executed. Each plan was written by one writer who
+re-opened the code for every finding it was given. The plans were then reviewed
+in two rounds: a fresh-context reviewer on every plan, then an independent
+Codex pass on every plan, each finding verified against the code before it
+counted. The 172 confirmed findings (11 of them high) were corrected in the
+plan text, or rejected with evidence recorded in the plan. Findings that
+did not hold are listed in each plan under "Findings re-checked and dropped" and
+summarised at the end of this section so that they are not audited again.
+
+The audit read a local `main` at `bd020477`. The remote `main` was three commits
+ahead: `fb935d46` (#112, real project, organisation and issue-key names replaced
+with placeholders in fixtures, comments and examples), `b5056397` (#114, the
+root README cut to a quick start, its detail moved to `docs/development.md`,
+`docs/reports.md`, `docs/work.md` and `docs/multi-machine.md`) and `e938dc29`
+(#115, ADR link repairs). They change documents, fixtures and comments only, and
+#112 moves no line. On 2026-12-04 the six plans that cited the moved or repaired
+text were refreshed against `e938dc29` and carry a "Refreshed" line: 134, 135,
+136, 140, 141 and 151. Three pieces of work were already done by those commits:
+the ADR 0076 dead link and the snapshot count in the README (141 steps B4 and
+C2, now checks only), and the organisation and repository names in fixtures
+(136 packet G, which keeps the operator's first name in six test files and one
+document). The other plans keep `bd020477` as their drift-check base. Their
+check lists the files those commits touched; the cited lines and excerpts still
+hold, because every line #112 changed held one of the replaced names and none of
+plans 129-155 quotes them.
+
+On 2026-12-05 two code PRs merged to `main` and moved code that these plans
+cite.
+
+#116 (`4a032f50`) records a signed-out Claude Code quota reading as
+`auth-required`. It changes `packages/report-core/src/provider-quota.ts`,
+`packages/local-collectors/src/claude-agent-sdk.ts`, one line of
+`docs/reports.md`, a dated addition to `docs/provider-quota-data-sources.md`,
+and tests. Only plan 141 names that last document, in its list of deferred
+audits. No excerpt, step or done criterion of plans 129-155 depends on what
+#116 changed. The `provider-quota.ts` that plans 132, 133 and 144 cite is the
+one in `packages/usage-engine-runtime`, which #116 does not touch. #116
+completes no step of these plans either. The `legacy, plan 127` suppression it
+removes sits in a function none of them cites, and their suppression checks
+against `bd020477` allow a removed line.
+
+#111 (`7fb0a9f1`) names the cause of Work and route failures, logs the server
+side of each one, and keys local markers by checkout. It changes four plans,
+each of which now carries a dated note under its drift check:
+
+- 131: `hooks.client.ts` now exists with a client `handleError`, and
+  `handler.server.ts` now logs its failures and already has a
+  `clientInterceptors` entry.
+- 135: its coordination note about `hooks.client.ts` is stale, and the
+  `handler.server.test.ts` ranges it cites moved.
+- 137 packet D: the Work catch-alls it removes now name and log the cause.
+- 138 packet B: the error route already shows the route's own message, so
+  skip B6's `error-route-owner.svelte` expression.
+
+In the other plans, only line numbers move or the drift check now lists a
+touched file; no cited meaning changes. #111 adds 18 lines to
+`apps/web/src/lib/features/work/work-thread-model.ts` above everything these
+plans cite in it (now 1,974 lines), and 23 lines to its test above the cited
+cases.
+
+- 133 sees #116's `packages/usage-store/src/quota-reader.test.ts` and #111's
+  `work-thread-model.ts` and test, none of them cited.
+- 134 also sees `docs/reports.md`, where #116 replaced one line (`:126`) with
+  one line, so `:128` and `:178` hold. In `work-thread-model.ts`,
+  `harnessName` `:443-445` is now `:461-463`, `formatEpisodeDuration`
+  `:1707-1717` is now `:1725-1735` and `episodeDuration` `:1721-1722` is now
+  `:1739-1740`. In its test, `:812-817` is now `:835-840`.
+- 136: in `claude-agent-sdk.ts`, the packet D excerpt `:149-155` is now
+  `:150-156` (`cwd` at `:156`), the call at `:176` is now `:177`, and
+  `createClaudeAgentSdkBatchSource` `:339` is now `:343`. The doc comment
+  that packet G and its design decision cite at `work-thread-model.ts:127` is
+  now at `:145`. Its `docs/reports.md` range `:94-104` holds. The two tests
+  #116 added also build the Claude source, so they will need packet D's
+  `workingDirectory`.
+- 139 cites `apps/web/e2e/dashboard.spec.ts` (`:131-180`, `:149`, `:786`,
+  `:799`, `:1295-1323`, `:1320-1323`) and `svelte-shell.spec.ts`. #111
+  replaced one line in each (`:223`, `:596`), so no cited line moves. Its
+  `features/shell` and `features/work` changes are in files 139 does not
+  cite.
+- 141 sees #111's e2e text, the modified `server/rpc/work-threads.ts` and
+  `handler.server.ts`, and their tests, none of them cited.
+- 144 sees both PRs under `apps/web/src`, `packages/report-core/src` and
+  `packages/usage-store/src` (`quota-reader.test.ts`). `harnessHasMark` at
+  `work-thread-model.ts:448` is now `:466`.
+- 145 sees `quota-reader.test.ts` only.
+- 148 sees #116's `provider-quota.ts` and its test under
+  `packages/report-core`, `quota-reader.test.ts`, and #111's Work RPC and
+  handler files. Of these it cites only `handler.server.test.ts`, whose status
+  table `:160-193` is now `:175-208`. Separately,
+  `features/shell/prefetch-errors.ts:38` is now `:39`.
+- 150 says `work-thread-model.ts` is 1,956 lines; it is now 1,974, still over
+  the cap. No step depends on the number.
+
+### Execution waves
+
+| Wave | Plans | Order inside the wave |
+| --- | --- | --- |
+| A — safety net | 133, 140, 141, 142 | 133 before any other plan that changes the store; 142 packet A (frozen identities) before 129, 138 K, 143 E, 148 E and 155 B |
+| B — data correctness | 129, 130, 131, 132, 134 | 129 then 130 (same collector file); 131 then 132 (same publication code); 133 packet C before the stored-JSON parse sites of 129, or 133 C absorbs them |
+| C — web and security | 135, 136, 138 packets A–G, I and J | 131 before 135 on `hooks.server.ts`; 134 packet C before 138 packet J; whichever of 135 packet C and 136 packet E lands second updates the `AI_USAGE_ROOT_DIR` documentation |
+| D — structure | 137, 138 packets E4, H and K, 139, 143, 144, 145, 146 | 137 after 133 packet D and 138 A–G; then 138 E4, H, K and 139 packet E; 143 packet C after 137 packet A; 144 packet F2 after 137 packet D; 145 after 131 and 132 (its packet F after 137 and 143); 146 after 129 and 130, its packet D not concurrent with 145 packet B |
+| E — validation | 147, 148, 149 | 147 first; 148 phases B and C after 147, D3 after 135, E after 133 and 142 packet A; 149 after 148 phase A, its step 0 at any time |
+| F — direction | 150-155 | 150 after 137; 154 after 129 and 130; 155 packet B after 142 packet A; 153 and 154 each raise the Claude cache version by one at execution time |
+
+New ADRs take the next free number in `docs/adr/` at execution time (0093 is
+the last one at `bd020477`). Two plans executed in parallel worktrees will pick
+the same number: the second one to merge renumbers its ADR and every reference
+to it before merging.
+
+### Operator decisions that gate work
+
+Each plan states its options and what each one changes. Recommended defaults:
+
+| Plan | Decision | Recommended |
+| --- | --- | --- |
+| 129 | How far the fix for overlapping Cursor exports goes; what a failed Cursor database read emits | Supersede only the rows the collector can rebuild exactly from the turns it read (no row key change), and plan the full fix separately (usage schema 6); emit no orphan rows and warn |
+| 130 | Whether the Codex quota backfill reads compressed rollouts | Yes, by amending ADR 0047 |
+| 131 | Where a confirmed merge leaves its trace; whether the browser reports errors | Wide event only; no browser reporting |
+| 132 | How long a CLI collection waits for a slow source | Source timeout plus two minutes, from one shared constant |
+| 133 | Automatic snapshot before a migration | On by default, in a dedicated owner-only directory, never deleted by code |
+| 134 | Exit code of `ai-usage quota` when no source refreshed | Exit 1 with warnings on stderr, as an amendment to ADR 0045; confirm the external timer tolerates it |
+| 135 | Who may call the web listener | Every local process is trusted, recorded in an ADR with its two consequences |
+| 136 | Where the CLI loads the repository configuration from | The installation root, as the MCP server does |
+| 137 | Whether `review_ready` without an action is a request; whether a task with no evidence may read "ready to close"; the write-only `last_activity_at` column | The ADR 0082 reading everywhere; no; keep the column with a schema comment |
+| 138 | How the quota rail ages session-log heads; how an open session detail survives a changed row id | The CLI feed rule; a fallback lookup by source identity |
+| 139 | Name of the Work destinations | `/work` is "Work" everywhere, `/work/sessions` is "Session intake" |
+| 140 | How CI action pins stay fresh; whether `check:effect` becomes a gate | By hand in dependency-upgrade plans; only if it runs under 60 s |
+| 142 | Where faithful harness samples come from | A shape-only extraction tool the operator runs and reviews before anything is committed |
+| 143 | Stored served columns (usage schema 6) | Only if packet B or C misses its threshold, planned together with plan 126's deferred schema change |
+| 145, 146 | Each packet's interface proposal | Approve the recommended shape before code moves |
+| 147 | What replaces the hand-moved bundle ceiling | Report the size on every change and fail only when one change grows the first load by more than 10,000 B without a stated reason |
+| 148 | Typed-column SQLite rows; comparison of stored-row guards on a copy of the real store | Decode JSON payload columns only; run the comparison |
+| 149 | Downloading SDK v2 for a scratch spike; what to do if one client fails | Approve the spike; stay on v1 for the MCP adapter if a client fails |
+| 150-155 | Build or stop after each plan's step 0 | See each plan; 155 packet C (retired rows) defaults to not building |
+
+### What the plan writers corrected in the audit
+
+These audit statements were checked against the code and do not hold as
+written. Do not re-audit them.
+
+- A publication that cannot be interrupted and a writer gate without an
+  acquisition timeout are deliberate and already bounded (132).
+- The 64 `Effect.runPromise` re-entries are not worth porting: Effect 4 rejects
+  with the typed failure (ADR 0071). The throws inside `report-data` are
+  invariant assertions, which are defects by design (145).
+- Revision timestamps rewritten in place and command de-duplication lost on
+  restart are documented behaviour; an unversioned `config.json` is harmless
+  because the parser keeps unknown keys (133).
+- Unsalted account fingerprints were decided by ADR 0057 (136).
+- Ordering Work by activity before pagination is ADR 0078 (137). A joined quota
+  refresh receiving its owner's abort is intended and unreachable in production
+  (132).
+- A pruned session keeps its parent link; what is lost is the launch instant,
+  the link to the round and the labels (154). A pruned session answers
+  `not-found`, not `history-unavailable` (154, 155).
+- Claude Desktop titles are already read by the Work branch index; retired rows
+  being readable without a reader is a capability, not a defect (155).
+- Re-keying session-less Cursor rows would make stored rows fail validation on
+  read (129). `Schema.is` accepts extra keys and cannot guard stored rows; the
+  pilot package is reached by the browser (148).
+- zod cannot leave the workspace: it is a dependency of the MCP SDK v2 itself
+  and a peer of other installed packages. Only the adapter's own use goes (149).
+- Counts corrected: 15 leftover package directories (140); 8 source preambles
+  and 292 `dbPath` mentions in the runtime (145); five copies of the canonical
+  JSON helper (144); four tests that read source text (142); at least 17 reader
+  connections for one non-empty Work list page (137).
+
+### Defects found while planning
+
+Read in the code by a plan writer or a reviewer, not reproduced; each is owned
+by the plan named.
+
+- An explicit `publish` fails before its own attempt runs after any earlier
+  failed attempt, because the last outcome is never reset (132).
+- A Cursor database that exists but cannot be read turns every exported turn
+  into a row beside the stored session rows that hold the same tokens (129).
+- Four root-walking lint tools descend into nested worktrees from the main
+  checkout; one of them can report a false success (140).
+- "Models observed in runs" counts only the latest 50 delegation jobs without
+  saying so (152).
+- Two project labels that normalise to one key make the Overview fail for that
+  dimension with a message that blames the store (134).
+- Within Codex collection, the ownership map keeps the copy with the larger
+  counter while emission keeps the last copy (146).
+- Work evidence reads only direct children, at most 20 per linked session, and
+  nothing flags a missing grandchild (150).
+- Many more index rows than the audit listed were stale (141).
 
 ## 2026-08-26 AI operations and memory platform program (plans 099-110)
 

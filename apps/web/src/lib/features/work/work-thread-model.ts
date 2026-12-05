@@ -1,5 +1,5 @@
 // biome-ignore-all lint/style/noExcessiveLinesPerFile: legacy, plan 127
-import { parseWorkThreadLinkKey, type WorkThreadEvent } from '@ai-usage/report-core/work-thread';
+import { parseWorkThreadLinkKey, WORK_THREAD_BOUNDS, type WorkThreadEvent } from '@ai-usage/report-core/work-thread';
 import {
   deriveWorkThreadSituation,
   isUnreadRemainder,
@@ -58,12 +58,21 @@ export const threadViewUrl = (url: URL, target: ThreadView): string => {
   return `${next.pathname}${next.search}`;
 };
 
+/**
+ * The list input contract caps a cursor here (`workThreadsListInputSchema`, web-contract); it does
+ * not export the number. Its other text bounds come from report-core, as the contract's do.
+ */
+const MAX_THREAD_CURSOR_LENGTH = 4096;
+/** A hand-edited URL is cut to the contract's bounds; a cut cursor gets the server's own typed answer. */
+const urlText = (search: URLSearchParams, name: string, maxLength: number): string | null =>
+  search.get(name)?.slice(0, maxLength) || null;
+
 export const threadListQuery = (search: URLSearchParams): WorkThreadListQuery => ({
-  cursor: search.get('cursor') || null,
+  cursor: urlText(search, 'cursor', MAX_THREAD_CURSOR_LENGTH),
   // Pilot counts tasks per band, so it reads the whole followed set where it fits one page.
   limit: threadView(search) === 'pilot' ? WORK_THREAD_VIEW_BOUNDS.maxPageSize : 50,
-  project: search.get('project') || null,
-  search: search.get('q')?.slice(0, 200) || null,
+  project: urlText(search, 'project', WORK_THREAD_BOUNDS.maxTitle),
+  search: urlText(search, 'q', WORK_THREAD_VIEW_BOUNDS.maxSearch),
   tab: search.get('tab') === 'done' ? 'done' : 'open',
 });
 
@@ -80,7 +89,15 @@ export const threadListNeeded = (search: URLSearchParams): boolean => {
 /** Bound concurrent readers; browser Back preserves the previous window on continuation. */
 export const THREAD_PAGE_WINDOW = 20;
 export const threadPageCursors = (search: URLSearchParams): readonly (string | null)[] =>
-  [search.get('start') || null, ...new Set(search.getAll('cursor').filter(Boolean))].slice(0, THREAD_PAGE_WINDOW);
+  [
+    urlText(search, 'start', MAX_THREAD_CURSOR_LENGTH),
+    ...new Set(
+      search
+        .getAll('cursor')
+        .filter(Boolean)
+        .map((cursor) => cursor.slice(0, MAX_THREAD_CURSOR_LENGTH)),
+    ),
+  ].slice(0, THREAD_PAGE_WINDOW);
 
 export const threadMoreUrl = (current: URL, nextCursor: string): { url: URL; continuation: boolean } => {
   const url = new URL(current);
@@ -122,7 +139,8 @@ export const threadSideUrl = (url: URL, threadId: string, day?: string): string 
 
 /** One branch can be checked out in several worktrees: the checkout tells their markers apart. */
 export const localMarkerKey = (marker: WorkThreadMarkers['local'][number]): string =>
-  `${marker.key}\n${marker.latest?.checkoutPath ?? marker.latestSuccessful?.checkoutPath ?? ''}`;
+  // The marker's own path: worktrees not yet observed share a branch link and have no observation path.
+  `${marker.key}\n${marker.checkoutPath ?? marker.latest?.checkoutPath ?? marker.latestSuccessful?.checkoutPath ?? ''}`;
 
 /** The repository name alone ("Meridian" for "acmecorp/Meridian"): the owner rarely tells tasks apart. */
 export const projectShortLabel = (label: string | null): string =>
