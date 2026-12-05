@@ -14,6 +14,7 @@ import { initializeUsageStore, migrateWriterDatabase, quiesceUsageStoreForShutdo
 import type { UsageStoreError } from './errors';
 import { USAGE_STORE_SCHEMA_VERSION, UsageStoreSchemaTooNewError } from './migration';
 import { MAX_PROVIDER_QUOTA_STREAMS } from './provider-quota-store';
+import { queryReportRows } from './report-rows';
 import { enrichmentContentHash, RTK_SAVINGS_SCHEMA_VERSION, RTK_SAVINGS_SOURCE_ID } from './rtk-savings';
 import { SERVED_REPORT_PROJECTION_SCHEMA_VERSION } from './served-revision';
 import { createTrackedSqliteDatabase, type RawSqliteDatabase } from './sqlite-database';
@@ -908,6 +909,75 @@ const preVcsStoredRow = (row: UsageRowWithOptionalSource) => {
     rowKey: current.rowKey,
     sourceFingerprint,
   };
+};
+
+// Literal stored rows, recorded once from the implementation at plan 142 and pasted: stores in the field
+// carry these exact bytes. The pre-VCS row is what a writer before VCS joined the fingerprint stored (its
+// fingerprint covers the legacy identity field set); the merge-row migration must give it the literal v3
+// values below, and a current row must read as stored. A change that moves one of them changes the
+// identity of rows already stored and skips them from the report: see `docs/local-store-upgrade.md` and
+// ADR 0089 (collector-declared row retirement) before moving any value.
+const goldenStoredUsageRow = (sourceSessionId: string): UsageRowWithOptionalSource => ({
+  calls: 2,
+  costActual: null,
+  costApprox: 0.25,
+  costKnown: true,
+  date: new Date('2026-05-04T08:00:00.000Z'),
+  durationMs: 600_000,
+  endDate: new Date('2026-05-04T08:10:00.000Z'),
+  harness: 'Codex',
+  linesAdded: null,
+  linesDeleted: null,
+  model: 'gpt-5',
+  name: 'Golden stored session',
+  project: 'golden-project',
+  provider: 'OpenAI',
+  source: { harnessKey: 'codex', sourcePath: '/fixture/golden/stored.jsonl', sourceSessionId },
+  tokCr: 30,
+  tokCw: 0,
+  tokIn: 100,
+  tokOut: 40,
+  tools: 1,
+  turns: 2,
+});
+
+const GOLDEN_PRE_VCS_STORED_ROW = {
+  contentHash: 'a435a8c1eda16e9d23e5028114a2230e5705b3715e4a34311127472fd9a4fc77',
+  rowJson:
+    '{"calls":2,"costActual":null,"costApprox":0.25,"costKnown":true,"date":"2026-05-04T08:00:00.000Z","durationMs":600000,"endDate":"2026-05-04T08:10:00.000Z","harness":"Codex","linesAdded":null,"linesDeleted":null,"model":"gpt-5","name":"Golden stored session","project":"golden-project","provider":"OpenAI","tokCr":30,"tokCw":0,"tokIn":100,"tokOut":40,"tools":1,"turns":2,"source":{"harnessKey":"codex","sourceSessionId":"golden-pre-vcs","sourcePath":"/fixture/golden/stored.jsonl","machineId":"characterization-machine","machineLabel":"Characterization machine"},"activeDate":"2026-05-04T08:10:00.000Z","sessionLabel":"Golden stored session","tokenTotal":170,"freshTokens":140,"lineDelta":null,"rowKey":"v1:characterization-machine:codex:golden-pre-vcs","status":"active","sourceFingerprint":"34bd93e0653daf849f7e7394fc2d4dfb96daad14f84627208f9123ecd9c78437","contentHash":"a435a8c1eda16e9d23e5028114a2230e5705b3715e4a34311127472fd9a4fc77"}',
+  rowKey: 'v1:characterization-machine:codex:golden-pre-vcs',
+  sourceFingerprint: '34bd93e0653daf849f7e7394fc2d4dfb96daad14f84627208f9123ecd9c78437',
+};
+
+const GOLDEN_PRE_VCS_MIGRATED = {
+  content_hash: '090694e640c91ef412c38515ac602d922ea6ce14e09fb4bca23fe70ed705839a',
+  source_fingerprint: '11f4add4cc89360fffaffe3b2494a20f3dd264aacae9ef67871b7d722200a075',
+};
+
+const GOLDEN_CURRENT_STORED_ROW = {
+  contentHash: 'e14c305cc2be6815aeb1f896ba5d6e187e7eede595f2ef5c8b99e6c87879c268',
+  rowJson:
+    '{"calls":2,"costActual":null,"costApprox":0.25,"costKnown":true,"date":"2026-05-04T08:00:00.000Z","durationMs":600000,"endDate":"2026-05-04T08:10:00.000Z","harness":"Codex","linesAdded":null,"linesDeleted":null,"model":"gpt-5","name":"Golden stored session","project":"golden-project","provider":"OpenAI","tokCr":30,"tokCw":0,"tokIn":100,"tokOut":40,"tools":1,"turns":2,"source":{"harnessKey":"codex","sourceSessionId":"golden-current","sourcePath":"/fixture/golden/stored.jsonl","machineId":"characterization-machine","machineLabel":"Characterization machine"},"activeDate":"2026-05-04T08:10:00.000Z","sessionLabel":"Golden stored session","tokenTotal":170,"freshTokens":140,"lineDelta":null,"sourceFingerprint":"11f4add4cc89360fffaffe3b2494a20f3dd264aacae9ef67871b7d722200a075","rowKey":"v1:characterization-machine:codex:golden-current","contentHash":"e14c305cc2be6815aeb1f896ba5d6e187e7eede595f2ef5c8b99e6c87879c268","status":"active"}',
+  rowKey: 'v1:characterization-machine:codex:golden-current',
+  sourceFingerprint: '11f4add4cc89360fffaffe3b2494a20f3dd264aacae9ef67871b7d722200a075',
+};
+
+/** Imports `row`, then overwrites its stored identity, hash and JSON with literal stored values. */
+const storeLiteralRow = async (
+  dbPath: string,
+  row: UsageRowWithOptionalSource,
+  stored: { contentHash: string; rowJson: string; rowKey: string; sourceFingerprint: string },
+): Promise<void> => {
+  await Effect.runPromise(importLocalRows({ dbPath, machine: MACHINE, rows: [row] }));
+  await Effect.runPromise(quiesceUsageStoreForShutdown({ dbPath }));
+  withDatabase(dbPath, (db) => {
+    db.query('UPDATE usage_rows SET source_fingerprint = ?, content_hash = ?, row_json = ? WHERE row_key = ?').run(
+      stored.sourceFingerprint,
+      stored.contentHash,
+      stored.rowJson,
+      stored.rowKey,
+    );
+  });
 };
 
 // `index.test.ts`: a pre-VCS row fingerprint, a row with embedded RTK fields and no enrichment, a pre-VCS row
@@ -2045,6 +2115,37 @@ describe('usage rows', () => {
       'migration.merge-row-v3-vcs': 1,
       'migration.rtk-contributions-v1': 1,
     });
+  });
+
+  test('a literal pre-VCS stored row migrates to literal v3 hashes and is read without a skipped row', async () => {
+    const dbPath = await populatedShape(async (storePath) => {
+      await storeLiteralRow(storePath, goldenStoredUsageRow('golden-pre-vcs'), GOLDEN_PRE_VCS_STORED_ROW);
+      execOn(RESET_ROW_MIGRATIONS_SQL)(storePath);
+    });
+    expect(await migrationAgainstFresh(dbPath)).toEqual(convergedToFresh(true));
+
+    expect(
+      rowsOf(
+        dbPath,
+        `SELECT source_fingerprint, content_hash FROM usage_rows WHERE row_key = '${GOLDEN_PRE_VCS_STORED_ROW.rowKey}'`,
+      ),
+    ).toEqual([GOLDEN_PRE_VCS_MIGRATED]);
+    const read = await Effect.runPromise(queryReportRows({ dbPath }));
+    expect(read.skipped).toBe(0);
+    expect(read.rows.map((row) => row.source.sourceSessionId)).toContain('golden-pre-vcs');
+  });
+
+  test('a literal current stored row is read as stored, without a migration and without a skipped row', async () => {
+    const dbPath = await populatedShape(async (storePath) => {
+      await storeLiteralRow(storePath, goldenStoredUsageRow('golden-current'), GOLDEN_CURRENT_STORED_ROW);
+    });
+
+    const read = await Effect.runPromise(queryReportRows({ dbPath }));
+    expect(read.skipped).toBe(0);
+    expect(read.rows.map((row) => row.source.sourceSessionId)).toContain('golden-current');
+    expect(
+      rowsOf(dbPath, `SELECT row_json FROM usage_rows WHERE row_key = '${GOLDEN_CURRENT_STORED_ROW.rowKey}'`),
+    ).toEqual([{ row_json: GOLDEN_CURRENT_STORED_ROW.rowJson }]);
   });
 
   test('rows from before source authority and fleet metadata gain the columns, their metadata and the fleet order', async () => {
