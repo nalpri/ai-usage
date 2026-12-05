@@ -28,7 +28,9 @@ const machineConfigError = (operation: string, filePath: string) => (cause: unkn
 
 const aiUsageConfigUpdateTails = new Map<string, Promise<void>>();
 const configLockAcquireTimeoutMs = 15_000;
-const configLockHardExpirationMs = 5 * 60_000;
+// A holder keeps the lock for one parse and one atomic rename (milliseconds): a minute-old lock has no
+// live holder, whatever its PID says (PIDs are reused).
+const configLockHardExpirationMs = 60_000;
 const configLockRetryMs = 10;
 const maxConfigLockMetadataBytes = 1024;
 const exclusiveConfigLockFlags = 'wx+';
@@ -45,6 +47,21 @@ interface ConfigLockMetadata {
 interface FileIdentity {
   dev: number;
   ino: number;
+}
+
+/** The lock a holder created: its file identity and the owner id it wrote into it. */
+interface ConfigLockHold {
+  readonly identity: FileIdentity;
+  readonly ownerId: string;
+}
+
+/** The config lock was taken by another writer while its holder ran, so the holder must not write. */
+class ConfigLockLostError extends Error {
+  override readonly name = 'ConfigLockLostError';
+
+  constructor(filePath: string) {
+    super(`ai-usage config lock was lost before writing ${filePath}`);
+  }
 }
 
 const errorHasCode = (error: unknown, code: string): boolean =>
@@ -116,8 +133,8 @@ const removeStaleConfigLock = async (lockPath: string): Promise<boolean> => {
     const metadata =
       lockStat.size <= maxConfigLockMetadataBytes ? configLockMetadataFrom(await lockFile.readFile('utf8')) : undefined;
     const ownerExited = metadata?.hostname === os.hostname() && !localProcessIsAlive(metadata.pid);
-    const malformedLockExpired = metadata === undefined && Date.now() - lockStat.mtimeMs >= configLockHardExpirationMs;
-    if (!(ownerExited || malformedLockExpired)) {
+    const lockExpired = Date.now() - lockStat.mtimeMs >= configLockHardExpirationMs;
+    if (!(ownerExited || lockExpired)) {
       return false;
     }
     return await removeConfigLockIfUnchanged(lockPath, lockStat);
@@ -126,7 +143,60 @@ const removeStaleConfigLock = async (lockPath: string): Promise<boolean> => {
   }
 };
 
-const withConfigFileLock = async <A>(filePath: string, update: () => A | Promise<A>): Promise<A> => {
+/**
+ * Whether the lock file is still the one `hold` created. File systems reuse a freed inode at once, so a
+ * lock another writer re-created after this one expired can carry the same identity: the owner id written
+ * at acquisition tells them apart. Synchronous, so a writer can check it right before its write.
+ */
+const configLockHeld = (lockPath: string, hold: ConfigLockHold): boolean => {
+  let descriptor: number | undefined;
+  try {
+    const current = fs.lstatSync(lockPath);
+    if (!(current.isFile() && sameFileIdentity(current, hold.identity) && current.size <= maxConfigLockMetadataBytes)) {
+      return false;
+    }
+    descriptor = fs.openSync(lockPath, noFollowConfigLockReadFlags);
+    return configLockMetadataFrom(fs.readFileSync(descriptor, 'utf8'))?.ownerId === hold.ownerId;
+  } catch {
+    return false;
+  } finally {
+    if (descriptor !== undefined) {
+      fs.closeSync(descriptor);
+    }
+  }
+};
+
+/**
+ * Releases the lock only while it is still this holder's. A failure before the hold was recorded (the
+ * metadata write) falls back to the file identity of the lock this process created.
+ */
+const releaseConfigLock = async (
+  lockPath: string,
+  hold: ConfigLockHold | undefined,
+  identity: FileIdentity | undefined,
+): Promise<void> => {
+  if (hold) {
+    if (configLockHeld(lockPath, hold)) {
+      await unlink(lockPath).catch(() => undefined);
+    }
+    return;
+  }
+  if (identity) {
+    await removeConfigLockIfUnchanged(lockPath, identity);
+  }
+};
+
+/**
+ * Runs `update` under the cross-process config lock. `update` receives `assertLockHeld`, which throws
+ * `ConfigLockLostError` once the lock expired and another writer took it; a writer calls it immediately
+ * before `writeJsonAtomically`, with no `await` between the two. What remains: from that check to the
+ * rename this process runs only synchronous file calls (the temporary file's write and sync), so another
+ * writer takes the lock in between only if this process stalls over a minute inside them. That is accepted.
+ */
+const withConfigFileLock = async <A>(
+  filePath: string,
+  update: (assertLockHeld: () => void) => A | Promise<A>,
+): Promise<A> => {
   ensurePrivateDirectory(path.dirname(filePath));
   const canonicalFilePath = path.join(fs.realpathSync(path.dirname(filePath)), path.basename(filePath));
   const lockPath = `${canonicalFilePath}.lock`;
@@ -161,18 +231,21 @@ const withConfigFileLock = async <A>(filePath: string, update: () => A | Promise
     pid: process.pid,
     version: 1,
   };
-  let lockIdentity: FileIdentity | undefined;
+  let hold: ConfigLockHold | undefined;
   try {
     await lockFile.writeFile(`${JSON.stringify(metadata)}\n`, 'utf8');
     await lockFile.sync();
-    lockIdentity = await lockFile.stat();
-    return await update();
+    const held: ConfigLockHold = { identity: await lockFile.stat(), ownerId: metadata.ownerId };
+    hold = held;
+    return await update(() => {
+      if (!configLockHeld(lockPath, held)) {
+        throw new ConfigLockLostError(canonicalFilePath);
+      }
+    });
   } finally {
-    lockIdentity ??= await lockFile.stat().catch(() => undefined);
+    const identity = hold ? undefined : await lockFile.stat().catch(() => undefined);
     await lockFile.close().catch(() => undefined);
-    if (lockIdentity) {
-      await removeConfigLockIfUnchanged(lockPath, lockIdentity);
-    }
+    await releaseConfigLock(lockPath, hold, identity);
   }
 };
 
@@ -232,7 +305,10 @@ export const writeJsonAtomically = (filePath: string, value: unknown, fileSystem
   }
 };
 
-const enqueueAiUsageConfigUpdate = async <A>(filePath: string, update: () => A | Promise<A>): Promise<A> => {
+const enqueueAiUsageConfigUpdate = async <A>(
+  filePath: string,
+  update: (assertLockHeld: () => void) => A | Promise<A>,
+): Promise<A> => {
   const previousTail = aiUsageConfigUpdateTails.get(filePath) ?? Promise.resolve();
   const result = previousTail.catch(() => undefined).then(() => withConfigFileLock(filePath, update));
   const currentTail = result.then(
@@ -356,7 +432,7 @@ export const ensureMachineConfig: Effect.Effect<UsageMachine, LocalHistoryError,
     const filePath = machineConfigPath(storage);
     return yield* Effect.tryPromise({
       try: async () =>
-        await enqueueAiUsageConfigUpdate(filePath, () => {
+        await enqueueAiUsageConfigUpdate(filePath, (assertLockHeld) => {
           if (fs.existsSync(filePath)) {
             assertPrivateAuthoritativeFile(filePath);
             const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as unknown;
@@ -366,6 +442,7 @@ export const ensureMachineConfig: Effect.Effect<UsageMachine, LocalHistoryError,
             return parsed;
           }
           const machine: UsageMachine = { id: randomUUID(), label: os.hostname() || 'This machine' };
+          assertLockHeld();
           writeJsonAtomically(filePath, machine);
           return machine;
         }),
@@ -409,7 +486,8 @@ export const writeMachineConfig = (
     const filePath = machineConfigPath(storage);
     yield* Effect.tryPromise({
       try: async () =>
-        await enqueueAiUsageConfigUpdate(filePath, () => {
+        await enqueueAiUsageConfigUpdate(filePath, (assertLockHeld) => {
+          assertLockHeld();
           writeJsonAtomically(filePath, machine);
         }),
       catch: machineConfigError('writeMachineConfig', filePath),
@@ -657,12 +735,13 @@ export const updateAiUsageConfig = (
     const filePath = aiUsageConfigPath(storage);
     return yield* Effect.tryPromise({
       try: () =>
-        enqueueAiUsageConfigUpdate(filePath, async () => {
+        enqueueAiUsageConfigUpdate(filePath, async (assertLockHeld) => {
           assertPrivateAuthoritativeFile(filePath);
           const current = fs.existsSync(filePath)
             ? parseAiUsageConfig(JSON.parse(fs.readFileSync(filePath, 'utf8')) as unknown, filePath)
             : {};
           const next = parseAiUsageConfig(await update(current), filePath);
+          assertLockHeld();
           writeJsonAtomically(filePath, next);
           return next;
         }),
@@ -678,8 +757,10 @@ export const writeAiUsageConfig = (
     const filePath = aiUsageConfigPath(storage);
     yield* Effect.tryPromise({
       try: () =>
-        enqueueAiUsageConfigUpdate(filePath, () => {
-          writeJsonAtomically(filePath, parseAiUsageConfig(config, filePath));
+        enqueueAiUsageConfigUpdate(filePath, (assertLockHeld) => {
+          const next = parseAiUsageConfig(config, filePath);
+          assertLockHeld();
+          writeJsonAtomically(filePath, next);
         }),
       catch: machineConfigError('writeAiUsageConfig', filePath),
     });
