@@ -736,9 +736,11 @@ admission, cadence, dependencies, or publication ordering here.
   generation are durable. There is no source-delete command.
 - Source/status/SSE events are strictly decoded, bounded, and sanitized. They
   contain no paths, prompts, rows, credentials, provider payloads, or tokens.
-- Browser snapshot replacement requires the exact eight-source catalogue,
-  canonical labels/cadences, consistent policy/availability/lifecycle/outcome/
-  generation axes, and explicit operational bounds before accepting state.
+- Browser snapshot replacement requires the complete source catalogue
+  (`collectionSourceIds` in `packages/report-core/src/source-control.ts`), each
+  source exactly once, canonical labels/cadences, consistent
+  policy/availability/lifecycle/outcome/generation axes, and explicit
+  operational bounds before accepting state.
 - Publication uses a canonical semantic capture fingerprint that excludes only
   observation time. An unchanged forced capture retains/renews current and
   skips Session rematerialization.
