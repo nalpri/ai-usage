@@ -1,0 +1,213 @@
+import fs from 'node:fs';
+import { MAX_CLAUDE_SOURCE_PATHS } from '@ai-usage/local-machine/claude-session-facts';
+import type { LocalHistoryStorage } from '@ai-usage/local-machine/local-history';
+import { isRecord } from '@ai-usage/report-core/datasets';
+import type { SkillObservation } from '@ai-usage/report-core/skill-observation';
+import { collectorCachePath, reviveCollectorRowsResult, reviveSkillObservationsResult } from '../collector-cache';
+import { COLLECTOR_CACHE_MAX_BYTES } from '../history-budgets';
+import { parseNonNegativeSafeInteger } from '../metric-validation';
+import { readPrivateJson, writePrivateJson } from '../private-storage';
+import type { CollectorRow } from '../rtk-enrichment';
+
+/**
+ * The Claude collector's per-history-file cache: entries keyed by path and
+ * fingerprinted by size and mtime, with the pricing provider shared by the
+ * whole cache. Module-internal to the Claude collector.
+ */
+export interface FileFingerprint {
+  mtimeMs: number;
+  size: number;
+}
+export type ClaudeProvider = 'Claude sub' | 'Claude API';
+
+export interface ClaudeFileResult {
+  /** Explicit launches only: a SendMessage recipient does not establish parentage. */
+  declaredChildSourceSessionIds: string[];
+  lineageIncomplete: boolean;
+  observations: SkillObservation[];
+  observationsTruncated: boolean;
+  /** Cached for the same reason as the reject counts: a warm scan must not look complete. */
+  oversizedLines: number;
+  /**
+   * Every line parsed, within budget, and the transcript still holds no usage and no human
+   * prompt: the file positively describes a session that is not a usage row. Never set for a
+   * missing, unreadable, oversized or budget-refused transcript.
+   */
+  parsedWithoutUsage: boolean;
+  /**
+   * The checkout root is filesystem state outside the transcript's size+mtime key, like the
+   * repository: a hit re-resolves it for the recorded folders and re-parses when it changed.
+   */
+  projectRoot: string | null;
+  rejectedMetricRecords: number;
+  /** Cached so a warm re-scan reports the same partial-data state as a cold one. */
+  rejectedObservations: number;
+  /**
+   * The project's origin repository is outside the transcript's size+mtime key:
+   * a hit re-resolves it for this project path and re-parses when it changed.
+   */
+  repositoryKey: string | null;
+  repositorySourcePath: string | null;
+  rows: CollectorRow[];
+  /** The session's distinct working folders in order of first observation; the first is the launch folder. */
+  sourcePaths: string[];
+}
+export interface ClaudeCacheEntry extends FileFingerprint, ClaudeFileResult {}
+interface ClaudeCache {
+  files: Record<string, unknown>;
+  provider: ClaudeProvider;
+  version: number;
+}
+// Bumped to 10 because version 9 silently discarded malformed JSONL records.
+// Reusing one could certify invocation absence even though an incomplete final
+// record hid a Skill call.
+// Bumped to 11 because the per-line byte bound rose to 32 MiB and an oversized
+// record is now dropped and counted instead of failing the read. A version 10
+// entry was written when a pasted-image record could still abort the transcript,
+// so it under-reports both the rows and the loss.
+// Rows include calculated costs; invalidate them when newly priced models land.
+// Bumped to 13 to retain the maximum streamed output per message/request.
+// Version 12 cached only the first valid usage and can undercount output.
+// Bumped to 14 to count tool uses streamed in later content-block records of a
+// message. Version 13 ignored them and can undercount tools.
+// Bumped to 15 for per-transcript stat-keyed entries, including partial-data
+// counters and the resolved origin repository, with the pricing provider shared
+// by the entire cache.
+// Bumped to 16 to retain explicit launch identities for cross-transcript lineage.
+// Bumped to 17 so unchanged transcripts gain attested Claude-to-Codex delegations.
+// Bumped to 18 because resume arguments now require a non-error correlated result,
+// and supported launch wrappers and redirects recover previously omitted attestations.
+// Bumped to 19 to reject resume evidence masked by later semicolon commands and
+// retain matching native thread evidence when a resumed command ends in error.
+// Bumped to 21 to reprice rows after the GPT-5.2/gpt-4.1/o4-mini/Haiku 5.5 pricing update.
+// 22: several `cwd` of one clone (subdirectories, worktrees) no longer mark the VCS context partial.
+// 23: the project is the checkout root of the launch folder (worktrees and subdirectories fold into
+// their repository), `<synthetic>` records no longer count as model attributions or calls, and a
+// cleanly parsed transcript without usage is retained as a retirement.
+// 24: a retirement needs the parser's explicit empty observation. Version 23 also retired
+// transcripts the parser rejected (no timestamped record, malformed or missing usage) and lost
+// their rejected usage counts.
+// 25: a transcript with a record the parser could not place (a non-object line, an undated
+// `user`/`assistant`/untyped record) or a model reply whose `message` is not an object is rejected,
+// never observed empty; version 24 entries may hold such a retirement.
+const CLAUDE_CACHE_VERSION = 25;
+const MAX_DECLARED_CLAUDE_CHILDREN = 512;
+const claudeCachePath = (storage: LocalHistoryStorage) => collectorCachePath(storage, 'claude-cache.json');
+
+export const readClaudeCache = (storage: LocalHistoryStorage): ClaudeCache | null => {
+  try {
+    if (!fs.existsSync(storage.home)) {
+      return null;
+    }
+    const parsed = readPrivateJson(claudeCachePath(storage), COLLECTOR_CACHE_MAX_BYTES);
+    if (
+      !(
+        isRecord(parsed) &&
+        parsed.version === CLAUDE_CACHE_VERSION &&
+        (parsed.provider === 'Claude sub' || parsed.provider === 'Claude API') &&
+        isRecord(parsed.files)
+      )
+    ) {
+      return null;
+    }
+    return {
+      files: parsed.files,
+      provider: parsed.provider,
+      version: CLAUDE_CACHE_VERSION,
+    };
+  } catch {
+    return null;
+  }
+};
+
+export const reviveClaudeCacheEntry = (value: unknown, provider: ClaudeProvider): ClaudeCacheEntry | null => {
+  if (!isRecord(value)) {
+    return null;
+  }
+  const revived = reviveCollectorRowsResult(value.rows);
+  const observations = reviveSkillObservationsResult(value.observations);
+  const size = parseNonNegativeSafeInteger(value.size);
+  const oversizedLines = parseNonNegativeSafeInteger(value.oversizedLines);
+  const rejectedMetricRecords = parseNonNegativeSafeInteger(value.rejectedMetricRecords);
+  const rejectedObservations = parseNonNegativeSafeInteger(value.rejectedObservations);
+  const { projectRoot, repositoryKey, repositorySourcePath, sourcePaths } = value;
+  if (
+    !(
+      size.ok &&
+      Array.isArray(sourcePaths) &&
+      sourcePaths.length <= MAX_CLAUDE_SOURCE_PATHS &&
+      sourcePaths.every((folder: unknown) => typeof folder === 'string' && folder.length > 0) &&
+      typeof value.parsedWithoutUsage === 'boolean' &&
+      (projectRoot === null || typeof projectRoot === 'string') &&
+      typeof value.mtimeMs === 'number' &&
+      Number.isFinite(value.mtimeMs) &&
+      oversizedLines.ok &&
+      rejectedMetricRecords.ok &&
+      rejectedObservations.ok &&
+      revived.valid &&
+      revived.rejectedMetricRecords === 0 &&
+      revived.rows.length <= 1 &&
+      revived.rows.every((row) => row.provider === provider) &&
+      Array.isArray(value.declaredChildSourceSessionIds) &&
+      value.declaredChildSourceSessionIds.length <= MAX_DECLARED_CLAUDE_CHILDREN &&
+      value.declaredChildSourceSessionIds.every((id: unknown) => typeof id === 'string' && id.length > 0) &&
+      typeof value.lineageIncomplete === 'boolean' &&
+      observations.valid &&
+      typeof value.observationsTruncated === 'boolean' &&
+      (repositoryKey === null || typeof repositoryKey === 'string') &&
+      (repositorySourcePath === null || typeof repositorySourcePath === 'string')
+    )
+  ) {
+    return null;
+  }
+  return {
+    mtimeMs: value.mtimeMs,
+    size: size.value,
+    declaredChildSourceSessionIds: value.declaredChildSourceSessionIds,
+    lineageIncomplete: value.lineageIncomplete,
+    observations: observations.observations,
+    observationsTruncated: value.observationsTruncated,
+    oversizedLines: oversizedLines.value,
+    parsedWithoutUsage: value.parsedWithoutUsage,
+    projectRoot,
+    rejectedMetricRecords: rejectedMetricRecords.value,
+    rejectedObservations: rejectedObservations.value,
+    repositoryKey,
+    repositorySourcePath,
+    rows: revived.rows,
+    sourcePaths,
+  };
+};
+
+export const writeClaudeCache = (
+  storage: LocalHistoryStorage,
+  provider: ClaudeProvider,
+  files: Record<string, ClaudeCacheEntry>,
+): boolean => {
+  if (!fs.existsSync(storage.home)) {
+    return false;
+  }
+  const cachePath = claudeCachePath(storage);
+  const value = {
+    files,
+    provider,
+    version: CLAUDE_CACHE_VERSION,
+  };
+  if (Buffer.byteLength(JSON.stringify(value), 'utf8') > COLLECTOR_CACHE_MAX_BYTES) {
+    return false;
+  }
+  writePrivateJson(cachePath, value);
+  return true;
+};
+
+export const fileFingerprint = (filePath: string): FileFingerprint | null => {
+  try {
+    const stat = fs.lstatSync(filePath);
+    if (stat.isSymbolicLink() || !stat.isFile()) {
+      return null;
+    }
+    return { mtimeMs: stat.mtimeMs, size: stat.size };
+  } catch {
+    return null;
+  }
+};

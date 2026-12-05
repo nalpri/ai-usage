@@ -1,0 +1,81 @@
+# ADR 0095: Collection degrades per history file
+
+- **Status**: Accepted
+- **Date**: 2026-12-05
+- **Extends**: 0016 (collect everything), 0017 (absence is a gap), 0047 (Codex
+  per-file failure, decision 4), 0089 (collector-declared retirement)
+
+## Context
+
+ADR 0047 decision 4 made an unreadable Codex rollout cost only itself: the
+collector keeps the typed error, reports one counted warning, weakens the
+skill observation tiers, writes no cache entry and retries the file on the
+next pass. The Claude collector had no such rule. One Claude history file that
+could not be read (a damaged tail that is not UTF-8, a file deleted between
+the listing and the read) failed the whole Claude collection on every pass,
+so every Claude session stopped updating until someone repaired the file by
+hand. The shared directory listing had the same weakness one level up: an
+entry removed between `readdir` and its `lstat`, or a subdirectory removed
+between its parent's listing and its own read, failed the whole walk.
+
+ADR 0089 makes skipping a file safe for the store: a row the pass does not
+emit stays active, and only an explicit collector declaration retires one.
+What skipping must not do is emit a smaller row for a session whose fuller
+copy went unread, or declare a retirement the pass did not observe.
+
+## Decision
+
+The per-file rule of ADR 0047 decision 4 applies to every file-based
+collector, starting with Claude.
+
+1. **A failed file costs itself.** A Claude history file whose read fails
+   with a `LocalHistoryError` is kept as that typed failure. The pass reports
+   one `claude` warning with the count (operation `unreadableHistoryFile`,
+   `rejectedRecords` = count, the first failure's operation and path for local
+   diagnosis), adds one rejected source per file to the Claude invocation
+   tier (not to the malformed skill record count), writes no cache entry for
+   the file and retries it on the next pass. Defects are not caught: the
+   collector uses `Effect.result` on the typed failure, never a catch-all.
+2. **A failed file blocks retirement and replacement.** The failed file stays
+   in the walked list, so the prompt-history fallback never replaces it by a
+   zero-token "usage unavailable" row. It enters copy selection as a result
+   with no row that never parsed without usage, so its Session id can neither
+   be retired nor have the failed copy preferred over a readable one. The rows
+   of a Session id with a failed copy are withheld from the pass even when
+   another copy was read: the unread copy may be the fuller one, and a shorter
+   row would overwrite the stored one. The stored row stays active and the
+   Session is read again on the next pass that reads every copy.
+3. **The shared reader is unchanged.** A truncated multi-byte tail is still a
+   read failure of that file. The decoder is shared by every harness and by
+   the archive path; per-file isolation already bounds the cost to the file.
+4. **A vanished entry is skipped, not failed.** In `readDir`, an entry whose
+   `lstat` fails with `ENOENT` is omitted. In the walk, a directory other than
+   the root whose read fails with `ENOENT` is skipped. Any other error, and
+   any failure of the root directory, still fails as before.
+
+Warnings for loss come first in the Claude warning list, because the control
+plane keeps at most eight warnings per source: `unreadableHistoryFile`, then
+the existing validation warnings, then lineage.
+
+## Consequences
+
+- A damaged Claude history file no longer stops Claude collection; the pass
+  says how many files it skipped, and the skill observation producer of that
+  pass is recorded as partial.
+- A transient failure (a file deleted mid-pass) produces one warning for one
+  pass; the next pass no longer lists the file.
+- The Claude collector's cache and walk moved to their own modules
+  (`collectors/claude-cache.ts`, `local-machine/src/history-walk.ts`) to make
+  room under the 1,000-line cap; `walkFiles` is still exported from
+  `@ai-usage/local-machine/local-history`.
+
+## Evidence
+
+- `packages/local-collectors/src/collectors/claude.ts`
+  (`readClaudeFileOrFailure`, `withholdClaudeSessions`)
+- `packages/local-machine/src/local-history.ts` (`readDir`),
+  `packages/local-machine/src/history-walk.ts` (`readWalkedDirectory`)
+- Tests: `packages/local-collectors/src/claude-collector-cache.test.ts`
+  (unreadable file, retry, no fallback row, no retirement, withheld shorter
+  copy) and `packages/local-machine/src/local-history.test.ts` (vanished
+  subdirectory, root and non-`ENOENT` failures, vanished entry).

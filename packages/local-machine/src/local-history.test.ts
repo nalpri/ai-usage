@@ -4,6 +4,7 @@ import fs, { type BigIntStats, type PathLike, type StatOptions, type Stats } fro
 import os from 'node:os';
 import path from 'node:path';
 import { constants as zlibConstants, zstdCompressSync } from 'node:zlib';
+import { LocalHistoryError } from '@ai-usage/local-machine/errors';
 import {
   HISTORY_ARCHIVE_MAX_DECOMPRESSED_BYTES,
   HISTORY_JSONL_MAX_BYTES,
@@ -261,6 +262,96 @@ test('bounds iterative history traversal and ignores symlink entries', async () 
     await expect(Effect.runPromise(walkFiles(storage, root, () => true, { maxDepth: 0 }))).rejects.toThrow();
     await expect(Effect.runPromise(walkFiles(storage, root, () => true, { maxFiles: 1 }))).rejects.toThrow();
   } finally {
+    fs.rmSync(root, { force: true, recursive: true });
+  }
+});
+
+/** A history tree whose directory `failing` is listed by its parent and then fails to read with `code`. */
+class FailingDirectoryStorage extends TestMemoryStorage {
+  readonly #code: string;
+  readonly #failing: string;
+
+  constructor(failing: string, code: string) {
+    super('/virtual/home');
+    this.#failing = failing;
+    this.#code = code;
+    this.writeText('history/kept/one.jsonl', '1');
+    this.writeText('history/vanished/two.jsonl', '2');
+    this.writeText('history/three.jsonl', '3');
+  }
+
+  override readDir(dirPath: string) {
+    return dirPath === this.#failing
+      ? Effect.fail(
+          new LocalHistoryError({
+            operation: 'readDir',
+            path: dirPath,
+            cause: Object.assign(new Error(`${this.#code}: ${dirPath}`), { code: this.#code }),
+          }),
+        )
+      : super.readDir(dirPath);
+  }
+}
+
+const historyRoot = '/virtual/home/history';
+
+test('skips a subdirectory that vanished between its listing and its read', async () => {
+  const storage = new FailingDirectoryStorage(path.join(historyRoot, 'vanished'), 'ENOENT');
+  const files = await Effect.runPromise(walkFiles(storage, historyRoot, (name) => name.endsWith('.jsonl')));
+  expect(files.map((file) => path.relative(historyRoot, file)).sort()).toEqual(['kept/one.jsonl', 'three.jsonl']);
+});
+
+test('fails the walk when its root directory cannot be read, even when it vanished', async () => {
+  const storage = new FailingDirectoryStorage(historyRoot, 'ENOENT');
+  const result = await Effect.runPromise(Effect.result(walkFiles(storage, historyRoot, () => true)));
+  expect(result._tag).toBe('Failure');
+  if (result._tag === 'Failure') {
+    expect(result.failure).toMatchObject({ operation: 'readDir', path: historyRoot });
+  }
+});
+
+test('fails the walk when a subdirectory cannot be read for a reason other than its absence', async () => {
+  const vanished = path.join(historyRoot, 'vanished');
+  const storage = new FailingDirectoryStorage(vanished, 'EACCES');
+  const result = await Effect.runPromise(Effect.result(walkFiles(storage, historyRoot, () => true)));
+  expect(result._tag).toBe('Failure');
+  if (result._tag === 'Failure') {
+    expect(result.failure).toMatchObject({ operation: 'readDir', path: vanished });
+  }
+});
+
+test('omits a directory entry removed between the listing and its lstat, and fails on any other lstat error', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'local-history-vanished-entry-'));
+  const kept = path.join(root, 'kept.jsonl');
+  const vanishing = path.join(root, 'vanishing.jsonl');
+  fs.writeFileSync(kept, '1');
+  fs.writeFileSync(vanishing, '2');
+  let failure: 'remove' | 'deny' = 'remove';
+  beforeLstatRead = (filePath) => {
+    if (filePath !== vanishing) {
+      return;
+    }
+    if (failure === 'remove') {
+      fs.rmSync(vanishing);
+      return;
+    }
+    throw Object.assign(new Error(`EACCES: ${vanishing}`), { code: 'EACCES' });
+  };
+  const lstatSpy = spyOn(fs, 'lstatSync').mockImplementation(instrumentedLstatSync);
+  try {
+    const storage = createLocalHistoryStorage(root);
+    const entries = await Effect.runPromise(storage.readDir(root));
+    expect(entries.map((entry) => entry.name)).toEqual(['kept.jsonl']);
+    fs.writeFileSync(vanishing, '2');
+    failure = 'deny';
+    const denied = await Effect.runPromise(Effect.result(storage.readDir(root)));
+    expect(denied._tag).toBe('Failure');
+    if (denied._tag === 'Failure') {
+      expect(denied.failure).toMatchObject({ operation: 'readDir', path: root });
+    }
+  } finally {
+    beforeLstatRead = undefined;
+    lstatSpy.mockRestore();
     fs.rmSync(root, { force: true, recursive: true });
   }
 });

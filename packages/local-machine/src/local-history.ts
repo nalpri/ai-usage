@@ -9,9 +9,9 @@ import {
   HISTORY_FILE_MAX_BYTES,
   HISTORY_JSONL_MAX_BYTES,
   HISTORY_LINE_MAX_BYTES,
-  HISTORY_SCAN_MAX_DEPTH,
-  HISTORY_SCAN_MAX_FILES,
 } from './history-budgets';
+
+export { walkFiles } from './history-walk';
 
 const TRAILING_CARRIAGE_RETURN = /\r$/;
 
@@ -831,14 +831,22 @@ export const createLocalHistoryStorage = (home = os.homedir()): LocalHistoryStor
         if (directory.isSymbolicLink() || !directory.isDirectory()) {
           throw new Error(`History scan root is not a directory: ${dirPath}`);
         }
-        return fs.readdirSync(dirPath, { withFileTypes: true }).map((entry) => {
-          const stat = fs.lstatSync(path.join(dirPath, entry.name));
-          return {
-            name: entry.name,
-            isDirectory: stat.isDirectory() && !stat.isSymbolicLink(),
-            isRegularFile: stat.isFile() && !stat.isSymbolicLink(),
-            size: stat.isFile() ? stat.size : 0,
-          };
+        return fs.readdirSync(dirPath, { withFileTypes: true }).flatMap((entry) => {
+          // An entry removed between the listing and its lstat (a harness
+          // compressing or pruning a file mid-scan) is omitted; any other
+          // failure still fails the read (ADR 0095).
+          const stat = fs.lstatSync(path.join(dirPath, entry.name), { throwIfNoEntry: false });
+          if (!stat) {
+            return [];
+          }
+          return [
+            {
+              name: entry.name,
+              isDirectory: stat.isDirectory() && !stat.isSymbolicLink(),
+              isRegularFile: stat.isFile() && !stat.isSymbolicLink(),
+              size: stat.isFile() ? stat.size : 0,
+            },
+          ];
         });
       },
       catch: localHistoryError('readDir', { path: dirPath }),
@@ -917,60 +925,3 @@ export const LocalHistoryStorageLive = Layer.succeed(LocalHistoryStorage, create
 
 export const historyPath = (storage: LocalHistoryStorage, ...segments: string[]) =>
   path.join(storage.home, ...segments);
-
-export const walkFiles = (
-  storage: LocalHistoryStorage,
-  dirPath: string,
-  include: (fileName: string, filePath: string) => boolean,
-  budgets: { maxBytes?: number; maxDepth?: number; maxFiles?: number } = {},
-): Effect.Effect<string[], LocalHistoryError> =>
-  // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
-  Effect.gen(function* () {
-    if (!(yield* storage.exists(dirPath))) {
-      return [];
-    }
-
-    const maxBytes = budgets.maxBytes;
-    const maxDepth = budgets.maxDepth ?? HISTORY_SCAN_MAX_DEPTH;
-    const maxFiles = budgets.maxFiles ?? HISTORY_SCAN_MAX_FILES;
-    const files: string[] = [];
-    const pending = [{ depth: 0, directory: dirPath }];
-    let aggregateBytes = 0;
-    while (pending.length > 0) {
-      const current = pending.pop();
-      if (!current) {
-        break;
-      }
-      if (current.depth > maxDepth) {
-        return yield* Effect.fail(
-          new LocalHistoryError({
-            operation: 'walkFiles.depthLimit',
-            path: current.directory,
-            cause: new Error(`History scan exceeds its depth limit of ${maxDepth}.`),
-          }),
-        );
-      }
-      const entries = (yield* storage.readDir(current.directory)).sort((left, right) =>
-        right.name.localeCompare(left.name),
-      );
-      for (const entry of entries) {
-        const filePath = path.join(current.directory, entry.name);
-        if (entry.isDirectory) {
-          pending.push({ depth: current.depth + 1, directory: filePath });
-        } else if (entry.isRegularFile && include(entry.name, filePath)) {
-          files.push(filePath);
-          aggregateBytes += entry.size;
-          if (files.length > maxFiles || (maxBytes !== undefined && aggregateBytes > maxBytes)) {
-            return yield* Effect.fail(
-              new LocalHistoryError({
-                operation: 'walkFiles.completenessLimit',
-                path: dirPath,
-                cause: new Error('History scan exceeds its file or aggregate-byte limit.'),
-              }),
-            );
-          }
-        }
-      }
-    }
-    return files;
-  });
