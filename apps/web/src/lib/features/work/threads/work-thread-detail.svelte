@@ -638,6 +638,15 @@
       >
     </div>
   </div>
+  {#if data.skippedEvents > 0}
+    <p>
+      {data.skippedEvents}
+      {data.skippedEvents === 1
+        ? 'history entry could not be read and is'
+        : 'history entries could not be read and are'}
+      not shown.
+    </p>
+  {/if}
   <div class="wt-journal" data-history-layout={historyLayout}>
     {#if history.length === 0}
       <p class="wt-empty">

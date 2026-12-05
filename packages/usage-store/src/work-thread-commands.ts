@@ -15,6 +15,7 @@ import {
 } from '@ai-usage/report-core/work-thread';
 import type { Effect } from 'effect';
 import type { UsageStoreError } from './errors';
+import { anyJsonValue, decodeStoredJson, storedJsonOrFail } from './stored-json';
 import {
   combineBlockers,
   keptThreadFor,
@@ -29,7 +30,6 @@ import {
   comparableLinkSql,
   instant,
   invalidInput,
-  json,
   linkFromRecord,
   newThread,
   readThread,
@@ -66,7 +66,12 @@ const failure = (
 ): WorkThreadCommandResult => ({ currentRevision, failure: kind, message, ok: false });
 
 const replayResult = (value: unknown): WorkThreadCommandResult | WorkIntakeCommandResult => {
-  const result = record(json(record(value).result_json));
+  const result = record(
+    storedJsonOrFail(
+      decodeStoredJson('work_thread_commands.result_json', record(value).result_json, anyJsonValue),
+      'work-thread',
+    ),
+  );
   if (
     result.ok === true &&
     typeof result.applied === 'boolean' &&

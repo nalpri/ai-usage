@@ -690,6 +690,17 @@ describe('work thread SSR presentation', () => {
     expect(body).toContain('Resume following');
     expect(body).toContain('End follow-up');
   });
+  test('unreadable history entries are stated once in the page flow, above the history', () => {
+    const one = html(Detail, { ...baseDetailProps, data: { ...payments, skippedEvents: 1 } });
+    expect(one).toContain('<p>1 history entry could not be read and is not shown.</p>');
+    expect(one.indexOf('history entry could not be read')).toBeGreaterThan(
+      one.indexOf('id="work-thread-history-title"'),
+    );
+    expect(one.indexOf('history entry could not be read')).toBeLessThan(one.indexOf('class="wt-journal"'));
+    const two = html(Detail, { ...baseDetailProps, data: { ...payments, skippedEvents: 2 } });
+    expect(two).toContain('2 history entries could not be read and are not shown.');
+    expect(html(Detail, { ...baseDetailProps, data: payments })).not.toContain('could not be read and');
+  });
 });
 
 const TREE_ITEM_PATTERN = /role="treeitem"/g;

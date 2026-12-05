@@ -178,7 +178,7 @@ describe('declared sessions join existing Work threads', () => {
         { key: SESSION, provenance: 'declared', createdAt: LATER },
       ]);
       expect(
-        (await run(queryWorkThreadEvents({ dbPath, threadId }))).filter(({ kind }) => kind === 'link-added'),
+        (await run(queryWorkThreadEvents({ dbPath, threadId }))).events.filter(({ kind }) => kind === 'link-added'),
       ).toHaveLength(1);
     }
   });
@@ -1203,7 +1203,7 @@ describe('work thread store', () => {
         }
       })();
       const before = counts();
-      const events = await run(store.queryWorkThreadEvents({ dbPath, threadIds: [first, second] }));
+      const events = (await run(store.queryWorkThreadEvents({ dbPath, threadIds: [first, second] }))).events;
       expect(counts().connections - before.connections).toBe(1);
       expect(counts().queries - before.queries).toBe(10); // Nine schema checks, one scoped event query.
       for (const threadId of [first, second]) {
@@ -1217,7 +1217,7 @@ describe('work thread store', () => {
         expect(scoped).toHaveLength(WORK_THREAD_BOUNDS.maxEventsPerThread + 1);
         expect(scoped.filter((link) => link.detachedAt === null)).toHaveLength(1);
       }
-      expect(await run(store.queryWorkThreadEvents({ dbPath, threadIds: [] }))).toEqual([]);
+      expect((await run(store.queryWorkThreadEvents({ dbPath, threadIds: [] }))).events).toEqual([]);
       expect(await run(store.queryWorkThreadLinks({ dbPath, threadIds: [] }))).toEqual([]);
     } finally {
       db.close();
@@ -1249,7 +1249,7 @@ describe('work thread store', () => {
       originKey: null,
       title: input.title,
     });
-    expect(await run(queryWorkThreadEvents({ dbPath, threadId: first.threadId }))).toHaveLength(1);
+    expect((await run(queryWorkThreadEvents({ dbPath, threadId: first.threadId }))).events).toHaveLength(1);
   });
 
   test('two tabs serialize their revision decision and failure replay keeps its original revision', async () => {
@@ -1263,7 +1263,34 @@ describe('work thread store', () => {
     await command(dbPath, follow(threadId, 2, 'done'), LATER);
     expect(await command(dbPath, loser)).toEqual(results[1]);
     expect(await command(dbPath, winner)).toEqual({ applied: false, followRevision: 2, ok: true, threadId });
-    expect(await run(queryWorkThreadEvents({ dbPath, threadId }))).toHaveLength(3);
+    expect((await run(queryWorkThreadEvents({ dbPath, threadId }))).events).toHaveLength(3);
+  });
+
+  test('history entries that no longer decode are counted and not served; a corrupt thread still fails', async () => {
+    const dbPath = await createStore();
+    const threadId = await create(dbPath);
+    await command(dbPath, follow(threadId, 1, 'waiting'));
+    await command(dbPath, follow(threadId, 2, 'following'), LATER);
+    const intact = (await run(queryWorkThreadEvents({ dbPath, threadId }))).events;
+    expect(intact).toHaveLength(3);
+    const raw = new Database(dbPath);
+    const rowids = (
+      raw.query('SELECT rowid FROM work_thread_events WHERE thread_id = ? ORDER BY rowid').all(threadId) as {
+        rowid: number;
+      }[]
+    ).map(({ rowid }) => rowid);
+    raw.query("UPDATE work_thread_events SET event_json = '{' WHERE rowid = ?").run(rowids[0] ?? -1);
+    raw.query('UPDATE work_thread_events SET event_json = \'{"kind":"unknown"}\' WHERE rowid = ?').run(rowids[1] ?? -1);
+
+    expect(await run(queryWorkThreadEvents({ dbPath, threadId }))).toEqual({ events: intact.slice(2), skipped: 2 });
+
+    // A thread the operator wrote must not vanish silently: its own row keeps failing the read.
+    raw.exec('PRAGMA ignore_check_constraints = ON');
+    raw.query("UPDATE work_threads SET waiting_on_json = '{' WHERE thread_id = ?").run(threadId);
+    raw.close();
+    const failure = await Effect.runPromise(Effect.flip(queryWorkThreadById({ dbPath, threadId })));
+    expect(failure.reason).toBe('corrupt');
+    expect(failure.message).toContain('work_threads.waiting_on_json');
   });
 
   test('waiting, done and reopen preserve operator evidence and clear state-specific fields', async () => {
@@ -1285,7 +1312,7 @@ describe('work thread store', () => {
       waitingFor: null,
       waitingOn: null,
     });
-    const beforeInvalid = await run(queryWorkThreadEvents({ dbPath, threadId }));
+    const beforeInvalid = (await run(queryWorkThreadEvents({ dbPath, threadId }))).events;
     expect(await command(dbPath, follow(threadId, 3, 'done'))).toMatchObject({
       failure: 'invalid-transition',
       ok: false,
@@ -1294,7 +1321,7 @@ describe('work thread store', () => {
       failure: 'invalid-transition',
       ok: false,
     });
-    expect(await run(queryWorkThreadEvents({ dbPath, threadId }))).toEqual(beforeInvalid);
+    expect((await run(queryWorkThreadEvents({ dbPath, threadId }))).events).toEqual(beforeInvalid);
     await command(dbPath, follow(threadId, 3, 'following', { reason: 'Undo done' }), '2026-10-24T12:00:00.000Z');
     expect(await run(queryWorkThreadById({ dbPath, threadId }))).toMatchObject({
       doneAt: null,
@@ -1304,7 +1331,7 @@ describe('work thread store', () => {
       waitingFor: null,
       waitingOn: null,
     });
-    expect(await run(queryWorkThreadEvents({ dbPath, threadId }))).toMatchObject([
+    expect((await run(queryWorkThreadEvents({ dbPath, threadId }))).events).toMatchObject([
       { kind: 'created' },
       { fromState: 'following', kind: 'follow-state', toState: 'waiting' },
       {
@@ -1346,7 +1373,7 @@ describe('work thread store', () => {
     expect(links).toHaveLength(3);
     expect(links.find((item) => item.linkId === link.linkId)?.detachedAt).toBe(LATER);
     expect(links.filter((item) => item.detachedAt === null)).toHaveLength(2);
-    expect(await run(queryWorkThreadEvents({ dbPath, threadId }))).toHaveLength(3);
+    expect((await run(queryWorkThreadEvents({ dbPath, threadId }))).events).toHaveLength(3);
   });
 
   test('rejects malformed links and enforces the active link bound while detached history remains', async () => {
@@ -1397,7 +1424,7 @@ describe('work thread store', () => {
       note: note.note,
       title: rename.title,
     });
-    expect(await run(queryWorkThreadEvents({ dbPath, threadId }))).toMatchObject([
+    expect((await run(queryWorkThreadEvents({ dbPath, threadId }))).events).toMatchObject([
       { kind: 'created' },
       { kind: 'renamed' },
       { kind: 'note' },
@@ -1512,7 +1539,7 @@ describe('work thread store', () => {
       ]);
       expect(await run(seedWorkThreads(input))).toEqual({ created: 0, existing: 1, uncertain: 0 });
       expect(await run(countWorkThreads({ dbPath }))).toEqual({ done: 0, open: 1 });
-      expect(await run(queryWorkThreadEvents({ dbPath, threadId }))).toMatchObject([
+      expect((await run(queryWorkThreadEvents({ dbPath, threadId }))).events).toMatchObject([
         { kind: 'created' },
         { kind: 'link-detached' },
         { kind: 'link-added' },
@@ -1881,7 +1908,7 @@ describe('work thread waits', () => {
         waitingOn: null,
         waitingFor: null,
       });
-      const events = await run(queryWorkThreadEvents({ dbPath, threadId }));
+      const events = (await run(queryWorkThreadEvents({ dbPath, threadId }))).events;
       expect(events.filter(({ kind }) => kind === 'wait-satisfied')).toMatchObject([
         {
           fromState: 'waiting',
@@ -1902,7 +1929,7 @@ describe('work thread waits', () => {
         ),
       ).toEqual({ satisfied: 0, unchanged: 1, unproven: 0 });
       expect((await captureWaits(dbPath)).candidates).toHaveLength(0);
-      expect(await run(queryWorkThreadEvents({ dbPath, threadId }))).toEqual(events);
+      expect((await run(queryWorkThreadEvents({ dbPath, threadId }))).events).toEqual(events);
       expect(await run(queryUsageStoreGenerations({ dbPath }))).toEqual(generations);
     },
   );
@@ -1924,7 +1951,7 @@ describe('work thread waits', () => {
         }),
       ),
     ).toMatchObject({ satisfied: 1 });
-    expect((await run(queryWorkThreadEvents({ dbPath, threadId }))).at(-1)?.reason).toBe(
+    expect((await run(queryWorkThreadEvents({ dbPath, threadId }))).events.at(-1)?.reason).toBe(
       `Pull request MERGED at ${waitAt(30)}`,
     );
   });
@@ -2031,7 +2058,7 @@ describe('work thread waits', () => {
       );
       expect((await run(queryWorkThreadById({ dbPath, threadId })))?.followState).toBe('waiting');
       expect(
-        (await run(queryWorkThreadEvents({ dbPath, threadId }))).some(({ kind }) => kind === 'wait-satisfied'),
+        (await run(queryWorkThreadEvents({ dbPath, threadId }))).events.some(({ kind }) => kind === 'wait-satisfied'),
       ).toBe(false);
     },
   );
@@ -2076,7 +2103,7 @@ describe('work thread waits', () => {
     ).toMatchObject({ satisfied: 1 });
     expect((await run(queryWorkThreadById({ dbPath, threadId })))?.followState).toBe('following');
     expect((await run(queryWorkThreadById({ dbPath, threadId: anotherSite })))?.followState).toBe('waiting');
-    expect((await run(queryWorkThreadEvents({ dbPath, threadId }))).at(-1)?.reason).toBe(
+    expect((await run(queryWorkThreadEvents({ dbPath, threadId }))).events.at(-1)?.reason).toBe(
       `Jira status Open -> In Progress; source updated at ${waitAt(40)}; previous observed at ${waitAt(30)}`,
     );
   });
@@ -2166,7 +2193,7 @@ describe('work thread wait recovery', () => {
         ),
       ).toMatchObject({ satisfied: 1 });
       expect((await run(queryWorkThreadById({ dbPath, threadId })))?.followState).toBe('following');
-      expect((await run(queryWorkThreadEvents({ dbPath, threadId }))).at(-1)?.reason).toContain(waitAt(31));
+      expect((await run(queryWorkThreadEvents({ dbPath, threadId }))).events.at(-1)?.reason).toContain(waitAt(31));
     },
   );
 
@@ -2225,7 +2252,7 @@ describe('work thread wait recovery', () => {
         ),
       ).toMatchObject({ satisfied: 0 });
       expect(
-        (await run(queryWorkThreadEvents({ dbPath, threadId }))).filter(
+        (await run(queryWorkThreadEvents({ dbPath, threadId }))).events.filter(
           ({ kind: eventKind }) => eventKind === 'wait-satisfied',
         ),
       ).toHaveLength(1);
@@ -2366,11 +2393,11 @@ describe('first PR reconciles a proven session task atomically', () => {
     if (before === null) {
       throw new Error('Missing followed task fixture');
     }
-    const history = await run(queryWorkThreadEvents({ dbPath, threadId }));
+    const history = (await run(queryWorkThreadEvents({ dbPath, threadId }))).events;
     await Promise.all([reconcile(dbPath), reconcile(dbPath), reconcile(dbPath)]);
     expect(await run(countWorkThreads({ dbPath }))).toEqual({ open: 0, done: 1 });
     expect(await run(queryWorkThreadById({ dbPath, threadId }))).toEqual({ ...before, updatedAt: LATER });
-    const events = await run(queryWorkThreadEvents({ dbPath, threadId }));
+    const events = (await run(queryWorkThreadEvents({ dbPath, threadId }))).events;
     expect(events.slice(0, history.length)).toEqual([...history]);
     expect(events.filter((event) => event.kind === 'link-added')).toHaveLength(1);
     expect((await run(queryWorkThreadLinks({ dbPath, threadIds: [threadId] }))).map((link) => link.key).sort()).toEqual(
@@ -2591,7 +2618,7 @@ describe('ticket routing and the Jira intake', () => {
       ['github.com/fixture/repo#1', 'github.com/fixture/repo#2', 'jira:default/SHOP-7'],
     ]);
     const [row] = (await page(dbPath)).rows;
-    const events = await run(queryWorkThreadEvents({ dbPath, threadIds: [row?.thread.threadId ?? ''] }));
+    const events = (await run(queryWorkThreadEvents({ dbPath, threadIds: [row?.thread.threadId ?? ''] }))).events;
     expect(events.filter((event) => event.kind === 'link-added').map((event) => event.reason)).toEqual([
       'Head branch names SHOP-7',
       'Head branch names SHOP-7',
@@ -2832,7 +2859,7 @@ describe('combined tasks (ADR 0080)', () => {
       }),
     ).toMatchObject({ ok: true });
     expect((await page(dbPath)).rows.map((row) => row.thread.title).toSorted()).toEqual(['PR 1', 'PR 2', 'Ticket']);
-    const events = await run(queryWorkThreadEvents({ dbPath, threadIds: [member] }));
+    const events = (await run(queryWorkThreadEvents({ dbPath, threadIds: [member] }))).events;
     expect(events.map((event) => event.kind)).toEqual(['created', 'combined', 'separated']);
   });
 

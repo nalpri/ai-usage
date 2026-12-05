@@ -126,6 +126,7 @@ export type {
 } from './peer-merge';
 export { confirmPeerMergeBundle, previewPeerMergeBundle } from './peer-merge';
 export type {
+  ClearProviderQuotaCursorsInput,
   ImportProviderQuotaBatchInput,
   ProviderQuotaCheckpointUpdate,
   ProviderQuotaImportItem,
@@ -141,6 +142,7 @@ export type {
   RetainProviderQuotaObservationsResult,
 } from './provider-quota-store';
 export {
+  clearProviderQuotaCursors,
   importProviderQuotaBatch,
   queryLatestProviderQuotaObservations,
   queryProviderQuotaObservations,

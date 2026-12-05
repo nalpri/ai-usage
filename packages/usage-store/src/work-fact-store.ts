@@ -515,24 +515,32 @@ const groupLatest = <Record extends { rank_all: number }, Observation extends { 
   return { items, skipped, truncated };
 };
 
+/**
+ * A resumption checkpoint (ADR 0088). One that no longer decodes is `unreadable`, not a failed read: the caller
+ * runs a full check and overwrites it, so a damaged row can never stop synchronization for good.
+ */
+export type JiraSyncStateRead =
+  | { readonly kind: 'absent' }
+  | { readonly kind: 'present'; readonly state: JiraSyncState }
+  | { readonly kind: 'unreadable' };
+
+const jiraSyncStateOrNull = (value: unknown): JiraSyncState | null => (validJiraSyncState(value) ? value : null);
+
 export const queryJiraSyncState = (input: {
   readonly dbPath: string;
   readonly machineId: string;
-}): Effect.Effect<JiraSyncState | null, UsageStoreError> =>
+}): Effect.Effect<JiraSyncStateRead, UsageStoreError> =>
   withUsageStoreReader(input.dbPath, (db) =>
     Effect.try({
-      try: () => {
+      try: (): JiraSyncStateRead => {
         const row = db.query('SELECT state_json FROM jira_sync_state WHERE machine_id = ?').get(input.machineId) as {
           state_json: string;
         } | null;
         if (row === null) {
-          return null;
+          return { kind: 'absent' };
         }
-        const state: unknown = JSON.parse(row.state_json);
-        if (!validJiraSyncState(state)) {
-          throw new Error('Invalid Jira synchronization checkpoint');
-        }
-        return state;
+        const decoded = decodeStoredJson('jira_sync_state.state_json', row.state_json, jiraSyncStateOrNull);
+        return decoded.ok ? { kind: 'present', state: decoded.value } : { kind: 'unreadable' };
       },
       catch: (cause) => usageStoreReadError('queryJiraSyncState', input.dbPath, cause),
     }),

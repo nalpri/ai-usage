@@ -2885,4 +2885,47 @@ describe('combined tasks read as one (ADR 0080)', () => {
     expect(keptDetail?.combinedInto).toBeNull();
     expect(keptDetail?.events.filter((event) => event.kind === 'combined')).toHaveLength(2);
   });
+
+  test('history entries that no longer decode are counted on the list and the detail, before and after combining', async () => {
+    const dbPath = await fixture();
+    const ticket = { kind: 'jira-issue' as const, key: 'jira:default/SHOP-7' };
+    const kept = await create(dbPath, [ticket], 'Ticket task', -30);
+    const member = await create(dbPath, [ticket], 'Corrupt task');
+    await command(dbPath, { commandId: randomUUID(), op: 'rename', threadId: member, title: 'Still corrupt' }, -20);
+    await command(dbPath, { commandId: randomUUID(), op: 'rename', threadId: member, title: 'Corrupt task' }, -10);
+    const raw = new Database(dbPath);
+    const rowids = (
+      raw.query('SELECT rowid FROM work_thread_events WHERE thread_id = ? ORDER BY rowid').all(member) as {
+        rowid: number;
+      }[]
+    ).map(({ rowid }) => rowid);
+    expect(rowids).toHaveLength(3);
+    raw.query("UPDATE work_thread_events SET event_json = '{' WHERE rowid = ?").run(rowids[0] ?? -1);
+    raw.query('UPDATE work_thread_events SET event_json = \'{"kind":"unknown"}\' WHERE rowid = ?').run(rowids[1] ?? -1);
+    raw.close();
+
+    // The list orders tasks by event activity in SQL: a malformed event must not fail the page.
+    const before = await run(queryWorkThreadList({ dbPath, query: QUERY, now: NOW }));
+    expect(before.rows.map((row) => row.thread.threadId).toSorted()).toEqual([kept, member].toSorted());
+    expect(before.skippedEvents).toBe(2);
+    expect((await run(queryWorkThreadDetail({ dbPath, threadId: member, now: NOW })))?.skippedEvents).toBe(2);
+    expect((await run(queryWorkThreadDetail({ dbPath, threadId: kept, now: NOW })))?.skippedEvents).toBe(0);
+
+    const [suggestion] = before.combineSuggestions.items;
+    await command(dbPath, {
+      commandId: randomUUID(),
+      op: 'combine',
+      participants: (suggestion?.participants ?? []).map((item) => ({
+        expectedRevision: item.followRevision,
+        threadId: item.threadId,
+      })),
+      threadId: kept,
+      ticketKey: 'jira:default/SHOP-7',
+    });
+    const after = await run(queryWorkThreadList({ dbPath, query: QUERY, now: NOW }));
+    expect(after.rows.map((row) => row.thread.threadId)).toEqual([kept]);
+    expect(after.rows[0]?.combinedThreads).toEqual([{ threadId: member, title: 'Corrupt task' }]);
+    expect(after.skippedEvents).toBe(2);
+    expect((await run(queryWorkThreadDetail({ dbPath, threadId: kept, now: NOW })))?.skippedEvents).toBe(2);
+  });
 });

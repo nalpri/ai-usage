@@ -141,6 +141,7 @@
   const rows = $derived([
     ...new Map(datasets.flatMap((value) => value.rows).map((row) => [row.thread.threadId, row])).values(),
   ]);
+  const skippedEvents = $derived(datasets.reduce((total, value) => total + value.skippedEvents, 0));
   const listError = $derived(
     listQueries
       .map((result) => (result.data && !result.data.ok ? result.data.error.message : result.error?.message))
@@ -590,6 +591,13 @@
             Retry tasks
           </button>
         </div>
+      {/if}
+      {#if dataset && view !== 'timeline' && skippedEvents > 0}
+        <p>
+          {skippedEvents}
+          {skippedEvents === 1 ? 'history entry could not be read and is' : 'history entries could not be read and are'}
+          not shown.
+        </p>
       {/if}
       {#if view === 'timeline'}
         <WorkTimelineView
