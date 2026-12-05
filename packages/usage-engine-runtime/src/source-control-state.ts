@@ -42,6 +42,8 @@ export interface InternalSourceState {
 
 export interface InternalPublicationState {
   readonly acknowledgedRequestGeneration: number;
+  /** Failed attempts since the last success; drives the retry backoff (ADR 0097). */
+  readonly consecutiveFailures: number;
   readonly dirtyGeneration: number;
   /**
    * An explicit publication request arrived while a job was already queued or
@@ -55,6 +57,12 @@ export interface InternalPublicationState {
   readonly publishedGeneration: number;
   readonly queued: boolean;
   readonly requestedGeneration: number;
+  /**
+   * When the scheduled automatic retry is due (milliseconds). A source wake
+   * before it is refused: the retry covers its data. Internal only, never in
+   * the view.
+   */
+  readonly retryDueAt?: number;
   readonly revision?: string;
   readonly running: boolean;
 }
@@ -90,8 +98,20 @@ export interface PublicationJob {
   readonly _tag: 'publication';
   readonly deferrals: number;
   readonly queuedAt: number;
-  readonly reason: 'request' | 'source-wake';
+  readonly reason: 'request' | 'retry' | 'source-wake';
 }
+
+export interface PublicationRetryPolicy {
+  readonly baseMs: number;
+  readonly maxAutomaticRetries: number;
+  readonly maxDelayMs: number;
+}
+
+/** What follows a finished publication attempt; the scheduler acts on it outside the attempt. */
+export type PublicationFinishDecision =
+  | { readonly requeue: 'none' }
+  | { readonly requeue: 'now' }
+  | { readonly delayMs: number; readonly requeue: 'after' };
 
 export interface SourceStartDecision {
   readonly rtkTargetGeneration: number;
@@ -259,6 +279,7 @@ export const initialSourceControlState = (
     instanceId,
     publication: {
       acknowledgedRequestGeneration: 0,
+      consecutiveFailures: 0,
       dirtyGeneration: 0,
       explicitRequestPending: false,
       lastOutcome: 'not-run',
@@ -389,12 +410,38 @@ export const admitSourceJob = (
   return transition(state, next, job, queuedAt);
 };
 
+const publicationDemandPending = (publication: InternalPublicationState): boolean =>
+  publication.dirtyGeneration > publication.publishedGeneration ||
+  publication.requestedGeneration > publication.acknowledgedRequestGeneration;
+
+/**
+ * A source wake waits for a scheduled retry, which covers its data; a retry
+ * whose backoff was ended (by a success or an explicit attempt) or that finds
+ * no demand admits nothing. An explicit request is never refused here.
+ */
+const publicationAdmissionRefused = (
+  publication: InternalPublicationState,
+  queuedAt: number,
+  reason: PublicationJob['reason'],
+): boolean => {
+  if (publication.queued || publication.running) {
+    return true;
+  }
+  if (reason === 'source-wake') {
+    return publication.retryDueAt !== undefined && queuedAt < publication.retryDueAt;
+  }
+  if (reason === 'retry') {
+    return publication.retryDueAt === undefined || !publicationDemandPending(publication);
+  }
+  return false;
+};
+
 export const admitPublicationJob = (
   state: InternalControlState,
   queuedAt: number,
   reason: PublicationJob['reason'],
 ): StateTransition<PublicationJob | undefined> => {
-  if (state.publication.queued || state.publication.running) {
+  if (publicationAdmissionRefused(state.publication, queuedAt, reason)) {
     return transition(state, state, undefined, queuedAt);
   }
   return transition(
@@ -417,7 +464,7 @@ export const publicationSettleDecision = (
   maxDeferrals: number,
   minWaitMs = 0,
 ): { readonly defer: false } | { readonly defer: true; readonly waitMs: number } => {
-  if (job.reason === 'request' || state.publication.explicitRequestPending || job.deferrals >= maxDeferrals) {
+  if (job.reason !== 'source-wake' || state.publication.explicitRequestPending || job.deferrals >= maxDeferrals) {
     return { defer: false };
   }
   let waitMs: number | undefined;
@@ -721,6 +768,36 @@ export const startPublicationJobTransition = (
   );
 };
 
+/**
+ * The automatic retry delay after `consecutiveFailures` failed attempts:
+ * doubling from `baseMs`, capped at `maxDelayMs`; undefined once the
+ * automatic retries are spent (ADR 0097).
+ */
+export const publicationRetryDelayMs = (
+  consecutiveFailures: number,
+  policy: PublicationRetryPolicy,
+): number | undefined =>
+  consecutiveFailures > policy.maxAutomaticRetries
+    ? undefined
+    : Math.min(policy.baseMs * 2 ** (consecutiveFailures - 1), policy.maxDelayMs);
+
+const failedPublicationFollowUp = (
+  publication: InternalPublicationState,
+  pending: boolean,
+  finishedAt: number,
+  policy: PublicationRetryPolicy,
+): { readonly decision: PublicationFinishDecision; readonly retryDueAt?: number } => {
+  // An explicit request that joined this attempt queued no job of its own and
+  // lies beyond its request target: it is attempted now, whatever the budget.
+  if (publication.explicitRequestPending) {
+    return { decision: { requeue: 'now' } };
+  }
+  const delayMs = publicationRetryDelayMs(publication.consecutiveFailures + 1, policy);
+  return pending && delayMs !== undefined
+    ? { decision: { delayMs, requeue: 'after' }, retryDueAt: finishedAt + delayMs }
+    : { decision: { requeue: 'none' } };
+};
+
 export const finishPublicationJobTransition = (
   state: InternalControlState,
   startedAt: number,
@@ -728,7 +805,8 @@ export const finishPublicationJobTransition = (
   dataTarget: number,
   result: { readonly publishedAt?: string; readonly revision?: string } | undefined,
   finishedAt: number,
-): StateTransition<boolean> => {
+  policy: PublicationRetryPolicy,
+): StateTransition<PublicationFinishDecision> => {
   const publishedGeneration = result
     ? Math.max(state.publication.publishedGeneration, dataTarget)
     : state.publication.publishedGeneration;
@@ -738,15 +816,21 @@ export const finishPublicationJobTransition = (
   const pending =
     state.publication.dirtyGeneration > publishedGeneration ||
     state.publication.requestedGeneration > acknowledgedRequestGeneration;
+  const followUp = result
+    ? { decision: pending ? ({ requeue: 'now' } as const) : ({ requeue: 'none' } as const) }
+    : failedPublicationFollowUp(state.publication, pending, finishedAt, policy);
+  const { retryDueAt: _previousRetryDueAt, ...publication } = state.publication;
   const next = {
     ...state,
     publication: {
-      ...state.publication,
+      ...publication,
       acknowledgedRequestGeneration,
+      consecutiveFailures: result ? 0 : state.publication.consecutiveFailures + 1,
       lastDurationMs: sanitizeDuration(finishedAt - startedAt, sourceControlBounds.maxDurationMs),
       lastOutcome: result ? ('success' as const) : ('failed' as const),
       publishedGeneration,
       running: false,
+      ...(followUp.retryDueAt === undefined ? {} : { retryDueAt: followUp.retryDueAt }),
       ...(result
         ? {
             lastPublishedAt: result.publishedAt ?? toIso(finishedAt),
@@ -755,7 +839,7 @@ export const finishPublicationJobTransition = (
         : {}),
     },
   };
-  return transition(state, next, pending, finishedAt);
+  return transition(state, next, followUp.decision, finishedAt);
 };
 
 export const setSourcePolicyTransition = (

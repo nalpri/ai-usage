@@ -49,7 +49,9 @@ import {
   type InternalControlState,
   initialSourceControlState,
   outcomeAfterRun,
+  type PublicationFinishDecision,
   type PublicationJob,
+  type PublicationRetryPolicy,
   publicationSettleDecision,
   requestPublicationTransition,
   type SourceExecutionCompletion,
@@ -160,6 +162,16 @@ const DEFAULT_SOURCE_TIMEOUT = Duration.minutes(10);
 const PUBLICATION_SETTLE_MS = 5000;
 const PUBLICATION_MAX_DEFERRALS = 2;
 const PUBLICATION_SETTLE_MIN_WAIT_MS = 250;
+// A failed publication retries after 1, 2, 4, 8, 16 and 32 s, then only on new
+// demand (ADR 0097). The wait runs on a timer fiber, never on the worker.
+const PUBLICATION_RETRY_BASE_MS = 1000;
+const PUBLICATION_RETRY_MAX_DELAY_MS = 60_000;
+const PUBLICATION_MAX_AUTOMATIC_RETRIES = 6;
+const PUBLICATION_RETRY_POLICY: PublicationRetryPolicy = {
+  baseMs: PUBLICATION_RETRY_BASE_MS,
+  maxAutomaticRetries: PUBLICATION_MAX_AUTOMATIC_RETRIES,
+  maxDelayMs: PUBLICATION_RETRY_MAX_DELAY_MS,
+};
 const yieldToHost = Effect.promise(() => hostScheduler.yield());
 
 interface ValidatedSourceControlOptions {
@@ -171,6 +183,7 @@ interface SourceControlRuntime {
   readonly autonomousCollection: { open: boolean };
   readonly beforeInitialCollection: Effect.Effect<void>;
   readonly options: SourceControlOptions;
+  readonly publicationRetry: FiberHandle.FiberHandle;
   readonly publicationSettle: FiberHandle.FiberHandle;
   readonly queue: Queue.Queue<ControlPlaneJob>;
   readonly sourceIds: readonly CollectionSourceId[];
@@ -229,10 +242,12 @@ const createSourceControlRuntime = (
     yield* Effect.addFinalizer(() => Queue.shutdown(queue));
     const timers = yield* FiberMap.make<CollectionSourceId>();
     const publicationSettle = yield* FiberHandle.make();
+    const publicationRetry = yield* FiberHandle.make();
     return {
       autonomousCollection: { open: options.autonomousCollection ?? true },
       beforeInitialCollection,
       options,
+      publicationRetry,
       publicationSettle,
       queue,
       sourceIds,
@@ -551,25 +566,31 @@ type PublicationAttempt =
   | { readonly _tag: 'failed'; readonly cause: SanitizedTaggedError }
   | { readonly _tag: 'published'; readonly result: ReportPublicationResult };
 
-const classifyPublicationOutcome = (exit: Exit.Exit<PublicationAttempt, never>): BoundaryClassification => {
+/** A finished attempt and what follows it; the follow-up runs after the protected publication body. */
+interface FinishedPublicationAttempt {
+  readonly attempt: PublicationAttempt;
+  readonly finish: PublicationFinishDecision;
+}
+
+const classifyPublicationOutcome = (exit: Exit.Exit<FinishedPublicationAttempt, never>): BoundaryClassification => {
   if (Exit.isFailure(exit)) {
     return classifyExit(exit, ENGINE_ERROR_POLICY);
   }
-  return exit.value._tag === 'failed'
-    ? { outcome: 'failure', error: exit.value.cause, annotations: { failureKind: 'publication-failed' } }
+  const { attempt } = exit.value;
+  return attempt._tag === 'failed'
+    ? { outcome: 'failure', error: attempt.cause, annotations: { failureKind: 'publication-failed' } }
     : { outcome: 'success' };
 };
 
 const runPublicationJobBody = (
   runtime: SourceControlRuntime,
-  scheduler: SourceControlScheduler,
   decision: {
     readonly dataTarget: number;
     readonly previousPublishedGeneration: number;
     readonly requestTarget: number;
     readonly startedAt: number;
   },
-): Effect.Effect<PublicationAttempt, never, WideEventService> =>
+): Effect.Effect<FinishedPublicationAttempt, never, WideEventService> =>
   Effect.gen(function* () {
     const attempt = yield* withPerfSpan('aiUsage.engine.publication', runtime.options.publication.publish, (value) => ({
       changed: value.changed,
@@ -592,7 +613,7 @@ const runPublicationJobBody = (
         ...publicationSizeAnnotations(result),
       });
     }
-    const remainsPending = yield* modifyControlState(runtime, (state, finishedAt) =>
+    const finish = yield* modifyControlState(runtime, (state, finishedAt) =>
       finishPublicationJobTransition(
         state,
         decision.startedAt,
@@ -600,12 +621,39 @@ const runPublicationJobBody = (
         decision.dataTarget,
         result,
         finishedAt,
+        PUBLICATION_RETRY_POLICY,
       ),
     );
-    if (remainsPending) {
-      yield* scheduler.ensurePublicationQueued('request');
+    return { attempt, finish };
+  });
+
+/**
+ * Schedules what follows a finished attempt. It runs after the protected
+ * body, on the worker, and never waits there: a retry sleeps on its own
+ * interruptible timer fiber and only re-offers the job (ADR 0097).
+ */
+const followPublicationAttempt = (
+  runtime: SourceControlRuntime,
+  scheduler: SourceControlScheduler,
+  { attempt, finish }: FinishedPublicationAttempt,
+): Effect.Effect<void> =>
+  Effect.gen(function* () {
+    if (attempt._tag === 'published' || finish.requeue === 'now') {
+      yield* FiberHandle.clear(runtime.publicationRetry);
     }
-    return attempt;
+    if (finish.requeue === 'now') {
+      yield* scheduler.ensurePublicationQueued('request');
+    } else if (finish.requeue === 'after') {
+      yield* FiberHandle.run(
+        runtime.publicationRetry,
+        Effect.interruptible(
+          Effect.sleep(Duration.millis(finish.delayMs)).pipe(
+            Effect.andThen(scheduler.ensurePublicationQueued('retry')),
+            Effect.asVoid,
+          ),
+        ),
+      );
+    }
   });
 
 const processPublicationJob = (
@@ -647,7 +695,7 @@ const processPublicationJob = (
     if (!decision.ready) {
       return;
     }
-    yield* runBoundaryEffect(
+    const finished = yield* runBoundaryEffect(
       {
         boundary: 'publication',
         annotations: {
@@ -658,8 +706,9 @@ const processPublicationJob = (
         },
         classify: classifyPublicationOutcome,
       },
-      Effect.uninterruptible(runPublicationJobBody(runtime, scheduler, decision)),
+      Effect.uninterruptible(runPublicationJobBody(runtime, decision)),
     );
+    yield* followPublicationAttempt(runtime, scheduler, finished);
   });
 
 const startSourceControlWorkers = (
@@ -684,8 +733,10 @@ const startSourceControlWorkers = (
                 decision.dataTarget,
                 undefined,
                 finishedAt,
+                PUBLICATION_RETRY_POLICY,
               ),
             );
+            // The gate is closed: nothing is retried, so the decision is ignored.
           });
     const processJobWithoutGate = (
       job: ControlPlaneJob,

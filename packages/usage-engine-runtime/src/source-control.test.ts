@@ -160,6 +160,82 @@ const makePublication = (
     };
   });
 
+/**
+ * A publication port that fails every call before `succeedFrom` (1-based) and
+ * succeeds from it on. A call listed in `held` signals `started(call)` and
+ * waits for `release(call)` before it answers.
+ */
+const makeFailingPublication = (options: { readonly held?: readonly number[]; readonly succeedFrom?: number } = {}) =>
+  Effect.gen(function* () {
+    const calls = yield* Ref.make(0);
+    const gates = new Map<
+      number,
+      { readonly release: Deferred.Deferred<void>; readonly started: Deferred.Deferred<void> }
+    >();
+    for (const call of options.held ?? []) {
+      gates.set(call, { release: yield* Deferred.make<void>(), started: yield* Deferred.make<void>() });
+    }
+    const gate = (call: number) => {
+      const entry = gates.get(call);
+      if (!entry) {
+        throw new Error(`Call ${call} is not held`);
+      }
+      return entry;
+    };
+    const port: ReportPublicationPort = {
+      publish: Effect.gen(function* () {
+        const call = yield* Ref.updateAndGet(calls, (value) => value + 1);
+        const held = gates.get(call);
+        if (held) {
+          yield* Deferred.succeed(held.started, undefined);
+          yield* Deferred.await(held.release);
+        }
+        if (options.succeedFrom !== undefined && call >= options.succeedFrom) {
+          return { changed: true, revision: `revision-${call}` };
+        }
+        return yield* Effect.fail(new Error('publication failed'));
+      }),
+    };
+    return {
+      calls,
+      port,
+      release: (call: number) => Deferred.succeed(gate(call).release, undefined),
+      started: (call: number) => Deferred.await(gate(call).started),
+    };
+  });
+
+const yieldToHost = (turns: number): Effect.Effect<void> =>
+  Effect.promise(async () => {
+    for (let turn = 0; turn < turns; turn++) {
+      await hostScheduler.yield();
+    }
+  });
+
+const waitForCount = (counter: Ref.Ref<number>, count: number): Effect.Effect<void> =>
+  Effect.gen(function* () {
+    for (let attempt = 0; attempt < 1000; attempt++) {
+      if ((yield* Ref.get(counter)) >= count) {
+        return;
+      }
+      yield* Effect.promise(() => hostScheduler.yield());
+    }
+    return yield* Effect.die(new Error(`Timed out waiting for count ${count}`));
+  });
+
+/** Advances the test clock to the earliest registered sleep once one exists. */
+const fireNextSleep = (pendingSleeps: () => readonly number[]): Effect.Effect<void> =>
+  Effect.gen(function* () {
+    for (let attempt = 0; attempt < 1000 && pendingSleeps().length === 0; attempt++) {
+      yield* Effect.promise(() => hostScheduler.yield());
+    }
+    const deadline = Math.min(...pendingSleeps());
+    if (!Number.isFinite(deadline)) {
+      return yield* Effect.die(new Error('Timed out waiting for a sleep'));
+    }
+    const now = yield* Clock.currentTimeMillis;
+    yield* TestClock.adjust(Duration.millis(deadline - now));
+  });
+
 describe('source control plane', () => {
   test('a result that wakes other sources queues each once as a dependency run, without a loop', async () => {
     const wakers = (runs: Ref.Ref<string[]>): ReadonlyMap<CollectionSourceId, ScheduledSource> => {
@@ -1605,6 +1681,153 @@ describe('source control plane', () => {
     const publicationEvents = boundaryEvents(capture.events(), 'publication');
     expect(publicationEvents.map((event) => event.annotations.revision)).toEqual(['revision-1', 'revision-2']);
     expect(publicationEvents.every((event) => event.outcome === 'success')).toBe(true);
+  });
+
+  test('retries a failing publication with bounded backoff, then only on new demand', async () => {
+    const capture = withCaptureSink();
+    const program = Effect.scoped(
+      Effect.gen(function* () {
+        const { store } = yield* makePolicyStore();
+        const port = yield* makeFailingPublication();
+        const control = yield* createSourceControl({ policyStore: store, publication: port.port, sources: new Map() });
+        yield* waitForCount(port.calls, 1);
+        let deadline = 0;
+        for (const delayMs of [1000, 2000, 4000, 8000, 16_000, 32_000]) {
+          const calls = yield* Ref.get(port.calls);
+          deadline += delayMs;
+          yield* waitForSleeps(capture.pendingSleeps, deadline, 1);
+          yield* TestClock.adjust(Duration.millis(delayMs - 1));
+          yield* yieldToHost(20);
+          expect(yield* Ref.get(port.calls)).toBe(calls);
+          yield* TestClock.adjust(Duration.millis(1));
+          yield* waitForCount(port.calls, calls + 1);
+        }
+        yield* waitFor(control, (view) => view.publication.lastOutcome === 'failed' && !view.publication.running);
+        yield* yieldToHost(20);
+        expect(capture.pendingSleeps()).toEqual([]);
+        yield* TestClock.adjust(Duration.minutes(10));
+        yield* yieldToHost(20);
+        expect(yield* Ref.get(port.calls)).toBe(7);
+        expect((yield* control.getSnapshot).publication.pendingDemand).toBe(true);
+
+        yield* control.requestPublication;
+        yield* waitForCount(port.calls, 8);
+        yield* waitFor(control, (view) => !(view.publication.running || view.publication.queued));
+        yield* yieldToHost(20);
+        expect(yield* Ref.get(port.calls)).toBe(8);
+      }),
+    );
+
+    await Effect.runPromise(program.pipe(Effect.provide(capture.layer)));
+    const publications = boundaryEvents(capture.events(), 'publication');
+    expect(publications).toHaveLength(8);
+    expect(publications.every((event) => event.outcome === 'failure')).toBe(true);
+  });
+
+  test('retries a publication that failed once after one second and settles on success', async () => {
+    const capture = withCaptureSink();
+    const program = Effect.scoped(
+      Effect.gen(function* () {
+        const { store } = yield* makePolicyStore();
+        const port = yield* makeFailingPublication({ succeedFrom: 2 });
+        const control = yield* createSourceControl({ policyStore: store, publication: port.port, sources: new Map() });
+        yield* waitForCount(port.calls, 1);
+        yield* waitForSleeps(capture.pendingSleeps, 1000, 1);
+        expect(yield* Ref.get(port.calls)).toBe(1);
+        yield* TestClock.adjust(Duration.seconds(1));
+        const settled = yield* waitFor(control, (view) => view.publication.lastOutcome === 'success');
+        expect(settled.publication.pendingDemand).toBe(false);
+        expect(settled.publication.revision).toBe('revision-2');
+        expect(yield* Ref.get(port.calls)).toBe(2);
+      }),
+    );
+
+    await Effect.runPromise(program.pipe(Effect.provide(capture.layer)));
+  });
+
+  test('preserves pending demand when scope shutdown interrupts a publication retry sleep', async () => {
+    const capture = withCaptureSink();
+    const program = Effect.gen(function* () {
+      const { store } = yield* makePolicyStore();
+      const port = yield* makeFailingPublication();
+      const control = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const service = yield* createSourceControl({
+            policyStore: store,
+            publication: port.port,
+            sources: new Map(),
+          });
+          yield* waitForSleeps(capture.pendingSleeps, 1000, 1);
+          return service;
+        }),
+      );
+
+      expect((yield* control.getSnapshot).publication).toMatchObject({
+        lastOutcome: 'failed',
+        pendingDemand: true,
+        queued: false,
+        running: false,
+      });
+      expect(capture.pendingSleeps()).toEqual([]);
+      expect(yield* Ref.get(port.calls)).toBe(1);
+    });
+
+    await Effect.runPromise(program.pipe(Effect.provide(capture.layer)));
+  });
+
+  test('attempts an explicit request that joined a failing attempt at once, also past the retry budget', async () => {
+    const capture = withCaptureSink();
+    const program = Effect.scoped(
+      Effect.gen(function* () {
+        const { store } = yield* makePolicyStore();
+        const port = yield* makeFailingPublication({ held: [1, 8] });
+        const control = yield* createSourceControl({ policyStore: store, publication: port.port, sources: new Map() });
+        yield* port.started(1);
+        yield* control.requestPublication;
+        yield* port.release(1);
+        yield* waitForCount(port.calls, 2);
+
+        // Spend the automatic retries: calls 3 to 7 follow 2, 4, 8, 16 and 32 s.
+        for (let next = 3; next <= 7; next++) {
+          yield* fireNextSleep(capture.pendingSleeps);
+          yield* waitForCount(port.calls, next);
+        }
+        yield* waitFor(control, (view) => !(view.publication.running || view.publication.queued));
+        yield* yieldToHost(20);
+        expect(capture.pendingSleeps()).toEqual([]);
+
+        yield* control.requestPublication;
+        yield* port.started(8);
+        yield* control.requestPublication;
+        yield* port.release(8);
+        yield* waitForCount(port.calls, 9);
+        expect(capture.pendingSleeps()).toEqual([]);
+      }),
+    );
+
+    await Effect.runPromise(program.pipe(Effect.provide(capture.layer)));
+  });
+
+  test('admits nothing from an obsolete retry timer after an explicit attempt succeeded', async () => {
+    const capture = withCaptureSink();
+    const program = Effect.scoped(
+      Effect.gen(function* () {
+        const { store } = yield* makePolicyStore();
+        const port = yield* makeFailingPublication({ succeedFrom: 2 });
+        const control = yield* createSourceControl({ policyStore: store, publication: port.port, sources: new Map() });
+        yield* waitForSleeps(capture.pendingSleeps, 1000, 1);
+        yield* control.requestPublication;
+        yield* waitFor(
+          control,
+          (view) => view.publication.lastOutcome === 'success' && !view.publication.pendingDemand,
+        );
+        yield* TestClock.adjust(Duration.seconds(2));
+        yield* yieldToHost(20);
+        expect(yield* Ref.get(port.calls)).toBe(2);
+      }),
+    );
+
+    await Effect.runPromise(program.pipe(Effect.provide(capture.layer)));
   });
 
   test('records a bounded publication failure kind without the port cause', async () => {
