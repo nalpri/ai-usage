@@ -9,6 +9,7 @@ import {
   type UsageEngineStatus,
 } from '@ai-usage/usage-engine-control';
 import { type UsageEngineControlClient, UsageEngineControlError } from '@ai-usage/usage-engine-control/client';
+import { usageEngineCommandCompletionCeilingMs } from '@ai-usage/usage-engine-control/completion';
 import { usageEngineTargetIdFor } from '@ai-usage/usage-engine-control/node';
 import { USAGE_STORE_SCHEMA_VERSION } from '@ai-usage/usage-store/reader';
 import { type CliUsageEngineExecution, createCliUsageEngine, createLiveCliUsageEngine } from './usage-engine';
@@ -399,6 +400,36 @@ process.stdout.write(JSON.stringify({
 
     expect((await engine.execute({ command: 'publish' })).mode).toBe('foreground');
     expect(drainedBytes).toBe(diagnosticBytes);
+  } finally {
+    await rm(fixture.root, { force: true, recursive: true });
+  }
+});
+
+test('bounds an injected foreground deadline by the completion ceiling of each command', async () => {
+  const fixture = await createForegroundFixture();
+  const entrypoint = path.join(fixture.root, 'launched-engine.ts');
+  const launchedPath = path.join(fixture.root, 'launched');
+  await writeFile(entrypoint, `await Bun.write(${JSON.stringify(launchedPath)}, 'launched');\nprocess.exit(7);\n`);
+  try {
+    const collection = { command: 'run-source', sourceId: 'claude.sessions' } as const;
+    const engine = createLiveCliUsageEngine({
+      engineEntrypoint: entrypoint,
+      foregroundDeadlineMs: usageEngineCommandCompletionCeilingMs(collection),
+      paths: fixture.paths,
+      writeDiagnostics: () => Promise.resolve(),
+    });
+
+    // Accepted for a collection: the engine is launched (and here fails as a crash does).
+    await expect(engine.execute(collection)).rejects.toMatchObject({ code: 'engine-unavailable' });
+    expect(await Bun.file(launchedPath).exists()).toBe(true);
+    await rm(launchedPath);
+
+    // Refused for any other command, before an engine is launched.
+    await expect(engine.execute({ command: 'publish' })).rejects.toMatchObject({ code: 'command-rejected' });
+    expect(await Bun.file(launchedPath).exists()).toBe(false);
+    expect(() => createLiveCliUsageEngine({ foregroundDeadlineMs: 0, paths: fixture.paths })).toThrow(
+      'foreground deadline',
+    );
   } finally {
     await rm(fixture.root, { force: true, recursive: true });
   }

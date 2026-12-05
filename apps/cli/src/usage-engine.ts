@@ -19,8 +19,8 @@ import {
 } from '@ai-usage/usage-engine-control/client';
 import {
   executeUsageEngineCommandToCompletion,
-  USAGE_ENGINE_COMMAND_COMPLETION_TIMEOUT_MS,
   UsageEngineCommandCompletionError,
+  usageEngineCommandCompletionCeilingMs,
 } from '@ai-usage/usage-engine-control/completion';
 import {
   assertUsageEngineRendezvousTarget,
@@ -250,6 +250,10 @@ const terminateForegroundChild = async (
 
 export interface CreateLiveCliUsageEngineOptions {
   readonly engineEntrypoint?: string;
+  /**
+   * Tests only. By default a foreground command is given its completion ceiling
+   * (`usageEngineCommandCompletionCeilingMs`); an injected deadline may not exceed it.
+   */
   readonly foregroundDeadlineMs?: number;
   readonly foregroundTerminationGraceMs?: number;
   readonly paths: CliUsagePaths;
@@ -260,17 +264,25 @@ export const createLiveCliUsageEngine = (options: CreateLiveCliUsageEngineOption
   const engineEntrypoint =
     options.engineEntrypoint ?? fileURLToPath(import.meta.resolve('@ai-usage/usage-engine/main'));
   const writeDiagnostics = options.writeDiagnostics ?? writeProcessStderr;
-  const foregroundDeadlineMs = options.foregroundDeadlineMs ?? USAGE_ENGINE_COMMAND_COMPLETION_TIMEOUT_MS;
+  const injectedDeadlineMs = options.foregroundDeadlineMs;
   const foregroundTerminationGraceMs = options.foregroundTerminationGraceMs ?? DEFAULT_FOREGROUND_TERMINATION_GRACE_MS;
-  if (
-    !(
-      Number.isSafeInteger(foregroundDeadlineMs) &&
-      foregroundDeadlineMs > 0 &&
-      foregroundDeadlineMs <= USAGE_ENGINE_COMMAND_COMPLETION_TIMEOUT_MS
-    )
-  ) {
+  if (injectedDeadlineMs !== undefined && !(Number.isSafeInteger(injectedDeadlineMs) && injectedDeadlineMs > 0)) {
     throw new Error('Usage engine foreground deadline must be a positive bounded integer.');
   }
+  /** The command's completion ceiling, or an injected deadline that stays within it. */
+  const foregroundDeadlineFor = (command: UsageEngineCommand): number => {
+    const ceilingMs = usageEngineCommandCompletionCeilingMs(command);
+    if (injectedDeadlineMs === undefined) {
+      return ceilingMs;
+    }
+    if (injectedDeadlineMs > ceilingMs) {
+      throw new CliUsageEngineError(
+        'command-rejected',
+        'Usage engine foreground deadline exceeds the completion ceiling of this command.',
+      );
+    }
+    return injectedDeadlineMs;
+  };
   if (!(Number.isSafeInteger(foregroundTerminationGraceMs) && foregroundTerminationGraceMs >= 0)) {
     throw new Error('Usage engine foreground termination grace must be a non-negative integer.');
   }
@@ -282,6 +294,7 @@ export const createLiveCliUsageEngine = (options: CreateLiveCliUsageEngineOption
     if (signal?.aborted) {
       throw new CliUsageEngineError('aborted', 'Usage engine command was cancelled.');
     }
+    const foregroundDeadlineMs = foregroundDeadlineFor(command);
     const request = parseUsageEngineCommandRequest({
       command,
       commandId: randomUUID(),

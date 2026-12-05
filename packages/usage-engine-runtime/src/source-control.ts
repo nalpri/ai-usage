@@ -158,7 +158,7 @@ export class SourceControl extends Context.Service<SourceControl, SourceControlS
 type ControlPlaneJob = PublicationJob | SourceJob;
 
 const DEFAULT_WORKER_COUNT = 1;
-const DEFAULT_SOURCE_TIMEOUT = Duration.minutes(10);
+const DEFAULT_SOURCE_TIMEOUT = Duration.millis(sourceControlBounds.sourceRunTimeoutMs);
 const PUBLICATION_SETTLE_MS = 5000;
 const PUBLICATION_MAX_DEFERRALS = 2;
 const PUBLICATION_SETTLE_MIN_WAIT_MS = 250;
