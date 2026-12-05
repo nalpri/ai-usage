@@ -65,8 +65,10 @@ cluster's start moves earlier or two clusters merge.
    sessionless and of the harness; the stored row active, local-observed, of
    this machine, with the key **and** content hash an import of the rebuilt
    row would store; the holding row stored active; the stored JSON valid.
-   Identical content means the stored row aggregates exactly the candidate's
-   turns, all of them counted in the holding row. Anything else stays active
+   Identical content is taken to mean the stored row aggregates exactly the
+   candidate's turns, all of them counted in the holding row; it proves equal
+   aggregates, not equal turns (see the residual of 2026-12-05 under
+   Consequences). Anything else stays active
    (`unmatched`); a matched row whose stored JSON fails validation stays active
    and is counted (`skipped`, surfaced as `rowSupersession.storeRefused`).
 4. **A failed database read defers the export.** When the Cursor database
@@ -91,8 +93,26 @@ rows (ADR 0089, amended 2026-12-05).
   configured CSV replaced by another export), a row built while the composer
   windows differed (a turn that moved between an export row and a session row,
   or an orphan stored during a failed database read before this change), and
-  inputs whose modification times do not follow staging order. The rule never
-  hides usage; it leaves the duplicates it cannot prove.
+  inputs whose modification times do not follow staging order. Apart from the
+  collision below, the rule never hides usage; it leaves the duplicates it
+  cannot prove.
+- Known residual, recorded 2026-12-05 after review: the store's proof is equal
+  key and content hash, and an export row's content holds aggregates only (its
+  first and last turn times, call count, per-type tokens, costs, per-model
+  segment totals, models, and the file of its first turn), not its member
+  turns. A stored row whose input changed (typically a configured CSV
+  replaced by another export at the same path) is therefore superseded
+  when a prefix of this pass's inputs rebuilds a cluster that collides with
+  it on every one of those fields while holding at least one different turn
+  (the same first and last turn and totals, a middle turn moved or swapped).
+  The stored row's turns that no current input holds then count nowhere: an
+  undercount, the opposite of the residual above. It needs an exact
+  collision on all of those fields at once, so it is not expected from real
+  exports, and it is not detectable from stored data. The fix is the turn
+  digest of the future work below (usage schema 6, deferred by the operator);
+  no schema change is made for it now. Pinned by the engine regression "a row
+  whose configured export was replaced by an exactly colliding cluster is
+  superseded".
 - Each pass with n CSV inputs runs up to n − 1 extra reconciliations, bounded
   by the 64-input cap.
 

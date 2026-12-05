@@ -286,4 +286,36 @@ describe('overlapping Cursor exports count each turn once', () => {
       expect(await cursorRows(dbPath, ['superseded'])).toEqual([]);
     }, "export default { cursor: { usageExportPaths: ['export.csv'] } };\n");
   });
+
+  // Pins a known residual (ADR 0098, consequences, 2026-12-05): supersession proves the stored row has
+  // the rebuilt row's key and content (interval, call count, totals, model segments, first file), not
+  // the same member turns. A configured export replaced by one whose cluster collides on all of those
+  // supersedes the stored row although one of its turns is in no input any more. Turn digests in usage
+  // schema 6 would refuse this; until then the behaviour below is the accepted one.
+  test('a row whose configured export was replaced by an exactly colliding cluster is superseded', async () => {
+    await withCursorFixture(async ({ dbPath, root, run, stage }) => {
+      const configured = path.join(root, 'export.csv');
+      writeFileSync(configured, exportText([turn('10:00'), turn('10:01'), turn('10:02')]));
+      await run();
+      const [before, ...others] = await cursorRows(dbPath, ['active']);
+      if (before === undefined) {
+        throw new Error('expected the first pass to store one Cursor row');
+      }
+      // The same first and last turn and the same totals, but the 10:01 turn is now one at 10:01:30.
+      const movedTurn = '2026-07-30T10:01:30.000Z,user,On-Demand,gpt-5,0,10,0,5,0.01';
+      writeFileSync(configured, exportText([turn('10:00'), movedTurn, turn('10:02')]));
+      utimesSync(configured, stagedAt(10), stagedAt(10));
+      // A newer export extends the cluster, so this pass no longer emits the stored row's key.
+      await stage('b.csv', exportText([turn('10:04')]), stagedAt(20));
+      await run();
+      const [superseded, ...otherSuperseded] = await cursorRows(dbPath, ['superseded']);
+
+      expect(others).toEqual([]);
+      expect(otherSuperseded).toEqual([]);
+      // The stored row, with its 10:01 turn, is now among the superseded rows.
+      expect(superseded).toEqual(before);
+      // 60 = the four turns of the current inputs; the replaced 10:01 turn's 15 tokens count nowhere.
+      expect(await activeTotal(dbPath)).toBe(60);
+    }, "export default { cursor: { usageExportPaths: ['export.csv'] } };\n");
+  });
 });
