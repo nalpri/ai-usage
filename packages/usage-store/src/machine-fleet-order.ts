@@ -1,6 +1,7 @@
 import { isSerializedMergeRow } from '@ai-usage/report-core/merge-bundle';
 import { IMPORT_EXISTING_ROW_LOOKUP_BATCH_SIZE } from '@ai-usage/report-core/report-budgets';
 import type { SqliteDatabase } from './sqlite-database';
+import { anyJsonValue, decodeStoredJson } from './stored-json';
 import type { StoredSourceAuthority, StoredUsageRowStatus } from './stored-usage-row';
 
 export interface StoredMachineFleetRow {
@@ -19,12 +20,11 @@ interface StoredMachineFleetOrderRecord {
 }
 
 export const fleetMetadataForStoredRow = (record: StoredMachineFleetRow): { machineLabel: string } | undefined => {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(record.row_json) as unknown;
-  } catch {
+  const decoded = decodeStoredJson('usage_rows.row_json', record.row_json, anyJsonValue);
+  if (!decoded.ok) {
     return;
   }
+  const parsed = decoded.value;
   const parsedLastSeenAt = new Date(record.last_seen_at);
   if (
     !isSerializedMergeRow(parsed) ||

@@ -26,6 +26,7 @@ import {
   stripRtkSavings,
 } from './rtk-savings';
 import type { SqliteDatabase } from './sqlite-database';
+import { anyJsonValue, decodeStoredJson } from './stored-json';
 import type { StoredRowRecord, StoredSourceAuthority, StoredUsageRowStatus } from './stored-usage-row';
 export interface UsageStoreGenerations {
   machineFleetGeneration: number;
@@ -111,13 +112,12 @@ const readReportRows = (db: SqliteDatabase, input: QueryReportRowsInput): QueryR
   const rtkByRowKey = new Map<string, RtkSavingsContribution>();
   let skipped = 0;
   for (const enrichment of enrichments) {
-    let payload: unknown;
-    try {
-      payload = JSON.parse(enrichment.payload_json) as unknown;
-    } catch {
+    const decoded = decodeStoredJson('usage_row_enrichments.payload_json', enrichment.payload_json, anyJsonValue);
+    if (!decoded.ok) {
       skipped += 1;
       continue;
     }
+    const payload = decoded.value;
     if (
       enrichment.schema_version !== RTK_SAVINGS_SCHEMA_VERSION ||
       enrichment.source_id !== RTK_SAVINGS_SOURCE_ID ||
@@ -132,13 +132,12 @@ const readReportRows = (db: SqliteDatabase, input: QueryReportRowsInput): QueryR
   const rows: CollectedUsageRow[] = [];
   const sourceAuthorities: StoredSourceAuthority[] = [];
   for (const record of records) {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(record.row_json) as unknown;
-    } catch {
+    const decoded = decodeStoredJson('usage_rows.row_json', record.row_json, anyJsonValue);
+    if (!decoded.ok) {
       skipped += 1;
       continue;
     }
+    const parsed = decoded.value;
     if (isSerializedMergeRow(parsed)) {
       const base = stripRtkSavings(deserializeMergeRow(parsed));
       const contribution = rtkByRowKey.get(record.row_key);

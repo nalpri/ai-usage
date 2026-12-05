@@ -666,6 +666,69 @@ describe('transitions, cancellation, loss and release', () => {
   });
 });
 
+describe('a stored JSON column that no longer parses', () => {
+  // Lost-worker recovery finds live rows only through this read: a skipped row would hold its target for good.
+  test('fails the job read as corrupt, naming the column, instead of reading the column as absent', async () => {
+    const dbPath = await createStore();
+    await request(dbPath, { jobId: 'job-1' });
+    await run(transitionDelegationJob({ at: LATER, dbPath, jobId: 'job-1', patch: { pid: 77, state: 'running' } }));
+    const raw = new Database(dbPath);
+    raw.query("UPDATE delegation_jobs SET result_json = '{' WHERE job_id = 'job-1'").run();
+    raw.close();
+
+    const failure = await Effect.runPromise(
+      Effect.flip(queryDelegationJobs({ dbPath, machineId: MACHINE, reserving: true })),
+    );
+    expect(failure.reason).toBe('corrupt');
+    expect(failure.message).toContain('delegation_jobs.result_json');
+    expect(await Effect.runPromise(readDelegationJobs({ dbPath }))).toMatchObject({ kind: 'incompatible-store' });
+  });
+
+  test('fails an evaluation read and a qualification read the same way', async () => {
+    const dbPath = await createStore();
+    await run(
+      recordDelegationQualification({
+        dbPath,
+        machineId: MACHINE,
+        purpose: 'delegation',
+        qualification: qualification(),
+        requestDigest: 'd'.repeat(64),
+      }),
+    );
+    await request(dbPath, { jobId: 'job-1' });
+    await finish(dbPath, 'job-1');
+    await run(
+      recordDelegationEvaluation({
+        dbPath,
+        evaluation: {
+          author: 'calling-model',
+          authorLabel: 'claude-code',
+          checks: ['bun test'],
+          evaluationId: 'v-1',
+          jobId: 'job-1',
+          kind: 'verification',
+          note: 'Confirmed by re-reading the file.',
+          recordedAt: '2026-10-25T10:11:00.000Z',
+          verdict: 'confirmed',
+        },
+      }),
+    );
+    const raw = new Database(dbPath);
+    raw.query("UPDATE delegation_evaluations SET checks_json = '[' WHERE evaluation_id = 'v-1'").run();
+    raw.query('UPDATE delegation_qualifications SET qualification_json = \'{"schemaVersion":\'').run();
+    raw.close();
+
+    const evaluations = await Effect.runPromise(Effect.flip(queryDelegationEvaluations({ dbPath, jobIds: ['job-1'] })));
+    expect(evaluations).toMatchObject({ reason: 'corrupt' });
+    expect(evaluations.message).toContain('delegation_evaluations.checks_json');
+    const qualificationRead = await Effect.runPromise(
+      Effect.flip(readDelegationQualification({ dbPath, machineId: MACHINE, qualificationId: QUALIFICATION_ID })),
+    );
+    expect(qualificationRead).toMatchObject({ reason: 'corrupt' });
+    expect(qualificationRead.message).toContain('delegation_qualifications.qualification_json');
+  });
+});
+
 describe('evaluations', () => {
   const evaluation = (jobId: string, overrides: Record<string, unknown> = {}) => ({
     author: 'calling-model' as const,

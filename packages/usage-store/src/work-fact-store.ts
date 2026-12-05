@@ -17,6 +17,7 @@ import { WORK_THREAD_VIEW_BOUNDS } from '@ai-usage/report-core/work-thread-view'
 import { Effect } from 'effect';
 import { withUsageStoreReader, withUsageStoreWriter } from './connections';
 import { type UsageStoreError, usageStoreError, usageStoreReadError } from './errors';
+import { anyJsonValue, decodeNullableStoredJson, decodeStoredJson } from './stored-json';
 import { migrateWorkFactSchema } from './work-fact-schema';
 
 export interface ImportPullRequestObservationsInput {
@@ -324,7 +325,7 @@ const booleanFromColumn = (value: number | null): boolean | null => {
   return value === 1;
 };
 
-const pullRequestValue = (record: PullRequestRecord): unknown => ({
+const pullRequestValue = (record: PullRequestRecord, history: unknown): unknown => ({
   accountLabel: record.account_label,
   baseRef: record.base_ref,
   checksRollup: record.checks_rollup,
@@ -333,7 +334,7 @@ const pullRequestValue = (record: PullRequestRecord): unknown => ({
   discoveryRole: record.discovery_role,
   draft: booleanFromColumn(record.draft),
   headRef: record.head_ref,
-  history: record.history == null ? null : jsonFromColumn(record.history),
+  history,
   host: record.host,
   machineId: record.machine_id,
   mergeable: record.mergeable,
@@ -420,20 +421,17 @@ const updateCheckoutCountChanges = (
   }
 };
 
-/** A JSON column that no longer parses is handed over as text, which fails re-validation. */
-const jsonFromColumn = (value: string): unknown => {
-  try {
-    return JSON.parse(value) as unknown;
-  } catch {
-    return value;
-  }
+/** A history that no longer decodes refuses the record, counted by `groupLatest`; SQL `NULL` is no history. */
+const pullRequestObservationFromRecord = (record: PullRequestRecord): PullRequestObservation | null => {
+  const history = decodeNullableStoredJson('pull_request_observations.history', record.history ?? null, anyJsonValue);
+  return history.ok ? parsePullRequestObservation(pullRequestValue(record, history.value)) : null;
 };
 
-const jiraIssueValue = (record: JiraIssueRecord): unknown => ({
+const jiraIssueValue = (record: JiraIssueRecord, comments: unknown): unknown => ({
   ...(record.url ? { url: record.url } : {}),
   assigneeLabel: record.assignee_label,
   commentCount: record.comment_count,
-  comments: jsonFromColumn(record.comments_json),
+  comments,
   key: record.issue_key,
   machineId: record.machine_id,
   observedAt: record.observed_at,
@@ -447,6 +445,12 @@ const jiraIssueValue = (record: JiraIssueRecord): unknown => ({
   updatedAt: record.updated_at,
   ...(record.handed_off === 1 ? { handedOff: true } : {}),
 });
+
+/** Comments that no longer decode refuse the record, counted by `groupLatest`. */
+const jiraIssueObservationFromRecord = (record: JiraIssueRecord): JiraIssueObservation | null => {
+  const comments = decodeStoredJson('jira_issue_observations.comments_json', record.comments_json, anyJsonValue);
+  return comments.ok ? parseJiraIssueObservation(jiraIssueValue(record, comments.value)) : null;
+};
 
 const isWorkFactSourceId = (value: unknown): value is WorkFactSourceId =>
   typeof value === 'string' && (WORK_FACT_SOURCE_IDS as readonly string[]).includes(value);
@@ -1040,7 +1044,7 @@ export const queryLatestPullRequestObservations = (
               caseInsensitive ? record.repository.toLowerCase() : record.repository,
               record.number,
             ]),
-          (record) => parsePullRequestObservation(pullRequestValue(record)),
+          pullRequestObservationFromRecord,
           limit,
         );
       },
@@ -1225,7 +1229,7 @@ export const queryLatestJiraIssueObservations = (
         return groupLatest(
           records,
           (record) => JSON.stringify([record.machine_id, record.issue_key]),
-          (record) => parseJiraIssueObservation(jiraIssueValue(record)),
+          jiraIssueObservationFromRecord,
           limit,
         );
       },

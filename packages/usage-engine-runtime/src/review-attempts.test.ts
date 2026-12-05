@@ -1,3 +1,4 @@
+import { Database } from 'bun:sqlite';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -882,6 +883,59 @@ describe('engine review attempts', () => {
     const refused = await engine.start(command());
     expect(refused.refusal?.reason).toBe('attempt-unresolved');
     expect(refused.refusal?.message).toContain('cannot tell whether its harness process still runs');
+  });
+
+  test('a live row whose stored scope no longer parses fails recovery as corrupt instead of completing silently', async () => {
+    const fixture = await createFixture();
+    await Effect.runPromise(
+      requestReviewAttempt({
+        attempt: {
+          attemptId: 'attempt-corrupt',
+          candidateId: CANDIDATE_ID,
+          declaration: null,
+          executorHarness: 'claude-code',
+          idempotencyKey: 'd'.repeat(64),
+          launchSessionId: '7a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d',
+          machineId: machine.id,
+          requestedAt: NOW.toISOString(),
+          reservation: { baseSha: 'b'.repeat(40), headSha: 'a'.repeat(40), maxConcurrent: 8, poolId: CANDIDATE_ID },
+          state: 'requested',
+          target: {
+            checkoutOrigin: 'desktop-cwd',
+            checkoutPath: '/elsewhere',
+            desktopSessionId: null,
+            harness: 'claude',
+            projectLabel: null,
+            sessionTitle: null,
+            sourceSessionId: 'cli-1',
+          },
+        },
+        dbPath: fixture.dbPath,
+      }),
+    );
+    await Effect.runPromise(
+      transitionReviewAttempt({
+        at: NOW.toISOString(),
+        attemptId: 'attempt-corrupt',
+        dbPath: fixture.dbPath,
+        patch: { state: 'running' },
+      }),
+    );
+    const raw = new Database(fixture.dbPath);
+    raw.query("UPDATE review_attempts SET scope_json = '{' WHERE attempt_id = 'attempt-corrupt'").run();
+    raw.close();
+    const engine = service(fixture, await fixture.executable(emit(INIT_LINE, RESULT_LINE)), {
+      findProcesses: async () => ({ kind: 'absent' }),
+    });
+
+    await expect(engine.recoverLost()).rejects.toMatchObject({ reason: 'corrupt' });
+    const states = new Database(fixture.dbPath, { readonly: true });
+    const row = states
+      .query("SELECT state, released_at FROM review_attempts WHERE attempt_id = 'attempt-corrupt'")
+      .get() as { released_at: string | null; state: string };
+    states.close();
+    // Nothing was marked lost or released behind the failure: the row still holds its target.
+    expect(row).toEqual({ released_at: null, state: 'running' });
   });
 
   test('a row recorded before launch markers is released only by the operator declaration, then a review launches', async () => {

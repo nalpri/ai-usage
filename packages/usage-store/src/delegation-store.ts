@@ -40,6 +40,7 @@ import {
   type ReviewReservationHolder,
   readReviewReservationHolders,
 } from './review-reservations';
+import { anyJsonValue, decodeNullableStoredJson, decodeStoredJson, storedJsonOrFail } from './stored-json';
 
 /**
  * Durable storage for delegation (design 2026-10-25): the jobs a caller handed to AI Usage, the
@@ -451,19 +452,19 @@ const JOB_COLUMNS = `
 
 const EVALUATION_COLUMNS = 'evaluation_id, job_id, kind, verdict, author, author_label, note, checks_json, recorded_at';
 
-const parseJsonOrNull = (text: string | null): unknown => {
-  if (text === null) {
-    return null;
-  }
-  try {
-    return JSON.parse(text) as unknown;
-  } catch {
-    return null;
-  }
-};
+/**
+ * A stored JSON column of a delegation row: SQL `NULL` reads as absent, text that no longer decodes fails the
+ * read as `corrupt` and is never skipped. Lost-worker recovery finds live rows only through these reads, so a
+ * skipped row could never be marked lost and would hold its target and pool slot for good.
+ */
+const storedColumn = (operation: string, column: string, text: string | null): unknown =>
+  storedJsonOrFail(decodeNullableStoredJson(column, text, anyJsonValue), operation);
+
+const jobColumn = (column: string, text: string | null): unknown =>
+  storedColumn('decodeDelegationJob', `delegation_jobs.${column}`, text);
 
 const jobFromRecord = (record: DelegationJobRecord): DelegationJob | null => {
-  const result = parseJsonOrNull(record.result_json);
+  const result = jobColumn('result_json', record.result_json);
   return parseDelegationJob({
     accountScope: record.account_scope,
     action: record.action,
@@ -473,11 +474,11 @@ const jobFromRecord = (record: DelegationJobRecord): DelegationJob | null => {
     context: record.context,
     effort: record.effort,
     endedAt: record.ended_at,
-    executedScope: parseJsonOrNull(record.executed_scope_json),
+    executedScope: jobColumn('executed_scope_json', record.executed_scope_json),
     executorHarness: record.executor_harness,
     exitCode: record.exit_code,
     failureReason: record.failure_reason,
-    guarantee: parseJsonOrNull(record.guarantee_json),
+    guarantee: jobColumn('guarantee_json', record.guarantee_json),
     harnessVersion: record.harness_version,
     idempotencyKey: record.idempotency_key,
     jobId: record.job_id,
@@ -488,26 +489,26 @@ const jobFromRecord = (record: DelegationJobRecord): DelegationJob | null => {
     nativeSessionId: record.native_session_id,
     pid: record.pid,
     poolId: record.pool_id,
-    qualification: parseJsonOrNull(record.qualification_json),
+    qualification: jobColumn('qualification_json', record.qualification_json),
     qualificationId: record.qualification_id,
     refusalReason: record.refusal_reason,
     releasedAt: record.released_at,
     releaseEvidence: record.release_evidence,
-    request: parseJsonOrNull(record.request_json),
+    request: jobColumn('request_json', record.request_json),
     requestDigest: record.request_digest,
     requestedAt: record.requested_at,
     // The kind column is the one indexed; the JSON must agree with it or the row is refused.
     result: result === null || record.result_kind === null ? null : { ...(result as object), kind: record.result_kind },
     retryOf: record.retry_of,
     routeId: record.route_id,
-    scope: parseJsonOrNull(record.scope_json),
-    selection: parseJsonOrNull(record.selection_json),
+    scope: jobColumn('scope_json', record.scope_json),
+    selection: jobColumn('selection_json', record.selection_json),
     startedAt: record.started_at,
     state: record.state,
     taskCategory: record.task_category,
     traceVersion: record.trace_version,
     updatedAt: record.updated_at,
-    usage: parseJsonOrNull(record.usage_json),
+    usage: jobColumn('usage_json', record.usage_json),
   });
 };
 
@@ -515,7 +516,7 @@ const evaluationFromRecord = (record: DelegationEvaluationRecord): DelegationEva
   parseDelegationEvaluation({
     author: record.author,
     authorLabel: record.author_label,
-    checks: parseJsonOrNull(record.checks_json),
+    checks: storedColumn('decodeDelegationEvaluation', 'delegation_evaluations.checks_json', record.checks_json),
     evaluationId: record.evaluation_id,
     jobId: record.job_id,
     kind: record.kind,
@@ -1080,7 +1081,10 @@ export const readDelegationQualification = (
         if (row === null) {
           return { record: null, skipped: 0 };
         }
-        const value = parseJsonOrNull(row.qualification_json);
+        const value = storedJsonOrFail(
+          decodeStoredJson('delegation_qualifications.qualification_json', row.qualification_json, anyJsonValue),
+          'readDelegationQualification',
+        );
         const valid =
           typeof value === 'object' &&
           value !== null &&

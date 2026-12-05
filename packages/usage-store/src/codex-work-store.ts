@@ -9,6 +9,7 @@ import { normalizeIsoTimestamp } from '@ai-usage/report-core/provider-status';
 import { Effect } from 'effect';
 import { withUsageStoreReader, withUsageStoreWriter } from './connections';
 import { UsageStoreError, usageStoreError, usageStoreReadError } from './errors';
+import { decodeStoredJson } from './stored-json';
 
 export const MAX_CODEX_WORK_BATCH = 10_000;
 export const MAX_CODEX_WORK_SESSION_FILTER = 500;
@@ -194,14 +195,14 @@ export const queryCodexWorkObservations = (
         const observations: StoredCodexWorkObservation[] = [];
         let skipped = 0;
         for (const row of rows) {
-          let observation: CodexWorkObservation | null = null;
-          if (isRecord(row) && typeof row.observation_json === 'string') {
-            try {
-              observation = parseCodexWorkObservation(JSON.parse(row.observation_json));
-            } catch {
-              observation = null;
-            }
-          }
+          const decoded = isRecord(row)
+            ? decodeStoredJson(
+                'codex_work_observations.observation_json',
+                row.observation_json,
+                parseCodexWorkObservation,
+              )
+            : null;
+          const observation: CodexWorkObservation | null = decoded?.ok ? decoded.value : null;
           const observedAt =
             isRecord(row) && typeof row.observed_at === 'string' ? normalizeIsoTimestamp(row.observed_at) : null;
           if (

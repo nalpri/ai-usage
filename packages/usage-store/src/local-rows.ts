@@ -21,6 +21,7 @@ import {
   upsertRtkContribution,
 } from './rtk-savings';
 import type { SqliteDatabase, SqliteStatement } from './sqlite-database';
+import { anyJsonValue, decodeStoredJson } from './stored-json';
 import type { StoredSourceAuthority, StoredUsageRowStatus } from './stored-usage-row';
 
 // The web stale window is 30 days; per-minute heartbeats forced a full served-revision rewrite every cycle.
@@ -511,13 +512,12 @@ export const updateUsageMachineLabel = (
             row_key: string;
           }>;
           for (const record of records) {
-            let parsed: unknown;
-            try {
-              parsed = JSON.parse(record.row_json) as unknown;
-            } catch {
+            const decoded = decodeStoredJson('usage_rows.row_json', record.row_json, anyJsonValue);
+            if (!decoded.ok) {
               skippedRows++;
               continue;
             }
+            const parsed = decoded.value;
             if (!(isSerializedMergeRow(parsed) && parsed.source.machineId === input.machine.id)) {
               skippedRows++;
               continue;
@@ -646,13 +646,12 @@ export const retireLocalRows = (input: RetireLocalRowsInput): Effect.Effect<Reti
                 result.alreadyRetired++;
                 continue;
               }
-              let parsed: unknown;
-              try {
-                parsed = JSON.parse(candidate.row_json) as unknown;
-              } catch {
+              const decoded = decodeStoredJson('usage_rows.row_json', candidate.row_json, anyJsonValue);
+              if (!decoded.ok) {
                 result.skipped++;
                 continue;
               }
+              const parsed = decoded.value;
               if (
                 !(
                   isSerializedMergeRow(parsed) &&
