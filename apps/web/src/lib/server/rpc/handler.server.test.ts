@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, type Mock, spyOn, test } from 'bun:test';
 import { MAX_PORTABLE_USAGE_BYTES } from '@ai-usage/report-core/portable-usage';
 import { webContract } from '@ai-usage/web-contract';
 import { rpcProcedureTable } from '@ai-usage/web-contract/rpc-procedure-table';
@@ -54,6 +54,16 @@ const trustedHandlerFetch = (handler: (request: Request) => Promise<Response>) =
   return await handler(new Request(request, { headers }));
 };
 
+/** Server failures are logged; a test that provokes one asserts the log instead of printing it. */
+const withLoggedErrors = async (run: (logged: Mock<typeof console.error>) => Promise<void>): Promise<void> => {
+  const logged = spyOn(console, 'error').mockImplementation(() => undefined);
+  try {
+    await run(logged);
+  } finally {
+    logged.mockRestore();
+  }
+};
+
 const procedureAtPath = (client: unknown, pathname: string): RpcProcedure => {
   let node = client;
   for (const segment of pathname.slice(1).split('/')) {
@@ -78,43 +88,48 @@ describe('Web RPC HTTP convergence', () => {
   });
 
   test('routes every non-file operation through the real RPCLink and handler with its frozen method', async () => {
-    let dependencyAcquisitions = 0;
-    const observed: { method: string; pathname: string }[] = [];
-    const handler = createWebRpcHttpHandler({
-      createDependencies: () => {
-        dependencyAcquisitions += 1;
-        return Promise.resolve(dependencies());
-      },
-    });
-    const client = createWebRpcClient({
-      fetch: async (request) => {
-        observed.push({ method: request.method, pathname: new URL(request.url).pathname });
-        return await trustedHandlerFetch(handler)(request);
-      },
-      url: 'http://127.0.0.1:3000/rpc',
-    });
+    await withLoggedErrors(async (logged) => {
+      let dependencyAcquisitions = 0;
+      const observed: { method: string; pathname: string }[] = [];
+      const handler = createWebRpcHttpHandler({
+        createDependencies: () => {
+          dependencyAcquisitions += 1;
+          return Promise.resolve(dependencies());
+        },
+      });
+      const client = createWebRpcClient({
+        fetch: async (request) => {
+          observed.push({ method: request.method, pathname: new URL(request.url).pathname });
+          return await trustedHandlerFetch(handler)(request);
+        },
+        url: 'http://127.0.0.1:3000/rpc',
+      });
 
-    for (const policy of rpcProcedureRequestPolicies) {
-      const pathname = `/rpc${policy.path}`;
-      try {
-        await procedureAtPath(client, policy.path)({});
-      } catch {
-        // Invalid synthetic inputs and unavailable fake services are expected;
-        // this test owns the real transport selection and handler match only.
+      for (const policy of rpcProcedureRequestPolicies) {
+        const pathname = `/rpc${policy.path}`;
+        try {
+          await procedureAtPath(client, policy.path)({});
+        } catch {
+          // Invalid synthetic inputs and unavailable fake services are expected;
+          // this test owns the real transport selection and handler match only.
+        }
+        expect(observed.at(-1)).toEqual({ method: policy.method, pathname });
       }
-      expect(observed.at(-1)).toEqual({ method: policy.method, pathname });
-    }
 
-    // One request per contract procedure: the count is the contract's, never restated here.
-    const procedureCount = rpcProcedureTable(webContract).length;
-    expect(observed).toHaveLength(procedureCount);
-    expect(dependencyAcquisitions).toBe(procedureCount);
-    expect(rpcProcedureRequestPolicies.find(({ path: rpcPath }) => rpcPath === '/workAttempts/stop')).toMatchObject({
-      method: 'POST',
-      target: 'workAttempts.stop',
-      transport: 'mutation',
-      requestSize: 'bounded-rpc-json',
-      responseSize: 'bounded-json',
+      // The one procedure whose fake service failure oRPC answers as a bare internal error is logged.
+      expect(logged.mock.calls.map(([message]) => message)).toEqual(['RPC procedure workRouting.context failed']);
+
+      // One request per contract procedure: the count is the contract's, never restated here.
+      const procedureCount = rpcProcedureTable(webContract).length;
+      expect(observed).toHaveLength(procedureCount);
+      expect(dependencyAcquisitions).toBe(procedureCount);
+      expect(rpcProcedureRequestPolicies.find(({ path: rpcPath }) => rpcPath === '/workAttempts/stop')).toMatchObject({
+        method: 'POST',
+        target: 'workAttempts.stop',
+        transport: 'mutation',
+        requestSize: 'bounded-rpc-json',
+        responseSize: 'bounded-json',
+      });
     });
   });
   test('serves opaque project identity through the real Skills RPC routes only in an injected extended context', async () => {
@@ -255,27 +270,104 @@ describe('Web RPC HTTP convergence', () => {
     expect(dependencyAcquisitions).toBe(0);
   });
 
-  test('replaces an oversized response with a closed sanitized error', async () => {
-    const oversized = new Response('x'.repeat(12 * 1024 * 1024 + 1), {
-      headers: { 'x-private-path': '/private/history.db' },
-    });
-    const response = await enforceRpcResponseBound(oversized);
-    expect(response.status).toBe(502);
-    expect(response.headers.get('x-private-path')).toBeNull();
-    expect(await response.json()).toEqual({
-      error: { message: 'The RPC response exceeded its byte limit.', tag: 'ResponseTooLarge' },
-      ok: false,
+  test('replaces an oversized response with a closed sanitized error and logs which operation overflowed', async () => {
+    const logged = spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const oversized = new Response('x'.repeat(12 * 1024 * 1024 + 1), {
+        headers: { 'x-private-path': '/private/history.db' },
+      });
+      const response = await enforceRpcResponseBound(oversized, '/rpc/report/revisionManifest');
+      expect(response.status).toBe(502);
+      expect(response.headers.get('x-private-path')).toBeNull();
+      expect(await response.json()).toEqual({
+        error: { message: 'The RPC response exceeded its byte limit.', tag: 'ResponseTooLarge' },
+        ok: false,
+      });
+      expect(logged).toHaveBeenCalledWith('RPC response exceeded its byte limit', {
+        bytes: 12 * 1024 * 1024 + 1,
+        limitBytes: 12 * 1024 * 1024,
+        operation: '/rpc/report/revisionManifest',
+      });
+    } finally {
+      logged.mockRestore();
+    }
+  });
+
+  test('logs a procedure failure that oRPC answers as a bare internal error', async () => {
+    await withLoggedErrors(async (logged) => {
+      const handler = createWebRpcHttpHandler({
+        createDependencies: () =>
+          Promise.resolve({
+            ...dependencies(),
+            report: unavailableServices<WebRpcRouterDependencies['report']>({
+              getCampaignLabelOverrides: () => Promise.resolve({ unexpected: true }),
+            }),
+          }),
+      });
+      const rpc = createWebRpcClient({ fetch: trustedHandlerFetch(handler), url: 'http://127.0.0.1:3000/rpc' });
+      // A raw throw from the procedure.
+      await expect(rpc.workRouting.context({})).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR', status: 500 });
+      // An answer the output contract refuses, which oRPC raises as its own internal error.
+      await expect(rpc.campaign.labelOverrides({})).rejects.toMatchObject({
+        code: 'INTERNAL_SERVER_ERROR',
+        status: 500,
+      });
+      expect(logged).toHaveBeenCalledTimes(2);
+      expect(logged.mock.calls[0]?.[0]).toBe('RPC procedure workRouting.context failed');
+      expect(logged.mock.calls[0]?.[1]).toMatchObject({ message: 'Synthetic deep service unavailable.' });
+      expect(logged.mock.calls[1]?.[0]).toBe('RPC procedure campaign.labelOverrides failed');
+      expect(logged.mock.calls[1]?.[1]).toMatchObject({
+        code: 'INTERNAL_SERVER_ERROR',
+        message: 'Output validation failed',
+      });
     });
   });
 
-  test('closes dependency failures without forwarding private diagnostics', async () => {
-    const privateDiagnostic = 'private path: /home/operator/history.db token=secret\nforged-line';
-    const handler = createWebRpcHttpHandler({
-      createDependencies: () => Promise.reject(new Error(privateDiagnostic)),
+  test('does not log a cancelled procedure, an input refusal or a defined error, which name themselves', async () => {
+    await withLoggedErrors(async (logged) => {
+      const controller = new AbortController();
+      const handler = createWebRpcHttpHandler({
+        createDependencies: () =>
+          Promise.resolve({
+            ...dependencies(),
+            workRouting: unavailableServices<WebRpcRouterDependencies['workRouting']>({
+              // The demo check runs outside the procedure's own catch, so its failure reaches oRPC raw.
+              isDemo: () => {
+                controller.abort();
+                return Promise.reject(new Error('Synthetic failure after cancellation.'));
+              },
+            }),
+          }),
+      });
+      const rpc = createWebRpcClient({ fetch: trustedHandlerFetch(handler), url: 'http://127.0.0.1:3000/rpc' });
+
+      await expect(rpc.workRouting.context({}, { signal: controller.signal })).rejects.toThrow();
+      await expect(rpc.workThreads.list({} as never)).rejects.toMatchObject({ code: 'BAD_REQUEST', status: 400 });
+      // A defined error names itself even with a 5xx status.
+      await expect(rpc.campaign.labelOverrides({})).rejects.toMatchObject({
+        code: 'Unavailable',
+        defined: true,
+        status: 500,
+      });
+
+      expect(logged).not.toHaveBeenCalled();
     });
-    const response = await trustedHandlerFetch(handler)(
-      new Request('http://127.0.0.1:3000/rpc/report/revisionManifest'),
-    );
+  });
+
+  test('closes dependency failures without forwarding private diagnostics, which go to the server output', async () => {
+    const privateDiagnostic = 'private path: /home/operator/history.db token=secret\nforged-line';
+    const dependencyFailure = new Error(privateDiagnostic);
+    const handler = createWebRpcHttpHandler({
+      createDependencies: () => Promise.reject(dependencyFailure),
+    });
+    const logged = spyOn(console, 'error').mockImplementation(() => undefined);
+    let response: Response;
+    try {
+      response = await trustedHandlerFetch(handler)(new Request('http://127.0.0.1:3000/rpc/report/revisionManifest'));
+      expect(logged).toHaveBeenCalledWith('RPC request failed before it could answer', dependencyFailure);
+    } finally {
+      logged.mockRestore();
+    }
     const body = await response.text();
 
     expect(response.status).toBe(500);
@@ -465,8 +557,11 @@ describe('Work thread command client and cache identity', () => {
     });
     const rpc = createWebRpcClient({ fetch: trustedHandlerFetch(handler), url: 'http://127.0.0.1:3000/rpc' });
     const client = createWorkThreadsClient(rpc.workThreads);
-    await expect(client.command(command)).rejects.toMatchObject({ tag: 'Unavailable' });
-    await expect(client.command(command)).resolves.toMatchObject({ ok: true, applied: false });
+    await withLoggedErrors(async (logged) => {
+      await expect(client.command(command)).rejects.toMatchObject({ tag: 'Unavailable' });
+      await expect(client.command(command)).resolves.toMatchObject({ ok: true, applied: false });
+      expect(logged.mock.calls.map(([message]) => message)).toEqual(['Work threads command could not be recorded']);
+    });
     expect(commandIds).toEqual([command.commandId, command.commandId]);
     expect(createWorkThreadCommandAction({ op: 'set-note', threadId, note: 'A second action' }).commandId).not.toBe(
       command.commandId,
@@ -545,9 +640,12 @@ describe('Work thread command client and cache identity', () => {
     const handler = createWebRpcHttpHandler({ createDependencies: () => Promise.resolve(dependencies()) });
     const rpc = createWebRpcClient({ fetch: trustedHandlerFetch(handler), url: 'http://127.0.0.1:3000/rpc' });
     const client = createWorkThreadsClient(rpc.workThreads);
-    await expect(
-      client.list({ cursor: null, limit: 50, project: null, search: null, tab: 'open' }),
-    ).resolves.toMatchObject({ ok: false, error: { tag: 'Unavailable' } });
+    await withLoggedErrors(async (logged) => {
+      await expect(
+        client.list({ cursor: null, limit: 50, project: null, search: null, tab: 'open' }),
+      ).resolves.toMatchObject({ ok: false, error: { tag: 'Unavailable' } });
+      expect(logged.mock.calls.map(([message]) => message)).toEqual(['Work threads read failed']);
+    });
     const controller = new AbortController();
     controller.abort();
     await expect(client.detail({ threadId }, { signal: controller.signal })).rejects.toMatchObject({
