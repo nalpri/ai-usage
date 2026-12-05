@@ -3,7 +3,11 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import type { ProviderQuotaObservation } from '@ai-usage/report-core/provider-quota';
+import {
+  normalizeClaudeAgentSdkQuotaObservation,
+  type ProviderQuotaObservation,
+  projectLatestProviderQuotaObservation,
+} from '@ai-usage/report-core/provider-quota';
 import { Effect } from 'effect';
 import {
   queryLatestLocalProviderQuotaObservations,
@@ -284,6 +288,67 @@ describe('bounded provider quota readers', () => {
       ),
     );
     expect(oversized._tag).toBe('Failure');
+  });
+});
+
+describe('a signed-out Claude reading in the store', () => {
+  const claudeReading = (observedAt: string, result: unknown, account?: unknown): ProviderQuotaObservation => {
+    const reading = normalizeClaudeAgentSdkQuotaObservation({
+      ...(account === undefined ? {} : { account }),
+      machineId: 'machine-a',
+      observedAt,
+      result,
+    });
+    if (!reading) {
+      throw new Error('The Claude reading fixture could not be normalised.');
+    }
+    return reading;
+  };
+  const signedIn = (observedAt: string): ProviderQuotaObservation =>
+    claudeReading(observedAt, {
+      rate_limits: {
+        limits: [{ group: 'session', kind: 'session', percent: 12, resets_at: '2026-07-15T15:00:00.000Z' }],
+      },
+      rate_limits_available: true,
+      subscription_type: 'max',
+    });
+  const signedOut = (observedAt: string): ProviderQuotaObservation =>
+    claudeReading(
+      observedAt,
+      { rate_limits: null, rate_limits_available: false, subscription_type: null },
+      { apiProvider: 'firstParty', tokenSource: 'none' },
+    );
+
+  test('replaces the measured head, is served as auth-required, and yields to the next measured reading', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'usage-store-quota-signed-out-'));
+    temporaryRoots.push(root);
+    const dbPath = path.join(root, 'usage-store.sqlite');
+    const importAndReadHeads = async (reading: ProviderQuotaObservation) => {
+      await Effect.runPromise(
+        importProviderQuotaBatch({ checkpointUpdates: [], dbPath, items: [{ observation: reading }] }),
+      );
+      const latest = await Effect.runPromise(queryLatestProviderQuotaObservations({ dbPath }));
+      return latest.observations.map((head) => {
+        const { generatedAt, plan, state, windows } = projectLatestProviderQuotaObservation(head);
+        return { generatedAt, plan, state, storedState: head.observation.state, windows: windows.length };
+      });
+    };
+
+    expect(await importAndReadHeads(signedIn('2026-07-15T10:00:00.000Z'))).toEqual([
+      { generatedAt: '2026-07-15T10:00:00.000Z', plan: 'max', state: 'ok', storedState: 'ok', windows: 1 },
+    ]);
+    expect(await importAndReadHeads(signedOut('2026-07-15T10:05:00.000Z'))).toEqual([
+      {
+        generatedAt: '2026-07-15T10:05:00.000Z',
+        plan: null,
+        state: 'auth-required',
+        storedState: 'auth-required',
+        windows: 0,
+      },
+    ]);
+    expect(await importAndReadHeads(signedIn('2026-07-15T10:10:00.000Z'))).toEqual([
+      { generatedAt: '2026-07-15T10:10:00.000Z', plan: 'max', state: 'ok', storedState: 'ok', windows: 1 },
+    ]);
   });
 });
 
