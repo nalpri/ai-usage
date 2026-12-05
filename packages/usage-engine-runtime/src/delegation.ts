@@ -505,6 +505,56 @@ export const createDelegationService = (options: DelegationServiceOptions): Dele
 
   const readPolicy = () => readLocalRoutingDeclarations(options.storage.home);
 
+  /**
+   * Looks for the process of a lost job that still holds its reservation (ADR 0055, 0077): a listing
+   * that shows it absent releases the reservation as evidence. A missing launch marker, a process
+   * found, or a listing that cannot prove an absence keeps it held: nothing this engine does not
+   * track is ever signalled.
+   */
+  const settleLostDelegationJob = async (job: DelegationJob, signal?: AbortSignal): Promise<'held' | 'released'> => {
+    const scan = job.launchMarker === null ? null : await findProcesses(job.launchMarker);
+    if (scan?.kind !== 'absent') {
+      return 'held';
+    }
+    await gated(
+      () =>
+        Effect.runPromise(
+          releaseDelegationJobReservation({
+            at: now().toISOString(),
+            dbPath: options.dbPath,
+            evidence: 'process-absent',
+            jobId: job.jobId,
+          }),
+        ),
+      signal,
+    );
+    report(`usage-engine delegation=released job=${job.jobId} evidence=process-absent`);
+    return 'released';
+  };
+
+  /**
+   * Settles this machine's lost delegation jobs that still hold a reservation, so an admission
+   * decides on what evidence released ("a new start on the target settles lost reservations first",
+   * ADR 0055). A job this engine still tracks is skipped: its pipe is open and its end releases it.
+   */
+  const settleLostDelegationJobs = async (machineId: string, signal?: AbortSignal): Promise<void> => {
+    const held = await Effect.runPromise(
+      queryDelegationJobs({
+        dbPath: options.dbPath,
+        limit: RESERVATION_READ_LIMIT,
+        machineId,
+        reserving: true,
+        states: ['lost'],
+      }),
+    );
+    for (const job of held.jobs) {
+      if (job.releasedAt === null && !runs.has(job.jobId)) {
+        signal?.throwIfAborted();
+        await settleLostDelegationJob(job, signal);
+      }
+    }
+  };
+
   // -------------------------------------------------------------------------------------------
   // Qualification
   // -------------------------------------------------------------------------------------------
@@ -940,6 +990,8 @@ export const createDelegationService = (options: DelegationServiceOptions): Dele
       );
     }
     signal?.throwIfAborted();
+    await settleLostDelegationJobs(machineId, signal);
+    signal?.throwIfAborted();
     const assessed = await assess({
       machineId,
       now: requestedAt,
@@ -1231,8 +1283,11 @@ export const createDelegationService = (options: DelegationServiceOptions): Dele
     }
     const { request } = parsed;
     const requestDigest = await delegationRequestDigest(request);
+    const machineId = options.machine().id;
+    await settleLostDelegationJobs(machineId, input.signal);
+    input.signal?.throwIfAborted();
     const assessed = await assess({
-      machineId: options.machine().id,
+      machineId,
       now: now().toISOString(),
       purpose: 'delegation',
       qualificationId: newId(),
@@ -1308,27 +1363,10 @@ export const createDelegationService = (options: DelegationServiceOptions): Dele
       if (job.releasedAt !== null) {
         return answer('already-ended', job.state);
       }
-      // The engine looks for the process it once started; a listing that shows it absent releases
-      // the reservation. A process found, or a listing that cannot prove an absence, keeps it held:
-      // nothing this engine does not track is ever signalled.
-      const scan = job.launchMarker === null ? null : await findProcesses(job.launchMarker);
-      if (scan?.kind === 'absent') {
-        await gated(
-          () =>
-            Effect.runPromise(
-              releaseDelegationJobReservation({
-                at: now().toISOString(),
-                dbPath: options.dbPath,
-                evidence: 'process-absent',
-                jobId: job.jobId,
-              }),
-            ),
-          signal,
-        );
-        report(`usage-engine delegation=released job=${job.jobId} evidence=process-absent`);
-        return answer('already-ended', job.state);
-      }
-      return answer('not-cancellable-lost', job.state);
+      // The engine looks for the process it once started; only evidence of its absence releases.
+      return (await settleLostDelegationJob(job, signal)) === 'released'
+        ? answer('already-ended', job.state)
+        : answer('not-cancellable-lost', job.state);
     }
     if (isLiveDelegationState(job.state)) {
       // Live on the row but not tracked here: no pipe to terminate through; the row is the restart's to settle.

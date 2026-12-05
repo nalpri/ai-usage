@@ -27,6 +27,7 @@ import {
   importProviderQuotaBatch,
   initializeUsageStore,
   readDelegationJobs,
+  requestDelegationJob,
   updateUsageMachineLabel,
 } from '@ai-usage/usage-store/writer';
 import { Effect } from 'effect';
@@ -852,6 +853,118 @@ describe('engine delegation service (ADR 0077)', () => {
     expect((await jobs(fixture.dbPath)).filter((job) => job.state === 'starting' || job.state === 'running')).toEqual(
       [],
     );
+  });
+
+  test('a start settles a lost job whose process has since ended, then admits the target', async () => {
+    const fixture = await createFixture();
+    const claude = fakeAdapter('claude-code');
+    const engine = service(fixture, { adapters: [claude.adapter] });
+    const qualification = qualificationOf(
+      await engine.qualify({ command: 'qualify-delegation', purpose: 'delegation', request: requestFor(fixture) }, RUN),
+    );
+    const first = await engine.start(startCommand('caller:first', requestFor(fixture), choose(qualification)));
+    const lostId = first.job?.jobId ?? '';
+    // The process is still listed when the second engine starts, and gone by the next start.
+    let listed = true;
+    const restarted = service(fixture, {
+      adapters: [claude.adapter],
+      findProcesses: async () => (listed ? { kind: 'found', pids: [4242] } : { kind: 'absent' }),
+    });
+    expect(await restarted.recoverLost()).toEqual([lostId]);
+    expect(await jobById(fixture.dbPath, lostId)).toMatchObject({ releasedAt: null, state: 'lost' });
+
+    listed = false;
+    const next = await restarted.start(startCommand('caller:next', requestFor(fixture), choose(qualification)));
+    expect(next).toMatchObject({ job: { state: 'starting' }, refusal: null });
+    expect(await jobById(fixture.dbPath, lostId)).toMatchObject({ releaseEvidence: 'process-absent', state: 'lost' });
+    expect(restarted.lines).toContain(`usage-engine delegation=released job=${lostId} evidence=process-absent`);
+    expect(claude.launches).toHaveLength(2);
+    claude.launches[0]?.settle(finished(STRUCTURED_FINAL));
+    claude.launches[1]?.settle(finished(STRUCTURED_FINAL));
+    await engine.settle();
+    await restarted.settle();
+  });
+
+  test('a start keeps a lost job held while its process is still listed', async () => {
+    const fixture = await createFixture();
+    const claude = fakeAdapter('claude-code');
+    const engine = service(fixture, { adapters: [claude.adapter] });
+    const qualification = qualificationOf(
+      await engine.qualify({ command: 'qualify-delegation', purpose: 'delegation', request: requestFor(fixture) }, RUN),
+    );
+    const first = await engine.start(startCommand('caller:first', requestFor(fixture), choose(qualification)));
+    const lostId = first.job?.jobId ?? '';
+    const restarted = service(fixture, { adapters: [claude.adapter], findProcesses: scanFound });
+    expect(await restarted.recoverLost()).toEqual([lostId]);
+
+    const next = await restarted.start(startCommand('caller:next', requestFor(fixture), choose(qualification)));
+    expect(['target-reserved', 'pool-busy']).toContain(next.refusal?.reason ?? 'admitted');
+    expect(await jobById(fixture.dbPath, lostId)).toMatchObject({ releasedAt: null, state: 'lost' });
+    expect(claude.launches).toHaveLength(1);
+    claude.launches[0]?.settle(finished(STRUCTURED_FINAL));
+    await engine.settle();
+  });
+
+  test('a start keeps a lost job without a launch marker held', async () => {
+    const fixture = await createFixture();
+    const claude = fakeAdapter('claude-code');
+    const engine = service(fixture, { adapters: [claude.adapter] });
+    const qualification = qualificationOf(
+      await engine.qualify({ command: 'qualify-delegation', purpose: 'delegation', request: requestFor(fixture) }, RUN),
+    );
+    // A finished job lends its fields to a row that records no launch marker, as a row written
+    // before markers existed would; the finished job holds nothing.
+    const template = await engine.start(startCommand('caller:template', requestFor(fixture), choose(qualification)));
+    claude.launches[0]?.settle(finished(STRUCTURED_FINAL));
+    await engine.settle();
+    const source = await jobById(fixture.dbPath, template.job?.jobId ?? '');
+    const markerless = await Effect.runPromise(
+      requestDelegationJob({
+        dbPath: fixture.dbPath,
+        job: {
+          accountScope: source.accountScope,
+          action: source.action,
+          checkoutPath: source.checkoutPath,
+          context: source.context,
+          effort: source.effort,
+          executorHarness: source.executorHarness,
+          idempotencyKey: 'legacy:markerless',
+          launchMarker: null,
+          machineId: source.machineId,
+          modelRequested: source.modelRequested,
+          poolId: source.poolId,
+          qualification: source.qualification,
+          qualificationId: source.qualificationId,
+          request: source.request,
+          requestDigest: source.requestDigest,
+          requestedAt: NOW,
+          retryOf: null,
+          routeId: source.routeId,
+          scope: source.scope,
+          selection: source.selection,
+          selectionDigest: null,
+          state: 'requested',
+          taskCategory: source.taskCategory,
+        },
+        limits: { maxAttempts: 5, maxConcurrent: 5 },
+      }),
+    );
+    if (markerless.kind !== 'inserted') {
+      throw new Error(`the markerless fixture row was not created: ${markerless.kind}`);
+    }
+    const lostId = markerless.job.jobId;
+    const restarted = service(fixture, { adapters: [claude.adapter], findProcesses: scanAbsent });
+    expect(await restarted.recoverLost()).toEqual([lostId]);
+    expect(await jobById(fixture.dbPath, lostId)).toMatchObject({
+      launchMarker: null,
+      releasedAt: null,
+      state: 'lost',
+    });
+
+    const next = await restarted.start(startCommand('caller:next', requestFor(fixture), choose(qualification)));
+    expect(next).toMatchObject({ job: { state: 'refused' }, refusal: { reason: 'target-reserved' } });
+    expect(await jobById(fixture.dbPath, lostId)).toMatchObject({ releasedAt: null, state: 'lost' });
+    expect(claude.launches).toHaveLength(1);
   });
 
   test('structured output finishes as a review with an automated check; garbled output is unstructured, never a fake success', async () => {
