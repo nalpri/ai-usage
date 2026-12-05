@@ -13,6 +13,9 @@ version bump); the new ADR takes the next free number at execution time, not 008
 async rendering); D10 names the unique reserving index that forbids two parallel jobs on one
 target; the refusal reason and Work result destination use their current names; the
 verification no longer cites an `apps/web` tsc baseline that main does not document.
+Re-checked 2026-12-05 against `main` at `18454b93` (plans 129–155 merged as #117, #111 merged):
+every citation still holds; D7 links the plans that name usage schema 6, and D5 points to plan
+132, which owns the same worker runner.
 Authorization when executed: branch, code, documentation, an ADR, disposable stores and disposable
 repositories, explicit commits. No real-store migration, no push, no pull request, no change to
 provider sign-ins unless the operator asks for that step.
@@ -79,16 +82,19 @@ corrections are folded into D3, D4 and D8.
   against the start SHA. Worker and caller edits cannot be told apart.
 - **D5 — The whole worker must have stopped.** Today the runner signals the harness child only
   (`packages/local-collectors/src/review-worker-process.ts`), and completion deletes the private
-  directory (`packages/usage-engine-runtime/src/delegation.ts`, `track`). A test server or a detached descendant could keep writing after the job is "finished".
+  directory (`packages/usage-engine-runtime/src/delegation.ts`, `track`). A test server or a
+  detached descendant could keep writing after the job is "finished".
   ADR 0055's evidence rule is extended to the worker's whole process group or session before the
   snapshot commit, a continuation or a cleanup. Without proof of quiescence, the job does not
   finish and its workspace stays reserved; nothing is ever released because of age.
+  [Plan 132](132-bounded-waits-and-retries.md) packet B owns the same runner (a bounded `end`
+  after the kill); build D5 on top of it, not beside it.
 - **D6 — ADR 0051 is amended.** Observation stays read-only. A delegation workspace component may
   create and remove worktrees and `ai-usage/delegation/*` branches in an admitted repository, and
   commit on those branches only. It never writes the operator's branches, the index of the
   canonical checkout outside `in-place`, or any remote. The new ADR (the next free ADR number
-  at execution time) records this and amends 0051, 0055 and 0077. ADR 0009 (the engine is the sole SQLite
-  writer) is unchanged.
+  at execution time) records this and amends 0051, 0055 and 0077. ADR 0009 (the engine is the
+  sole SQLite writer) is unchanged.
 - **D7 — Next usage schema version.** `delegation_jobs` enumerates `state`, `refusal_reason` and
   `result_kind` in CHECK constraints (`packages/usage-store/src/delegation-schema.ts`), and
   `CREATE TABLE IF NOT EXISTS` cannot widen them. The job table is rebuilt, with workspace,
@@ -97,8 +103,10 @@ corrections are folded into D3, D4 and D8.
   `docs/local-store-upgrade.md` (forward-only transaction, widen-only readers, stopped-stack
   backup). Main is at usage schema 5 (`USAGE_STORE_SCHEMA_VERSION` in
   `packages/usage-store/src/migration.ts`, taken by plan 120 phase B); take the next free version
-  at execution time and coordinate it with the other plans that name usage schema 6 (plans 129
-  and 143 in PR #117, and plan 126's deferred schema change).
+  at execution time and coordinate it with the other plans that name usage schema 6
+  ([plan 129](129-collected-usage-never-overwritten-or-double-counted.md) option 2,
+  [plan 143](143-report-read-performance.md) stored served columns, and
+  [plan 126](126-engine-minute-cycle-cost.md)'s deferred schema change).
   Old requests, results and `action-unsupported` refusals stay readable unchanged.
 - **D8 — Honest guarantees.** Each job records the requested options, the controls applied, the
   observed evidence and the limits.
