@@ -309,6 +309,20 @@ describe('package boundary guard', () => {
     expect(await collectFixtureViolations(root)).toEqual([]);
   });
 
+  test('ignores the source copies in a Stryker mutation sandbox', async () => {
+    const root = await createFixture();
+    await writePackage(root, 'apps', 'web', { name: '@ai-usage/web' });
+    await writeWebPresentationClosure(root);
+    const sandboxSource = path.join(root, 'apps/web/.stryker-tmp/sandbox-x/src');
+    await mkdir(sandboxSource, { recursive: true });
+    await writeFile(
+      path.join(sandboxSource, 'hooks.server.ts'),
+      "import '@ai-usage/usage-store/performance-testing';\n",
+    );
+
+    expect(await collectFixtureViolations(root)).toEqual([]);
+  });
+
   test('rejects performance instrumentation from general server and client Web modules', async () => {
     const root = await createFixture();
     await writePackage(

@@ -25,6 +25,12 @@ adapter, and Turborepo. The ownership rules are:
 - `apps/web/.output-build/` contains the Bun production adapter output and the
   short-lived production-build lock.
 - `.turbo/` is Turborepo cache state.
+- `<package-dir>/.stryker-tmp/` holds the Stryker mutation sandbox (or, with
+  `--inPlace`, the backup of the original sources) while
+  `bun run test:mutation` runs; a run stopped by a signal leaves it behind
+  (recovery in `docs/development.md`).
+- `<package-dir>/reports/mutation/` holds the Stryker HTML report and its
+  incremental results.
 
 ## SvelteKit Outputs
 

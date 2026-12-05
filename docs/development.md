@@ -175,12 +175,32 @@ The HTML report is written to `<package-dir>/reports/mutation/mutation.html`.
 Mutation testing is advisory and is not part of `verify`.
 
 Stryker copies the package into a sandbox under `<package-dir>/.stryker-tmp/`,
-so a test that reads a file outside its package through a relative path fails
-the initial run (in `apps/web`, the README checks of
-`first-run.test.ts`). For such a package, add `--inPlace`, which mutates the
-checkout itself and restores it afterwards: run it only in a worktree that no
-other session uses. `apps/web` also needs the preparation its `test` script
+two directories deeper than the package itself, so any test that resolves a path
+above its package relative to its own file (`import.meta.dir` or
+`import.meta.url` followed by `..`) fails the initial run. That holds today for
+`apps/web` (the README checks of `first-run.test.ts` and the SSR tests that
+locate the repository root), `apps/cli` (`src/main.integration.test.ts`, which
+spawns the usage-engine entry point), `apps/usage-engine`
+(`src/process-child.test.ts` and `src/process-child-stores.test.ts`),
+`apps/mcp` (`src/main.test.ts`, which checks the installation root) and
+`packages/design-system` (the `src/svelte/controls` and `src/svelte/overlays`
+tests). For such a package, add `--inPlace`, which mutates the checkout itself
+and restores it when Stryker exits normally: run it only in a worktree that no
+other session uses. The repository scanners behind `bun run lint` skip
+`.stryker-tmp/`, so a sandbox that is present or left behind does not fail
+them. `apps/web` also needs the preparation its `test` script
 runs first (`bun --filter @ai-usage/design-system build` and
 `bun run --cwd apps/web dev:prepare`). Stryker stops when a test already fails
 without mutation; restrict the run with `--testFiles <test-file>` to the tests
 that cover the mutated files.
+
+`cleanTempDir: "always"` in `stryker.config.json` removes the sandbox when a
+run ends, including one that ends with an error, but not when a signal stops
+Stryker: Ctrl-C, `SIGTERM` (as from a wrapper timeout) or `SIGKILL` leave
+`<package-dir>/.stryker-tmp/` behind. With `--inPlace`, a `SIGKILL` or a second
+Ctrl-C (Stryker prints "Forced exit") also skips the restore and leaves mutated
+sources in the checkout, with the originals under
+`<package-dir>/.stryker-tmp/backup-*`. After such a stop, run `git status`;
+restore any modified source from that backup, or with
+`git checkout -- <package-dir>/src` when the files had no uncommitted edits,
+then remove `<package-dir>/.stryker-tmp`.

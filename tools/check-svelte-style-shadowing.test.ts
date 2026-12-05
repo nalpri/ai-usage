@@ -1,4 +1,6 @@
 import { expect, test } from 'bun:test';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { collectStyleShadowing, styleShadowingIn } from './check-svelte-style-shadowing';
 
@@ -56,4 +58,20 @@ test('ignores a file that declares no style constant', () => {
 
 test('the repository has no Svelte template binding shadowing a style constant', async () => {
   expect(await collectStyleShadowing(repositoryRoot, repositoryRoot)).toEqual([]);
+});
+
+test('ignores the Svelte copies in a Stryker mutation sandbox', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'ai-usage-style-shadowing-'));
+  try {
+    const sandbox = path.join(root, 'apps/web/.stryker-tmp/sandbox-x/src');
+    await mkdir(sandbox, { recursive: true });
+    await writeFile(
+      path.join(sandbox, 'Shadowing.svelte'),
+      '<script lang="ts" module>\n  const row = css({ display: \'flex\' });\n</script>\n\n{#each items as row}{row}{/each}\n',
+    );
+
+    expect(await collectStyleShadowing(root, root)).toEqual([]);
+  } finally {
+    await rm(root, { force: true, recursive: true });
+  }
 });
