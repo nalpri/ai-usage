@@ -54,6 +54,7 @@ import {
   UsageEngineFatalConsistencyError,
   type UsageEngineRuntimeDependencies,
   UsageEngineSoftSourceError,
+  UsageEngineStartupError,
 } from './runtime';
 import { type ScheduledSource, SourceRunError } from './source-adapters';
 import type { SourceControlService } from './source-control';
@@ -1772,6 +1773,57 @@ describe('live usage engine publication', () => {
     expect(failedRetentionEvents[0]?.error).toEqual({ tag: 'Error' });
     expect(JSON.stringify(failedRetentionEvents)).not.toContain(privateFailure);
     expect(JSON.stringify(failedRetentionEvents)).not.toContain(root);
+  });
+
+  test('names config validation as the startup phase a malformed config.json fails, without its path', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'plan131-engine-malformed-config-'));
+    roots.push(root);
+    const home = path.join(root, 'home');
+    const inboxDirectory = path.join(root, 'state', 'inbox');
+    const temporaryRoot = path.join(root, 'legacy-temp');
+    const configDirectory = path.join(home, '.config', 'ai-usage');
+    await Promise.all([
+      mkdir(inboxDirectory, { mode: 0o700, recursive: true }),
+      mkdir(temporaryRoot, { mode: 0o700, recursive: true }),
+      mkdir(configDirectory, { mode: 0o700, recursive: true }),
+    ]);
+    await writeFile(path.join(configDirectory, 'config.json'), '{"sourcePolicies": ', { mode: 0o600 });
+    const capture = makeCaptureWideEventSink();
+    const instanceId = '66666666-6666-4666-8666-666666666666';
+    const runtime = createLiveUsageEngineRuntime({
+      sourceOptions: isolatedSourceOptions,
+      acquireWriterLease: async () => ({ release: async () => undefined }),
+      codexLiveAvailable: () => false,
+      configCwd: root,
+      dbPath: path.join(root, 'state', 'usage.sqlite'),
+      inboxDirectory,
+      instanceId,
+      now: () => now,
+      operatorCwd: root,
+      storage: createLocalHistoryStorage(home),
+      temporaryRoot,
+      wideEventSinkLayer: Layer.merge(
+        Layer.succeed(WideEventSink, capture),
+        Layer.succeed(
+          WideEventResourceService,
+          makeAiUsageWideEventResource({ instanceId, nodeEnvironment: 'test', surface: 'engine' }),
+        ),
+      ),
+    });
+
+    const failure = await runtime.start().catch((error: unknown) => error);
+    await runtime.dispose().catch(() => undefined);
+
+    // Startup cleanup can fail too (shutdown reads the machine that config validation never set);
+    // the lifecycle then rejects with an AggregateError whose first error is the startup failure.
+    const startupFailure = failure instanceof AggregateError ? failure.errors[0] : failure;
+    expect(startupFailure).toBeInstanceOf(UsageEngineStartupError);
+    expect(startupFailure).toMatchObject({ phase: 'config-validation' });
+    expect((startupFailure as UsageEngineStartupError).cause).toBeInstanceOf(SyntaxError);
+    expect((startupFailure as Error).message).not.toContain(root);
+    const events = capture.events();
+    expect(events.find((event) => event.boundary === 'migration')).toMatchObject({ outcome: 'success' });
+    expect(JSON.stringify(events)).not.toContain(root);
   });
 
   test('starts lock-first against isolated paths and reports the initial durable revision ready', async () => {

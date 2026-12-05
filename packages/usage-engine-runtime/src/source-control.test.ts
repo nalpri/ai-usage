@@ -16,7 +16,7 @@ import {
   updateSourcePolicyOverrides,
 } from '@ai-usage/report-core/source-control';
 import { UsageStoreError } from '@ai-usage/usage-store/writer';
-import { Clock, Context, Deferred, Duration, Effect, Fiber, Layer, Ref, Scheduler } from 'effect';
+import { Cause, Clock, Context, Deferred, Duration, Effect, Fiber, Layer, Option, Ref, Scheduler } from 'effect';
 import { TestClock } from 'effect/testing';
 import type { ScheduledSource } from './source-adapters';
 import { SourceRunError } from './source-adapters';
@@ -24,6 +24,7 @@ import {
   createSourceControl,
   type ReportPublicationPort,
   type SourceControlService,
+  SourceControlStartupError,
   type SourcePolicyStore,
 } from './source-control';
 import { createUsageEngineWriterGate } from './writer-gate';
@@ -1823,6 +1824,38 @@ describe('source control plane', () => {
       expect(event.services).toHaveLength(1);
       expect(event.services[0]?.name).toBe('source.execute');
     }
+  });
+
+  test('fails startup with a typed policy-load error instead of dying, for a failure or a defect', async () => {
+    const startWithPolicyLoad = (load: SourcePolicyStore['load']) =>
+      Effect.runPromise(
+        Effect.scoped(
+          createSourceControl({
+            policyStore: { load, setEnabled: () => Effect.void },
+            publication: { publish: Effect.succeed({ changed: false }) },
+            sources: new Map(),
+          }).pipe(
+            Effect.as('started' as const),
+            Effect.catchCause((cause) => Effect.succeed(cause)),
+          ),
+        ).pipe(Effect.provide(testEnvLayer)),
+      );
+
+    const failed = await startWithPolicyLoad(Effect.fail(new Error('/home/operator/.config/ai-usage/config.json')));
+    expect(failed).not.toBe('started');
+    const failedError = Cause.squash(failed as Cause.Cause<unknown>);
+    expect(failedError).toBeInstanceOf(SourceControlStartupError);
+    expect(failedError).toMatchObject({ _tag: 'SourceControlStartupError', reason: 'policy-unreadable' });
+    expect(Option.isSome(Cause.findErrorOption(failed as Cause.Cause<unknown>))).toBe(true);
+
+    const defect = await startWithPolicyLoad(Effect.die(new SyntaxError('Unexpected token')));
+    const defectError = Cause.squash(defect as Cause.Cause<unknown>);
+    expect(defectError).toMatchObject({ _tag: 'SourceControlStartupError', reason: 'policy-unreadable' });
+    expect((defectError as SourceControlStartupError).cause).toBeInstanceOf(SyntaxError);
+    expect(Option.isSome(Cause.findErrorOption(defect as Cause.Cause<unknown>))).toBe(true);
+
+    const interrupted = await startWithPolicyLoad(Effect.interrupt);
+    expect(Cause.hasInterruptsOnly(interrupted as Cause.Cause<unknown>)).toBe(true);
   });
 
   test('interrupts running sources when its scope closes', async () => {

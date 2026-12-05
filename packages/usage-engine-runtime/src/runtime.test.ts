@@ -22,6 +22,7 @@ import {
   type UsageEngineRuntimeDependencies,
   UsageEngineSoftSourceError,
   type UsageEngineSourceControlPort,
+  UsageEngineStartupError,
 } from './runtime';
 
 const INSTANCE_ID = '11111111-1111-4111-8111-111111111111' as UsageEngineInstanceId;
@@ -1326,7 +1327,10 @@ describe('usage engine runtime', () => {
     };
     const runtime = createUsageEngineRuntime(dependencies);
 
-    await expect(runtime.start()).rejects.toThrow('invalid config');
+    const failure = await runtime.start().catch((error: unknown) => error);
+    expect(failure).toMatchObject({ name: 'UsageEngineStartupError', phase: 'config-validation' });
+    expect(failure).toHaveProperty('cause.message', 'invalid config');
+    expect((failure as Error).message).not.toContain('invalid config');
 
     expect(trace).toEqual(['lock', 'migrate', 'config', 'quiesce', 'unlock']);
     expect(sourceControl.calls).toEqual([]);
@@ -1340,10 +1344,37 @@ describe('usage engine runtime', () => {
     });
     const runtime = createUsageEngineRuntime(createDependencies({ sourceControl, trace }));
 
-    await expect(runtime.start()).rejects.toThrow('another instance identity');
+    const failure = await runtime.start().catch((error: unknown) => error);
+    expect(failure).toMatchObject({ name: 'UsageEngineStartupError', phase: 'source-control-start' });
+    expect(failure).toHaveProperty(
+      'cause.message',
+      'Usage engine source-control startup returned another instance identity.',
+    );
 
     expect(sourceControl.calls).toEqual(['source-start', 'source-admission-closed', 'source-dispose']);
     expect(trace).toEqual(['lock', 'migrate', 'config', 'recover', 'initial-publication', 'quiesce', 'unlock']);
+  });
+
+  test('names the startup phase whose dependency failed', async () => {
+    const phaseOf = async (overrides: Partial<UsageEngineRuntimeDependencies>): Promise<unknown> => {
+      const runtime = createUsageEngineRuntime({ ...createDependencies(), ...overrides });
+      const failure = await runtime.start().catch((error: unknown) => error);
+      return failure instanceof UsageEngineStartupError ? failure.phase : failure;
+    };
+    const rejecting = () => Promise.reject(new Error('/home/operator/private failure'));
+
+    expect(await phaseOf({ acquireWriterLease: rejecting })).toBe('writer-lease');
+    expect(await phaseOf({ initializeStore: rejecting })).toBe('store-initialization');
+    expect(await phaseOf({ validateConfig: rejecting })).toBe('config-validation');
+    expect(await phaseOf({ recover: rejecting })).toBe('recovery');
+    expect(await phaseOf({ publishInitialRevision: rejecting })).toBe('initial-publication');
+    expect(await phaseOf({ sourceControl: { ...createTestSourceControl(), start: () => rejecting() } })).toBe(
+      'source-control-start',
+    );
+    const failure = await createUsageEngineRuntime({ ...createDependencies(), recover: rejecting })
+      .start()
+      .catch((error: unknown) => error);
+    expect((failure as Error).message).toBe('Usage engine startup failed during recovery.');
   });
 
   test('retains the writer lease when source shutdown cannot be proven', async () => {

@@ -34,9 +34,11 @@ export const engineFailureCauseRules: FailureCauseRules = new Map([
   ['OpenCodeQuotaCollectionError', { reasonField: 'reason' }],
   ['ProviderQuotaRefreshAborted', {}],
   ['SourceControlCommandError', { reasonField: 'reason' }],
+  ['SourceControlStartupError', { reasonField: 'reason' }],
   ['ServedRevisionQueryError', { reasonField: 'reason' }],
   ['UsageEngineCommandError', { reasonField: 'code' }],
   ['UsageEngineSoftSourceError', { reasonField: 'reason' }],
+  ['UsageEngineStartupError', { reasonField: 'phase' }],
   ['UsageEngineFatalConsistencyError', {}],
   ['SQLiteError', { reasonField: 'code' }],
   ...BUILTIN_ERROR_NAMES.map((name) => [name, {}] as const),
@@ -67,6 +69,25 @@ export const originMachineTrace = (id: string): UsageEngineMergeOriginTrace =>
   MACHINE_ID_UUID_PATTERN.test(id)
     ? { originMachineId: id }
     : { originMachineIdHash: createHash('sha256').update(id).digest('hex').slice(0, 16) };
+
+export type UsageEngineStartupPhase =
+  | 'config-validation'
+  | 'initial-publication'
+  | 'recovery'
+  | 'source-control-start'
+  | 'store-initialization'
+  | 'writer-lease';
+
+/** Names the startup phase that failed; the original failure is its `cause`, never its message. */
+export class UsageEngineStartupError extends Error {
+  override readonly name = 'UsageEngineStartupError';
+  readonly phase: UsageEngineStartupPhase;
+
+  constructor(phase: UsageEngineStartupPhase, options: { readonly cause: unknown }) {
+    super(`Usage engine startup failed during ${phase}.`, { cause: options.cause });
+    this.phase = phase;
+  }
+}
 
 export class UsageEngineFatalConsistencyError extends AggregateError {
   override readonly name = 'UsageEngineFatalConsistencyError';

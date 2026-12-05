@@ -5,7 +5,10 @@ import { makeEngineWideEventSinkLayer, resolveWideEventLogDirectory } from '@ai-
 import { createLocalHistoryStorage } from '@ai-usage/local-machine/local-history';
 import { parseUsageEngineInstanceId, type UsageEngineInstanceId } from '@ai-usage/usage-engine-control';
 import { createUsageEngineBearerToken } from '@ai-usage/usage-engine-control/node';
+import { UsageEngineStartupError, type UsageEngineStartupPhase } from '@ai-usage/usage-engine-runtime';
 import { createLiveUsageEngineRuntime } from '@ai-usage/usage-engine-runtime/live';
+import { SourceControlStartupError } from '@ai-usage/usage-engine-runtime/source-control';
+import { usageStoreErrorReasonFrom } from '@ai-usage/usage-store/reader';
 import { startUsageEngineControlServer, type UsageEngineInternalFailureBoundary } from './control-server';
 import { acquireUsageEngineLock, UsageEngineWriterLockContendedError } from './engine-lock';
 import {
@@ -126,17 +129,81 @@ export const runUsageEngineMain = async (
 
 export type UsageEngineStartupFailureKind = 'startup-failure' | 'writer-lock-contended';
 
+export interface UsageEngineStartupDiagnostic {
+  readonly kind: UsageEngineStartupFailureKind;
+  readonly phase?: UsageEngineStartupPhase;
+  readonly reason?: string;
+}
+
+const MAX_STARTUP_CAUSE_DEPTH = 4;
+
+// Own data property only: the diagnostic path must not run an accessor or throw.
+const ownCauseOf = (error: object): unknown => {
+  try {
+    const descriptor = Object.getOwnPropertyDescriptor(error, 'cause');
+    return descriptor !== undefined && 'value' in descriptor ? descriptor.value : undefined;
+  } catch {
+    // A hostile value ends the walk; the diagnostic stays the closed default.
+  }
+};
+
+// The first error of each wanted class, walking own `cause` and `AggregateError.errors` (a startup
+// failure whose cleanup also failed) at most MAX_STARTUP_CAUSE_DEPTH levels, never twice.
+const findStartupCause = <Wanted>(
+  error: unknown,
+  isWanted: (value: unknown) => value is Wanted,
+): Wanted | undefined => {
+  const visited = new Set<unknown>();
+  let level: unknown[] = [error];
+  for (let depth = 0; depth <= MAX_STARTUP_CAUSE_DEPTH && level.length > 0; depth++) {
+    const next: unknown[] = [];
+    for (const value of level) {
+      if (visited.has(value) || typeof value !== 'object' || value === null) {
+        continue;
+      }
+      visited.add(value);
+      if (isWanted(value)) {
+        return value;
+      }
+      next.push(ownCauseOf(value), ...(value instanceof AggregateError ? value.errors : []));
+    }
+    level = next;
+  }
+};
+
+const isStartupError = (value: unknown): value is UsageEngineStartupError => value instanceof UsageEngineStartupError;
+const isWriterLockContended = (value: unknown): value is UsageEngineWriterLockContendedError =>
+  value instanceof UsageEngineWriterLockContendedError;
+
 // Startup diagnostics are a closed public vocabulary. Never derive them from an error tag, class
 // name, or message: those values are not stable and may carry private local details.
 export const usageEngineStartupFailureKind = (error: unknown): UsageEngineStartupFailureKind =>
-  error instanceof UsageEngineWriterLockContendedError ? 'writer-lock-contended' : 'startup-failure';
+  findStartupCause(error, isWriterLockContended) === undefined ? 'startup-failure' : 'writer-lock-contended';
+
+/**
+ * The phase comes from the closed `UsageEngineStartupPhase` union; the reason only from the usage
+ * store's closed reason list or the source-control startup error's own closed reason.
+ */
+export const usageEngineStartupDiagnostic = (error: unknown): UsageEngineStartupDiagnostic => {
+  const kind = usageEngineStartupFailureKind(error);
+  const startupError = findStartupCause(error, isStartupError);
+  if (startupError === undefined) {
+    return { kind };
+  }
+  const cause = startupError.cause;
+  const reason = cause instanceof SourceControlStartupError ? cause.reason : usageStoreErrorReasonFrom(cause);
+  return { kind, phase: startupError.phase, ...(reason === undefined ? {} : { reason }) };
+};
+
+const startupDiagnosticLine = ({ kind, phase, reason }: UsageEngineStartupDiagnostic): string =>
+  `usage-engine startupFailureKind=${kind}${phase === undefined ? '' : ` startupPhase=${phase}`}${reason === undefined ? '' : ` startupReason=${reason}`}`;
 
 if (import.meta.main) {
   try {
     process.exitCode = await runUsageEngineMain();
   } catch (error) {
     process.stderr.write(`${usageEngineFailureDiagnostic}\n`);
-    process.stderr.write(`usage-engine startupFailureKind=${usageEngineStartupFailureKind(error)}\n`);
+    process.stderr.write(`${startupDiagnosticLine(usageEngineStartupDiagnostic(error))}\n`);
     process.exitCode = 1;
   }
 }

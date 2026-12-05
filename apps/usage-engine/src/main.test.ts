@@ -1,9 +1,13 @@
 import { expect, test } from 'bun:test';
+import { UsageEngineStartupError } from '@ai-usage/usage-engine-runtime';
+import { SourceControlStartupError } from '@ai-usage/usage-engine-runtime/source-control';
+import { UsageStoreError } from '@ai-usage/usage-store/reader';
 import { UsageEngineWriterLockContendedError } from './engine-lock';
 import {
   defineUsageEngineComposition,
   usageEngineFailureDiagnostic,
   usageEngineForcedShutdownDiagnostic,
+  usageEngineStartupDiagnostic,
   usageEngineStartupFailureKind,
 } from './main';
 
@@ -26,4 +30,62 @@ test('classifies startup failures through a closed path-free vocabulary', () => 
     'writer-lock-contended',
   );
   expect(usageEngineStartupFailureKind(new Error(privateDiagnostic))).toBe('startup-failure');
+});
+
+test('names the startup phase and only a closed-vocabulary reason, through cleanup aggregation', () => {
+  const privatePath = '/home/operator/.config/ai-usage/usage.sqlite';
+  const schemaTooNew = new UsageEngineStartupError('store-initialization', {
+    cause: new UsageStoreError({
+      cause: new Error('schema 99'),
+      message: `initializeUsageStore ${privatePath}: schema 99`,
+      operation: 'initializeUsageStore',
+      reason: 'schema-too-new',
+    }),
+  });
+  const expected = { kind: 'startup-failure', phase: 'store-initialization', reason: 'schema-too-new' } as const;
+
+  expect(usageEngineStartupDiagnostic(schemaTooNew)).toEqual(expected);
+  expect(
+    usageEngineStartupDiagnostic(new AggregateError([schemaTooNew, new Error(`cleanup ${privatePath}`)], 'x')),
+  ).toEqual(expected);
+  expect(
+    usageEngineStartupDiagnostic(
+      new UsageEngineStartupError('writer-lease', {
+        cause: new UsageEngineWriterLockContendedError(`${privatePath} is owned by live PID 4242`),
+      }),
+    ),
+  ).toEqual({ kind: 'writer-lock-contended', phase: 'writer-lease' });
+  expect(
+    usageEngineStartupDiagnostic(
+      new UsageEngineStartupError('source-control-start', {
+        cause: new SourceControlStartupError({ cause: new SyntaxError(privatePath), reason: 'policy-unreadable' }),
+      }),
+    ),
+  ).toEqual({ kind: 'startup-failure', phase: 'source-control-start', reason: 'policy-unreadable' });
+  const plain = usageEngineStartupDiagnostic(
+    new UsageEngineStartupError('config-validation', { cause: new Error(privatePath) }),
+  );
+  expect(plain).toEqual({ kind: 'startup-failure', phase: 'config-validation' });
+  expect(usageEngineStartupDiagnostic(new Error(privatePath))).toEqual({ kind: 'startup-failure' });
+  expect(usageEngineStartupFailureKind(new AggregateError([schemaTooNew], 'x'))).toBe('startup-failure');
+
+  for (const diagnostic of [
+    usageEngineStartupDiagnostic(schemaTooNew),
+    plain,
+    usageEngineStartupDiagnostic(new Error(privatePath)),
+  ]) {
+    expect(JSON.stringify(diagnostic)).not.toContain('/');
+  }
+});
+
+test('stops at a bounded, cycle-safe cause depth', () => {
+  const cyclic = new Error('cyclic');
+  Object.defineProperty(cyclic, 'cause', { value: cyclic });
+  expect(usageEngineStartupDiagnostic(cyclic)).toEqual({ kind: 'startup-failure' });
+
+  let nested: unknown = new UsageEngineStartupError('recovery', { cause: new Error('deep') });
+  for (let depth = 0; depth < 5; depth++) {
+    nested = new Error('wrapper', { cause: nested });
+  }
+  expect(usageEngineStartupDiagnostic(nested)).toEqual({ kind: 'startup-failure' });
 });

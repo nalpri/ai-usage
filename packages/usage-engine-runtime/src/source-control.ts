@@ -21,6 +21,7 @@ import {
   sourceControlBounds,
 } from '@ai-usage/report-core/source-control';
 import {
+  Cause,
   Clock,
   Context,
   Data,
@@ -124,6 +125,15 @@ export class SourceControlCommandError extends Data.TaggedError('SourceControlCo
   readonly sourceId?: CollectionSourceId;
 }> {}
 
+/**
+ * The source policy could not be read at startup: a typed failure, or a defect such as a malformed
+ * config file whose parse throws. Interruption stays interruption.
+ */
+export class SourceControlStartupError extends Data.TaggedError('SourceControlStartupError')<{
+  readonly cause: unknown;
+  readonly reason: 'policy-unreadable';
+}> {}
+
 export interface SourceControlService {
   readonly changes: Stream.Stream<SourceControlView>;
   readonly detectAll: Effect.Effect<void>;
@@ -200,9 +210,15 @@ const validateSourceControlOptions = (options: SourceControlOptions): Effect.Eff
 const createSourceControlRuntime = (
   options: SourceControlOptions,
   sourceTimeout: Duration.Duration,
-): Effect.Effect<SourceControlRuntime, never, import('effect').Scope.Scope> =>
+): Effect.Effect<SourceControlRuntime, SourceControlStartupError, import('effect').Scope.Scope> =>
   Effect.gen(function* () {
-    const policies = yield* options.policyStore.load.pipe(Effect.orDie);
+    const policies = yield* options.policyStore.load.pipe(
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.interrupt
+          : Effect.fail(new SourceControlStartupError({ cause: Cause.squash(cause), reason: 'policy-unreadable' })),
+      ),
+    );
     const beforeInitialCollection = yield* Effect.cached(options.beforeInitialCollection ?? Effect.void);
     const now = yield* Clock.currentTimeMillis;
     const sourceIds = [...options.sources.keys()];
@@ -811,7 +827,7 @@ export const createSourceControl = (
   options: SourceControlOptions,
 ): Effect.Effect<
   SourceControlService,
-  never,
+  SourceControlStartupError,
   import('effect').Scope.Scope | WideEventResourceService | WideEventSink
 > =>
   Effect.gen(function* () {
@@ -851,5 +867,5 @@ export const createSourceControl = (
 
 export const sourceControlLayer = (
   options: SourceControlOptions,
-): Layer.Layer<SourceControl, never, WideEventResourceService | WideEventSink> =>
+): Layer.Layer<SourceControl, SourceControlStartupError, WideEventResourceService | WideEventSink> =>
   Layer.effect(SourceControl, createSourceControl(options));

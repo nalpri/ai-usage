@@ -30,8 +30,12 @@ const WAIT_TIMEOUT_MS = 15_000;
 const DEAD_PID = 2_147_483_647;
 const STALE_INSTANCE_ID = '11111111-1111-4111-8111-111111111111';
 const usageEngineFailureDiagnostic = 'Usage engine failed to start or complete its command.';
-const startupFailureKindLine = (kind: 'startup-failure' | 'writer-lock-contended'): string =>
-  `usage-engine startupFailureKind=${kind}`;
+const startupFailureKindLine = (
+  kind: 'startup-failure' | 'writer-lock-contended',
+  phase?: string,
+  reason?: string,
+): string =>
+  `usage-engine startupFailureKind=${kind}${phase === undefined ? '' : ` startupPhase=${phase}`}${reason === undefined ? '' : ` startupReason=${reason}`}`;
 
 interface EngineFixture {
   readonly databasePath: string;
@@ -287,8 +291,12 @@ const startupRefusal = (
   privatePathLeaked: privateRoots.some((root) => result.stderr.includes(root)),
 });
 
-const expectedRefusal = (kind: 'startup-failure' | 'writer-lock-contended'): StartupRefusal => ({
-  diagnostics: [usageEngineFailureDiagnostic, startupFailureKindLine(kind)],
+const expectedRefusal = (
+  kind: 'startup-failure' | 'writer-lock-contended',
+  phase?: string,
+  reason?: string,
+): StartupRefusal => ({
+  diagnostics: [usageEngineFailureDiagnostic, startupFailureKindLine(kind, phase, reason)],
   exitCode: 1,
   privatePathLeaked: false,
 });
@@ -623,7 +631,9 @@ describe('usage engine real process store lifecycle', () => {
       const usagePagesBefore = await sha256AfterHeader(fixture.databasePath);
 
       const refused = await finishChild(spawnEngine(fixture, ['serve', '--port', '0']));
-      expect(startupRefusal(refused, [fixture.root])).toEqual(expectedRefusal('startup-failure'));
+      expect(startupRefusal(refused, [fixture.root])).toEqual(
+        expectedRefusal('startup-failure', 'store-initialization', 'schema-too-new'),
+      );
 
       // The refused migration also refuses the shutdown quiesce, so the lifecycle keeps the usage
       // lease on disk for stale-owner recovery instead of releasing it; nothing else is left behind.
@@ -669,7 +679,7 @@ describe('usage engine real process store lifecycle', () => {
       // The shared state directory already carries the primary's rendezvous, which the contender's
       // usage lease refuses to adopt.
       expect(startupRefusal(refused, [primaryFixture.root, contenderFixture.root])).toEqual(
-        expectedRefusal('startup-failure'),
+        expectedRefusal('startup-failure', 'writer-lease'),
       );
 
       // No second usage store was created, and the primary keeps serving.
@@ -694,7 +704,7 @@ describe('usage engine real process store lifecycle', () => {
 
       const refused = await finishChild(spawnEngine(contenderFixture, ['serve', '--port', '0']));
       expect(startupRefusal(refused, [primaryFixture.root, contenderFixture.root])).toEqual(
-        expectedRefusal('writer-lock-contended'),
+        expectedRefusal('writer-lock-contended', 'writer-lease'),
       );
       expect(refused.stderr).not.toContain(String(primary.child.pid));
 

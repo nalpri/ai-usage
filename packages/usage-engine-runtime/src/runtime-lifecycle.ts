@@ -1,5 +1,6 @@
 import type { SourceControlView } from '@ai-usage/report-core/source-control';
 import type { UsageEngineStatus } from '@ai-usage/usage-engine-control';
+import { UsageEngineStartupError, type UsageEngineStartupPhase } from './runtime-errors';
 
 interface WriterLease {
   readonly release: () => Promise<void>;
@@ -32,6 +33,15 @@ export interface RuntimeLifecycle {
   readonly signal: AbortSignal;
   readonly start: () => Promise<void>;
 }
+
+/** Runs one startup phase: its dependency call and the callback consuming its result. */
+const inStartupPhase = async <Value>(phase: UsageEngineStartupPhase, run: () => Promise<Value>): Promise<Value> => {
+  try {
+    return await run();
+  } catch (cause) {
+    throw new UsageEngineStartupError(phase, { cause });
+  }
+};
 
 export const createRuntimeLifecycle = (dependencies: RuntimeLifecycleDependencies): RuntimeLifecycle => {
   let writerLease: WriterLease | undefined;
@@ -142,21 +152,28 @@ export const createRuntimeLifecycle = (dependencies: RuntimeLifecycleDependencie
     }
     startPromise = (async () => {
       try {
-        writerLease = await dependencies.acquireWriterLease();
+        writerLease = await inStartupPhase('writer-lease', async () => await dependencies.acquireWriterLease());
         assertStartupActive();
         storeInitializationAttempted = true;
-        dependencies.onStoreInitialized(await dependencies.initializeStore());
+        await inStartupPhase('store-initialization', async () =>
+          dependencies.onStoreInitialized(await dependencies.initializeStore()),
+        );
         assertStartupActive();
-        await dependencies.validateConfig();
+        await inStartupPhase('config-validation', async () => await dependencies.validateConfig());
         assertStartupActive();
-        await dependencies.recover();
+        await inStartupPhase('recovery', async () => await dependencies.recover());
         assertStartupActive();
-        dependencies.onInitialPublication(await dependencies.publishInitialRevision());
+        await inStartupPhase('initial-publication', async () =>
+          dependencies.onInitialPublication(await dependencies.publishInitialRevision()),
+        );
         assertStartupActive();
         sourceStartAttempted = true;
-        const startedSourceControl = await dependencies.startSourceControl();
+        const startedSourceControl = await inStartupPhase(
+          'source-control-start',
+          async () => await dependencies.startSourceControl(),
+        );
         assertStartupActive();
-        dependencies.onSourceStarted(startedSourceControl);
+        await inStartupPhase('source-control-start', async () => dependencies.onSourceStarted(startedSourceControl));
         dependencies.onReady();
         sourceChangesTask = dependencies.watchSourceChanges(abortController.signal);
       } catch (error) {

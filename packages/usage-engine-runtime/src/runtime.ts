@@ -47,6 +47,8 @@ export {
   UsageEngineFatalConsistencyError,
   UsageEngineSoftSourceError,
   type UsageEngineSoftSourceErrorReason,
+  UsageEngineStartupError,
+  type UsageEngineStartupPhase,
 } from './runtime-errors';
 
 export interface UsageEngineRuntime {
