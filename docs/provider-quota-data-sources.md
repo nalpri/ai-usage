@@ -133,6 +133,17 @@ It returns `SDKControlGetUsageResponse` (`package/sdk.d.ts`, verified against `0
 - `session` — cost and token totals for the current session, which is not quota data;
 - `behaviors` — a local-transcript scan for usage attribution, explicitly approximate and not quota data.
 
+> **Addition (2026-11-30, SDK `0.3.308`).** A signed-out CLI answers exactly like an API-key session:
+> `subscription_type: null`, `rate_limits_available: false`, `rate_limits: null`. The usage payload
+> alone cannot tell them apart. The handshake's `initializationResult().account` can: signed out is
+> `{ tokenSource: "none", apiProvider: "firstParty" }` with no `apiKeySource` and no
+> `subscriptionType`; an API-key session adds `apiKeySource` (for example `"ANTHROPIC_API_KEY"`);
+> third-party providers set another `apiProvider` and omit the other fields. The adapter records a
+> window-less reading as `auth-required` only on that positive evidence, and as `unsupported` otherwise.
+> Known limit: the quota session opens with `settingSources: []`, so a credential configured only in a
+> Claude settings file (`env.ANTHROPIC_API_KEY`, `apiKeyHelper`, a Bedrock or Vertex switch) is
+> invisible to it and reads as signed out.
+
 The method sits alongside `supportedModels()`, `mcpServerStatus()`, and `getContextUsage()` on the
 same control interface. A probe against a live session confirmed it **answers without a model turn**:
 opening a query with a streaming prompt that never yields returns quota data in well under a second
