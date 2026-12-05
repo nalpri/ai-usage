@@ -37,12 +37,13 @@
   import Punchcard from './punchcard.svelte';
   import Records from './records.svelte';
   import SessionShape from './session-shape.svelte';
+  import type { TimelineWindowPreview } from './timeline-window';
   import TokenAnatomy from './token-anatomy.svelte';
 
   interface Props {
     activity?: ComponentProps<typeof ActivityExplorer>;
     /** Headline value of the window being dragged, or null when the brush is settled. */
-    draggedWindowApiValue?: number | null;
+    draggedWindowPreview?: TimelineWindowPreview | null;
     modelsHref: string;
     onClearFilters?: () => void;
     onOpenModels: () => void;
@@ -62,7 +63,7 @@
 
   let {
     activity,
-    draggedWindowApiValue = null,
+    draggedWindowPreview = null,
     modelsHref,
     onClearFilters = () => undefined,
     onOpenModels,
@@ -95,7 +96,7 @@
 <div class={overviewGrid} data-report-overview data-report-revision={result.revision}>
   <ExecutiveOverview
     {...activity === undefined ? {} : { activity }}
-    {draggedWindowApiValue}
+    {draggedWindowPreview}
     model={executiveModel}
     {modelsHref}
     {onClearFilters}

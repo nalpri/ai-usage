@@ -182,7 +182,7 @@
       return;
     }
     previewRetiredForRangeKey = committedRangeKey;
-    draggedWindowApiValue = null;
+    draggedWindowPreview = null;
   });
   onDestroy(() => {
     responseGeneration += 1;
@@ -260,7 +260,7 @@
   // Headline value of the window under the pointer, so the hero keeps tracking the brush now that a
   // gesture only commits on release. This payload recomputes in memory, so the committed range
   // itself is the signal to retire the preview.
-  let draggedWindowApiValue = $state<number | null>(null);
+  let draggedWindowPreview = $state<{ apiValue: number; lowerBound: boolean } | null>(null);
   let detailRows = $state<readonly SessionPresentationRow[]>([]);
   let sessionDrawerClosing = false;
   let quotaHistoryOpen = $state(false);
@@ -625,7 +625,7 @@
             timelineValue = options.value;
           },
           onRangeChange: navigation.setDateRange,
-          onWindowPreview: (apiValue) => (draggedWindowApiValue = apiValue),
+          onWindowPreview: (preview) => (draggedWindowPreview = preview),
           presentCampaignSeries,
           presentMachineSeries,
           range: renderedSearch.range,
@@ -633,7 +633,7 @@
           timeline: overview.timeline,
           value: timelineValue,
         },
-        draggedWindowApiValue,
+        draggedWindowPreview,
         modelsHref,
         onClearFilters: navigation.clearAllFilters,
         onOpenModels: () => navigation.setBreakdownTab('models'),

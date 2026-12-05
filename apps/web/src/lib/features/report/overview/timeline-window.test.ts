@@ -1,17 +1,25 @@
 import { describe, expect, test } from 'bun:test';
-import type { FocusedTimelineBucket, FocusedTimelineData } from '@ai-usage/report-core/focused-report-query';
+import type {
+  FocusedTimelineBucket,
+  FocusedTimelineData,
+  FocusedTimelineRangeTotals,
+} from '@ai-usage/report-core/focused-report-query';
 import {
   classifiedBucketPriceMeasurement,
   classifiedBucketValue,
+  legendWindowSummary,
+  lowerBoundWindowLabel,
+  selectedWindowSummary,
+  type TimelineSelection,
   timelineBucketCenterPercent,
   timelineBucketLayout,
   timelinePlotLeft,
   timelineRangeForSelection,
+  timelineSelectionFor,
   visibleTimelineBars,
   visibleTimelineBounds,
   visibleTimelineMaximum,
   visibleTimelineMonthTicks,
-  visibleTimelineSummary,
 } from './timeline-window';
 
 const measurement = (knownCost: number) => ({
@@ -37,7 +45,11 @@ const bucket = (date: string, overrides: Partial<FocusedTimelineBucket> = {}): F
   ...overrides,
 });
 
-const timeline = (buckets: FocusedTimelineBucket[], seriesKeys: string[] = []): FocusedTimelineData => ({
+const timeline = (
+  buckets: FocusedTimelineBucket[],
+  seriesKeys: string[] = [],
+  overrides: Partial<FocusedTimelineData> = {},
+): FocusedTimelineData => ({
   buckets,
   dimension: 'harness',
   first: buckets[0]?.date ?? '2026-01-01',
@@ -50,6 +62,7 @@ const timeline = (buckets: FocusedTimelineBucket[], seriesKeys: string[] = []): 
   maxBucketTokens: 0,
   maxBucketTotal: 0,
   priceMeasurement: measurement(0),
+  rangeTotals: null,
   series: seriesKeys.map((key) => ({
     key,
     label: key,
@@ -59,6 +72,15 @@ const timeline = (buckets: FocusedTimelineBucket[], seriesKeys: string[] = []): 
     total: 0,
   })),
   unclassified: null,
+  ...overrides,
+});
+
+/** A day-granularity selection: its days do not decide anything there. */
+const daySelection = (from: number, to: number): TimelineSelection => ({
+  activity: null,
+  buckets: { from, to },
+  firstDay: '2026-01-01',
+  lastDay: '2026-01-02',
 });
 
 const dailyBuckets = (count: number, startDay: number): FocusedTimelineBucket[] =>
@@ -178,8 +200,9 @@ describe('visible bar projection', () => {
     ]);
     expect(classifiedBucketValue(visible, 'tokens')).toBe(500);
     expect(visibleTimelineMaximum(data, { from: 1, to: 1 }, 'tokens')).toBe(500);
-    expect(visibleTimelineSummary(data, { from: 1, to: 1 }, 'tokens')).toEqual({
+    expect(selectedWindowSummary(data, daySelection(1, 1), 'tokens', 'committed')).toEqual({
       gap: 800,
+      lowerBound: false,
       priceMeasurement: measurement(13),
       total: 1300,
       totalsByKey: new Map([
@@ -223,8 +246,9 @@ describe('window summary', () => {
   test('totals only the buckets inside the window', () => {
     const data = timeline([early, late], ['alpha', 'beta']);
 
-    expect(visibleTimelineSummary(data, { from: 1, to: 1 }, 'cost')).toEqual({
+    expect(selectedWindowSummary(data, daySelection(1, 1), 'cost', 'dragging')).toEqual({
       gap: 8,
+      lowerBound: false,
       priceMeasurement: measurement(13),
       total: 13,
       totalsByKey: new Map([
@@ -237,15 +261,18 @@ describe('window summary', () => {
   test('reports zero for a series that carries nothing inside the window', () => {
     const data = timeline([early, late], ['alpha', 'beta']);
 
-    expect(visibleTimelineSummary(data, { from: 0, to: 0 }, 'cost').totalsByKey.get('beta')).toBeUndefined();
-    expect(visibleTimelineSummary(data, { from: 0, to: 0 }, 'cost').gap).toBe(0);
+    expect(
+      selectedWindowSummary(data, daySelection(0, 0), 'cost', 'committed').totalsByKey.get('beta'),
+    ).toBeUndefined();
+    expect(selectedWindowSummary(data, daySelection(0, 0), 'cost', 'committed').gap).toBe(0);
   });
 
   test('switches to session counts without changing the window', () => {
     const data = timeline([early, late], ['alpha', 'beta']);
 
-    expect(visibleTimelineSummary(data, { from: 0, to: 1 }, 'sessions')).toEqual({
+    expect(selectedWindowSummary(data, daySelection(0, 1), 'sessions', 'committed')).toEqual({
       gap: 1,
+      lowerBound: false,
       priceMeasurement: measurement(103),
       total: 13,
       totalsByKey: new Map([
@@ -269,8 +296,175 @@ describe('window summary', () => {
     });
 
     expect(
-      visibleTimelineSummary(timeline([outside, priced, partial]), { from: 1, to: 2 }, 'cost').priceMeasurement,
+      selectedWindowSummary(timeline([outside, priced, partial]), daySelection(1, 2), 'cost', 'committed')
+        .priceMeasurement,
     ).toEqual(partialMeasurement(4, 500));
+  });
+});
+
+describe('selected window at week and month granularity', () => {
+  const localIso = (month: number, day: number): string => new Date(2026, month - 1, day).toISOString();
+  const entry = (sessions: number) => ({
+    cost: sessions * 10,
+    priceMeasurement: measurement(sessions * 10),
+    sessions,
+    tokens: sessions * 100,
+  });
+  const weekBucket = (day: number, sessions: number): FocusedTimelineBucket =>
+    bucket(localIso(1, day), {
+      byKey: { alpha: entry(sessions) },
+      priceMeasurement: measurement(sessions * 10),
+      sessions,
+      tokens: sessions * 100,
+      total: sessions * 10,
+    });
+  // Weeks starting Monday 5, 12 and 19 January 2026; activity runs from Tuesday 6 to Friday 23.
+  const weeks = [weekBucket(5, 7), weekBucket(12, 7), weekBucket(19, 5)];
+  const activity = { firstDay: '2026-01-06', lastDay: '2026-01-23' };
+  const rangeTotals = (firstDay: string, lastDay: string, sessions: number): FocusedTimelineRangeTotals => ({
+    byKey: { alpha: entry(sessions) },
+    firstDay,
+    lastDay,
+    priceMeasurement: measurement(sessions * 10),
+    sessions,
+    tokens: sessions * 100,
+    total: sessions * 10,
+    unclassified: null,
+  });
+  const weekTimeline = (totals: FocusedTimelineRangeTotals | null) =>
+    timeline(weeks, ['alpha'], { granularity: 'week', rangeTotals: totals });
+  const selection = (from: number, to: number, firstDay: string, lastDay: string): TimelineSelection => ({
+    activity,
+    buckets: { from, to },
+    firstDay,
+    lastDay,
+  });
+
+  test('uses the server totals of a committed selection that covers the same days', () => {
+    const data = weekTimeline(rangeTotals('2026-01-08', '2026-01-14', 7));
+
+    expect(selectedWindowSummary(data, selection(0, 1, '2026-01-08', '2026-01-14'), 'sessions', 'committed')).toEqual({
+      gap: 0,
+      lowerBound: false,
+      priceMeasurement: measurement(70),
+      total: 7,
+      totalsByKey: new Map([['alpha', 7]]),
+    });
+    expect(selectedWindowSummary(data, selection(0, 1, '2026-01-08', '2026-01-14'), 'cost', 'committed').total).toBe(
+      70,
+    );
+  });
+
+  test('matches server totals that end at the last activity day of an open range', () => {
+    const data = weekTimeline(rangeTotals('2026-01-08', '2026-01-23', 12));
+
+    expect(
+      selectedWindowSummary(data, selection(0, 2, '2026-01-08', '2026-01-31'), 'sessions', 'committed'),
+    ).toMatchObject({ lowerBound: false, total: 12 });
+  });
+
+  test('keeps only buckets wholly inside a drag and marks the figure a lower bound', () => {
+    const data = weekTimeline(rangeTotals('2026-01-08', '2026-01-25', 16));
+
+    expect(selectedWindowSummary(data, selection(0, 2, '2026-01-08', '2026-01-25'), 'sessions', 'dragging')).toEqual({
+      gap: 0,
+      lowerBound: true,
+      priceMeasurement: measurement(120),
+      total: 12,
+      totalsByKey: new Map([['alpha', 12]]),
+    });
+  });
+
+  test('falls back to whole buckets when the server totalled other days', () => {
+    const data = weekTimeline(rangeTotals('2026-01-01', '2026-01-14', 14));
+
+    expect(
+      selectedWindowSummary(data, selection(0, 1, '2026-01-08', '2026-01-14'), 'sessions', 'committed'),
+    ).toMatchObject({ lowerBound: true, total: 0 });
+  });
+
+  test('counts an edge bucket whose days outside the selection carry no activity', () => {
+    const data = weekTimeline(null);
+
+    expect(
+      selectedWindowSummary(data, selection(0, 2, '2026-01-06', '2026-01-23'), 'sessions', 'committed'),
+    ).toMatchObject({ lowerBound: false, total: 19 });
+  });
+
+  test('returns zero lower-bound totals for a selection inside one week', () => {
+    expect(
+      selectedWindowSummary(weekTimeline(null), selection(1, 1, '2026-01-13', '2026-01-15'), 'tokens', 'dragging'),
+    ).toEqual({
+      gap: 0,
+      lowerBound: true,
+      priceMeasurement: measurement(0),
+      total: 0,
+      totalsByKey: new Map(),
+    });
+  });
+
+  test('reads a month bucket as the whole calendar month', () => {
+    const months = timeline(
+      [
+        bucket(localIso(1, 1), { sessions: 3, total: 30 }),
+        bucket(localIso(2, 1), { sessions: 4, total: 40 }),
+        bucket(localIso(3, 1), { sessions: 5, total: 50 }),
+      ],
+      [],
+      { granularity: 'month' },
+    );
+    const february = (lastDay: string): TimelineSelection => ({
+      activity: { firstDay: '2026-01-01', lastDay: '2026-03-31' },
+      buckets: { from: 1, to: 1 },
+      firstDay: '2026-02-01',
+      lastDay,
+    });
+
+    expect(selectedWindowSummary(months, february('2026-02-28'), 'sessions', 'dragging')).toMatchObject({
+      lowerBound: false,
+      total: 4,
+    });
+    expect(selectedWindowSummary(months, february('2026-02-27'), 'sessions', 'dragging')).toMatchObject({
+      lowerBound: true,
+      total: 0,
+    });
+  });
+
+  test('keeps the last exact legend summary of the same timeline and metric while the figure is a lower bound', () => {
+    const data = weekTimeline(rangeTotals('2026-01-08', '2026-01-14', 7));
+    const exact = selectedWindowSummary(data, selection(0, 1, '2026-01-08', '2026-01-14'), 'sessions', 'committed');
+    const dragged = selectedWindowSummary(data, selection(0, 1, '2026-01-09', '2026-01-14'), 'sessions', 'dragging');
+    const retained = { metric: 'sessions' as const, summary: exact, timeline: data };
+
+    expect(dragged.lowerBound).toBe(true);
+    expect(legendWindowSummary({ metric: 'sessions', summary: dragged, timeline: data }, retained)).toBe(exact);
+    expect(legendWindowSummary({ metric: 'tokens', summary: dragged, timeline: data }, retained)).toBe(dragged);
+    expect(legendWindowSummary({ metric: 'sessions', summary: dragged, timeline: weekTimeline(null) }, retained)).toBe(
+      dragged,
+    );
+    expect(legendWindowSummary({ metric: 'sessions', summary: exact, timeline: data }, null)).toBe(exact);
+  });
+
+  test('labels a lower-bound window figure with ≥, or — when nothing is known', () => {
+    expect(lowerBoundWindowLabel('12 sessions', 12, true)).toBe('≥ 12 sessions');
+    expect(lowerBoundWindowLabel('0 sessions', 0, true)).toBe('—');
+    expect(lowerBoundWindowLabel('≥ $4.00', 4, true)).toBe('≥ $4.00');
+    expect(lowerBoundWindowLabel('12 sessions', 12, false)).toBe('12 sessions');
+  });
+
+  test('maps the brush onto its buckets, local days, and activity days', () => {
+    expect(
+      timelineSelectionFor(weeks, new Date(2026, 0, 6), [2, 8], {
+        first: new Date(2026, 0, 6, 9).toISOString(),
+        last: new Date(2026, 0, 23, 18).toISOString(),
+      }),
+    ).toEqual({
+      activity: { firstDay: '2026-01-06', lastDay: '2026-01-23' },
+      buckets: { from: 0, to: 1 },
+      firstDay: '2026-01-08',
+      lastDay: '2026-01-14',
+    });
+    expect(timelineSelectionFor(weeks, new Date(2026, 0, 6), [0, 0], null).activity).toBeNull();
   });
 });
 

@@ -442,6 +442,48 @@ describe('focused report SQLite queries', () => {
     }
   });
 
+  test('totals exactly the requested local days of a week timeline in pure/SQLite parity', async () => {
+    // Monday 6 July to Sunday 19 July 2026 at local noon; the range runs Wednesday 8 to Tuesday 14 July.
+    const fixtureRows = Array.from({ length: 14 }, (_, index) => {
+      const activeDate = new Date(2026, 6, 6 + index, 12).toISOString();
+      return { ...row(`week-${index}`, (index % 4) + 1, index + 1), activeDate, date: activeDate, endDate: activeDate };
+    });
+    const revisionDirectory = await mkdtemp(path.join(tmpdir(), 'ai-usage-focused-range-totals-'));
+    temporaryDirectories.add(revisionDirectory);
+    const dbPath = await publishFixture(revisionDirectory, fixtureRows, support);
+    const database = openServedFixture(dbPath, 'revision-a');
+    try {
+      for (const dimension of ['harness', 'project'] as const) {
+        const request: FocusedOverviewRequest = {
+          includeAdvanced: false,
+          query: {
+            ...overviewRequest.query,
+            range: {
+              from: new Date(2026, 6, 8).toISOString(),
+              to: new Date(2026, 6, 14, 23, 59, 59, 999).toISOString(),
+            },
+          },
+          timeline: { dimension, granularity: 'week' },
+        };
+        const actual = executeFocusedReportQuery(database, 'overview', request);
+        expect(actual).toEqual(projectFocusedOverview(fixtureRows, support, request));
+        if (!('timeline' in actual)) {
+          throw new Error('The week range query must return an Overview result');
+        }
+        expect(actual.summary.sessionCount).toBe(7);
+        expect(actual.timeline?.rangeTotals).toMatchObject({
+          firstDay: '2026-07-08',
+          lastDay: '2026-07-14',
+          sessions: actual.summary.sessionCount,
+          total: actual.summary.totalCost,
+        });
+        expect(actual.timeline?.buckets.reduce((sum, bucket) => sum + bucket.sessions, 0)).toBe(14);
+      }
+    } finally {
+      database.close();
+    }
+  });
+
   test('keeps classified and unclassified processed-token timelines in pure/SQLite parity', async () => {
     const classified: SerializedRow = {
       ...row('classified', 1, 1),

@@ -961,7 +961,7 @@ const runOverview = (
     requestFingerprint: focusedOverviewFingerprint(request),
     revision: request.query.revision,
     summary,
-    timeline: buildFocusedTimelineFromAggregates(timelineAggregates.timeline, request.timeline),
+    timeline: buildFocusedTimelineFromAggregates(timelineAggregates.timeline, request.timeline, request.query.range),
     view: {
       advancedSummary: null,
       executive: readExecutiveOverview(database, visibleFilter, trace),
