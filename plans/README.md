@@ -147,6 +147,7 @@ except where its row says so. Earlier delivery records remain historical.
 | 154 | [Decide which lineage evidence survives the transcript, and keep Claude launch instants before plan 116](154-lineage-evidence-that-survives-the-transcript.md) | P3 | S, then M | after 129 and 130 (same collector file) (planned at `bd020477`) | TODO — decision D1 first; step 4 only under option A |
 | 155 | [Surface facts that are collected and shown nowhere](155-surface-collected-but-unseen-facts.md) | P3 | M | packets 0 and A: none; B after 142 packet A (planned at `bd020477`) | TODO — decisions D1 (Desktop titles) and D2 (retired rows: default is not to build) |
 | 156 | [Delegation workers that change code](156-delegation-workers-that-change-code.md) (was 124; 124 is reserved by a multi-account delegation plan on an unmerged branch and has no file on `main`) | P1 | XL | 121 (PR #73 merged); next usage schema version agreed at execution time with the other plans that name usage schema 6 (refreshed at `4a032f50`) | TODO |
+| 158 | [Count each Cursor export turn once, whichever row holds it](158-cursor-turns-counted-once-across-export-and-session-rows.md) | P1 | M | after wave B (#119: plan 129 B and C, plan 133 A) (planned at `e96531fa`) | TODO — operator decisions 1–3; packet D runs on the machine that collected the rows |
 | 001 | Integrate Skill Management Into ai-usage | P1 | L | - | DONE |
 | 002 | Skills Inventory UI — Multi-Axis Redesign of `/skills` | P1 | L | 001 | DONE |
 | 003 | Skills UX Polish — Fix the `/skills` Presentation Defects | P2 | M | 002 | DONE |
@@ -420,6 +421,7 @@ Each plan states its options and what each one changes. Recommended defaults:
 | 148 | Typed-column SQLite rows; comparison of stored-row guards on a copy of the real store | Decode JSON payload columns only; run the comparison |
 | 149 | Downloading SDK v2 for a scratch spike; what to do if one client fails | Approve the spike; stay on v1 for the MCP adapter if a client fails |
 | 150-155 | Build or stop after each plan's step 0 | See each plan; 155 packet C (retired rows) defaults to not building |
+| 158 | Whether rows stored before the plan are resolved by an exact-aggregate interval rule; whether a session row a pass no longer emits can be superseded; where the fix runs | Yes; yes; on the machine that collected the rows, whose next merge bundle carries the statuses |
 
 ### Operator answers (2026-12-05)
 
