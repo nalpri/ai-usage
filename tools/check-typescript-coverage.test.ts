@@ -196,6 +196,7 @@ describe('TypeScript project coverage guard', () => {
       'bun --filter @ai-usage/design-system build',
       'bun run dev:prepare',
       'bun run typecheck',
+      'bun ../../tools/check-theme-token-references.ts',
     ]);
   });
 

@@ -237,7 +237,9 @@
     countActivityBursts,
     countLabel,
     formatSessionDuration,
+    phaseRenderKey,
     phaseTokenShare,
+    phaseToneIndex,
     positionOnScale,
     type SessionTimelineRow,
     sessionDurationCaption,
@@ -307,13 +309,8 @@
     const value = (phase.cost >= SUB_DOLLAR_THRESHOLD ? moneyFormatter : subDollarFormatter).format(phase.cost);
     return phase.costKind === 'approximate' ? `≈ ${value}` : `${value} reported`;
   };
-  const phaseKey = (phase: SessionDetailPhase): string => `${phase.model}\0${phase.effortKind}\0${phase.effort ?? ''}`;
-  const phaseRenderKey = (phase: SessionDetailPhase, index: number): string =>
-    `${phaseKey(phase)}\0${phase.startAt}\0${phase.endAt}\0${index}`;
-  const phaseToneIndex = (phase: SessionDetailPhase, phases: readonly SessionDetailPhase[]): number =>
-    Math.max(0, [...new Set(phases.map(phaseKey))].indexOf(phaseKey(phase))) % phaseToneClasses.length;
   const phaseTone = (phase: SessionDetailPhase, phases: readonly SessionDetailPhase[]): string =>
-    phaseToneClasses[phaseToneIndex(phase, phases)] ?? phaseToneClasses[0];
+    phaseToneClasses[phaseToneIndex(phase, phases, phaseToneClasses.length)] ?? phaseToneClasses[0];
   const phaseAt = (phases: readonly SessionDetailPhase[], timestamp: string): SessionDetailPhase | null => {
     const timestampMs = Date.parse(timestamp);
     const phase = phases.find(
@@ -410,7 +407,7 @@
       return;
     }
     const phase = phaseAt(chronologicalPhases, taskBounds(row)?.startAt ?? row.startAt);
-    return phase ? phaseToneIndex(phase, chronologicalPhases) : undefined;
+    return phase ? phaseToneIndex(phase, chronologicalPhases, phaseToneClasses.length) : undefined;
   };
   const showTaskPhaseMeta = (row: Extract<SessionTimelineRow, { kind: 'task' }>): boolean =>
     chronologicalPhases.length >= MULTIPLE_PHASE_THRESHOLD &&

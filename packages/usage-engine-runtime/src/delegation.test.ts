@@ -15,6 +15,7 @@ import {
 import { createLocalHistoryStorage, LocalHistoryStorage } from '@ai-usage/local-machine/local-history';
 import { writeMachineConfig } from '@ai-usage/local-machine/machine-config';
 import { readLocalRoutingDeclarations } from '@ai-usage/local-machine/routing-config';
+import { FIXTURE_GIT_ENVIRONMENT } from '@ai-usage/local-machine/testing/curated-path';
 import type { DelegationJob, DelegationQualification } from '@ai-usage/report-core/delegation-contracts';
 import { parseDelegationQualification } from '@ai-usage/report-core/delegation-qualification';
 import { DELEGATION_OUTPUT_JSON_SCHEMA } from '@ai-usage/report-core/delegation-result';
@@ -224,6 +225,7 @@ const createFixture = async (options: FixtureOptions = {}): Promise<Fixture> => 
       cwd: checkout,
       env: {
         ...process.env,
+        ...FIXTURE_GIT_ENVIRONMENT,
         GIT_AUTHOR_EMAIL: 'fixture@example.invalid',
         GIT_AUTHOR_NAME: 'Fixture',
         GIT_COMMITTER_EMAIL: 'fixture@example.invalid',

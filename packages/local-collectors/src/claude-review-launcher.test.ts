@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { FIXTURE_GIT_ENVIRONMENT } from '@ai-usage/local-machine/testing/curated-path';
 import { REVIEW_ATTEMPT_BOUNDS } from '@ai-usage/report-core/work-attempts';
 import { CLAUDE_REVIEW_REQUIRED_FLAGS, parseClaudeHelpFlags } from './claude-review-cli';
 import {
@@ -49,6 +50,7 @@ const FAKE_HELP = [
 
 const GIT_ENV = {
   ...process.env,
+  ...FIXTURE_GIT_ENVIRONMENT,
   GIT_AUTHOR_EMAIL: 'fixture@example.invalid',
   GIT_AUTHOR_NAME: 'Fixture',
   GIT_COMMITTER_EMAIL: 'fixture@example.invalid',

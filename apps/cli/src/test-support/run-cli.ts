@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -61,8 +61,28 @@ const interruptWhenReached = async (
 const cliRoot = path.resolve(import.meta.dir, '../..');
 
 const processEnvironment = (): Record<string, string> => {
-  const names = process.platform === 'win32' ? ['ComSpec', 'PATH', 'PATHEXT', 'SystemRoot'] : ['PATH'];
+  const names = process.platform === 'win32' ? ['ComSpec', 'PATHEXT', 'SystemRoot'] : [];
   return Object.fromEntries(names.flatMap((name) => (process.env[name] ? [[name, process.env[name]!]] : [])));
+};
+
+// The canonical list is `@ai-usage/local-machine/testing/curated-path`; the CLI may not import
+// local-machine, so this copy must change with it. The CLI and the engine it starts find only these
+// host commands: the operator's harness and provider CLIs (claude, codex, opencode, cursor, gh,
+// acli) stay absent, as on a CI runner, and git fixtures ignore the global and system config.
+const CURATED_HOST_COMMANDS = ['bun', 'git', 'sh', 'ps', 'mktemp', 'rm'] as const;
+const FIXTURE_GIT_ENVIRONMENT = { GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } as const;
+
+const createCuratedPath = async (root: string): Promise<string> => {
+  const directory = path.join(root, 'curated-bin');
+  await mkdir(directory, { mode: 0o700, recursive: true });
+  for (const command of CURATED_HOST_COMMANDS) {
+    const target = Bun.which(command);
+    if (target === null) {
+      throw new Error(`The curated test PATH needs \`${command}\` on the host PATH, and it is not there.`);
+    }
+    await symlink(target, path.join(directory, command));
+  }
+  return directory;
 };
 
 export const withCliSandbox = async <Value>(
@@ -79,8 +99,10 @@ export const withCliSandbox = async <Value>(
     mkdir(path.join(root, 'tmp'), { mode: 0o700, recursive: true }),
   ]);
   const temporaryRoot = path.join(root, 'tmp');
+  const curatedPath = await createCuratedPath(root);
   const environment = {
     ...processEnvironment(),
+    ...FIXTURE_GIT_ENVIRONMENT,
     AI_USAGE_DATABASE_PATH: path.join(root, 'store', 'usage.sqlite'),
     AI_USAGE_ENGINE_STATE_DIR: path.join(root, 'state'),
     AI_USAGE_HOME: profile,
@@ -93,6 +115,7 @@ export const withCliSandbox = async <Value>(
     LOCALAPPDATA: profile,
     NODE_ENV: 'test',
     NO_COLOR: '1',
+    PATH: curatedPath,
     TEMP: temporaryRoot,
     TMP: temporaryRoot,
     TMPDIR: temporaryRoot,

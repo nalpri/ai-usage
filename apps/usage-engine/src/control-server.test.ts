@@ -20,6 +20,9 @@ import {
   usageEngineControlServerBounds,
 } from './control-server';
 
+// A bound on settling, not a performance target; a blocked operation never settles.
+const SETTLE_BOUND_MS = 5000;
+
 const INSTANCE_ID = '11111111-1111-4111-8111-111111111111';
 const TOKEN = 'a'.repeat(43);
 const NOW = '2026-07-29T12:00:00.000Z';
@@ -756,7 +759,7 @@ describe('usage engine control server', () => {
     );
     const reader = response.body!.getReader();
     expect(await readFrame(reader)).toContain('"event":"status"');
-    const replay = await Promise.race([readFrame(reader), Bun.sleep(50).then(() => 'timed-out')]);
+    const replay = await Promise.race([readFrame(reader), Bun.sleep(SETTLE_BOUND_MS).then(() => 'timed-out')]);
     await reader.cancel();
 
     expect(replay).toContain('"commandId":"completed-before-subscribe"');

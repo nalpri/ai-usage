@@ -23,6 +23,9 @@ import {
   type UsageEngineSourceControlPort,
 } from './runtime';
 
+// A bound on settling, not a performance target; a blocked operation never settles.
+const SETTLE_BOUND_MS = 5000;
+
 const INSTANCE_ID = '11111111-1111-4111-8111-111111111111' as UsageEngineInstanceId;
 const COMMAND_ID = '22222222-2222-4222-8222-222222222222';
 const FIXED_NOW = new Date('2026-07-29T12:00:00.000Z');
@@ -816,7 +819,7 @@ describe('usage engine runtime', () => {
 
     const policyOutcome = await Promise.race([
       runtime.waitForCommand('disable-running-source'),
-      Bun.sleep(50).then(() => 'timed-out' as const),
+      Bun.sleep(SETTLE_BOUND_MS).then(() => 'timed-out' as const),
     ]);
     releaseRun?.();
 
@@ -949,7 +952,7 @@ describe('usage engine runtime', () => {
     const disposal = runtime.dispose();
     const outcome = await Promise.race([
       disposal.then(() => 'completed' as const),
-      Bun.sleep(25).then(() => 'timed-out' as const),
+      Bun.sleep(SETTLE_BOUND_MS).then(() => 'timed-out' as const),
     ]);
     if (outcome === 'timed-out') {
       releaseCollection?.();

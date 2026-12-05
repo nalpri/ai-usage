@@ -8,6 +8,7 @@ import type { CodexReviewOutcome, launchCodexReview } from '@ai-usage/local-coll
 import { claudeAccountFingerprint } from '@ai-usage/local-collectors/executor-observations';
 import { createLocalHistoryStorage, LocalHistoryStorage } from '@ai-usage/local-machine/local-history';
 import { writeMachineConfig } from '@ai-usage/local-machine/machine-config';
+import { FIXTURE_GIT_ENVIRONMENT } from '@ai-usage/local-machine/testing/curated-path';
 import type { ProviderQuotaObservation } from '@ai-usage/report-core/provider-quota';
 import type { UsageMachine } from '@ai-usage/report-core/snapshot';
 import type { ReviewAttempt, ReviewAttemptScope, ReviewHarnessGuarantee } from '@ai-usage/report-core/work-attempts';
@@ -175,6 +176,7 @@ const createFixture = async (options: FixtureOptions = {}): Promise<Fixture> => 
       cwd: checkout,
       env: {
         ...process.env,
+        ...FIXTURE_GIT_ENVIRONMENT,
         GIT_AUTHOR_EMAIL: 'fixture@example.invalid',
         GIT_AUTHOR_NAME: 'Fixture',
         GIT_COMMITTER_EMAIL: 'fixture@example.invalid',

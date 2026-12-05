@@ -21,6 +21,9 @@ import {
   type UsageEngineTerminationSignal,
 } from './process';
 
+// A bound on settling, not a performance target; a blocked operation never settles.
+const SETTLE_BOUND_MS = 5000;
+
 const INSTANCE_ID = '11111111-1111-4111-8111-111111111111';
 const TOKEN = createUsageEngineBearerToken('a'.repeat(43));
 const NOW = '2026-07-29T12:00:00.000Z';
@@ -437,7 +440,7 @@ describe('usage engine process lifecycle', () => {
 
     const outcome = await Promise.race([
       running.then((exitCode) => ({ exitCode, kind: 'completed' as const })),
-      Bun.sleep(50).then(() => ({ kind: 'timed-out' as const })),
+      Bun.sleep(SETTLE_BOUND_MS).then(() => ({ kind: 'timed-out' as const })),
     ]);
     expect(outcome).toEqual({ exitCode: 0, kind: 'completed' });
     expect(trace).toContain('runtime-retain-dispose');
@@ -480,7 +483,7 @@ describe('usage engine process lifecycle', () => {
 
     const outcome = await Promise.race([
       running.then((exitCode) => ({ exitCode, kind: 'completed' as const })),
-      Bun.sleep(50).then(() => ({ kind: 'timed-out' as const })),
+      Bun.sleep(SETTLE_BOUND_MS).then(() => ({ kind: 'timed-out' as const })),
     ]);
     expect(outcome).toEqual({ exitCode: 0, kind: 'completed' });
     expect(trace).toContain('runtime-retain-dispose');
@@ -526,7 +529,7 @@ describe('usage engine process lifecycle', () => {
 
     const outcome = await Promise.race([
       running.then((exitCode) => ({ exitCode, kind: 'completed' as const })),
-      Bun.sleep(50).then(() => ({ kind: 'timed-out' as const })),
+      Bun.sleep(SETTLE_BOUND_MS).then(() => ({ kind: 'timed-out' as const })),
     ]);
     expect(outcome).toEqual({ exitCode: 143, kind: 'completed' });
     expect(trace).toContain('runtime-retain-dispose');

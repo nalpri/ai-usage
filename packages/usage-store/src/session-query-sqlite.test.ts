@@ -691,6 +691,23 @@ describe('durable session query SQLite projections', () => {
     }
   });
 
+  // Recorded once from the implementation at plan 142 and pasted as a literal. A served page cursor
+  // names the revision and the request fingerprint it was issued for; a client holding one across an
+  // upgrade is refused if either hash moves, and the pure projection must issue the same string.
+  test('issues the literal first-page cursor for a fixed revision and request', async () => {
+    const { database } = await openFixtureDatabase();
+    try {
+      const request = queryRequest();
+      const first = executeMaterializedSessionQuery(database, 'sessions', request);
+
+      expect(first.requestFingerprint).toBe('session-query-v1:bef0d894deedc5fe');
+      expect(first.nextCursor).toBe('sq1.83cc64a7ad3e96cc.2');
+      expect(projectSessionPage(rows, request).nextCursor).toBe('sq1.83cc64a7ad3e96cc.2');
+    } finally {
+      database.close();
+    }
+  });
+
   test('finds neighbors through the full filtered and sorted SQL sequence', async () => {
     const { database } = await openFixtureDatabase();
     const request = queryRequest({ pageSize: 1 });

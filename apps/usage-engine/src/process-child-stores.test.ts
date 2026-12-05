@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import os, { tmpdir } from 'node:os';
 import path from 'node:path';
+import { createCuratedPath, FIXTURE_GIT_ENVIRONMENT } from '@ai-usage/local-machine/testing/curated-path';
 import { parseUsageEngineStatus, USAGE_ENGINE_PROTOCOL_VERSION } from '@ai-usage/usage-engine-control';
 import {
   loadUsageEngineRendezvous,
@@ -113,8 +114,8 @@ const createFixture = async (
     mkdir(temporaryRoot, { mode: 0o700, recursive: true }),
     mkdir(fixtureBinDirectory, { mode: 0o700, recursive: true }),
   ]);
-  // The engine observes and discovers pull requests and Jira issues through the operator's CLIs. A
-  // store lifecycle test must never reach them: these stand-ins answer "not signed in" at once.
+  // The curated PATH below holds no harness or provider CLI. The engine still looks up `gh` and
+  // `acli` to observe pull requests and Jira issues; these stand-ins answer "not signed in" at once.
   await Promise.all(
     ['gh', 'acli'].map(async (command) => {
       await writeFile(path.join(fixtureBinDirectory, command), '#!/bin/sh\nexit 4\n', { mode: 0o700 });
@@ -124,9 +125,11 @@ const createFixture = async (
     await rm(root, { force: true, recursive: true });
   });
   const retiredMemoryDatabasePath = path.join(stateDirectory, 'memory.sqlite');
+  const curatedPath = await createCuratedPath(root);
   return {
     databasePath,
     env: {
+      ...FIXTURE_GIT_ENVIRONMENT,
       AI_USAGE_DATABASE_PATH: databasePath,
       AI_USAGE_ENGINE_STATE_DIR: stateDirectory,
       AI_USAGE_HOME: homeDirectory,
@@ -137,7 +140,7 @@ const createFixture = async (
       HOME: homeDirectory,
       NODE_ENV: 'test',
       NO_COLOR: '1',
-      PATH: `${fixtureBinDirectory}${path.delimiter}${process.env.PATH ?? ''}`,
+      PATH: `${fixtureBinDirectory}${path.delimiter}${curatedPath}`,
       TMPDIR: temporaryRoot,
       XDG_CACHE_HOME: path.join(homeDirectory, '.cache'),
       XDG_CONFIG_HOME: path.join(homeDirectory, '.config'),

@@ -4,6 +4,7 @@ import { request as httpRequest } from 'node:http';
 import { createServer } from 'node:net';
 import { networkInterfaces, tmpdir } from 'node:os';
 import path from 'node:path';
+import { createCuratedPath } from '@ai-usage/local-machine/testing/curated-path';
 import { createUsageEngineControlClient } from '@ai-usage/usage-engine-control/client';
 import {
   assertUsageEngineRendezvousTarget,
@@ -605,10 +606,12 @@ interface ProductionRuntimeFixture {
   readonly stateDirectory: string;
 }
 
-const isolatedInheritedEnvironment = (): Record<string, string> => ({
+// The runtime finds only the curated host commands of `@ai-usage/local-machine/testing/curated-path`:
+// the operator's harness and provider CLIs stay absent, as on a CI runner.
+const isolatedInheritedEnvironment = (curatedPath: string): Record<string, string> => ({
   CI: '1',
   NO_COLOR: '1',
-  PATH: process.env.PATH ?? '',
+  PATH: curatedPath,
   TURBO_DAEMON: 'false',
   TURBO_TELEMETRY_DISABLED: '1',
 });
@@ -647,9 +650,10 @@ const createProductionRuntimeFixture = async (
       async (directory) => await mkdir(directory, { mode: 0o700, recursive: true }),
     ),
   );
+  const curatedPath = await createCuratedPath(homeDirectory);
   return {
     childEnvironment: {
-      ...isolatedInheritedEnvironment(),
+      ...isolatedInheritedEnvironment(curatedPath),
       AI_USAGE_DATABASE_PATH: databasePath,
       ...(enginePort === undefined ? {} : { AI_USAGE_ENGINE_PORT: String(enginePort) }),
       AI_USAGE_ENGINE_STATE_DIR: stateDirectory,

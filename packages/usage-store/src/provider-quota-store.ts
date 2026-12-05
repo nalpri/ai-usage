@@ -40,6 +40,8 @@ export interface ProviderQuotaImportResult {
 }
 
 export interface RetainProviderQuotaObservationsInput {
+  /** Observations deleted per retention transaction; defaults to 20,000. */
+  batchSize?: number;
   dbPath: string;
   /** Observations older than this window are downsampled; defaults to 30 days. */
   fullResolutionMs?: number;
@@ -1044,8 +1046,11 @@ export const retainProviderQuotaObservations = (
         const now = input.now ?? Date.now();
         const fullResolutionMs = input.fullResolutionMs ?? DEFAULT_PROVIDER_QUOTA_FULL_RESOLUTION_MS;
         const granularityMs = input.granularityMs ?? DEFAULT_PROVIDER_QUOTA_GRANULARITY_MS;
+        const batchSize = input.batchSize ?? PROVIDER_QUOTA_RETENTION_BATCH_SIZE;
         if (
           !(
+            Number.isSafeInteger(batchSize) &&
+            batchSize > 0 &&
             Number.isSafeInteger(now) &&
             now >= 0 &&
             Number.isSafeInteger(fullResolutionMs) &&
@@ -1089,10 +1094,10 @@ export const retainProviderQuotaObservations = (
         const countChanges = db.query('SELECT changes() AS changed');
         let deleted = 0;
         for (;;) {
-          deleteBatch.run(cutoff, cutoff, granularitySeconds, PROVIDER_QUOTA_RETENTION_BATCH_SIZE);
+          deleteBatch.run(cutoff, cutoff, granularitySeconds, batchSize);
           const { changed } = countChanges.get() as { changed: number };
           deleted += changed;
-          if (changed < PROVIDER_QUOTA_RETENTION_BATCH_SIZE) {
+          if (changed < batchSize) {
             break;
           }
         }

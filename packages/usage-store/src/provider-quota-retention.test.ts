@@ -42,7 +42,7 @@ const streamObservation = (observedAt: string, usedPercent: number): ProviderQuo
   ],
 });
 
-const createStore = async (observedAts: readonly string[]): Promise<string> => {
+const createStoreOf = async (observations: readonly ProviderQuotaObservation[]): Promise<string> => {
   const root = await mkdtemp(path.join(tmpdir(), 'usage-store-quota-retention-'));
   temporaryRoots.push(root);
   const dbPath = path.join(root, 'usage-store.sqlite');
@@ -50,14 +50,41 @@ const createStore = async (observedAts: readonly string[]): Promise<string> => {
     importProviderQuotaBatch({
       checkpointUpdates: [],
       dbPath,
-      items: observedAts.map((observedAt, index) => ({
-        observation: streamObservation(observedAt, index + 1),
-        sourceEventKey: `event-${index}`,
-      })),
+      items: observations.map((observation, index) => ({ observation, sourceEventKey: `event-${index}` })),
     }),
   );
   return dbPath;
 };
+
+const createStore = (observedAts: readonly string[]): Promise<string> =>
+  createStoreOf(observedAts.map((observedAt, index) => streamObservation(observedAt, index + 1)));
+
+interface QuotaStream {
+  readonly accountScope: string | null;
+  readonly machineId: string;
+  readonly providerKey: string;
+  readonly sourceKey: string;
+}
+
+const observationOf = (stream: QuotaStream, observedAt: string, usedPercent: number): ProviderQuotaObservation => {
+  const base = streamObservation(observedAt, usedPercent);
+  const [window] = base.windows;
+  return {
+    ...base,
+    accountScope: stream.accountScope,
+    machineId: stream.machineId,
+    machineLabel: stream.machineId,
+    providerKey: stream.providerKey,
+    providerLabel: stream.providerKey,
+    source: { ...base.source, key: stream.sourceKey },
+    windows: window ? [{ ...window, id: `${stream.providerKey}:primary` }] : [],
+  };
+};
+
+const streamLabel = ({ observation }: { observation: ProviderQuotaObservation }): string =>
+  [observation.providerKey, observation.machineId, observation.accountScope ?? '(none)', observation.source.key].join(
+    ' | ',
+  );
 
 const observedRange = (dbPath: string) =>
   Effect.runPromise(
@@ -93,6 +120,71 @@ describe('provider quota retention', () => {
     expect(latest.observations.map(({ firstObservedAt }) => firstObservedAt)).toEqual(['2026-01-10T11:30:00.000Z']);
   });
 
+  test('keeps one stale observation per provider, machine, account and source stream in the same hour', async () => {
+    const base: QuotaStream = {
+      accountScope: 'account-a',
+      machineId: 'machine-a',
+      providerKey: 'codex',
+      sourceKey: 'source-a',
+    };
+    const streams: QuotaStream[] = [
+      base,
+      { ...base, accountScope: null },
+      { ...base, sourceKey: 'source-b' },
+      { ...base, machineId: 'machine-b' },
+      { ...base, providerKey: 'claude' },
+    ];
+    // Each provider, machine and account also has a recent observation inside the full-resolution
+    // window: it is the latest head, so the stale bucket keepers are the only stale survivors.
+    const recent = new Date(NOW - DAY_MS).toISOString();
+    const dbPath = await createStoreOf([
+      ...streams.flatMap((stream, index) => [
+        observationOf(stream, '2026-01-10T10:00:00.000Z', 2 * index + 1),
+        observationOf(stream, '2026-01-10T10:20:00.000Z', 2 * index + 2),
+      ]),
+      ...streams
+        .filter(({ sourceKey }) => sourceKey === 'source-a')
+        .map((stream, index) => observationOf(stream, recent, 50 + index)),
+    ]);
+
+    const result = await Effect.runPromise(retainProviderQuotaObservations({ dbPath, now: NOW }));
+
+    expect(result.deleted).toBe(streams.length);
+    const stale = (await observedRange(dbPath)).observations.filter(({ firstObservedAt }) => firstObservedAt < recent);
+    expect(stale.map(({ firstObservedAt }) => firstObservedAt)).toEqual(streams.map(() => '2026-01-10T10:00:00.000Z'));
+    expect(stale.map(streamLabel).sort()).toEqual(
+      [
+        'claude | machine-a | account-a | source-a',
+        'codex | machine-a | (none) | source-a',
+        'codex | machine-a | account-a | source-a',
+        'codex | machine-a | account-a | source-b',
+        'codex | machine-b | account-a | source-a',
+      ].sort(),
+    );
+  });
+
+  test('keeps deleting in bounded batches until a batch comes back short', async () => {
+    const dbPath = await createStore([
+      '2026-01-10T10:00:00.000Z',
+      '2026-01-10T10:10:00.000Z',
+      '2026-01-10T10:20:00.000Z',
+      '2026-01-10T10:30:00.000Z',
+      '2026-01-10T10:40:00.000Z',
+      '2026-01-10T10:50:00.000Z',
+      '2026-01-10T11:30:00.000Z',
+    ]);
+
+    const result = await Effect.runPromise(retainProviderQuotaObservations({ batchSize: 2, dbPath, now: NOW }));
+
+    // Five deletable observations take three batches of at most two.
+    expect(result.deleted).toBe(5);
+    const history = await observedRange(dbPath);
+    expect(history.observations.map(({ firstObservedAt }) => firstObservedAt)).toEqual([
+      '2026-01-10T10:00:00.000Z',
+      '2026-01-10T11:30:00.000Z',
+    ]);
+  });
+
   test('keeps every observation inside the full-resolution window', async () => {
     const within = new Date(NOW - 5 * DAY_MS).toISOString();
     const alsoWithin = new Date(NOW - 5 * DAY_MS + 10 * 60 * 1000).toISOString();
@@ -110,6 +202,9 @@ describe('provider quota retention', () => {
 
     await expect(
       Effect.runPromise(retainProviderQuotaObservations({ dbPath, fullResolutionMs: 0, now: NOW })),
+    ).rejects.toThrow('invalid');
+    await expect(
+      Effect.runPromise(retainProviderQuotaObservations({ batchSize: 0, dbPath, now: NOW })),
     ).rejects.toThrow('invalid');
   });
 });

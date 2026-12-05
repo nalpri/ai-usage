@@ -7,6 +7,7 @@ import {
   type BoundedProcessOptions,
   type BoundedProcessRunner,
 } from '@ai-usage/local-machine/bounded-process';
+import { FIXTURE_GIT_ENVIRONMENT } from '@ai-usage/local-machine/testing/curated-path';
 import { canonicalInstantFromDate, parseCanonicalInstant } from '@ai-usage/report-core/canonical-instant';
 import { Effect } from 'effect';
 import { observeCheckoutStatus, parsePorcelainV2 } from './checkout-status';
@@ -312,6 +313,7 @@ const git = (cwd: string, ...args: string[]): string => {
       cwd,
       env: {
         ...process.env,
+        ...FIXTURE_GIT_ENVIRONMENT,
         GIT_AUTHOR_DATE: '2026-10-20T10:00:00+00:00',
         GIT_COMMITTER_DATE: '2026-10-20T10:00:00+00:00',
       },
