@@ -176,23 +176,58 @@ const withConfigFileLock = async <A>(filePath: string, update: () => A | Promise
   }
 };
 
-const writeJsonAtomically = (filePath: string, value: unknown) => {
+/** The file operations `writeJsonAtomically` performs, `node:fs` by default. */
+export interface AtomicJsonFileSystem {
+  readonly chmodSync: (filePath: string, mode: number) => void;
+  readonly closeSync: (descriptor: number) => void;
+  readonly fsyncSync: (descriptor: number) => void;
+  readonly openSync: (filePath: string, flags: string, mode?: number) => number;
+  readonly renameSync: (from: string, to: string) => void;
+  readonly rmSync: (filePath: string, options: { force: boolean }) => void;
+  readonly writeSync: (descriptor: number, buffer: Uint8Array, offset: number, length: number) => number;
+}
+
+const syncAndClose = (fileSystem: AtomicJsonFileSystem, descriptor: number): void => {
+  try {
+    fileSystem.fsyncSync(descriptor);
+  } finally {
+    fileSystem.closeSync(descriptor);
+  }
+};
+
+const writeSyncedFile = (fileSystem: AtomicJsonFileSystem, filePath: string, text: string): void => {
+  const descriptor = fileSystem.openSync(filePath, 'wx', 0o600);
+  try {
+    const bytes = Buffer.from(text, 'utf8');
+    for (let offset = 0; offset < bytes.length; ) {
+      offset += fileSystem.writeSync(descriptor, bytes, offset, bytes.length - offset);
+    }
+    fileSystem.fsyncSync(descriptor);
+  } finally {
+    fileSystem.closeSync(descriptor);
+  }
+};
+
+/**
+ * Replaces `filePath` (the operator config or the machine identity) durably: the new content is synced
+ * before the rename and the directory after it, so a power loss leaves the previous file or the complete
+ * new one, never an empty file. Directories cannot be synced on Windows. Exported for its test only; not
+ * part of the package interface.
+ */
+export const writeJsonAtomically = (filePath: string, value: unknown, fileSystem: AtomicJsonFileSystem = fs): void => {
   const directory = path.dirname(filePath);
   ensurePrivateDirectory(directory);
   assertPrivateAuthoritativeFile(filePath);
   const temporaryPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
   try {
-    fs.writeFileSync(temporaryPath, `${JSON.stringify(value, null, 2)}\n`, {
-      encoding: 'utf8',
-      mode: 0o600,
-      flag: 'wx',
-    });
-    fs.renameSync(temporaryPath, filePath);
+    writeSyncedFile(fileSystem, temporaryPath, `${JSON.stringify(value, null, 2)}\n`);
+    fileSystem.renameSync(temporaryPath, filePath);
     if (process.platform !== 'win32') {
-      fs.chmodSync(filePath, 0o600);
+      fileSystem.chmodSync(filePath, 0o600);
+      syncAndClose(fileSystem, fileSystem.openSync(directory, 'r'));
     }
   } catch (error) {
-    fs.rmSync(temporaryPath, { force: true });
+    fileSystem.rmSync(temporaryPath, { force: true });
     throw error;
   }
 };
