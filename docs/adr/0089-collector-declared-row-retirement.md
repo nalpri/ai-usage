@@ -71,3 +71,65 @@ distinguish "reclassified" from "forgotten".
 - [Collector contract](../../packages/local-collectors/src/collectors/index.ts) (`HarnessAdapterCollection.retiredSourceSessionIds`)
 - [Store regression](../../packages/usage-store/src/index.test.ts) ("targeted row retirement")
 - [Engine regression](../../packages/usage-engine-runtime/src/source-adapters.test.ts) ("collector-declared row retirement")
+
+## Amendment 2026-12-05: degraded observations
+
+A degraded observation never replaces stored usage. An incoming `active` row
+whose JSON carries `usageUnavailable: true` may insert a new row or replace a
+stored row that is itself usage-unavailable; it never changes a stored row that
+is not (an `active` row with usage, a `deleted` or a `superseded` row). The
+import classifier counts such a row as `unchanged` and writes nothing for it:
+no update, no `last_seen_at` touch (so `last_seen_at` keeps meaning "last time
+the source showed this usage"), no fleet metadata repair with the incoming
+JSON and no RTK contribution. No classification is added to the control
+contract. A non-active incoming row (a retirement or a supersession carried by
+a merge bundle) is never guarded, because a retired row keeps its
+`usageUnavailable` flag in the stored JSON and must still reach a peer that
+holds an active copy.
+
+The classifier reads the stored flag with `json_extract` behind `json_valid`,
+so a corrupt stored row reads as "not usage-unavailable": a degraded incoming
+row leaves it alone, a real incoming row replaces it as before, and one corrupt
+row never aborts an import or a peer-merge preview.
+
+Why: the rule "source pruning changes nothing in the store" was broken by the
+Claude prompt-history fallback. Once Claude Code deleted a transcript that
+`history.jsonl` still named, the fallback emitted a zero-token row under the
+same session id and the classifier rewrote the stored row with it, losing the
+usage for good (audit finding NUM-01). The Cursor collector emits the same kind
+of row for a token-less composer, and peer bundles go through the same
+classifier, so the guard lives in the store, not in one collector.
+
+Evidence:
+
+- [Store regression](../../packages/usage-store/src/index.test.ts) ("usage-unavailable rows never replace stored usage")
+- [Engine regression](../../packages/usage-engine-runtime/src/collected-usage-preservation.integration.test.ts) (pruned transcript on the same source and after a restart; a history-only session is still recorded)
+
+## Amendment 2026-12-05: retirements travel in merge bundles
+
+A merge bundle carries every local-observed row of its machine with its stored
+status: `active`, `superseded` and `deleted` (retired). Both store exports
+(`queryLocalMergeBundle`, read by the web `/sync` export, and `exportLocalMergeBundle`) read
+all three statuses and count all three in the bundle row budget;
+`USAGE_MERGE_BUNDLE_VERSION` stays 3, because bundle parsing has always
+accepted non-active rows. An importer that holds a portable copy of a retired
+row retires it (`deleted` in the preview and the import), so a retirement on
+one machine reaches the machines that merged an earlier bundle. An incoming
+retired or superseded row the importer never held is classified `unchanged`
+and not stored: there is nothing to retire, and a tombstone for an unknown row
+would show as "inserted" in the `/sync` preview.
+
+Known limit: importing an older bundle after a newer one reactivates a retired
+row, because the classifier does not order rows by source time and tombstones
+for unknown rows are not kept. The `/sync` preview shows the rollback as
+`updated` before confirmation. Ordering by each origin machine's bundle
+`generatedAt` needs a stored per-machine watermark and is left to a later plan.
+
+Why: the export read active rows only and stamped every row active, so a
+session retired on one machine stayed active on every machine that had merged
+an earlier bundle (audit finding NUM-03).
+
+Evidence:
+
+- [Store regression](../../packages/usage-store/src/index.test.ts) ("merge bundles carry retirements", including the pinned known limit)
+- [Bundle creation](../../packages/report-core/src/merge-bundle.test.ts) (statuses travel beside rows)

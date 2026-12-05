@@ -1,7 +1,14 @@
 // biome-ignore-all lint/style/noExcessiveLinesPerFile: legacy, plan 127
 import { createHash, randomUUID } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
-import { runBoundaryEffect, WideEventResourceService, WideEventSink } from '@ai-usage/effect-runtime';
+import {
+  annotateWideEvent,
+  classifyExit,
+  type LogValue,
+  runBoundaryEffect,
+  WideEventResourceService,
+  WideEventSink,
+} from '@ai-usage/effect-runtime';
 import { withPerfSpan, withPerfSpanPromise } from '@ai-usage/local-collectors/perf';
 import {
   createLocalHistoryStorage,
@@ -39,13 +46,19 @@ import {
   parseUsageEnginePublicationRevision,
   type UsageEngineProjectSourceReference,
 } from '@ai-usage/usage-engine-control';
-import { createUsageFileMergeService, type UsageFileMergeService, UsageMergeError } from '@ai-usage/usage-merge';
+import {
+  createUsageFileMergeService,
+  type ManualMergeConfirmResult,
+  type UsageFileMergeService,
+  UsageMergeError,
+} from '@ai-usage/usage-merge';
 import {
   initializeUsageStore,
   type PublishServedRevisionValidationCache,
   publishServedReportRevision,
   queryServedReportRevisionSupport,
   quiesceUsageStoreForShutdown,
+  type RetainServedReportRevisionsResult,
   retainProviderQuotaObservations,
   retainServedReportRevisions,
   retainSkillObservations,
@@ -70,27 +83,31 @@ import {
   createUsageEngineRuntime,
   UsageEngineCommandError,
   UsageEngineFatalConsistencyError,
+  type UsageEngineMergeConfirmTrace,
   type UsageEngineMutationPort,
   type UsageEngineRuntimeHost,
   UsageEngineSoftSourceError,
   type UsageEngineSourceControlPort,
   type UsageEngineWriterLease,
 } from './runtime';
+import { ENGINE_ERROR_POLICY, originMachineTrace } from './runtime-errors';
 import { createScheduledSourceRegistry, type ScheduledSource, type SourceAdapterOptions } from './source-adapters';
 import {
   createSourceControl,
+  publicationSizeAnnotations,
   type ReportPublicationPort,
   SourceControl,
   SourceControlCommandError,
   type SourceControlService,
   type SourcePolicyStore,
+  SourcePublicationError,
+  type SourceRunOutcome,
 } from './source-control';
 import { createSourceSnapshotBroker } from './source-snapshot-broker';
 import { reconcileWorkBranchesFromHome } from './work-branches';
 import { createWorkThreadService } from './work-threads';
 import { createUsageEngineWriterGate, type UsageEngineWriterGate } from './writer-gate';
 
-const TERMINAL_SOURCE_OUTCOMES = new Set(['failed', 'timed-out']);
 const DEFAULT_SOURCE_CONTROL_STARTUP_DEADLINE_MS = 30_000;
 
 export interface TerminalSourceControlOptions {
@@ -106,8 +123,8 @@ export interface TerminalSourceControlOptions {
   readonly writerGate?: UsageEngineWriterGate;
 }
 
-const abortedOperation = (): Error => {
-  const error = new Error('The usage engine operation was aborted.');
+const abortedOperation = (cause?: unknown): Error => {
+  const error = new Error('The usage engine operation was aborted.', cause === undefined ? undefined : { cause });
   error.name = 'AbortError';
   return error;
 };
@@ -120,9 +137,18 @@ const sourceEntry = (snapshot: SourceControlView, sourceId: CollectionSourceId) 
   return source;
 };
 
-const publicationIsSettled = (snapshot: SourceControlView): boolean => {
-  const publication = snapshot.publication;
-  return !(publication.dirty || publication.pendingDemand || publication.queued || publication.running);
+/** The one failure a command reports for a publication that did not succeed; its code stays `command-failed`. */
+const publicationFailure = (cause: SourcePublicationError): Error =>
+  new Error('The usage engine publication failed.', { cause });
+
+/** A finished run whose own outcome is a failure: the soft reason the command reports. */
+const failedRunReason = (outcome: SourceRunOutcome): 'failed' | 'timed-out' | undefined => {
+  if (outcome.kind !== 'completed') {
+    return;
+  }
+  if (outcome.lastOutcome === 'failed' || outcome.lastOutcome === 'timed-out') {
+    return outcome.lastOutcome;
+  }
 };
 
 export const createTerminalSourceControlPort = (
@@ -166,17 +192,25 @@ export const createTerminalSourceControlPort = (
     signal?: AbortSignal,
   ): Promise<Value> => {
     throwIfAborted(signal);
-    const outcome = await managedRuntime.runPromise(
-      withControl(operation).pipe(
-        Effect.match({
-          onFailure: (error) => ({ error, ok: false as const }),
-          onSuccess: (value) => ({ ok: true as const, value }),
-        }),
-      ),
-      signal ? { signal } : undefined,
-    );
+    const outcome = await managedRuntime
+      .runPromise(
+        withControl(operation).pipe(
+          Effect.match({
+            onFailure: (error) => ({ error, ok: false as const }),
+            onSuccess: (value) => ({ ok: true as const, value }),
+          }),
+        ),
+        signal ? { signal } : undefined,
+      )
+      .catch((error: unknown) => {
+        // A wait interrupted by this command's abort or by disposal (scope close) is an abort.
+        if (signal?.aborted || disposalPromise !== undefined) {
+          throw abortedOperation(error);
+        }
+        throw error;
+      });
     if (!outcome.ok) {
-      throw outcome.error;
+      throw outcome.error instanceof SourcePublicationError ? publicationFailure(outcome.error) : outcome.error;
     }
     return outcome.value;
   };
@@ -242,69 +276,33 @@ export const createTerminalSourceControlPort = (
     return snapshots.latest() ?? snapshot;
   };
 
-  const waitForSnapshot = async (
-    predicate: (snapshot: SourceControlView) => boolean,
-    failure: (snapshot: SourceControlView) => Error | undefined,
-    signal?: AbortSignal,
-  ): Promise<SourceControlView> => {
-    while (true) {
-      const snapshot = snapshots.latest() ?? (await currentSnapshot(signal));
-      const error = failure(snapshot);
-      if (error) {
-        throw error;
-      }
-      if (predicate(snapshot)) {
-        return snapshot;
-      }
-      await snapshots.waitForNext(snapshot.generation, signal);
-    }
+  const ensureStarted = async (signal?: AbortSignal): Promise<void> => {
+    throwIfAborted(signal);
+    await start();
   };
 
-  const waitForPublicationSettled = (signal?: AbortSignal): Promise<SourceControlView> =>
-    waitForSnapshot(
-      publicationIsSettled,
-      (snapshot) =>
-        snapshot.publication.lastOutcome === 'failed' && !publicationIsSettled(snapshot)
-          ? new Error('The usage engine publication failed.')
-          : undefined,
-      signal,
-    );
-
-  const waitForSourceTerminal = async (
+  /** The latest snapshot after a run; a dropped job or a failed run is a soft source outcome. */
+  const afterRun = async (
     sourceId: CollectionSourceId,
-    previousCompletionGeneration: number,
+    outcome: SourceRunOutcome,
     signal?: AbortSignal,
   ): Promise<SourceControlView> => {
-    const terminal = await waitForSnapshot(
-      (snapshot) => {
-        const source = sourceEntry(snapshot, sourceId);
-        return (
-          !(source.lifecycle === 'queued' || source.lifecycle === 'running') &&
-          snapshots.completionGeneration(sourceId) > previousCompletionGeneration
-        );
-      },
-      () => undefined,
-      signal,
-    );
-    const source = sourceEntry(terminal, sourceId);
-    if (TERMINAL_SOURCE_OUTCOMES.has(source.lastOutcome)) {
-      throw new UsageEngineSoftSourceError({
-        reason: source.lastOutcome === 'timed-out' ? 'timed-out' : 'failed',
-        snapshot: terminal,
-        sourceId,
-      });
+    const snapshot = await currentSnapshot(signal);
+    const reason = outcome.kind === 'cancelled' ? 'not-admitted' : failedRunReason(outcome);
+    if (reason) {
+      throw new UsageEngineSoftSourceError({ reason, snapshot, sourceId });
     }
-    return await waitForPublicationSettled(signal);
+    return snapshot;
   };
 
   const runSource = async (sourceId: CollectionSourceId, signal?: AbortSignal): Promise<SourceControlView> => {
     if (options.initialDetection === 'deferred') {
       return await redetectAndRunSource(sourceId, signal);
     }
-    await currentSnapshot(signal);
-    const previousCompletionGeneration = snapshots.completionGeneration(sourceId);
+    await ensureStarted(signal);
+    let outcome: SourceRunOutcome;
     try {
-      await run((service) => service.runNow(sourceId), signal);
+      outcome = await run((service) => service.runSource(sourceId), signal);
     } catch (error) {
       if (
         error instanceof SourceControlCommandError &&
@@ -321,90 +319,45 @@ export const createTerminalSourceControlPort = (
       }
       throw error;
     }
-    await currentSnapshot(signal);
-    return await waitForSourceTerminal(sourceId, previousCompletionGeneration, signal);
+    return await afterRun(sourceId, outcome, signal);
   };
 
   const redetectAndRunSource = async (
     sourceId: CollectionSourceId,
     signal?: AbortSignal,
   ): Promise<SourceControlView> => {
-    await currentSnapshot(signal);
-    const previousCompletionGeneration = snapshots.completionGeneration(sourceId);
-    const admitted = await run((service) => service.detectSource(sourceId), signal);
-    const after = await currentSnapshot(signal);
-    const source = sourceEntry(after, sourceId);
-    const alreadyCompleted = snapshots.completionGeneration(sourceId) > previousCompletionGeneration;
-    const joined = source.lifecycle === 'queued' || source.lifecycle === 'running' || source.lifecycle === 'pausing';
-    if (!(admitted || alreadyCompleted || joined)) {
-      throw new UsageEngineSoftSourceError({ reason: 'not-admitted', snapshot: after, sourceId });
+    await ensureStarted(signal);
+    const outcome = await run((service) => service.detectSource(sourceId), signal);
+    if (outcome === null) {
+      throw new UsageEngineSoftSourceError({
+        reason: 'not-admitted',
+        snapshot: await currentSnapshot(signal),
+        sourceId,
+      });
     }
-    return await waitForSourceTerminal(sourceId, previousCompletionGeneration, signal);
+    return await afterRun(sourceId, outcome, signal);
   };
 
   const runAllEnabled = async (signal?: AbortSignal): Promise<void> => {
-    await currentSnapshot(signal);
-    const previousCompletions = snapshots.completionGenerations();
-    await run(
+    await ensureStarted(signal);
+    const outcomes = await run(
       (service) => (options.initialDetection === 'deferred' ? service.detectAll : service.runAllEnabled),
       signal,
     );
-    await currentSnapshot(signal);
-    const terminal = await waitForSnapshot(
-      (snapshot) => snapshot.queueDepth === 0 && snapshot.runningCount === 0 && publicationIsSettled(snapshot),
-      (snapshot) => {
-        const failed = snapshot.sources.some(
-          (source) =>
-            snapshots.completionGeneration(source.id) > (previousCompletions.get(source.id) ?? 0) &&
-            TERMINAL_SOURCE_OUTCOMES.has(source.lastOutcome),
-        );
-        if (failed) {
-          return new Error('A usage engine source run failed.');
-        }
-        return snapshot.publication.lastOutcome === 'failed' && !publicationIsSettled(snapshot)
-          ? new Error('The usage engine publication failed.')
-          : undefined;
-      },
-      signal,
-    );
-    if (
-      terminal.sources.some(
-        (source) =>
-          snapshots.completionGeneration(source.id) > (previousCompletions.get(source.id) ?? 0) &&
-          TERMINAL_SOURCE_OUTCOMES.has(source.lastOutcome),
-      )
-    ) {
+    if ([...outcomes.values()].some((outcome) => failedRunReason(outcome) !== undefined)) {
       throw new Error('A usage engine source run failed.');
     }
   };
 
   const detectAll = async (signal?: AbortSignal): Promise<void> => {
-    await currentSnapshot(signal);
+    await ensureStarted(signal);
     await run((service) => service.detectAll, signal);
-    await currentSnapshot(signal);
-    await waitForSnapshot(
-      (snapshot) => snapshot.queueDepth === 0 && snapshot.runningCount === 0 && publicationIsSettled(snapshot),
-      (snapshot) =>
-        snapshot.publication.lastOutcome === 'failed' && !publicationIsSettled(snapshot)
-          ? new Error('The usage engine publication failed.')
-          : undefined,
-      signal,
-    );
   };
 
   const publish = async (signal?: AbortSignal): Promise<SourceControlView> => {
-    const before = await currentSnapshot(signal);
-    const target = before.publication.requestedGeneration + 1;
-    await run((service) => service.requestPublication, signal);
-    await currentSnapshot(signal);
-    return await waitForSnapshot(
-      (snapshot) => snapshot.publication.acknowledgedRequestGeneration >= target,
-      (snapshot) =>
-        snapshot.publication.acknowledgedRequestGeneration < target && snapshot.publication.lastOutcome === 'failed'
-          ? new Error('The usage engine publication failed.')
-          : undefined,
-      signal,
-    );
+    await ensureStarted(signal);
+    await run((service) => service.publish, signal);
+    return await currentSnapshot(signal);
   };
 
   const stopAutonomousCollection = async (): Promise<void> => await run((service) => service.stopAutonomousCollection);
@@ -415,29 +368,15 @@ export const createTerminalSourceControlPort = (
     signal?: AbortSignal,
   ): Promise<void> => {
     const before = await currentSnapshot(signal);
-    const previousCompletionGeneration = snapshots.completionGeneration(sourceId);
-    const detectionAdmitted =
-      enabled && options.initialDetection === 'deferred' && sourceEntry(before, sourceId).policy === 'disabled'
-        ? await run((service) => service.detectSource(sourceId), signal)
-        : false;
-    await run((service) => service.setEnabled(sourceId, enabled), signal);
-    const after = await currentSnapshot(signal);
-    const publicationTarget = after.publication.requestedGeneration;
-    const source = sourceEntry(after, sourceId);
-    const joinedSourceRun =
-      source.lifecycle === 'queued' || source.lifecycle === 'running' || source.lifecycle === 'pausing';
-    if (enabled && (detectionAdmitted || joinedSourceRun)) {
-      await waitForSourceTerminal(sourceId, previousCompletionGeneration, signal);
+    if (enabled && options.initialDetection === 'deferred' && sourceEntry(before, sourceId).policy === 'disabled') {
+      // Refreshes availability first. A disabled source admits no run, so this only waits for a job still active.
+      await run((service) => service.detectSource(sourceId), signal);
     }
-    await waitForSnapshot(
-      (snapshot) => snapshot.publication.acknowledgedRequestGeneration >= publicationTarget,
-      (snapshot) =>
-        snapshot.publication.acknowledgedRequestGeneration < publicationTarget &&
-        snapshot.publication.lastOutcome === 'failed'
-          ? new Error('The usage engine publication failed.')
-          : undefined,
-      signal,
-    );
+    const outcome = await run((service) => service.setEnabled(sourceId, enabled), signal);
+    const reason = outcome === null ? undefined : failedRunReason(outcome);
+    if (reason) {
+      throw new UsageEngineSoftSourceError({ reason, snapshot: await currentSnapshot(signal), sourceId });
+    }
   };
 
   const changes = (signal: AbortSignal): AsyncIterable<SourceControlView> => snapshots.changes(signal);
@@ -465,11 +404,45 @@ export const createTerminalSourceControlPort = (
   };
 };
 
+/** A summary that throws records no annotations; it never fails the observed operation. */
+const summarizeSafely = <Value>(
+  summarize: (value: Value) => Readonly<Record<string, LogValue>>,
+  value: Value,
+): Readonly<Record<string, LogValue>> => {
+  try {
+    return summarize(value);
+  } catch {
+    return {};
+  }
+};
+
+const mergeConfirmTrace = (
+  confirmed: ManualMergeConfirmResult,
+  documentDigest: string,
+): UsageEngineMergeConfirmTrace => ({
+  documentDigest,
+  mergeDeleted: confirmed.result.deleted,
+  mergeFleetChanged: confirmed.result.fleetChanged,
+  mergeInserted: confirmed.result.inserted,
+  mergeRows: confirmed.rows,
+  mergeSuperseded: confirmed.result.superseded,
+  mergeUnchanged: confirmed.result.unchanged,
+  mergeUpdated: confirmed.result.updated,
+  mergeWarnings: confirmed.warnings,
+  ...originMachineTrace(confirmed.machine.id),
+});
+
 export interface DurableReportPublisher {
   readonly publish: () => Promise<{
     readonly changed: boolean;
+    /** The previous complete revision's counts, when there was one. */
+    readonly previousRowCount?: number;
+    readonly previousRowsBytes?: number;
     readonly publishedAt: string;
+    readonly renewed: boolean;
     readonly revision: string;
+    readonly rowCount: number;
+    readonly rowsBytes: number;
   }>;
 }
 
@@ -481,7 +454,10 @@ export interface DurableReportPublisherOptions {
   /** Branch evidence after a publication that changed the report (ADR 0081); failures are reported here. */
   readonly reconcileWorkBranches?: (input: { readonly config: AiUsageConfig; readonly now: Date }) => Promise<void>;
   readonly reportRetentionFailure?: (cause: unknown) => void;
-  readonly retainRevisions?: (input: { readonly dbPath: string; readonly now: number }) => Promise<void>;
+  readonly retainRevisions?: (input: {
+    readonly dbPath: string;
+    readonly now: number;
+  }) => Promise<RetainServedReportRevisionsResult>;
   readonly revision?: () => string;
   readonly storage: LocalHistoryStorageService;
   readonly writerGate?: UsageEngineWriterGate;
@@ -523,7 +499,10 @@ export interface LiveUsageEngineRuntimeOptions {
   readonly reportRecovery?: (result: UsageEngineRecoveryReport) => void;
   /** One operator-log line per review attempt or delegation transition (ADR 0053, 0077); never a transcript. */
   readonly reportReviewAttempt?: (line: string) => void;
-  readonly retainRevisions?: (input: { readonly dbPath: string; readonly now: number }) => Promise<void>;
+  readonly retainRevisions?: (input: {
+    readonly dbPath: string;
+    readonly now: number;
+  }) => Promise<RetainServedReportRevisionsResult>;
   /** Process seams forwarded to fact/executor sources; production uses their bounded default runners. */
   readonly sourceOptions?: Pick<
     SourceAdapterOptions,
@@ -731,7 +710,7 @@ export const createLiveUsageEngineMutationPort = (options: LiveUsageEngineMutati
           const input = await readMergeInput(command.input);
           try {
             throwIfAborted(signal);
-            await runMergeEffect(
+            const confirmed = await runMergeEffect(
               mergeService.confirmManualMergeBundle({
                 bytes: input.bytes,
                 confirmationToken: command.confirmationToken,
@@ -739,6 +718,7 @@ export const createLiveUsageEngineMutationPort = (options: LiveUsageEngineMutati
                 text: input.text,
               }),
             );
+            return mergeConfirmTrace(confirmed, command.documentDigest);
           } finally {
             await removeMergeInput(input, 'confirm-merge');
           }
@@ -909,11 +889,19 @@ export const createLiveUsageEngineRuntime = (options: LiveUsageEngineRuntimeOpti
     boundary: string,
     operation: () => Promise<Value>,
     annotations?: Readonly<Record<string, boolean | number | string | null>>,
+    summarize?: (value: Value) => Readonly<Record<string, LogValue>>,
   ): Promise<Value> => {
+    const observed = Effect.tryPromise({ catch: (cause) => cause, try: operation });
     const outcome = await eventRuntime.runPromise(
       runBoundaryEffect(
-        { boundary, ...(annotations === undefined ? {} : { annotations }) },
-        Effect.tryPromise({ catch: (cause) => cause, try: operation }),
+        {
+          boundary,
+          classify: (exit) => classifyExit(exit, ENGINE_ERROR_POLICY),
+          ...(annotations === undefined ? {} : { annotations }),
+        },
+        summarize === undefined
+          ? observed
+          : observed.pipe(Effect.tap((value) => annotateWideEvent(summarizeSafely(summarize, value)))),
       ).pipe(
         Effect.match({
           onFailure: (error) => ({ error, ok: false as const }),
@@ -970,14 +958,17 @@ export const createLiveUsageEngineRuntime = (options: LiveUsageEngineRuntimeOpti
       retainRevisions: async (input) =>
         await observe(
           'retention',
-          async () => {
-            if (options.retainRevisions) {
-              await options.retainRevisions(input);
-            } else {
-              await Effect.runPromise(retainServedReportRevisions(input));
-            }
-          },
+          async () =>
+            options.retainRevisions
+              ? await options.retainRevisions(input)
+              : await Effect.runPromise(retainServedReportRevisions(input)),
           { phase: 'publication' },
+          ({ deletedBytes, deletedRevisions, deletedRows, expiredRevisions }) => ({
+            deletedBytes,
+            deletedRevisions,
+            deletedRows,
+            expiredRevisions,
+          }),
         ),
       storage,
     });
@@ -1131,12 +1122,27 @@ export const createLiveUsageEngineRuntime = (options: LiveUsageEngineRuntimeOpti
     instanceId: options.instanceId,
     mutation: mutationPort,
     now,
-    observeCommand: async (command, operation) => await observe('engine.command', operation, { command }),
+    observeCommand: async ({ command, commandId }, operation) =>
+      (
+        await observe(
+          'engine.command',
+          async () => await operation(),
+          { command, commandId },
+          ({ annotations }) => annotations ?? {},
+        )
+      ).result,
     publishInitialRevision: async () =>
       await writerGate.run(async () => {
-        const publication = await observe('publication', async () => await requirePublisher().publish(), {
-          phase: 'startup',
-        });
+        const publication = await observe(
+          'publication',
+          async () => await requirePublisher().publish(),
+          { phase: 'startup' },
+          (published) => ({
+            changed: published.changed,
+            revision: published.revision,
+            ...publicationSizeAnnotations(published),
+          }),
+        );
         return {
           publishedAt: publication.publishedAt,
           revision: parseUsageEnginePublicationRevision(publication.revision),
@@ -1165,13 +1171,27 @@ export const createLiveUsageEngineRuntime = (options: LiveUsageEngineRuntimeOpti
         await observe(
           'retention',
           async () => {
-            await Effect.runPromise(retainServedReportRevisions({ dbPath: options.dbPath, now: now().getTime() }));
-            await Effect.runPromise(retainProviderQuotaObservations({ dbPath: options.dbPath, now: now().getTime() }));
+            const served = await Effect.runPromise(
+              retainServedReportRevisions({ dbPath: options.dbPath, now: now().getTime() }),
+            );
+            const quota = await Effect.runPromise(
+              retainProviderQuotaObservations({ dbPath: options.dbPath, now: now().getTime() }),
+            );
             // Skill observations share the auxiliary-fact retention discipline:
             // without a caller here they accumulate for the life of the store.
-            await Effect.runPromise(retainSkillObservations({ dbPath: options.dbPath, now: now().getTime() }));
+            const skills = await Effect.runPromise(
+              retainSkillObservations({ dbPath: options.dbPath, now: now().getTime() }),
+            );
+            return { quota, served, skills };
           },
           { phase: 'startup' },
+          ({ quota, served, skills }) => ({
+            quotaObservationsDeleted: quota.deleted,
+            servedBytesDeleted: served.deletedBytes,
+            servedRevisionsDeleted: served.deletedRevisions,
+            servedRowsDeleted: served.deletedRows,
+            skillObservationsDeleted: skills.deleted,
+          }),
         );
         // A restart holds no pipe to any review or delegation worker the previous engine started:
         // those rows become `lost` (to verify in the harness), never relaunched.
@@ -1225,9 +1245,8 @@ export const createDurableReportPublisher = (options: DurableReportPublisherOpti
   const nextRevision = options.revision ?? randomUUID;
   const retainRevisions =
     options.retainRevisions ??
-    (async (input: { readonly dbPath: string; readonly now: number }): Promise<void> => {
-      await Effect.runPromise(retainServedReportRevisions(input));
-    });
+    (async (input: { readonly dbPath: string; readonly now: number }): Promise<RetainServedReportRevisionsResult> =>
+      await Effect.runPromise(retainServedReportRevisions(input)));
   const runWithStorage = <Value, Error>(effect: Effect.Effect<Value, Error, LocalHistoryStorage>) =>
     Effect.runPromise(effect.pipe(Effect.provideService(LocalHistoryStorage, options.storage)));
   const validationCache: PublishServedRevisionValidationCache = { revision: null };
@@ -1319,8 +1338,14 @@ export const createDurableReportPublisher = (options: DurableReportPublisherOpti
     }
     return {
       changed: result.changed,
+      ...(result.previous === null
+        ? {}
+        : { previousRowCount: result.previous.rowCount, previousRowsBytes: result.previous.rowsBytes }),
       publishedAt: new Date(result.manifest.publishedAt).toISOString(),
+      renewed: result.renewed,
       revision: result.manifest.revision,
+      rowCount: result.manifest.rowCount,
+      rowsBytes: result.manifest.rowsBytes,
     };
   };
 

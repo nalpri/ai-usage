@@ -9,9 +9,9 @@ import {
   HISTORY_FILE_MAX_BYTES,
   HISTORY_JSONL_MAX_BYTES,
   HISTORY_LINE_MAX_BYTES,
-  HISTORY_SCAN_MAX_DEPTH,
-  HISTORY_SCAN_MAX_FILES,
 } from './history-budgets';
+
+export { type NewestHistoryFiles, walkFiles, walkNewestFiles } from './history-walk';
 
 const TRAILING_CARRIAGE_RETURN = /\r$/;
 
@@ -22,6 +22,8 @@ const ZSTD_FRAME_MAGIC = 0xfd_2f_b5_28;
 export interface LocalHistoryDirEntry {
   isDirectory: boolean;
   isRegularFile: boolean;
+  /** The entry's own modification time (`lstat`, never a symlink's target). */
+  mtimeMs: number;
   name: string;
   size: number;
 }
@@ -62,7 +64,9 @@ export interface LocalHistoryStorage {
   /**
    * `oversizedLines` counts records dropped for exceeding `maxLineBytes`. They
    * are reported rather than thrown so one unreadable record costs its own
-   * session detail instead of the whole collection source.
+   * session detail instead of the whole collection source. `carriageReturns`
+   * counts visited records whose trailing `\r` was stripped, so a caller that
+   * tracks byte offsets from the visited lines can tell its total is short.
    *
    * A path ending in `.zst` is read as a zstd archive of newline-delimited
    * text: `bytes` and both limits apply to the decompressed content, and a
@@ -75,7 +79,7 @@ export interface LocalHistoryStorage {
     filePath: string,
     visit: (line: string) => void,
     limits?: { maxBytes?: number; maxLineBytes?: number },
-  ) => Effect.Effect<{ bytes: number; lines: number; oversizedLines: number }, LocalHistoryError>;
+  ) => Effect.Effect<LocalHistoryLinesRead, LocalHistoryError>;
   readText: (filePath: string, maxBytes?: number) => Effect.Effect<string, LocalHistoryError>;
   readTextRange?: (
     filePath: string,
@@ -285,7 +289,17 @@ export const readRegularFileTextRange = (
   }
 };
 
+/** What one `readLines` read: decoded bytes, visited and oversized records, and stripped carriage returns. */
+export interface LocalHistoryLinesRead {
+  bytes: number;
+  carriageReturns: number;
+  lines: number;
+  oversizedLines: number;
+}
+
 export interface BoundedLineEmitter {
+  /** Visited records whose trailing carriage return was stripped. */
+  readonly carriageReturns: number;
   /**
    * Close the stream: an unterminated trailing record is emitted, or counted
    * as oversized when it had already passed the bound.
@@ -313,6 +327,7 @@ export interface BoundedLineEmitter {
  * per-piece UTF-8 byte counts add up to the record's.
  */
 export const createBoundedLineEmitter = (visit: (line: string) => void, maxLineBytes: number): BoundedLineEmitter => {
+  let carriageReturns = 0;
   let lines = 0;
   let oversizedLines = 0;
   let pendingPieces: string[] = [];
@@ -351,6 +366,7 @@ export const createBoundedLineEmitter = (visit: (line: string) => void, maxLineB
           oversizedLines++;
           continue;
         }
+        carriageReturns += Number(line.length < record.length);
         visit(line);
         lines++;
       }
@@ -374,10 +390,16 @@ export const createBoundedLineEmitter = (visit: (line: string) => void, maxLineB
         oversizedLines++;
         discardingOversizedLine = false;
       } else if (pendingPieces.length > 0) {
-        visit(pendingPieces.join('').replace(TRAILING_CARRIAGE_RETURN, ''));
+        const record = pendingPieces.join('');
+        const line = record.replace(TRAILING_CARRIAGE_RETURN, '');
+        carriageReturns += Number(line.length < record.length);
+        visit(line);
         lines++;
       }
       clearPending();
+    },
+    get carriageReturns() {
+      return carriageReturns;
     },
     get lines() {
       return lines;
@@ -393,7 +415,7 @@ export const visitRegularFileLines = (
   visit: (line: string) => void,
   maxBytes: number,
   maxLineBytes: number,
-): { bytes: number; lines: number; oversizedLines: number } => {
+): LocalHistoryLinesRead => {
   const before = fs.lstatSync(filePath);
   if (before.isSymbolicLink() || !before.isFile()) {
     throw new Error(`History input is not a regular file: ${filePath}`);
@@ -429,7 +451,12 @@ export const visitRegularFileLines = (
     if (after.isSymbolicLink() || after.dev !== opened.dev || after.ino !== opened.ino) {
       throw new Error(`History input changed while it was read: ${filePath}`);
     }
-    return { bytes, lines: emitter.lines, oversizedLines: emitter.oversizedLines };
+    return {
+      bytes,
+      carriageReturns: emitter.carriageReturns,
+      lines: emitter.lines,
+      oversizedLines: emitter.oversizedLines,
+    };
   } finally {
     fs.closeSync(descriptor);
   }
@@ -714,7 +741,7 @@ export const visitCompressedFileLines = async (
   maxBytes: number,
   maxLineBytes: number,
   signal?: AbortSignal,
-): Promise<{ bytes: number; lines: number; oversizedLines: number }> => {
+): Promise<LocalHistoryLinesRead> => {
   const before = fs.lstatSync(filePath);
   if (before.isSymbolicLink() || !before.isFile()) {
     throw new Error(`History input is not a regular file: ${filePath}`);
@@ -749,7 +776,12 @@ export const visitCompressedFileLines = async (
   );
   emitter.push(decoder.decode());
   emitter.finish();
-  return { bytes, lines: emitter.lines, oversizedLines: emitter.oversizedLines };
+  return {
+    bytes,
+    carriageReturns: emitter.carriageReturns,
+    lines: emitter.lines,
+    oversizedLines: emitter.oversizedLines,
+  };
 };
 
 const MAX_CONFIG_SYMLINK_DEPTH = 16;
@@ -831,14 +863,23 @@ export const createLocalHistoryStorage = (home = os.homedir()): LocalHistoryStor
         if (directory.isSymbolicLink() || !directory.isDirectory()) {
           throw new Error(`History scan root is not a directory: ${dirPath}`);
         }
-        return fs.readdirSync(dirPath, { withFileTypes: true }).map((entry) => {
-          const stat = fs.lstatSync(path.join(dirPath, entry.name));
-          return {
-            name: entry.name,
-            isDirectory: stat.isDirectory() && !stat.isSymbolicLink(),
-            isRegularFile: stat.isFile() && !stat.isSymbolicLink(),
-            size: stat.isFile() ? stat.size : 0,
-          };
+        return fs.readdirSync(dirPath, { withFileTypes: true }).flatMap((entry) => {
+          // An entry removed between the listing and its lstat (a harness
+          // compressing or pruning a file mid-scan) is omitted; any other
+          // failure still fails the read (ADR 0095).
+          const stat = fs.lstatSync(path.join(dirPath, entry.name), { throwIfNoEntry: false });
+          if (!stat) {
+            return [];
+          }
+          return [
+            {
+              name: entry.name,
+              isDirectory: stat.isDirectory() && !stat.isSymbolicLink(),
+              isRegularFile: stat.isFile() && !stat.isSymbolicLink(),
+              mtimeMs: stat.mtimeMs,
+              size: stat.isFile() ? stat.size : 0,
+            },
+          ];
         });
       },
       catch: localHistoryError('readDir', { path: dirPath }),
@@ -917,60 +958,3 @@ export const LocalHistoryStorageLive = Layer.succeed(LocalHistoryStorage, create
 
 export const historyPath = (storage: LocalHistoryStorage, ...segments: string[]) =>
   path.join(storage.home, ...segments);
-
-export const walkFiles = (
-  storage: LocalHistoryStorage,
-  dirPath: string,
-  include: (fileName: string, filePath: string) => boolean,
-  budgets: { maxBytes?: number; maxDepth?: number; maxFiles?: number } = {},
-): Effect.Effect<string[], LocalHistoryError> =>
-  // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
-  Effect.gen(function* () {
-    if (!(yield* storage.exists(dirPath))) {
-      return [];
-    }
-
-    const maxBytes = budgets.maxBytes;
-    const maxDepth = budgets.maxDepth ?? HISTORY_SCAN_MAX_DEPTH;
-    const maxFiles = budgets.maxFiles ?? HISTORY_SCAN_MAX_FILES;
-    const files: string[] = [];
-    const pending = [{ depth: 0, directory: dirPath }];
-    let aggregateBytes = 0;
-    while (pending.length > 0) {
-      const current = pending.pop();
-      if (!current) {
-        break;
-      }
-      if (current.depth > maxDepth) {
-        return yield* Effect.fail(
-          new LocalHistoryError({
-            operation: 'walkFiles.depthLimit',
-            path: current.directory,
-            cause: new Error(`History scan exceeds its depth limit of ${maxDepth}.`),
-          }),
-        );
-      }
-      const entries = (yield* storage.readDir(current.directory)).sort((left, right) =>
-        right.name.localeCompare(left.name),
-      );
-      for (const entry of entries) {
-        const filePath = path.join(current.directory, entry.name);
-        if (entry.isDirectory) {
-          pending.push({ depth: current.depth + 1, directory: filePath });
-        } else if (entry.isRegularFile && include(entry.name, filePath)) {
-          files.push(filePath);
-          aggregateBytes += entry.size;
-          if (files.length > maxFiles || (maxBytes !== undefined && aggregateBytes > maxBytes)) {
-            return yield* Effect.fail(
-              new LocalHistoryError({
-                operation: 'walkFiles.completenessLimit',
-                path: dirPath,
-                cause: new Error('History scan exceeds its file or aggregate-byte limit.'),
-              }),
-            );
-          }
-        }
-      }
-    }
-    return files;
-  });

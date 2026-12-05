@@ -100,7 +100,7 @@ test('desktop arrival is informative, searchable, keyboard-navigable and keeps t
   await expect(toReconsider.nth(2)).toContainText('Scan resource optimization');
   await expect(toReconsider.nth(2)).toContainText('possibly answered');
   await expect(toReconsider.last()).toContainText('Session distillation worker redaction');
-  await expect(toReconsider.last()).toContainText('blocked · 9 d ago, no activity since');
+  await expect(toReconsider.last()).toContainText('blocked · 9d ago, no activity since');
   await expect(main.locator('[data-work-section="none"] [data-work-root]')).toHaveCount(10);
   await expect(main.locator('[data-work-section="not-observable"] [data-work-root]')).toHaveCount(1);
   await expect(main.getByText(KNOWN_WAITS_PATTERN)).toHaveCount(0);
@@ -118,7 +118,7 @@ test('desktop arrival is informative, searchable, keyboard-navigable and keeps t
   await expect.poll(() => new URL(page.url()).searchParams.get('q')).toBe('mobile navigation');
   const blocked = rowNamed(page, BLOCKED_TITLE);
   await expect(blocked).toHaveCount(1);
-  await expect(blocked).toContainText('blocked · 26 h ago');
+  await expect(blocked).toContainText('blocked · 26h ago');
   await expect(blocked).toContainText('PR #71 checks pending');
 
   // The detail opens beside the list with the declaration, its exact date and the grouped facts.

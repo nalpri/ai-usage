@@ -64,7 +64,11 @@ export interface RuntimeCommandCoordinatorDependencies {
   readonly now: () => Date;
   readonly onCompletion: (completion: UsageEngineCommandCompletion) => void;
   readonly onFatalConsistency: () => void;
-  readonly runCommand: (command: UsageEngineCommand, signal: AbortSignal) => Promise<UsageEngineCommandOutput>;
+  readonly runCommand: (
+    command: UsageEngineCommand,
+    signal: AbortSignal,
+    commandId: UsageEngineCommandId,
+  ) => Promise<UsageEngineCommandOutput>;
 }
 
 export interface RuntimeCommandCoordinator {
@@ -267,7 +271,7 @@ export const createRuntimeCommandCoordinator = (
           controller.abort();
         }
         try {
-          const result = await dependencies.runCommand(job.command, controller.signal);
+          const result = await dependencies.runCommand(job.command, controller.signal, job.commandId);
           if (controller.signal.aborted) {
             throw new Error('Usage engine command was aborted.');
           }

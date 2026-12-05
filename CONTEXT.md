@@ -207,7 +207,7 @@ A portable multi-machine export of usage rows and machine provenance that can be
 _Avoid_: backup, provider export
 
 **Merge bundle**:
-A portable, versioned file of normalized machine-scoped usage facts. The `/sync` file-transfer workspace exports and imports merge bundles through the local usage store.
+A portable, versioned file of normalized machine-scoped usage facts. The `/sync` file-transfer workspace exports and imports merge bundles through the local usage store. It carries retired and superseded rows with their status, so a retirement on one machine reaches the machines that merged an earlier bundle.
 _Avoid_: usage snapshot, database backup, report payload
 
 **Store backup**:

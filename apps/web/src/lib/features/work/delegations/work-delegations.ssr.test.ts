@@ -265,9 +265,9 @@ describe('Work delegations Svelte rendering', () => {
     expect(body).toContain('Frozen scope: none recorded; nothing was resolved for this job.');
     expect(body.match(/data-work-delegation-frozen-scope/gu)).toHaveLength(4);
     expect(body).toContain('Objective: Review the store migration for data loss.');
-    expect(body).toContain('Requested 40 min ago (');
-    expect(body).toContain('· started 39 min ago (');
-    expect(body).toContain('· ended 35 min ago (');
+    expect(body).toContain('Requested 40m ago (');
+    expect(body).toContain('· started 39m ago (');
+    expect(body).toContain('· ended 35m ago (');
     expect(body).toContain('refused · delegation 22222222');
     expect(body).toContain('No route: nothing was launched.');
     expect(body).toContain('Refused (no-admissible-route): No route is admissible for this request.');
@@ -299,7 +299,7 @@ describe('Work delegations Svelte rendering', () => {
     expect(body).toContain('<details');
     expect(body).toContain('Decision, result, guarantee and usage');
     expect(body).toContain(
-      `Qualification ${QUALIFICATION_ID} · policy revision fedcba9876543210 · catalog revision 0123456789abcdef · 1 admissible route · qualified 40 min ago`,
+      `Qualification ${QUALIFICATION_ID} · policy revision fedcba9876543210 · catalog revision 0123456789abcdef · 1 admissible route · qualified 40m ago`,
     );
     expect(body).toContain('declared:["m","codex","work"]: forbidden-by-rule');
     expect(body).toContain(
@@ -323,7 +323,7 @@ describe('Work delegations Svelte rendering', () => {
     expect(body).toContain(
       'Usage as reported by the harness: input 18,000 · cached input 2,000 · output 1,200 tokens.',
     );
-    expect(body).toContain('Automated check: confirmed — by an automated check (engine), 34 min ago');
+    expect(body).toContain('Automated check: confirmed — by an automated check (engine), 34m ago');
     expect(body).toContain('A finished execution is not a verification.');
   });
 

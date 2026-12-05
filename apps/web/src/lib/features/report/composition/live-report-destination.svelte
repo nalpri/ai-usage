@@ -165,7 +165,7 @@
   let timelineValue = $state<TimelineValue>('cost');
   // Headline value of the window currently under the pointer, so the hero tracks the brush instead
   // of waiting for the release-triggered round trip. Null whenever the brush is not being dragged.
-  let draggedWindowApiValue = $state<number | null>(null);
+  let draggedWindowPreview = $state<{ apiValue: number; lowerBound: boolean } | null>(null);
   const initialDescriptor = untrack(() => initialFocusedReportDescriptor(bootstrapResult));
   const initialDestination = untrack(() =>
     reportDestinationForSearch(
@@ -491,7 +491,7 @@
       return;
     }
     visibleCommitIdentity = identity;
-    draggedWindowApiValue = null;
+    draggedWindowPreview = null;
   });
   const primary = $derived(primaryDashboardTabFor(search.tab));
   // The URL changes immediately, while the newly requested exact-revision data commits atomically.
@@ -869,7 +869,7 @@
           onDimensionFilter: navigation.setTimelineDimensionFilter,
           onOptionsChange: updateOverviewOptions,
           onRangeChange: navigation.setDateRange,
-          onWindowPreview: (apiValue) => (draggedWindowApiValue = apiValue),
+          onWindowPreview: (preview) => (draggedWindowPreview = preview),
           presentCampaignSeries,
           presentMachineSeries,
           range: search.range,
@@ -877,7 +877,7 @@
           timeline: commit.overview.timeline,
           value: timelineValue,
         },
-        draggedWindowApiValue,
+        draggedWindowPreview,
         modelsHref,
         onClearFilters: navigation.clearAllFilters,
         onOpenModels: () => navigation.setBreakdownTab('models'),

@@ -2,6 +2,9 @@ export { type BoundaryRunOptions, runBoundaryEffect } from './boundary';
 export {
   classifyExit,
   classifyHopExit,
+  type FailureCauseRule,
+  type FailureCauseRules,
+  projectFailureCause,
   safeClassify,
   safeClassifyHop,
   sanitizeAllowedTaggedError,

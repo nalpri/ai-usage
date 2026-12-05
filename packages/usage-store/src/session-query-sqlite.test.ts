@@ -16,6 +16,7 @@ import {
   projectSessionLookup,
   projectSessionNeighbors,
   projectSessionPage,
+  type SessionPresentationRow,
   type SessionQueryRequest,
   sessionCampaignIdentityForRow,
   sessionRowIdentity,
@@ -650,6 +651,95 @@ describe('durable session query SQLite projections', () => {
         'partial-root',
         'exact-high-root',
       ]);
+    } finally {
+      database.close();
+    }
+  });
+
+  test('keeps unknown campaign actual and subscription value unknown, and mixed ones as lower bounds', async () => {
+    const memberRow = (
+      sourceSessionId: string,
+      root: string,
+      values: { costActual: number | null; costQuota?: number | null },
+      harness: 'Codex' | 'Cursor' = 'Codex',
+    ): SerializedRow => {
+      const { costQuota: _costQuota, ...base } = row(sourceSessionId, 1, {
+        ...(sourceSessionId === root ? {} : { parent: root }),
+        root,
+      });
+      if (!base.source) {
+        throw new Error('Campaign fixture requires source identity');
+      }
+      return {
+        ...base,
+        costActual: values.costActual,
+        ...(values.costQuota === undefined ? {} : { costQuota: values.costQuota }),
+        harness,
+        source: { ...base.source, harnessKey: harness === 'Cursor' ? 'cursor' : 'codex' },
+      };
+    };
+    const fixtureRows = [
+      memberRow('a-unknown-root', 'a-unknown-root', { costActual: null }),
+      memberRow('a-unknown-child', 'a-unknown-root', { costActual: null }),
+      memberRow('b-mixed-root', 'b-mixed-root', { costActual: 2 }),
+      memberRow('b-mixed-child', 'b-mixed-root', { costActual: null }),
+      memberRow('c-cursor-root', 'c-cursor-root', { costActual: 0.5, costQuota: 0 }, 'Cursor'),
+      memberRow('c-cursor-child', 'c-cursor-root', { costActual: 0.5 }, 'Cursor'),
+      memberRow('d-exact-root', 'd-exact-root', { costActual: 1 }),
+      memberRow('d-exact-child', 'd-exact-root', { costActual: 3 }),
+      memberRow('e-quota-root', 'e-quota-root', { costActual: 0.25, costQuota: 0.5 }, 'Cursor'),
+      memberRow('e-quota-child', 'e-quota-root', { costActual: 0.25, costQuota: 0.25 }, 'Cursor'),
+      memberRow('f-declared-root', 'f-declared-root', { costActual: 0.25, costQuota: null }, 'Cursor'),
+      memberRow('f-declared-child', 'f-declared-root', { costActual: 0.25 }, 'Cursor'),
+    ];
+    const { database } = await openRowsDatabase(fixtureRows);
+    try {
+      const page = (sort: SessionQueryRequest['sort']) => {
+        const request = queryRequest({ pageSize: 200, sort });
+        const actual = executeMaterializedSessionQuery(database, 'sessions', request);
+        expect(actual).toEqual(projectSessionPage(fixtureRows, request));
+        return actual.items.map(({ row: itemRow }) => itemRow);
+      };
+      const byLabel = new Map(page([{ desc: true, id: 'date' }]).map((itemRow) => [itemRow.sessionLabel, itemRow]));
+      const campaign = (label: string) => {
+        const itemRow = byLabel.get(label);
+        if (!itemRow) {
+          throw new Error(`Missing campaign ${label}`);
+        }
+        return itemRow;
+      };
+
+      expect(campaign('a-unknown-root')).toMatchObject({ costActual: null });
+      expect(campaign('a-unknown-root')).not.toHaveProperty('campaignActualUnknownCount');
+      // No member declares a subscription value, so neither does the campaign (as on session rows).
+      expect(campaign('a-unknown-root')).not.toHaveProperty('costQuota');
+      expect(campaign('a-unknown-root')).not.toHaveProperty('campaignQuotaUnknownCount');
+      expect(campaign('b-mixed-root')).toMatchObject({ campaignActualUnknownCount: 1, costActual: 2 });
+      expect(campaign('b-mixed-root')).not.toHaveProperty('costQuota');
+      expect(campaign('b-mixed-root')).not.toHaveProperty('campaignQuotaUnknownCount');
+      expect(campaign('c-cursor-root')).toMatchObject({ campaignQuotaUnknownCount: 1, costActual: 1, costQuota: 0 });
+      expect(campaign('c-cursor-root')).not.toHaveProperty('campaignActualUnknownCount');
+      expect(campaign('d-exact-root')).toMatchObject({ costActual: 4 });
+      expect(campaign('d-exact-root')).not.toHaveProperty('campaignActualUnknownCount');
+      expect(campaign('e-quota-root')).toMatchObject({ costQuota: 0.75 });
+      expect(campaign('e-quota-root')).not.toHaveProperty('campaignQuotaUnknownCount');
+      // A declared but unavailable subscription value stays declared and unknown.
+      expect(campaign('f-declared-root')).toMatchObject({ costActual: 0.5, costQuota: null });
+      expect(campaign('f-declared-root')).not.toHaveProperty('campaignQuotaUnknownCount');
+
+      const labels = (itemRows: readonly SessionPresentationRow[]) => itemRows.map((itemRow) => itemRow.sessionLabel);
+      // An unknown campaign actual sorts like an unknown child actual (-∞), an unknown quota like 0.
+      expect(labels(page([{ desc: false, id: 'actual' }]))).toEqual([
+        'a-unknown-root',
+        'e-quota-root',
+        'f-declared-root',
+        'c-cursor-root',
+        'b-mixed-root',
+        'd-exact-root',
+      ]);
+      expect(labels(page([{ desc: true, id: 'actual' }])).at(-1)).toBe('a-unknown-root');
+      expect(labels(page([{ desc: true, id: 'quota' }]))[0]).toBe('e-quota-root');
+      expect(labels(page([{ desc: false, id: 'quota' }])).at(-1)).toBe('e-quota-root');
     } finally {
       database.close();
     }

@@ -121,16 +121,16 @@ describe('Work resume surface server rendering from the synthetic dataset', () =
     expect(body).toContain('possibly answered · PR #61');
     expect(body).toContain('Confirm whether the Codex quota window should be dated by its last confirmation');
     expect(body).toContain('blocked · <time datetime="2026-06-11T09:00:00.000Z"');
-    expect(body).toContain('3 h ago');
-    expect(body).toContain('28 d ago');
+    expect(body).toContain('3h ago');
+    expect(body).toContain('28d ago');
     // The eleventh and later recent rows are folded behind the explicit control.
-    expect(body).not.toContain('40 d ago');
+    expect(body).not.toContain('40d ago');
     // The automatic-title marker is detail-only; rows carry the title alone.
     expect(body).not.toContain('auto title');
     expect(body).not.toContain('title: automatic');
     expect(body).toContain('archived');
     expect(body).toContain('PR #71 checks pending');
-    expect(body).toContain('· observed 40 min ago');
+    expect(body).toContain('· observed 40m ago');
     expect(body).toContain('checkout 3 modified · 1 untracked · 2 ahead');
     expect(body).not.toContain('checkout dirty');
     expect(body).toContain('Jira XYZ-2090 · In Progress · 2 new replies');
@@ -404,7 +404,7 @@ describe('Work resume surface server rendering of request standings (ADR 0056)',
     const dormant = withoutMarkers(section.slice(section.indexOf('Session distillation worker redaction')));
     expect(dormant).toContain('The redaction fixed-point test needs a real sample');
     expect(dormant).toContain('blocked · <time datetime="2026-06-02T12:00:00.000Z"');
-    expect(dormant).toContain('9 d ago</time>, no activity since');
+    expect(dormant).toContain('9d ago</time>, no activity since');
     expect(dormant).toContain(
       'Next: Nothing happened in it for over 7 days; answer or archive the session in Claude Desktop to settle it.',
     );

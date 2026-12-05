@@ -12,7 +12,12 @@ import {
 } from '@ai-usage/report-core/project-group';
 import type { UsageReportProjectGroup, UsageReportWarning } from '@ai-usage/report-core/report-data';
 import type { SourcedRow } from '@ai-usage/report-core/types';
-import { usageRowLineDelta, usageRowPricedCost, usageRowTokenTotal } from '@ai-usage/report-core/usage-row';
+import {
+  usageRowApiPriceMeasurement,
+  usageRowLineDelta,
+  usageRowPricedCost,
+  usageRowTokenTotal,
+} from '@ai-usage/report-core/usage-row';
 
 const GIT_CONFIG_LINE_SEPARATOR = /\r?\n/;
 const GIT_REMOTE_HEADER_PATTERN = /^\s*\[remote\s+"([^"]+)"\]\s*$/;
@@ -293,7 +298,7 @@ const createReportProjectGroup = (
   const lineDelta = lineDeltaForRows(rows);
   return {
     cache: rows.reduce((total, row) => total + row.tokCr, 0),
-    cost: rows.reduce((total, row) => total + (usageRowPricedCost(row) ?? 0), 0),
+    cost: rows.reduce((total, row) => total + usageRowApiPriceMeasurement(row).knownCost, 0),
     fresh: rows.reduce((total, row) => total + row.tokIn + row.tokOut + row.tokCw, 0),
     grouped,
     id,

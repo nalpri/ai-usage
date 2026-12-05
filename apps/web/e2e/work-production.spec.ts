@@ -306,7 +306,7 @@ test('renders the collected registry and its observed facts as a resume surface,
   await expect(main.locator('[data-work-section="human-request"]').locator(blocked)).toHaveCount(1);
   await expect(blocked).toContainText(BLOCKED_QUESTION);
   await expect(blocked).toContainText(`${PROJECT_LABEL} · fixture/checkout-3 (checkout-3)`);
-  await expect(blocked).toContainText('blocked · 1 h ago');
+  await expect(blocked).toContainText('blocked · 1h ago');
   await expect(blocked).toContainText('children 3');
   await expect(blocked).toContainText('checkout no longer on disk (removed since the session)');
   await expect(blocked).not.toContainText('auto title');
@@ -347,7 +347,7 @@ test('renders the collected registry and its observed facts as a resume surface,
   const stale = rowNamed(page, STALE_TITLE);
   await expect(main.locator('[data-work-section="human-request"]').locator(stale)).toHaveCount(1);
   await expect(main.locator('[data-work-reconsider]').locator(stale)).toHaveCount(1);
-  await expect(stale).toContainText('blocked · 40 d ago, no activity since');
+  await expect(stale).toContainText('blocked · 40d ago, no activity since');
   await expect(main.locator('[data-work-section="optional-lead"]').locator(rowNamed(page, PROPOSAL_TITLE))).toHaveCount(
     1,
   );

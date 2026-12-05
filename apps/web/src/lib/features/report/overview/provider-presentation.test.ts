@@ -31,6 +31,15 @@ describe('P2 provider quota presentation', () => {
     );
   });
 
+  test('reads a remaining-only window as the same used share the rail shows', () => {
+    const remainingOnly = window({ remainingPercent: 25, usedPercent: null });
+    expect(providerPercentLabel(remainingOnly)).toBe('75%');
+    expect(providerRemainingLabel(remainingOnly)).toBe('25% remaining');
+    expect(providerWindowAriaLabel('Codex', remainingOnly)).toContain(
+      'Codex Weekly: 75 percent used, 25 percent remaining, resets',
+    );
+  });
+
   test('keeps unknown quota indeterminate and never presents it as zero', () => {
     const unknown = window({ remainingPercent: null, resetsAt: null, usedPercent: null });
     expect(providerPercentLabel(unknown)).toBe('Unknown usage');

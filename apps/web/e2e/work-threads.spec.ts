@@ -23,7 +23,7 @@ const ids = {
 };
 const DONE_TAB = /^Done /;
 const FOLLOWING_TAB = /^Following /;
-const TIMED_SESSION_MARK = /^\d{2}:\d{2} · Claude · Compare retry approaches$/;
+const TIMED_SESSION_MARK = /^\d{2}:\d{2} · Claude Code · Compare retry approaches$/;
 const PR_OPENED_DAY_PATTERN = /\d+ sessions?, PR #1487 opened/;
 const MERGED_DAY_PATTERN = /PR #1479 merged\. Show activity\.$/;
 const commandPath = '/rpc/workThreads/command';
@@ -418,10 +418,10 @@ test('a task lane shows its pull request milestones up to the merge without open
 test('episode durations and PR fact events use their own evidence dates', async ({ page }) => {
   await openJournal(page, ids.payments);
   const episode = page.locator('[data-session-key="session:fixture-machine/claude/payment-approaches"]');
-  await expect(episode.locator('.wt-duration')).toContainText('14 min');
+  await expect(episode.locator('.wt-duration')).toContainText('14m');
   await expect(episode).toContainText('over 3 days');
   await episode.getByRole('button', { name: 'Compare retry approaches' }).click();
-  await expect(episode).toContainText("14 min recorded for this episode · not the task's lifetime");
+  await expect(episode).toContainText("14m recorded for this episode · not the task's lifetime");
   await expect(episode).toContainText('first to last activity, pauses included');
   await expect(page.locator('.wt-reason h2')).toHaveText('Address 2 review threads on #1487');
   await openJournal(page, ids.unknownDuration);

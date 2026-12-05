@@ -5,6 +5,9 @@ import {
 } from '@ai-usage/report-core/provider-quota';
 import {
   createProviderStatusDataset,
+  type LimitWindowSeverity,
+  limitWindowSeverity,
+  limitWindowUsedPercent,
   type ProviderLimitWindow,
   type ProviderStatus,
   type ProviderStatusDataset,
@@ -30,39 +33,59 @@ export const quotaStatusDataset = (providers: readonly ProviderStatus[], now: Da
 /** Plain JSON on purpose: the feed is parsed by other programs, so colour never reaches it. */
 export const renderQuotaJson = (dataset: ProviderStatusDataset): string => JSON.stringify(dataset, null, 2);
 
-export const renderQuota = (providers: readonly ProviderStatus[]): string => {
+const QUOTA_BAR_CELLS = 20;
+
+/** Red means blocked, as on the web rail; amber starts at the shared warning threshold. */
+const SEVERITY_COLORS: Record<Exclude<LimitWindowSeverity, 'unknown'>, (text: string) => string> = {
+  danger: clr.redB,
+  ok: clr.green,
+  warning: clr.yellow,
+};
+
+const severityColor = (severity: LimitWindowSeverity): ((text: string) => string) =>
+  severity === 'unknown' ? clr.grey : SEVERITY_COLORS[severity];
+
+/** An unmeasured window is a grey bar and `—`: it is not a window at zero. */
+const quotaWindowGauge = (window: ProviderLimitWindow): string => {
+  const usedPercent = limitWindowUsedPercent(window);
+  if (usedPercent === null) {
+    return `${clr.grey('░'.repeat(QUOTA_BAR_CELLS))} ${clr.bold('—')}`;
+  }
+  const filled = Math.round(Math.min(100, usedPercent) / (100 / QUOTA_BAR_CELLS));
+  const style = severityColor(limitWindowSeverity(window));
+  return `${style('█'.repeat(filled))}${clr.grey('░'.repeat(QUOTA_BAR_CELLS - filled))} ${clr.bold(`${usedPercent.toFixed(0)}%`)}`;
+};
+
+export const renderQuota = (providers: readonly ProviderStatus[], now: Date): string => {
   if (providers.length === 0) {
     return 'No stored provider usage-limit observation is available.';
   }
 
-  const bar = (pct: number) => {
-    const n = Math.round(Math.min(100, pct) / 5);
-    const style = quotaColor(pct);
-    return style('█'.repeat(n)) + clr.grey('░'.repeat(20 - n));
-  };
   const lines: string[] = [];
   // Every provider that stores an observation, not a nominated one: the command is "show my quota",
   // and answering with only the first stored provider hides the rest as they are wired up.
-  for (const provider of providers) {
+  for (const stored of providers) {
+    // Judged against `now` exactly as the JSON feed is, so an aged reading never prints as current.
+    const provider = providerStatusWithFeedFreshness(stored, now);
     if (lines.length > 0) {
       lines.push('');
     }
+    const staleMarker = provider.state === 'stale' ? `  ${clr.dim('stale')}` : '';
     lines.push(
       clr.bold(`═══ ${provider.label} subscription quota ═══`),
-      `  plan: ${clr.cyan(provider.plan ?? 'unknown')}   ${clr.dim(`observed ${fmtDate(new Date(provider.generatedAt))}`)}`,
+      `  plan: ${clr.cyan(provider.plan ?? 'unknown')}   ${clr.dim(`observed ${fmtDate(new Date(provider.generatedAt))}`)}${staleMarker}`,
     );
     if (provider.windows.length === 0) {
       lines.push(clr.dim('  no quota window reported'));
       continue;
     }
     for (const window of provider.windows) {
-      const usedPercent = window.usedPercent ?? (window.remainingPercent === null ? 0 : 100 - window.remainingPercent);
       const span = quotaWindowSpan(window);
       // The span is only worth its parentheses when it says something the label does not. A provider
       // that reports no window duration falls back to the label, and "5h (5h)" is noise.
       const heading = span === window.label ? window.label : `${window.label} (${span})`;
       lines.push(
-        `  ${pad(heading, 18)} ${bar(usedPercent)} ${clr.bold(`${usedPercent.toFixed(0)}%`)}` +
+        `  ${pad(heading, 18)} ${quotaWindowGauge(window)}` +
           (window.resetsAt ? clr.dim(`  resets ${fmtDate(new Date(window.resetsAt))}`) : ''),
       );
     }
@@ -226,8 +249,12 @@ const historySparkline = (points: readonly ProviderQuotaHistoryPoint[]): string 
   return text + ' '.repeat(Math.max(0, SPARKLINE_COLUMN_WIDTH - width));
 };
 
-const historyPercent = (usedPercent: number | null): string =>
-  usedPercent === null ? clr.grey('—') : quotaColor(usedPercent)(`${usedPercent.toFixed(0)}%`);
+const historyPercent = (point: ProviderQuotaHistoryPoint): string =>
+  point.usedPercent === null
+    ? clr.grey('—')
+    : severityColor(
+        limitWindowSeverity({ blocked: point.blocked, remainingPercent: null, usedPercent: point.usedPercent }),
+      )(`${point.usedPercent.toFixed(0)}%`);
 
 export const renderQuotaHistory = (
   points: readonly ProviderQuotaHistoryPoint[],
@@ -295,7 +322,7 @@ export const renderQuotaHistory = (
     const qualifier = qualifiers.get(`${first.providerLabel}|${first.windowLabel}`)?.(first);
     lines.push(
       `  ${pad(trunc(first.windowLabel, WINDOW_LABEL_WIDTH), WINDOW_LABEL_WIDTH)} ${historySparkline(seriesPoints)}  ` +
-        `${historyPercent(first.usedPercent)} → ${historyPercent(last.usedPercent)}` +
+        `${historyPercent(first)} → ${historyPercent(last)}` +
         (last.resetAt ? clr.dim(`   resets ${fmtDate(new Date(last.resetAt))}`) : '') +
         (qualifier ? clr.dim(`   ${qualifier}`) : ''),
     );
@@ -307,14 +334,4 @@ export const renderQuotaHistory = (
   }
   lines.push(clr.dim("\n  Read from stored observations only. Run 'ai-usage quota' for a fresh reading."));
   return lines.join('\n');
-};
-
-const quotaColor = (pct: number) => {
-  if (pct >= 90) {
-    return clr.redB;
-  }
-  if (pct >= 70) {
-    return clr.yellow;
-  }
-  return clr.green;
 };

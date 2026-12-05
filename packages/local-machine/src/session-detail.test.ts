@@ -4,7 +4,6 @@ import { lstat, mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Effect } from 'effect';
-import type { LocalHistoryError } from './errors';
 import type { LocalHistoryStorage } from './local-history';
 import { readLocalSessionAnalysis } from './session-detail';
 import { seedHarnessHome } from './testing/harness-home';
@@ -86,7 +85,7 @@ describe('local session analysis', () => {
     });
     let finalized = false;
     class InterruptibleStorage extends TestMemoryStorage implements LocalHistoryStorage {
-      override readLines(): Effect.Effect<{ bytes: number; lines: number; oversizedLines: number }, LocalHistoryError> {
+      override readLines(): ReturnType<LocalHistoryStorage['readLines']> {
         return Effect.acquireUseRelease(
           Effect.sync(() => {
             releaseRead?.();

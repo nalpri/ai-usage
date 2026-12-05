@@ -16,11 +16,13 @@ import {
   UsageEngineCommandError,
   type UsageEngineDelegationPort,
   UsageEngineFatalConsistencyError,
+  type UsageEngineMergeConfirmTrace,
   type UsageEngineMutationPort,
   type UsageEngineRoutingQualificationPort,
   type UsageEngineRuntimeDependencies,
   UsageEngineSoftSourceError,
   type UsageEngineSourceControlPort,
+  UsageEngineStartupError,
 } from './runtime';
 
 // A bound on settling, not a performance target; a blocked operation never settles.
@@ -184,10 +186,23 @@ const mergePreview: UsageEngineMergePreviewOutput = {
   warningItems: ['One row was skipped.'],
 };
 
+const MERGE_CONFIRM_TRACE: UsageEngineMergeConfirmTrace = {
+  documentDigest: 'a'.repeat(64),
+  mergeDeleted: 0,
+  mergeFleetChanged: true,
+  mergeInserted: 2,
+  mergeRows: 3,
+  mergeSuperseded: 0,
+  mergeUnchanged: 1,
+  mergeUpdated: 0,
+  mergeWarnings: 0,
+  originMachineId: '0b9f3a52-6c1d-4e8f-9a7b-2c3d4e5f6a7b',
+};
+
 const createMutationPort = (calls: string[]): UsageEngineMutationPort => ({
   confirmMerge: () => {
     calls.push('confirm-merge');
-    return Promise.resolve();
+    return Promise.resolve(MERGE_CONFIRM_TRACE);
   },
   discardFileInput: (command) => {
     calls.push(`discard-${command.command}`);
@@ -996,6 +1011,7 @@ describe('usage engine runtime', () => {
             throw new Error('mutation publication chain was interrupted');
           }
           trace.push('handoff-cleanup-complete');
+          return MERGE_CONFIRM_TRACE;
         },
       },
     });
@@ -1088,6 +1104,43 @@ describe('usage engine runtime', () => {
     expect(rejected).toMatchObject({ error: { code: 'engine-busy' }, ok: false });
     await runtime.disposeRetainingWriterLease();
     expect(trace).not.toContain('unlock');
+  });
+
+  test('observes each command with its commandId and puts a confirmed merge trace on the event only', async () => {
+    const observed: Array<{
+      readonly annotations: unknown;
+      readonly command: string;
+      readonly commandId: string;
+      readonly result: unknown;
+    }> = [];
+    const runtime = createUsageEngineRuntime({
+      ...createDependencies(),
+      observeCommand: async (input, operation) => {
+        const { annotations, result } = await operation();
+        observed.push({ ...input, annotations, result });
+        return result;
+      },
+    });
+    await runtime.start();
+    await runtime.executeCommand(
+      {
+        ...MERGE_PREVIEW_PROOF,
+        command: 'confirm-merge',
+        input: { filePath: '/synthetic/merge.json', kind: 'operator-file' },
+      },
+      'observed-merge',
+    );
+    const mergeCompletion = await runtime.waitForCommand('observed-merge');
+    await runtime.executeCommand({ command: 'detect-all' }, 'observed-detect');
+    await runtime.waitForCommand('observed-detect');
+    await runtime.dispose();
+
+    expect(mergeCompletion).toMatchObject({ output: { kind: 'none' }, state: 'succeeded' });
+    expect(JSON.stringify(mergeCompletion)).not.toContain('mergeInserted');
+    expect(observed).toEqual([
+      { annotations: MERGE_CONFIRM_TRACE, command: 'confirm-merge', commandId: 'observed-merge', result: undefined },
+      { annotations: undefined, command: 'detect-all', commandId: 'observed-detect', result: undefined },
+    ]);
   });
 
   test('preserves a stale merge confirmation as a typed terminal completion', async () => {
@@ -1277,7 +1330,10 @@ describe('usage engine runtime', () => {
     };
     const runtime = createUsageEngineRuntime(dependencies);
 
-    await expect(runtime.start()).rejects.toThrow('invalid config');
+    const failure = await runtime.start().catch((error: unknown) => error);
+    expect(failure).toMatchObject({ name: 'UsageEngineStartupError', phase: 'config-validation' });
+    expect(failure).toHaveProperty('cause.message', 'invalid config');
+    expect((failure as Error).message).not.toContain('invalid config');
 
     expect(trace).toEqual(['lock', 'migrate', 'config', 'quiesce', 'unlock']);
     expect(sourceControl.calls).toEqual([]);
@@ -1291,10 +1347,37 @@ describe('usage engine runtime', () => {
     });
     const runtime = createUsageEngineRuntime(createDependencies({ sourceControl, trace }));
 
-    await expect(runtime.start()).rejects.toThrow('another instance identity');
+    const failure = await runtime.start().catch((error: unknown) => error);
+    expect(failure).toMatchObject({ name: 'UsageEngineStartupError', phase: 'source-control-start' });
+    expect(failure).toHaveProperty(
+      'cause.message',
+      'Usage engine source-control startup returned another instance identity.',
+    );
 
     expect(sourceControl.calls).toEqual(['source-start', 'source-admission-closed', 'source-dispose']);
     expect(trace).toEqual(['lock', 'migrate', 'config', 'recover', 'initial-publication', 'quiesce', 'unlock']);
+  });
+
+  test('names the startup phase whose dependency failed', async () => {
+    const phaseOf = async (overrides: Partial<UsageEngineRuntimeDependencies>): Promise<unknown> => {
+      const runtime = createUsageEngineRuntime({ ...createDependencies(), ...overrides });
+      const failure = await runtime.start().catch((error: unknown) => error);
+      return failure instanceof UsageEngineStartupError ? failure.phase : failure;
+    };
+    const rejecting = () => Promise.reject(new Error('/home/operator/private failure'));
+
+    expect(await phaseOf({ acquireWriterLease: rejecting })).toBe('writer-lease');
+    expect(await phaseOf({ initializeStore: rejecting })).toBe('store-initialization');
+    expect(await phaseOf({ validateConfig: rejecting })).toBe('config-validation');
+    expect(await phaseOf({ recover: rejecting })).toBe('recovery');
+    expect(await phaseOf({ publishInitialRevision: rejecting })).toBe('initial-publication');
+    expect(await phaseOf({ sourceControl: { ...createTestSourceControl(), start: () => rejecting() } })).toBe(
+      'source-control-start',
+    );
+    const failure = await createUsageEngineRuntime({ ...createDependencies(), recover: rejecting })
+      .start()
+      .catch((error: unknown) => error);
+    expect((failure as Error).message).toBe('Usage engine startup failed during recovery.');
   });
 
   test('retains the writer lease when source shutdown cannot be proven', async () => {

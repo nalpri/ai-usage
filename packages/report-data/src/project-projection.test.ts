@@ -48,3 +48,28 @@ describe('legacy project aliases', () => {
     ]);
   });
 });
+
+describe('project group API value', () => {
+  test('sums the known subtotal of a partially priced session', () => {
+    const fullyPriced = sourcedRow('priced', '/work/app');
+    const partiallyPriced: SourcedRow = {
+      ...sourcedRow('partial', '/work/app'),
+      costActual: null,
+      costApprox: 4,
+      costKnown: false,
+      modelSegments: [
+        { costApprox: 4, costKnown: true, model: 'claude-sonnet-4-6', tokCr: 0, tokCw: 0, tokIn: 10, tokOut: 0 },
+        { costApprox: 0, costKnown: false, model: 'unpriced-model', tokCr: 0, tokCw: 0, tokIn: 0, tokOut: 5 },
+      ],
+      models: ['claude-sonnet-4-6', 'unpriced-model'],
+    };
+
+    const projection = buildProjectProjection(authorizeRows([fullyPriced, partiallyPriced], 'local-observed'));
+    const group = projection.projectGroups[0];
+
+    expect(projection.projectGroups).toHaveLength(1);
+    expect(group?.sessions).toBe(2);
+    expect(group?.priced).toBe(1);
+    expect(group?.cost).toBeCloseTo(fullyPriced.costApprox + 4, 10);
+  });
+});

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { sourceControlBounds } from '@ai-usage/report-core/source-control';
 import type { UsageEngineControlClient } from './client';
 import {
   parseUsageEngineCommandId,
@@ -9,6 +10,24 @@ import {
 } from './contracts';
 
 export const USAGE_ENGINE_COMMAND_COMPLETION_TIMEOUT_MS = 5 * 60_000;
+/** What a collection command waits beyond one full source run (operator decision O1, plan 132). */
+const COLLECTION_COMPLETION_MARGIN_MS = 2 * 60_000;
+const COLLECTION_COMMANDS: ReadonlySet<UsageEngineCommand['command']> = new Set([
+  'collect-fresh-report',
+  'detect-all',
+  'run-all-enabled',
+  'run-source',
+]);
+
+/**
+ * The longest a client waits for a command to complete, and the most it may ask for: a collection
+ * command waits for one full source run plus a margin, so one slow source can finish; every other
+ * command waits five minutes. Several slow sources in one collection can still time out.
+ */
+export const usageEngineCommandCompletionCeilingMs = (command: UsageEngineCommand): number =>
+  COLLECTION_COMMANDS.has(command.command)
+    ? sourceControlBounds.sourceRunTimeoutMs + COLLECTION_COMPLETION_MARGIN_MS
+    : USAGE_ENGINE_COMMAND_COMPLETION_TIMEOUT_MS;
 const BEST_EFFORT_CANCELLATION_TIMEOUT_MS = 1000;
 const MAX_IGNORED_EVENTS = 512;
 
@@ -48,14 +67,15 @@ export const executeUsageEngineCommandToCompletion = async (
   // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
 ): Promise<UsageEngineCommandCompletion> => {
   const commandId = parseUsageEngineCommandId(options.commandId ?? randomUUID());
-  const timeoutMs = options.timeoutMs ?? USAGE_ENGINE_COMMAND_COMPLETION_TIMEOUT_MS;
+  const ceilingMs = usageEngineCommandCompletionCeilingMs(command);
+  const timeoutMs = options.timeoutMs ?? ceilingMs;
   if (
     !(
       Number.isSafeInteger(options.expectedStoreSchemaVersion) &&
       options.expectedStoreSchemaVersion > 0 &&
       Number.isSafeInteger(timeoutMs) &&
       timeoutMs > 0 &&
-      timeoutMs <= USAGE_ENGINE_COMMAND_COMPLETION_TIMEOUT_MS
+      timeoutMs <= ceilingMs
     )
   ) {
     throw new Error('Usage engine command completion options are invalid.');

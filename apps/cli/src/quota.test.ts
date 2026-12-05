@@ -5,7 +5,13 @@ import {
   type ProviderStatus,
   providerStatusWithFreshness,
 } from '@ai-usage/report-core/provider-status';
-import { providerStatusWithFeedFreshness, quotaStatusDataset, renderQuotaHistory, renderQuotaJson } from './quota';
+import {
+  providerStatusWithFeedFreshness,
+  quotaStatusDataset,
+  renderQuota,
+  renderQuotaHistory,
+  renderQuotaJson,
+} from './quota';
 import { setColor } from './render/colors';
 
 const ANSI_ESCAPE = String.fromCharCode(27);
@@ -144,6 +150,79 @@ test('states that history is read-only so the reader knows it is not a fresh rea
   expect(renderQuotaHistory(twoProviderHistory, '30d')).toContain(
     "Read from stored observations only. Run 'ai-usage quota' for a fresh reading.",
   );
+});
+
+const QUOTA_NOW = new Date('2026-07-15T12:00:00.000Z');
+const quotaProvider = (
+  windows: Partial<ProviderStatus['windows'][number]>[],
+  overrides: Partial<ProviderStatus> = {},
+): ProviderStatus => ({
+  generatedAt: '2026-07-15T11:58:00.000Z',
+  key: 'codex',
+  label: 'Codex',
+  plan: 'pro',
+  source: 'live-api',
+  state: 'ok',
+  windows: windows.map((window, index) => ({
+    blocked: false,
+    group: '5h',
+    id: `window-${index}`,
+    label: `Window ${index}`,
+    limitSeconds: null,
+    remainingPercent: null,
+    resetsAt: null,
+    scope: 'global',
+    usedPercent: null,
+    ...window,
+  })),
+  ...overrides,
+});
+const quotaLine = (output: string, label: string): string =>
+  output.split('\n').find((line) => line.includes(label)) ?? '';
+
+test('prints an unmeasured window as — with an empty grey bar, never as 0%', () => {
+  setColor(false);
+  const line = quotaLine(renderQuota([quotaProvider([{ label: 'Weekly' }])], QUOTA_NOW), 'Weekly');
+
+  expect(line).toContain('—');
+  expect(line).toContain('░'.repeat(20));
+  expect(line).not.toContain('0%');
+  setColor(true);
+  expect(quotaLine(renderQuota([quotaProvider([{ label: 'Weekly' }])], QUOTA_NOW), 'Weekly')).toContain(
+    `${ANSI_ESCAPE}[90m${'░'.repeat(20)}`,
+  );
+  setColor(false);
+});
+
+test('reads a remaining-only window as its consumed share', () => {
+  setColor(false);
+  expect(
+    quotaLine(renderQuota([quotaProvider([{ label: 'Weekly', remainingPercent: 25 }])], QUOTA_NOW), 'Weekly'),
+  ).toContain('75%');
+});
+
+test('colours a window by the shared quota severity: amber from 80%, red only when blocked', () => {
+  setColor(true);
+  const lineFor = (window: Partial<ProviderStatus['windows'][number]>) =>
+    quotaLine(renderQuota([quotaProvider([{ label: 'Weekly', ...window }])], QUOTA_NOW), 'Weekly');
+
+  expect(lineFor({ usedPercent: 79 })).toContain(`${ANSI_ESCAPE}[32m`);
+  expect(lineFor({ usedPercent: 80 })).toContain(`${ANSI_ESCAPE}[33m`);
+  expect(lineFor({ usedPercent: 95 })).not.toContain(`${ANSI_ESCAPE}[1;31m`);
+  expect(lineFor({ blocked: true, usedPercent: 40 })).toContain(`${ANSI_ESCAPE}[1;31m`);
+  setColor(false);
+});
+
+test('marks a live reading older than the freshness cutoff as stale', () => {
+  setColor(false);
+  const aged = renderQuota(
+    [quotaProvider([{ usedPercent: 30 }], { generatedAt: '2026-07-15T11:40:00.000Z' })],
+    QUOTA_NOW,
+  );
+  const fresh = renderQuota([quotaProvider([{ usedPercent: 30 }])], QUOTA_NOW);
+
+  expect(quotaLine(aged, 'observed')).toContain('stale');
+  expect(quotaLine(fresh, 'observed')).not.toContain('stale');
 });
 
 test('emits no ANSI escapes when color is disabled', () => {

@@ -1,12 +1,17 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { type LocalHistoryWarning, localHistoryWarningFromError } from '@ai-usage/local-machine/errors';
+import {
+  type LocalHistoryError,
+  type LocalHistoryWarning,
+  localHistoryWarningFromError,
+} from '@ai-usage/local-machine/errors';
 import {
   LocalHistoryStorage,
   type LocalHistoryStorage as LocalHistoryStorageService,
 } from '@ai-usage/local-machine/local-history';
 import { firstExisting, resolvePathCandidates } from '@ai-usage/local-machine/platform-paths';
 import { base, isJsonObject, safeJSON, usablePrompt } from '@ai-usage/local-machine/text';
+import { toSerializedMergeRow } from '@ai-usage/report-core/merge-bundle';
 import type { TitleSource } from '@ai-usage/report-core/types';
 import { actualCost } from '@ai-usage/report-core/usage-row';
 import { Effect } from 'effect';
@@ -21,10 +26,12 @@ import {
 import { withPerfSpan } from '../perf';
 import type { CollectorRow } from '../rtk-enrichment';
 import {
+  type CursorCsvFileTurns,
   type CursorCsvOptions,
   type CursorCsvTurn,
   collectCursorCsvTurnsResult,
   cursorCsvMissingInputWarning,
+  dedupeCursorCsvTurns,
 } from './cursor-csv';
 import { type CursorReconcileOptions, reconcileCursorSessions } from './cursor-reconcile';
 
@@ -72,6 +79,8 @@ export interface CursorCollectionResult {
    */
   retiredSourceSessionIds: string[];
   rows: CollectorRow[];
+  /** Export rows an earlier pass may have stored, rebuilt from this pass's files (ADR 0098). */
+  supersededSessionlessRows?: readonly { readonly row: CollectorRow; readonly supersededBy: CollectorRow }[];
   warnings: LocalHistoryWarning[];
 }
 
@@ -652,25 +661,191 @@ export const collectCursor = withPerfSpan(
   (rows) => ({ rows: rows.length }),
 );
 
+type SupersededSessionlessRows = NonNullable<CursorCollectionResult['supersededSessionlessRows']>;
+
+/** Above this many CSV inputs a pass rebuilds no earlier export rows (ADR 0098): it bounds the work. */
+const CURSOR_SUPERSESSION_MAX_INPUTS = 64;
+const CURSOR_SUPERSESSION_SKIPPED_OPERATION = 'cursorCsv.supersessionSkipped';
+const CURSOR_CSV_DEFERRED_OPERATION = 'cursorCsv.deferred';
+/** Only the machine-independent part of a row key is compared, so any machine identity serves. */
+const SUPERSESSION_IDENTITY_MACHINE = { id: 'cursor-supersession', label: 'cursor-supersession' };
+
+const isSessionlessRow = (row: CollectorRow): boolean => row.source?.sourceSessionId == null;
+
+/** The row key and content hash an import of `row` would store, without the machine part. */
+const rebuiltRowIdentity = (row: CollectorRow) => {
+  const serialized = toSerializedMergeRow(row, SUPERSESSION_IDENTITY_MACHINE);
+  return { content: `${serialized.rowKey}|${serialized.contentHash}`, key: serialized.rowKey };
+};
+
+const containsInterval = (holder: CollectorRow, row: CollectorRow): boolean => {
+  const rowEnd = row.endDate ?? row.date;
+  const holderEnd = holder.endDate ?? holder.date;
+  return Boolean(
+    holder.date &&
+      row.date &&
+      rowEnd &&
+      holderEnd &&
+      holder.date <= row.date &&
+      rowEnd.getTime() <= holderEnd.getTime(),
+  );
+};
+
+/**
+ * Rebuilds, for each mtime-ordered prefix of this pass's CSV files, the rows a pass that had read only
+ * that prefix would have emitted, and pairs each sessionless one this pass no longer emits with the
+ * one emitted sessionless row whose interval contains it (ADR 0098). Orphan status is decided per turn
+ * from the composer windows alone and clustering a superset only extends or merges clusters, so a
+ * rebuilt row's turns all lie in that emitted row; a rebuilt row with none or several holders is
+ * dropped. The store supersedes a stored row only when its key and content equal the rebuilt row.
+ */
+const rebuildSupersededSessionlessRows = (
+  dbRows: CollectorRow[],
+  filesByMtime: readonly { readonly file: CursorCsvFileTurns; readonly readIndex: number }[],
+  emittedRows: readonly CollectorRow[],
+  options: CursorReconcileOptions,
+): SupersededSessionlessRows => {
+  const emitted = emittedRows.filter(isSessionlessRow);
+  const emittedKeys = new Set(emitted.map((row) => rebuiltRowIdentity(row).key));
+  const pairs = new Map<string, SupersededSessionlessRows[number]>();
+  for (let size = 1; size < filesByMtime.length; size++) {
+    const prefix = filesByMtime
+      .slice(0, size)
+      .sort((left, right) => left.readIndex - right.readIndex)
+      .map(({ file }) => file);
+    for (const rebuilt of reconcileCursorRows(dbRows, dedupeCursorCsvTurns(prefix), options)) {
+      const identity = isSessionlessRow(rebuilt) ? rebuiltRowIdentity(rebuilt) : null;
+      if (identity === null || emittedKeys.has(identity.key) || pairs.has(identity.content)) {
+        continue;
+      }
+      const holders = emitted.filter((row) => containsInterval(row, rebuilt));
+      if (holders.length === 1 && holders[0]) {
+        pairs.set(identity.content, { row: rebuilt, supersededBy: holders[0] });
+      }
+    }
+  }
+  return [...pairs.values()];
+};
+
+const supersessionSkippedWarning = (message: string, error?: LocalHistoryError): LocalHistoryWarning => ({
+  ...(error ? localHistoryWarningFromError(error, { harness: 'cursor', message }) : { harness: 'cursor', message }),
+  operation: CURSOR_SUPERSESSION_SKIPPED_OPERATION,
+});
+
+/** Each CSV file's modification time as its directory listing reports it (staging time for a managed export). */
+const csvFileMtimes = (storage: LocalHistoryStorageService, filePaths: readonly string[]) =>
+  Effect.gen(function* () {
+    const mtimes = new Map<string, number>();
+    for (const directory of new Set(filePaths.map((filePath) => path.dirname(filePath)))) {
+      for (const entry of yield* storage.readDir(directory)) {
+        mtimes.set(path.join(directory, entry.name), entry.mtimeMs);
+      }
+    }
+    return mtimes;
+  });
+
+const cursorExportSupersession = (
+  storage: LocalHistoryStorageService,
+  dbRows: CollectorRow[],
+  files: readonly CursorCsvFileTurns[],
+  emittedRows: readonly CollectorRow[],
+  options: CursorReconcileOptions,
+): Effect.Effect<{ pairs?: SupersededSessionlessRows; warnings: LocalHistoryWarning[] }> =>
+  Effect.gen(function* () {
+    if (files.length < 2) {
+      return { pairs: [], warnings: [] };
+    }
+    if (files.length > CURSOR_SUPERSESSION_MAX_INPUTS) {
+      const message = `Cursor export supersession skipped: ${files.length} CSV inputs exceed ${CURSOR_SUPERSESSION_MAX_INPUTS}`;
+      return { warnings: [supersessionSkippedWarning(message)] };
+    }
+    const mtimes = yield* csvFileMtimes(
+      storage,
+      files.map(({ filePath }) => filePath),
+    ).pipe(matchFailure());
+    if (mtimes._tag === 'failure') {
+      return { warnings: [supersessionSkippedWarning('Cursor export supersession skipped', mtimes.error)] };
+    }
+    const timed = files.map((file, readIndex) => ({ file, mtimeMs: mtimes.value.get(file.filePath), readIndex }));
+    if (timed.some(({ mtimeMs }) => mtimeMs === undefined)) {
+      return { warnings: [supersessionSkippedWarning('Cursor export supersession skipped: a CSV input vanished')] };
+    }
+    const byMtime = timed.sort(
+      (left, right) => (left.mtimeMs ?? 0) - (right.mtimeMs ?? 0) || left.readIndex - right.readIndex,
+    );
+    return { pairs: rebuildSupersededSessionlessRows(dbRows, byMtime, emittedRows, options), warnings: [] };
+  });
+
+interface CursorCsvCollection {
+  readonly rejectedMetricRecords: number;
+  readonly rows: CollectorRow[];
+  readonly supersededSessionlessRows?: SupersededSessionlessRows;
+  readonly warnings: LocalHistoryWarning[];
+}
+
+/**
+ * CSV turns reconciled into this pass's composer rows, plus the export rows an earlier pass may have
+ * stored. When the database exists but could not be read, the turns are not reconciled at all: every
+ * one would become an orphan row beside the stored session row that already holds it, so the export
+ * waits on disk for a pass with a readable database (a gap, recoverable).
+ */
+const collectCursorCsv = (
+  storage: LocalHistoryStorageService,
+  cursorCsv: CursorCsvIngestionOptions,
+  dbRows: CollectorRow[],
+  dbReadFailed: boolean,
+): Effect.Effect<CursorCsvCollection, never, LocalHistoryStorageService> =>
+  Effect.gen(function* () {
+    const turnsResult = yield* withPerfSpan(
+      'aiUsage.collect.cursorCsv',
+      collectCursorCsvTurnsResult(cursorCsvTurnsOptions(cursorCsv)).pipe(matchFailure()),
+      (result) => ({ status: result._tag, turns: result._tag === 'success' ? result.value.turns.length : 0 }),
+    );
+    if (turnsResult._tag === 'failure') {
+      const warning = localHistoryWarningFromError(turnsResult.error, {
+        harness: 'cursor',
+        message: 'Failed to import Cursor CSV usage export',
+      });
+      return { rejectedMetricRecords: 0, rows: dbRows, warnings: [warning] };
+    }
+    const { missingInputs, rejectedMetricRecords, turns, turnsByFile } = turnsResult.value;
+    const warnings = missingInputs.map(cursorCsvMissingInputWarning);
+    if (dbReadFailed) {
+      warnings.push({
+        harness: 'cursor',
+        message: 'Cursor CSV export not reconciled: the Cursor database could not be read',
+        operation: CURSOR_CSV_DEFERRED_OPERATION,
+      });
+      return { rejectedMetricRecords, rows: dbRows, warnings };
+    }
+    const options = cursorCsvReconcileOptions(cursorCsv);
+    const rows = reconcileCursorRows(dbRows, turns, options);
+    const supersession = yield* cursorExportSupersession(storage, dbRows, turnsByFile, rows, options);
+    return {
+      rejectedMetricRecords,
+      rows,
+      ...(supersession.pairs === undefined ? {} : { supersededSessionlessRows: supersession.pairs }),
+      warnings: [...warnings, ...supersession.warnings],
+    };
+  });
+
 export const collectCursorResult = (
   cursorCsv?: CursorCsvIngestionOptions,
-): Effect.Effect<
-  CursorCollectionResult,
-  import('@ai-usage/local-machine/errors').LocalHistoryError,
-  LocalHistoryStorageService
-> =>
+): Effect.Effect<CursorCollectionResult, LocalHistoryError, LocalHistoryStorageService> =>
   withPerfSpan(
     'aiUsage.collect.cursor.ingestion',
     Effect.gen(function* () {
       const storage = yield* LocalHistoryStorage;
       const { dbPath, workspaceStorageDir } = yield* findCursorInputs(storage);
       const warnings: LocalHistoryWarning[] = [];
-      let rows: CollectorRow[] = [];
+      let dbRows: CollectorRow[] = [];
+      let dbReadFailed = false;
       let rejectedMetricRecords = 0;
 
       if (dbPath) {
         const dbResult = yield* collectCursorRowsFromDb(storage, dbPath, workspaceStorageDir).pipe(matchFailure());
         if (dbResult._tag === 'failure') {
+          dbReadFailed = true;
           warnings.push(
             localHistoryWarningFromError(dbResult.error, {
               harness: 'cursor',
@@ -678,38 +853,33 @@ export const collectCursorResult = (
             }),
           );
         } else {
-          rows = dbResult.value.rows;
+          dbRows = dbResult.value.rows;
           rejectedMetricRecords += dbResult.value.rejectedMetricRecords;
           warnings.push(...dbResult.value.warnings);
         }
       }
 
-      if (cursorCsv && hasCursorCsvInput(cursorCsv)) {
-        const turnsResult = yield* withPerfSpan(
-          'aiUsage.collect.cursorCsv',
-          collectCursorCsvTurnsResult(cursorCsvTurnsOptions(cursorCsv)).pipe(matchFailure()),
-          (result) => ({ status: result._tag, turns: result._tag === 'success' ? result.value.turns.length : 0 }),
-        );
-
-        if (turnsResult._tag === 'failure') {
-          warnings.push(
-            localHistoryWarningFromError(turnsResult.error, {
-              harness: 'cursor',
-              message: 'Failed to import Cursor CSV usage export',
-            }),
-          );
-        } else {
-          warnings.push(...turnsResult.value.missingInputs.map(cursorCsvMissingInputWarning));
-          rejectedMetricRecords += turnsResult.value.rejectedMetricRecords;
-          rows = reconcileCursorRows(rows, turnsResult.value.turns, cursorCsvReconcileOptions(cursorCsv));
-        }
+      const csv =
+        cursorCsv && hasCursorCsvInput(cursorCsv)
+          ? yield* collectCursorCsv(storage, cursorCsv, dbRows, dbReadFailed)
+          : null;
+      if (csv) {
+        warnings.push(...csv.warnings);
+        rejectedMetricRecords += csv.rejectedMetricRecords;
       }
 
       const metricWarning = metricValidationWarning('cursor', rejectedMetricRecords);
       if (metricWarning) {
         warnings.push(metricWarning);
       }
-      return { retiredSourceSessionIds: [], rows, warnings };
+      return {
+        retiredSourceSessionIds: [],
+        rows: csv?.rows ?? dbRows,
+        ...(csv?.supersededSessionlessRows === undefined
+          ? {}
+          : { supersededSessionlessRows: csv.supersededSessionlessRows }),
+        warnings,
+      };
     }),
     (result) => ({ rows: result.rows.length, warnings: result.warnings.length }),
   );

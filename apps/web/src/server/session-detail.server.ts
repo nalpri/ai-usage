@@ -1,4 +1,5 @@
 import { readLocalSessionAnalysis } from '@ai-usage/local-machine/session-detail';
+import { harnessDisplayLabel } from '@ai-usage/report-core/harness-metadata';
 import {
   compareSessionProjectionFacts,
   type LocalSessionAnalysis,
@@ -45,12 +46,6 @@ const unavailable = (
   reason: Extract<SessionDetailResponse, { status: 'unavailable' }>['reason'],
   message: string,
 ): SessionDetailResponse => ({ message, reason, status: 'unavailable' });
-
-const historyLabels = {
-  claude: 'Claude',
-  codex: 'Codex',
-  opencode: 'OpenCode',
-} satisfies Record<SessionDetailHarnessKey, string>;
 
 export const getLocalSessionDetailForServer = async (
   input: SessionDetailRequest,
@@ -103,7 +98,7 @@ export const getLocalSessionDetailForServer = async (
     if (!analysis) {
       return unavailable(
         'not-found',
-        `The local ${historyLabels[anchor.harnessKey]} history for this session is no longer available.`,
+        `The local ${harnessDisplayLabel(anchor.harnessKey)} history for this session is no longer available.`,
       );
     }
     return parseSessionDetailResponse({
@@ -116,7 +111,7 @@ export const getLocalSessionDetailForServer = async (
     options.signal?.throwIfAborted();
     return unavailable(
       'history-unavailable',
-      `The local ${historyLabels[anchor.harnessKey]} history could not be read safely.`,
+      `The local ${harnessDisplayLabel(anchor.harnessKey)} history could not be read safely.`,
     );
   }
 };

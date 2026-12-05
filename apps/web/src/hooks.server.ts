@@ -3,10 +3,14 @@ import {
   readSessionQueryPerformanceCapture,
   resetSessionQueryPerformanceCapture,
 } from '@ai-usage/usage-store/performance-testing';
-import { type Handle, sequence } from '@sveltejs/kit/hooks';
+import { type Handle, type HandleServerError, sequence } from '@sveltejs/kit/hooks';
 import { demoRouteDecision } from '#lib/features/shell/demo-policy.server.ts';
 import { webReadObservabilityLifecycle } from '#lib/server/observability/web-read-lifecycle.server.ts';
 import { resetReportHydrationBytes, snapshotReportHydrationBytes } from '#lib/server/perf/report-hydration-perf.ts';
+import {
+  observeUnexpectedServerError,
+  printServerErrorLikeSvelteKit,
+} from '#lib/server/rpc/procedure-observation.server.ts';
 import { handleResponseCompression } from '../src/server/response-compression.server';
 import { getServerRuntimeMode } from '../src/server/runtime-mode.server';
 import { handleTrustedLocalRequest } from '../src/server/trusted-local-hook.server';
@@ -124,6 +128,12 @@ const handleApplicationRequest: Handle = async ({ event, resolve }) => {
     response.headers.set('x-ai-usage-expected-error', 'not-found-fixture');
   }
   return response;
+};
+
+// Keeps SvelteKit's default output and its 500 answer; an unknown error also gets one wide event.
+export const handleError: HandleServerError = async (input) => {
+  printServerErrorLikeSvelteKit(input);
+  await observeUnexpectedServerError(input);
 };
 
 // Compression is outermost so it also covers the trust-rejection and demo-policy short circuits.

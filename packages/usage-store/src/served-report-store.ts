@@ -98,6 +98,11 @@ export interface PublishServedReportRevisionInput {
 export interface PublishServedReportRevisionResult {
   readonly changed: boolean;
   readonly manifest: ServedReportRevisionManifest;
+  /**
+   * The complete revision that was current when the publication began, read in the same
+   * transaction; `null` when there was none or its metadata did not validate.
+   */
+  readonly previous: { readonly revision: string; readonly rowCount: number; readonly rowsBytes: number } | null;
   readonly renewed: boolean;
 }
 
@@ -585,6 +590,21 @@ const readCurrentServedRevisionRecord = (database: SqliteDatabase): ServedReport
         WHERE current.singleton = 1 AND revisions.complete = 1
       `)
     .get() as ServedReportRevisionRecord | null;
+
+const previousRevisionFrom = (
+  record: ServedReportRevisionRecord | null,
+): PublishServedReportRevisionResult['previous'] => {
+  if (record === null) {
+    return null;
+  }
+  try {
+    const { revision, rowCount, rowsBytes } = manifestFromServedRevisionRecord(record);
+    return { revision, rowCount, rowsBytes };
+  } catch {
+    // Invalid current metadata is no comparable baseline; the publication itself still validates it.
+    return null;
+  }
+};
 
 const readExactServedRevisionRecord = (database: SqliteDatabase, revision: string): ServedReportRevisionRecord | null =>
   database
@@ -1303,6 +1323,7 @@ export const publishServedReportRevision = (
               const generations = readUsageStoreGenerations(database);
               visitPublicationPhase('after-generation-read');
               const current = readCurrentServedRevisionRecord(database);
+              const previous = previousRevisionFrom(current);
               const validateCurrentRevision = (
                 record: ServedReportRevisionRecord,
               ): ServedReportRevisionManifest | undefined => {
@@ -1344,6 +1365,7 @@ export const publishServedReportRevision = (
                 return {
                   changed: false,
                   manifest: renewed ? manifestFromServedRevisionRecord(record) : validatedManifest,
+                  previous,
                   renewed,
                 };
               };
@@ -1477,7 +1499,7 @@ export const publishServedReportRevision = (
               `)
                 .run(input.revision);
               visitPublicationPhase('after-pointer');
-              expectedCommittedResult = { changed: true, manifest, renewed: false };
+              expectedCommittedResult = { changed: true, manifest, previous, renewed: false };
               database.exec('COMMIT');
               visitPublicationPhase('after-commit');
               if (input.revisionValidationCache) {

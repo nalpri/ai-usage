@@ -149,6 +149,13 @@ describe('Work attention for a harness that declares no wait (ADR 0059)', () => 
     expect(workUndeclaredSituation(rootNamed('Headless Chrome CDP driving'))).toBe('no declaration');
     expect(workUndeclaredSituation({ ...codex, attention: 'none' })).toBe('activity only');
   });
+  test('names a harness without a collector by its label, not its key', () => {
+    const gemini = { ...codex, key: { ...codex.key, harness: 'gemini' } };
+    expect(workUndeclaredSituation(gemini)).toBe('wait unknown · not declared by Gemini');
+    expect(workRootNextAction(gemini)).toBe(
+      'Check the session in Gemini; this view cannot tell whether it waits on you.',
+    );
+  });
   test('a Codex row reads a plain title: no markdown marks, one line, the first sentence or about 90 characters', () => {
     const titled = (title: string) => workRootRowTitle({ ...codex, title });
     expect(titled('**Fix** the `parseRollout` reader')).toBe('Fix the parseRollout reader');
@@ -314,9 +321,9 @@ describe('Work attention dates and fact chips', () => {
     const minutes = new Date(Date.parse(WORK_DEMO_TIME) - 25 * 60_000).toISOString();
     const hours = new Date(Date.parse(WORK_DEMO_TIME) - 3 * 3_600_000).toISOString();
     const days = new Date(Date.parse(WORK_DEMO_TIME) - 40 * 86_400_000).toISOString();
-    expect(formatRelativeAge(minutes, WORK_DEMO_TIME)).toBe('25 min ago');
-    expect(formatRelativeAge(hours, WORK_DEMO_TIME)).toBe('3 h ago');
-    expect(formatRelativeAge(days, WORK_DEMO_TIME)).toBe('40 d ago');
+    expect(formatRelativeAge(minutes, WORK_DEMO_TIME)).toBe('25m ago');
+    expect(formatRelativeAge(hours, WORK_DEMO_TIME)).toBe('3h ago');
+    expect(formatRelativeAge(days, WORK_DEMO_TIME)).toBe('40d ago');
     expect(formatRelativeAge(WORK_DEMO_TIME, WORK_DEMO_TIME)).toBe('just now');
     expect(formatRelativeAge(null, WORK_DEMO_TIME)).toBe('undated');
   });

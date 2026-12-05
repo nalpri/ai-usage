@@ -116,6 +116,27 @@ describe('console wide-event sink', () => {
     expect(text.includes('\n')).toBe(true);
   });
 
+  test('renders a projected failure cause with its operation and without a message', () => {
+    const text = stripWideEventAnsi(
+      renderPrettyWideEvent({
+        ...sourceRunFixture,
+        error: { code: 'ENOENT', operation: 'readLines', tag: 'LocalHistoryError' },
+        outcome: 'failure',
+      }),
+    );
+    expect(text).toContain('error LocalHistoryError/ENOENT@readLines');
+    expect(text).not.toContain('@readLines:');
+
+    const tagOnly = stripWideEventAnsi(
+      renderPrettyWideEvent({
+        ...sourceRunFixture,
+        error: { operation: 'readLines', tag: 'Error' },
+        outcome: 'failure',
+      }),
+    );
+    expect(tagOnly).toContain('error Error@readLines');
+  });
+
   test('routes outcomes by severity and filters only the console transport', () => {
     const writes: Array<{ line: string; severity: string }> = [];
     const sink = makeConsoleWideEventSink({

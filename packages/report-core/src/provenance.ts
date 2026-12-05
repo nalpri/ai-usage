@@ -1,3 +1,4 @@
+import { rowHarnessKey } from './harness-metadata';
 import type { OriginProvenanceKind, UsageRow } from './types';
 
 export type UsageMetricKey =
@@ -22,7 +23,9 @@ export type UsageProvenanceKind =
   | 'partial-api-price'
   | 'unknown-api-price'
   | 'unknown-actual-cost'
-  | 'unknown-subscription-value';
+  | 'unknown-subscription-value'
+  | 'partial-actual-cost'
+  | 'partial-subscription-value';
 
 export type ApiPriceMeasurementState = 'measured' | 'partially measured' | 'zero';
 
@@ -130,6 +133,10 @@ export interface UsageRowProvenance {
 
 export interface UsageProvenanceInput {
   ambiguous?: boolean;
+  /** Campaign rows only: members that reported no actual cost beside a known subtotal. */
+  campaignActualUnknownCount?: number;
+  /** Campaign rows only: members that reported no subscription value beside a known subtotal. */
+  campaignQuotaUnknownCount?: number;
   costActual: number | null;
   costApprox: number;
   costKnown: boolean;
@@ -138,6 +145,8 @@ export interface UsageProvenanceInput {
   origin?: UsageRow['origin'];
   originProvenance?: OriginProvenanceKind;
   partial?: boolean;
+  /** The source harness key, when the row was read from one; preferred over the `harness` label. */
+  source?: { readonly harnessKey: string };
   titleSource?: UsageRow['titleSource'];
   usageUnavailable?: boolean;
 }
@@ -163,6 +172,35 @@ const USAGE_UNAVAILABLE_METRICS: UsageMetricKey[] = [
 ];
 
 const hasOwn = (row: UsageProvenanceInput, key: keyof UsageProvenanceInput) => Object.hasOwn(row, key);
+
+const partialCampaignCostDescription = (unknownCount: number): string =>
+  `This is a known subtotal; ${unknownCount} ${unknownCount === 1 ? 'session' : 'sessions'} reported no amount.`;
+
+/** A campaign actual or subscription value summed over some members only is a lower bound (ADR 0016). */
+const partialCampaignCostProvenance = (row: UsageProvenanceInput): UsageRowProvenance[] => [
+  ...(row.campaignActualUnknownCount === undefined
+    ? []
+    : [
+        {
+          appliesTo: ['actual-cost'] satisfies UsageMetricKey[],
+          description: partialCampaignCostDescription(row.campaignActualUnknownCount),
+          kind: 'partial-actual-cost' as const,
+          label: 'Partial actual cost',
+          severity: 'warning' as const,
+        },
+      ]),
+  ...(row.campaignQuotaUnknownCount === undefined
+    ? []
+    : [
+        {
+          appliesTo: ['subscription-value'] satisfies UsageMetricKey[],
+          description: partialCampaignCostDescription(row.campaignQuotaUnknownCount),
+          kind: 'partial-subscription-value' as const,
+          label: 'Partial subscription value',
+          severity: 'warning' as const,
+        },
+      ]),
+];
 
 export const originProvenanceFor = (kind: OriginProvenanceKind): UsageRowProvenance => {
   // biome-ignore lint/style/useDefaultSwitchClause: Exhaustive by type so a future kind fails compilation.
@@ -223,16 +261,16 @@ export const provenanceForUsageRow = (row: UsageProvenanceInput): UsageRowProven
   }
 
   if (row.partial) {
-    const appliesTo: UsageMetricKey[] = row.harness === 'OpenCode' ? ['duration'] : COUNTERS_AND_AGGREGATES;
+    const openCode = rowHarnessKey(row) === 'opencode';
+    const appliesTo: UsageMetricKey[] = openCode ? ['duration'] : COUNTERS_AND_AGGREGATES;
     provenance.push({
       kind: 'partial-session',
       appliesTo,
       severity: 'warning',
       label: 'Partial session',
-      description:
-        row.harness === 'OpenCode'
-          ? 'Recorded time may be missing an open or unusable assistant interval.'
-          : 'This row may be missing part of the session data for counters and aggregate metrics.',
+      description: openCode
+        ? 'Recorded time may be missing an open or unusable assistant interval.'
+        : 'This row may be missing part of the session data for counters and aggregate metrics.',
     });
   }
 
@@ -286,6 +324,7 @@ export const provenanceForUsageRow = (row: UsageProvenanceInput): UsageRowProven
     });
   }
 
+  provenance.push(...partialCampaignCostProvenance(row));
   return provenance;
 };
 

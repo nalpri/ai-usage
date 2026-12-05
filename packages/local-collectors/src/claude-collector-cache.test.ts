@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { appendFile, mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { parseClaudeSessionFacts } from '@ai-usage/local-machine/claude-session-facts';
+import { MAX_CLAUDE_RECORDS, parseClaudeSessionFacts } from '@ai-usage/local-machine/claude-session-facts';
 import { createLocalHistoryStorage, LocalHistoryStorage } from '@ai-usage/local-machine/local-history';
 import { serializeUsageRow } from '@ai-usage/report-core/report-data';
 import { normalizeSessionLineage } from '@ai-usage/report-core/session-lineage';
@@ -10,7 +10,7 @@ import { projectSessionPage } from '@ai-usage/report-core/session-query';
 import { MAX_SKILL_OBSERVATIONS_PER_SESSION } from '@ai-usage/report-core/skill-observation';
 import { Effect } from 'effect';
 import { collectorCachePath } from './collector-cache';
-import { collectClaudeResult } from './collectors/claude';
+import { collectClaudeResult, collectClaudeResultWith } from './collectors/claude';
 
 const homes: string[] = [];
 
@@ -86,6 +86,34 @@ const delegatedResults = (count: number) => ({
     })),
   },
 });
+
+/** The records Claude Code writes for a session opened and closed without a prompt: parsed without usage. */
+const housekeeping = (sessionId: string) => [
+  { type: 'mode', mode: 'normal', sessionId },
+  { type: 'permission-mode', permissionMode: 'default', sessionId },
+  {
+    type: 'system',
+    subtype: 'local_command',
+    timestamp: '2026-04-25T08:00:00.000Z',
+    uuid: `system-${sessionId}`,
+    parentUuid: null,
+    isSidechain: false,
+    content: '<command-name>/resume</command-name>',
+  },
+  { type: 'last-prompt', leafUuid: `system-${sessionId}`, sessionId },
+];
+
+/** Valid records around a byte sequence that is not UTF-8, so the whole file fails to decode. */
+const damaged = (...records: unknown[]): Buffer =>
+  Buffer.concat([Buffer.from(jsonl(...records)), Buffer.from([0xff, 0xfe]), Buffer.from(`\n${jsonl(...records)}`)]);
+
+/** Give each file a distinct modification time, the first the oldest. */
+const ageInOrder = async (...files: string[]) => {
+  for (const [index, file] of files.entries()) {
+    const at = new Date(Date.UTC(2026, 3, 25, 9, index));
+    await utimes(file, at, at);
+  }
+};
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -182,7 +210,7 @@ describe('Claude per-file collector cache', () => {
     }
     await writeFile(cachePath, JSON.stringify(cache));
     expect(await run()).toEqual(cold);
-    expect((await readCache(cachePath)).version).toBe(25);
+    expect((await readCache(cachePath)).version).toBe(26);
     expect(reads).toEqual(
       new Map([
         [alpha, 2],
@@ -256,7 +284,7 @@ describe('Claude per-file collector cache', () => {
         { harness: 'codex', sourceSessionId: delegatedId(0) },
       ]);
       const cache = await readCache(cachePath);
-      expect(cache.version).toBe(25);
+      expect(cache.version).toBe(26);
       cache.version = version;
       const cachedRows = record(cache.files[alpha]).rows;
       if (!Array.isArray(cachedRows)) {
@@ -273,7 +301,7 @@ describe('Claude per-file collector cache', () => {
           [beta, 2],
         ]),
       );
-      expect((await readCache(cachePath)).version).toBe(25);
+      expect((await readCache(cachePath)).version).toBe(26);
       expect(await run()).toEqual(cold);
       expect(await run()).toEqual(cold);
       expect(reads).toEqual(
@@ -344,7 +372,7 @@ describe('Claude per-file collector cache', () => {
     reads.clear();
     expect(await run()).toEqual(cold);
     expect([...reads.keys()].sort()).toEqual([alpha, beta, child].sort());
-    expect((await readCache(cachePath)).version).toBe(25);
+    expect((await readCache(cachePath)).version).toBe(26);
   });
 
   test('keeps competing declarations unresolved on cold and warm scans, then rechecks the remaining evidence', async () => {
@@ -483,7 +511,7 @@ describe('Claude per-file collector cache', () => {
     );
     expect(result.rows).toHaveLength(2);
     const cache = await readCache(cachePath);
-    expect(cache.version).toBe(25);
+    expect(cache.version).toBe(26);
     expect(cache.provider).toBe('Claude sub');
     expect(Object.keys(cache.files)).toEqual([...reads.keys()]);
     expect(result.rows.map((row) => row.source?.sourceSessionId)).toEqual(
@@ -604,7 +632,7 @@ describe('Claude per-file collector cache', () => {
     expect(Object.keys((await readCache(cachePath)).files)).toEqual([beta]);
   });
 
-  test('ignores version 14 caches and rewrites them as version 25 after a full parse', async () => {
+  test('ignores version 14 caches and rewrites them as version 26 after a full parse', async () => {
     const { alpha, beta, cachePath, reads, run } = await fixture();
     const cold = await run();
     await writeFile(
@@ -620,7 +648,7 @@ describe('Claude per-file collector cache', () => {
       ]),
     );
     const cache = await readCache(cachePath);
-    expect(cache.version).toBe(25);
+    expect(cache.version).toBe(26);
     expect(Object.keys(cache.files)).toEqual([...reads.keys()]);
   });
 
@@ -677,6 +705,9 @@ describe('Claude per-file collector cache', () => {
     { field: 'rejectedObservations', value: -1 },
     { field: 'oversizedLines', value: -1 },
     { field: 'observationsTruncated', value: 'false' },
+    { field: 'recordBudgetTruncated', value: 'false' },
+    { field: 'unrecognizedRecords', value: -1 },
+    { field: 'unrecognizedTypes', value: ['not a code'] },
     { field: 'declaredChildSourceSessionIds', value: [null] },
     { field: 'lineageIncomplete', value: null },
     { field: 'size', value: -1 },
@@ -763,5 +794,192 @@ describe('Claude per-file collector cache', () => {
     expect(mixed.observationCompleteness.invocation).toEqual({ rejected: 2, truncated: true });
     await rm(cachePath);
     expect(await run(boundedStorage)).toEqual(mixed);
+  });
+
+  test('skips an unreadable history file with one counted warning and keeps the other sessions', async () => {
+    const { alpha, beta, cachePath, run } = await fixture();
+    await writeFile(beta, damaged(assistant('beta', 20)));
+    const result = await run();
+    expect(result.rows.map((row) => row.source?.sourceSessionId)).toEqual(['alpha']);
+    expect(result.warnings[0]).toMatchObject({ operation: 'unreadableHistoryFile', path: beta, rejectedRecords: 1 });
+    expect(result.warnings.filter(({ operation }) => operation === 'unreadableHistoryFile')).toHaveLength(1);
+    expect(result.observationCompleteness.invocation.rejected).toBeGreaterThanOrEqual(1);
+    expect(result.retiredSourceSessionIds).toEqual([]);
+    expect(Object.keys((await readCache(cachePath)).files)).toEqual([alpha]);
+  });
+
+  test('retries an unreadable history file on the next pass instead of caching its failure', async () => {
+    const { beta, reads, run } = await fixture();
+    await writeFile(beta, damaged(assistant('beta', 20)));
+    expect((await run()).rows.map((row) => row.source?.sourceSessionId)).toEqual(['alpha']);
+    await writeFile(beta, jsonl(assistant('beta', 20)));
+    reads.clear();
+    const repaired = await run();
+    expect(reads).toEqual(new Map([[beta, 1]]));
+    expect(repaired.rows.map((row) => row.source?.sourceSessionId).sort()).toEqual(['alpha', 'beta']);
+    expect(repaired.warnings.map(({ operation }) => operation)).not.toContain('unreadableHistoryFile');
+  });
+
+  test('never replaces an unreadable history file by a prompt-history fallback row', async () => {
+    const { beta, home, run } = await fixture();
+    await writeFile(beta, damaged(assistant('beta', 20)));
+    await writeFile(
+      path.join(home, '.claude', 'history.jsonl'),
+      jsonl({ sessionId: 'beta', display: 'Build the report', timestamp: 1_750_000_000_000 }),
+    );
+    const result = await run();
+    expect(result.rows.filter((row) => row.source?.sourceSessionId === 'beta')).toEqual([]);
+    expect(result.rows.some((row) => row.usageUnavailable)).toBe(false);
+  });
+
+  test('declares no retirement for a session whose other copy could not be read', async () => {
+    const { directory, run } = await fixture();
+    const first = path.join(directory, 'first-parent', 'subagents', 'agent-shared.jsonl');
+    const second = path.join(directory, 'second-parent', 'subagents', 'agent-shared.jsonl');
+    for (const copy of [first, second]) {
+      await mkdir(path.dirname(copy), { recursive: true });
+      await writeFile(copy, jsonl(...housekeeping('agent-shared')));
+    }
+    expect((await run()).retiredSourceSessionIds).toEqual(['agent-shared']);
+    await writeFile(first, damaged(...housekeeping('agent-shared')));
+    const result = await run();
+    expect(result.retiredSourceSessionIds).toEqual([]);
+    expect(result.warnings[0]).toMatchObject({ operation: 'unreadableHistoryFile', rejectedRecords: 1 });
+  });
+
+  test('withholds a session whose fuller copy could not be read rather than emit its shorter copy', async () => {
+    const { directory, run } = await fixture();
+    const fuller = path.join(directory, 'first-parent', 'subagents', 'agent-shared.jsonl');
+    const shorter = path.join(directory, 'second-parent', 'subagents', 'agent-shared.jsonl');
+    await mkdir(path.dirname(fuller), { recursive: true });
+    await mkdir(path.dirname(shorter), { recursive: true });
+    await writeFile(fuller, jsonl(assistant('first', 100), assistant('second', 1000)));
+    await writeFile(shorter, jsonl(assistant('first', 100)));
+    const shared = (rows: Awaited<ReturnType<typeof run>>['rows']) =>
+      rows.filter((row) => row.source?.sourceSessionId === 'agent-shared');
+    expect(shared((await run()).rows)).toMatchObject([{ tokIn: 1100 }]);
+    await writeFile(fuller, damaged(assistant('first', 100), assistant('second', 1000)));
+    const result = await run();
+    expect(shared(result.rows)).toEqual([]);
+    expect(result.retiredSourceSessionIds).toEqual([]);
+    expect(result.rows.map((row) => row.source?.sourceSessionId).sort()).toEqual(['alpha', 'beta']);
+    expect(result.warnings[0]).toMatchObject({ operation: 'unreadableHistoryFile', rejectedRecords: 1 });
+    expect(result.warnings[0]?.message).toContain('1 session(s) with a copy among them were held back');
+  });
+
+  test('keeps a lower-bound row and one counted warning for a history file over the record budget', async () => {
+    const { directory, reads, run } = await fixture();
+    const long = path.join(directory, 'long.jsonl');
+    const filler = `${JSON.stringify({ type: 'system', timestamp: '2026-04-25T08:00:01.000Z' })}\n`;
+    await writeFile(long, `${jsonl(assistant('long'))}${filler.repeat(MAX_CLAUDE_RECORDS)}`);
+    const cold = await run();
+    expect(cold.rows.find((row) => row.source?.sourceSessionId === 'long')).toMatchObject({ partial: true, tokIn: 10 });
+    expect(cold.warnings.map(({ operation }) => operation)).toEqual([
+      'historyRecordBudget',
+      'skillObservationTruncated',
+    ]);
+    expect(cold.warnings[0]).toMatchObject({ harness: 'claude', rejectedRecords: 1 });
+    expect(cold.retiredSourceSessionIds).toEqual([]);
+    reads.clear();
+    const warm = await run();
+    expect(reads.size).toBe(0);
+    expect(warm.warnings).toEqual(cold.warnings);
+    expect(warm.rows).toEqual(cold.rows);
+  });
+
+  test('names the record types it does not know in one counted warning, last', async () => {
+    const { cachePath, directory, reads, run } = await fixture();
+    const future = path.join(directory, 'future.jsonl');
+    const unknown = { type: 'future-kind', sessionId: 'future' };
+    await writeFile(future, `${jsonl(assistant('future'), unknown, unknown)}{"cut\n`);
+    const cold = await run();
+    expect(cold.warnings.map(({ operation }) => operation)).toEqual([
+      'skillObservationValidation',
+      'unrecognizedRecordType',
+    ]);
+    expect(cold.warnings.at(-1)).toMatchObject({ harness: 'claude', rejectedRecords: 2 });
+    expect(cold.warnings.at(-1)?.message).toContain('future-kind');
+    expect(cold.rows.find((row) => row.source?.sourceSessionId === 'future')).toMatchObject({ tokIn: 10 });
+    expect(record((await readCache(cachePath)).files[future])).toMatchObject({
+      unrecognizedRecords: 2,
+      unrecognizedTypes: ['future-kind'],
+    });
+    reads.clear();
+    const warm = await run();
+    expect(reads.size).toBe(0);
+    expect(warm.warnings).toEqual(cold.warnings);
+  });
+
+  describe('past the file budget', () => {
+    const runWith = (storage: LocalHistoryStorage, maxFiles: number) =>
+      Effect.runPromise(
+        collectClaudeResultWith({ maxFiles }).pipe(Effect.provideService(LocalHistoryStorage, storage)),
+      );
+    const sessionIds = (rows: readonly { source?: { sourceSessionId?: string | null } }[]) =>
+      rows.map((row) => row.source?.sourceSessionId).sort();
+
+    test('reads the most recently changed history files and says how many it left out', async () => {
+      const { alpha, beta, directory, storage } = await fixture();
+      const gamma = path.join(directory, 'gamma.jsonl');
+      await writeFile(gamma, jsonl(assistant('gamma', 30)));
+      await ageInOrder(alpha, beta, gamma);
+      const result = await runWith(storage, 2);
+      expect(sessionIds(result.rows)).toEqual(['beta', 'gamma']);
+      expect(result.warnings.filter(({ operation }) => operation === 'historyFileBudget')).toEqual([
+        expect.objectContaining({ harness: 'claude', rejectedRecords: 1 }),
+      ]);
+      expect(result.warnings[0]?.operation).toBe('historyFileBudget');
+      expect(result.observationCompleteness.invocation.rejected).toBeGreaterThanOrEqual(1);
+      expect(sessionIds((await runWith(storage, 3)).rows)).toEqual(['alpha', 'beta', 'gamma']);
+    });
+
+    test('emits no prompt-history fallback row while files are left out', async () => {
+      const { alpha, beta, directory, home, storage } = await fixture();
+      const gamma = path.join(directory, 'gamma.jsonl');
+      await writeFile(gamma, jsonl(assistant('gamma', 30)));
+      await ageInOrder(alpha, beta, gamma);
+      await writeFile(
+        path.join(home, '.claude', 'history.jsonl'),
+        jsonl({ sessionId: 'alpha', display: 'Build the report', timestamp: 1_750_000_000_000 }),
+      );
+      const result = await runWith(storage, 2);
+      expect(sessionIds(result.rows)).toEqual(['beta', 'gamma']);
+      expect(result.rows.some((row) => row.usageUnavailable)).toBe(false);
+    });
+
+    test('declares no retirement while files are left out', async () => {
+      const { alpha, beta, directory, storage } = await fixture();
+      const omitted = path.join(directory, 'first-parent', 'subagents', 'agent-idle.jsonl');
+      const kept = path.join(directory, 'second-parent', 'subagents', 'agent-idle.jsonl');
+      for (const copy of [omitted, kept]) {
+        await mkdir(path.dirname(copy), { recursive: true });
+        await writeFile(copy, jsonl(...housekeeping('agent-idle')));
+      }
+      await ageInOrder(omitted, alpha, beta, kept);
+      expect((await runWith(storage, 4)).retiredSourceSessionIds).toEqual(['agent-idle']);
+      const result = await runWith(storage, 3);
+      expect(result.retiredSourceSessionIds).toEqual([]);
+      expect(result.warnings[0]).toMatchObject({ operation: 'historyFileBudget', rejectedRecords: 1 });
+    });
+
+    test('withholds a session whose fuller copy was left out rather than emit its shorter copy', async () => {
+      const { alpha, beta, directory, storage } = await fixture();
+      const fuller = path.join(directory, 'first-parent', 'subagents', 'agent-shared.jsonl');
+      const shorter = path.join(directory, 'second-parent', 'subagents', 'agent-shared.jsonl');
+      await mkdir(path.dirname(fuller), { recursive: true });
+      await mkdir(path.dirname(shorter), { recursive: true });
+      await writeFile(fuller, jsonl(assistant('first', 100), assistant('second', 1000)));
+      await writeFile(shorter, jsonl(assistant('first', 100)));
+      await ageInOrder(fuller, alpha, beta, shorter);
+      const shared = (rows: Awaited<ReturnType<typeof runWith>>['rows']) =>
+        rows.filter((row) => row.source?.sourceSessionId === 'agent-shared');
+      expect(shared((await runWith(storage, 4)).rows)).toMatchObject([{ tokIn: 1100 }]);
+      const cut = await runWith(storage, 3);
+      expect(shared(cut.rows)).toEqual([]);
+      expect(sessionIds(cut.rows)).toEqual(['alpha', 'beta']);
+      expect(cut.retiredSourceSessionIds).toEqual([]);
+      expect(cut.warnings[0]).toMatchObject({ operation: 'historyFileBudget', rejectedRecords: 1 });
+      expect(cut.warnings[0]?.message).toContain('1 session(s) with a copy among them were held back');
+    });
   });
 });

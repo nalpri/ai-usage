@@ -5,6 +5,7 @@ import {
   MACHINE_FLEET_FRESHNESS_WINDOW_DAYS,
   machineFreshnessIsStale,
 } from '../../foundation/machine-freshness-presentation';
+import { fmtAge } from '../../foundation/presentation/format';
 import type { SourceControlConnectionState } from '../../foundation/source-control-client';
 
 export {
@@ -21,9 +22,6 @@ export {
 const BYTES_PER_UNIT = 1024;
 const SIZE_UNITS = ['KB', 'MB', 'GB', 'TB'] as const;
 
-const MILLISECONDS_PER_MINUTE = 60_000;
-const MILLISECONDS_PER_HOUR = 60 * MILLISECONDS_PER_MINUTE;
-const MILLISECONDS_PER_DAY = 24 * MILLISECONDS_PER_HOUR;
 export const INVALID_STORED_ROWS_EXPLANATION = 'Rows failed stored-row validation; details were not retained.';
 
 export const invalidStoredRowsSummary = (skippedRows: number): string =>
@@ -133,15 +131,5 @@ export const formatFleetAge = (timestamp: string | null, now = Date.now()): stri
   if (!Number.isFinite(observedAt)) {
     return 'Unknown';
   }
-  const age = Math.max(0, now - observedAt);
-  if (age < MILLISECONDS_PER_MINUTE) {
-    return 'just now';
-  }
-  if (age < MILLISECONDS_PER_HOUR) {
-    return `${Math.floor(age / MILLISECONDS_PER_MINUTE)}m ago`;
-  }
-  if (age < MILLISECONDS_PER_DAY) {
-    return `${Math.floor(age / MILLISECONDS_PER_HOUR)}h ago`;
-  }
-  return `${Math.floor(age / MILLISECONDS_PER_DAY)}d ago`;
+  return fmtAge(now - observedAt);
 };

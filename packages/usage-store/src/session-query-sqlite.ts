@@ -31,6 +31,7 @@ import {
   type SessionLookupRequest,
   type SessionLookupResult,
   sessionCampaignChildrenFingerprint,
+  sessionCampaignCostFields,
   sessionLookupFingerprint,
   sessionNeighborFingerprint,
   sessionQueryFingerprint,
@@ -105,6 +106,7 @@ interface CountRecord {
 }
 
 interface ItemRecord {
+  actual_unknown_count?: number;
   ambiguous: number | null;
   calls: number | null;
   campaign_key: string | null;
@@ -125,6 +127,8 @@ interface ItemRecord {
   lines_deleted: number | null;
   partial: number | null;
   price_measurement?: ApiPriceMeasurement;
+  quota_declared?: boolean;
+  quota_unknown_count?: number;
   root_ordinal: number;
   row_json?: string;
   rtk_command_count: number | null;
@@ -165,11 +169,18 @@ interface CampaignCostRecord {
 }
 
 interface CampaignSummaryTotals {
-  actual: number;
+  actual: number | null;
+  actualUnknownCount: number;
   priceMeasurement: ApiPriceMeasurement;
-  quota: number;
+  quota: number | null;
+  quotaDeclared: boolean;
+  quotaUnknownCount: number;
   timing: CampaignChronologyAccumulator;
 }
+
+/** `sumNullable` of the pure engine, one member at a time: unknown until a member has a value. */
+const addNullableMember = (total: number | null, value: number | null): number | null =>
+  value === null ? total : (total ?? 0) + value;
 
 interface CampaignRootRecord {
   ordinal: number;
@@ -411,18 +422,22 @@ campaign_cost_totals(
   cost_position,
   cost_count,
   cost_actual,
+  cost_actual_present,
   cost_approx,
   cost_known,
-  cost_quota
+  cost_quota,
+  cost_quota_present
 ) AS (
   SELECT
     campaign_key,
     cost_position,
     cost_count,
     COALESCE(cost_actual, 0),
+    CASE WHEN cost_actual IS NULL THEN 0 ELSE 1 END,
     cost_approx,
     cost_known,
-    COALESCE(cost_quota, 0)
+    COALESCE(cost_quota, 0),
+    CASE WHEN cost_quota IS NULL THEN 0 ELSE 1 END
   FROM campaign_cost_rows
   WHERE cost_position = 1
   UNION ALL
@@ -431,15 +446,22 @@ campaign_cost_totals(
     next.cost_position,
     next.cost_count,
     total.cost_actual + COALESCE(next.cost_actual, 0),
+    CASE WHEN total.cost_actual_present = 1 OR next.cost_actual IS NOT NULL THEN 1 ELSE 0 END,
     total.cost_approx + next.cost_approx,
     CASE WHEN total.cost_known = 1 AND next.cost_known = 1 THEN 1 ELSE 0 END,
-    total.cost_quota + COALESCE(next.cost_quota, 0)
+    total.cost_quota + COALESCE(next.cost_quota, 0),
+    CASE WHEN total.cost_quota_present = 1 OR next.cost_quota IS NOT NULL THEN 1 ELSE 0 END
   FROM campaign_cost_totals AS total
   INNER JOIN campaign_cost_rows AS next
     ON next.campaign_key = total.campaign_key AND next.cost_position = total.cost_position + 1
 ),
 campaign_cost_summary AS (
-  SELECT campaign_key, cost_actual, cost_approx, cost_known, cost_quota
+  SELECT
+    campaign_key,
+    CASE WHEN cost_actual_present = 1 THEN cost_actual ELSE NULL END AS cost_actual,
+    cost_approx,
+    cost_known,
+    CASE WHEN cost_quota_present = 1 THEN cost_quota ELSE NULL END AS cost_quota
   FROM campaign_cost_totals
   WHERE cost_position = cost_count
 )`;
@@ -484,8 +506,8 @@ const campaignItemCte = (useExactCostSort: boolean): string => `campaign_items A
         ? 'CASE WHEN MAX(exact_cost.cost_known) = 1 OR MAX(exact_cost.cost_approx) > 0 THEN MAX(exact_cost.cost_approx) ELSE -1e999 END'
         : 'CASE WHEN MIN(visible.cost_known) = 1 OR SUM(visible.cost_approx) > 0 THEN SUM(visible.cost_approx) ELSE -1e999 END'
     } AS sort_cost,
-    ${useExactCostSort ? 'MAX(exact_cost.cost_actual)' : 'SUM(COALESCE(visible.cost_actual, 0))'} AS sort_actual,
-    ${useExactCostSort ? 'MAX(exact_cost.cost_quota)' : 'SUM(COALESCE(visible.cost_quota, 0))'} AS sort_quota,
+    COALESCE(${useExactCostSort ? 'MAX(exact_cost.cost_actual)' : 'SUM(visible.cost_actual)'}, -1e999) AS sort_actual,
+    COALESCE(${useExactCostSort ? 'MAX(exact_cost.cost_quota)' : 'SUM(visible.cost_quota)'}, 0) AS sort_quota,
     COALESCE(MAX(root.duration_ms), 0) AS sort_duration,
     SUM(visible.calls) AS sort_calls,
     SUM(visible.turns) AS sort_turns,
@@ -494,10 +516,10 @@ const campaignItemCte = (useExactCostSort: boolean): string => `campaign_items A
     MAX(visible.sort_subagent) AS sort_subagent,
     MAX(visible.sort_partial) AS sort_partial,
     MAX(visible.sort_ambiguous) AS sort_ambiguous,
-    SUM(COALESCE(visible.cost_actual, 0)) AS cost_actual,
+    CASE WHEN COUNT(visible.cost_actual) = 0 THEN NULL ELSE SUM(visible.cost_actual) END AS cost_actual,
     SUM(visible.cost_approx) AS cost_approx,
     MIN(visible.cost_known) AS cost_known,
-    SUM(COALESCE(visible.cost_quota, 0)) AS cost_quota,
+    CASE WHEN COUNT(visible.cost_quota) = 0 THEN NULL ELSE SUM(visible.cost_quota) END AS cost_quota,
     MAX(root.duration_ms) AS duration_ms,
     SUM(visible.fresh_tokens) AS fresh_tokens,
     CASE WHEN COUNT(visible.line_delta) = 0 THEN NULL ELSE SUM(visible.line_delta) END AS line_delta,
@@ -545,6 +567,7 @@ const campaignDisplayRow = (record: ItemRecord): SessionPresentationRow => {
   const root = parsePresentationRow(record.row_json);
   const rootWithoutModelAttribution = { ...root };
   Reflect.deleteProperty(rootWithoutModelAttribution, 'modelSegments');
+  Reflect.deleteProperty(rootWithoutModelAttribution, 'costQuota');
   if (
     record.campaign_key === null ||
     record.visible_count === null ||
@@ -552,10 +575,8 @@ const campaignDisplayRow = (record: ItemRecord): SessionPresentationRow => {
     record.classifier_count === null ||
     record.classifier_fresh_tokens === null ||
     record.calls === null ||
-    record.cost_actual === null ||
     record.cost_approx === null ||
     record.cost_known === null ||
-    record.cost_quota === null ||
     record.fresh_tokens === null ||
     record.rtk_command_count === null ||
     record.rtk_input_tokens === null ||
@@ -571,6 +592,9 @@ const campaignDisplayRow = (record: ItemRecord): SessionPresentationRow => {
     record.usage_unavailable === null ||
     record.ambiguous === null ||
     record.price_measurement === undefined ||
+    record.actual_unknown_count === undefined ||
+    record.quota_declared === undefined ||
+    record.quota_unknown_count === undefined ||
     record.partial === null
   ) {
     throw new Error('Session query database returned an incomplete campaign item');
@@ -586,10 +610,15 @@ const campaignDisplayRow = (record: ItemRecord): SessionPresentationRow => {
     campaignKey: record.campaign_key,
     campaignTotalCount: record.total_count,
     campaignVisibleCount: record.visible_count,
-    costActual: record.cost_actual,
+    ...sessionCampaignCostFields({
+      actualCost: record.cost_actual,
+      actualUnknownCount: record.actual_unknown_count,
+      costQuota: record.cost_quota,
+      quotaDeclared: record.quota_declared,
+      quotaUnknownCount: record.quota_unknown_count,
+    }),
     costApprox: record.cost_approx,
     costKnown: record.cost_known === 1,
-    costQuota: record.cost_quota,
     durationMs: record.duration_ms,
     freshTokens: record.fresh_tokens,
     lineDelta: record.line_delta,
@@ -663,20 +692,26 @@ const hydrateCampaignSummaries = (
   for (const value of database.query(sql).iterate(...params)) {
     const row = value as CampaignCostRecord;
     const total: CampaignSummaryTotals = totals.get(row.campaign_key) ?? {
-      actual: 0,
+      actual: null,
+      actualUnknownCount: 0,
       priceMeasurement: EMPTY_API_PRICE_MEASUREMENT,
-      quota: 0,
+      quota: null,
+      quotaDeclared: false,
+      quotaUnknownCount: 0,
       timing: createCampaignChronologyAccumulator(),
     };
     const member = parsePresentationRow(row.row_json);
     total.timing.add(member);
     if (row.contributes_to_totals === 1) {
-      total.actual += row.cost_actual ?? 0;
+      total.actual = addNullableMember(total.actual, row.cost_actual);
+      total.actualUnknownCount += row.cost_actual === null ? 1 : 0;
       total.priceMeasurement = combineApiPriceMeasurements([
         total.priceMeasurement,
         usageRowApiPriceMeasurement(member),
       ]);
-      total.quota += row.cost_quota ?? 0;
+      total.quota = addNullableMember(total.quota, row.cost_quota);
+      total.quotaDeclared ||= Object.hasOwn(member, 'costQuota');
+      total.quotaUnknownCount += row.cost_quota === null ? 1 : 0;
     }
     totals.set(row.campaign_key, total);
   }
@@ -689,6 +724,9 @@ const hydrateCampaignSummaries = (
     record.cost_approx = total.priceMeasurement.knownCost;
     record.cost_known = total.priceMeasurement.state === 'partially measured' ? 0 : 1;
     record.cost_quota = total.quota;
+    record.actual_unknown_count = total.actualUnknownCount;
+    record.quota_declared = total.quotaDeclared;
+    record.quota_unknown_count = total.quotaUnknownCount;
     record.price_measurement = total.priceMeasurement;
     record.chronology = total.timing.finish();
   }

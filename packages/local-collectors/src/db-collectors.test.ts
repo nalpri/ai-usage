@@ -1535,7 +1535,7 @@ describe('DB-backed Harness collectors', () => {
     expect(result.harnesses.find((harness) => harness.harness === 'cursor')?.rows).toHaveLength(2);
   });
 
-  test('keeps Cursor CSV import when Cursor database read fails', () => {
+  test('defers Cursor CSV import while the Cursor database cannot be read', () => {
     const storage = new TestMemoryStorage();
     const exportPath = `${storage.home}/cursor.csv`;
     storage.writeText(CURSOR_DB, '');
@@ -1557,10 +1557,131 @@ describe('DB-backed Harness collectors', () => {
     );
     const cursor = result.harnesses.find((harness) => harness.harness === 'cursor');
 
-    expect(result.rows).toHaveLength(1);
-    expect(result.rows[0]?.harness).toBe('Cursor');
-    expect(result.rows[0]?.costActual).toBe(0.4);
+    // Every turn would become an orphan row beside the stored session row holding it: nothing is
+    // emitted, and the export waits on disk for a pass with a readable database.
+    expect(result.rows).toEqual([]);
     expect(cursor?.status).toBe('warning');
-    expect(cursor?.warnings[0]?.message).toContain('Failed to read Cursor database');
+    expect(cursor?.warnings).toEqual([
+      expect.objectContaining({
+        harness: 'cursor',
+        message: expect.stringContaining('Failed to read Cursor database'),
+      }),
+      {
+        harness: 'cursor',
+        message: 'Cursor CSV export not reconciled: the Cursor database could not be read',
+        operation: 'cursorCsv.deferred',
+      },
+    ]);
+  });
+});
+
+describe('Cursor export supersession', () => {
+  const EXPORTS = 'exports';
+  const turn = (minute: string, tokens = 15) =>
+    `"2026-07-30T${minute}:00.000Z","alex@example.com","","","On-Demand","gpt-5","No","0","${tokens - 5}","0","5","${tokens}","0.01"`;
+  const writeExport = (storage: TestMemoryStorage, name: string, minutes: readonly string[], mtimeMs: number) => {
+    storage.writeText(`${EXPORTS}/${name}`, cursorCsv(minutes.map((minute) => turn(minute))));
+    storage.setMtime(`${EXPORTS}/${name}`, mtimeMs);
+  };
+  const collect = (storage: TestMemoryStorage, csv: Parameters<typeof collectCursorResult>[0] = {}) =>
+    runWithStorage(
+      collectCursorResult({ usageExportDir: `${storage.home}/${EXPORTS}`, clusterGapMs: 5 * 60_000, ...csv }),
+      storage,
+    );
+  const window = (row: { date: Date | null; endDate: Date | null } | undefined) => [
+    row?.date?.toISOString().slice(11, 16),
+    row?.endDate?.toISOString().slice(11, 16),
+  ];
+
+  test('pairs the row an older export alone produced with the newer row that extends its cluster', () => {
+    const storage = new TestMemoryStorage();
+    writeExport(storage, 'a-older.csv', ['10:00', '10:02'], 1000);
+    const olderOnly = collect(storage);
+    writeExport(storage, 'b-newer.csv', ['10:00', '10:02', '10:04'], 2000);
+
+    const result = collect(storage);
+
+    expect(result.rows.map(window)).toEqual([['10:00', '10:04']]);
+    expect(result.supersededSessionlessRows).toHaveLength(1);
+    expect(result.supersededSessionlessRows?.[0]?.row).toEqual(olderOnly.rows[0]);
+    expect(result.supersededSessionlessRows?.[0]?.supersededBy).toBe(result.rows[0]);
+  });
+
+  test('pairs an older row with a separate newer cluster only when the emitted row changed key', () => {
+    const newerReadFirst = new TestMemoryStorage();
+    writeExport(newerReadFirst, 'b-older.csv', ['10:00', '10:02'], 1000);
+    const olderOnly = collect(newerReadFirst);
+    writeExport(newerReadFirst, 'a-newer.csv', ['10:00', '10:02', '11:00'], 2000);
+    const olderReadFirst = new TestMemoryStorage();
+    writeExport(olderReadFirst, 'a-older.csv', ['10:00', '10:02'], 1000);
+    writeExport(olderReadFirst, 'b-newer.csv', ['10:00', '10:02', '11:00'], 2000);
+
+    const changedKey = collect(newerReadFirst);
+    const sameKey = collect(olderReadFirst);
+
+    // Read first, the newer export lends its path to the 10:00 cluster: the older row's key is gone.
+    expect(changedKey.rows.map(window)).toEqual([
+      ['10:00', '10:02'],
+      ['11:00', '11:00'],
+    ]);
+    expect(changedKey.supersededSessionlessRows).toHaveLength(1);
+    expect(changedKey.supersededSessionlessRows?.[0]?.row).toEqual(olderOnly.rows[0]);
+    expect(window(changedKey.supersededSessionlessRows?.[0]?.supersededBy)).toEqual(['10:00', '10:02']);
+    // Read first, the older export keeps the 10:00 row's key: the import updates it in place.
+    expect(sameKey.rows.map(window)).toEqual([
+      ['10:00', '10:02'],
+      ['11:00', '11:00'],
+    ]);
+    expect(sameKey.supersededSessionlessRows).toEqual([]);
+  });
+
+  test('never names a row whose turns are no longer read after a configured export is replaced', () => {
+    const storage = new TestMemoryStorage();
+    const configured = `${storage.home}/export.csv`;
+    storage.writeText('export.csv', cursorCsv([turn('10:00'), turn('10:02')]));
+    storage.setMtime('export.csv', 1000);
+    const first = collect(storage, { usageExportPaths: [configured] });
+    storage.writeText('export.csv', cursorCsv([turn('10:00', 40), turn('10:03', 40)]));
+    storage.setMtime('export.csv', 2000);
+    writeExport(storage, 'later.csv', ['10:05'], 3000);
+
+    const second = collect(storage, { usageExportPaths: [configured] });
+
+    expect(first.rows.map(window)).toEqual([['10:00', '10:02']]);
+    expect(second.supersededSessionlessRows?.map(({ row }) => window(row))).toEqual([['10:00', '10:03']]);
+    expect(second.supersededSessionlessRows?.some(({ row }) => Bun.deepEquals(row, first.rows[0]))).toBe(false);
+  });
+
+  test('pairs nothing while the Cursor database cannot be read', () => {
+    const storage = new TestMemoryStorage();
+    storage.writeText(CURSOR_DB, '');
+    writeExport(storage, 'a-older.csv', ['10:00', '10:02'], 1000);
+    writeExport(storage, 'b-newer.csv', ['10:00', '10:02', '10:04'], 2000);
+
+    const result = collect(storage);
+
+    expect(result.rows).toEqual([]);
+    expect(result.supersededSessionlessRows).toBeUndefined();
+    expect(result.warnings.map((warning) => warning.operation).at(-1)).toBe('cursorCsv.deferred');
+  });
+
+  test('pairs nothing and warns above 64 export files', () => {
+    const storage = new TestMemoryStorage();
+    for (let index = 0; index < 65; index++) {
+      writeExport(
+        storage,
+        `export-${String(index).padStart(2, '0')}.csv`,
+        ['10:00', `10:${String(index % 4).padStart(2, '0')}`],
+        index,
+      );
+    }
+
+    const result = collect(storage);
+
+    expect(result.rows.length).toBeGreaterThan(0);
+    expect(result.supersededSessionlessRows).toBeUndefined();
+    expect(result.warnings).toEqual([
+      expect.objectContaining({ harness: 'cursor', operation: 'cursorCsv.supersessionSkipped' }),
+    ]);
   });
 });

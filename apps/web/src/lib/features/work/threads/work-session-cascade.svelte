@@ -4,6 +4,7 @@
   import type { WorkThreadLink } from '@ai-usage/report-core/work-thread';
   import type { Snippet } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
+  import { fmtMeasuredDuration } from '../../../foundation/presentation/format';
   import WorkMilestoneGlyph from '../work-milestone-glyph.svelte';
   import WorkHarnessGlyph from './work-harness-glyph.svelte';
   import {
@@ -22,7 +23,6 @@
   } from './work-session-cascade';
   import './work-session-cascade.css';
   import {
-    formatEpisodeDuration,
     harnessName,
     threadDate,
     threadDayKey,
@@ -101,10 +101,10 @@
       return 'spans not observed';
     }
     const unknown = summary.unknownSpans > 0 ? ` · ${summary.unknownSpans} not observed` : '';
-    return `spans sum to ${formatEpisodeDuration(summary.spanMs)}${unknown}`;
+    return `spans sum to ${fmtMeasuredDuration(summary.spanMs)}${unknown}`;
   };
   const span = (startMs: number, endMs: number | null): string =>
-    endMs === null ? 'end not observed' : formatEpisodeDuration(endMs - startMs);
+    endMs === null ? 'end not observed' : fmtMeasuredDuration(endMs - startMs);
   const sessions = (count: number): string => `${count} ${count === 1 ? 'session' : 'sessions'}`;
   const children = (count: number): string => `${count} child ${count === 1 ? 'session' : 'sessions'}`;
   const who = (node: CascadeSessionNode): string =>
@@ -395,7 +395,7 @@
           {/if}
         </span>
         <span class="wc-times">{range(node.startMs, node.endMs)}</span>
-        <span class="wc-span">{node.endMs === null ? '—' : formatEpisodeDuration(node.endMs - node.startMs)}</span>
+        <span class="wc-span">{node.endMs === null ? '—' : fmtMeasuredDuration(node.endMs - node.startMs)}</span>
       </div>
       <div aria-hidden="true" class="wc-lane">
         <span
@@ -461,7 +461,7 @@
           <span class="wc-fold">no parent read · {duration(node.summary)}</span>
         </span>
         <span class="wc-times">{range(node.startMs, node.endMs)}</span>
-        <span class="wc-span">{node.endMs === null ? '—' : formatEpisodeDuration(node.endMs - node.startMs)}</span>
+        <span class="wc-span">{node.endMs === null ? '—' : fmtMeasuredDuration(node.endMs - node.startMs)}</span>
       </div>
       <div aria-hidden="true" class="wc-lane">
         {#if !expanded}
@@ -519,7 +519,7 @@
             ·
             {block.endMs === block.startMs
               ? 'end not observed'
-              : `${formatEpisodeDuration(block.endMs - block.startMs)} first to last activity`}
+              : `${fmtMeasuredDuration(block.endMs - block.startMs)} first to last activity`}
           </p>
         </header>
         <div class="wc-body">

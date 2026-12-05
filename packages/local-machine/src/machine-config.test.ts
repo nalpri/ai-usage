@@ -11,13 +11,14 @@ import fs, {
   readFileSync,
   renameSync,
   rmSync,
+  utimesSync,
   writeFileSync,
   writeSync,
 } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { hostname, tmpdir } from 'node:os';
 import path from 'node:path';
-import { formatLocalHistoryError } from '@ai-usage/local-machine/errors';
+import { formatLocalHistoryError, LocalHistoryError } from '@ai-usage/local-machine/errors';
 import { createLocalHistoryStorage, LocalHistoryStorage } from '@ai-usage/local-machine/local-history';
 import './machine-config.campaign-label.test';
 import {
@@ -184,6 +185,142 @@ describe('machine config', () => {
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
+  });
+
+  describe('config lock hard age', () => {
+    const lockMetadata = (ownerId: string, host = hostname()) =>
+      `${JSON.stringify({ createdAt: new Date().toISOString(), hostname: host, ownerId, pid: process.pid, version: 1 })}\n`;
+    const ageLock = (lockPath: string, ageMs: number) => {
+      const then = new Date(Date.now() - ageMs);
+      utimesSync(lockPath, then, then);
+    };
+    const lockFixture = async (prefix: string) => {
+      const home = await mkdtemp(prefix);
+      const storage = createLocalHistoryStorage(home);
+      const configPath = aiUsageConfigPath(storage);
+      mkdirSync(path.dirname(configPath), { recursive: true });
+      const failureOf = (update: Parameters<typeof updateAiUsageConfig>[0]) =>
+        Effect.runPromise(
+          updateAiUsageConfig(update).pipe(Effect.flip, Effect.provideService(LocalHistoryStorage, storage)),
+        );
+      const run = (update: Parameters<typeof updateAiUsageConfig>[0]) =>
+        Effect.runPromise(updateAiUsageConfig(update).pipe(Effect.provideService(LocalHistoryStorage, storage)));
+      return { configPath, failureOf, home, lockPath: `${configPath}.lock`, run };
+    };
+    /** Starts an update whose updater waits for `release`; resolves once the updater holds the lock. */
+    const pausedUpdate = async (run: (update: Parameters<typeof updateAiUsageConfig>[0]) => Promise<unknown>) => {
+      let release: (() => void) | undefined;
+      const released = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let started: (() => void) | undefined;
+      const holding = new Promise<void>((resolve) => {
+        started = resolve;
+      });
+      const outcome = run(async (current) => {
+        started?.();
+        await released;
+        return { ...current, cursor: { clusterGapMs: 1111 } };
+      });
+      await holding;
+      return { outcome, release: () => release?.() };
+    };
+
+    test('replaces a lock a minute old even when it names a live local process', async () => {
+      const fixture = await lockFixture('ai-usage-config-lock-aged-');
+      try {
+        writeFileSync(fixture.lockPath, lockMetadata('live-fixture'));
+        ageLock(fixture.lockPath, 61_000);
+
+        await fixture.run(() => ({ cursor: { clusterGapMs: 1234 } }));
+
+        expect(readdirSync(path.dirname(fixture.configPath))).toEqual(['config.json']);
+      } finally {
+        rmSync(fixture.home, { recursive: true, force: true });
+      }
+    });
+
+    test('honours a fresh lock that names a live local process until it is removed', async () => {
+      const fixture = await lockFixture('ai-usage-config-lock-fresh-');
+      try {
+        writeFileSync(fixture.lockPath, lockMetadata('live-fixture'));
+
+        const update = fixture.run(() => ({ cursor: { clusterGapMs: 1234 } }));
+        const early = await Promise.race([update.then(() => 'settled'), Bun.sleep(200).then(() => 'pending')]);
+        expect(early).toBe('pending');
+        rmSync(fixture.lockPath);
+        await update;
+
+        expect(readdirSync(path.dirname(fixture.configPath))).toEqual(['config.json']);
+      } finally {
+        rmSync(fixture.home, { recursive: true, force: true });
+      }
+    });
+
+    test('replaces a lock a minute old that names another host', async () => {
+      const fixture = await lockFixture('ai-usage-config-lock-host-');
+      try {
+        writeFileSync(fixture.lockPath, lockMetadata('remote-fixture', `${hostname()}-elsewhere`));
+        ageLock(fixture.lockPath, 61_000);
+
+        await fixture.run(() => ({ cursor: { clusterGapMs: 1234 } }));
+
+        expect(readdirSync(path.dirname(fixture.configPath))).toEqual(['config.json']);
+      } finally {
+        rmSync(fixture.home, { recursive: true, force: true });
+      }
+    });
+
+    test('a paused holder does not overwrite the commit of the writer that took its expired lock', async () => {
+      const fixture = await lockFixture('ai-usage-config-lock-paused-');
+      try {
+        const readyDirectory = path.join(fixture.home, 'ready');
+        const barrierPath = path.join(fixture.home, 'go');
+        await mkdir(readyDirectory);
+        await writeFile(barrierPath, 'go', 'utf8');
+        const paused = await pausedUpdate(fixture.failureOf);
+
+        ageLock(fixture.lockPath, 61_000);
+        const workerPath = path.join(import.meta.dir, 'testing', 'machine-config-subprocess.ts');
+        const takeover = Bun.spawn(
+          [process.execPath, workerPath, fixture.home, 'takeover-group', readyDirectory, barrierPath],
+          { stderr: 'pipe', stdout: 'pipe' },
+        );
+        expect(await takeover.exited).toBe(0);
+        paused.release();
+        const failure = await paused.outcome;
+
+        expect(failure).toBeInstanceOf(LocalHistoryError);
+        expect((failure as LocalHistoryError).cause).toMatchObject({ name: 'ConfigLockLostError' });
+        const config = JSON.parse(readFileSync(fixture.configPath, 'utf8'));
+        expect(config.projectGroups.map((group: { id: string }) => group.id)).toEqual(['takeover-group']);
+        expect(config.cursor).toBeUndefined();
+        expect(readdirSync(path.dirname(fixture.configPath))).toEqual(['config.json']);
+      } finally {
+        rmSync(fixture.home, { recursive: true, force: true });
+      }
+    }, 20_000);
+
+    test('a holder whose lock another writer re-created in place neither writes nor removes that lock', async () => {
+      // File systems reuse a freed inode at once, so a lock re-created by another writer can carry the
+      // holder's file identity; rewriting the same file is that case made deterministic.
+      const fixture = await lockFixture('ai-usage-config-lock-reused-');
+      try {
+        await fixture.run(() => ({ cursor: { clusterGapMs: 1234 } }));
+        const paused = await pausedUpdate(fixture.failureOf);
+
+        const otherOwner = lockMetadata('other-writer');
+        writeFileSync(fixture.lockPath, otherOwner);
+        paused.release();
+        const failure = await paused.outcome;
+
+        expect((failure as LocalHistoryError).cause).toMatchObject({ name: 'ConfigLockLostError' });
+        expect(JSON.parse(readFileSync(fixture.configPath, 'utf8'))).toEqual({ cursor: { clusterGapMs: 1234 } });
+        expect(readFileSync(fixture.lockPath, 'utf8')).toBe(otherOwner);
+      } finally {
+        rmSync(fixture.home, { recursive: true, force: true });
+      }
+    });
   });
 
   test('rejects a multiply-linked authoritative config without changing its alias', async () => {

@@ -1,5 +1,10 @@
 import { expect, test } from 'bun:test';
-import { executeUsageEngineCommandToCompletion } from './completion';
+import { sourceControlBounds } from '@ai-usage/report-core/source-control';
+import {
+  executeUsageEngineCommandToCompletion,
+  USAGE_ENGINE_COMMAND_COMPLETION_TIMEOUT_MS,
+  usageEngineCommandCompletionCeilingMs,
+} from './completion';
 import { parseUsageEngineCommandResult, parseUsageEngineEvent, USAGE_ENGINE_PROTOCOL_VERSION } from './contracts';
 import { fixtureInstanceId, fixtureStatus } from './test-fixtures';
 import { createInMemoryUsageEngineControlClient } from './testing';
@@ -102,5 +107,75 @@ test('aborts a non-cooperative cancellation request at the best-effort deadline'
 
   expect(cancellationSignal?.aborted).toBe(true);
   expect(Date.now() - startedAt).toBeLessThan(2500);
+  adapter.dispose();
+});
+
+/** A fake control that completes every admitted command at once. */
+const completingControl = () => {
+  let adapter: ReturnType<typeof createInMemoryUsageEngineControlClient>;
+  adapter = createInMemoryUsageEngineControlClient({
+    execute: (command, commandId) => {
+      adapter.publish(
+        parseUsageEngineEvent({
+          completion: {
+            command: command.command,
+            commandId,
+            completedAt: '2026-07-30T10:00:01.000Z',
+            output: { kind: 'none' },
+            state: 'succeeded',
+          },
+          event: 'command-completed',
+          eventId: `completion:${commandId}`,
+          instanceId: fixtureInstanceId,
+          sequence: 1,
+        }),
+      );
+      return parseUsageEngineCommandResult({
+        admission: 'accepted',
+        commandId,
+        instanceId: fixtureInstanceId,
+        ok: true,
+        protocolVersion: USAGE_ENGINE_PROTOCOL_VERSION,
+      });
+    },
+    status: fixtureStatus(),
+  });
+  return adapter;
+};
+
+test('a collection command may wait longer than one source run; every other command keeps five minutes', () => {
+  for (const command of [
+    { command: 'run-source', sourceId: 'claude.sessions' },
+    { command: 'run-all-enabled' },
+    { command: 'collect-fresh-report', harness: null, includeCursor: false },
+    { command: 'detect-all' },
+  ] as const) {
+    expect(usageEngineCommandCompletionCeilingMs(command)).toBeGreaterThan(sourceControlBounds.sourceRunTimeoutMs);
+  }
+  expect(usageEngineCommandCompletionCeilingMs({ command: 'run-source', sourceId: 'claude.sessions' })).toBe(
+    sourceControlBounds.sourceRunTimeoutMs + 2 * 60_000,
+  );
+  expect(usageEngineCommandCompletionCeilingMs({ command: 'publish' })).toBe(5 * 60_000);
+  expect(usageEngineCommandCompletionCeilingMs({ command: 'set-machine-label', label: 'Desk' })).toBe(
+    USAGE_ENGINE_COMMAND_COMPLETION_TIMEOUT_MS,
+  );
+});
+
+test('accepts a completion timeout beyond five minutes for a collection command only', async () => {
+  const adapter = completingControl();
+  const completion = await executeUsageEngineCommandToCompletion(
+    adapter.client,
+    { command: 'run-source', sourceId: 'claude.sessions' },
+    { commandId: 'long-collection', expectedStoreSchemaVersion: 1, timeoutMs: 11 * 60_000 },
+  );
+  expect(completion).toMatchObject({ commandId: 'long-collection', state: 'succeeded' });
+
+  await expect(
+    executeUsageEngineCommandToCompletion(
+      adapter.client,
+      { command: 'set-machine-label', label: 'Desk' },
+      { commandId: 'long-label', expectedStoreSchemaVersion: 1, timeoutMs: 11 * 60_000 },
+    ),
+  ).rejects.toThrow('options are invalid');
   adapter.dispose();
 });

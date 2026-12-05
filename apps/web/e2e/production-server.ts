@@ -130,7 +130,7 @@ try {
     codexSessionCount: campaignContinuityFixture ? 2 : codexSessionCount,
     harnesses: defaultProfile ? ['claude', 'codex'] : ['codex'],
     // The Claude Desktop session registry (24 roots, 17 children) joins the default profile only:
-    // its ages are relative to the pinned clock so the Work view reads "1 h ago" on every run and
+    // its ages are relative to the pinned clock so the Work view reads "1h ago" on every run and
     // the 30-day window keeps the same roots, and the scale and continuity profiles keep the
     // golden counters they assert on. It produces no Session rows.
     ...(defaultProfile

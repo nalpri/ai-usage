@@ -14,6 +14,7 @@ import type {
   WorkAttemptsStopOutput,
   WorkAttemptWire,
 } from '@ai-usage/web-contract/work-attempts';
+import { fmtBytes } from '../../../foundation/presentation/format';
 
 /**
  * What the Work view says beside the launch button, and why the button is absent. The browser
@@ -111,6 +112,7 @@ export const checkoutOriginLabel = (origin: ReviewCheckoutOrigin): string => ORI
 
 export const shortAttemptId = (attemptId: string): string => attemptId.slice(0, 8);
 
+/** A process timing in seconds to the tenth (`12.3 s`), a different measure from a session duration. */
 export const formatDurationSeconds = (durationMs: number | null): string | null =>
   durationMs === null ? null : `${Math.round(durationMs / 100) / 10} s`;
 
@@ -158,9 +160,6 @@ export const reservationNotice = (attempt: Pick<WorkAttemptWire, 'reservation' |
 
 const shortSha = (sha: string): string => sha.slice(0, 12);
 
-const formatBytes = (bytes: number): string =>
-  bytes < 1024 ? `${bytes} B` : `${Math.round((bytes / 1024) * 10) / 10} KB`;
-
 const plural = (count: number, noun: string): string => `${count} ${noun}${count === 1 ? '' : 's'}`;
 
 /** One sentence naming exactly what the review was given, and what it was not. */
@@ -170,8 +169,8 @@ export const scopeSummary = (scope: WorkAttemptScopeWire): string => {
       ? 'the empty tree (a root commit)'
       : `its first parent ${shortSha(scope.baseSha)}${scope.parentCount > 1 ? ' (a merge, first parent only)' : ''}`;
   const patch = scope.truncated
-    ? `partial: ${formatBytes(scope.includedBytes)} of ${formatBytes(scope.patchBytes)}, ${scope.includedLines} of ${scope.patchLines} lines`
-    : `complete: ${formatBytes(scope.patchBytes)}, ${plural(scope.patchLines, 'line')}`;
+    ? `partial: ${fmtBytes(scope.includedBytes)} of ${fmtBytes(scope.patchBytes)}, ${scope.includedLines} of ${scope.patchLines} lines`
+    : `complete: ${fmtBytes(scope.patchBytes)}, ${plural(scope.patchLines, 'line')}`;
   const counts = new Map<string, number>();
   for (const file of scope.files) {
     counts.set(file.coverage, (counts.get(file.coverage) ?? 0) + 1);

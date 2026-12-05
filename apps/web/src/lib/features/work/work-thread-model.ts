@@ -1,4 +1,5 @@
 // biome-ignore-all lint/style/noExcessiveLinesPerFile: legacy, plan 127
+import { harnessDisplayLabel } from '@ai-usage/report-core/harness-metadata';
 import { parseWorkThreadLinkKey, WORK_THREAD_BOUNDS, type WorkThreadEvent } from '@ai-usage/report-core/work-thread';
 import {
   deriveWorkThreadSituation,
@@ -23,6 +24,7 @@ import {
   type WorkThreadSourceStatus,
   workThreadFactEventLabel,
 } from '@ai-usage/report-core/work-thread-view';
+import { fmtMeasuredDuration } from '../../foundation/presentation/format';
 
 /** The lenses of the page, in the order of its switcher. The first is the one a URL without `view` shows. */
 export const THREAD_VIEWS = ['lanes', 'pilot', 'timeline', 'disk'] as const;
@@ -458,9 +460,8 @@ export const pullRequestChecks = (
   }
 };
 
-export const harnessName = (harness: string): string =>
-  ({ claude: 'Claude', 'claude-code': 'Claude', codex: 'Codex', cursor: 'Cursor', opencode: 'OpenCode' })[harness] ??
-  harness;
+/** A Work thread names a harness by its registry label, in either spelling of Claude Code. */
+export const harnessName = harnessDisplayLabel;
 /** Harnesses whose provider publishes a mark the design system draws (`ProviderMark`). */
 export const harnessHasMark = (harness: string | null): boolean =>
   harness !== null && ['claude', 'claude-code', 'codex', 'cursor', 'opencode'].includes(harness);
@@ -1722,22 +1723,9 @@ export const observedWebUrl = (value: string | null): string | null => {
   }
 };
 
-export const formatEpisodeDuration = (milliseconds: number): string => {
-  if (milliseconds > 0 && milliseconds < 60_000) {
-    return '<1 min';
-  }
-  const minutes = Math.round(milliseconds / 60_000);
-  if (minutes < 60) {
-    return `${minutes} min`;
-  }
-  const hours = Math.floor(minutes / 60);
-  const rest = minutes % 60;
-  return `${hours} h${rest > 0 ? ` ${rest}` : ''}`;
-};
-
 /** Recorded turn time is never substituted with the first-to-last activity span. */
 export const episodeDuration = (entry: WorkThreadEpisode): string =>
-  entry.activeMs === null ? '—' : formatEpisodeDuration(entry.activeMs);
+  entry.activeMs === null ? '—' : fmtMeasuredDuration(entry.activeMs);
 
 export const episodeDurationDetail = (entry: WorkThreadEpisode): string =>
   entry.activeMs === null
@@ -1745,7 +1733,7 @@ export const episodeDurationDetail = (entry: WorkThreadEpisode): string =>
     : `${episodeDuration(entry)} recorded for this episode · not the task's lifetime`;
 
 export const episodeSpan = (entry: WorkThreadEpisode): string =>
-  entry.spanMs === null ? 'Span unknown' : formatEpisodeDuration(entry.spanMs);
+  entry.spanMs === null ? 'Span unknown' : fmtMeasuredDuration(entry.spanMs);
 
 export const episodeSpanContext = (entry: WorkThreadEpisode): string | null => {
   if (

@@ -700,6 +700,19 @@ annotations, and resource. Engine/Web delivery warnings use fixed,
 rate-limited kinds and direct console writes so they never recurse into the
 file sink. CLI event delivery and loss summaries remain file-only/silent.
 
+A failure's cause reaches the record only as the error slot's closed
+vocabulary (ADR 0014, 2026-12-05 amendment): `tag` is a key of the
+application's failure-cause table (`engineFailureCauseRules` in
+`usage-engine-runtime/src/runtime-errors.ts`, `webFailureCauseRules` in
+`apps/web/src/server/web-read-observability.server.ts`), `code` is a reason
+read from the field the rule names (or a Node errno or SQLite code of the own
+cause), and `operation` names the step. A class without a row is recorded as
+`unclassified`; a message, path or SQL text never is. `engine.command` events
+carry `commandId`, publication events carry row and byte counts with their
+deltas, and Web adds one `web.rpc` event per procedure call (`caller` is
+`http` or `in-process`) and `web.unexpected-error` for server errors
+SvelteKit reports as unknown.
+
 Scheduler investigations group `source.run` by bounded source ID/trigger and
 compare queue delay with boundary/source execution duration. The 2026-07-22
 audit observed queue delay on 147 records; 40 exceeded one second, the maximum
@@ -707,6 +720,29 @@ was 5,054 ms. Those aggregate values intentionally
 omit event IDs, revisions, fingerprints, paths, and payload data. They motivate
 a separate scheduler performance plan and do not change worker count,
 admission, cadence, dependencies, or publication ordering here.
+
+### Reading the logs
+
+Records are one JSON object per line in `logs/wide-events-*.ndjson` (or under
+`$AI_USAGE_LOG_DIR`). Every unit of work that did not succeed, with its cause
+and source:
+
+```sh
+jq -c 'select(.outcome != "success") | {emittedAt, boundary, outcome, error, sourceId: .annotations.sourceId, failureKind: .annotations.failureKind}' logs/wide-events-*.ndjson
+```
+
+Each engine command, correlated by the `commandId` its client chose:
+
+```sh
+jq -c 'select(.boundary == "engine.command") | {emittedAt, commandId: .annotations.commandId, command: .annotations.command, outcome, error}' logs/wide-events-*.ndjson
+```
+
+Each publication and how much its row count moved (`null` when no previous
+complete revision existed):
+
+```sh
+jq -c 'select(.boundary == "publication") | {emittedAt, revision: .annotations.revision, rowCount: .annotations.rowCount, rowCountDelta: .annotations.rowCountDelta}' logs/wide-events-*.ndjson
+```
 
 ## Preserved domain invariants
 

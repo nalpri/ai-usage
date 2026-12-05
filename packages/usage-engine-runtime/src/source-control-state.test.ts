@@ -9,6 +9,7 @@ import {
   lifecycleAfterPolicyChange,
   outcomeAfterRun,
   type PublicationJob,
+  publicationRetryDelayMs,
   publicationSettleDecision,
   reasonAfterCompletion,
   reasonForAvailability,
@@ -22,9 +23,16 @@ import {
 
 const detected = { availability: 'detected', reason: { code: 'none' } } as const;
 
+const retryPolicy = { baseMs: 1000, maxAutomaticRetries: 6, maxDelayMs: 60_000 } as const;
+
 const completionCases = [
   ['timed-out', { _tag: 'timed-out', failureKind: 'source-timeout' } as const, 'timed-out', 'timed-out'],
-  ['failed', { _tag: 'failed', failureKind: 'source-run-error' } as const, 'failed', 'run-failed'],
+  [
+    'failed',
+    { _tag: 'failed', cause: { tag: 'Error' }, failureKind: 'source-run-error' } as const,
+    'failed',
+    'run-failed',
+  ],
   [
     'unavailable',
     {
@@ -264,6 +272,52 @@ describe('source control state transitions', () => {
     expect(rtkFinish.decision.needsPublicationWake).toBe(true);
   });
 
+  test('names the data generation a woken publication must cover, also for a released RTK dependency', () => {
+    const state = detectedState('claude.sessions', 'rtk.savings');
+    const finish = (
+      current: typeof state,
+      sourceId: 'claude.sessions' | 'rtk.savings',
+      changed: boolean,
+      at: number,
+    ): ReturnType<typeof finishSourceJobTransition> => {
+      const admitted = admitSourceJob(current, sourceId, true, at, 'manual');
+      const started = startSourceJobTransition(admitted.state, admitted.decision!, at + 1);
+      return finishSourceJobTransition(
+        started.state,
+        admitted.decision!,
+        at + 1,
+        started.decision.rtkTargetGeneration,
+        { _tag: 'success', result: { changed, inputCount: 1, outputCount: 1, warnings: [] } },
+        at + 2,
+      );
+    };
+
+    const producer = finish(state, 'claude.sessions', true, 10);
+    expect(producer.decision).toMatchObject({
+      needsPublicationWake: true,
+      publicationDataGeneration: 1,
+      publicationWaitGeneration: 1,
+    });
+
+    const releasing = finish(producer.state, 'rtk.savings', false, 20);
+    expect(releasing.decision.needsPublicationWake).toBe(true);
+    expect(releasing.decision.publicationDataGeneration).toBeUndefined();
+    expect(releasing.decision.publicationWaitGeneration).toBe(producer.state.publication.dirtyGeneration);
+
+    const idle = finish(releasing.state, 'rtk.savings', false, 30);
+    expect(idle.decision.needsPublicationWake).toBe(false);
+    expect(idle.decision.publicationWaitGeneration).toBeUndefined();
+  });
+
+  test('returns the generation each publication request records', () => {
+    const first = requestPublicationTransition(detectedState('claude.sessions'), 1);
+    const joined = requestPublicationTransition(first.state, 2);
+
+    expect(first.decision.requestGeneration).toBe(1);
+    expect(joined.decision.requestGeneration).toBe(2);
+    expect(joined.state.publication.requestedGeneration).toBe(2);
+  });
+
   test('publishes fleet-only observations without scheduling RTK', () => {
     const initial = detectedState('claude.sessions', 'rtk.savings');
     const producer = admitSourceJob(initial, 'claude.sessions', true, 10, 'detection');
@@ -306,8 +360,9 @@ describe('source control state transitions', () => {
       started.decision.dataTarget,
       { revision: 'a'.repeat(64) },
       5,
+      retryPolicy,
     );
-    expect(firstFinish.decision).toBe(true);
+    expect(firstFinish.decision).toEqual({ requeue: 'now' });
     expect(firstFinish.state.publication.acknowledgedRequestGeneration).toBe(1);
 
     const durablePublishedAt = '2026-07-30T10:00:00.000Z';
@@ -318,8 +373,9 @@ describe('source control state transitions', () => {
       started.decision.dataTarget,
       { publishedAt: durablePublishedAt, revision: 'b'.repeat(64) },
       10_000,
+      retryPolicy,
     );
-    expect(durableFinish.decision).toBe(false);
+    expect(durableFinish.decision).toEqual({ requeue: 'none' });
     expect(durableFinish.state.publication.acknowledgedRequestGeneration).toBe(
       durableFinish.state.publication.requestedGeneration,
     );
@@ -338,8 +394,9 @@ describe('source control state transitions', () => {
       successorStart.decision.dataTarget,
       {},
       8,
+      retryPolicy,
     );
-    expect(successorFinish.decision).toBe(false);
+    expect(successorFinish.decision).toEqual({ requeue: 'none' });
     expect(successorFinish.state.publication.acknowledgedRequestGeneration).toBe(2);
     expect(successorFinish.state.generation).toBeGreaterThan(requested.state.generation);
   });
@@ -358,13 +415,177 @@ describe('source control state transitions', () => {
       started.decision.dataTarget,
       undefined,
       4,
+      retryPolicy,
     );
-    expect(failed.decision).toBe(true);
+    expect(failed.decision).toEqual({ delayMs: 1000, requeue: 'after' });
     expect(failed.state.publication).toMatchObject({
       acknowledgedRequestGeneration: 0,
       lastOutcome: 'failed',
       requestedGeneration: 1,
     });
+  });
+});
+
+describe('publication retry backoff', () => {
+  const policy = retryPolicy;
+
+  const runningAttempt = (state: ReturnType<typeof initialSourceControlState>, at: number) => {
+    const admitted = admitPublicationJob(state, at, 'request');
+    if (admitted.decision === undefined) {
+      throw new Error('Expected publication to be admitted');
+    }
+    const started = startPublicationJobTransition(admitted.state, at + 1);
+    if (!started.decision.ready) {
+      throw new Error('Expected publication to start');
+    }
+    return { decision: started.decision, state: started.state };
+  };
+
+  const finish = (
+    attempt: ReturnType<typeof runningAttempt>,
+    state: ReturnType<typeof initialSourceControlState>,
+    result: { readonly revision?: string } | undefined,
+    finishedAt: number,
+  ) =>
+    finishPublicationJobTransition(
+      state,
+      attempt.decision.startedAt,
+      attempt.decision.requestTarget,
+      attempt.decision.dataTarget,
+      result,
+      finishedAt,
+      policy,
+    );
+
+  const requested = () => requestPublicationTransition(initialSourceControlState('instance-a', [], {}, 0), 1).state;
+
+  test('doubles the delay from the base, caps it, and stops after the last automatic retry', () => {
+    expect([1, 2, 3, 4, 5, 6, 7].map((failures) => publicationRetryDelayMs(failures, policy))).toEqual([
+      1000,
+      2000,
+      4000,
+      8000,
+      16_000,
+      32_000,
+      undefined,
+    ]);
+    const longer = { ...policy, maxAutomaticRetries: 9 };
+    expect([6, 7, 8, 9, 10].map((failures) => publicationRetryDelayMs(failures, longer))).toEqual([
+      32_000,
+      60_000,
+      60_000,
+      60_000,
+      undefined,
+    ]);
+  });
+
+  test('backs off after a failure with pending demand and resets after a success', () => {
+    const first = runningAttempt(requested(), 2);
+    const firstFailure = finish(first, first.state, undefined, 10);
+    expect(firstFailure.decision).toEqual({ delayMs: 1000, requeue: 'after' });
+    expect(firstFailure.state.publication).toMatchObject({ consecutiveFailures: 1, retryDueAt: 1010 });
+
+    const second = runningAttempt(firstFailure.state, 1010);
+    const secondFailure = finish(second, second.state, undefined, 1020);
+    expect(secondFailure.decision).toEqual({ delayMs: 2000, requeue: 'after' });
+    expect(secondFailure.state.publication).toMatchObject({ consecutiveFailures: 2, retryDueAt: 3020 });
+
+    const third = runningAttempt(secondFailure.state, 3020);
+    const success = finish(third, third.state, { revision: 'a'.repeat(64) }, 3030);
+    expect(success.decision).toEqual({ requeue: 'none' });
+    expect(success.state.publication.consecutiveFailures).toBe(0);
+    expect(success.state.publication.retryDueAt).toBeUndefined();
+    expect(success.state.publication.lastOutcome).toBe('success');
+  });
+
+  test('refuses a source wake before the retry is due and admits it at or after the due time', () => {
+    const attempt = runningAttempt(requested(), 2);
+    const failed = finish(attempt, attempt.state, undefined, 10).state;
+    expect(failed.publication.retryDueAt).toBe(1010);
+
+    const early = admitPublicationJob(failed, 1009, 'source-wake');
+    expect(early.decision).toBeUndefined();
+    expect(early.state).toBe(failed);
+    expect(admitPublicationJob(failed, 1010, 'source-wake').decision).toMatchObject({ reason: 'source-wake' });
+    expect(admitPublicationJob(failed, 5000, 'source-wake').decision).toMatchObject({ reason: 'source-wake' });
+  });
+
+  test('admits an explicit request at once during a backoff', () => {
+    const attempt = runningAttempt(requested(), 2);
+    const failed = finish(attempt, attempt.state, undefined, 10).state;
+
+    const explicit = requestPublicationTransition(failed, 11);
+    expect(explicit.decision).toMatchObject({ shouldQueue: true });
+    expect(admitPublicationJob(explicit.state, 11, 'request').decision).toMatchObject({ reason: 'request' });
+  });
+
+  test('requeues nothing after a failure without pending demand', () => {
+    const attempt = runningAttempt(initialSourceControlState('instance-a', [], {}, 0), 2);
+    const failed = finish(attempt, attempt.state, undefined, 10);
+    expect(failed.decision).toEqual({ requeue: 'none' });
+    expect(failed.state.publication.retryDueAt).toBeUndefined();
+    expect(failed.state.publication).toMatchObject({ consecutiveFailures: 1, lastOutcome: 'failed' });
+  });
+
+  test('requeues at once after a failure an explicit request joined, even past the retry budget', () => {
+    const fresh = requested();
+    const exhausted = {
+      ...fresh,
+      publication: { ...fresh.publication, consecutiveFailures: policy.maxAutomaticRetries + 3 },
+    };
+    for (const state of [fresh, exhausted]) {
+      const attempt = runningAttempt(state, 2);
+      const joined = requestPublicationTransition(attempt.state, 5);
+      expect(joined.decision).toMatchObject({ shouldQueue: false });
+      const failed = finish(attempt, joined.state, undefined, 10);
+      expect(failed.decision).toEqual({ requeue: 'now' });
+      expect(failed.state.publication.retryDueAt).toBeUndefined();
+      expect(failed.state.publication.consecutiveFailures).toBe(state.publication.consecutiveFailures + 1);
+    }
+  });
+
+  test('backs off after a failure when only a finishing source advanced the requested generation', () => {
+    const attempt = runningAttempt(requestPublicationTransition(detectedState('claude.sessions'), 10).state, 11);
+    const source = admitSourceJob(attempt.state, 'claude.sessions', true, 12, 'cadence');
+    if (source.decision === undefined) {
+      throw new Error('Expected the source job to be admitted');
+    }
+    const sourceStart = startSourceJobTransition(source.state, source.decision, 13);
+    const sourceFinish = finishSourceJobTransition(
+      sourceStart.state,
+      source.decision,
+      13,
+      sourceStart.decision.rtkTargetGeneration,
+      { _tag: 'success', result: { changed: true, inputCount: 1, outputCount: 1, warnings: [] } },
+      14,
+    );
+    expect(sourceFinish.state.publication.requestedGeneration).toBeGreaterThan(attempt.decision.requestTarget);
+    expect(sourceFinish.state.publication.explicitRequestPending).toBe(false);
+
+    const failed = finish(attempt, sourceFinish.state, undefined, 20);
+    expect(failed.decision).toEqual({ delayMs: 1000, requeue: 'after' });
+  });
+
+  test('refuses a retry admission after a success ended the backoff or when no demand is pending', () => {
+    const attempt = runningAttempt(requested(), 2);
+    const failed = finish(attempt, attempt.state, undefined, 10).state;
+    expect(admitPublicationJob(failed, 1010, 'retry').decision).toMatchObject({ reason: 'retry' });
+
+    const explicit = runningAttempt(requestPublicationTransition(failed, 20).state, 20);
+    const succeeded = finish(explicit, explicit.state, { revision: 'b'.repeat(64) }, 30).state;
+    expect(succeeded.publication.retryDueAt).toBeUndefined();
+    const obsolete = admitPublicationJob(succeeded, 1010, 'retry');
+    expect(obsolete.decision).toBeUndefined();
+    expect(obsolete.state).toBe(succeeded);
+
+    const withoutDemand = { ...succeeded, publication: { ...succeeded.publication, retryDueAt: 1010 } };
+    expect(admitPublicationJob(withoutDemand, 1010, 'retry').decision).toBeUndefined();
+  });
+
+  test('never settles a retry behind a queued source', () => {
+    const queued = admitSourceJob(detectedState('codex.sessions'), 'codex.sessions', true, 1000, 'manual').state;
+    const retry: PublicationJob = { _tag: 'publication', deferrals: 0, queuedAt: 1000, reason: 'retry' };
+    expect(publicationSettleDecision(queued, retry, 1000, 5000, 2)).toEqual({ defer: false });
   });
 });
 
@@ -457,7 +678,7 @@ describe('publication settling', () => {
     expect(publicationSettleDecision(queuedSource, job, 1000, 5000, 2)).toEqual({ defer: true, waitMs: 0 });
 
     const joined = requestPublicationTransition(queuedSource, 1001);
-    expect(joined.decision).toEqual({ shouldQueue: false });
+    expect(joined.decision).toEqual({ requestGeneration: 1, shouldQueue: false });
     expect(joined.state.publication).toMatchObject({
       explicitRequestPending: true,
       queued: true,
@@ -472,7 +693,7 @@ describe('publication settling', () => {
 
   test('leaves the explicit marker clear when a request is admitted as its own job', () => {
     const requested = requestPublicationTransition(detectedState('claude.sessions'), 1000);
-    expect(requested.decision).toEqual({ shouldQueue: true });
+    expect(requested.decision).toEqual({ requestGeneration: 1, shouldQueue: true });
     expect(requested.state.publication.explicitRequestPending).toBe(false);
   });
 

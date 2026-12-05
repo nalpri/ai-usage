@@ -6,6 +6,7 @@ import path from 'node:path';
 import { readCodexSessionAnalysis } from '@ai-usage/local-machine/codex-session-analysis';
 import { setCodexSkillObservationCeilingForTesting } from '@ai-usage/local-machine/codex-skill-observation';
 import { LocalHistoryError } from '@ai-usage/local-machine/errors';
+import { HISTORY_SCAN_MAX_FILES } from '@ai-usage/local-machine/history-budgets';
 import { createCodexSessionParser, resolveCodexRolloutFiles } from '@ai-usage/local-machine/internal/codex-history';
 import {
   createLocalHistoryStorage,
@@ -27,9 +28,10 @@ import {
   findLatestCodexQuotaSnapshot,
   readCodexUsageSessions,
   readCodexUsageSessionsResult,
+  readCodexUsageSessionsResultWith,
 } from './codex-history';
 import { sessionToUsageRow } from './collected-session';
-import { collectCodex, collectCodexResult } from './collectors/codex';
+import { collectCodex, collectCodexResult, collectCodexResultWith } from './collectors/codex';
 
 const SIMULATED_LARGE_SESSION_BYTES = 600 * 1024 * 1024;
 
@@ -112,6 +114,10 @@ const runWithStorage = <A, E>(effect: Effect.Effect<A, E, LocalHistoryStorage>, 
   Effect.runPromise(effect.pipe(Effect.provideService(LocalHistoryStorage, storage)));
 const runWithRealStorage = <A, E>(effect: Effect.Effect<A, E, LocalHistoryStorage>, home: string) =>
   Effect.runPromise(effect.pipe(Effect.provideService(LocalHistoryStorage, createLocalHistoryStorage(home))));
+
+/** The Codex collector with `maxFiles` rollout files per directory instead of the default budget. */
+const collectCodexWithin = (maxFiles: number) =>
+  collectCodexResultWith(readCodexUsageSessionsResultWith(undefined, { maxFiles }));
 
 const requireSessionDetail = (detail: SessionDetail | null): SessionDetail => {
   if (!detail) {
@@ -3713,6 +3719,133 @@ describe('Codex compressed rollouts', () => {
     });
   });
 
+  describe('past the file budget', () => {
+    const day = '.codex/sessions/2026/09/01';
+    const rollout = (name: string) => `${day}/rollout-2026-09-01T08-00-00-${name}.jsonl`;
+    const sessionIds = (result: { rows: ReturnType<typeof sessionToUsageRow>[] }) =>
+      result.rows.map((row) => row.source?.sourceSessionId).sort();
+
+    test('collects the most recently changed rollouts and says how many it left out', async () => {
+      const storage = new TestMemoryStorage();
+      for (const [index, id] of ['old-thread', 'middle-thread', 'new-thread'].entries()) {
+        storage.writeText(rollout(id), jsonl(...rolloutEvents(id, 1)));
+        storage.setMtime(rollout(id), 1000 * (index + 1));
+      }
+      const cut = await runWithStorage(collectCodexWithin(2), storage);
+      expect(sessionIds(cut)).toEqual(['middle-thread', 'new-thread']);
+      expect(cut.warnings).toEqual([
+        expect.objectContaining({ harness: 'codex', operation: 'historyFileBudget', rejectedRecords: 1 }),
+      ]);
+      expect(cut.observationCompleteness).toEqual({
+        exposure: { rejected: 1, truncated: false },
+        invocation: { rejected: 1, truncated: false },
+      });
+      const complete = await runWithStorage(collectCodexWithin(3), storage);
+      expect(sessionIds(complete)).toEqual(['middle-thread', 'new-thread', 'old-thread']);
+      expect(complete.warnings).toEqual([]);
+    });
+
+    test('holds back a root-owned child whose root rollout was left out', async () => {
+      const usage = (total: number) => ({
+        type: 'token_count',
+        info: {
+          last_token_usage: { total_tokens: 10, input_tokens: 8, cached_input_tokens: 6, output_tokens: 2 },
+          total_token_usage: {
+            total_tokens: total,
+            input_tokens: (total * 8) / 10,
+            cached_input_tokens: (total * 6) / 10,
+            output_tokens: (total * 2) / 10,
+          },
+        },
+      });
+      const storage = new TestMemoryStorage();
+      storage.writeText(
+        rollout('own-root'),
+        jsonl(
+          {
+            timestamp: '2026-01-01T00:00:00.000Z',
+            type: 'session_meta',
+            payload: { id: 'own-root', cwd: '/work/own' },
+          },
+          { timestamp: '2026-01-01T00:01:00.000Z', payload: usage(10) },
+          { timestamp: '2026-01-01T00:10:00.000Z', payload: usage(100) },
+        ),
+      );
+      storage.writeText(
+        rollout('own-child'),
+        jsonl(
+          {
+            timestamp: '2026-01-01T00:02:00.000Z',
+            type: 'session_meta',
+            payload: {
+              id: 'own-child',
+              cwd: '/work/own',
+              source: { subagent: { thread_spawn: { parent_thread_id: 'own-root' } } },
+            },
+          },
+          {
+            timestamp: '2026-01-01T00:02:00.000Z',
+            type: 'session_meta',
+            payload: { id: 'own-root', cwd: '/work/own', source: 'vscode' },
+          },
+          { timestamp: '2026-01-01T00:03:00.000Z', payload: usage(50) },
+        ),
+      );
+      storage.setMtime(rollout('own-root'), 1000);
+      storage.setMtime(rollout('own-child'), 2000);
+      const complete = await runWithStorage(collectCodexWithin(2), storage);
+      expect(rowFor(complete, 'own-child')).toMatchObject({ usageUnavailable: true, tokOut: 0 });
+
+      const cut = await runWithStorage(collectCodexWithin(1), storage);
+      expect(cut.rows).toEqual([]);
+      expect(cut.warnings.map((warning) => warning.operation)).toEqual(['historyFileBudget', 'deferredUsageOwnership']);
+      expect(cut.warnings[1]).toMatchObject({ harness: 'codex', rejectedRecords: 1 });
+    });
+
+    test('fails the detail of a session left out past the file budget instead of answering not found', async () => {
+      const storage = new TestMemoryStorage();
+      for (let index = 0; index < HISTORY_SCAN_MAX_FILES; index++) {
+        storage.writeText(rollout(`kept-${index}`), '');
+        storage.setMtime(rollout(`kept-${index}`), 2000);
+      }
+      storage.writeText(rollout('omitted-thread'), jsonl(...rolloutEvents('omitted-thread', 1)));
+      storage.setMtime(rollout('omitted-thread'), 1000);
+      const omitted = await runWithStorage(Effect.result(readCodexDetailForTest('omitted-thread')), storage);
+      expect(omitted._tag).toBe('Failure');
+      if (omitted._tag === 'Failure') {
+        expect(omitted.failure).toMatchObject({ operation: 'walkFiles.completenessLimit' });
+      }
+      storage.setMtime(rollout('omitted-thread'), 3000);
+      const kept = requireSessionDetail(await runWithStorage(readCodexDetailForTest('omitted-thread'), storage));
+      expect(kept.sourceSessionId).toBe('omitted-thread');
+    });
+
+    test('withholds a session whose fuller rollout was left out rather than emit its shorter continuation', async () => {
+      const storage = new TestMemoryStorage();
+      // The fuller copy is the later reading of the thread, so a complete pass emits it.
+      const laterEvents = JSON.parse(
+        JSON.stringify(rolloutEvents('resumed-thread', 3)).replaceAll('2026-09-01T08', '2026-09-01T09'),
+      ) as unknown[];
+      const fuller = `${day}/rollout-2026-09-01T09-00-00-resumed-thread.jsonl`;
+      const shorter = `${day}/rollout-2026-09-01T08-00-00-resumed-thread.jsonl`;
+      storage.writeText(fuller, jsonl(...laterEvents));
+      storage.writeText(shorter, jsonl(...rolloutEvents('resumed-thread', 1)));
+      storage.writeText(rollout('other-thread'), jsonl(...rolloutEvents('other-thread', 1)));
+      storage.setMtime(fuller, 1000);
+      storage.setMtime(shorter, 2000);
+      storage.setMtime(rollout('other-thread'), 3000);
+
+      const complete = await runWithStorage(collectCodexWithin(3), storage);
+      expect(rowFor(complete, 'resumed-thread')).toMatchObject({ tokIn: 60, tokCr: 30, tokOut: 36 });
+
+      const cut = await runWithStorage(collectCodexWithin(2), storage);
+      expect(sessionIds(cut)).toEqual(['other-thread']);
+      expect(cut.retiredSourceSessionIds).toEqual([]);
+      expect(cut.warnings).toEqual([expect.objectContaining({ operation: 'historyFileBudget', rejectedRecords: 1 })]);
+      expect(cut.warnings[0]?.message).toContain('1 session(s) with a copy among them were held back');
+    });
+  });
+
   test('aggregates several unreadable rollouts into one warning that keeps the typed list', async () => {
     const storage = new TestMemoryStorage();
     storage.writeText('.codex/sessions/2026/09/01/rollout-valid.jsonl', jsonl(...rolloutEvents('valid-thread', 1)));
@@ -4347,6 +4480,36 @@ describe('Codex external imports', () => {
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
+  });
+
+  test('retires no import while the file budget left the native rollout of its id out', async () => {
+    const storage = new TestMemoryStorage();
+    const importPath = '.codex/sessions/2026/11/08/rollout-2026-11-08T15-55-58-shared-thread.jsonl';
+    const nativePath = '.codex/sessions/2026/11/08/rollout-2026-11-08T17-03-19-shared-thread.jsonl';
+    storage.writeText(importPath, jsonl(...importedEvents('shared-thread')));
+    storage.writeText(
+      nativePath,
+      jsonl(
+        at('session_meta', {
+          id: 'shared-thread',
+          timestamp: '2026-11-08T17:03:19.000Z',
+          cwd: '/work/native',
+          source: 'vscode',
+        }),
+        ...nativeEvents,
+      ),
+    );
+    storage.setMtime(nativePath, 1000);
+    storage.setMtime(importPath, 2000);
+
+    const complete = await runWithStorage(collectCodexWithin(2), storage);
+    expect(complete.rows.map((row) => row.source?.sourceSessionId)).toEqual(['shared-thread']);
+    expect(complete.retiredSourceSessionIds).toEqual([]);
+
+    const cut = await runWithStorage(collectCodexWithin(1), storage);
+    expect(cut.retiredSourceSessionIds).toEqual([]);
+    expect(cut.rows).toEqual([]);
+    expect(cut.warnings.map(({ operation }) => operation)).toEqual(['historyFileBudget']);
   });
 
   test('never retires an id another rollout emits as a row', async () => {

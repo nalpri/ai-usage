@@ -15,7 +15,13 @@ import {
   type PrettyWideEventProjector,
   selectConsoleLogFormat,
 } from './console-sink';
-import { createFileWideEventSink, type FileWideEventSinkOptions, makeFileWideEventSinkLayer } from './file-sink';
+import {
+  createFileWideEventSink,
+  type FileWideEventSinkOptions,
+  type FileWideEventWarning,
+  fileWideEventWarning,
+  makeFileWideEventSinkLayer,
+} from './file-sink';
 import { resolveWideEventLogDirectory } from './resolve-log-dir';
 
 export type { WideEventTransportDiagnostics } from '../sink';
@@ -80,18 +86,21 @@ const makeProcessWideEventSinkLayer = (
             : options.directory;
 
         const consoleWriter = options.consoleWrite ?? defaultConsoleWideEventWriter;
+        const warn = ({ counters, kind, message }: FileWideEventWarning): void =>
+          consoleWriter(
+            `[wide-event:file] ${kind} ${message} dropped=${counters.dropped} failed=${counters.failed}`,
+            'warn',
+          );
+        // A missing log directory never fails the product (ADR 0014), but it is said once.
+        if (directory === null) {
+          try {
+            warn(fileWideEventWarning('directory-unresolved', { dropped: 0, failed: 0 }));
+          } catch {
+            // Observability diagnostics must not fail runtime startup.
+          }
+        }
         const fileSink =
-          directory === null
-            ? noopWideEventSink
-            : createFileWideEventSink({
-                ...options,
-                directory,
-                warn: ({ counters, kind, message }) =>
-                  consoleWriter(
-                    `[wide-event:file] ${kind} ${message} dropped=${counters.dropped} failed=${counters.failed}`,
-                    'warn',
-                  ),
-              });
+          directory === null ? noopWideEventSink : createFileWideEventSink({ ...options, directory, warn });
 
         const sinks: Array<{ name: string; sink: WideEventSinkShape }> = [{ name: 'file', sink: fileSink }];
         let consoleSink: WideEventSinkShape = noopWideEventSink;

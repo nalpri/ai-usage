@@ -75,6 +75,12 @@ export const malformedHistoryLineWarning = (harness: string, malformedLines: num
       }
     : null;
 
+/** Sessions held back from a pass because a copy of them sat in a history file it did not read. */
+const withheldSessionsSentence = (withheldSessions: number): string =>
+  withheldSessions > 0
+    ? ` ${withheldSessions} session(s) with a copy among them were held back and keep their stored rows.`
+    : '';
+
 /**
  * History files the reader could not open or decompress, so the sessions they
  * hold are missing from this pass. One warning carries the count because the
@@ -85,6 +91,7 @@ export const malformedHistoryLineWarning = (harness: string, malformedLines: num
 export const unreadableHistoryFileWarning = (
   harness: string,
   failures: readonly LocalHistoryError[],
+  withheldSessions = 0,
 ): LocalHistoryWarning | null => {
   const first = failures[0];
   if (!first) {
@@ -93,11 +100,69 @@ export const unreadableHistoryFileWarning = (
   return {
     harness,
     operation: 'unreadableHistoryFile',
-    message: `Skipped ${failures.length} ${harness} history file(s) that could not be read; their sessions are missing from this pass. First: ${formatLocalHistoryError(first)}`,
+    message: `Skipped ${failures.length} ${harness} history file(s) that could not be read; their sessions are missing from this pass.${withheldSessionsSentence(withheldSessions)} First: ${formatLocalHistoryError(first)}`,
     rejectedRecords: failures.length,
     ...(first.path ? { path: first.path } : {}),
   };
 };
+
+/**
+ * History files past the file budget that a pass left out: it read the `kept` most recently
+ * changed ones. An omitted file is indistinguishable from a pruned one, so the pass declares no
+ * retirement and the sessions of the omitted files keep their stored rows. `withheldSessions`
+ * counts the sessions held back because a copy of them was among the omitted files.
+ */
+export const omittedHistoryFilesWarning = (
+  harness: string,
+  omitted: number,
+  kept: number,
+  withheldSessions = 0,
+): LocalHistoryWarning | null =>
+  omitted > 0
+    ? {
+        harness,
+        operation: 'historyFileBudget',
+        message: `Read the ${kept} most recently changed ${harness} history files of ${kept + omitted}; ${omitted} older file(s) were not read this pass and their stored sessions are unchanged.${withheldSessionsSentence(withheldSessions)}`,
+        rejectedRecords: omitted,
+      }
+    : null;
+
+/**
+ * History files holding more records than the parser reads. Each is read up to the budget, so its
+ * session is collected as a lower bound instead of disappearing; the count says how many sessions
+ * that applies to.
+ */
+export const recordBudgetHistoryFileWarning = (
+  harness: string,
+  files: number,
+  budget: number,
+): LocalHistoryWarning | null =>
+  files > 0
+    ? {
+        harness,
+        operation: 'historyRecordBudget',
+        message: `${files} ${harness} history file(s) exceed the ${budget} record budget; their sessions count only the records within it and are lower bounds.`,
+        rejectedRecords: files,
+      }
+    : null;
+
+/**
+ * Records of a declared type the parser does not know. They change nothing it collected; the
+ * warning makes a harness format change visible and names the types (at most eight) locally.
+ */
+export const unrecognizedHistoryRecordWarning = (
+  harness: string,
+  records: number,
+  types: readonly string[],
+): LocalHistoryWarning | null =>
+  records > 0
+    ? {
+        harness,
+        operation: 'unrecognizedRecordType',
+        message: `Ignored ${records} ${harness} history record(s) of a type this reader does not know (${types.join(', ')}); nothing collected depends on them.`,
+        rejectedRecords: records,
+      }
+    : null;
 
 /**
  * A secondary history directory whose walk failed, so the sessions under it

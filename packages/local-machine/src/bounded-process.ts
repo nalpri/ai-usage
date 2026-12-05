@@ -7,7 +7,9 @@ import { Data, Effect } from 'effect';
  * - no shell, so arguments are never re-parsed;
  * - an explicit environment: nothing from `process.env` reaches the child except the
  *   allow-listed locale and path variables below, plus what the caller passes by name;
- * - a deadline and an output ceiling, both enforced with SIGKILL;
+ * - a deadline and an output ceiling, both enforced with SIGKILL; settlement never waits more
+ *   than `STDIO_IDLE_GRACE_MS` without output, nor more than `STDIO_DRAIN_CEILING_MS` in all, after
+ *   the process exits: a descendant that inherited its output pipes cannot hold the call open;
  * - stderr drained and never retained, logged or returned: provider diagnostics can carry
  *   tokens, paths and prose. A caller that must read one fact a CLI prints only there (`codex
  *   login status` names its sign-in method on stderr) passes `classifyStderr`: at most
@@ -22,8 +24,11 @@ import { Data, Effect } from 'effect';
  */
 export type BoundedProcessFailureKind = 'failed' | 'output-limit' | 'timed-out' | 'unavailable';
 
-/** Why a process `failed`: killed by a signal this runner did not send, or stdout not UTF-8. */
-export type BoundedProcessFailedCause = 'signalled' | 'undecodable';
+/**
+ * Why a process `failed`: killed by a signal this runner did not send, stdout not UTF-8, or
+ * `stdio-held`: the process exited but a descendant kept its output pipes open.
+ */
+export type BoundedProcessFailedCause = 'signalled' | 'stdio-held' | 'undecodable';
 
 export class BoundedProcessError extends Data.TaggedError('BoundedProcessError')<{
   /** Set for `failed` only. */
@@ -76,6 +81,10 @@ export const BOUNDED_PROCESS_INHERITED_VARIABLES: readonly string[] = ['PATH', '
 export const BOUNDED_PROCESS_INHERITED_PREFIXES: readonly string[] = ['XDG_'];
 /** The most stderr a `classifyStderr` caller may see; beyond it the classifier receives nothing. */
 export const BOUNDED_PROCESS_STDERR_CLASSIFICATION_BYTES = 4096;
+/** After the exit, this long without output on either pipe settles the call as `stdio-held`. */
+const STDIO_IDLE_GRACE_MS = 1000;
+/** After the exit, the whole wait for the pipes to close; output does not extend it. */
+export const STDIO_DRAIN_CEILING_MS = 5000;
 
 /**
  * The environment handed to a child: the allow-listed subset of `source`, then the caller's
@@ -127,6 +136,8 @@ export const executeBoundedProcess = async (options: BoundedProcessOptions): Pro
     let failure: BoundedProcessError | null = null;
     let aborted: Error | null = null;
     let settled = false;
+    let idleTimer: ReturnType<typeof setTimeout> | undefined;
+    let ceilingTimer: ReturnType<typeof setTimeout> | undefined;
     const abort = (): void => {
       aborted = abortError(options.signal?.reason);
       child.kill('SIGKILL');
@@ -141,6 +152,8 @@ export const executeBoundedProcess = async (options: BoundedProcessOptions): Pro
       }
       settled = true;
       clearTimeout(timeout);
+      clearTimeout(idleTimer);
+      clearTimeout(ceilingTimer);
       options.signal?.removeEventListener('abort', abort);
       if (outcome instanceof Error) {
         reject(outcome);
@@ -152,7 +165,28 @@ export const executeBoundedProcess = async (options: BoundedProcessOptions): Pro
     if (options.signal?.aborted) {
       abort();
     }
+    // The process exited but its pipes stay open: a descendant holds them. Stdout may be
+    // incomplete, so this is a typed failure, never a short success.
+    const stdioHeld = (): void => {
+      child.stdout.destroy();
+      child.stderr.destroy();
+      finish(aborted ?? failure ?? failedProcess('stdio-held'));
+    };
+    const restartIdleTimer = (): void => {
+      if (idleTimer !== undefined) {
+        clearTimeout(idleTimer);
+        idleTimer = setTimeout(stdioHeld, STDIO_IDLE_GRACE_MS);
+      }
+    };
+    child.once('exit', () => {
+      if (settled) {
+        return;
+      }
+      idleTimer = setTimeout(stdioHeld, STDIO_IDLE_GRACE_MS);
+      ceilingTimer = setTimeout(stdioHeld, STDIO_DRAIN_CEILING_MS);
+    });
     child.stdout.on('data', (chunk: Buffer | string) => {
+      restartIdleTimer();
       const buffer = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
       bytes += buffer.byteLength;
       if (bytes > options.maximumOutputBytes) {
@@ -167,6 +201,7 @@ export const executeBoundedProcess = async (options: BoundedProcessOptions): Pro
     const stderrChunks: Buffer[] = [];
     let stderrBytes = 0;
     child.stderr.on('data', (chunk: Buffer | string) => {
+      restartIdleTimer();
       if (options.classifyStderr === undefined) {
         return;
       }

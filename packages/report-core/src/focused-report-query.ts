@@ -190,6 +190,8 @@ export interface FocusedTimelineMemberSummary {
 export interface FocusedTimelineSeries {
   key: string;
   label: string;
+  /** Present only when rows of this key carried more than one label; the label shown is the smallest. */
+  labelConflict?: true;
   memberKeys?: string[];
   /** Present only on an aggregated series, and bounded: the highest-ranked members. */
   memberSummaries?: FocusedTimelineMemberSummary[];
@@ -197,6 +199,23 @@ export interface FocusedTimelineSeries {
   sessions: number;
   tokens: number;
   total: number;
+}
+
+/**
+ * Totals of exactly the local days a request's range covers, so a window figure never borrows the
+ * days outside the range that a week or month bucket also holds.
+ */
+export interface FocusedTimelineRangeTotals {
+  byKey: Record<string, FocusedTimelineBucketEntry>;
+  /** Local `YYYY-MM-DD` of the range start, or of the first activity day when the range opens there. */
+  firstDay: string;
+  /** Local `YYYY-MM-DD` of the range end, or of the last activity day when the range is open there. */
+  lastDay: string;
+  priceMeasurement: ApiPriceMeasurement;
+  sessions: number;
+  tokens: number;
+  total: number;
+  unclassified: FocusedTimelineGap | null;
 }
 
 export interface FocusedTimelineData {
@@ -212,6 +231,8 @@ export interface FocusedTimelineData {
   maxBucketTokens: number;
   maxBucketTotal: number;
   priceMeasurement: ApiPriceMeasurement;
+  /** Totals of the requested range's local days; null when the request has no range bound. */
+  rangeTotals: FocusedTimelineRangeTotals | null;
   series: FocusedTimelineSeries[];
   unclassified: FocusedTimelineGap | null;
 }
@@ -223,6 +244,8 @@ export type FocusedTimelineAggregate =
       kind: 'series';
       key: string;
       label: string;
+      /** Set by a storage read that already folded more than one label of this key into `label`. */
+      labelConflict?: true;
       priceMeasurement: ApiPriceMeasurement;
       sessions: number;
       time: number;
@@ -746,16 +769,152 @@ const addTimelineGap = (
   };
 };
 
+const emptyTimelineEntry = (): FocusedTimelineBucketEntry => ({
+  cost: 0,
+  priceMeasurement: apiPriceMeasurement({ costKnown: true, freshTokens: 0, knownCost: 0 }),
+  sessions: 0,
+  tokens: 0,
+});
+
+const addTimelineEntry = (entry: FocusedTimelineBucketEntry, addition: FocusedTimelineBucketEntry): void => {
+  entry.cost += addition.cost;
+  entry.priceMeasurement = combineApiPriceMeasurements([entry.priceMeasurement, addition.priceMeasurement]);
+  entry.sessions += addition.sessions;
+  entry.tokens += addition.tokens;
+};
+
+const isLocalDayStart = (date: Date): boolean =>
+  date.getHours() === 0 && date.getMinutes() === 0 && date.getSeconds() === 0 && date.getMilliseconds() === 0;
+
+const isLocalDayEnd = (date: Date): boolean =>
+  date.getHours() === 23 && date.getMinutes() === 59 && date.getSeconds() === 59 && date.getMilliseconds() === 999;
+
+/**
+ * The local days a range covers, when day totals can equal it. Aggregates are clipped by local day
+ * key, not by instant, which keeps the pure path (exact times) and SQLite (day-stamped aggregates) in
+ * parity; that is exact only for local-day bounds, which is what the web sends. A request with no
+ * bound, or with a bound inside a day (the summary filters on the exact instant), gets none. An open
+ * side ends at the activity extent, and never before the closed side, so a range past all activity
+ * reads as one empty day instead of an inverted span.
+ */
+const timelineRangeDays = (
+  range: SessionQueryRange,
+  firstTime: number,
+  lastTime: number,
+): { firstDay: string; lastDay: string } | null => {
+  if (range.from === null && range.to === null) {
+    return null;
+  }
+  const from = range.from === null ? null : new Date(range.from);
+  const to = range.to === null ? null : new Date(range.to);
+  if ((from !== null && !isLocalDayStart(from)) || (to !== null && !isLocalDayEnd(to))) {
+    return null;
+  }
+  if (from !== null && to !== null) {
+    return { firstDay: dateKey(from), lastDay: dateKey(to) };
+  }
+  if (from !== null) {
+    const firstDay = dateKey(from);
+    const lastActivityDay = dateKey(new Date(lastTime));
+    return { firstDay, lastDay: lastActivityDay < firstDay ? firstDay : lastActivityDay };
+  }
+  const lastDay = dateKey(to ?? new Date(lastTime));
+  const firstActivityDay = dateKey(new Date(firstTime));
+  return { firstDay: firstActivityDay > lastDay ? lastDay : firstActivityDay, lastDay };
+};
+
+const buildTimelineRangeTotals = (
+  aggregates: readonly FocusedTimelineAggregate[],
+  days: { firstDay: string; lastDay: string },
+): FocusedTimelineRangeTotals => {
+  const totals: FocusedTimelineRangeTotals = {
+    byKey: {},
+    firstDay: days.firstDay,
+    lastDay: days.lastDay,
+    priceMeasurement: apiPriceMeasurement({ costKnown: true, freshTokens: 0, knownCost: 0 }),
+    sessions: 0,
+    tokens: 0,
+    total: 0,
+    unclassified: null,
+  };
+  for (const aggregate of aggregates) {
+    const day = dateKey(new Date(aggregate.time));
+    if (day < days.firstDay || day > days.lastDay) {
+      continue;
+    }
+    totals.total += aggregate.cost;
+    totals.priceMeasurement = combineApiPriceMeasurements([totals.priceMeasurement, aggregate.priceMeasurement]);
+    totals.sessions += aggregate.sessions;
+    totals.tokens += aggregate.tokens;
+    if (aggregate.kind === 'unclassified') {
+      totals.unclassified = addTimelineGap(totals.unclassified, aggregate);
+      continue;
+    }
+    const entry = totals.byKey[aggregate.key] ?? emptyTimelineEntry();
+    addTimelineEntry(entry, aggregate);
+    totals.byKey[aggregate.key] = entry;
+  }
+  return totals;
+};
+
+interface TimelineSeriesLabel {
+  conflict: boolean;
+  label: string;
+}
+
+/**
+ * Keeps one deterministic label per key: the smallest seen, as SQL `MIN` picks, and whether the
+ * key's rows carried more than one. Two projects that normalize to one key are still one series.
+ */
+const recordTimelineLabel = (
+  labels: Map<string, TimelineSeriesLabel>,
+  { key, label, labelConflict }: Pick<FocusedTimelineSeries, 'key' | 'label' | 'labelConflict'>,
+): void => {
+  const known = labels.get(key);
+  if (known === undefined) {
+    labels.set(key, { conflict: labelConflict === true, label });
+    return;
+  }
+  labels.set(key, {
+    conflict: known.conflict || labelConflict === true || known.label !== label,
+    label: label < known.label ? label : known.label,
+  });
+};
+
+/** Folds the members of the aggregated series into its key, exactly as the buckets are folded. */
+const foldTimelineEntries = (
+  byKey: Record<string, FocusedTimelineBucketEntry>,
+  memberKeys: readonly string[],
+  aggregateKey: string,
+): void => {
+  const aggregate = emptyTimelineEntry();
+  for (const key of memberKeys) {
+    const entry = byKey[key];
+    if (entry) {
+      addTimelineEntry(aggregate, entry);
+      delete byKey[key];
+    }
+  }
+  if (aggregate.sessions > 0 || aggregate.cost > 0 || aggregate.tokens > 0) {
+    byKey[aggregateKey] = aggregate;
+  }
+};
+
 export const buildFocusedTimelineFromAggregates = (
   aggregates: readonly FocusedTimelineAggregate[],
   options: FocusedOverviewRequest['timeline'],
+  range: SessionQueryRange = { from: null, to: null },
   // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
 ): FocusedTimelineData | null => {
   if (aggregates.length === 0) {
     return null;
   }
-  const firstBucket = bucketStartFor(new Date(Math.min(...aggregates.map(({ time }) => time))), options.granularity);
-  const lastBucket = bucketStartFor(new Date(Math.max(...aggregates.map(({ time }) => time))), options.granularity);
+  const firstTime = Math.min(...aggregates.map(({ time }) => time));
+  const lastTime = Math.max(...aggregates.map(({ time }) => time));
+  const firstBucket = bucketStartFor(new Date(firstTime), options.granularity);
+  const lastBucket = bucketStartFor(new Date(lastTime), options.granularity);
+  const rangeDays = timelineRangeDays(range, firstTime, lastTime);
+  const rangeTotals = rangeDays === null ? null : buildTimelineRangeTotals(aggregates, rangeDays);
   const buckets: FocusedTimelineBucket[] = [];
   const bucketByKey = new Map<string, FocusedTimelineBucket>();
   for (let cursor = firstBucket; cursor <= lastBucket; cursor = nextBucketStart(cursor, options.granularity)) {
@@ -772,7 +931,7 @@ export const buildFocusedTimelineFromAggregates = (
     bucketByKey.set(dateKey(cursor), bucket);
   }
   const totals = new Map<string, FocusedTimelineBucketEntry>();
-  const labels = new Map<string, string>();
+  const labels = new Map<string, TimelineSeriesLabel>();
   let unclassified: FocusedTimelineGap | null = null;
   for (const aggregate of aggregates) {
     const bucket = bucketByKey.get(dateKey(bucketStartFor(new Date(aggregate.time), options.granularity)));
@@ -788,12 +947,8 @@ export const buildFocusedTimelineFromAggregates = (
       bucket.tokens += aggregate.tokens;
       continue;
     }
-    const { cost, key, label, priceMeasurement, sessions, tokens } = aggregate;
-    const knownLabel = labels.get(key);
-    if (knownLabel !== undefined && knownLabel !== label) {
-      throw new Error(`Timeline series ${key} has conflicting labels`);
-    }
-    labels.set(key, label);
+    const { cost, key, priceMeasurement, sessions, tokens } = aggregate;
+    recordTimelineLabel(labels, aggregate);
     const entry = bucket.byKey[key] ?? {
       cost: 0,
       priceMeasurement: apiPriceMeasurement({ costKnown: true, freshTokens: 0, knownCost: 0 }),
@@ -825,14 +980,16 @@ export const buildFocusedTimelineFromAggregates = (
     (left, right) =>
       right[1].cost - left[1].cost || right[1].sessions - left[1].sessions || compareAnalyticsKeys(left[0], right[0]),
   );
-  let series: FocusedTimelineSeries[] = ranked.map(([key, value]) => ({
+  const seriesFor = ([key, value]: [string, FocusedTimelineBucketEntry]): FocusedTimelineSeries => ({
     key,
-    label: labels.get(key) ?? key,
+    label: labels.get(key)?.label ?? key,
+    ...(labels.get(key)?.conflict ? { labelConflict: true as const } : {}),
     priceMeasurement: value.priceMeasurement,
     sessions: value.sessions,
     tokens: value.tokens,
     total: value.cost,
-  }));
+  });
+  let series: FocusedTimelineSeries[] = ranked.map(seriesFor);
   if (series.length > MAX_TIMELINE_SERIES) {
     const retained = ranked.slice(0, MAX_TIMELINE_SERIES - 1);
     const aggregated = ranked.slice(MAX_TIMELINE_SERIES - 1);
@@ -843,30 +1000,12 @@ export const buildFocusedTimelineFromAggregates = (
     const memberKeys = aggregated.map(([key]) => key);
     const memberSummaries = aggregated
       .slice(0, OTHER_MEMBER_SUMMARY_LIMIT)
-      .map(([key, value]) => ({ label: labels.get(key) ?? key, sessions: value.sessions, total: value.cost }));
+      .map(([key, value]) => ({ label: labels.get(key)?.label ?? key, sessions: value.sessions, total: value.cost }));
     for (const bucket of buckets) {
-      const aggregate: FocusedTimelineBucketEntry = {
-        cost: 0,
-        priceMeasurement: apiPriceMeasurement({ costKnown: true, freshTokens: 0, knownCost: 0 }),
-        sessions: 0,
-        tokens: 0,
-      };
-      for (const key of memberKeys) {
-        const entry = bucket.byKey[key];
-        if (entry) {
-          aggregate.cost += entry.cost;
-          aggregate.priceMeasurement = combineApiPriceMeasurements([
-            aggregate.priceMeasurement,
-            entry.priceMeasurement,
-          ]);
-          aggregate.sessions += entry.sessions;
-          aggregate.tokens += entry.tokens;
-          delete bucket.byKey[key];
-        }
-      }
-      if (aggregate.sessions > 0 || aggregate.cost > 0 || aggregate.tokens > 0) {
-        bucket.byKey[aggregateKey] = aggregate;
-      }
+      foldTimelineEntries(bucket.byKey, memberKeys, aggregateKey);
+    }
+    if (rangeTotals) {
+      foldTimelineEntries(rangeTotals.byKey, memberKeys, aggregateKey);
     }
     const aggregate = aggregated.reduce(
       (total, [, value]) => ({
@@ -883,14 +1022,7 @@ export const buildFocusedTimelineFromAggregates = (
       },
     );
     series = [
-      ...retained.map(([key, value]) => ({
-        key,
-        label: labels.get(key) ?? key,
-        priceMeasurement: value.priceMeasurement,
-        sessions: value.sessions,
-        tokens: value.tokens,
-        total: value.cost,
-      })),
+      ...retained.map(seriesFor),
       {
         key: aggregateKey,
         label: 'Other',
@@ -920,6 +1052,7 @@ export const buildFocusedTimelineFromAggregates = (
     maxBucketTokens: buckets.reduce((max, bucket) => Math.max(max, bucket.tokens), 0),
     maxBucketTotal: buckets.reduce((max, bucket) => Math.max(max, bucket.total), 0),
     priceMeasurement,
+    rangeTotals,
     series,
     unclassified,
   };
@@ -942,12 +1075,14 @@ export const buildFocusedTimeline = (
   rows: readonly SessionPresentationRow[],
   options: FocusedOverviewRequest['timeline'],
   campaignRows: readonly SessionPresentationRow[] = rows,
+  range: SessionQueryRange = { from: null, to: null },
 ): FocusedTimelineData | null => {
   const timelineRows = [...rows];
   const campaignIdentities = buildSessionCampaignTimelineIdentities([...campaignRows]);
   return buildFocusedTimelineFromAggregates(
     timelineRows.flatMap((row) => timelineAggregatesForRow(row, options.dimension, campaignIdentities.get(row.rowId))),
     options,
+    range,
   );
 };
 
@@ -1496,7 +1631,7 @@ export const projectFocusedOverviewFromPresentationRows = (
     requestFingerprint: focusedOverviewFingerprint(request),
     revision: request.query.revision,
     summary: buildFocusedReportSummary(visible),
-    timeline: buildFocusedTimeline(timelineRows, request.timeline, allRows),
+    timeline: buildFocusedTimeline(timelineRows, request.timeline, allRows, request.query.range),
     view: {
       advancedSummary:
         availableAnalyses.length === 0
@@ -1921,11 +2056,14 @@ const assertTimelineSeries = (value: unknown): Set<string> => {
     assertAllowedKeys(
       series,
       ['key', 'label', 'priceMeasurement', 'sessions', 'tokens', 'total'],
-      ['memberKeys', 'memberSummaries'],
+      ['labelConflict', 'memberKeys', 'memberSummaries'],
       'overview timeline series',
     );
     const key = requireString(series.key, 'overview timeline series.key');
     requireString(series.label, 'overview timeline series.label');
+    if (series.labelConflict !== undefined && series.labelConflict !== true) {
+      throw new Error('overview timeline series.labelConflict must be true when present');
+    }
     requireNonNegativeSafeInteger(series.sessions, 'overview timeline series.sessions');
     requireNonNegativeSafeInteger(series.tokens, 'overview timeline series.tokens');
     const seriesTotal = requireFiniteNumber(series.total, 'overview timeline series.total');
@@ -1970,6 +2108,24 @@ const assertTimelineGap = (value: unknown, label: string): void => {
   }
 };
 
+const assertTimelineEntries = (value: unknown, seriesKeys: ReadonlySet<string>, label: string): void => {
+  const byKey = requireRecord(value, `${label}.byKey`);
+  if (Object.keys(byKey).length > MAX_TIMELINE_SERIES) {
+    throw new Error(`${label}.byKey exceeds its presentation bound`);
+  }
+  for (const [key, rawTotals] of Object.entries(byKey)) {
+    if (!seriesKeys.has(key)) {
+      throw new Error(`${label} contains an unknown series key`);
+    }
+    const totals = requireRecord(rawTotals, `${label}.byKey.${key}`);
+    assertExactKeys(totals, ['cost', 'priceMeasurement', 'sessions', 'tokens'], `${label} entry`);
+    const entryCost = requireFiniteNumber(totals.cost, `${label} entry.cost`);
+    assertApiPriceMeasurement(totals.priceMeasurement, `${label} entry.priceMeasurement`, entryCost);
+    requireNonNegativeSafeInteger(totals.sessions, `${label} entry.sessions`);
+    requireNonNegativeSafeInteger(totals.tokens, `${label} entry.tokens`);
+  }
+};
+
 const assertTimelineBuckets = (value: unknown, seriesKeys: ReadonlySet<string>): void => {
   if (!Array.isArray(value)) {
     throw new Error('overview timeline.buckets must be an array');
@@ -1987,22 +2143,41 @@ const assertTimelineBuckets = (value: unknown, seriesKeys: ReadonlySet<string>):
     const bucketTotal = requireFiniteNumber(bucket.total, 'overview timeline bucket.total');
     assertApiPriceMeasurement(bucket.priceMeasurement, 'overview timeline bucket.priceMeasurement', bucketTotal);
     assertTimelineGap(bucket.unclassified, 'overview timeline bucket.unclassified');
-    const byKey = requireRecord(bucket.byKey, 'overview timeline bucket.byKey');
-    if (Object.keys(byKey).length > MAX_TIMELINE_SERIES) {
-      throw new Error('overview timeline bucket.byKey exceeds its presentation bound');
-    }
-    for (const [key, rawTotals] of Object.entries(byKey)) {
-      if (!seriesKeys.has(key)) {
-        throw new Error('overview timeline bucket contains an unknown series key');
-      }
-      const totals = requireRecord(rawTotals, `overview timeline bucket.byKey.${key}`);
-      assertExactKeys(totals, ['cost', 'priceMeasurement', 'sessions', 'tokens'], 'overview timeline bucket entry');
-      const entryCost = requireFiniteNumber(totals.cost, 'overview timeline bucket entry.cost');
-      assertApiPriceMeasurement(totals.priceMeasurement, 'overview timeline bucket entry.priceMeasurement', entryCost);
-      requireNonNegativeSafeInteger(totals.sessions, 'overview timeline bucket entry.sessions');
-      requireNonNegativeSafeInteger(totals.tokens, 'overview timeline bucket entry.tokens');
-    }
+    assertTimelineEntries(bucket.byKey, seriesKeys, 'overview timeline bucket');
   }
+};
+
+const LOCAL_DAY_KEY = /^\d{4}-\d{2}-\d{2}$/;
+
+const requireLocalDayKey = (value: unknown, label: string): string => {
+  if (typeof value !== 'string' || !LOCAL_DAY_KEY.test(value)) {
+    throw new Error(`${label} must be a YYYY-MM-DD local day`);
+  }
+  return value;
+};
+
+const assertTimelineRangeTotals = (value: unknown, seriesKeys: ReadonlySet<string>): void => {
+  if (value === null) {
+    return;
+  }
+  const label = 'overview timeline.rangeTotals';
+  const totals = requireRecord(value, label);
+  assertExactKeys(
+    totals,
+    ['byKey', 'firstDay', 'lastDay', 'priceMeasurement', 'sessions', 'tokens', 'total', 'unclassified'],
+    label,
+  );
+  const firstDay = requireLocalDayKey(totals.firstDay, `${label}.firstDay`);
+  const lastDay = requireLocalDayKey(totals.lastDay, `${label}.lastDay`);
+  if (firstDay > lastDay) {
+    throw new Error(`${label} days are out of order`);
+  }
+  requireNonNegativeSafeInteger(totals.sessions, `${label}.sessions`);
+  requireNonNegativeSafeInteger(totals.tokens, `${label}.tokens`);
+  const total = requireFiniteNumber(totals.total, `${label}.total`);
+  assertApiPriceMeasurement(totals.priceMeasurement, `${label}.priceMeasurement`, total);
+  assertTimelineGap(totals.unclassified, `${label}.unclassified`);
+  assertTimelineEntries(totals.byKey, seriesKeys, label);
 };
 
 const assertFocusedTimeline = (value: unknown, expected: FocusedOverviewRequest['timeline']): void => {
@@ -2025,6 +2200,7 @@ const assertFocusedTimeline = (value: unknown, expected: FocusedOverviewRequest[
       'maxBucketTokens',
       'maxBucketTotal',
       'priceMeasurement',
+      'rangeTotals',
       'series',
       'unclassified',
     ],
@@ -2042,7 +2218,9 @@ const assertFocusedTimeline = (value: unknown, expected: FocusedOverviewRequest[
   requireNonNegativeSafeInteger(timeline.maxBucketSessions, 'overview timeline.maxBucketSessions');
   requireNonNegativeSafeInteger(timeline.maxBucketTokens, 'overview timeline.maxBucketTokens');
   requireFiniteNumber(timeline.maxBucketTotal, 'overview timeline.maxBucketTotal');
-  assertTimelineBuckets(timeline.buckets, assertTimelineSeries(timeline.series));
+  const seriesKeys = assertTimelineSeries(timeline.series);
+  assertTimelineBuckets(timeline.buckets, seriesKeys);
+  assertTimelineRangeTotals(timeline.rangeTotals, seriesKeys);
   assertTimelineGap(timeline.unclassified, 'overview timeline.unclassified');
 };
 

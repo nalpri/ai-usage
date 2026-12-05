@@ -20,6 +20,7 @@ import {
   deferredUsageOwnershipWarning,
   malformedHistoryLineWarning,
   metricValidationWarning,
+  omittedHistoryFilesWarning,
   oversizedHistoryLineWarning,
   skillObservationTruncationWarning,
   skillObservationValidationWarning,
@@ -52,7 +53,8 @@ export interface CodexCollectionResult {
   workObservations: CodexWorkObservation[];
 }
 
-const collectCodexResultWith = (
+/** The Codex collector over one usage read; tests pass a read with another file budget. */
+export const collectCodexResultWith = (
   read: Effect.Effect<CodexUsageSessionsResult, LocalHistoryError, LocalHistoryStorage>,
 ): Effect.Effect<CodexCollectionResult, LocalHistoryError, LocalHistoryStorage> =>
   Effect.gen(function* () {
@@ -79,7 +81,17 @@ const collectCodexResultWith = (
     // Rollouts the reader could not open or decompress: their sessions are
     // missing from this pass, which has to be stated rather than inferred from
     // an absent row. `readFailures` stays on the result as the typed list.
-    const unreadableWarning = unreadableHistoryFileWarning('codex', result.readFailures);
+    const unreadableWarning = unreadableHistoryFileWarning(
+      'codex',
+      result.readFailures,
+      result.withheldSessions.unreadable,
+    );
+    const fileBudgetWarning = omittedHistoryFilesWarning(
+      'codex',
+      result.omittedFiles,
+      result.listedFiles,
+      result.withheldSessions.omitted,
+    );
     const unlistedWarning = result.archivedWalkFailure
       ? unlistedHistoryDirectoryWarning('codex', result.archivedWalkFailure, 'the Codex archived sessions directory')
       : null;
@@ -101,6 +113,7 @@ const collectCodexResultWith = (
         malformedWarning,
         truncationWarning,
         unreadableWarning,
+        fileBudgetWarning,
         unlistedWarning,
         deferredWarning,
         metadataWarning,

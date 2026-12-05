@@ -64,6 +64,43 @@ export const harnessMetadataForLabel = (label: string): HarnessMetadata | null =
   return null;
 };
 
+/** The delegation catalogue spells Claude Code `claude-code`; the usage registry keys it `claude`. */
+const DELEGATION_CLAUDE_KEY = 'claude-code';
+
+/**
+ * Labels of harnesses Work can name that have no collector, so no registry entry. They are names
+ * only: never registry keys, so never a filter, CLI option or report note.
+ */
+const UNCOLLECTED_HARNESS_LABELS: ReadonlyMap<string, string> = new Map([['gemini', 'Gemini']]);
+
+/**
+ * The registry label of a harness key, in either spelling the codebase uses, or the label of a
+ * harness without a collector. Anything else is returned unchanged: an unknown harness keeps the
+ * name it was given.
+ */
+export const harnessDisplayLabel = (value: string): string => {
+  const key = value === DELEGATION_CLAUDE_KEY ? 'claude' : value;
+  return isHarnessKey(key) ? HARNESS_METADATA[key].label : (UNCOLLECTED_HARNESS_LABELS.get(value) ?? value);
+};
+
+/** The parts of a usage row that name its harness: the stored label, and the source key when read. */
+interface HarnessIdentifiedRow {
+  readonly harness?: string;
+  readonly source?: { readonly harnessKey: string };
+}
+
+/**
+ * The registry key of a row's harness: its source key when that is a registry key, else the key
+ * whose label the row stores. Branch on this, never on the label text.
+ */
+export const rowHarnessKey = (row: HarnessIdentifiedRow): HarnessKey | null => {
+  const sourceKey = row.source?.harnessKey;
+  if (sourceKey !== undefined && isHarnessKey(sourceKey)) {
+    return sourceKey;
+  }
+  return row.harness === undefined ? null : (harnessMetadataForLabel(row.harness)?.key ?? null);
+};
+
 export const lineTrackingHarnessLabels = () =>
   harnessKeys.filter((key) => HARNESS_METADATA[key].tracksLineDeltas).map((key) => HARNESS_METADATA[key].label);
 
