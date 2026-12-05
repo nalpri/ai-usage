@@ -198,9 +198,13 @@ const assertSessionQueryResultSize = (value: unknown, label: string): void => {
 
 export type SessionPresentationRow = SerializedRow & {
   activeTime: number | null;
+  /** Campaign members that reported no actual cost; present only when `costActual` is a known subtotal. */
+  campaignActualUnknownCount?: number;
   campaignClassifierCount?: number;
   campaignClassifierFreshTokens?: number;
   campaignKey?: string;
+  /** Campaign members that reported no subscription value; present only when `costQuota` is a known subtotal. */
+  campaignQuotaUnknownCount?: number;
   campaignTotalCount?: number;
   campaignVisibleCount?: number;
   children?: SessionPresentationRow[];
@@ -233,18 +237,24 @@ export const UNDECLARED_ORIGIN_DESCRIPTION = 'Undeclared — this harness did no
 export const sessionOriginLabel = (origin: SessionOrigin): string => sessionOriginLabels[origin];
 
 export interface SessionCampaignTotals {
-  actualCost: number;
+  actualCost: number | null;
+  /** Members whose actual cost is unknown; a non-null `actualCost` with a count above 0 is a known subtotal. */
+  actualUnknownCount: number;
   cacheRead: number;
   cacheWrite: number;
   calls: number;
   costKnown: boolean;
-  costQuota: number;
+  costQuota: number | null;
   durationMs: number | null;
   freshTokens: number;
   lineDelta: number | null;
   linesAdded: number | null;
   linesDeleted: number | null;
   priceMeasurement: ApiPriceMeasurement;
+  /** Whether any member declares a subscription value (only the Cursor export does). */
+  quotaDeclared: boolean;
+  /** Members whose subscription value is unknown; a non-null `costQuota` with a count above 0 is a known subtotal. */
+  quotaUnknownCount: number;
   rtkCommandCount: number;
   rtkInputTokens: number;
   rtkOutputTokens: number;
@@ -346,9 +356,11 @@ const sessionFieldFilterKeySet = new Set<string>(sessionFieldFilterKeys);
 const SESSION_PRESENTATION_ROW_KEYS = new Set([
   ...SERIALIZED_USAGE_ROW_KEYS,
   'activeTime',
+  'campaignActualUnknownCount',
   'campaignClassifierCount',
   'campaignClassifierFreshTokens',
   'campaignKey',
+  'campaignQuotaUnknownCount',
   'campaignTotalCount',
   'campaignVisibleCount',
   'modelLabel',
@@ -662,6 +674,25 @@ const requireFiniteNumberOrNull = (value: unknown, label: string): number | null
   return value;
 };
 
+/** A campaign's unknown-member count is a positive integer beside a known subtotal, and absent otherwise. */
+const requireCampaignUnknownCount = (
+  record: Record<string, unknown>,
+  countKey: 'campaignActualUnknownCount' | 'campaignQuotaUnknownCount',
+  valueKey: 'costActual' | 'costQuota',
+  label: string,
+): void => {
+  const count = record[countKey];
+  if (count === undefined) {
+    return;
+  }
+  if (!Number.isSafeInteger(count) || Number(count) < 1) {
+    throw new SessionQueryValidationError(`${label}.${countKey} must be a positive safe integer`);
+  }
+  if (record[valueKey] === null || record[valueKey] === undefined) {
+    throw new SessionQueryValidationError(`${label}.${countKey} requires a known ${valueKey} subtotal`);
+  }
+};
+
 // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
 export const parseSessionPresentationRow = (value: unknown, label: string): SessionPresentationRow => {
   const record = requireRecord(value, label);
@@ -713,6 +744,8 @@ export const parseSessionPresentationRow = (value: unknown, label: string): Sess
   if (record.campaignVisibleCount !== undefined) {
     requireNonNegativeSafeInteger(record.campaignVisibleCount, `${label}.campaignVisibleCount`);
   }
+  requireCampaignUnknownCount(record, 'campaignActualUnknownCount', 'costActual', label);
+  requireCampaignUnknownCount(record, 'campaignQuotaUnknownCount', 'costQuota', label);
   if (record.priceMeasurement !== undefined) {
     let priceMeasurement: ApiPriceMeasurement;
     try {
@@ -1262,18 +1295,22 @@ export const buildSessionCampaignTotals = (
 ): SessionCampaignTotals => {
   const priceMeasurement = combineApiPriceMeasurements(rows.map(usageRowApiPriceMeasurement));
   return {
-    actualCost: rows.reduce((sum, row) => sum + (row.costActual ?? 0), 0),
+    // Unknown stays unknown (null); a sum of known and unknown members is a known subtotal (ADR 0016).
+    actualCost: sumNullable(rows, (row) => row.costActual),
+    actualUnknownCount: rows.filter((row) => row.costActual == null).length,
     cacheRead: rows.reduce((sum, row) => sum + row.tokCr, 0),
     cacheWrite: rows.reduce((sum, row) => sum + row.tokCw, 0),
     calls: rows.reduce((sum, row) => sum + row.calls, 0),
     costKnown: priceMeasurement.state !== 'partially measured',
-    costQuota: rows.reduce((sum, row) => sum + (row.costQuota ?? 0), 0),
+    costQuota: sumNullable(rows, (row) => row.costQuota),
     durationMs: campaignRoot?.durationMs ?? null,
     freshTokens: rows.reduce((sum, row) => sum + row.freshTokens, 0),
     lineDelta: sumNullable(rows, (row) => row.lineDelta),
     linesAdded: sumNullable(rows, (row) => row.linesAdded),
     linesDeleted: sumNullable(rows, (row) => row.linesDeleted),
     priceMeasurement,
+    quotaDeclared: rows.some((row) => Object.hasOwn(row, 'costQuota')),
+    quotaUnknownCount: rows.filter((row) => row.costQuota == null).length,
     rtkCommandCount: rows.reduce((sum, row) => sum + (row.rtkCommandCount ?? 0), 0),
     rtkInputTokens: rows.reduce((sum, row) => sum + (row.rtkInputTokens ?? 0), 0),
     rtkOutputTokens: rows.reduce((sum, row) => sum + (row.rtkOutputTokens ?? 0), 0),
@@ -1384,10 +1421,11 @@ const campaignSortValue = (campaign: SessionCampaignView, columnId: SessionSortF
       return totals.rtkInputTokens ? (totals.rtkSavedTokens / totals.rtkInputTokens) * 100 : 0;
     case 'cost':
       return totals.costKnown || totals.totalCost > 0 ? totals.totalCost : Number.NEGATIVE_INFINITY;
+    // An unknown campaign value sorts like an unknown child value (`sortValueForSessionColumn`).
     case 'actual':
-      return totals.actualCost;
+      return totals.actualCost ?? Number.NEGATIVE_INFINITY;
     case 'quota':
-      return totals.costQuota;
+      return totals.costQuota ?? 0;
     case 'duration':
       return totals.durationMs ?? 0;
     case 'calls':
@@ -1457,6 +1495,31 @@ export const buildSessionCampaignTableItems = (
   return items.sort(compareCampaignItems(sorting));
 };
 
+/**
+ * A campaign row's actual cost and subscription value. Unknown stays `null`; a known subtotal that
+ * left members out carries their count, so it presents as a lower bound (ADR 0016). Subscription
+ * value is declared only when a contributing member declares it, as on session rows (only the
+ * Cursor export does). Exported so the SQLite projection emits exactly the same keys (ADR 0018).
+ */
+export const sessionCampaignCostFields = (
+  totals: Pick<
+    SessionCampaignTotals,
+    'actualCost' | 'actualUnknownCount' | 'costQuota' | 'quotaDeclared' | 'quotaUnknownCount'
+  >,
+): Pick<
+  SessionPresentationRow,
+  'campaignActualUnknownCount' | 'campaignQuotaUnknownCount' | 'costActual' | 'costQuota'
+> => ({
+  costActual: totals.actualCost,
+  ...(totals.actualCost !== null && totals.actualUnknownCount > 0
+    ? { campaignActualUnknownCount: totals.actualUnknownCount }
+    : {}),
+  ...(totals.quotaDeclared ? { costQuota: totals.costQuota } : {}),
+  ...(totals.costQuota !== null && totals.quotaUnknownCount > 0
+    ? { campaignQuotaUnknownCount: totals.quotaUnknownCount }
+    : {}),
+});
+
 export const sessionCampaignDisplayRow = (
   campaign: SessionCampaignView,
   sorting: readonly { desc: boolean; id: string }[],
@@ -1465,6 +1528,8 @@ export const sessionCampaignDisplayRow = (
   const totals = campaign.visibleTotals;
   const rootWithoutModelAttribution = { ...campaign.root };
   Reflect.deleteProperty(rootWithoutModelAttribution, 'modelSegments');
+  // The campaign declares its own subscription value (`sessionCampaignCostFields`), never the root's.
+  Reflect.deleteProperty(rootWithoutModelAttribution, 'costQuota');
   const latestVisibleRow = campaign.matchedRows.reduce(
     (latest, row) => (row.sortDate > latest.sortDate ? row : latest),
     campaign.matchedRows[0] ?? campaign.root,
@@ -1481,10 +1546,9 @@ export const sessionCampaignDisplayRow = (
     campaignVisibleCount: campaign.visibleCount,
     calls: totals.calls,
     ...(includeChildren ? { children: buildSortedSessionPresentationRows(campaign.visibleChildren, sorting) } : {}),
-    costActual: totals.actualCost,
+    ...sessionCampaignCostFields(totals),
     costApprox: totals.totalCost,
     costKnown: totals.costKnown,
-    costQuota: totals.costQuota,
     durationMs: totals.durationMs,
     freshTokens: totals.freshTokens,
     lineDelta: totals.lineDelta,

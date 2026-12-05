@@ -6,6 +6,7 @@ import {
   type SessionCampaignTotals,
   type SessionOrigin,
   type SessionQueryFilters,
+  sessionCampaignCostFields,
   sessionCampaignIdentityForRow,
   sessionModelKeys,
 } from '@ai-usage/report-core/session-query';
@@ -223,10 +224,11 @@ const campaignSortValue = (campaign: CampaignView, columnId: SessionColumnId): n
       return totals.rtkInputTokens ? (totals.rtkSavedTokens / totals.rtkInputTokens) * 100 : 0;
     case 'cost':
       return totals.costKnown || totals.totalCost > 0 ? totals.totalCost : Number.NEGATIVE_INFINITY;
+    // An unknown campaign value sorts like an unknown session value (report-core session query).
     case 'actual':
-      return totals.actualCost;
+      return totals.actualCost ?? Number.NEGATIVE_INFINITY;
     case 'quota':
-      return totals.costQuota;
+      return totals.costQuota ?? 0;
     case 'duration':
       return totals.durationMs ?? 0;
     case 'calls':
@@ -332,8 +334,9 @@ const campaignDisplayRow = (campaign: CampaignView, sorting: TableSortingState):
   const ambiguous = campaign.visibleRows.some((row) => row.ambiguous);
   const partial = campaign.visibleRows.some((row) => row.partial);
   const usageUnavailable = campaign.visibleRows.every((row) => row.usageUnavailable);
+  const { costQuota: _rootQuota, ...root } = campaign.root;
   return {
-    ...campaign.root,
+    ...root,
     activeDate: latestVisibleRow.activeDate,
     activeTime: latestVisibleRow.activeTime,
     ambiguous,
@@ -344,10 +347,9 @@ const campaignDisplayRow = (campaign: CampaignView, sorting: TableSortingState):
     campaignVisibleCount: campaign.visibleCount,
     calls: totals.calls,
     children: visibleChildren,
-    costActual: totals.actualCost,
+    ...sessionCampaignCostFields(totals),
     costApprox: totals.totalCost,
     costKnown: totals.costKnown,
-    costQuota: totals.costQuota,
     priceMeasurement: totals.priceMeasurement,
     durationMs: totals.durationMs,
     freshTokens: totals.freshTokens,

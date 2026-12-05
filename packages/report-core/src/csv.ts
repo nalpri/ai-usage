@@ -114,9 +114,13 @@ export interface SessionCampaignExportRow {
   campaignLabel: string;
   campaignSessions: number;
   costActual: number | null;
+  /** False when `costActual` is a known subtotal that left members out; null when it is unknown. */
+  costActualComplete: boolean | null;
   costApprox: number | null;
   costKnown: boolean;
   costQuota: number | null;
+  /** False when `costQuota` is a known subtotal that left members out; null when it is unknown. */
+  costQuotaComplete: boolean | null;
   durationMs: number | null;
   freshTokens: number;
   lineDelta: number | null;
@@ -189,6 +193,8 @@ export const SESSION_CAMPAIGN_EXPORT_COLUMNS = [
   'total_tokens',
   'cost_actual',
   'cost_quota',
+  'cost_actual_complete',
+  'cost_quota_complete',
   'cost_approx_api',
   'cost_known',
   'calls',
@@ -326,6 +332,8 @@ export const sessionCampaignCsv = (rows: readonly SessionCampaignExportRow[]): s
       row.tokenTotal,
       row.costActual,
       row.costQuota,
+      row.costActualComplete,
+      row.costQuotaComplete,
       row.costApprox === null ? null : row.costApprox.toFixed(4),
       row.costKnown,
       row.calls,

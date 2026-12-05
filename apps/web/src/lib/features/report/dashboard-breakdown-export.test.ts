@@ -54,6 +54,30 @@ describe('sessions CSV export adapter', () => {
     expect(csv).not.toContain('root-provider');
   });
 
+  test('keeps unknown campaign amounts empty and marks known subtotals as incomplete', async () => {
+    const rows = [
+      campaignRow(1, { costActual: null }),
+      campaignRow(2, { campaignActualUnknownCount: 1, campaignQuotaUnknownCount: 2, costActual: 4, costQuota: 0 }),
+      campaignRow(3, { costActual: 1.5, costQuota: 0.5 }),
+    ];
+    const { csv } = await createSessionsExport(GENERATED_AT, rows);
+    const header = csv.split('\r\n')[0]?.split(',') ?? [];
+    const cells = (index: number, column: (typeof SESSION_CAMPAIGN_EXPORT_COLUMNS)[number]) =>
+      csv.trimEnd().split('\r\n')[index]?.split(',')[SESSION_CAMPAIGN_EXPORT_COLUMNS.indexOf(column)];
+
+    expect(header.slice(header.indexOf('cost_quota'), header.indexOf('cost_quota') + 3)).toEqual([
+      'cost_quota',
+      'cost_actual_complete',
+      'cost_quota_complete',
+    ]);
+    expect([cells(1, 'cost_actual'), cells(1, 'cost_actual_complete')]).toEqual(['', '']);
+    expect([cells(1, 'cost_quota'), cells(1, 'cost_quota_complete')]).toEqual(['', '']);
+    expect([cells(2, 'cost_actual'), cells(2, 'cost_actual_complete')]).toEqual(['4', 'false']);
+    expect([cells(2, 'cost_quota'), cells(2, 'cost_quota_complete')]).toEqual(['0', 'false']);
+    expect([cells(3, 'cost_actual'), cells(3, 'cost_actual_complete')]).toEqual(['1.5', 'true']);
+    expect([cells(3, 'cost_quota'), cells(3, 'cost_quota_complete')]).toEqual(['0.5', 'true']);
+  });
+
   test('exports a header-only file when no rows are loaded', async () => {
     const { csv } = await createSessionsExport(GENERATED_AT, []);
 

@@ -43,6 +43,12 @@ const unavailable = (row: SessionPresentationRow, value: string): string => (row
 const boolLabel = (value: boolean | undefined): string => (value ? 'Yes' : 'No');
 const token = (row: SessionPresentationRow, value: number): string => unavailable(row, fmtCompactColumn(value));
 const count = (row: SessionPresentationRow, value: number): string => unavailable(row, fmtNum(value));
+/**
+ * A campaign amount that left members out is a known subtotal: it reads as a lower bound, the `≥`
+ * form of `apiValuePresentation` (ADR 0016). An unknown amount reads `—` through `fmtMoney`.
+ */
+const campaignMoney = (value: number | null | undefined, unknownCount: number | undefined): string =>
+  unknownCount === undefined ? fmtMoney(value) : `≥ ${fmtMoney(value)}`;
 
 export const TOKEN_COLUMN_VALUE: Partial<Record<SessionColumnId, (row: SessionPresentationRow) => number>> = {
   cache: (row) => row.tokCr,
@@ -147,7 +153,7 @@ export const sessionTableColumns = [
   }),
   column('actual', '$Actual', {
     align: 'right',
-    format: (row) => unavailable(row, fmtMoney(row.costActual)),
+    format: (row) => unavailable(row, campaignMoney(row.costActual, row.campaignActualUnknownCount)),
     label: 'Charged amount',
     title:
       'Amount reported as charged by collectors. Sessions without a reported amount fall back to the API-equivalent estimate.',
@@ -155,7 +161,7 @@ export const sessionTableColumns = [
   }),
   column('quota', '$Sub', {
     align: 'right',
-    format: (row) => unavailable(row, fmtMoney(row.costQuota)),
+    format: (row) => unavailable(row, campaignMoney(row.costQuota, row.campaignQuotaUnknownCount)),
     label: 'Subscription value',
     title: 'Cursor export value covered by the subscription quota',
     widthPx: 86,

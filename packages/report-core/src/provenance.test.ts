@@ -123,6 +123,34 @@ describe('usage row provenance', () => {
     expect(provenanceForMetric(row(), 'subscription-value')).toEqual([]);
   });
 
+  test('marks a campaign actual or subscription subtotal that left sessions out as partial', () => {
+    const campaign = {
+      ...row({ costActual: 3, costQuota: 0 }),
+      campaignActualUnknownCount: 2,
+      campaignQuotaUnknownCount: 1,
+    };
+
+    expect(provenanceForMetric(campaign, 'actual-cost')).toEqual([
+      {
+        appliesTo: ['actual-cost'],
+        description: 'This is a known subtotal; 2 sessions reported no amount.',
+        kind: 'partial-actual-cost',
+        label: 'Partial actual cost',
+        severity: 'warning',
+      },
+    ]);
+    expect(provenanceForMetric(campaign, 'subscription-value')).toEqual([
+      {
+        appliesTo: ['subscription-value'],
+        description: 'This is a known subtotal; 1 session reported no amount.',
+        kind: 'partial-subscription-value',
+        label: 'Partial subscription value',
+        severity: 'warning',
+      },
+    ]);
+    expect(provenanceForMetric(row({ costActual: 3 }), 'actual-cost')).toEqual([]);
+  });
+
   test('explains each absent origin with the collector-owned cause', () => {
     expect(provenanceForMetric(row({ originProvenance: 'origin-unsupported' }), 'origin')).toEqual([
       {

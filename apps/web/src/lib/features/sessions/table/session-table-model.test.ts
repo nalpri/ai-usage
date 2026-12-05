@@ -158,6 +158,28 @@ describe('Svelte session table schema adapter', () => {
     );
   });
 
+  test('presents unknown campaign actual and subscription value as unknown and partial ones as lower bounds', () => {
+    const campaign = { ...syntheticCampaignRow(3), costActual: null };
+    expect(projectSessionCell(campaign, 'actual', '')).toMatchObject({ kind: 'value', label: '—' });
+    expect(projectSessionCell(campaign, 'quota', '')).toMatchObject({ kind: 'value', label: '—' });
+
+    const partial = {
+      ...syntheticCampaignRow(3),
+      campaignActualUnknownCount: 2,
+      campaignQuotaUnknownCount: 1,
+      costActual: 4,
+      costQuota: 0,
+    };
+    expect(projectSessionCell(partial, 'actual', '')).toMatchObject({ kind: 'value', label: '≥ $4.00' });
+    expect(projectSessionCell(partial, 'actual', '')).toHaveProperty(
+      'provenanceFacts',
+      expect.arrayContaining([expect.objectContaining({ kind: 'partial-actual-cost' })]),
+    );
+    expect(projectSessionCell(partial, 'quota', '')).toMatchObject({ kind: 'value', label: '≥ $0.00' });
+    const { campaignQuotaUnknownCount: _unknown, ...measuredZero } = partial;
+    expect(projectSessionCell(measuredZero, 'quota', '')).toMatchObject({ label: '$0.00' });
+  });
+
   test('treats only harness-declared fallback titles as generic', () => {
     const row = syntheticSessionRow(3);
 
