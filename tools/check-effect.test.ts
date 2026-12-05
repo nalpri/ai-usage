@@ -40,7 +40,7 @@ const checkFixture = async (source: string, compilerOptions: Record<string, unkn
   return { exitCode, output: stdout + stderr };
 };
 
-describe('advisory Effect diagnostics', () => {
+describe('Effect diagnostics gate', () => {
   test(
     'checks a valid Effect program without diagnostics',
     async () => {
@@ -54,11 +54,23 @@ describe('advisory Effect diagnostics', () => {
   );
 
   test(
-    'reports an unused Effect without making the advisory check fail',
+    'reports a warning-level diagnostic without failing the check',
+    async () => {
+      const result = await checkFixture(
+        'import { Effect } from "effect"; export const empty = Effect.succeed(undefined);',
+      );
+      expect(result.output).toContain('effectSucceedWithUndefined');
+      expect(result.exitCode).toBe(0);
+    },
+    COMPILER_FIXTURE_TIMEOUT_MS,
+  );
+
+  test(
+    'fails on an unused Effect',
     async () => {
       const result = await checkFixture('import { Effect } from "effect"; Effect.succeed("forgotten");');
       expect(result.output).toContain('floatingEffect');
-      expect(result.exitCode).toBe(0);
+      expect(result.exitCode).not.toBe(0);
     },
     COMPILER_FIXTURE_TIMEOUT_MS,
   );
@@ -93,14 +105,14 @@ describe('advisory Effect diagnostics', () => {
   );
 
   test(
-    'retains the compiler failure when a TypeScript error accompanies an Effect diagnostic',
+    'retains the compiler failure when a TypeScript error accompanies a warning-level Effect diagnostic',
     async () => {
       const result = await checkFixture(`
       import { Effect } from "effect";
-      Effect.succeed("forgotten");
+      export const empty = Effect.succeed(undefined);
       export const value: string = 1;
     `);
-      expect(result.output).toContain('floatingEffect');
+      expect(result.output).toContain('effectSucceedWithUndefined');
       expect(result.output).toContain('TS2322');
       expect(result.exitCode).not.toBe(0);
     },

@@ -1,3 +1,4 @@
+import { Database } from 'bun:sqlite';
 import { afterEach, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -54,6 +55,11 @@ const fixture = async (keys = ['DEMO-1', 'DEMO-2', 'DEMO-3']) => {
   );
   return input;
 };
+/** The stored checkpoint, or the read itself when there is none to compare. */
+const storedState = async (input: { readonly dbPath: string; readonly machineId: string }) => {
+  const read = await Effect.runPromise(queryJiraSyncState(input));
+  return read.kind === 'present' ? read.state : read;
+};
 const search =
   (keys: readonly string[], calls: BoundedProcessOptions[] = []): BoundedProcessRunner =>
   (options) => {
@@ -77,6 +83,34 @@ const settledNotFound = async () => {
   return { input, prepared };
 };
 
+test('an unreadable checkpoint resets to a full check once, with a notice, and is replaced', async () => {
+  const input = await fixture();
+  const db = new Database(input.dbPath);
+  db.query("UPDATE jira_sync_state SET state_json = '{' WHERE machine_id = ?").run(input.machineId);
+  db.close();
+  const calls: BoundedProcessOptions[] = [];
+  const reset = await Effect.runPromise(prepareJiraSync({ ...input, run: search([], calls) }));
+  // A notice, not a warning: the reset is no failure of this pass.
+  expect(reset.notices).toEqual([
+    {
+      code: 'jira-checkpoint-reset',
+      message: 'The stored Jira synchronization checkpoint could not be read; a full check runs and replaces it.',
+    },
+  ]);
+  expect(reset.warnings).toEqual([]);
+  // A full check: every candidate is pending, no change search was needed to find them.
+  expect(reset.keys).toEqual(input.candidates);
+  expect(calls).toHaveLength(0);
+  expect(reset.state.fullScanAt).toBe(input.now.toISOString());
+  expect(await storedState(input)).toEqual(reset.state);
+
+  const next = await Effect.runPromise(
+    prepareJiraSync({ ...input, now: new Date('2026-10-28T10:03:00.000Z'), run: search([]) }),
+  );
+  expect(next.notices).toEqual([]);
+  expect(next.warnings).toEqual([]);
+});
+
 test('a settled not-found ticket costs no detail reads on the next unchanged poll', async () => {
   const { input, prepared } = await settledNotFound();
   expect(prepared.keys).toEqual(['DEMO-1']);
@@ -99,7 +133,7 @@ test('a settled not-found ticket costs no detail reads on the next unchanged pol
   );
   expect(batch.observations).toEqual([]);
   expect(calls).toHaveLength(0);
-  expect(await Effect.runPromise(queryJiraSyncState(input))).toMatchObject({ pendingKeys: [] });
+  expect(await storedState(input)).toMatchObject({ pendingKeys: [] });
 });
 
 test.each(['change search', 'full scan'])('a settled not-found ticket is re-read by a later %s', async (reason) => {
@@ -147,7 +181,7 @@ test('scope truncation stays visible without freezing the cursor after complete 
   expect(next.warnings).toEqual([{ code: 'jira-scope-truncated', message: expect.stringContaining('500') }]);
   expect(next.state.checkedThrough).toBe(input.now.toISOString());
   expect(next.state.fullScanAt).toBe(start);
-  expect(await Effect.runPromise(queryJiraSyncState(input))).toMatchObject({
+  expect(await storedState(input)).toMatchObject({
     checkedThrough: input.now.toISOString(),
     knownKeys: keys,
     pendingKeys: [],
@@ -166,7 +200,7 @@ test('unchanged tickets cost no detail reads; changed tickets survive a restart 
     prepareJiraSync({ ...input, run: () => Effect.die('a pending batch must not search again') }),
   );
   expect(restarted.keys).toEqual(['DEMO-2']);
-  expect(await Effect.runPromise(queryJiraSyncState(input))).toMatchObject({
+  expect(await storedState(input)).toMatchObject({
     checkedThrough: changed.state.checkedThrough,
     pendingKeys: changed.state.pendingKeys,
   });
@@ -254,7 +288,7 @@ test.each(['2026-10-28T10:00:30.000Z', '2026-10-28T10:02:00.000Z'])(
     expect(result.keys).toEqual([]);
     expect(result.state.knownKeys).toEqual(['DEMO-1']);
     expect(result.warnings).toEqual([]);
-    expect(await Effect.runPromise(queryJiraSyncState(input))).toMatchObject({
+    expect(await storedState(input)).toMatchObject({
       pendingKeys: [],
       knownKeys: ['DEMO-1'],
     });

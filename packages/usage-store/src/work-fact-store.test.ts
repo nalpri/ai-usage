@@ -1093,7 +1093,7 @@ test('old Jira observations remain readable without a URL; only the writer adds 
 test('Jira sync cursor and pending details survive reopening without advancing report generation', async () => {
   const dbPath = await createStore('jira-sync');
   const query = { dbPath, machineId: 'machine-a' };
-  expect(await Effect.runPromise(queryJiraSyncState(query))).toBeNull();
+  expect(await Effect.runPromise(queryJiraSyncState(query))).toEqual({ kind: 'absent' });
   const generation = await Effect.runPromise(queryUsageStoreGeneration({ dbPath }));
   const state = {
     checkedThrough: at(1),
@@ -1103,14 +1103,30 @@ test('Jira sync cursor and pending details survive reopening without advancing r
   };
   await Effect.runPromise(recordJiraSyncState({ ...query, state }));
   await Effect.runPromise(initializeUsageStore({ dbPath }));
-  expect(await Effect.runPromise(queryJiraSyncState(query))).toEqual(state);
-  expect(await Effect.runPromise(queryJiraSyncState({ ...query, machineId: 'other' }))).toBeNull();
+  expect(await Effect.runPromise(queryJiraSyncState(query))).toEqual({ kind: 'present', state });
+  expect(await Effect.runPromise(queryJiraSyncState({ ...query, machineId: 'other' }))).toEqual({ kind: 'absent' });
   expect(await Effect.runPromise(queryUsageStoreGeneration({ dbPath }))).toEqual(generation);
   const bad = await Effect.runPromise(
     Effect.result(recordJiraSyncState({ ...query, state: { ...state, pendingKeys: ['--invalid'] } })),
   );
   expect(bad._tag).toBe('Failure');
-  expect(await Effect.runPromise(queryJiraSyncState(query))).toEqual(state);
+  expect(await Effect.runPromise(queryJiraSyncState(query))).toEqual({ kind: 'present', state });
+});
+
+test('a Jira checkpoint that no longer decodes reads as unreadable, never as a failed read or an absent one', async () => {
+  const dbPath = await createStore('jira-sync-unreadable');
+  const query = { dbPath, machineId: 'machine-a' };
+  const state = { checkedThrough: at(1), fullScanAt: at(0), pendingKeys: ['DEMO-12'], knownKeys: ['DEMO-12'] };
+  await Effect.runPromise(recordJiraSyncState({ ...query, state }));
+  for (const stored of ['{', JSON.stringify({ ...state, pendingKeys: ['--invalid'] })]) {
+    const db = new Database(dbPath);
+    db.query('UPDATE jira_sync_state SET state_json = ? WHERE machine_id = ?').run(stored, 'machine-a');
+    db.close();
+    expect(await Effect.runPromise(queryJiraSyncState(query))).toEqual({ kind: 'unreadable' });
+  }
+  // The next record replaces the unreadable row.
+  await Effect.runPromise(recordJiraSyncState({ ...query, state }));
+  expect(await Effect.runPromise(queryJiraSyncState(query))).toEqual({ kind: 'present', state });
 });
 
 test('an existing schema-5 store gains only the Jira checkpoint table and retains its facts', async () => {
@@ -1124,6 +1140,6 @@ test('an existing schema-5 store gains only the Jira checkpoint table and retain
   expect(await Effect.runPromise(queryLatestJiraIssueObservations({ dbPath }))).toEqual(before);
   expect(await Effect.runPromise(queryUsageStoreGeneration({ dbPath }))).toBeGreaterThanOrEqual(0);
   await Effect.runPromise(initializeUsageStore({ dbPath }));
-  expect(await Effect.runPromise(queryJiraSyncState({ dbPath, machineId: 'machine-a' }))).toBeNull();
+  expect(await Effect.runPromise(queryJiraSyncState({ dbPath, machineId: 'machine-a' }))).toEqual({ kind: 'absent' });
   expect(await Effect.runPromise(queryLatestJiraIssueObservations({ dbPath }))).toEqual(before);
 });

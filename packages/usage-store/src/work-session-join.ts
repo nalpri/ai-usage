@@ -2,6 +2,7 @@ import { isRecord } from '@ai-usage/report-core/datasets';
 import { Effect } from 'effect';
 import { withUsageStoreReader } from './connections';
 import { type UsageStoreError, usageStoreError, usageStoreReadError } from './errors';
+import { decodeStoredJson } from './stored-json';
 import { validWorkSessionReadScope, type WorkSessionReadScope, workSessionScopeSql } from './work-session-scope';
 
 /**
@@ -32,6 +33,8 @@ const MAX_DELEGATED_SESSIONS = 32;
 /** Bound the JSON crossing the SQLite reader seam before parsing it. */
 export const MAX_WORK_DELEGATIONS_JSON = 20_000;
 
+const arrayOrNull = (value: unknown): unknown[] | null => (Array.isArray(value) ? value : null);
+
 export const readWorkSessionDelegations = (
   raw: unknown,
 ): {
@@ -41,15 +44,15 @@ export const readWorkSessionDelegations = (
   if (raw === null || raw === undefined) {
     return { delegatedSessions: [], delegatedSessionsTruncated: false };
   }
-  let value: unknown;
-  try {
-    value = typeof raw === 'string' && raw.length <= MAX_WORK_DELEGATIONS_JSON ? JSON.parse(raw) : null;
-  } catch {
-    value = null;
-  }
-  if (!Array.isArray(value)) {
+  // An oversized or undecodable list degrades the field visibly: no sessions, marked truncated.
+  const decoded =
+    typeof raw === 'string' && raw.length <= MAX_WORK_DELEGATIONS_JSON
+      ? decodeStoredJson('source_row_json.$.source.delegatedSessions', raw, arrayOrNull)
+      : null;
+  if (!decoded?.ok) {
     return { delegatedSessions: [], delegatedSessionsTruncated: true };
   }
+  const value = decoded.value;
   const delegatedSessions: { harness: 'codex'; sourceSessionId: string }[] = [];
   const seen = new Set<string>();
   let delegatedSessionsTruncated = value.length > MAX_DELEGATED_SESSIONS;

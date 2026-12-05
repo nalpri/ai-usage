@@ -819,8 +819,9 @@ const migrateMachineFleetOrder: MigrationStep = (db) => {
 };
 
 // The order is the migration's order; every step runs on every open. The skill collection-state backfill
-// reads `usage_rows.source_authority`, so it runs directly after `addUsageRowColumns`, which adds it.
-const MIGRATION_STEPS: readonly MigrationStep[] = [
+// reads `usage_rows.source_authority`, so it runs directly after `addUsageRowColumns`, which adds it. A
+// step's property name is its identity in the pre-migration snapshot's migration digest (ADR 0094).
+const MIGRATION_STEPS = {
   createBaseSchema,
   migrateWorkFactFamily,
   createWorkThreadTables,
@@ -841,17 +842,44 @@ const MIGRATION_STEPS: readonly MigrationStep[] = [
   migrateRtkContributions,
   migrateMachineFleetMetadata,
   migrateMachineFleetOrder,
-];
+} satisfies Readonly<Record<string, MigrationStep>>;
 
-export const migrate = (db: SqliteDatabase): boolean => {
+/** What the migration about to commit changes: the steps that reported work, in migration order. */
+export interface MigrationChange {
+  readonly steps: readonly string[];
+}
+
+export interface MigrateOptions {
+  /**
+   * Runs once, when the migration changed a store that had tables before it, inside the migration
+   * transaction and before its commit (the pre-migration snapshot, ADR 0094). It must read the store
+   * through another connection, which still sees the store as it was: the change is not committed yet. A
+   * failure rolls the migration back.
+   */
+  readonly beforeChange?: (change: MigrationChange) => void;
+}
+
+const storeHasTables = (db: SqliteDatabase): boolean =>
+  db.query("SELECT 1 FROM sqlite_schema WHERE type = 'table' LIMIT 1").get() !== null;
+
+// Several steps detect their own work under the current user_version, so only running them tells whether
+// the migration changes anything: the hook is called after the steps, before the commit, and only when they
+// or the probe reported a change. The transaction stays held meanwhile, so no other writer interleaves. An
+// open with nothing to do commits once and never calls it.
+export const migrate = (db: SqliteDatabase, options: MigrateOptions = {}): boolean => {
+  const beforeChange = options.beforeChange !== undefined && storeHasTables(db) ? options.beforeChange : undefined;
   const probe = probeStore(db);
-  let schemaChanged = probe.schemaChanged;
+  const changedSteps: string[] = [];
   db.exec('BEGIN IMMEDIATE');
   try {
-    for (const step of MIGRATION_STEPS) {
+    for (const [name, step] of Object.entries(MIGRATION_STEPS)) {
       if (step(db, probe)) {
-        schemaChanged = true;
+        changedSteps.push(name);
       }
+    }
+    const schemaChanged = probe.schemaChanged || changedSteps.length > 0;
+    if (schemaChanged) {
+      beforeChange?.({ steps: changedSteps });
     }
     db.exec(`PRAGMA user_version = ${USAGE_STORE_SCHEMA_VERSION}`);
     db.exec('COMMIT');

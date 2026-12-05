@@ -27,6 +27,14 @@ for a library without an application, run on demand; it is not part of
 limited to interaction assertions on design-system primitives: screenshots,
 axe runs and anything that needs the application belong in `apps/web/e2e`.
 
+### 2026-12-05 amendment: eight Linux baselines in two specs
+
+The ordinary suite now holds eight Linux screenshot baselines: four
+application states in `apps/web/e2e/visual-regression.spec.ts` and four crops
+of the workspace atmosphere (two destinations at two widths) in
+`apps/web/e2e/compact-review.spec.ts`. The decision is a small, reviewable set
+of stable states, not the number four.
+
 ## Rejected alternative
 
 Storybook, a DOM emulator, and a second visual manifest/platform were rejected because they would duplicate the existing application-level stack.

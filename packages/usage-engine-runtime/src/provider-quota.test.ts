@@ -1,5 +1,6 @@
+import { Database } from 'bun:sqlite';
 import { afterEach, describe, expect, test } from 'bun:test';
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
@@ -88,6 +89,7 @@ const refreshInput = (
 const fakePersistence = (
   importBatch: ProviderQuotaPersistence<never>['importBatch'],
 ): ProviderQuotaPersistence<never> => ({
+  clearCursors: () => Effect.void,
   importBatch,
   queryBackfillStates: () => Effect.succeed([]),
   queryLatest: () => Effect.succeed({ observations: [], skipped: 0, truncated: false }),
@@ -152,6 +154,97 @@ describe('provider quota orchestration', () => {
     expect(updated?.cursor).toEqual(expect.objectContaining({ offset: statSync(files[0]!).size }));
   });
 
+  describe('a stored cursor that no longer decodes', () => {
+    const NOW = new Date('2026-07-15T10:10:00.000Z');
+    const RESET_WARNING = 'Codex quota cursor could not be read and was reset.';
+    const storedCursor = (dbPath: string, sourceKey: string): unknown => {
+      const db = new Database(dbPath, { readonly: true });
+      try {
+        return (
+          db.query('SELECT cursor_json FROM provider_quota_source_state WHERE source_key = ?').get(sourceKey) as {
+            cursor_json: string | null;
+          }
+        ).cursor_json;
+      } finally {
+        db.close();
+      }
+    };
+    const corrupt = (dbPath: string, sourceKey: string): void => {
+      const db = new Database(dbPath);
+      db.query("UPDATE provider_quota_source_state SET cursor_json = '{' WHERE source_key = ?").run(sourceKey);
+      db.close();
+    };
+
+    test('the live cursor is reset with one warning, persisted in that refresh, and does not warn again', async () => {
+      const home = mkdtempSync(path.join(tmpdir(), 'quota-live-cursor-'));
+      quotaRoots.push(home);
+      const dbPath = usageStorePath(home);
+      await Effect.runPromise(initializeUsageStore({ dbPath }));
+      const refresh = () =>
+        Effect.runPromise(
+          refreshLocalProviderQuotas({
+            dbPath,
+            machine: { id: 'machine-1', label: 'Laptop' },
+            options: {
+              backfillSource: null,
+              liveCadenceMs: 0,
+              liveSource: { collect: () => Effect.succeed(emptyBatch) },
+              now: () => NOW,
+            },
+          }).pipe(Effect.provideService(LocalHistoryStorage, createLocalHistoryStorage(home))),
+        );
+      expect((await refresh()).warnings).toEqual([]);
+      corrupt(dbPath, 'codex-app-server');
+      const reset = await refresh();
+      expect(reset.live).toBe('refreshed');
+      expect(reset.warnings).toEqual([RESET_WARNING]);
+      expect(storedCursor(dbPath, 'codex-app-server')).toBeNull();
+      expect((await refresh()).warnings).toEqual([]);
+    });
+
+    test('a backfill cursor of a file older than the window is reset although the backfill skips that file', async () => {
+      const home = mkdtempSync(path.join(tmpdir(), 'quota-backfill-cursor-'));
+      quotaRoots.push(home);
+      const directory = path.join(home, '.codex', 'sessions');
+      mkdirSync(directory, { recursive: true });
+      const file = path.join(directory, 'old.jsonl');
+      writeFileSync(file, '');
+      const old = new Date(NOW.getTime() - 90 * 86_400_000);
+      utimesSync(file, old, old);
+      const dbPath = usageStorePath(home);
+      await Effect.runPromise(
+        importProviderQuotaBatch({
+          checkpointUpdates: [
+            {
+              cursor: { offset: 0 },
+              cursorKey: file,
+              machineId: 'machine-1',
+              providerKey: 'codex',
+              sourceKey: 'codex-rollout',
+            },
+          ],
+          dbPath,
+          items: [],
+        }),
+      );
+      corrupt(dbPath, 'codex-rollout');
+      const refresh = () =>
+        Effect.runPromise(
+          refreshLocalProviderQuotas({
+            dbPath,
+            machine: { id: 'machine-1', label: 'Laptop' },
+            options: { liveCadenceMs: 0, liveSource: { collect: () => Effect.succeed(emptyBatch) }, now: () => NOW },
+          }).pipe(Effect.provideService(LocalHistoryStorage, createLocalHistoryStorage(home))),
+        );
+      const reset = await refresh();
+      expect(reset.backfill).toBe('complete');
+      expect(reset.warnings).toEqual([RESET_WARNING]);
+      expect(storedCursor(dbPath, 'codex-rollout')).toBeNull();
+      const next = await refresh();
+      expect(next.warnings).toEqual([]);
+    });
+  });
+
   test('interrupts the owner inside the durable phase before its commit action', async () => {
     const result = await Effect.runPromise(
       Effect.gen(function* () {
@@ -202,6 +295,7 @@ describe('provider quota orchestration', () => {
           queryLiveState: () =>
             Effect.succeed({
               cursor: null,
+              cursorDiscarded: false,
               cursorKey: 'refresh',
               lastAttemptAt: '2026-07-15T10:00:00.000Z',
               lastSuccessAt: '2026-07-15T10:00:00.000Z',

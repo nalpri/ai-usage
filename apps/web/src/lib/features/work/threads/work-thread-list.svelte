@@ -312,6 +312,7 @@
         </h2>
         {#each group.tasks as row (row.thread.threadId)}
           {@const situation = situationOf(row)}
+          {@const stale = situation.remainders.some((remainder) => remainder.kind === 'source-stale')}
           {@const buckets = bucketThreadMarks(row.marks, timeZone)}
           {@const lane = threadPullRequestTracks(row.marks, timeZone)}
           <article
@@ -449,7 +450,7 @@
               {/each}
             </fieldset>
             <a
-              aria-label={`What's left for ${row.thread.title}: ${situation.headline}`}
+              aria-label={`${[situation.label, stale ? 'Stale' : null, situation.headline, situation.note].filter(Boolean).join(' ')} — what's left for ${row.thread.title}`}
               class="wt-next"
               href={href(row.thread.threadId)}
               onclick={(event) => onOpen(event, row.thread.threadId)}
@@ -458,7 +459,7 @@
               <span class="wt-hint" data-hint={situation.hint}
                 ><span aria-hidden="true">●</span>
                 {situation.label}
-                {#if situation.remainders.some((remainder) => remainder.kind === 'source-stale')}
+                {#if stale}
                   <span class="wt-stale" title="Some source evidence is stale">Stale</span>
                 {/if}</span
               >

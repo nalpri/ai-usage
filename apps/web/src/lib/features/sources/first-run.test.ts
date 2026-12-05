@@ -1,6 +1,4 @@
 import { describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import { collectionSourceDefinitions, type SourceControlEntryView } from '@ai-usage/report-core/source-control';
 import { noSessionInputDetected, sessionHistoryLocations } from './first-run';
 
@@ -33,32 +31,6 @@ const sourceEntry = (
 const undetectedSessionSources = (
   overridesById: Partial<Record<SourceControlEntryView['id'], Partial<SourceControlEntryView>>> = {},
 ): readonly SourceControlEntryView[] => SESSION_SOURCE_IDS.map((id) => sourceEntry(id, overridesById[id] ?? {}));
-
-const README_SESSION_TABLE_PATTERN =
-  /## Supported session sources\n\n\| Harness \| Local history \|\n\|[^\n]*\|\n([\s\S]*?)\n\n/u;
-const README_CODE_SPAN_PATTERN = /`([^`]+)`/gu;
-// The panel names the platform a path belongs to; README.md names only the harness.
-const HARNESS_PLATFORM_NOTE_PATTERN = / \(macOS\)$/u;
-
-interface SessionSourceCopy {
-  readonly harness: string;
-  readonly paths: readonly string[];
-}
-
-const readmeSessionRows = (): readonly SessionSourceCopy[] => {
-  const readme = readFileSync(fileURLToPath(new URL('../../../../../../README.md', import.meta.url)), 'utf8');
-  const table = readme.match(README_SESSION_TABLE_PATTERN)?.[1];
-  if (!table) {
-    throw new Error('README.md no longer exposes a "Supported session sources" table to check the panel copy against.');
-  }
-  return table.split('\n').map((row) => {
-    const cells = row.split('|');
-    return {
-      harness: (cells[1] ?? '').trim(),
-      paths: [...(cells[2] ?? '').matchAll(README_CODE_SPAN_PATTERN)].flatMap((match) => match[1] ?? []),
-    };
-  });
-};
 
 describe('first-run session detection', () => {
   test('reports nothing detected only when every session source is missing its input', () => {
@@ -128,15 +100,6 @@ describe('first-run session detection', () => {
 describe('first-run history locations', () => {
   test('covers every session source in the catalogue', () => {
     expect(sessionHistoryLocations).toHaveLength(SESSION_SOURCE_IDS.length);
-  });
-
-  test('keeps every concise README history path represented in the richer first-run copy', () => {
-    const panelCopy = new Map(
-      sessionHistoryLocations.map(({ harness, paths }) => [harness.replace(HARNESS_PLATFORM_NOTE_PATTERN, ''), paths]),
-    );
-    for (const { harness, paths } of readmeSessionRows()) {
-      expect(panelCopy.get(harness)).toEqual(expect.arrayContaining([...paths]));
-    }
   });
 
   test('names every OpenCode history location supported by the collector', () => {

@@ -1,3 +1,4 @@
+import { Database } from 'bun:sqlite';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -7,6 +8,7 @@ import type { CodexReviewOutcome, launchCodexReview } from '@ai-usage/local-coll
 import { claudeAccountFingerprint } from '@ai-usage/local-collectors/executor-observations';
 import { createLocalHistoryStorage, LocalHistoryStorage } from '@ai-usage/local-machine/local-history';
 import { writeMachineConfig } from '@ai-usage/local-machine/machine-config';
+import { FIXTURE_GIT_ENVIRONMENT } from '@ai-usage/local-machine/testing/curated-path';
 import type { ProviderQuotaObservation } from '@ai-usage/report-core/provider-quota';
 import type { UsageMachine } from '@ai-usage/report-core/snapshot';
 import type { ReviewAttempt, ReviewAttemptScope, ReviewHarnessGuarantee } from '@ai-usage/report-core/work-attempts';
@@ -50,6 +52,20 @@ const RESULT_LINE = JSON.stringify({
 });
 const emit = (...lines: string[]): string =>
   lines.map((line) => `process.stdout.write(${JSON.stringify(`${line}\n`)});`).join('\n');
+/**
+ * Fake-harness lines that hold it, before it writes anything, until the test creates `releasePath`:
+ * the attempt stays live exactly as long as the test needs, however slow the machine. The harness
+ * exits (9) without a result if the fixture root disappears first, so a test that fails before its
+ * release leaves no process behind.
+ */
+const holdUntilReleased = (releasePath: string): string =>
+  [
+    'const { existsSync } = await import("node:fs");',
+    `while (!existsSync(${JSON.stringify(releasePath)})) {`,
+    `  if (!existsSync(${JSON.stringify(path.dirname(releasePath))})) process.exit(9);`,
+    '  await new Promise((resolve) => setTimeout(resolve, 5));',
+    '}',
+  ].join('\n');
 /** The options `claude --help` must name for the launcher to qualify the CLI. */
 const FAKE_HELP = [
   '--allowedTools',
@@ -143,6 +159,8 @@ interface Fixture {
   readonly dbPath: string;
   readonly executable: (body: string) => Promise<string>;
   readonly home: string;
+  /** The temporary directory holding everything else; removed after each test. */
+  readonly root: string;
   readonly storage: ReturnType<typeof createLocalHistoryStorage>;
 }
 
@@ -174,6 +192,7 @@ const createFixture = async (options: FixtureOptions = {}): Promise<Fixture> => 
       cwd: checkout,
       env: {
         ...process.env,
+        ...FIXTURE_GIT_ENVIRONMENT,
         GIT_AUTHOR_EMAIL: 'fixture@example.invalid',
         GIT_AUTHOR_NAME: 'Fixture',
         GIT_COMMITTER_EMAIL: 'fixture@example.invalid',
@@ -334,7 +353,7 @@ const createFixture = async (options: FixtureOptions = {}): Promise<Fixture> => 
     await chmod(file, 0o700);
     return file;
   };
-  return { checkout, dbPath, executable, home, storage };
+  return { checkout, dbPath, executable, home, root, storage };
 };
 
 const attempts = async (dbPath: string): Promise<readonly ReviewAttempt[]> =>
@@ -379,7 +398,8 @@ const service = (
     report: (line) => {
       lines.push(line);
     },
-    runLimits: { heartbeatMs: 25, ...(extra.timeoutMs === undefined ? {} : { timeoutMs: extra.timeoutMs }) },
+    // The production heartbeat: no assertion reads one, and every heartbeat opens the store writer.
+    ...(extra.timeoutMs === undefined ? {} : { runLimits: { timeoutMs: extra.timeoutMs } }),
     storage: fixture.storage,
   });
   return { lines, ...created };
@@ -434,13 +454,14 @@ describe('engine review attempts', () => {
 
   test('decides, records, launches the fake harness and finishes with an excerpt; a second command reuses', async () => {
     const fixture = await createFixture();
+    // Held until the second command has its answer: the first attempt is live when it arrives.
+    const release = path.join(fixture.root, 'release-harness');
     const executable = await fixture.executable(
       [
         'if (!process.argv.includes("--permission-mode") || process.argv.includes("--dangerously-skip-permissions")) process.exit(5);',
         `if (process.cwd() !== ${JSON.stringify(fixture.checkout)}) process.exit(6);`,
-        emit(INIT_LINE),
-        'await new Promise((resolve) => setTimeout(resolve, 120));',
-        emit(RESULT_LINE),
+        holdUntilReleased(release),
+        emit(INIT_LINE, RESULT_LINE),
       ].join('\n'),
     );
     const engine = service(fixture, executable);
@@ -457,6 +478,7 @@ describe('engine review attempts', () => {
     expect(second.attempt).toEqual({ attemptId, reused: true, state: expect.stringMatching(LIVE_STATE) });
     expect(engine.live()).toEqual([attemptId]);
 
+    await writeFile(release, '');
     await engine.settle();
     const [attempt] = await attempts(fixture.dbPath);
     expect(attempt).toMatchObject({
@@ -882,6 +904,59 @@ describe('engine review attempts', () => {
     const refused = await engine.start(command());
     expect(refused.refusal?.reason).toBe('attempt-unresolved');
     expect(refused.refusal?.message).toContain('cannot tell whether its harness process still runs');
+  });
+
+  test('a live row whose stored scope no longer parses fails recovery as corrupt instead of completing silently', async () => {
+    const fixture = await createFixture();
+    await Effect.runPromise(
+      requestReviewAttempt({
+        attempt: {
+          attemptId: 'attempt-corrupt',
+          candidateId: CANDIDATE_ID,
+          declaration: null,
+          executorHarness: 'claude-code',
+          idempotencyKey: 'd'.repeat(64),
+          launchSessionId: '7a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d',
+          machineId: machine.id,
+          requestedAt: NOW.toISOString(),
+          reservation: { baseSha: 'b'.repeat(40), headSha: 'a'.repeat(40), maxConcurrent: 8, poolId: CANDIDATE_ID },
+          state: 'requested',
+          target: {
+            checkoutOrigin: 'desktop-cwd',
+            checkoutPath: '/elsewhere',
+            desktopSessionId: null,
+            harness: 'claude',
+            projectLabel: null,
+            sessionTitle: null,
+            sourceSessionId: 'cli-1',
+          },
+        },
+        dbPath: fixture.dbPath,
+      }),
+    );
+    await Effect.runPromise(
+      transitionReviewAttempt({
+        at: NOW.toISOString(),
+        attemptId: 'attempt-corrupt',
+        dbPath: fixture.dbPath,
+        patch: { state: 'running' },
+      }),
+    );
+    const raw = new Database(fixture.dbPath);
+    raw.query("UPDATE review_attempts SET scope_json = '{' WHERE attempt_id = 'attempt-corrupt'").run();
+    raw.close();
+    const engine = service(fixture, await fixture.executable(emit(INIT_LINE, RESULT_LINE)), {
+      findProcesses: async () => ({ kind: 'absent' }),
+    });
+
+    await expect(engine.recoverLost()).rejects.toMatchObject({ reason: 'corrupt' });
+    const states = new Database(fixture.dbPath, { readonly: true });
+    const row = states
+      .query("SELECT state, released_at FROM review_attempts WHERE attempt_id = 'attempt-corrupt'")
+      .get() as { released_at: string | null; state: string };
+    states.close();
+    // Nothing was marked lost or released behind the failure: the row still holds its target.
+    expect(row).toEqual({ released_at: null, state: 'running' });
   });
 
   test('a row recorded before launch markers is released only by the operator declaration, then a review launches', async () => {

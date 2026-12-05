@@ -99,34 +99,40 @@ plan then went through two review rounds; see the section below.
 
 ## Execution order & status
 
-Current continuation: [123 — Work thread convergence](123-work-thread-convergence.md), on
-[122 — Work continuity and Codex review](122-work-continuity-and-codex-review.md), which
-extends plan 118 from PR #67's verified `6bf89308` head. Local delivery is
-verified at `bdccc108`; B10 native generation remains blocked by the missing
-per-turn no-credit guarantee. Earlier delivery records remain historical.
+Current work (2026-12-05): the plans of the 2026-12-03 audit run in the waves
+listed under "Execution waves" below. Wave A (133, 140, 141, 142) is integrated
+on the branch `plans-wave-a-safety-net`, one pull request not yet merged; its rows
+say what each plan delivered and what stays open. Wave A gate on `c29a469a`
+(2026-12-05): `bun run verify` green; `test:e2e` 428 passed and 1 failed, the
+known Chrome 158 `flow-end` assertion that fails on the base too; the
+work-pagination suite, `test:web-production`, `test:web-dev-build-isolation` and
+`test:e2e-production` (67 passed) green. Wave B (129, 130, 131, 132, 134) comes
+next and is integrated on top of wave A. Plans 122 and 123 merged to `main` with
+#74 on 2026-10-26. At `2846a077` no plan before 129 has unmerged work on a branch
+except where its row says so. Earlier delivery records remain historical.
 
 | Plan | Title | Priority | Effort | Depends on | Status |
 | --- | --- | --- | --- | --- | --- |
-| 122 | [Work continuity and Codex review](122-work-continuity-and-codex-review.md) (was 119; renumbered after main took 119 and 120) | P1 | L | 118 at `6bf89308` | BLOCKED for B10 native no-credit guarantee; L1/L3/L4/L5 delivered locally and verified at `bdccc108` |
-| 123 | [Work thread convergence (Unité de travail v3)](123-work-thread-convergence.md) (was 120) | P1 | L | 122 at `7b133724`; PR #67 `de3c935c` + main `62e84b1a` merged at `ea8f48e9` | DELIVERED locally on `work-unit-convergence` (rounds 2–6, two adversarial reviews, real-data proof on store copies); not pushed; Jira real path and daily-store activation open |
-| 125 | [Claude Code OTLP intake — count the API calls the transcripts never record](125-claude-otlp-intake.md) (was 124; 124 is taken by the multi-account delegation plan) | P2 | L | none (planned at `88b45743`) | TODO — Step 0 measurement first; STOP if `request_id` does not join transcripts |
-| 126 | [Usage-engine minute cycle — stop rebuilding everything every 60 seconds](126-engine-minute-cycle-cost.md) | P2 | M | none (planned at `a42fc803`) | DONE with deferrals (operator decisions 2026-11-18) on `perf/engine-minute-cycle-cost`, PR #103 merges Steps 0–4; Step 3a not executed (under the ≥ 20 % rule in Step 1), Step 5 not started. Step 4 on real data (two like-for-like pairs on byte-identical store copies): CPU per active minute 10.2–12.1 s → 7.7–8.2 s (means; −24 to −32 %), still above the ≤ 4.0 s target, publication alone 4.3–4.5 s; peak 1,187 MB → 875–909 MB (target met); `codex.sessions` −69 % CPU and −61 % ΔRSS per pass, `rtk.savings` −85 %, prepare step −51 %; publications 1.8–2.0 → 1.6 per minute, none woken by Codex; served content identical except the rows of sessions active after the copies. Operator decisions on the three STOPs: keep the Codex resident index and accept the idle RSS floor rise of 22–26 % (247–248 → 310–313 MB) over the 10 % budget, which it buys with 0.8 s CPU per minute and a lower peak; the publication frequency cap (Steps 3c and 5) and the per-revision shared-rows schema change are deferred to a separate future plan, as is the `datasets.providerStatus.generatedAt` clock that blocks the fingerprint-unchanged short-circuit. Review follow-up: a Codex pass whose archived walk failed, and the one after it, are complete passes, so incremental collection stays equal to a full one around a walk failure |
-| 127 | [Structural cleanliness — enforce complexity and file size, then pay down the worst of it](127-structural-cleanliness.md) | P2 | L | none (planned at `a1a902be`) | DONE on `refactor/structural-cleanliness` (2026-11-21, PR #105 open, not merged to main; `main` #104 merged in at `2acdac4d`, which took `index.ts` to 206 lines) — all five packets executed and adversarially reviewed with no confirmed defect; full gate plus e2e (411 + 3) green on the merged branch; 264 complexity and 33 file-length suppressions remain; one P4 criterion missed (script 450 lines, not under 350) and accepted |
-| 128 | [Cleanliness follow-ups — typed migration failures, store wiring, Work layout, test seams](128-cleanliness-follow-ups.md) | P2 | L | 127 (planned at `73606226`) | DONE on `refactor/cleanliness-follow-ups` (2026-11-22, PR #107 open, not merged) — ten packets executed and adversarially reviewed, confirmed findings fixed; full gate green except one e2e assertion that fails identically on `main` under Chrome 158; two pre-existing migration defects found, pinned by tests and left for the operator |
+| 122 | [Work continuity and Codex review](122-work-continuity-and-codex-review.md) (was 119; renumbered after main took 119 and 120) | P1 | L | 118 at `6bf89308` | BLOCKED for B10 native no-credit guarantee; L1/L3/L4/L5 merged to main with #74 (`fbb8c50b`, 2026-10-26) |
+| 123 | [Work thread convergence (Unité de travail v3)](123-work-thread-convergence.md) (was 120) | P1 | L | 122 at `7b133724`; PR #67 `de3c935c` + main `62e84b1a` merged at `ea8f48e9` | DONE — merged to main with #74 (`fbb8c50b`, 2026-10-26; rounds 2–6, two adversarial reviews, real-data proof on store copies); open at merge: Jira real path and daily-store activation |
+| 125 | [Claude Code OTLP intake — count the API calls the transcripts never record](125-claude-otlp-intake.md) (was 124; 124 is reserved by a multi-account delegation plan on an unmerged branch and has no file on `main`) | P2 | L | none (planned at `88b45743`) | TODO — Step 0 measurement first; STOP if `request_id` does not join transcripts. Its ADR takes the next free number at execution: the `0084` the plan body names was taken by the Memory retirement. The `docs/architecture.md` "eight-source" sentence it mentions was corrected by plan 141. Per the [operator answers](#operator-answers-2026-12-05) of 2026-12-05, Step 0 runs on one real Claude session against a throwaway loopback receiver, and the plan is refreshed and built only if the unrecorded share is about 5 % or more |
+| 126 | [Usage-engine minute cycle — stop rebuilding everything every 60 seconds](126-engine-minute-cycle-cost.md) | P2 | M | none (planned at `a42fc803`) | DONE with deferrals (operator decisions 2026-11-18) — Steps 0–4 merged to main as #103 (`a1a902be`, 2026-11-18) from `perf/engine-minute-cycle-cost`; Step 3a not executed (under the ≥ 20 % rule in Step 1), Step 5 not started. Step 4 on real data (two like-for-like pairs on byte-identical store copies): CPU per active minute 10.2–12.1 s → 7.7–8.2 s (means; −24 to −32 %), still above the ≤ 4.0 s target, publication alone 4.3–4.5 s; peak 1,187 MB → 875–909 MB (target met); `codex.sessions` −69 % CPU and −61 % ΔRSS per pass, `rtk.savings` −85 %, prepare step −51 %; publications 1.8–2.0 → 1.6 per minute, none woken by Codex; served content identical except the rows of sessions active after the copies. Operator decisions on the three STOPs: keep the Codex resident index and accept the idle RSS floor rise of 22–26 % (247–248 → 310–313 MB) over the 10 % budget, which it buys with 0.8 s CPU per minute and a lower peak; the publication frequency cap (Steps 3c and 5) and the per-revision shared-rows schema change are deferred to a separate future plan, as is the `datasets.providerStatus.generatedAt` clock that blocks the fingerprint-unchanged short-circuit. Review follow-up: a Codex pass whose archived walk failed, and the one after it, are complete passes, so incremental collection stays equal to a full one around a walk failure |
+| 127 | [Structural cleanliness — enforce complexity and file size, then pay down the worst of it](127-structural-cleanliness.md) | P2 | L | none (planned at `a1a902be`) | DONE — merged to main as #105 (`73606226`, 2026-11-21); all five packets executed and adversarially reviewed with no confirmed defect; full gate plus e2e (411 + 3) green on the merged branch; 264 complexity and 33 file-length suppressions remained at merge; one P4 criterion missed (script 450 lines, not under 350) and accepted |
+| 128 | [Cleanliness follow-ups — typed migration failures, store wiring, Work layout, test seams](128-cleanliness-follow-ups.md) | P2 | L | 127 (planned at `73606226`) | DONE — merged to main as #107 (`ff7309b9`, 2026-11-22); ten packets executed and adversarially reviewed; full gate green except one e2e assertion that failed identically on `main` under Chrome 158; the two pre-existing migration defects it pinned were fixed by #108 (`4d145ec9`, 2026-11-22) |
 | 129 | [Never overwrite or double count collected usage](129-collected-usage-never-overwritten-or-double-counted.md) | P1 | M | 142 packet A first; shares stored-JSON parse sites with 133 packet C (planned at `bd020477`) | TODO — packet B removes only the Cursor duplicates it can prove; the full fix (storing each row's turns, usage schema 6) and the failed-database-read behaviour are operator decisions; packet D is run by the operator on copies |
 | 130 | [A Source Degrades per File Instead of Failing Whole or Dropping Silently](130-sources-degrade-per-file.md) | P1 | M | 129 (same collector file) (planned at `bd020477`) | TODO — packet E needs the ADR 0047 amendment decision |
 | 131 | [Engine and web events carry the failure cause; commands, retention and merges leave a trace](131-engine-events-carry-the-cause.md) | P1 | L | none; lands before 132 and 145 (planned at `bd020477`) | TODO — operator decisions D1 (merge trace) and D2 (browser errors) |
 | 132 | [Bound every wait and every retry](132-bounded-waits-and-retries.md) | P1 | L | 131 first (same publication code) (planned at `bd020477`) | TODO — packet E waits for operator decision O1 |
-| 133 | [Back up the usage store, write config durably, and keep one bad JSON value from bricking a read](133-store-backup-and-durable-writes.md) | P1 | L | none; first plan of the batch that touches the store (planned at `bd020477`) | TODO — step A0 measures the snapshot time before any other step |
+| 133 | [Back up the usage store, write config durably, and keep one bad JSON value from bricking a read](133-store-backup-and-durable-writes.md) | P1 | L | none; first plan of the batch that touches the store (planned at `bd020477`) | IN PROGRESS — packets A–F done on `plans-wave-a-safety-net` (merge `0d9da7f3`, wave A pull request not yet merged), plus a packet C test follow-up (`8c1422ed`); ADR 0094; step A0 measured 0.91 s for a 1 GiB store, so decision 2 does not arise; decision 1 default. Behaviour change by decision 11b: a delegation job or review attempt whose JSON column does not decode now fails the read as `corrupt`, naming the column. Operator steps left: a real `bun --no-env-file apps/usage-engine/src/main.ts backup --to <directory>` (a private 0700 directory), then the first real start on this code, which writes a pre-migration snapshot to `~/.config/ai-usage/backups/pre-migration/` when a migration changes the store (follow `docs/local-store-upgrade.md`; snapshots are pruned by hand). Wave A gate green on `c29a469a` (see "Current work") |
 | 134 | [One Rule for Cost, Unknown Values, Periods and Time Zone, in the CLI and the Web](134-one-rule-for-cost-unknown-and-time.md) | P1 | M | none; packet C lands before 138 packet J (planned at `bd020477`) | TODO — exit-code decision for `ai-usage quota` |
 | 135 | [Decide the web server's trust model, add a CSP, cover the request policy](135-web-trust-model-and-csp.md) | P1 | M | none; after 131 where both edit `hooks.server.ts` (planned at `bd020477`) | TODO — packet D waits for the trust-model decision |
 | 136 | [Harden worker launches, repository-config loading and local files](136-worker-launch-and-local-file-hardening.md) | P2 | M | none; before 145 (planned at `bd020477`) | TODO — packet E waits for decision 1; two operator checks with the real CLIs before merge |
 | 137 | [Read Work on one snapshot, assemble its rows at one seam, interpret it in one module](137-work-read-one-snapshot-one-seam.md) | P2 | L | 133 packet D; 138 packets A–G (planned at `bd020477`) | TODO — three operator decisions (ADR 0056 against ADR 0082, ADR 0092 point 5, `last_activity_at`) |
 | 138 | [Make Web States Tell the Truth — Freshness, Failures and Retry](138-web-states-tell-the-truth.md) | P2 | L | A–G, I: none; J after 134 packet C; E4 and H after 137; K after 142 packet A (planned at `bd020477`) | TODO — operator decisions for packets I and K |
 | 139 | [Give the web a pressed state, steady timing, one name per destination, reachable provenance and announced updates](139-ui-feel-wayfinding-announcements.md) | P3 | M | A, B, D, F: none; E after 137 and 138 (planned at `bd020477`) | TODO — Work naming decision (option A applies if unanswered) |
-| 140 | [Make the Gates Say the Truth — check, verify, Hooks, Dev Watch, CI](140-truthful-gates.md) | P1 | M | none; shares the CI workflow with 147 (planned at `bd020477`) | TODO |
-| 141 | [Bring Docs, ADRs and the Plans Index Back in Phase With the Code](141-docs-adrs-and-plans-index-in-phase.md) | P3 | S | none (planned at `bd020477`) | TODO |
-| 142 | [Hermetic Gates, Frozen Identities, Faithful Harness Samples](142-hermetic-tests-frozen-identities-faithful-samples.md) | P2 | L | none; packet A is a prerequisite of 129, 138 K, 143 E, 148 E and 155 B (planned at `bd020477`) | TODO — packet G waits for operator decision OD-1 |
+| 140 | [Make the Gates Say the Truth — check, verify, Hooks, Dev Watch, CI](140-truthful-gates.md) | P1 | M | none; shares the CI workflow with 147 (planned at `bd020477`) | IN PROGRESS — on `plans-wave-a-safety-net` (merge `f1c6e172`, wave A pull request not yet merged): A, B, C1–C2, D, E, F1, F2 and G done. F1 measured five `main` runs and split the demo browser suite into its own job (no shard, no caches: thresholds not met); F2 pins every action to a commit; G1 measured `check:effect` under 1 s, so G3 made it a `typecheck` step. C3 STOPPED: dropping the dead watch inputs of the engine dev task breaks `tools/start-production.test.ts`, which pins them; parked on `plan-140-truthful-gates-stopped-C3`, not in wave A. The A5 entry for `check-design-export-consumers.ts` was skipped: that walker never reaches the root. OD3 moot: the "Protect main" ruleset names no required check. H left to the operator: 15 ignored directories holding only `.turbo/` in the main checkout. The first CI run must show seven jobs, "Demo Browser" and "Production, Performance" replacing "Demo, Production, Performance", the pinned actions resolving and `check:effect` passing in "Static and Types". Wave A gate green on `c29a469a` (see "Current work") |
+| 141 | [Bring Docs, ADRs and the Plans Index Back in Phase With the Code](141-docs-adrs-and-plans-index-in-phase.md) | P3 | S | none (planned at `bd020477`) | IN PROGRESS — packets A–C done on `plans-wave-a-safety-net` (`254071b4`, `88cec49c`, `11173f2c`, wave A pull request not yet merged), no STOP; reference and diff checks (documentation plan). Rows 117 and 126, which the plan left out of its list, were corrected by the wave A integration |
+| 142 | [Hermetic Gates, Frozen Identities, Faithful Harness Samples](142-hermetic-tests-frozen-identities-faithful-samples.md) | P2 | L | none; packet A is a prerequisite of 129, 138 K, 143 E, 148 E and 155 B (planned at `bd020477`) | IN PROGRESS — on `plans-wave-a-safety-net` (merge `9082f21d`, wave A pull request not yet merged): A (frozen identities, the prerequisite of 129, 138 K, 143 E, 148 E and 155 B), B, C, D, E, F and G1 done. D3(a), the Skills save on the production path, stopped in the plan branch and was then included as `c29a469a` with the component fix it needed: the Skills readiness marker never settled on the production build (saving itself worked); the test fails without the fix and passes with it. G2 ran on real histories (OD-1 (a)); its six shape samples are left uncommitted for the operator's review, and G3 waits for that review, which must also amend G3's `[A-Za-z0-9_-]{32,}` criterion (an allowlisted 42-character Codex key matches it). Findings left open: a queued source that detection then reports missing makes the source-control snapshot fail to parse (53 of 200 walk seeds; candidate for 132 or 145); the campaign-continuity step of `test:e2e-production` failed 4 of 13 with `engine-busy` in the plan branch and on the base alike, under heavy machine load, and passed in the wave A gate run. Wave A gate green on `c29a469a` (see "Current work") |
 | 143 | [Serve report reads from SQL aggregates and stored identity](143-report-read-performance.md) | P2 | M | C after 137 packet A; E on 142 packet A; F before 145 (planned at `bd020477`) | TODO — every packet starts with a measurement and may end REJECTED (measured) |
 | 144 | [Delete what production never reaches, merge the copies, prune entry points](144-dead-code-duplicates-entry-points.md) | P3 | M | F2 after 137 packet D; B reads the 135 trust-model decision; A leaves 146 packet D's symbols alone (planned at `bd020477`) | TODO |
 | 145 | [Deepen the engine and store seams](145-engine-and-store-seams.md) | P2 | L | 131 and 132; F after 137 and 143; B not concurrent with 146 packet D (planned at `bd020477`) | TODO — the operator approves each packet's interface proposal first |
@@ -212,17 +218,17 @@ per-turn no-credit guarantee. Earlier delivery records remain historical.
 | 072 | Evaluate Deferred Web Session Optimizations (keyset, Ark split, direct destination SSR) | P1 | XL | 071 reviewed final | DONE |
 | 073 | Make the Report a Decision-First Executive and Investigation Workspace | P1 | L | 069, 072 (DONE); main `1868b108` | DONE |
 | 074 | Finish the Multi-Provider Quota History Surface | P1 | S | - | DONE |
-| 075 | Show Bundle Identity, Age, and Warnings in the /sync Import Preview | P1 | M | - | TODO |
+| 075 | Show Bundle Identity, Age, and Warnings in the /sync Import Preview | P1 | M | - | DONE — delivered in #36 (`c3de318a`, 2026-08-21); the preview shows the bundle's machine label, generation time and warnings before Confirm |
 | 076 | Display Campaign Root Titles on Generic Child Sessions | P2 | S-M | - | DONE |
-| 077 | Give /sources a First-Run Answer When Nothing Is Detected | P2 | M | - | TODO |
-| 078 | Export Filtered Session Rows as CSV From the Web Sessions View | P2 | S-M | - | TODO |
-| 079 | Drive Cursor Import and Machine Renaming From the Web | P2 | M | 075 (file overlap in sync feature; sequence or coordinate) | TODO |
-| 080 | Restore Glanceable Quota in the 768-1279px Band and Cover the Missing Viewports | P2 | S+M | - | TODO |
-| 081 | Add `quota --history` to the CLI | P2 | M | - | TODO |
-| 082 | Let the Reader See What the Timeline "Other" Series Contains | P3 | S-M | - | TODO |
-| 083 | Design "Adopt Unmanaged Skill Into Source" (spike, then gated build) | P1 | L | - | DESIGN READY — awaiting approval |
-| 084 | Spike — a Session-Intent Signal From First Prompts, Within the Privacy Boundary | P3 | L | - | DESIGN READY — awaiting decision |
-| 085 | Spike — a Printable Period Recap on the Existing Print Path | P3 | M | - | DESIGN READY — awaiting decision (Firefox print-to-PDF gate unmet: no reachable Gecko exposes `--print`, so pagination is verified in one engine only) |
+| 077 | Give /sources a First-Run Answer When Nothing Is Detected | P2 | M | - | DONE — delivered in #36 (`c3de318a`, 2026-08-21) |
+| 078 | Export Filtered Session Rows as CSV From the Web Sessions View | P2 | S-M | - | DONE — delivered in #36 (`c3de318a`, 2026-08-21); the export serializes campaign display rows (`createSessionsExport`), not `serializedRowsToCSV` as the plan's criteria named |
+| 079 | Drive Cursor Import and Machine Renaming From the Web | P2 | M | 075 (file overlap in sync feature; sequence or coordinate) | DONE — delivered in #36 (`c3de318a`, 2026-08-21) |
+| 080 | Restore Glanceable Quota in the 768-1279px Band and Cover the Missing Viewports | P2 | S+M | - | DONE — delivered in #36 (`c3de318a`, 2026-08-21) |
+| 081 | Add `quota --history` to the CLI | P2 | M | - | DONE — delivered in #36 (`c3de318a`, 2026-08-21) |
+| 082 | Let the Reader See What the Timeline "Other" Series Contains | P3 | S-M | - | DONE — delivered in #36 (`c3de318a`, 2026-08-21) |
+| 083 | Design "Adopt Unmanaged Skill Into Source" (spike, then gated build) | P1 | L | - | TODO — phase B0 only (classify and explain the unmanaged backlog), decided in the [operator answers](#operator-answers-2026-12-05) of 2026-12-05; adoption (B1, B2) deferred. The phase A design (`083-adopt-design.md`) was delivered in #36 (`c3de318a`, 2026-08-21) |
+| 084 | Spike — a Session-Intent Signal From First Prompts, Within the Privacy Boundary | P3 | L | - | REJECTED — the spike's verdict (`084-intent-design.md`, delivered in #36: do not build prompt-derived intent clustering), accepted in the [operator answers](#operator-answers-2026-12-05) of 2026-12-05 |
+| 085 | Spike — a Printable Period Recap on the Existing Print Path | P3 | M | - | DESIGN READY — kept in reserve, not scheduled ([operator answers](#operator-answers-2026-12-05), 2026-12-05); Firefox print-to-PDF gate unmet: no reachable Gecko exposes `--print`, so pagination is verified in one engine only |
 | 086 | Remediate the 2026-08-23 Fresh-Eyes UI/UX Audit (program plan) | P0 | L (program) | 087–098 | DONE (all children accepted; U01–U42 closed; final 88-state fresh-eyes walk, full program gates, and whole-diff review passed) |
 | 087 | Fix the Skills Editor Stuck on "Loading…" After Client-Side Navigation | P0 | S–M | - | DONE |
 | 088 | One Canonical Number Per Concept | P0 | L | - | DONE (exceptional maintainer reopening D20; production and proof defects corrected, full gates and independent review accepted) |
@@ -236,40 +242,46 @@ per-turn no-credit guarantee. Earlier delivery records remain historical.
 | 096 | Skills Management Surface Fixes — Legible Tree, Honest Statuses, One Health Surface, Matrix Geometry, Frontmatter False Positives | P1 | M | 087 (editor status branch) | DONE (maintainer reopening D20; refresh proof now observes the settled transformed response, the intended visual baseline is updated, and full child gates pass) |
 | 097 | Sync, Sources, Projects: Duplication and Jargon | P1 | M | 088 (fleet "Sessions" label) | DONE |
 | 098 | Session Drawer, Analysis, and Report Chrome Polish | P2 | M | 088 (drawer, records); 093/094 if they touched `preset.ts` | DONE |
-| 099 | Evolve ai-usage Into a Multi-Tenant AI Operations and Memory Platform (program plan) | P0 | L (program) | 100-110 | IN PROGRESS (architecture accepted; runtime for 101–107 integrated on `main` via PR #53; 107 partial; 108–110 TODO) |
-| 100 | Define the Platform Topology, Capability Modules, and Data Ownership | P0 | L | - | DONE |
-| 101 | Add the PostgreSQL Server Foundation Without Replacing the Local SQLite Engine | P0 | L | 100 | DONE (integrated on `main` via PR #53) |
-| 102 | Introduce Stable Spaces, People, Devices, Repositories, Projects, and Checkouts | P0 | L | 100, 101 | DONE (integrated on `main` via PR #53) |
-| 103 | Model Authorization With ReBAC, Content Boundaries, and Aggregate-Only Roles | P0 | XL | 100-102 | DONE (integrated on `main` via PR #53) |
-| 104 | Add Authentication, GitHub Identity Separation, and Device Enrollment | P1 | L | 102, 103 | DONE (integrated on `main` via PR #53; connected V1 is GitHub-only; non-GitHub login remains explicitly BLOCKED) |
-| 105 | Migrate Agent Memory From NixOS Files Into a DB-Native Domain | P1 | XL | 100-102 | DONE (integrated on `main` via PR #53; import preview/confirm, export, and Observation/Proposal creation exist as Memory application operations without a local-service, CLI, Web, or MCP surface yet — backlog in `docs/future-work.md`) |
-| 106 | Build Authorized Hybrid Memory Search and a Harness-Agnostic MCP Adapter | P1 | XL | 102, 105 (local/single-user shared); 103, 104 (organization-connected) | DONE (integrated on `main` via PR #53) |
-| 107 | Replicate Local Machine Facts to the Server With an Idempotent Outbox Protocol | P1 | XL | 101-105 | IN PROGRESS (runtime replication slice integrated on `main` via PR #53; server-side bundle bootstrap and blocked-stream repair criteria still open) |
-| 108 | Add Cross-Harness Work Handoffs and Work Threads | P1 | L | 102, 105, 106 (local); 107 (connected) | TODO |
-| 109 | Archive Session Detail Safely for Cross-Machine Read-Only Continuity | P2 | L | 103, 104, 107, 108 connected phase | TODO |
-| 110 | Spike Native Session Portability Across Claude, Codex, OpenCode, and Cursor | P2 | L (spike) | 108, 109 | TODO |
-| 111 | Skill Invocation Observability — Declared, Inferred, and Exposed Signals Across Claude Code, OpenCode, and Codex | P2 | L | - | IN PROGRESS (implementation verified on PR #51; pending integration on `main`; ADR 0022 accepted) |
-| 112 | Skills Decision-First Surface — Verdicts on the Landing Page, Ranked Observations, Joined Axes | P1 | L | 111 | IN PROGRESS (implementation verified on PR #51; pending integration on `main`; adopt action remains plan 083) |
-| 113 | Skills Worktable — One Surface Joining Placement and Evidence, Detail as a Drawer | P1 | L | 111, 112 | DONE (implementation verified on `agent/099-skill-invocation-observability`; pending integration on `main`; adopt action remains plan 083; Activity sparkline recorded as a contract gap) |
-| 114 | Session Rounds and Sub-agents — Reading Panel With a URL Across Claude, Codex, and OpenCode | P1 | L | - | IN PROGRESS (phases 1–3 reconciled with continuous exploration; bounded Members from every detail entry point; acceptance tracked in PR #55; phase 4 lanes and agent view pending) |
-| 115 | [Local session distillation](115-local-session-distillation.md) | P1 | L | - | DONE (synthetic active-harness workflow, durable local corpus, CLI and Session integration verified; real-history evaluation and real-store upgrade unperformed) |
+| 099 | Evolve ai-usage Into a Multi-Tenant AI Operations and Memory Platform (program plan) | P0 | L (program) | 100-110 | RETIRED — the connected platform was deleted by plan 120 phase A (#69, `3b1b03ad`, 2026-10-25; ADR 0074) and the local Memory and replication by phase B (#80, `e759be2b`, 2026-10-28; ADR 0084) |
+| 100 | Define the Platform Topology, Capability Modules, and Data Ownership | P0 | L | - | RETIRED — topology superseded by the local-only product (ADR 0074, #69) |
+| 101 | Add the PostgreSQL Server Foundation Without Replacing the Local SQLite Engine | P0 | L | 100 | RETIRED — delivered via #53, deleted with the connected platform by #69 (ADR 0074) |
+| 102 | Introduce Stable Spaces, People, Devices, Repositories, Projects, and Checkouts | P0 | L | 100, 101 | RETIRED — delivered via #53, deleted by #69 (ADR 0074); the stable project identity it kept locally was retired by #80 (ADR 0084) |
+| 103 | Model Authorization With ReBAC, Content Boundaries, and Aggregate-Only Roles | P0 | XL | 100-102 | RETIRED — delivered via #53, deleted by #69 (ADR 0074); the local authorizer was retired by #80 (ADR 0084) |
+| 104 | Add Authentication, GitHub Identity Separation, and Device Enrollment | P1 | L | 102, 103 | RETIRED — delivered via #53, deleted with the connected platform by #69 (ADR 0074) |
+| 105 | Migrate Agent Memory From NixOS Files Into a DB-Native Domain | P1 | XL | 100-102 | RETIRED — delivered via #53; the shared half deleted by #69 (ADR 0074), local Memory removed by #80 (ADR 0084) |
+| 106 | Build Authorized Hybrid Memory Search and a Harness-Agnostic MCP Adapter | P1 | XL | 102, 105 (local/single-user shared); 103, 104 (organization-connected) | RETIRED — Memory search deleted by #69 and #80 (ADR 0074, ADR 0084); the harness-agnostic MCP adapter it introduced survives as `packages/mcp-adapter` (`work.context` and delegation tools; ADR 0027 as amended) |
+| 107 | Replicate Local Machine Facts to the Server With an Idempotent Outbox Protocol | P1 | XL | 101-105 | RETIRED — server replication deleted by #69 (ADR 0074); the local outbox removed by #80 (ADR 0084) |
+| 108 | Add Cross-Harness Work Handoffs and Work Threads | P1 | L | 102, 105, 106 (local); 107 (connected) | REJECTED — never started; its connected phase was withdrawn with the platform (ADR 0074); local Work threads were delivered instead by plan 123 (ADR 0063) |
+| 109 | Archive Session Detail Safely for Cross-Machine Read-Only Continuity | P2 | L | 103, 104, 107, 108 connected phase | REJECTED — never started; withdrawn with the connected platform (ADR 0074) |
+| 110 | Spike Native Session Portability Across Claude, Codex, OpenCode, and Cursor | P2 | L (spike) | 108, 109 | REJECTED — never started; withdrawn with the connected platform (ADR 0074) |
+| 111 | Skill Invocation Observability — Declared, Inferred, and Exposed Signals Across Claude Code, OpenCode, and Codex | P2 | L | - | DONE — merged to main in #51 (`8e637c51`, 2026-09-03); ADR 0022 accepted |
+| 112 | Skills Decision-First Surface — Verdicts on the Landing Page, Ranked Observations, Joined Axes | P1 | L | 111 | DONE — merged to main in #51 (`8e637c51`, 2026-09-03); the adopt action remains plan 083 |
+| 113 | Skills Worktable — One Surface Joining Placement and Evidence, Detail as a Drawer | P1 | L | 111, 112 | DONE — merged to main in #51 (`8e637c51`, 2026-09-03); the adopt action remains plan 083; Activity sparkline recorded as a contract gap |
+| 114 | Session Rounds and Sub-agents — Reading Panel With a URL Across Claude, Codex, and OpenCode | P1 | L | - | IN PROGRESS — phases 1–3 merged to main in #55 (`b93f2f6d`, 2026-10-04), reconciled with continuous exploration; phase 4 lanes and agent view pending |
+| 115 | [Local session distillation](115-local-session-distillation.md) | P1 | L | - | RETIRED — delivered in #60 (`49089b68`, 2026-10-07); Session distillation retired by ADR 0049 (landed with #67) and the Memory it fed removed by #80 (ADR 0084) |
 | 116 | [Session lineage view — campaign lanes, then project × time](116-session-lineage-view.md) | P1 | L | 114 (phases 1–3); PR #62 (merged) for the Codex part | TODO (promoted 2026-10-20 from the lineage exploration; nothing implemented) |
-| 117 | [Work view and read-only review routing simulation](117-work-view-routing-simulation.md) | P1 | L | Existing served Session readers and quota feed | PARTIAL (slice gate passed at `3e83e93d`; PR #66 Memory URL repair awaits runtime rerun; nonproduction restart and distillation residual lot remain) |
-| 118 | [Work as a resume space: native outcomes, external facts, qualified routing](118-work-resume-cockpit.md) | P1 | XL | Plan 117 (PR #66 head `65f7d5c4`), served Session readers, quota feed, checkout observation | DONE locally (`feat/work-resume-cockpit`, lots M, K and L integrated, gate at `efd2a9bc`, 2026-10-22; all gates green except one load-sensitive campaign-continuity test in two of three runs; not pushed; Jira contract-only; real hook probe pending) |
-| 119 | [Dependency upgrade — Bun 1.4, Effect 4, SvelteKit 3, Panda 2, Ultracite 8](119-dependency-upgrade-2026-10.md) | P1 | L | - | DONE locally (branch `chore/upgrade-dependencies`, committed, not pushed; CI pending; 117–118 are taken by the work-resume branches) |
-| 120 | [Local-only cleanup — remove the connected platform and dead features, take the upgrade's opportunities](120-local-only-cleanup.md) | P1 | L | 119; phase B after PR #67 | PHASE A MERGED (#68–#72, 2026-10-25); PHASE B DONE locally 2026-10-27 on `refactor/remove-memory-and-replication` (ADR 0084; not pushed; real-store upgrade to usage schema 5 left to the operator) |
-| 121 | [Delegation independent of the calling harness (read-only reviews)](121-delegation-independent-of-the-calling-harness.md) | P1 | XL | PR #67 (stacked) | DONE on `feat/delegation-read-only-reviews` (draft PR #73 stacked on #67; native smoke passed in both directions, Claude Code ↔ Codex, after the Codex weekly reset; web production smoke passed with Bun 1.4.3); review defects F1–F7 fixed with regression tests on the same branch |
+| 117 | [Work view and read-only review routing simulation](117-work-view-routing-simulation.md) | P1 | L | Existing served Session readers and quota feed | DONE — the slice merged to main with #67 (`4088634a`, 2026-10-25); the PR #66 Memory URL repair and the distillation residual lot became moot when Memory was removed (#80, ADR 0084); the nonproduction SIGHUP restart timeout belonged to the Memory runtime fixture and its browser suite (`apps/usage-engine/src/fixtures/memory.ts`, `apps/web/e2e/memory-runtime.e2e.ts`), which #80 deleted (`e759be2b`, 2026-10-28), and no SIGHUP handling remains under `apps/`, `packages/` or `tools/`, so nothing of the plan stays open on `main`. The plan body's `PARTIAL` header predates #80 |
+| 118 | [Work as a resume space: native outcomes, external facts, qualified routing](118-work-resume-cockpit.md) | P1 | XL | Plan 117 (PR #66 head `65f7d5c4`), served Session readers, quota feed, checkout observation | DONE — merged to main with #67 (`4088634a`, 2026-10-25; lots M, K and L, gate at `efd2a9bc`); open at merge: Jira contract-only, real hook probe pending |
+| 119 | [Dependency upgrade — Bun 1.4, Effect 4, SvelteKit 3, Panda 2, Ultracite 8](119-dependency-upgrade-2026-10.md) | P1 | L | - | DONE — merged to main as #68 (`81f41dad`, 2026-10-25) |
+| 120 | [Local-only cleanup — remove the connected platform and dead features, take the upgrade's opportunities](120-local-only-cleanup.md) | P1 | L | 119; phase B after PR #67 | DONE — phase A merged as #68–#72 (2026-10-25); phase B merged as #80 (`e759be2b`, 2026-10-28; ADR 0084, usage schema 5); upgrading a real store is an operator step (`docs/local-store-upgrade.md`) |
+| 121 | [Delegation independent of the calling harness (read-only reviews)](121-delegation-independent-of-the-calling-harness.md) | P1 | XL | PR #67 (stacked) | DONE — merged to main as #73 (`2e1a3660`, 2026-10-26); native smoke passed in both directions (Claude Code ↔ Codex); review defects F1–F7 fixed with regression tests before merge |
 
 Status values: TODO | IN PROGRESS | DONE | BLOCKED (with one-line reason) |
-REJECTED (with one-line rationale) | DESIGN READY (design/spike plans only:
-the design document is delivered and awaits a maintainer decision before any
-build phase).
+REJECTED (with one-line rationale) | RETIRED (delivered, later removed from main
+by a recorded decision: name the ADR and the removing PR) | DESIGN READY
+(design/spike plans only: the design document is delivered and awaits a
+maintainer decision before any build phase).
 
 `DONE` means the plan's done criteria are present and verified on `main`.
 `IN PROGRESS` may record implementation completed on another branch but not yet
 integrated; that work is not available on `main` until the row moves to `DONE`.
 ADR `Accepted` status records a settled architecture decision and is independent
 of this implementation status.
+
+A row records the branch, the PR number and the gate result when a plan is
+executed. A squash PR cannot record its own merge commit, so the first index
+change after the merge replaces "open" or "not merged" with the merge commit
+and date.
 
 ## 2026-12-03 two-pass audit (plans 129-155)
 
@@ -409,6 +421,64 @@ Each plan states its options and what each one changes. Recommended defaults:
 | 149 | Downloading SDK v2 for a scratch spike; what to do if one client fails | Approve the spike; stay on v1 for the MCP adapter if a client fails |
 | 150-155 | Build or stop after each plan's step 0 | See each plan; 155 packet C (retired rows) defaults to not building |
 
+### Operator answers (2026-12-05)
+
+Given in chat on 2026-12-05 at `2846a077`, after an autonomy review of plans
+129–156. They answer the table above and the plans' own decision sections; an
+executor applies them without asking again. Plan bodies stay unchanged (plan
+141, design decision 1): where an answer departs from a plan's recommendation,
+this section wins.
+
+**Product direction.** Session lineage first (154, then a refreshed 116), with
+the small legibility slices 153 and 155 alongside. Delegation work (152 B, 156,
+and the multi-account delegation plan kept on an unmerged branch) waits until
+the delegation feature sees real use, about twenty real jobs; 152 A and C run
+only when they are cheap.
+
+| Plan | Answer |
+| --- | --- |
+| 129 | Decision 1 option 1; decision 2 option 1. Decision 3: packet D measures first against the oldest available backup; a restore plan is written only if rows were lost |
+| 130 | O1: amend ADR 0047 |
+| 131 | D1 wide event only; D2 no browser reporting |
+| 132 | O1: source timeout plus two minutes, from one shared constant |
+| 133 | Decision 1 default (on by default, owner-only `pre-migration` directory, never deleted by code). A `VACUUM INTO` of the real store measured on 2026-12-05 ran far under the 15 s/GiB threshold of step A0, so decision 2 does not arise |
+| 134 | Decision 1 option A: warnings on stderr, exit 0. The operator's external quota timer treats a non-zero exit as a unit failure, and staleness is shown in the web (134 D, 138 I). Departs from the recommended default above |
+| 135 | OD-1 option 1, with a revisit clause (a multi-user host, or sandboxed agents allowed loopback TCP). Packet E: `bun audit` and `bun info` are approved; install the 3.1.x patch only if a real advisory affects 3.1.0 and the install moves no other dependency |
+| 136 | Decision 1 option A. The executor runs V1 and V2 itself on the operator's accounts in scratch repositories and shows the outputs before packets B and C merge |
+| 137 | D1 (a); D2 (a); D3 (a) |
+| 138 | Decisions 1 and 2: recommended defaults |
+| 139 | Work naming option A; step C3 also renames the Disk view eyebrow ("My work · Disk") |
+| 140 | OD1 by hand; OD2 a gate only under 60 s; OD3 asked only if F1 renames required jobs |
+| 142 | OD-1 (a): the executor runs the shape-only extraction tool; the operator reviews the samples before they are committed |
+| 143 | OD1 default |
+| 145, 146 | Interface proposals are decided by the executor with an independent second opinion and recorded as execution notes in the plan. 145 OD-2 (a) and OD-3 (a). 146 decision 2 accepted; decision 3 by the F0 rule |
+| 147 | D1 option B: report the size, plus the 10,000 B tripwire against the base |
+| 148 | OD1 (a); OD2: the executor runs the comparison on a store copy (operator counts below) |
+| 149 | OD1 (b): the scratch spike may download SDK v2 outside the repository; the executor runs the client checks itself |
+| 150 | D1 build, gated by the real-store check after step 0; D2 (a) API value only; D3 (a); D4 list meta line and detail summary |
+| 151 | OD-1 (A); OD-2 (A), the note included; OD-3 decided from the step 1 counts |
+| 152 | Packet B is not built (no route reached its threshold on 2026-12-05); A and C when cheap |
+| 153 | D1 (a) "Non-interactive"; D2 (a); D3 from the census; D4 (a) |
+| 154 | D1 (A); D2 (a); D3 (a). Not urgent on the operator's machine (its Claude retention is set far above 30 days); grouped with 129 and 130 so the Claude cache version moves once |
+| 155 | D1 (b); D2 (a), not built; D3 default copy |
+| 156 | Parked (see product direction) |
+| 083 | Phase B0 only (classify and explain the unmanaged backlog); adoption (B1, B2) deferred |
+| 084 | REJECTED, per the spike's verdict |
+| 085 | Kept in reserve, not scheduled |
+| 125 | Measure first: one real Claude session with OTEL variables set for that session only, against a throwaway loopback receiver. Refresh and build the plan only if the unrecorded share is material (about 5 % or more) |
+| Usage schema 6 | Taken by the first plan that needs it; 143's conditional change goes with plan 126's deferred schema change |
+
+**Operator counts.** Steps marked operator-run that only count are run by the
+executor on a `VACUUM INTO` copy of the store in an owner-only scratch
+directory, and on harness history metadata. Only counts, distributions and
+field names are read and reported; no prompt, title or path is quoted in a
+report, commit, plan or pull request; the copy is deleted after use. Anything
+that writes the real store (migration, restore, first start after an upgrade)
+stays the operator's.
+
+**Publication.** One branch and one pull request per wave, pushed after the
+full gate and the adversarial review. The executor never merges.
+
 ### What the plan writers corrected in the audit
 
 These audit statements were checked against the code and do not hold as
@@ -463,6 +533,11 @@ by the plan named.
 - Many more index rows than the audit listed were stale (141).
 
 ## 2026-08-26 AI operations and memory platform program (plans 099-110)
+
+Historical (plan 141, 2026-12-05): the connected platform was deleted on
+2026-10-25 (plan 120 phase A, ADR 0074) and the local Memory and replication
+on 2026-10-28 (phase B, ADR 0084). This section describes a programme that is
+no longer on `main`; the status rows above are current.
 
 Written on 2026-08-26 at `dac2214c`, made executable in the follow-up commit,
 and reconciled into one current specification on 2026-08-27. The program keeps

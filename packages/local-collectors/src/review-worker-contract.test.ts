@@ -6,6 +6,7 @@ import {
   BOUNDED_PROCESS_INHERITED_PREFIXES,
   BOUNDED_PROCESS_INHERITED_VARIABLES,
 } from '@ai-usage/local-machine/bounded-process';
+import { FIXTURE_GIT_ENVIRONMENT } from '@ai-usage/local-machine/testing/curated-path';
 import { DELEGATION_BOUNDS, DELEGATION_DEPTH_ENVIRONMENT_KEY } from '@ai-usage/report-core/delegation-vocabulary';
 import { CLAUDE_EXECUTABLE_ENVIRONMENT_KEY } from './claude-command';
 import { claudeReviewWorkerAdapter } from './claude-review-worker';
@@ -150,6 +151,7 @@ interface FakeOptions {
 
 const GIT_ENV = {
   ...process.env,
+  ...FIXTURE_GIT_ENVIRONMENT,
   GIT_AUTHOR_EMAIL: 'fixture@example.invalid',
   GIT_AUTHOR_NAME: 'Fixture',
   GIT_COMMITTER_EMAIL: 'fixture@example.invalid',

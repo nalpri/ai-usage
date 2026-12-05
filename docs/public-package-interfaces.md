@@ -247,7 +247,9 @@ import this writer-capable service.
 - `./recovery`: bounded scavenging of verified legacy filesystem artifacts.
   SQLite incomplete-revision cleanup belongs to the live writer's
   retention/recovery path.
-- `./source-adapters`: the seven engine-owned durable source adapters.
+- `./source-adapters`: the scheduled source registry
+  (`createScheduledSourceRegistry`): one engine-owned source per id of the
+  collection source catalogue (`collectionSourceIds`).
 - `./source-control`: bounded scheduler/state-machine runtime.
 
 This is the sole deep write-side service. It may import collectors,

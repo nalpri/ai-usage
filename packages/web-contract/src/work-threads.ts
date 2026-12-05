@@ -208,6 +208,7 @@ export const workThreadsListDataSchema = strictObject({
   nextCursor: nullable(pipe(string(), minLength(1), maxLength(4096))),
   projects: pipe(array(text), maxLength(WORK_THREAD_VIEW_BOUNDS.maxProjects)),
   rows: pipe(array(workThreadRowSchema), maxLength(WORK_THREAD_VIEW_BOUNDS.maxPageSize)),
+  skippedEvents: count,
   sources: pipe(array(source), maxLength(4)),
 });
 const episodeText = nullable(pipe(string(), maxLength(WORK_THREAD_VIEW_BOUNDS.maxEpisodeText)));
@@ -286,6 +287,7 @@ export const workThreadsDetailDataSchema = strictObject({
   ),
   generatedAt: instant,
   row: workThreadRowSchema,
+  skippedEvents: count,
   sources: pipe(array(source), maxLength(4)),
 });
 const readError = strictObject({

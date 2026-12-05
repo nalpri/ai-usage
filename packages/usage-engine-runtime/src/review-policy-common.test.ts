@@ -19,6 +19,7 @@ import {
 } from '@ai-usage/local-collectors/review-worker';
 import { createLocalHistoryStorage, LocalHistoryStorage } from '@ai-usage/local-machine/local-history';
 import { writeMachineConfig } from '@ai-usage/local-machine/machine-config';
+import { FIXTURE_GIT_ENVIRONMENT } from '@ai-usage/local-machine/testing/curated-path';
 import type { DelegationQualification } from '@ai-usage/report-core/delegation-contracts';
 import { parseDelegationQualification } from '@ai-usage/report-core/delegation-qualification';
 import type { ProviderQuotaObservation } from '@ai-usage/report-core/provider-quota';
@@ -243,6 +244,7 @@ const createFixture = async (options: FixtureOptions = {}): Promise<Fixture> => 
       cwd: checkout,
       env: {
         ...process.env,
+        ...FIXTURE_GIT_ENVIRONMENT,
         GIT_AUTHOR_EMAIL: 'fixture@example.invalid',
         GIT_AUTHOR_NAME: 'Fixture',
         GIT_COMMITTER_EMAIL: 'fixture@example.invalid',
@@ -581,6 +583,13 @@ const frozenShasOf = (dbPath: string, attemptId: string): { base_sha: string | n
     db.close();
   }
 };
+
+/**
+ * A declaration a pre-upgrade engine could have stored: JSON of a shape this version does not read as a
+ * declaration, so the row's pool is unknown. Text that is not JSON at all is corrupt instead: the reservation
+ * rule still counts that row, but the decoding read of review attempts fails on it.
+ */
+const OLDER_SHAPE_DECLARATION = '{"executor":"claude-code"}';
 
 /** A review attempt row as a pre-upgrade engine could have left it: no frozen scope, no parseable declaration. */
 const insertPreUpgradeAttempt = (
@@ -1005,7 +1014,7 @@ describe('one review policy before any launch (legacy Work command and delegatio
     const engine = engines(fixture);
     const idle = await qualify(engine.delegation, fixture, 1);
     expect(idle.admissibleRouteIds).toEqual([CLAUDE_ROUTE]);
-    // Eight pre-upgrade rows on other checkouts whose declarations do not parse: each counts against
+    // Eight pre-upgrade rows on other checkouts whose declarations this version cannot read: each counts against
     // every Claude pool of the machine and is named in the pool-busy sentence (the store lists up to
     // eight holders), with multibyte ids as a real store can carry. The sentence passes 1 KiB.
     const holderIds = Array.from({ length: 8 }, (_, index) => `old-unknown-pool-日本語-${index + 1}`);
@@ -1013,7 +1022,7 @@ describe('one review policy before any launch (legacy Work command and delegatio
       insertPreUpgradeAttempt(fixture.dbPath, {
         attemptId,
         checkoutPath: `/elsewhere/${attemptId}`,
-        declarationJson: 'not json',
+        declarationJson: OLDER_SHAPE_DECLARATION,
       });
     }
     const encoder = new TextEncoder();
@@ -1065,7 +1074,7 @@ describe('one review policy before any launch (legacy Work command and delegatio
             insertPreUpgradeAttempt(fixture.dbPath, {
               attemptId: `old-unknown-pool-${index}`,
               checkoutPath: `/elsewhere/checkout-${index}`,
-              declarationJson: 'not json',
+              declarationJson: OLDER_SHAPE_DECLARATION,
             });
           }
         }

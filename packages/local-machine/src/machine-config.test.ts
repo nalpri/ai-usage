@@ -1,5 +1,19 @@
-import { describe, expect, test } from 'bun:test';
-import { linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { describe, expect, spyOn, test } from 'bun:test';
+import fs, {
+  chmodSync,
+  closeSync,
+  fsyncSync,
+  linkSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+  writeSync,
+} from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { hostname, tmpdir } from 'node:os';
 import path from 'node:path';
@@ -15,6 +29,7 @@ import {
 } from '@ai-usage/local-machine/machine-config';
 import { type CollectionSourceId, updateSourcePolicyOverrides } from '@ai-usage/report-core/source-control';
 import { Effect } from 'effect';
+import { writeJsonAtomically } from './machine-config';
 
 const setSourcePolicyOverride = (sourceId: CollectionSourceId, enabled: boolean | undefined) =>
   updateAiUsageConfig((config) => {
@@ -795,6 +810,135 @@ describe('jira config', () => {
     } finally {
       rmSync(home, { recursive: true, force: true });
       rmSync(repo, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('durable JSON replacement', () => {
+  // Delegates to the real file system and records each operation; the temporary file's name is random, so
+  // it is recorded by its role.
+  const recordingFileSystem = (target: string, calls: string[]) => {
+    const descriptors = new Map<number, string>();
+    const role = (filePath: string): string => {
+      if (filePath === target) {
+        return 'target';
+      }
+      return filePath === path.dirname(target) ? 'directory' : 'temporary';
+    };
+    return {
+      chmodSync: (filePath: string, mode: number) => {
+        calls.push(`chmod ${role(filePath)} ${mode.toString(8)}`);
+        chmodSync(filePath, mode);
+      },
+      closeSync: (descriptor: number) => {
+        calls.push(`close ${descriptors.get(descriptor)}`);
+        closeSync(descriptor);
+      },
+      fsyncSync: (descriptor: number) => {
+        calls.push(`fsync ${descriptors.get(descriptor)}`);
+        fsyncSync(descriptor);
+      },
+      openSync: (filePath: string, flags: string, mode?: number) => {
+        calls.push(`open ${role(filePath)} ${flags}${mode === undefined ? '' : ` ${mode.toString(8)}`}`);
+        const descriptor = openSync(filePath, flags, mode);
+        descriptors.set(descriptor, role(filePath));
+        return descriptor;
+      },
+      renameSync: (from: string, to: string) => {
+        calls.push(`rename ${role(from)} ${role(to)}`);
+        renameSync(from, to);
+      },
+      rmSync: (filePath: string, options: { force: boolean }) => {
+        calls.push(`rm ${role(filePath)}`);
+        rmSync(filePath, options);
+      },
+      writeSync: (descriptor: number, buffer: Uint8Array, offset: number, length: number) => {
+        calls.push(`write ${descriptors.get(descriptor)}`);
+        return writeSync(descriptor, buffer, offset, length);
+      },
+    };
+  };
+
+  test('syncs the new file before the rename and the directory after it', async () => {
+    const home = await mkdtemp('ai-usage-durable-config-');
+    try {
+      const target = path.join(home, 'config', 'config.json');
+      const calls: string[] = [];
+
+      writeJsonAtomically(target, { cursor: { clusterGapMs: 1234 } }, recordingFileSystem(target, calls));
+
+      expect(calls).toEqual([
+        'open temporary wx 600',
+        'write temporary',
+        'fsync temporary',
+        'close temporary',
+        'rename temporary target',
+        ...(process.platform === 'win32'
+          ? []
+          : ['chmod target 600', 'open directory r', 'fsync directory', 'close directory']),
+      ]);
+      expect(JSON.parse(readFileSync(target, 'utf8'))).toEqual({ cursor: { clusterGapMs: 1234 } });
+      expect(readdirSync(path.dirname(target))).toEqual(['config.json']);
+      if (process.platform !== 'win32') {
+        expect(lstatSync(target).mode % 0o1000).toBe(0o600);
+      }
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test('a first write syncs the parent of every directory it creates', async () => {
+    const home = await mkdtemp('ai-usage-durable-config-directories-');
+    const opened = new Map<number, string>();
+    const synced: string[] = [];
+    const openSpy = spyOn(fs, 'openSync').mockImplementation(((...args: Parameters<typeof openSync>) => {
+      const descriptor = openSync(...args);
+      opened.set(descriptor, path.resolve(String(args[0])));
+      return descriptor;
+    }) as typeof openSync);
+    const fsyncSpy = spyOn(fs, 'fsyncSync').mockImplementation((descriptor: number) => {
+      synced.push(opened.get(descriptor) ?? `descriptor ${descriptor}`);
+      fsyncSync(descriptor);
+    });
+    try {
+      const target = path.join(home, '.config', 'ai-usage', 'machine.json');
+
+      writeJsonAtomically(target, { id: 'machine-1', label: 'First label' });
+
+      expect(JSON.parse(readFileSync(target, 'utf8'))).toEqual({ id: 'machine-1', label: 'First label' });
+      if (process.platform !== 'win32') {
+        expect(synced).toEqual(expect.arrayContaining([home, path.join(home, '.config')]));
+      }
+    } finally {
+      openSpy.mockRestore();
+      fsyncSpy.mockRestore();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test('a failed sync of the new file keeps the previous file byte for byte and leaves no temporary file', async () => {
+    const home = await mkdtemp('ai-usage-durable-config-failure-');
+    try {
+      const target = path.join(home, 'config', 'machine.json');
+      writeJsonAtomically(target, { id: 'machine-1', label: 'Previous label' });
+      const before = readFileSync(target);
+      const calls: string[] = [];
+      const failingSync = {
+        ...recordingFileSystem(target, calls),
+        fsyncSync: () => {
+          throw new Error('injected fsync failure');
+        },
+      };
+
+      expect(() => writeJsonAtomically(target, { id: 'machine-1', label: 'Next label' }, failingSync)).toThrow(
+        'injected fsync failure',
+      );
+
+      expect(readFileSync(target)).toEqual(before);
+      expect(readdirSync(path.dirname(target))).toEqual(['machine.json']);
+      expect(calls).not.toContain('rename temporary target');
+    } finally {
+      rmSync(home, { recursive: true, force: true });
     }
   });
 });

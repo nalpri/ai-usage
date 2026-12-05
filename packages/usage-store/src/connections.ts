@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Effect } from 'effect';
+import { snapshotUsageStoreBeforeMigration, UsageStoreSnapshotError } from './backup';
 import {
   isBusyStoreCause,
   previewStaleError,
@@ -68,6 +69,10 @@ const migrationFailureReason = (cause: unknown): UsageStoreErrorReason => {
   if (cause instanceof UsageStoreSchemaTooNewError) {
     return 'schema-too-new';
   }
+  // A pre-migration snapshot that could not be taken stops the migration (ADR 0094), whatever its cause.
+  if (cause instanceof UsageStoreSnapshotError) {
+    return 'migration-failure';
+  }
   // Lock contention (another writer holding the store when `BEGIN IMMEDIATE` runs) is not a fault of the
   // migration: it keeps the `storage-failure` every other open failure carries.
   return isBusyStoreCause(cause) ? 'storage-failure' : 'migration-failure';
@@ -75,10 +80,13 @@ const migrationFailureReason = (cause: unknown): UsageStoreErrorReason => {
 
 // `migrate()` knows neither the path nor the operation, so its failures are typed here: a newer store is
 // `schema-too-new`, lock contention is `storage-failure`, any other failure raised while migrating is
-// `migration-failure`. Exported for its test only; not part of the package interface.
+// `migration-failure`. Before a migration commits a change to an existing store, the pre-migration
+// snapshot copies the store as it was, under the writer lease the engine already holds (ADR 0094); a
+// snapshot failure is a `migration-failure` and leaves the store unchanged. Exported for its test only; not
+// part of the package interface.
 export const migrateWriterDatabase = (db: SqliteDatabase, dbPath: string): boolean => {
   try {
-    return migrate(db);
+    return migrate(db, { beforeChange: (change) => snapshotUsageStoreBeforeMigration(dbPath, change) });
   } catch (cause) {
     throw usageStoreError('openUsageStoreWriter', dbPath, cause, migrationFailureReason(cause));
   }
@@ -93,8 +101,11 @@ const openUsageStoreWriterDatabase = (dbPath: string): Effect.Effect<SqliteDatab
       try {
         db.exec('PRAGMA busy_timeout = 5000');
         ensureWalJournalMode(db);
-        // NORMAL only relaxes durability of the most recent commits; the store is rebuilt from
-        // local session files, so WAL integrity is the property that matters here.
+        // In WAL mode NORMAL can lose the most recent commits on power loss, never corrupt the file.
+        // The store is not rebuildable: it is the only copy of rows whose harness files were purged,
+        // of Work threads and of quota history. What NORMAL can lose is the last moments only: rows
+        // from harness files that still exist are collected again, while an operator Work command or
+        // a delegation or review state change made just before the power cut is lost (ADR 0094).
         db.exec('PRAGMA synchronous = NORMAL');
         applySortCapacityPragmas(db);
         db.exec('PRAGMA foreign_keys = ON');
@@ -150,14 +161,17 @@ const assertUsageLocalMachineSchema = (db: SqliteDatabase, dbPath: string, opera
   }
 };
 
-interface OpenReadOnlyUsageStoreOptions {
+interface OpenReadOnlyUsageStoreFileOptions {
   readonly immutable: boolean;
-  readonly operation: string;
+  /** `query_only` refuses `VACUUM INTO`, so only the backup source omits it; `mode=ro` still forbids writes. */
+  readonly queryOnly: boolean;
 }
 
-const openValidatedReadOnlyUsageStore = async (
+// Opens the store file read-only, bound to the private file identity inspected before the open; no schema
+// validation.
+const openReadOnlyUsageStoreFile = async (
   dbPath: string,
-  options: OpenReadOnlyUsageStoreOptions,
+  options: OpenReadOnlyUsageStoreFileOptions,
 ): Promise<SqliteDatabase> => {
   const identity = inspectPrivateStoreForConfirmation(dbPath);
   const { constants, Database } = await import('bun:sqlite');
@@ -183,9 +197,33 @@ const openValidatedReadOnlyUsageStore = async (
   try {
     db.exec(`PRAGMA busy_timeout = ${USAGE_STORE_READER_BUSY_TIMEOUT_MS}`);
     applySortCapacityPragmas(db);
-    db.exec('PRAGMA query_only = ON');
+    if (options.queryOnly) {
+      db.exec('PRAGMA query_only = ON');
+    }
     db.exec('PRAGMA foreign_keys = ON');
     revalidatePrivateStoreForConfirmation(dbPath, identity);
+    return db;
+  } catch (cause) {
+    try {
+      db.close(true);
+    } catch {
+      // The setup or validation failure remains authoritative.
+    }
+    throw cause;
+  }
+};
+
+interface OpenReadOnlyUsageStoreOptions {
+  readonly immutable: boolean;
+  readonly operation: string;
+}
+
+const openValidatedReadOnlyUsageStore = async (
+  dbPath: string,
+  options: OpenReadOnlyUsageStoreOptions,
+): Promise<SqliteDatabase> => {
+  const db = await openReadOnlyUsageStoreFile(dbPath, { immutable: options.immutable, queryOnly: true });
+  try {
     const schemaVersion = db.query('PRAGMA user_version').get() as { user_version: number };
     if (schemaVersion.user_version < USAGE_STORE_SCHEMA_VERSION) {
       throw usageStoreError(
@@ -251,6 +289,12 @@ const openUsageStorePreviewDatabase = (dbPath: string): Effect.Effect<SqliteData
       });
     },
     catch: (cause) => usageStorePreviewReadError('openUsageStorePreview', dbPath, cause),
+  });
+
+const openUsageStoreBackupSourceDatabase = (dbPath: string): Effect.Effect<SqliteDatabase, UsageStoreError> =>
+  Effect.tryPromise({
+    try: async () => await openReadOnlyUsageStoreFile(dbPath, { immutable: false, queryOnly: false }),
+    catch: (cause) => usageStoreReadError('backupUsageStore', dbPath, cause),
   });
 
 interface ConfirmationUsageStoreResource {
@@ -367,6 +411,19 @@ const withUsageStorePreviewReader = <A>(
   use: (db: SqliteDatabase) => Effect.Effect<A, UsageStoreError>,
 ): Effect.Effect<A, UsageStoreError> =>
   Effect.acquireUseRelease(openUsageStorePreviewDatabase(dbPath), use, (db) => closeUsageStoreDatabase(dbPath, db));
+
+/**
+ * Package internal, for `backupUsageStore` only: a read-only connection to the store at any schema version,
+ * without `query_only` (which refuses `VACUUM INTO`); its `mode=ro` open still cannot write the source. It
+ * takes no writer lease, so a backup never contends with a running engine (ADR 0094).
+ */
+export const withUsageStoreBackupSource = <A>(
+  dbPath: string,
+  use: (db: SqliteDatabase) => Effect.Effect<A, UsageStoreError>,
+): Effect.Effect<A, UsageStoreError> =>
+  Effect.acquireUseRelease(openUsageStoreBackupSourceDatabase(dbPath), use, (db) =>
+    closeUsageStoreDatabase(dbPath, db),
+  );
 
 export const withUsageStorePreview = <A>(
   dbPath: string,

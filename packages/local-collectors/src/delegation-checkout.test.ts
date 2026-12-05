@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { FIXTURE_GIT_ENVIRONMENT } from '@ai-usage/local-machine/testing/curated-path';
 import { GIT_EMPTY_TREE } from '@ai-usage/report-core/work-attempts';
 import {
   classifyRemoteUrl,
@@ -19,6 +20,7 @@ afterEach(async () => {
 
 const GIT_ENV = {
   ...process.env,
+  ...FIXTURE_GIT_ENVIRONMENT,
   GIT_AUTHOR_EMAIL: 'fixture@example.invalid',
   GIT_AUTHOR_NAME: 'Fixture',
   GIT_COMMITTER_EMAIL: 'fixture@example.invalid',

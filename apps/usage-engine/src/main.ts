@@ -15,6 +15,7 @@ import {
   type UsageEngineProcessDependencies,
 } from './process';
 import { parseUsageEngineProcessArguments } from './process-arguments';
+import { backupUsageEngineStore } from './process-backup';
 import { checkUsageEngine } from './process-check';
 import { resolveUsageEngineProcessPaths } from './process-paths';
 import { createUsageEngineTermination } from './process-signals';
@@ -42,6 +43,7 @@ const createProductionDependencies = (
   env: NodeJS.ProcessEnv,
   logDirectory: string | null,
 ): UsageEngineProcessDependencies => ({
+  backup: backupUsageEngineStore,
   check: checkUsageEngine,
   createInstanceId: () => engineInstanceIdFrom(env),
   createRuntime: ({ collectionMode, instanceId, paths }) =>

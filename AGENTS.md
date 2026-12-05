@@ -3,9 +3,11 @@
 `ai-usage` turns local AI coding-tool history (Claude Code, Codex, OpenCode,
 Cursor) into a usage report: a Bun workspace with a SvelteKit web app, a CLI,
 and a background usage engine. It is local-only and single-operator: there is
-no remote service and no provider credentials. The engine owns one SQLite store,
-the usage store; the connected platform, replication and accepted Memory were
-removed (plan 120, ADR 0084).
+no remote service and no provider credentials. The engine owns one SQLite
+store of record, the usage store (collectors also keep disposable caches beside
+it, such as `codex-session-cache.sqlite`, which are not part of it); the
+connected platform, replication and accepted Memory were removed (plan 120,
+ADR 0084).
 
 ## Read the references relevant to the change
 
@@ -52,8 +54,11 @@ and external systems; reuse authorization already granted for the current scope.
 - `bun run demo` — isolated synthetic runtime (safe, no local history)
 - `bun run build` / `bun run start` — production build and supervised start
 - `bun run check` — fast Ultracite formatting and static checks
-- `bun run check:effect` — optional advisory Effect diagnostics on selected TS packages; compiler/tool failures still fail. Compiler-fixture tests run via `bun test tools` as part of `verify`.
-- `bun run verify` — broad repository gate: check, lint, typecheck, tests, build
+- `bun run check:effect` — Effect diagnostics on selected TS packages, run by `typecheck` (so by `verify` and CI): error-level rules and compiler/tool failures fail it, warnings are printed. Compiler-fixture tests run via `bun test tools`.
+- `bun run verify` — broad repository gate: check, lint, typecheck, tests, build,
+  client manifest, client bundle. The production start and dev/build isolation
+  checks (`test:web-production`, `test:web-dev-build-isolation`) and the browser
+  suites run in CI only
 - `bun run lint` / `bun run typecheck` / `bun run test` — individual gates
 - `bun run test:mutation <package-dir> [--mutate <files>]` — optional Stryker
   mutation testing of one package's `src` tests; not a `verify` gate
@@ -93,6 +98,9 @@ style. What Biome cannot check, and reviews here care about:
 
 - Never stage with `git add -A`; stage explicit paths (parallel agent sessions
   may share this worktree).
+- A new worktree needs `bun install --frozen-lockfile --ignore-scripts` before
+  any gate: without its own `node_modules`, `@ai-usage/*` resolves to another
+  checkout, so `check`, `typecheck` and `test` refuse to run.
 - Do not commit or push unless the operator asks.
 - Generated trees (`styled-system/`, `.svelte-kit/`, `.output-build/`,
   `.turbo/`) are disposable — never hand-edit or commit them

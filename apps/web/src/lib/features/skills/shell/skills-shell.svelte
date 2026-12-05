@@ -232,23 +232,26 @@
           view,
         }),
   );
-  const queryContractReady = $derived(
-    mounted &&
-      snapshotQuery.data !== undefined &&
-      knownPathsQuery.data !== undefined &&
-      (observationsQuery.data !== undefined || observationsQuery.error !== null) &&
-      !observationsQuery.isFetching &&
-      observationsFetching.current === 0 &&
-      (snapshotQuery.data.configured !== true || inventoriesQuery.data !== undefined) &&
-      (managedSkillName === undefined || managedDocumentQuery.data !== undefined) &&
-      (projectDocumentInput === undefined || projectDocumentQuery.data !== undefined) &&
-      !snapshotQuery.isFetching &&
-      !knownPathsQuery.isFetching &&
-      !inventoriesQuery.isFetching &&
-      !managedDocumentQuery.isFetching &&
-      !projectDocumentQuery.isFetching &&
-      skillsFetching.current === 0,
-  );
+  // Every flag is read on every evaluation: a TanStack result tracks a property only once it is read,
+  // so a flag first read after it changed would keep its stale value.
+  const queryContractFlags = $derived([
+    mounted,
+    snapshotQuery.data !== undefined,
+    knownPathsQuery.data !== undefined,
+    observationsQuery.data !== undefined || observationsQuery.error !== null,
+    !observationsQuery.isFetching,
+    observationsFetching.current === 0,
+    snapshotQuery.data?.configured !== true || inventoriesQuery.data !== undefined,
+    managedSkillName === undefined || managedDocumentQuery.data !== undefined,
+    projectDocumentInput === undefined || projectDocumentQuery.data !== undefined,
+    !snapshotQuery.isFetching,
+    !knownPathsQuery.isFetching,
+    !inventoriesQuery.isFetching,
+    !managedDocumentQuery.isFetching,
+    !projectDocumentQuery.isFetching,
+    skillsFetching.current === 0,
+  ]);
+  const queryContractReady = $derived(queryContractFlags.every(Boolean));
   const hydrated = $derived(hydrationApplied && queryContractReady);
   const loading = $derived(snapshotQuery.isPending || knownPathsQuery.isPending);
   const messageFromError = (error: unknown): string | undefined => (error instanceof Error ? error.message : undefined);

@@ -7,7 +7,9 @@ import {
 export type UsageEngineProcessMode =
   | { readonly mode: 'serve'; readonly port: number }
   | { readonly mode: 'once'; readonly request: UsageEngineCommandRequest }
-  | { readonly mode: 'check' };
+  | { readonly mode: 'check' }
+  /** A store backup into `directory`, as given: the process resolves it against the operator's directory. */
+  | { readonly mode: 'backup'; readonly directory: string };
 
 const canonicalPortPattern = /^(?:0|[1-9]\d{0,4})$/;
 const encoder = new TextEncoder();
@@ -59,5 +61,11 @@ export const parseUsageEngineProcessArguments = (args: readonly string[]): Usage
     }
     return { mode: 'check' };
   }
-  throw new Error('Usage engine mode must be serve, once, or check.');
+  if (mode === 'backup') {
+    if (rest.length !== 2 || rest[0] !== '--to' || !rest[1]) {
+      throw new Error('Usage engine backup syntax is: backup --to <directory>.');
+    }
+    return { directory: rest[1], mode: 'backup' };
+  }
+  throw new Error('Usage engine mode must be serve, once, check, or backup.');
 };

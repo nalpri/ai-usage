@@ -14,11 +14,15 @@ import type { UsageEngineRuntimeHost } from '@ai-usage/usage-engine-runtime';
 import { createInitialUsageEngineSourceControlView } from '@ai-usage/usage-engine-runtime';
 import {
   createUsageEngineProcess,
+  type UsageEngineBackupReport,
   type UsageEngineCheckReport,
   type UsageEngineProcessDependencies,
   type UsageEngineProcessPaths,
   type UsageEngineTerminationSignal,
 } from './process';
+
+// A bound on settling, not a performance target; a blocked operation never settles.
+const SETTLE_BOUND_MS = 5000;
 
 const INSTANCE_ID = '11111111-1111-4111-8111-111111111111';
 const TOKEN = createUsageEngineBearerToken('a'.repeat(43));
@@ -126,6 +130,7 @@ const createDependencies = (
   output: string[],
   overrides: Partial<UsageEngineProcessDependencies> = {},
 ): UsageEngineProcessDependencies => ({
+  backup: () => Promise.reject(new Error('backup was not expected')),
   check: () => Promise.resolve(checkReport),
   createInstanceId: () => INSTANCE_ID,
   createRuntime: () => createRuntime(trace),
@@ -435,7 +440,7 @@ describe('usage engine process lifecycle', () => {
 
     const outcome = await Promise.race([
       running.then((exitCode) => ({ exitCode, kind: 'completed' as const })),
-      Bun.sleep(50).then(() => ({ kind: 'timed-out' as const })),
+      Bun.sleep(SETTLE_BOUND_MS).then(() => ({ kind: 'timed-out' as const })),
     ]);
     expect(outcome).toEqual({ exitCode: 0, kind: 'completed' });
     expect(trace).toContain('runtime-retain-dispose');
@@ -478,7 +483,7 @@ describe('usage engine process lifecycle', () => {
 
     const outcome = await Promise.race([
       running.then((exitCode) => ({ exitCode, kind: 'completed' as const })),
-      Bun.sleep(50).then(() => ({ kind: 'timed-out' as const })),
+      Bun.sleep(SETTLE_BOUND_MS).then(() => ({ kind: 'timed-out' as const })),
     ]);
     expect(outcome).toEqual({ exitCode: 0, kind: 'completed' });
     expect(trace).toContain('runtime-retain-dispose');
@@ -524,7 +529,7 @@ describe('usage engine process lifecycle', () => {
 
     const outcome = await Promise.race([
       running.then((exitCode) => ({ exitCode, kind: 'completed' as const })),
-      Bun.sleep(50).then(() => ({ kind: 'timed-out' as const })),
+      Bun.sleep(SETTLE_BOUND_MS).then(() => ({ kind: 'timed-out' as const })),
     ]);
     expect(outcome).toEqual({ exitCode: 143, kind: 'completed' });
     expect(trace).toContain('runtime-retain-dispose');
@@ -737,5 +742,62 @@ describe('usage engine process lifecycle', () => {
     ).resolves.toBe(0);
     expect(trace).toEqual(['check']);
     expect(JSON.parse(output[0] ?? 'null')).toEqual(checkReport);
+  });
+
+  test('runs backup without a runtime, resolving a relative destination against the operator directory', async () => {
+    const backupReport: UsageEngineBackupReport = {
+      file: 'usage-store-20261205T100000000Z-schema5-manual.sqlite',
+      manifest: {
+        bytes: 4096,
+        createdAt: '2026-12-05T10:00:00.000Z',
+        kind: 'manual',
+        sha256: 'a'.repeat(64),
+        sourceSchemaVersion: 5,
+      },
+      ok: true,
+    };
+    const directories: string[] = [];
+    const output: string[] = [];
+    const processHost = createUsageEngineProcess(
+      createDependencies([], output, {
+        backup: (actualPaths, directory) => {
+          expect(actualPaths).toEqual(paths);
+          directories.push(directory);
+          return Promise.resolve(backupReport);
+        },
+        createRuntime: () => {
+          throw new Error('backup constructed the runtime');
+        },
+        createToken: () => {
+          throw new Error('backup created a token');
+        },
+      }),
+    );
+    const run = (directory: string) =>
+      processHost.run({ mode: { directory, mode: 'backup' }, paths, termination: new Promise(() => undefined) });
+
+    await expect(run('backups/today')).resolves.toBe(0);
+    await expect(run('/absolute/backups')).resolves.toBe(0);
+
+    expect(directories).toEqual(['/synthetic/operator/backups/today', '/absolute/backups']);
+    expect(output.map((line) => JSON.parse(line))).toEqual([backupReport, backupReport]);
+  });
+
+  test('a failed backup writes its typed reason only and exits 1', async () => {
+    const output: string[] = [];
+    const processHost = createUsageEngineProcess(
+      createDependencies([], output, {
+        backup: () => Promise.resolve({ ok: false, reason: 'invalid-input' }),
+      }),
+    );
+
+    await expect(
+      processHost.run({
+        mode: { directory: '/absolute/backups', mode: 'backup' },
+        paths,
+        termination: new Promise(() => undefined),
+      }),
+    ).resolves.toBe(1);
+    expect(output).toEqual([JSON.stringify({ ok: false, reason: 'invalid-input' })]);
   });
 });

@@ -22,6 +22,7 @@ const WHITESPACE = /\s+/;
 const WORKSPACE_GLOB_SUFFIX = /\/\*$/;
 
 const SHELL_WRAPPING = /^["'(]+|["')]+$/g;
+const REPOSITORY_TOOL_ARGUMENT = /^\.\.\/\.\.\/(tools\/.+\.ts)$/;
 
 const scriptSegments = (script: string): string[][] =>
   script.split(SEGMENT_SEPARATOR).map((segment) =>
@@ -135,9 +136,11 @@ describe('TypeScript project coverage guard', () => {
     };
 
     expect(packageJson.scripts.typecheck.split(' && ')).toEqual([
+      'bun tools/check-workspace-root.ts',
       'turbo run check',
       'bun tools/check-typescript-coverage.ts',
       `${explicitTypeScript7} -p tsconfig.tools.json --noEmit`,
+      'bun run check:effect',
     ]);
   });
 
@@ -194,7 +197,26 @@ describe('TypeScript project coverage guard', () => {
       'bun --filter @ai-usage/design-system build',
       'bun run dev:prepare',
       'bun run typecheck',
+      'bun ../../tools/check-theme-token-references.ts',
     ]);
+  });
+
+  test('invalidates the Web check cache when a repository tool its script runs changes', () => {
+    const webPackageJson = JSON.parse(readFileSync(path.join(repositoryRoot, 'apps/web/package.json'), 'utf8')) as {
+      scripts: { check: string };
+    };
+    const turboConfig = JSON.parse(readFileSync(path.join(repositoryRoot, 'turbo.json'), 'utf8')) as {
+      tasks: Record<string, { inputs?: string[] }>;
+    };
+    const tools = scriptSegments(webPackageJson.scripts.check).flatMap((tokens) =>
+      tokens.flatMap((token) => REPOSITORY_TOOL_ARGUMENT.exec(token)?.[1] ?? []),
+    );
+
+    expect(tools).not.toEqual([]);
+    // Declared inputs replace Turbo's defaults, so the package's own files must stay listed too.
+    expect(turboConfig.tasks['@ai-usage/web#check']?.inputs).toEqual(
+      expect.arrayContaining(['$TURBO_DEFAULT$', ...tools.map((tool) => `$TURBO_ROOT$/${tool}`)]),
+    );
   });
 
   test('restores the generated SvelteKit check project from the Web check cache', () => {

@@ -244,7 +244,7 @@ const fixture = async (
       return result;
     },
     events: async () =>
-      (await Effect.runPromise(queryWorkThreadEvents({ dbPath, threadId }))).filter(
+      (await Effect.runPromise(queryWorkThreadEvents({ dbPath, threadId }))).events.filter(
         (event) => event.kind === 'wait-satisfied',
       ),
     next: (input: {

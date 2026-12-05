@@ -13,7 +13,9 @@ import { Effect } from 'effect';
 const FULL_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
 /** A successful search and its pending details are committed together before reading details.
- * A restart can repeat work, but cannot skip a change whose details were not stored. */
+ * A restart can repeat work, but cannot skip a change whose details were not stored.
+ * `warnings` name what this pass could not do; `notices` name what it did instead of the usual pass
+ * (a checkpoint reset): the run states them, but they are no failure and do not hold back its continuation. */
 export const prepareJiraSync = (input: {
   readonly dbPath: string;
   readonly machineId: string;
@@ -25,9 +27,13 @@ export const prepareJiraSync = (input: {
 }) =>
   // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
   Effect.gen(function* () {
-    const previous = yield* queryJiraSyncState(input).pipe(
-      Effect.catch((error) => (error.reason === 'store-missing' ? Effect.succeed(null) : Effect.fail(error))),
+    const stored = yield* queryJiraSyncState(input).pipe(
+      Effect.catch((error) =>
+        error.reason === 'store-missing' ? Effect.succeed({ kind: 'absent' as const }) : Effect.fail(error),
+      ),
     );
+    // An unreadable checkpoint is replaced by a full check below, never left to fail every run.
+    const previous = stored.kind === 'present' ? stored.state : null;
     const allCandidates = [
       ...new Set([
         ...(previous?.pendingKeys.filter((key) => !input.completeCandidates || input.candidates.includes(key)) ?? []),
@@ -56,15 +62,23 @@ export const prepareJiraSync = (input: {
     );
     const unattempted = previous?.pendingKeys.filter((key) => !failedKeys.has(key)) ?? [];
 
-    const warnings: SourceWarning[] =
-      allCandidates.length > candidates.length
+    const warnings: SourceWarning[] = [];
+    const notices: SourceWarning[] =
+      stored.kind === 'unreadable'
         ? [
             {
-              code: 'jira-scope-truncated',
-              message: 'Jira synchronization scope exceeds 500 tickets; additional tickets may be omitted.',
+              code: 'jira-checkpoint-reset',
+              message:
+                'The stored Jira synchronization checkpoint could not be read; a full check runs and replaces it.',
             },
           ]
         : [];
+    if (allCandidates.length > candidates.length) {
+      warnings.push({
+        code: 'jira-scope-truncated',
+        message: 'Jira synchronization scope exceeds 500 tickets; additional tickets may be omitted.',
+      });
+    }
     let state = previous;
     if (
       previous &&
@@ -125,5 +139,5 @@ export const prepareJiraSync = (input: {
     }
     // Persist before a detail read: even a killed run resumes this exact backlog.
     yield* recordJiraSyncState({ ...input, state });
-    return { state, keys: state.pendingKeys.slice(0, JIRA_ISSUE_DEFAULTS.maxKeys), warnings };
+    return { state, keys: state.pendingKeys.slice(0, JIRA_ISSUE_DEFAULTS.maxKeys), notices, warnings };
   });

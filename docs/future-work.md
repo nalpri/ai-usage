@@ -28,9 +28,6 @@ Global backlog for known follow-ups that should survive individual refactor logs
 
 ## Design System
 
-- Audit `@ai-usage/design-system/report` after another app exists or a second report surface appears.
-- Promote genuinely reusable primitives from `@ai-usage/design-system/report` to the root `@ai-usage/design-system` API only when there is a concrete second consumer.
-- Keep report-specific style slots in `@ai-usage/design-system/report` rather than making the root API app-specific.
 - Defer Drawer/Tabs out of the Sessions initial preload only after Popover (or its Ark focus-trap dependency) is no longer shared with Drawer on the table path. Plan 071 measured a +2.13 KiB initial gzip regression for a naive split; see `docs/performance/web-session-optimization.md`.
 
 ## Web Session Performance

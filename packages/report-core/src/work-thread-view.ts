@@ -220,6 +220,8 @@ export interface WorkThreadListDataset {
   readonly nextCursor: string | null;
   readonly projects: readonly string[];
   readonly rows: readonly WorkThreadRow[];
+  /** Stored history entries of the listed tasks that could not be read: counted, never served. */
+  readonly skippedEvents: number;
   readonly sources: readonly WorkThreadSourceStatus[];
 }
 
@@ -314,5 +316,7 @@ export interface WorkThreadDetailDataset {
   readonly factEvents: readonly WorkThreadFactEvent[];
   readonly generatedAt: CanonicalInstant;
   readonly row: WorkThreadRow;
+  /** Stored history entries of this task and its combined members that could not be read. */
+  readonly skippedEvents: number;
   readonly sources: readonly WorkThreadSourceStatus[];
 }

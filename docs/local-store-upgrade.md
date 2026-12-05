@@ -504,25 +504,68 @@ been backed up or upgraded, and it authorizes no upgrade of one.
 
 ## Backup
 
-1. With the revision that last wrote the store still checked out, stop the
-   supervised stack (`bun run start` or `bun run dev`) with SIGTERM and wait
-   until `<database>.engine.lock` and `rendezvous.json` are gone (with a
-   revision before usage schema 5, also `memory.sqlite.engine.lock` and
-   `memory-service.json`). `bun --no-env-file apps/usage-engine/src/main.ts check`
+1. Back up before updating the checkout, with the revision that last wrote the
+   store still checked out: the backup and that revision are one pair. The
+   engine may keep running.
+2. Take a store backup (ADR 0094):
+   `bun --no-env-file apps/usage-engine/src/main.ts backup --to <directory>`.
+   It works whether the engine runs or is stopped: it opens the store
+   read-only, at any schema version, and never takes the writer lease. A
+   relative `<directory>` is resolved against the current directory; an absent
+   one is created `0700`, and an existing one must be a real directory you own
+   with mode `0700`. It writes the copy
+   (`usage-store-<UTC time>-schema<n>-manual.sqlite`, `0600`, checked with
+   `PRAGMA integrity_check`) and its manifest (same name, `.json`: `kind`,
+   `createdAt`, `sourceSchemaVersion`, `bytes`, `sha256`; no path), and prints
+   one JSON line, `{"ok":true,"file":…,"manifest":…}` with exit code 0. A
+   failure prints `{"ok":false,"reason":…}` with exit code 1 and leaves no
+   partial copy: `invalid-input` for an unusable destination or a taken name,
+   `store-missing` when there is no store. A copy without its manifest is not a
+   backup.
+   **Fallback for a revision without the `backup` mode:** stop the supervised
+   stack (`bun run start` or `bun run dev`) with SIGTERM and wait until
+   `<database>.engine.lock` and `rendezvous.json` are gone (with a revision
+   before usage schema 5, also `memory.sqlite.engine.lock` and
+   `memory-service.json`); `bun --no-env-file apps/usage-engine/src/main.ts check`
    must report `lock` and `rendezvous` as `absent`, `store` as `compatible`,
-   and `ok: true`. Run it before updating the checkout: a newer revision reports
-   an older store as `unavailable` (`schema-too-old`) until its engine has
-   migrated it.
-2. Copy the store with `VACUUM INTO` (from the `sqlite3` shell or any SQLite
-   client, for example `bun:sqlite`): `VACUUM INTO '<backup>/usage-store.sqlite'`.
+   and `ok: true` (run it before updating the checkout: a newer revision
+   reports an older store as `unavailable`, `schema-too-old`, until its engine
+   has migrated it). Then copy the store with `VACUUM INTO` from the `sqlite3`
+   shell or any SQLite client, for example `bun:sqlite`:
+   `VACUUM INTO '<backup>/usage-store.sqlite'`.
    When the state directory holds a `memory.sqlite` from an earlier revision,
-   copy it the same way (`VACUUM INTO '<backup>/memory.sqlite'`) and keep the
-   two copies together. Never copy a live database file or its `-wal`/`-shm`
-   siblings by hand. Keep the copies owner-only (`0600`).
+   copy it with `VACUUM INTO '<backup>/memory.sqlite'` and keep it with the
+   usage store copy; no code opens it since usage schema 5, but stop an older
+   revision that still runs first. Never copy a live database file or its
+   `-wal`/`-shm` siblings by hand. Keep every copy owner-only (`0600`).
 3. Record, next to the copies, the code revision that last wrote the store
-   (`git rev-parse HEAD`), the `PRAGMA user_version` of each copy, and a
-   checksum of the live `memory.sqlite` taken after the copy (for example
-   `sha256sum`). The backup and that revision are one pair.
+   (`git rev-parse HEAD`), the `PRAGMA user_version` of each copy (the
+   manifest's `sourceSchemaVersion` for a store backup), and a checksum of the
+   live `memory.sqlite` taken after the copy (for example `sha256sum`). The
+   backup and that revision are one pair.
+
+### Pre-migration snapshot
+
+The engine also takes a store backup on its own (ADR 0094): when its writer
+open finds migration work on an existing store, it copies the store as it was
+before committing the migration, under the writer lease. The copy goes to
+`<store dir>/backups/pre-migration/` (for the default store,
+`~/.config/ai-usage/backups/pre-migration/`, kept `0700`; an existing
+`backups/` directory keeps its mode), named
+`usage-store-<UTC time>-schema<n>-pre-migration.sqlite`, checked with
+`PRAGMA quick_check`, with a manifest that also records the
+`targetSchemaVersion`. It is on by default and never deleted by code: remove
+old snapshots by hand. A snapshot that fails stops the migration: the engine
+fails to start with `migration-failure` and the store keeps its previous
+version. So do three snapshots of the same migration within 24 hours (the same
+store, in the same state, changed by the same steps), which means earlier
+starts failed after their snapshot: inspect the store before starting again.
+Successive upgrades that each migrated the store do not count against each
+other. The first start that migrates takes time proportional to the
+store size (about 2 s per GiB measured). Restoring a snapshot follows the
+Restore steps below, with the code revision that wrote the snapshot's schema.
+A pre-migration snapshot does not replace step 3: it does not record the code
+revision.
 
 ## Update
 
@@ -589,6 +632,8 @@ migrated store, and never restore one file of a backup pair without the other.
   authorization from a code change or isolated migration test.
 - Proof of the paths above lives in `packages/usage-store/src/migration.test.ts`
   (the schema-5 outbox drop, 3 to 5, rollback of a failed migration, refusal
-  of a newer store) and `apps/usage-engine/src/process-child-stores.test.ts`
-  (real engine processes on one store, with the files of the retired Memory
-  store left untouched).
+  of a newer store), `packages/usage-store/src/backup.test.ts` (store backups
+  and pre-migration snapshots) and
+  `apps/usage-engine/src/process-child-stores.test.ts` (real engine processes
+  on one store, a backup beside a serving engine, the snapshot of a schema-4
+  upgrade, with the files of the retired Memory store left untouched).

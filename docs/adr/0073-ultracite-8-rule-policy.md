@@ -15,6 +15,11 @@
 > Svelte nursery guards are on. See "Amendment 2026-10-24: nursery rules" at the
 > end.
 
+> Amended 2026-12-05 (complexity and file length): plan 127 turned on the
+> cognitive-complexity cap and the file-length limit, and two rules that were
+> already off had no recorded reason. See "Amendment 2026-12-05: complexity and
+> file-length limits" at the end.
+
 ## Context
 
 Ultracite 8.0.1 (on Biome 2.5.15, see plan 119 D2/D3) keeps the `check` and
@@ -232,3 +237,34 @@ Three other nursery rules stay off because the code does not follow them yet:
 - A further suppression of these rules needs a reason that says why the
   promise cannot reject or is awaited elsewhere. Turning one of them off is a
   dated amendment to this record that states the diagnostics count.
+
+## Amendment 2026-12-05: complexity and file-length limits
+
+**Context.** This record says the reasons for `biome.json` rules live here.
+Plan 127 (#105, 2026-11-21) changed two rules without amending it, and two
+rules were off before this record was written without being listed.
+
+**Decision.**
+
+- `complexity/noExcessiveCognitiveComplexity` is on with the Ultracite core
+  preset's threshold, `maxAllowedComplexity: 20`. Plan 127 removed the
+  repository-wide `off`.
+- `style/noExcessiveLinesPerFile` is an error at `maxLines: 1000` for
+  non-test files; an override turns it off for `**/*.test.ts` and
+  `**/*.spec.ts`.
+- Code that exceeded either limit when plan 127 landed carries a suppression
+  whose reason is `legacy, plan 127`. Fixing that code removes its
+  suppression. New code never takes one (`AGENTS.md`).
+- `performance/noBarrelFile` is off: package entry points such as
+  `@ai-usage/design-system/svelte` and `/report` re-export their modules on
+  purpose, and public package exports are the boundary that
+  `tools/check-public-package-exports.ts` polices.
+- `style/noNonNullAssertion` has been off since the repository's first
+  commit, before Ultracite was adopted. No reason was recorded. Turning it on
+  is a code change and needs its own diagnostics count.
+- The "Suppressions: 2" note in the 2026-10-24 nursery amendment named
+  `apps/web/src/lib/query/options/memory-workspace.ts`, which ADR 0084
+  deleted with Memory. Those two suppressions no longer exist.
+
+**Consequences.** A change to either limit, or a new repository-wide `off`,
+is a dated amendment to this record.

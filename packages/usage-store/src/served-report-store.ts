@@ -38,6 +38,7 @@ import {
   insertServedReportProjection,
   SERVED_REPORT_PROJECTION_SCHEMA_VERSION,
   SERVED_REPORT_REVISION_PATTERN,
+  ServedRevisionProjectionMismatchError,
   type ServedRevisionQueryTrace,
   type ServedRevisionReadDatabase,
 } from './served-revision';
@@ -533,6 +534,12 @@ const visitServedReportReadPhase = (phase: ServedReportReadPhase): void => {
 const isSafeNonNegativeInteger = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) >= 0;
 
 const manifestFromServedRevisionRecord = (record: ServedReportRevisionRecord): ServedReportRevisionManifest => {
+  if (record.projection_schema_version !== SERVED_REPORT_PROJECTION_SCHEMA_VERSION) {
+    throw new ServedRevisionProjectionMismatchError(
+      record.projection_schema_version,
+      SERVED_REPORT_PROJECTION_SCHEMA_VERSION,
+    );
+  }
   if (
     !(
       SERVED_REPORT_REVISION_PATTERN.test(record.revision) &&
@@ -549,7 +556,6 @@ const manifestFromServedRevisionRecord = (record: ServedReportRevisionRecord): S
       isSafeNonNegativeInteger(record.usage_store_generation) &&
       SHA256_PATTERN.test(record.private_capture_fingerprint) &&
       record.expires_at >= record.published_at &&
-      record.projection_schema_version === SERVED_REPORT_PROJECTION_SCHEMA_VERSION &&
       record.complete === 1
     )
   ) {

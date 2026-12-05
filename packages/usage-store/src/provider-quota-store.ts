@@ -11,6 +11,7 @@ import { UsageStoreError, usageStoreError, usageStoreReadError } from './errors'
 import { readUsageLocalMachineWithDatabase } from './machine-fleet';
 import { MAX_PROVIDER_QUOTA_STREAMS } from './provider-quota-schema';
 import type { ServedRevisionQueryTrace } from './served-revision';
+import { decodeNullableStoredJson } from './stored-json';
 
 export interface ProviderQuotaCheckpointUpdate {
   cursor: unknown;
@@ -39,6 +40,8 @@ export interface ProviderQuotaImportResult {
 }
 
 export interface RetainProviderQuotaObservationsInput {
+  /** Observations deleted per retention transaction; defaults to 20,000. */
+  batchSize?: number;
   dbPath: string;
   /** Observations older than this window are downsampled; defaults to 30 days. */
   fullResolutionMs?: number;
@@ -108,9 +111,16 @@ export type QueryLatestLocalProviderQuotaObservationsInput = Omit<
 
 export interface ProviderQuotaSourceState extends Omit<QueryProviderQuotaSourceStateInput, 'dbPath'> {
   cursor: unknown;
+  /** The stored cursor no longer decoded: it reads as `null` and the caller must clear it and warn. */
+  cursorDiscarded: boolean;
   lastAttemptAt: string | null;
   lastSuccessAt: string | null;
   updatedAt: string;
+}
+
+export interface ClearProviderQuotaCursorsInput extends Omit<QueryProviderQuotaSourceStateInput, 'cursorKey'> {
+  clearedAt?: Date;
+  cursorKeys: readonly string[];
 }
 
 export interface RecordProviderQuotaSourceAttemptInput extends QueryProviderQuotaSourceStateInput {
@@ -686,6 +696,24 @@ export const queryProviderQuotaObservations = (
     }),
   );
 
+/** Wraps the decoded cursor so a recorded JSON `null` stays a value and only undecodable text is discarded. */
+const cursorEnvelope = (value: unknown): { readonly value: unknown } => ({ value });
+
+const sourceStateFromRecord = (row: ProviderQuotaSourceStateRecord): ProviderQuotaSourceState => {
+  const cursor = decodeNullableStoredJson('provider_quota_source_state.cursor_json', row.cursor_json, cursorEnvelope);
+  return {
+    cursor: cursor.ok && cursor.value !== null ? cursor.value.value : null,
+    cursorDiscarded: !cursor.ok,
+    cursorKey: row.cursor_key,
+    lastAttemptAt: row.last_attempt_at,
+    lastSuccessAt: row.last_success_at,
+    machineId: row.machine_id,
+    providerKey: row.provider_key,
+    sourceKey: row.source_key,
+    updatedAt: row.updated_at,
+  };
+};
+
 export const queryProviderQuotaSourceState = (
   input: QueryProviderQuotaSourceStateInput,
 ): Effect.Effect<ProviderQuotaSourceState | null, UsageStoreError> =>
@@ -706,16 +734,7 @@ export const queryProviderQuotaSourceState = (
         if (!row) {
           return null;
         }
-        return {
-          cursor: row.cursor_json === null ? null : (JSON.parse(row.cursor_json) as unknown),
-          cursorKey: row.cursor_key,
-          lastAttemptAt: row.last_attempt_at,
-          lastSuccessAt: row.last_success_at,
-          machineId: row.machine_id,
-          providerKey: row.provider_key,
-          sourceKey: row.source_key,
-          updatedAt: row.updated_at,
-        };
+        return sourceStateFromRecord(row);
       },
       catch: (cause) => usageStoreReadError('queryProviderQuotaSourceState', input.dbPath, cause),
     }),
@@ -767,16 +786,7 @@ export const queryProviderQuotaSourceStates = (
         if (rows.length > maximumStates) {
           throw new Error('Provider quota source state exceeds its read budget; select a bounded group of cursor keys');
         }
-        return rows.map((row) => ({
-          cursor: row.cursor_json === null ? null : (JSON.parse(row.cursor_json) as unknown),
-          cursorKey: row.cursor_key,
-          lastAttemptAt: row.last_attempt_at,
-          lastSuccessAt: row.last_success_at,
-          machineId: row.machine_id,
-          providerKey: row.provider_key,
-          sourceKey: row.source_key,
-          updatedAt: row.updated_at,
-        }));
+        return rows.map(sourceStateFromRecord);
       },
       catch: (cause) => usageStoreReadError('queryProviderQuotaSourceStates', input.dbPath, cause),
     }),
@@ -921,6 +931,52 @@ export const queryLatestLocalProviderQuotaObservations = (
     }),
   );
 
+/**
+ * Clears exactly these cursors (`cursor_json = NULL`): the reset of a cursor that no longer decoded. Nothing
+ * else rewrites the column for a source that collects nothing, so the refresh that discarded it persists it.
+ */
+export const clearProviderQuotaCursors = (
+  input: ClearProviderQuotaCursorsInput,
+): Effect.Effect<void, UsageStoreError> => {
+  const { cursorKeys } = input;
+  if (
+    !(
+      cursorKeys.length <= MAX_PROVIDER_QUOTA_SOURCE_STATES &&
+      cursorKeys.every((key) => typeof key === 'string' && key.length > 0)
+    )
+  ) {
+    return Effect.fail(
+      usageStoreError(
+        'clearProviderQuotaCursors',
+        input.dbPath,
+        `cursorKeys must hold at most ${MAX_PROVIDER_QUOTA_SOURCE_STATES} non-empty keys`,
+        'invalid-input',
+      ),
+    );
+  }
+  if (cursorKeys.length === 0) {
+    return Effect.void;
+  }
+  return withUsageStoreWriter(input.dbPath, (db) =>
+    Effect.try({
+      try: () => {
+        db.query(`
+            UPDATE provider_quota_source_state SET cursor_json = NULL, updated_at = ?
+            WHERE provider_key = ? AND machine_id = ? AND source_key = ?
+              AND cursor_key IN (${cursorKeys.map(() => '?').join(', ')})
+          `).run(
+          (input.clearedAt ?? new Date()).toISOString(),
+          input.providerKey,
+          input.machineId,
+          input.sourceKey,
+          ...cursorKeys,
+        );
+      },
+      catch: (cause) => usageStoreError('clearProviderQuotaCursors', input.dbPath, cause, 'storage-failure'),
+    }),
+  );
+};
+
 export const recordProviderQuotaSourceAttempt = (
   input: RecordProviderQuotaSourceAttemptInput,
 ): Effect.Effect<void, UsageStoreError> =>
@@ -990,8 +1046,11 @@ export const retainProviderQuotaObservations = (
         const now = input.now ?? Date.now();
         const fullResolutionMs = input.fullResolutionMs ?? DEFAULT_PROVIDER_QUOTA_FULL_RESOLUTION_MS;
         const granularityMs = input.granularityMs ?? DEFAULT_PROVIDER_QUOTA_GRANULARITY_MS;
+        const batchSize = input.batchSize ?? PROVIDER_QUOTA_RETENTION_BATCH_SIZE;
         if (
           !(
+            Number.isSafeInteger(batchSize) &&
+            batchSize > 0 &&
             Number.isSafeInteger(now) &&
             now >= 0 &&
             Number.isSafeInteger(fullResolutionMs) &&
@@ -1035,10 +1094,10 @@ export const retainProviderQuotaObservations = (
         const countChanges = db.query('SELECT changes() AS changed');
         let deleted = 0;
         for (;;) {
-          deleteBatch.run(cutoff, cutoff, granularitySeconds, PROVIDER_QUOTA_RETENTION_BATCH_SIZE);
+          deleteBatch.run(cutoff, cutoff, granularitySeconds, batchSize);
           const { changed } = countChanges.get() as { changed: number };
           deleted += changed;
-          if (changed < PROVIDER_QUOTA_RETENTION_BATCH_SIZE) {
+          if (changed < batchSize) {
             break;
           }
         }

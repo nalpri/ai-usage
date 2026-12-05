@@ -37,7 +37,7 @@ import {
 } from '@ai-usage/report-core/session-query';
 import { parseSessionVcsContext, type SessionVcsContext } from '@ai-usage/report-core/session-vcs';
 import { usageRowApiPriceMeasurement } from '@ai-usage/report-core/usage-row';
-import type { SqliteQueryBinding } from './served-revision';
+import { SERVED_REPORT_PROJECTION_SCHEMA_VERSION, type SqliteQueryBinding } from './served-revision';
 import { createSessionQueryExactRevisionCache } from './session-query-exact-revision-cache';
 import { measureSessionQueryPerfPhase, recordSessionQueryPerfCounter } from './session-query-perf';
 
@@ -60,7 +60,6 @@ export interface SessionQuerySqliteDatabase {
 
 export type SessionQuerySqliteTrace = (query: { params: readonly SqliteQueryBinding[]; sql: string }) => void;
 
-const SESSION_QUERY_SCHEMA_VERSION = 17;
 const CURSOR_PATTERN = /^sq1\.([0-9a-f]{16})\.([0-9a-z]+)$/;
 const CAMPAIGN_EXACT_COST_SORT_FIELDS = new Set<SessionSortField>(['actual', 'cost', 'quota']);
 const EMPTY_API_PRICE_MEASUREMENT = {
@@ -1022,7 +1021,7 @@ export const assertSessionQueryDatabase = (
     [],
     trace,
   );
-  if (metadata?.schema_version !== SESSION_QUERY_SCHEMA_VERSION) {
+  if (metadata?.schema_version !== SERVED_REPORT_PROJECTION_SCHEMA_VERSION) {
     throw new Error('Report revision session query database has an unsupported schema');
   }
 };

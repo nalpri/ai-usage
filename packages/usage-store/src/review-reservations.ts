@@ -1,6 +1,7 @@
 import { DELEGATION_LIVE_STATES } from '@ai-usage/report-core/delegation-vocabulary';
 import { REVIEW_ATTEMPT_LIVE_STATES } from '@ai-usage/report-core/work-attempts';
 import { executorDeclarationKey, parseExecutorDeclarations } from '@ai-usage/report-core/work-executors';
+import { anyJsonValue, decodeNullableStoredJson } from './stored-json';
 
 /**
  * The reservations both review families hold, read and judged by one rule. A review attempt (the
@@ -124,20 +125,20 @@ const columnsOf = (db: SqliteDatabase, table: string): ReadonlySet<string> =>
 
 const isObjectId = (value: unknown): value is string => typeof value === 'string' && OBJECT_ID.test(value);
 
-const parseJson = (text: string | null): unknown => {
-  if (text === null) {
-    return null;
-  }
-  try {
-    return JSON.parse(text) as unknown;
-  } catch {
-    return null;
-  }
+/**
+ * A legacy row's stored scope or declaration, read for the shared reservation rule only. The rule counts the row
+ * from its state alone, so a column that no longer decodes keeps reading as not recorded, as one of the wrong shape
+ * does: the scope falls back to the whole checkout and the pool to none. `queryReviewAttempts`, the decoding read
+ * recovery uses, fails loudly on the same row.
+ */
+const legacyColumnValue = (column: string, text: string | null): unknown => {
+  const decoded = decodeNullableStoredJson(`review_attempts.${column}`, text, anyJsonValue);
+  return decoded.ok ? decoded.value : null;
 };
 
 /** The SHAs a legacy row's recorded scope names, when it recorded one that names two object ids. */
 const recordedScopeShas = (scopeJson: string | null): { readonly baseSha: string; readonly headSha: string } | null => {
-  const value = parseJson(scopeJson);
+  const value = legacyColumnValue('scope_json', scopeJson);
   if (typeof value !== 'object' || value === null) {
     return null;
   }
@@ -147,7 +148,7 @@ const recordedScopeShas = (scopeJson: string | null): { readonly baseSha: string
 
 /** The pool a legacy row belongs to, from its stored declaration; `null` when that cannot be read. */
 const legacyPoolOf = (declarationJson: string | null, machineId: string): string | null => {
-  const value = parseJson(declarationJson);
+  const value = legacyColumnValue('declaration_json', declarationJson);
   if (typeof value !== 'object' || value === null) {
     return null;
   }

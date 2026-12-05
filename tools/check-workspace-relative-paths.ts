@@ -2,6 +2,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 
 const ignoredDirectories = new Set([
+  '.claude',
   '.direnv',
   '.git',
   '.output-build',
