@@ -100,13 +100,14 @@ import {
   SourceControlCommandError,
   type SourceControlService,
   type SourcePolicyStore,
+  SourcePublicationError,
+  type SourceRunOutcome,
 } from './source-control';
 import { createSourceSnapshotBroker } from './source-snapshot-broker';
 import { reconcileWorkBranchesFromHome } from './work-branches';
 import { createWorkThreadService } from './work-threads';
 import { createUsageEngineWriterGate, type UsageEngineWriterGate } from './writer-gate';
 
-const TERMINAL_SOURCE_OUTCOMES = new Set(['failed', 'timed-out']);
 const DEFAULT_SOURCE_CONTROL_STARTUP_DEADLINE_MS = 30_000;
 
 export interface TerminalSourceControlOptions {
@@ -122,8 +123,8 @@ export interface TerminalSourceControlOptions {
   readonly writerGate?: UsageEngineWriterGate;
 }
 
-const abortedOperation = (): Error => {
-  const error = new Error('The usage engine operation was aborted.');
+const abortedOperation = (cause?: unknown): Error => {
+  const error = new Error('The usage engine operation was aborted.', cause === undefined ? undefined : { cause });
   error.name = 'AbortError';
   return error;
 };
@@ -136,9 +137,18 @@ const sourceEntry = (snapshot: SourceControlView, sourceId: CollectionSourceId) 
   return source;
 };
 
-const publicationIsSettled = (snapshot: SourceControlView): boolean => {
-  const publication = snapshot.publication;
-  return !(publication.dirty || publication.pendingDemand || publication.queued || publication.running);
+/** The one failure a command reports for a publication that did not succeed; its code stays `command-failed`. */
+const publicationFailure = (cause: SourcePublicationError): Error =>
+  new Error('The usage engine publication failed.', { cause });
+
+/** A finished run whose own outcome is a failure: the soft reason the command reports. */
+const failedRunReason = (outcome: SourceRunOutcome): 'failed' | 'timed-out' | undefined => {
+  if (outcome.kind !== 'completed') {
+    return;
+  }
+  if (outcome.lastOutcome === 'failed' || outcome.lastOutcome === 'timed-out') {
+    return outcome.lastOutcome;
+  }
 };
 
 export const createTerminalSourceControlPort = (
@@ -182,17 +192,25 @@ export const createTerminalSourceControlPort = (
     signal?: AbortSignal,
   ): Promise<Value> => {
     throwIfAborted(signal);
-    const outcome = await managedRuntime.runPromise(
-      withControl(operation).pipe(
-        Effect.match({
-          onFailure: (error) => ({ error, ok: false as const }),
-          onSuccess: (value) => ({ ok: true as const, value }),
-        }),
-      ),
-      signal ? { signal } : undefined,
-    );
+    const outcome = await managedRuntime
+      .runPromise(
+        withControl(operation).pipe(
+          Effect.match({
+            onFailure: (error) => ({ error, ok: false as const }),
+            onSuccess: (value) => ({ ok: true as const, value }),
+          }),
+        ),
+        signal ? { signal } : undefined,
+      )
+      .catch((error: unknown) => {
+        // A wait interrupted by this command's abort or by disposal (scope close) is an abort.
+        if (signal?.aborted || disposalPromise !== undefined) {
+          throw abortedOperation(error);
+        }
+        throw error;
+      });
     if (!outcome.ok) {
-      throw outcome.error;
+      throw outcome.error instanceof SourcePublicationError ? publicationFailure(outcome.error) : outcome.error;
     }
     return outcome.value;
   };
@@ -258,69 +276,33 @@ export const createTerminalSourceControlPort = (
     return snapshots.latest() ?? snapshot;
   };
 
-  const waitForSnapshot = async (
-    predicate: (snapshot: SourceControlView) => boolean,
-    failure: (snapshot: SourceControlView) => Error | undefined,
-    signal?: AbortSignal,
-  ): Promise<SourceControlView> => {
-    while (true) {
-      const snapshot = snapshots.latest() ?? (await currentSnapshot(signal));
-      const error = failure(snapshot);
-      if (error) {
-        throw error;
-      }
-      if (predicate(snapshot)) {
-        return snapshot;
-      }
-      await snapshots.waitForNext(snapshot.generation, signal);
-    }
+  const ensureStarted = async (signal?: AbortSignal): Promise<void> => {
+    throwIfAborted(signal);
+    await start();
   };
 
-  const waitForPublicationSettled = (signal?: AbortSignal): Promise<SourceControlView> =>
-    waitForSnapshot(
-      publicationIsSettled,
-      (snapshot) =>
-        snapshot.publication.lastOutcome === 'failed' && !publicationIsSettled(snapshot)
-          ? new Error('The usage engine publication failed.')
-          : undefined,
-      signal,
-    );
-
-  const waitForSourceTerminal = async (
+  /** The latest snapshot after a run; a dropped job or a failed run is a soft source outcome. */
+  const afterRun = async (
     sourceId: CollectionSourceId,
-    previousCompletionGeneration: number,
+    outcome: SourceRunOutcome,
     signal?: AbortSignal,
   ): Promise<SourceControlView> => {
-    const terminal = await waitForSnapshot(
-      (snapshot) => {
-        const source = sourceEntry(snapshot, sourceId);
-        return (
-          !(source.lifecycle === 'queued' || source.lifecycle === 'running') &&
-          snapshots.completionGeneration(sourceId) > previousCompletionGeneration
-        );
-      },
-      () => undefined,
-      signal,
-    );
-    const source = sourceEntry(terminal, sourceId);
-    if (TERMINAL_SOURCE_OUTCOMES.has(source.lastOutcome)) {
-      throw new UsageEngineSoftSourceError({
-        reason: source.lastOutcome === 'timed-out' ? 'timed-out' : 'failed',
-        snapshot: terminal,
-        sourceId,
-      });
+    const snapshot = await currentSnapshot(signal);
+    const reason = outcome.kind === 'cancelled' ? 'not-admitted' : failedRunReason(outcome);
+    if (reason) {
+      throw new UsageEngineSoftSourceError({ reason, snapshot, sourceId });
     }
-    return await waitForPublicationSettled(signal);
+    return snapshot;
   };
 
   const runSource = async (sourceId: CollectionSourceId, signal?: AbortSignal): Promise<SourceControlView> => {
     if (options.initialDetection === 'deferred') {
       return await redetectAndRunSource(sourceId, signal);
     }
-    await currentSnapshot(signal);
-    const previousCompletionGeneration = snapshots.completionGeneration(sourceId);
+    await ensureStarted(signal);
+    let outcome: SourceRunOutcome;
     try {
-      await run((service) => service.runNow(sourceId), signal);
+      outcome = await run((service) => service.runSource(sourceId), signal);
     } catch (error) {
       if (
         error instanceof SourceControlCommandError &&
@@ -337,90 +319,45 @@ export const createTerminalSourceControlPort = (
       }
       throw error;
     }
-    await currentSnapshot(signal);
-    return await waitForSourceTerminal(sourceId, previousCompletionGeneration, signal);
+    return await afterRun(sourceId, outcome, signal);
   };
 
   const redetectAndRunSource = async (
     sourceId: CollectionSourceId,
     signal?: AbortSignal,
   ): Promise<SourceControlView> => {
-    await currentSnapshot(signal);
-    const previousCompletionGeneration = snapshots.completionGeneration(sourceId);
-    const admitted = await run((service) => service.detectSource(sourceId), signal);
-    const after = await currentSnapshot(signal);
-    const source = sourceEntry(after, sourceId);
-    const alreadyCompleted = snapshots.completionGeneration(sourceId) > previousCompletionGeneration;
-    const joined = source.lifecycle === 'queued' || source.lifecycle === 'running' || source.lifecycle === 'pausing';
-    if (!(admitted || alreadyCompleted || joined)) {
-      throw new UsageEngineSoftSourceError({ reason: 'not-admitted', snapshot: after, sourceId });
+    await ensureStarted(signal);
+    const outcome = await run((service) => service.detectSource(sourceId), signal);
+    if (outcome === null) {
+      throw new UsageEngineSoftSourceError({
+        reason: 'not-admitted',
+        snapshot: await currentSnapshot(signal),
+        sourceId,
+      });
     }
-    return await waitForSourceTerminal(sourceId, previousCompletionGeneration, signal);
+    return await afterRun(sourceId, outcome, signal);
   };
 
   const runAllEnabled = async (signal?: AbortSignal): Promise<void> => {
-    await currentSnapshot(signal);
-    const previousCompletions = snapshots.completionGenerations();
-    await run(
+    await ensureStarted(signal);
+    const outcomes = await run(
       (service) => (options.initialDetection === 'deferred' ? service.detectAll : service.runAllEnabled),
       signal,
     );
-    await currentSnapshot(signal);
-    const terminal = await waitForSnapshot(
-      (snapshot) => snapshot.queueDepth === 0 && snapshot.runningCount === 0 && publicationIsSettled(snapshot),
-      (snapshot) => {
-        const failed = snapshot.sources.some(
-          (source) =>
-            snapshots.completionGeneration(source.id) > (previousCompletions.get(source.id) ?? 0) &&
-            TERMINAL_SOURCE_OUTCOMES.has(source.lastOutcome),
-        );
-        if (failed) {
-          return new Error('A usage engine source run failed.');
-        }
-        return snapshot.publication.lastOutcome === 'failed' && !publicationIsSettled(snapshot)
-          ? new Error('The usage engine publication failed.')
-          : undefined;
-      },
-      signal,
-    );
-    if (
-      terminal.sources.some(
-        (source) =>
-          snapshots.completionGeneration(source.id) > (previousCompletions.get(source.id) ?? 0) &&
-          TERMINAL_SOURCE_OUTCOMES.has(source.lastOutcome),
-      )
-    ) {
+    if ([...outcomes.values()].some((outcome) => failedRunReason(outcome) !== undefined)) {
       throw new Error('A usage engine source run failed.');
     }
   };
 
   const detectAll = async (signal?: AbortSignal): Promise<void> => {
-    await currentSnapshot(signal);
+    await ensureStarted(signal);
     await run((service) => service.detectAll, signal);
-    await currentSnapshot(signal);
-    await waitForSnapshot(
-      (snapshot) => snapshot.queueDepth === 0 && snapshot.runningCount === 0 && publicationIsSettled(snapshot),
-      (snapshot) =>
-        snapshot.publication.lastOutcome === 'failed' && !publicationIsSettled(snapshot)
-          ? new Error('The usage engine publication failed.')
-          : undefined,
-      signal,
-    );
   };
 
   const publish = async (signal?: AbortSignal): Promise<SourceControlView> => {
-    const before = await currentSnapshot(signal);
-    const target = before.publication.requestedGeneration + 1;
-    await run((service) => service.requestPublication, signal);
-    await currentSnapshot(signal);
-    return await waitForSnapshot(
-      (snapshot) => snapshot.publication.acknowledgedRequestGeneration >= target,
-      (snapshot) =>
-        snapshot.publication.acknowledgedRequestGeneration < target && snapshot.publication.lastOutcome === 'failed'
-          ? new Error('The usage engine publication failed.')
-          : undefined,
-      signal,
-    );
+    await ensureStarted(signal);
+    await run((service) => service.publish, signal);
+    return await currentSnapshot(signal);
   };
 
   const stopAutonomousCollection = async (): Promise<void> => await run((service) => service.stopAutonomousCollection);
@@ -431,29 +368,15 @@ export const createTerminalSourceControlPort = (
     signal?: AbortSignal,
   ): Promise<void> => {
     const before = await currentSnapshot(signal);
-    const previousCompletionGeneration = snapshots.completionGeneration(sourceId);
-    const detectionAdmitted =
-      enabled && options.initialDetection === 'deferred' && sourceEntry(before, sourceId).policy === 'disabled'
-        ? await run((service) => service.detectSource(sourceId), signal)
-        : false;
-    await run((service) => service.setEnabled(sourceId, enabled), signal);
-    const after = await currentSnapshot(signal);
-    const publicationTarget = after.publication.requestedGeneration;
-    const source = sourceEntry(after, sourceId);
-    const joinedSourceRun =
-      source.lifecycle === 'queued' || source.lifecycle === 'running' || source.lifecycle === 'pausing';
-    if (enabled && (detectionAdmitted || joinedSourceRun)) {
-      await waitForSourceTerminal(sourceId, previousCompletionGeneration, signal);
+    if (enabled && options.initialDetection === 'deferred' && sourceEntry(before, sourceId).policy === 'disabled') {
+      // Refreshes availability first. A disabled source admits no run, so this only waits for a job still active.
+      await run((service) => service.detectSource(sourceId), signal);
     }
-    await waitForSnapshot(
-      (snapshot) => snapshot.publication.acknowledgedRequestGeneration >= publicationTarget,
-      (snapshot) =>
-        snapshot.publication.acknowledgedRequestGeneration < publicationTarget &&
-        snapshot.publication.lastOutcome === 'failed'
-          ? new Error('The usage engine publication failed.')
-          : undefined,
-      signal,
-    );
+    const outcome = await run((service) => service.setEnabled(sourceId, enabled), signal);
+    const reason = outcome === null ? undefined : failedRunReason(outcome);
+    if (reason) {
+      throw new UsageEngineSoftSourceError({ reason, snapshot: await currentSnapshot(signal), sourceId });
+    }
   };
 
   const changes = (signal: AbortSignal): AsyncIterable<SourceControlView> => snapshots.changes(signal);

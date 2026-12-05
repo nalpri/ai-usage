@@ -272,6 +272,52 @@ describe('source control state transitions', () => {
     expect(rtkFinish.decision.needsPublicationWake).toBe(true);
   });
 
+  test('names the data generation a woken publication must cover, also for a released RTK dependency', () => {
+    const state = detectedState('claude.sessions', 'rtk.savings');
+    const finish = (
+      current: typeof state,
+      sourceId: 'claude.sessions' | 'rtk.savings',
+      changed: boolean,
+      at: number,
+    ): ReturnType<typeof finishSourceJobTransition> => {
+      const admitted = admitSourceJob(current, sourceId, true, at, 'manual');
+      const started = startSourceJobTransition(admitted.state, admitted.decision!, at + 1);
+      return finishSourceJobTransition(
+        started.state,
+        admitted.decision!,
+        at + 1,
+        started.decision.rtkTargetGeneration,
+        { _tag: 'success', result: { changed, inputCount: 1, outputCount: 1, warnings: [] } },
+        at + 2,
+      );
+    };
+
+    const producer = finish(state, 'claude.sessions', true, 10);
+    expect(producer.decision).toMatchObject({
+      needsPublicationWake: true,
+      publicationDataGeneration: 1,
+      publicationWaitGeneration: 1,
+    });
+
+    const releasing = finish(producer.state, 'rtk.savings', false, 20);
+    expect(releasing.decision.needsPublicationWake).toBe(true);
+    expect(releasing.decision.publicationDataGeneration).toBeUndefined();
+    expect(releasing.decision.publicationWaitGeneration).toBe(producer.state.publication.dirtyGeneration);
+
+    const idle = finish(releasing.state, 'rtk.savings', false, 30);
+    expect(idle.decision.needsPublicationWake).toBe(false);
+    expect(idle.decision.publicationWaitGeneration).toBeUndefined();
+  });
+
+  test('returns the generation each publication request records', () => {
+    const first = requestPublicationTransition(detectedState('claude.sessions'), 1);
+    const joined = requestPublicationTransition(first.state, 2);
+
+    expect(first.decision.requestGeneration).toBe(1);
+    expect(joined.decision.requestGeneration).toBe(2);
+    expect(joined.state.publication.requestedGeneration).toBe(2);
+  });
+
   test('publishes fleet-only observations without scheduling RTK', () => {
     const initial = detectedState('claude.sessions', 'rtk.savings');
     const producer = admitSourceJob(initial, 'claude.sessions', true, 10, 'detection');
@@ -632,7 +678,7 @@ describe('publication settling', () => {
     expect(publicationSettleDecision(queuedSource, job, 1000, 5000, 2)).toEqual({ defer: true, waitMs: 0 });
 
     const joined = requestPublicationTransition(queuedSource, 1001);
-    expect(joined.decision).toEqual({ shouldQueue: false });
+    expect(joined.decision).toEqual({ requestGeneration: 1, shouldQueue: false });
     expect(joined.state.publication).toMatchObject({
       explicitRequestPending: true,
       queued: true,
@@ -647,7 +693,7 @@ describe('publication settling', () => {
 
   test('leaves the explicit marker clear when a request is admitted as its own job', () => {
     const requested = requestPublicationTransition(detectedState('claude.sessions'), 1000);
-    expect(requested.decision).toEqual({ shouldQueue: true });
+    expect(requested.decision).toEqual({ requestGeneration: 1, shouldQueue: true });
     expect(requested.state.publication.explicitRequestPending).toBe(false);
   });
 

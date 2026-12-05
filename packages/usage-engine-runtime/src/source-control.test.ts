@@ -16,7 +16,21 @@ import {
   updateSourcePolicyOverrides,
 } from '@ai-usage/report-core/source-control';
 import { UsageStoreError } from '@ai-usage/usage-store/writer';
-import { Cause, Clock, Context, Deferred, Duration, Effect, Fiber, Layer, Option, Ref, Scheduler } from 'effect';
+import {
+  Cause,
+  Clock,
+  Context,
+  Deferred,
+  Duration,
+  Effect,
+  Exit,
+  Fiber,
+  Layer,
+  Option,
+  Ref,
+  Scheduler,
+  Scope,
+} from 'effect';
 import { TestClock } from 'effect/testing';
 import type { ScheduledSource } from './source-adapters';
 import { SourceRunError } from './source-adapters';
@@ -26,6 +40,7 @@ import {
   type SourceControlService,
   SourceControlStartupError,
   type SourcePolicyStore,
+  SourcePublicationError,
 } from './source-control';
 import { createUsageEngineWriterGate } from './writer-gate';
 
@@ -223,6 +238,14 @@ const waitForCount = (counter: Ref.Ref<number>, count: number): Effect.Effect<vo
   });
 
 /** Advances the test clock to the earliest registered sleep once one exists. */
+/**
+ * Forks a terminal command so the test continues while its work is pending,
+ * running it synchronously up to its first wait, as the admission-only
+ * commands it replaced returned.
+ */
+const forkCommand = <Value, Failure>(command: Effect.Effect<Value, Failure>) =>
+  Effect.forkChild(command, { startImmediately: true });
+
 const fireNextSleep = (pendingSleeps: () => readonly number[]): Effect.Effect<void> =>
   Effect.gen(function* () {
     for (let attempt = 0; attempt < 1000 && pendingSleeps().length === 0; attempt++) {
@@ -626,7 +649,8 @@ describe('source control plane', () => {
         });
         expect(yield* Ref.get(events)).toEqual(['run:claude', 'publish:1']);
 
-        yield* control.setEnabled('codex.sessions', true);
+        // Not joined: the test ends before the publication this policy change requested.
+        yield* forkCommand(control.setEnabled('codex.sessions', true));
         yield* waitFor(control, (view) => sourceView(view, 'codex.sessions').lastOutcome === 'success');
         expect(yield* Ref.get(codexRuns)).toBe(1);
       }),
@@ -754,9 +778,13 @@ describe('source control plane', () => {
         yield* waitFor(control, (view) => sourceView(view, 'claude.sessions').lastOutcome === 'success');
 
         yield* TestClock.adjust(Duration.seconds(30));
-        expect(yield* control.runNow('claude.sessions')).toBe(true);
-        expect(yield* control.runAllEnabled).toBe(0);
+        const manualRun = yield* forkCommand(control.runSource('claude.sessions'));
+        expect(sourceView(yield* control.getSnapshot, 'claude.sessions').lifecycle).toBe('queued');
+        const runAll = yield* forkCommand(control.runAllEnabled);
         yield* waitFor(control, () => Effect.runSync(Ref.get(runs)) === 2);
+        // Run-all admitted nothing: it joined the queued manual run and shares its outcome.
+        const manualOutcome = yield* Fiber.join(manualRun);
+        expect(yield* Fiber.join(runAll)).toEqual(new Map([['claude.sessions', manualOutcome]]));
         yield* TestClock.adjust(Duration.seconds(59));
         expect(yield* Ref.get(runs)).toBe(2);
         yield* TestClock.adjust(Duration.seconds(1));
@@ -787,8 +815,10 @@ describe('source control plane', () => {
         yield* control.stopAutonomousCollection;
         yield* TestClock.adjust(Duration.minutes(2));
         expect(yield* Ref.get(runs)).toBe(1);
-        expect(yield* control.runNow('claude.sessions')).toBe(true);
+        const manualRun = yield* forkCommand(control.runSource('claude.sessions'));
+        expect(sourceView(yield* control.getSnapshot, 'claude.sessions').lifecycle).toBe('queued');
         yield* waitFor(control, () => Effect.runSync(Ref.get(runs)) === 2);
+        expect(yield* Fiber.join(manualRun)).toMatchObject({ kind: 'completed', lastOutcome: 'success' });
       }),
     );
 
@@ -916,8 +946,8 @@ describe('source control plane', () => {
           sources: new Map([['claude.sessions', source]]),
         });
         yield* Deferred.await(started);
-        expect(yield* control.runNow('claude.sessions')).toBe(false);
-        yield* control.setEnabled('claude.sessions', false);
+        const joinedRun = yield* forkCommand(control.runSource('claude.sessions'));
+        const disable = yield* forkCommand(control.setEnabled('claude.sessions', false));
         const pausing = yield* control.getSnapshot;
         expect(sourceView(pausing, 'claude.sessions').lifecycle).toBe('pausing');
 
@@ -929,6 +959,13 @@ describe('source control plane', () => {
             sourceView(view, 'claude.sessions').lifecycle === 'dormant',
         );
         expect(sourceView(stopped, 'claude.sessions').policy).toBe('disabled');
+        // The command joined the running job: it resolves with that run and the publication covering it.
+        expect(yield* Fiber.join(joinedRun)).toEqual({
+          kind: 'completed',
+          lastOutcome: 'success',
+          publication: { changed: true, revision: 'revision-1' },
+        });
+        expect(yield* Fiber.join(disable)).toBeNull();
         yield* TestClock.adjust(Duration.minutes(5));
         expect(yield* Ref.get(runs)).toBe(1);
         expect((yield* Ref.get(policies))['claude.sessions']).toEqual({ enabled: false });
@@ -1086,11 +1123,14 @@ describe('source control plane', () => {
           sources,
         });
         yield* Deferred.await(claudeStarted);
-        yield* control.setEnabled('codex.sessions', false);
-        yield* control.setEnabled('codex.sessions', true);
+        const disable = yield* forkCommand(control.setEnabled('codex.sessions', false));
+        const enable = yield* forkCommand(control.setEnabled('codex.sessions', true));
         yield* Deferred.succeed(releaseClaude, undefined);
         yield* waitFor(control, (view) => sourceView(view, 'codex.sessions').lastOutcome === 'success');
         expect(yield* Ref.get(codexRuns)).toBe(1);
+        expect(yield* Fiber.join(disable)).toBeNull();
+        // Enabling joined the stale queued job; its waiter moved to the requeued job that ran.
+        expect(yield* Fiber.join(enable)).toEqual({ kind: 'completed', lastOutcome: 'success', publication: null });
       }),
     );
 
@@ -1353,10 +1393,11 @@ describe('source control plane', () => {
             ],
           ]),
         });
-        yield* control.detectSource('claude.sessions');
+        const claude = yield* forkCommand(control.detectSource('claude.sessions'));
         yield* waitFor(control, (view) => sourceView(view, 'claude.sessions').lifecycle === 'running');
-        expect(yield* control.requestPublication).toBe(true);
-        yield* control.detectSource('codex.sessions');
+        const request = yield* forkCommand(control.publish);
+        expect((yield* control.getSnapshot).publication.requestedGeneration).toBe(1);
+        const codex = yield* forkCommand(control.detectSource('codex.sessions'));
         expect(sourceView(yield* control.getSnapshot, 'codex.sessions').lifecycle).toBe('queued');
         yield* Deferred.succeed(releaseClaude, undefined);
         yield* waitFor(
@@ -1366,8 +1407,11 @@ describe('source control plane', () => {
         );
 
         expect(yield* Ref.get(events)).toEqual(['claude', 'publish:1', 'codex']);
+        expect(yield* Fiber.join(claude)).toEqual({ kind: 'completed', lastOutcome: 'success', publication: null });
+        expect(yield* Fiber.join(request)).toEqual({ changed: true, revision: 'revision-1' });
         yield* Deferred.succeed(releaseCodex, undefined);
         yield* waitFor(control, (view) => sourceView(view, 'codex.sessions').lastOutcome === 'success');
+        expect(yield* Fiber.join(codex)).toEqual({ kind: 'completed', lastOutcome: 'success', publication: null });
       }),
     );
 
@@ -1420,9 +1464,9 @@ describe('source control plane', () => {
         });
         // Codex runs first; Claude queues behind it. When Codex finishes with a
         // served change, the source-wake publication lands behind Claude.
-        yield* control.detectSource('codex.sessions');
+        const codex = yield* forkCommand(control.detectSource('codex.sessions'));
         yield* waitFor(control, (view) => sourceView(view, 'codex.sessions').lifecycle === 'running');
-        yield* control.detectSource('claude.sessions');
+        const claude = yield* forkCommand(control.detectSource('claude.sessions'));
         expect(sourceView(yield* control.getSnapshot, 'claude.sessions').lifecycle).toBe('queued');
         yield* Deferred.succeed(releaseCodex, undefined);
         yield* waitFor(
@@ -1431,8 +1475,9 @@ describe('source control plane', () => {
         );
         // An explicit request joins the queued source-wake job, and a third
         // source queues behind that job.
-        expect(yield* control.requestPublication).toBe(true);
-        yield* control.detectSource('opencode.sessions');
+        const request = yield* forkCommand(control.publish);
+        expect((yield* control.getSnapshot).publication.requestedGeneration).toBe(2);
+        const opencode = yield* forkCommand(control.detectSource('opencode.sessions'));
         expect(sourceView(yield* control.getSnapshot, 'opencode.sessions').lifecycle).toBe('queued');
         yield* Deferred.succeed(releaseClaude, undefined);
         yield* waitFor(
@@ -1448,6 +1493,11 @@ describe('source control plane', () => {
           acknowledgedRequestGeneration: 2,
           requestedGeneration: 2,
         });
+        const published = { changed: true, revision: 'revision-1' };
+        expect(yield* Fiber.join(codex)).toEqual({ kind: 'completed', lastOutcome: 'success', publication: published });
+        expect(yield* Fiber.join(claude)).toEqual({ kind: 'completed', lastOutcome: 'success', publication: null });
+        expect(yield* Fiber.join(request)).toEqual(published);
+        expect(yield* Fiber.join(opencode)).toEqual({ kind: 'completed', lastOutcome: 'success', publication: null });
       }),
     );
 
@@ -1505,12 +1555,15 @@ describe('source control plane', () => {
 
         // The blocked run puts the next source behind the pending publication.
         // Each release presents another queued source when publication is taken.
+        const manualRuns: Fiber.Fiber<unknown, unknown>[] = [];
         for (let runIndex = 1; runIndex <= 3; runIndex++) {
           const run = runs[runIndex]!;
           yield* Deferred.await(run.started);
           expect(yield* Ref.get(publication.calls)).toBe(0);
-          expect(yield* control.runNow(runs[runIndex + 1]!.sourceId)).toBe(true);
+          const next = runs[runIndex + 1]!.sourceId;
+          manualRuns.push(yield* forkCommand(control.runSource(next)));
           const waiting = yield* control.getSnapshot;
+          expect(sourceView(waiting, next).lifecycle).toBe('queued');
           expect(waiting.publication.queued).toBe(true);
           expect(waiting.queueDepth).toBe(2);
           yield* Deferred.succeed(run.release, undefined);
@@ -1522,6 +1575,13 @@ describe('source control plane', () => {
         expect((yield* control.getSnapshot).publication.pendingDemand).toBe(false);
         yield* Deferred.succeed(runs[4]!.release, undefined);
         yield* waitFor(control, (view) => view.runningCount === 0);
+        for (const manualRun of manualRuns) {
+          expect(yield* Fiber.join(manualRun)).toEqual({
+            kind: 'completed',
+            lastOutcome: 'success',
+            publication: null,
+          });
+        }
       }),
     );
 
@@ -1622,13 +1682,15 @@ describe('source control plane', () => {
         // A writer command is not held behind the settle window.
         yield* writerGate.withEffect(Ref.update(events, (current) => [...current, 'writer-command']));
 
-        expect(yield* control.requestPublication).toBe(true);
+        const request = yield* forkCommand(control.publish);
+        expect((yield* control.getSnapshot).publication.requestedGeneration).toBe(2);
         const published = yield* waitFor(
           control,
           (view) => view.publication.revision === 'revision-1' && !view.publication.pendingDemand,
         );
         expect(published.publication).toMatchObject({ acknowledgedRequestGeneration: 2, requestedGeneration: 2 });
         expect(yield* Ref.get(events)).toEqual(['claude', 'codex', 'writer-command', 'publish:1']);
+        expect(yield* Fiber.join(request)).toEqual({ changed: true, revision: 'revision-1' });
       }),
     );
 
@@ -1661,8 +1723,10 @@ describe('source control plane', () => {
           sources: new Map(),
         });
         yield* Deferred.await(firstStarted);
-        expect(yield* control.requestPublication).toBe(true);
-        expect(yield* control.requestPublication).toBe(true);
+        const first = yield* forkCommand(control.publish);
+        expect((yield* control.getSnapshot).publication.requestedGeneration).toBe(2);
+        const second = yield* forkCommand(control.publish);
+        expect((yield* control.getSnapshot).publication.requestedGeneration).toBe(3);
         yield* Deferred.succeed(releaseFirst, undefined);
         const settled = yield* waitFor(
           control,
@@ -1673,6 +1737,9 @@ describe('source control plane', () => {
         expect(yield* Ref.get(calls)).toBe(2);
         expect(settled.publication.requestedGeneration).toBe(3);
         expect(settled.publication.pendingDemand).toBe(false);
+        // Both arrived after the first attempt started: the successor captured them.
+        expect(yield* Fiber.join(first)).toEqual({ changed: true, revision: 'revision-2' });
+        expect(yield* Fiber.join(second)).toEqual({ changed: true, revision: 'revision-2' });
       }),
     );
 
@@ -1710,11 +1777,12 @@ describe('source control plane', () => {
         expect(yield* Ref.get(port.calls)).toBe(7);
         expect((yield* control.getSnapshot).publication.pendingDemand).toBe(true);
 
-        yield* control.requestPublication;
+        const request = yield* forkCommand(control.publish);
         yield* waitForCount(port.calls, 8);
         yield* waitFor(control, (view) => !(view.publication.running || view.publication.queued));
         yield* yieldToHost(20);
         expect(yield* Ref.get(port.calls)).toBe(8);
+        expect(yield* Fiber.join(request).pipe(Effect.flip)).toMatchObject({ reason: 'attempt-failed' });
       }),
     );
 
@@ -1783,7 +1851,7 @@ describe('source control plane', () => {
         const port = yield* makeFailingPublication({ held: [1, 8] });
         const control = yield* createSourceControl({ policyStore: store, publication: port.port, sources: new Map() });
         yield* port.started(1);
-        yield* control.requestPublication;
+        const joinedFirst = yield* forkCommand(control.publish);
         yield* port.release(1);
         yield* waitForCount(port.calls, 2);
 
@@ -1796,12 +1864,16 @@ describe('source control plane', () => {
         yield* yieldToHost(20);
         expect(capture.pendingSleeps()).toEqual([]);
 
-        yield* control.requestPublication;
+        const eighth = yield* forkCommand(control.publish);
         yield* port.started(8);
-        yield* control.requestPublication;
+        const joinedEighth = yield* forkCommand(control.publish);
         yield* port.release(8);
         yield* waitForCount(port.calls, 9);
         expect(capture.pendingSleeps()).toEqual([]);
+        // Each request fails with the attempt that captured it: calls 2, 8 and 9.
+        for (const request of [joinedFirst, eighth, joinedEighth]) {
+          expect(yield* Fiber.join(request).pipe(Effect.flip)).toMatchObject({ reason: 'attempt-failed' });
+        }
       }),
     );
 
@@ -1816,11 +1888,12 @@ describe('source control plane', () => {
         const port = yield* makeFailingPublication({ succeedFrom: 2 });
         const control = yield* createSourceControl({ policyStore: store, publication: port.port, sources: new Map() });
         yield* waitForSleeps(capture.pendingSleeps, 1000, 1);
-        yield* control.requestPublication;
+        const request = yield* forkCommand(control.publish);
         yield* waitFor(
           control,
           (view) => view.publication.lastOutcome === 'success' && !view.publication.pendingDemand,
         );
+        expect(yield* Fiber.join(request)).toEqual({ changed: true, revision: 'revision-2' });
         yield* TestClock.adjust(Duration.seconds(2));
         yield* yieldToHost(20);
         expect(yield* Ref.get(port.calls)).toBe(2);
@@ -2182,5 +2255,344 @@ describe('source control plane', () => {
       outcome: 'timed-out',
       services: [{ name: 'source.execute', outcome: 'interrupted' }],
     });
+  });
+});
+
+describe('terminal source-control commands', () => {
+  test('resolves a publish issued after a failed attempt with the next successful revision', async () => {
+    const capture = withCaptureSink();
+    const program = Effect.scoped(
+      Effect.gen(function* () {
+        const { store } = yield* makePolicyStore();
+        const port = yield* makeFailingPublication({ succeedFrom: 2 });
+        const control = yield* createSourceControl({ policyStore: store, publication: port.port, sources: new Map() });
+        // The startup attempt failed and its retry waits: the snapshot still says `failed`.
+        yield* waitForSleeps(capture.pendingSleeps, 1000, 1);
+        expect((yield* control.getSnapshot).publication).toMatchObject({ lastOutcome: 'failed', pendingDemand: true });
+
+        expect(yield* control.publish).toEqual({ changed: true, revision: 'revision-2' });
+        expect(yield* Ref.get(port.calls)).toBe(2);
+      }),
+    );
+
+    await Effect.runPromise(program.pipe(Effect.provide(capture.layer)));
+  });
+
+  test('resolves publishes captured by one attempt with its revision and a later one with the successor', async () => {
+    const program = Effect.scoped(
+      Effect.gen(function* () {
+        const { store } = yield* makePolicyStore();
+        const port = yield* makeFailingPublication({ held: [1], succeedFrom: 1 });
+        const control = yield* createSourceControl({
+          initialPublicationOrder: 'externally-published',
+          policyStore: store,
+          publication: port.port,
+          sources: new Map(),
+        });
+        const first = yield* forkCommand(control.publish);
+        const second = yield* forkCommand(control.publish);
+        yield* port.started(1);
+        const afterStart = yield* forkCommand(control.publish);
+        yield* port.release(1);
+
+        expect(yield* Fiber.join(first)).toEqual({ changed: true, revision: 'revision-1' });
+        expect(yield* Fiber.join(second)).toEqual({ changed: true, revision: 'revision-1' });
+        expect(yield* Fiber.join(afterStart)).toEqual({ changed: true, revision: 'revision-2' });
+        expect(yield* Ref.get(port.calls)).toBe(2);
+      }),
+    );
+
+    await Effect.runPromise(program.pipe(Effect.provide(testEnvLayer)));
+  });
+
+  test('fails the requests a failed attempt captured and serves one that arrived after it started', async () => {
+    const program = Effect.scoped(
+      Effect.gen(function* () {
+        const { store } = yield* makePolicyStore();
+        const port = yield* makeFailingPublication({ held: [1], succeedFrom: 2 });
+        const control = yield* createSourceControl({
+          initialPublicationOrder: 'externally-published',
+          policyStore: store,
+          publication: port.port,
+          sources: new Map(),
+        });
+        const captured = yield* forkCommand(control.publish);
+        yield* port.started(1);
+        const later = yield* forkCommand(control.publish);
+        yield* port.release(1);
+
+        const failure = yield* Fiber.join(captured).pipe(Effect.flip);
+        expect(failure).toBeInstanceOf(SourcePublicationError);
+        expect(failure).toMatchObject({ reason: 'attempt-failed' });
+        expect(yield* Fiber.join(later)).toEqual({ changed: true, revision: 'revision-2' });
+      }),
+    );
+
+    await Effect.runPromise(program.pipe(Effect.provide(testEnvLayer)));
+  });
+
+  test('joins a running source once and resolves both commands with the same outcome', async () => {
+    const program = Effect.scoped(
+      Effect.gen(function* () {
+        const events = yield* Ref.make<string[]>([]);
+        const { store } = yield* makePolicyStore();
+        const publication = yield* makePublication(events);
+        const started = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        const runs = yield* Ref.make(0);
+        const control = yield* createSourceControl({
+          initialDetection: 'deferred',
+          initialPublicationOrder: 'externally-published',
+          policyStore: store,
+          publication: publication.port,
+          sources: new Map([
+            [
+              'claude.sessions',
+              fakeSource('claude.sessions', () =>
+                Ref.update(runs, (count) => count + 1).pipe(
+                  Effect.andThen(Deferred.succeed(started, undefined)),
+                  Effect.andThen(Deferred.await(release)),
+                  Effect.as(successResult()),
+                ),
+              ),
+            ],
+          ]),
+        });
+        const admitting = yield* forkCommand(control.detectSource('claude.sessions'));
+        yield* Deferred.await(started);
+        const joining = yield* forkCommand(control.runSource('claude.sessions'));
+        yield* Deferred.succeed(release, undefined);
+
+        const admitted = yield* Fiber.join(admitting);
+        expect(admitted).toEqual({ kind: 'completed', lastOutcome: 'success', publication: null });
+        expect(yield* Fiber.join(joining)).toBe(admitted!);
+        expect(yield* Ref.get(runs)).toBe(1);
+      }),
+    );
+
+    await Effect.runPromise(program.pipe(Effect.provide(testEnvLayer)));
+  });
+
+  test('resolves a changed source run only after the publication that covers it, RTK first', async () => {
+    const program = Effect.scoped(
+      Effect.gen(function* () {
+        const events = yield* Ref.make<string[]>([]);
+        const { store } = yield* makePolicyStore();
+        const publication = yield* makePublication(events);
+        const control = yield* createSourceControl({
+          policyStore: store,
+          publication: publication.port,
+          sources: new Map<CollectionSourceId, ScheduledSource>([
+            [
+              'claude.sessions',
+              fakeSource('claude.sessions', () =>
+                Ref.update(events, (current) => [...current, 'run:claude']).pipe(Effect.as(successResult(true))),
+              ),
+            ],
+            [
+              'rtk.savings',
+              fakeSource('rtk.savings', () =>
+                Ref.update(events, (current) => [...current, 'run:rtk']).pipe(Effect.as(successResult())),
+              ),
+            ],
+          ]),
+        });
+        yield* waitFor(
+          control,
+          (view) => view.publication.revision === 'revision-1' && !view.publication.pendingDemand,
+        );
+        yield* Ref.set(events, []);
+
+        const outcome = yield* control.runSource('claude.sessions');
+        const eventsAtResolution = yield* Ref.get(events);
+
+        expect(eventsAtResolution).toEqual(['run:claude', 'run:rtk', 'publish:2']);
+        expect(outcome).toEqual({
+          kind: 'completed',
+          lastOutcome: 'success',
+          publication: { changed: true, revision: 'revision-2' },
+        });
+      }),
+    );
+
+    await Effect.runPromise(program.pipe(Effect.provide(testEnvLayer)));
+  });
+
+  test('waits for the publication an unchanged RTK run released, and for none when it released nothing', async () => {
+    const program = Effect.scoped(
+      Effect.gen(function* () {
+        const events = yield* Ref.make<string[]>([]);
+        const { store } = yield* makePolicyStore();
+        const publication = yield* makePublication(events);
+        const rtkStarted = yield* Deferred.make<void>();
+        const releaseRtk = yield* Deferred.make<void>();
+        const rtkRuns = yield* Ref.make(0);
+        const control = yield* createSourceControl({
+          policyStore: store,
+          publication: publication.port,
+          sources: new Map<CollectionSourceId, ScheduledSource>([
+            ['claude.sessions', fakeSource('claude.sessions', () => Effect.succeed(successResult(true)))],
+            [
+              'rtk.savings',
+              fakeSource('rtk.savings', () =>
+                Effect.gen(function* () {
+                  if ((yield* Ref.updateAndGet(rtkRuns, (count) => count + 1)) === 1) {
+                    yield* Deferred.succeed(rtkStarted, undefined);
+                    yield* Deferred.await(releaseRtk);
+                  }
+                  return successResult();
+                }),
+              ),
+            ],
+          ]),
+        });
+        // Claude's changed data needs RTK; the startup RTK run that releases it is joined.
+        yield* Deferred.await(rtkStarted);
+        expect((yield* control.getSnapshot).publication).toMatchObject({ dirtyGeneration: 1, publishedGeneration: 0 });
+        const releasing = yield* forkCommand(control.runSource('rtk.savings'));
+        yield* Deferred.succeed(releaseRtk, undefined);
+        expect(yield* Fiber.join(releasing)).toEqual({
+          kind: 'completed',
+          lastOutcome: 'success',
+          publication: { changed: true, revision: 'revision-1' },
+        });
+
+        expect(yield* control.runSource('rtk.savings')).toEqual({
+          kind: 'completed',
+          lastOutcome: 'success',
+          publication: null,
+        });
+        expect(yield* Ref.get(publication.calls)).toBe(1);
+      }),
+    );
+
+    await Effect.runPromise(program.pipe(Effect.provide(testEnvLayer)));
+  });
+
+  test('cancels queued runs and fails captured requests once the writer gate closes', async () => {
+    const program = Effect.scoped(
+      Effect.gen(function* () {
+        const events = yield* Ref.make<string[]>([]);
+        const { store } = yield* makePolicyStore();
+        const publication = yield* makePublication(events);
+        const started = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        const writerGate = createUsageEngineWriterGate();
+        const control = yield* createSourceControl({
+          initialDetection: 'deferred',
+          initialPublicationOrder: 'externally-published',
+          policyStore: store,
+          publication: publication.port,
+          sources: new Map([
+            [
+              'claude.sessions',
+              fakeSource('claude.sessions', () =>
+                Deferred.succeed(started, undefined).pipe(
+                  Effect.andThen(Deferred.await(release)),
+                  Effect.as(successResult()),
+                ),
+              ),
+            ],
+            ['codex.sessions', fakeSource('codex.sessions', () => Effect.succeed(successResult(true)))],
+          ]),
+          writerGate,
+        });
+        const running = yield* forkCommand(control.detectSource('claude.sessions'));
+        yield* Deferred.await(started);
+        const queued = yield* forkCommand(control.detectSource('codex.sessions'));
+        const request = yield* forkCommand(control.publish);
+        writerGate.close();
+        yield* Deferred.succeed(release, undefined);
+
+        expect(yield* Fiber.join(running)).toEqual({ kind: 'completed', lastOutcome: 'success', publication: null });
+        expect(yield* Fiber.join(queued)).toEqual({ kind: 'cancelled' });
+        expect(yield* Fiber.join(request).pipe(Effect.flip)).toMatchObject({ reason: 'writer-closed' });
+        expect(yield* Ref.get(publication.calls)).toBe(0);
+      }),
+    );
+
+    await Effect.runPromise(program.pipe(Effect.provide(testEnvLayer)));
+  });
+
+  test('resolves a command that joined an autonomous job as cancelled when autonomous collection stops', async () => {
+    const program = Effect.scoped(
+      Effect.gen(function* () {
+        const events = yield* Ref.make<string[]>([]);
+        const { store } = yield* makePolicyStore();
+        const publication = yield* makePublication(events);
+        const started = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        const codexRuns = yield* Ref.make(0);
+        const control = yield* createSourceControl({
+          initialPublicationOrder: 'externally-published',
+          policyStore: store,
+          publication: publication.port,
+          sources: new Map([
+            [
+              'claude.sessions',
+              fakeSource('claude.sessions', () =>
+                Deferred.succeed(started, undefined).pipe(
+                  Effect.andThen(Deferred.await(release)),
+                  Effect.as(successResult()),
+                ),
+              ),
+            ],
+            [
+              'codex.sessions',
+              fakeSource('codex.sessions', () =>
+                Ref.update(codexRuns, (count) => count + 1).pipe(Effect.as(successResult())),
+              ),
+            ],
+          ]),
+        });
+        // Startup detection queued Codex behind the blocked Claude run.
+        yield* Deferred.await(started);
+        expect(sourceView(yield* control.getSnapshot, 'codex.sessions').lifecycle).toBe('queued');
+        const joined = yield* forkCommand(control.runSource('codex.sessions'));
+        yield* control.stopAutonomousCollection;
+        yield* Deferred.succeed(release, undefined);
+
+        expect(yield* Fiber.join(joined)).toEqual({ kind: 'cancelled' });
+        expect(yield* Ref.get(codexRuns)).toBe(0);
+      }),
+    );
+
+    await Effect.runPromise(program.pipe(Effect.provide(testEnvLayer)));
+  });
+
+  test('interrupts a waiting run command when the source-control scope closes', async () => {
+    const program = Effect.gen(function* () {
+      const events = yield* Ref.make<string[]>([]);
+      const { store } = yield* makePolicyStore();
+      const publication = yield* makePublication(events);
+      const started = yield* Deferred.make<void>();
+      const scope = yield* Scope.make();
+      const control = yield* Scope.provide(scope)(
+        createSourceControl({
+          initialDetection: 'deferred',
+          initialPublicationOrder: 'externally-published',
+          policyStore: store,
+          publication: publication.port,
+          sources: new Map([
+            [
+              'claude.sessions',
+              fakeSource('claude.sessions', () =>
+                Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never)),
+              ),
+            ],
+          ]),
+        }),
+      );
+      // The waiting command is not a child of the scope: only the registry can end its wait.
+      const waiting = yield* forkCommand(control.detectSource('claude.sessions'));
+      yield* Deferred.await(started);
+
+      yield* Scope.close(scope, Exit.void);
+      const exit = yield* Fiber.await(waiting);
+
+      expect(Exit.hasInterrupts(exit)).toBe(true);
+    });
+
+    await Effect.runPromise(program.pipe(Effect.provide(testEnvLayer)));
   });
 });

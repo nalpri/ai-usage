@@ -25,6 +25,7 @@ import {
   Clock,
   Context,
   Data,
+  Deferred,
   Duration,
   Effect,
   Exit,
@@ -39,6 +40,21 @@ import {
 } from 'effect';
 import { ENGINE_ERROR_POLICY, projectEngineFailureCause } from './runtime-errors';
 import type { ScheduledSource } from './source-adapters';
+import {
+  awaitRun,
+  awaitRuns,
+  CANCELLED_RUN,
+  COMMAND_ADMISSION,
+  createSourceControlRequests,
+  modifyAndSettle,
+  type PublicationOutcome,
+  type PublicationWaiter,
+  type SourceAdmission,
+  type SourceControlRequests,
+  type SourcePublicationError,
+  type SourceRunOutcome,
+  type SourceRunWaiter,
+} from './source-control-requests';
 import {
   admitPublicationJob,
   admitSourceJob,
@@ -67,6 +83,8 @@ import {
   updateSourceProgressTransition,
 } from './source-control-state';
 import type { UsageEngineWriterGate } from './writer-gate';
+
+export { type PublicationOutcome, SourcePublicationError, type SourceRunOutcome } from './source-control-requests';
 
 const AUTONOMOUS_SOURCE_TRIGGERS = new Set<SourceJobTrigger>(['cadence', 'detection']);
 
@@ -136,18 +154,30 @@ export class SourceControlStartupError extends Data.TaggedError('SourceControlSt
   readonly reason: 'policy-unreadable';
 }> {}
 
+type SourceRunOutcomes = ReadonlyMap<CollectionSourceId, SourceRunOutcome>;
+type SourceCommandFailure = SourceControlCommandError | SourcePublicationError;
+
+/** Commands resolve with the terminal outcome of what they admitted or joined; snapshots are for display. */
 export interface SourceControlService {
   readonly changes: Stream.Stream<SourceControlView>;
-  readonly detectAll: Effect.Effect<void>;
-  readonly detectSource: (sourceId: CollectionSourceId) => Effect.Effect<boolean>;
+  /** Detects every source; resolves after each run it admitted or joined, as `runAllEnabled`. */
+  readonly detectAll: Effect.Effect<SourceRunOutcomes, SourcePublicationError>;
+  /** Detects one source and admits or joins its run; `null`: no run to wait for. */
+  readonly detectSource: (
+    sourceId: CollectionSourceId,
+  ) => Effect.Effect<SourceRunOutcome | null, SourcePublicationError>;
   readonly getSnapshot: Effect.Effect<SourceControlView>;
-  readonly requestPublication: Effect.Effect<boolean>;
-  readonly runAllEnabled: Effect.Effect<number>;
-  readonly runNow: (sourceId: CollectionSourceId) => Effect.Effect<boolean, SourceControlCommandError>;
+  /** Records one request; resolves when an attempt that captured it succeeded, fails when one failed. */
+  readonly publish: Effect.Effect<PublicationOutcome, SourcePublicationError>;
+  /** Admits or joins every enabled detected source (and joins any active job); resolves after each, as `runSource`. */
+  readonly runAllEnabled: Effect.Effect<SourceRunOutcomes, SourcePublicationError>;
+  /** Admits or joins one run; resolves after it and, when it changed served inputs, the publication covering them. */
+  readonly runSource: (sourceId: CollectionSourceId) => Effect.Effect<SourceRunOutcome, SourceCommandFailure>;
+  /** Saves the policy; resolves after its publication request and, when enabling, the run it admitted or joined. */
   readonly setEnabled: (
     sourceId: CollectionSourceId,
     enabled: boolean,
-  ) => Effect.Effect<void, SourceControlCommandError>;
+  ) => Effect.Effect<SourceRunOutcome | null, SourceCommandFailure>;
   readonly stopAutonomousCollection: Effect.Effect<void>;
 }
 
@@ -186,21 +216,14 @@ interface SourceControlRuntime {
   readonly publicationRetry: FiberHandle.FiberHandle;
   readonly publicationSettle: FiberHandle.FiberHandle;
   readonly queue: Queue.Queue<ControlPlaneJob>;
+  readonly requests: SourceControlRequests;
   readonly sourceIds: readonly CollectionSourceId[];
   readonly sourceTimeout: Duration.Duration;
   readonly stateRef: SubscriptionRef.SubscriptionRef<InternalControlState>;
   readonly timers: FiberMap.FiberMap<CollectionSourceId>;
 }
 
-interface SourceControlScheduler {
-  readonly detectAll: Effect.Effect<void>;
-  readonly detectSource: (sourceId: CollectionSourceId) => Effect.Effect<boolean>;
-  readonly enqueueSource: (sourceId: CollectionSourceId, trigger: SourceJobTrigger) => Effect.Effect<boolean>;
-  readonly ensurePublicationQueued: (reason: PublicationJob['reason']) => Effect.Effect<boolean>;
-  readonly requestPublication: Effect.Effect<boolean>;
-  readonly scheduleCadence: (sourceId: CollectionSourceId) => Effect.Effect<void>;
-  readonly scheduleCadenceAt: (sourceId: CollectionSourceId, dueAt: number) => Effect.Effect<void>;
-}
+type SourceControlScheduler = ReturnType<typeof createSourceControlScheduler>;
 
 const validateSourceControlOptions = (options: SourceControlOptions): Effect.Effect<ValidatedSourceControlOptions> =>
   Effect.gen(function* () {
@@ -240,6 +263,9 @@ const createSourceControlRuntime = (
     );
     const queue = yield* Queue.bounded<ControlPlaneJob>(sourceControlBounds.maxQueueDepth);
     yield* Effect.addFinalizer(() => Queue.shutdown(queue));
+    // Runs after the workers stop (they are forked later, so closed first): no caller hangs.
+    const requests = createSourceControlRequests();
+    yield* Effect.addFinalizer(() => requests.interruptAll);
     const timers = yield* FiberMap.make<CollectionSourceId>();
     const publicationSettle = yield* FiberHandle.make();
     const publicationRetry = yield* FiberHandle.make();
@@ -250,6 +276,7 @@ const createSourceControlRuntime = (
       publicationRetry,
       publicationSettle,
       queue,
+      requests,
       sourceIds,
       sourceTimeout,
       stateRef,
@@ -269,21 +296,38 @@ const modifyControlState = <Decision>(
     });
   });
 
-const createSourceControlScheduler = (runtime: SourceControlRuntime): SourceControlScheduler => {
-  const enqueueSource = (sourceId: CollectionSourceId, trigger: SourceJobTrigger): Effect.Effect<boolean> =>
+/** Settles the waiter of a source no job owns any more (cancelled, or a refused stale requeue). */
+const dropIdleRun = (runtime: SourceControlRuntime, next: InternalControlState, sourceId: CollectionSourceId) =>
+  next.sources[sourceId].queued || next.sources[sourceId].running ? Effect.void : runtime.requests.cancelRun(sourceId);
+
+const createSourceControlScheduler = (runtime: SourceControlRuntime) => {
+  /** Admits a job or joins the queued or running one; returns its waiter when attached. */
+  const admitOrJoin = (
+    sourceId: CollectionSourceId,
+    trigger: SourceJobTrigger,
+    admission: SourceAdmission,
+  ): Effect.Effect<SourceRunWaiter | undefined> =>
     Effect.gen(function* () {
-      if (AUTONOMOUS_SOURCE_TRIGGERS.has(trigger) && !runtime.autonomousCollection.open) {
-        return false;
-      }
-      const queued = yield* modifyControlState(runtime, (state, queuedAt) =>
-        admitSourceJob(state, sourceId, runtime.options.sources.has(sourceId), queuedAt, trigger),
+      const admitted = yield* modifyAndSettle(
+        runtime.stateRef,
+        (state, queuedAt) =>
+          admission.admit && !(AUTONOMOUS_SOURCE_TRIGGERS.has(trigger) && !runtime.autonomousCollection.open)
+            ? admitSourceJob(state, sourceId, runtime.options.sources.has(sourceId), queuedAt, trigger)
+            : { decision: undefined, state },
+        (job, next) => {
+          const owned = next.sources[sourceId].queued || next.sources[sourceId].running;
+          const waiter = owned && admission.attach ? runtime.requests.attachRun(sourceId) : undefined;
+          return [{ job, waiter }, dropIdleRun(runtime, next, sourceId)] as const;
+        },
       );
-      if (!queued) {
-        return false;
+      if (admitted.job) {
+        yield* Queue.offer(runtime.queue, admitted.job);
       }
-      yield* Queue.offer(runtime.queue, queued);
-      return true;
+      return admitted.waiter;
     });
+
+  const enqueueSource = (sourceId: CollectionSourceId, trigger: SourceJobTrigger): Effect.Effect<void> =>
+    Effect.asVoid(admitOrJoin(sourceId, trigger, { admit: true, attach: false }));
 
   const ensurePublicationQueued = (reason: PublicationJob['reason']): Effect.Effect<boolean> =>
     Effect.gen(function* () {
@@ -295,12 +339,15 @@ const createSourceControlScheduler = (runtime: SourceControlRuntime): SourceCont
       return true;
     });
 
-  const requestPublication: Effect.Effect<boolean> = Effect.gen(function* () {
-    const decision = yield* modifyControlState(runtime, requestPublicationTransition);
-    if (decision.shouldQueue) {
+  const requestPublication: Effect.Effect<PublicationWaiter> = Effect.gen(function* () {
+    const requested = yield* modifyAndSettle(runtime.stateRef, requestPublicationTransition, (decision) => [
+      { shouldQueue: decision.shouldQueue, waiter: runtime.requests.requestWaiter(decision.requestGeneration) },
+      Effect.void,
+    ]);
+    if (requested.shouldQueue) {
       yield* ensurePublicationQueued('request');
     }
-    return true;
+    return requested.waiter;
   });
 
   const scheduleCadenceAt = (sourceId: CollectionSourceId, dueAt: number): Effect.Effect<void> =>
@@ -342,11 +389,12 @@ const createSourceControlScheduler = (runtime: SourceControlRuntime): SourceCont
   const runDetection = (
     sourceId: CollectionSourceId,
     trigger: Extract<SourceJobTrigger, 'detection' | 'manual'>,
-  ): Effect.Effect<boolean> =>
+    attach: boolean,
+  ): Effect.Effect<SourceRunWaiter | undefined> =>
     Effect.gen(function* () {
       const source = runtime.options.sources.get(sourceId);
       if (!source) {
-        return false;
+        return;
       }
       const result = yield* source.detect;
       const decision = yield* modifyControlState(runtime, (state, modifiedAt) =>
@@ -355,24 +403,26 @@ const createSourceControlScheduler = (runtime: SourceControlRuntime): SourceCont
       if (decision.cancelTimer) {
         yield* FiberMap.remove(runtime.timers, sourceId);
       }
-      if (decision.shouldQueue) {
-        return yield* enqueueSource(sourceId, trigger);
+      if (!(decision.shouldQueue || attach)) {
+        return;
       }
-      return false;
+      return yield* admitOrJoin(sourceId, trigger, { admit: decision.shouldQueue, attach });
     });
 
   const explicitDetectionTrigger = (): Extract<SourceJobTrigger, 'detection' | 'manual'> =>
     runtime.autonomousCollection.open ? 'detection' : 'manual';
 
   return {
-    detectAll: Effect.suspend(() => {
-      const trigger = explicitDetectionTrigger();
-      return Effect.forEach(runtime.sourceIds, (sourceId) => runDetection(sourceId, trigger), {
-        concurrency: 1,
-        discard: true,
-      });
-    }),
-    detectSource: (sourceId) => runDetection(sourceId, explicitDetectionTrigger()),
+    admitOrJoin,
+    detectAll: (attach: boolean): Effect.Effect<ReadonlyMap<CollectionSourceId, SourceRunWaiter>> =>
+      Effect.suspend(() => {
+        const trigger = explicitDetectionTrigger();
+        return Effect.forEach(runtime.sourceIds, (sourceId) =>
+          runDetection(sourceId, trigger, attach).pipe(Effect.map((waiter) => [sourceId, waiter] as const)),
+        );
+      }).pipe(Effect.map((entries) => new Map(entries.flatMap(([id, run]) => (run ? [[id, run] as const] : []))))),
+    detectSource: (sourceId: CollectionSourceId, attach: boolean) =>
+      runDetection(sourceId, explicitDetectionTrigger(), attach),
     enqueueSource,
     ensurePublicationQueued,
     requestPublication,
@@ -483,8 +533,14 @@ const runSourceJobBody = (
     if (completion._tag === 'timed-out') {
       controller.abort();
     }
-    const completed: SourceFinishDecision = yield* modifyControlState(runtime, (state, finishedAt) =>
-      finishSourceJobTransition(state, job, decision.startedAt, decision.rtkTargetGeneration, completion, finishedAt),
+    const completed: SourceFinishDecision = yield* modifyAndSettle(
+      runtime.stateRef,
+      (state, finishedAt) =>
+        finishSourceJobTransition(state, job, decision.startedAt, decision.rtkTargetGeneration, completion, finishedAt),
+      (finish, next) => [
+        finish,
+        runtime.requests.finishRun(job.sourceId, next.sources[job.sourceId].lastOutcome, finish),
+      ],
     );
     yield* annotateWideEvent({
       ...sourceRunAnnotations(completion, completed.changed, completed.servedProjectionChanged),
@@ -521,6 +577,13 @@ const runSourceJobBody = (
     return completion;
   });
 
+const cancelQueuedSourceJob = (runtime: SourceControlRuntime, job: SourceJob): Effect.Effect<void> =>
+  modifyAndSettle(
+    runtime.stateRef,
+    (state, modifiedAt) => cancelQueuedSourceJobTransition(state, job, modifiedAt),
+    (_, next) => [undefined, dropIdleRun(runtime, next, job.sourceId)],
+  );
+
 const processSourceJob = (
   runtime: SourceControlRuntime,
   scheduler: SourceControlScheduler,
@@ -528,13 +591,14 @@ const processSourceJob = (
 ): Effect.Effect<void, never, WideEventResourceService | WideEventSink> =>
   Effect.gen(function* () {
     if (AUTONOMOUS_SOURCE_TRIGGERS.has(job.trigger) && !runtime.autonomousCollection.open) {
-      yield* modifyControlState(runtime, (state, modifiedAt) =>
-        cancelQueuedSourceJobTransition(state, job, modifiedAt),
-      );
+      yield* cancelQueuedSourceJob(runtime, job);
       return;
     }
-    const decision = yield* modifyControlState(runtime, (state, startedAt) =>
-      startSourceJobTransition(state, job, startedAt),
+    // A stale skip that requeues keeps the waiter for the requeued job; any other skip drops it.
+    const decision = yield* modifyAndSettle(
+      runtime.stateRef,
+      (state, startedAt) => startSourceJobTransition(state, job, startedAt),
+      (start) => [start, start.run || start.staleRequeue ? Effect.void : runtime.requests.cancelRun(job.sourceId)],
     );
     if (!decision.run) {
       if (decision.staleRequeue) {
@@ -582,6 +646,27 @@ const classifyPublicationOutcome = (exit: Exit.Exit<FinishedPublicationAttempt, 
     : { outcome: 'success' };
 };
 
+/** Finishes a started attempt and settles exactly the waiters it captured. */
+const finishPublicationAttempt = (
+  runtime: SourceControlRuntime,
+  decision: { readonly dataTarget: number; readonly requestTarget: number; readonly startedAt: number },
+  result: ReportPublicationResult | SourcePublicationError['reason'],
+): Effect.Effect<PublicationFinishDecision> =>
+  modifyAndSettle(
+    runtime.stateRef,
+    (state, finishedAt) =>
+      finishPublicationJobTransition(
+        state,
+        decision.startedAt,
+        decision.requestTarget,
+        decision.dataTarget,
+        typeof result === 'string' ? undefined : result,
+        finishedAt,
+        PUBLICATION_RETRY_POLICY,
+      ),
+    (followUp) => [followUp, runtime.requests.settlePublication(decision.requestTarget, decision.dataTarget, result)],
+  );
+
 const runPublicationJobBody = (
   runtime: SourceControlRuntime,
   decision: {
@@ -613,17 +698,7 @@ const runPublicationJobBody = (
         ...publicationSizeAnnotations(result),
       });
     }
-    const finish = yield* modifyControlState(runtime, (state, finishedAt) =>
-      finishPublicationJobTransition(
-        state,
-        decision.startedAt,
-        decision.requestTarget,
-        decision.dataTarget,
-        result,
-        finishedAt,
-        PUBLICATION_RETRY_POLICY,
-      ),
-    );
+    const finish = yield* finishPublicationAttempt(runtime, decision, result ?? 'attempt-failed');
     return { attempt, finish };
   });
 
@@ -719,24 +794,14 @@ const startSourceControlWorkers = (
   Effect.gen(function* () {
     const cancelJobAfterWriterGateClosed = (job: ControlPlaneJob): Effect.Effect<void> =>
       job._tag === 'source'
-        ? modifyControlState(runtime, (state, modifiedAt) => cancelQueuedSourceJobTransition(state, job, modifiedAt))
+        ? cancelQueuedSourceJob(runtime, job)
         : Effect.gen(function* () {
             const decision = yield* modifyControlState(runtime, startPublicationJobTransition);
             if (!decision.ready) {
               return;
             }
-            yield* modifyControlState(runtime, (state, finishedAt) =>
-              finishPublicationJobTransition(
-                state,
-                decision.startedAt,
-                decision.requestTarget,
-                decision.dataTarget,
-                undefined,
-                finishedAt,
-                PUBLICATION_RETRY_POLICY,
-              ),
-            );
-            // The gate is closed: nothing is retried, so the decision is ignored.
+            // The gate is closed: nothing is retried, so the follow-up decision is ignored.
+            yield* finishPublicationAttempt(runtime, decision, 'writer-closed');
           });
     const processJobWithoutGate = (
       job: ControlPlaneJob,
@@ -763,9 +828,9 @@ const startSourceControlWorkers = (
 const createSourceControlCommands = (
   runtime: SourceControlRuntime,
   scheduler: SourceControlScheduler,
-): Pick<SourceControlService, 'runAllEnabled' | 'runNow' | 'setEnabled'> => {
+): Pick<SourceControlService, 'runAllEnabled' | 'runSource' | 'setEnabled'> => {
   const policyMutationSemaphore = Semaphore.makeUnsafe(1);
-  const runNow = (sourceId: CollectionSourceId): Effect.Effect<boolean, SourceControlCommandError> =>
+  const runSource = (sourceId: CollectionSourceId): Effect.Effect<SourceRunOutcome, SourceCommandFailure> =>
     Effect.gen(function* () {
       if (!runtime.options.sources.has(sourceId)) {
         return yield* Effect.fail(
@@ -791,32 +856,31 @@ const createSourceControlCommands = (
           }),
         );
       }
-      if (current.queued || current.running) {
-        return false;
+      if (!(current.queued || current.running)) {
+        yield* FiberMap.remove(runtime.timers, sourceId);
       }
-      yield* FiberMap.remove(runtime.timers, sourceId);
-      return yield* scheduler.enqueueSource(sourceId, 'manual');
+      return yield* awaitRun(yield* scheduler.admitOrJoin(sourceId, 'manual', COMMAND_ADMISSION), CANCELLED_RUN);
     });
 
-  const runAllEnabled: Effect.Effect<number> = Effect.gen(function* () {
-    let queuedCount = 0;
+  const runAllEnabled = Effect.gen(function* () {
+    const waiters = new Map<CollectionSourceId, SourceRunWaiter>();
     for (const sourceId of runtime.sourceIds) {
       const state = (yield* SubscriptionRef.get(runtime.stateRef)).sources[sourceId];
-      if (!(state.enabled && state.availability === 'detected' && !state.queued && !state.running)) {
-        continue;
+      if (!(state.queued || state.running)) {
+        if (!(state.enabled && state.availability === 'detected')) {
+          continue;
+        }
+        yield* FiberMap.remove(runtime.timers, sourceId);
       }
-      yield* FiberMap.remove(runtime.timers, sourceId);
-      if (yield* scheduler.enqueueSource(sourceId, 'manual')) {
-        queuedCount++;
+      const waiter = yield* scheduler.admitOrJoin(sourceId, 'manual', COMMAND_ADMISSION);
+      if (waiter) {
+        waiters.set(sourceId, waiter);
       }
     }
-    return queuedCount;
+    return yield* awaitRuns(waiters);
   });
 
-  const setEnabledOptimistically = (
-    sourceId: CollectionSourceId,
-    enabled: boolean,
-  ): Effect.Effect<void, SourceControlCommandError> =>
+  const setEnabledOptimistically = (sourceId: CollectionSourceId, enabled: boolean) =>
     Effect.gen(function* () {
       if (!runtime.options.sources.has(sourceId)) {
         return yield* Effect.fail(
@@ -861,17 +925,24 @@ const createSourceControlCommands = (
               }),
           ),
         );
-        if (decision.shouldQueue) {
-          yield* scheduler.enqueueSource(sourceId, 'manual');
-        }
-        yield* scheduler.requestPublication;
+        // Enabling waits for the run it admits or joins; disabling waits for its publication only.
+        const run = enabled
+          ? yield* scheduler.admitOrJoin(sourceId, 'manual', { admit: decision.shouldQueue, attach: true })
+          : undefined;
+        return { request: yield* scheduler.requestPublication, run };
       }).pipe(Effect.catch((error) => rollback.pipe(Effect.andThen(Effect.fail(error)))));
-      yield* runtime.options.writerGate ? runtime.options.writerGate.withEffect(commit) : commit;
+      return yield* runtime.options.writerGate ? runtime.options.writerGate.withEffect(commit) : commit;
     });
-  const setEnabled = (sourceId: CollectionSourceId, enabled: boolean): Effect.Effect<void, SourceControlCommandError> =>
-    policyMutationSemaphore.withPermits(1)(Effect.uninterruptible(setEnabledOptimistically(sourceId, enabled)));
+  const setEnabled = (sourceId: CollectionSourceId, enabled: boolean) =>
+    Effect.gen(function* () {
+      const policy = setEnabledOptimistically(sourceId, enabled);
+      const { request, run } = yield* policyMutationSemaphore.withPermits(1)(Effect.uninterruptible(policy));
+      const outcome = yield* awaitRun(run, null);
+      yield* Deferred.await(request);
+      return outcome;
+    });
 
-  return { runAllEnabled, runNow, setEnabled };
+  return { runAllEnabled, runSource, setEnabled };
 };
 
 export const createSourceControl = (
@@ -896,7 +967,7 @@ export const createSourceControl = (
       yield* scheduler.requestPublication;
     }
     if (options.initialDetection !== 'deferred') {
-      yield* scheduler.detectAll;
+      yield* scheduler.detectAll(false);
     }
     if (
       options.initialPublicationOrder !== 'before-collection' &&
@@ -907,10 +978,11 @@ export const createSourceControl = (
     yield* startSourceControlWorkers(runtime, scheduler, validatedOptions.workerCount);
     return {
       changes: Stream.map(SubscriptionRef.changes(runtime.stateRef), sourceControlView),
-      detectAll: scheduler.detectAll,
-      detectSource: scheduler.detectSource,
+      detectAll: scheduler.detectAll(true).pipe(Effect.flatMap(awaitRuns)),
+      detectSource: (sourceId) =>
+        scheduler.detectSource(sourceId, true).pipe(Effect.flatMap((run) => awaitRun(run, null))),
       getSnapshot: SubscriptionRef.get(runtime.stateRef).pipe(Effect.map(sourceControlView)),
-      requestPublication: scheduler.requestPublication,
+      publish: scheduler.requestPublication.pipe(Effect.flatMap(Deferred.await)),
       stopAutonomousCollection,
       ...commands,
     };

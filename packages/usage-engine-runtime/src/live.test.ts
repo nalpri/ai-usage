@@ -92,13 +92,13 @@ const sourceControlFixture = (
   let snapshotIndex = 0;
   return {
     changes,
-    detectAll: Effect.void,
-    detectSource: () => Effect.succeed(false),
+    detectAll: Effect.succeed(new Map()),
+    detectSource: () => Effect.succeed(null),
     getSnapshot: Effect.sync(() => snapshots[Math.min(snapshotIndex++, snapshots.length - 1)]!),
-    requestPublication: Effect.succeed(false),
-    runAllEnabled: Effect.succeed(0),
-    runNow: () => Effect.succeed(false),
-    setEnabled: () => Effect.void,
+    publish: Effect.succeed({ changed: false }),
+    runAllEnabled: Effect.succeed(new Map()),
+    runSource: () => Effect.succeed({ kind: 'cancelled' }),
+    setEnabled: () => Effect.succeed(null),
     stopAutonomousCollection: Effect.void,
   };
 };
@@ -698,6 +698,63 @@ describe('live usage engine publication', () => {
     expect(publicationsBeforeEvent).toBe(0);
     expect(publicationCalls).toBe(1);
     await port.dispose();
+  });
+
+  test('resolves a publish issued after a failed publication with the next successful attempt', async () => {
+    let publicationCalls = 0;
+    const port = createTerminalSourceControlPort({
+      instanceId: '13131313-1313-4313-8313-131313131313',
+      policyStore: { load: Effect.succeed({}), setEnabled: () => Effect.void },
+      publication: {
+        publish: Effect.suspend(() => {
+          publicationCalls++;
+          return publicationCalls === 1
+            ? Effect.fail(new Error('fixture publication failure'))
+            : Effect.succeed({ changed: true, revision: `revision-${publicationCalls}` });
+        }),
+      },
+      sources: new Map(),
+      wideEventSinkLayer: makeTestWideEventSinkLayer(noopWideEventSink),
+    });
+
+    await port.start();
+    await expect(port.publish()).rejects.toThrow('The usage engine publication failed.');
+    // The failed outcome is still the latest one when this request is recorded; it must not fail it.
+    const published = await port.publish();
+
+    expect(published.publication).toMatchObject({ lastOutcome: 'success', revision: 'revision-2' });
+    expect(publicationCalls).toBe(2);
+    await port.dispose();
+  });
+
+  test('rejects a waiting source command as an abort on its signal and on disposal', async () => {
+    const started = Deferred.makeUnsafe<void>();
+    const source: ScheduledSource = {
+      cadence: Duration.hours(1),
+      detect: Effect.succeed({ availability: 'detected', reason: { code: 'none' } }),
+      id: 'claude.sessions',
+      run: () => Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never)),
+    };
+    const port = createTerminalSourceControlPort({
+      initialDetection: 'deferred',
+      instanceId: '14141414-1414-4414-8414-141414141414',
+      policyStore: { load: Effect.succeed({}), setEnabled: () => Effect.void },
+      publication: { publish: Effect.succeed({ changed: false, revision: 'revision-1' }) },
+      sources: new Map<CollectionSourceId, ScheduledSource>([['claude.sessions', source]]),
+      wideEventSinkLayer: makeTestWideEventSinkLayer(noopWideEventSink),
+    });
+    const controller = new AbortController();
+
+    await port.start();
+    const aborted = port.runSource('claude.sessions', controller.signal).catch((error: unknown) => error);
+    await Effect.runPromise(Deferred.await(started));
+    controller.abort();
+    expect(await aborted).toMatchObject({ name: 'AbortError' });
+
+    // The run is still active: this command joins it and only disposal ends its wait.
+    const disposed = port.runSource('claude.sessions').catch((error: unknown) => error);
+    await port.dispose();
+    expect(await disposed).toMatchObject({ name: 'AbortError' });
   });
 
   test('does not finish disposal while an admitted publication promise is still in flight', async () => {

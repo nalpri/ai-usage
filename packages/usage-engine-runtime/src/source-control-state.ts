@@ -138,6 +138,13 @@ export interface SourceFinishDecision {
   readonly needsRtk: boolean;
   readonly needsRtkRerun: boolean;
   readonly publicationDataGeneration?: number;
+  /**
+   * The data generation a publication must cover to serve what this run released: defined
+   * whenever `needsPublicationWake`. It equals `publicationDataGeneration` when the run changed
+   * the served projection, and the dirty generation at finish when it only released an RTK
+   * dependency (the producer data that release lets through).
+   */
+  readonly publicationWaitGeneration?: number;
   readonly servedProjectionChanged: boolean;
 }
 
@@ -491,8 +498,9 @@ export const publicationSettleDecision = (
 export const requestPublicationTransition = (
   state: InternalControlState,
   requestedAt: number,
-): StateTransition<{ readonly shouldQueue: boolean }> => {
+): StateTransition<{ readonly requestGeneration: number; readonly shouldQueue: boolean }> => {
   const shouldQueue = !(state.publication.queued || state.publication.running);
+  const requestGeneration = state.publication.requestedGeneration + 1;
   return transition(
     state,
     {
@@ -502,10 +510,10 @@ export const requestPublicationTransition = (
         // A request that joins an already queued or running job rides it; the
         // marker keeps that job from settling behind other sources.
         explicitRequestPending: state.publication.explicitRequestPending || !shouldQueue,
-        requestedGeneration: state.publication.requestedGeneration + 1,
+        requestedGeneration: requestGeneration,
       },
     },
-    { shouldQueue },
+    { requestGeneration, shouldQueue },
     requestedAt,
   );
 };
@@ -703,6 +711,7 @@ export const finishSourceJobTransition = (
       : { inputCount: sanitizeCount(result.inputCount), outputCount: sanitizeCount(result.outputCount) }),
     ...(successfulAvailable ? { lastSuccessAt: toIso(finishedAt) } : {}),
   };
+  const needsPublicationWake = servedProjectionChanged || releasedRtkDependency;
   const nextState = withSourceState(
     {
       ...state,
@@ -724,11 +733,13 @@ export const finishSourceJobTransition = (
       changed,
       detected: availability === 'detected',
       enabled: source.enabled,
-      needsPublicationWake: servedProjectionChanged || releasedRtkDependency,
+      needsPublicationWake,
       needsRtk,
       needsRtkRerun: job.sourceId === 'rtk.savings' && rtkRequiredGeneration > rtkCompletedGeneration,
       servedProjectionChanged,
       ...(servedProjectionChanged ? { publicationDataGeneration: dirtyGeneration } : {}),
+      // Unchanged by an RTK-only release, `dirtyGeneration` is then the producer data it lets through.
+      ...(needsPublicationWake ? { publicationWaitGeneration: dirtyGeneration } : {}),
     },
     finishedAt,
   );
