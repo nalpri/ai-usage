@@ -12,7 +12,7 @@
   ],
   "scripts": {
     "build": "turbo run build",
-    "check": "ultracite check",
+    "check": "bun tools/check-workspace-root.ts && ultracite check",
     "check:effect": "bun --bun x --no-install effect-tsgo tsc@7.0.2 --project tsconfig.effect.json --noEmit",
     "cli": "bun apps/cli/src/main.ts",
     "demo": "bun --no-env-file tools/run-web-demo.ts",
@@ -28,7 +28,7 @@
     "preview": "bun run --cwd apps/web preview",
     "start": "bun --no-env-file tools/start-production.ts",
     "start:web-only": "bun --no-env-file apps/web/start.mjs",
-    "test": "bun run test:packages && bun run test:tools",
+    "test": "bun tools/check-workspace-root.ts && bun run test:packages && bun run test:tools",
     "test:e2e": "bun run --cwd apps/web test:e2e",
     "test:e2e-demo": "bun run --cwd apps/web test:e2e-demo",
     "test:e2e-production": "bun run --cwd apps/web test:e2e-production",
@@ -39,9 +39,9 @@
     "test:web-client-manifest": "bun tools/check-web-client-manifest.ts apps/web/.svelte-kit/build/private/client-modules.json",
     "test:web-dev-build-isolation": "bun tools/check-web-dev-build-isolation.ts",
     "test:web-production": "bun tools/check-web-production-start.ts",
-    "typecheck": "turbo run check && bun tools/check-typescript-coverage.ts && bun x --no-install --package @typescript/native tsc -p tsconfig.tools.json --noEmit",
+    "typecheck": "bun tools/check-workspace-root.ts && turbo run check && bun tools/check-typescript-coverage.ts && bun x --no-install --package @typescript/native tsc -p tsconfig.tools.json --noEmit && bun run check:effect",
     "update": "bun update --interactive --recursive",
-    "verify": "bun run check && bun run lint && bun run typecheck && bun run test && bun run build"
+    "verify": "bun run check && bun run lint && bun run typecheck && bun run test && bun run build && bun run test:web-client-manifest && bun run test:web-bundle"
   },
   "dependencies": {},
   "devDependencies": {

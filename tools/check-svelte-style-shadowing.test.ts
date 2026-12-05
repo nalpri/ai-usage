@@ -75,3 +75,24 @@ test('ignores the Svelte copies in a Stryker mutation sandbox', async () => {
     await rm(root, { force: true, recursive: true });
   }
 });
+
+test('ignores the Svelte files of a worktree nested under .claude', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'ai-usage-style-shadowing-'));
+  try {
+    const shadowingSource =
+      '<script lang="ts" module>\n  const row = css({ display: \'flex\' });\n</script>\n\n{#each items as row}{row}{/each}\n';
+    const nested = path.join(root, '.claude/worktrees/w/apps/web/src');
+    await mkdir(nested, { recursive: true });
+    await writeFile(path.join(nested, 'Shadowing.svelte'), shadowingSource);
+
+    expect(await collectStyleShadowing(root, root)).toEqual([]);
+
+    await writeFile(path.join(root, 'Shadowing.svelte'), shadowingSource);
+
+    expect(await collectStyleShadowing(root, root)).toEqual([
+      { binding: 'row', file: 'Shadowing.svelte', kind: 'each' },
+    ]);
+  } finally {
+    await rm(root, { force: true, recursive: true });
+  }
+});

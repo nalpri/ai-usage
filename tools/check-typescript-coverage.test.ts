@@ -135,9 +135,11 @@ describe('TypeScript project coverage guard', () => {
     };
 
     expect(packageJson.scripts.typecheck.split(' && ')).toEqual([
+      'bun tools/check-workspace-root.ts',
       'turbo run check',
       'bun tools/check-typescript-coverage.ts',
       `${explicitTypeScript7} -p tsconfig.tools.json --noEmit`,
+      'bun run check:effect',
     ]);
   });
 

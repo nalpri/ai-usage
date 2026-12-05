@@ -101,7 +101,11 @@ describe('staged-only pre-commit formatting', () => {
 
     await writeFile(path.join(fixture, 'staged.ts'), 'export const staged={value:1};\n');
     await writeFile(path.join(fixture, 'partial.ts'), 'export const partial={value:1};\n');
-    await run(fixture, ['git', 'add', 'staged.ts', 'partial.ts']);
+    await writeFile(
+      path.join(fixture, 'component.svelte'),
+      '<script lang="ts">\nconst value={a:1};\n</script>\n\n<p>{value.a}</p>\n',
+    );
+    await run(fixture, ['git', 'add', 'staged.ts', 'partial.ts', 'component.svelte']);
     const suffix = '// preserved-unstaged-suffix\n';
     await appendFile(path.join(fixture, 'partial.ts'), suffix);
     await writeFile(path.join(fixture, 'unstaged.ts'), 'export const unstaged={leave:1};\n');
@@ -130,6 +134,7 @@ describe('staged-only pre-commit formatting', () => {
     const stagedBlob = await run(fixture, ['git', 'show', ':staged.ts']);
     const partialBlob = await run(fixture, ['git', 'show', ':partial.ts']);
     expect(stagedBlob).toBe('export const staged = { value: 1 };\n');
+    expect(await run(fixture, ['git', 'show', ':component.svelte'])).toContain('const value = { a: 1 };');
     expect(await readFile(path.join(fixture, 'partial.ts'), 'utf8')).toBe(`${partialBlob}${suffix}`);
     expect(await readFile(path.join(fixture, 'unstaged.ts'))).toEqual(unstagedBytes);
     expect(await readFile(path.join(fixture, 'untracked.ts'))).toEqual(untrackedBytes);
