@@ -158,6 +158,11 @@ export const toIso = (milliseconds: number): string => new Date(milliseconds).to
 export const lifecycleForIdleSource = (state: InternalSourceState): SourceLifecycle =>
   state.enabled && state.availability === 'detected' ? 'scheduled' : 'dormant';
 
+/**
+ * A queued job stays queued whatever detection reports: it still owes its waiter an outcome, and
+ * `startSourceJobTransition` skips it if the source is not eligible by then. The lifecycle only
+ * shows `queued` while that job would run, the way a disabled queued source already shows `dormant`.
+ */
 export const lifecycleAfterDetection = (
   source: InternalSourceState,
   availability: SourceAvailability,
@@ -165,10 +170,10 @@ export const lifecycleAfterDetection = (
   if (source.running) {
     return source.enabled ? 'running' : 'pausing';
   }
-  if (source.queued) {
-    return source.lifecycle;
+  if (!(source.enabled && availability === 'detected')) {
+    return 'dormant';
   }
-  return source.enabled && availability === 'detected' ? 'scheduled' : 'dormant';
+  return source.queued ? 'queued' : 'scheduled';
 };
 
 export const outcomeAfterRun = (

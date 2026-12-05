@@ -312,11 +312,8 @@ const applyStep = (runtime: WalkRuntime, step: StepName, random: Random): boolea
 };
 
 /**
- * A known defect, left out of the view invariant rather than fixed here (plan 142 F: seed 2 step 55
- * is the first of 52 failing seeds; 53 before the retry timer): `applyDetectionTransition` keeps a queued source's `queued` lifecycle when detection now
- * reports it missing, and `parseSourceControlSnapshot` rejects a queued source that is not detected,
- * so the whole snapshot fails to parse until the queued job is skipped. Remove this exclusion with
- * the fix.
+ * A queued job whose source detection then reports missing: the state plan 142 F found the view
+ * rejected (seed 2 step 55, 52 of 200 seeds). The walk must keep reaching it.
  */
 const hasQueuedUndetectedSource = (state: InternalControlState): boolean =>
   Object.values(state.sources).some((source) => source.queued && source.availability !== 'detected');
@@ -331,9 +328,7 @@ const brokenInvariants = (
   try {
     parseSourceControlSnapshot(sourceControlView(after));
   } catch (error) {
-    if (!hasQueuedUndetectedSource(after)) {
-      broken.push(`the view no longer parses: ${error instanceof Error ? error.message : String(error)}`);
-    }
+    broken.push(`the view no longer parses: ${error instanceof Error ? error.message : String(error)}`);
   }
   const previous = before.publication;
   const next = after.publication;
@@ -397,8 +392,9 @@ describe('source control state seeded walk', () => {
     expect(failures).toEqual([]);
   });
 
-  test('reaches every transition, so the walk exercises more than the always-valid steps', () => {
+  test('reaches every transition and a queued source detection lost, so the walk exercises more than the always-valid steps', () => {
     const reached = new Set<StepName>();
+    let queuedUndetectedStates = 0;
     for (let seed = 1; seed <= 20; seed += 1) {
       const random = mulberry32(seed);
       const runtime = newRuntime(seed);
@@ -408,9 +404,11 @@ describe('source control state seeded walk', () => {
         const step = pick(random, availableSteps(runtime));
         reached.add(step);
         applyStep(runtime, step, random);
+        queuedUndetectedStates += hasQueuedUndetectedSource(runtime.state) ? 1 : 0;
       }
     }
 
+    expect(queuedUndetectedStates).toBeGreaterThan(0);
     expect([...reached].sort()).toEqual([
       'applyDetection',
       'cancelQueuedSourceJob',
