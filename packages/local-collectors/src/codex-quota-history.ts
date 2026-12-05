@@ -40,6 +40,8 @@ interface RolloutCursor {
   /**
    * Archives only: the decoded bytes of the read that finished the archive. An archive is read whole,
    * so a cursor carrying it with an unchanged size and mtime means done; `offset` holds the same count.
+   * An archive cursor without it was cut short by the observation bound: `offset` is the decoded start
+   * of the first snapshot the batch left out, and the next read of the unchanged archive resumes there.
    */
   decodedBytes?: number;
   mtimeMs: number;
@@ -165,6 +167,8 @@ type RolloutFileOutcome = 'continue' | 'stop';
 interface QuotaEvent {
   key: string;
   observation: ProviderQuotaObservation;
+  /** The byte offset of the event's line, decoded for an archive; a resumed read starts there. */
+  offset: number;
 }
 
 const lineBudgetFailure = (filePath: string): LocalHistoryError =>
@@ -191,11 +195,22 @@ const rolloutLineObservation = (
   }
 };
 
-const addQuotaEvents = (state: QuotaBatchState, events: readonly QuotaEvent[]): void => {
-  for (const { key, observation } of events) {
+/**
+ * Add the events the store's observation bound still allows. Returns the offset of the first event left
+ * out, where the file's next read starts, or `null` when every event fit.
+ */
+const addQuotaEvents = (state: QuotaBatchState, events: readonly QuotaEvent[]): number | null => {
+  const room = MAX_BATCH_OBSERVATIONS - state.observations.length;
+  for (const { key, observation } of events.slice(0, room)) {
     state.sourceEvents.push({ key, observationIndex: state.observations.length });
     state.observations.push(observation);
   }
+  const firstLeftOut = events[room];
+  if (firstLeftOut === undefined) {
+    return null;
+  }
+  state.hasMore = true;
+  return firstLeftOut.offset;
 };
 
 /** From `offset`, the complete lines the byte budget allows, or at least one bounded record. */
@@ -244,14 +259,17 @@ const plainLineEvents = (
   for (const line of completed.split('\n')) {
     const observation = line ? rolloutLineObservation(line, from, request) : null;
     if (observation) {
-      events.push({ key: `${filePath}:${offset + relativeOffset}`, observation });
+      events.push({ key: `${filePath}:${offset + relativeOffset}`, observation, offset: offset + relativeOffset });
     }
     relativeOffset += Buffer.byteLength(line) + 1;
   }
   return events;
 };
 
-/** A plain rollout, read from its byte cursor in budgeted ranges; an incomplete tail waits for its append. */
+/**
+ * A plain rollout, read from its byte cursor in budgeted ranges; an incomplete tail waits for its append.
+ * A read the observation bound cuts short resumes at the first snapshot it left out and ends the batch.
+ */
 const collectPlainRolloutQuota = (input: RolloutFileInput): Effect.Effect<RolloutFileOutcome, LocalHistoryError> =>
   Effect.gen(function* () {
     const { cursor, filePath, metadata, state } = input;
@@ -265,7 +283,11 @@ const collectPlainRolloutQuota = (input: RolloutFileInput): Effect.Effect<Rollou
       return 'continue' as const;
     }
     const { completed, range } = yield* readCompleteRolloutText(input.storage, filePath, offset, metadata.size, state);
-    addQuotaEvents(state, plainLineEvents(completed, filePath, offset, input.from, input.request));
+    const leftOutAt = addQuotaEvents(state, plainLineEvents(completed, filePath, offset, input.from, input.request));
+    if (leftOutAt !== null) {
+      state.checkpoints.push({ key: filePath, value: { ...metadata, offset: leftOutAt } satisfies RolloutCursor });
+      return 'stop' as const;
+    }
     const nextOffset = offset + Buffer.byteLength(completed);
     const awaitingAppend =
       nextOffset < metadata.size &&
@@ -305,7 +327,7 @@ const readArchiveQuotaEvents = (
     const read = yield* storage.readLines(filePath, (line) => {
       const observation = line ? rolloutLineObservation(line, from, request) : null;
       if (observation) {
-        events.push({ key: `${plainPath}:${position}`, observation });
+        events.push({ key: `${plainPath}:${position}`, observation, offset: position });
       }
       position += Buffer.byteLength(line) + 1;
     });
@@ -328,24 +350,28 @@ const readArchiveQuotaEvents = (
   });
 
 /**
- * An archive is a finished rollout, read whole and once: there is no partial archive cursor. Its
- * decoded bytes are charged to the budget after the read, and a batch that already holds a file
- * ends before an archive whose snapshots would take it past the store's observation bound.
+ * An archive is a finished rollout, decoded whole by every read; its decoded bytes are charged to the
+ * budget after the read. When the store's observation bound leaves snapshots out, the cursor records the
+ * decoded start of the first one and the batch ends; the next batch decodes the archive again and takes
+ * the snapshots from there. An unchanged archive resumes; a rewritten one is read from its start.
  */
 const collectArchiveRolloutQuota = (input: RolloutFileInput): Effect.Effect<RolloutFileOutcome, LocalHistoryError> =>
   Effect.gen(function* () {
     const { cursor, filePath, metadata, state } = input;
-    if (cursor?.decodedBytes !== undefined && cursor.size === metadata.size && cursor.mtimeMs === metadata.mtimeMs) {
+    const unchanged = cursor !== null && cursor.size === metadata.size && cursor.mtimeMs === metadata.mtimeMs;
+    if (unchanged && cursor.decodedBytes !== undefined) {
       return 'continue';
     }
+    const resumeAt = unchanged ? cursor.offset : 0;
     const read = yield* readArchiveQuotaEvents(input.storage, filePath, input.from, input.request);
-    if (state.processedFiles > 0 && state.observations.length + read.events.length > MAX_BATCH_OBSERVATIONS) {
-      state.hasMore = true;
-      return 'stop';
-    }
     state.processedFiles++;
     state.bytesRemaining -= read.bytes;
-    addQuotaEvents(state, read.events);
+    const remaining = read.events.filter(({ offset }) => offset >= resumeAt);
+    const leftOutAt = addQuotaEvents(state, remaining);
+    if (leftOutAt !== null) {
+      state.checkpoints.push({ key: filePath, value: { ...metadata, offset: leftOutAt } satisfies RolloutCursor });
+      return 'stop';
+    }
     state.checkpoints.push({
       key: filePath,
       value: { ...metadata, decodedBytes: read.bytes, offset: read.bytes } satisfies RolloutCursor,
@@ -400,7 +426,11 @@ export const collectCodexRolloutQuotaBatch = <CursorError = never>(
     let cursors = request.cursors ?? {};
 
     for (const [index, filePath] of files.entries()) {
-      if (state.processedFiles >= maximumFiles || state.bytesRemaining <= 0) {
+      if (
+        state.processedFiles >= maximumFiles ||
+        state.bytesRemaining <= 0 ||
+        state.observations.length >= MAX_BATCH_OBSERVATIONS
+      ) {
         state.hasMore = true;
         break;
       }

@@ -154,6 +154,38 @@ describe('provider quota orchestration', () => {
     expect(updated?.cursor).toEqual(expect.objectContaining({ offset: statSync(files[0]!).size }));
   });
 
+  test("backfills past an archive that alone holds more snapshots than the store's batch bound", async () => {
+    const home = mkdtempSync(path.join(tmpdir(), 'quota-large-archive-'));
+    quotaRoots.push(home);
+    const directory = path.join(home, '.codex', 'sessions');
+    mkdirSync(directory, { recursive: true });
+    const line = (minute: number) =>
+      `${JSON.stringify({ timestamp: `2026-07-15T10:${String(minute).padStart(2, '0')}:00.000Z`, payload: { type: 'token_count', rate_limits: { primary: { used_percent: minute, window_minutes: 300, resets_at: '2026-07-15T15:00:00.000Z' } } } })}\n`;
+    writeFileSync(path.join(directory, 'a-rollout.jsonl.zst'), Bun.zstdCompressSync(line(1).repeat(10_001)));
+    writeFileSync(path.join(directory, 'b-rollout.jsonl'), line(5));
+    const dbPath = usageStorePath(home);
+    await Effect.runPromise(initializeUsageStore({ dbPath }));
+    const refresh = () =>
+      Effect.runPromise(
+        refreshLocalProviderQuotas({
+          dbPath,
+          machine: { id: 'machine-1', label: 'Laptop' },
+          options: {
+            liveCadenceMs: 0,
+            liveSource: { collect: () => Effect.succeed(emptyBatch) },
+            now: () => new Date('2026-07-15T10:10:00.000Z'),
+          },
+        }).pipe(Effect.provideService(LocalHistoryStorage, createLocalHistoryStorage(home))),
+      );
+    const first = await refresh();
+    expect(first.warnings).toEqual([]);
+    expect(first.backfill).toBe('advanced');
+    const second = await refresh();
+    expect(second.warnings).toEqual([]);
+    expect(second.backfill).toBe('complete');
+    expect(second.latest[0]?.windows[0]?.usedPercent).toBe(5);
+  });
+
   describe('a stored cursor that no longer decodes', () => {
     const NOW = new Date('2026-07-15T10:10:00.000Z');
     const RESET_WARNING = 'Codex quota cursor could not be read and was reset.';

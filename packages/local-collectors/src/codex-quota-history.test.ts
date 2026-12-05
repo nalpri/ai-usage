@@ -284,19 +284,82 @@ describe('Codex rollout quota backfill', () => {
       });
     });
 
-    test("ends a batch before an archive whose snapshots would pass the store's bound", async () => {
+    const lineBytes = Buffer.byteLength(`${lines[1]}\n`);
+    const plainKey = (archive: string, offset: number) => `${archive.slice(0, -'.zst'.length)}:${offset}`;
+
+    test("fills a batch up to the store's bound and resumes an archive at the first snapshot it left", async () => {
       const { sessions, storage } = sessionsDirectory();
       const plain = path.join(sessions, 'a-rollout.jsonl');
       const archive = path.join(sessions, 'b-rollout.jsonl.zst');
       writeFileSync(plain, `${lines[0]}\n`);
       writeFileSync(archive, Bun.zstdCompressSync(`${lines[1]}\n`.repeat(10_000)));
       const first = await batch(storage);
-      expect(first.observations).toHaveLength(1);
+      expect(first.observations).toHaveLength(10_000);
       expect(first.hasMore).toBe(true);
-      expect(first.checkpoints.map(({ key }) => key)).toEqual([plain]);
+      // The archive gave 9,999 snapshots; its cursor holds the decoded start of the next one and is not done.
+      expect(cursorsOf(first)[archive]).toMatchObject({ offset: 9999 * lineBytes });
+      expect(cursorsOf(first)[archive]).not.toHaveProperty('decodedBytes');
       const second = await batch(storage, cursorsOf(first));
-      expect(second.observations).toHaveLength(10_000);
-      expect(second.checkpoints.map(({ key }) => key)).toEqual([archive]);
+      expect(keysOf(second)).toEqual([plainKey(archive, 9999 * lineBytes)]);
+      expect(second.hasMore).toBe(false);
+      expect(cursorsOf(second)[archive]).toMatchObject({ decodedBytes: 10_000 * lineBytes });
+      const third = await batch(storage, cursorsOf(first, second));
+      expect(third.checkpoints).toEqual([]);
+      const keys = [first, second].flatMap(keysOf);
+      expect(new Set(keys).size).toBe(10_001);
     });
+
+    test("reads an archive that alone holds more snapshots than the store's bound across batches", async () => {
+      const { sessions, storage } = sessionsDirectory();
+      const archive = path.join(sessions, 'a-rollout.jsonl.zst');
+      const later = path.join(sessions, 'b-rollout.jsonl');
+      writeFileSync(archive, Bun.zstdCompressSync(`${lines[1]}\n`.repeat(10_001)));
+      writeFileSync(later, `${lines[2]}\n`);
+      const first = await batch(storage);
+      expect(first.observations).toHaveLength(10_000);
+      expect(first.hasMore).toBe(true);
+      expect(first.checkpoints.map(({ key }) => key)).toEqual([archive]);
+      expect(first.checkpoints[0]?.value).toMatchObject({ offset: 10_000 * lineBytes });
+      expect(first.checkpoints[0]?.value).not.toHaveProperty('decodedBytes');
+      const second = await batch(storage, cursorsOf(first));
+      expect(keysOf(second)).toEqual([plainKey(archive, 10_000 * lineBytes), `${later}:0`]);
+      expect(second.hasMore).toBe(false);
+      expect(cursorsOf(second)[archive]).toMatchObject({ decodedBytes: 10_001 * lineBytes });
+      const third = await batch(storage, cursorsOf(first, second));
+      expect(third.observations).toEqual([]);
+      expect(third.checkpoints).toEqual([]);
+    });
+  });
+
+  test("stops a plain rollout at the store's bound and resumes at the first snapshot it left", async () => {
+    const home = mkdtempSync(path.join(tmpdir(), 'ai-usage-quota-plain-bound-'));
+    const sessions = path.join(home, '.codex', 'sessions');
+    mkdirSync(sessions, { recursive: true });
+    const file = path.join(sessions, 'rollout.jsonl');
+    const line = `${event('2026-07-15T10:10:00.000Z', 30)}\n`;
+    const lineBytes = Buffer.byteLength(line);
+    writeFileSync(file, line.repeat(10_002));
+    const storage = createLocalHistoryStorage(home);
+    const request = { from: new Date('2026-07-01T00:00:00.000Z'), machineId: 'machine-1' };
+    // The byte budget holds every snapshot, so only the observation bound can cut the read short.
+    const options = { maximumBytes: lineBytes * 10_002 };
+    const first = await Effect.runPromise(
+      collectCodexRolloutQuotaBatch(request, options).pipe(Effect.provideService(LocalHistoryStorage, storage)),
+    );
+    expect(first.observations).toHaveLength(10_000);
+    expect(first.hasMore).toBe(true);
+    expect(first.checkpoints).toEqual([{ key: file, value: expect.objectContaining({ offset: 10_000 * lineBytes }) }]);
+    const second = await Effect.runPromise(
+      collectCodexRolloutQuotaBatch(
+        { ...request, cursors: Object.fromEntries(first.checkpoints.map(({ key, value }) => [key, value])) },
+        options,
+      ).pipe(Effect.provideService(LocalHistoryStorage, storage)),
+    );
+    expect(second.sourceEvents.map(({ key }) => key)).toEqual([
+      `${file}:${10_000 * lineBytes}`,
+      `${file}:${10_001 * lineBytes}`,
+    ]);
+    expect(second.hasMore).toBe(false);
+    rmSync(home, { force: true, recursive: true });
   });
 });
