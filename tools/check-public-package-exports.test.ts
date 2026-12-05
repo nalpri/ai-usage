@@ -53,3 +53,10 @@ test('ignores the source copies in a Stryker mutation sandbox', async () => {
 
   expect(runChecker(root)).toEqual({ exitCode: 0, stderr: '' });
 });
+
+test('ignores the files of a worktree nested under .claude', async () => {
+  const root = await createFixture();
+  await writeUndeclaredImport(root, '.claude/worktrees/w/apps/web/src/index.ts');
+
+  expect(runChecker(root)).toEqual({ exitCode: 0, stderr: '' });
+});

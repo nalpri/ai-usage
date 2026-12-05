@@ -3,6 +3,7 @@ import path from 'node:path';
 import { isRecord } from '@ai-usage/report-core/datasets';
 
 const ignoredDirectories = new Set([
+  '.claude',
   '.direnv',
   '.git',
   '.output-build',

@@ -93,6 +93,9 @@ style. What Biome cannot check, and reviews here care about:
 
 - Never stage with `git add -A`; stage explicit paths (parallel agent sessions
   may share this worktree).
+- A new worktree needs `bun install --frozen-lockfile --ignore-scripts` before
+  any gate: without its own `node_modules`, `@ai-usage/*` resolves to another
+  checkout, so `check`, `typecheck` and `test` refuse to run.
 - Do not commit or push unless the operator asks.
 - Generated trees (`styled-system/`, `.svelte-kit/`, `.output-build/`,
   `.turbo/`) are disposable — never hand-edit or commit them
