@@ -646,7 +646,7 @@ const classifyPublicationOutcome = (exit: Exit.Exit<FinishedPublicationAttempt, 
     : { outcome: 'success' };
 };
 
-/** Finishes a started attempt and settles exactly the waiters it captured. */
+/** Finishes a started attempt and settles the waiters it captured, or every one if it failed and nothing follows. */
 const finishPublicationAttempt = (
   runtime: SourceControlRuntime,
   decision: { readonly dataTarget: number; readonly requestTarget: number; readonly startedAt: number },
@@ -664,7 +664,13 @@ const finishPublicationAttempt = (
         finishedAt,
         PUBLICATION_RETRY_POLICY,
       ),
-    (followUp) => [followUp, runtime.requests.settlePublication(decision.requestTarget, decision.dataTarget, result)],
+    (followUp) => {
+      const followed = followUp.requeue !== 'none';
+      return [
+        followUp,
+        runtime.requests.settlePublication(decision.requestTarget, decision.dataTarget, result, followed),
+      ];
+    },
   );
 
 const runPublicationJobBody = (

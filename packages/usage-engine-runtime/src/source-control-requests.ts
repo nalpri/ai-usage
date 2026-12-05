@@ -71,12 +71,15 @@ export interface SourceControlRequests {
   readonly requestWaiter: (requestGeneration: number) => PublicationWaiter;
   /**
    * One attempt ended, published or failed for `reason`: settles exactly the
-   * waiters it captured; later ones wait for its successor.
+   * waiters it captured; later ones wait for its successor. A failed attempt
+   * without one (`followed` false: no retry or request attempt follows it)
+   * fails every pending waiter instead, since no attempt would settle them.
    */
   readonly settlePublication: (
     requestTarget: number,
     dataTarget: number,
     result: PublicationOutcome | SourcePublicationError['reason'],
+    followed: boolean,
   ) => Settlement;
 }
 
@@ -177,9 +180,10 @@ export const createSourceControlRequests = (): SourceControlRequests => {
       requestWaiters.push({ generation: requestGeneration, waiter });
       return waiter;
     },
-    settlePublication: (requestTarget, dataTarget, result) => {
-      const requests = takeCovered(requestWaiters, requestTarget);
-      const data = takeCovered(dataWaiters, dataTarget);
+    settlePublication: (requestTarget, dataTarget, result, followed) => {
+      const failedLast = typeof result === 'string' && !followed;
+      const requests = takeCovered(requestWaiters, failedLast ? Number.POSITIVE_INFINITY : requestTarget);
+      const data = takeCovered(dataWaiters, failedLast ? Number.POSITIVE_INFINITY : dataTarget);
       if (typeof result === 'string') {
         const failure = Exit.fail(new SourcePublicationError({ reason: result }));
         return settle([

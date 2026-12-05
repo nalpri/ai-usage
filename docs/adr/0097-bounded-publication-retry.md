@@ -34,6 +34,14 @@ explicit request. A success resets the count.
   interruptible timer fiber, which scope close interrupts.
 - The backoff state (`consecutiveFailures`, `retryDueAt`) stays internal: it is
   not part of `SourceControlView`.
+- A command never waits past the last attempt. An attempt settles the waiters
+  it captured, and later ones wait for the attempt that follows it; when it
+  fails and nothing follows it (the retries are spent and no request joined
+  it), every pending waiter fails with it (`SourcePublicationError`,
+  `attempt-failed`). That includes a source run that finished during the
+  attempt, whose wake the running attempt refused; this happens only with
+  more than one source-control worker, since the engine runs one. (Added
+  2026-12-05 after review.)
 
 ## Consequences
 
@@ -58,4 +66,6 @@ without new demand.
 `source-control-state.ts` (`publicationRetryDelayMs`,
 `finishPublicationJobTransition`, `admitPublicationJob`), with tests in
 `source-control.test.ts` and `source-control-state.test.ts`. Plan 132,
-packet A.
+packet A. The last-attempt rule: `settlePublication` in
+`source-control-requests.ts`, test "fails a source run whose wake the last
+failed attempt refused" in `source-control.test.ts`.

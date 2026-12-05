@@ -2331,6 +2331,73 @@ describe('terminal source-control commands', () => {
     await Effect.runPromise(program.pipe(Effect.provide(testEnvLayer)));
   });
 
+  test('fails a source run whose wake the last failed attempt refused, since no attempt follows it', async () => {
+    const capture = withCaptureSink();
+    const program = Effect.scoped(
+      Effect.gen(function* () {
+        const { store } = yield* makePolicyStore();
+        const port = yield* makeFailingPublication({ held: [7] });
+        const runs = yield* Ref.make(0);
+        const control = yield* createSourceControl({
+          initialDetection: 'deferred',
+          initialPublicationOrder: 'externally-published',
+          policyStore: store,
+          publication: port.port,
+          sources: new Map([
+            [
+              'claude.sessions',
+              // The cadence outlasts the retries, so only the command runs the source again.
+              fakeSource(
+                'claude.sessions',
+                () =>
+                  Ref.updateAndGet(runs, (count) => count + 1).pipe(
+                    Effect.map((runCount) => successResult(runCount > 1)),
+                  ),
+                Effect.succeed(detected),
+                Duration.hours(1),
+              ),
+            ],
+          ]),
+          // A second worker runs the source while the publication attempt holds the first.
+          workerCount: 2,
+        });
+        expect(yield* control.detectSource('claude.sessions')).toMatchObject({ publication: null });
+        const request = yield* forkCommand(control.publish);
+        yield* waitForCount(port.calls, 1);
+        // Calls 2 to 7 are the six automatic retries; the seventh is the last attempt.
+        for (let next = 2; next <= 7; next++) {
+          yield* fireNextSleep(capture.pendingSleeps);
+          yield* waitForCount(port.calls, next);
+        }
+        yield* port.started(7);
+        const run = yield* forkCommand(control.runSource('claude.sessions'));
+        // The changed run finished during the attempt; its publication wake was refused.
+        yield* waitFor(
+          control,
+          (view) =>
+            view.publication.dirtyGeneration === 1 && sourceView(view, 'claude.sessions').lifecycle === 'scheduled',
+        );
+        yield* yieldToHost(20);
+        yield* port.release(7);
+        yield* waitFor(control, (view) => !(view.publication.running || view.publication.queued));
+        yield* yieldToHost(20);
+
+        // No retry follows: the only timer left is the source's next cadence.
+        expect(capture.pendingSleeps()).toEqual([
+          (yield* Clock.currentTimeMillis) + Duration.toMillis(Duration.hours(1)),
+        ]);
+        expect(yield* Ref.get(port.calls)).toBe(7);
+        expect(run.pollUnsafe()).toBeDefined();
+        const failure = yield* Fiber.join(run).pipe(Effect.flip);
+        expect(failure).toBeInstanceOf(SourcePublicationError);
+        expect(failure).toMatchObject({ reason: 'attempt-failed' });
+        expect(yield* Fiber.join(request).pipe(Effect.flip)).toMatchObject({ reason: 'attempt-failed' });
+      }),
+    );
+
+    await Effect.runPromise(program.pipe(Effect.provide(capture.layer)));
+  });
+
   test('joins a running source once and resolves both commands with the same outcome', async () => {
     const program = Effect.scoped(
       Effect.gen(function* () {
