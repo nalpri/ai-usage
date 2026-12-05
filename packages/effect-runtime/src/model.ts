@@ -7,6 +7,8 @@ export type LogValue = LogScalar | readonly LogValue[] | { readonly [key: string
 export interface SanitizedTaggedError {
   readonly code?: string;
   readonly message?: string;
+  /** A code-owned operation name; never a path, SQL text or free text (see `projectFailureCause`). */
+  readonly operation?: string;
   readonly tag: string;
 }
 

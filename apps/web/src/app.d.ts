@@ -3,7 +3,6 @@ declare global {
   namespace App {
     interface Locals {
       quotaE2eFailure?: boolean;
-      readonly requestId?: string;
       runtimeMode?: import('./lib/foundation/runtime-mode').RuntimeMode;
       shellE2eError?: boolean;
     }

@@ -16,6 +16,7 @@ import {
   type InternalControlState,
   initialSourceControlState,
   type PublicationJob,
+  type PublicationRetryPolicy,
   requestPublicationTransition,
   type SourceExecutionCompletion,
   type SourceJob,
@@ -41,6 +42,8 @@ const STEPS = 200;
 const SOURCE_IDS: readonly CollectionSourceId[] = collectionSourceDefinitions.map(({ id }) => id);
 const AVAILABILITIES: readonly SourceAvailability[] = ['detected', 'detected', 'not-detected', 'misconfigured'];
 const PROGRESS_PHASES: readonly SourceProgressPhase[] = ['discovering', 'reading', 'normalizing', 'importing'];
+// The runtime's policy (source-control.ts): 1, 2, 4, 8, 16 and 32 s, then only on new demand.
+const RETRY_POLICY: PublicationRetryPolicy = { baseMs: 1000, maxAutomaticRetries: 6, maxDelayMs: 60_000 };
 
 type Random = () => number;
 
@@ -69,7 +72,7 @@ const pick = <Item>(random: Random, items: readonly Item[]): Item => {
 const completionOf = (random: Random): SourceExecutionCompletion => {
   const roll = integerBelow(random, 6);
   if (roll === 0) {
-    return { _tag: 'failed', failureKind: 'source-run-error' };
+    return { _tag: 'failed', cause: { tag: 'Error' }, failureKind: 'source-run-error' };
   }
   if (roll === 1) {
     return { _tag: 'timed-out', failureKind: 'source-timeout' };
@@ -99,12 +102,14 @@ interface RunningPublication {
   readonly startedAt: number;
 }
 
-/** What the runtime holds besides the state: the queued jobs and the runs in flight. */
+/** What the runtime holds besides the state: the queued jobs, the runs in flight and the retry timer. */
 interface WalkRuntime {
   now: number;
   publicationJob: PublicationJob | undefined;
   publicationRun: RunningPublication | undefined;
   queuedSourceJobs: SourceJob[];
+  /** When the publication retry timer fires, as the runtime's timer fiber would; undefined without one. */
+  retryTimerDueAt: number | undefined;
   runningSourceJobs: RunningSourceJob[];
   state: InternalControlState;
 }
@@ -244,10 +249,19 @@ const publicationSteps = {
       run.dataTarget,
       succeeded ? { revision: `revision-${runtime.now}` } : undefined,
       runtime.now,
+      RETRY_POLICY,
     );
     runtime.state = finished.state;
-    if (finished.decision) {
-      admitPublication(runtime, 'source-wake');
+    // As followPublicationAttempt does: a success or an immediate requeue ends the retry timer,
+    // `now` queues at once and `after` (re)arms the timer.
+    const follow = finished.decision;
+    if (succeeded || follow.requeue === 'now') {
+      runtime.retryTimerDueAt = undefined;
+    }
+    if (follow.requeue === 'now') {
+      admitPublication(runtime, 'request');
+    } else if (follow.requeue === 'after') {
+      runtime.retryTimerDueAt = runtime.now + follow.delayMs;
     }
     return succeeded;
   },
@@ -272,6 +286,14 @@ const publicationSteps = {
   },
 } as const;
 
+/** Fires the retry timer once the clock reached it: the runtime then re-offers the publication as a retry. */
+const fireDueRetryTimer = (runtime: WalkRuntime): void => {
+  if (runtime.retryTimerDueAt !== undefined && runtime.now >= runtime.retryTimerDueAt) {
+    runtime.retryTimerDueAt = undefined;
+    admitPublication(runtime, 'retry');
+  }
+};
+
 /** Applies one step and reports whether it was a successful publication finish. */
 const applyStep = (runtime: WalkRuntime, step: StepName, random: Random): boolean => {
   switch (step) {
@@ -291,7 +313,7 @@ const applyStep = (runtime: WalkRuntime, step: StepName, random: Random): boolea
 
 /**
  * A known defect, left out of the view invariant rather than fixed here (plan 142 F: seed 2 step 55
- * is the first of 53 failing seeds): `applyDetectionTransition` keeps a queued source's `queued` lifecycle when detection now
+ * is the first of 52 failing seeds; 53 before the retry timer): `applyDetectionTransition` keeps a queued source's `queued` lifecycle when detection now
  * reports it missing, and `parseSourceControlSnapshot` rejects a queued source that is not detected,
  * so the whole snapshot fails to parse until the queued job is skipped. Remove this exclusion with
  * the fix.
@@ -340,6 +362,7 @@ const newRuntime = (seed: number): WalkRuntime => ({
   publicationJob: undefined,
   publicationRun: undefined,
   queuedSourceJobs: [],
+  retryTimerDueAt: undefined,
   runningSourceJobs: [],
   state: initialSourceControlState(`walk-${seed}`, SOURCE_IDS, {}, 1000),
 });
@@ -350,8 +373,9 @@ const walk = (seed: number): string | undefined => {
   const runtime = newRuntime(seed);
   for (let index = 0; index < STEPS; index += 1) {
     runtime.now += integerBelow(random, 1000) + 1;
-    const step = pick(random, availableSteps(runtime));
     const before = runtime.state;
+    fireDueRetryTimer(runtime);
+    const step = pick(random, availableSteps(runtime));
     const successfulPublicationFinish = applyStep(runtime, step, random);
     const broken = brokenInvariants(before, runtime.state, successfulPublicationFinish);
     if (broken.length > 0) {
@@ -380,6 +404,7 @@ describe('source control state seeded walk', () => {
       const runtime = newRuntime(seed);
       for (let index = 0; index < STEPS; index += 1) {
         runtime.now += integerBelow(random, 1000) + 1;
+        fireDueRetryTimer(runtime);
         const step = pick(random, availableSteps(runtime));
         reached.add(step);
         applyStep(runtime, step, random);

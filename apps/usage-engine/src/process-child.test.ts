@@ -175,7 +175,9 @@ describe('usage engine real process lifecycle', () => {
     // writer contention from a refused stored row. Neither line may carry the running PID or the lock
     // path — the whole point of reporting a class rather than the error message.
     expect(contenderResult.stderr.split('\n')[0]).toBe('Usage engine failed to start or complete its command.');
-    expect(contenderResult.stderr.split('\n')[1]).toBe('usage-engine startupFailureKind=writer-lock-contended');
+    expect(contenderResult.stderr.split('\n')[1]).toBe(
+      'usage-engine startupFailureKind=writer-lock-contended startupPhase=writer-lease',
+    );
     expect(contenderResult.stderr).not.toContain(String(primary.child.pid));
     expect(contenderResult.stderr).not.toContain(fixture.lockPath);
     expect(await loadUsageEngineRendezvous(fixture.rendezvousPath)).toEqual(rendezvous);

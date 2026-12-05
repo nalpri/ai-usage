@@ -90,8 +90,9 @@ const renderError = (event: WideEventSnapshot): string | null => {
     return null;
   }
   const code = event.error.code === undefined ? '' : `/${event.error.code}`;
+  const operation = event.error.operation === undefined ? '' : `@${event.error.operation}`;
   const message = event.error.message === undefined ? '' : `: ${renderLogValue(event.error.message)}`;
-  return `error ${event.error.tag}${code}${message}`;
+  return `error ${event.error.tag}${code}${operation}${message}`;
 };
 
 const shouldSuppressRepeatingHop = (event: WideEventSnapshot): boolean => {

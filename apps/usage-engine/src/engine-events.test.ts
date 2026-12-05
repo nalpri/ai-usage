@@ -2,12 +2,12 @@ import { afterEach, expect, test } from 'bun:test';
 import { mkdir, mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { makeAiUsageWideEventResource, type WideEventSnapshot } from '@ai-usage/effect-runtime';
+import { makeAiUsageWideEventResource, WideEventSink, type WideEventSnapshot } from '@ai-usage/effect-runtime';
 import { makeEngineWideEventSinkLayer } from '@ai-usage/effect-runtime/node';
 import { createLocalHistoryStorage } from '@ai-usage/local-machine/local-history';
 import { createLiveUsageEngineRuntime, createTerminalSourceControlPort } from '@ai-usage/usage-engine-runtime/live';
 import { type ScheduledSource, SourceRunError } from '@ai-usage/usage-engine-runtime/source-adapters';
-import { Duration, Effect } from 'effect';
+import { Context, Duration, Effect, Layer } from 'effect';
 
 const roots: string[] = [];
 
@@ -72,13 +72,51 @@ test('writes one private engine event per source run without operational secrets
   expect(sourceEvents).toHaveLength(1);
   expect(sourceEvents[0]).toMatchObject({
     annotations: { failureKind: 'source-run-error', sourceId: 'claude.sessions', trigger: 'manual' },
+    error: { tag: 'Error' },
     outcome: 'failure',
     resource: { surface: 'engine' },
   });
+  expect(sourceEvents[0]?.error).toEqual({ tag: 'Error' });
   expect(events.every((event) => event.resource.surface === 'engine')).toBe(true);
   expect(serialized).not.toContain(privateToken);
   expect(serialized).not.toContain(privatePath);
   expect(serialized).not.toContain(privateRowContent);
+});
+
+test('says once on the console that no log directory resolved, so wide events are not written', async () => {
+  const lines: Array<{ readonly line: string; readonly severity: string }> = [];
+  const layer = makeEngineWideEventSinkLayer({
+    consoleWrite: (line, severity) => {
+      lines.push({ line, severity });
+    },
+    directory: null,
+    resource: {
+      ...makeAiUsageWideEventResource({
+        instanceId: '44444444-4444-4444-8444-444444444444',
+        nodeEnvironment: 'test',
+        surface: 'engine',
+      }),
+      surface: 'engine',
+    },
+    silenceConsole: true,
+  });
+
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const context = yield* Layer.build(layer);
+        const sink = Context.get(context, WideEventSink);
+        yield* sink.diagnostics();
+      }),
+    ),
+  );
+
+  expect(lines).toEqual([
+    {
+      line: '[wide-event:file] directory-unresolved No log directory could be resolved; wide events are not written to files. dropped=0 failed=0',
+      severity: 'warn',
+    },
+  ]);
 });
 
 test('emits engine lifecycle and command boundaries from the production composition', async () => {
@@ -139,10 +177,34 @@ test('emits engine lifecycle and command boundaries from the production composit
     expect.objectContaining(new Set(['engine.command', 'migration', 'publication', 'retention'])),
   );
   expect(events.find((event) => event.boundary === 'engine.command')).toMatchObject({
-    annotations: { command: 'publish' },
+    annotations: { command: 'publish', commandId: 'observed-command' },
     outcome: 'success',
     resource: { surface: 'engine' },
   });
   expect(events.filter((event) => event.boundary === 'retention').length).toBeGreaterThanOrEqual(2);
+  const publicationRetention = events.find(
+    (event) => event.boundary === 'retention' && event.annotations.phase === 'publication',
+  );
+  expect(typeof publicationRetention?.annotations.deletedRevisions).toBe('number');
+  expect(typeof publicationRetention?.annotations.deletedRows).toBe('number');
+  const startupRetention = events.find(
+    (event) => event.boundary === 'retention' && event.annotations.phase === 'startup',
+  );
+  for (const counter of [
+    'quotaObservationsDeleted',
+    'servedBytesDeleted',
+    'servedRevisionsDeleted',
+    'servedRowsDeleted',
+    'skillObservationsDeleted',
+  ]) {
+    expect(typeof startupRetention?.annotations[counter]).toBe('number');
+  }
+  const startupPublication = events.find(
+    (event) => event.boundary === 'publication' && event.annotations.phase === 'startup',
+  );
+  expect(startupPublication).toMatchObject({ annotations: { changed: true, renewed: false }, outcome: 'success' });
+  expect(typeof startupPublication?.annotations.rowCount).toBe('number');
+  expect(typeof startupPublication?.annotations.rowsBytes).toBe('number');
+  expect(typeof startupPublication?.annotations.revision).toBe('string');
   expect(eventLines.join('\n')).not.toContain(root);
 });

@@ -12,6 +12,8 @@ export interface WebReadObservabilityRuntime {
 }
 
 export interface WebReadObservabilityRuntimeRegistry {
+  /** Whether a runtime is installed; callers that may run without one decide here, never on a rejection. */
+  readonly hasRuntime: () => boolean;
   readonly install: (runtime: WebReadObservabilityRuntime) => WebReadObservabilityRuntime;
   readonly remove: (runtime: WebReadObservabilityRuntime) => void;
   readonly runEffect: WebReadObservabilityRuntime['runEffect'];
@@ -21,6 +23,7 @@ export const createWebReadObservabilityRuntimeRegistry = (): WebReadObservabilit
   let activeRuntime: WebReadObservabilityRuntime | undefined;
 
   return {
+    hasRuntime: () => activeRuntime !== undefined,
     install: (runtime) => {
       activeRuntime ??= runtime;
       return activeRuntime;

@@ -1,8 +1,4 @@
-import {
-  type CollectionSourceId,
-  collectionSourceIds,
-  type SourceControlView,
-} from '@ai-usage/report-core/source-control';
+import type { SourceControlView } from '@ai-usage/report-core/source-control';
 
 const MAX_SOURCE_SNAPSHOT_QUEUE = 64;
 
@@ -16,8 +12,6 @@ export interface SourceSnapshotBroker {
   readonly beginDisposal: () => void;
   readonly changes: (signal: AbortSignal) => AsyncIterable<SourceControlView>;
   readonly close: () => void;
-  readonly completionGeneration: (sourceId: CollectionSourceId) => number;
-  readonly completionGenerations: () => ReadonlyMap<CollectionSourceId, number>;
   readonly failStream: () => void;
   readonly latest: () => SourceControlView | undefined;
   readonly publish: (snapshot: SourceControlView) => void;
@@ -30,19 +24,8 @@ const abortedOperation = (): Error => {
   return error;
 };
 
-const sourceEntry = (snapshot: SourceControlView, sourceId: CollectionSourceId) => {
-  const source = snapshot.sources.find(({ id }) => id === sourceId);
-  if (!source) {
-    throw new Error('The source-control snapshot omitted a known source.');
-  }
-  return source;
-};
-
 export const createSourceSnapshotBroker = (): SourceSnapshotBroker => {
   const subscribers = new Set<SourceSnapshotSubscriber>();
-  const sourceCompletionGenerations = new Map<CollectionSourceId, number>(
-    collectionSourceIds.map((sourceId) => [sourceId, 0]),
-  );
   let latestSnapshot: SourceControlView | undefined;
   let disposing = false;
   let streamFailure: Error | undefined;
@@ -64,21 +47,9 @@ export const createSourceSnapshotBroker = (): SourceSnapshotBroker => {
     }
   };
 
-  // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
   const publish = (snapshot: SourceControlView): void => {
     if (latestSnapshot && snapshot.generation <= latestSnapshot.generation) {
       return;
-    }
-    const previous = latestSnapshot;
-    if (previous) {
-      for (const source of snapshot.sources) {
-        const prior = sourceEntry(previous, source.id);
-        const wasRunning = prior.lifecycle === 'running' || prior.lifecycle === 'pausing';
-        const isRunning = source.lifecycle === 'running' || source.lifecycle === 'pausing';
-        if (wasRunning && !isRunning) {
-          sourceCompletionGenerations.set(source.id, (sourceCompletionGenerations.get(source.id) ?? 0) + 1);
-        }
-      }
     }
     latestSnapshot = snapshot;
     for (const subscriber of subscribers) {
@@ -190,8 +161,6 @@ export const createSourceSnapshotBroker = (): SourceSnapshotBroker => {
     },
     changes,
     close,
-    completionGeneration: (sourceId) => sourceCompletionGenerations.get(sourceId) ?? 0,
-    completionGenerations: () => new Map(sourceCompletionGenerations),
     failStream,
     latest: () => latestSnapshot,
     publish,

@@ -54,6 +54,7 @@ import {
   UsageEngineFatalConsistencyError,
   type UsageEngineRuntimeDependencies,
   UsageEngineSoftSourceError,
+  UsageEngineStartupError,
 } from './runtime';
 import { type ScheduledSource, SourceRunError } from './source-adapters';
 import type { SourceControlService } from './source-control';
@@ -64,6 +65,7 @@ import { createUsageEngineWriterGate } from './writer-gate';
 const SETTLE_BOUND_MS = 5000;
 
 const roots: string[] = [];
+const MACHINE_ID_HASH_PATTERN = /^[0-9a-f]{16}$/;
 const machine: UsageMachine = { id: 'engine-machine', label: 'Engine Machine' };
 const now = new Date('2026-07-30T10:00:00.000Z');
 
@@ -93,13 +95,13 @@ const sourceControlFixture = (
   let snapshotIndex = 0;
   return {
     changes,
-    detectAll: Effect.void,
-    detectSource: () => Effect.succeed(false),
+    detectAll: Effect.succeed(new Map()),
+    detectSource: () => Effect.succeed(null),
     getSnapshot: Effect.sync(() => snapshots[Math.min(snapshotIndex++, snapshots.length - 1)]!),
-    requestPublication: Effect.succeed(false),
-    runAllEnabled: Effect.succeed(0),
-    runNow: () => Effect.succeed(false),
-    setEnabled: () => Effect.void,
+    publish: Effect.succeed({ changed: false }),
+    runAllEnabled: Effect.succeed(new Map()),
+    runSource: () => Effect.succeed({ kind: 'cancelled' }),
+    setEnabled: () => Effect.succeed(null),
     stopAutonomousCollection: Effect.void,
   };
 };
@@ -138,9 +140,15 @@ describe('live usage engine publication', () => {
     expect(second.publishedAt).toBe(first.publishedAt);
     expect(second).toEqual({
       changed: false,
+      previousRowCount: 0,
+      previousRowsBytes: first.rowsBytes,
       publishedAt: new Date(current.publishedAt).toISOString(),
+      renewed: false,
       revision: first.revision,
+      rowCount: 0,
+      rowsBytes: first.rowsBytes,
     });
+    expect(first).not.toHaveProperty('previousRowCount');
     expect(current.revision).toBe(first.revision);
     expect(current.rowCount).toBe(0);
   });
@@ -695,6 +703,63 @@ describe('live usage engine publication', () => {
     await port.dispose();
   });
 
+  test('resolves a publish issued after a failed publication with the next successful attempt', async () => {
+    let publicationCalls = 0;
+    const port = createTerminalSourceControlPort({
+      instanceId: '13131313-1313-4313-8313-131313131313',
+      policyStore: { load: Effect.succeed({}), setEnabled: () => Effect.void },
+      publication: {
+        publish: Effect.suspend(() => {
+          publicationCalls++;
+          return publicationCalls === 1
+            ? Effect.fail(new Error('fixture publication failure'))
+            : Effect.succeed({ changed: true, revision: `revision-${publicationCalls}` });
+        }),
+      },
+      sources: new Map(),
+      wideEventSinkLayer: makeTestWideEventSinkLayer(noopWideEventSink),
+    });
+
+    await port.start();
+    await expect(port.publish()).rejects.toThrow('The usage engine publication failed.');
+    // The failed outcome is still the latest one when this request is recorded; it must not fail it.
+    const published = await port.publish();
+
+    expect(published.publication).toMatchObject({ lastOutcome: 'success', revision: 'revision-2' });
+    expect(publicationCalls).toBe(2);
+    await port.dispose();
+  });
+
+  test('rejects a waiting source command as an abort on its signal and on disposal', async () => {
+    const started = Deferred.makeUnsafe<void>();
+    const source: ScheduledSource = {
+      cadence: Duration.hours(1),
+      detect: Effect.succeed({ availability: 'detected', reason: { code: 'none' } }),
+      id: 'claude.sessions',
+      run: () => Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never)),
+    };
+    const port = createTerminalSourceControlPort({
+      initialDetection: 'deferred',
+      instanceId: '14141414-1414-4414-8414-141414141414',
+      policyStore: { load: Effect.succeed({}), setEnabled: () => Effect.void },
+      publication: { publish: Effect.succeed({ changed: false, revision: 'revision-1' }) },
+      sources: new Map<CollectionSourceId, ScheduledSource>([['claude.sessions', source]]),
+      wideEventSinkLayer: makeTestWideEventSinkLayer(noopWideEventSink),
+    });
+    const controller = new AbortController();
+
+    await port.start();
+    const aborted = port.runSource('claude.sessions', controller.signal).catch((error: unknown) => error);
+    await Effect.runPromise(Deferred.await(started));
+    controller.abort();
+    expect(await aborted).toMatchObject({ name: 'AbortError' });
+
+    // The run is still active: this command joins it and only disposal ends its wait.
+    const disposed = port.runSource('claude.sessions').catch((error: unknown) => error);
+    await port.dispose();
+    expect(await disposed).toMatchObject({ name: 'AbortError' });
+  });
+
   test('does not finish disposal while an admitted publication promise is still in flight', async () => {
     const publicationStarted = await Effect.runPromise(Deferred.make<void>());
     const allowPublication = await Effect.runPromise(Deferred.make<void>());
@@ -957,6 +1022,117 @@ describe('live usage engine publication', () => {
     });
     expect(stored.rows).toHaveLength(1);
     expect(stored.rows[0]?.source.machineId).toBe(peerMachine.id);
+  });
+
+  test('traces each confirmed peer merge on its engine.command event without the label, the path or the root', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'plan131-engine-merge-trace-'));
+    roots.push(root);
+    const inboxDirectory = path.join(root, 'state', 'inbox');
+    const temporaryRoot = path.join(root, 'temporary');
+    await Promise.all([
+      mkdir(inboxDirectory, { mode: 0o700, recursive: true }),
+      mkdir(temporaryRoot, { mode: 0o700, recursive: true }),
+    ]);
+    const capture = makeCaptureWideEventSink();
+    const instanceId = '88888888-8888-4888-8888-888888888888';
+    const runtime = createLiveUsageEngineRuntime({
+      sourceOptions: isolatedSourceOptions,
+      acquireWriterLease: async () => ({ release: async () => undefined }),
+      codexLiveAvailable: () => false,
+      configCwd: root,
+      dbPath: path.join(root, 'state', 'usage.sqlite'),
+      initialSourceDetection: 'deferred',
+      inboxDirectory,
+      instanceId,
+      now: () => now,
+      operatorCwd: root,
+      storage: createLocalHistoryStorage(path.join(root, 'home')),
+      temporaryRoot,
+      wideEventSinkLayer: Layer.merge(
+        Layer.succeed(WideEventSink, capture),
+        Layer.succeed(
+          WideEventResourceService,
+          makeAiUsageWideEventResource({ instanceId, nodeEnvironment: 'test', surface: 'engine' }),
+        ),
+      ),
+    });
+    const peerRow = (name: string) =>
+      normalizeUsageRow({
+        calls: 1,
+        cost: actualCost(null),
+        date: now,
+        endDate: now,
+        harness: 'Codex',
+        model: 'gpt-5',
+        name,
+        project: 'ai-usage',
+        provider: 'OpenAI',
+        tokens: { cr: 0, cw: 0, in: 10, out: 5 },
+      });
+    const confirmPeerMerge = async (peer: UsageMachine, rows: readonly ReturnType<typeof peerRow>[], id: string) => {
+      const mergePath = path.join(root, `${id}.json`);
+      await writeFile(
+        mergePath,
+        serializeUsageMergeBundle(createUsageMergeBundle({ generatedAt: now, machine: peer, rows: [...rows] })),
+      );
+      const input = { filePath: mergePath, kind: 'operator-file' } as const;
+      await runtime.executeCommand({ command: 'preview-merge', input }, `${id}-preview`);
+      const preview = await runtime.waitForCommand(`${id}-preview`);
+      if (preview.state !== 'succeeded' || preview.output.kind !== 'merge-preview') {
+        throw new Error(`The merge preview did not succeed: ${JSON.stringify(preview)}`);
+      }
+      await runtime.executeCommand(
+        {
+          command: 'confirm-merge',
+          confirmationToken: preview.output.confirmationToken,
+          documentDigest: preview.output.documentDigest,
+          input,
+        },
+        `${id}-confirm`,
+      );
+      await expect(runtime.waitForCommand(`${id}-confirm`)).resolves.toMatchObject({ state: 'succeeded' });
+      return preview.output.documentDigest;
+    };
+    const uuidPeer = { id: '0b9f3a52-6c1d-4e8f-9a7b-2c3d4e5f6a7b', label: 'Private Peer Laptop' };
+    const pathPeer = { id: '/home/operator/.ssh/id_ed25519', label: 'Private Path Peer' };
+
+    await runtime.start();
+    const uuidDigest = await confirmPeerMerge(uuidPeer, [peerRow('Peer session A'), peerRow('Peer session B')], 'uuid');
+    const pathDigest = await confirmPeerMerge(pathPeer, [peerRow('Path peer session')], 'path');
+    await runtime.dispose();
+
+    const events = capture.events();
+    const confirmations = events.filter(
+      (event) => event.boundary === 'engine.command' && event.annotations.command === 'confirm-merge',
+    );
+    expect(confirmations).toHaveLength(2);
+    expect(confirmations[0]).toMatchObject({
+      annotations: {
+        commandId: 'uuid-confirm',
+        documentDigest: uuidDigest,
+        mergeDeleted: 0,
+        mergeFleetChanged: true,
+        mergeInserted: 2,
+        mergeRows: 2,
+        mergeSuperseded: 0,
+        mergeUnchanged: 0,
+        mergeUpdated: 0,
+        mergeWarnings: 0,
+        originMachineId: uuidPeer.id,
+      },
+      outcome: 'success',
+    });
+    expect(confirmations[1]?.annotations).toMatchObject({
+      commandId: 'path-confirm',
+      documentDigest: pathDigest,
+      mergeInserted: 1,
+      originMachineIdHash: expect.stringMatching(MACHINE_ID_HASH_PATTERN),
+    });
+    expect(confirmations[1]?.annotations).not.toHaveProperty('originMachineId');
+    const serialized = JSON.stringify(events);
+    for (const leaked of [uuidPeer.label, pathPeer.label, pathPeer.id, '.ssh', root]) {
+      expect(serialized).not.toContain(leaked);
+    }
   });
 
   test('removes an active preview handoff when abort wins after preview computation', async () => {
@@ -1651,10 +1827,63 @@ describe('live usage engine publication', () => {
     expect(failedRetentionEvents).toHaveLength(1);
     expect(failedRetentionEvents[0]).toMatchObject({
       annotations: { phase: 'publication' },
+      error: { tag: 'Error' },
       resource: { surface: 'engine' },
     });
+    expect(failedRetentionEvents[0]?.error).toEqual({ tag: 'Error' });
     expect(JSON.stringify(failedRetentionEvents)).not.toContain(privateFailure);
     expect(JSON.stringify(failedRetentionEvents)).not.toContain(root);
+  });
+
+  test('names config validation as the startup phase a malformed config.json fails, without its path', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'plan131-engine-malformed-config-'));
+    roots.push(root);
+    const home = path.join(root, 'home');
+    const inboxDirectory = path.join(root, 'state', 'inbox');
+    const temporaryRoot = path.join(root, 'legacy-temp');
+    const configDirectory = path.join(home, '.config', 'ai-usage');
+    await Promise.all([
+      mkdir(inboxDirectory, { mode: 0o700, recursive: true }),
+      mkdir(temporaryRoot, { mode: 0o700, recursive: true }),
+      mkdir(configDirectory, { mode: 0o700, recursive: true }),
+    ]);
+    await writeFile(path.join(configDirectory, 'config.json'), '{"sourcePolicies": ', { mode: 0o600 });
+    const capture = makeCaptureWideEventSink();
+    const instanceId = '66666666-6666-4666-8666-666666666666';
+    const runtime = createLiveUsageEngineRuntime({
+      sourceOptions: isolatedSourceOptions,
+      acquireWriterLease: async () => ({ release: async () => undefined }),
+      codexLiveAvailable: () => false,
+      configCwd: root,
+      dbPath: path.join(root, 'state', 'usage.sqlite'),
+      inboxDirectory,
+      instanceId,
+      now: () => now,
+      operatorCwd: root,
+      storage: createLocalHistoryStorage(home),
+      temporaryRoot,
+      wideEventSinkLayer: Layer.merge(
+        Layer.succeed(WideEventSink, capture),
+        Layer.succeed(
+          WideEventResourceService,
+          makeAiUsageWideEventResource({ instanceId, nodeEnvironment: 'test', surface: 'engine' }),
+        ),
+      ),
+    });
+
+    const failure = await runtime.start().catch((error: unknown) => error);
+    await runtime.dispose().catch(() => undefined);
+
+    // Startup cleanup can fail too (shutdown reads the machine that config validation never set);
+    // the lifecycle then rejects with an AggregateError whose first error is the startup failure.
+    const startupFailure = failure instanceof AggregateError ? failure.errors[0] : failure;
+    expect(startupFailure).toBeInstanceOf(UsageEngineStartupError);
+    expect(startupFailure).toMatchObject({ phase: 'config-validation' });
+    expect((startupFailure as UsageEngineStartupError).cause).toBeInstanceOf(SyntaxError);
+    expect((startupFailure as Error).message).not.toContain(root);
+    const events = capture.events();
+    expect(events.find((event) => event.boundary === 'migration')).toMatchObject({ outcome: 'success' });
+    expect(JSON.stringify(events)).not.toContain(root);
   });
 
   test('starts lock-first against isolated paths and reports the initial durable revision ready', async () => {

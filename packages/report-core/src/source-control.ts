@@ -444,6 +444,11 @@ export const sourceControlBounds = {
   maxWarningCodeLength: 64,
   maxWarningsPerSource: 8,
   minCadenceMs: Math.min(...collectionSourceDefinitions.map(({ cadenceMs }) => cadenceMs)),
+  /**
+   * The longest one source run may take before the engine times it out. A command that waits for
+   * collection waits longer (`usageEngineCommandCompletionCeilingMs` in usage-engine-control).
+   */
+  sourceRunTimeoutMs: 10 * 60_000,
 } as const;
 
 export interface ReportPublishedEvent {

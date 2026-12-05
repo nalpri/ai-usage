@@ -71,6 +71,8 @@ export class ReportRpcServiceError extends Error {
 }
 
 interface PublicErrorOptions {
+  /** Never serialized into the answer; it carries the rejection to the procedure's wide event. */
+  readonly cause?: unknown;
   readonly data: { readonly reason?: string };
   readonly message: string;
 }
@@ -126,7 +128,10 @@ const throwMappedError = (
   if (!factory) {
     throw new Error('Missing public error mapping.');
   }
-  throw factory(serviceError ? safeServiceOptions(serviceError) : { data: {}, message: fallbackMessage });
+  throw factory({
+    ...(serviceError ? safeServiceOptions(serviceError) : { data: {}, message: fallbackMessage }),
+    cause: error,
+  });
 };
 
 const reportImplementation = implement(reportContract);

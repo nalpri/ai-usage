@@ -83,6 +83,7 @@ export type FileWideEventWarningKind =
   | 'append-timeout'
   | 'circuit-closed'
   | 'circuit-open'
+  | 'directory-unresolved'
   | 'lock-timeout'
   | 'queue-full'
   | 'sweep-failure';
@@ -101,10 +102,17 @@ const WARNING_MESSAGES: Readonly<Record<FileWideEventWarningKind, string>> = {
   'append-timeout': 'Wide-event file append exceeded its deadline; the circuit is open.',
   'circuit-closed': 'Wide-event file delivery resumed; the circuit is closed.',
   'circuit-open': 'Wide-event file delivery is suspended while its circuit is open.',
+  'directory-unresolved': 'No log directory could be resolved; wide events are not written to files.',
   'lock-timeout': 'Wide-event file lock acquisition timed out.',
   'queue-full': 'Wide-event file queue is full; the record was dropped.',
   'sweep-failure': 'Wide-event file retention sweep failed.',
 };
+
+/** The fixed, bounded message of one warning kind; warnings never carry a path or a cause. */
+export const fileWideEventWarning = (
+  kind: FileWideEventWarningKind,
+  counters: FileWideEventWarning['counters'],
+): FileWideEventWarning => ({ counters, kind, message: WARNING_MESSAGES[kind] });
 
 class AppendBlockedError extends Error {
   override readonly name = 'AppendBlockedError';
@@ -391,11 +399,7 @@ export const createFileWideEventSink = (
     warningTimes.set(kind, warningAt);
     const current = Effect.runSync(Ref.get(diagnostics));
     try {
-      warn({
-        counters: { dropped: current.dropped, failed: current.failed },
-        kind,
-        message: WARNING_MESSAGES[kind],
-      });
+      warn(fileWideEventWarning(kind, { dropped: current.dropped, failed: current.failed }));
     } catch {
       // A diagnostic callback must never change delivery behavior.
     }

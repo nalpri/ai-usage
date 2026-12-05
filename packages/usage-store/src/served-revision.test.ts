@@ -604,6 +604,37 @@ describe('durable served report revisions', () => {
     ).toEqual(originalRows);
   });
 
+  test('reports the previous complete revision counts beside each publication, read inside its transaction', async () => {
+    const dbPath = await createStore();
+    const first = await Effect.runPromise(
+      publishServedReportRevision(publication(dbPath, 'revision-a', [row('a', 1)])),
+    );
+    const second = await Effect.runPromise(
+      publishServedReportRevision(
+        publication(dbPath, 'revision-b', [row('b', 2), row('c', 3), row('d', 4)], { now: 1500 }),
+      ),
+    );
+    const unchanged = await Effect.runPromise(
+      publishServedReportRevision(
+        publication(dbPath, 'revision-unused', [row('b', 2), row('c', 3), row('d', 4)], { now: 1600 }),
+      ),
+    );
+
+    expect(first.previous).toBeNull();
+    expect(second).toMatchObject({ changed: true, manifest: { revision: 'revision-b', rowCount: 3 } });
+    expect(second.previous).toEqual({
+      revision: 'revision-a',
+      rowCount: 1,
+      rowsBytes: first.manifest.rowsBytes,
+    });
+    expect(unchanged).toMatchObject({ changed: false, manifest: { revision: 'revision-b' } });
+    expect(unchanged.previous).toEqual({
+      revision: 'revision-b',
+      rowCount: 3,
+      rowsBytes: second.manifest.rowsBytes,
+    });
+  });
+
   test('rejects an invalid capture before publication', async () => {
     const dbPath = await createStore();
 

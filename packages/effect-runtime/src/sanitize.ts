@@ -19,7 +19,15 @@ const REDACTED = '[REDACTED]';
 const SENSITIVE_KEY = /authorization|cookie|password|secret|token/i;
 const AUTHORIZATION_CREDENTIAL = /\b(Bearer|Basic)\s+[^\s,;]+/gi;
 const CREDENTIAL_QUERY_VALUE = /([?&](?:access_token|api_key|apikey|password|secret|token)=)[^&#\s]+/gi;
+// An error operation is a code-owned name such as `readLines` or `sqlite.all`. The pattern excludes
+// paths, spaces, quotes and SQL; a value that fails it is dropped, never truncated.
+const OPERATION_PATTERN = /^[A-Za-z][A-Za-z0-9]*(?:[.-][A-Za-z0-9]+)*$/;
+const MAX_OPERATION_LENGTH = 64;
 const UTF8 = new TextEncoder();
+
+/** Shared by the failure-cause projection and the emit-time sanitizer (defense in depth). */
+export const isClosedVocabularyOperation = (value: unknown): value is string =>
+  typeof value === 'string' && value.length <= MAX_OPERATION_LENGTH && OPERATION_PATTERN.test(value);
 
 export interface SanitizeResult {
   readonly truncated: boolean;
@@ -215,12 +223,14 @@ const sanitizeError = (
     error.message === undefined
       ? undefined
       : truncateString(scrubApprovedPublicString(error.message), MAX_ERROR_MESSAGE_BYTES);
+  const operation = isClosedVocabularyOperation(error.operation) ? error.operation : undefined;
   return {
     truncated: tag.truncated || (code?.truncated ?? false) || (message?.truncated ?? false),
     value: {
       tag: tag.value,
       ...(code === undefined ? {} : { code: code.value }),
       ...(message === undefined ? {} : { message: message.value }),
+      ...(operation === undefined ? {} : { operation }),
     },
   };
 };
