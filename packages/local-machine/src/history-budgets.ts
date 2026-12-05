@@ -12,6 +12,8 @@ export const HISTORY_JSONL_MAX_BYTES = 1024 * 1024 * 1024;
 export const HISTORY_LINE_MAX_BYTES = 32 * 1024 * 1024;
 export const HISTORY_SCAN_MAX_DEPTH = 64;
 export const HISTORY_SCAN_MAX_FILES = 50_000;
+/** Matching files a newest-first walk visits before failing, so reading past `HISTORY_SCAN_MAX_FILES` stays bounded. */
+export const HISTORY_SCAN_MAX_VISITED_FILES = 1_000_000;
 /**
  * What one history archive may decompress to. A frame declaring 1 GiB
  * compresses to a few KiB, so the compressed-byte budget does not bound the

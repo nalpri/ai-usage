@@ -11,7 +11,7 @@ import {
   HISTORY_LINE_MAX_BYTES,
 } from './history-budgets';
 
-export { walkFiles } from './history-walk';
+export { type NewestHistoryFiles, walkFiles, walkNewestFiles } from './history-walk';
 
 const TRAILING_CARRIAGE_RETURN = /\r$/;
 
@@ -22,6 +22,8 @@ const ZSTD_FRAME_MAGIC = 0xfd_2f_b5_28;
 export interface LocalHistoryDirEntry {
   isDirectory: boolean;
   isRegularFile: boolean;
+  /** The entry's own modification time (`lstat`, never a symlink's target). */
+  mtimeMs: number;
   name: string;
   size: number;
 }
@@ -844,6 +846,7 @@ export const createLocalHistoryStorage = (home = os.homedir()): LocalHistoryStor
               name: entry.name,
               isDirectory: stat.isDirectory() && !stat.isSymbolicLink(),
               isRegularFile: stat.isFile() && !stat.isSymbolicLink(),
+              mtimeMs: stat.mtimeMs,
               size: stat.isFile() ? stat.size : 0,
             },
           ];

@@ -10,7 +10,7 @@ import { projectSessionPage } from '@ai-usage/report-core/session-query';
 import { MAX_SKILL_OBSERVATIONS_PER_SESSION } from '@ai-usage/report-core/skill-observation';
 import { Effect } from 'effect';
 import { collectorCachePath } from './collector-cache';
-import { collectClaudeResult } from './collectors/claude';
+import { collectClaudeResult, collectClaudeResultWith } from './collectors/claude';
 
 const homes: string[] = [];
 
@@ -106,6 +106,14 @@ const housekeeping = (sessionId: string) => [
 /** Valid records around a byte sequence that is not UTF-8, so the whole file fails to decode. */
 const damaged = (...records: unknown[]): Buffer =>
   Buffer.concat([Buffer.from(jsonl(...records)), Buffer.from([0xff, 0xfe]), Buffer.from(`\n${jsonl(...records)}`)]);
+
+/** Give each file a distinct modification time, the first the oldest. */
+const ageInOrder = async (...files: string[]) => {
+  for (const [index, file] of files.entries()) {
+    const at = new Date(Date.UTC(2026, 3, 25, 9, index));
+    await utimes(file, at, at);
+  }
+};
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -873,5 +881,76 @@ describe('Claude per-file collector cache', () => {
     expect(reads.size).toBe(0);
     expect(warm.warnings).toEqual(cold.warnings);
     expect(warm.rows).toEqual(cold.rows);
+  });
+
+  describe('past the file budget', () => {
+    const runWith = (storage: LocalHistoryStorage, maxFiles: number) =>
+      Effect.runPromise(
+        collectClaudeResultWith({ maxFiles }).pipe(Effect.provideService(LocalHistoryStorage, storage)),
+      );
+    const sessionIds = (rows: readonly { source?: { sourceSessionId?: string | null } }[]) =>
+      rows.map((row) => row.source?.sourceSessionId).sort();
+
+    test('reads the most recently changed history files and says how many it left out', async () => {
+      const { alpha, beta, directory, storage } = await fixture();
+      const gamma = path.join(directory, 'gamma.jsonl');
+      await writeFile(gamma, jsonl(assistant('gamma', 30)));
+      await ageInOrder(alpha, beta, gamma);
+      const result = await runWith(storage, 2);
+      expect(sessionIds(result.rows)).toEqual(['beta', 'gamma']);
+      expect(result.warnings.filter(({ operation }) => operation === 'historyFileBudget')).toEqual([
+        expect.objectContaining({ harness: 'claude', rejectedRecords: 1 }),
+      ]);
+      expect(result.warnings[0]?.operation).toBe('historyFileBudget');
+      expect(result.observationCompleteness.invocation.rejected).toBeGreaterThanOrEqual(1);
+      expect(sessionIds((await runWith(storage, 3)).rows)).toEqual(['alpha', 'beta', 'gamma']);
+    });
+
+    test('emits no prompt-history fallback row while files are left out', async () => {
+      const { alpha, beta, directory, home, storage } = await fixture();
+      const gamma = path.join(directory, 'gamma.jsonl');
+      await writeFile(gamma, jsonl(assistant('gamma', 30)));
+      await ageInOrder(alpha, beta, gamma);
+      await writeFile(
+        path.join(home, '.claude', 'history.jsonl'),
+        jsonl({ sessionId: 'alpha', display: 'Build the report', timestamp: 1_750_000_000_000 }),
+      );
+      const result = await runWith(storage, 2);
+      expect(sessionIds(result.rows)).toEqual(['beta', 'gamma']);
+      expect(result.rows.some((row) => row.usageUnavailable)).toBe(false);
+    });
+
+    test('declares no retirement while files are left out', async () => {
+      const { alpha, beta, directory, storage } = await fixture();
+      const omitted = path.join(directory, 'first-parent', 'subagents', 'agent-idle.jsonl');
+      const kept = path.join(directory, 'second-parent', 'subagents', 'agent-idle.jsonl');
+      for (const copy of [omitted, kept]) {
+        await mkdir(path.dirname(copy), { recursive: true });
+        await writeFile(copy, jsonl(...housekeeping('agent-idle')));
+      }
+      await ageInOrder(omitted, alpha, beta, kept);
+      expect((await runWith(storage, 4)).retiredSourceSessionIds).toEqual(['agent-idle']);
+      const result = await runWith(storage, 3);
+      expect(result.retiredSourceSessionIds).toEqual([]);
+      expect(result.warnings[0]).toMatchObject({ operation: 'historyFileBudget', rejectedRecords: 1 });
+    });
+
+    test('withholds a session whose fuller copy was left out rather than emit its shorter copy', async () => {
+      const { alpha, beta, directory, storage } = await fixture();
+      const fuller = path.join(directory, 'first-parent', 'subagents', 'agent-shared.jsonl');
+      const shorter = path.join(directory, 'second-parent', 'subagents', 'agent-shared.jsonl');
+      await mkdir(path.dirname(fuller), { recursive: true });
+      await mkdir(path.dirname(shorter), { recursive: true });
+      await writeFile(fuller, jsonl(assistant('first', 100), assistant('second', 1000)));
+      await writeFile(shorter, jsonl(assistant('first', 100)));
+      await ageInOrder(fuller, alpha, beta, shorter);
+      const shared = (rows: Awaited<ReturnType<typeof runWith>>['rows']) =>
+        rows.filter((row) => row.source?.sourceSessionId === 'agent-shared');
+      expect(shared((await runWith(storage, 4)).rows)).toMatchObject([{ tokIn: 1100 }]);
+      const cut = await runWith(storage, 3);
+      expect(shared(cut.rows)).toEqual([]);
+      expect(sessionIds(cut.rows)).toEqual(['alpha', 'beta']);
+      expect(cut.retiredSourceSessionIds).toEqual([]);
+    });
   });
 });

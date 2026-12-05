@@ -100,6 +100,25 @@ export const unreadableHistoryFileWarning = (
 };
 
 /**
+ * History files past the file budget that a pass left out: it read the `budget` most recently
+ * changed ones. An omitted file is indistinguishable from a pruned one, so the pass declares no
+ * retirement and the sessions of the omitted files keep their stored rows.
+ */
+export const omittedHistoryFilesWarning = (
+  harness: string,
+  omitted: number,
+  budget: number,
+): LocalHistoryWarning | null =>
+  omitted > 0
+    ? {
+        harness,
+        operation: 'historyFileBudget',
+        message: `Read the ${budget} most recently changed ${harness} history files of ${budget + omitted}; ${omitted} older file(s) were not read this pass and their stored sessions are unchanged.`,
+        rejectedRecords: omitted,
+      }
+    : null;
+
+/**
  * History files holding more records than the parser reads. Each is read up to the budget, so its
  * session is collected as a lower bound instead of disappearing; the count says how many sessions
  * that applies to.

@@ -46,6 +46,7 @@ const decodeFixture = (content: string | Uint8Array): string =>
 export class TestMemoryStorage implements LocalHistoryStorage {
   readonly home: string;
   private readonly files = new Map<string, string | Uint8Array>();
+  private readonly mtimes = new Map<string, number>();
   private readonly databases = new Map<string, Map<string, Record<string, unknown>[]>>();
   private readonly databaseRowsMatchers = new Map<string, TestDatabaseRowsMatcher[]>();
 
@@ -60,6 +61,12 @@ export class TestMemoryStorage implements LocalHistoryStorage {
   /** Remove a fixture, as a harness does when it compresses or moves a file after a scan listed it. */
   remove(relativePath: string) {
     this.files.delete(path.join(this.home, relativePath));
+    this.mtimes.delete(path.join(this.home, relativePath));
+  }
+
+  /** Give a fixture file the modification time `readDir` reports for it; a file never given one reports 0. */
+  setMtime(relativePath: string, mtimeMs: number) {
+    this.mtimes.set(path.join(this.home, relativePath), mtimeMs);
   }
 
   /** A binary fixture, such as a zstd archive of newline-delimited text. */
@@ -218,6 +225,7 @@ export class TestMemoryStorage implements LocalHistoryStorage {
           name,
           isDirectory,
           isRegularFile: !isDirectory,
+          mtimeMs: isDirectory ? 0 : (this.mtimes.get(path.join(dirPath, name)) ?? 0),
           size: isDirectory ? 0 : fixtureByteLength(this.files.get(path.join(dirPath, name)) ?? ''),
         }))
         .sort((a, b) => a.name.localeCompare(b.name)),

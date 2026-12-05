@@ -15,6 +15,7 @@ import {
   readConfigFileText,
   readRegularFileText,
   walkFiles,
+  walkNewestFiles,
 } from '@ai-usage/local-machine/local-history';
 import { TestMemoryStorage } from '@ai-usage/local-machine/testing/memory-storage';
 import { Effect, Fiber } from 'effect';
@@ -356,6 +357,98 @@ test('omits a directory entry removed between the listing and its lstat, and fai
   }
 });
 
+/** Five history files in two folders, `session-0` the oldest and `session-4` the newest. */
+const datedHistory = () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'local-history-newest-'));
+  fs.mkdirSync(path.join(root, 'a', 'b'), { recursive: true });
+  const relative = [
+    'a/session-0.jsonl',
+    'session-1.jsonl',
+    'a/b/session-2.jsonl',
+    'session-3.jsonl',
+    'a/session-4.jsonl',
+  ];
+  for (const [index, file] of relative.entries()) {
+    const filePath = path.join(root, file);
+    fs.writeFileSync(filePath, String(index));
+    const at = new Date(Date.UTC(2026, 11, 1, 8, index));
+    fs.utimesSync(filePath, at, at);
+  }
+  fs.writeFileSync(path.join(root, 'notes.txt'), 'not history');
+  return root;
+};
+
+const sessionKey = (fileName: string) => path.basename(fileName, '.jsonl');
+const isHistory = (name: string) => name.endsWith('.jsonl');
+
+test('keeps the newest history files past the file budget and names the keys it omitted', async () => {
+  const root = datedHistory();
+  try {
+    const storage = createLocalHistoryStorage(root);
+    const newest = await Effect.runPromise(walkNewestFiles(storage, root, isHistory, sessionKey, { maxFiles: 2 }));
+    expect(newest.files.map((file) => path.relative(root, file)).sort()).toEqual([
+      'a/session-4.jsonl',
+      'session-3.jsonl',
+    ]);
+    expect(newest.omittedFiles).toBe(3);
+    expect([...newest.omittedKeys].sort()).toEqual(['session-0', 'session-1', 'session-2']);
+  } finally {
+    fs.rmSync(root, { force: true, recursive: true });
+  }
+});
+
+test('returns every history file in walk order when they fit the file budget', async () => {
+  const root = datedHistory();
+  try {
+    const storage = createLocalHistoryStorage(root);
+    const newest = await Effect.runPromise(walkNewestFiles(storage, root, isHistory, sessionKey));
+    expect(newest.files).toEqual(await Effect.runPromise(walkFiles(storage, root, isHistory)));
+    expect(newest.files).toHaveLength(5);
+    expect(newest.omittedFiles).toBe(0);
+    expect(newest.omittedKeys.size).toBe(0);
+    const absent = await Effect.runPromise(walkNewestFiles(storage, path.join(root, 'absent'), isHistory, sessionKey));
+    expect(absent).toEqual({ files: [], omittedFiles: 0, omittedKeys: new Set() });
+  } finally {
+    fs.rmSync(root, { force: true, recursive: true });
+  }
+});
+
+test('fails the newest-files walk past the visited-file bound', async () => {
+  const root = datedHistory();
+  try {
+    const storage = createLocalHistoryStorage(root);
+    const result = await Effect.runPromise(
+      Effect.result(walkNewestFiles(storage, root, isHistory, sessionKey, { maxFiles: 2, maxVisitedFiles: 4 })),
+    );
+    expect(result._tag).toBe('Failure');
+    if (result._tag === 'Failure') {
+      expect(result.failure).toMatchObject({ operation: 'walkFiles.completenessLimit', path: root });
+    }
+  } finally {
+    fs.rmSync(root, { force: true, recursive: true });
+  }
+});
+
+test('TestMemoryStorage lists the modification time a fixture was given, 0 otherwise', async () => {
+  const storage = new TestMemoryStorage();
+  const root = path.join(storage.home, 'history');
+  for (const [index, name] of ['old', 'new', 'middle'].entries()) {
+    storage.writeText(`history/${name}.jsonl`, name);
+    storage.setMtime(`history/${name}.jsonl`, [100, 300, 200][index] ?? 0);
+  }
+  storage.writeText('history/undated.jsonl', 'undated');
+  const entries = await Effect.runPromise(storage.readDir(root));
+  expect(Object.fromEntries(entries.map((entry) => [entry.name, entry.mtimeMs]))).toEqual({
+    'middle.jsonl': 200,
+    'new.jsonl': 300,
+    'old.jsonl': 100,
+    'undated.jsonl': 0,
+  });
+  const newest = await Effect.runPromise(walkNewestFiles(storage, root, isHistory, sessionKey, { maxFiles: 2 }));
+  expect(newest.files.map((file) => path.basename(file)).sort()).toEqual(['middle.jsonl', 'new.jsonl']);
+  expect([...newest.omittedKeys].sort()).toEqual(['old', 'undated']);
+});
+
 test('discovers large streaming histories without treating total bytes as resident memory', async () => {
   const root = '/virtual/large-history';
   const storage = {
@@ -366,6 +459,7 @@ test('discovers large streaming histories without treating total bytes as reside
         ['one', 'two', 'three', 'four'].map((name) => ({
           isDirectory: false,
           isRegularFile: true,
+          mtimeMs: 0,
           name: `${name}.jsonl`,
           size: SIMULATED_LARGE_SESSION_BYTES,
         })),

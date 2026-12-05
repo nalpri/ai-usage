@@ -95,19 +95,48 @@ warning, so a very long session froze or never appeared.
 The collector still holds every record of the file in memory before parsing;
 bounding that is left to the collection-seams work (plan 146).
 
+## File budget (2026-12-05)
+
+Over `HISTORY_SCAN_MAX_FILES` (50,000) history files the strict walk fails
+with `walkFiles.completenessLimit`, so Claude collection failed outright, and
+the retention advice the product gives (raise `cleanupPeriodDays`) brings that
+cliff closer.
+
+1. **Read the newest files.** `walkNewestFiles`
+   (`@ai-usage/local-machine/local-history`) visits the whole tree with the
+   strict walk's depth bound, symlink exclusion and vanished-entry rule, and
+   keeps the `maxFiles` most recently modified matching files (`mtimeMs` from
+   the directory listing, ties by path), in walk order. It returns them with
+   the count of omitted files and the caller-supplied key of each omitted file
+   (the Claude Session id; never the omitted paths). It holds at most twice
+   `maxFiles` candidates at once and still fails with
+   `walkFiles.completenessLimit` past `HISTORY_SCAN_MAX_VISITED_FILES`
+   (1,000,000) matching files, so the work stays bounded. `walkFiles` keeps its
+   fail-closed contract for the callers that need the whole tree or nothing.
+2. **A pass with omitted files claims nothing it did not see.** An omitted
+   file is indistinguishable from a pruned one, so such a Claude pass declares
+   no retirement, emits no prompt-history fallback row, withholds the rows of
+   every Session id among the omitted keys (the omitted copy may be the
+   fuller one, decision 2), adds the omitted count to the invocation tier's
+   rejected sources, and reports one `claude` warning (operation
+   `historyFileBudget`, `rejectedRecords` = omitted files) after
+   `unreadableHistoryFile` and before `historyRecordBudget`.
+
 ## Evidence
 
 - `packages/local-collectors/src/collectors/claude.ts`
   (`readClaudeFileOrFailure`, `withholdClaudeSessions`,
-  `claudeRecordBudgetTruncated`),
+  `claudeRecordBudgetTruncated`, `collectClaudeResultWith`),
+  `packages/local-machine/src/history-walk.ts` (`walkNewestFiles`),
   `packages/local-machine/src/claude-session-facts.ts`
   (`parseClaudeTranscript`, `extractClaudeSkillObservations`)
 - `packages/local-machine/src/local-history.ts` (`readDir`),
   `packages/local-machine/src/history-walk.ts` (`readWalkedDirectory`)
 - Tests: `packages/local-collectors/src/claude-collector-cache.test.ts`
   (unreadable file, retry, no fallback row, no retirement, withheld shorter
-  copy, over the record budget) and
+  copy, over the record budget, past the file budget) and
   `packages/local-machine/src/local-history.test.ts` (vanished subdirectory,
-  root and non-`ENOENT` failures, vanished entry),
+  root and non-`ENOENT` failures, vanished entry, newest files past the
+  budget, visited-file bound),
   `packages/local-machine/src/claude-session-facts.test.ts` (over the record
   budget).
