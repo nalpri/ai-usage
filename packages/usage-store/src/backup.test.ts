@@ -1,6 +1,7 @@
 import { Database } from 'bun:sqlite';
-import { afterEach, describe, expect, setSystemTime, test } from 'bun:test';
+import { afterEach, describe, expect, setSystemTime, spyOn, test } from 'bun:test';
 import { createHash } from 'node:crypto';
+import fs from 'node:fs';
 import { chmod, copyFile, lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -118,6 +119,29 @@ const shapeSchemaFour = (dbPath: string): void =>
     db.exec('PRAGMA user_version = 4');
   });
 
+/** Runs `use` and returns the paths whose descriptors were fsynced meanwhile, in order. */
+const syncedPathsDuring = async (use: () => Promise<unknown>): Promise<readonly string[]> => {
+  const { fsyncSync, openSync } = fs;
+  const opened = new Map<number, string>();
+  const synced: string[] = [];
+  const openSpy = spyOn(fs, 'openSync').mockImplementation(((...args: Parameters<typeof openSync>) => {
+    const descriptor = openSync(...args);
+    opened.set(descriptor, path.resolve(String(args[0])));
+    return descriptor;
+  }) as typeof openSync);
+  const fsyncSpy = spyOn(fs, 'fsyncSync').mockImplementation((descriptor: number) => {
+    synced.push(opened.get(descriptor) ?? `descriptor ${descriptor}`);
+    fsyncSync(descriptor);
+  });
+  try {
+    await use();
+  } finally {
+    openSpy.mockRestore();
+    fsyncSpy.mockRestore();
+  }
+  return synced;
+};
+
 /**
  * Opens the writer in a child process that kills itself with SIGKILL at the rename that would publish its
  * verified snapshot copy, as a crash between the copy and its commit would. Returns the signal, or the exit
@@ -177,6 +201,22 @@ describe('backupUsageStore: the manual store backup', () => {
     expect(Object.values(manifest).some((value) => String(value).includes('/'))).toBe(false);
     // The copy is a usage store of its own: the reader opens it.
     await expect(Effect.runPromise(queryUsageStoreGeneration({ dbPath: copyPath }))).resolves.toBeNumber();
+  });
+
+  test('a destination it creates is durable: the parent of every directory it made is synced', async () => {
+    const { dbPath, root } = await createStore('usage-store-backup-new-destination-');
+    const directory = path.join(root, 'new', 'nested', 'backups-out');
+
+    const synced = await syncedPathsDuring(() =>
+      Effect.runPromise(backupUsageStore({ dbPath, directory, kind: 'manual' })),
+    );
+
+    expect(await modeOf(directory)).toBe(0o700);
+    if (process.platform !== 'win32') {
+      expect(synced).toEqual(
+        expect.arrayContaining([root, path.join(root, 'new'), path.join(root, 'new', 'nested'), directory]),
+      );
+    }
   });
 
   test('copies one consistent state: uncommitted writes of a concurrent writer stay out, and a later commit changes nothing', async () => {
@@ -473,6 +513,21 @@ describe('the pre-migration snapshot of the writer open', () => {
     expect(userVersionOf(dbPath)).toBe(4);
     expect(tablesOf(dbPath)).toContain('replication_outbox_state');
     expect(await readFile(occupied, 'utf8')).toBe('not a directory');
+  });
+
+  test('the snapshot directories it creates are durable: the parent of each one is synced', async () => {
+    const { dbPath } = await createStore('usage-store-snapshot-new-directories-');
+    shapeSchemaFour(dbPath);
+    const storeDirectory = path.dirname(dbPath);
+
+    const synced = await syncedPathsDuring(() => openWriter(dbPath));
+
+    expect(await snapshotCopiesOf(dbPath)).toHaveLength(1);
+    if (process.platform !== 'win32') {
+      expect(synced).toEqual(
+        expect.arrayContaining([storeDirectory, path.join(storeDirectory, 'backups'), snapshotDirectoryOf(dbPath)]),
+      );
+    }
   });
 
   test("an operator's existing backups directory keeps its mode; the snapshot goes in an owner-only subdirectory", async () => {

@@ -1,5 +1,5 @@
-import { describe, expect, test } from 'bun:test';
-import {
+import { describe, expect, spyOn, test } from 'bun:test';
+import fs, {
   chmodSync,
   closeSync,
   fsyncSync,
@@ -883,6 +883,35 @@ describe('durable JSON replacement', () => {
         expect(lstatSync(target).mode % 0o1000).toBe(0o600);
       }
     } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test('a first write syncs the parent of every directory it creates', async () => {
+    const home = await mkdtemp('ai-usage-durable-config-directories-');
+    const opened = new Map<number, string>();
+    const synced: string[] = [];
+    const openSpy = spyOn(fs, 'openSync').mockImplementation(((...args: Parameters<typeof openSync>) => {
+      const descriptor = openSync(...args);
+      opened.set(descriptor, path.resolve(String(args[0])));
+      return descriptor;
+    }) as typeof openSync);
+    const fsyncSpy = spyOn(fs, 'fsyncSync').mockImplementation((descriptor: number) => {
+      synced.push(opened.get(descriptor) ?? `descriptor ${descriptor}`);
+      fsyncSync(descriptor);
+    });
+    try {
+      const target = path.join(home, '.config', 'ai-usage', 'machine.json');
+
+      writeJsonAtomically(target, { id: 'machine-1', label: 'First label' });
+
+      expect(JSON.parse(readFileSync(target, 'utf8'))).toEqual({ id: 'machine-1', label: 'First label' });
+      if (process.platform !== 'win32') {
+        expect(synced).toEqual(expect.arrayContaining([home, path.join(home, '.config')]));
+      }
+    } finally {
+      openSpy.mockRestore();
+      fsyncSpy.mockRestore();
       rmSync(home, { recursive: true, force: true });
     }
   });

@@ -104,6 +104,20 @@ const syncDirectory = (directory: string): void => {
   }
 };
 
+// A directory's entry lives in its parent, so the parent of every directory created for a backup is synced:
+// a power loss must not drop the directory that holds a committed copy. `mkdirSync` with `recursive` returns
+// the first directory it created; every one from there down to `directory` is new.
+const syncParentsOfCreatedDirectories = (firstCreated: string, directory: string): void => {
+  const first = path.resolve(firstCreated);
+  for (let created = path.resolve(directory); ; created = path.dirname(created)) {
+    const parent = path.dirname(created);
+    syncDirectory(parent);
+    if (created === first || parent === created) {
+      return;
+    }
+  }
+};
+
 const isAlreadyExists = (cause: unknown): boolean => isRecord(cause) && cause.code === 'EEXIST';
 
 const openNewPrivateFile = (target: string): number => {
@@ -291,9 +305,12 @@ const writeVerifiedCopy = (db: SqliteDatabase, options: VerifiedCopyOptions): Us
 const prepareManualBackupDirectory = (directory: string): void => {
   const stat = fs.lstatSync(directory, { throwIfNoEntry: false });
   if (stat === undefined) {
-    fs.mkdirSync(directory, { mode: PRIVATE_DIRECTORY_MODE, recursive: true });
+    const firstCreated = fs.mkdirSync(directory, { mode: PRIVATE_DIRECTORY_MODE, recursive: true });
     if (process.platform !== 'win32') {
       fs.chmodSync(directory, PRIVATE_DIRECTORY_MODE);
+    }
+    if (firstCreated !== undefined) {
+      syncParentsOfCreatedDirectories(firstCreated, directory);
     }
     return;
   }
@@ -368,6 +385,7 @@ const preparePreMigrationDirectory = (dbPath: string): string => {
     const stat = fs.lstatSync(directory, { throwIfNoEntry: false });
     if (stat === undefined) {
       fs.mkdirSync(directory, { mode: PRIVATE_DIRECTORY_MODE });
+      syncParentsOfCreatedDirectories(directory, directory);
     } else if (!(isRealDirectory(stat) && isCurrentUser(stat))) {
       throw new Error(`The ${path.basename(directory)} directory beside the usage store is unsafe.`);
     }
