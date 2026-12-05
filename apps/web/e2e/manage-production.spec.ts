@@ -1,25 +1,58 @@
+import { readFile } from 'node:fs/promises';
 import { createUsageMergeBundle, serializeUsageMergeBundle } from '@ai-usage/report-core/merge-bundle';
 import type { Page } from '@playwright/test';
-import { expect, test } from './browser-test';
+import { expect, openHydratedSkills, test } from './browser-test';
 
 /**
  * The Manage surfaces on the production path: the supervised engine and the disposable HOME that
  * `production-server.ts` seeds for the default profile, with no fixture service in between. Each test
- * asserts a fact that crossed the real server: a route context written to the configuration, and a
- * merge bundle imported into the store.
+ * asserts a fact that crossed the real server: a SKILL.md written to the disposable shared source, a
+ * route context written to the configuration, and a merge bundle imported into the store.
  *
- * Run it with: `AI_USAGE_WORK_ATTEMPT_E2E=1 bun --bun playwright test --config
- * playwright.production.config.ts e2e/manage-production.spec.ts`. The work-attempt fixture declares
- * the route the Delegation test edits.
+ * Run it with: `AI_USAGE_WORK_ATTEMPT_E2E=1 AI_USAGE_PRODUCTION_HOME_RECORD=<file> bun --bun playwright
+ * test --config playwright.production.config.ts e2e/manage-production.spec.ts`. The work-attempt
+ * fixture declares the route the Delegation test edits; the record names the seeded skill and its file.
  */
+const HOME_RECORD_ENV = 'AI_USAGE_PRODUCTION_HOME_RECORD';
 const PEER_MACHINE = { id: 'production-peer-machine', label: 'Production peer machine' };
 
 test.describe.configure({ mode: 'serial' });
+
+const fixtureRecord = async (): Promise<{ managedSkillMarkdownPath: string; managedSkillName: string }> => {
+  const recordPath = process.env[HOME_RECORD_ENV];
+  if (!recordPath) {
+    throw new Error(`manage-production.spec.ts needs ${HOME_RECORD_ENV} to name the production fixture record`);
+  }
+  return JSON.parse(await readFile(recordPath, 'utf8')) as {
+    managedSkillMarkdownPath: string;
+    managedSkillName: string;
+  };
+};
 
 const waitForDelegation = async (page: Page): Promise<void> => {
   await expect(page.locator('main[data-delegation-hydrated="true"]')).toBeVisible({ timeout: 20_000 });
   await expect(page.locator('[data-delegation-workbench]')).toBeVisible();
 };
+
+test('a managed SKILL.md saved through the real server is on disk and shown after a reload', async ({ page }) => {
+  const { managedSkillMarkdownPath, managedSkillName } = await fixtureRecord();
+  const editorIn = (target: Page) =>
+    target
+      .getByRole('dialog', { name: `${managedSkillName} detail` })
+      .getByRole('textbox', { name: `${managedSkillName} SKILL.md` });
+  const edited = `# ${managedSkillName}\n\nSaved through the production server.\n`;
+
+  await openHydratedSkills(page, `/skills/global/${managedSkillName}`);
+  await expect(editorIn(page)).toHaveValue(`# ${managedSkillName}\n\nProduction fixture.\n`);
+  await editorIn(page).fill(edited);
+  const drawer = page.getByRole('dialog', { name: `${managedSkillName} detail` });
+  await drawer.getByRole('button', { exact: true, name: 'Save' }).click();
+  await expect(drawer.getByText('Saved', { exact: true })).toBeVisible();
+
+  expect(await readFile(managedSkillMarkdownPath, 'utf8')).toBe(edited);
+  await openHydratedSkills(page, `/skills/global/${managedSkillName}`);
+  await expect(editorIn(page)).toHaveValue(edited);
+});
 
 test('a route context saved through the real server is shown after a reload', async ({ page }) => {
   if (process.env.AI_USAGE_WORK_ATTEMPT_E2E !== '1') {

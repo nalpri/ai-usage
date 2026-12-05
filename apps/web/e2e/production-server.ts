@@ -26,6 +26,10 @@ const productionClockUrl = pathToFileURL(path.join(import.meta.dirname, 'product
 const scaleFixture = process.env[SCALE_FIXTURE_ENVIRONMENT_KEY] === '1';
 const campaignContinuityFixture = process.env.AI_USAGE_CAMPAIGN_CONTINUITY_E2E === '1';
 const listenerPort = process.env[LISTENER_PORT_ENVIRONMENT_KEY] ?? DEFAULT_LISTENER_PORT;
+// When set, the default profile records its disposable home and the managed skill it seeded there, so a
+// spec can check on disk what a save through the real server wrote (`manage-production.spec.ts`).
+const PRODUCTION_HOME_RECORD_ENV = 'AI_USAGE_PRODUCTION_HOME_RECORD';
+const MANAGED_SKILL_NAME = 'production-skill';
 
 if (!(LISTENER_PORT_PATTERN.test(listenerPort) && Number(listenerPort) <= 65_535)) {
   throw new Error(`${LISTENER_PORT_ENVIRONMENT_KEY} must be a valid TCP port`);
@@ -145,6 +149,21 @@ try {
     `${JSON.stringify({ id: 'production-e2e-machine', label: 'Production fixture machine' })}\n`,
     { mode: 0o600 },
   );
+  // One managed skill in a disposable shared source, so the production Skills route edits a real file.
+  const skillSourcePath = path.join(temporaryHome, 'skills-source');
+  const managedSkillMarkdownPath = path.join(skillSourcePath, 'skills', MANAGED_SKILL_NAME, 'SKILL.md');
+  if (defaultProfile) {
+    await mkdir(path.dirname(managedSkillMarkdownPath), { mode: 0o700, recursive: true });
+    await writeFile(managedSkillMarkdownPath, `# ${MANAGED_SKILL_NAME}\n\nProduction fixture.\n`, { mode: 0o600 });
+    const homeRecord = process.env[PRODUCTION_HOME_RECORD_ENV];
+    if (homeRecord) {
+      await writeFile(
+        homeRecord,
+        JSON.stringify({ home: temporaryHome, managedSkillMarkdownPath, managedSkillName: MANAGED_SKILL_NAME }),
+        { mode: 0o600 },
+      );
+    }
+  }
   if (defaultProfile && workAttemptFixtureEnabled()) {
     // Opt-in only (ADR 0053): a fake `claude`, a declared route and review target, and one fresh
     // quota reading, so the Work view can launch and follow one read-only review in the browser.
@@ -187,6 +206,7 @@ try {
     fixtureConfigPath,
     JSON.stringify({
       ...existingConfig,
+      ...(defaultProfile ? { skills: { sourceRepoPath: skillSourcePath } } : {}),
       sourcePolicies: {
         ...policies,
         'claude.usage-limits': { enabled: false },
