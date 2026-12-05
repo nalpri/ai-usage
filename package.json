@@ -41,7 +41,7 @@
     "test:web-production": "bun tools/check-web-production-start.ts",
     "typecheck": "bun tools/check-workspace-root.ts && turbo run check && bun tools/check-typescript-coverage.ts && bun x --no-install --package @typescript/native tsc -p tsconfig.tools.json --noEmit",
     "update": "bun update --interactive --recursive",
-    "verify": "bun run check && bun run lint && bun run typecheck && bun run test && bun run build"
+    "verify": "bun run check && bun run lint && bun run typecheck && bun run test && bun run build && bun run test:web-client-manifest && bun run test:web-bundle"
   },
   "dependencies": {},
   "devDependencies": {
