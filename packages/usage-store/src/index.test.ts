@@ -34,6 +34,7 @@ import {
   type ImportResult,
   importLocalRows,
   retireLocalRows,
+  supersedeReproducedLocalRows,
   USAGE_ROW_FRESHNESS_HEARTBEAT_MS,
   updateUsageMachineLabel,
 } from './local-rows';
@@ -3407,6 +3408,267 @@ describe('merge bundles carry retirements', () => {
       expect(preview).toMatchObject({ deleted: 0, unchanged: 1, updated: 1 });
       expect(result).toMatchObject({ deleted: 0, unchanged: 1, updated: 1 });
       expect(await sessionIds(b)).toEqual(['machine-a:keep', 'machine-a:retire-me']);
+    });
+  });
+});
+
+describe('sessionless row supersession', () => {
+  const at = (minute: number) => new Date(Date.UTC(2026, 6, 30, 10, minute));
+
+  /** A Cursor export row: a cluster of 15-token turns between two minutes past 10:00. */
+  const exportRow = (input: {
+    readonly end: number;
+    readonly start?: number;
+    readonly tokens: number;
+    readonly artifactPath?: string;
+  }): UsageRowWithOptionalSource => ({
+    ...normalizeUsageRow({
+      calls: input.tokens / 15,
+      cost: actualCost(null),
+      date: at(input.start ?? 0),
+      endDate: at(input.end),
+      harness: 'Cursor',
+      model: 'gpt-5',
+      name: `Cursor export ${at(input.start ?? 0).toISOString()}`,
+      provider: 'Cursor sub',
+      tokens: { in: (input.tokens * 2) / 3, out: input.tokens / 3, cr: 0, cw: 0 },
+      turns: input.tokens / 15,
+    }),
+    source: { harnessKey: 'cursor', sourceSessionId: null, artifactPath: input.artifactPath ?? '/fixture/a.csv' },
+  });
+  const r1 = exportRow({ end: 2, tokens: 30 });
+  const r2 = exportRow({ end: 4, tokens: 45 });
+  const r3 = exportRow({ end: 6, tokens: 60 });
+  const keyOf = (row: UsageRowWithOptionalSource, machine: UsageMachine = machineA) =>
+    toSerializedMergeRow(row, machine).rowKey;
+
+  const supersede = (
+    dbPath: string,
+    pairs: { row: UsageRowWithOptionalSource; supersededBy: UsageRowWithOptionalSource }[],
+    machine: UsageMachine = machineA,
+  ) =>
+    Effect.runPromise(
+      supersedeReproducedLocalRows({
+        dbPath,
+        harnessKey: 'cursor',
+        machine,
+        pairs,
+        supersededAt: new Date('2026-07-30T12:00:00.000Z'),
+      }),
+    );
+
+  const readRaw = async (dbPath: string, rowKey: string) => {
+    const { Database } = await import('bun:sqlite');
+    const db = new Database(dbPath, { readonly: true });
+    try {
+      return db
+        .query('SELECT content_hash, row_json, status, superseded_by, last_seen_at FROM usage_rows WHERE row_key = ?')
+        .get(rowKey) as {
+        content_hash: string;
+        last_seen_at: string;
+        row_json: string;
+        status: string;
+        superseded_by: string | null;
+      } | null;
+    } finally {
+      db.close();
+    }
+  };
+
+  const writeRaw = async (dbPath: string, sql: string, ...params: string[]) => {
+    const { Database } = await import('bun:sqlite');
+    const db = new Database(dbPath);
+    try {
+      db.query(sql).run(...params);
+    } finally {
+      db.close();
+    }
+  };
+
+  const rowKeys = async (dbPath: string, statuses: ('active' | 'superseded')[] = ['active']) => {
+    const result = await Effect.runPromise(queryReportRows({ dbPath, statuses }));
+    if (result.skipped !== 0) {
+      throw new Error(`expected every stored row to validate, ${result.skipped} skipped`);
+    }
+    return result.rows
+      .map((row) => keyOf(row, { id: row.source.machineId ?? '', label: row.source.machineLabel ?? '' }))
+      .sort();
+  };
+
+  const withStore = async (prefix: string, run: (dbPath: string) => Promise<void>) => {
+    const home = mkdtempSync(path.join(tmpdir(), prefix));
+    try {
+      const dbPath = usageStorePath(home);
+      await Effect.runPromise(importLocalRows({ dbPath, machine: machineA, rows: [r1, r2] }));
+      await run(dbPath);
+    } finally {
+      rmSync(home, { force: true, recursive: true });
+    }
+  };
+
+  test('supersedes a stored row reproduced exactly and pairs it with the row holding its turns', async () => {
+    await withStore('ai-usage-store-supersede-', async (dbPath) => {
+      const before = await Effect.runPromise(queryUsageStoreGenerations({ dbPath }));
+      const storedBefore = await readRaw(dbPath, keyOf(r1));
+
+      const result = await supersede(dbPath, [{ row: r1, supersededBy: r2 }]);
+      const after = await Effect.runPromise(queryUsageStoreGenerations({ dbPath }));
+      const stored = await readRaw(dbPath, keyOf(r1));
+      const parsed = JSON.parse(stored?.row_json ?? '{}') as Record<string, unknown>;
+      const { contentHash, ...content } = parsed;
+
+      expect(result).toEqual({ skipped: 0, superseded: 1, unmatched: 0 });
+      expect(stored?.status).toBe('superseded');
+      expect(stored?.superseded_by).toBe(keyOf(r2));
+      expect(parsed.status).toBe('superseded');
+      expect(contentHash).toBe(stored?.content_hash);
+      expect(stored?.content_hash).toBe(usageContentHash(content));
+      expect(stored?.last_seen_at).toBe(storedBefore?.last_seen_at);
+      expect(await rowKeys(dbPath)).toEqual([keyOf(r2)]);
+      expect(await rowKeys(dbPath, ['superseded'])).toEqual([keyOf(r1)]);
+      expect(after.usageStoreGeneration).toBe(before.usageStoreGeneration + 1);
+      expect(after.machineFleetGeneration).toBe(before.machineFleetGeneration + 1);
+    });
+  });
+
+  test('leaves a stored row with the same key but other content alone', async () => {
+    await withStore('ai-usage-store-supersede-content-', async (dbPath) => {
+      const otherTurns = exportRow({ end: 2, tokens: 15 });
+      expect(keyOf(otherTurns)).toBe(keyOf(r1));
+
+      const result = await supersede(dbPath, [{ row: otherTurns, supersededBy: r2 }]);
+
+      expect(result).toEqual({ skipped: 0, superseded: 0, unmatched: 1 });
+      expect(await rowKeys(dbPath)).toEqual([keyOf(r1), keyOf(r2)].sort());
+    });
+  });
+
+  test('requires the superseding row to be stored and active', async () => {
+    await withStore('ai-usage-store-supersede-target-', async (dbPath) => {
+      const notStored = await supersede(dbPath, [{ row: r1, supersededBy: r3 }]);
+      await Effect.runPromise(importLocalRows({ dbPath, machine: machineA, rows: [r3] }));
+      await supersede(dbPath, [{ row: r2, supersededBy: r3 }]);
+      const before = await Effect.runPromise(queryUsageStoreGenerations({ dbPath }));
+
+      const notActive = await supersede(dbPath, [{ row: r1, supersededBy: r2 }]);
+      const itself = await supersede(dbPath, [{ row: r1, supersededBy: r1 }]);
+
+      expect(notStored).toEqual({ skipped: 0, superseded: 0, unmatched: 1 });
+      expect(notActive).toEqual({ skipped: 0, superseded: 0, unmatched: 1 });
+      expect(itself).toEqual({ skipped: 0, superseded: 0, unmatched: 1 });
+      expect(await rowKeys(dbPath)).toEqual([keyOf(r1), keyOf(r3)].sort());
+      expect(await Effect.runPromise(queryUsageStoreGenerations({ dbPath }))).toEqual(before);
+    });
+  });
+
+  test('never touches session rows, portable rows, other harnesses or retired rows', async () => {
+    await withStore('ai-usage-store-supersede-scope-', async (dbPath) => {
+      const composer = { ...r1, source: { harnessKey: 'cursor', sourceSessionId: 'composer-1' } };
+      const codex = { ...r1, harness: 'Codex', source: { harnessKey: 'codex', sourceSessionId: null } };
+      const codexTarget = { ...r2, harness: 'Codex', source: { harnessKey: 'codex', sourceSessionId: null } };
+      const retired = exportRow({ end: 3, tokens: 30, artifactPath: '/fixture/retired.csv' });
+      await Effect.runPromise(
+        importLocalRows({ dbPath, machine: machineA, rows: [composer, codex, codexTarget, retired] }),
+      );
+      await Effect.runPromise(
+        importPeerMergeBundle({ bundle: makeBundle(machineB, [r1, r2]), dbPath, localMachineId: machineA.id }),
+      );
+      await writeRaw(dbPath, "UPDATE usage_rows SET status = 'deleted' WHERE row_key = ?", keyOf(retired));
+      const before = await Effect.runPromise(queryUsageStoreGenerations({ dbPath }));
+
+      const local = await supersede(dbPath, [
+        { row: composer, supersededBy: r2 },
+        { row: codex, supersededBy: codexTarget },
+        { row: retired, supersededBy: r2 },
+      ]);
+      const portable = await supersede(dbPath, [{ row: r1, supersededBy: r2 }], machineB);
+
+      expect(local).toEqual({ skipped: 0, superseded: 0, unmatched: 3 });
+      expect(portable).toEqual({ skipped: 0, superseded: 0, unmatched: 1 });
+      expect((await readRaw(dbPath, keyOf(composer)))?.status).toBe('active');
+      expect((await readRaw(dbPath, keyOf(codex)))?.status).toBe('active');
+      expect((await readRaw(dbPath, keyOf(retired)))?.status).toBe('deleted');
+      expect((await readRaw(dbPath, keyOf(r1, machineB)))?.status).toBe('active');
+      expect(await Effect.runPromise(queryUsageStoreGenerations({ dbPath }))).toEqual(before);
+    });
+  });
+
+  test('is idempotent', async () => {
+    await withStore('ai-usage-store-supersede-idempotent-', async (dbPath) => {
+      await supersede(dbPath, [{ row: r1, supersededBy: r2 }]);
+      const before = await Effect.runPromise(queryUsageStoreGenerations({ dbPath }));
+      const storedBefore = await readRaw(dbPath, keyOf(r1));
+
+      const again = await supersede(dbPath, [{ row: r1, supersededBy: r2 }]);
+
+      expect(again).toEqual({ skipped: 0, superseded: 0, unmatched: 1 });
+      expect(await readRaw(dbPath, keyOf(r1))).toEqual(storedBefore);
+      expect(await Effect.runPromise(queryUsageStoreGenerations({ dbPath }))).toEqual(before);
+    });
+  });
+
+  test('a superseded row emitted again becomes active through the ordinary import', async () => {
+    await withStore('ai-usage-store-supersede-reactivate-', async (dbPath) => {
+      await supersede(dbPath, [{ row: r1, supersededBy: r2 }]);
+
+      const reimported = await Effect.runPromise(importLocalRows({ dbPath, machine: machineA, rows: [r1] }));
+      const stored = await readRaw(dbPath, keyOf(r1));
+
+      expect(reimported).toMatchObject({ inserted: 0, superseded: 0, unchanged: 0, updated: 1 });
+      expect(stored?.status).toBe('active');
+      expect(stored?.superseded_by).toBeNull();
+      expect(await rowKeys(dbPath)).toEqual([keyOf(r1), keyOf(r2)].sort());
+    });
+  });
+
+  test('counts a matched row whose stored JSON fails validation as skipped and leaves it active', async () => {
+    await withStore('ai-usage-store-supersede-corrupt-', async (dbPath) => {
+      await writeRaw(dbPath, "UPDATE usage_rows SET row_json = '{' WHERE row_key = ?", keyOf(r1));
+
+      const result = await supersede(dbPath, [{ row: r1, supersededBy: r2 }]);
+
+      expect(result).toEqual({ skipped: 1, superseded: 0, unmatched: 0 });
+      expect((await readRaw(dbPath, keyOf(r1)))?.status).toBe('active');
+    });
+  });
+
+  test('a supersession travels in merge bundles to a machine that merged an earlier bundle', async () => {
+    await withStore('ai-usage-store-supersede-bundle-', async (dbPath) => {
+      const peerHome = mkdtempSync(path.join(tmpdir(), 'ai-usage-store-supersede-peer-'));
+      try {
+        const peerDbPath = usageStorePath(peerHome);
+        const bundle1 = await Effect.runPromise(exportLocalMergeBundle({ dbPath, machine: machineA }));
+        await Effect.runPromise(
+          importPeerMergeBundle({ bundle: bundle1, dbPath: peerDbPath, localMachineId: machineB.id }),
+        );
+        await supersede(dbPath, [{ row: r1, supersededBy: r2 }]);
+        const bundle2 = await Effect.runPromise(exportLocalMergeBundle({ dbPath, machine: machineA }));
+
+        const preview = await Effect.runPromise(
+          previewPeerMergeBundle({ bundle: bundle2, dbPath: peerDbPath, localMachineId: machineB.id }),
+        );
+        const imported = await Effect.runPromise(
+          confirmPeerMergeBundle({
+            bundle: bundle2,
+            confirmationToken: preview.confirmationToken,
+            dbPath: peerDbPath,
+            localMachineId: machineB.id,
+          }),
+        );
+
+        expect(bundle2.rows.map((row) => [row.rowKey, row.status]).sort()).toEqual(
+          [
+            [keyOf(r1), 'superseded'],
+            [keyOf(r2), 'active'],
+          ].sort(),
+        );
+        expect(preview).toMatchObject({ superseded: 1, unchanged: 1 });
+        expect(imported).toMatchObject({ superseded: 1, unchanged: 1 });
+        expect(await rowKeys(peerDbPath)).toEqual([keyOf(r2)]);
+        expect(await rowKeys(peerDbPath, ['superseded'])).toEqual([keyOf(r1)]);
+      } finally {
+        rmSync(peerHome, { force: true, recursive: true });
+      }
     });
   });
 });

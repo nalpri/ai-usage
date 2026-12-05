@@ -1,11 +1,13 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createLocalHistoryStorage, LocalHistoryStorage } from '@ai-usage/local-machine/local-history';
 import { queryReportRows } from '@ai-usage/usage-store/testing';
 import { usageStorePath } from '@ai-usage/usage-store/writer';
 import { Effect } from 'effect';
+import { stageCursorUsageExport } from './input-file';
 import { createScheduledSourceRegistry } from './source-adapters';
 import { isolatedSourceOptions } from './source-test-fixtures';
 
@@ -15,11 +17,20 @@ const SESSION_ID = '5f0c2a8e-7d41-4b6a-9c3e-1a2b3c4d5e6f';
 const HISTORY_ONLY_SESSION_ID = '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d';
 const CWD = '/work/fixture';
 
-const runSource = async (home: string, dbPath: string, id: 'claude.sessions' | 'cursor.sessions') => {
+const runSource = async (
+  home: string,
+  dbPath: string,
+  id: 'claude.sessions' | 'cursor.sessions',
+  configCwd?: string,
+) => {
   const registry = await Effect.runPromise(
-    createScheduledSourceRegistry({ ...isolatedSourceOptions, machine, dbPath, now: () => NOW }).pipe(
-      Effect.provideService(LocalHistoryStorage, createLocalHistoryStorage(home)),
-    ),
+    createScheduledSourceRegistry({
+      ...isolatedSourceOptions,
+      machine,
+      dbPath,
+      now: () => NOW,
+      ...(configCwd === undefined ? {} : { configCwd }),
+    }).pipe(Effect.provideService(LocalHistoryStorage, createLocalHistoryStorage(home))),
   );
   const source = registry.get(id);
   if (source === undefined) {
@@ -155,5 +166,124 @@ describe('collected usage is never overwritten by a degraded observation', () =>
       expect(row?.usageUnavailable).toBe(true);
       expect(tokenTotal(row)).toBe(0);
     });
+  });
+});
+
+describe('overlapping Cursor exports count each turn once', () => {
+  const HEADER = 'Date,User,Kind,Model,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Cost';
+  /** One 15-token turn (10 input, 5 output) at 10:MM, or another token count. */
+  const turn = (minute: string, input = 10) => `2026-07-30T${minute}:00.000Z,user,On-Demand,gpt-5,0,${input},0,5,0.01`;
+  const exportText = (lines: readonly string[]) => `${[HEADER, ...lines].join('\n')}\n`;
+  const digestPrefix = (text: string) => createHash('sha256').update(text).digest('hex').slice(0, 12);
+
+  interface CursorFixture {
+    readonly dbPath: string;
+    readonly root: string;
+    readonly run: () => Promise<{ changed: boolean }>;
+    readonly stage: (name: string, text: string, mtime: Date) => Promise<void>;
+  }
+
+  const withCursorFixture = async (run: (fixture: CursorFixture) => Promise<void>, configText?: string) => {
+    const root = mkdtempSync(path.join(tmpdir(), 'ai-usage-cursor-exports-'));
+    try {
+      const home = path.join(root, 'home');
+      const inboxDirectory = path.join(root, 'state', 'inbox');
+      mkdirSync(home, { mode: 0o700 });
+      mkdirSync(inboxDirectory, { mode: 0o700, recursive: true });
+      if (configText !== undefined) {
+        writeFileSync(path.join(root, 'ai-usage.config.ts'), configText);
+      }
+      const dbPath = usageStorePath(home);
+      const source = await runSource(home, dbPath, 'cursor.sessions', root);
+      await run({
+        dbPath,
+        root,
+        run: source.run,
+        stage: async (name, text, mtime) => {
+          const filePath = path.join(root, name);
+          writeFileSync(filePath, text);
+          const staged = await stageCursorUsageExport(
+            { filePath, kind: 'operator-file' },
+            { configCwd: root, inboxDirectory, operatorCwd: root },
+          );
+          // A managed export's modification time is its staging time; pin it so the order is exact.
+          utimesSync(staged.path, mtime, mtime);
+        },
+      });
+    } finally {
+      rmSync(root, { force: true, recursive: true });
+    }
+  };
+
+  const cursorRows = async (dbPath: string, statuses: ('active' | 'superseded')[]) => {
+    const stored = await Effect.runPromise(queryReportRows({ dbPath, harnessKeys: ['cursor'], statuses }));
+    if (stored.skipped !== 0) {
+      throw new Error(`expected every stored row to validate, ${stored.skipped} skipped`);
+    }
+    return stored.rows;
+  };
+  const activeTotal = async (dbPath: string) =>
+    (await cursorRows(dbPath, ['active'])).reduce((total, row) => total + (tokenTotal(row) ?? 0), 0);
+
+  const exportA = exportText([turn('10:00'), turn('10:02')]);
+  const stagedAt = (minute: number) => new Date(Date.UTC(2026, 6, 30, 10, minute));
+
+  test('a newer export that extends a cluster supersedes the older row', async () => {
+    await withCursorFixture(async ({ dbPath, run, stage }) => {
+      await stage('a.csv', exportA, stagedAt(10));
+      const first = await run();
+      expect(await activeTotal(dbPath)).toBe(30);
+
+      await stage('b.csv', exportText([turn('10:00'), turn('10:02'), turn('10:04')]), stagedAt(20));
+      const second = await run();
+      const third = await run();
+
+      expect(first).toMatchObject({ changed: true });
+      expect(second).toMatchObject({ changed: true });
+      expect(third).toMatchObject({ changed: false });
+      expect(await activeTotal(dbPath)).toBe(45);
+      expect(await cursorRows(dbPath, ['superseded'])).toHaveLength(1);
+    });
+  });
+
+  test('a newer export read first with a separate cluster supersedes the older row', async () => {
+    let exportB = exportText([turn('10:00'), turn('10:02'), turn('11:00')]);
+    // Zero-token lines are skipped by the parser and only move the digest: make B's managed name
+    // sort first so it is read first and lends its path to the 10:00 cluster.
+    for (let cost = 1; digestPrefix(exportB).localeCompare(digestPrefix(exportA)) >= 0; cost++) {
+      exportB = `${exportB}2026-07-30T09:00:00.000Z,user,Included,gpt-5,0,0,0,0,0.${cost}\n`;
+    }
+    await withCursorFixture(async ({ dbPath, run, stage }) => {
+      await stage('a.csv', exportA, stagedAt(10));
+      await run();
+      await stage('b.csv', exportB, stagedAt(20));
+      await run();
+      const third = await run();
+
+      expect(third).toMatchObject({ changed: false });
+      expect(await activeTotal(dbPath)).toBe(45);
+      expect(await cursorRows(dbPath, ['superseded'])).toHaveLength(1);
+    });
+  });
+
+  test('a row whose configured export was replaced stays active', async () => {
+    await withCursorFixture(async ({ dbPath, root, run }) => {
+      const configured = path.join(root, 'export.csv');
+      writeFileSync(configured, exportA);
+      await run();
+      const [before, ...others] = await cursorRows(dbPath, ['active']);
+      if (before === undefined) {
+        throw new Error('expected the first pass to store one Cursor row');
+      }
+      writeFileSync(configured, exportText([turn('10:00', 30), turn('10:03', 30)]));
+      await run();
+      await run();
+      const after = await cursorRows(dbPath, ['active']);
+
+      expect(others).toEqual([]);
+      expect(after).toHaveLength(2);
+      expect(after).toContainEqual(before);
+      expect(await cursorRows(dbPath, ['superseded'])).toEqual([]);
+    }, "export default { cursor: { usageExportPaths: ['export.csv'] } };\n");
   });
 });

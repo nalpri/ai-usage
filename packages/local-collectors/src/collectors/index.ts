@@ -51,6 +51,12 @@ export interface HarnessAdapterCollection {
    */
   retiredSourceSessionIds?: readonly string[];
   rows: CollectorRow[];
+  /**
+   * Sessionless rows an earlier pass may have stored, rebuilt exactly from turns read in THIS pass,
+   * each paired with the emitted row that now holds those turns. The store supersedes a stored row
+   * only when its key and content equal `row` (ADR 0098). Absent means "supersede nothing".
+   */
+  supersededSessionlessRows?: readonly { readonly row: CollectorRow; readonly supersededBy: CollectorRow }[];
   warnings: LocalHistoryWarning[];
   workObservations?: CodexWorkObservation[];
 }

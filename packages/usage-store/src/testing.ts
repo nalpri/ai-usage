@@ -11,6 +11,7 @@ export { queryLatestExecutorObservations } from './executor-observation-store';
 export {
   importLocalRows,
   retireLocalRows,
+  supersedeReproducedLocalRows,
   USAGE_ROW_FRESHNESS_HEARTBEAT_MS,
   updateUsageMachineLabel,
 } from './local-rows';

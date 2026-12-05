@@ -127,6 +127,7 @@ was deleted.
 | [0094](0094-engine-owned-store-backup-and-pre-migration-snapshot.md) | The engine backs up the usage store with `VACUUM INTO`, on demand and before every migration | 2026-12-05 | Accepted; amends 0009; extends 0075 |
 | [0095](0095-collection-degrades-per-history-file.md) | A file-based collector degrades per history file: an unreadable file costs itself, never the source | 2026-12-05 | Accepted; extends 0016, 0017, 0047, 0089 |
 | [0097](0097-bounded-publication-retry.md) | A failed Source publication retries with bounded exponential backoff; explicit requests are never delayed | 2026-12-05 | Accepted; extends 0048 |
+| [0098](0098-reproduced-export-rows-are-superseded.md) | A sessionless export row a newer read reproduces exactly is superseded, never re-keyed; a failed Cursor database read defers the export | 2026-12-05 | Accepted; extends 0075, 0089 |
 
 ADRs 0015–0021 were recorded on 2026-08-25 by extracting standing decisions
 from executed plans (048/049, 053, 064, 088, 089), merged PRs (#41), and the

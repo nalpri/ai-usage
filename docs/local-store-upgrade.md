@@ -502,6 +502,23 @@ with this change (see [Backup](#backup)). These changes were validated on
 disposable stores only; that validation does not show that a real local store has
 been backed up or upgraded, and it authorizes no upgrade of one.
 
+## Superseded Cursor export rows (2026-12-05, plan 129)
+
+No schema change under usage version 5. On its first Cursor pass, the engine
+marks `superseded` the sessionless export rows it can rebuild exactly from the
+exports it reads now and whose turns a row of this pass already holds
+([ADR 0098](adr/0098-reproduced-export-rows-are-superseded.md)). It rewrites
+each such row's JSON and content hash with the new status and sets
+`superseded_by`; it never changes a row key. Cursor totals drop by those
+duplicates only; an export row it cannot rebuild stays active, even if it may
+still double count. The same change keeps a stored row with usage when a
+usage-unavailable row of the same session arrives, and carries retired and
+superseded rows in merge bundles (ADR 0089, amended 2026-12-05). There is no
+downgrade path, and an older binary keeps reading superseded rows as
+non-active: back up the usage store first (see [Backup](#backup)). Plan 129's
+packet D gives an upper bound beforehand (check D3, interval containment).
+These changes were validated on disposable stores only.
+
 ## Backup
 
 1. Back up before updating the checkout, with the revision that last wrote the
