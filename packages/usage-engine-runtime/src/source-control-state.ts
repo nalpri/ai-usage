@@ -155,9 +155,6 @@ export interface StateTransition<Decision> {
 
 export const toIso = (milliseconds: number): string => new Date(milliseconds).toISOString();
 
-export const lifecycleForIdleSource = (state: InternalSourceState): SourceLifecycle =>
-  state.enabled && state.availability === 'detected' ? 'scheduled' : 'dormant';
-
 /**
  * The lifecycle of a source that is not running. A queued job stays queued whatever detection or
  * policy say: it still owes its waiter an outcome, and `startSourceJobTransition` skips it when the
@@ -175,6 +172,10 @@ const lifecycleAtRest = ({
   }
   return queued ? 'queued' : 'scheduled';
 };
+
+/** The lifecycle of a source whose queued job just left the queue (skipped or cancelled). */
+export const lifecycleForIdleSource = (state: InternalSourceState): SourceLifecycle =>
+  lifecycleAtRest({ ...state, queued: false });
 
 export const lifecycleAfterDetection = (
   source: InternalSourceState,
