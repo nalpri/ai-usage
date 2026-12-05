@@ -13,7 +13,9 @@ import { Effect } from 'effect';
 const FULL_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
 /** A successful search and its pending details are committed together before reading details.
- * A restart can repeat work, but cannot skip a change whose details were not stored. */
+ * A restart can repeat work, but cannot skip a change whose details were not stored.
+ * `warnings` name what this pass could not do; `notices` name what it did instead of the usual pass
+ * (a checkpoint reset): the run states them, but they are no failure and do not hold back its continuation. */
 export const prepareJiraSync = (input: {
   readonly dbPath: string;
   readonly machineId: string;
@@ -61,12 +63,16 @@ export const prepareJiraSync = (input: {
     const unattempted = previous?.pendingKeys.filter((key) => !failedKeys.has(key)) ?? [];
 
     const warnings: SourceWarning[] = [];
-    if (stored.kind === 'unreadable') {
-      warnings.push({
-        code: 'jira-checkpoint-reset',
-        message: 'The stored Jira synchronization checkpoint could not be read; a full check runs and replaces it.',
-      });
-    }
+    const notices: SourceWarning[] =
+      stored.kind === 'unreadable'
+        ? [
+            {
+              code: 'jira-checkpoint-reset',
+              message:
+                'The stored Jira synchronization checkpoint could not be read; a full check runs and replaces it.',
+            },
+          ]
+        : [];
     if (allCandidates.length > candidates.length) {
       warnings.push({
         code: 'jira-scope-truncated',
@@ -133,5 +139,5 @@ export const prepareJiraSync = (input: {
     }
     // Persist before a detail read: even a killed run resumes this exact backlog.
     yield* recordJiraSyncState({ ...input, state });
-    return { state, keys: state.pendingKeys.slice(0, JIRA_ISSUE_DEFAULTS.maxKeys), warnings };
+    return { state, keys: state.pendingKeys.slice(0, JIRA_ISSUE_DEFAULTS.maxKeys), notices, warnings };
   });

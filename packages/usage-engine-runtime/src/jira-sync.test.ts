@@ -83,19 +83,21 @@ const settledNotFound = async () => {
   return { input, prepared };
 };
 
-test('an unreadable checkpoint resets to a full check once, with a warning, and is replaced', async () => {
+test('an unreadable checkpoint resets to a full check once, with a notice, and is replaced', async () => {
   const input = await fixture();
   const db = new Database(input.dbPath);
   db.query("UPDATE jira_sync_state SET state_json = '{' WHERE machine_id = ?").run(input.machineId);
   db.close();
   const calls: BoundedProcessOptions[] = [];
   const reset = await Effect.runPromise(prepareJiraSync({ ...input, run: search([], calls) }));
-  expect(reset.warnings).toEqual([
+  // A notice, not a warning: the reset is no failure of this pass.
+  expect(reset.notices).toEqual([
     {
       code: 'jira-checkpoint-reset',
       message: 'The stored Jira synchronization checkpoint could not be read; a full check runs and replaces it.',
     },
   ]);
+  expect(reset.warnings).toEqual([]);
   // A full check: every candidate is pending, no change search was needed to find them.
   expect(reset.keys).toEqual(input.candidates);
   expect(calls).toHaveLength(0);
@@ -105,6 +107,7 @@ test('an unreadable checkpoint resets to a full check once, with a warning, and 
   const next = await Effect.runPromise(
     prepareJiraSync({ ...input, now: new Date('2026-10-28T10:03:00.000Z'), run: search([]) }),
   );
+  expect(next.notices).toEqual([]);
   expect(next.warnings).toEqual([]);
 });
 
