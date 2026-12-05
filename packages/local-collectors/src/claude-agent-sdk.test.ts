@@ -530,6 +530,43 @@ describe('Claude Agent SDK startup failures and diagnostics', () => {
     expect(annotations).toEqual([{ claudeCodeVersion: '2.1.999' }]);
   });
 
+  test('records a signed-out session as auth-required instead of a plan without limits', async () => {
+    const noPlanLimits = { rate_limits: null, rate_limits_available: false, subscription_type: null };
+    const readingFor = async (account: Record<string, string>) => {
+      const source = createClaudeAgentSdkBatchSource({
+        openQuery: () =>
+          Promise.resolve({
+            initializationResult: () => Promise.resolve({ account, claude_code_version: '2.1.308' }),
+            usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: () => Promise.resolve(noPlanLimits),
+          } satisfies ClaudeUsageQuery),
+      });
+      const batch = await Effect.runPromise(source.collect(REQUEST));
+      return batch.observations.map(({ plan, state, windows }) => ({ plan, state, windows }));
+    };
+
+    expect(await readingFor({ apiProvider: 'firstParty', tokenSource: 'none' })).toEqual([
+      { plan: null, state: 'auth-required', windows: [] },
+    ]);
+    expect(
+      await readingFor({ apiKeySource: 'ANTHROPIC_API_KEY', apiProvider: 'firstParty', tokenSource: 'none' }),
+    ).toEqual([{ plan: null, state: 'unsupported', windows: [] }]);
+  });
+
+  test('keeps the measured windows when the handshake account looks signed out', async () => {
+    const source = createClaudeAgentSdkBatchSource({
+      openQuery: () =>
+        Promise.resolve({
+          initializationResult: () => Promise.resolve({ account: { apiProvider: 'firstParty', tokenSource: 'none' } }),
+          usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: () => Promise.resolve(livePayload()),
+        } satisfies ClaudeUsageQuery),
+    });
+
+    const batch = await Effect.runPromise(source.collect(REQUEST));
+
+    expect(batch.observations[0]?.state).toBe('ok');
+    expect(batch.observations[0]?.windows).toHaveLength(2);
+  });
+
   test('records no version for a CLI that predates the field', async () => {
     const annotations: Record<string, string>[] = [];
     const source = createClaudeAgentSdkBatchSource({

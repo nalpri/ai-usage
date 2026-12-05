@@ -105,10 +105,11 @@ export interface ClaudeUsageReadOptions {
  * current turn, while `return` — the generator protocol's disposal — ends the *session* and tears
  * down the transport. Interrupting alone leaves handles open that keep the host process alive.
  * `next` reads the session's message stream, where a CLI that refuses to start writes its typed
- * reason before exiting; `initializationResult` is the handshake answer that names the CLI version.
+ * reason before exiting; `initializationResult` is the handshake answer that names the CLI version
+ * and the account, which is what tells a signed-out session from one that has no plan limits.
  */
 export interface ClaudeUsageQuery {
-  initializationResult?: () => Promise<Pick<SDKControlInitializeResponse, 'claude_code_version'>>;
+  initializationResult?: () => Promise<Partial<Pick<SDKControlInitializeResponse, 'account' | 'claude_code_version'>>>;
   interrupt?: () => Promise<unknown>;
   next?: () => Promise<IteratorResult<unknown, unknown>>;
   return?: (value?: unknown) => Promise<unknown>;
@@ -302,9 +303,9 @@ const readUsage = async (
     ]);
     // The handshake has completed once the usage read answers, so this resolves at once.
     const initialization = await openedSession.initializationResult?.();
-    return { claudeCodeVersion: initialization?.claude_code_version, usage };
+    return { account: initialization?.account, claudeCodeVersion: initialization?.claude_code_version, usage };
   })();
-  let reading: { readonly claudeCodeVersion: string | undefined; readonly usage: unknown };
+  let reading: { readonly account: unknown; readonly claudeCodeVersion: string | undefined; readonly usage: unknown };
   try {
     reading = await withCollectionBoundary(read, options.timeoutMs, request.signal);
   } finally {
@@ -319,6 +320,7 @@ const readUsage = async (
     throw collectionError('aborted', 'The Claude quota read was aborted.');
   }
   const observation = normalizeClaudeAgentSdkQuotaObservation({
+    account: reading.account,
     ...(request.accountScope === undefined ? {} : { accountScope: request.accountScope }),
     machineId: request.machineId,
     ...(request.machineLabel === undefined ? {} : { machineLabel: request.machineLabel }),
@@ -328,8 +330,10 @@ const readUsage = async (
   if (!observation) {
     throw collectionError('protocol', 'The Claude quota request could not be normalised.');
   }
-  // A session with no plan limits — API key, Bedrock, Vertex — is a normal outcome, not a failure.
-  // It still records an observation so the UI can say "no windows" rather than "never read".
+  // A session with no plan limits — API key, Bedrock, Vertex — is a normal outcome, not a failure, and
+  // so is a signed-out one, which the normaliser tells apart by the account. Both still record an
+  // observation, so the UI can say "no windows" or "sign in" rather than "never read": a thrown error
+  // would store nothing and leave the previous reading standing.
   return {
     batch: { checkpoints: [], hasMore: false, observations: [observation], sourceEvents: [] },
     claudeCodeVersion: reading.claudeCodeVersion,
