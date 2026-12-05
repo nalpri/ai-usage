@@ -90,6 +90,8 @@ interface ExistingRow {
   row_key: string;
   source_authority: StoredSourceAuthority;
   status: StoredUsageRowStatus;
+  /** 1 when the stored JSON flags `usageUnavailable`; null when unflagged or not valid JSON. */
+  usage_unavailable: number | null;
 }
 
 type MergeRowClassification = 'inserted' | 'updated' | 'unchanged' | 'superseded' | 'deleted';
@@ -97,6 +99,8 @@ type MergeRowClassification = 'inserted' | 'updated' | 'unchanged' | 'superseded
 interface ClassifiedMergeRow {
   classification: MergeRowClassification;
   fleetProjectionChanged: boolean;
+  /** The stored row is kept as is: nothing is written for this incoming row. */
+  kept: boolean;
   repairFleetMetadata: boolean;
   reportProjectionChanged: boolean;
   row: SerializedMergeRow;
@@ -262,12 +266,20 @@ const loadExistingRows = (db: SqliteDatabase, rows: SerializedMergeRow[]): Map<s
     .query(`
       SELECT row_key, content_hash, status, source_authority, fleet_metadata_valid
         , active_date, last_seen_at, machine_label, origin_machine_id
+        , CASE WHEN json_valid(row_json) THEN json_extract(row_json, '$.usageUnavailable') END AS usage_unavailable
       FROM usage_rows
       WHERE row_key IN (${placeholders})
     `)
     .all(...rowKeys) as ExistingRow[];
   return new Map(existingRows.map((row) => [row.row_key, row]));
 };
+
+/** An active degraded observation (usage unavailable) never replaces a stored row that is not one (ADR 0089, amended). */
+const keepsStoredRow = (existing: ExistingRow | undefined, row: SerializedMergeRow): boolean =>
+  existing !== undefined &&
+  row.status === 'active' &&
+  row.usageUnavailable === true &&
+  existing.usage_unavailable !== 1;
 
 export const classifyMergeRows = (
   db: SqliteDatabase,
@@ -286,6 +298,16 @@ export const classifyMergeRows = (
     const existing = existingRows.get(row.rowKey);
     if (existing?.source_authority === 'local-observed' && incomingAuthority === 'portable-opaque') {
       throw new Error('A portable row collides with locally observed usage.');
+    }
+    if (keepsStoredRow(existing, row)) {
+      return {
+        classification: 'unchanged',
+        fleetProjectionChanged: false,
+        kept: true,
+        repairFleetMetadata: false,
+        reportProjectionChanged: false,
+        row,
+      };
     }
     let classification: MergeRowClassification;
     if (!existing) {
@@ -343,8 +365,9 @@ export const classifyMergeRows = (
       row_key: row.rowKey,
       source_authority: incomingAuthority,
       status: row.status,
+      usage_unavailable: row.usageUnavailable === true ? 1 : null,
     });
-    return { classification, fleetProjectionChanged, repairFleetMetadata, reportProjectionChanged, row };
+    return { classification, fleetProjectionChanged, kept: false, repairFleetMetadata, reportProjectionChanged, row };
   });
 };
 
@@ -373,8 +396,11 @@ export const writeClassifiedMergeRows = (
   let enrichmentProjectionChanged = false;
   for (const [
     index,
-    { classification, fleetProjectionChanged, repairFleetMetadata, row },
+    { classification, fleetProjectionChanged, kept, repairFleetMetadata, row },
   ] of classifiedRows.entries()) {
+    if (kept) {
+      continue;
+    }
     if (classification === 'inserted') {
       insertMergeRow(statements.insert, row, now, authority);
       statements.validateFleetMetadata.run(row.source.machineLabel || row.source.machineId, row.rowKey);
