@@ -1,0 +1,960 @@
+# Plan 137: Read Work on one snapshot, assemble its rows at one seam, interpret it in one module
+
+> **Executor instructions**: This plan is a program of six packets (A–F). One
+> packet per agent, in the order and parallelism given in "Packet status".
+> Stay inside the packet's write scope. Run every verification command and
+> confirm its expected result before the next step. If a STOP condition occurs,
+> stop and report; do not improvise. Packets E and F each start with an
+> operator decision: do not start them until the decision is recorded in this
+> plan's execution notes by the operator or the orchestrator. Do not edit
+> `plans/README.md` unless your brief tells you to.
+>
+> **Drift check (run first)**:
+> `git diff --stat bd020477..HEAD -- packages/usage-store/src/connections.ts packages/usage-store/src/work-thread-rows.ts packages/usage-store/src/work-thread-reads.ts packages/usage-store/src/work-thread-session-evidence.ts packages/usage-store/src/work-session-join.ts packages/usage-store/src/testing.ts packages/usage-store/src/reader.ts packages/report-data/src/work-thread-read.ts packages/report-data/src/work-thread-requests.ts packages/report-data/src/work-attention-read.ts packages/report-data/src/work-context-read.ts packages/report-core/src/work-thread-situation.ts packages/report-core/src/work-thread-view.ts packages/report-core/src/work-attention-interpretation.ts packages/web-contract/src/work.ts packages/web-contract/src/work-threads.ts apps/web/src/server/work-threads.server.ts apps/web/src/server/work-threads-e2e-fixture.server.ts apps/web/src/server/work-attention.server.ts apps/web/src/lib/server/rpc/work.ts apps/web/src/lib/server/rpc/work-threads.ts apps/web/src/lib/rpc/work-threads-client.ts apps/web/src/lib/rpc/work-attention-client.ts apps/web/src/lib/features/work`
+> Plan 133 packet D and plan 138 packets A–G land before this plan and touch
+> some of these files (plan 138 packets E4, H and K wait for this plan). On any change, re-locate every cited symbol by name and compare the
+> excerpts below with the live code; a symbol that no longer exists, or an
+> excerpt whose logic changed, is a STOP.
+
+> **Note 2026-12-05 (#111).** PR #111 merged to `main` as `7fb0a9f1`, after
+> this plan was written and before it was executed. It changed four files in
+> the drift-check list: `apps/web/src/lib/server/rpc/work-threads.ts`,
+> `apps/web/src/lib/rpc/work-threads-client.ts`,
+> `apps/web/src/lib/features/work/work-thread-model.ts` and its test. This
+> known change is not a STOP by itself. Read the plan as follows.
+> - Packet D, current state: the two RPC files now send list and detail
+>   through one `read` helper each (server `:34-55`, client `:84-103` with
+>   `transportFailure` at `:67-82`), replacing the catch-alls cited at
+>   `:28-43` and `:59-80`. Both helpers still return the `ok: false` envelope,
+>   but the message now names the cause.
+>   - Server, when the reader throws: "The web server failed while reading
+>     tasks; its output names the cause. Retry, or restart it if this
+>     persists."
+>   - Server, when the contract rejects the answer: "The task data does not fit
+>     what this version can display; its output names the cause."
+>   - The server logs both causes with `console.error`; the command catch logs
+>     too.
+>   - Client: a defined `ORPCError` keeps its message. An undefined one gets
+>     "The web server failed while answering (HTTP n). Its output names the
+>     cause." for a 5xx, or "The web server refused this request (HTTP n);
+>     …" for a 4xx.
+>   - Client: a `TypeError` whose message matches `NETWORK_FAILURE_PATTERN`
+>     (now exported from `apps/web/src/lib/features/shell/prefetch-errors.ts`)
+>     reads "could not be reached". Any other transport throw reads "sent an
+>     answer this page cannot read", and a parse failure reads "answered in a
+>     shape this page does not read".
+>   - "Tasks are unavailable." and "This task is unavailable." are gone from
+>     production code. "Tasks are unavailable." survives as a fixture string
+>     in `apps/web/src/lib/features/work/timeline/work-timeline-load.test.ts`
+>     (`:86`, `:237`, `:244`), which packet D's `readWorkTimeline` change
+>     rewrites. The attention router and client are unchanged.
+> - Step 2: where it names the RPC fallback messages, use #111's two server
+>   messages, and keep the server log of the cause.
+> - Step 3: still remove the catching and the envelope, but keep the causes
+>   #111 tells apart visible on the error the page reads. A defined error keeps
+>   its message; an unreachable server, a 5xx, a 4xx and an unreadable answer
+>   each stay named. Falling back to one generic sentence would undo #111. If
+>   keeping them needs a design this plan does not give, STOP and report.
+> - Tests: #111 added `apps/web/src/lib/server/rpc/work-threads.test.ts` and
+>   `apps/web/src/lib/rpc/work-threads-client.test.ts`. Extend them instead of
+>   creating new files; their envelope assertions become rejection assertions.
+> - `work-thread-model.ts`: `localMarkerKey` now reads the marker's own
+>   `checkoutPath` first, and a new `urlText` bounds the `project`, `q`,
+>   `cursor` and `start` URL inputs to the contract's limits. Lines after
+>   `localMarkerKey` move down by 18, and no logic this plan cites changed:
+>   `:970` is now `:988`, `:915-922` is now `:933-940`, and `:963-970` is now
+>   `:981-988`. In `work-thread-model.test.ts`, `:1825` is now `:1848`.
+
+## Status
+
+- **Priority**: P2
+- **Effort**: L overall (A: M, B: L, C: S–M after its measurement, D: M, E: S, F: M–L)
+- **Risk**: MED. A changes how every Work read reaches SQLite; B rewrites the
+  synthetic Work fixture, so default Work e2e expectations can move; D and F
+  change the `workThreads`/`work` wire shapes.
+- **Depends on**: plan 133 packet D (corrupt Work events skipped and counted
+  as `skippedEvents` inside the same reads) lands first. Ordering with plan
+  138: plan 138 packets A–G first, then this plan, then plan 138 packets E4, H
+  and K, which wait for this plan. Plan 143 (PERF-02, session
+  identity columns) and plan 145 (ARCH-09, store unit of work) build on packet
+  A and must run after it.
+- **Category**: tech-debt and perf (architecture)
+- **Planned at**: commit `bd020477`, 2026-12-03
+- **Origin**: two-pass audit of 2026-12-03 (read-only, main at bd020477)
+
+## Why this matters
+
+A Work list read (`/work`) opens at least 17 separate read-only SQLite
+connections, each on its own WAL snapshot, so one page can mix a thread list
+from before a collection cycle with facts from after it, and every open
+repeats the reader's schema validation. The Work timeline repeats that read
+up to 20 times a minute per tab. The rules that turn stored records into a
+Work row live once in `report-data`, but the synthetic runtime (default e2e
+suite and demo) re-implements them, so the default Work specs test the
+fixture, not production. Finally, "what is this task waiting for" is computed
+only in the browser, from parts spread over report-core and the web model,
+and one Claude Desktop declaration (`review_ready` with no action) is a
+request in one reading and not in the other. After this plan a Work read is
+one snapshot, row assembly is one exported pure function both runtimes call,
+failures travel one channel, and the served row carries its own reading.
+
+## Packet status
+
+| Packet | What | Findings | Status |
+|---|---|---|---|
+| A | One read snapshot per Work read | K14, P09 | TODO |
+| B | Work rows assembled from records at one seam; the fixture supplies records | ARCH-02 | TODO |
+| C | Measure, then stop paying for rows and overviews nobody uses | PERF-03, K17 | TODO |
+| D | Work read failures travel as typed errors only | DEBT-02 | TODO |
+| E | One request predicate and one list of settling interpretations | A1, ARCH-03 (request half) | TODO (operator decision 1 first) |
+| F | The served Work row carries its reading | ARCH-03 (reading half), K30 item 4 | TODO (operator decision 2 first) |
+
+Order and parallelism:
+
+- A first. B after A (both rewrite `packages/report-data/src/work-thread-read.ts`).
+- C after B (same file, plus the contract file D touches: run C and D serially, either order).
+- D may run in parallel with A or B: it touches `packages/web-contract` and
+  `apps/web` RPC/server/client files, not the store or `report-data`. It
+  shares `apps/web/src/server/work-threads-e2e-fixture.server.ts` with B only
+  through the `WorkThreadServerPorts` interface, which D does not change.
+- E after A (A wraps `queryWorkAttention`, E edits the same file).
+- F last: it needs B's assembly seam and E's predicate.
+
+## Findings covered
+
+| Label | Statement | Resolved by | Audit evidence / what this plan confirmed |
+|---|---|---|---|
+| P09, K14 | `queryWorkThreadList` opens 11+ reader connections on separate snapshots; the Work `read()` helper opens no transaction | A | re-read. Confirmed and corrected upward: a non-empty page opens at least 17 readers, an empty page 10, a detail read about 10 (enumerated in A). `read()` at `packages/usage-store/src/work-thread-rows.ts:298-322` opens a reader per call, no transaction |
+| ARCH-02 | Work rows assembled at one seam; the e2e fixture re-implements the read | B | re-read. Confirmed: `toRow` at `apps/web/src/server/work-threads-e2e-fixture.server.ts:935-1011`, fact events at `:654-677` without the merge-closure window of `packages/report-data/src/work-thread-read.ts:559-621` |
+| PERF-03 | The Work timeline re-walks up to 20 pages every 60 s; each page recomputes list-level parts the client drops | C | re-read, not measured. Confirmed `TIMELINE_MAX_PAGES = 10` per tab (`work-timeline-load.ts:11`), 60 s interval and focus refetch (`apps/web/src/lib/query/policies.ts:92-99`), first page's parts kept only (`work-timeline-load.ts:68`) |
+| K17 | `work_threads.last_activity_at` and its two indexes written, never read; activity computed before the LIMIT | C (perf half), Operator decision 3 (column) | re-read. Column confirmed write-only. Corrected: ordering by derived activity before pagination is ADR 0078's decision; the waste is materializing activity for rows the WHERE then discards |
+| DEBT-02 | Work RPC failures travel through two channels | D | re-read. Confirmed for `work.attention`, `workThreads.list`, `workThreads.detail` (envelope plus declared oRPC errors, catch-alls at three layers). The other 6 of the audit's 9 are scoped in D's design decision |
+| A1 | `review_ready` with no action is a request in one interpretation and not the other | E | re-read. Confirmed at three sites; framed as an ADR conflict (0082 vs 0056), not a plain bug |
+| ARCH-03 | One Work interpretation module | E (predicate, settling list), F (served reading) | re-read. Confirmed: sole production caller of `deriveWorkThreadSituation` is `apps/web/src/lib/features/work/work-thread-model.ts:970`; settling lists at three sites |
+| K30 item 4 | A Work thread with zero links reads "ready to close" | F step 1, Operator decision 2 | re-read. Corrected: only for intent `analysis` or `review`; the web copy and a test say it is intended. Product decision |
+
+## Operator decisions
+
+These need product intent. Each lists the recommended default and what each
+option changes in the steps.
+
+1. **Is a Claude Desktop `review_ready` declaration without `needs_action` a
+   request?** (A1, packet E.) ADR 0082 decided, for Work threads: "A Desktop
+   declaration is a request only when it names an action (`needs_action`),
+   whether its status is `blocked` or `review_ready`." ADR 0056 (Work
+   attention) still lists "a review request" among requests, and the code of
+   the attention board and of `work.context` follows 0056.
+   - **(a) Recommended**: the ADR 0082 reading everywhere. Effect: the Session
+     attention board (`/work/sessions`) and `work.context` (CLI, MCP) stop
+     listing such a root as a human request; it becomes a report. Steps: E
+     uses the 0082 predicate; amend ADR 0056 with an "Amended by" line and a
+     dated amendment paragraph, and add 0056 to ADR 0082's "Amends" line.
+   - **(b)**: a review-ready report is a request for Session roots and not
+     for Work threads. Steps: E still extracts the predicate into report-core
+     but exports two named predicates with a comment saying why they differ;
+     amend ADR 0082 to scope its first bullet to Work threads.
+2. **May an analysis or review task with no evidence at all suggest "ready to
+   close"?** (K30 item 4, packet F step 1.) Today
+   `packages/report-core/src/work-thread-situation.ts:421-424` returns
+   `ready-to-close` / `no-remainder` for intent `analysis` or `review` when
+   nothing remains, even with zero links (a task created a minute ago). The
+   web copy says "An analysis can be enough. No branch, PR or ticket is
+   required." (`work-thread-model.ts:915-922`).
+   - **(a) Recommended**: an end is suggested only when at least one linked
+     session was read (`sessionCount + delegatedSessionCount > 0`) or one
+     marker carries a successful read; otherwise `undecided` / `next-step`.
+     This is ADR 0092 point 5 ("Absence is not asserted through an unread
+     source") applied to the no-evidence case. Steps: F step 1 adds the guard
+     and amends ADR 0092 with one sentence under point 5.
+   - **(b)**: keep: the intent is the operator's own statement. Steps: F step 1
+     only adds a test that pins the current behaviour with a comment naming
+     this decision.
+3. **What happens to `work_threads.last_activity_at` and its two indexes?**
+   (K17.) The column holds the latest operator-command time
+   (`saveThread` writes `thread.updatedAt` into it,
+   `packages/usage-store/src/work-thread-rows.ts:129-160`), nothing reads it,
+   and `idx_work_threads_activity` / `idx_work_threads_scope`
+   (`work-thread-schema.ts:41-43`) index it. ADR 0075 makes dropping columns
+   or indexes a `user_version` bump with a backup and a joint web/engine
+   upgrade.
+   - **(a) Recommended**: no schema change. Packet C adds a schema comment
+     that the column is the last operator-command time, not activity (ADR
+     0078 derives activity at read). Packet C's predicate push-down makes the
+     `follow_state` prefix of `idx_work_threads_scope` useful again.
+   - **(b)**: drop both indexes in a schema-6 migration following
+     `docs/local-store-upgrade.md`. Adds a migration step, a version bump, a
+     migration test, and an operator upgrade with backup. Write cost saved:
+     two index updates per operator command, which is negligible.
+   - **(c)**: maintain it as real activity. Every fact writer (Desktop
+     registry, PR, Jira, served rows) would have to update `work_threads`.
+     Not recommended: it couples every source to Work threads.
+
+## Design decisions (binding on the executor)
+
+1. **One snapshot is an ambient reader, not a new parameter.** Packet A adds
+   `withUsageStoreReadSnapshot(dbPath, effect)` to
+   `packages/usage-store/src/connections.ts`. It opens one reader through the
+   existing `withUsageStoreReader` (so the test seam
+   `setUsageStoreConnectionsForTesting` keeps working), starts a deferred read
+   transaction, and provides a fiber-local `Context.Reference` holding
+   `{ dbPath, db }` while `effect` runs. `withUsageStoreReader` first reads
+   that reference: for the same `dbPath` it runs `use(db)` on the held
+   connection without opening or closing; otherwise it opens as today. Reason:
+   all Work store reads already go through `withUsageStoreReader` (directly or
+   via `read()`), so no store function signature changes, and plan 145 can
+   later widen the same mechanism into its unit of work. Precedent for a
+   fiber-local reference: `currentWideEventHop` in
+   `packages/effect-runtime/src/wide-event.ts:77-82` and its provision in
+   `packages/effect-runtime/src/measured.ts:40-46`.
+2. **Readers that start their own transaction use a savepoint helper.**
+   `BEGIN` inside an open transaction fails in SQLite. Packet A adds one
+   helper in `connections.ts`, `withinReadTransaction(db, use)`, implemented
+   with `SAVEPOINT usage_store_read` / `RELEASE usage_store_read` (and
+   `ROLLBACK TO` then `RELEASE` on failure). Standalone it behaves as
+   `BEGIN`/`COMMIT`; inside a snapshot it nests. Convert only the readers a
+   Work read reaches: `queryWorkThreadSessionEvidence`
+   (`work-thread-session-evidence.ts:644`, `:672`) and
+   `queryRecentServedHarnessSessions` (`work-session-join.ts:427`). Other
+   `BEGIN` readers stay as they are; a future caller that joins one to a
+   snapshot fails loudly with SQLite's "cannot start a transaction within a
+   transaction", which is the intended visible failure.
+3. **Not found is an answer.** A detail read for an unknown thread returns
+   `null` data, not an error. Reason: the store already answers `null`
+   (`queryWorkThreadDetail` returns `null`, `work-thread-read.ts:1174-1176`),
+   and `NotFound` is not in `publicErrorMap`
+   (`packages/web-contract/src/errors.ts:30-38`); adding a public error family
+   for it is not worth it. The page must then render that answer: today
+   `work-threads-page.svelte` shows the detail, the error or a loading state
+   (the `{#if detail}` branch near `:487`, error from `:171-179`), so a `null`
+   answer would spin forever. Packet D adds an explicit not-found branch with
+   the current wording "This task could not be found."
+   (`work-threads.server.ts:127`).
+4. **Command refusals stay results.** `workThreads.command` keeps its
+   `ok: false` result with `failure` (`not-found`, `revision-conflict`, …):
+   ADR 0063 states "a stale revision is a typed `revision-conflict`", and
+   `bindLiveWorkThreadPorts` documents "A refused change … is an answer of the
+   engine, not an error" (`work-threads.server.ts:62-65`). The same holds for
+   the typed refusals of `workAttempts.start` (`reason`) and
+   `workAttempts.release*` (`result`). Only availability and demo failures
+   (`Unavailable`, `ForbiddenDemo`, `IncompatibleStore`) move to typed oRPC
+   errors. Packet D covers the three Work reads; the availability envelopes of
+   `workAttempts.list`, `workAttempts.start`, `workAttempts.release*` and
+   `workRouting.qualify` follow the same recipe in D's last step.
+5. **The reading is computed per read and never persisted** (CONTEXT.md,
+   "Interpretation": "It is never persisted and never shown as a fact"). F
+   serves it with each row from the same `now` (`generatedAt`) and the same
+   source statuses as the page; the web keeps wording, URL state and the
+   lifecycle rail (`threadLifecycle`, which carries words).
+6. **No new package entry point.** The pure assembly is re-exported from the
+   existing `@ai-usage/report-data/work-thread-read` entry. The one new
+   `usage-store/testing` export (`setUsageStoreConnectionsForTesting`) is the
+   existing test seam made reachable from `report-data` tests.
+7. **No new `legacy, plan 127` suppression.** Where a moved function already
+   carries one, it moves with the function; a new function must meet the
+   cognitive-complexity cap of 20 and the 1,000-line file cap.
+
+## Findings re-checked and dropped
+
+- "Two settling interpretation kinds have no producer, delete them"
+  (ARCH-03 detail): confirmed that nothing produces `request-handled-elsewhere`
+  or `earlier-request-answered` (only vocabulary and consumers:
+  `packages/report-core/src/work-attention.ts:1319-1321`,
+  `packages/report-data/src/work-context-read.ts:59-65`,
+  `apps/web/src/lib/features/work/work-attention-model.ts:438-442,547-552`),
+  but ADR 0056 decides `request-handled-elsewhere` and ADR 0058 lists all five
+  kinds in the `work.context` answer (`schemaVersion` 1). Deleting them is a
+  wire and ADR change with no user benefit. Kept; E only gives them one list.
+- "CLI and MCP read the old attention, not Work threads" (ARCH-03 detail): by
+  design (ADR 0058: `work.context` is a projection of Work attention).
+  Exposing thread readings to harness sessions is plan 151 (DIR-03). The stale
+  ADR 0063 clause saying the CLI reads Work threads is plan 141.
+
+## Commands you will need
+
+| Purpose | Command | Expected |
+|---|---|---|
+| Format and autofix | `bun x ultracite fix` | exit 0 |
+| Fast static checks | `bun run check` | exit 0 |
+| Lint (boundaries, exports) | `bun run lint` | exit 0 |
+| Type check | `bun run typecheck` | exit 0 |
+| All package tests | `bun run test` | exit 0 |
+| Build | `bun run build` | exit 0 |
+| Full gate | `bun run verify` | exit 0 |
+| One usage-store test file | `cd packages/usage-store && bun test src/connections.test.ts` | pass |
+| One report-data test file | `cd packages/report-data && bun test src/work-thread-read.test.ts` | pass |
+| One report-core test file | `cd packages/report-core && bun test src/work-thread-situation.test.ts` | pass |
+| One web-contract test file | `cd packages/web-contract && bun test src/work-threads.test.ts` | pass |
+| One web unit test file | `cd apps/web && bun --filter @ai-usage/design-system build && bun run dev:prepare && bun test src/lib/features/work/timeline/work-timeline-load.test.ts` (the two prepare steps once per session) | pass |
+| Engine integration test (E) | `cd packages/usage-engine-runtime && bun test src/work-thread-requests.integration.test.ts` | pass |
+| One Playwright spec | `cd apps/web && bun --bun playwright test e2e/work-threads.spec.ts` | pass |
+| Work pagination suite | `cd apps/web && bun --bun playwright test --config playwright.work-pagination.config.ts` | pass |
+| All default e2e | `bun run test:e2e` | pass |
+| Demo e2e | `bun run test:e2e-demo` | pass |
+| Bundle and client manifest | `bun run test:web-bundle` and, after `bun run build`, `bun run test:web-client-manifest` | pass |
+
+Tooling pitfalls:
+
+- Inside `.claude/worktrees/*`, `bun run check` inspects 0 files and reports
+  success (until plan 140 lands). Run gates from the main checkout or a
+  worktree outside `.claude/`.
+- The e2e stack uses fixed ports shared by every worktree: never run two e2e
+  suites at once.
+- Agent shells may lack `node`; the repository expects Bun. Put a `node`
+  shim that runs Bun on `PATH` rather than skipping hooks.
+- Never open a store under `$HOME/.config/ai-usage`. Every test uses a
+  temporary store, as `work-thread-read.test.ts` does (`fixture()`).
+
+## Constraints every packet respects
+
+- Two planes (ADR 0009): only `apps/usage-engine` writes the usage store; web
+  and CLI read through `query_only` readers. A read snapshot is a reader
+  transaction; it never writes.
+- Contract-first browser boundary (ADR 0076): browser code imports only the
+  oRPC contract and its client adapter; TanStack Query owns remote results,
+  status and errors.
+- Effect code: typed errors (`UsageStoreError`), bounded reads (the existing
+  `WORK_THREAD_VIEW_BOUNDS`), no silent fallback.
+- No store schema change, except under operator decision 3 (b).
+- Tests assert through a store, model, HTTP or browser seam, never by reading
+  a source file. No `.only` or `.skip`.
+
+## Git workflow
+
+- One branch per packet, cut from `main`: `refactor/work-read-snapshot` (A),
+  `refactor/work-row-assembly-seam` (B), `perf/work-timeline-reads` (C),
+  `refactor/work-read-errors` (D), `fix/work-request-predicate` (E),
+  `refactor/work-thread-reading` (F).
+- Conventional commits in the log's style, for example
+  `refactor(usage-store): read a Work list on one snapshot` or
+  `perf(work): read the task timeline overview once`.
+- Stage explicit paths only (`git add <path> …`), never `git add -A`.
+- Do not commit unless the operator asked; never push or open a pull request.
+  No AI or agent attribution anywhere.
+
+---
+
+## Packet A — One read snapshot per Work read
+
+### Current state
+
+- `packages/usage-store/src/connections.ts:352-363` — `withUsageStoreReader`
+  opens and closes a validated `query_only` reader per call, unless a test
+  fixture is registered for the path:
+  ```ts
+  export const withUsageStoreReader = <A>(dbPath, use) => {
+    const fixture = connectionsForTesting.get(dbPath)?.connections.withUsageStoreReader;
+    if (fixture) { return fixture(dbPath, use); }
+    return Effect.acquireUseRelease(openUsageStoreReaderDatabase(dbPath), use, (db) =>
+      closeUsageStoreDatabase(dbPath, db));
+  };
+  ```
+- `packages/usage-store/src/work-thread-rows.ts:298-322` — `read()` used by
+  every `work-thread-reads.ts` query: one `withUsageStoreReader` per call, a
+  table-existence probe, no transaction.
+- `packages/report-data/src/work-thread-read.ts:1058-1165`
+  (`queryWorkThreadList`) calls, each opening its own reader: page
+  (`queryWorkThreadsPage`), `queryUsageLocalMachine`, `queryWorkThreadLinks`,
+  `queryWorkThreadCombinations` (one per 100 ids, plus member links and events
+  when members exist, `:402-433`), `queryWorkThreadSessionEvidence`,
+  `readFacts` (`:481-554`: pull requests, Jira, checkouts, then
+  `readWorkThreadNativeRequests` with one Desktop collection state per machine
+  and one query per 100 sessions), `queryWorkThreadEvents`,
+  `queryWorkFactRunStates`, `readCombineSuggestions` (suggestions plus Jira
+  facts), `countWorkThreads`, `readJiraIntake` (intake plus Jira facts),
+  `queryWorkThreadProjects`. At least 17 opens for a non-empty page.
+  `queryWorkThreadDetail` (`:1167-1234`) follows the same pattern.
+- Readers that already hold their own transaction:
+  `work-thread-session-evidence.ts:644` (`db.exec('BEGIN')`, `COMMIT` in
+  `finally` at `:672`) and `work-session-join.ts:427`
+  (`queryRecentServedHarnessSessions`, used by the attention read).
+- Precedent of a reader transaction on a `query_only` connection with
+  rollback on failure: `queryUsageSyncFleet`,
+  `packages/usage-store/src/machine-fleet.ts:256-290`.
+- `queryWorkAttention` (`packages/report-data/src/work-attention-read.ts`,
+  near `:1500-1545`) also chains several reads
+  (`readDesktopSessions`, `queryClaudeDesktopCollectionState`,
+  `queryRecentServedHarnessSessions`, `readExternalFacts`,
+  `readDeclarationHistory`); `readWorkContext` (CLI and MCP) runs it.
+
+### Write scope
+
+`packages/usage-store/src/connections.ts`, `connections.test.ts`,
+`work-thread-session-evidence.ts`, `work-session-join.ts`, `testing.ts`,
+`reader.ts` (export the snapshot function);
+`packages/report-data/src/work-thread-read.ts`, `work-attention-read.ts`,
+`work-thread-read.test.ts`, `work-attention-read.test.ts`.
+
+### Steps
+
+1. **Snapshot primitive.** In `connections.ts` add the reference, the
+   `withinReadTransaction(db, use)` savepoint helper and
+   `withUsageStoreReadSnapshot(dbPath, effect)` per design decisions 1 and 2.
+   The snapshot begins with `withinReadTransaction` semantics at the outer
+   level (a plain deferred transaction is acceptable at the outermost level)
+   and always ends it: commit on success, rollback on failure or interruption
+   (use `Effect.acquireUseRelease` or `Effect.ensuring`, following
+   `queryUsageSyncFleet`'s rollback). Make `withUsageStoreReader` reuse the
+   held `db` for the same `dbPath`. Export `withUsageStoreReadSnapshot` from
+   `reader.ts`.
+   **Verify**: `cd packages/usage-store && bun test src/connections.test.ts` → the new tests below pass.
+2. **Convert the two nesting readers** to `withinReadTransaction`
+   (`work-thread-session-evidence.ts:644-672`, `work-session-join.ts:427`).
+   **Verify**: `cd packages/usage-store && bun test` → pass, unchanged count apart from new tests.
+3. **Wrap the Work reads.** Wrap the bodies of `queryWorkThreadList` and
+   `queryWorkThreadDetail` in `withUsageStoreReadSnapshot(input.dbPath, …)`,
+   then `queryWorkAttention`. Do not change any query or the dataset shape.
+   **Verify**: `cd packages/report-data && bun test` → pass.
+4. **Expose the test seam.** Re-export `setUsageStoreConnectionsForTesting`
+   from `packages/usage-store/src/testing.ts` (design decision 6).
+   **Verify**: `bun run lint` → exit 0.
+
+### Tests
+
+- `packages/usage-store/src/connections.test.ts` (model after its existing
+  `setUsageStoreConnectionsForTesting` cases, `:88-140`), on a temporary store
+  created with `initializeUsageStore`:
+  - inside one snapshot, two reads of the same count return the same value
+    while a writer (`withUsageStoreWriter`, run inside the snapshot's effect)
+    inserts a row between them; a read after the snapshot sees the new row;
+  - nested readers inside a snapshot open no new connection (a counting
+    fixture registered for a second path proves the outer one was reused:
+    count opens through a wrapper fixture that opens
+    `new Database(path, { readonly: true })` and sets `PRAGMA query_only = ON`,
+    as `codex-work-store.test.ts:46-61` does);
+  - `withinReadTransaction` works standalone and nested, and a failure inside
+    it leaves the outer snapshot usable;
+  - a failure inside the snapshot rolls back and closes the connection, and
+    the next `withUsageStoreReader` opens normally.
+- `packages/report-data/src/work-thread-read.test.ts`: with a counting reader
+  fixture for the test store path, `queryWorkThreadList` (non-empty page and
+  empty page) and `queryWorkThreadDetail` each open exactly one reader. Use
+  the file's existing `fixture()`, `create()` and `publish()` helpers.
+- `packages/report-data/src/work-attention-read.test.ts`: `queryWorkAttention`
+  opens exactly one reader.
+
+### Done criteria
+
+- [ ] `cd packages/usage-store && bun test` and `cd packages/report-data && bun test` pass, including the new tests.
+- [ ] `bun run check && bun run lint && bun run typecheck` exit 0.
+- [ ] `rg -n "db.exec\('BEGIN'\)" packages/usage-store/src/work-thread-session-evidence.ts packages/usage-store/src/work-session-join.ts` → no match.
+- [ ] No dataset shape changed: `git diff --stat main -- packages/report-core packages/web-contract apps` → empty.
+
+---
+
+## Packet B — Work rows assembled from records at one seam
+
+### Current state
+
+- `packages/report-data/src/work-thread-read.ts` (1,234 lines, file-level
+  `legacy, plan 127` size suppression at line 1) mixes two halves:
+  - gathering (Effect, store): `readCombinedMembers` (`:402-433`), `readFacts`
+    (`:481-554`), `readJiraIntake` (`:994-1020`), `readCombineSuggestions`
+    (`:1022-1056`), and the orchestration in `queryWorkThreadList` /
+    `queryWorkThreadDetail`;
+  - assembly (pure once records are read): `mergedLinks` (`:439-463`),
+    `mergedEvents` (`:465-472`), `episodesOf`, `factEventsOf` (`:569-621`,
+    with `MERGE_CLOSURE_WINDOW_MS = 60_000` at `:559`), `timelineMarksOf`,
+    `readRow` (`:684-922`), `sourcesOf` (`:924-992`). None is exported.
+- `apps/web/src/server/work-threads-e2e-fixture.server.ts` (1,422 lines)
+  backs the default e2e suite and the demo (`getSyntheticWorkThreadPorts`,
+  `:1415`). It seeds rows in view shape (`FixtureRecord` with `markers`,
+  `:84-89`; episodes) and re-implements assembly: `toRow` (`:935-1011`),
+  `pullRequestFactEvents` (`:654-677`, no merge-closure window, no dedupe),
+  mark labels (`:698-726`), combine-suggestion participants (`:880-926`).
+  Its command half (applying task commands in memory) stays: the web app may
+  not import the store writer.
+- Precedent to follow:
+  `apps/web/src/server/work-attention-e2e-fixture.server.ts:16-36` feeds
+  seeded records to the production `assembleWorkAttention`
+  (exported by `packages/report-data/src/work-attention-read.ts`), and its
+  header states the rule: "the only link live mode has and this one lacks is
+  the SQLite round trip; every clamp, fold, attachment, interpretation and
+  ranking is the production code."
+
+### Write scope
+
+`packages/report-data/src/work-thread-read.ts`, a new
+`packages/report-data/src/work-thread-assembly.ts` (reason: the pure half
+must be importable without Effect store calls, and the split removes the
+file-size suppression), `work-thread-read.test.ts`, a new
+`work-thread-assembly.test.ts`; `apps/web/src/server/work-threads-e2e-fixture.server.ts`
+and its tests; e2e specs only where step 4 allows.
+
+### Steps
+
+1. **Name the records.** In `work-thread-assembly.ts`, export the record
+   types the assembly needs: `WorkThreadRowScope` (today's `RowScope`:
+   thread, merged links, combined members, session evidence, merged events,
+   stored activity), `WorkThreadRowFacts` (today's `RowFacts`: the three
+   latest-observation maps, native requests, truncated sources), and
+   `WorkThreadRunStates` (the `queryWorkFactRunStates` result). Types of
+   store records stay imported as types from `@ai-usage/usage-store/reader`.
+2. **Move the pure half.** Move `mergedLinks`, `mergedEvents`, `episodesOf`,
+   `factEventsOf`, `timelineMarksOf`, `readRow`, `sourcesOf` and their private
+   helpers into `work-thread-assembly.ts` unchanged, then export
+   `assembleWorkThreadRows(scopes, facts, now)`,
+   `assembleWorkThreadSources(runStates, reads, machineId)` and
+   `assembleWorkThreadDetail(...)` (the detached-link and omitted-source logic
+   now at `:1196-1232`). Re-export them from `work-thread-read.ts`. The
+   gathering half stays in `work-thread-read.ts` and calls the assembly.
+   Behaviour must not change: `work-thread-read.test.ts` passes unchanged.
+   **Verify**: `cd packages/report-data && bun test` → pass with no edited assertion; `head -1 packages/report-data/src/work-thread-read.ts` no longer shows the size suppression (remove it once the file is under 1,000 lines).
+3. **Feed the fixture records.** Rewrite the read half of the fixture so it
+   seeds records (threads, links, events, combinations, per-thread
+   `WorkThreadSessionEvidence`, latest observations keyed as the store keys
+   them, native requests, run states) and answers `readList`/`readDetail` by
+   selecting the page in memory and calling the exported assembly. The
+   observations it already carries inside `markers` (`latest`,
+   `latestSuccessful`) become the facts maps. Delete `toRow`,
+   `pullRequestFactEvents`, `eventMarkLabel` and every other helper the
+   assembly now provides. Keep: page selection and ordering, the command half,
+   Jira intake and combine-suggestion blockers (store SQL rules with no pure
+   export; record this as residual in the execution note).
+   **Verify**: `cd apps/web && bun test src/server` → pass.
+4. **Reconcile the specs.** Run `bun run test:e2e` and `bun run test:e2e-demo`.
+   An assertion may change only where the fixture's own rule differed from
+   production; the known cases are fact events (merge-closure window, dedupe)
+   and marks derived from them. List each changed assertion with the
+   production rule that explains it in the execution note.
+   **Verify**: both suites pass.
+
+### Tests
+
+- New `packages/report-data/src/work-thread-assembly.test.ts`: assembly cases
+  without SQLite: a merged pull request whose closure within 60 s yields one
+  "merged" fact event (not merged plus closed); a combined task's member links
+  merge with the kept task's own copy winning; `sourcesOf` marks a source
+  `truncated` when a fact read was truncated. Model the cases on the existing
+  ones in `work-thread-read.test.ts`.
+- Fixture tests: the synthetic list's rows equal
+  `assembleWorkThreadRows` over the fixture's records (assert through
+  `getSyntheticWorkThreadPorts('e2e').readList`).
+
+### Done criteria
+
+- [ ] `cd packages/report-data && bun test` passes; no assertion in `work-thread-read.test.ts` was edited (`git diff main -- packages/report-data/src/work-thread-read.test.ts` shows additions only).
+- [ ] `rg -n "const toRow|const pullRequestFactEvents" apps/web/src/server/work-threads-e2e-fixture.server.ts` → no match.
+- [ ] `wc -l apps/web/src/server/work-threads-e2e-fixture.server.ts` is lower than 1,422.
+- [ ] `bun run test:e2e`, `bun run test:e2e-demo`, `bun run verify` pass.
+
+---
+
+## Packet C — Measure, then stop paying for rows and overviews nobody uses
+
+### Current state
+
+- `apps/web/src/lib/features/work/timeline/work-timeline-load.ts:11` —
+  `TIMELINE_MAX_PAGES = 10` per tab; `:54-91` follows `nextCursor` for `open`
+  then `done`; `:68` keeps the first page's `counts`, `generatedAt` and
+  `projects` only. Its Query refetches every 60 s and on focus
+  (`collectionFactsSwr`, `apps/web/src/lib/query/policies.ts:92-99`,
+  `COLLECTION_FACTS_STALE_TIME_MS = 60 s` at `:18`).
+- Every page recomputes, besides its rows: `combineSuggestions`, `counts`,
+  `jiraIntake`, `projects` (`work-thread-read.ts:1153-1164`). The list page
+  (`apps/web/src/lib/features/work/work-threads-page.svelte:138-139`) reads
+  them from the last loaded page (`datasets.at(-1)`).
+- `packages/usage-store/src/work-thread-reads.ts:267-276` — the page query
+  materializes activity and project for every row of `work_threads`, then
+  filters:
+  ```sql
+  WITH ${sourceActivitySql}, activity AS MATERIALIZED (SELECT t.*, ${threadActivitySql} AS activity_at,
+      ${threadProjectSql('t')} AS effective_project FROM work_threads t)
+    SELECT t.* FROM activity t WHERE ${sql}
+    ORDER BY t.activity_at DESC, t.thread_id ASC LIMIT ?
+  ```
+  `pageFilter` (`:194-264`) builds the WHERE: tab (`follow_state`),
+  `notCombinedMemberSql`, project (`effective_project`), search, cursor
+  (`activity_at`). An open-tab page therefore computes activity for every
+  ended task too. ADR 0078: "Work defaults to global latest source activity
+  before pagination" — ordering by derived activity stays.
+- Existing measurement tests to extend:
+  `packages/report-data/src/work-thread-read.test.ts:2646-2689` and
+  `:2691-2748` (500 threads, 5 links, timing printed with `console.info`).
+
+### Write scope
+
+`packages/usage-store/src/work-thread-reads.ts`, `work-thread-schema.ts`
+(comment only, decision 3 (a)), `packages/report-data/src/work-thread-read.ts`
+and test, `packages/report-core/src/work-thread-view.ts` (dataset type),
+`packages/web-contract/src/work-threads.ts` and test,
+`apps/web/src/lib/features/work/timeline/work-timeline-load.ts` and test,
+`apps/web/src/lib/features/work/work-threads-page.svelte`,
+`apps/web/src/server/work-threads-e2e-fixture.server.ts`.
+
+### Steps
+
+0. **Measure (decides the packet).** Add a measurement test beside
+   `:2691-2748`: 300 open and 1,500 done threads with 5 links each, plus the
+   20,000 served sessions of `:2646`. Measure (a) the median of 5 open-tab
+   first pages, (b) a full timeline refresh: the page calls
+   `readWorkTimeline` would make (all pages of both tabs, 100 rows each),
+   summed. Record both numbers in the execution note.
+   - If (b) is under 300 ms, implement step 1 only (it is a SQL-only change
+     with no wire effect), record the numbers, and mark steps 2–3
+     "not worth doing" with the measurement.
+   - Otherwise do steps 1–3 and re-measure; record before and after.
+1. **Push non-activity predicates into the CTE.** Split `pageFilter` into
+   predicates that do not read `activity_at` or `effective_project` (tab,
+   not-combined member, search) and those that do (project, cursor). Apply
+   the first set in the CTE's `FROM work_threads t WHERE …`, the second
+   outside. Keep `sourceActivitySql` as is. Under operator decision 3 (a), add
+   the comment on `last_activity_at` in `work-thread-schema.ts`.
+   **Verify**: `cd packages/usage-store && bun test src/work-thread-store.test.ts` and `cd packages/report-data && bun test` → pass unchanged (pagination, search and cursor tests cover the semantics).
+2. **Continuation pages carry no overview.** In `WorkThreadListDataset`
+   (`packages/report-core/src/work-thread-view.ts`) group `combineSuggestions`,
+   `counts`, `jiraIntake` and `projects` under one `overview` field that is
+   `null` when the query has a cursor; `queryWorkThreadList` skips those four
+   reads on a continuation page. Update `workThreadsListDataSchema` in
+   `packages/web-contract/src/work-threads.ts` (`nullable` strict object) and
+   the fixture. `sources` stays per page: the timeline qualifies each row by
+   its own page's sources (`work-timeline-load.ts:24-27`).
+3. **Consumers read the first page's overview.** `work-threads-page.svelte`
+   takes the overview from `datasets[0]`; `readWorkTimeline` from its first
+   page (it already does for `counts` and `projects`).
+   **Verify**: `cd apps/web && bun test src/lib/features/work` and `bun run test:e2e` (Work specs and `work-lenses.spec.ts`), plus the pagination suite → pass.
+
+### Tests
+
+- The measurement test (step 0) prints, never asserts a duration.
+- `work-thread-read.test.ts`: a continuation page returns `overview: null`
+  and the same rows as before; the first page's overview is unchanged.
+- `work-thread-store.test.ts`: an open-tab page with 1,000 ended tasks and a
+  cursor returns the same rows as before the push-down (characterization: run
+  the test on the old code first and keep its expected ids).
+- `web-contract/src/work-threads.test.ts`: a list output with
+  `overview: null` parses; one with a missing `overview` key does not.
+
+### Done criteria
+
+- [ ] Execution note holds before/after numbers and the step 0 verdict.
+- [ ] `bun run verify`, `bun run test:e2e`, the pagination suite pass.
+
+---
+
+## Packet D — Work read failures travel as typed errors only
+
+### Current state
+
+- Contract: `workThreadsListOutputSchema` / `workThreadsDetailOutputSchema`
+  are `variant('ok', [{ ok: true, data }, readError])` with
+  `readError = { ok: false, error: { tag: 'Unavailable' | 'NotFound', message } }`
+  (`packages/web-contract/src/work-threads.ts:291-301`), while the procedures
+  also declare `errors: { Unavailable }` (`:329-350`).
+  `workAttentionOutputSchema` (`packages/web-contract/src/work.ts:353-362`)
+  does the same with `ForbiddenDemo`, `IncompatibleStore`, `Unavailable`
+  declared at `:375-379`.
+- Three catch-alls turn every failure into data:
+  `apps/web/src/server/work-threads.server.ts:101-131` (`read`),
+  `apps/web/src/lib/server/rpc/work-threads.ts:28-43`,
+  `apps/web/src/lib/rpc/work-threads-client.ts:59-80`; for attention:
+  `apps/web/src/lib/server/rpc/work.ts:28-39` and
+  `apps/web/src/lib/rpc/work-attention-client.ts:754-768` (which maps a
+  defined `ORPCError` back into the envelope).
+- The page reads two channels:
+  `work-threads-page.svelte:144-148`
+  (`result.data && !result.data.ok ? result.data.error.message : result.error?.message`),
+  and the detail at `:171-179`. `readWorkTimeline` returns its own
+  `{ ok, data | error }` (`work-timeline-load.ts:35-37`, `:63-65`).
+- Precedent for the server half: delegation's router maps a typed failure to
+  the procedure's defined error (`apps/web/src/lib/server/rpc/delegation.ts:24-47`).
+  ADR 0076: "TanStack Query owns remote results, status, errors…"
+
+### Write scope
+
+`packages/web-contract/src/work.ts`, `work-threads.ts`, `work-attempts.ts`,
+`work-routing.ts` and their tests; `apps/web/src/lib/server/rpc/work.ts`,
+`work-threads.ts`, `work-attempts.ts`, `work-routing.ts` and tests;
+`apps/web/src/server/work-threads.server.ts`, `work-attention.server.ts`,
+`work-attempts.server.ts`, `work-routing-context.server.ts`, the two Work
+e2e fixture servers; `apps/web/src/lib/rpc/work-threads-client.ts`,
+`work-attention-client.ts`, `work-attempts-client.ts`, `work-routing-client.ts`
+and tests; their consumers found by
+`rg -ln "workAttentionQueryOptions|workThreadListQueryOptions|workThreadDetailQueryOptions|readWorkTimeline|\.ok\b" apps/web/src/lib/features/work apps/web/src/lib/query`.
+
+### Steps
+
+1. **Contract.** The three Work read outputs become their data schema only
+   (detail: `nullable(workThreadsDetailDataSchema)`, design decision 3). Keep
+   the declared error families exactly as they are, so
+   `apps/web/src/lib/server/rpc/request-policy.frozen.ts` needs no edit.
+   **Verify**: `cd packages/web-contract && bun test` → pass after updating its output cases.
+2. **Server.** `work-threads.server.ts` `read` returns data (or `null`) and
+   throws a typed failure carrying its message; the RPC handlers map it with
+   the handler's defined-error constructors, as delegation does
+   (`errors.Unavailable({ data: { reason }, message })`,
+   `apps/web/src/lib/server/rpc/delegation.ts:112-128`). Never
+   `new ORPCError(code, { message })` without `data`: `publicErrorDataSchema`
+   is a non-optional strict object (`packages/web-contract/src/errors.ts:25-27`),
+   so such an error is not a defined error. Messages stay what the page shows
+   today: the server module's own ("Tasks could not be read from the usage
+   store.", `work-threads.server.ts:59`; "Tasks could not be read. Try
+   again.", `:118`; the `schema-too-old` message at `:48-49`), and the RPC
+   fallbacks ("Tasks are unavailable.", "This task is unavailable.",
+   `apps/web/src/lib/server/rpc/work-threads.ts:34,42`; "Work attention is
+   unavailable.", `apps/web/src/lib/server/rpc/work.ts:19`) only for an
+   unexpected throw. Aborts still propagate.
+3. **Client.** `work-threads-client.ts` and the attention client stop
+   catching: a defined `ORPCError` reaches Query. Delete the envelope
+   re-construction. `readWorkTimeline` returns the dataset and lets a failed
+   page throw (its "any failed page fails the whole read" rule holds).
+4. **Pages.** Each consumer reads failures from Query (`result.error`) only.
+   Plan 138 packets A–G have landed by then: follow the failure and Retry
+   presentation they introduced; do not re-invent one. In
+   `work-threads-page.svelte`, add a not-found branch for a settled detail
+   query whose data is `null` (design decision 3) next to the detail, error
+   and loading branches.
+5. **Same recipe for the availability envelopes of `workAttempts.list`,
+   `workAttempts.start`, `workAttempts.release*` and `workRouting.qualify`**,
+   keeping their domain results (design decision 4). If this step needs a
+   change in delegation or review-attempt server modules beyond the RPC
+   mapping, stop after step 4 and report it as a follow-up.
+
+### Tests
+
+- `apps/web/src/lib/server/rpc/work.test.ts` (model) and a new
+  `work-threads.test.ts` beside it: a dependency failure yields a defined
+  `ORPCError` with code `Unavailable` and the public message, and
+  `error.defined === true` on the client side (this catches a missing `data`);
+  a `null` detail is data; an abort propagates.
+- E2E (`work-threads.spec.ts`): opening `/work?task=<valid but unknown id>`
+  shows "This task could not be found." and no loading indicator.
+- Client tests (model after `work-attention-client.test.ts`): a defined error
+  rejects the call with that code; no `ok: false` value is produced.
+- `work-timeline-load.test.ts`: a failing second page rejects the read.
+- E2E: the existing Work failure cases (search `rg -n "unavailable" apps/web/e2e/work*.ts`)
+  still show the same message.
+
+### Done criteria
+
+- [ ] `rg -n "ok: literal\(false\)" packages/web-contract/src/work.ts packages/web-contract/src/work-threads.ts` → only the command result in `work-threads.ts`.
+- [ ] `rg -n "ok: false" apps/web/src/lib/rpc/work-threads-client.ts apps/web/src/lib/rpc/work-attention-client.ts` → no match.
+- [ ] `bun run verify` and `bun run test:e2e` pass.
+
+---
+
+## Packet E — One request predicate and one list of settling interpretations
+
+Start only after operator decision 1 is recorded.
+
+### Current state
+
+- Three request predicates, two answers for `review_ready` without action:
+  - `packages/report-core/src/work-attention-interpretation.ts:173-174`:
+    ```ts
+    const isRequest = (status, needsAction): boolean =>
+      isQuestion(status, needsAction) || status === 'review_ready';
+    ```
+  - `packages/report-data/src/work-attention-read.ts:230-231`
+    (`isRequestDeclaration`), the same rule copied.
+  - `packages/report-data/src/work-thread-requests.ts:118-124`: only
+    `blocked` or `review_ready` with a non-blank `needsAction`, with the
+    comment "'Review ready' without one is a report … it never ranks as the
+    operator's move" (ADR 0082).
+- Settling interpretation kinds listed three ways:
+  `WORK_CONTEXT_DECISION_KINDS` (5 kinds, `work-context-read.ts:58-65`),
+  `CLOSING_STANDINGS` (3, `apps/web/src/lib/features/work/work-attention-model.ts:438-442`),
+  `DECISION_ORDER` (4, `:547-552`). Vocabulary:
+  `WORK_INTERPRETATION_KINDS` in `packages/report-core/src/work-attention.ts:1311-1330`.
+
+### Write scope
+
+`packages/report-core/src/work-attention-interpretation.ts`,
+`packages/report-core/src/work-attention.ts`, their tests;
+`packages/report-data/src/work-attention-read.ts`, `work-thread-requests.ts`,
+`work-context-read.ts`, tests;
+`apps/web/src/lib/features/work/work-attention-model.ts` and test;
+`packages/usage-engine-runtime/src/work-thread-requests.integration.test.ts`;
+the ADR files named by decision 1.
+
+### Steps
+
+1. Export one predicate from report-core (in `work-attention-interpretation.ts`,
+   which owns declaration reading): `isWorkRequestDeclaration(status, needsAction)`
+   per decision 1 (or two named predicates under 1 (b)). Replace the three
+   sites with it.
+2. Export from `work-attention.ts` one ordered constant of settling kinds
+   (the five of ADR 0058, in `WORK_CONTEXT_DECISION_KINDS`' order) and derive
+   `WORK_CONTEXT_DECISION_KINDS`, `CLOSING_STANDINGS` keys and
+   `DECISION_ORDER` from it (each as a filtered view with a comment saying
+   which kinds it omits and why). The `work.context` answer must stay
+   byte-identical for existing inputs.
+3. Amend the ADRs per decision 1 (dated amendment paragraph, "Amended by" and
+   "Amends" lines); update `docs/adr/README.md` only if it lists amendments.
+
+### Tests
+
+- `work-attention-interpretation.test.ts`: a `review_ready` declaration with
+  no `needsAction` reads per decision 1; with an action it is a request.
+- `work-context-read.test.ts`: under 1 (a), such a root leaves `waiting`;
+  existing `decisions` output unchanged.
+- `work-thread-requests.integration.test.ts` (ADR 0082 evidence) still passes.
+
+### Done criteria
+
+- [ ] `rg -n "const isRequest\b|const isRequestDeclaration\b" packages/report-core/src packages/report-data/src --glob '!*.test.ts'` → no match, and `rg -n "isWorkRequestDeclaration" packages/report-core/src packages/report-data/src --glob '!*.test.ts'` → the definition plus the three former sites. (Do not grep for `status === 'review_ready'`: the child count `reviewReady` at `packages/report-data/src/work-attention-read.ts:405` is not a request predicate and stays.)
+- [ ] `bun run verify` and `bun run test:e2e` (`work.spec.ts`, `work-e2e-fixture.spec.ts`) pass.
+
+---
+
+## Packet F — The served Work row carries its reading
+
+Start only after operator decision 2 is recorded and packets B and E are merged.
+
+### Current state
+
+- `deriveWorkThreadSituation(row, now, additionalRemainders)`
+  (`packages/report-core/src/work-thread-situation.ts:400-465`) is deep, but a
+  caller must inject the sessions remainder and derive the band itself. Its
+  only production caller is `threadSituationCopy`
+  (`apps/web/src/lib/features/work/work-thread-model.ts:963-970`), which first
+  builds `sessionSourceRemainder(row, sources, now)` (`:759-782`).
+- Band and wait start live in the web model: `threadBand` (`:1065-1095`),
+  `sourceWaitStart` (`:1115`) and `threadWaitSince` (`:1182`).
+- Callers compose them: `threads/work-thread-pilot.svelte:92-98`,
+  `threads/work-thread-list.svelte:139-161`,
+  `threads/work-thread-compact-row.svelte:45`,
+  `threads/work-thread-detail.svelte:94`,
+  `timeline/work-timeline-model.ts:886`.
+- ADR 0092: "The bands are presentation, not states" — they remain derived
+  per read, never stored.
+- K30 item 4 (`work-thread-situation.ts:421-424`):
+  ```ts
+  if (remainders.every(isUnreadRemainder)) {
+    if (remainders.length === 0 && (row.thread.intent === 'analysis' || row.thread.intent === 'review')) {
+      return { hint: 'ready-to-close', reason: 'no-remainder', action: 'end-follow-up', remainders };
+    }
+  ```
+  pinned by `work-thread-situation.test.ts:739`.
+
+### Write scope
+
+`packages/report-core/src/work-thread-situation.ts`, `work-thread-view.ts`,
+tests; `packages/report-data/src/work-thread-assembly.ts`, tests;
+`packages/web-contract/src/work-threads.ts`, test;
+`apps/web/src/lib/features/work/work-thread-model.ts`, test, and the five
+callers above; `apps/web/src/server/work-threads-e2e-fixture.server.ts` (only
+if it does not already go through the assembly after B); ADR 0092 under
+decision 2 (a).
+
+### Steps
+
+1. **Decision 2.** Under (a), add the evidence guard before the
+   `no-remainder` return and amend ADR 0092 point 5; update the test at
+   `:739` and add the zero-link case. Under (b), add a zero-link test that
+   pins `ready-to-close`, with a comment naming this decision.
+   **Verify**: `cd packages/report-core && bun test src/work-thread-situation.test.ts` → pass.
+2. **One reading in report-core.** Move `sessionSourceRemainder`,
+   `threadBand`, `threadWaitSince` and `sourceWaitStart` (logic only, no
+   words) into `work-thread-situation.ts` and export
+   `readWorkThread(row, sources, now): WorkThreadReading` returning
+   `{ situation, band, waitSince }`. Check the file stays under 1,000 lines;
+   if not, put the band and wait start in a sibling
+   `work-thread-band.ts` and say why in the commit.
+3. **Serve it.** Add `reading: WorkThreadReading` to `WorkThreadRow` in
+   `work-thread-view.ts`. The page's source statuses are computed from the
+   assembled rows (`sourcesOf(runs, reads, …)` reads `row.markers`, the
+   evidence and per-row truncation, `work-thread-read.ts:924-992`), so the
+   reading cannot be computed inside `readRow`. Do it in two passes, in this
+   order: (1) assemble the rows without `reading`; (2) compute the sources
+   from those rows; (3) attach `reading` to each row using those sources and
+   `generatedAt`. This is not circular: `sourcesOf` never reads `reading`, and
+   a test must keep it that way (sources are equal with and without step 3).
+   The detail read follows the same order with its own sources, after the
+   omitted-detached-source adjustment. Add the strict schema
+   in `packages/web-contract/src/work-threads.ts` (remainder kinds from the
+   report-core vocabulary, `maxLength` bounds from `WORK_THREAD_BOUNDS`).
+4. **Web keeps words.** `threadSituationCopy` takes `row.reading.situation`
+   instead of deriving it; the five callers read `row.reading.band` and
+   `row.reading.waitSince`; delete the moved functions from the web model.
+   The timeline still passes each row's own page sources (they are already
+   inside the served reading).
+   **Verify**: `cd apps/web && bun test src/lib/features/work` → pass; `bun run test:web-bundle` → pass (report-core's situation module leaves the client bundle only if nothing else imports it; record the size delta).
+
+### Tests
+
+- `work-thread-situation.test.ts`: `readWorkThread` returns the band and wait
+  start the web tests expect today (move the band and wait cases from
+  `work-thread-model.test.ts`, e.g. `:1825`, unchanged in expectations).
+- `work-thread-assembly.test.ts`: a served row's `reading.situation` equals
+  `deriveWorkThreadSituation` with the sessions remainder of the page's
+  sources; a page whose sessions source is `truncated` yields the unread
+  sessions remainder on its rows only.
+- `work-thread-model.test.ts` shrinks to wording; cases that fed the moved
+  functions move to report-core, none is deleted without a covering case.
+- E2E: `work-pilot.spec.ts`, `work-threads.spec.ts`, `work-lenses.spec.ts`
+  pass unchanged.
+
+### Done criteria
+
+- [ ] `rg -n "deriveWorkThreadSituation" apps/web/src --glob '!*.test.ts'` → no match.
+- [ ] `rg -n "export const threadBand|export const threadWaitSince" apps/web/src` → no match.
+- [ ] `bun run verify`, `bun run test:e2e`, `bun run test:e2e-demo` pass.
+
+---
+
+## Out of scope (owned elsewhere)
+
+- Tolerant decoding of `work_thread_events.event_json` and the JSON column
+  decoder: plan 133.
+- Failure presentation and Retry on Work pages, `createMutation` for Work
+  commands (K41): plan 138.
+- Session identity stored in columns (the `json_extract` scans in
+  `work-thread-session-evidence.ts` and `sourceActivitySql`), reader schema
+  assertions (K15): plan 143.
+- A store unit of work for writers (ARCH-09): plan 145; it should extend
+  packet A's snapshot rather than add a second mechanism.
+- Exposing Work thread readings through `work.context`: plan 151.
+- The stale ADR 0063 clause on the CLI reading Work threads: plan 141.
+- The Work style system (DEBT-11): plan 139.
+- Exact band counts over all tasks (counts today cover loaded rows only,
+  `work-thread-pilot.svelte:122-125`): not planned; it needs a server read of
+  every open task's reading.
+
+## STOP conditions
+
+- `BEGIN`/`COMMIT` or `PRAGMA query_only` behaves differently from the
+  precedent in `machine-fleet.ts:256-290` on a reader (for example SQLite
+  refuses the savepoint on a `query_only` connection).
+- A Work read under the snapshot still opens more than one reader and the
+  extra open comes from an `Effect.runPromise` re-entry inside a store
+  function: report it (K08 is plan 145); do not refactor the store function.
+- Packet B: an e2e assertion must change for a reason other than a fixture
+  rule that differed from production, or the fixture cannot produce a
+  `WorkThreadSessionEvidence` without importing the store writer or collector.
+- Packet C: the push-down changes which rows or cursor a characterization
+  test returns.
+- Packet D: a change to `request-policy.frozen.ts` or to a declared error
+  family seems necessary.
+- Packet E or F started without its operator decision, or `work.context`
+  output changes for an input the decision does not cover.
+- Any need to change `USAGE_STORE_SCHEMA_VERSION` outside decision 3 (b), to
+  open a store under `$HOME/.config/ai-usage`, or to add a `legacy, plan 127`
+  suppression.
+- A verification fails twice after a reasonable fix attempt.
+
+## Maintenance notes
+
+- A snapshot holds one read transaction for the duration of a Work read. Keep
+  Work reads bounded (`WORK_THREAD_VIEW_BOUNDS`): a long-held reader delays
+  WAL checkpoints past its snapshot.
+- New Work store reads join the snapshot automatically if they go through
+  `withUsageStoreReader`. A reader that needs its own transaction must use
+  `withinReadTransaction`, never raw `BEGIN`.
+- After B, a new Work row rule is written once in `work-thread-assembly.ts`;
+  the synthetic runtime picks it up. Reviewers should reject rule code added
+  to the fixture.
+- After F, the browser no longer derives a task's situation: a ranking change
+  is a report-core change plus a contract change when the wire shape moves.
+- Plan 133 packet D lands before this plan: corrupt Work events are skipped
+  and counted as `skippedEvents`. Packets A and B keep that count: it is a
+  gathered record that B's assembly receives, never dropped by the move.
+- Plan 150 (Work thread volume) will aim its aggregation at
+  `work-thread-assembly.ts` (packet B). Keep that module pure and its record
+  types exported.
+- Plan 151 (sessions seeing their Work thread) adds a Work thread read on its
+  own connection. It may wrap its read in `withUsageStoreReadSnapshot`; it must
+  not open a second mechanism.
+
+## Execution notes
+
+(The orchestrator records decisions and results here.)
