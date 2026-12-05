@@ -1,6 +1,7 @@
 # 156 — Delegation workers that change code
 
-(was 124; 124 is taken by the multi-account delegation plan)
+(was 124; 124 is reserved by a multi-account delegation plan on an unmerged branch and has no
+file on `main`)
 
 Status: TODO. Proposed 2026-10-29 on top of `main` at `e759be2b` (plan 121 merged as PR #73);
 revised the same day after operator feedback (convenience first, trusted repositories).
@@ -162,8 +163,9 @@ corrections are folded into D3, D4 and D8.
 
 ## Verification
 
-Per lot: the focused package tests, `bun run check`, typecheck of the touched packages
-(`bun run typecheck`), the shared worker contract suite
+Per lot: the focused package tests, `bun run check`, a typecheck of each touched package through
+its own `check` script (`bun run --cwd <package> check`; `bun run typecheck` is the
+repository-wide gate that `bun run verify` runs at the end), the shared worker contract suite
 (`packages/local-collectors/src/review-worker-contract.test.ts`), migration tests on disposable
 stores, and the delegation E2E (`apps/web/e2e/delegation.spec.ts`). At the end, `bun run verify`
 and a native smoke in both directions (Claude Code caller → Codex worker, Codex caller → Claude
