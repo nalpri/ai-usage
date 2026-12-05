@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Cause, Effect, Exit } from 'effect';
@@ -9,6 +9,7 @@ import {
   boundedProcessEnvironment,
   executeBoundedProcess,
   runBoundedProcess,
+  STDIO_DRAIN_CEILING_MS,
 } from './bounded-process';
 
 const STDERR_SENTINEL = 'PRIVATE_BOUNDED_PROCESS_STDERR_SENTINEL';
@@ -27,6 +28,36 @@ const failure = async (options: Parameters<typeof runBoundedProcess>[0]): Promis
     }
   }
   throw new Error(`Expected a bounded process failure, received ${JSON.stringify(exit)}`);
+};
+
+/**
+ * A grandchild that inherits the script's stdout (as a tool `git` or `gh` might start) and records
+ * its pid in a file, so the test can kill it. It sleeps, or prints `tick` every 500 ms when
+ * `ticking`; both end on their own after 30 s so a failed run leaves no orphan.
+ */
+const grandchildHolder = (ticking = false) => {
+  const directory = mkdtempSync(path.join(tmpdir(), 'ai-usage-bounded-process-grandchild-'));
+  const pidFile = path.join(directory, 'pid');
+  const grandchild = ticking
+    ? "setInterval(() => console.log('tick'), 500); setTimeout(() => process.exit(0), 30_000)"
+    : 'setTimeout(() => {}, 30_000)';
+  const source = [
+    `const grandchild = Bun.spawn([process.execPath, '-e', ${JSON.stringify(grandchild)}], { stdout: 'inherit', stderr: 'ignore', stdin: 'ignore' });`,
+    `require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(grandchild.pid));`,
+  ].join('\n');
+  return {
+    cleanup: (): void => {
+      if (existsSync(pidFile)) {
+        try {
+          process.kill(Number(readFileSync(pidFile, 'utf8')), 'SIGKILL');
+        } catch {
+          // Already gone.
+        }
+      }
+      rmSync(directory, { force: true, recursive: true });
+    },
+    source,
+  };
 };
 
 describe('bounded process runner', () => {
@@ -202,6 +233,68 @@ describe('bounded process runner', () => {
     );
     expect(Exit.hasInterrupts(alreadyAborted)).toBe(true);
   });
+
+  test('fails as stdio-held, never as a short success, when a grandchild keeps stdout open after the exit', async () => {
+    const holder = grandchildHolder();
+    try {
+      const startedAt = performance.now();
+      const outcome = executeBoundedProcess({
+        ...script(`console.log('line');\n${holder.source}\nprocess.exit(0);`),
+        maximumOutputBytes: 1024,
+        timeoutMs: 10_000,
+      });
+      await expect(outcome).rejects.toMatchObject({ failure: 'stdio-held', kind: 'failed' });
+      expect(performance.now() - startedAt).toBeLessThan(3000);
+    } finally {
+      holder.cleanup();
+    }
+  });
+
+  test('still reports the deadline when a hung parent left a grandchild holding stdout', async () => {
+    const holder = grandchildHolder();
+    try {
+      const startedAt = performance.now();
+      const outcome = executeBoundedProcess({
+        ...script(`${holder.source}\nsetInterval(() => undefined, 1000);`),
+        maximumOutputBytes: 1024,
+        timeoutMs: 200,
+      });
+      await expect(outcome).rejects.toMatchObject({ kind: 'timed-out' });
+      expect(performance.now() - startedAt).toBeLessThan(3000);
+    } finally {
+      holder.cleanup();
+    }
+  });
+
+  test('returns the full stdout of a process that writes many chunks and exits', async () => {
+    const result = await executeBoundedProcess({
+      ...script("for (let index = 0; index < 1024; index++) { process.stdout.write('x'.repeat(1024)); }"),
+      maximumOutputBytes: 2 * 1024 * 1024,
+      timeoutMs: 10_000,
+    });
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toHaveLength(1024 * 1024);
+  });
+
+  test(
+    'fails as stdio-held at the drain ceiling when a grandchild keeps writing after the exit',
+    async () => {
+      const holder = grandchildHolder(true);
+      try {
+        const outcome = executeBoundedProcess({
+          ...script(`${holder.source}\nprocess.exit(0);`),
+          maximumOutputBytes: 64 * 1024,
+          timeoutMs: 30_000,
+        });
+        const startedAt = performance.now();
+        await expect(outcome).rejects.toMatchObject({ failure: 'stdio-held', kind: 'failed' });
+        expect(performance.now() - startedAt).toBeLessThan(STDIO_DRAIN_CEILING_MS + 2000);
+      } finally {
+        holder.cleanup();
+      }
+    },
+    STDIO_DRAIN_CEILING_MS + 10_000,
+  );
 
   test('promise form rejects with the abort reason, never with a stray error type', async () => {
     const controller = new AbortController();

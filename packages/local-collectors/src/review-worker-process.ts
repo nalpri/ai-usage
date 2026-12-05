@@ -8,6 +8,13 @@
  * arrives once the child has already exited on its own is ignored: the outcome of a process that
  * produced its final message and ended is the process's own, never relabelled by a late request.
  *
+ * Once the child exited, stdout is read until EOF or until a pending read has received nothing for
+ * `STDOUT_DRAIN_GRACE_MS`, and never waits for a read past `STDOUT_DRAIN_CEILING_MS` after the
+ * exit: a descendant that inherited the pipe (a tool the harness started) can hold EOF forever.
+ * Output such a surviving descendant writes after that is not the worker's and is dropped. A line
+ * handler in progress is always awaited and every chunk already received is processed: the bounds
+ * apply to read waits only, never while a handler runs (it may wait on the writer gate).
+ *
  * The helper knows nothing of the harness: the caller gives it each line and classifies the end.
  * A spawn failure is thrown as the runtime raised it; the caller names it without quoting the
  * argument vector (`spawnFailureDetail`).
@@ -17,6 +24,10 @@ export type ProcessStopReason = 'cancel' | 'deadline' | 'overflow' | 'shutdown' 
 export type ProcessStopRequest = Exclude<ProcessStopReason, 'deadline' | 'overflow'>;
 
 export const TERMINATE_GRACE_MS = 5000;
+/** After the child exited, a pending stdout read that receives nothing for this long ends the read. */
+export const STDOUT_DRAIN_GRACE_MS = 2000;
+/** After the child exited, no stdout read starts or stays pending past this, counted from the exit. */
+export const STDOUT_DRAIN_CEILING_MS = 10_000;
 
 export interface BoundedJsonlProcessSpec {
   readonly args: readonly string[];
@@ -67,6 +78,102 @@ export const spawnFailureDetail = (error: unknown): string => {
   return code === null ? error.name : `${error.name} ${code}`;
 };
 
+type StdoutReadResult = Awaited<ReturnType<ReadableStreamDefaultReader<Uint8Array>['read']>>;
+
+interface DrainingReader {
+  readonly cancel: () => void;
+  readonly dispose: () => void;
+  readonly read: () => Promise<StdoutReadResult>;
+}
+
+/**
+ * A stdout reader whose read waits are bounded once `exited` resolves: a pending read gets a timer
+ * of the idle grace (or what is left of the ceiling, if less) that cancels the reader, which makes
+ * the read resolve `done`; a read asked for past the ceiling cancels instead of reading. The timer
+ * exists only while a read is pending, so a line handler is never cut.
+ */
+const createDrainingReader = (stdout: ReadableStream<Uint8Array>, exited: Promise<unknown>): DrainingReader => {
+  const reader = stdout.getReader();
+  let exitedAt: number | null = null;
+  let readPending = false;
+  let drainTimer: ReturnType<typeof setTimeout> | undefined;
+  const cancel = (): void => {
+    reader.cancel().catch(() => undefined);
+  };
+  const clearDrainTimer = (): void => {
+    if (drainTimer !== undefined) {
+      clearTimeout(drainTimer);
+      drainTimer = undefined;
+    }
+  };
+  const armDrainTimer = (): void => {
+    if (exitedAt === null || !readPending || drainTimer !== undefined) {
+      return;
+    }
+    const untilCeiling = exitedAt + STDOUT_DRAIN_CEILING_MS - performance.now();
+    drainTimer = setTimeout(cancel, Math.max(0, Math.min(STDOUT_DRAIN_GRACE_MS, untilCeiling)));
+  };
+  exited.then(
+    () => {
+      exitedAt = performance.now();
+      armDrainTimer();
+    },
+    () => undefined,
+  );
+  const read = async (): Promise<StdoutReadResult> => {
+    if (exitedAt !== null && performance.now() - exitedAt >= STDOUT_DRAIN_CEILING_MS) {
+      cancel();
+      return { done: true, value: undefined };
+    }
+    readPending = true;
+    armDrainTimer();
+    try {
+      return await reader.read();
+    } finally {
+      readPending = false;
+      clearDrainTimer();
+    }
+  };
+  return { cancel, dispose: clearDrainTimer, read };
+};
+
+/**
+ * Hands stdout to `onLine` line by line under the byte cap. Past the cap it calls `onOverflow` and
+ * stops reading; the unterminated tail is then not delivered.
+ */
+const deliverLines = async (
+  reader: DrainingReader,
+  maxOutputBytes: number,
+  onLine: BoundedJsonlProcessHandlers['onLine'],
+  onOverflow: () => void,
+): Promise<void> => {
+  const decoder = new TextDecoder();
+  let pending = '';
+  let bytes = 0;
+  try {
+    for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
+      bytes += chunk.value.byteLength;
+      if (bytes > maxOutputBytes) {
+        onOverflow();
+        reader.cancel();
+        return;
+      }
+      pending += decoder.decode(chunk.value, { stream: true });
+      let newline = pending.indexOf('\n');
+      while (newline >= 0) {
+        await onLine(pending.slice(0, newline));
+        pending = pending.slice(newline + 1);
+        newline = pending.indexOf('\n');
+      }
+    }
+  } finally {
+    reader.dispose();
+  }
+  if (pending.length > 0) {
+    await onLine(pending);
+  }
+};
+
 export const spawnBoundedJsonlProcess = (
   spec: BoundedJsonlProcessSpec,
   handlers: BoundedJsonlProcessHandlers,
@@ -104,33 +211,13 @@ export const spawnBoundedJsonlProcess = (
     Promise.resolve(handlers.onHeartbeat?.()).catch(() => undefined);
   }, spec.heartbeatMs);
 
-  // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
   const end = (async (): Promise<BoundedJsonlProcessEnd> => {
-    const decoder = new TextDecoder();
-    let pending = '';
-    let bytes = 0;
-    let overflow = false;
     try {
       const stdout = child.stdout;
       if (stdout instanceof ReadableStream) {
-        for await (const chunk of stdout) {
-          bytes += chunk.byteLength;
-          if (bytes > spec.maxOutputBytes) {
-            overflow = true;
-            stop('overflow');
-            break;
-          }
-          pending += decoder.decode(chunk, { stream: true });
-          let newline = pending.indexOf('\n');
-          while (newline >= 0) {
-            await handlers.onLine(pending.slice(0, newline));
-            pending = pending.slice(newline + 1);
-            newline = pending.indexOf('\n');
-          }
-        }
-        if (!overflow && pending.length > 0) {
-          await handlers.onLine(pending);
-        }
+        await deliverLines(createDrainingReader(stdout, child.exited), spec.maxOutputBytes, handlers.onLine, () =>
+          stop('overflow'),
+        );
       }
     } catch {
       // A broken pipe after the process died is settled below by the exit code.
