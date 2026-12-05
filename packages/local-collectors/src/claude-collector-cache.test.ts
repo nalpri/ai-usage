@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { appendFile, mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { parseClaudeSessionFacts } from '@ai-usage/local-machine/claude-session-facts';
+import { MAX_CLAUDE_RECORDS, parseClaudeSessionFacts } from '@ai-usage/local-machine/claude-session-facts';
 import { createLocalHistoryStorage, LocalHistoryStorage } from '@ai-usage/local-machine/local-history';
 import { serializeUsageRow } from '@ai-usage/report-core/report-data';
 import { normalizeSessionLineage } from '@ai-usage/report-core/session-lineage';
@@ -202,7 +202,7 @@ describe('Claude per-file collector cache', () => {
     }
     await writeFile(cachePath, JSON.stringify(cache));
     expect(await run()).toEqual(cold);
-    expect((await readCache(cachePath)).version).toBe(25);
+    expect((await readCache(cachePath)).version).toBe(26);
     expect(reads).toEqual(
       new Map([
         [alpha, 2],
@@ -276,7 +276,7 @@ describe('Claude per-file collector cache', () => {
         { harness: 'codex', sourceSessionId: delegatedId(0) },
       ]);
       const cache = await readCache(cachePath);
-      expect(cache.version).toBe(25);
+      expect(cache.version).toBe(26);
       cache.version = version;
       const cachedRows = record(cache.files[alpha]).rows;
       if (!Array.isArray(cachedRows)) {
@@ -293,7 +293,7 @@ describe('Claude per-file collector cache', () => {
           [beta, 2],
         ]),
       );
-      expect((await readCache(cachePath)).version).toBe(25);
+      expect((await readCache(cachePath)).version).toBe(26);
       expect(await run()).toEqual(cold);
       expect(await run()).toEqual(cold);
       expect(reads).toEqual(
@@ -364,7 +364,7 @@ describe('Claude per-file collector cache', () => {
     reads.clear();
     expect(await run()).toEqual(cold);
     expect([...reads.keys()].sort()).toEqual([alpha, beta, child].sort());
-    expect((await readCache(cachePath)).version).toBe(25);
+    expect((await readCache(cachePath)).version).toBe(26);
   });
 
   test('keeps competing declarations unresolved on cold and warm scans, then rechecks the remaining evidence', async () => {
@@ -503,7 +503,7 @@ describe('Claude per-file collector cache', () => {
     );
     expect(result.rows).toHaveLength(2);
     const cache = await readCache(cachePath);
-    expect(cache.version).toBe(25);
+    expect(cache.version).toBe(26);
     expect(cache.provider).toBe('Claude sub');
     expect(Object.keys(cache.files)).toEqual([...reads.keys()]);
     expect(result.rows.map((row) => row.source?.sourceSessionId)).toEqual(
@@ -624,7 +624,7 @@ describe('Claude per-file collector cache', () => {
     expect(Object.keys((await readCache(cachePath)).files)).toEqual([beta]);
   });
 
-  test('ignores version 14 caches and rewrites them as version 25 after a full parse', async () => {
+  test('ignores version 14 caches and rewrites them as version 26 after a full parse', async () => {
     const { alpha, beta, cachePath, reads, run } = await fixture();
     const cold = await run();
     await writeFile(
@@ -640,7 +640,7 @@ describe('Claude per-file collector cache', () => {
       ]),
     );
     const cache = await readCache(cachePath);
-    expect(cache.version).toBe(25);
+    expect(cache.version).toBe(26);
     expect(Object.keys(cache.files)).toEqual([...reads.keys()]);
   });
 
@@ -697,6 +697,7 @@ describe('Claude per-file collector cache', () => {
     { field: 'rejectedObservations', value: -1 },
     { field: 'oversizedLines', value: -1 },
     { field: 'observationsTruncated', value: 'false' },
+    { field: 'recordBudgetTruncated', value: 'false' },
     { field: 'declaredChildSourceSessionIds', value: [null] },
     { field: 'lineageIncomplete', value: null },
     { field: 'size', value: -1 },
@@ -852,5 +853,25 @@ describe('Claude per-file collector cache', () => {
     expect(shared(result.rows)).toEqual([]);
     expect(result.retiredSourceSessionIds).toEqual([]);
     expect(result.rows.map((row) => row.source?.sourceSessionId).sort()).toEqual(['alpha', 'beta']);
+  });
+
+  test('keeps a lower-bound row and one counted warning for a history file over the record budget', async () => {
+    const { directory, reads, run } = await fixture();
+    const long = path.join(directory, 'long.jsonl');
+    const filler = `${JSON.stringify({ type: 'system', timestamp: '2026-04-25T08:00:01.000Z' })}\n`;
+    await writeFile(long, `${jsonl(assistant('long'))}${filler.repeat(MAX_CLAUDE_RECORDS)}`);
+    const cold = await run();
+    expect(cold.rows.find((row) => row.source?.sourceSessionId === 'long')).toMatchObject({ partial: true, tokIn: 10 });
+    expect(cold.warnings.map(({ operation }) => operation)).toEqual([
+      'historyRecordBudget',
+      'skillObservationTruncated',
+    ]);
+    expect(cold.warnings[0]).toMatchObject({ harness: 'claude', rejectedRecords: 1 });
+    expect(cold.retiredSourceSessionIds).toEqual([]);
+    reads.clear();
+    const warm = await run();
+    expect(reads.size).toBe(0);
+    expect(warm.warnings).toEqual(cold.warnings);
+    expect(warm.rows).toEqual(cold.rows);
   });
 });

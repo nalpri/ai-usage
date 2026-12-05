@@ -39,6 +39,11 @@ export interface ClaudeFileResult {
    * repository: a hit re-resolves it for the recorded folders and re-parses when it changed.
    */
   projectRoot: string | null;
+  /**
+   * The file held more records than the parser reads: its session, if any, counts only the records
+   * within the budget and is a lower bound. Cached so a warm pass reports the same warning.
+   */
+  recordBudgetTruncated: boolean;
   rejectedMetricRecords: number;
   /** Cached so a warm re-scan reports the same partial-data state as a cold one. */
   rejectedObservations: number;
@@ -90,7 +95,9 @@ interface ClaudeCache {
 // 25: a transcript with a record the parser could not place (a non-object line, an undated
 // `user`/`assistant`/untyped record) or a model reply whose `message` is not an object is rejected,
 // never observed empty; version 24 entries may hold such a retirement.
-const CLAUDE_CACHE_VERSION = 25;
+// 26: a transcript over the record budget yields a lower-bound row from the records within it,
+// with `recordBudgetTruncated` cached; version 25 entries hold no row for such a transcript.
+const CLAUDE_CACHE_VERSION = 26;
 const MAX_DECLARED_CLAUDE_CHILDREN = 512;
 const claudeCachePath = (storage: LocalHistoryStorage) => collectorCachePath(storage, 'claude-cache.json');
 
@@ -138,6 +145,7 @@ export const reviveClaudeCacheEntry = (value: unknown, provider: ClaudeProvider)
       sourcePaths.length <= MAX_CLAUDE_SOURCE_PATHS &&
       sourcePaths.every((folder: unknown) => typeof folder === 'string' && folder.length > 0) &&
       typeof value.parsedWithoutUsage === 'boolean' &&
+      typeof value.recordBudgetTruncated === 'boolean' &&
       (projectRoot === null || typeof projectRoot === 'string') &&
       typeof value.mtimeMs === 'number' &&
       Number.isFinite(value.mtimeMs) &&
@@ -170,6 +178,7 @@ export const reviveClaudeCacheEntry = (value: unknown, provider: ClaudeProvider)
     oversizedLines: oversizedLines.value,
     parsedWithoutUsage: value.parsedWithoutUsage,
     projectRoot,
+    recordBudgetTruncated: value.recordBudgetTruncated,
     rejectedMetricRecords: rejectedMetricRecords.value,
     rejectedObservations: rejectedObservations.value,
     repositoryKey,

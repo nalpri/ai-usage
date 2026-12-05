@@ -35,7 +35,11 @@ import type { UsageModelSegment, UsageRowSource } from '@ai-usage/report-core/ty
 import { addNonNegativeSafeIntegers, parseOptionalNonNegativeSafeInteger } from './metric-validation';
 import { dominant, usablePrompt } from './text';
 
-/** Records a transcript may hold before the reader declines it; exported so a collector can tell a budget refusal from a positive parse. */
+/**
+ * Records the reader parses from one transcript. A longer transcript is read up to this many
+ * records and its session is a lower bound (ADR 0095); exported so a collector can tell a budget
+ * cut from a positive parse.
+ */
 export const MAX_CLAUDE_RECORDS = 100_000;
 /**
  * Claude Code writes an assistant record with this model when it answers locally instead of
@@ -116,6 +120,8 @@ export interface ClaudeReportFacts {
   modelSegments: UsageModelSegment[];
   models: string[];
   name: string;
+  /** Records past `MAX_CLAUDE_RECORDS` that were not read; the session is a lower bound when positive. */
+  omittedRecords: number;
   rejectedMetricRecords: number;
   sidechain: boolean;
   start: Date;
@@ -157,7 +163,8 @@ export interface ClaudeCodexLaunch {
  * Why a transcript yields no facts and is not an explicit empty observation either.
  *
  * - `no-session-id`: the caller gave no session identity.
- * - `record-budget`: more records than the reader accepts; the transcript was refused, not read.
+ * - `record-budget`: more records than the reader accepts and the records within the budget hold
+ *   no usage session.
  * - `no-timestamped-record`: no record carries a parseable `timestamp`, so nothing could be placed
  *   in time (an empty file, a `bridge-session`-only stub, or a format change).
  * - `rejected-usage`: at least one model reply carried `usage` that failed validation, or was not
@@ -2003,18 +2010,26 @@ const claudeSkillLookahead = (
  * user prose and have been measured to carry client names and business context;
  * ADR 0022 forbids persisting them.
  */
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
 export const extractClaudeSkillObservations = (input: ClaudeSkillObservationInput): SkillObservationExtraction => {
-  if (!input.sourceSessionId || input.records.length > MAX_CLAUDE_RECORDS) {
-    return {
-      observations: [],
-      rejected: 0,
-      // A transcript rejected for exceeding the reader budget may contain
-      // invocations. Returning an ordinary empty result would certify their
-      // absence downstream.
-      truncated: input.records.length > MAX_CLAUDE_RECORDS,
-    };
+  const overBudget = input.records.length > MAX_CLAUDE_RECORDS;
+  if (!input.sourceSessionId) {
+    return { observations: [], rejected: 0, truncated: overBudget };
   }
+  if (!overBudget) {
+    return extractClaudeSkillObservationsWithinBudget(input);
+  }
+  // The records past the budget may contain invocations: the extraction reads
+  // the same records as the usage parser and says it is truncated, so no
+  // absence is certified downstream.
+  const extraction = extractClaudeSkillObservationsWithinBudget({
+    records: input.records.slice(0, MAX_CLAUDE_RECORDS),
+    sourceSessionId: input.sourceSessionId,
+  });
+  return { ...extraction, truncated: true };
+};
+
+// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
+const extractClaudeSkillObservationsWithinBudget = (input: ClaudeSkillObservationInput): SkillObservationExtraction => {
   const observations: SkillObservation[] = [];
   let rejected = 0;
   let truncated = false;
@@ -2082,14 +2097,43 @@ const rejectedTranscript = (
   rejectedMetricRecords = 0,
 ): ClaudeTranscriptParseResult => ({ kind: 'rejected', reason, rejectedMetricRecords });
 
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
+/**
+ * Read one transcript. Past `MAX_CLAUDE_RECORDS` the first records within the budget are read and
+ * the session they yield is a lower bound (ADR 0016, ADR 0095): `partial`, a `record-budget`
+ * grouping coverage and the count of records left unread. When those records yield no session,
+ * the transcript is rejected for its budget, never observed empty, so it is never retired.
+ */
 export const parseClaudeTranscript = (input: ClaudeSessionInput): ClaudeTranscriptParseResult => {
   if (!input.sourceSessionId) {
     return rejectedTranscript('no-session-id');
   }
-  if (input.records.length > MAX_CLAUDE_RECORDS) {
-    return rejectedTranscript('record-budget');
+  const omittedRecords = Math.max(0, input.records.length - MAX_CLAUDE_RECORDS);
+  if (omittedRecords === 0) {
+    return parseClaudeRecords(input, 0);
   }
+  const parsed = parseClaudeRecords({ ...input, records: input.records.slice(0, MAX_CLAUDE_RECORDS) }, omittedRecords);
+  if (parsed.kind === 'facts') {
+    return parsed;
+  }
+  return rejectedTranscript('record-budget', parsed.kind === 'rejected' ? parsed.rejectedMetricRecords : 0);
+};
+
+/** Over the record budget the activity of the unread records is unknown, and so is their count. */
+const claudeGroupingCoverage = (
+  reasons: readonly SessionDetailCoverageReason[],
+  unattributed: number,
+  omittedRecords: number,
+): SessionDetailCoverageFact => {
+  if (omittedRecords > 0) {
+    return { omittedCount: null, reasons: [...reasons, 'record-budget'], status: 'partial' };
+  }
+  return reasons.length === 0
+    ? completeCoverage()
+    : { omittedCount: unattributed, reasons: [...reasons], status: 'partial' };
+};
+
+// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
+const parseClaudeRecords = (input: ClaudeSessionInput, omittedRecords: number): ClaudeTranscriptParseResult => {
   const { events, unreadableRecords } = parseClaudeEvents(input.records);
   const start = events[0]?.at;
   const end = events.at(-1)?.at;
@@ -2188,7 +2232,7 @@ export const parseClaudeTranscript = (input: ClaudeSessionInput): ClaudeTranscri
         },
       }))
       .sort((left, right) => left.model.localeCompare(right.model)),
-    partial: turnsPartial || promptsTruncated || links.codexLaunchesTruncated,
+    partial: turnsPartial || promptsTruncated || links.codexLaunchesTruncated || omittedRecords > 0,
     tokens: totalTokens,
     tools,
     turns: prompts.length,
@@ -2228,10 +2272,7 @@ export const parseClaudeTranscript = (input: ClaudeSessionInput): ClaudeTranscri
   }
   const coverage: SessionDetailCoverage = {
     childDiscovery: links.coverage.childDiscovery,
-    grouping:
-      groupingReasons.length === 0
-        ? completeCoverage()
-        : { omittedCount: assistantFacts.unattributed, reasons: groupingReasons, status: 'partial' },
+    grouping: claudeGroupingCoverage(groupingReasons, assistantFacts.unattributed, omittedRecords),
     interactionAttribution: links.coverage.interactionAttribution,
     promptBodies:
       promptBodyReasons.length === 0
@@ -2282,6 +2323,7 @@ export const parseClaudeTranscript = (input: ClaudeSessionInput): ClaudeTranscri
       modelSegments: segments,
       models,
       name,
+      omittedRecords,
       rejectedMetricRecords,
       sidechain,
       start,

@@ -69,13 +69,45 @@ the existing validation warnings, then lineage.
   room under the 1,000-line cap; `walkFiles` is still exported from
   `@ai-usage/local-machine/local-history`.
 
+## Record budget (2026-12-05)
+
+A Claude history file over `MAX_CLAUDE_RECORDS` (100,000) records was refused
+whole: it yielded no usage row and only a skill-observation truncation
+warning, so a very long session froze or never appeared.
+
+1. **The records within the budget are read and the row is a lower bound**
+   (ADR 0016). The parser reads the first `MAX_CLAUDE_RECORDS` records. When
+   they make a session, its projection is `partial`, the session detail's
+   `grouping` coverage carries reason `record-budget` with status `partial`
+   and an unknown omitted count (`null`), and the report facts carry
+   `omittedRecords`, the count left unread. When they make no session, the
+   transcript is rejected with reason `record-budget` and the slice's
+   rejected usage count, never observed empty, so it is never retired. A
+   usage reply past the budget is not counted: the row is a lower bound, not
+   a guess. Skill extraction reads the same records and reports itself
+   truncated.
+2. **One counted warning.** The Claude collector caches a
+   `recordBudgetTruncated` flag per file (cache version 26) and reports one
+   `claude` warning (operation `historyRecordBudget`, `rejectedRecords` = the
+   number of files) after `unreadableHistoryFile` and before the existing
+   warnings, on cold and warm passes alike.
+
+The collector still holds every record of the file in memory before parsing;
+bounding that is left to the collection-seams work (plan 146).
+
 ## Evidence
 
 - `packages/local-collectors/src/collectors/claude.ts`
-  (`readClaudeFileOrFailure`, `withholdClaudeSessions`)
+  (`readClaudeFileOrFailure`, `withholdClaudeSessions`,
+  `claudeRecordBudgetTruncated`),
+  `packages/local-machine/src/claude-session-facts.ts`
+  (`parseClaudeTranscript`, `extractClaudeSkillObservations`)
 - `packages/local-machine/src/local-history.ts` (`readDir`),
   `packages/local-machine/src/history-walk.ts` (`readWalkedDirectory`)
 - Tests: `packages/local-collectors/src/claude-collector-cache.test.ts`
   (unreadable file, retry, no fallback row, no retirement, withheld shorter
-  copy) and `packages/local-machine/src/local-history.test.ts` (vanished
-  subdirectory, root and non-`ENOENT` failures, vanished entry).
+  copy, over the record budget) and
+  `packages/local-machine/src/local-history.test.ts` (vanished subdirectory,
+  root and non-`ENOENT` failures, vanished entry),
+  `packages/local-machine/src/claude-session-facts.test.ts` (over the record
+  budget).

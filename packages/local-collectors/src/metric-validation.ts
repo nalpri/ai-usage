@@ -100,6 +100,25 @@ export const unreadableHistoryFileWarning = (
 };
 
 /**
+ * History files holding more records than the parser reads. Each is read up to the budget, so its
+ * session is collected as a lower bound instead of disappearing; the count says how many sessions
+ * that applies to.
+ */
+export const recordBudgetHistoryFileWarning = (
+  harness: string,
+  files: number,
+  budget: number,
+): LocalHistoryWarning | null =>
+  files > 0
+    ? {
+        harness,
+        operation: 'historyRecordBudget',
+        message: `${files} ${harness} history file(s) exceed the ${budget} record budget; their sessions count only the records within it and are lower bounds.`,
+        rejectedRecords: files,
+      }
+    : null;
+
+/**
  * A secondary history directory whose walk failed, so the sessions under it
  * are missing from this pass while the rest of the source was collected. Its
  * file count is unknown, so no `rejectedRecords` is claimed.

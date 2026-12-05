@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import {
   CLAUDE_SYNTHETIC_MODEL,
+  extractClaudeSkillObservations,
   MAX_CLAUDE_RECORDS,
   MAX_CLAUDE_SOURCE_PATHS,
   parseClaudeSessionFacts,
@@ -1368,5 +1369,62 @@ describe('parseClaudeTranscript', () => {
       sourceSessionId: 'broken',
     });
     expect(result).toEqual({ kind: 'rejected', reason: 'rejected-usage', rejectedMetricRecords: 2 });
+  });
+
+  describe('over the record budget', () => {
+    const skill = {
+      type: 'tool_use',
+      id: 'skill-within',
+      name: 'Skill',
+      input: { skill: 'review' },
+    };
+    /** `MAX_CLAUDE_RECORDS` dated records opening with one usage reply, then `after` beyond the budget. */
+    const overBudget = (after: readonly Record<string, unknown>[]) => [
+      prompt(0),
+      reply(0, { model: 'claude-sonnet-4-6', usage, content: [skill] }),
+      ...Array.from({ length: MAX_CLAUDE_RECORDS - 2 }, () => event({ type: 'system', timestamp: stamp(1) })),
+      ...after,
+    ];
+
+    test('reads the records within the budget into a lower-bound session', () => {
+      const records = overBudget(Array.from({ length: 5 }, () => event({ type: 'system', timestamp: stamp(2) })));
+      const result = parseClaudeTranscript({ records, repository: null, sourceSessionId: 'long' });
+      expect(result.kind).toBe('facts');
+      if (result.kind !== 'facts') {
+        throw new Error('expected facts');
+      }
+      expect(result.facts.report).toMatchObject({ calls: 1, omittedRecords: 5, tokens: { in: 10, out: 5 } });
+      expect(result.facts.projection.partial).toBe(true);
+      expect(result.facts.detailFacts.coverage.grouping).toMatchObject({ omittedCount: null, status: 'partial' });
+      expect(result.facts.detailFacts.coverage.grouping.reasons).toContain('record-budget');
+      const extraction = extractClaudeSkillObservations({ records, sourceSessionId: 'long' });
+      expect(extraction.truncated).toBe(true);
+      expect(extraction.observations.map(({ observationKey }) => observationKey)).toEqual(['skill-within']);
+    });
+
+    test('does not count a usage reply past the budget', () => {
+      const records = overBudget([
+        prompt(3),
+        reply(3, { model: 'claude-sonnet-4-6', usage: { input_tokens: 1000, output_tokens: 500 } }),
+      ]);
+      const result = parseClaudeTranscript({ records, repository: null, sourceSessionId: 'long' });
+      expect(result.kind === 'facts' && result.facts.report).toMatchObject({
+        calls: 1,
+        omittedRecords: 2,
+        tokens: { in: 10, out: 5 },
+      });
+    });
+
+    test('reports a transcript within the budget as complete', () => {
+      const result = parseClaudeTranscript({
+        records: [prompt(0), reply(0, { model: 'claude-sonnet-4-6', usage })],
+        repository: null,
+        sourceSessionId: 'short',
+      });
+      expect(result.kind === 'facts' && result.facts.report.omittedRecords).toBe(0);
+      expect(result.kind === 'facts' && result.facts.detailFacts.coverage.grouping.reasons).not.toContain(
+        'record-budget',
+      );
+    });
   });
 });

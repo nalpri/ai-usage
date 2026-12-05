@@ -2,7 +2,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { scheduler } from 'node:timers/promises';
 import {
+  type ClaudeTranscriptParseResult,
   extractClaudeSkillObservations,
+  MAX_CLAUDE_RECORDS,
   parseClaudeSessionFacts,
   parseClaudeTranscript,
 } from '@ai-usage/local-machine/claude-session-facts';
@@ -24,6 +26,7 @@ import { SMALL_HISTORY_JSON_MAX_BYTES } from '../history-budgets';
 import {
   metricValidationWarning,
   oversizedHistoryLineWarning,
+  recordBudgetHistoryFileWarning,
   skillObservationTruncationWarning,
   skillObservationValidationWarning,
   unreadableHistoryFileWarning,
@@ -293,6 +296,12 @@ const claudeObservationCompleteness = (
   invocation: { rejected, truncated },
 });
 
+/** The file held more records than the parser reads, whether or not the records within the budget made a session. */
+const claudeRecordBudgetTruncated = (parsed: ClaudeTranscriptParseResult): boolean =>
+  parsed.kind === 'facts'
+    ? parsed.facts.report.omittedRecords > 0
+    : parsed.kind === 'rejected' && parsed.reason === 'record-budget';
+
 const parseClaudeFile = (
   storage: LocalHistoryStorage,
   filePath: string,
@@ -325,6 +334,7 @@ const parseClaudeFile = (
     // Extract independently: a transcript can record a skill invocation without
     // producing a usage row, and that invocation remains a fact about the skill.
     const extraction = extractClaudeSkillObservations({ records, sourceSessionId });
+    const parsed = parseClaudeTranscript({ isAgentFile, records, repository: null, sourceSessionId });
     const result: ClaudeFileResult = {
       declaredChildSourceSessionIds: [],
       lineageIncomplete: false,
@@ -333,6 +343,7 @@ const parseClaudeFile = (
       oversizedLines: transcriptRead.oversizedLines,
       parsedWithoutUsage: false,
       projectRoot: null,
+      recordBudgetTruncated: claudeRecordBudgetTruncated(parsed),
       rejectedMetricRecords: 0,
       rejectedObservations: rejectedLines + extraction.rejected,
       repositoryKey: null,
@@ -340,7 +351,6 @@ const parseClaudeFile = (
       rows: [],
       sourcePaths: [],
     };
-    const parsed = parseClaudeTranscript({ isAgentFile, records, repository: null, sourceSessionId });
     if (parsed.kind !== 'facts') {
       // Only the parser's explicit empty observation retires a session, and only
       // when every line reached it: a line that failed to parse or was dropped for
@@ -621,6 +631,7 @@ const unreadClaudeFileResult = (): ClaudeFileResult => ({
   oversizedLines: 0,
   parsedWithoutUsage: false,
   projectRoot: null,
+  recordBudgetTruncated: false,
   rejectedMetricRecords: 0,
   rejectedObservations: 0,
   repositoryKey: null,
@@ -720,6 +731,7 @@ export const collectClaudeResult = Effect.gen(function* () {
   let rejectedObservations = 0;
   let observationsTruncated = false;
   let oversizedLines = 0;
+  let recordBudgetFiles = 0;
 
   const parsedFiles = yield* withPerfSpan(
     'aiUsage.collect.claude.parseFiles',
@@ -764,6 +776,7 @@ export const collectClaudeResult = Effect.gen(function* () {
         rejectedObservations += result.rejectedObservations;
         observationsTruncated ||= result.observationsTruncated;
         oversizedLines += result.oversizedLines;
+        recordBudgetFiles += Number(result.recordBudgetTruncated);
       }
       retiredSourceSessionIds.push(...selected.retiredSourceSessionIds);
       const pruned = Object.keys(cache?.files ?? {}).filter((filePath) => !Object.hasOwn(nextFiles, filePath)).length;
@@ -816,6 +829,7 @@ export const collectClaudeResult = Effect.gen(function* () {
     );
   }
   const unreadableWarning = unreadableHistoryFileWarning('claude', pass.readFailures);
+  const recordBudgetWarning = recordBudgetHistoryFileWarning('claude', recordBudgetFiles, MAX_CLAUDE_RECORDS);
   const warning = metricValidationWarning('claude', rejectedMetricRecords);
   const observationWarning = skillObservationValidationWarning('claude', rejectedObservations);
   const oversizedWarning = oversizedHistoryLineWarning('claude', oversizedLines);
@@ -835,6 +849,7 @@ export const collectClaudeResult = Effect.gen(function* () {
     rows: lineage.rows,
     warnings: [
       unreadableWarning,
+      recordBudgetWarning,
       warning,
       observationWarning,
       oversizedWarning,
