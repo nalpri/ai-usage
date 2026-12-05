@@ -2,6 +2,7 @@
   "$schema": "https://turbo.build/schema.json",
   "cacheMaxAge": "30d",
   "cacheMaxSize": "1GB",
+  "globalDependencies": ["tsconfig.json", "bunfig.toml"],
   "tasks": {
     "build": {
       "dependsOn": ["^build"],
@@ -38,6 +39,15 @@
     },
     "@ai-usage/design-system#test": {
       "dependsOn": ["build"],
+      "outputs": []
+    },
+    "@ai-usage/web#test": {
+      "dependsOn": ["^build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/README.md",
+        "$TURBO_ROOT$/tools/check-web-client-manifest.ts"
+      ],
       "outputs": []
     },
     "lint": {
