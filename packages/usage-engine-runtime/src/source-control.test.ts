@@ -1630,6 +1630,46 @@ describe('source control plane', () => {
     expect(JSON.stringify(event)).not.toContain('private publication cause');
   });
 
+  test('records the publication size and its delta from the previous revision', async () => {
+    const capture = withCaptureSink();
+    const program = Effect.scoped(
+      Effect.gen(function* () {
+        const { store } = yield* makePolicyStore();
+        const control = yield* createSourceControl({
+          policyStore: store,
+          publication: {
+            publish: Effect.succeed({
+              changed: true,
+              previousRowCount: 3,
+              previousRowsBytes: 900,
+              renewed: false,
+              revision: 'revision-sized',
+              rowCount: 5,
+              rowsBytes: 1500,
+            }),
+          },
+          sources: new Map(),
+        });
+        yield* waitFor(control, (view) => view.publication.lastOutcome === 'success');
+      }),
+    );
+
+    await Effect.runPromise(program.pipe(Effect.provide(capture.layer)));
+    const event = boundaryEvents(capture.events(), 'publication')[0];
+    expect(event).toMatchObject({
+      annotations: {
+        changed: true,
+        renewed: false,
+        revision: 'revision-sized',
+        rowCount: 5,
+        rowCountDelta: 2,
+        rowsBytes: 1500,
+        rowsBytesDelta: 600,
+      },
+      outcome: 'success',
+    });
+  });
+
   test('records the projected store cause of a failed publication without the database path', async () => {
     const capture = withCaptureSink();
     const privateDatabase = '/private/db.sqlite';

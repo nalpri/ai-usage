@@ -1,3 +1,4 @@
+import type { LogValue } from '@ai-usage/effect-runtime';
 import type { UsageMachine } from '@ai-usage/report-core/snapshot';
 import {
   type CollectionSourceId,
@@ -15,6 +16,7 @@ import {
   type UsageEngineCommand,
   type UsageEngineCommandCancellationResult,
   type UsageEngineCommandCompletion,
+  type UsageEngineCommandId,
   type UsageEngineCommandName,
   type UsageEngineCommandResult,
   type UsageEngineCursorImportOutput,
@@ -35,6 +37,7 @@ import {
 } from '@ai-usage/usage-engine-control';
 import { createRuntimeCommandCoordinator, type RuntimeCommandCoordinator } from './runtime-command-coordinator';
 import { createRuntimeCommandExecutor } from './runtime-command-executor';
+import type { UsageEngineMergeOriginTrace } from './runtime-errors';
 import { createRuntimeEventHub } from './runtime-event-hub';
 import { createRuntimeLifecycle, type RuntimeLifecycle } from './runtime-lifecycle';
 
@@ -102,8 +105,24 @@ type PreviewMergeCommand = Extract<UsageEngineCommand, { readonly command: 'prev
 type ConfirmMergeCommand = Extract<UsageEngineCommand, { readonly command: 'confirm-merge' }>;
 type FileInputCommand = ConfirmMergeCommand | ImportCursorCommand | PreviewMergeCommand;
 
+/**
+ * The diagnostic trace of one confirmed merge, recorded on its `engine.command` wide event (a
+ * bounded, lossy diagnostic, not an audit log): counters, the document digest and the origin.
+ */
+export type UsageEngineMergeConfirmTrace = {
+  readonly documentDigest: string;
+  readonly mergeDeleted: number;
+  readonly mergeFleetChanged: boolean;
+  readonly mergeInserted: number;
+  readonly mergeRows: number;
+  readonly mergeSuperseded: number;
+  readonly mergeUnchanged: number;
+  readonly mergeUpdated: number;
+  readonly mergeWarnings: number;
+} & UsageEngineMergeOriginTrace;
+
 export interface UsageEngineMutationPort {
-  readonly confirmMerge: (command: ConfirmMergeCommand, signal?: AbortSignal) => Promise<void>;
+  readonly confirmMerge: (command: ConfirmMergeCommand, signal?: AbortSignal) => Promise<UsageEngineMergeConfirmTrace>;
   readonly discardFileInput: (command: FileInputCommand) => Promise<void>;
   readonly importCursor: (command: ImportCursorCommand, signal?: AbortSignal) => Promise<UsageEngineCursorImportOutput>;
   readonly previewMerge: (command: PreviewMergeCommand, signal?: AbortSignal) => Promise<UsageEngineMergePreviewOutput>;
@@ -220,9 +239,13 @@ export interface UsageEngineRuntimeDependencies {
   readonly instanceId: UsageEngineInstanceId | string;
   readonly mutation: UsageEngineMutationPort;
   readonly now?: () => Date;
+  /** Wraps one command run; the operation's annotations land on the command's own event. */
   readonly observeCommand?: <Result>(
-    command: UsageEngineCommandName,
-    operation: () => Promise<Result>,
+    input: { readonly command: UsageEngineCommandName; readonly commandId: UsageEngineCommandId },
+    operation: () => Promise<{
+      readonly annotations?: Readonly<Record<string, LogValue>>;
+      readonly result: Result;
+    }>,
   ) => Promise<Result>;
   readonly publishInitialRevision: () => Promise<NonNullable<UsageEngineStatus['currentPublication']>>;
   readonly quiesceStore: () => Promise<void>;

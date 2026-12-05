@@ -1,7 +1,14 @@
 // biome-ignore-all lint/style/noExcessiveLinesPerFile: legacy, plan 127
 import { createHash, randomUUID } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
-import { classifyExit, runBoundaryEffect, WideEventResourceService, WideEventSink } from '@ai-usage/effect-runtime';
+import {
+  annotateWideEvent,
+  classifyExit,
+  type LogValue,
+  runBoundaryEffect,
+  WideEventResourceService,
+  WideEventSink,
+} from '@ai-usage/effect-runtime';
 import { withPerfSpan, withPerfSpanPromise } from '@ai-usage/local-collectors/perf';
 import {
   createLocalHistoryStorage,
@@ -39,13 +46,19 @@ import {
   parseUsageEnginePublicationRevision,
   type UsageEngineProjectSourceReference,
 } from '@ai-usage/usage-engine-control';
-import { createUsageFileMergeService, type UsageFileMergeService, UsageMergeError } from '@ai-usage/usage-merge';
+import {
+  createUsageFileMergeService,
+  type ManualMergeConfirmResult,
+  type UsageFileMergeService,
+  UsageMergeError,
+} from '@ai-usage/usage-merge';
 import {
   initializeUsageStore,
   type PublishServedRevisionValidationCache,
   publishServedReportRevision,
   queryServedReportRevisionSupport,
   quiesceUsageStoreForShutdown,
+  type RetainServedReportRevisionsResult,
   retainProviderQuotaObservations,
   retainServedReportRevisions,
   retainSkillObservations,
@@ -70,16 +83,18 @@ import {
   createUsageEngineRuntime,
   UsageEngineCommandError,
   UsageEngineFatalConsistencyError,
+  type UsageEngineMergeConfirmTrace,
   type UsageEngineMutationPort,
   type UsageEngineRuntimeHost,
   UsageEngineSoftSourceError,
   type UsageEngineSourceControlPort,
   type UsageEngineWriterLease,
 } from './runtime';
-import { ENGINE_ERROR_POLICY } from './runtime-errors';
+import { ENGINE_ERROR_POLICY, originMachineTrace } from './runtime-errors';
 import { createScheduledSourceRegistry, type ScheduledSource, type SourceAdapterOptions } from './source-adapters';
 import {
   createSourceControl,
+  publicationSizeAnnotations,
   type ReportPublicationPort,
   SourceControl,
   SourceControlCommandError,
@@ -466,11 +481,45 @@ export const createTerminalSourceControlPort = (
   };
 };
 
+/** A summary that throws records no annotations; it never fails the observed operation. */
+const summarizeSafely = <Value>(
+  summarize: (value: Value) => Readonly<Record<string, LogValue>>,
+  value: Value,
+): Readonly<Record<string, LogValue>> => {
+  try {
+    return summarize(value);
+  } catch {
+    return {};
+  }
+};
+
+const mergeConfirmTrace = (
+  confirmed: ManualMergeConfirmResult,
+  documentDigest: string,
+): UsageEngineMergeConfirmTrace => ({
+  documentDigest,
+  mergeDeleted: confirmed.result.deleted,
+  mergeFleetChanged: confirmed.result.fleetChanged,
+  mergeInserted: confirmed.result.inserted,
+  mergeRows: confirmed.rows,
+  mergeSuperseded: confirmed.result.superseded,
+  mergeUnchanged: confirmed.result.unchanged,
+  mergeUpdated: confirmed.result.updated,
+  mergeWarnings: confirmed.warnings,
+  ...originMachineTrace(confirmed.machine.id),
+});
+
 export interface DurableReportPublisher {
   readonly publish: () => Promise<{
     readonly changed: boolean;
+    /** The previous complete revision's counts, when there was one. */
+    readonly previousRowCount?: number;
+    readonly previousRowsBytes?: number;
     readonly publishedAt: string;
+    readonly renewed: boolean;
     readonly revision: string;
+    readonly rowCount: number;
+    readonly rowsBytes: number;
   }>;
 }
 
@@ -482,7 +531,10 @@ export interface DurableReportPublisherOptions {
   /** Branch evidence after a publication that changed the report (ADR 0081); failures are reported here. */
   readonly reconcileWorkBranches?: (input: { readonly config: AiUsageConfig; readonly now: Date }) => Promise<void>;
   readonly reportRetentionFailure?: (cause: unknown) => void;
-  readonly retainRevisions?: (input: { readonly dbPath: string; readonly now: number }) => Promise<void>;
+  readonly retainRevisions?: (input: {
+    readonly dbPath: string;
+    readonly now: number;
+  }) => Promise<RetainServedReportRevisionsResult>;
   readonly revision?: () => string;
   readonly storage: LocalHistoryStorageService;
   readonly writerGate?: UsageEngineWriterGate;
@@ -524,7 +576,10 @@ export interface LiveUsageEngineRuntimeOptions {
   readonly reportRecovery?: (result: UsageEngineRecoveryReport) => void;
   /** One operator-log line per review attempt or delegation transition (ADR 0053, 0077); never a transcript. */
   readonly reportReviewAttempt?: (line: string) => void;
-  readonly retainRevisions?: (input: { readonly dbPath: string; readonly now: number }) => Promise<void>;
+  readonly retainRevisions?: (input: {
+    readonly dbPath: string;
+    readonly now: number;
+  }) => Promise<RetainServedReportRevisionsResult>;
   /** Process seams forwarded to fact/executor sources; production uses their bounded default runners. */
   readonly sourceOptions?: Pick<
     SourceAdapterOptions,
@@ -732,7 +787,7 @@ export const createLiveUsageEngineMutationPort = (options: LiveUsageEngineMutati
           const input = await readMergeInput(command.input);
           try {
             throwIfAborted(signal);
-            await runMergeEffect(
+            const confirmed = await runMergeEffect(
               mergeService.confirmManualMergeBundle({
                 bytes: input.bytes,
                 confirmationToken: command.confirmationToken,
@@ -740,6 +795,7 @@ export const createLiveUsageEngineMutationPort = (options: LiveUsageEngineMutati
                 text: input.text,
               }),
             );
+            return mergeConfirmTrace(confirmed, command.documentDigest);
           } finally {
             await removeMergeInput(input, 'confirm-merge');
           }
@@ -910,7 +966,9 @@ export const createLiveUsageEngineRuntime = (options: LiveUsageEngineRuntimeOpti
     boundary: string,
     operation: () => Promise<Value>,
     annotations?: Readonly<Record<string, boolean | number | string | null>>,
+    summarize?: (value: Value) => Readonly<Record<string, LogValue>>,
   ): Promise<Value> => {
+    const observed = Effect.tryPromise({ catch: (cause) => cause, try: operation });
     const outcome = await eventRuntime.runPromise(
       runBoundaryEffect(
         {
@@ -918,7 +976,9 @@ export const createLiveUsageEngineRuntime = (options: LiveUsageEngineRuntimeOpti
           classify: (exit) => classifyExit(exit, ENGINE_ERROR_POLICY),
           ...(annotations === undefined ? {} : { annotations }),
         },
-        Effect.tryPromise({ catch: (cause) => cause, try: operation }),
+        summarize === undefined
+          ? observed
+          : observed.pipe(Effect.tap((value) => annotateWideEvent(summarizeSafely(summarize, value)))),
       ).pipe(
         Effect.match({
           onFailure: (error) => ({ error, ok: false as const }),
@@ -975,14 +1035,17 @@ export const createLiveUsageEngineRuntime = (options: LiveUsageEngineRuntimeOpti
       retainRevisions: async (input) =>
         await observe(
           'retention',
-          async () => {
-            if (options.retainRevisions) {
-              await options.retainRevisions(input);
-            } else {
-              await Effect.runPromise(retainServedReportRevisions(input));
-            }
-          },
+          async () =>
+            options.retainRevisions
+              ? await options.retainRevisions(input)
+              : await Effect.runPromise(retainServedReportRevisions(input)),
           { phase: 'publication' },
+          ({ deletedBytes, deletedRevisions, deletedRows, expiredRevisions }) => ({
+            deletedBytes,
+            deletedRevisions,
+            deletedRows,
+            expiredRevisions,
+          }),
         ),
       storage,
     });
@@ -1136,12 +1199,27 @@ export const createLiveUsageEngineRuntime = (options: LiveUsageEngineRuntimeOpti
     instanceId: options.instanceId,
     mutation: mutationPort,
     now,
-    observeCommand: async (command, operation) => await observe('engine.command', operation, { command }),
+    observeCommand: async ({ command, commandId }, operation) =>
+      (
+        await observe(
+          'engine.command',
+          async () => await operation(),
+          { command, commandId },
+          ({ annotations }) => annotations ?? {},
+        )
+      ).result,
     publishInitialRevision: async () =>
       await writerGate.run(async () => {
-        const publication = await observe('publication', async () => await requirePublisher().publish(), {
-          phase: 'startup',
-        });
+        const publication = await observe(
+          'publication',
+          async () => await requirePublisher().publish(),
+          { phase: 'startup' },
+          (published) => ({
+            changed: published.changed,
+            revision: published.revision,
+            ...publicationSizeAnnotations(published),
+          }),
+        );
         return {
           publishedAt: publication.publishedAt,
           revision: parseUsageEnginePublicationRevision(publication.revision),
@@ -1170,13 +1248,27 @@ export const createLiveUsageEngineRuntime = (options: LiveUsageEngineRuntimeOpti
         await observe(
           'retention',
           async () => {
-            await Effect.runPromise(retainServedReportRevisions({ dbPath: options.dbPath, now: now().getTime() }));
-            await Effect.runPromise(retainProviderQuotaObservations({ dbPath: options.dbPath, now: now().getTime() }));
+            const served = await Effect.runPromise(
+              retainServedReportRevisions({ dbPath: options.dbPath, now: now().getTime() }),
+            );
+            const quota = await Effect.runPromise(
+              retainProviderQuotaObservations({ dbPath: options.dbPath, now: now().getTime() }),
+            );
             // Skill observations share the auxiliary-fact retention discipline:
             // without a caller here they accumulate for the life of the store.
-            await Effect.runPromise(retainSkillObservations({ dbPath: options.dbPath, now: now().getTime() }));
+            const skills = await Effect.runPromise(
+              retainSkillObservations({ dbPath: options.dbPath, now: now().getTime() }),
+            );
+            return { quota, served, skills };
           },
           { phase: 'startup' },
+          ({ quota, served, skills }) => ({
+            quotaObservationsDeleted: quota.deleted,
+            servedBytesDeleted: served.deletedBytes,
+            servedRevisionsDeleted: served.deletedRevisions,
+            servedRowsDeleted: served.deletedRows,
+            skillObservationsDeleted: skills.deleted,
+          }),
         );
         // A restart holds no pipe to any review or delegation worker the previous engine started:
         // those rows become `lost` (to verify in the harness), never relaunched.
@@ -1230,9 +1322,8 @@ export const createDurableReportPublisher = (options: DurableReportPublisherOpti
   const nextRevision = options.revision ?? randomUUID;
   const retainRevisions =
     options.retainRevisions ??
-    (async (input: { readonly dbPath: string; readonly now: number }): Promise<void> => {
-      await Effect.runPromise(retainServedReportRevisions(input));
-    });
+    (async (input: { readonly dbPath: string; readonly now: number }): Promise<RetainServedReportRevisionsResult> =>
+      await Effect.runPromise(retainServedReportRevisions(input)));
   const runWithStorage = <Value, Error>(effect: Effect.Effect<Value, Error, LocalHistoryStorage>) =>
     Effect.runPromise(effect.pipe(Effect.provideService(LocalHistoryStorage, options.storage)));
   const validationCache: PublishServedRevisionValidationCache = { revision: null };
@@ -1324,8 +1415,14 @@ export const createDurableReportPublisher = (options: DurableReportPublisherOpti
     }
     return {
       changed: result.changed,
+      ...(result.previous === null
+        ? {}
+        : { previousRowCount: result.previous.rowCount, previousRowsBytes: result.previous.rowsBytes }),
       publishedAt: new Date(result.manifest.publishedAt).toISOString(),
+      renewed: result.renewed,
       revision: result.manifest.revision,
+      rowCount: result.manifest.rowCount,
+      rowsBytes: result.manifest.rowsBytes,
     };
   };
 

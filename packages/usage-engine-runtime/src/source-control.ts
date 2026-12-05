@@ -74,9 +74,28 @@ export interface SourcePolicyStore {
 
 export interface ReportPublicationResult {
   readonly changed: boolean;
+  /** Present when a previous complete revision existed; the event records the deltas. */
+  readonly previousRowCount?: number;
+  readonly previousRowsBytes?: number;
   readonly publishedAt?: string;
+  readonly renewed?: boolean;
   readonly revision?: string;
+  readonly rowCount?: number;
+  readonly rowsBytes?: number;
 }
+
+/** The size of a publication and its delta from the previous revision: counts only. */
+export const publicationSizeAnnotations = (result: ReportPublicationResult): Readonly<Record<string, LogValue>> => ({
+  ...(result.renewed === undefined ? {} : { renewed: result.renewed }),
+  ...(result.rowCount === undefined ? {} : { rowCount: result.rowCount }),
+  ...(result.rowsBytes === undefined ? {} : { rowsBytes: result.rowsBytes }),
+  ...(result.rowCount === undefined || result.previousRowCount === undefined
+    ? {}
+    : { rowCountDelta: result.rowCount - result.previousRowCount }),
+  ...(result.rowsBytes === undefined || result.previousRowsBytes === undefined
+    ? {}
+    : { rowsBytesDelta: result.rowsBytes - result.previousRowsBytes }),
+});
 
 export interface ReportPublicationPort {
   readonly publish: Effect.Effect<ReportPublicationResult, unknown>;
@@ -554,6 +573,7 @@ const runPublicationJobBody = (
         ...(result.publishedAt === undefined ? {} : { publishedAt: result.publishedAt }),
         requestTarget: decision.requestTarget,
         ...(result.revision === undefined ? {} : { revision: result.revision }),
+        ...publicationSizeAnnotations(result),
       });
     }
     const remainsPending = yield* modifyControlState(runtime, (state, finishedAt) =>

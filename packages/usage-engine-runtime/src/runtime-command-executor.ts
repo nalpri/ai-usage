@@ -1,3 +1,4 @@
+import type { LogValue } from '@ai-usage/effect-runtime';
 import type {
   CollectionSourceId,
   SourceControlEntryView,
@@ -7,6 +8,7 @@ import { providerUsageSourceIds } from '@ai-usage/report-core/source-control';
 import {
   type UsageEngineCollectionOutput,
   type UsageEngineCommand,
+  type UsageEngineCommandId,
   type UsageEngineCursorImportOutput,
   type UsageEngineDelegationCancelOutput,
   type UsageEngineDelegationConfigOutput,
@@ -23,7 +25,7 @@ import {
   type UsageEngineWorkThreadOutput,
   usageEngineReportSourceIdsFor,
 } from '@ai-usage/usage-engine-control';
-import type { UsageEngineRuntimeDependencies } from './runtime';
+import type { UsageEngineMergeConfirmTrace, UsageEngineRuntimeDependencies } from './runtime';
 import { UsageEngineSoftSourceError } from './runtime-errors';
 
 export type UsageEngineCommandOutput =
@@ -52,10 +54,28 @@ interface RuntimeCommandExecutorState {
   readonly withCurrentPublication: (snapshot: SourceControlView) => SourceControlView;
 }
 
+type ConfirmMergeCommand = Extract<UsageEngineCommand, { readonly command: 'confirm-merge' }>;
+
 export const createRuntimeCommandExecutor = (
   dependencies: UsageEngineRuntimeDependencies,
   state: RuntimeCommandExecutorState,
-): ((command: UsageEngineCommand, signal: AbortSignal) => Promise<UsageEngineCommandOutput>) => {
+): ((
+  command: UsageEngineCommand,
+  signal: AbortSignal,
+  commandId: UsageEngineCommandId,
+) => Promise<UsageEngineCommandOutput>) => {
+  const confirmMerge = async (
+    command: ConfirmMergeCommand,
+    signal: AbortSignal,
+  ): Promise<UsageEngineMergeConfirmTrace> => {
+    const trace = await dependencies.mutation.confirmMerge(command, signal);
+    try {
+      await dependencies.sourceControl.publish(signal);
+    } catch {
+      // The durable merge succeeded. Publication demand remains durable and retries independently.
+    }
+    return trace;
+  };
   const runWithoutObservation = async (
     command: UsageEngineCommand,
     signal: AbortSignal,
@@ -217,12 +237,7 @@ export const createRuntimeCommandExecutor = (
       case 'preview-merge':
         return await dependencies.mutation.previewMerge(command, signal);
       case 'confirm-merge':
-        await dependencies.mutation.confirmMerge(command, signal);
-        try {
-          await dependencies.sourceControl.publish(signal);
-        } catch {
-          // The durable merge succeeded. Publication demand remains durable and retries independently.
-        }
+        await confirmMerge(command, signal);
         return;
       default: {
         const unsupportedCommand: never = command;
@@ -231,8 +246,24 @@ export const createRuntimeCommandExecutor = (
     }
   };
 
-  return async (command, signal) =>
+  // The command output crossing the control plane is unchanged (ADR 0009); a confirmed merge's
+  // trace goes to the command's wide event only.
+  const runWithAnnotations = async (
+    command: UsageEngineCommand,
+    signal: AbortSignal,
+  ): Promise<{
+    readonly annotations?: Readonly<Record<string, LogValue>>;
+    readonly result: UsageEngineCommandOutput;
+  }> =>
+    command.command === 'confirm-merge'
+      ? { annotations: await confirmMerge(command, signal), result: undefined }
+      : { result: await runWithoutObservation(command, signal) };
+
+  return async (command, signal, commandId) =>
     dependencies.observeCommand
-      ? await dependencies.observeCommand(command.command, async () => await runWithoutObservation(command, signal))
+      ? await dependencies.observeCommand(
+          { command: command.command, commandId },
+          async () => await runWithAnnotations(command, signal),
+        )
       : await runWithoutObservation(command, signal);
 };

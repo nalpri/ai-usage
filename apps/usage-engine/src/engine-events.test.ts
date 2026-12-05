@@ -141,10 +141,34 @@ test('emits engine lifecycle and command boundaries from the production composit
     expect.objectContaining(new Set(['engine.command', 'migration', 'publication', 'retention'])),
   );
   expect(events.find((event) => event.boundary === 'engine.command')).toMatchObject({
-    annotations: { command: 'publish' },
+    annotations: { command: 'publish', commandId: 'observed-command' },
     outcome: 'success',
     resource: { surface: 'engine' },
   });
   expect(events.filter((event) => event.boundary === 'retention').length).toBeGreaterThanOrEqual(2);
+  const publicationRetention = events.find(
+    (event) => event.boundary === 'retention' && event.annotations.phase === 'publication',
+  );
+  expect(typeof publicationRetention?.annotations.deletedRevisions).toBe('number');
+  expect(typeof publicationRetention?.annotations.deletedRows).toBe('number');
+  const startupRetention = events.find(
+    (event) => event.boundary === 'retention' && event.annotations.phase === 'startup',
+  );
+  for (const counter of [
+    'quotaObservationsDeleted',
+    'servedBytesDeleted',
+    'servedRevisionsDeleted',
+    'servedRowsDeleted',
+    'skillObservationsDeleted',
+  ]) {
+    expect(typeof startupRetention?.annotations[counter]).toBe('number');
+  }
+  const startupPublication = events.find(
+    (event) => event.boundary === 'publication' && event.annotations.phase === 'startup',
+  );
+  expect(startupPublication).toMatchObject({ annotations: { changed: true, renewed: false }, outcome: 'success' });
+  expect(typeof startupPublication?.annotations.rowCount).toBe('number');
+  expect(typeof startupPublication?.annotations.rowsBytes).toBe('number');
+  expect(typeof startupPublication?.annotations.revision).toBe('string');
   expect(eventLines.join('\n')).not.toContain(root);
 });

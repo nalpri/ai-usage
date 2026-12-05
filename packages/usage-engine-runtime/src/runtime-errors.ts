@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   type FailureCauseRules,
   projectFailureCause,
@@ -49,6 +50,23 @@ export const ENGINE_ERROR_POLICY: TaggedErrorPolicy = {
 
 export const projectEngineFailureCause = (value: unknown): SanitizedTaggedError =>
   projectFailureCause(value, engineFailureCauseRules);
+
+const MACHINE_ID_UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** How a merge's origin machine appears in a wide event: its id only when it is UUID-shaped. */
+export type UsageEngineMergeOriginTrace =
+  | { readonly originMachineId: string }
+  | { readonly originMachineIdHash: string };
+
+/**
+ * The peer's machine id comes from its merge bundle and is untrusted: locally created ids are
+ * UUIDs, so any other value is replaced by the first 16 hex characters of its SHA-256 and never
+ * emitted. The machine label is never traced (it defaults to the hostname).
+ */
+export const originMachineTrace = (id: string): UsageEngineMergeOriginTrace =>
+  MACHINE_ID_UUID_PATTERN.test(id)
+    ? { originMachineId: id }
+    : { originMachineIdHash: createHash('sha256').update(id).digest('hex').slice(0, 16) };
 
 export class UsageEngineFatalConsistencyError extends AggregateError {
   override readonly name = 'UsageEngineFatalConsistencyError';

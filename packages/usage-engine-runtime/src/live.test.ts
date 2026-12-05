@@ -61,6 +61,7 @@ import { isolatedSourceOptions } from './source-test-fixtures';
 import { createUsageEngineWriterGate } from './writer-gate';
 
 const roots: string[] = [];
+const MACHINE_ID_HASH_PATTERN = /^[0-9a-f]{16}$/;
 const machine: UsageMachine = { id: 'engine-machine', label: 'Engine Machine' };
 const now = new Date('2026-07-30T10:00:00.000Z');
 
@@ -135,9 +136,15 @@ describe('live usage engine publication', () => {
     expect(second.publishedAt).toBe(first.publishedAt);
     expect(second).toEqual({
       changed: false,
+      previousRowCount: 0,
+      previousRowsBytes: first.rowsBytes,
       publishedAt: new Date(current.publishedAt).toISOString(),
+      renewed: false,
       revision: first.revision,
+      rowCount: 0,
+      rowsBytes: first.rowsBytes,
     });
+    expect(first).not.toHaveProperty('previousRowCount');
     expect(current.revision).toBe(first.revision);
     expect(current.rowCount).toBe(0);
   });
@@ -954,6 +961,117 @@ describe('live usage engine publication', () => {
     });
     expect(stored.rows).toHaveLength(1);
     expect(stored.rows[0]?.source.machineId).toBe(peerMachine.id);
+  });
+
+  test('traces each confirmed peer merge on its engine.command event without the label, the path or the root', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'plan131-engine-merge-trace-'));
+    roots.push(root);
+    const inboxDirectory = path.join(root, 'state', 'inbox');
+    const temporaryRoot = path.join(root, 'temporary');
+    await Promise.all([
+      mkdir(inboxDirectory, { mode: 0o700, recursive: true }),
+      mkdir(temporaryRoot, { mode: 0o700, recursive: true }),
+    ]);
+    const capture = makeCaptureWideEventSink();
+    const instanceId = '88888888-8888-4888-8888-888888888888';
+    const runtime = createLiveUsageEngineRuntime({
+      sourceOptions: isolatedSourceOptions,
+      acquireWriterLease: async () => ({ release: async () => undefined }),
+      codexLiveAvailable: () => false,
+      configCwd: root,
+      dbPath: path.join(root, 'state', 'usage.sqlite'),
+      initialSourceDetection: 'deferred',
+      inboxDirectory,
+      instanceId,
+      now: () => now,
+      operatorCwd: root,
+      storage: createLocalHistoryStorage(path.join(root, 'home')),
+      temporaryRoot,
+      wideEventSinkLayer: Layer.merge(
+        Layer.succeed(WideEventSink, capture),
+        Layer.succeed(
+          WideEventResourceService,
+          makeAiUsageWideEventResource({ instanceId, nodeEnvironment: 'test', surface: 'engine' }),
+        ),
+      ),
+    });
+    const peerRow = (name: string) =>
+      normalizeUsageRow({
+        calls: 1,
+        cost: actualCost(null),
+        date: now,
+        endDate: now,
+        harness: 'Codex',
+        model: 'gpt-5',
+        name,
+        project: 'ai-usage',
+        provider: 'OpenAI',
+        tokens: { cr: 0, cw: 0, in: 10, out: 5 },
+      });
+    const confirmPeerMerge = async (peer: UsageMachine, rows: readonly ReturnType<typeof peerRow>[], id: string) => {
+      const mergePath = path.join(root, `${id}.json`);
+      await writeFile(
+        mergePath,
+        serializeUsageMergeBundle(createUsageMergeBundle({ generatedAt: now, machine: peer, rows: [...rows] })),
+      );
+      const input = { filePath: mergePath, kind: 'operator-file' } as const;
+      await runtime.executeCommand({ command: 'preview-merge', input }, `${id}-preview`);
+      const preview = await runtime.waitForCommand(`${id}-preview`);
+      if (preview.state !== 'succeeded' || preview.output.kind !== 'merge-preview') {
+        throw new Error(`The merge preview did not succeed: ${JSON.stringify(preview)}`);
+      }
+      await runtime.executeCommand(
+        {
+          command: 'confirm-merge',
+          confirmationToken: preview.output.confirmationToken,
+          documentDigest: preview.output.documentDigest,
+          input,
+        },
+        `${id}-confirm`,
+      );
+      await expect(runtime.waitForCommand(`${id}-confirm`)).resolves.toMatchObject({ state: 'succeeded' });
+      return preview.output.documentDigest;
+    };
+    const uuidPeer = { id: '0b9f3a52-6c1d-4e8f-9a7b-2c3d4e5f6a7b', label: 'Private Peer Laptop' };
+    const pathPeer = { id: '/home/operator/.ssh/id_ed25519', label: 'Private Path Peer' };
+
+    await runtime.start();
+    const uuidDigest = await confirmPeerMerge(uuidPeer, [peerRow('Peer session A'), peerRow('Peer session B')], 'uuid');
+    const pathDigest = await confirmPeerMerge(pathPeer, [peerRow('Path peer session')], 'path');
+    await runtime.dispose();
+
+    const events = capture.events();
+    const confirmations = events.filter(
+      (event) => event.boundary === 'engine.command' && event.annotations.command === 'confirm-merge',
+    );
+    expect(confirmations).toHaveLength(2);
+    expect(confirmations[0]).toMatchObject({
+      annotations: {
+        commandId: 'uuid-confirm',
+        documentDigest: uuidDigest,
+        mergeDeleted: 0,
+        mergeFleetChanged: true,
+        mergeInserted: 2,
+        mergeRows: 2,
+        mergeSuperseded: 0,
+        mergeUnchanged: 0,
+        mergeUpdated: 0,
+        mergeWarnings: 0,
+        originMachineId: uuidPeer.id,
+      },
+      outcome: 'success',
+    });
+    expect(confirmations[1]?.annotations).toMatchObject({
+      commandId: 'path-confirm',
+      documentDigest: pathDigest,
+      mergeInserted: 1,
+      originMachineIdHash: expect.stringMatching(MACHINE_ID_HASH_PATTERN),
+    });
+    expect(confirmations[1]?.annotations).not.toHaveProperty('originMachineId');
+    const serialized = JSON.stringify(events);
+    for (const leaked of [uuidPeer.label, pathPeer.label, pathPeer.id, '.ssh', root]) {
+      expect(serialized).not.toContain(leaked);
+    }
   });
 
   test('removes an active preview handoff when abort wins after preview computation', async () => {

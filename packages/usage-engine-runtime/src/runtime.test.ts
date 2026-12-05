@@ -16,6 +16,7 @@ import {
   UsageEngineCommandError,
   type UsageEngineDelegationPort,
   UsageEngineFatalConsistencyError,
+  type UsageEngineMergeConfirmTrace,
   type UsageEngineMutationPort,
   type UsageEngineRoutingQualificationPort,
   type UsageEngineRuntimeDependencies,
@@ -181,10 +182,23 @@ const mergePreview: UsageEngineMergePreviewOutput = {
   warningItems: ['One row was skipped.'],
 };
 
+const MERGE_CONFIRM_TRACE: UsageEngineMergeConfirmTrace = {
+  documentDigest: 'a'.repeat(64),
+  mergeDeleted: 0,
+  mergeFleetChanged: true,
+  mergeInserted: 2,
+  mergeRows: 3,
+  mergeSuperseded: 0,
+  mergeUnchanged: 1,
+  mergeUpdated: 0,
+  mergeWarnings: 0,
+  originMachineId: '0b9f3a52-6c1d-4e8f-9a7b-2c3d4e5f6a7b',
+};
+
 const createMutationPort = (calls: string[]): UsageEngineMutationPort => ({
   confirmMerge: () => {
     calls.push('confirm-merge');
-    return Promise.resolve();
+    return Promise.resolve(MERGE_CONFIRM_TRACE);
   },
   discardFileInput: (command) => {
     calls.push(`discard-${command.command}`);
@@ -993,6 +1007,7 @@ describe('usage engine runtime', () => {
             throw new Error('mutation publication chain was interrupted');
           }
           trace.push('handoff-cleanup-complete');
+          return MERGE_CONFIRM_TRACE;
         },
       },
     });
@@ -1085,6 +1100,43 @@ describe('usage engine runtime', () => {
     expect(rejected).toMatchObject({ error: { code: 'engine-busy' }, ok: false });
     await runtime.disposeRetainingWriterLease();
     expect(trace).not.toContain('unlock');
+  });
+
+  test('observes each command with its commandId and puts a confirmed merge trace on the event only', async () => {
+    const observed: Array<{
+      readonly annotations: unknown;
+      readonly command: string;
+      readonly commandId: string;
+      readonly result: unknown;
+    }> = [];
+    const runtime = createUsageEngineRuntime({
+      ...createDependencies(),
+      observeCommand: async (input, operation) => {
+        const { annotations, result } = await operation();
+        observed.push({ ...input, annotations, result });
+        return result;
+      },
+    });
+    await runtime.start();
+    await runtime.executeCommand(
+      {
+        ...MERGE_PREVIEW_PROOF,
+        command: 'confirm-merge',
+        input: { filePath: '/synthetic/merge.json', kind: 'operator-file' },
+      },
+      'observed-merge',
+    );
+    const mergeCompletion = await runtime.waitForCommand('observed-merge');
+    await runtime.executeCommand({ command: 'detect-all' }, 'observed-detect');
+    await runtime.waitForCommand('observed-detect');
+    await runtime.dispose();
+
+    expect(mergeCompletion).toMatchObject({ output: { kind: 'none' }, state: 'succeeded' });
+    expect(JSON.stringify(mergeCompletion)).not.toContain('mergeInserted');
+    expect(observed).toEqual([
+      { annotations: MERGE_CONFIRM_TRACE, command: 'confirm-merge', commandId: 'observed-merge', result: undefined },
+      { annotations: undefined, command: 'detect-all', commandId: 'observed-detect', result: undefined },
+    ]);
   });
 
   test('preserves a stale merge confirmation as a typed terminal completion', async () => {
