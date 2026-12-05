@@ -141,8 +141,33 @@ jobs:
           path: apps/web/test-results
           retention-days: 7
 
-  demo-production-browser:
-    name: Demo, Production, Performance
+  demo-browser:
+    name: Demo Browser
+    needs: changes
+    # A skipped job still reports its status (as passing), so this stays
+    # compatible with required checks if branch protection is added later.
+    if: needs.changes.outputs.browser == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: bun x playwright install --with-deps chromium
+      # The demo suite prepares its own dev build and serves it from a real
+      # Vite dev server, so it needs no production build; the retry wrapper is
+      # the one explained in Functional Browser.
+      - run: bun tools/retry-on-dev-server-hang.ts bun run test:e2e-demo
+      - name: Upload demo browser failure evidence
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: demo-browser-failures
+          path: apps/web/test-results
+          retention-days: 7
+
+  production-browser:
+    name: Production, Performance
     needs: changes
     # A skipped job still reports its status (as passing), so this stays
     # compatible with required checks if branch protection is added later.
@@ -155,7 +180,6 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run build
       - run: bun x playwright install --with-deps chromium
-      - run: bun tools/retry-on-dev-server-hang.ts bun run test:e2e-demo
       - run: bun run test:e2e-production
       - run: bun run --cwd apps/web benchmark:session-scroll
       - name: Upload production browser failure evidence
