@@ -398,7 +398,8 @@ const service = (
     report: (line) => {
       lines.push(line);
     },
-    runLimits: { heartbeatMs: 25, ...(extra.timeoutMs === undefined ? {} : { timeoutMs: extra.timeoutMs }) },
+    // The production heartbeat: no assertion reads one, and every heartbeat opens the store writer.
+    ...(extra.timeoutMs === undefined ? {} : { runLimits: { timeoutMs: extra.timeoutMs } }),
     storage: fixture.storage,
   });
   return { lines, ...created };
