@@ -601,11 +601,9 @@ describe('root development composition', () => {
         expect(passThroughEnvironment.has(environmentKey)).toBe(true);
       }
     }
-    const engineInputs = new Set(turboConfig.tasks?.['@ai-usage/usage-engine#dev']?.inputs ?? []);
-    expect(engineInputs.has('$TURBO_ROOT$/packages/usage-engine-runtime/src/**')).toBe(true);
-    expect(engineInputs.has('$TURBO_ROOT$/packages/usage-store/src/**')).toBe(true);
-    expect(engineInputs.has('$TURBO_ROOT$/packages/design-system/src/**')).toBe(false);
-    expect(engineInputs.has('$TURBO_ROOT$/apps/web/**')).toBe(false);
+    // The engine's own supervisor owns its watch list (apps/usage-engine/src/dev.ts): a persistent task
+    // that is not interruptible is never restarted by `turbo watch`, so inputs here would be a dead copy.
+    expect(turboConfig.tasks?.['@ai-usage/usage-engine#dev']?.inputs).toBeUndefined();
     expect(turboConfig.tasks?.['@ai-usage/usage-engine#dev']?.interruptible).toBe(false);
   });
 });
