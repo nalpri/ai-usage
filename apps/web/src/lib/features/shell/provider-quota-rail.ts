@@ -8,6 +8,7 @@ import {
   type ProviderStatus,
   type ProviderStatusDataset,
   type ProviderStatusState,
+  providerFamilyLabel,
   providerStatusWithFreshness,
 } from '@ai-usage/report-core/provider-status';
 
@@ -49,13 +50,6 @@ export interface ProviderQuotaRailEntry {
   usedPercent: number | null;
   windows: ProviderQuotaRailWindow[];
 }
-
-const RAIL_PROVIDER_LABELS: Record<HarnessKey, string> = {
-  claude: 'Claude',
-  codex: 'Codex',
-  cursor: 'Cursor',
-  opencode: 'OpenCode',
-};
 
 const providerFamily = (key: string): string => key.split(':')[0] ?? key;
 
@@ -133,7 +127,7 @@ const preferredStatus = (candidates: readonly ProviderStatus[]): ProviderStatus 
 const unmeasuredEntry = (key: HarnessKey): ProviderQuotaRailEntry => ({
   ageMs: null,
   key,
-  label: RAIL_PROVIDER_LABELS[key],
+  label: providerFamilyLabel(key),
   machineLabel: null,
   measured: false,
   nextResetAt: null,
@@ -173,7 +167,7 @@ const toRailEntry = (key: HarnessKey, status: ProviderStatus, now: Date): Provid
   return {
     ageMs: Number.isFinite(generatedAt) ? Math.max(0, now.getTime() - generatedAt) : null,
     key,
-    label: RAIL_PROVIDER_LABELS[key],
+    label: providerFamilyLabel(key),
     machineLabel: fresh.machineLabel ?? null,
     measured: fresh.windows.length > 0,
     nextResetAt: nextResetAt(fresh.windows, now),

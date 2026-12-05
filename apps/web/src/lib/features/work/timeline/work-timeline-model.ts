@@ -971,7 +971,7 @@ export const timelineDetailTargets = (
 
 export interface TimelineSessionSpan {
   /**
-   * "Claude · Port product card · 12:40–14:42" (+ " · started earlier" / " · continues" /
+   * "Claude Code · Port product card · 12:40–14:42" (+ " · started earlier" / " · continues" /
    * " · end not recorded").
    */
   readonly description: string;

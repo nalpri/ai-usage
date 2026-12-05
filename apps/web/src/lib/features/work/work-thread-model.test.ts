@@ -715,7 +715,7 @@ describe('round 2 concise task evidence', () => {
     }
     expect(
       remainderActionCopy({ ...request, request: { ...request.request, harness: 'claude', state: 'uncertain' } }, row),
-    ).toBe('Answer Claude: Choose scope? (answer unknown)');
+    ).toBe('Answer Claude Code: Choose scope? (answer unknown)');
     expect(remainderActionCopy({ ...evidence, kind: 'unresolved-review-threads', count: 1 }, row)).toBe(
       'Address 1 review thread on #72',
     );
@@ -1760,12 +1760,12 @@ describe('a task headline is a gesture; what was not read comes second', () => {
       hint: 'to-resume',
       reason: 'native-request',
       action: 'resume-session',
-      headline: 'Answer Claude: Ship the retry guard as is?',
+      headline: 'Answer Claude Code: Ship the retry guard as is?',
       caption: 'Sessions · Oct 24',
       note: null,
     });
     expect(copyOf({ ...row, nativeRequests: [nativeRequest({ state: 'uncertain' })] }).headline).toBe(
-      'Answer Claude: Ship the retry guard as is? (answer unknown)',
+      'Answer Claude Code: Ship the retry guard as is? (answer unknown)',
     );
   });
   test('a review with nothing left, a change with no known end and running work keep distinct copy', () => {

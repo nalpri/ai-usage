@@ -5,6 +5,7 @@ import {
   type ProviderLimitWindow,
   type ProviderStatus,
   parseProviderStatusDataset,
+  providerFamilyLabel,
   providerStatusKeyForUsage,
   providerStatusScopeKey,
   providerStatusWithFreshness,
@@ -42,18 +43,7 @@ export interface ProviderStatusView {
 export const providerHistoryAvailable = (fixturePointCount: number | undefined, sourceAvailable: boolean): boolean =>
   fixturePointCount === undefined ? sourceAvailable : fixturePointCount > 0;
 
-const KNOWN_PROVIDER_LABELS: Readonly<Record<string, string>> = {
-  claude: 'Claude',
-  codex: 'Codex',
-  cursor: 'Cursor',
-  gemini: 'Gemini',
-  opencode: 'OpenCode',
-  rtk: 'RTK',
-};
-
 const providerKeyFromRow = (row: DashboardRow) => providerStatusKeyForUsage(row.harness, row.provider);
-
-const providerLabelFromKey = (key: string, fallback: string) => KNOWN_PROVIDER_LABELS[key] ?? fallback;
 
 const providerFamily = (key: string) => key.split(':')[0] ?? key;
 
@@ -63,7 +53,7 @@ const inferredProviderStatus = (row: DashboardRow, generatedAt: string): Provide
   const machineLabel = row.source?.machineLabel;
   return {
     key,
-    label: providerLabelFromKey(key, row.providerDisplay || row.provider || row.harness),
+    label: providerFamilyLabel(key, row.providerDisplay || row.provider || row.harness),
     generatedAt,
     source: 'unsupported',
     state: key === 'claude' ? 'unsupported' : 'partial',

@@ -11,6 +11,7 @@ import {
   type DelegationRuleEffect,
   type DelegationTaskCategory,
 } from '@ai-usage/report-core/delegation-vocabulary';
+import { harnessDisplayLabel } from '@ai-usage/report-core/harness-metadata';
 import { normalizeCheckoutPath, parseReviewTargetDeclarations } from '@ai-usage/report-core/work-attempts';
 import {
   type ExecutorAuthorization,
@@ -79,18 +80,8 @@ export const RULE_EFFECT_TEXT: Readonly<Record<DelegationRuleEffect, string>> = 
 export const IDENTITY_FIELDS_TEXT =
   'Three different identities: the GitHub account (the login declared in github.accounts for the owner), the Git author (the local git config user.email) and the AI provider account of the route.';
 
-export const harnessDisplayName = (harness: DelegationCatalogedHarness): string => {
-  switch (harness) {
-    case 'claude-code':
-      return 'Claude Code';
-    case 'codex':
-      return 'Codex';
-    case 'opencode':
-      return 'OpenCode';
-    default:
-      return 'Cursor';
-  }
-};
+/** A catalogued harness by its registry label; the catalogue's `claude-code` is Claude Code. */
+export const harnessDisplayName = (harness: DelegationCatalogedHarness): string => harnessDisplayLabel(harness);
 
 // ---------------------------------------------------------------------------------------------
 // Route status presentation (declared is never worded as observed)

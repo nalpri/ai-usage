@@ -23,7 +23,7 @@ const ids = {
 };
 const DONE_TAB = /^Done /;
 const FOLLOWING_TAB = /^Following /;
-const TIMED_SESSION_MARK = /^\d{2}:\d{2} · Claude · Compare retry approaches$/;
+const TIMED_SESSION_MARK = /^\d{2}:\d{2} · Claude Code · Compare retry approaches$/;
 const PR_OPENED_DAY_PATTERN = /\d+ sessions?, PR #1487 opened/;
 const MERGED_DAY_PATTERN = /PR #1479 merged\. Show activity\.$/;
 const commandPath = '/rpc/workThreads/command';

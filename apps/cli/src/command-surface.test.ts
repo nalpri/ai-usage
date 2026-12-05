@@ -1,6 +1,8 @@
 import { expect, test } from 'bun:test';
 import { access } from 'node:fs/promises';
 import path from 'node:path';
+import { providerFamilyLabel } from '@ai-usage/report-core/provider-status';
+import { providerUsageSourceIds } from '@ai-usage/report-core/source-control';
 import { Effect } from 'effect';
 import { helpText, parseCommand } from './cli';
 import { withCliSandbox } from './test-support/run-cli';
@@ -16,6 +18,16 @@ test('the CLI advertises the delegation operations and says which ones need a ru
   expect(helpText).toContain('need a running engine and never start one');
   // The CLI records no evaluation: a verification is the calling model's, an acceptance the operator's.
   expect(helpText).not.toContain('delegation evaluate');
+});
+
+test('the quota help names the provider of every provider-usage source', () => {
+  const quotaLine = helpText.split('\n').find((line) => line.trimStart().startsWith('quota ')) ?? '';
+  const families = [...new Set(providerUsageSourceIds.map((id) => id.split('.')[0] ?? id))];
+
+  expect(families.length).toBeGreaterThan(0);
+  for (const family of families) {
+    expect(quotaLine).toContain(providerFamilyLabel(family));
+  }
 });
 
 test('the CLI no longer advertises or dispatches generated-account commands', () => {

@@ -1234,7 +1234,7 @@ describe('timeline session spans at the 24 h zoom', () => {
     const bar = only(spanned('card', '2026-11-11T12:40', '2026-11-11T14:42', { title: 'Port product card' }));
     expect(bar).toEqual({
       children: [],
-      description: 'Claude · Port product card · 12:40–14:42',
+      description: 'Claude Code · Port product card · 12:40–14:42',
       end: 882 / 1440,
       endsAfter: false,
       harness: 'claude',
@@ -1255,21 +1255,21 @@ describe('timeline session spans at the 24 h zoom', () => {
   });
   test('a span is clamped to the window and says where it continues', () => {
     expect(only(spanned('overnight', '2026-11-10T22:00', '2026-11-11T01:00'))).toMatchObject({
-      description: 'Claude · overnight · Nov 10 22:00–01:00 · started earlier',
+      description: 'Claude Code · overnight · Nov 10 22:00–01:00 · started earlier',
       end: 60 / 1440,
       endsAfter: false,
       start: 0,
       startsBefore: true,
     });
     expect(only(spanned('late', '2026-11-11T23:00', '2026-11-12T01:00'))).toMatchObject({
-      description: 'Claude · late · 23:00–Nov 12 01:00 · continues',
+      description: 'Claude Code · late · 23:00–Nov 12 01:00 · continues',
       end: 1,
       endsAfter: true,
       start: 1380 / 1440,
       startsBefore: false,
     });
     expect(only(spanned('through', '2026-11-09T08:00', '2026-11-13T08:00'))).toMatchObject({
-      description: 'Claude · through · Nov 9 08:00–Nov 13 08:00 · started earlier · continues',
+      description: 'Claude Code · through · Nov 9 08:00–Nov 13 08:00 · started earlier · continues',
       end: 1,
       endsAfter: true,
       start: 0,
@@ -1278,14 +1278,14 @@ describe('timeline session spans at the 24 h zoom', () => {
   });
   test('without a recorded end a running session reaches now and any other is a start point', () => {
     expect(only(episode('running', { startedAt: at('2026-11-11T10:00'), running: true }))).toMatchObject({
-      description: 'Claude · running · 10:00–now',
+      description: 'Claude Code · running · 10:00–now',
       end: 630 / 1440,
       point: false,
       start: 600 / 1440,
     });
     for (const running of [false, null]) {
       expect(only(episode('ended', { startedAt: at('2026-11-11T09:30'), running }))).toMatchObject({
-        description: 'Claude · ended · 09:30 · end not recorded',
+        description: 'Claude Code · ended · 09:30 · end not recorded',
         end: 570 / 1440,
         endsAfter: false,
         point: true,
@@ -1294,14 +1294,14 @@ describe('timeline session spans at the 24 h zoom', () => {
     }
     // A recorded end wins over a running flag: the span is what was observed.
     expect(only(spanned('observed', '2026-11-11T08:00', '2026-11-11T09:00', { running: true }))).toMatchObject({
-      description: 'Claude · observed · 08:00–09:00',
+      description: 'Claude Code · observed · 08:00–09:00',
       end: 540 / 1440,
     });
     const yesterday = timelineScale(['2026-11-10'], NOW, 'UTC');
     expect(
       timelineSessionBars([episode('running', { startedAt: at('2026-11-10T22:00'), running: true })], yesterday, NOW)
         .bars[0],
-    ).toMatchObject({ description: 'Claude · running · 22:00–now · continues', end: 1, endsAfter: true });
+    ).toMatchObject({ description: 'Claude Code · running · 22:00–now · continues', end: 1, endsAfter: true });
   });
   test('sessions outside the window are dropped, with their start points', () => {
     const { bars, rows } = timelineSessionBars(
@@ -1341,9 +1341,9 @@ describe('timeline session spans at the 24 h zoom', () => {
   test('a session says in words how many delegated sessions its strip draws', () => {
     const delegating = (children: readonly WorkThreadEpisode[]) =>
       only(spanned('parent', '2026-11-11T08:00', '2026-11-11T12:00', { children })).description;
-    expect(delegating([])).toBe('Claude · parent · 08:00–12:00');
+    expect(delegating([])).toBe('Claude Code · parent · 08:00–12:00');
     expect(delegating([spanned('explore', '2026-11-11T08:30', '2026-11-11T09:00')])).toBe(
-      'Claude · parent · 08:00–12:00 · 1 delegated session',
+      'Claude Code · parent · 08:00–12:00 · 1 delegated session',
     );
     expect(
       delegating([
@@ -1354,7 +1354,7 @@ describe('timeline session spans at the 24 h zoom', () => {
         // Outside the day: not drawn, so not counted.
         spanned('elsewhere', '2026-11-12T08:30', '2026-11-12T09:00'),
       ]),
-    ).toBe('Claude · parent · 08:00–12:00 · 3 delegated sessions');
+    ).toBe('Claude Code · parent · 08:00–12:00 · 3 delegated sessions');
   });
   test('a parent outside the window stays at the nearest edge for a delegated session inside it', () => {
     const earlier = only(
@@ -1363,7 +1363,7 @@ describe('timeline session spans at the 24 h zoom', () => {
       }),
     );
     expect(earlier).toMatchObject({
-      description: 'Claude · parent · Nov 10 20:00–Nov 10 21:00 · started earlier · 1 delegated session',
+      description: 'Claude Code · parent · Nov 10 20:00–Nov 10 21:00 · started earlier · 1 delegated session',
       end: 0,
       endsAfter: false,
       point: false,

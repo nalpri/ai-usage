@@ -28,6 +28,26 @@ export const providerStatusKeyForUsage = (harness: string, provider: string): st
   return PROVIDER_KEY_PATTERNS.find(({ pattern }) => pattern.test(text))?.key ?? text.toLowerCase().trim();
 };
 
+/**
+ * Provider-family labels. Quota and billing belong to the provider (`CONTEXT.md` **Provider**), so
+ * Claude is "Claude" here, not the harness "Claude Code".
+ */
+const PROVIDER_FAMILY_LABELS = {
+  claude: 'Claude',
+  codex: 'Codex',
+  cursor: 'Cursor',
+  gemini: 'Gemini',
+  opencode: 'OpenCode',
+  rtk: 'RTK',
+} as const;
+
+const isProviderFamilyKey = (key: string): key is keyof typeof PROVIDER_FAMILY_LABELS =>
+  Object.hasOwn(PROVIDER_FAMILY_LABELS, key);
+
+/** The label of a provider family key; a family outside the table keeps `fallback`, its key by default. */
+export const providerFamilyLabel = (key: string, fallback: string = key): string =>
+  isProviderFamilyKey(key) ? PROVIDER_FAMILY_LABELS[key] : fallback;
+
 export const providerStatusScopeKey = (providerKey: string, machineId?: string): string =>
   `${providerKey.split(':')[0] ?? providerKey}|${machineId ?? ''}`;
 

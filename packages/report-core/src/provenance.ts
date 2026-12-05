@@ -1,3 +1,4 @@
+import { rowHarnessKey } from './harness-metadata';
 import type { OriginProvenanceKind, UsageRow } from './types';
 
 export type UsageMetricKey =
@@ -144,6 +145,8 @@ export interface UsageProvenanceInput {
   origin?: UsageRow['origin'];
   originProvenance?: OriginProvenanceKind;
   partial?: boolean;
+  /** The source harness key, when the row was read from one; preferred over the `harness` label. */
+  source?: { readonly harnessKey: string };
   titleSource?: UsageRow['titleSource'];
   usageUnavailable?: boolean;
 }
@@ -258,16 +261,16 @@ export const provenanceForUsageRow = (row: UsageProvenanceInput): UsageRowProven
   }
 
   if (row.partial) {
-    const appliesTo: UsageMetricKey[] = row.harness === 'OpenCode' ? ['duration'] : COUNTERS_AND_AGGREGATES;
+    const openCode = rowHarnessKey(row) === 'opencode';
+    const appliesTo: UsageMetricKey[] = openCode ? ['duration'] : COUNTERS_AND_AGGREGATES;
     provenance.push({
       kind: 'partial-session',
       appliesTo,
       severity: 'warning',
       label: 'Partial session',
-      description:
-        row.harness === 'OpenCode'
-          ? 'Recorded time may be missing an open or unusable assistant interval.'
-          : 'This row may be missing part of the session data for counters and aggregate metrics.',
+      description: openCode
+        ? 'Recorded time may be missing an open or unusable assistant interval.'
+        : 'This row may be missing part of the session data for counters and aggregate metrics.',
     });
   }
 

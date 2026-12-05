@@ -1,3 +1,4 @@
+import { harnessDisplayLabel } from '@ai-usage/report-core/harness-metadata';
 import {
   CHECKOUT_STATUS_OUTCOMES,
   type CheckoutStatusOutcome,
@@ -399,15 +400,8 @@ export const formatExactInstant = (instant: string | null): string =>
 export const workDeclaredStatusLabel = (status: ClaudeDesktopTurnStatus): string =>
   status === 'review_ready' ? 'review ready' : status;
 
-const HARNESS_LABELS: Readonly<Record<string, string>> = {
-  claude: 'Claude',
-  codex: 'Codex',
-  cursor: 'Cursor',
-  gemini: 'Gemini',
-  opencode: 'OpenCode',
-};
-
-export const workHarnessLabel = (harness: string): string => HARNESS_LABELS[harness] ?? harness;
+/** Work names a harness by its registry label, as every other surface does. */
+export const workHarnessLabel = harnessDisplayLabel;
 
 /**
  * What a row says in place of a declaration it has none of: a Claude Desktop root that declared

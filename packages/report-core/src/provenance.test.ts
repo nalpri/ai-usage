@@ -108,6 +108,13 @@ describe('usage row provenance', () => {
     ]);
   });
 
+  test('scopes OpenCode by the source harness key, not by the stored label text', () => {
+    const relabelled = { ...row({ harness: 'opencode (local)', partial: true }), source: { harnessKey: 'opencode' } };
+
+    expect(provenanceForMetric(relabelled, 'duration').map((item) => item.kind)).toEqual(['partial-session']);
+    expect(provenanceForMetric(relabelled, 'tokens')).toEqual([]);
+  });
+
   test('cost provenance is metric-specific', () => {
     const provenance = provenanceForUsageRow(row({ costKnown: false, costActual: null, costQuota: null }));
 

@@ -1,4 +1,5 @@
 // biome-ignore-all lint/style/noExcessiveLinesPerFile: legacy, plan 127
+import { harnessDisplayLabel } from '@ai-usage/report-core/harness-metadata';
 import { parseWorkThreadLinkKey, WORK_THREAD_BOUNDS, type WorkThreadEvent } from '@ai-usage/report-core/work-thread';
 import {
   deriveWorkThreadSituation,
@@ -458,9 +459,8 @@ export const pullRequestChecks = (
   }
 };
 
-export const harnessName = (harness: string): string =>
-  ({ claude: 'Claude', 'claude-code': 'Claude', codex: 'Codex', cursor: 'Cursor', opencode: 'OpenCode' })[harness] ??
-  harness;
+/** A Work thread names a harness by its registry label, in either spelling of Claude Code. */
+export const harnessName = harnessDisplayLabel;
 /** Harnesses whose provider publishes a mark the design system draws (`ProviderMark`). */
 export const harnessHasMark = (harness: string | null): boolean =>
   harness !== null && ['claude', 'claude-code', 'codex', 'cursor', 'opencode'].includes(harness);

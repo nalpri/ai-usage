@@ -784,7 +784,7 @@ describe('session cascade SSR presentation', () => {
     const open = cascade({ ...payments, episodes: burst }, true);
     expect(open.match(TREE_ITEM_PATTERN)?.length).toBe(5);
     // A label that only restates the harness and the id is not shown as a title.
-    expect(open).toContain('No title read, Claude session 00aa11bb');
+    expect(open).toContain('No title read, Claude Code session 00aa11bb');
     expect(open).toContain('<code class="wc-id wc-id-alone">00aa11bb</code>');
   });
   test('pull request facts cut the cascade and stay listed as text under their stretch', async () => {

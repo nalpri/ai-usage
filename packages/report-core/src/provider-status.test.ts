@@ -11,6 +11,7 @@ import {
   type ProviderResetCredit,
   type ProviderStatus,
   parseProviderStatusDataset,
+  providerFamilyLabel,
   providerStatusWithFeedFreshness,
   providerStatusWithFreshness,
   QUOTA_WARNING_USED_PERCENT,
@@ -92,6 +93,20 @@ describe('provider status', () => {
     expect(limitWindowSeverity(providerWindowFixture({ usedPercent: QUOTA_WARNING_USED_PERCENT }))).toBe('warning');
     expect(limitWindowSeverity(providerWindowFixture({ usedPercent: 99 }))).toBe('warning');
     expect(limitWindowSeverity({ ...unmeasured, blocked: true })).toBe('danger');
+  });
+
+  test('names a provider family from one table, never the harness label', () => {
+    expect(['claude', 'codex', 'cursor', 'gemini', 'opencode', 'rtk'].map((key) => providerFamilyLabel(key))).toEqual([
+      'Claude',
+      'Codex',
+      'Cursor',
+      'Gemini',
+      'OpenCode',
+      'RTK',
+    ]);
+    expect(providerFamilyLabel('acme')).toBe('acme');
+    expect(providerFamilyLabel('acme', 'Acme sub')).toBe('Acme sub');
+    expect(providerFamilyLabel('constructor')).toBe('constructor');
   });
 
   test('normalizes Codex usage payload windows', () => {
