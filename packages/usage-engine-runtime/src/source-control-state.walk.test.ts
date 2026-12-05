@@ -390,7 +390,9 @@ describe('source control state seeded walk', () => {
     }
 
     expect(failures).toEqual([]);
-  });
+    // A fixed amount of pure computation (SEEDS × STEPS steps): about 1.5 s alone, above 5 s on a
+    // CI runner that runs every package's tests at once. The budget only catches a hang.
+  }, 30_000);
 
   test('reaches every transition and a queued source detection lost, so the walk exercises more than the always-valid steps', () => {
     const reached = new Set<StepName>();
