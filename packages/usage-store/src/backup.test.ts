@@ -1,6 +1,7 @@
 import { Database } from 'bun:sqlite';
-import { afterEach, describe, expect, setSystemTime, test } from 'bun:test';
+import { afterEach, describe, expect, setSystemTime, spyOn, test } from 'bun:test';
 import { createHash } from 'node:crypto';
+import fs from 'node:fs';
 import { chmod, copyFile, lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -21,7 +22,7 @@ const FIXED_NOW = new Date('2026-12-05T10:00:00.000Z');
 const FIXED_STEM = 'usage-store-20261205T100000000Z-schema5-manual';
 const BACKUP_FILE_NAME = /^usage-store-\d{8}T\d{9}Z-schema\d+-(manual|pre-migration)\.sqlite$/;
 const SQLITE_EXTENSION = /\.sqlite$/;
-const TIMESTAMP_SEPARATORS = /[-:.]/g;
+const SHA256_HEX = /^[0-9a-f]{64}$/;
 
 afterEach(async () => {
   for (const root of temporaryRoots.splice(0)) {
@@ -118,6 +119,56 @@ const shapeSchemaFour = (dbPath: string): void =>
     db.exec('PRAGMA user_version = 4');
   });
 
+/** Runs `use` and returns the paths whose descriptors were fsynced meanwhile, in order. */
+const syncedPathsDuring = async (use: () => Promise<unknown>): Promise<readonly string[]> => {
+  const { fsyncSync, openSync } = fs;
+  const opened = new Map<number, string>();
+  const synced: string[] = [];
+  const openSpy = spyOn(fs, 'openSync').mockImplementation(((...args: Parameters<typeof openSync>) => {
+    const descriptor = openSync(...args);
+    opened.set(descriptor, path.resolve(String(args[0])));
+    return descriptor;
+  }) as typeof openSync);
+  const fsyncSpy = spyOn(fs, 'fsyncSync').mockImplementation((descriptor: number) => {
+    synced.push(opened.get(descriptor) ?? `descriptor ${descriptor}`);
+    fsyncSync(descriptor);
+  });
+  try {
+    await use();
+  } finally {
+    openSpy.mockRestore();
+    fsyncSpy.mockRestore();
+  }
+  return synced;
+};
+
+/**
+ * Opens the writer in a child process that kills itself with SIGKILL at the rename that would publish its
+ * verified snapshot copy, as a crash between the copy and its commit would. Returns the signal, or the exit
+ * code and error output of a child that was not killed.
+ */
+const openKilledBeforeRename = async (dbPath: string): Promise<string> => {
+  const script = `
+    const fs = require('node:fs');
+    const rename = fs.renameSync;
+    fs.renameSync = (from, to) => {
+      if (String(from).endsWith('.partial')) process.kill(process.pid, 'SIGKILL');
+      return rename(from, to);
+    };
+    const { Effect } = await import('effect');
+    const { initializeUsageStore } = await import(${JSON.stringify(path.join(import.meta.dir, 'writer.ts'))});
+    await Effect.runPromise(initializeUsageStore({ dbPath: process.env.SNAPSHOT_TEST_DB_PATH }));
+  `;
+  const child = Bun.spawn([process.execPath, '-e', script], {
+    cwd: import.meta.dir,
+    env: { ...process.env, SNAPSHOT_TEST_DB_PATH: dbPath },
+    stderr: 'pipe',
+    stdout: 'ignore',
+  });
+  const [exitCode, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+  return child.signalCode === null ? `exit ${exitCode}: ${stderr}` : String(child.signalCode);
+};
+
 describe('backupUsageStore: the manual store backup', () => {
   test('copies a current store owner-only, verified, with a manifest that names no path', async () => {
     const { dbPath, root } = await createStore('usage-store-backup-current-');
@@ -150,6 +201,22 @@ describe('backupUsageStore: the manual store backup', () => {
     expect(Object.values(manifest).some((value) => String(value).includes('/'))).toBe(false);
     // The copy is a usage store of its own: the reader opens it.
     await expect(Effect.runPromise(queryUsageStoreGeneration({ dbPath: copyPath }))).resolves.toBeNumber();
+  });
+
+  test('a destination it creates is durable: the parent of every directory it made is synced', async () => {
+    const { dbPath, root } = await createStore('usage-store-backup-new-destination-');
+    const directory = path.join(root, 'new', 'nested', 'backups-out');
+
+    const synced = await syncedPathsDuring(() =>
+      Effect.runPromise(backupUsageStore({ dbPath, directory, kind: 'manual' })),
+    );
+
+    expect(await modeOf(directory)).toBe(0o700);
+    if (process.platform !== 'win32') {
+      expect(synced).toEqual(
+        expect.arrayContaining([root, path.join(root, 'new'), path.join(root, 'new', 'nested'), directory]),
+      );
+    }
   });
 
   test('copies one consistent state: uncommitted writes of a concurrent writer stay out, and a later commit changes nothing', async () => {
@@ -302,6 +369,7 @@ describe('the pre-migration snapshot of the writer open', () => {
       bytes: (await lstat(copyPath)).size,
       createdAt: expect.any(String),
       kind: 'pre-migration',
+      migrationDigest: expect.stringMatching(SHA256_HEX),
       sha256: await sha256Of(copyPath),
       sourceSchemaVersion: 4,
       targetSchemaVersion: USAGE_STORE_SCHEMA_VERSION,
@@ -402,6 +470,39 @@ describe('the pre-migration snapshot of the writer open', () => {
     expect(userVersionOf(sibling)).toBe(USAGE_STORE_SCHEMA_VERSION);
   });
 
+  test('a start killed while it copied leaves only a partial copy, which the next snapshot of that store removes', async () => {
+    const { dbPath } = await createStore('usage-store-snapshot-killed-');
+    shapeSchemaFour(dbPath);
+    const sibling = `${dbPath}.sibling`;
+    await copyFile(dbPath, sibling);
+    await chmod(sibling, 0o600);
+    const directory = snapshotDirectoryOf(dbPath);
+    const partialNames = async (): Promise<readonly string[]> =>
+      (await entriesOf(directory)).filter((name) => name.endsWith('.partial'));
+
+    // Each start is killed between its verified copy and the rename that would publish it.
+    for (const store of [dbPath, sibling]) {
+      expect(await openKilledBeforeRename(store)).toBe('SIGKILL');
+    }
+    expect(await partialNames()).toHaveLength(2);
+    expect((await entriesOf(directory)).filter((name) => name.endsWith('.json'))).toEqual([]);
+    expect(userVersionOf(dbPath)).toBe(4);
+
+    // The next start of the store removes its own leftovers only, then takes its snapshot.
+    await openWriter(dbPath);
+    expect(await partialNames()).toHaveLength(1);
+    await openWriter(sibling);
+    expect(await partialNames()).toEqual([]);
+    const entries = await entriesOf(directory);
+    expect(entries.filter((name) => name.endsWith('.json'))).toHaveLength(2);
+    expect(entries.filter((name) => name.endsWith('.sqlite'))).toHaveLength(2);
+    // An empty file left to reserve a name would read as user_version 0.
+    for (const name of entries.filter((entry) => entry.endsWith('.sqlite'))) {
+      expect(userVersionOf(path.join(directory, name))).toBe(4);
+    }
+    expect(userVersionOf(dbPath)).toBe(USAGE_STORE_SCHEMA_VERSION);
+  });
+
   test('a regular file where the backups directory belongs fails the open with migration-failure, store unchanged', async () => {
     const { dbPath } = await createStore('usage-store-snapshot-occupied-');
     shapeSchemaFour(dbPath);
@@ -412,6 +513,21 @@ describe('the pre-migration snapshot of the writer open', () => {
     expect(userVersionOf(dbPath)).toBe(4);
     expect(tablesOf(dbPath)).toContain('replication_outbox_state');
     expect(await readFile(occupied, 'utf8')).toBe('not a directory');
+  });
+
+  test('the snapshot directories it creates are durable: the parent of each one is synced', async () => {
+    const { dbPath } = await createStore('usage-store-snapshot-new-directories-');
+    shapeSchemaFour(dbPath);
+    const storeDirectory = path.dirname(dbPath);
+
+    const synced = await syncedPathsDuring(() => openWriter(dbPath));
+
+    expect(await snapshotCopiesOf(dbPath)).toHaveLength(1);
+    if (process.platform !== 'win32') {
+      expect(synced).toEqual(
+        expect.arrayContaining([storeDirectory, path.join(storeDirectory, 'backups'), snapshotDirectoryOf(dbPath)]),
+      );
+    }
   });
 
   test("an operator's existing backups directory keeps its mode; the snapshot goes in an owner-only subdirectory", async () => {
@@ -432,40 +548,59 @@ describe('the pre-migration snapshot of the writer open', () => {
 
   test('three snapshots of the same migration in the last 24 hours stop the open without a fourth', async () => {
     const { dbPath } = await createStore('usage-store-snapshot-limit-');
-    shapeSchemaFour(dbPath);
     const directory = snapshotDirectoryOf(dbPath);
-    await mkdir(directory, { mode: 0o700, recursive: true });
-    const writeManifest = async (hoursAgo: number, sourceSchemaVersion: number): Promise<void> => {
-      const createdAt = new Date(Date.now() - hoursAgo * 60 * 60 * 1000).toISOString();
-      const stem = `usage-store-${createdAt.replace(TIMESTAMP_SEPARATORS, '')}-schema${sourceSchemaVersion}-pre-migration`;
-      const manifest = {
-        bytes: 1,
-        createdAt,
-        kind: 'pre-migration',
-        sha256: '0'.repeat(64),
-        sourceSchemaVersion,
-        targetSchemaVersion: USAGE_STORE_SCHEMA_VERSION,
-      };
-      await writeFile(path.join(directory, `${stem}.json`), JSON.stringify(manifest), { mode: 0o600 });
-    };
-    // Snapshots of another migration, or older than the window, do not count.
-    await writeManifest(1, 3);
-    await writeManifest(30, 4);
-    await writeManifest(1, 4);
-    await writeManifest(2, 4);
-    const manifestsBefore = await entriesOf(directory);
+    // Each start below puts the store back at schema 4, as a restore of an older copy would, so every open
+    // repeats the same migration from the same store state.
+    shapeSchemaFour(dbPath);
+    // A snapshot of this migration older than the window does not count.
+    setSystemTime(new Date(Date.now() - 30 * 60 * 60 * 1000));
+    try {
+      await openWriter(dbPath);
+    } finally {
+      setSystemTime();
+    }
+    for (let start = 0; start < 3; start++) {
+      shapeSchemaFour(dbPath);
+      await openWriter(dbPath);
+    }
+    expect(await snapshotCopiesOf(dbPath)).toHaveLength(4);
+    const manifestsBefore = (await entriesOf(directory)).filter((name) => name.endsWith('.json'));
+    expect(manifestsBefore).toHaveLength(4);
 
-    await openWriter(dbPath);
-    expect(await snapshotCopiesOf(dbPath)).toHaveLength(1);
-
-    // That open took the third copy within the window. Put the store back at schema 4, as a restore of an
-    // older copy would: the next start finds three snapshots of this migration and stops.
     shapeSchemaFour(dbPath);
     expect(await openFailure(dbPath)).toBe('migration-failure');
-    expect(await snapshotCopiesOf(dbPath)).toHaveLength(1);
-    expect((await entriesOf(directory)).filter((name) => name.endsWith('.json'))).toHaveLength(
-      manifestsBefore.length + 1,
-    );
+    expect(await snapshotCopiesOf(dbPath)).toHaveLength(4);
+    expect((await entriesOf(directory)).filter((name) => name.endsWith('.json'))).toEqual(manifestsBefore);
     expect(userVersionOf(dbPath)).toBe(4);
+
+    // Another store of the same directory, in the same state, runs a migration of its own: it is not refused.
+    const sibling = `${dbPath}.sibling`;
+    await copyFile(dbPath, sibling);
+    await chmod(sibling, 0o600);
+    await openWriter(sibling);
+    expect(userVersionOf(sibling)).toBe(USAGE_STORE_SCHEMA_VERSION);
+    expect(await snapshotCopiesOf(dbPath)).toHaveLength(5);
+  });
+
+  test('successive migrations within one schema version each take a snapshot; they never count as repeats', async () => {
+    const { dbPath } = await createStore('usage-store-snapshot-successive-');
+    // Four code versions, each shipping one more migration under user_version 5: here, each marker step
+    // finding its work again. Every migration commits, so no start is a repeat of another.
+    for (const marker of FRESH_STORE_MIGRATION_KEYS) {
+      withDatabase(dbPath, (db) => db.query('UPDATE usage_store_metadata SET value = 0 WHERE key = ?').run(marker));
+      await openWriter(dbPath);
+    }
+
+    const copies = await snapshotCopiesOf(dbPath);
+    expect(copies).toHaveLength(FRESH_STORE_MIGRATION_KEYS.length);
+    expect(copies.every((name) => name.includes(`-schema${USAGE_STORE_SCHEMA_VERSION}-pre-migration`))).toBe(true);
+    const digests = await Promise.all(
+      copies.map(
+        async (name) =>
+          (await manifestOf(path.join(snapshotDirectoryOf(dbPath), name.replace(SQLITE_EXTENSION, '.json'))))
+            .migrationDigest,
+      ),
+    );
+    expect(new Set(digests).size).toBe(FRESH_STORE_MIGRATION_KEYS.length);
   });
 });

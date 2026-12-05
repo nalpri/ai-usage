@@ -86,7 +86,7 @@ const migrationFailureReason = (cause: unknown): UsageStoreErrorReason => {
 // part of the package interface.
 export const migrateWriterDatabase = (db: SqliteDatabase, dbPath: string): boolean => {
   try {
-    return migrate(db, { beforeChange: () => snapshotUsageStoreBeforeMigration(dbPath) });
+    return migrate(db, { beforeChange: (change) => snapshotUsageStoreBeforeMigration(dbPath, change) });
   } catch (cause) {
     throw usageStoreError('openUsageStoreWriter', dbPath, cause, migrationFailureReason(cause));
   }

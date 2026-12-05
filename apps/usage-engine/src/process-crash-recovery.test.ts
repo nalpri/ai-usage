@@ -223,11 +223,15 @@ describe('usage engine crash recovery', () => {
       const random = mulberry32(KILL_SEED);
       const delays = Array.from({ length: KILL_COUNT }, () => Math.round(random() * uninterrupted.durationMs));
       const kills: string[] = [];
+      let killed = 0;
       for (const delay of delays) {
         const outcome = await runAllEnabled(interrupted, { killAfterMs: delay });
         kills.push(`${delay} ms → ${outcome.signalCode ?? `exit ${outcome.exitCode}`}`);
+        killed += outcome.signalCode === 'SIGKILL' ? 1 : 0;
       }
       const replay = `seed ${KILL_SEED}, reference run ${Math.round(uninterrupted.durationMs)} ms, kills: ${kills.join(', ')}`;
+      // Without one run actually killed mid-way, the recovery below would prove nothing.
+      expect({ killed: killed > 0, replay }).toEqual({ killed: true, replay });
 
       const final = await runAllEnabled(interrupted);
       expect({ exitCode: final.exitCode, replay }).toEqual({ exitCode: 0, replay });

@@ -139,8 +139,16 @@ export const branchSessionVetoSql = (thread: string, key: string): string => `NO
 export const BRANCH_SESSION_KEY_SQL = "'session:' || sb.machine_id || '/' || sb.harness || '/' || sb.session_id";
 
 /**
- * One field of a stored event. `json_extract` raises on malformed JSON, so an event that no longer decodes
- * reads as no field here (no activity time) and is counted by `queryWorkThreadEvents` instead of failing the page.
+ * One field of a stored event. `json_extract` raises on malformed JSON, so an event that is not JSON reads as
+ * no field here (no activity time) and is counted by `queryWorkThreadEvents` instead of failing the page.
+ *
+ * This filter is deliberately looser than `parseWorkThreadEvent`. An event that is valid JSON with a counted
+ * kind but that the decoder rejects (an unknown field, an id or a text outside today's bounds) still dates its
+ * task here, by its stored kind and `at`, while the detail, which sees decoded events only, leaves it out and
+ * counts it in `skippedEvents`. The list can therefore show a later activity than the detail, never without a
+ * skipped count on both. Mirroring every decoder rule in SQL would be a second decoder that drifts from the
+ * first, and `bun:sqlite` has no user functions to call the real one. Pinned by the report-data test "the list
+ * dates a task by a stored entry the detail cannot decode".
  */
 const eventField = (path: string): string =>
   `CASE WHEN json_valid(e.event_json) THEN json_extract(e.event_json, '${path}') END`;

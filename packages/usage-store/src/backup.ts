@@ -6,14 +6,15 @@ import { isRecord } from '@ai-usage/report-core/datasets';
 import { Effect } from 'effect';
 import { withUsageStoreBackupSource } from './connections';
 import { UsageStoreError, usageStoreError, usageStoreReadError } from './errors';
-import { USAGE_STORE_SCHEMA_VERSION } from './migration';
+import { type MigrationChange, USAGE_STORE_SCHEMA_VERSION } from './migration';
 import { createTrackedSqliteDatabase, type RawSqliteDatabase, type SqliteDatabase } from './sqlite-database';
 
 // Store backups (ADR 0094). A copy is written with `VACUUM INTO`, which reads the source in one read
-// transaction: it is consistent on a live WAL store and never writes the source. The copy file is created
-// empty and owner-only first, so it is private from its first byte. Its manifest is the commit marker:
-// it is written last, after the copy was synced and verified, and a failure removes everything this
-// attempt created, so no manifest ever stands beside a bad copy. The manifest holds no path.
+// transaction: it is consistent on a live WAL store and never writes the source. It is written to a partial
+// file beside the name it will take, both created empty and owner-only first, so it is private from its
+// first byte, and is renamed onto that name once it was synced and verified. Its manifest is the commit
+// marker: it is written last, and a failure removes everything this attempt created, so no manifest ever
+// stands beside a bad copy. The manifest holds no path.
 
 const PRIVATE_DIRECTORY_MODE = 0o700;
 const PRIVATE_FILE_MODE = 0o600;
@@ -22,8 +23,9 @@ const CREATE_NEW_FILE_FLAGS = fs.constants.O_CREAT | fs.constants.O_EXCL | fs.co
 const ATTACHED_COPY_SCHEMA = 'usage_store_backup_copy';
 const DIGEST_CHUNK_BYTES = 1024 * 1024;
 const TIMESTAMP_SEPARATORS = /[-:.]/g;
+const SHA256_HEX = /^[0-9a-f]{64}$/;
 
-// Repeated failing starts (ADR 0094, decision 6): at this many pre-migration snapshots of the same
+// Repeated failing starts (ADR 0094, decision 7): at this many pre-migration snapshots of the same
 // migration within the window, the open takes no further copy and fails instead.
 const PRE_MIGRATION_SNAPSHOT_LIMIT = 3;
 const PRE_MIGRATION_SNAPSHOT_WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -33,11 +35,15 @@ const MAX_SNAPSHOT_NAME_ATTEMPTS = 1000;
 // The writer's own busy timeout: a WAL reader waits only on rare checkpoint or recovery locks.
 const SNAPSHOT_SOURCE_BUSY_TIMEOUT_MS = 5000;
 const PRE_MIGRATION_MANIFEST_NAME = /^usage-store-\d{8}T\d{9}Z-schema\d+-pre-migration\.json$/;
+const PRE_MIGRATION_PARTIAL_NAME = /^(usage-store-\d{8}T\d{9}Z-schema\d+-pre-migration)\.([0-9a-f]{16})\.partial$/;
+const STORE_KEY_LENGTH = 16;
 
 export interface UsageStoreBackupManifest {
   readonly bytes: number;
   readonly createdAt: string;
   readonly kind: 'manual' | 'pre-migration';
+  /** Which migration followed the snapshot (see `migrationDigestOf`); pre-migration snapshots only. */
+  readonly migrationDigest?: string;
   readonly sha256: string;
   readonly sourceSchemaVersion: number;
   /** The schema the migration that followed the snapshot installs; pre-migration snapshots only. */
@@ -95,6 +101,20 @@ const syncPath = (target: string): void => {
 const syncDirectory = (directory: string): void => {
   if (process.platform !== 'win32') {
     syncPath(directory);
+  }
+};
+
+// A directory's entry lives in its parent, so the parent of every directory created for a backup is synced:
+// a power loss must not drop the directory that holds a committed copy. `mkdirSync` with `recursive` returns
+// the first directory it created; every one from there down to `directory` is new.
+const syncParentsOfCreatedDirectories = (firstCreated: string, directory: string): void => {
+  const first = path.resolve(firstCreated);
+  for (let created = path.resolve(directory); ; created = path.dirname(created)) {
+    const parent = path.dirname(created);
+    syncDirectory(parent);
+    if (created === first || parent === created) {
+      return;
+    }
   }
 };
 
@@ -205,15 +225,24 @@ const removeFailedBackup = (created: readonly string[], cause: unknown): never =
 interface VerifiedCopyOptions {
   readonly directory: string;
   readonly kind: UsageStoreBackupManifest['kind'];
+  /** Pre-migration snapshots only, with `targetSchemaVersion`. */
+  readonly migration?: { readonly digest: string; readonly targetSchemaVersion: number };
   readonly now: Date;
-  readonly targetSchemaVersion?: number;
+  /** Names the store in a partial copy's file name; see `storeKeyOf`. */
+  readonly storeKey: string;
   readonly verification: 'integrity_check' | 'quick_check';
 }
 
-// Creates the empty owner-only copy file under the name its time gives and returns that time. A manual backup
-// never takes another name: an existing one is refused. A snapshot moves to the next free millisecond
-// instead, so two stores sharing a directory, or a frozen clock, never fail a migration over a name; its
-// manifest name must be free too, since that is written later and never overwritten.
+// The partial copy of a store is named after it, so the next snapshot of the same store can tell its own
+// leftovers from another store's in a shared directory. A hash prefix of the file name: no path is written.
+const storeKeyOf = (dbPath: string): string =>
+  createHash('sha256').update(path.basename(dbPath)).digest('hex').slice(0, STORE_KEY_LENGTH);
+
+// Reserves the copy's name, the one its time gives, with an empty owner-only file and returns that time; only
+// this attempt's verified copy is later renamed onto it. A manual backup never takes another name: an
+// existing one is refused. A snapshot moves to the next free millisecond instead, so two stores sharing a
+// directory, or a frozen clock, never fail a migration over a name; its manifest name must be free too, since
+// that is written later and never overwritten.
 const createCopyFile = (
   options: VerifiedCopyOptions,
   sourceSchemaVersion: number,
@@ -237,18 +266,31 @@ const writeVerifiedCopy = (db: SqliteDatabase, options: VerifiedCopyOptions): Us
   const { createdAt, stem } = createCopyFile(options, sourceSchemaVersion);
   const file = `${stem}.sqlite`;
   const copyPath = path.join(options.directory, file);
+  const partialPath = path.join(options.directory, `${stem}.${options.storeKey}.partial`);
   const manifestPath = path.join(options.directory, `${stem}.json`);
   const created = [copyPath];
   try {
-    db.query('VACUUM INTO ?').run(copyPath);
-    syncPath(copyPath);
-    verifyCopy(db, copyPath, options.verification, sourceSchemaVersion);
+    fs.closeSync(openNewPrivateFile(partialPath));
+    created.unshift(partialPath);
+    // A start killed from here to the rename leaves a partial file and the empty file that reserves the copy's
+    // name, never a complete-looking copy without its manifest.
+    db.query('VACUUM INTO ?').run(partialPath);
+    syncPath(partialPath);
+    verifyCopy(db, partialPath, options.verification, sourceSchemaVersion);
+    const digest = digestFile(partialPath);
+    fs.renameSync(partialPath, copyPath);
+    syncDirectory(options.directory);
     const manifest: UsageStoreBackupManifest = {
       kind: options.kind,
       createdAt,
       sourceSchemaVersion,
-      ...(options.targetSchemaVersion === undefined ? {} : { targetSchemaVersion: options.targetSchemaVersion }),
-      ...digestFile(copyPath),
+      ...(options.migration === undefined
+        ? {}
+        : {
+            migrationDigest: options.migration.digest,
+            targetSchemaVersion: options.migration.targetSchemaVersion,
+          }),
+      ...digest,
     };
     const manifestDescriptor = openNewPrivateFile(manifestPath);
     created.unshift(manifestPath);
@@ -263,9 +305,12 @@ const writeVerifiedCopy = (db: SqliteDatabase, options: VerifiedCopyOptions): Us
 const prepareManualBackupDirectory = (directory: string): void => {
   const stat = fs.lstatSync(directory, { throwIfNoEntry: false });
   if (stat === undefined) {
-    fs.mkdirSync(directory, { mode: PRIVATE_DIRECTORY_MODE, recursive: true });
+    const firstCreated = fs.mkdirSync(directory, { mode: PRIVATE_DIRECTORY_MODE, recursive: true });
     if (process.platform !== 'win32') {
       fs.chmodSync(directory, PRIVATE_DIRECTORY_MODE);
+    }
+    if (firstCreated !== undefined) {
+      syncParentsOfCreatedDirectories(firstCreated, directory);
     }
     return;
   }
@@ -319,6 +364,7 @@ export const backupUsageStore = (
               directory: input.directory,
               kind: input.kind,
               now: input.now ?? new Date(),
+              storeKey: storeKeyOf(input.dbPath),
               verification: 'integrity_check',
             }),
           catch: (cause) => backupFailure(input.dbPath, cause),
@@ -339,6 +385,7 @@ const preparePreMigrationDirectory = (dbPath: string): string => {
     const stat = fs.lstatSync(directory, { throwIfNoEntry: false });
     if (stat === undefined) {
       fs.mkdirSync(directory, { mode: PRIVATE_DIRECTORY_MODE });
+      syncParentsOfCreatedDirectories(directory, directory);
     } else if (!(isRealDirectory(stat) && isCurrentUser(stat))) {
       throw new Error(`The ${path.basename(directory)} directory beside the usage store is unsafe.`);
     }
@@ -349,14 +396,44 @@ const preparePreMigrationDirectory = (dbPath: string): string => {
   return snapshots;
 };
 
-interface SnapshotMigration {
-  readonly sourceSchemaVersion: number;
-  readonly targetSchemaVersion: number;
-}
+// Two snapshots are of the same migration when the same store, in the same state, was about to be changed by
+// the same steps. A failing start repeats all three; a migration that committed leaves the store in a new
+// state, so a later code version's migration, even one under the same schema version, does not count as a
+// repeat of an earlier one (ADR 0094, decision 7, names the one exception). The state is the schema, its
+// version and the `migration.*` markers; the store is named by its file name, so two stores of one directory
+// keep separate counts. Everything is hashed: the manifest still holds no path.
+const migrationDigestOf = (
+  source: SqliteDatabase,
+  dbPath: string,
+  sourceSchemaVersion: number,
+  change: MigrationChange,
+): string => {
+  const schema = source.query('SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY type, name').all() as {
+    readonly name: unknown;
+    readonly type: unknown;
+  }[];
+  const markers = schema.some((entry) => entry.type === 'table' && entry.name === 'usage_store_metadata')
+    ? source.query("SELECT key, value FROM usage_store_metadata WHERE key LIKE 'migration.%' ORDER BY key").all()
+    : [];
+  return createHash('sha256')
+    .update(
+      JSON.stringify({
+        markers,
+        schema,
+        sourceSchemaVersion,
+        steps: change.steps,
+        store: path.basename(dbPath),
+        targetSchemaVersion: USAGE_STORE_SCHEMA_VERSION,
+      }),
+    )
+    .digest('hex');
+};
 
-// A manifest this module wrote for a pre-migration snapshot, or null. Anything else in the directory is not
-// a snapshot of this engine and is not counted.
-const readPreMigrationManifest = (target: string): (SnapshotMigration & { readonly createdAt: number }) | null => {
+// A manifest this module wrote for a pre-migration snapshot, or null. Anything else in the directory, a
+// manifest without a migration digest included, is not a snapshot this limit counts.
+const readPreMigrationManifest = (
+  target: string,
+): { readonly createdAt: number; readonly migrationDigest: string } | null => {
   const stat = fs.lstatSync(target, { throwIfNoEntry: false });
   if (!stat?.isFile() || stat.size > MAX_MANIFEST_BYTES) {
     return null;
@@ -370,37 +447,56 @@ const readPreMigrationManifest = (target: string): (SnapshotMigration & { readon
   if (
     !isRecord(value) ||
     value.kind !== 'pre-migration' ||
-    !Number.isSafeInteger(value.sourceSchemaVersion) ||
-    !Number.isSafeInteger(value.targetSchemaVersion) ||
+    typeof value.migrationDigest !== 'string' ||
+    !SHA256_HEX.test(value.migrationDigest) ||
     typeof value.createdAt !== 'string'
   ) {
     return null;
   }
   const createdAt = Date.parse(value.createdAt);
-  return Number.isFinite(createdAt)
-    ? {
-        createdAt,
-        sourceSchemaVersion: Number(value.sourceSchemaVersion),
-        targetSchemaVersion: Number(value.targetSchemaVersion),
-      }
-    : null;
+  return Number.isFinite(createdAt) ? { createdAt, migrationDigest: value.migrationDigest } : null;
 };
 
-const assertBelowSnapshotLimit = (directory: string, migration: SnapshotMigration, now: Date): void => {
+const readSnapshotDirectory = (directory: string): readonly string[] => {
   const names = fs.readdirSync(directory);
   if (names.length > MAX_SNAPSHOT_DIRECTORY_ENTRIES) {
     throw new Error('The pre-migration snapshot directory holds too many entries to inspect.');
   }
+  return names;
+};
+
+// A start killed while it copied leaves a partial copy and the empty file that reserved the copy's name; with
+// no manifest, neither is a snapshot. The next snapshot of the same store removes them before it copies, so
+// they never pile up (ADR 0094, decision 9). It runs inside that store's migration transaction, so no other
+// attempt of the store can be writing them; another store's partial copies carry another key and stay. The
+// reserved name goes first: a removal cut short then still leaves the partial copy that finds it again.
+const removeAbandonedCopies = (directory: string, names: readonly string[], storeKey: string): void => {
+  for (const name of names) {
+    const match = PRE_MIGRATION_PARTIAL_NAME.exec(name);
+    if (match?.[1] === undefined || match[2] !== storeKey) {
+      continue;
+    }
+    const reserved = path.join(directory, `${match[1]}.sqlite`);
+    const reservedStat = fs.lstatSync(reserved, { throwIfNoEntry: false });
+    const manifestStat = fs.lstatSync(path.join(directory, `${match[1]}.json`), { throwIfNoEntry: false });
+    if (reservedStat?.isFile() && reservedStat.size === 0 && manifestStat === undefined) {
+      fs.rmSync(reserved);
+    }
+    fs.rmSync(path.join(directory, name), { force: true });
+  }
+};
+
+const assertBelowSnapshotLimit = (
+  directory: string,
+  names: readonly string[],
+  migrationDigest: string,
+  now: Date,
+): void => {
   const windowStart = now.getTime() - PRE_MIGRATION_SNAPSHOT_WINDOW_MS;
   let recent = 0;
   for (const name of names.filter((candidate) => PRE_MIGRATION_MANIFEST_NAME.test(candidate))) {
     const manifest = readPreMigrationManifest(path.join(directory, name));
-    if (
-      manifest !== null &&
-      manifest.sourceSchemaVersion === migration.sourceSchemaVersion &&
-      manifest.targetSchemaVersion === migration.targetSchemaVersion &&
-      manifest.createdAt > windowStart
-    ) {
+    if (manifest !== null && manifest.migrationDigest === migrationDigest && manifest.createdAt > windowStart) {
       recent++;
     }
   }
@@ -431,24 +527,26 @@ const openSnapshotSource = (dbPath: string): SqliteDatabase => {
  * store, under the writer lease. `migrate()` calls it after its steps and before its commit, with its write
  * transaction held; this reads the store through a read-only connection of its own, which sees only
  * committed data, so the copy is the store as it was before the migration. It goes to
- * `<store dir>/backups/pre-migration/`, verified with `PRAGMA quick_check`, and is never deleted by code.
+ * `<store dir>/backups/pre-migration/`, verified with `PRAGMA quick_check`, and is never deleted by code; only
+ * the partial copy of an attempt that was killed is.
  * Any failure, including the repeated-start limit, throws a `UsageStoreSnapshotError`.
  */
-export const snapshotUsageStoreBeforeMigration = (dbPath: string, now = new Date()): void => {
+export const snapshotUsageStoreBeforeMigration = (dbPath: string, change: MigrationChange, now = new Date()): void => {
   try {
     const directory = preparePreMigrationDirectory(dbPath);
     const source = openSnapshotSource(dbPath);
     try {
-      const migration = {
-        sourceSchemaVersion: readUserVersion(source, 'main'),
-        targetSchemaVersion: USAGE_STORE_SCHEMA_VERSION,
-      };
-      assertBelowSnapshotLimit(directory, migration, now);
+      const digest = migrationDigestOf(source, dbPath, readUserVersion(source, 'main'), change);
+      const storeKey = storeKeyOf(dbPath);
+      const names = readSnapshotDirectory(directory);
+      removeAbandonedCopies(directory, names, storeKey);
+      assertBelowSnapshotLimit(directory, names, digest, now);
       writeVerifiedCopy(source, {
         directory,
         kind: 'pre-migration',
+        migration: { digest, targetSchemaVersion: USAGE_STORE_SCHEMA_VERSION },
         now,
-        targetSchemaVersion: migration.targetSchemaVersion,
+        storeKey,
         verification: 'quick_check',
       });
     } finally {

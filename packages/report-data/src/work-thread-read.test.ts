@@ -2886,6 +2886,31 @@ describe('combined tasks read as one (ADR 0080)', () => {
     expect(keptDetail?.events.filter((event) => event.kind === 'combined')).toHaveLength(2);
   });
 
+  test('the list dates a task by a stored entry the detail cannot decode; the detail counts that entry as skipped', async () => {
+    const dbPath = await fixture();
+    const threadId = await create(dbPath, [], 'A task', -24);
+    await command(dbPath, { commandId: randomUUID(), op: 'rename', threadId, title: 'Renamed task' }, -2);
+    const raw = new Database(dbPath);
+    // Still JSON of the kind it was written as, with a field this decoder does not accept.
+    raw
+      .query(
+        "UPDATE work_thread_events SET event_json = json_set(event_json, '$.retiredField', 1) WHERE thread_id = ? AND json_extract(event_json, '$.kind') = 'renamed'",
+      )
+      .run(threadId);
+    raw.close();
+
+    const list = await run(queryWorkThreadList({ dbPath, query: QUERY, now: NOW }));
+    const detail = await run(queryWorkThreadDetail({ dbPath, threadId, now: NOW }));
+
+    // The list orders and dates tasks in SQL by each entry's stored kind and time; the detail sees decoded
+    // entries only. The difference is deliberate (work-thread-reads.ts) and always comes with a skipped count.
+    expect(list.rows[0]?.lastActivityAt).toBe(at(-2));
+    expect(detail?.row.lastActivityAt).toBe(at(-24));
+    expect(list.skippedEvents).toBe(1);
+    expect(detail?.skippedEvents).toBe(1);
+    expect(detail?.events.map((event) => event.kind)).toEqual(['created']);
+  });
+
   test('history entries that no longer decode are counted on the list and the detail, before and after combining', async () => {
     const dbPath = await fixture();
     const ticket = { kind: 'jira-issue' as const, key: 'jira:default/SHOP-7' };

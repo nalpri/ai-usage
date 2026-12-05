@@ -2264,6 +2264,49 @@ test('Jira discovery keeps explicit keys first and reports the observation ceili
   }
 });
 
+test('a reset Jira checkpoint is stated, not counted as a failure, and keeps the quick continuation', async () => {
+  const home = mkdtempSync(path.join(tmpdir(), 'engine-jira-checkpoint-reset-'));
+  try {
+    let now = new Date('2026-10-21T21:00:00.000Z');
+    const registry = await createRegistry(home, {
+      acliAvailable: () => true,
+      now: () => now,
+      workFactProcessRunner: (options) =>
+        options.args[2] === 'search'
+          ? Effect.succeed({
+              durationMs: 1,
+              exitCode: 0,
+              stdout: JSON.stringify(Array.from({ length: 25 }, (_, index) => ({ key: `DEMO-${String(index + 1)}` }))),
+            })
+          : fakeJiraRunner([])(options),
+    });
+    await Effect.runPromise(registry.get('jira.issues')?.run(progressContext([])) ?? Effect.die('missing'));
+    const { Database } = await import('bun:sqlite');
+    const db = new Database(usageStorePath(home));
+    db.query("UPDATE jira_sync_state SET state_json = '{'").run();
+    db.close();
+    now = new Date('2026-10-21T21:00:01.000Z');
+
+    // The reset runs a full check: more tickets than one pass reads, every read observed.
+    const result = await Effect.runPromise(
+      registry.get('jira.issues')?.run(progressContext([])) ?? Effect.die('missing'),
+    );
+
+    expect(result).toMatchObject({
+      continueSoon: true,
+      warnings: expect.arrayContaining([expect.objectContaining({ code: 'jira-checkpoint-reset' })]),
+    });
+    const { runs } = await Effect.runPromise(queryWorkFactRunStates({ dbPath: usageStorePath(home) }));
+    expect(runs.find((run) => run.sourceId === 'jira.issues')).toMatchObject({
+      failed: 0,
+      message: expect.stringContaining('checkpoint could not be read'),
+      observed: 20,
+    });
+  } finally {
+    rmSync(home, { force: true, recursive: true });
+  }
+});
+
 test('Jira candidates past the ceiling rotate in on the next run, never-read keys first', async () => {
   const home = mkdtempSync(path.join(tmpdir(), 'engine-jira-rotation-'));
   try {

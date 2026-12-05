@@ -557,9 +557,11 @@ before committing the migration, under the writer lease. The copy goes to
 `targetSchemaVersion`. It is on by default and never deleted by code: remove
 old snapshots by hand. A snapshot that fails stops the migration: the engine
 fails to start with `migration-failure` and the store keeps its previous
-version. So do three snapshots of the same migration within 24 hours, which
-means earlier starts failed after their snapshot: inspect the store before
-starting again. The first start that migrates takes time proportional to the
+version. So do three snapshots of the same migration within 24 hours (the same
+store, in the same state, changed by the same steps), which means earlier
+starts failed after their snapshot: inspect the store before starting again.
+Successive upgrades that each migrated the store do not count against each
+other. The first start that migrates takes time proportional to the
 store size (about 2 s per GiB measured). Restoring a snapshot follows the
 Restore steps below, with the code revision that wrote the snapshot's schema.
 A pre-migration snapshot does not replace step 3: it does not record the code

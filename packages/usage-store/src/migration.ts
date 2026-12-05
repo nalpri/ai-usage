@@ -819,8 +819,9 @@ const migrateMachineFleetOrder: MigrationStep = (db) => {
 };
 
 // The order is the migration's order; every step runs on every open. The skill collection-state backfill
-// reads `usage_rows.source_authority`, so it runs directly after `addUsageRowColumns`, which adds it.
-const MIGRATION_STEPS: readonly MigrationStep[] = [
+// reads `usage_rows.source_authority`, so it runs directly after `addUsageRowColumns`, which adds it. A
+// step's property name is its identity in the pre-migration snapshot's migration digest (ADR 0094).
+const MIGRATION_STEPS = {
   createBaseSchema,
   migrateWorkFactFamily,
   createWorkThreadTables,
@@ -841,7 +842,12 @@ const MIGRATION_STEPS: readonly MigrationStep[] = [
   migrateRtkContributions,
   migrateMachineFleetMetadata,
   migrateMachineFleetOrder,
-];
+} satisfies Readonly<Record<string, MigrationStep>>;
+
+/** What the migration about to commit changes: the steps that reported work, in migration order. */
+export interface MigrationChange {
+  readonly steps: readonly string[];
+}
 
 export interface MigrateOptions {
   /**
@@ -850,7 +856,7 @@ export interface MigrateOptions {
    * through another connection, which still sees the store as it was: the change is not committed yet. A
    * failure rolls the migration back.
    */
-  readonly beforeChange?: () => void;
+  readonly beforeChange?: (change: MigrationChange) => void;
 }
 
 const storeHasTables = (db: SqliteDatabase): boolean =>
@@ -863,16 +869,17 @@ const storeHasTables = (db: SqliteDatabase): boolean =>
 export const migrate = (db: SqliteDatabase, options: MigrateOptions = {}): boolean => {
   const beforeChange = options.beforeChange !== undefined && storeHasTables(db) ? options.beforeChange : undefined;
   const probe = probeStore(db);
-  let schemaChanged = probe.schemaChanged;
+  const changedSteps: string[] = [];
   db.exec('BEGIN IMMEDIATE');
   try {
-    for (const step of MIGRATION_STEPS) {
+    for (const [name, step] of Object.entries(MIGRATION_STEPS)) {
       if (step(db, probe)) {
-        schemaChanged = true;
+        changedSteps.push(name);
       }
     }
+    const schemaChanged = probe.schemaChanged || changedSteps.length > 0;
     if (schemaChanged) {
-      beforeChange?.();
+      beforeChange?.({ steps: changedSteps });
     }
     db.exec(`PRAGMA user_version = ${USAGE_STORE_SCHEMA_VERSION}`);
     db.exec('COMMIT');

@@ -2104,6 +2104,7 @@ const jiraRunMessage = (
   pending: string | null,
   warnings: {
     discovery: readonly SourceWarning[];
+    notices: JiraSync['notices'];
     sync: JiraSync['warnings'];
     detail: readonly SourceWarning[];
     wait: readonly SourceWarning[];
@@ -2115,6 +2116,7 @@ const jiraRunMessage = (
         truncation,
         pending,
         ...warnings.discovery.map((warning) => warning.message),
+        ...warnings.notices.map((notice) => notice.message),
         ...warnings.sync.map((warning) => warning.message),
         ...warnings.detail.map((warning) => warning.message),
         ...warnings.wait.map((warning) => warning.message),
@@ -2307,6 +2309,7 @@ const observeJiraCandidates = (
       machineId: input.machine.id,
       message: jiraRunMessage(notInstalled, truncation, pending, {
         discovery: discoveryWarnings,
+        notices: sync.notices,
         sync: sync.warnings,
         detail: detailWarnings,
         wait: waitWarnings,
@@ -2326,6 +2329,7 @@ const observeJiraCandidates = (
       ...(notInstalled ? { unavailable: { code: 'input-missing', message: JIRA_NOT_INSTALLED_MESSAGE } } : {}),
       warnings: [
         ...discoveryWarnings,
+        ...sync.notices,
         ...sync.warnings,
         ...detailWarnings,
         ...desktop.warnings,
