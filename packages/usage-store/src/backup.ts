@@ -10,10 +10,11 @@ import { type MigrationChange, USAGE_STORE_SCHEMA_VERSION } from './migration';
 import { createTrackedSqliteDatabase, type RawSqliteDatabase, type SqliteDatabase } from './sqlite-database';
 
 // Store backups (ADR 0094). A copy is written with `VACUUM INTO`, which reads the source in one read
-// transaction: it is consistent on a live WAL store and never writes the source. The copy file is created
-// empty and owner-only first, so it is private from its first byte. Its manifest is the commit marker:
-// it is written last, after the copy was synced and verified, and a failure removes everything this
-// attempt created, so no manifest ever stands beside a bad copy. The manifest holds no path.
+// transaction: it is consistent on a live WAL store and never writes the source. It is written to a partial
+// file beside the name it will take, both created empty and owner-only first, so it is private from its
+// first byte, and is renamed onto that name once it was synced and verified. Its manifest is the commit
+// marker: it is written last, and a failure removes everything this attempt created, so no manifest ever
+// stands beside a bad copy. The manifest holds no path.
 
 const PRIVATE_DIRECTORY_MODE = 0o700;
 const PRIVATE_FILE_MODE = 0o600;
@@ -34,6 +35,8 @@ const MAX_SNAPSHOT_NAME_ATTEMPTS = 1000;
 // The writer's own busy timeout: a WAL reader waits only on rare checkpoint or recovery locks.
 const SNAPSHOT_SOURCE_BUSY_TIMEOUT_MS = 5000;
 const PRE_MIGRATION_MANIFEST_NAME = /^usage-store-\d{8}T\d{9}Z-schema\d+-pre-migration\.json$/;
+const PRE_MIGRATION_PARTIAL_NAME = /^(usage-store-\d{8}T\d{9}Z-schema\d+-pre-migration)\.([0-9a-f]{16})\.partial$/;
+const STORE_KEY_LENGTH = 16;
 
 export interface UsageStoreBackupManifest {
   readonly bytes: number;
@@ -211,13 +214,21 @@ interface VerifiedCopyOptions {
   /** Pre-migration snapshots only, with `targetSchemaVersion`. */
   readonly migration?: { readonly digest: string; readonly targetSchemaVersion: number };
   readonly now: Date;
+  /** Names the store in a partial copy's file name; see `storeKeyOf`. */
+  readonly storeKey: string;
   readonly verification: 'integrity_check' | 'quick_check';
 }
 
-// Creates the empty owner-only copy file under the name its time gives and returns that time. A manual backup
-// never takes another name: an existing one is refused. A snapshot moves to the next free millisecond
-// instead, so two stores sharing a directory, or a frozen clock, never fail a migration over a name; its
-// manifest name must be free too, since that is written later and never overwritten.
+// The partial copy of a store is named after it, so the next snapshot of the same store can tell its own
+// leftovers from another store's in a shared directory. A hash prefix of the file name: no path is written.
+const storeKeyOf = (dbPath: string): string =>
+  createHash('sha256').update(path.basename(dbPath)).digest('hex').slice(0, STORE_KEY_LENGTH);
+
+// Reserves the copy's name, the one its time gives, with an empty owner-only file and returns that time; only
+// this attempt's verified copy is later renamed onto it. A manual backup never takes another name: an
+// existing one is refused. A snapshot moves to the next free millisecond instead, so two stores sharing a
+// directory, or a frozen clock, never fail a migration over a name; its manifest name must be free too, since
+// that is written later and never overwritten.
 const createCopyFile = (
   options: VerifiedCopyOptions,
   sourceSchemaVersion: number,
@@ -241,12 +252,20 @@ const writeVerifiedCopy = (db: SqliteDatabase, options: VerifiedCopyOptions): Us
   const { createdAt, stem } = createCopyFile(options, sourceSchemaVersion);
   const file = `${stem}.sqlite`;
   const copyPath = path.join(options.directory, file);
+  const partialPath = path.join(options.directory, `${stem}.${options.storeKey}.partial`);
   const manifestPath = path.join(options.directory, `${stem}.json`);
   const created = [copyPath];
   try {
-    db.query('VACUUM INTO ?').run(copyPath);
-    syncPath(copyPath);
-    verifyCopy(db, copyPath, options.verification, sourceSchemaVersion);
+    fs.closeSync(openNewPrivateFile(partialPath));
+    created.unshift(partialPath);
+    // A start killed from here to the rename leaves a partial file and the empty file that reserves the copy's
+    // name, never a complete-looking copy without its manifest.
+    db.query('VACUUM INTO ?').run(partialPath);
+    syncPath(partialPath);
+    verifyCopy(db, partialPath, options.verification, sourceSchemaVersion);
+    const digest = digestFile(partialPath);
+    fs.renameSync(partialPath, copyPath);
+    syncDirectory(options.directory);
     const manifest: UsageStoreBackupManifest = {
       kind: options.kind,
       createdAt,
@@ -257,7 +276,7 @@ const writeVerifiedCopy = (db: SqliteDatabase, options: VerifiedCopyOptions): Us
             migrationDigest: options.migration.digest,
             targetSchemaVersion: options.migration.targetSchemaVersion,
           }),
-      ...digestFile(copyPath),
+      ...digest,
     };
     const manifestDescriptor = openNewPrivateFile(manifestPath);
     created.unshift(manifestPath);
@@ -328,6 +347,7 @@ export const backupUsageStore = (
               directory: input.directory,
               kind: input.kind,
               now: input.now ?? new Date(),
+              storeKey: storeKeyOf(input.dbPath),
               verification: 'integrity_check',
             }),
           catch: (cause) => backupFailure(input.dbPath, cause),
@@ -419,11 +439,41 @@ const readPreMigrationManifest = (
   return Number.isFinite(createdAt) ? { createdAt, migrationDigest: value.migrationDigest } : null;
 };
 
-const assertBelowSnapshotLimit = (directory: string, migrationDigest: string, now: Date): void => {
+const readSnapshotDirectory = (directory: string): readonly string[] => {
   const names = fs.readdirSync(directory);
   if (names.length > MAX_SNAPSHOT_DIRECTORY_ENTRIES) {
     throw new Error('The pre-migration snapshot directory holds too many entries to inspect.');
   }
+  return names;
+};
+
+// A start killed while it copied leaves a partial copy and the empty file that reserved the copy's name; with
+// no manifest, neither is a snapshot. The next snapshot of the same store removes them before it copies, so
+// they never pile up (ADR 0094, decision 9). It runs inside that store's migration transaction, so no other
+// attempt of the store can be writing them; another store's partial copies carry another key and stay. The
+// reserved name goes first: a removal cut short then still leaves the partial copy that finds it again.
+const removeAbandonedCopies = (directory: string, names: readonly string[], storeKey: string): void => {
+  for (const name of names) {
+    const match = PRE_MIGRATION_PARTIAL_NAME.exec(name);
+    if (match?.[1] === undefined || match[2] !== storeKey) {
+      continue;
+    }
+    const reserved = path.join(directory, `${match[1]}.sqlite`);
+    const reservedStat = fs.lstatSync(reserved, { throwIfNoEntry: false });
+    const manifestStat = fs.lstatSync(path.join(directory, `${match[1]}.json`), { throwIfNoEntry: false });
+    if (reservedStat?.isFile() && reservedStat.size === 0 && manifestStat === undefined) {
+      fs.rmSync(reserved);
+    }
+    fs.rmSync(path.join(directory, name), { force: true });
+  }
+};
+
+const assertBelowSnapshotLimit = (
+  directory: string,
+  names: readonly string[],
+  migrationDigest: string,
+  now: Date,
+): void => {
   const windowStart = now.getTime() - PRE_MIGRATION_SNAPSHOT_WINDOW_MS;
   let recent = 0;
   for (const name of names.filter((candidate) => PRE_MIGRATION_MANIFEST_NAME.test(candidate))) {
@@ -459,7 +509,8 @@ const openSnapshotSource = (dbPath: string): SqliteDatabase => {
  * store, under the writer lease. `migrate()` calls it after its steps and before its commit, with its write
  * transaction held; this reads the store through a read-only connection of its own, which sees only
  * committed data, so the copy is the store as it was before the migration. It goes to
- * `<store dir>/backups/pre-migration/`, verified with `PRAGMA quick_check`, and is never deleted by code.
+ * `<store dir>/backups/pre-migration/`, verified with `PRAGMA quick_check`, and is never deleted by code; only
+ * the partial copy of an attempt that was killed is.
  * Any failure, including the repeated-start limit, throws a `UsageStoreSnapshotError`.
  */
 export const snapshotUsageStoreBeforeMigration = (dbPath: string, change: MigrationChange, now = new Date()): void => {
@@ -468,12 +519,16 @@ export const snapshotUsageStoreBeforeMigration = (dbPath: string, change: Migrat
     const source = openSnapshotSource(dbPath);
     try {
       const digest = migrationDigestOf(source, dbPath, readUserVersion(source, 'main'), change);
-      assertBelowSnapshotLimit(directory, digest, now);
+      const storeKey = storeKeyOf(dbPath);
+      const names = readSnapshotDirectory(directory);
+      removeAbandonedCopies(directory, names, storeKey);
+      assertBelowSnapshotLimit(directory, names, digest, now);
       writeVerifiedCopy(source, {
         directory,
         kind: 'pre-migration',
         migration: { digest, targetSchemaVersion: USAGE_STORE_SCHEMA_VERSION },
         now,
+        storeKey,
         verification: 'quick_check',
       });
     } finally {

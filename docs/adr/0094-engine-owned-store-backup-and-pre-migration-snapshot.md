@@ -68,11 +68,16 @@ write a readonly database"), even though it writes only the destination.
    store before the migration, and no other writer can interleave between the
    copy and the commit. `VACUUM` cannot run on a connection with an open
    transaction, which is why the copy uses its own connection.
-6. **The manifest is the commit marker.** Order: create the empty `0600` file,
-   `VACUUM INTO`, `fsync` the copy, verify it (`PRAGMA quick_check` for the
-   snapshot, `PRAGMA integrity_check` for the manual mode; it must answer `ok`,
-   and its `user_version` must equal the source's), write the manifest
-   exclusively and `fsync` it, then `fsync` the directory. Any failure removes
+6. **The manifest is the commit marker.** Order: reserve the copy's name with
+   an empty `0600` file, `VACUUM INTO` a partial file beside it (created empty
+   and `0600` the same way, named
+   `<copy stem>.<16 hex digits of the SHA-256 of the store's file name>.partial`),
+   `fsync` it, verify it (`PRAGMA quick_check` for the snapshot,
+   `PRAGMA integrity_check` for the manual mode; it must answer `ok`, and its
+   `user_version` must equal the source's), rename it onto the reserved name and
+   `fsync` the directory, write the manifest exclusively and `fsync` it, then
+   `fsync` the directory again. A start killed while it copies therefore leaves
+   a partial file, never a complete-looking copy. Any failure removes
    what the attempt created, the manifest first, and fails typed; no manifest
    stands beside a bad copy. The copy is
    `usage-store-<UTC yyyyMMddTHHmmssSSSZ>-schema<n>-<kind>.sqlite` and its
@@ -108,7 +113,17 @@ write a readonly database"), even though it writes only the destination.
    current user and is chmodded to `0700`. Anything else is a snapshot failure.
 9. **On by default, never deleted by code** (operator decision of 2026-12-05).
    Every migration that changes an existing store takes a snapshot; no setting
-   turns it off, and no code prunes snapshots.
+   turns it off, and no code prunes snapshots. What a snapshot attempt killed
+   while it copied leaves, its partial file and the empty file that reserved
+   its name, has no manifest and is not a snapshot: the next snapshot of the
+   same store removes it before copying, so killed starts never pile up full
+   copies. That snapshot runs inside the store's migration transaction, so no
+   other attempt of the same store can be writing it, and another store's
+   partial files carry another name and stay. A manual backup killed while it
+   copies leaves the same two files in its destination, where nothing removes
+   them: concurrent manual backups may share a destination. A kill between the
+   rename and the manifest, a window of milliseconds, leaves a copy without a
+   manifest that nothing removes or counts.
 10. **`synchronous = NORMAL` stays.** In WAL mode it can lose the most recent
     commits on power loss, never corrupt the file. Rows from harness files that
     still exist are collected again; an operator Work command or a delegation or

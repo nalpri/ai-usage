@@ -118,6 +118,33 @@ const shapeSchemaFour = (dbPath: string): void =>
     db.exec('PRAGMA user_version = 4');
   });
 
+/**
+ * Opens the writer in a child process that kills itself with SIGKILL at the rename that would publish its
+ * verified snapshot copy, as a crash between the copy and its commit would. Returns the signal, or the exit
+ * code and error output of a child that was not killed.
+ */
+const openKilledBeforeRename = async (dbPath: string): Promise<string> => {
+  const script = `
+    const fs = require('node:fs');
+    const rename = fs.renameSync;
+    fs.renameSync = (from, to) => {
+      if (String(from).endsWith('.partial')) process.kill(process.pid, 'SIGKILL');
+      return rename(from, to);
+    };
+    const { Effect } = await import('effect');
+    const { initializeUsageStore } = await import(${JSON.stringify(path.join(import.meta.dir, 'writer.ts'))});
+    await Effect.runPromise(initializeUsageStore({ dbPath: process.env.SNAPSHOT_TEST_DB_PATH }));
+  `;
+  const child = Bun.spawn([process.execPath, '-e', script], {
+    cwd: import.meta.dir,
+    env: { ...process.env, SNAPSHOT_TEST_DB_PATH: dbPath },
+    stderr: 'pipe',
+    stdout: 'ignore',
+  });
+  const [exitCode, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+  return child.signalCode === null ? `exit ${exitCode}: ${stderr}` : String(child.signalCode);
+};
+
 describe('backupUsageStore: the manual store backup', () => {
   test('copies a current store owner-only, verified, with a manifest that names no path', async () => {
     const { dbPath, root } = await createStore('usage-store-backup-current-');
@@ -401,6 +428,39 @@ describe('the pre-migration snapshot of the writer open', () => {
     ]);
     expect(userVersionOf(dbPath)).toBe(USAGE_STORE_SCHEMA_VERSION);
     expect(userVersionOf(sibling)).toBe(USAGE_STORE_SCHEMA_VERSION);
+  });
+
+  test('a start killed while it copied leaves only a partial copy, which the next snapshot of that store removes', async () => {
+    const { dbPath } = await createStore('usage-store-snapshot-killed-');
+    shapeSchemaFour(dbPath);
+    const sibling = `${dbPath}.sibling`;
+    await copyFile(dbPath, sibling);
+    await chmod(sibling, 0o600);
+    const directory = snapshotDirectoryOf(dbPath);
+    const partialNames = async (): Promise<readonly string[]> =>
+      (await entriesOf(directory)).filter((name) => name.endsWith('.partial'));
+
+    // Each start is killed between its verified copy and the rename that would publish it.
+    for (const store of [dbPath, sibling]) {
+      expect(await openKilledBeforeRename(store)).toBe('SIGKILL');
+    }
+    expect(await partialNames()).toHaveLength(2);
+    expect((await entriesOf(directory)).filter((name) => name.endsWith('.json'))).toEqual([]);
+    expect(userVersionOf(dbPath)).toBe(4);
+
+    // The next start of the store removes its own leftovers only, then takes its snapshot.
+    await openWriter(dbPath);
+    expect(await partialNames()).toHaveLength(1);
+    await openWriter(sibling);
+    expect(await partialNames()).toEqual([]);
+    const entries = await entriesOf(directory);
+    expect(entries.filter((name) => name.endsWith('.json'))).toHaveLength(2);
+    expect(entries.filter((name) => name.endsWith('.sqlite'))).toHaveLength(2);
+    // An empty file left to reserve a name would read as user_version 0.
+    for (const name of entries.filter((entry) => entry.endsWith('.sqlite'))) {
+      expect(userVersionOf(path.join(directory, name))).toBe(4);
+    }
+    expect(userVersionOf(dbPath)).toBe(USAGE_STORE_SCHEMA_VERSION);
   });
 
   test('a regular file where the backups directory belongs fails the open with migration-failure, store unchanged', async () => {
