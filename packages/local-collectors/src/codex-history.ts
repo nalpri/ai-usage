@@ -4,6 +4,7 @@ import path from 'node:path';
 import { isMissingHistoryFileError, type LocalHistoryError } from '@ai-usage/local-machine/errors';
 import {
   CODEX_DETAIL_MAX_PHASES,
+  type CodexRolloutFileList,
   type CodexSession,
   type CodexSessionPhase,
   type CodexSubagentKind,
@@ -13,6 +14,8 @@ import {
   codexArchivedSessionsDir,
   codexModelSegments,
   codexParentsFromEdges,
+  codexRolloutListFailure,
+  codexRolloutListIncomplete,
   codexRolloutSessionIdCandidates,
   codexStateDbCandidates,
   codexThreadMetadataFromRow,
@@ -20,7 +23,7 @@ import {
   isCodexExternalImport,
   isCodexUsageOwnedByRoot,
   isCodexUsageOwnershipUndecided,
-  listCodexRolloutFiles,
+  listCodexRolloutFilesWith,
   codexSessionsDir as localCodexSessionsDir,
   mergeMetadata,
   nonEmpty,
@@ -58,11 +61,17 @@ export {
   listCodexSessionFiles,
 } from '@ai-usage/local-machine/internal/codex-history';
 
-const listCodexSessionFilesForCollection = withPerfSpan(
-  'aiUsage.collect.codex.listSessionFiles',
-  listCodexRolloutFiles,
-  (list) => ({ archivedWalkFailed: list.archivedWalkFailure !== null, files: list.files.length }),
-);
+/** A file budget per rollout directory other than the default; only tests pass one. */
+interface CodexListBudgets {
+  readonly maxFiles?: number;
+}
+
+const listCodexSessionFilesForCollection = (budgets: CodexListBudgets = {}) =>
+  withPerfSpan('aiUsage.collect.codex.listSessionFiles', listCodexRolloutFilesWith(budgets), (list) => ({
+    archivedWalkFailed: list.archivedWalkFailure !== null,
+    files: list.files.length,
+    omittedFiles: list.omittedFiles,
+  }));
 
 const isCodexSubagentKind = (value: unknown): value is CodexSubagentKind =>
   value === 'guardian' || value === 'review' || value === 'thread-spawn';
@@ -110,6 +119,9 @@ interface CodexSessionReadResult {
   observationCompleteness: SkillObservationCollectionCompleteness;
   /** `changed` when only the rollouts read this pass carry their skill observations. */
   observationScope: 'all' | 'changed';
+  /** Rollout files the file budget left out of the list this pass, and their stems. */
+  omittedFiles: number;
+  omittedStems: ReadonlySet<string>;
   oversizedLines: number;
   parsedLines: number;
   parseMs: number;
@@ -659,6 +671,9 @@ const writeCodexSessionCache = (
   // Entries under a directory this pass could not list are kept: their files
   // are unseen, not gone, so the next pass that lists them hits the cache.
   unlistedDirectory: string | null,
+  // A pass that left rollouts out past the file budget cannot name them, so it
+  // deletes no entry of an unlisted file: each may be unseen rather than gone.
+  keepUnlistedEntries: boolean,
 ) => {
   const now = new Date().toISOString();
   const upsert = db.query(`
@@ -677,6 +692,7 @@ const writeCodexSessionCache = (
         OR (file_path NOT IN (SELECT value FROM json_each(?))
             AND (? IS NULL OR substr(file_path, 1, length(?)) != ?))`,
   );
+  const deleteOtherVersions = db.query('DELETE FROM codex_session_cache WHERE version != ?');
   const unlistedPrefix = unlistedDirectory === null ? null : `${unlistedDirectory}${path.sep}`;
 
   db.exec('BEGIN IMMEDIATE');
@@ -691,7 +707,17 @@ const writeCodexSessionCache = (
         now,
       );
     }
-    deleteStale.run(CODEX_SESSION_CACHE_VERSION, JSON.stringify(files), unlistedPrefix, unlistedPrefix, unlistedPrefix);
+    if (keepUnlistedEntries) {
+      deleteOtherVersions.run(CODEX_SESSION_CACHE_VERSION);
+    } else {
+      deleteStale.run(
+        CODEX_SESSION_CACHE_VERSION,
+        JSON.stringify(files),
+        unlistedPrefix,
+        unlistedPrefix,
+        unlistedPrefix,
+      );
+    }
     db.exec('COMMIT');
   } catch (error) {
     db.exec('ROLLBACK');
@@ -739,9 +765,12 @@ type LoadedCodexSessionCache = NonNullable<Awaited<ReturnType<typeof loadCodexSe
 
 /** What one `readCodexSessions` pass reads from and never changes. */
 interface CodexSessionReadContext {
-  readonly archivedWalkFailure: LocalHistoryError | null;
   readonly files: string[];
   readonly index: CodexResidentIndex | undefined;
+  /** Set when the file budget left rollouts out: no cache entry of an unlisted file is deleted. */
+  readonly keepUnlistedEntries: boolean;
+  /** The list may lack a rollout (see `codexRolloutListIncomplete`). */
+  readonly listIncomplete: boolean;
   readonly metadata: Map<string, CodexThreadMetadata>;
   readonly resident: Map<string, ResidentCodexRollout> | null;
   readonly storage: LocalHistoryStorageService;
@@ -949,19 +978,25 @@ const writeCodexColdCache = (
   retainedFiles: string[],
 ) =>
   Effect.gen(function* () {
-    const { archivedWalkFailure, index, unlistedDirectory } = context;
+    const { index, keepUnlistedEntries, listIncomplete, unlistedDirectory } = context;
     const cacheWriteStartedAt = Date.now();
     yield* Effect.try({
-      try: () => writeCodexSessionCache(sessionCache.db, retainedFiles, pass.parsedForCache, unlistedDirectory),
+      try: () =>
+        writeCodexSessionCache(
+          sessionCache.db,
+          retainedFiles,
+          pass.parsedForCache,
+          unlistedDirectory,
+          keepUnlistedEntries,
+        ),
       catch: (error) => error,
     }).pipe(Effect.ignore);
     pass.cacheWriteMs = Date.now() - cacheWriteStartedAt;
     if (index) {
       // More observations than one import carries: the engine truncates the full list
       // by recency, which a pass that returns only changed rollouts cannot reproduce.
-      // Nor can an index without the archived rollouts answer for the pass that lists them again.
-      index.rollouts =
-        archivedWalkFailure !== null || pass.observationCount > index.maximumObservations ? null : pass.nextRollouts;
+      // Nor can an index without the unlisted rollouts answer for the pass that lists them again.
+      index.rollouts = listIncomplete || pass.observationCount > index.maximumObservations ? null : pass.nextRollouts;
     }
   });
 
@@ -995,7 +1030,7 @@ const refreshResidentCodexIndex = (
   retainedFiles: string[],
 ) =>
   Effect.gen(function* () {
-    const { files, index, storage, unlistedDirectory } = context;
+    const { files, index, keepUnlistedEntries, storage, unlistedDirectory } = context;
     const removed = pruneResidentCodexRollouts(pass, files, resident);
     for (const [filePath, rollout] of pass.nextRollouts) {
       resident.set(filePath, rollout);
@@ -1020,7 +1055,7 @@ const refreshResidentCodexIndex = (
         const db = await openCodexSessionCache(storage);
         try {
           try {
-            writeCodexSessionCache(db, retainedFiles, pass.parsedForCache, unlistedDirectory);
+            writeCodexSessionCache(db, retainedFiles, pass.parsedForCache, unlistedDirectory, keepUnlistedEntries);
           } catch {
             // The cache is for the next cold start. An entry left behind by a failed write
             // is older than the index, which the stat check of the read below refuses.
@@ -1067,9 +1102,23 @@ const readAndRetainCodexRollouts = (
     yield* refreshResidentCodexIndex(pass, context, resident, retainedFiles);
   });
 
+/**
+ * Rollouts missing from the list (the archived directory unlisted, files past the file budget) are
+ * missing evidence for both skill tiers: like an unreadable file, each cause weakens them by one source.
+ */
+const weakenForUnlistedRollouts = (
+  observationCompleteness: SkillObservationCollectionCompleteness,
+  list: CodexRolloutFileList,
+): void => {
+  const sources = Number(list.archivedWalkFailure !== null) + Number(list.omittedFiles > 0);
+  observationCompleteness.exposure.rejected += sources;
+  observationCompleteness.invocation.rejected += sources;
+};
+
 const readCodexSessions = (
   metadata: Map<string, CodexThreadMetadata>,
   incremental?: CodexIncrementalRead,
+  budgets: CodexListBudgets = {},
 ): Effect.Effect<CodexSessionReadResult, LocalHistoryError, LocalHistoryStorageService> =>
   withPerfSpan(
     'aiUsage.collect.codex.sessions',
@@ -1080,13 +1129,15 @@ const readCodexSessions = (
         index.home = storage.home;
         index.rollouts = null;
       }
-      const { archivedWalkFailure, files } = yield* listCodexSessionFilesForCollection;
+      const list = yield* listCodexSessionFilesForCollection(budgets);
+      const { archivedWalkFailure, files } = list;
+      const listIncomplete = codexRolloutListIncomplete(list);
       // An incremental pass reads the index instead of the cache; a complete one refills it.
-      // A pass that could not walk the archived directory is complete, and so is the one after
-      // it: the copies of the unlisted rollouts drop out of their sessions and come back on
-      // recovery, which only a complete pass returns as a full collection does.
-      const resident =
-        incremental?.complete === false && archivedWalkFailure === null ? (index?.rollouts ?? null) : null;
+      // A pass whose list is incomplete (the archived directory unlisted, rollouts past the file
+      // budget) is complete, and so is the one after it: the copies of the unlisted rollouts drop
+      // out of their sessions and come back on recovery, which only a complete pass returns as a
+      // full collection does.
+      const resident = incremental?.complete === false && !listIncomplete ? (index?.rollouts ?? null) : null;
       if (index && !resident) {
         // Refilled below only when this pass can vouch for every entry.
         index.rollouts = null;
@@ -1119,16 +1170,12 @@ const readCodexSessions = (
         unreadablePaths: new Set<string>(),
       };
       const { observationCompleteness } = pass;
-      if (archivedWalkFailure) {
-        // The archived rollouts are missing from this pass, so like an
-        // unreadable file each skill tier weakens by one source.
-        observationCompleteness.exposure.rejected += 1;
-        observationCompleteness.invocation.rejected += 1;
-      }
+      weakenForUnlistedRollouts(observationCompleteness, list);
       const context: CodexSessionReadContext = {
-        archivedWalkFailure,
         files,
         index,
+        keepUnlistedEntries: list.omittedFiles > 0,
+        listIncomplete,
         metadata,
         resident,
         storage,
@@ -1162,7 +1209,7 @@ const readCodexSessions = (
 
       if (pass.incrementalRefused && index) {
         index.rollouts = null;
-        return yield* readCodexSessions(metadata, { complete: true, index });
+        return yield* readCodexSessions(metadata, { complete: true, index }, budgets);
       }
 
       const { sessions } = pass;
@@ -1178,6 +1225,8 @@ const readCodexSessions = (
         lines: pass.lines,
         malformedLines: pass.malformedLines,
         observationCompleteness,
+        omittedFiles: list.omittedFiles,
+        omittedStems: list.omittedStems,
         observationScope: resident ? ('changed' as const) : ('all' as const),
         oversizedLines: pass.oversizedLines,
         parseMs: pass.parseMs,
@@ -1220,6 +1269,8 @@ export interface CodexUsageSessionsResult {
    * `codex` warning.
    */
   archivedWalkFailure: LocalHistoryError | null;
+  /** Rollout files listed this pass, one per rollout stem. */
+  listedFiles: number;
   /**
    * Lines the prefix gate admitted and the parser dropped as invalid JSON or
    * undated; the affected sessions are lower bounds and are never retired.
@@ -1238,6 +1289,11 @@ export interface CodexUsageSessionsResult {
    * are never combined into one count (ADR 0022).
    */
   observations: SkillObservation[];
+  /**
+   * Rollout files past the file budget that this pass left out (ADR 0095). An omitted file is
+   * indistinguishable from a pruned one, so a pass that omitted files retires nothing.
+   */
+  omittedFiles: number;
   /** Records dropped by the reader for exceeding the per-line byte bound. */
   oversizedLines: number;
   /**
@@ -1269,9 +1325,39 @@ export interface CodexUsageSessionsResult {
    * only; the collector surfaces it as a `codex` warning.
    */
   threadMetadataFailure: LocalHistoryError | null;
+  /**
+   * Sessions held back because a copy of them may sit in a rollout this pass did not read (named
+   * by its file name): one left out past the file budget, or one that could not be read. The
+   * collector keeps the fuller copy of a session, so emitting the copy read could overwrite a
+   * fuller stored row; each keeps its stored row and is read again by a pass that sees every copy.
+   */
+  withheldSessions: { omitted: number; unreadable: number };
   /** Local-only auxiliary attention evidence from the same parser pass. */
   workObservations: CodexWorkObservation[];
 }
+
+/** Session ids a rollout's file name may carry, for every file named. */
+const codexSessionIdCandidatesOf = (fileNames: Iterable<string>): Set<string> =>
+  new Set([...fileNames].flatMap((fileName) => codexRolloutSessionIdCandidates(fileName)));
+
+/** Holds back the sessions a rollout this pass did not read may carry, and counts them per cause (ADR 0095). */
+const createCodexSessionWithholding = (unreadable: ReadonlySet<string>, omitted: ReadonlySet<string>) => {
+  const withheldOmitted = new Set<string>();
+  const withheldUnreadable = new Set<string>();
+  return {
+    counts: () => ({ omitted: withheldOmitted.size, unreadable: withheldUnreadable.size }),
+    holds: (session: CodexSession): boolean => {
+      const { id } = session;
+      if (id && omitted.has(id)) {
+        withheldOmitted.add(id);
+      }
+      if (id && unreadable.has(id)) {
+        withheldUnreadable.add(id);
+      }
+      return id !== null && (omitted.has(id) || unreadable.has(id));
+    },
+  };
+};
 
 /**
  * Leaves imported transcripts out of the sessions. An imported transcript leaves every Codex output
@@ -1444,8 +1530,13 @@ const codexMetricWarningContext = (sessions: CodexSession[]): CodexUsageSessions
   };
 };
 
-const readCodexUsageSessionsResultWith = (
+/**
+ * The Codex usage read, incremental when `incremental` is given. `budgets` replaces the file
+ * budget per rollout directory; only tests pass it.
+ */
+export const readCodexUsageSessionsResultWith = (
   incremental?: CodexIncrementalRead,
+  budgets: CodexListBudgets = {},
 ): Effect.Effect<CodexUsageSessionsResult, LocalHistoryError, LocalHistoryStorageService> =>
   withPerfSpan(
     'aiUsage.collect.codex.usageSessions',
@@ -1453,32 +1544,38 @@ const readCodexUsageSessionsResultWith = (
       const { failure: threadMetadataFailure, metadata } = yield* readCodexThreadMetadata;
       const {
         archivedWalkFailure,
+        files,
         malformedLines,
         observationCompleteness,
         observationScope,
+        omittedFiles,
+        omittedStems,
         oversizedLines,
         readFailures,
         rejectedMetricRecords,
         rejectedSkillObservationRecords,
         sessions: readSessions,
-      } = yield* readCodexSessions(metadata, incremental);
-      const { retiredSourceSessionIds, sessions } = separateCodexExternalImports(readSessions);
+      } = yield* readCodexSessions(metadata, incremental, budgets);
+      const imports = separateCodexExternalImports(readSessions);
+      const { sessions } = imports;
       const byId = codexSessionsById(sessions);
       const children = codexChildrenByParent(sessions, byId);
 
       // Session ids the unread rollouts may hold, from their file names. With
-      // the archived directory unlisted, any missing ancestor may be there.
-      const unreadableSessionIds = new Set(
-        readFailures.flatMap((failure) =>
-          failure.path ? codexRolloutSessionIdCandidates(path.basename(failure.path)) : [],
-        ),
+      // the list incomplete, any missing ancestor may be among the unlisted rollouts.
+      const unreadableSessionIds = codexSessionIdCandidatesOf(
+        readFailures.flatMap((failure) => (failure.path ? [path.basename(failure.path)] : [])),
       );
-      const isUnreadableSession = (sessionId: string): boolean =>
-        archivedWalkFailure !== null || unreadableSessionIds.has(sessionId);
+      const listIncomplete = codexRolloutListIncomplete({ archivedWalkFailure, omittedFiles });
+      const isUnreadableSession = (sessionId: string): boolean => listIncomplete || unreadableSessionIds.has(sessionId);
+      const withholding = createCodexSessionWithholding(unreadableSessionIds, codexSessionIdCandidatesOf(omittedStems));
 
       const usageSessions: CodexCollectedSession[] = [];
       let ownershipDeferredSessions = 0;
       for (const session of sessions) {
+        if (withholding.holds(session)) {
+          continue;
+        }
         if (isCodexUsageOwnershipUndecided(session, byId, isUnreadableSession)) {
           ownershipDeferredSessions++;
           continue;
@@ -1495,18 +1592,23 @@ const readCodexUsageSessionsResultWith = (
         ),
         metricWarningContext,
         archivedWalkFailure,
+        listedFiles: files,
         malformedLines,
         observationCompleteness,
         ...(observationScope === 'changed' ? { observationScope } : {}),
         observations,
+        omittedFiles,
         oversizedLines,
         ownershipDeferredSessions,
         readFailures,
         rejectedMetricRecords,
         rejectedSkillObservationRecords,
-        retiredSourceSessionIds,
+        // An omitted file is indistinguishable from a pruned one: an import copy kept beside an
+        // omitted native rollout would otherwise retire the native row (ADR 0095).
+        retiredSourceSessionIds: omittedFiles > 0 ? [] : imports.retiredSourceSessionIds,
         sessions: emittedSessions,
         threadMetadataFailure,
+        withheldSessions: withholding.counts(),
       };
     }),
     (result) => ({
@@ -1551,10 +1653,11 @@ const findLatestRawCodexRateLimits = (
   Effect.gen(function* () {
     const storage = yield* LocalHistoryStorage;
     let latest: RawCodexRateLimitSnapshot | null = null;
-    const { archivedWalkFailure, files } = yield* listCodexSessionFilesForCollection;
-    const skippedFailures: LocalHistoryError[] = archivedWalkFailure ? [archivedWalkFailure] : [];
+    const list = yield* listCodexSessionFilesForCollection();
+    const listFailure = codexRolloutListFailure(list);
+    const skippedFailures: LocalHistoryError[] = listFailure ? [listFailure] : [];
 
-    for (const filePath of [...files].sort().slice(-recentFileLimit).reverse()) {
+    for (const filePath of [...list.files].sort().slice(-recentFileLimit).reverse()) {
       let candidate: RawCodexRateLimitSnapshot | null = null;
       const read = yield* Effect.result(
         readCodexRolloutWithFallback(storage, filePath, (candidatePath) => {

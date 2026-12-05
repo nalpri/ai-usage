@@ -10,6 +10,11 @@
 > are unchanged. See "Amendment 2026-10-24" below; decision 1's sentences on
 > whole-buffer decoding and on not using the streaming decoders are
 > superseded by it.
+>
+> Amended 2026-12-05 (ADR 0095): a listing over the file budget keeps the
+> most recently changed rollouts and is incomplete the way an unlisted
+> `archived_sessions` is. See "Amendment 2026-12-05: a listing over the file
+> budget is incomplete" below; it extends decisions 2 and 4.
 
 ## Context
 
@@ -259,3 +264,51 @@ takes no output bound.
   block, interruption, overrun, the decoder guard) and
   `packages/local-collectors/src/codex-history.test.ts` (a rollout that fails
   after its first lines were read yields no row and no cache entry).
+
+## Amendment 2026-12-05: a listing over the file budget is incomplete
+
+**Context.** Each directory walk failed past `HISTORY_SCAN_MAX_FILES`
+(50,000) rollout files: the active `sessions` walk took the Codex source
+down, and an over-budget `archived_sessions` was unlisted. ADR 0095 makes a
+file-based collector degrade per history file instead.
+
+**Decision.**
+
+1. Both directories are walked with `walkNewestFiles`, which keeps the
+   `HISTORY_SCAN_MAX_FILES` most recently changed rollout files of each and
+   reports the others by count and rollout stem. Only past
+   `HISTORY_SCAN_MAX_VISITED_FILES` (1,000,000) matching files does a walk
+   fail as before. The list carries `omittedFiles` and `omittedStems`;
+   `codexRolloutListIncomplete` is true when `archived_sessions` was not
+   listed or files were omitted, and `codexRolloutListFailure` gives the
+   typed reason (the archived walk failure, or a `walkFiles.completenessLimit`
+   failure for omitted files).
+2. A list with omitted files is incomplete exactly as decision 2 describes
+   for an unlisted `archived_sessions`: a session detail whose id it lacks
+   fails with that typed reason instead of answering "not found", a missing
+   ancestor makes the usage ownership `unknown` and holds the child back, the
+   pass reads no resident index and refills none, both skill tiers weaken by
+   one source, the strict list fails, and the latest-quota reader fails rather
+   than answer "no quota" when it finds no reading. Because the omitted paths
+   are unknown, the session cache deletes no entry of an unlisted file that
+   pass (it still deletes entries of another version).
+3. A pass with omitted files declares no retirement, including the import
+   retirements of ADR 0091: an import copy kept beside an omitted native
+   rollout would otherwise retire the native row.
+4. Decision 4 gains a rule: a session whose id the file name of an omitted or
+   unreadable rollout may carry (`codexRolloutSessionIdCandidates`) is held
+   back from the pass. The collector keeps the copy with the larger
+   cumulative counter, so emitting the copy that was read could overwrite a
+   fuller stored row. Held-back sessions are counted in the message of the
+   `historyFileBudget` or `unreadableHistoryFile` warning that caused them;
+   the new `historyFileBudget` warning (`rejectedRecords` = omitted files)
+   follows `unreadableHistoryFile`, and `unlistedHistoryDirectory` still
+   reports a failed archived walk.
+
+**Evidence.** `packages/local-machine/src/internal/codex-history.ts`
+(`listCodexRolloutFilesWith`, `codexRolloutListIncomplete`,
+`codexRolloutListFailure`), `packages/local-collectors/src/codex-history.ts`
+(`readCodexUsageSessionsResultWith`, `createCodexSessionWithholding`), tests
+in `packages/local-collectors/src/codex-history.test.ts` ("past the file
+budget", "retires no import while the file budget left the native rollout of
+its id out").

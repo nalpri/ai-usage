@@ -122,6 +122,16 @@ cliff closer.
    `historyFileBudget`, `rejectedRecords` = omitted files) after
    `unreadableHistoryFile` and before `historyRecordBudget`.
 
+## Codex listing (2026-12-05)
+
+The Codex listing applies the file budget rule to both rollout directories
+(ADR 0047, amendment of 2026-12-05): each walk keeps its most recently changed
+rollout files, and a list with omitted files is incomplete the way one without
+`archived_sessions` is. Such a pass declares no retirement, including import
+retirements, and withholds every session whose id the file name of an omitted
+or unreadable rollout may carry, counting them in the `historyFileBudget` or
+`unreadableHistoryFile` warning.
+
 ## Evidence
 
 - `packages/local-collectors/src/collectors/claude.ts`

@@ -13,6 +13,7 @@ import {
   codexChildLinksFromEdges,
   codexChildLinksWithoutDatabase,
   codexParentsFromEdges,
+  codexRolloutListFailure,
   codexRolloutSessionIdCandidates,
   codexStateDbCandidates,
   codexThreadMetadataFromRow,
@@ -142,8 +143,10 @@ export const readCodexSessionAnalysis = (
       return null;
     }
     const storage = yield* LocalHistoryStorage;
-    const { archivedWalkFailure, files } = yield* listCodexRolloutFiles;
-    const filesBySessionId = indexCodexRolloutFiles(files);
+    const list = yield* listCodexRolloutFiles;
+    // Why the list may lack a rollout: the archived directory unlisted, or rollouts past the file budget.
+    const listFailure = codexRolloutListFailure(list);
+    const filesBySessionId = indexCodexRolloutFiles(list.files);
     const readIndexedSession = (sessionId: string, captureDetail: boolean, maximumBytes: number) =>
       Effect.gen(function* () {
         let bytes = 0;
@@ -169,9 +172,9 @@ export const readCodexSessionAnalysis = (
     const targetRead = yield* readIndexedSession(sourceSessionId, true, CODEX_DETAIL_MAX_TOTAL_BYTES);
     if (!(targetRead.parser && targetRead.session)) {
       // Not found is only an answer when every rollout was listed; with the
-      // archived directory unlisted, the session may be there.
-      if (archivedWalkFailure) {
-        return yield* Effect.fail(archivedWalkFailure);
+      // archived directory unlisted or rollouts left out, the session may be there.
+      if (listFailure) {
+        return yield* Effect.fail(listFailure);
       }
       return null;
     }
@@ -198,9 +201,9 @@ export const readCodexSessionAnalysis = (
           }
           seen.add(currentAncestorId);
           if (!filesBySessionId.has(currentAncestorId)) {
-            // An ancestor absent from a partial listing may be an archived
+            // An ancestor absent from a partial listing may be an unlisted
             // rollout, so the root's totals are unknown rather than absent.
-            lineageBudgetTruncated ||= archivedWalkFailure !== null;
+            lineageBudgetTruncated ||= listFailure !== null;
             break;
           }
           const ancestorRead = yield* readIndexedSession(currentAncestorId, false, remainingBytes).pipe(

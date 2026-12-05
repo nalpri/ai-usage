@@ -40,12 +40,12 @@ import {
   extractCodexSkillCatalogue,
   matchCodexSkillDocuments,
 } from '../codex-skill-observation';
-import { isMissingHistoryFileError, type LocalHistoryError } from '../errors';
+import { isMissingHistoryFileError, LocalHistoryError } from '../errors';
 import {
   historyPath,
   LocalHistoryStorage,
   type LocalHistoryStorage as LocalHistoryStorageService,
-  walkFiles,
+  walkNewestFiles,
 } from '../local-history';
 import { parseNonNegativeSafeInteger } from '../metric-validation';
 import { resolvePaths } from '../platform-paths';
@@ -249,27 +249,73 @@ export interface CodexRolloutFileList {
   readonly archivedWalkFailure: LocalHistoryError | null;
   /** One file per rollout stem, as `resolveCodexRolloutFiles` keeps them. */
   readonly files: string[];
+  /**
+   * Rollout files past the file budget that the walks of both directories left out; the most
+   * recently changed ones were kept (ADR 0095). An omitted file is indistinguishable from a pruned
+   * one, so a list with omitted files is incomplete the way one without `archived_sessions` is.
+   */
+  readonly omittedFiles: number;
+  /** The rollout stems of the omitted files. */
+  readonly omittedStems: ReadonlySet<string>;
 }
 
-export const listCodexRolloutFiles: Effect.Effect<CodexRolloutFileList, LocalHistoryError, LocalHistoryStorageService> =
+/**
+ * Why the list may lack a rollout, as a typed failure for a reader that must not answer "absent":
+ * the failed archived walk, or a `walkFiles.completenessLimit` failure when the file budget left
+ * rollouts out. `null` when every rollout was listed.
+ */
+export const codexRolloutListFailure = (
+  list: Pick<CodexRolloutFileList, 'archivedWalkFailure' | 'omittedFiles'>,
+): LocalHistoryError | null => {
+  if (list.archivedWalkFailure) {
+    return list.archivedWalkFailure;
+  }
+  return list.omittedFiles > 0
+    ? new LocalHistoryError({
+        operation: 'walkFiles.completenessLimit',
+        cause: new Error(`${list.omittedFiles} Codex rollout file(s) past the file budget were not listed.`),
+      })
+    : null;
+};
+
+/** Whether the list may lack a rollout: `archived_sessions` was not listed or the file budget left rollouts out. */
+export const codexRolloutListIncomplete = (
+  list: Pick<CodexRolloutFileList, 'archivedWalkFailure' | 'omittedFiles'>,
+): boolean => list.archivedWalkFailure !== null || list.omittedFiles > 0;
+
+/** `listCodexRolloutFiles` under another file budget per directory; the collector's tests use it. */
+export const listCodexRolloutFilesWith = (budgets: {
+  maxFiles?: number;
+}): Effect.Effect<CodexRolloutFileList, LocalHistoryError, LocalHistoryStorageService> =>
   Effect.gen(function* () {
     const storage = yield* LocalHistoryStorage;
     const sessionsDir = codexSessionsDir(storage);
-    const active = yield* walkFiles(storage, sessionsDir, isCodexRolloutFileName);
+    const active = yield* walkNewestFiles(storage, sessionsDir, isCodexRolloutFileName, codexRolloutStem, budgets);
     const archived = yield* Effect.result(
-      walkFiles(storage, codexArchivedSessionsDir(storage), isCodexRolloutFileName),
+      walkNewestFiles(storage, codexArchivedSessionsDir(storage), isCodexRolloutFileName, codexRolloutStem, budgets),
     );
-    return Result.isSuccess(archived)
-      ? { files: resolveCodexRolloutFiles([...active, ...archived.success], sessionsDir), archivedWalkFailure: null }
-      : { files: resolveCodexRolloutFiles(active, sessionsDir), archivedWalkFailure: archived.failure };
+    const walks = Result.isSuccess(archived) ? [active, archived.success] : [active];
+    return {
+      archivedWalkFailure: Result.isFailure(archived) ? archived.failure : null,
+      files: resolveCodexRolloutFiles(
+        walks.flatMap((walk) => walk.files),
+        sessionsDir,
+      ),
+      omittedFiles: walks.reduce((total, walk) => total + walk.omittedFiles, 0),
+      omittedStems: new Set(walks.flatMap((walk) => [...walk.omittedKeys])),
+    };
   });
 
-/** The rollout list for readers without a warning channel: a failed archived walk fails it. */
+export const listCodexRolloutFiles: Effect.Effect<CodexRolloutFileList, LocalHistoryError, LocalHistoryStorageService> =
+  listCodexRolloutFilesWith({});
+
+/** The rollout list for readers without a warning channel: an incomplete list fails it. */
 export const listCodexSessionFiles: Effect.Effect<string[], LocalHistoryError, LocalHistoryStorageService> =
   listCodexRolloutFiles.pipe(
-    Effect.flatMap(({ archivedWalkFailure, files }) =>
-      archivedWalkFailure ? Effect.fail(archivedWalkFailure) : Effect.succeed(files),
-    ),
+    Effect.flatMap((list) => {
+      const failure = codexRolloutListFailure(list);
+      return failure ? Effect.fail(failure) : Effect.succeed(list.files);
+    }),
   );
 
 /**
