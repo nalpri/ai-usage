@@ -1,21 +1,10 @@
-import { type FSWatcher, watch } from 'node:fs';
+import { type FSWatcher, readdirSync, readFileSync, watch } from 'node:fs';
 import path from 'node:path';
 
 const GRACEFUL_SHUTDOWN_MS = 5000;
 const FORCED_SHUTDOWN_MS = 3000;
 const PROCESS_POLL_MS = 25;
 const RESTART_DEBOUNCE_MS = 50;
-
-const ENGINE_PRODUCTION_PACKAGES = [
-  'effect-runtime',
-  'local-collectors',
-  'report-core',
-  'report-data',
-  'skills',
-  'usage-engine-control',
-  'usage-engine-runtime',
-  'usage-store',
-] as const;
 
 export interface UsageEngineDevChild {
   readonly exitCode: number | null;
@@ -200,6 +189,87 @@ export const createUsageEngineDevChanges = (): ChangeController => {
   };
 };
 
+interface WorkspaceManifest {
+  readonly name: string | undefined;
+  readonly workspaceDependencies: readonly string[];
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null;
+
+const isMissingFileError = (error: unknown): boolean =>
+  error instanceof Error && 'code' in error && error.code === 'ENOENT';
+
+/** `undefined` for a directory without `package.json`, such as a leftover `.turbo`-only package directory. */
+const readWorkspaceManifest = (directory: string): WorkspaceManifest | undefined => {
+  let source: string;
+  try {
+    source = readFileSync(path.join(directory, 'package.json'), 'utf8');
+  } catch (error) {
+    if (isMissingFileError(error)) {
+      return;
+    }
+    throw error;
+  }
+  const manifest: unknown = JSON.parse(source);
+  if (!isRecord(manifest)) {
+    throw new Error(`${path.join(directory, 'package.json')} is not a JSON object.`);
+  }
+  const dependencies = isRecord(manifest.dependencies) ? manifest.dependencies : {};
+  return {
+    name: typeof manifest.name === 'string' ? manifest.name : undefined,
+    workspaceDependencies: Object.entries(dependencies)
+      .filter(([, version]) => typeof version === 'string' && version.startsWith('workspace:'))
+      .map(([name]) => name),
+  };
+};
+
+const readWorkspacePackageDirectories = (repositoryRoot: string): ReadonlyMap<string, string> => {
+  const packagesDirectory = path.join(repositoryRoot, 'packages');
+  const directoriesByName = new Map<string, string>();
+  for (const entry of readdirSync(packagesDirectory, { withFileTypes: true })) {
+    if (!entry.isDirectory()) {
+      continue;
+    }
+    const directory = path.join(packagesDirectory, entry.name);
+    const name = readWorkspaceManifest(directory)?.name;
+    if (name !== undefined) {
+      directoriesByName.set(name, directory);
+    }
+  }
+  return directoriesByName;
+};
+
+/**
+ * The package directories the engine runs from: the transitive `workspace:`
+ * closure of its manifest `dependencies`, read once at supervisor start so a
+ * new workspace dependency is watched without editing a list here.
+ */
+const resolveEngineWorkspaceClosure = (repositoryRoot: string, engineDirectory: string): string[] => {
+  const directoriesByName = readWorkspacePackageDirectories(repositoryRoot);
+  const engineManifest = readWorkspaceManifest(engineDirectory);
+  if (engineManifest === undefined) {
+    throw new Error('The usage engine package has no package.json.');
+  }
+  const closure = new Set<string>();
+  const pending = engineManifest.workspaceDependencies.map((name) => ({ dependent: engineManifest.name, name }));
+  // Breadth-first: the array iterator also visits the entries pushed below.
+  for (const { dependent, name } of pending) {
+    const directory = directoriesByName.get(name);
+    if (directory === undefined) {
+      throw new Error(
+        `Workspace dependency ${name} of ${dependent ?? 'the usage engine'} matches no packages/*/package.json.`,
+      );
+    }
+    if (closure.has(directory)) {
+      continue;
+    }
+    closure.add(directory);
+    const dependencies = readWorkspaceManifest(directory)?.workspaceDependencies ?? [];
+    pending.push(...dependencies.map((dependency) => ({ dependent: name, name: dependency })));
+  }
+  return [...closure].sort();
+};
+
 export const createUsageEngineDevWatchTargets = (engineDirectoryValue: string): UsageEngineDevWatchTarget[] => {
   const engineDirectory = path.resolve(engineDirectoryValue);
   const repositoryRoot = path.resolve(engineDirectory, '..', '..');
@@ -208,8 +278,7 @@ export const createUsageEngineDevWatchTargets = (engineDirectoryValue: string): 
     { entryName: 'package.json', path: engineDirectory, recursive: false },
     { path: path.join(engineDirectory, 'src'), recursive: true },
   ];
-  for (const packageName of ENGINE_PRODUCTION_PACKAGES) {
-    const packageDirectory = path.join(repositoryRoot, 'packages', packageName);
+  for (const packageDirectory of resolveEngineWorkspaceClosure(repositoryRoot, engineDirectory)) {
     targets.push(
       { entryName: 'package.json', path: packageDirectory, recursive: false },
       { path: path.join(packageDirectory, 'src'), recursive: true },
@@ -284,8 +353,9 @@ export const runUsageEngineDevMain = async (
 if (import.meta.main) {
   try {
     process.exitCode = await runUsageEngineDevMain();
-  } catch {
-    process.stderr.write('Development usage engine supervisor failed.\n');
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    process.stderr.write(`Development usage engine supervisor failed: ${detail}\n`);
     process.exitCode = 1;
   }
 }

@@ -149,16 +149,73 @@ describe('development usage engine supervisor', () => {
     expect(await running).toBe(7);
     expect(diagnostics).toEqual(['Development usage engine exited with code 7.']);
   });
+});
 
-  test('watches the engine production closure without Web-only packages', () => {
-    const repositoryRoot = path.resolve('/fixture/repository');
+const writeManifest = async (directory: string, manifest: Record<string, unknown>): Promise<void> => {
+  await mkdir(directory, { recursive: true });
+  await writeFile(path.join(directory, 'package.json'), `${JSON.stringify(manifest)}\n`);
+};
+
+const relativeWatchPaths = (repositoryRoot: string): string[] =>
+  createUsageEngineDevWatchTargets(path.join(repositoryRoot, 'apps', 'usage-engine')).map((target) =>
+    path.relative(repositoryRoot, target.path),
+  );
+
+describe('development usage engine watch targets', () => {
+  test('watches the transitive workspace closure of the engine dependencies', async () => {
+    const repositoryRoot = await mkdtemp(path.join(os.tmpdir(), 'usage-engine-dev-closure-'));
+    try {
+      await writeManifest(path.join(repositoryRoot, 'apps', 'usage-engine'), {
+        dependencies: { '@x/a': 'workspace:*', effect: '^4.0.0' },
+        name: '@x/usage-engine',
+      });
+      await writeManifest(path.join(repositoryRoot, 'packages', 'a'), {
+        dependencies: { '@x/b': 'workspace:*' },
+        name: '@x/a',
+      });
+      // The directory name differs from the package name on purpose.
+      await writeManifest(path.join(repositoryRoot, 'packages', 'b-directory'), { name: '@x/b' });
+      await writeManifest(path.join(repositoryRoot, 'packages', 'web-only'), { name: '@x/web-only' });
+      await mkdir(path.join(repositoryRoot, 'packages', 'leftover', '.turbo'), { recursive: true });
+
+      const relativePaths = relativeWatchPaths(repositoryRoot);
+
+      expect(relativePaths).toContain(path.join('packages', 'a', 'src'));
+      expect(relativePaths).toContain(path.join('packages', 'b-directory', 'src'));
+      expect(relativePaths).not.toContain(path.join('packages', 'web-only', 'src'));
+      expect(relativePaths).not.toContain(path.join('packages', 'leftover', 'src'));
+    } finally {
+      await rm(repositoryRoot, { force: true, recursive: true });
+    }
+  });
+
+  test('names a declared workspace dependency that no package provides', async () => {
+    const repositoryRoot = await mkdtemp(path.join(os.tmpdir(), 'usage-engine-dev-closure-'));
+    try {
+      await writeManifest(path.join(repositoryRoot, 'apps', 'usage-engine'), {
+        dependencies: { '@x/a': 'workspace:*' },
+        name: '@x/usage-engine',
+      });
+      await writeManifest(path.join(repositoryRoot, 'packages', 'a'), {
+        dependencies: { '@x/missing': 'workspace:*' },
+        name: '@x/a',
+      });
+
+      expect(() => relativeWatchPaths(repositoryRoot)).toThrow('@x/missing');
+    } finally {
+      await rm(repositoryRoot, { force: true, recursive: true });
+    }
+  });
+
+  test('watches the engine production closure of this repository without Web-only packages', () => {
+    const repositoryRoot = path.resolve(import.meta.dir, '../../..');
     const targets = createUsageEngineDevWatchTargets(path.join(repositoryRoot, 'apps', 'usage-engine'));
     const relativePaths = targets.map((target) => path.relative(repositoryRoot, target.path));
     const rootFileTarget = targets.find((target) => target.path === repositoryRoot);
 
     expect(relativePaths).toContain(path.join('apps', 'usage-engine', 'src'));
-    expect(relativePaths).toContain(path.join('packages', 'usage-engine-runtime', 'src'));
-    expect(relativePaths).toContain(path.join('packages', 'usage-store', 'src'));
+    expect(relativePaths).toContain(path.join('packages', 'local-machine', 'src'));
+    expect(relativePaths).toContain(path.join('packages', 'usage-merge', 'src'));
     expect(relativePaths).not.toContain(path.join('apps', 'web', 'src'));
     expect(relativePaths).not.toContain(path.join('packages', 'design-system', 'src'));
     expect(rootFileTarget?.entryName).toBe('bun.lock');
