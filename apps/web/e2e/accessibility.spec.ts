@@ -384,6 +384,30 @@ for (const { label, media } of ACCESSIBILITY_MEDIA) {
   });
 }
 
+// Work gets the same unrestricted axe run as the report, in every colour mode, once its first row has
+// rendered: the Lanes view at /work and the Sessions board at /work/sessions.
+const WORK_AXE_DESTINATIONS = [
+  { firstRow: '[data-work-thread]', hydrated: '[data-work-threads][data-work-hydrated="true"]', path: '/work' },
+  {
+    firstRow: '[data-work-root]',
+    hydrated: 'main[data-route-shell="work"][data-work-hydrated="true"]',
+    path: '/work/sessions',
+  },
+] as const;
+
+for (const { label, media } of ACCESSIBILITY_MEDIA) {
+  for (const destination of WORK_AXE_DESTINATIONS) {
+    test(`Work at ${destination.path} has no detectable accessibility violations in ${label}`, async ({ page }) => {
+      await page.emulateMedia(media);
+      await page.goto(destination.path);
+      await expect(page.locator(destination.hydrated)).toBeVisible({ timeout: 15_000 });
+      await expect(page.locator(destination.firstRow).first()).toBeVisible();
+
+      await expectNoAxeViolations(page);
+    });
+  }
+}
+
 for (const colorScheme of ['light', 'dark'] as const) {
   test(`a Skill switch keeps its on/off thumb in ${colorScheme} forced-colors mode`, async ({ page }) => {
     // Forced colours repaint backgrounds as Canvas; a thumb drawn only with a background vanishes

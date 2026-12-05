@@ -63,3 +63,26 @@ test('waits for the strict Vite listener without racing an early HTTP probe', as
     timeout: 20_000,
   });
 });
+
+test('leaves the production-only Manage spec out of the dev suite', async () => {
+  const child = Bun.spawn(
+    [
+      'bun',
+      '-e',
+      `
+        import config from './playwright.config.ts';
+        process.stdout.write(JSON.stringify(config.testIgnore));
+      `,
+    ],
+    { cwd: import.meta.dir, stderr: 'pipe', stdout: 'pipe' },
+  );
+  const [exitCode, stderr, stdout] = await Promise.all([
+    child.exited,
+    new Response(child.stderr).text(),
+    new Response(child.stdout).text(),
+  ]);
+
+  expect({ exitCode, stderr }).toEqual({ exitCode: 0, stderr: '' });
+  // It needs the supervised engine and the disposable home production-server.ts seeds.
+  expect(JSON.parse(stdout)).toContain('manage-production.spec.ts');
+});
