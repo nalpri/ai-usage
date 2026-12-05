@@ -16,33 +16,54 @@
 > excerpts below with the live code; a symbol that no longer exists, or an
 > excerpt whose logic changed, is a STOP.
 
-> **Note 2026-12-05 (#111).** PR #111 (`fix/work-error-visibility`, merged to
-> `main` before these plans) changed three files in the drift-check list. This
-> known change is not a STOP by itself; read packet D as follows.
-> - Current state: `apps/web/src/lib/server/rpc/work-threads.ts` and
->   `apps/web/src/lib/rpc/work-threads-client.ts` now send list and detail
->   through one `read` helper each. Both still return the `ok: false`
->   envelope, but the message names the cause. Server: "The web server failed
->   while reading tasks; retry, or restart it if this persists." when the
->   reader throws, and "The task data does not fit what this version can
->   display." when the contract rejects the answer. Client: a defined
->   `ORPCError`'s own message, the HTTP status of an undefined one, a server
->   that cannot be reached, and an answer the page cannot parse ("reload the
->   page"). "Tasks are unavailable." and "This task is unavailable." no longer
->   exist. The attention router and client are unchanged.
+> **Note 2026-12-05 (#111).** PR #111 merged to `main` as `7fb0a9f1`, after
+> this plan was written and before it was executed. It changed four files in
+> the drift-check list: `apps/web/src/lib/server/rpc/work-threads.ts`,
+> `apps/web/src/lib/rpc/work-threads-client.ts`,
+> `apps/web/src/lib/features/work/work-thread-model.ts` and its test. This
+> known change is not a STOP by itself. Read the plan as follows.
+> - Packet D, current state: the two RPC files now send list and detail
+>   through one `read` helper each (server `:34-55`, client `:84-103` with
+>   `transportFailure` at `:67-82`), replacing the catch-alls cited at
+>   `:28-43` and `:59-80`. Both helpers still return the `ok: false` envelope,
+>   but the message now names the cause.
+>   - Server, when the reader throws: "The web server failed while reading
+>     tasks; its output names the cause. Retry, or restart it if this
+>     persists."
+>   - Server, when the contract rejects the answer: "The task data does not fit
+>     what this version can display; its output names the cause."
+>   - The server logs both causes with `console.error`; the command catch logs
+>     too.
+>   - Client: a defined `ORPCError` keeps its message. An undefined one gets
+>     "The web server failed while answering (HTTP n). Its output names the
+>     cause." for a 5xx, or "The web server refused this request (HTTP n);
+>     …" for a 4xx.
+>   - Client: a `TypeError` whose message matches `NETWORK_FAILURE_PATTERN`
+>     (now exported from `apps/web/src/lib/features/shell/prefetch-errors.ts`)
+>     reads "could not be reached". Any other transport throw reads "sent an
+>     answer this page cannot read", and a parse failure reads "answered in a
+>     shape this page does not read".
+>   - "Tasks are unavailable." and "This task is unavailable." are gone from
+>     production code. "Tasks are unavailable." survives as a fixture string
+>     in `apps/web/src/lib/features/work/timeline/work-timeline-load.test.ts`
+>     (`:86`, `:237`, `:244`), which packet D's `readWorkTimeline` change
+>     rewrites. The attention router and client are unchanged.
 > - Step 2: where it names the RPC fallback messages, use #111's two server
->   messages.
+>   messages, and keep the server log of the cause.
 > - Step 3: still remove the catching and the envelope, but keep the causes
 >   #111 tells apart visible on the error the page reads. A defined error keeps
->   its message; an unreachable server, an HTTP status or an unreadable answer
+>   its message; an unreachable server, a 5xx, a 4xx and an unreadable answer
 >   each stay named. Falling back to one generic sentence would undo #111. If
 >   keeping them needs a design this plan does not give, STOP and report.
 > - Tests: #111 added `apps/web/src/lib/server/rpc/work-threads.test.ts` and
 >   `apps/web/src/lib/rpc/work-threads-client.test.ts`. Extend them instead of
 >   creating new files; their envelope assertions become rejection assertions.
-> - `apps/web/src/lib/features/work/work-thread-model.ts`: `localMarkerKey`
->   now reads the marker's own `checkoutPath` first. Lines after `:125` move
->   down by one; no logic this plan cites changed.
+> - `work-thread-model.ts`: `localMarkerKey` now reads the marker's own
+>   `checkoutPath` first, and a new `urlText` bounds the `project`, `q`,
+>   `cursor` and `start` URL inputs to the contract's limits. Lines after
+>   `localMarkerKey` move down by 18, and no logic this plan cites changed:
+>   `:970` is now `:988`, `:915-922` is now `:933-940`, and `:963-970` is now
+>   `:981-988`. In `work-thread-model.test.ts`, `:1825` is now `:1848`.
 
 ## Status
 

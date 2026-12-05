@@ -299,37 +299,72 @@ check lists the files those commits touched; the cited lines and excerpts still
 hold, because every line #112 changed held one of the replaced names and none of
 plans 129-155 quotes them.
 
-On 2026-12-05 two code PRs moved code that these plans cite. #116 (`4a032f50`,
-a signed-out Claude Code quota reading recorded as `auth-required`) changes
-`packages/report-core/src/provider-quota.ts`,
-`packages/local-collectors/src/claude-agent-sdk.ts`, one line of
-`docs/reports.md` and tests. No excerpt, step or done criterion of plans
-129-155 depends on what it changed. The `provider-quota.ts` that plans 132,
-133 and 144 cite is the one in `packages/usage-engine-runtime`, which #116 does
-not touch. #116 completes no step of these plans either: the `legacy, plan 127`
-suppression it removes sits in a function none of them cites, and their
-suppression checks against `bd020477` allow a removed line. #111
-(`fix/work-error-visibility`, merged before these plans) does change three
-plans, each of which now carries a dated note under its drift check: 131
-(`hooks.client.ts` now exists with a client `handleError`), 137 packet D (the
-Work catch-alls it removes now name the failure cause) and 138 packet B (the
-error route already shows the route's own message; skip B6's
-`error-route-owner.svelte` expression). The drift checks of 133, 134, 136,
-139, 141, 144, 145 and 148 now also list a file one of the two PRs touched, but
-nothing they cite changed meaning:
+On 2026-12-05 two code PRs merged to `main` and moved code that these plans
+cite.
 
-- 133, 145 and 148 see #116's `packages/usage-store/src/quota-reader.test.ts`;
-  148 also sees #111's two Work RPC files, which it does not cite.
-- 133, 134 and 139 see #111's one-line `localMarkerKey` change in
-  `features/work/work-thread-model.ts`; 139 also sees its `features/shell` and
-  e2e changes, none in a file it cites.
-- 134 and 136 also see `docs/reports.md`: #116 replaced one line (`:126`)
-  with one line, so 134's `:128` and `:178` and 136's `:94-104` still hold.
-- 136 sees `claude-agent-sdk.ts`: the packet D excerpt now sits one line
-  lower, at `:150-156`. The two tests #116 added also build the source, so
-  they will need packet D's `workingDirectory`.
-- 141 sees #111's e2e text and its new RPC test; 144 sees both PRs under
-  `apps/web/src` and `packages/report-core/src`.
+#116 (`4a032f50`) records a signed-out Claude Code quota reading as
+`auth-required`. It changes `packages/report-core/src/provider-quota.ts`,
+`packages/local-collectors/src/claude-agent-sdk.ts`, one line of
+`docs/reports.md`, a dated addition to `docs/provider-quota-data-sources.md`,
+and tests. Only plan 141 names that last document, in its list of deferred
+audits. No excerpt, step or done criterion of plans 129-155 depends on what
+#116 changed. The `provider-quota.ts` that plans 132, 133 and 144 cite is the
+one in `packages/usage-engine-runtime`, which #116 does not touch. #116
+completes no step of these plans either. The `legacy, plan 127` suppression it
+removes sits in a function none of them cites, and their suppression checks
+against `bd020477` allow a removed line.
+
+#111 (`7fb0a9f1`) names the cause of Work and route failures, logs the server
+side of each one, and keys local markers by checkout. It changes four plans,
+each of which now carries a dated note under its drift check:
+
+- 131: `hooks.client.ts` now exists with a client `handleError`, and
+  `handler.server.ts` now logs its failures and already has a
+  `clientInterceptors` entry.
+- 135: its coordination note about `hooks.client.ts` is stale, and the
+  `handler.server.test.ts` ranges it cites moved.
+- 137 packet D: the Work catch-alls it removes now name and log the cause.
+- 138 packet B: the error route already shows the route's own message, so
+  skip B6's `error-route-owner.svelte` expression.
+
+In the other plans, only line numbers move or the drift check now lists a
+touched file; no cited meaning changes. #111 adds 18 lines to
+`apps/web/src/lib/features/work/work-thread-model.ts` above everything these
+plans cite in it (now 1,974 lines), and 23 lines to its test above the cited
+cases.
+
+- 133 sees #116's `packages/usage-store/src/quota-reader.test.ts` and #111's
+  `work-thread-model.ts` and test, none of them cited.
+- 134 also sees `docs/reports.md`, where #116 replaced one line (`:126`) with
+  one line, so `:128` and `:178` hold. In `work-thread-model.ts`,
+  `harnessName` `:443-445` is now `:461-463`, `formatEpisodeDuration`
+  `:1707-1717` is now `:1725-1735` and `episodeDuration` `:1721-1722` is now
+  `:1739-1740`. In its test, `:812-817` is now `:835-840`.
+- 136: in `claude-agent-sdk.ts`, the packet D excerpt `:149-155` is now
+  `:150-156` (`cwd` at `:156`), the call at `:176` is now `:177`, and
+  `createClaudeAgentSdkBatchSource` `:339` is now `:343`. The doc comment
+  that packet G and its design decision cite at `work-thread-model.ts:127` is
+  now at `:145`. Its `docs/reports.md` range `:94-104` holds. The two tests
+  #116 added also build the Claude source, so they will need packet D's
+  `workingDirectory`.
+- 139 cites `apps/web/e2e/dashboard.spec.ts` (`:131-180`, `:149`, `:786`,
+  `:799`, `:1295-1323`, `:1320-1323`) and `svelte-shell.spec.ts`. #111
+  replaced one line in each (`:223`, `:596`), so no cited line moves. Its
+  `features/shell` and `features/work` changes are in files 139 does not
+  cite.
+- 141 sees #111's e2e text, the modified `server/rpc/work-threads.ts` and
+  `handler.server.ts`, and their tests, none of them cited.
+- 144 sees both PRs under `apps/web/src`, `packages/report-core/src` and
+  `packages/usage-store/src` (`quota-reader.test.ts`). `harnessHasMark` at
+  `work-thread-model.ts:448` is now `:466`.
+- 145 sees `quota-reader.test.ts` only.
+- 148 sees #116's `provider-quota.ts` and its test under
+  `packages/report-core`, `quota-reader.test.ts`, and #111's Work RPC and
+  handler files. Of these it cites only `handler.server.test.ts`, whose status
+  table `:160-193` is now `:175-208`. Separately,
+  `features/shell/prefetch-errors.ts:38` is now `:39`.
+- 150 says `work-thread-model.ts` is 1,956 lines; it is now 1,974, still over
+  the cap. No step depends on the number.
 
 ### Execution waves
 

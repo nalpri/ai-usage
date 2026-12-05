@@ -16,18 +16,34 @@
 > files: if one of them landed first, rebase your edits onto it; that alone is
 > not a STOP.
 
-> **Note 2026-12-05 (#111).** PR #111 (`fix/work-error-visibility`, merged to
-> `main` before these plans) created `apps/web/src/hooks.client.ts`, outside
-> the drift-check list: a client `handleError` that, for `kind === 'unknown'`,
-> logs the error and returns a bounded message from `clientErrorMessage`
-> (`apps/web/src/lib/features/shell/report-render-error.ts`) for the error
-> route to show. Read K40 as "no server `handleError`; the client one only logs
-> and names the error on the page". Nothing reaches the wide-event file, so
-> packet D and decision D2 are unchanged. Packet F, if chosen, extends that
-> existing `handleError` instead of creating the file. D4 must still return
-> nothing: the error route's `routeErrorMessage` (same module) relies on
-> SvelteKit's kept-back `'Internal Error'` message to show its "the server
-> failed to build this page" sentence.
+> **Note 2026-12-05 (#111).** PR #111 merged to `main` as `7fb0a9f1`, after
+> this plan was written and before it was executed. Two of its changes bear on
+> this plan.
+> - `apps/web/src/hooks.client.ts` now exists, outside the drift-check list. It
+>   holds a client `handleError` that, for `kind === 'unknown'`, logs the error
+>   and returns a bounded message from `clientErrorMessage`
+>   (`apps/web/src/lib/features/shell/report-render-error.ts`) for the error
+>   route to show. Read K40 as "no server `handleError`; the client one only
+>   logs and names the error on the page". Nothing reaches the wide-event
+>   file, so packet D and decision D2 are unchanged. Packet F, if chosen,
+>   extends that existing `handleError` instead of creating the file. D4 must
+>   still return nothing: the error route's `routeErrorMessage` (same module)
+>   relies on SvelteKit's kept-back `'Internal Error'` message to show its "the
+>   server failed to build this page" sentence.
+> - `apps/web/src/lib/server/rpc/handler.server.ts`, which the drift check
+>   lists, changed. This known change is not a STOP. The handler is now
+>   `:50-73`. Its `catch` (`:68-72`, cited as `:50-53` in the current state, in
+>   D3 and in the maintenance notes) still answers a 500 `Unavailable` without
+>   an event, but logs the cause with `console.error` first. The `RPCHandler`
+>   options (`:59-62`, cited as `:41-43` in D3) already carry
+>   `clientInterceptors: [onError(...)]`, which logs procedure failures that
+>   oRPC answers with `INTERNAL_SERVER_ERROR`. D3 appends
+>   `observeRpcProcedure('http')` to that array and keeps the logger.
+>   `enforceRpcResponseBound` now takes an `operation` argument and logs its
+>   502. `handler.server.test.ts` and `in-process-client.server.test.ts` now
+>   also assert these server logs; packet D keeps those assertions, and the
+>   STOP on a changed response body or status still applies. The router stubs
+>   at `handler.server.test.ts:24-40` did not move.
 
 ## Status
 

@@ -17,6 +17,20 @@
 > packet you are about to run against the live code. A mismatch you cannot
 > explain is a STOP condition.
 
+> **Note 2026-12-05 (#111).** PR #111 merged to `main` as `7fb0a9f1`, after
+> this plan was written and before it was executed. It touches no file in the
+> drift-check list, but two passages here are now out of date.
+> - "Dependencies and shared files" says plan 131 adds `handleError` and
+>   `hooks.client.ts`. #111 already created `apps/web/src/hooks.client.ts`,
+>   with a client `handleError` that logs an unexpected browser exception and
+>   names it on the error page. It loads through the bundle, with no inline
+>   script, so it does not change what packet A's CSP must allow. What plan
+>   131 still adds is a server `handleError` in `hooks.server.ts`, so the
+>   ordering with plan 131 is unchanged.
+> - `apps/web/src/lib/server/rpc/handler.server.test.ts` grew from 557 to 655
+>   lines. The ranges that TEST-04 and packet B cite moved: `:152-196` is now
+>   `:167-211` and `:408-442` is now `:500-534`, with the same tests.
+
 ## Status
 
 - **Priority**: P1
