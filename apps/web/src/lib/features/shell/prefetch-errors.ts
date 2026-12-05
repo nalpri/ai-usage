@@ -5,7 +5,8 @@ import { SessionReadUnavailableError, SessionRevisionExpiredError } from '../../
 import { FocusedReportRevisionExpiredError } from '../report/composition/report-destination';
 import { ReportBootstrapUnavailableError, ReportReadUnavailableError } from '../report/core/report-errors';
 
-const NETWORK_FAILURE_PATTERN =
+/** The messages browsers and runtimes give a fetch that never reached a server. */
+export const NETWORK_FAILURE_PATTERN =
   /^(Failed to fetch|fetch failed|Load failed|NetworkError when attempting to fetch resource\.?|Network request failed)$/i;
 
 // Read-side availability/policy failures declared by the contract, plus transport failures.

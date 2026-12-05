@@ -1,3 +1,4 @@
+import { ORPCError, onError } from '@orpc/server';
 import { BodyLimitPlugin, RPCHandler } from '@orpc/server/fetch';
 import { type EnforcedRpcRequest, enforceRpcRequestPolicy } from './request-policy-handler';
 import type { WebRpcRouterDependencies } from './router';
@@ -22,12 +23,28 @@ const defaultDependenciesFactory: WebRpcDependenciesFactory = async (request) =>
 const failureResponse = (status: number, tag: string, message: string): Response =>
   Response.json({ error: { message, tag }, ok: false }, { headers: { 'cache-control': 'no-store' }, status });
 
-export const enforceRpcResponseBound = async (response: Response): Promise<Response> => {
+// Every 5xx below keeps its cause out of the response, so it goes to the server output instead: a
+// browser message that says "its output names the cause" must find it there.
+export const enforceRpcResponseBound = async (response: Response, operation: string): Promise<Response> => {
   const bytes = (await response.clone().arrayBuffer()).byteLength;
   if (bytes > MAX_RPC_RESPONSE_BYTES) {
+    console.error('RPC response exceeded its byte limit', { bytes, limitBytes: MAX_RPC_RESPONSE_BYTES, operation });
     return failureResponse(502, 'ResponseTooLarge', 'The RPC response exceeded its byte limit.');
   }
   return response;
+};
+
+// oRPC answers a procedure's thrown non-oRPC error, or its output that fails the contract, with a
+// bare INTERNAL_SERVER_ERROR; deliberate oRPC errors and input refusals already name themselves.
+const logInternalProcedureFailure = (
+  error: unknown,
+  path: readonly string[],
+  signal: AbortSignal | undefined,
+): void => {
+  if (signal?.aborted || (error instanceof ORPCError && error.code !== 'INTERNAL_SERVER_ERROR')) {
+    return;
+  }
+  console.error(`RPC procedure ${path.join('.')} failed`, error);
 };
 
 export const createWebRpcHttpHandler =
@@ -40,15 +57,17 @@ export const createWebRpcHttpHandler =
     try {
       const router = createWebRpcRouter(await createDependencies(request));
       const handler = new RPCHandler(router, {
+        clientInterceptors: [onError((error, { path, signal }) => logInternalProcedureFailure(error, path, signal))],
         plugins: [new BodyLimitPlugin({ maxBodySize: MAX_RPC_BODY_BYTES })],
       });
       const { matched, response } = await handler.handle(request, { prefix: '/rpc' });
       if (!(matched && response)) {
         return failureResponse(404, 'NotFound', 'The RPC operation does not exist.');
       }
-      return await enforceRpcResponseBound(response);
-    } catch {
+      return await enforceRpcResponseBound(response, new URL(request.url).pathname);
+    } catch (error) {
       request.signal.throwIfAborted();
+      console.error('RPC request failed before it could answer', error);
       return failureResponse(500, 'Unavailable', 'The RPC operation is temporarily unavailable.');
     }
   };

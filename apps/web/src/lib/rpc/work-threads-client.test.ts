@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import type { WorkThreadsContractClient } from '@ai-usage/web-contract/work-threads';
-import { ORPCError } from '@orpc/client';
+import { createORPCClient, ORPCError } from '@orpc/client';
+import { RPCLink } from '@orpc/client/fetch';
 import { createWorkThreadsClient } from './work-threads-client';
 
 const query = { cursor: null, limit: 50, project: null, search: null, tab: 'open' } as const;
@@ -39,6 +40,48 @@ describe('Work threads browser client reads', () => {
     expect(unreachable).toContain('could not be reached');
     expect(crashed).toContain('HTTP 500');
     expect(defined).toBe('The engine is not running.');
+  });
+
+  test('through the real RPC link, tells an unreachable server from an answer this page cannot decode', async () => {
+    const throughLink = async (fetch: () => Promise<Response>): Promise<string | null> => {
+      const link = new RPCLink({ fetch, url: 'http://127.0.0.1/rpc' });
+      const result = await createWorkThreadsClient(createORPCClient<WorkThreadsContractClient>(link)).list(query);
+      return result.ok ? null : result.error.message;
+    };
+    const html = (status: number) => () =>
+      Promise.resolve(new Response('<html>Vite error</html>', { headers: { 'content-type': 'text/html' }, status }));
+    const malformedJson = () =>
+      Promise.resolve(new Response('{"json":', { headers: { 'content-type': 'application/json' }, status: 200 }));
+
+    const unreachable = await throughLink(() => Promise.reject(new TypeError('Failed to fetch')));
+    const htmlOk = await throughLink(html(200));
+    const htmlCrash = await throughLink(html(500));
+    const malformed = await throughLink(malformedJson);
+
+    expect(unreachable).toContain('could not be reached');
+    for (const unreadable of [htmlOk, malformed]) {
+      expect(unreadable).toContain('reload the page');
+      expect(unreadable).not.toContain('could not be reached');
+    }
+    expect(htmlCrash).toContain('HTTP 500');
+    expect(htmlCrash).toContain('output names the cause');
+  });
+
+  test('counts only a network-shaped TypeError as an unreachable server', async () => {
+    const decodeFailure = await message(() => Promise.reject(new Error('Invalid RPC response format.')));
+    const otherTypeError = await message(() => Promise.reject(new TypeError('body.json is not a function')));
+    for (const unreadable of [decodeFailure, otherTypeError]) {
+      expect(unreadable).toContain('reload the page');
+      expect(unreadable).not.toContain('could not be reached');
+    }
+  });
+
+  test('does not point a refused request to server output', async () => {
+    const refused = await message(() =>
+      Promise.reject(new ORPCError('FORBIDDEN', { message: 'Forbidden', status: 403 })),
+    );
+    expect(refused).toContain('HTTP 403');
+    expect(refused).not.toContain('output names the cause');
   });
 
   test('names an answer this page cannot read, apart from a transport failure', async () => {

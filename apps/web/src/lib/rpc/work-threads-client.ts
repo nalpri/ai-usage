@@ -12,6 +12,7 @@ import {
   type WorkThreadsListOutput,
 } from '@ai-usage/web-contract/work-threads';
 import { ORPCError } from '@orpc/client';
+import { NETWORK_FAILURE_PATTERN } from '../features/shell/prefetch-errors';
 
 export interface WorkThreadsClientCallOptions {
   readonly signal?: AbortSignal;
@@ -60,16 +61,24 @@ const unavailable = (message: string): WorkThreadsReadFailure => ({
   error: { tag: 'Unavailable', message },
 });
 
-// Each failure says what broke: the server is gone, it answered an error, or this page predates its answer.
+// Each failure says what broke: the server is gone, it failed, it refused the request, or it sent
+// an answer this page cannot decode. A 5xx on these reads keeps its cause out of the body, and the web
+// server logs that cause (server/rpc/handler.server.ts and server/rpc/work-threads.ts).
 const transportFailure = (error: unknown): WorkThreadsReadFailure => {
   if (error instanceof ORPCError) {
+    if (error.defined) {
+      return unavailable(error.message);
+    }
     return unavailable(
-      error.defined
-        ? error.message
-        : `The web server answered with an error (HTTP ${error.status}). Its output names the cause.`,
+      error.status >= 500
+        ? `The web server failed while answering (HTTP ${error.status}). Its output names the cause.`
+        : `The web server refused this request (HTTP ${error.status}); reload the page.`,
     );
   }
-  return unavailable('The web server could not be reached; it may have stopped. Restart it, then retry.');
+  if (error instanceof TypeError && NETWORK_FAILURE_PATTERN.test(error.message)) {
+    return unavailable('The web server could not be reached; it may have stopped. Restart it, then retry.');
+  }
+  return unavailable('The web server sent an answer this page cannot read; reload the page.');
 };
 
 const read = async <Output>(

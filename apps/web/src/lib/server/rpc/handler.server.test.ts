@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, spyOn, test } from 'bun:test';
 import { MAX_PORTABLE_USAGE_BYTES } from '@ai-usage/report-core/portable-usage';
 import { webContract } from '@ai-usage/web-contract';
 import { rpcProcedureTable } from '@ai-usage/web-contract/rpc-procedure-table';
@@ -255,27 +255,57 @@ describe('Web RPC HTTP convergence', () => {
     expect(dependencyAcquisitions).toBe(0);
   });
 
-  test('replaces an oversized response with a closed sanitized error', async () => {
-    const oversized = new Response('x'.repeat(12 * 1024 * 1024 + 1), {
-      headers: { 'x-private-path': '/private/history.db' },
-    });
-    const response = await enforceRpcResponseBound(oversized);
-    expect(response.status).toBe(502);
-    expect(response.headers.get('x-private-path')).toBeNull();
-    expect(await response.json()).toEqual({
-      error: { message: 'The RPC response exceeded its byte limit.', tag: 'ResponseTooLarge' },
-      ok: false,
-    });
+  test('replaces an oversized response with a closed sanitized error and logs which operation overflowed', async () => {
+    const logged = spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const oversized = new Response('x'.repeat(12 * 1024 * 1024 + 1), {
+        headers: { 'x-private-path': '/private/history.db' },
+      });
+      const response = await enforceRpcResponseBound(oversized, '/rpc/report/revisionManifest');
+      expect(response.status).toBe(502);
+      expect(response.headers.get('x-private-path')).toBeNull();
+      expect(await response.json()).toEqual({
+        error: { message: 'The RPC response exceeded its byte limit.', tag: 'ResponseTooLarge' },
+        ok: false,
+      });
+      expect(logged).toHaveBeenCalledWith('RPC response exceeded its byte limit', {
+        bytes: 12 * 1024 * 1024 + 1,
+        limitBytes: 12 * 1024 * 1024,
+        operation: '/rpc/report/revisionManifest',
+      });
+    } finally {
+      logged.mockRestore();
+    }
   });
 
-  test('closes dependency failures without forwarding private diagnostics', async () => {
+  test('logs a procedure failure that oRPC answers as a bare internal error', async () => {
+    const logged = spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const handler = createWebRpcHttpHandler({ createDependencies: () => Promise.resolve(dependencies()) });
+      const rpc = createWebRpcClient({ fetch: trustedHandlerFetch(handler), url: 'http://127.0.0.1:3000/rpc' });
+      await expect(rpc.workRouting.context({})).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR', status: 500 });
+      expect(logged).toHaveBeenCalledTimes(1);
+      expect(logged.mock.calls[0]?.[0]).toBe('RPC procedure workRouting.context failed');
+      expect(logged.mock.calls[0]?.[1]).toMatchObject({ message: 'Synthetic deep service unavailable.' });
+    } finally {
+      logged.mockRestore();
+    }
+  });
+
+  test('closes dependency failures without forwarding private diagnostics, which go to the server output', async () => {
     const privateDiagnostic = 'private path: /home/operator/history.db token=secret\nforged-line';
+    const dependencyFailure = new Error(privateDiagnostic);
     const handler = createWebRpcHttpHandler({
-      createDependencies: () => Promise.reject(new Error(privateDiagnostic)),
+      createDependencies: () => Promise.reject(dependencyFailure),
     });
-    const response = await trustedHandlerFetch(handler)(
-      new Request('http://127.0.0.1:3000/rpc/report/revisionManifest'),
-    );
+    const logged = spyOn(console, 'error').mockImplementation(() => undefined);
+    let response: Response;
+    try {
+      response = await trustedHandlerFetch(handler)(new Request('http://127.0.0.1:3000/rpc/report/revisionManifest'));
+      expect(logged).toHaveBeenCalledWith('RPC request failed before it could answer', dependencyFailure);
+    } finally {
+      logged.mockRestore();
+    }
     const body = await response.text();
 
     expect(response.status).toBe(500);

@@ -30,7 +30,7 @@ const unavailable = (message: string): WorkThreadsReadFailure => ({
 });
 
 // The reader answers its own typed failures; reaching a catch here means the reader itself broke,
-// or its answer does not fit the contract, and the message says which.
+// or its answer does not fit the contract. The message says which; the server output keeps the cause.
 const read = async <Output>(
   request: () => Promise<unknown>,
   parse: (value: unknown) => Output,
@@ -41,12 +41,16 @@ const read = async <Output>(
     result = await request();
   } catch (error) {
     aborted(error, signal);
-    return unavailable('The web server failed while reading tasks; retry, or restart it if this persists.');
+    console.error('Work threads read failed', error);
+    return unavailable(
+      'The web server failed while reading tasks; its output names the cause. Retry, or restart it if this persists.',
+    );
   }
   try {
     return parse(result);
-  } catch {
-    return unavailable('The task data does not fit what this version can display.');
+  } catch (error) {
+    console.error('Work threads read answered outside the contract', error);
+    return unavailable('The task data does not fit what this version can display; its output names the cause.');
   }
 };
 
@@ -66,6 +70,7 @@ export const createWorkThreadsRpcRouter = (dependencies: WorkThreadsRpcDependenc
         return parseWorkThreadsCommandOutput(await dependencies.command(input, signal));
       } catch (error) {
         aborted(error, signal);
+        console.error('Work threads command could not be recorded', error);
         throw new ORPCError('Unavailable', { status: 503, message: 'The task command could not be recorded.' });
       }
     }),
