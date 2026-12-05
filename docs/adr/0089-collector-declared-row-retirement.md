@@ -104,3 +104,32 @@ Evidence:
 
 - [Store regression](../../packages/usage-store/src/index.test.ts) ("usage-unavailable rows never replace stored usage")
 - [Engine regression](../../packages/usage-engine-runtime/src/collected-usage-preservation.integration.test.ts) (pruned transcript on the same source and after a restart; a history-only session is still recorded)
+
+## Amendment 2026-12-05: retirements travel in merge bundles
+
+A merge bundle carries every local-observed row of its machine with its stored
+status: `active`, `superseded` and `deleted` (retired). Both store exports
+(`queryLocalMergeBundle`, read by the web `/sync` export, and `exportLocalMergeBundle`) read
+all three statuses and count all three in the bundle row budget;
+`USAGE_MERGE_BUNDLE_VERSION` stays 3, because bundle parsing has always
+accepted non-active rows. An importer that holds a portable copy of a retired
+row retires it (`deleted` in the preview and the import), so a retirement on
+one machine reaches the machines that merged an earlier bundle. An incoming
+retired or superseded row the importer never held is classified `unchanged`
+and not stored: there is nothing to retire, and a tombstone for an unknown row
+would show as "inserted" in the `/sync` preview.
+
+Known limit: importing an older bundle after a newer one reactivates a retired
+row, because the classifier does not order rows by source time and tombstones
+for unknown rows are not kept. The `/sync` preview shows the rollback as
+`updated` before confirmation. Ordering by each origin machine's bundle
+`generatedAt` needs a stored per-machine watermark and is left to a later plan.
+
+Why: the export read active rows only and stamped every row active, so a
+session retired on one machine stayed active on every machine that had merged
+an earlier bundle (audit finding NUM-03).
+
+Evidence:
+
+- [Store regression](../../packages/usage-store/src/index.test.ts) ("merge bundles carry retirements", including the pinned known limit)
+- [Bundle creation](../../packages/report-core/src/merge-bundle.test.ts) (statuses travel beside rows)

@@ -180,15 +180,21 @@ export const toSerializedMergeRow = (
 export const createUsageMergeBundle = (input: {
   machine: UsageMachine;
   rows: UsageRowWithOptionalSource[];
+  /** Parallel to `rows`: each row's stored status, so retired and superseded rows travel. Default `active`. */
+  statuses?: readonly UsageRowStatus[];
   generatedAt?: Date;
   warnings?: UsageReportWarning[];
 }): UsageMergeBundle => {
   assertPortableUsageRowCount(input.rows, 'Usage merge bundle');
+  const { statuses } = input;
+  if (statuses !== undefined && statuses.length !== input.rows.length) {
+    throw new Error('Usage merge bundle rows and statuses must have the same length.');
+  }
   return {
     version: USAGE_MERGE_BUNDLE_VERSION,
     machine: input.machine,
     generatedAt: (input.generatedAt ?? new Date()).toISOString(),
-    rows: input.rows.map((row) => toSerializedMergeRow(row, input.machine)),
+    rows: input.rows.map((row, index) => toSerializedMergeRow(row, input.machine, statuses?.[index] ?? 'active')),
     warnings: input.warnings ?? [],
   };
 };

@@ -53,6 +53,7 @@ import {
 } from './provider-quota-store';
 import {
   exportLocalMergeBundle,
+  queryLocalMergeBundle,
   queryReportRows,
   queryUsageStoreGeneration,
   queryUsageStoreGenerations,
@@ -922,8 +923,13 @@ describe('usage-store public boundary', () => {
       ...makeBundle(machineB, []),
       rows: [toSerializedMergeRow(row, machineB, 'superseded')],
     };
+    // A tombstone for a row the store never held is not stored (ADR 0089, amended): seed the
+    // retired peer row through its active copy first.
+    await Effect.runPromise(
+      importPeerMergeBundle({ bundle: makeBundle(machineB, [row]), dbPath, localMachineId: machineA.id }),
+    );
     await Effect.runPromise(importPeerMergeBundle({ bundle: deletedBundle, dbPath, localMachineId: machineA.id }));
-    expect(await Effect.runPromise(queryUsageStoreGeneration({ dbPath }))).toBe(0);
+    const seededGeneration = await Effect.runPromise(queryUsageStoreGeneration({ dbPath }));
 
     const preview = await previewAcrossNoGenerationMutation(dbPath, deletedBundle, async () => {
       const mutation = await Effect.runPromise(
@@ -933,7 +939,7 @@ describe('usage-store public boundary', () => {
     });
 
     expect(preview).toMatchObject({ deleted: 0, unchanged: 1 });
-    expect(await Effect.runPromise(queryUsageStoreGeneration({ dbPath }))).toBe(0);
+    expect(await Effect.runPromise(queryUsageStoreGeneration({ dbPath }))).toBe(seededGeneration);
     const error = await Effect.runPromise(
       confirmPeerMergeBundle({
         bundle: deletedBundle,
@@ -943,7 +949,7 @@ describe('usage-store public boundary', () => {
       }).pipe(Effect.flip),
     );
     expect(error.reason).toBe('preview-stale');
-    expect(await Effect.runPromise(queryUsageStoreGeneration({ dbPath }))).toBe(0);
+    expect(await Effect.runPromise(queryUsageStoreGeneration({ dbPath }))).toBe(seededGeneration);
     expect((await Effect.runPromise(queryReportRows({ dbPath, statuses: ['deleted'] }))).rows).toHaveLength(0);
     expect((await Effect.runPromise(queryReportRows({ dbPath, statuses: ['superseded'] }))).rows).toHaveLength(1);
   });
@@ -3251,6 +3257,156 @@ describe('usage-unavailable rows never replace stored usage', () => {
       expect(result).toMatchObject({ deleted: 1, unchanged: 0, updated: 0 });
       expect((await readRaw(dbPath, machineB.id, 's7'))?.status).toBe('deleted');
       expect(await reportRow(dbPath, 's7')).toBeUndefined();
+    });
+  });
+});
+
+describe('merge bundles carry retirements', () => {
+  const machineC: UsageMachine = { id: 'machine-c', label: 'Machine C' };
+
+  const withStores = async (run: (dbPaths: { a: string; b: string; c: string }) => Promise<void>) => {
+    const root = mkdtempSync(path.join(tmpdir(), 'ai-usage-store-bundle-retire-'));
+    try {
+      await run({
+        a: usageStorePath(path.join(root, 'a')),
+        b: usageStorePath(path.join(root, 'b')),
+        c: usageStorePath(path.join(root, 'c')),
+      });
+    } finally {
+      rmSync(root, { force: true, recursive: true });
+    }
+  };
+
+  const bundleStatuses = (bundle: UsageMergeBundle) =>
+    bundle.rows.map((row) => [row.source.sourceSessionId, row.status]).sort();
+
+  const sessionIds = async (dbPath: string, statuses: ('active' | 'deleted' | 'superseded')[] = ['active']) => {
+    const result = await Effect.runPromise(queryReportRows({ dbPath, statuses }));
+    if (result.skipped !== 0) {
+      throw new Error(`expected every stored row to validate, ${result.skipped} skipped`);
+    }
+    return result.rows.map((row) => `${row.source.machineId}:${row.source.sourceSessionId}`).sort();
+  };
+
+  const countRows = async (dbPath: string, sourceSessionId: string) => {
+    const { Database } = await import('bun:sqlite');
+    const db = new Database(dbPath, { readonly: true });
+    try {
+      return (
+        db.query('SELECT COUNT(*) AS n FROM usage_rows WHERE source_session_id = ?').get(sourceSessionId) as {
+          n: number;
+        }
+      ).n;
+    } finally {
+      db.close();
+    }
+  };
+
+  /** Machine A holds `keep` and `retire-me`; bundle 1 has both active, bundle 2 carries the retirement. */
+  const retireOnMachineA = async (dbPath: string) => {
+    await Effect.runPromise(
+      importLocalRows({
+        dbPath,
+        machine: machineA,
+        rows: [makeRow({ sourceSessionId: 'keep' }), makeRow({ sourceSessionId: 'retire-me' })],
+      }),
+    );
+    const bundle1 = await Effect.runPromise(exportLocalMergeBundle({ dbPath, machine: machineA }));
+    await Effect.runPromise(
+      retireLocalRows({ dbPath, harnessKey: 'codex', machine: machineA, sourceSessionIds: ['retire-me'] }),
+    );
+    const bundle2 = await Effect.runPromise(exportLocalMergeBundle({ dbPath, machine: machineA }));
+    return { bundle1, bundle2 };
+  };
+
+  const previewAndImport = async (dbPath: string, localMachineId: string, bundle: UsageMergeBundle) => {
+    const preview = await Effect.runPromise(previewPeerMergeBundle({ bundle, dbPath, localMachineId }));
+    const result = await Effect.runPromise(
+      confirmPeerMergeBundle({ bundle, confirmationToken: preview.confirmationToken, dbPath, localMachineId }),
+    );
+    return { preview, result };
+  };
+
+  test('a retirement on one machine reaches a machine that merged an earlier bundle', async () => {
+    await withStores(async ({ a, b }) => {
+      const { bundle1, bundle2 } = await retireOnMachineA(a);
+      await Effect.runPromise(importPeerMergeBundle({ bundle: bundle1, dbPath: b, localMachineId: machineB.id }));
+      expect(await sessionIds(b)).toEqual(['machine-a:keep', 'machine-a:retire-me']);
+
+      const { preview, result } = await previewAndImport(b, machineB.id, bundle2);
+
+      expect(bundleStatuses(bundle1)).toEqual([
+        ['keep', 'active'],
+        ['retire-me', 'active'],
+      ]);
+      expect(bundleStatuses(bundle2)).toEqual([
+        ['keep', 'active'],
+        ['retire-me', 'deleted'],
+      ]);
+      expect(preview).toMatchObject({ deleted: 1, inserted: 0, unchanged: 1, updated: 0 });
+      expect(result).toMatchObject({ deleted: 1, inserted: 0, unchanged: 1, updated: 0 });
+      expect(await sessionIds(b)).toEqual(['machine-a:keep']);
+      expect(await sessionIds(b, ['deleted'])).toEqual(['machine-a:retire-me']);
+    });
+  });
+
+  test('a machine that never held a retired row does not store its tombstone', async () => {
+    await withStores(async ({ a, c }) => {
+      const { bundle2 } = await retireOnMachineA(a);
+
+      const { preview, result } = await previewAndImport(c, machineC.id, bundle2);
+
+      expect(preview).toMatchObject({ deleted: 0, inserted: 1, unchanged: 1, updated: 0 });
+      expect(result).toMatchObject({ deleted: 0, inserted: 1, unchanged: 1, updated: 0 });
+      expect(await countRows(c, 'retire-me')).toBe(0);
+      expect(await sessionIds(c)).toEqual(['machine-a:keep']);
+    });
+  });
+
+  test('both bundle exports carry every local row of the machine with its stored status', async () => {
+    await withStores(async ({ a }) => {
+      await retireOnMachineA(a);
+      await Effect.runPromise(updateUsageMachineLabel({ dbPath: a, machine: machineA }));
+
+      const exported = await Effect.runPromise(exportLocalMergeBundle({ dbPath: a, machine: machineA }));
+      const queried = await Effect.runPromise(queryLocalMergeBundle({ dbPath: a }));
+
+      expect(exported.rows).toHaveLength(2);
+      expect(bundleStatuses(exported)).toEqual([
+        ['keep', 'active'],
+        ['retire-me', 'deleted'],
+      ]);
+      expect(queried.rows).toEqual(exported.rows);
+    });
+  });
+
+  test('a machine exports only its own local rows, never the portable rows it holds', async () => {
+    await withStores(async ({ a, b }) => {
+      const { bundle2 } = await retireOnMachineA(a);
+      await Effect.runPromise(importPeerMergeBundle({ bundle: bundle2, dbPath: b, localMachineId: machineB.id }));
+      await Effect.runPromise(
+        importLocalRows({ dbPath: b, machine: machineB, rows: [makeRow({ sourceSessionId: 'b-own' })] }),
+      );
+
+      const exported = await Effect.runPromise(exportLocalMergeBundle({ dbPath: b, machine: machineB }));
+
+      expect(exported.rows.map((row) => [row.source.machineId, row.source.sourceSessionId, row.status])).toEqual([
+        [machineB.id, 'b-own', 'active'],
+      ]);
+    });
+  });
+
+  test('known limit: importing the older bundle after the retirement reactivates the row', async () => {
+    await withStores(async ({ a, b }) => {
+      const { bundle1, bundle2 } = await retireOnMachineA(a);
+      await Effect.runPromise(importPeerMergeBundle({ bundle: bundle1, dbPath: b, localMachineId: machineB.id }));
+      await Effect.runPromise(importPeerMergeBundle({ bundle: bundle2, dbPath: b, localMachineId: machineB.id }));
+
+      const { preview, result } = await previewAndImport(b, machineB.id, bundle1);
+
+      expect(preview).toMatchObject({ deleted: 0, unchanged: 1, updated: 1 });
+      expect(result).toMatchObject({ deleted: 0, unchanged: 1, updated: 1 });
+      expect(await sessionIds(b)).toEqual(['machine-a:keep', 'machine-a:retire-me']);
     });
   });
 });

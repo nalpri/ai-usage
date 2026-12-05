@@ -73,7 +73,20 @@ export interface QueryUsageStoreGenerationInput {
   dbPath: string;
 }
 
-const readReportRows = (db: SqliteDatabase, input: QueryReportRowsInput): QueryRowsResult => {
+/** One validated stored row with what the public report read does not expose: its status, as hashed into the stored JSON. */
+interface StoredReportRow {
+  readonly row: CollectedUsageRow;
+  readonly sourceAuthority: StoredSourceAuthority;
+  readonly status: StoredUsageRowStatus;
+}
+
+/** Merge bundles carry every local row with its stored status (ADR 0089, amended): retirements travel. */
+const MERGE_BUNDLE_STATUSES: StoredUsageRowStatus[] = ['active', 'superseded', 'deleted'];
+
+const readStoredReportRows = (
+  db: SqliteDatabase,
+  input: QueryReportRowsInput,
+): { readonly entries: StoredReportRow[]; readonly skipped: number } => {
   const statuses = input.statuses?.length ? input.statuses : (['active'] satisfies StoredUsageRowStatus[]);
   const params: unknown[] = [...statuses];
   let sql = `SELECT row_key, row_json, source_authority FROM usage_rows WHERE status IN (${statuses.map(() => '?').join(', ')})`;
@@ -129,8 +142,7 @@ const readReportRows = (db: SqliteDatabase, input: QueryReportRowsInput): QueryR
     }
     rtkByRowKey.set(enrichment.row_key, payload);
   }
-  const rows: CollectedUsageRow[] = [];
-  const sourceAuthorities: StoredSourceAuthority[] = [];
+  const entries: StoredReportRow[] = [];
   for (const record of records) {
     const decoded = decodeStoredJson('usage_rows.row_json', record.row_json, anyJsonValue);
     if (!decoded.ok) {
@@ -141,14 +153,34 @@ const readReportRows = (db: SqliteDatabase, input: QueryReportRowsInput): QueryR
     if (isSerializedMergeRow(parsed)) {
       const base = stripRtkSavings(deserializeMergeRow(parsed));
       const contribution = rtkByRowKey.get(record.row_key);
-      rows.push(contribution ? { ...base, ...contribution } : base);
-      sourceAuthorities.push(record.source_authority);
+      entries.push({
+        row: contribution ? { ...base, ...contribution } : base,
+        sourceAuthority: record.source_authority,
+        status: parsed.status,
+      });
     } else {
       skipped += 1;
     }
   }
-  return { rows, skipped, sourceAuthorities };
+  return { entries, skipped };
 };
+
+const readReportRows = (db: SqliteDatabase, input: QueryReportRowsInput): QueryRowsResult => {
+  const { entries, skipped } = readStoredReportRows(db, input);
+  return {
+    rows: entries.map(({ row }) => row),
+    skipped,
+    sourceAuthorities: entries.map(({ sourceAuthority }) => sourceAuthority),
+  };
+};
+
+const readLocalMergeBundleRows = (db: SqliteDatabase, dbPath: string, machineId: string) =>
+  readStoredReportRows(db, {
+    dbPath,
+    originMachineIds: [machineId],
+    sourceAuthorities: ['local-observed'],
+    statuses: MERGE_BUNDLE_STATUSES,
+  }).entries;
 
 export const queryReportRows = (input: QueryReportRowsInput): Effect.Effect<QueryRowsResult, UsageStoreError> =>
   withUsageStoreReader(input.dbPath, (db) =>
@@ -163,7 +195,8 @@ const assertLocalMergeBundleRowBudget = (db: SqliteDatabase, dbPath: string, mac
     .query(`
       SELECT row_key
       FROM usage_rows
-      WHERE origin_machine_id = ? AND source_authority = 'local-observed' AND status = 'active'
+      WHERE origin_machine_id = ? AND source_authority = 'local-observed'
+        AND status IN ('active', 'superseded', 'deleted')
       LIMIT ?
     `)
     .all(machineId, MAX_PORTABLE_USAGE_ROWS + 1);
@@ -174,7 +207,8 @@ const assertLocalMergeBundleRowBudget = (db: SqliteDatabase, dbPath: string, mac
     .query(`
       SELECT COUNT(*) AS row_count
       FROM usage_rows
-      WHERE origin_machine_id = ? AND source_authority = 'local-observed' AND status = 'active'
+      WHERE origin_machine_id = ? AND source_authority = 'local-observed'
+        AND status IN ('active', 'superseded', 'deleted')
     `)
     .get(machineId) as { row_count: number } | null;
   const rowCount = record?.row_count;
@@ -211,20 +245,16 @@ export const queryLocalMergeBundle = (
           try: () => assertLocalMergeBundleRowBudget(db, input.dbPath, machine.id),
           catch: (cause) => usageStoreReadError('queryLocalMergeBundle', input.dbPath, cause),
         });
-        const result = yield* Effect.try({
-          try: () =>
-            readReportRows(db, {
-              dbPath: input.dbPath,
-              originMachineIds: [machine.id],
-              sourceAuthorities: ['local-observed'],
-            }),
+        const entries = yield* Effect.try({
+          try: () => readLocalMergeBundleRows(db, input.dbPath, machine.id),
           catch: (cause) => usageStoreReadError('queryLocalMergeBundle', input.dbPath, cause),
         });
         const bundle = yield* Effect.try({
           try: () =>
             createUsageMergeBundle({
               machine,
-              rows: result.rows,
+              rows: entries.map(({ row }) => row),
+              statuses: entries.map(({ status }) => status),
               ...(input.generatedAt === undefined ? {} : { generatedAt: input.generatedAt }),
             }),
           catch: (cause) => usageStoreReadError('queryLocalMergeBundle', input.dbPath, cause),
@@ -334,15 +364,17 @@ export const queryStoredReportCapture = (
 export const exportLocalMergeBundle = (
   input: ExportLocalMergeBundleInput,
 ): Effect.Effect<UsageMergeBundle, UsageStoreError> =>
-  queryReportRows({
-    dbPath: input.dbPath,
-    originMachineIds: [input.machine.id],
-    sourceAuthorities: ['local-observed'],
-  }).pipe(
-    Effect.map((result) =>
+  withUsageStoreReader(input.dbPath, (db) =>
+    Effect.try({
+      try: () => readLocalMergeBundleRows(db, input.dbPath, input.machine.id),
+      catch: (cause) => usageStoreReadError('exportLocalMergeBundle', input.dbPath, cause),
+    }),
+  ).pipe(
+    Effect.map((entries) =>
       createUsageMergeBundle({
         machine: input.machine,
-        rows: result.rows,
+        rows: entries.map(({ row }) => row),
+        statuses: entries.map(({ status }) => status),
         ...(input.generatedAt === undefined ? {} : { generatedAt: input.generatedAt }),
       }),
     ),

@@ -168,6 +168,27 @@ describe('usage merge bundles', () => {
     expect(parsed.rows[0]?.sourceFingerprint).toBe(legacy.sourceFingerprint);
   });
 
+  test('carries each row status from a parallel list and keeps row keys and identities', () => {
+    const sourced = (sourceSessionId: string) => ({ ...row, source: { harnessKey: 'codex', sourceSessionId } });
+    const rows = [sourced('active-1'), sourced('retired-1'), sourced('superseded-1')];
+    const bundle = createUsageMergeBundle({ machine, rows, statuses: ['active', 'deleted', 'superseded'] });
+    const parsed = parseUsageMergeBundle(serializeUsageMergeBundle(bundle));
+
+    expect(parsed.version).toBe(3);
+    expect(parsed.rows.map((item) => [item.source.sourceSessionId, item.status])).toEqual([
+      ['active-1', 'active'],
+      ['retired-1', 'deleted'],
+      ['superseded-1', 'superseded'],
+    ]);
+    expect(parsed.rows.map((item) => item.rowKey)).toEqual(
+      createUsageMergeBundle({ machine, rows }).rows.map((item) => item.rowKey),
+    );
+    expect(parsed.rows[1]).toEqual(toSerializedMergeRow(sourced('retired-1'), machine, 'deleted'));
+    expect(() => createUsageMergeBundle({ machine, rows, statuses: ['active'] })).toThrow(
+      'rows and statuses must have the same length',
+    );
+  });
+
   test('parses valid bundles and rejects invalid row provenance', () => {
     const bundle = createUsageMergeBundle({ machine, rows: [{ ...row }] });
     expect(parseUsageMergeBundle(JSON.stringify(bundle)).machine.id).toBe('machine-a');

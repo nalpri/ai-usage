@@ -119,7 +119,7 @@ was deleted.
 | [0086](0086-retire-cursor-commit-attribution.md) | Retire Cursor commit attribution while preserving stored data and old artifacts | 2026-11-02 | Accepted; extends 0075 |
 | [0087](0087-svelte-async-rendering.md) | Defer Svelte async rendering over TanStack Query pending a clean global browser gate | 2026-11-04 | Deferred; preserves 0076 |
 | [0088](0088-incremental-jira-synchronization.md) | Incremental Jira synchronization with durable pending reads | 2026-10-28 | Accepted; amends 0054, 0079; extends 0009, 0075 |
-| [0089](0089-collector-declared-row-retirement.md) | Usage rows are retired only by explicit collector declaration, never by absence | 2026-11-10 | Accepted; extends 0009, 0016, 0075; amended 2026-12-05 |
+| [0089](0089-collector-declared-row-retirement.md) | Usage rows are retired only by explicit collector declaration, never by absence | 2026-11-10 | Accepted; extends 0009, 0016, 0075; amended 2026-12-05 (degraded observations; retirements travel in merge bundles) |
 | [0090](0090-cross-harness-usage-ownership.md) | One harness owns a session's usage; OpenCode retires `claude-agent` sessions the Claude collector counts | 2026-11-10 | Accepted; extends 0075 |
 | [0091](0091-imported-transcripts-are-not-harness-usage.md) | Transcripts a harness imported from another harness are not its usage; collectors retire them explicitly | 2026-11-10 | Accepted; extends 0009, 0075 |
 | [0092](0092-known-facts-rank-a-task-unread-sources-mark-a-milestone.md) | Known facts rank a Work task; an unread source marks a milestone and does not rank | 2026-11-11 | Accepted; amends 0063, 0082; extends 0016, 0078 |

@@ -274,12 +274,15 @@ const loadExistingRows = (db: SqliteDatabase, rows: SerializedMergeRow[]): Map<s
   return new Map(existingRows.map((row) => [row.row_key, row]));
 };
 
-/** An active degraded observation (usage unavailable) never replaces a stored row that is not one (ADR 0089, amended). */
+/**
+ * Incoming rows that write nothing (ADR 0089, amended): an active degraded observation (usage
+ * unavailable) never replaces a stored row that is not one, and a retired or superseded row the store
+ * never held is not stored as a tombstone.
+ */
 const keepsStoredRow = (existing: ExistingRow | undefined, row: SerializedMergeRow): boolean =>
-  existing !== undefined &&
-  row.status === 'active' &&
-  row.usageUnavailable === true &&
-  existing.usage_unavailable !== 1;
+  existing === undefined
+    ? row.status !== 'active'
+    : row.status === 'active' && row.usageUnavailable === true && existing.usage_unavailable !== 1;
 
 export const classifyMergeRows = (
   db: SqliteDatabase,
