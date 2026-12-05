@@ -12,6 +12,12 @@ This package must not import other `@ai-usage/*` packages. Application adapters
 own boundary names, annotation allowlists, and tagged-error policies; this
 package owns emission, sanitize-on-emit, and best-effort sink delivery.
 
+A tagged-error policy may carry `causeRules`, an application-owned table that
+`classifyExit` applies, through `projectFailureCause`, to a failure the
+allowlist does not name. The projection fills only the error slot's `tag`,
+`code` and `operation`, each checked against a closed pattern, and anything
+unlisted becomes `unclassified`.
+
 Every new event carries a bounded `resource` identifying the process instance,
 runtime mode, `ai-usage` version, and `engine`/`web`/`cli` surface. The application
 composition root supplies its environment and process identity to
