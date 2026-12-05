@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, type Mock, spyOn, test } from 'bun:test';
 import type { WebContractClient } from '@ai-usage/web-contract';
 import { ORPCError } from '@orpc/server';
 import { createWebRpcClient } from '../../rpc/client';
@@ -27,6 +27,16 @@ const dependencies = (overrides: Partial<WebRpcRouterDependencies> = {}): WebRpc
   workThreads: services(),
   ...overrides,
 });
+
+/** Server failures are logged; a test that provokes one asserts the log instead of printing it. */
+const withLoggedErrors = async (run: (logged: Mock<typeof console.error>) => Promise<void>): Promise<void> => {
+  const logged = spyOn(console, 'error').mockImplementation(() => undefined);
+  try {
+    await run(logged);
+  } finally {
+    logged.mockRestore();
+  }
+};
 
 const documentRequest = (): Request => new Request('http://127.0.0.1:3000/', { headers: { host: '127.0.0.1:3000' } });
 
@@ -119,13 +129,17 @@ describe('in-process Web RPC client', () => {
       report: services({ getReportPerfEnabled: () => Promise.resolve('not a boolean') }),
     });
 
-    const inProcess = await failureOf(async () =>
-      (await inProcessClient(routerDependencies)).runtime.reportPerfEnabled({}),
-    );
-    const overHttp = await failureOf(() => httpClient(routerDependencies).runtime.reportPerfEnabled({}));
+    await withLoggedErrors(async (logged) => {
+      const inProcess = await failureOf(async () =>
+        (await inProcessClient(routerDependencies)).runtime.reportPerfEnabled({}),
+      );
+      const overHttp = await failureOf(() => httpClient(routerDependencies).runtime.reportPerfEnabled({}));
 
-    expect(shapeOf(inProcess)).toEqual({ code: 'INTERNAL_SERVER_ERROR', defined: false, status: 500 });
-    expect(shapeOf(overHttp)).toEqual(shapeOf(inProcess));
+      expect(shapeOf(inProcess)).toEqual({ code: 'INTERNAL_SERVER_ERROR', defined: false, status: 500 });
+      expect(shapeOf(overHttp)).toEqual(shapeOf(inProcess));
+      // Only the /rpc handler logs the refused output; the in-process client throws it to its caller.
+      expect(logged.mock.calls.map(([message]) => message)).toEqual(['RPC procedure runtime.reportPerfEnabled failed']);
+    });
   });
 
   test('keeps the demo to synthetic procedures, refusing the rest before any service runs', async () => {
@@ -141,15 +155,18 @@ describe('in-process Web RPC client', () => {
     });
     const demo = await inProcessClient(routerDependencies, 'demo');
 
-    const inProcess = await failureOf(() => demo.runtime.reportPerfEnabled({}));
-    const overHttp = await failureOf(() => httpClient(routerDependencies, 'demo').runtime.reportPerfEnabled({}));
-    // A synthetic-only procedure still runs; its service failure is its own typed envelope.
-    const tasks = await demo.workThreads.list({ cursor: null, limit: 50, project: null, search: null, tab: 'open' });
+    await withLoggedErrors(async (logged) => {
+      const inProcess = await failureOf(() => demo.runtime.reportPerfEnabled({}));
+      const overHttp = await failureOf(() => httpClient(routerDependencies, 'demo').runtime.reportPerfEnabled({}));
+      // A synthetic-only procedure still runs; its service failure is its own typed envelope.
+      const tasks = await demo.workThreads.list({ cursor: null, limit: 50, project: null, search: null, tab: 'open' });
 
-    expect(shapeOf(inProcess)).toEqual({ code: 'NOT_FOUND', defined: false, status: 404 });
-    expect(shapeOf(overHttp)).toEqual(shapeOf(inProcess));
-    expect(liveReads).toBe(0);
-    expect(tasks).toMatchObject({ ok: false });
+      expect(shapeOf(inProcess)).toEqual({ code: 'NOT_FOUND', defined: false, status: 404 });
+      expect(shapeOf(overHttp)).toEqual(shapeOf(inProcess));
+      expect(liveReads).toBe(0);
+      expect(tasks).toMatchObject({ ok: false });
+      expect(logged.mock.calls.map(([message]) => message)).toEqual(['Work threads read failed']);
+    });
   });
 
   test('refuses every mutation before any service runs, so a document load stays read-only', async () => {
