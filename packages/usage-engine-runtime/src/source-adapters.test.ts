@@ -3022,7 +3022,7 @@ test.each([
       const result = await Effect.runPromise(registry.get('jira.issues')!.run(progressContext([])));
       expect(
         await Effect.runPromise(queryJiraSyncState({ dbPath: usageStorePath(home), machineId: machine.id })),
-      ).toMatchObject({ pendingKeys });
+      ).toMatchObject({ kind: 'present', state: { pendingKeys } });
       if (pendingKeys.length === 0) {
         expect(result.warnings).toEqual([]);
         expect(

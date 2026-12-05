@@ -63,6 +63,23 @@ export class ServedRevisionSchemaValidationError extends Error {
   }
 }
 
+/**
+ * A served revision whose projection was written by another code version. It is not damaged: the engine
+ * reassembles it on its next publication. Readers still fail it as `corrupt` (see `readFailureReason`);
+ * this class names the cause.
+ */
+export class ServedRevisionProjectionMismatchError extends Error {
+  readonly stored: number;
+  readonly supported: number;
+
+  constructor(stored: number, supported: number) {
+    super(`Served report revision projection schema ${stored} is not the supported projection schema ${supported}`);
+    this.name = 'ServedRevisionProjectionMismatchError';
+    this.stored = stored;
+    this.supported = supported;
+  }
+}
+
 export const servedReportSchemaSql = `
   CREATE TABLE IF NOT EXISTS served_report_revisions (
     revision TEXT PRIMARY KEY,

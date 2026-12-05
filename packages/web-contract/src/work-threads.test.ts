@@ -183,6 +183,7 @@ describe('Work thread wire contract', () => {
       nextCursor: null,
       projects: [],
       rows: [],
+      skippedEvents: 0,
       sources: [{ lastRunAt: at, message: 'Synthetic', source: 'github', state: 'unauthenticated' }],
     };
     expect(parse(workThreadsListOutputSchema, { ok: true, data })).toMatchObject({
@@ -198,6 +199,14 @@ describe('Work thread wire contract', () => {
     expect(
       safeParse(workThreadsListOutputSchema, { ok: true, data: { ...data, generatedAt: new Date(at) } }).success,
     ).toBe(false);
+    // Unreadable history entries are a required, non-negative count on both datasets.
+    const { skippedEvents: _skipped, ...withoutSkipped } = data;
+    for (const invalid of [withoutSkipped, { ...data, skippedEvents: -1 }, { ...data, skippedEvents: 1.5 }]) {
+      expect(safeParse(workThreadsListOutputSchema, { ok: true, data: invalid }).success).toBe(false);
+    }
+    expect(parse(workThreadsListOutputSchema, { ok: true, data: { ...data, skippedEvents: 2 } })).toMatchObject({
+      data: { skippedEvents: 2 },
+    });
     const intakeItem = { firstSeenAt: at, issue: null, key: 'jira:default/SHOP-1' };
     expect(
       safeParse(workThreadsListOutputSchema, {
@@ -232,6 +241,7 @@ describe('Work thread wire contract', () => {
         nextCursor: null,
         projects: [],
         rows: [{ ...row, markers: { ...row.markers, local: [local] } }],
+        skippedEvents: 0,
         sources: [],
       },
     });
@@ -324,6 +334,7 @@ describe('Work thread wire contract — dated facts and labels', () => {
         },
       ],
     },
+    skippedEvents: 0,
     sources: [],
   };
   test('fact events and mark labels cross the wire', () => {
@@ -334,6 +345,12 @@ describe('Work thread wire contract — dated facts and labels', () => {
       ],
       row: { firstActivityAt: at, marks: [{ label: 'PR #12 opened' }, { fact: 'pull-request-approved' }] },
     });
+  });
+  test('the detail carries its unreadable history count and rejects a missing or negative one', () => {
+    expect(parse(workThreadsDetailDataSchema, { ...detail, skippedEvents: 1 })).toMatchObject({ skippedEvents: 1 });
+    const { skippedEvents: _skipped, ...withoutSkipped } = detail;
+    expect(safeParse(workThreadsDetailDataSchema, withoutSkipped).success).toBe(false);
+    expect(safeParse(workThreadsDetailDataSchema, { ...detail, skippedEvents: -1 }).success).toBe(false);
   });
   test('unknown fact kinds, observation-dated facts and empty labels are rejected', () => {
     for (const fact of [

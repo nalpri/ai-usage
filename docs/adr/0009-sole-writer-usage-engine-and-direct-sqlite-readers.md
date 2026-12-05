@@ -9,7 +9,11 @@
   which keeps this decision authoritative for the existing usage SQLite data
   plane and introduces a separate Memory SQLite authority (its shared
   PostgreSQL authority is withdrawn by
-  [ADR 0074](0074-local-only-single-operator-product.md))
+  [ADR 0074](0074-local-only-single-operator-product.md)), and by
+  [ADR 0094](0094-engine-owned-store-backup-and-pre-migration-snapshot.md),
+  which replaces the backup sentence below: the engine's read-only `backup`
+  mode copies a live store, and the engine snapshots the store before every
+  migration
 - **Extended by**: [ADR 0075](0075-local-store-schema-evolution.md) (store
   schema evolution)
 

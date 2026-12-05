@@ -4,6 +4,7 @@ import { projectLatestProviderQuotaObservation } from '@ai-usage/report-core/pro
 import type { ProviderStatus } from '@ai-usage/report-core/provider-status';
 import type { UsageMachine } from '@ai-usage/report-core/snapshot';
 import type {
+  ClearProviderQuotaCursorsInput,
   ImportProviderQuotaBatchInput,
   ProviderQuotaImportItem,
   ProviderQuotaImportResult,
@@ -82,6 +83,8 @@ export interface ResolvedProviderQuotaRefreshInput<SourceError = unknown> {
 }
 
 export interface ProviderQuotaPersistence<Error> {
+  /** Persists the reset of cursors that no longer decoded; nothing else rewrites them for an idle source. */
+  clearCursors: (input: ClearProviderQuotaCursorsInput) => Effect.Effect<void, Error>;
   importBatch: (input: ImportProviderQuotaBatchInput) => Effect.Effect<ProviderQuotaImportResult, Error>;
   queryBackfillStates: (input: QueryProviderQuotaSourceStatesInput) => Effect.Effect<ProviderQuotaSourceState[], Error>;
   queryLatest: (
@@ -184,6 +187,30 @@ const runRefresh = <PersistenceError, SourceError>(
     const { backfillSourceKey, cursorKey, liveSourceKey, providerKey, providerLabel } = input.identity;
     let live: ProviderQuotaRefreshResult['live'] = 'skipped';
     let backfill: ProviderQuotaRefreshResult['backfill'] = 'skipped';
+    // A stored cursor that no longer decodes reads as none; it is cleared as soon as it is read, so a later
+    // checkpoint of the same refresh replaces the reset and the next refresh does not warn again.
+    let cursorReset = false;
+    const clearDiscarded = (sourceKey: string, states: readonly ProviderQuotaSourceState[]) => {
+      const discarded = states.filter((state) => state.cursorDiscarded).map((state) => state.cursorKey);
+      return discarded.length === 0
+        ? Effect.void
+        : persistence
+            .clearCursors({
+              clearedAt: input.now,
+              cursorKeys: discarded,
+              dbPath: input.dbPath,
+              machineId: input.machine.id,
+              providerKey,
+              sourceKey,
+            })
+            .pipe(
+              Effect.andThen(
+                Effect.sync(() => {
+                  cursorReset = true;
+                }),
+              ),
+            );
+    };
     const liveState = yield* persistence.queryLiveState({
       cursorKey,
       dbPath: input.dbPath,
@@ -191,6 +218,7 @@ const runRefresh = <PersistenceError, SourceError>(
       providerKey,
       sourceKey: liveSourceKey,
     });
+    yield* clearDiscarded(liveSourceKey, liveState === null ? [] : [liveState]);
     const lastSuccess = liveState?.lastSuccessAt ? Date.parse(liveState.lastSuccessAt) : Number.NEGATIVE_INFINITY;
     if (input.now.getTime() - lastSuccess >= input.liveCadenceMs) {
       const liveResult = yield* Effect.gen(function* () {
@@ -249,7 +277,10 @@ const runRefresh = <PersistenceError, SourceError>(
                 providerKey,
                 sourceKey: backfillSourceKey,
               })
-              .pipe(Effect.map((states) => Object.fromEntries(states.map((state) => [state.cursorKey, state.cursor])))),
+              .pipe(
+                Effect.tap((states) => clearDiscarded(backfillSourceKey, states)),
+                Effect.map((states) => Object.fromEntries(states.map((state) => [state.cursorKey, state.cursor]))),
+              ),
           from: new Date(input.now.getTime() - BACKFILL_DAYS * DAY_MS),
           machineId: input.machine.id,
           machineLabel: input.machine.label,
@@ -279,6 +310,9 @@ const runRefresh = <PersistenceError, SourceError>(
       );
     }
 
+    if (cursorReset) {
+      warnings.push(`${providerLabel} quota cursor could not be read and was reset.`);
+    }
     const latest = yield* persistence.queryLatest({
       dbPath: input.dbPath,
       machineId: input.machine.id,

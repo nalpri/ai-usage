@@ -393,6 +393,8 @@ interface CombinedMembers {
   readonly keptOf: ReadonlyMap<string, WorkThreadReference>;
   readonly linksByThread: ReadonlyMap<string, readonly WorkThreadLink[]>;
   readonly membersOf: ReadonlyMap<string, readonly WorkThreadReference[]>;
+  /** Members' history entries that no longer decode: counted, never served. */
+  readonly skippedEvents: number;
 }
 
 const chunks = <Value>(values: readonly Value[], size: number): Value[][] =>
@@ -421,15 +423,18 @@ const readCombinedMembers = (
     const memberIds = [...membersOf.values()].flat().map((member) => member.threadId);
     const linksByThread = new Map<string, WorkThreadLink[]>();
     const eventsByThread = new Map<string, WorkThreadEvent[]>();
+    let skippedEvents = 0;
     for (const batch of chunks(memberIds, WORK_THREAD_VIEW_BOUNDS.maxPageSize)) {
       for (const link of yield* queryWorkThreadLinks({ dbPath, threadIds: batch })) {
         linksByThread.set(link.threadId, [...(linksByThread.get(link.threadId) ?? []), link]);
       }
-      for (const event of yield* queryWorkThreadEvents({ dbPath, threadIds: batch })) {
+      const read = yield* queryWorkThreadEvents({ dbPath, threadIds: batch });
+      skippedEvents += read.skipped;
+      for (const event of read.events) {
         eventsByThread.set(event.threadId, [...(eventsByThread.get(event.threadId) ?? []), event]);
       }
     }
-    return { eventsByThread, keptOf, linksByThread, membersOf };
+    return { eventsByThread, keptOf, linksByThread, membersOf, skippedEvents };
   });
 
 /**
@@ -1087,6 +1092,7 @@ export const queryWorkThreadList = (input: {
         nextCursor: page.nextCursor,
         projects: yield* queryWorkThreadProjects(input),
         rows: [],
+        skippedEvents: 0,
         sources,
       };
     }
@@ -1136,7 +1142,7 @@ export const queryWorkThreadList = (input: {
       threadIds: scopes.map(({ thread }) => thread.threadId),
     });
     const eventsByThread = new Map<string, WorkThreadEvent[]>();
-    for (const event of events) {
+    for (const event of events.events) {
       const group = eventsByThread.get(event.threadId) ?? [];
       group.push(event);
       eventsByThread.set(event.threadId, group);
@@ -1160,6 +1166,7 @@ export const queryWorkThreadList = (input: {
       nextCursor: page.nextCursor,
       projects: yield* queryWorkThreadProjects(input),
       rows: reads.map((read) => read.row),
+      skippedEvents: events.skipped + combined.skippedEvents,
       sources: sourcesOf(runStates.runs, reads, machine.id, runStates.skipped),
     };
   });
@@ -1184,7 +1191,8 @@ export const queryWorkThreadDetail = (input: {
       members,
       combined,
     );
-    const events = mergedEvents(yield* queryWorkThreadEvents(input), members, combined);
+    const own = yield* queryWorkThreadEvents(input);
+    const events = mergedEvents(own.events, members, combined);
     const evidence = yield* queryWorkThreadSessionEvidence({
       dbPath: input.dbPath,
       machineId: thread.machineId,
@@ -1219,6 +1227,7 @@ export const queryWorkThreadDetail = (input: {
       factEvents: read.factEvents,
       generatedAt,
       row: read.row,
+      skippedEvents: own.skipped + combined.skippedEvents,
       sources: sourcesOf(runStates.runs, [read], thread.machineId, runStates.skipped).map((source) =>
         omittedDetachedSources.has(source.source)
           ? {

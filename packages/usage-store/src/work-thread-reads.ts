@@ -13,10 +13,10 @@ import {
 import { WORK_THREAD_VIEW_BOUNDS, type WorkThreadListQuery } from '@ai-usage/report-core/work-thread-view';
 import type { Effect } from 'effect';
 import type { UsageStoreError } from './errors';
+import { decodeStoredJson } from './stored-json';
 import { combineBlockers, keptThreadFor, keptThreadIdOf, openTasksByTicket } from './work-thread-combination';
 import {
   invalidInput,
-  json,
   linkFromRecord,
   notCombinedMemberSql,
   read,
@@ -138,14 +138,21 @@ export const branchSessionVetoSql = (thread: string, key: string): string => `NO
 
 export const BRANCH_SESSION_KEY_SQL = "'session:' || sb.machine_id || '/' || sb.harness || '/' || sb.session_id";
 
+/**
+ * One field of a stored event. `json_extract` raises on malformed JSON, so an event that no longer decodes
+ * reads as no field here (no activity time) and is counted by `queryWorkThreadEvents` instead of failing the page.
+ */
+const eventField = (path: string): string =>
+  `CASE WHEN json_valid(e.event_json) THEN json_extract(e.event_json, '${path}') END`;
+
 // A kept task's activity spans its combined members' events and links (ADR 0080).
 const threadActivitySql = `COALESCE((SELECT MAX(at) FROM (
   SELECT e.at AS at FROM work_thread_events e WHERE e.thread_id IN ${taskThreadsSql('t')} AND (
-    json_extract(e.event_json, '$.kind') IN ('follow-state', 'note', 'renamed', 'wait-satisfied', 'combined', 'separated')
-    OR (json_extract(e.event_json, '$.kind') = 'created' AND t.origin IN ('user', 'session'))
-    OR (json_extract(e.event_json, '$.kind') IN ('link-added', 'link-detached') AND EXISTS (
+    ${eventField('$.kind')} IN ('follow-state', 'note', 'renamed', 'wait-satisfied', 'combined', 'separated')
+    OR (${eventField('$.kind')} = 'created' AND t.origin IN ('user', 'session'))
+    OR (${eventField('$.kind')} IN ('link-added', 'link-detached') AND EXISTS (
       SELECT 1 FROM work_thread_links l WHERE l.thread_id = e.thread_id AND l.provenance = 'user'
-        AND l.link_key = json_extract(e.event_json, '$.linkKey')
+        AND l.link_key = ${eventField('$.linkKey')}
     ))
   )
   UNION ALL
@@ -385,20 +392,31 @@ export const queryActiveWorkThreadLinks = (
 
 export const queryWorkThreadEvents = (
   input: QueryWorkThreadByIdInput | QueryWorkThreadLinksInput,
-): Effect.Effect<readonly WorkThreadEvent[], UsageStoreError> =>
+): Effect.Effect<{ readonly events: readonly WorkThreadEvent[]; readonly skipped: number }, UsageStoreError> =>
   read(input.dbPath, 'queryWorkThreadEvents', (db) => {
     const ids = [...new Set('threadIds' in input ? input.threadIds : [input.threadId])];
     if (ids.length > WORK_THREAD_VIEW_BOUNDS.maxPageSize || !ids.every(isWorkThreadId)) {
       return invalidInput('Invalid work thread event scope');
     }
-    return db
+    const rows = db
       .query(`SELECT event_json FROM (
           SELECT thread_id, event_json, at, rowid AS sequence,
             ROW_NUMBER() OVER (PARTITION BY thread_id ORDER BY at DESC, rowid DESC) AS rank
           FROM work_thread_events WHERE thread_id IN (SELECT value FROM json_each(?))
         ) WHERE rank <= ? ORDER BY thread_id, at, sequence`)
-      .all(JSON.stringify(ids), WORK_THREAD_BOUNDS.maxEventsPerThread)
-      .map((value) => validated(parseWorkThreadEvent(json(record(value).event_json)), 'event'));
+      .all(JSON.stringify(ids), WORK_THREAD_BOUNDS.maxEventsPerThread);
+    // History entries are skippable: one that no longer decodes is counted and not served (ADR 0075 rule 3).
+    const events: WorkThreadEvent[] = [];
+    let skipped = 0;
+    for (const value of rows) {
+      const decoded = decodeStoredJson('work_thread_events.event_json', record(value).event_json, parseWorkThreadEvent);
+      if (decoded.ok) {
+        events.push(decoded.value);
+      } else {
+        skipped += 1;
+      }
+    }
+    return { events, skipped };
   });
 
 export const countWorkThreads = (input: {

@@ -25,9 +25,13 @@ export const prepareJiraSync = (input: {
 }) =>
   // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
   Effect.gen(function* () {
-    const previous = yield* queryJiraSyncState(input).pipe(
-      Effect.catch((error) => (error.reason === 'store-missing' ? Effect.succeed(null) : Effect.fail(error))),
+    const stored = yield* queryJiraSyncState(input).pipe(
+      Effect.catch((error) =>
+        error.reason === 'store-missing' ? Effect.succeed({ kind: 'absent' as const }) : Effect.fail(error),
+      ),
     );
+    // An unreadable checkpoint is replaced by a full check below, never left to fail every run.
+    const previous = stored.kind === 'present' ? stored.state : null;
     const allCandidates = [
       ...new Set([
         ...(previous?.pendingKeys.filter((key) => !input.completeCandidates || input.candidates.includes(key)) ?? []),
@@ -56,15 +60,19 @@ export const prepareJiraSync = (input: {
     );
     const unattempted = previous?.pendingKeys.filter((key) => !failedKeys.has(key)) ?? [];
 
-    const warnings: SourceWarning[] =
-      allCandidates.length > candidates.length
-        ? [
-            {
-              code: 'jira-scope-truncated',
-              message: 'Jira synchronization scope exceeds 500 tickets; additional tickets may be omitted.',
-            },
-          ]
-        : [];
+    const warnings: SourceWarning[] = [];
+    if (stored.kind === 'unreadable') {
+      warnings.push({
+        code: 'jira-checkpoint-reset',
+        message: 'The stored Jira synchronization checkpoint could not be read; a full check runs and replaces it.',
+      });
+    }
+    if (allCandidates.length > candidates.length) {
+      warnings.push({
+        code: 'jira-scope-truncated',
+        message: 'Jira synchronization scope exceeds 500 tickets; additional tickets may be omitted.',
+      });
+    }
     let state = previous;
     if (
       previous &&

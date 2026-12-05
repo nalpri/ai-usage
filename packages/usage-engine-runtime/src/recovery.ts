@@ -13,6 +13,11 @@ import {
   sameFileIdentity as sameIdentity,
 } from '@ai-usage/usage-engine-control/node';
 
+// Store maintenance for the engine application: the manual store backup (ADR 0094). Only apps/usage-engine
+// composes this package, so web and CLI gain no backup path.
+export type { UsageStoreBackupManifest, UsageStoreBackupResult } from '@ai-usage/usage-store/writer';
+export { backupUsageStore } from '@ai-usage/usage-store/writer';
+
 const LEGACY_ARTIFACT_PREFIXES = ['ai-usage-report-revisions-', 'ai-usage-session-query-lease-'] as const;
 const LEGACY_MKDTEMP_SUFFIX_PATTERN = /^[A-Za-z0-9]{6}$/;
 const OWNER_FILE_NAME = '.owner.json';

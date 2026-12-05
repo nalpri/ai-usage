@@ -13,6 +13,7 @@ import {
   stripRtkSavings,
   upsertRtkContribution,
 } from './rtk-savings';
+import { anyJsonValue, decodeStoredJson } from './stored-json';
 import type { StoredRowRecord, StoredSourceAuthority } from './stored-usage-row';
 
 export interface EnrichableUsageRow {
@@ -124,12 +125,8 @@ export const queryEnrichableUsageRowChanges = (
             )
             .all(...params, ...batch) as Array<{ content_hash: string; row_json: string; row_key: string }>;
           for (const record of records) {
-            let parsed: unknown;
-            try {
-              parsed = JSON.parse(record.row_json) as unknown;
-            } catch {
-              parsed = undefined;
-            }
+            const decoded = decodeStoredJson('usage_rows.row_json', record.row_json, anyJsonValue);
+            const parsed = decoded.ok ? decoded.value : undefined;
             read.set(
               record.row_key,
               isSerializedMergeRow(parsed)
@@ -192,13 +189,12 @@ export const queryEnrichableUsageRows = (
         const rows: EnrichableUsageRow[] = [];
         let skipped = 0;
         for (const record of records) {
-          let parsed: unknown;
-          try {
-            parsed = JSON.parse(record.row_json) as unknown;
-          } catch {
+          const decoded = decodeStoredJson('usage_rows.row_json', record.row_json, anyJsonValue);
+          if (!decoded.ok) {
             skipped += 1;
             continue;
           }
+          const parsed = decoded.value;
           if (!isSerializedMergeRow(parsed)) {
             skipped += 1;
             continue;

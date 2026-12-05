@@ -17,7 +17,13 @@ import {
   type ServedRevisionQueryTrace,
   type UsageStoreError,
 } from './reader';
-import { importProviderQuotaBatch, recordProviderQuotaSourceAttempt, updateUsageMachineLabel } from './writer';
+import {
+  clearProviderQuotaCursors,
+  importProviderQuotaBatch,
+  queryProviderQuotaSourceState,
+  recordProviderQuotaSourceAttempt,
+  updateUsageMachineLabel,
+} from './writer';
 
 const temporaryRoots: string[] = [];
 const OBSERVATION_TABLE_SCAN_PATTERN = /^SCAN (?:candidate|observations|provider_quota_observations)\b/u;
@@ -284,6 +290,63 @@ describe('bounded provider quota readers', () => {
           dbPath,
           ...source,
           cursorKeys: Array.from({ length: 1001 }, (_, index) => String(index)),
+        }),
+      ),
+    );
+    expect(oversized._tag).toBe('Failure');
+  });
+});
+
+describe('a stored quota cursor that no longer decodes', () => {
+  test('reads as a discarded cursor, not a failed read, until it is cleared', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'usage-store-quota-cursor-'));
+    temporaryRoots.push(root);
+    const dbPath = path.join(root, 'usage-store.sqlite');
+    const source = { machineId: 'machine-a', providerKey: 'codex', sourceKey: 'rollout' } as const;
+    await Effect.runPromise(
+      importProviderQuotaBatch({
+        checkpointUpdates: ['bad', 'good', 'none'].map((cursorKey) => ({
+          cursor: cursorKey === 'none' ? null : { offset: 7 },
+          cursorKey,
+          ...source,
+        })),
+        dbPath,
+        items: [],
+      }),
+    );
+    const raw = new Database(dbPath);
+    raw.query("UPDATE provider_quota_source_state SET cursor_json = '{' WHERE cursor_key = 'bad'").run();
+    raw.close();
+
+    const states = await Effect.runPromise(
+      queryProviderQuotaSourceStates({ dbPath, ...source, cursorKeys: ['bad', 'good', 'none'] }),
+    );
+    expect(states.map(({ cursor, cursorDiscarded, cursorKey }) => ({ cursor, cursorDiscarded, cursorKey }))).toEqual([
+      { cursor: null, cursorDiscarded: true, cursorKey: 'bad' },
+      { cursor: { offset: 7 }, cursorDiscarded: false, cursorKey: 'good' },
+      // A JSON null cursor is a recorded value, not a damaged one.
+      { cursor: null, cursorDiscarded: false, cursorKey: 'none' },
+    ]);
+    expect(
+      await Effect.runPromise(queryProviderQuotaSourceState({ dbPath, ...source, cursorKey: 'bad' })),
+    ).toMatchObject({ cursor: null, cursorDiscarded: true });
+
+    const clearedAt = new Date('2026-07-15T12:00:00.000Z');
+    await Effect.runPromise(clearProviderQuotaCursors({ clearedAt, cursorKeys: ['bad'], dbPath, ...source }));
+    const after = await Effect.runPromise(
+      queryProviderQuotaSourceStates({ dbPath, ...source, cursorKeys: ['bad', 'good'] }),
+    );
+    expect(after).toMatchObject([
+      { cursor: null, cursorDiscarded: false, cursorKey: 'bad', updatedAt: clearedAt.toISOString() },
+      { cursor: { offset: 7 }, cursorDiscarded: false, cursorKey: 'good' },
+    ]);
+    expect(after[1]?.updatedAt).not.toBe(clearedAt.toISOString());
+    const oversized = await Effect.runPromise(
+      Effect.result(
+        clearProviderQuotaCursors({
+          cursorKeys: Array.from({ length: 1001 }, (_, index) => String(index)),
+          dbPath,
+          ...source,
         }),
       ),
     );

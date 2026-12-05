@@ -27,6 +27,7 @@ import {
   type ReviewReservationHolder,
   readReviewReservationHolders,
 } from './review-reservations';
+import { anyJsonValue, decodeNullableStoredJson, storedJsonOrFail } from './stored-json';
 
 /**
  * Durable storage for review attempts (ADR 0053, 0055): the executions the product launched
@@ -292,19 +293,16 @@ const missingReviewAttemptColumns = (db: { query: (sql: string) => { all: () => 
   return SELECTED_COLUMN_NAMES.filter((name) => !present.has(name));
 };
 
-const parseJsonOrNull = (text: string | null): unknown => {
-  if (text === null) {
-    return null;
-  }
-  try {
-    return JSON.parse(text) as unknown;
-  } catch {
-    return null;
-  }
-};
+/**
+ * A stored JSON column of a review attempt: SQL `NULL` reads as absent, text that no longer decodes fails the
+ * read as `corrupt` and is never skipped. Lost-worker recovery finds live attempts only through these reads, so a
+ * skipped row could never be marked lost and would hold its target and pool slot for good.
+ */
+const attemptColumn = (column: string, text: string | null): unknown =>
+  storedJsonOrFail(decodeNullableStoredJson(`review_attempts.${column}`, text, anyJsonValue), 'decodeReviewAttempt');
 
 const declarationFromJson = (text: string | null, machineId: string): ExecutorDeclaration | null => {
-  const value = parseJsonOrNull(text);
+  const value = attemptColumn('declaration_json', text);
   if (value === null || value === undefined) {
     return null;
   }
@@ -313,7 +311,7 @@ const declarationFromJson = (text: string | null, machineId: string): ExecutorDe
 };
 
 const attemptFromRecord = (record: ReviewAttemptRecord): ReviewAttempt | null => {
-  const validations = parseJsonOrNull(record.validations_json);
+  const validations = attemptColumn('validations_json', record.validations_json);
   return parseReviewAttempt({
     acceptance: record.acceptance,
     action: record.action,
@@ -325,7 +323,7 @@ const attemptFromRecord = (record: ReviewAttemptRecord): ReviewAttempt | null =>
     executorHarness: record.executor_harness,
     exitCode: record.exit_code,
     failureReason: record.failure_reason,
-    guarantee: parseJsonOrNull(record.guarantee_json),
+    guarantee: attemptColumn('guarantee_json', record.guarantee_json),
     idempotencyKey: record.idempotency_key,
     launchSessionId: record.launch_session_id,
     machineId: record.machine_id,
@@ -338,7 +336,7 @@ const attemptFromRecord = (record: ReviewAttemptRecord): ReviewAttempt | null =>
     requestedAt: record.requested_at,
     resultExcerpt: record.result_excerpt,
     resultKind: record.result_kind,
-    scope: parseJsonOrNull(record.scope_json),
+    scope: attemptColumn('scope_json', record.scope_json),
     startedAt: record.started_at,
     stopRequestedAt: record.stop_requested_at,
     stopConfirmedAt: record.stop_confirmed_at,

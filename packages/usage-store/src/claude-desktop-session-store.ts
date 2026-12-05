@@ -16,6 +16,7 @@ import {
 import { Effect } from 'effect';
 import { withUsageStoreReader, withUsageStoreWriter } from './connections';
 import { UsageStoreError, usageStoreError, usageStoreReadError } from './errors';
+import { anyJsonValue, decodeStoredJson } from './stored-json';
 import { validWorkSessionReadScope, type WorkSessionReadScope, workSessionScopeSql } from './work-session-scope';
 
 /**
@@ -265,31 +266,36 @@ const validCompleteness = (value: unknown): value is ClaudeDesktopCollectionComp
     return typeof count === 'number' && Number.isSafeInteger(count) && count >= 0;
   });
 
-/** A JSON column that does not parse is a refused row, never an empty list. */
-const JSON_PARSE_FAILED: unique symbol = Symbol('json-parse-failed');
-
-const parseJsonColumn = (value: string): unknown => {
-  try {
-    return JSON.parse(value);
-  } catch {
-    return JSON_PARSE_FAILED;
-  }
-};
+const jsonColumn = (column: string, text: string) =>
+  decodeStoredJson(`claude_desktop_sessions.${column}`, text, anyJsonValue);
 
 const observationFromRecord = (record: ClaudeDesktopSessionRecord): ClaudeDesktopSessionObservation | null => {
-  const jsonColumns = {
-    declaredPullRequests: parseJsonColumn(record.declared_pull_requests_json),
-    openSuggestions: parseJsonColumn(record.open_suggestions_json),
-    priorCliSessionIds: parseJsonColumn(record.prior_cli_session_ids_json),
-    resolvedSuggestions: parseJsonColumn(record.resolved_suggestions_json),
-    sideSessionNotes: parseJsonColumn(record.side_session_notes_json),
-    writtenBranches: parseJsonColumn(record.written_branches_json),
-  };
-  if (Object.values(jsonColumns).some((column) => column === JSON_PARSE_FAILED)) {
+  const declaredPullRequests = jsonColumn('declared_pull_requests_json', record.declared_pull_requests_json);
+  const openSuggestions = jsonColumn('open_suggestions_json', record.open_suggestions_json);
+  const priorCliSessionIds = jsonColumn('prior_cli_session_ids_json', record.prior_cli_session_ids_json);
+  const resolvedSuggestions = jsonColumn('resolved_suggestions_json', record.resolved_suggestions_json);
+  const sideSessionNotes = jsonColumn('side_session_notes_json', record.side_session_notes_json);
+  const writtenBranches = jsonColumn('written_branches_json', record.written_branches_json);
+  // A JSON column that does not decode is a refused row, never an empty list.
+  if (
+    !(
+      declaredPullRequests.ok &&
+      openSuggestions.ok &&
+      priorCliSessionIds.ok &&
+      resolvedSuggestions.ok &&
+      sideSessionNotes.ok &&
+      writtenBranches.ok
+    )
+  ) {
     return null;
   }
   return parseClaudeDesktopSessionObservation({
-    ...jsonColumns,
+    declaredPullRequests: declaredPullRequests.value,
+    openSuggestions: openSuggestions.value,
+    priorCliSessionIds: priorCliSessionIds.value,
+    resolvedSuggestions: resolvedSuggestions.value,
+    sideSessionNotes: sideSessionNotes.value,
+    writtenBranches: writtenBranches.value,
     accountDirectory: record.account_directory,
     archived: booleanFromColumn(record.archived),
     branch: record.branch,

@@ -1351,6 +1351,8 @@ export const createSyntheticWorkThreadStore = (
             factEvents: pullRequestFactEvents(toRow(record).markers.pullRequests),
             generatedAt: now(),
             row: toRow(record),
+            // The synthetic store holds only events it wrote itself: none is unreadable.
+            skippedEvents: 0,
             sources: sourcesFor([record]),
           }
         : null;
@@ -1403,6 +1405,7 @@ export const createSyntheticWorkThreadStore = (
             .sort()
             .slice(0, WORK_THREAD_VIEW_BOUNDS.maxProjects),
           rows: page.map(toRow),
+          skippedEvents: 0,
           sources: sourcesFor(page),
         }),
       );

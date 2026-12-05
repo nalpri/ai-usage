@@ -22,6 +22,7 @@ import type { ProviderStatus } from '@ai-usage/report-core/provider-status';
 import { createProviderStatusDataset, parseProviderStatusDataset } from '@ai-usage/report-core/provider-status';
 import type { UsageMachine } from '@ai-usage/report-core/snapshot';
 import {
+  clearProviderQuotaCursors,
   importProviderQuotaBatch,
   queryLatestProviderQuotaObservations,
   queryProviderQuotaObservations,
@@ -116,6 +117,7 @@ const productionBackfillSource = (storage: LocalHistoryStorageService): Provider
 });
 
 const runProviderQuotaRefresh = createProviderQuotaRefresh<UsageStoreError>({
+  clearCursors: clearProviderQuotaCursors,
   importBatch: importProviderQuotaBatch,
   queryBackfillStates: queryProviderQuotaSourceStates,
   queryLatest: queryLatestProviderQuotaObservations,

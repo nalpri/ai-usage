@@ -216,7 +216,7 @@ test.each([true, false])(
           .sort(),
       ).toEqual([PR, SESSION].sort());
     }
-    const events = await Effect.runPromise(queryWorkThreadEvents({ dbPath: f.dbPath, threadId: f.threadId }));
+    const { events } = await Effect.runPromise(queryWorkThreadEvents({ dbPath: f.dbPath, threadId: f.threadId }));
     expect(events.filter((event) => event.kind === 'link-added' && event.linkKey === PR)).toHaveLength(1);
   },
 );

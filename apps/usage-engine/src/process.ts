@@ -1,3 +1,4 @@
+import path from 'node:path';
 import {
   parseUsageEngineForegroundOutcome,
   USAGE_ENGINE_PROTOCOL_VERSION,
@@ -9,6 +10,8 @@ import {
   usageEngineTargetIdFor,
 } from '@ai-usage/usage-engine-control/node';
 import type { UsageEngineRuntimeHost } from '@ai-usage/usage-engine-runtime';
+import type { UsageStoreBackupManifest } from '@ai-usage/usage-engine-runtime/recovery';
+import type { UsageStoreErrorReason } from '@ai-usage/usage-store/reader';
 import type { UsageEngineControlServer } from './control-server';
 import type { UsageEngineProcessMode } from './process-arguments';
 import type { PublishedUsageEngineRendezvous } from './rendezvous-file';
@@ -46,7 +49,14 @@ export interface UsageEngineCheckReport {
   };
 }
 
+/** One store backup: the copy's base name and manifest, or the typed reason only (a message carries paths). */
+export type UsageEngineBackupReport =
+  | { readonly file: string; readonly manifest: UsageStoreBackupManifest; readonly ok: true }
+  | { readonly ok: false; readonly reason: UsageStoreErrorReason };
+
 export interface UsageEngineProcessDependencies {
+  /** Backs up the store into `directory`, already resolved to an absolute path. */
+  readonly backup: (paths: UsageEngineProcessPaths, directory: string) => Promise<UsageEngineBackupReport>;
   readonly check: (paths: UsageEngineProcessPaths) => Promise<UsageEngineCheckReport>;
   readonly createInstanceId: () => string;
   readonly createRuntime: (input: {
@@ -445,6 +455,13 @@ export const createUsageEngineProcess = (dependencies: UsageEngineProcessDepende
     run: async (options) => {
       if (options.mode.mode === 'check') {
         const report = await dependencies.check(options.paths);
+        dependencies.writeOutput(JSON.stringify(report));
+        return report.ok ? 0 : 1;
+      }
+      if (options.mode.mode === 'backup') {
+        // A relative destination is the operator's, as typed in their shell; an absolute one is kept.
+        const directory = path.resolve(options.paths.operatorCwd, options.mode.directory);
+        const report = await dependencies.backup(options.paths, directory);
         dependencies.writeOutput(JSON.stringify(report));
         return report.ok ? 0 : 1;
       }

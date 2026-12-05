@@ -1150,3 +1150,31 @@ describe('review attempt store', () => {
     ).toEqual({ desktop: null, session: null });
   });
 });
+
+describe('a stored review attempt JSON column that no longer parses', () => {
+  // Lost-worker recovery finds live attempts only through this read: a skipped row would hold its target for good.
+  test('fails the attempt read as corrupt, naming the column, instead of reading the column as absent', async () => {
+    const dbPath = await createStore();
+    const attemptId = attemptOf(await run(requestReviewAttempt({ dbPath, attempt: newAttempt() }))).attemptId;
+    await run(transitionReviewAttempt({ dbPath, attemptId, at: LATER, patch: { state: 'running' } }));
+    const raw = new Database(dbPath);
+    raw.query("UPDATE review_attempts SET scope_json = '{' WHERE attempt_id = ?").run(attemptId);
+    raw.close();
+
+    const failure = await Effect.runPromise(Effect.flip(queryReviewAttempts({ dbPath, reserving: true })));
+    expect(failure.reason).toBe('corrupt');
+    expect(failure.message).toContain('review_attempts.scope_json');
+  });
+
+  test('fails the read the same way for a stored declaration', async () => {
+    const dbPath = await createStore();
+    const attemptId = attemptOf(await run(requestReviewAttempt({ dbPath, attempt: newAttempt() }))).attemptId;
+    const raw = new Database(dbPath);
+    raw.query("UPDATE review_attempts SET declaration_json = '[' WHERE attempt_id = ?").run(attemptId);
+    raw.close();
+
+    const failure = await Effect.runPromise(Effect.flip(queryReviewAttempts({ dbPath })));
+    expect(failure).toMatchObject({ reason: 'corrupt' });
+    expect(failure.message).toContain('review_attempts.declaration_json');
+  });
+});

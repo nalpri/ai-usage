@@ -1,3 +1,4 @@
+import { Database } from 'bun:sqlite';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -852,6 +853,33 @@ describe('engine delegation service (ADR 0077)', () => {
     expect((await jobs(fixture.dbPath)).filter((job) => job.state === 'starting' || job.state === 'running')).toEqual(
       [],
     );
+  });
+
+  test('a live job whose stored result no longer parses fails recovery as corrupt instead of completing silently', async () => {
+    const fixture = await createFixture();
+    const claude = fakeAdapter('claude-code');
+    const engine = service(fixture, { adapters: [claude.adapter] });
+    const qualification = qualificationOf(
+      await engine.qualify(
+        { command: 'qualify-delegation', purpose: 'delegation', request: requestFor(fixture, 1) },
+        RUN,
+      ),
+    );
+    const started = await engine.start(startCommand('caller:corrupt', requestFor(fixture), choose(qualification)));
+    const jobId = started.job?.jobId ?? '';
+    const raw = new Database(fixture.dbPath);
+    raw.query("UPDATE delegation_jobs SET result_json = '{' WHERE job_id = ?").run(jobId);
+
+    const restarted = service(fixture, { adapters: [claude.adapter], findProcesses: scanAbsent });
+    await expect(restarted.recoverLost()).rejects.toMatchObject({ reason: 'corrupt' });
+    // Nothing was marked lost or released behind the failure: the row still holds its target.
+    expect(raw.query('SELECT state, released_at FROM delegation_jobs WHERE job_id = ?').get(jobId)).toEqual({
+      released_at: null,
+      state: 'starting',
+    });
+    raw.query('UPDATE delegation_jobs SET result_json = NULL WHERE job_id = ?').run(jobId);
+    raw.close();
+    await engine.shutdown();
   });
 
   test('structured output finishes as a review with an automated check; garbled output is unstructured, never a fake success', async () => {

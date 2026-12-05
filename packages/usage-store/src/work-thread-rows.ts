@@ -16,6 +16,7 @@ import {
 import { Effect } from 'effect';
 import { withUsageStoreReader, withUsageStoreWriter } from './connections';
 import { UsageStoreError, usageStoreError, usageStoreReadError } from './errors';
+import { anyJsonValue, decodeNullableStoredJson, storedJsonOrFail } from './stored-json';
 import { WORK_THREAD_TABLES } from './work-thread-schema';
 
 export interface SqliteDatabase {
@@ -68,8 +69,6 @@ export const validated = <Value>(value: Value | null, label: string): Value => {
 };
 
 export const record = (value: unknown): Record<string, unknown> => validated(isRecord(value) ? value : null, 'record');
-export const json = (value: unknown): unknown =>
-  JSON.parse(validated(typeof value === 'string' ? value : null, 'JSON'));
 
 export const waitLinkKind = (kind: WorkThreadWait['kind']): 'pull-request' | 'jira-issue' =>
   kind === 'pull-request-review' ? 'pull-request' : 'jira-issue';
@@ -97,7 +96,11 @@ export const threadFromRecord = (value: unknown): WorkThread => {
       title: row.title,
       updatedAt: row.updated_at,
       waitingFor: row.waiting_for,
-      waitingOn: row.waiting_on_json === null ? null : json(row.waiting_on_json),
+      // A thread the operator wrote must not vanish silently: a wait that no longer decodes fails the read.
+      waitingOn: storedJsonOrFail(
+        decodeNullableStoredJson('work_threads.waiting_on_json', row.waiting_on_json, anyJsonValue),
+        'work-thread',
+      ),
     }),
     'row',
   );
