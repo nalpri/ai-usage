@@ -57,7 +57,7 @@ describe('Cursor CSV reconciliation', () => {
       ['cursorCsv.input', missingDir],
       ['cursorCsv.input', missingFile],
     ]);
-    expect(empty).toEqual({ missingInputs: [], rejectedMetricRecords: 0, turns: [], warnings: [] });
+    expect(empty).toEqual({ missingInputs: [], rejectedMetricRecords: 0, turns: [], turnsByFile: [], warnings: [] });
   });
 
   test('keeps valid CSV rows and reports malformed metrics without leaking values', () => {

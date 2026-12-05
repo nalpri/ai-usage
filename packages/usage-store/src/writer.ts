@@ -106,14 +106,18 @@ export {
 export type {
   ImportLocalRowsInput,
   ImportResult,
+  ReproducedRowPair,
   RetireLocalRowsInput,
   RetireLocalRowsResult,
+  SupersedeReproducedLocalRowsInput,
+  SupersedeReproducedLocalRowsResult,
   UpdateUsageMachineLabelInput,
   UpdateUsageMachineLabelResult,
 } from './local-rows';
 export {
   importLocalRows,
   retireLocalRows,
+  supersedeReproducedLocalRows,
   USAGE_ROW_FRESHNESS_HEARTBEAT_MS,
   updateUsageMachineLabel,
 } from './local-rows';

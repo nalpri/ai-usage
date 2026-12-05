@@ -53,8 +53,38 @@ export interface CursorCsvTurnsResult {
   missingInputs: string[];
   rejectedMetricRecords: number;
   turns: CursorCsvTurn[];
+  /**
+   * Per file read, in read order, the turns it yielded before the cross-file deduplication: what an
+   * earlier pass that read only some of these files would have reconciled (ADR 0098).
+   */
+  turnsByFile: CursorCsvFileTurns[];
   warnings: LocalHistoryWarning[];
 }
+
+export interface CursorCsvFileTurns {
+  readonly filePath: string;
+  readonly turns: readonly CursorCsvTurn[];
+}
+
+/** Two exports that list one turn list it with these fields equal; the second listing is dropped. */
+export const cursorCsvTurnKey = (turn: CursorCsvTurn): string =>
+  `${turn.date.toISOString()}|${turn.model}|${tokenTotal(turn.tokens)}|${turn.costActual}|${turn.costQuota}`;
+
+/** The turns a pass reading `files` in this order reconciles: deduplicated in read order, sorted by date. */
+export const dedupeCursorCsvTurns = (files: readonly CursorCsvFileTurns[]): CursorCsvTurn[] => {
+  const seen = new Set<string>();
+  const turns: CursorCsvTurn[] = [];
+  for (const file of files) {
+    for (const turn of file.turns) {
+      const key = cursorCsvTurnKey(turn);
+      if (!seen.has(key)) {
+        seen.add(key);
+        turns.push(turn);
+      }
+    }
+  }
+  return turns.sort((a, b) => a.date.getTime() - b.date.getTime());
+};
 
 export const CURSOR_CSV_INPUT_OPERATION = 'cursorCsv.input';
 
@@ -336,8 +366,7 @@ export const collectCursorCsvTurnsResult = (
 ): Effect.Effect<CursorCsvTurnsResult, LocalHistoryError, LocalHistoryStorageService> =>
   Effect.gen(function* () {
     const storage = yield* LocalHistoryStorage;
-    const turns: CursorCsvTurn[] = [];
-    const seen = new Set<string>();
+    const turnsByFile: CursorCsvFileTurns[] = [];
     const missingInputs: string[] = [];
     let rejectedMetricRecords = 0;
     const configuredPaths = (options.usageExportPaths ?? []).map(resolveExportPath);
@@ -350,6 +379,7 @@ export const collectCursorCsvTurnsResult = (
         missingInputs.push(filePath);
         continue;
       }
+      const fileTurns: CursorCsvTurn[] = [];
       yield* visitCsvRows(storage, filePath, (row) => {
         const parsed = rowToTurn(row, options.user);
         if (parsed.status === 'invalid') {
@@ -359,20 +389,16 @@ export const collectCursorCsvTurnsResult = (
         if (parsed.status === 'skip') {
           return;
         }
-        const { turn } = parsed;
-        const key = `${turn.date.toISOString()}|${turn.model}|${tokenTotal(turn.tokens)}|${turn.costActual}|${turn.costQuota}`;
-        if (seen.has(key)) {
-          return;
-        }
-        seen.add(key);
-        turns.push(turn);
+        fileTurns.push(parsed.turn);
       }).pipe(Effect.mapError((error) => csvError('parseCursorCsv', filePath, error)));
+      turnsByFile.push({ filePath, turns: fileTurns });
     }
     const warning = metricValidationWarning('cursor', rejectedMetricRecords);
     return {
       missingInputs,
       rejectedMetricRecords,
-      turns: turns.sort((a, b) => a.date.getTime() - b.date.getTime()),
+      turns: dedupeCursorCsvTurns(turnsByFile),
+      turnsByFile,
       warnings: [...missingInputs.map(cursorCsvMissingInputWarning), ...(warning ? [warning] : [])],
     };
   });

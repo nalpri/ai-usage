@@ -101,6 +101,7 @@ import {
   retireLocalRows,
   type ServedLocalProjectSource,
   seedWorkThreads,
+  supersedeReproducedLocalRows,
   USAGE_ROW_FRESHNESS_HEARTBEAT_MS,
   type UsageStoreError,
   upsertRtkSavingsContributions,
@@ -354,6 +355,8 @@ interface SessionPassCollection {
   /** Collector-declared retirements (ADR 0089); absent or empty when the pass retires nothing. */
   retiredSourceSessionIds?: readonly string[];
   rows: CollectorRow[];
+  /** Collector-rebuilt sessionless rows and the emitted rows holding their turns (ADR 0098). */
+  supersededSessionlessRows?: readonly { readonly row: CollectorRow; readonly supersededBy: CollectorRow }[];
   warnings: readonly SanitizableSourceWarning[];
   workObservations?: readonly CodexWorkObservation[];
 }
@@ -641,6 +644,43 @@ const retireDeclaredSessions = (
   });
 
 /**
+ * Supersession of sessionless rows the collector rebuilt exactly (ADR 0098) follows the import: only
+ * pairs whose holding row this pass emitted reach the store, which re-checks every condition itself.
+ */
+const supersedeReproducedSessionRows = (
+  input: SessionSourceInput,
+  context: SourceRunContext,
+  rows: CollectorRow[],
+  harnessKey: HarnessAdapter['metadata']['key'],
+  declared: SessionPassCollection['supersededSessionlessRows'],
+) =>
+  Effect.gen(function* () {
+    if (!declared?.length) {
+      return { superseded: 0, supersessionWarnings: [] };
+    }
+    const normalize = (row: CollectorRow) => stripProjectPath(stripRtkContribution(row));
+    const emitted = new Set(rows.map(sessionRowFingerprint));
+    const pairs = declared
+      .map(({ row, supersededBy }) => ({ row: normalize(row), supersededBy: normalize(supersededBy) }))
+      .filter(({ supersededBy }) => emitted.has(sessionRowFingerprint(supersededBy)));
+    yield* abortIfRequested(context.signal);
+    const result = yield* withPerfSpan(
+      `aiUsage.engine.${input.id}.supersedeReproducedLocalRows`,
+      supersedeReproducedLocalRows({
+        dbPath: input.dbPath,
+        harnessKey,
+        machine: input.machine,
+        pairs,
+        supersededAt: input.now(),
+      }),
+      (outcome) => ({ declared: declared.length, pairs: pairs.length, ...outcome }),
+    ).pipe(Effect.mapError((cause) => sourceFailure(input.id, cause)));
+    const supersessionWarnings: SanitizableSourceWarning[] =
+      result.skipped > 0 ? [{ operation: 'rowSupersession.storeRefused', rejectedRecords: result.skipped }] : [];
+    return { superseded: result.superseded, supersessionWarnings };
+  });
+
+/**
  * Skill observations are an auxiliary fact family with their own table,
  * written on the same engine-owned pass as the rows they were parsed
  * beside. The engine is the only writer (ADR 0009), so this is the one
@@ -787,12 +827,20 @@ const runSessionSource = (input: SessionSourceInput, memory: SessionSourceMemory
       harnessKey,
       collection.retiredSourceSessionIds ?? [],
     );
+    const { superseded, supersessionWarnings } = yield* supersedeReproducedSessionRows(
+      input,
+      context,
+      rows,
+      harnessKey,
+      collection.supersededSessionlessRows,
+    );
     const importedObservations = yield* importSessionSkillObservations(input, context, harnessKey, collection);
     const importedWork = yield* importSessionWorkObservations(input, context, collection, codexCollectionId);
     const warnings = sanitizeSourceWarnings(input.label, [
       ...collection.warnings,
       ...retentionWarnings,
       ...retirementWarnings,
+      ...supersessionWarnings,
     ]);
     // Everything this pass collected is recorded: the next pass may build on it.
     memory.watermark = yield* queryLocalRowsWatermark({
@@ -810,6 +858,7 @@ const runSessionSource = (input: SessionSourceInput, memory: SessionSourceMemory
         imported.inserted > 0 ||
         imported.updated > 0 ||
         retired.retired > 0 ||
+        superseded > 0 ||
         importedObservations.inserted > 0 ||
         importedObservations.updated > 0 ||
         importedWork.changed > 0 ||
