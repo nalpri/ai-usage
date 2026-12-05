@@ -139,6 +139,7 @@ describe('TypeScript project coverage guard', () => {
       'turbo run check',
       'bun tools/check-typescript-coverage.ts',
       `${explicitTypeScript7} -p tsconfig.tools.json --noEmit`,
+      'bun run check:effect',
     ]);
   });
 

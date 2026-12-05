@@ -79,18 +79,18 @@ with TypeScript 6, which remains installed as `typescript`. Both packages
 publish a `tsc` binary, so scripts select one explicitly:
 `bun x --no-install --package @typescript/native tsc …` (ADR 0093).
 
-### Optional Effect diagnostics
+### Effect diagnostics
 
 ```sh
 bun run check:effect
 ```
 
-This advisory pilot uses pinned `@effect/tsgo` 0.64.1 and its bundled TypeScript
+This check uses pinned `@effect/tsgo` 0.64.1 and its bundled TypeScript
 7.0.2 compiler, separate from the `@typescript/native` compiler of the typecheck
 gate. It does not patch `node_modules`, replace TypeScript 6, or change
-the Biome or Svelte gates. The diagnostics stay advisory and are not a `verify`
-gate, but their compiler-fixture tests run via `bun test tools` and are part of
-`verify`. The command uses Bun for its launcher
+the Biome or Svelte gates. `bun run typecheck` runs it as its last step, so it
+is part of `verify` and CI; its compiler-fixture tests run via `bun test tools`.
+The command uses Bun for its launcher
 and never downloads a missing executable; run `bun install --frozen-lockfile`
 first. It also runs in the repository's `nix develop` shell.
 
@@ -109,13 +109,18 @@ are omitted. Three selected simplifications remain visible: `mapConstToAs`,
 review candidates: JSON already protected by a domain error handler and
 intentional scheduling choices may need no change.
 
-Effect findings are warnings and do not make this command fail. TypeScript
-errors, unknown rule names, invalid compiler configuration, and tool failures
-still return a failing exit code. Inspect the output even when the command
-succeeds; no automatic fixes or diagnostic baseline are applied. The integration
-tests in `tools/check-effect.test.ts` exercise the installed compiler, including
-this distinction between advisory findings and failures. Recheck them and the
-rule policy when upgrading either pinned version.
+Rules set to `error` fail the command. They are the rules that had no finding
+when the check became a gate, so new code cannot add, for example, a floating
+Effect. The rules that still had findings then (`effectSucceedWithUndefined`,
+`effectTryWithoutCatch`, `globalJsonInEffect`, `unsafeEffectTypeAssertion`)
+stay at `warning`: their findings are printed without failing the command, so
+inspect the output even when it succeeds. To ratchet one of them, fix its
+findings and set it to `error`. TypeScript errors, unknown rule names, invalid
+compiler configuration, and tool failures also return a failing exit code. No
+automatic fixes or diagnostic baseline are applied. The integration tests in
+`tools/check-effect.test.ts` exercise the installed compiler, including this
+distinction between warnings and failures. Recheck them and the rule policy
+when upgrading either pinned version.
 
 ## Tests
 
