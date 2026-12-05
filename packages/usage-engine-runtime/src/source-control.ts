@@ -6,6 +6,7 @@ import {
   classifyExit,
   type LogValue,
   runBoundaryEffect,
+  type SanitizedTaggedError,
   type WideEventResourceService,
   type WideEventService,
   type WideEventSink,
@@ -35,6 +36,7 @@ import {
   Stream,
   SubscriptionRef,
 } from 'effect';
+import { ENGINE_ERROR_POLICY, projectEngineFailureCause } from './runtime-errors';
 import type { ScheduledSource } from './source-adapters';
 import {
   admitPublicationJob,
@@ -362,14 +364,14 @@ const boundedQueueDelayMs = (queuedAt: number, startedAt: number): number => {
 
 const classifySourceRunOutcome = (exit: Exit.Exit<SourceExecutionCompletion, never>): BoundaryClassification => {
   if (Exit.isFailure(exit)) {
-    return classifyExit(exit);
+    return classifyExit(exit, ENGINE_ERROR_POLICY);
   }
   const completion = exit.value;
   if (completion._tag === 'timed-out') {
     return { outcome: 'timed-out', annotations: { failureKind: completion.failureKind } };
   }
   if (completion._tag === 'failed') {
-    return { outcome: 'failure', annotations: { failureKind: completion.failureKind } };
+    return { outcome: 'failure', error: completion.cause, annotations: { failureKind: completion.failureKind } };
   }
   const { unavailable, warnings } = completion.result;
   return { outcome: unavailable || warnings.length > 0 ? 'degraded' : 'success' };
@@ -405,7 +407,11 @@ const runSourceJobBody = (
       Effect.onInterrupt(() => Effect.sync(() => controller.abort())),
       Effect.timeoutOption(runtime.sourceTimeout),
       Effect.match({
-        onFailure: (): SourceExecutionCompletion => ({ _tag: 'failed', failureKind: 'source-run-error' }),
+        onFailure: (error): SourceExecutionCompletion => ({
+          _tag: 'failed',
+          cause: projectEngineFailureCause(error),
+          failureKind: 'source-run-error',
+        }),
         onSuccess: (value): SourceExecutionCompletion =>
           Option.isNone(value)
             ? { _tag: 'timed-out', failureKind: 'source-timeout' }
@@ -505,14 +511,17 @@ const processSourceJob = (
     );
   });
 
-const classifyPublicationOutcome = (
-  exit: Exit.Exit<ReportPublicationResult | undefined, never>,
-): BoundaryClassification => {
+/** One publication attempt: the port's result, or the projected cause of its failure (never the raw value). */
+type PublicationAttempt =
+  | { readonly _tag: 'failed'; readonly cause: SanitizedTaggedError }
+  | { readonly _tag: 'published'; readonly result: ReportPublicationResult };
+
+const classifyPublicationOutcome = (exit: Exit.Exit<PublicationAttempt, never>): BoundaryClassification => {
   if (Exit.isFailure(exit)) {
-    return classifyExit(exit);
+    return classifyExit(exit, ENGINE_ERROR_POLICY);
   }
-  return exit.value === undefined
-    ? { outcome: 'failure', annotations: { failureKind: 'publication-failed' } }
+  return exit.value._tag === 'failed'
+    ? { outcome: 'failure', error: exit.value.cause, annotations: { failureKind: 'publication-failed' } }
     : { outcome: 'success' };
 };
 
@@ -525,17 +534,18 @@ const runPublicationJobBody = (
     readonly requestTarget: number;
     readonly startedAt: number;
   },
-): Effect.Effect<ReportPublicationResult | undefined, never, WideEventService> =>
+): Effect.Effect<PublicationAttempt, never, WideEventService> =>
   Effect.gen(function* () {
-    const result = yield* withPerfSpan('aiUsage.engine.publication', runtime.options.publication.publish, (value) => ({
+    const attempt = yield* withPerfSpan('aiUsage.engine.publication', runtime.options.publication.publish, (value) => ({
       changed: value.changed,
     })).pipe(
       withMeasured('publication.publish'),
       Effect.match({
-        onFailure: () => undefined,
-        onSuccess: (value) => value,
+        onFailure: (error): PublicationAttempt => ({ _tag: 'failed', cause: projectEngineFailureCause(error) }),
+        onSuccess: (value): PublicationAttempt => ({ _tag: 'published', result: value }),
       }),
     );
+    const result = attempt._tag === 'published' ? attempt.result : undefined;
     if (result !== undefined) {
       yield* annotateWideEvent({
         changed: result.changed,
@@ -559,7 +569,7 @@ const runPublicationJobBody = (
     if (remainsPending) {
       yield* scheduler.ensurePublicationQueued('request');
     }
-    return result;
+    return attempt;
   });
 
 const processPublicationJob = (

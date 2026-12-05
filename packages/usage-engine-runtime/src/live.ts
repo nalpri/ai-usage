@@ -1,7 +1,7 @@
 // biome-ignore-all lint/style/noExcessiveLinesPerFile: legacy, plan 127
 import { createHash, randomUUID } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
-import { runBoundaryEffect, WideEventResourceService, WideEventSink } from '@ai-usage/effect-runtime';
+import { classifyExit, runBoundaryEffect, WideEventResourceService, WideEventSink } from '@ai-usage/effect-runtime';
 import { withPerfSpan, withPerfSpanPromise } from '@ai-usage/local-collectors/perf';
 import {
   createLocalHistoryStorage,
@@ -76,6 +76,7 @@ import {
   type UsageEngineSourceControlPort,
   type UsageEngineWriterLease,
 } from './runtime';
+import { ENGINE_ERROR_POLICY } from './runtime-errors';
 import { createScheduledSourceRegistry, type ScheduledSource, type SourceAdapterOptions } from './source-adapters';
 import {
   createSourceControl,
@@ -912,7 +913,11 @@ export const createLiveUsageEngineRuntime = (options: LiveUsageEngineRuntimeOpti
   ): Promise<Value> => {
     const outcome = await eventRuntime.runPromise(
       runBoundaryEffect(
-        { boundary, ...(annotations === undefined ? {} : { annotations }) },
+        {
+          boundary,
+          classify: (exit) => classifyExit(exit, ENGINE_ERROR_POLICY),
+          ...(annotations === undefined ? {} : { annotations }),
+        },
         Effect.tryPromise({ catch: (cause) => cause, try: operation }),
       ).pipe(
         Effect.match({

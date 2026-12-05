@@ -1648,8 +1648,10 @@ describe('live usage engine publication', () => {
     expect(failedRetentionEvents).toHaveLength(1);
     expect(failedRetentionEvents[0]).toMatchObject({
       annotations: { phase: 'publication' },
+      error: { tag: 'Error' },
       resource: { surface: 'engine' },
     });
+    expect(failedRetentionEvents[0]?.error).toEqual({ tag: 'Error' });
     expect(JSON.stringify(failedRetentionEvents)).not.toContain(privateFailure);
     expect(JSON.stringify(failedRetentionEvents)).not.toContain(root);
   });

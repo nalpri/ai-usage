@@ -24,7 +24,12 @@ const detected = { availability: 'detected', reason: { code: 'none' } } as const
 
 const completionCases = [
   ['timed-out', { _tag: 'timed-out', failureKind: 'source-timeout' } as const, 'timed-out', 'timed-out'],
-  ['failed', { _tag: 'failed', failureKind: 'source-run-error' } as const, 'failed', 'run-failed'],
+  [
+    'failed',
+    { _tag: 'failed', cause: { tag: 'Error' }, failureKind: 'source-run-error' } as const,
+    'failed',
+    'run-failed',
+  ],
   [
     'unavailable',
     {

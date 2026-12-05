@@ -1,3 +1,4 @@
+import type { SanitizedTaggedError } from '@ai-usage/effect-runtime';
 import {
   type CollectionSourceId,
   collectionSourceDefinitions,
@@ -70,7 +71,8 @@ export interface InternalControlState {
 }
 
 export type SourceExecutionCompletion =
-  | { readonly _tag: 'failed'; readonly failureKind: 'source-run-error' }
+  // The projected cause only: a raw error object never enters control state (plan 037).
+  | { readonly _tag: 'failed'; readonly cause: SanitizedTaggedError; readonly failureKind: 'source-run-error' }
   | { readonly _tag: 'success'; readonly result: SourceRunResult }
   | { readonly _tag: 'timed-out'; readonly failureKind: 'source-timeout' };
 

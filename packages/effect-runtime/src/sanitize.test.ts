@@ -199,6 +199,21 @@ describe('wide-event sanitizer', () => {
     expect(result.value.error?.message?.length).toBeLessThanOrEqual(1024);
   });
 
+  test('keeps a closed-vocabulary error operation and drops one shaped like a path or free text', () => {
+    const operationOf = (operation: string) =>
+      sanitizeWideEventSnapshot(baseEvent({ error: { code: 'ENOENT', operation, tag: 'LocalHistoryError' } })).value
+        .error;
+
+    expect(operationOf('readLines')).toEqual({ code: 'ENOENT', operation: 'readLines', tag: 'LocalHistoryError' });
+    expect(operationOf('sqlite.all')).toMatchObject({ operation: 'sqlite.all' });
+    expect(operationOf('publish-served-report')).toMatchObject({ operation: 'publish-served-report' });
+    for (const rejected of ['/tmp/x', 'read lines', 'SELECT * FROM rows', "it's", '', `a${'b'.repeat(64)}`]) {
+      const error = operationOf(rejected);
+      expect(error).toEqual({ code: 'ENOENT', tag: 'LocalHistoryError' });
+      expect(JSON.stringify(error)).not.toContain(rejected === '' ? '"operation"' : rejected);
+    }
+  });
+
   test('scrubs credential-shaped public messages and bounds hostile resources', () => {
     const result = sanitizeWideEventSnapshot(
       baseEvent({

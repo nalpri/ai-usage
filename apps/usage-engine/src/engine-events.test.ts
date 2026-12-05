@@ -72,9 +72,11 @@ test('writes one private engine event per source run without operational secrets
   expect(sourceEvents).toHaveLength(1);
   expect(sourceEvents[0]).toMatchObject({
     annotations: { failureKind: 'source-run-error', sourceId: 'claude.sessions', trigger: 'manual' },
+    error: { tag: 'Error' },
     outcome: 'failure',
     resource: { surface: 'engine' },
   });
+  expect(sourceEvents[0]?.error).toEqual({ tag: 'Error' });
   expect(events.every((event) => event.resource.surface === 'engine')).toBe(true);
   expect(serialized).not.toContain(privateToken);
   expect(serialized).not.toContain(privatePath);

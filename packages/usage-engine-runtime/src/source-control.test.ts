@@ -6,6 +6,7 @@ import {
   noopWideEventSink,
   type WideEventSnapshot,
 } from '@ai-usage/effect-runtime';
+import { LocalHistoryError } from '@ai-usage/local-machine/errors';
 import {
   type CollectionSourceId,
   type SourceControlView,
@@ -14,6 +15,7 @@ import {
   sanitizeSourceWarningCode,
   updateSourcePolicyOverrides,
 } from '@ai-usage/report-core/source-control';
+import { UsageStoreError } from '@ai-usage/usage-store/writer';
 import { Clock, Context, Deferred, Duration, Effect, Fiber, Layer, Ref, Scheduler } from 'effect';
 import { TestClock } from 'effect/testing';
 import type { ScheduledSource } from './source-adapters';
@@ -761,10 +763,57 @@ describe('source control plane', () => {
     const [failedEvent, recoveredEvent] = boundaryEvents(capture.events(), 'source.run');
     expect(failedEvent).toMatchObject({
       annotations: { failureKind: 'source-run-error', trigger: 'detection' },
+      error: { tag: 'Error' },
       outcome: 'failure',
     });
     expect(JSON.stringify(failedEvent)).not.toContain('private failure');
     expect(recoveredEvent?.annotations.trigger).toBe('cadence');
+  });
+
+  test('records the projected cause of a failed source run without its path or message', async () => {
+    const capture = withCaptureSink();
+    const privatePath = '/home/operator/.claude/projects/private-project/session.jsonl';
+    const program = Effect.scoped(
+      Effect.gen(function* () {
+        const events = yield* Ref.make<string[]>([]);
+        const { store } = yield* makePolicyStore();
+        const publication = yield* makePublication(events);
+        const source = fakeSource('claude.sessions', () =>
+          Effect.fail(
+            new SourceRunError({
+              cause: new LocalHistoryError({
+                cause: Object.assign(new Error(`ENOENT: no such file or directory, open '${privatePath}'`), {
+                  code: 'ENOENT',
+                }),
+                operation: 'readLines',
+                path: privatePath,
+              }),
+              message: `Claude history failed at ${privatePath}`,
+              sourceId: 'claude.sessions',
+            }),
+          ),
+        );
+        const control = yield* createSourceControl({
+          policyStore: store,
+          publication: publication.port,
+          sources: new Map([['claude.sessions', source]]),
+        });
+        yield* waitFor(control, (view) => sourceView(view, 'claude.sessions').lastOutcome === 'failed');
+      }),
+    );
+
+    await Effect.runPromise(program.pipe(Effect.provide(capture.layer)));
+    const [failedEvent] = boundaryEvents(capture.events(), 'source.run');
+    expect(failedEvent).toMatchObject({
+      annotations: { failureKind: 'source-run-error', sourceId: 'claude.sessions' },
+      error: { code: 'ENOENT', operation: 'readLines', tag: 'LocalHistoryError' },
+      outcome: 'failure',
+    });
+    expect(failedEvent?.error).toEqual({ code: 'ENOENT', operation: 'readLines', tag: 'LocalHistoryError' });
+    const serialized = JSON.stringify(failedEvent);
+    expect(serialized).not.toContain('/home/operator');
+    expect(serialized).not.toContain('no such file');
+    expect(serialized).not.toContain('Claude history failed');
   });
 
   test('lets a running source finish while disabling prevents future runs', async () => {
@@ -1575,9 +1624,45 @@ describe('source control plane', () => {
     const event = boundaryEvents(capture.events(), 'publication')[0];
     expect(event).toMatchObject({
       annotations: { failureKind: 'publication-failed' },
+      error: { tag: 'Error' },
       outcome: 'failure',
     });
     expect(JSON.stringify(event)).not.toContain('private publication cause');
+  });
+
+  test('records the projected store cause of a failed publication without the database path', async () => {
+    const capture = withCaptureSink();
+    const privateDatabase = '/private/db.sqlite';
+    const cause = new Error('database is locked: Bearer private-token');
+    const program = Effect.scoped(
+      Effect.gen(function* () {
+        const { store } = yield* makePolicyStore();
+        const control = yield* createSourceControl({
+          policyStore: store,
+          publication: {
+            publish: Effect.fail(
+              new UsageStoreError({
+                cause,
+                message: `publishServedReportRevision ${privateDatabase}: ${cause.message}`,
+                operation: 'publishServedReportRevision',
+                reason: 'busy',
+              }),
+            ),
+          },
+          sources: new Map(),
+        });
+        yield* waitFor(control, (view) => view.publication.lastOutcome === 'failed');
+      }),
+    );
+
+    await Effect.runPromise(program.pipe(Effect.provide(capture.layer)));
+    const event = boundaryEvents(capture.events(), 'publication')[0];
+    expect(event).toMatchObject({ annotations: { failureKind: 'publication-failed' }, outcome: 'failure' });
+    expect(event?.error).toEqual({ code: 'busy', operation: 'publishServedReportRevision', tag: 'UsageStoreError' });
+    const serialized = JSON.stringify(event);
+    expect(serialized).not.toContain('/private');
+    expect(serialized).not.toContain('Bearer');
+    expect(serialized).not.toContain('database is locked');
   });
 
   test('does not publish again for an unchanged periodic RTK run', async () => {
