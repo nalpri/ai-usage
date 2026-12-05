@@ -420,7 +420,7 @@ describe('work thread SSR presentation', () => {
       initiallyOpen: true,
     };
     const body = html(Episode, props);
-    expect(body).toContain('14 min recorded for this episode');
+    expect(body).toContain('14m recorded for this episode');
     expect(body).toContain('over 3 days');
     expect(body).toContain('first to last activity');
     expect(html(Episode, { ...props, episode: { ...episode, activeMs: null, spanMs: 259_200_000 } })).toContain(
@@ -734,7 +734,7 @@ describe('session cascade SSR presentation', () => {
     expect(trees).toBeGreaterThan(0);
     expect(body.match(TAB_STOP_PATTERN)?.length).toBe(trees);
     expect(body).toContain(
-      'Respond to the review, Codex session payment-, started by you, no parent read, 11:20–11:44, span 24 min, No open request read',
+      'Respond to the review, Codex session payment-, started by you, no parent read, 11:20–11:44, span 24m, No open request read',
     );
     // Bars are decoration: every lane is hidden from assistive technology.
     expect(body.split('class="wc-lane"').length).toBe(body.split('aria-hidden="true" class="wc-lane"').length);

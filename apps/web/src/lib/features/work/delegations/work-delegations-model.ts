@@ -11,6 +11,7 @@ import type {
   DelegationRecordAcceptanceOutput,
   DelegationSelectionWire,
 } from '@ai-usage/web-contract/delegation';
+import { fmtBytes } from '../../../foundation/presentation/format';
 import type { DelegationClientResult } from '../../../rpc/delegation-client';
 
 /**
@@ -176,11 +177,8 @@ export const frozenScopeText = (scope: DelegationJobViewWire['frozenScope']): st
   return `Frozen scope: range ${scope.baseSha}..${scope.headSha} (${scope.baseRef ?? 'base'}..${scope.headRef}); ${commits}.`;
 };
 
-const formatBytes = (bytes: number): string =>
-  bytes < 1024 ? `${bytes} B` : `${Math.round((bytes / 1024) * 10) / 10} KB`;
-
 export const executedScopeText = (scope: NonNullable<DelegationJobViewWire['executedScope']>): string =>
-  `Scope given to the worker: ${scope.fileCount} file(s), patch ${formatBytes(scope.patchBytes)} (${formatBytes(scope.includedBytes)} given${scope.truncated ? ', truncated' : ''})${scope.workingTreeDirty ? '; the working tree had uncommitted changes' : ''}; sha256 ${scope.patchSha256.slice(0, 12)}.`;
+  `Scope given to the worker: ${scope.fileCount} file(s), patch ${fmtBytes(scope.patchBytes)} (${fmtBytes(scope.includedBytes)} given${scope.truncated ? ', truncated' : ''})${scope.workingTreeDirty ? '; the working tree had uncommitted changes' : ''}; sha256 ${scope.patchSha256.slice(0, 12)}.`;
 
 export const guaranteeText = (guarantee: NonNullable<DelegationJobViewWire['guarantee']>): string =>
   `Ran under ${delegationHarnessLabel(guarantee.harness)} ${guarantee.cliVersion}, model ${guarantee.model ?? 'not passed (CLI default)'}${guarantee.effort === null ? '' : `, effort ${guarantee.effort}`}. Controls: ${guarantee.controls.join('; ')}. Limits: ${guarantee.limits.length === 0 ? 'none stated' : guarantee.limits.join('; ')}.`;

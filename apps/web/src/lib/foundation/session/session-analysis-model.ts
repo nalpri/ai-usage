@@ -6,6 +6,7 @@ import type {
   SessionDetailTokenCounts,
   SessionDetailTurn,
 } from '@ai-usage/report-core/session-detail';
+import { fmtMeasuredDuration } from '../presentation/format';
 
 export interface TimelinePosition {
   leftPercent: number;
@@ -473,23 +474,6 @@ export const positionOnScale = (scale: TimelineScale, startAt: string, endAt: st
   };
 };
 
-export const formatSessionDuration = (durationMs: number): string => {
-  if (durationMs <= 0) {
-    return '0s';
-  }
-  if (durationMs < 60_000) {
-    return `${Math.max(1, Math.round(durationMs / 1000))}s`;
-  }
-
-  const totalMinutes = Math.round(durationMs / 60_000);
-  const hours = Math.floor(totalMinutes / 60);
-  const minutes = totalMinutes % 60;
-  if (hours === 0) {
-    return `${minutes}m`;
-  }
-  return minutes === 0 ? `${hours}h` : `${hours}h ${minutes}m`;
-};
-
 export const countLabel = (count: number, noun: string): string => `${count} ${noun}${count === 1 ? '' : 's'}`;
 
 export const sessionDurationCaption = (
@@ -504,7 +488,7 @@ export const sessionDurationCaption = (
         hint: semantics.elapsedHint,
         key: 'span',
         label: semantics.elapsedLabel,
-        value: formatSessionDuration(detail.elapsedDurationMs),
+        value: fmtMeasuredDuration(detail.elapsedDurationMs),
       },
     ];
   }
@@ -518,21 +502,21 @@ export const sessionDurationCaption = (
       hint: semantics.metricHint,
       key: 'active',
       label: semantics.metricLabel,
-      value: formatSessionDuration(detail.activeDurationMs),
+      value: fmtMeasuredDuration(detail.activeDurationMs),
     },
     {
       bound: null,
       hint: semantics.elapsedHint,
       key: 'span',
       label: semantics.elapsedLabel,
-      value: formatSessionDuration(detail.elapsedDurationMs),
+      value: fmtMeasuredDuration(detail.elapsedDurationMs),
     },
     {
       bound: partial ? 'upper' : null,
       hint: semantics.gapHint,
       key: 'gap',
       label: semantics.gapLabel,
-      value: formatSessionDuration(detail.idleDurationMs),
+      value: fmtMeasuredDuration(detail.idleDurationMs),
     },
     {
       bound: null,

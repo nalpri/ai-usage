@@ -58,16 +58,52 @@ export const fmtDate = (value: string | null): string => (value ? dateTimeFormat
 export const fmtDateOnly = (value: string | Date | null): string =>
   value ? dateOnlyFormatter.format(value instanceof Date ? value : new Date(value)) : '—';
 
-export const fmtDuration = (milliseconds: number | null): string => {
-  if (!milliseconds || milliseconds <= 0) {
-    return '—';
+const SECOND_MS = 1000;
+const MINUTE_MS = 60 * SECOND_MS;
+const HOUR_MS = 60 * MINUTE_MS;
+const DAY_MS = 24 * HOUR_MS;
+
+/**
+ * A measured duration, where zero is a reading: `0m`, `40s` (at least `1s`), `45m`, `1h 30m`,
+ * `2h`. Hours keep counting past a day; there is no day unit.
+ */
+export const fmtMeasuredDuration = (milliseconds: number): string => {
+  if (milliseconds <= 0) {
+    return '0m';
   }
-  const minutes = Math.round(milliseconds / 60_000);
-  if (minutes < 90) {
+  const seconds = Math.round(milliseconds / SECOND_MS);
+  if (seconds < 60) {
+    return `${Math.max(1, seconds)}s`;
+  }
+  const totalMinutes = Math.round(milliseconds / MINUTE_MS);
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  if (hours === 0) {
     return `${minutes}m`;
   }
-  return `${(milliseconds / 3_600_000).toFixed(1)}h`;
+  return minutes === 0 ? `${hours}h` : `${hours}h ${minutes}m`;
 };
+
+/** A duration whose zero means "not measured": `null`, `NaN` or `≤ 0` is `—`, anything else is measured. */
+export const fmtDuration = (milliseconds: number | null): string =>
+  milliseconds !== null && milliseconds > 0 ? fmtMeasuredDuration(milliseconds) : '—';
+
+/** Coarse, honest ages: minutes under an hour, hours under two days, days beyond. */
+export const fmtAge = (elapsedMs: number): string => {
+  if (elapsedMs < MINUTE_MS) {
+    return 'just now';
+  }
+  if (elapsedMs < HOUR_MS) {
+    return `${Math.floor(elapsedMs / MINUTE_MS)}m ago`;
+  }
+  if (elapsedMs < 2 * DAY_MS) {
+    return `${Math.floor(elapsedMs / HOUR_MS)}h ago`;
+  }
+  return `${Math.floor(elapsedMs / DAY_MS)}d ago`;
+};
+
+export const fmtBytes = (bytes: number): string =>
+  bytes < 1024 ? `${bytes} B` : `${Math.round((bytes / 1024) * 10) / 10} KB`;
 
 export const median = (values: readonly number[]): number => {
   if (values.length === 0) {

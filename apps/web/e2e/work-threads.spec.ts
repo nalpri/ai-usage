@@ -418,10 +418,10 @@ test('a task lane shows its pull request milestones up to the merge without open
 test('episode durations and PR fact events use their own evidence dates', async ({ page }) => {
   await openJournal(page, ids.payments);
   const episode = page.locator('[data-session-key="session:fixture-machine/claude/payment-approaches"]');
-  await expect(episode.locator('.wt-duration')).toContainText('14 min');
+  await expect(episode.locator('.wt-duration')).toContainText('14m');
   await expect(episode).toContainText('over 3 days');
   await episode.getByRole('button', { name: 'Compare retry approaches' }).click();
-  await expect(episode).toContainText("14 min recorded for this episode · not the task's lifetime");
+  await expect(episode).toContainText("14m recorded for this episode · not the task's lifetime");
   await expect(episode).toContainText('first to last activity, pauses included');
   await expect(page.locator('.wt-reason h2')).toHaveText('Address 2 review threads on #1487');
   await openJournal(page, ids.unknownDuration);

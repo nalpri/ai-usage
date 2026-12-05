@@ -339,11 +339,11 @@ describe('work disk lens SSR presentation', () => {
     const words = text(row);
     expect(words).toContain('● 1 untracked · no upstream');
     // The reason says why the row is listed and does not repeat the disk state above it.
-    expect(words).toContain('● 1 untracked · no upstream No pull request · quiet for 71 days 71 d ago Sep 1');
+    expect(words).toContain('● 1 untracked · no upstream No pull request · quiet for 71 days 71d ago Sep 1');
     expect(words).not.toContain('unpushed commits not ruled out');
     expect(words).toContain('No pull request for this branch');
     expect(row).toContain('<time datetime="2026-09-01T09:00:00.000Z"');
-    expect(words).toContain('71 d ago Sep 1');
+    expect(words).toContain('71d ago Sep 1');
     expect(words).toContain('worktree');
   });
 
@@ -381,7 +381,7 @@ describe('work disk lens SSR presentation', () => {
     expect(words).toContain('✕ Absent No longer on disk');
     expect(words).toContain('fix/gone (last seen)');
     expect(words).toContain('PR #66 on GitHub, opens in a new tab Closed');
-    expect(words).toContain('1 h ago last present Sep 1');
+    expect(words).toContain('1h ago last present Sep 1');
     expect(words).not.toContain('Clean');
   });
 
@@ -423,11 +423,11 @@ describe('work disk lens SSR presentation', () => {
     });
     expect(partial).toContain('7 of 63 tasks read. The list is partial: the remaining tasks were not read.');
     expect(partial).toContain('1 linked branch has no known checkout on this machine.');
-    expect(partial).toContain('Local read truncated: Checkout reads were bounded at 40 paths. Last run 1 h ago');
-    expect(partial).toContain('Sessions truncated: Partial linked-session evidence Last run 1 h ago');
+    expect(partial).toContain('Local read truncated: Checkout reads were bounded at 40 paths. Last run 1h ago');
+    expect(partial).toContain('Sessions truncated: Partial linked-session evidence Last run 1h ago');
     expect(partial).not.toContain('GitHub');
     expect(note({ sources: [{ ...localSource, message: 'Read from a cached pass.', state: 'ok' }] })).toContain(
-      'Local read ok: Read from a cached pass. Last run 1 h ago',
+      'Local read ok: Read from a cached pass. Last run 1h ago',
     );
     expect(note({ sources: [{ ...localSource, lastRunAt: null, message: null, state: 'never-run' }] })).toEndWith(
       'Local read never-run. No run recorded.',

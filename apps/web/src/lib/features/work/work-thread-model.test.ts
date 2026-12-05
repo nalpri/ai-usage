@@ -818,25 +818,25 @@ describe('round 2 concise task evidence', () => {
 describe('recorded episode time and elapsed span', () => {
   test('a multi-day conversation shows recorded turn time without substituting its elapsed span', () => {
     const multiDay = { ...episode, activeMs: 14 * 60_000, spanMs: (3 * 24 + 4) * 3_600_000 + 13 * 60_000 };
-    expect(episodeDuration(multiDay)).toBe('14 min');
-    expect(episodeSpan(multiDay)).toBe('76 h 13');
+    expect(episodeDuration(multiDay)).toBe('14m');
+    expect(episodeSpan(multiDay)).toBe('76h 13m');
     expect(episodeSpanContext(multiDay)).toBe('over 3 days');
-    expect(episodeDurationDetail(multiDay)).toBe("14 min recorded for this episode · not the task's lifetime");
+    expect(episodeDurationDetail(multiDay)).toBe("14m recorded for this episode · not the task's lifetime");
     expect(episodeDurationDetail(multiDay)).not.toContain('76');
   });
   test('missing turn time remains missing even when its span is known', () => {
     const missing = { ...episode, activeMs: null, spanMs: 5 * 3_600_000 };
     expect(episodeDuration(missing)).toBe('—');
     expect(episodeDurationDetail(missing)).toBe('Duration not recorded for this episode');
-    expect(episodeSpan(missing)).toBe('5 h');
+    expect(episodeSpan(missing)).toBe('5h');
     expect(episodeSpanContext(missing)).toBeNull();
     expect(episodeSpan({ ...missing, spanMs: null })).toBe('Span unknown');
   });
   test('hours, zero and sub-minute recorded durations remain readable and distinct from missing', () => {
-    expect(episodeDuration({ ...episode, activeMs: 74 * 60_000 })).toBe('1 h 14');
-    expect(episodeDuration({ ...episode, activeMs: 60 * 60_000 })).toBe('1 h');
-    expect(episodeDuration({ ...episode, activeMs: 0 })).toBe('0 min');
-    expect(episodeDuration({ ...episode, activeMs: 20_000 })).toBe('<1 min');
+    expect(episodeDuration({ ...episode, activeMs: 74 * 60_000 })).toBe('1h 14m');
+    expect(episodeDuration({ ...episode, activeMs: 60 * 60_000 })).toBe('1h');
+    expect(episodeDuration({ ...episode, activeMs: 0 })).toBe('0m');
+    expect(episodeDuration({ ...episode, activeMs: 20_000 })).toBe('20s');
   });
   test('spread context requires both more than twice the active time and more than one hour', () => {
     expect(episodeSpanContext({ ...episode, activeMs: 30 * 60_000, spanMs: 3_600_000 })).toBeNull();

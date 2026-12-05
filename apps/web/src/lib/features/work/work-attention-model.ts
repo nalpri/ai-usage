@@ -19,6 +19,7 @@ import {
   workSessionKeyString,
 } from '@ai-usage/report-core/work-attention';
 import { displayTitle } from '../../foundation/presentation/display-title';
+import { fmtAge } from '../../foundation/presentation/format';
 
 /**
  * Pure presentation model for the Work resume surface: grouping, search, ordering, URL state and
@@ -358,29 +359,13 @@ export const nextWorkRowIndex = (current: number, key: string, count: number): n
   }
 };
 
-const MINUTE_MS = 60_000;
-const HOUR_MS = 60 * MINUTE_MS;
-const DAY_MS = 24 * HOUR_MS;
-
-/** Coarse, honest ages: minutes under an hour, hours under two days, days beyond. */
+/** The shared age readout (`fmtAge`); an instant that is missing or unreadable is "undated". */
 export const formatRelativeAge = (instant: string | null, reference: string): string => {
   if (instant === null) {
     return 'undated';
   }
   const elapsed = Date.parse(reference) - Date.parse(instant);
-  if (!Number.isFinite(elapsed)) {
-    return 'undated';
-  }
-  if (elapsed < MINUTE_MS) {
-    return 'just now';
-  }
-  if (elapsed < HOUR_MS) {
-    return `${Math.floor(elapsed / MINUTE_MS)} min ago`;
-  }
-  if (elapsed < 2 * DAY_MS) {
-    return `${Math.floor(elapsed / HOUR_MS)} h ago`;
-  }
-  return `${Math.floor(elapsed / DAY_MS)} d ago`;
+  return Number.isFinite(elapsed) ? fmtAge(elapsed) : 'undated';
 };
 
 const exactFormatter = new Intl.DateTimeFormat('en', {
@@ -474,7 +459,7 @@ const quoted = (fact: WorkFact | undefined): string =>
 const isDormant = (root: WorkRoot): boolean => root.interpretations.some(({ kind }) => kind === 'request-dormant');
 
 /**
- * What a request set apart by its age says after its date in the row ("blocked · 9 d ago, no
+ * What a request set apart by its age says after its date in the row ("blocked · 9d ago, no
  * activity since"); `null` for any other root. "No activity since" is claimed only for a root
  * without children whose last activity is its declaration: a family's later activity is not on
  * the row, so the note then claims only the week of silence the interpretation established.

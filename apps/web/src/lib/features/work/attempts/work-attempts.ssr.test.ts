@@ -142,7 +142,7 @@ describe('Work attempts Svelte rendering', () => {
     });
     expect(body).toContain('Review attempts');
     expect(body).toContain('finished · attempt 0f2c2b0e');
-    expect(body).toContain('Requested 5 min ago (');
+    expect(body).toContain('Requested 5m ago (');
     expect(body).toContain('Launched with account personal · model opus · effort unknown.');
     expect(body).toContain('Checkout: /home/operator/src/ai-usage (Desktop session cwd).');
     expect(body).toContain('Native session: native-1');

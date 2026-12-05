@@ -11,7 +11,6 @@ import {
   buildTimelineScale,
   countActivityBursts,
   countLabel,
-  formatSessionDuration,
   GAP_COMPRESSION_THRESHOLD_MS,
   phaseTokenShare,
   positionOnScale,
@@ -156,10 +155,13 @@ describe('session analysis model', () => {
     expect(countActivityBursts([groupedTurn])).toBe(2);
   });
 
-  test('formats session durations without hiding idle gaps behind decimals', () => {
-    expect(formatSessionDuration(8 * 3_600_000 + 37 * 60_000)).toBe('8h 37m');
-    expect(formatSessionDuration(45_000)).toBe('45s');
-    expect(formatSessionDuration(0)).toBe('0s');
+  test('formats caption durations without hiding idle gaps behind decimals, a measured zero included', () => {
+    const parts = sessionDurationCaption(
+      detail({ activeDurationMs: 45_000, elapsedDurationMs: 8 * 3_600_000 + 37 * 60_000, idleDurationMs: 0 }),
+      sessionDurationSemantics('claude'),
+      1,
+    );
+    expect(parts.map(({ value }) => value)).toEqual(['45s', '8h 37m', '0m', '1']);
   });
 
   test('labels harness intervals without claiming model runtime', () => {
