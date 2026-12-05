@@ -26,7 +26,7 @@
     "mcp:register:opencode": "bun --no-env-file apps/mcp/src/register.ts opencode",
     "prepare": "lefthook install",
     "preview": "bun run --cwd apps/web preview",
-    "start": "bun --no-env-file tools/start-production.ts",
+    "start": "exec bun --no-env-file tools/start-production.ts",
     "start:web-only": "bun --no-env-file apps/web/start.mjs",
     "test": "bun tools/check-workspace-root.ts && bun run test:packages && bun run test:tools",
     "test:e2e": "bun run --cwd apps/web test:e2e",

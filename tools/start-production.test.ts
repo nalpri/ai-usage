@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
@@ -497,6 +497,91 @@ describe('production environment', () => {
       }),
     ).toThrow('absolute');
   });
+});
+
+describe('root start script', () => {
+  /**
+   * `bun run` runs a script through `sh -c` when no `bash` is on `PATH` (as under the production
+   * smoke's curated PATH), and it forwards a SIGTERM only to that shell. On the Ubuntu CI runner
+   * that `sh` stayed the parent of the command it ran, died on the signal, and left the supervisor
+   * running until it was killed, with the rendezvous and the writer lock behind. The script
+   * replaces the shell with the supervisor, whichever shell runs it.
+   */
+  test('hands the shell over to the supervisor, so the SIGTERM forwarded by bun run reaches it', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'production-start-script-'));
+    const pidFile = path.join(root, 'supervisor.pid');
+    const signalFile = path.join(root, 'supervisor.signal');
+    let supervisorPid: number | undefined;
+    try {
+      const rootPackage = JSON.parse(await readFile(path.join(import.meta.dir, '..', 'package.json'), 'utf8')) as {
+        scripts?: Record<string, string>;
+      };
+      const startScript = rootPackage.scripts?.start;
+      expect(startScript).toBeString();
+      await writeFile(
+        path.join(root, 'package.json'),
+        JSON.stringify({ name: 'start-script-fixture', private: true, scripts: { start: startScript } }),
+      );
+      // Stand-in at the path the script runs: it records the signal it receives and exits as the
+      // supervisor does on SIGTERM.
+      await mkdir(path.join(root, 'tools'));
+      await writeFile(
+        path.join(root, 'tools', 'start-production.ts'),
+        `import { writeFileSync } from 'node:fs';
+process.on('SIGTERM', () => {
+  writeFileSync(${JSON.stringify(signalFile)}, 'SIGTERM');
+  process.exit(143);
+});
+await Bun.write(${JSON.stringify(pidFile)}, String(process.pid));
+setInterval(() => undefined, 1000);
+`,
+      );
+      // The only shell on PATH runs the script as a non-final command, so it forks the command and
+      // stays its parent, as the CI runner's sh did; only a script that replaces the shell with
+      // `exec` hands its process over.
+      const hostShell = Bun.which('sh');
+      if (hostShell === null) {
+        throw new Error('The start script test needs `sh` on the host PATH.');
+      }
+      const bin = path.join(root, 'bin');
+      await mkdir(bin);
+      await writeFile(path.join(bin, 'sh'), `#!${hostShell}\nexec ${hostShell} -c "$2\n:"\n`, { mode: 0o755 });
+      await symlink(process.execPath, path.join(bin, 'bun'));
+
+      const run = Bun.spawn([process.execPath, '--no-env-file', 'run', 'start'], {
+        cwd: root,
+        env: { HOME: root, PATH: bin, TMPDIR: root },
+        stderr: 'ignore',
+        stdin: 'ignore',
+        stdout: 'ignore',
+      });
+      const readyDeadline = Date.now() + 10_000;
+      while (supervisorPid === undefined && Date.now() < readyDeadline) {
+        const text = (await Bun.file(pidFile).exists()) ? await Bun.file(pidFile).text() : '';
+        supervisorPid = text === '' ? undefined : Number(text);
+        await Bun.sleep(10);
+      }
+      expect(supervisorPid).toBeNumber();
+
+      run.kill('SIGTERM');
+      await run.exited;
+      const signalDeadline = Date.now() + 5000;
+      while (!(await Bun.file(signalFile).exists()) && Date.now() < signalDeadline) {
+        await Bun.sleep(10);
+      }
+      expect((await Bun.file(signalFile).exists()) ? await Bun.file(signalFile).text() : 'no signal').toBe('SIGTERM');
+      expect(run.exitCode).toBe(143);
+    } finally {
+      if (supervisorPid !== undefined) {
+        try {
+          process.kill(supervisorPid, 'SIGKILL');
+        } catch {
+          // The stand-in already exited on the forwarded SIGTERM.
+        }
+      }
+      await rm(root, { force: true, recursive: true });
+    }
+  }, 20_000);
 });
 
 describe('root development composition', () => {
