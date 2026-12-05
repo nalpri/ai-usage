@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import type { Row } from '@ai-usage/report-core/types';
 import type { Args } from './cli';
+import { setColor } from './render/colors';
 import { prepareUsageReport, renderUsageReport, renderWarningsForStderr } from './report';
 
 const args = (overrides: Partial<Args> = {}): Args => ({
@@ -98,6 +99,39 @@ describe('Usage row report lifecycle', () => {
     expect(report.rows).toHaveLength(2);
     expect(report.omittedRows).toBe(1);
     expect(renderUsageReport([row('a'), row('b')], args({ limit: 1 }))).toContain('analytics below cover all 2');
+  });
+
+  test('terminal analytics present the known API subtotal as a lower bound', () => {
+    setColor(false);
+    const rows = [
+      row('fully priced', { costApprox: 10 }),
+      row('partially priced', {
+        costActual: null,
+        costApprox: 4,
+        costKnown: false,
+        model: 'gpt-5.4-high',
+        modelSegments: [
+          { costApprox: 4, costKnown: true, model: 'gpt-5.4-high', tokCr: 0, tokCw: 0, tokIn: 10, tokOut: 0 },
+          { costApprox: 0, costKnown: false, model: 'gpt-5.4-fast', tokCr: 0, tokCw: 0, tokIn: 0, tokOut: 5 },
+        ],
+        models: ['gpt-5.4-high', 'gpt-5.4-fast'],
+      }),
+      row('no known price', { costActual: null, costApprox: 0, costKnown: false, model: 'unknown-model' }),
+    ];
+
+    const output = renderUsageReport(rows, args());
+    const tableRow = (title: string, key: string) => {
+      const section = output.slice(output.indexOf(title));
+      return section.split('\n').find((line) => line.startsWith(key)) ?? '';
+    };
+
+    expect(output).toContain('~API total ≥ $14.00');
+    expect(tableRow('By provider', 'Codex API')).toContain('≥ $14.00');
+    expect(tableRow('By harness', 'Codex')).toContain('≥ $14.00');
+    expect(tableRow('By model', 'unknown-model')).toContain('–');
+    expect(tableRow('By model', 'unknown-model')).not.toContain('$0.00');
+    expect(output).not.toContain('sums priced sessions only');
+    expect(output).toContain('≥ marks a known subtotal');
   });
 
   test('normalizes lineage before CLI filtering and serialization', () => {

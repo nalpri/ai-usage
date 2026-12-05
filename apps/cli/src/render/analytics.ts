@@ -3,6 +3,17 @@ import type { Row } from '@ai-usage/report-core/types';
 import { clr, harnessColor, id } from './colors';
 import { fmtDur, fmtNum, pad, trunc } from './format';
 
+/**
+ * The web's three API-value states (`report-value.ts`): exact, a known subtotal shown as a lower
+ * bound when an unpriced session contributes, and unknown when nothing of it is priced.
+ */
+const apiValueText = (knownCost: number, includesUnpriced: boolean): string => {
+  if (!includesUnpriced) {
+    return `$${knownCost.toFixed(2)}`;
+  }
+  return knownCost > 0 ? `≥ $${knownCost.toFixed(2)}` : '–';
+};
+
 const analyticsTable = (
   title: string,
   groups: AnalyticsGroup[],
@@ -36,9 +47,7 @@ const analyticsTable = (
     cells.push(pad(`${group.sessions}${group.ambiguous ? '?' : ''}`, 5, true));
     cells.push(pad(unavailableOnly ? 'n/a' : fmtNum(group.fresh), 8, true));
     cells.push(clr.dim(pad(unavailableOnly ? 'n/a' : `${group.cacheHitPct.toFixed(0)}%`, 6, true)));
-    const costText = unavailableOnly
-      ? 'n/a'
-      : (group.priced ? `$${group.costSum.toFixed(2)}` : '–') + (group.unpriced ? '*' : '');
+    const costText = unavailableOnly ? 'n/a' : apiValueText(group.costSum, group.unpriced > 0);
     const costStyle = analyticsCostStyle(group);
     cells.push(costStyle(pad(costText, 10, true)));
     cells.push(
@@ -54,7 +63,7 @@ const analyticsTable = (
 };
 
 const analyticsCostStyle = (group: AnalyticsGroup) => {
-  if (!group.priced) {
+  if (group.costSum === 0 && group.unpriced > 0) {
     return clr.grey;
   }
   if (group.costSum >= 100) {
@@ -74,7 +83,7 @@ export const renderAnalytics = (rows: Row[]) => {
   out.push(
     `  ${clr.bold(String(analytics.sessionCount))} sessions` +
       (analytics.unpricedCount ? clr.dim(` (${analytics.unpricedCount} unpriced)`) : '') +
-      ` · ~API total ${clr.yellowB(`$${analytics.totalCost.toFixed(2)}`)} · ` +
+      ` · ~API total ${clr.yellowB(apiValueText(analytics.totalCost, analytics.unpricedCount > 0))} · ` +
       `mean ${clr.bold(`$${analytics.meanCost.toFixed(2)}`)}/sess · ` +
       `median ${clr.bold(`$${analytics.medianCost.toFixed(2)}`)}/sess`,
   );
@@ -103,7 +112,7 @@ export const renderAnalytics = (rows: Row[]) => {
   if (analytics.unpricedCount) {
     out.push(
       clr.dim(
-        '  * $API sums priced sessions only; n/a = usage counters unavailable; $/sess & median exclude unpriced/unavailable sessions.',
+        '  ≥ marks a known subtotal where some model prices are unavailable; n/a = usage counters unavailable; $/sess & median exclude unpriced/unavailable sessions.',
       ),
     );
   }

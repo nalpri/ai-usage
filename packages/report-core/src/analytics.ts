@@ -334,6 +334,7 @@ export const rowToAnalyticsInput = (row: Row): AnalyticsRowInput => {
     turns: row.turns,
     tools: row.tools,
     pricedCost: usageRowPricedCost(row),
+    costLowerBound: priceMeasurement.knownCost,
     unpricedFreshTokens: priceMeasurement.unpricedFreshTokens,
   };
 };
@@ -346,7 +347,9 @@ export const calculateAnalytics = (rows: Row[], now = Date.now()): AnalyticsSumm
     const cost = usageRowPricedCost(row);
     return cost == null ? [] : [cost];
   });
-  const totalCost = pricedCosts.reduce((total, cost) => total + cost, 0);
+  const fullyPricedCost = pricedCosts.reduce((total, cost) => total + cost, 0);
+  // The known subtotal of every session, fully priced or not (ADR 0018); means stay on fully priced rows.
+  const totalCost = rows.reduce((total, row) => total + usageRowApiPriceMeasurement(row).knownCost, 0);
   const lines = rows.map(usageRowLineDelta);
   const linesA = lines.reduce((total, line) => total + line.added, 0);
   const linesD = lines.reduce((total, line) => total + line.deleted, 0);
@@ -362,12 +365,12 @@ export const calculateAnalytics = (rows: Row[], now = Date.now()): AnalyticsSumm
     totalCost,
     pricedCount: pricedCosts.length,
     unpricedCount: rows.length - pricedCosts.length,
-    meanCost: totalCost / (pricedCosts.length || 1),
+    meanCost: fullyPricedCost / (pricedCosts.length || 1),
     medianCost: median(pricedCosts),
     linesA,
     linesD,
     lineCount,
-    costPer100Lines: lineCount ? (totalCost / lineCount) * 100 : null,
+    costPer100Lines: lineCount ? (fullyPricedCost / lineCount) * 100 : null,
     turns,
     tools,
     durationMs,

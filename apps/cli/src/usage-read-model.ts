@@ -19,7 +19,12 @@ import {
 import { createUsageSnapshot, type UsageMachine, type UsageSnapshot } from '@ai-usage/report-core/snapshot';
 import type { CollectionSourceId, SourceControlEntryView } from '@ai-usage/report-core/source-control';
 import type { Row } from '@ai-usage/report-core/types';
-import { usageRowLineDelta, usageRowPricedCost, usageRowTokenTotal } from '@ai-usage/report-core/usage-row';
+import {
+  usageRowApiPriceMeasurement,
+  usageRowLineDelta,
+  usageRowPricedCost,
+  usageRowTokenTotal,
+} from '@ai-usage/report-core/usage-row';
 import { usageEngineReportSourceIdsFor } from '@ai-usage/usage-engine-control';
 import {
   queryLatestLocalProviderQuotaObservations,
@@ -121,7 +126,7 @@ const filteredProjectGroups = (
         {
           ...group,
           cache: groupRows.reduce((total, row) => total + row.tokCr, 0),
-          cost: groupRows.reduce((total, row) => total + (usageRowPricedCost(row) ?? 0), 0),
+          cost: groupRows.reduce((total, row) => total + usageRowApiPriceMeasurement(row).knownCost, 0),
           fresh: groupRows.reduce((total, row) => total + row.tokIn + row.tokOut + row.tokCw, 0),
           linesAdded: lineDelta.added,
           linesDeleted: lineDelta.deleted,
@@ -170,6 +175,8 @@ export const createServedUsageReport = (input: {
       filteredProjectGroups(input.support.projectGroups, selectedRows),
       input.support.projectGroupConfigs,
       datasets,
+      // The zone the engine stored at publication, never UTC or this process's zone.
+      input.support.timeZone,
     ),
     rows: report.rows,
     warnings,

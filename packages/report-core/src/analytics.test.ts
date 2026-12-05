@@ -294,6 +294,50 @@ describe('analytics calculation', () => {
     });
   });
 
+  test('sums the known API subtotal of every session in the total and every grouping', () => {
+    const fullyPriced = row({ costApprox: 10, linesAdded: 50, linesDeleted: 50 });
+    const partiallyPriced = {
+      ...row({
+        costActual: null,
+        costApprox: 4,
+        costKnown: false,
+        linesAdded: 0,
+        linesDeleted: 0,
+        model: 'gpt-5.4-high',
+        models: ['gpt-5.4-high', 'gpt-5.4-fast'],
+        tokIn: 10,
+        tokOut: 10,
+      }),
+      modelSegments: [
+        { costApprox: 4, costKnown: true, model: 'gpt-5.4-high', tokCr: 0, tokCw: 0, tokIn: 10, tokOut: 0 },
+        { costApprox: 0, costKnown: false, model: 'gpt-5.4-fast', tokCr: 0, tokCw: 0, tokIn: 0, tokOut: 10 },
+      ],
+    };
+    const unknownPrice = row({
+      costActual: null,
+      costApprox: 0,
+      costKnown: false,
+      linesAdded: 0,
+      linesDeleted: 0,
+      model: 'unknown-model',
+    });
+
+    const analytics = calculateAnalytics([fullyPriced, partiallyPriced, unknownPrice]);
+    const sumCost = (groups: readonly { costSum: number }[]) =>
+      groups.reduce((total, group) => total + group.costSum, 0);
+
+    expect(analytics.totalCost).toBe(14);
+    expect(sumCost(analytics.byProvider)).toBe(14);
+    expect(sumCost(analytics.byHarness)).toBe(14);
+    expect(sumCost(analytics.byModel)).toBe(14);
+    expect(analytics.byProvider[0]?.costPercent).toBe(100);
+    expect(analytics.meanCost).toBe(10);
+    expect(analytics.medianCost).toBe(10);
+    expect(analytics.pricedCount).toBe(1);
+    expect(analytics.unpricedCount).toBe(2);
+    expect(analytics.costPer100Lines).toBe(10);
+  });
+
   test('orders equal model aggregates by a stable lexical key', () => {
     const analytics = calculateAnalytics([
       row({ model: 'z-model' }),
