@@ -10,7 +10,7 @@ import {
 } from '@ai-usage/local-machine/local-history';
 import { Effect } from 'effect';
 
-const LINE_SEPARATOR = /\r?\n/;
+const TRAILING_CARRIAGE_RETURN = /\r$/;
 
 const databaseParameterKey = (parameter: LocalHistorySqlParameter): unknown => {
   if (typeof parameter === 'bigint') {
@@ -46,6 +46,7 @@ const decodeFixture = (content: string | Uint8Array): string =>
 export class TestMemoryStorage implements LocalHistoryStorage {
   readonly home: string;
   private readonly files = new Map<string, string | Uint8Array>();
+  private readonly mtimes = new Map<string, number>();
   private readonly databases = new Map<string, Map<string, Record<string, unknown>[]>>();
   private readonly databaseRowsMatchers = new Map<string, TestDatabaseRowsMatcher[]>();
 
@@ -60,6 +61,12 @@ export class TestMemoryStorage implements LocalHistoryStorage {
   /** Remove a fixture, as a harness does when it compresses or moves a file after a scan listed it. */
   remove(relativePath: string) {
     this.files.delete(path.join(this.home, relativePath));
+    this.mtimes.delete(path.join(this.home, relativePath));
+  }
+
+  /** Give a fixture file the modification time `readDir` reports for it; a file never given one reports 0. */
+  setMtime(relativePath: string, mtimeMs: number) {
+    this.mtimes.set(path.join(this.home, relativePath), mtimeMs);
   }
 
   /** A binary fixture, such as a zstd archive of newline-delimited text. */
@@ -151,19 +158,22 @@ export class TestMemoryStorage implements LocalHistoryStorage {
         throw new Error('Fixture exceeds limit');
       }
       const content = decodeFixture(bytes);
+      let carriageReturns = 0;
       let lines = 0;
       let oversizedLines = 0;
-      for (const line of content.split(LINE_SEPARATOR)) {
-        // Mirrors the real reader: an oversized record is dropped and
-        // counted, never thrown.
+      for (const record of content.split('\n')) {
+        // Mirrors the real reader: a trailing carriage return is stripped and
+        // counted, and an oversized record is dropped and counted, never thrown.
+        const line = record.replace(TRAILING_CARRIAGE_RETURN, '');
         if (Buffer.byteLength(line, 'utf8') > (limits.maxLineBytes ?? Number.POSITIVE_INFINITY)) {
           oversizedLines++;
           continue;
         }
+        carriageReturns += Number(line.length < record.length);
         visit(line);
         lines++;
       }
-      return { bytes: Buffer.byteLength(content, 'utf8'), lines, oversizedLines };
+      return { bytes: Buffer.byteLength(content, 'utf8'), carriageReturns, lines, oversizedLines };
     };
     if (!filePath.endsWith('.zst')) {
       return Effect.try({
@@ -218,6 +228,7 @@ export class TestMemoryStorage implements LocalHistoryStorage {
           name,
           isDirectory,
           isRegularFile: !isDirectory,
+          mtimeMs: isDirectory ? 0 : (this.mtimes.get(path.join(dirPath, name)) ?? 0),
           size: isDirectory ? 0 : fixtureByteLength(this.files.get(path.join(dirPath, name)) ?? ''),
         }))
         .sort((a, b) => a.name.localeCompare(b.name)),

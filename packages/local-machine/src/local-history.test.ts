@@ -4,6 +4,7 @@ import fs, { type BigIntStats, type PathLike, type StatOptions, type Stats } fro
 import os from 'node:os';
 import path from 'node:path';
 import { constants as zlibConstants, zstdCompressSync } from 'node:zlib';
+import { LocalHistoryError } from '@ai-usage/local-machine/errors';
 import {
   HISTORY_ARCHIVE_MAX_DECOMPRESSED_BYTES,
   HISTORY_JSONL_MAX_BYTES,
@@ -14,6 +15,7 @@ import {
   readConfigFileText,
   readRegularFileText,
   walkFiles,
+  walkNewestFiles,
 } from '@ai-usage/local-machine/local-history';
 import { TestMemoryStorage } from '@ai-usage/local-machine/testing/memory-storage';
 import { Effect, Fiber } from 'effect';
@@ -106,10 +108,43 @@ test('visits UTF-8 lines incrementally and rejects invalid ones', async () => {
       storage.readLines(filePath, (line) => visited.push(line), { maxBytes: 18, maxLineBytes: 6 }),
     );
     expect(visited).toEqual(['first', 'second', 'last']);
-    expect(result).toEqual({ bytes: 18, lines: 3, oversizedLines: 0 });
+    expect(result).toEqual({ bytes: 18, carriageReturns: 1, lines: 3, oversizedLines: 0 });
 
     fs.writeFileSync(filePath, Uint8Array.from([0xff, 0x0a]));
     await expect(Effect.runPromise(storage.readLines(filePath, () => undefined))).rejects.toThrow();
+  } finally {
+    fs.rmSync(root, { force: true, recursive: true });
+  }
+});
+
+/**
+ * The reader strips a record's trailing carriage return, so a caller that needs each record's byte
+ * offset (the Codex quota backfill reading an archive) has to know how many it removed.
+ */
+test('reports the carriage returns it stripped, for a plain file, its archive and the test double', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'local-history-carriage-returns-'));
+  try {
+    const content = 'first\r\nsecond\nthird\r\n\r\nlast\r';
+    const visitedLines = ['first', 'second', 'third', '', 'last'];
+    const plainPath = path.join(root, 'history.jsonl');
+    const archivePath = path.join(root, 'history.jsonl.zst');
+    fs.writeFileSync(plainPath, content);
+    fs.writeFileSync(archivePath, Bun.zstdCompressSync(content));
+    const storage = createLocalHistoryStorage(root);
+    const memory = new TestMemoryStorage();
+    memory.writeText('history.jsonl', content);
+    memory.writeBytes('history.jsonl.zst', Bun.zstdCompressSync(content));
+    for (const [reader, filePath] of [
+      [storage, plainPath],
+      [storage, archivePath],
+      [memory, path.join(memory.home, 'history.jsonl')],
+      [memory, path.join(memory.home, 'history.jsonl.zst')],
+    ] as const) {
+      const visited: string[] = [];
+      const result = await Effect.runPromise(reader.readLines(filePath, (line) => visited.push(line)));
+      expect(visited).toEqual(visitedLines);
+      expect(result).toMatchObject({ carriageReturns: 4, lines: 5 });
+    }
   } finally {
     fs.rmSync(root, { force: true, recursive: true });
   }
@@ -134,7 +169,12 @@ test('drops a record over the line bound and keeps reading the rest of the file'
       storage.readLines(filePath, (line) => visited.push(line), { maxLineBytes: 1024 }),
     );
     expect(visited).toEqual(['first', 'last']);
-    expect(result).toEqual({ bytes: Buffer.byteLength(content, 'utf8'), lines: 2, oversizedLines: 1 });
+    expect(result).toEqual({
+      bytes: Buffer.byteLength(content, 'utf8'),
+      carriageReturns: 0,
+      lines: 2,
+      oversizedLines: 1,
+    });
   } finally {
     fs.rmSync(root, { force: true, recursive: true });
   }
@@ -152,7 +192,12 @@ test('counts an oversized trailing record that the file ends without terminating
       storage.readLines(filePath, (line) => visited.push(line), { maxLineBytes: 1024 }),
     );
     expect(visited).toEqual(['first']);
-    expect(result).toEqual({ bytes: Buffer.byteLength(content, 'utf8'), lines: 1, oversizedLines: 1 });
+    expect(result).toEqual({
+      bytes: Buffer.byteLength(content, 'utf8'),
+      carriageReturns: 0,
+      lines: 1,
+      oversizedLines: 1,
+    });
   } finally {
     fs.rmSync(root, { force: true, recursive: true });
   }
@@ -171,7 +216,12 @@ test('counts each oversized record separately when they are adjacent', async () 
       storage.readLines(filePath, (line) => visited.push(line), { maxLineBytes: 1024 }),
     );
     expect(visited).toEqual(['last']);
-    expect(result).toEqual({ bytes: Buffer.byteLength(content, 'utf8'), lines: 1, oversizedLines: 2 });
+    expect(result).toEqual({
+      bytes: Buffer.byteLength(content, 'utf8'),
+      carriageReturns: 0,
+      lines: 1,
+      oversizedLines: 2,
+    });
   } finally {
     fs.rmSync(root, { force: true, recursive: true });
   }
@@ -265,6 +315,188 @@ test('bounds iterative history traversal and ignores symlink entries', async () 
   }
 });
 
+/** A history tree whose directory `failing` is listed by its parent and then fails to read with `code`. */
+class FailingDirectoryStorage extends TestMemoryStorage {
+  readonly #code: string;
+  readonly #failing: string;
+
+  constructor(failing: string, code: string) {
+    super('/virtual/home');
+    this.#failing = failing;
+    this.#code = code;
+    this.writeText('history/kept/one.jsonl', '1');
+    this.writeText('history/vanished/two.jsonl', '2');
+    this.writeText('history/three.jsonl', '3');
+  }
+
+  override readDir(dirPath: string) {
+    return dirPath === this.#failing
+      ? Effect.fail(
+          new LocalHistoryError({
+            operation: 'readDir',
+            path: dirPath,
+            cause: Object.assign(new Error(`${this.#code}: ${dirPath}`), { code: this.#code }),
+          }),
+        )
+      : super.readDir(dirPath);
+  }
+}
+
+const historyRoot = '/virtual/home/history';
+
+test('skips a subdirectory that vanished between its listing and its read', async () => {
+  const storage = new FailingDirectoryStorage(path.join(historyRoot, 'vanished'), 'ENOENT');
+  const files = await Effect.runPromise(walkFiles(storage, historyRoot, (name) => name.endsWith('.jsonl')));
+  expect(files.map((file) => path.relative(historyRoot, file)).sort()).toEqual(['kept/one.jsonl', 'three.jsonl']);
+});
+
+test('fails the walk when its root directory cannot be read, even when it vanished', async () => {
+  const storage = new FailingDirectoryStorage(historyRoot, 'ENOENT');
+  const result = await Effect.runPromise(Effect.result(walkFiles(storage, historyRoot, () => true)));
+  expect(result._tag).toBe('Failure');
+  if (result._tag === 'Failure') {
+    expect(result.failure).toMatchObject({ operation: 'readDir', path: historyRoot });
+  }
+});
+
+test('fails the walk when a subdirectory cannot be read for a reason other than its absence', async () => {
+  const vanished = path.join(historyRoot, 'vanished');
+  const storage = new FailingDirectoryStorage(vanished, 'EACCES');
+  const result = await Effect.runPromise(Effect.result(walkFiles(storage, historyRoot, () => true)));
+  expect(result._tag).toBe('Failure');
+  if (result._tag === 'Failure') {
+    expect(result.failure).toMatchObject({ operation: 'readDir', path: vanished });
+  }
+});
+
+test('omits a directory entry removed between the listing and its lstat, and fails on any other lstat error', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'local-history-vanished-entry-'));
+  const kept = path.join(root, 'kept.jsonl');
+  const vanishing = path.join(root, 'vanishing.jsonl');
+  fs.writeFileSync(kept, '1');
+  fs.writeFileSync(vanishing, '2');
+  let failure: 'remove' | 'deny' = 'remove';
+  beforeLstatRead = (filePath) => {
+    if (filePath !== vanishing) {
+      return;
+    }
+    if (failure === 'remove') {
+      fs.rmSync(vanishing);
+      return;
+    }
+    throw Object.assign(new Error(`EACCES: ${vanishing}`), { code: 'EACCES' });
+  };
+  const lstatSpy = spyOn(fs, 'lstatSync').mockImplementation(instrumentedLstatSync);
+  try {
+    const storage = createLocalHistoryStorage(root);
+    const entries = await Effect.runPromise(storage.readDir(root));
+    expect(entries.map((entry) => entry.name)).toEqual(['kept.jsonl']);
+    fs.writeFileSync(vanishing, '2');
+    failure = 'deny';
+    const denied = await Effect.runPromise(Effect.result(storage.readDir(root)));
+    expect(denied._tag).toBe('Failure');
+    if (denied._tag === 'Failure') {
+      expect(denied.failure).toMatchObject({ operation: 'readDir', path: root });
+    }
+  } finally {
+    beforeLstatRead = undefined;
+    lstatSpy.mockRestore();
+    fs.rmSync(root, { force: true, recursive: true });
+  }
+});
+
+/** Five history files in two folders, `session-0` the oldest and `session-4` the newest. */
+const datedHistory = () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'local-history-newest-'));
+  fs.mkdirSync(path.join(root, 'a', 'b'), { recursive: true });
+  const relative = [
+    'a/session-0.jsonl',
+    'session-1.jsonl',
+    'a/b/session-2.jsonl',
+    'session-3.jsonl',
+    'a/session-4.jsonl',
+  ];
+  for (const [index, file] of relative.entries()) {
+    const filePath = path.join(root, file);
+    fs.writeFileSync(filePath, String(index));
+    const at = new Date(Date.UTC(2026, 11, 1, 8, index));
+    fs.utimesSync(filePath, at, at);
+  }
+  fs.writeFileSync(path.join(root, 'notes.txt'), 'not history');
+  return root;
+};
+
+const sessionKey = (fileName: string) => path.basename(fileName, '.jsonl');
+const isHistory = (name: string) => name.endsWith('.jsonl');
+
+test('keeps the newest history files past the file budget and names the keys it omitted', async () => {
+  const root = datedHistory();
+  try {
+    const storage = createLocalHistoryStorage(root);
+    const newest = await Effect.runPromise(walkNewestFiles(storage, root, isHistory, sessionKey, { maxFiles: 2 }));
+    expect(newest.files.map((file) => path.relative(root, file)).sort()).toEqual([
+      'a/session-4.jsonl',
+      'session-3.jsonl',
+    ]);
+    expect(newest.omittedFiles).toBe(3);
+    expect([...newest.omittedKeys].sort()).toEqual(['session-0', 'session-1', 'session-2']);
+  } finally {
+    fs.rmSync(root, { force: true, recursive: true });
+  }
+});
+
+test('returns every history file in walk order when they fit the file budget', async () => {
+  const root = datedHistory();
+  try {
+    const storage = createLocalHistoryStorage(root);
+    const newest = await Effect.runPromise(walkNewestFiles(storage, root, isHistory, sessionKey));
+    expect(newest.files).toEqual(await Effect.runPromise(walkFiles(storage, root, isHistory)));
+    expect(newest.files).toHaveLength(5);
+    expect(newest.omittedFiles).toBe(0);
+    expect(newest.omittedKeys.size).toBe(0);
+    const absent = await Effect.runPromise(walkNewestFiles(storage, path.join(root, 'absent'), isHistory, sessionKey));
+    expect(absent).toEqual({ files: [], omittedFiles: 0, omittedKeys: new Set() });
+  } finally {
+    fs.rmSync(root, { force: true, recursive: true });
+  }
+});
+
+test('fails the newest-files walk past the visited-file bound', async () => {
+  const root = datedHistory();
+  try {
+    const storage = createLocalHistoryStorage(root);
+    const result = await Effect.runPromise(
+      Effect.result(walkNewestFiles(storage, root, isHistory, sessionKey, { maxFiles: 2, maxVisitedFiles: 4 })),
+    );
+    expect(result._tag).toBe('Failure');
+    if (result._tag === 'Failure') {
+      expect(result.failure).toMatchObject({ operation: 'walkFiles.completenessLimit', path: root });
+    }
+  } finally {
+    fs.rmSync(root, { force: true, recursive: true });
+  }
+});
+
+test('TestMemoryStorage lists the modification time a fixture was given, 0 otherwise', async () => {
+  const storage = new TestMemoryStorage();
+  const root = path.join(storage.home, 'history');
+  for (const [index, name] of ['old', 'new', 'middle'].entries()) {
+    storage.writeText(`history/${name}.jsonl`, name);
+    storage.setMtime(`history/${name}.jsonl`, [100, 300, 200][index] ?? 0);
+  }
+  storage.writeText('history/undated.jsonl', 'undated');
+  const entries = await Effect.runPromise(storage.readDir(root));
+  expect(Object.fromEntries(entries.map((entry) => [entry.name, entry.mtimeMs]))).toEqual({
+    'middle.jsonl': 200,
+    'new.jsonl': 300,
+    'old.jsonl': 100,
+    'undated.jsonl': 0,
+  });
+  const newest = await Effect.runPromise(walkNewestFiles(storage, root, isHistory, sessionKey, { maxFiles: 2 }));
+  expect(newest.files.map((file) => path.basename(file)).sort()).toEqual(['middle.jsonl', 'new.jsonl']);
+  expect([...newest.omittedKeys].sort()).toEqual(['old', 'undated']);
+});
+
 test('discovers large streaming histories without treating total bytes as resident memory', async () => {
   const root = '/virtual/large-history';
   const storage = {
@@ -275,6 +507,7 @@ test('discovers large streaming histories without treating total bytes as reside
         ['one', 'two', 'three', 'four'].map((name) => ({
           isDirectory: false,
           isRegularFile: true,
+          mtimeMs: 0,
           name: `${name}.jsonl`,
           size: SIMULATED_LARGE_SESSION_BYTES,
         })),
@@ -535,7 +768,12 @@ test('reads a zstd archive of history lines exactly like its plain form', async 
     expect(archiveVisited).toEqual(plainVisited);
     expect(archiveVisited).toEqual(['first', 'second', 'last']);
     expect(archive).toEqual(plain);
-    expect(archive).toEqual({ bytes: Buffer.byteLength(content, 'utf8'), lines: 3, oversizedLines: 1 });
+    expect(archive).toEqual({
+      bytes: Buffer.byteLength(content, 'utf8'),
+      carriageReturns: 1,
+      lines: 3,
+      oversizedLines: 1,
+    });
 
     // A zero-byte archive is damage, not an empty history: zstd of empty input
     // is a 9-byte frame, and Codex removes the plain source only after the
@@ -556,6 +794,7 @@ test('reads a zstd archive of history lines exactly like its plain form', async 
     fs.writeFileSync(emptyPlainPath, '');
     await expect(Effect.runPromise(storage.readLines(emptyPlainPath, () => undefined))).resolves.toEqual({
       bytes: 0,
+      carriageReturns: 0,
       lines: 0,
       oversizedLines: 0,
     });
@@ -569,7 +808,7 @@ test('reads a zstd archive of history lines exactly like its plain form', async 
     const emptyFrameVisited: string[] = [];
     await expect(
       Effect.runPromise(storage.readLines(emptyFramePath, (line) => emptyFrameVisited.push(line))),
-    ).resolves.toEqual({ bytes: 0, lines: 0, oversizedLines: 0 });
+    ).resolves.toEqual({ bytes: 0, carriageReturns: 0, lines: 0, oversizedLines: 0 });
     expect(emptyFrameVisited).toEqual([]);
   } finally {
     fs.rmSync(root, { force: true, recursive: true });
@@ -608,7 +847,7 @@ test('bounds an archive by its declared content size and by its compressed size'
 
     await expect(
       Effect.runPromise(storage.readLines(archivePath, () => undefined, { maxBytes: content.length })),
-    ).resolves.toEqual({ bytes: content.length, lines: 1, oversizedLines: 0 });
+    ).resolves.toEqual({ bytes: content.length, carriageReturns: 0, lines: 1, oversizedLines: 0 });
   } finally {
     fs.rmSync(root, { force: true, recursive: true });
   }
@@ -656,6 +895,7 @@ test('rejects corrupt and truncated archives as decompression failures with the 
     const storage = createLocalHistoryStorage(root);
     await expect(Effect.runPromise(storage.readLines(checksummedPath, () => undefined))).resolves.toEqual({
       bytes: 19,
+      carriageReturns: 0,
       lines: 3,
       oversizedLines: 0,
     });
@@ -731,7 +971,12 @@ test('streams an archive larger than one decoded chunk exactly like its plain fo
     expect(archiveVisited).toEqual(plainVisited);
     expect(archiveVisited[0]).toBe(`${'a'.repeat(65_535)}é`);
     expect(streamed).toEqual(plain);
-    expect(streamed).toEqual({ bytes: Buffer.byteLength(content, 'utf8'), lines: 2002, oversizedLines: 0 });
+    expect(streamed).toEqual({
+      bytes: Buffer.byteLength(content, 'utf8'),
+      carriageReturns: 0,
+      lines: 2002,
+      oversizedLines: 0,
+    });
   } finally {
     fs.rmSync(root, { force: true, recursive: true });
   }

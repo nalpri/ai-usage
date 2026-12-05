@@ -83,7 +83,7 @@ was deleted.
 | [0044](0044-local-checkout-observation.md) | Observe local Checkouts and bind them to Projects without review | 2026-10-07 | Retired 2026-10-27 by 0084; amended 0024, 0042; amended 2026-10-24 |
 | [0045](0045-desktop-quota-feed-through-the-cli.md) | Desktop consumers read quota through the CLI JSON feed | 2026-10-12 | Accepted; extends 0009 |
 | [0046](0046-hourly-fleet-freshness-heartbeat.md) | Row freshness heartbeats are recorded at hour granularity | 2026-10-17 | Accepted; extends 0009 |
-| [0047](0047-codex-compressed-rollout-discovery.md) | Discover Codex rollouts in their compressed and archived forms | 2026-10-17 | Accepted; extends 0009, 0016; amended 2026-10-24 |
+| [0047](0047-codex-compressed-rollout-discovery.md) | Discover Codex rollouts in their compressed and archived forms | 2026-10-17 | Accepted; extends 0009, 0016; amended 2026-10-24, 2026-12-05 (0095; quota backfill reads archives) |
 | [0048](0048-publication-settle-window.md) | Source-woken publications settle behind the collection burst | 2026-10-20 | Accepted; extends 0009 |
 | [0049](0049-retire-session-distillation.md) | Retire Session distillation while preserving Memory and stored evidence | 2026-10-21 | Accepted; supersedes feature clauses of 0042 and 0043; amended by 0084 (Memory and residual lot removed) |
 | [0050](0050-work-attention-facts-outside-the-served-revision.md) | Work attention facts stay outside the served revision | 2026-10-21 | Accepted; extends 0009, 0016, 0017; amended by 0056 |
@@ -125,6 +125,7 @@ was deleted.
 | [0092](0092-known-facts-rank-a-task-unread-sources-mark-a-milestone.md) | Known facts rank a Work task; an unread source marks a milestone and does not rank | 2026-11-11 | Accepted; amends 0063, 0082; extends 0016, 0078 |
 | [0093](0093-typescript-7-native-type-check.md) | Non-Svelte projects are type-checked by native TypeScript 7, once per package; `tsc` always names its package | 2026-11-21 | Accepted |
 | [0094](0094-engine-owned-store-backup-and-pre-migration-snapshot.md) | The engine backs up the usage store with `VACUUM INTO`, on demand and before every migration | 2026-12-05 | Accepted; amends 0009; extends 0075 |
+| [0095](0095-collection-degrades-per-history-file.md) | A file-based collector degrades per history file: an unreadable file costs itself, never the source | 2026-12-05 | Accepted; extends 0016, 0017, 0047, 0089 |
 | [0097](0097-bounded-publication-retry.md) | A failed Source publication retries with bounded exponential backoff; explicit requests are never delayed | 2026-12-05 | Accepted; extends 0048 |
 
 ADRs 0015–0021 were recorded on 2026-08-25 by extracting standing decisions

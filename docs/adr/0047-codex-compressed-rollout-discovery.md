@@ -10,6 +10,15 @@
 > are unchanged. See "Amendment 2026-10-24" below; decision 1's sentences on
 > whole-buffer decoding and on not using the streaming decoders are
 > superseded by it.
+>
+> Amended 2026-12-05 (ADR 0095): a listing over the file budget keeps the
+> most recently changed rollouts and is incomplete the way an unlisted
+> `archived_sessions` is. See "Amendment 2026-12-05: a listing over the file
+> budget is incomplete" below; it extends decisions 2 and 4.
+>
+> Amended 2026-12-05 (plan 130): the rollout quota backfill reads archives
+> whole. See "Amendment 2026-12-05: the quota backfill reads archives" below;
+> it supersedes the Consequences sentence on the backfill.
 
 ## Context
 
@@ -165,9 +174,11 @@ No configuration flag is added.
   detected as Codex history (detection and the cache still key on
   `sessions`); Codex creates `sessions` on its first run, so this is not
   expected in practice.
-- Distillation evidence and the rollout quota backfill still read plain
-  rollouts only (their byte-range readers cannot address a compressed file);
-  compressed rollouts are unavailable to them, as before this change.
+- Distillation evidence still reads plain rollouts only (its byte-range
+  reader cannot address a compressed file); compressed rollouts are
+  unavailable to it, as before this change. The rollout quota backfill reads
+  archives whole since the amendment of 2026-12-05 ("the quota backfill reads
+  archives").
 - `thread_history_1.sqlite` (per-turn projection of the same rollouts, with
   `subAgentActivity` and `collabAgentToolCall` items) is a future source for
   session lineage, not part of this decision.
@@ -259,3 +270,106 @@ takes no output bound.
   block, interruption, overrun, the decoder guard) and
   `packages/local-collectors/src/codex-history.test.ts` (a rollout that fails
   after its first lines were read yields no row and no cache entry).
+
+## Amendment 2026-12-05: a listing over the file budget is incomplete
+
+**Context.** Each directory walk failed past `HISTORY_SCAN_MAX_FILES`
+(50,000) rollout files: the active `sessions` walk took the Codex source
+down, and an over-budget `archived_sessions` was unlisted. ADR 0095 makes a
+file-based collector degrade per history file instead.
+
+**Decision.**
+
+1. Both directories are walked with `walkNewestFiles`, which keeps the
+   `HISTORY_SCAN_MAX_FILES` most recently changed rollout files of each and
+   reports the others by count and rollout stem. Only past
+   `HISTORY_SCAN_MAX_VISITED_FILES` (1,000,000) matching files does a walk
+   fail as before. The list carries `omittedFiles` and `omittedStems`;
+   `codexRolloutListIncomplete` is true when `archived_sessions` was not
+   listed or files were omitted, and `codexRolloutListFailure` gives the
+   typed reason (the archived walk failure, or a `walkFiles.completenessLimit`
+   failure for omitted files).
+2. A list with omitted files is incomplete exactly as decision 2 describes
+   for an unlisted `archived_sessions`: a session detail whose id it lacks
+   fails with that typed reason instead of answering "not found", a missing
+   ancestor makes the usage ownership `unknown` and holds the child back, the
+   pass reads no resident index and refills none, both skill tiers weaken by
+   one source, the strict list fails, and the latest-quota reader fails rather
+   than answer "no quota" when it finds no reading. Because the omitted paths
+   are unknown, the session cache deletes no entry of an unlisted file that
+   pass (it still deletes entries of another version).
+3. A pass with omitted files declares no retirement, including the import
+   retirements of ADR 0091: an import copy kept beside an omitted native
+   rollout would otherwise retire the native row.
+4. Decision 4 gains a rule: a session whose id the file name of an omitted or
+   unreadable rollout may carry (`codexRolloutSessionIdCandidates`) is held
+   back from the pass. The collector keeps the copy with the larger
+   cumulative counter, so emitting the copy that was read could overwrite a
+   fuller stored row. Held-back sessions are counted in the message of the
+   `historyFileBudget` or `unreadableHistoryFile` warning that caused them;
+   the new `historyFileBudget` warning (`rejectedRecords` = omitted files)
+   follows `unreadableHistoryFile`, and `unlistedHistoryDirectory` still
+   reports a failed archived walk.
+
+**Evidence.** `packages/local-machine/src/internal/codex-history.ts`
+(`listCodexRolloutFilesWith`, `codexRolloutListIncomplete`,
+`codexRolloutListFailure`), `packages/local-collectors/src/codex-history.ts`
+(`readCodexUsageSessionsResultWith`, `createCodexSessionWithholding`), tests
+in `packages/local-collectors/src/codex-history.test.ts` ("past the file
+budget", "retires no import while the file budget left the native rollout of
+its id out").
+
+## Amendment 2026-12-05: the quota backfill reads archives
+
+**Context.** The rollout quota backfill (`collectCodexRolloutQuotaBatch`)
+walked `.jsonl` only, because its byte-range reader cannot address a
+compressed file. Codex compresses every finished rollout, so a machine whose
+engine was not running during a session never backfilled that session's
+Quota snapshots, while the latest-quota reader already read archives.
+
+**Decision.**
+
+1. The backfill lists `.jsonl` and `.jsonl.zst` under `~/.codex/sessions`
+   and keeps one file per rollout stem with `resolveCodexRolloutFiles`
+   (decision 2: the plain file wins over its archive). `archived_sessions`
+   stays out of the backfill.
+2. An archive is read whole, once, through `readLines`: there is no partial
+   archive cursor and no per-batch byte slicing, because `readLines` cannot
+   stop early and slicing would decode the archive once per batch. An archive
+   is read only when the batch still has byte budget at its turn; its decoded
+   bytes are charged after the read. Its checkpoint records the size, mtime
+   and decoded bytes (`decodedBytes`), and an archive whose size and mtime
+   are unchanged and whose cursor carries `decodedBytes` is done. A failed or
+   rewritten archive is read again whole on a later batch.
+3. An event read from `<stem>.jsonl.zst` is keyed as the plain file would key
+   it: `<same directory>/<stem>.jsonl:<decoded byte offset>`. The store's
+   source-event lookup therefore counts a record the plain file already
+   imported as unchanged instead of inserting it twice.
+4. The offsets are tracked from the visited lines, so the read must account
+   for every decoded byte. `readLines` reports `carriageReturns`, the records
+   whose trailing `\r` it stripped. An archive with an oversized line fails
+   the batch with `quotaHistoryLineBudget`, exactly as a plain rollout does;
+   one with a stripped carriage return, or whose tracked total is neither the
+   decoded byte count nor that count plus one (a final line without a
+   newline), fails it with `quotaHistoryArchiveOffsets` rather than emit keys
+   that could duplicate stored events. Codex writes LF only.
+5. The store refuses a batch of more than 10,000 observations. A batch that
+   already holds a file ends before an archive whose snapshots would take it
+   past that bound, and the archive opens the next batch. An archive that
+   alone holds more in-window snapshots makes its batch fail at the store,
+   visibly, on every pass; the bound is not raised here.
+
+**Consequences.** The first backfill after this change decodes every archive
+changed within the backfill window (35 days by default) once, or twice when
+the observation bound defers it to the next batch; later batches skip it on
+its cursor. A final archive line
+without a newline is a finished record, so it is read, where the plain path
+waits for its newline.
+
+**Evidence.** `packages/local-collectors/src/codex-quota-history.ts`
+(`collectArchiveRolloutQuota`, `readArchiveQuotaEvents`),
+`packages/local-machine/src/local-history.ts` (`carriageReturns` in
+`createBoundedLineEmitter`); tests in
+`packages/local-collectors/src/codex-quota-history.test.ts` ("compressed
+rollouts") and `packages/local-machine/src/local-history.test.ts` ("reports
+the carriage returns it stripped").
