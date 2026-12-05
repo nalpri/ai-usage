@@ -147,6 +147,11 @@ interface TimelineRecord {
   unpriced_fresh_tokens: number;
 }
 
+interface DimensionTimelineRecord extends TimelineRecord {
+  /** Distinct labels the day's rows of this key carried; `label` is their `MIN`. */
+  label_count: number;
+}
+
 interface ModelTimelineRecord extends TimelineRecord {
   day_cost: number;
   day_partial_price_rows: number;
@@ -552,7 +557,7 @@ const readTimeline = (
     return readModelTimeline(database, filter, trace);
   }
   const projection = timelineDimensionProjections[dimension];
-  const records = executeAll<TimelineRecord>(
+  const records = executeAll<DimensionTimelineRecord>(
     database,
     `WITH segment_coverage AS (
       SELECT
@@ -581,6 +586,7 @@ const readTimeline = (
       strftime('%Y-%m-%d', active_time / 1000, 'unixepoch', 'localtime') AS day_key,
       timeline_key AS key,
       MIN(timeline_label) AS label,
+      COUNT(DISTINCT timeline_label) AS label_count,
       MIN(origin_cause) AS cause,
       SUM(cost_approx) AS cost,
       MAX(partial_price_rows) AS partial_price_rows,
@@ -604,6 +610,7 @@ const readTimeline = (
       day_key: dayKey,
       key,
       label,
+      label_count: labelCount,
       partial_price_rows: partialPriceRows,
       sessions,
       tokens,
@@ -648,6 +655,8 @@ const readTimeline = (
         key,
         kind: 'series' as const,
         label: timelineLabelFromRecord(dimension, key, label),
+        // A day's rows can carry two labels for one key; MIN folded them, so say so to the builder.
+        ...(labelCount > 1 ? { labelConflict: true as const } : {}),
         priceMeasurement,
         sessions,
         time,

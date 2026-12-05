@@ -484,6 +484,41 @@ describe('focused report SQLite queries', () => {
     }
   });
 
+  test('picks the same smallest label and conflict flag for a project key with two labels in pure/SQLite parity', async () => {
+    // "notes" and "Notes" normalize to one ungrouped project key; the lowercase label comes first.
+    const projectRow = (name: string, day: number, cost: number, project: string): SerializedRow => {
+      const { projectGroupId: _group, rawProject: _raw, ...ungrouped } = row(name, day, cost);
+      return { ...ungrouped, project };
+    };
+    const fixtures = {
+      differentDays: [projectRow('lower', 1, 2, 'notes'), projectRow('upper', 2, 3, 'Notes')],
+      sameDay: [projectRow('lower', 1, 2, 'notes'), projectRow('upper', 1, 3, 'Notes')],
+    };
+    const request: FocusedOverviewRequest = {
+      includeAdvanced: false,
+      query: { ...overviewRequest.query, range: { from: null, to: null } },
+      timeline: { dimension: 'project', granularity: 'day' },
+    };
+    for (const [name, fixtureRows] of Object.entries(fixtures)) {
+      const revisionDirectory = await mkdtemp(path.join(tmpdir(), `ai-usage-focused-label-${name}-`));
+      temporaryDirectories.add(revisionDirectory);
+      const dbPath = await publishFixture(revisionDirectory, fixtureRows, support);
+      const database = openServedFixture(dbPath, 'revision-a');
+      try {
+        const actual = executeFocusedReportQuery(database, 'overview', request);
+        expect(actual).toEqual(projectFocusedOverview(fixtureRows, support, request));
+        if (!('timeline' in actual)) {
+          throw new Error('The project timeline query must return an Overview result');
+        }
+        expect(actual.timeline?.series).toEqual([
+          expect.objectContaining({ label: 'Notes', labelConflict: true, sessions: 2, total: 5 }),
+        ]);
+      } finally {
+        database.close();
+      }
+    }
+  });
+
   test('keeps classified and unclassified processed-token timelines in pure/SQLite parity', async () => {
     const classified: SerializedRow = {
       ...row('classified', 1, 1),

@@ -16,6 +16,7 @@ const LEGEND_FILTER_BUTTON_PATTERN =
 const AGGREGATE_BUTTON_PATTERN =
   /<button aria-pressed="false"[^>]*data-series-key="__ai_usage_other__" disabled="" title="Other"/;
 const BUCKET_LABEL_PATTERN = /<span aria-label="Jun 11, 2026 · API value: \$78\.00"[^>]*role="img"/;
+const LABEL_CONFLICT_HINT_PATTERN = /aria-label="Merged labels: Several labels share this key; showing «[^»]+»"/g;
 const LOWER_BOUND_LEGEND_PATTERN = /<ul aria-busy="true" aria-label="model timeline legend"/;
 const RANGE_TOTAL_PATTERN = /data-report-range-total[^>]*>([^<]*)<\/li>/;
 const INSPECTION_BUTTON_PATTERN =
@@ -157,4 +158,18 @@ test('marks a lower-bound range total with ≥ and keeps the exact legend while 
   const settled = render(component, { props: { summary: exactSessions, timeline, value: 'sessions' } }).body;
   expect(settled).not.toContain('aria-busy');
   expect(settled.match(RANGE_TOTAL_PATTERN)?.[1]).toBe('12 sessions');
+});
+
+test('names a legend series whose key carried several labels through its provenance marker', () => {
+  const conflicted: FocusedTimelineData = {
+    ...timeline,
+    series: timeline.series.map((item, index) => (index === 0 ? { ...item, labelConflict: true as const } : item)),
+  };
+  const { body } = render(component, { props: { summary: costSummary, timeline: conflicted, value: 'cost' } });
+
+  expect(body).toContain('Several labels share this key; showing «Model 1»');
+  expect(body.match(LABEL_CONFLICT_HINT_PATTERN)).toHaveLength(1);
+  expect(render(component, { props: { summary: costSummary, timeline, value: 'cost' } }).body).not.toContain(
+    'Several labels share this key',
+  );
 });

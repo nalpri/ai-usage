@@ -190,6 +190,8 @@ export interface FocusedTimelineMemberSummary {
 export interface FocusedTimelineSeries {
   key: string;
   label: string;
+  /** Present only when rows of this key carried more than one label; the label shown is the smallest. */
+  labelConflict?: true;
   memberKeys?: string[];
   /** Present only on an aggregated series, and bounded: the highest-ranked members. */
   memberSummaries?: FocusedTimelineMemberSummary[];
@@ -242,6 +244,8 @@ export type FocusedTimelineAggregate =
       kind: 'series';
       key: string;
       label: string;
+      /** Set by a storage read that already folded more than one label of this key into `label`. */
+      labelConflict?: true;
       priceMeasurement: ApiPriceMeasurement;
       sessions: number;
       time: number;
@@ -853,6 +857,30 @@ const buildTimelineRangeTotals = (
   return totals;
 };
 
+interface TimelineSeriesLabel {
+  conflict: boolean;
+  label: string;
+}
+
+/**
+ * Keeps one deterministic label per key: the smallest seen, as SQL `MIN` picks, and whether the
+ * key's rows carried more than one. Two projects that normalize to one key are still one series.
+ */
+const recordTimelineLabel = (
+  labels: Map<string, TimelineSeriesLabel>,
+  { key, label, labelConflict }: Pick<FocusedTimelineSeries, 'key' | 'label' | 'labelConflict'>,
+): void => {
+  const known = labels.get(key);
+  if (known === undefined) {
+    labels.set(key, { conflict: labelConflict === true, label });
+    return;
+  }
+  labels.set(key, {
+    conflict: known.conflict || labelConflict === true || known.label !== label,
+    label: label < known.label ? label : known.label,
+  });
+};
+
 /** Folds the members of the aggregated series into its key, exactly as the buckets are folded. */
 const foldTimelineEntries = (
   byKey: Record<string, FocusedTimelineBucketEntry>,
@@ -903,7 +931,7 @@ export const buildFocusedTimelineFromAggregates = (
     bucketByKey.set(dateKey(cursor), bucket);
   }
   const totals = new Map<string, FocusedTimelineBucketEntry>();
-  const labels = new Map<string, string>();
+  const labels = new Map<string, TimelineSeriesLabel>();
   let unclassified: FocusedTimelineGap | null = null;
   for (const aggregate of aggregates) {
     const bucket = bucketByKey.get(dateKey(bucketStartFor(new Date(aggregate.time), options.granularity)));
@@ -919,12 +947,8 @@ export const buildFocusedTimelineFromAggregates = (
       bucket.tokens += aggregate.tokens;
       continue;
     }
-    const { cost, key, label, priceMeasurement, sessions, tokens } = aggregate;
-    const knownLabel = labels.get(key);
-    if (knownLabel !== undefined && knownLabel !== label) {
-      throw new Error(`Timeline series ${key} has conflicting labels`);
-    }
-    labels.set(key, label);
+    const { cost, key, priceMeasurement, sessions, tokens } = aggregate;
+    recordTimelineLabel(labels, aggregate);
     const entry = bucket.byKey[key] ?? {
       cost: 0,
       priceMeasurement: apiPriceMeasurement({ costKnown: true, freshTokens: 0, knownCost: 0 }),
@@ -956,14 +980,16 @@ export const buildFocusedTimelineFromAggregates = (
     (left, right) =>
       right[1].cost - left[1].cost || right[1].sessions - left[1].sessions || compareAnalyticsKeys(left[0], right[0]),
   );
-  let series: FocusedTimelineSeries[] = ranked.map(([key, value]) => ({
+  const seriesFor = ([key, value]: [string, FocusedTimelineBucketEntry]): FocusedTimelineSeries => ({
     key,
-    label: labels.get(key) ?? key,
+    label: labels.get(key)?.label ?? key,
+    ...(labels.get(key)?.conflict ? { labelConflict: true as const } : {}),
     priceMeasurement: value.priceMeasurement,
     sessions: value.sessions,
     tokens: value.tokens,
     total: value.cost,
-  }));
+  });
+  let series: FocusedTimelineSeries[] = ranked.map(seriesFor);
   if (series.length > MAX_TIMELINE_SERIES) {
     const retained = ranked.slice(0, MAX_TIMELINE_SERIES - 1);
     const aggregated = ranked.slice(MAX_TIMELINE_SERIES - 1);
@@ -974,7 +1000,7 @@ export const buildFocusedTimelineFromAggregates = (
     const memberKeys = aggregated.map(([key]) => key);
     const memberSummaries = aggregated
       .slice(0, OTHER_MEMBER_SUMMARY_LIMIT)
-      .map(([key, value]) => ({ label: labels.get(key) ?? key, sessions: value.sessions, total: value.cost }));
+      .map(([key, value]) => ({ label: labels.get(key)?.label ?? key, sessions: value.sessions, total: value.cost }));
     for (const bucket of buckets) {
       foldTimelineEntries(bucket.byKey, memberKeys, aggregateKey);
     }
@@ -996,14 +1022,7 @@ export const buildFocusedTimelineFromAggregates = (
       },
     );
     series = [
-      ...retained.map(([key, value]) => ({
-        key,
-        label: labels.get(key) ?? key,
-        priceMeasurement: value.priceMeasurement,
-        sessions: value.sessions,
-        tokens: value.tokens,
-        total: value.cost,
-      })),
+      ...retained.map(seriesFor),
       {
         key: aggregateKey,
         label: 'Other',
@@ -2037,11 +2056,14 @@ const assertTimelineSeries = (value: unknown): Set<string> => {
     assertAllowedKeys(
       series,
       ['key', 'label', 'priceMeasurement', 'sessions', 'tokens', 'total'],
-      ['memberKeys', 'memberSummaries'],
+      ['labelConflict', 'memberKeys', 'memberSummaries'],
       'overview timeline series',
     );
     const key = requireString(series.key, 'overview timeline series.key');
     requireString(series.label, 'overview timeline series.label');
+    if (series.labelConflict !== undefined && series.labelConflict !== true) {
+      throw new Error('overview timeline series.labelConflict must be true when present');
+    }
     requireNonNegativeSafeInteger(series.sessions, 'overview timeline series.sessions');
     requireNonNegativeSafeInteger(series.tokens, 'overview timeline series.tokens');
     const seriesTotal = requireFiniteNumber(series.total, 'overview timeline series.total');

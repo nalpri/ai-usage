@@ -131,6 +131,7 @@
     migrationTrendDown,
     migrationTrendUp,
     monthGridline,
+    ProvenanceMarker,
     timelineHoverLayer,
   } from '@ai-usage/design-system/svelte';
   import type { FocusedTimelineData, FocusedTimelineSeries } from '@ai-usage/report-core/focused-report-query';
@@ -438,6 +439,18 @@
             {series.label}
             <span class={percentage}>{fmtPct(timelineSharePercent(total, legendSummary.total))}</span>
           </button>
+          {#if series.labelConflict}
+            <!-- Rows of this key carried more than one label; the server shows the smallest. -->
+            <ProvenanceMarker
+              facts={[
+                {
+                  description: `Several labels share this key; showing «${series.label}»`,
+                  label: 'Merged labels',
+                  severity: 'info',
+                },
+              ]}
+            />
+          {/if}
           {#if disclosure}
             <details data-timeline-other-members>
               <summary class={legendButton}>{disclosure.label}</summary>

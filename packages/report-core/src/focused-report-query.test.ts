@@ -1056,6 +1056,42 @@ describe('focused report query contracts', () => {
     expect(result.view.advancedSummary?.hasSessionShape).toBe(false);
   });
 
+  test('shows the smallest of several labels sharing one timeline key and says so', () => {
+    const request: FocusedOverviewRequest = {
+      includeAdvanced: false,
+      query: { ...overviewRequest.query, range: { from: null, to: null } },
+      timeline: { dimension: 'project', granularity: 'day' },
+    };
+    const projectTimeline = (sourceRows: SerializedRow[]) =>
+      projectFocusedOverview(sourceRows, support, request).timeline;
+    // "notes" and "Notes" normalize to one project key; the lowercase label is seen first.
+    const fixtures = {
+      differentDays: [row('lower', 1, 2, 'notes'), row('upper', 2, 3, 'Notes'), row('other', 3, 1, 'ai-usage')],
+      sameDay: [row('lower', 1, 2, 'notes'), row('upper', 1, 3, 'Notes'), row('other', 3, 1, 'ai-usage')],
+    };
+
+    for (const sourceRows of Object.values(fixtures)) {
+      const series = projectTimeline(sourceRows)?.series ?? [];
+
+      expect(series).toHaveLength(2);
+      expect(series.find(({ label }) => label === 'Notes')).toMatchObject({
+        label: 'Notes',
+        labelConflict: true,
+        sessions: 2,
+        total: 5,
+      });
+      expect(series.find(({ label }) => label === 'ai-usage')).not.toHaveProperty('labelConflict');
+    }
+
+    const result = projectFocusedOverview(fixtures.sameDay, support, request);
+    expect(parseFocusedReportQueryResult('overview', JSON.parse(JSON.stringify(result)), request)).toEqual(result);
+    const unflagged = JSON.parse(JSON.stringify(result));
+    unflagged.timeline.series[0].labelConflict = false;
+    expect(() => parseFocusedReportQueryResult('overview', unflagged, request)).toThrow(
+      'overview timeline series.labelConflict must be true when present',
+    );
+  });
+
   test('totals exactly the requested local days at week and month granularity', () => {
     const localRow = (index: number, month: number, day: number, project: string): SerializedRow => {
       const activeDate = new Date(2026, month - 1, day, 12).toISOString();
@@ -1151,6 +1187,26 @@ describe('focused report query contracts', () => {
       overview(weekRows, { from: '2026-04-14T12:00:00.000Z', to: null }, { dimension: 'project', granularity: 'week' })
         .timeline,
     ).toMatchObject({ rangeTotals: null });
+
+    // The strict result parser accepts the totals and rejects inverted days or an unknown series key.
+    const weekRequest: FocusedOverviewRequest = {
+      includeAdvanced: false,
+      query: { ...overviewRequest.query, range: weekRange },
+      timeline: { dimension: 'project', granularity: 'week' },
+    };
+    const serialized = () => JSON.parse(JSON.stringify(week));
+    expect(parseFocusedReportQueryResult('overview', serialized(), weekRequest)).toEqual(week);
+    const inverted = serialized();
+    inverted.timeline.rangeTotals.firstDay = '2026-07-15';
+    expect(() => parseFocusedReportQueryResult('overview', inverted, weekRequest)).toThrow(
+      'overview timeline.rangeTotals days are out of order',
+    );
+    const unknownKey = serialized();
+    const [firstEntry] = Object.values(unknownKey.timeline.rangeTotals.byKey);
+    unknownKey.timeline.rangeTotals.byKey.unknown = firstEntry;
+    expect(() => parseFocusedReportQueryResult('overview', unknownKey, weekRequest)).toThrow(
+      'overview timeline.rangeTotals contains an unknown series key',
+    );
   });
 
   test('keeps partial known subtotals aligned between an identical summary and timeline range', () => {
