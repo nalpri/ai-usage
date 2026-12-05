@@ -140,6 +140,7 @@ per-turn no-credit guarantee. Earlier delivery records remain historical.
 | 153 | [Say Which Sessions Ran Without an Interactive Prompt](153-driven-by-facet.md) | P3 | S–M | none; Claude cache version shared with 129, 130, 146 and 154 (planned at `bd020477`) | TODO — operator census, then decisions D1–D4 |
 | 154 | [Decide which lineage evidence survives the transcript, and keep Claude launch instants before plan 116](154-lineage-evidence-that-survives-the-transcript.md) | P3 | S, then M | after 129 and 130 (same collector file) (planned at `bd020477`) | TODO — decision D1 first; step 4 only under option A |
 | 155 | [Surface facts that are collected and shown nowhere](155-surface-collected-but-unseen-facts.md) | P3 | M | packets 0 and A: none; B after 142 packet A (planned at `bd020477`) | TODO — decisions D1 (Desktop titles) and D2 (retired rows: default is not to build) |
+| 156 | [Delegation workers that change code](156-delegation-workers-that-change-code.md) (was 124; 124 is reserved by a multi-account delegation plan on an unmerged branch and has no file on `main`) | P1 | XL | 121 (PR #73 merged); next usage schema version agreed at execution time with the other plans that name usage schema 6 (refreshed at `4a032f50`) | TODO |
 | 001 | Integrate Skill Management Into ai-usage | P1 | L | - | DONE |
 | 002 | Skills Inventory UI — Multi-Axis Redesign of `/skills` | P1 | L | 001 | DONE |
 | 003 | Skills UX Polish — Fix the `/skills` Presentation Defects | P2 | M | 002 | DONE |
