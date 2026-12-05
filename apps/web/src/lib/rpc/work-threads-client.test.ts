@@ -76,12 +76,14 @@ describe('Work threads browser client reads', () => {
     }
   });
 
-  test('does not point a refused request to server output', async () => {
+  test('does not point a refused request to server output, and offers a way out of a refused URL', async () => {
     const refused = await message(() =>
       Promise.reject(new ORPCError('FORBIDDEN', { message: 'Forbidden', status: 403 })),
     );
     expect(refused).toContain('HTTP 403');
     expect(refused).not.toContain('output names the cause');
+    // Reloading resends the same URL, so the advice also leaves it.
+    expect(refused).toContain('open Work again from the navigation');
   });
 
   test('names an answer this page cannot read, apart from a transport failure', async () => {

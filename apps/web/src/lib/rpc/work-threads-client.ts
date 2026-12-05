@@ -72,7 +72,7 @@ const transportFailure = (error: unknown): WorkThreadsReadFailure => {
     return unavailable(
       error.status >= 500
         ? `The web server failed while answering (HTTP ${error.status}). Its output names the cause.`
-        : `The web server refused this request (HTTP ${error.status}); reload the page.`,
+        : `The web server refused this request (HTTP ${error.status}); reload the page, or open Work again from the navigation if this persists.`,
     );
   }
   if (error instanceof TypeError && NETWORK_FAILURE_PATTERN.test(error.message)) {
