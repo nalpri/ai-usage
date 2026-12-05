@@ -27,6 +27,10 @@
     },
     "@ai-usage/web#check": {
       "dependsOn": ["^build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/tools/check-theme-token-references.ts"
+      ],
       "outputs": [
         ".svelte-kit/check/**",
         "node_modules/$app/**",
