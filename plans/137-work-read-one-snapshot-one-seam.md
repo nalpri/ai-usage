@@ -16,6 +16,34 @@
 > excerpts below with the live code; a symbol that no longer exists, or an
 > excerpt whose logic changed, is a STOP.
 
+> **Note 2026-12-05 (#111).** PR #111 (`fix/work-error-visibility`, merged to
+> `main` before these plans) changed three files in the drift-check list. This
+> known change is not a STOP by itself; read packet D as follows.
+> - Current state: `apps/web/src/lib/server/rpc/work-threads.ts` and
+>   `apps/web/src/lib/rpc/work-threads-client.ts` now send list and detail
+>   through one `read` helper each. Both still return the `ok: false`
+>   envelope, but the message names the cause. Server: "The web server failed
+>   while reading tasks; retry, or restart it if this persists." when the
+>   reader throws, and "The task data does not fit what this version can
+>   display." when the contract rejects the answer. Client: a defined
+>   `ORPCError`'s own message, the HTTP status of an undefined one, a server
+>   that cannot be reached, and an answer the page cannot parse ("reload the
+>   page"). "Tasks are unavailable." and "This task is unavailable." no longer
+>   exist. The attention router and client are unchanged.
+> - Step 2: where it names the RPC fallback messages, use #111's two server
+>   messages.
+> - Step 3: still remove the catching and the envelope, but keep the causes
+>   #111 tells apart visible on the error the page reads. A defined error keeps
+>   its message; an unreachable server, an HTTP status or an unreadable answer
+>   each stay named. Falling back to one generic sentence would undo #111. If
+>   keeping them needs a design this plan does not give, STOP and report.
+> - Tests: #111 added `apps/web/src/lib/server/rpc/work-threads.test.ts` and
+>   `apps/web/src/lib/rpc/work-threads-client.test.ts`. Extend them instead of
+>   creating new files; their envelope assertions become rejection assertions.
+> - `apps/web/src/lib/features/work/work-thread-model.ts`: `localMarkerKey`
+>   now reads the marker's own `checkoutPath` first. Lines after `:125` move
+>   down by one; no logic this plan cites changed.
+
 ## Status
 
 - **Priority**: P2

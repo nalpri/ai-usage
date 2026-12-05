@@ -16,6 +16,19 @@
 > files: if one of them landed first, rebase your edits onto it; that alone is
 > not a STOP.
 
+> **Note 2026-12-05 (#111).** PR #111 (`fix/work-error-visibility`, merged to
+> `main` before these plans) created `apps/web/src/hooks.client.ts`, outside
+> the drift-check list: a client `handleError` that, for `kind === 'unknown'`,
+> logs the error and returns a bounded message from `clientErrorMessage`
+> (`apps/web/src/lib/features/shell/report-render-error.ts`) for the error
+> route to show. Read K40 as "no server `handleError`; the client one only logs
+> and names the error on the page". Nothing reaches the wide-event file, so
+> packet D and decision D2 are unchanged. Packet F, if chosen, extends that
+> existing `handleError` instead of creating the file. D4 must still return
+> nothing: the error route's `routeErrorMessage` (same module) relies on
+> SvelteKit's kept-back `'Internal Error'` message to show its "the server
+> failed to build this page" sentence.
+
 ## Status
 
 - **Priority**: P1

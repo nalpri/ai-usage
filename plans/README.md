@@ -299,6 +299,38 @@ check lists the files those commits touched; the cited lines and excerpts still
 hold, because every line #112 changed held one of the replaced names and none of
 plans 129-155 quotes them.
 
+On 2026-12-05 two code PRs moved code that these plans cite. #116 (`4a032f50`,
+a signed-out Claude Code quota reading recorded as `auth-required`) changes
+`packages/report-core/src/provider-quota.ts`,
+`packages/local-collectors/src/claude-agent-sdk.ts`, one line of
+`docs/reports.md` and tests. No excerpt, step or done criterion of plans
+129-155 depends on what it changed. The `provider-quota.ts` that plans 132,
+133 and 144 cite is the one in `packages/usage-engine-runtime`, which #116 does
+not touch. #116 completes no step of these plans either: the `legacy, plan 127`
+suppression it removes sits in a function none of them cites, and their
+suppression checks against `bd020477` allow a removed line. #111
+(`fix/work-error-visibility`, merged before these plans) does change three
+plans, each of which now carries a dated note under its drift check: 131
+(`hooks.client.ts` now exists with a client `handleError`), 137 packet D (the
+Work catch-alls it removes now name the failure cause) and 138 packet B (the
+error route already shows the route's own message; skip B6's
+`error-route-owner.svelte` expression). The drift checks of 133, 134, 136,
+139, 141, 144, 145 and 148 now also list a file one of the two PRs touched, but
+nothing they cite changed meaning:
+
+- 133, 145 and 148 see #116's `packages/usage-store/src/quota-reader.test.ts`;
+  148 also sees #111's two Work RPC files, which it does not cite.
+- 133, 134 and 139 see #111's one-line `localMarkerKey` change in
+  `features/work/work-thread-model.ts`; 139 also sees its `features/shell` and
+  e2e changes, none in a file it cites.
+- 134 and 136 also see `docs/reports.md`: #116 replaced one line (`:126`)
+  with one line, so 134's `:128` and `:178` and 136's `:94-104` still hold.
+- 136 sees `claude-agent-sdk.ts`: the packet D excerpt now sits one line
+  lower, at `:150-156`. The two tests #116 added also build the source, so
+  they will need packet D's `workingDirectory`.
+- 141 sees #111's e2e text and its new RPC test; 144 sees both PRs under
+  `apps/web/src` and `packages/report-core/src`.
+
 ### Execution waves
 
 | Wave | Plans | Order inside the wave |

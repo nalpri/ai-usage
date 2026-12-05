@@ -15,6 +15,25 @@
 > packet's "Current state" excerpts against the live code first. A mismatch in
 > a cited excerpt is a STOP for that packet only.
 
+> **Note 2026-12-05 (#111).** PR #111 (`fix/work-error-visibility`, merged to
+> `main` before these plans) changed `features/shell/error-route-owner.svelte`
+> and `features/shell/error-shell.svelte`. This known change is not a STOP for
+> packet B. The generic "Report data could not be loaded." is gone:
+> `error-shell.svelte` has no default message, and the owner passes
+> `routeErrorMessage(page.status, page.error)` from
+> `features/shell/report-render-error.ts`. That function shows the error's own
+> message, or a sentence that points to the server output when SvelteKit kept
+> the cause back (`'Internal Error'`). So the SSR bullet of packet B's
+> "Current state" no longer holds: the route already shows `cause.message`. In
+> B6, keep the `app.d.ts` and `+layout.server.ts` changes, but do not apply the
+> `error-route-owner.svelte` expression. It would pass `undefined` for every
+> error without a `reason` and leave the message empty. The message B3 builds
+> reaches the page through `routeErrorMessage`, and `error-shell.svelte`
+> already accepts it. #111 also updated the matching text in
+> `apps/web/e2e/dashboard.spec.ts` and `apps/web/e2e/svelte-shell.spec.ts`, and
+> changed `localMarkerKey` in `features/work/work-thread-model.ts`, which no
+> packet here cites.
+
 ## Status
 
 - **Priority**: P2
