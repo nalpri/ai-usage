@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { chmod, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { FIXTURE_GIT_ENVIRONMENT } from '@ai-usage/local-machine/testing/curated-path';
 import { GIT_EMPTY_TREE, parseReviewAttemptScope } from '@ai-usage/report-core/work-attempts';
 import {
   boundReviewPatch,
@@ -18,6 +19,7 @@ afterEach(async () => {
 
 const GIT_ENV = {
   ...process.env,
+  ...FIXTURE_GIT_ENVIRONMENT,
   GIT_AUTHOR_DATE: '2026-10-22T10:00:00Z',
   GIT_AUTHOR_EMAIL: 'fixture@example.invalid',
   GIT_AUTHOR_NAME: 'Fixture',

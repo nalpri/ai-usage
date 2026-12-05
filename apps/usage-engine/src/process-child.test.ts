@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { lstat, mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { createCuratedPath, FIXTURE_GIT_ENVIRONMENT } from '@ai-usage/local-machine/testing/curated-path';
 import {
   parseUsageEngineForegroundOutcome,
   parseUsageEngineStatus,
@@ -64,9 +65,11 @@ const createFixture = async (options: { readonly databasePath?: string } = {}): 
   cleanupTasks.push(async () => {
     await rm(root, { force: true, recursive: true });
   });
+  const curatedPath = await createCuratedPath(root);
   return {
     databasePath,
     env: {
+      ...FIXTURE_GIT_ENVIRONMENT,
       AI_USAGE_DATABASE_PATH: databasePath,
       AI_USAGE_ENGINE_STATE_DIR: stateDirectory,
       AI_USAGE_HOME: homeDirectory,
@@ -77,7 +80,7 @@ const createFixture = async (options: { readonly databasePath?: string } = {}): 
       HOME: homeDirectory,
       NODE_ENV: 'test',
       NO_COLOR: '1',
-      PATH: process.env.PATH,
+      PATH: curatedPath,
       TMPDIR: temporaryRoot,
       XDG_CACHE_HOME: path.join(homeDirectory, '.cache'),
       XDG_CONFIG_HOME: path.join(homeDirectory, '.config'),

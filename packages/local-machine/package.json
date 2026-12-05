@@ -31,6 +31,7 @@
     "./test-fixtures/skill-observation-transcripts": "./src/test-fixtures/skill-observation-transcripts.ts",
     "./testing/codex-review-app-server": "./src/testing/fake-codex-review-app-server.ts",
     "./testing/claude-desktop-sessions": "./src/testing/claude-desktop-sessions-fixture.ts",
+    "./testing/curated-path": "./src/testing/curated-path.ts",
     "./testing/harness-home": "./src/testing/harness-home.ts",
     "./testing/memory-storage": "./src/testing/memory-storage.ts",
     "./testing/opencode-v2-database": "./src/testing/opencode-v2-database.ts"

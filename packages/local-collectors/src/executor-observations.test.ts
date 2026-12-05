@@ -624,9 +624,14 @@ const installed = (['claude-code', 'codex'] as const).filter(
   (harness) => Bun.which(harness === 'claude-code' ? 'claude' : 'codex') !== null,
 );
 
+// Opt-in (`AI_USAGE_INSTALLED_CLI_SMOKE=1`): it runs the operator's installed `claude` and `codex`
+// and, by default, probes the Codex account, so the unit gate never reaches them. Skipped as well
+// where the binaries are absent (CI).
+const skipInstalledCliSmoke = process.env.AI_USAGE_INSTALLED_CLI_SMOKE !== '1' || installed.length === 0;
+
 // Metadata reads only (`--version`, `auth status`, `login status`); nothing is generated and no
-// credential file is read. Skipped explicitly where the binaries are absent (CI).
-describe.skipIf(installed.length === 0)('observeExecutors against the installed CLIs', () => {
+// credential file is read.
+describe.skipIf(skipInstalledCliSmoke)('observeExecutors against the installed CLIs', () => {
   test('reads versions and sign-in state without retaining raw output', async () => {
     const observations = await observeExecutors({
       harnesses: installed,
