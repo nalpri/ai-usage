@@ -1,7 +1,7 @@
 import { Database } from 'bun:sqlite';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import os, { tmpdir } from 'node:os';
 import path from 'node:path';
 import { parseUsageEngineStatus, USAGE_ENGINE_PROTOCOL_VERSION } from '@ai-usage/usage-engine-control';
@@ -26,6 +26,7 @@ const repositoryRoot = path.resolve(import.meta.dir, '../../..');
 const mainPath = path.join(repositoryRoot, 'apps/usage-engine/src/main.ts');
 const cleanupTasks: Array<() => Promise<void>> = [];
 const TEST_TIMEOUT_MS = 30_000;
+const MANUAL_BACKUP_FILE_NAME = /^usage-store-\d{8}T\d{9}Z-schema\d+-manual\.sqlite$/;
 const WAIT_TIMEOUT_MS = 15_000;
 const DEAD_PID = 2_147_483_647;
 const STALE_INSTANCE_ID = '11111111-1111-4111-8111-111111111111';
@@ -454,6 +455,16 @@ const restoreSchemaFourReplicationOutbox = (databasePath: string): void => {
   ]);
 };
 
+/** The pre-migration snapshot copies beside the store, as full paths. */
+const preMigrationSnapshots = async (fixture: EngineFixture): Promise<readonly string[]> => {
+  const directory = path.join(path.dirname(fixture.databasePath), 'backups', 'pre-migration');
+  const names = await readdir(directory).catch(() => [] as string[]);
+  return names
+    .filter((name) => name.endsWith('.sqlite'))
+    .sort()
+    .map((name) => path.join(directory, name));
+};
+
 const retiredMemoryDigests = async (fixture: EngineFixture): Promise<RetiredMemoryDigests> => ({
   database: await sha256(fixture.retiredMemory.databasePath),
   lease: await sha256(fixture.retiredMemory.lockPath),
@@ -549,6 +560,13 @@ describe('usage engine real process store lifecycle', () => {
       expect(upgraded.generation).toBeGreaterThanOrEqual(before.generation);
       // Both outbox tables and both of their indexes are gone; every other schema object is unchanged.
       expect(withReadOnlyDatabase(fixture.databasePath, readSchema)).toEqual(collectedSchema);
+      // The engine snapshotted the schema-4 store before migrating it (ADR 0094).
+      const snapshots = await preMigrationSnapshots(fixture);
+      expect(snapshots).toHaveLength(1);
+      const snapshot = usageStoreSnapshot(snapshots[0] ?? '');
+      expect(snapshot.userVersion).toBe(previousUsageSchemaVersion);
+      expect(snapshot.rowKeys).toEqual(before.rowKeys);
+      expect(snapshot.tables).toContain('replication_outbox_events');
 
       expect(await stopEngine(engine)).toBe(0);
       await expect(residualRuntimeFiles(fixture)).resolves.toEqual([]);
@@ -578,6 +596,48 @@ describe('usage engine real process store lifecycle', () => {
         expect(reopened.tables).toEqual(store.tables);
         expect(restart).toBeGreaterThan(0);
       }
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  test(
+    'backs up the store while a serve engine owns it, without touching its lease',
+    async () => {
+      const fixture = await createFixture();
+      await writeCodexHistory(fixture);
+      expect((await runOnce(fixture, 'run-all-enabled', 'collect-1')).exitCode).toBe(0);
+      const committed = usageStoreSnapshot(fixture.databasePath);
+      expect(committed.rowKeys.length).toBeGreaterThan(0);
+      const { engine, rendezvous } = await serveUntilReady(fixture);
+      const leaseOwner = await readLockOwner(fixture.usageLockPath);
+
+      // A relative destination is resolved against the operator's working directory, the fixture root here.
+      const backup = await finishChild(spawnEngine(fixture, ['backup', '--to', 'operator-backups']));
+
+      expect(backup.exitCode).toBe(0);
+      const report = JSON.parse(backup.stdout.trim()) as {
+        file: string;
+        manifest: { kind: string; sha256: string; sourceSchemaVersion: number };
+        ok: boolean;
+      };
+      expect(report).toEqual({
+        file: expect.stringMatching(MANUAL_BACKUP_FILE_NAME),
+        manifest: expect.objectContaining({ kind: 'manual', sourceSchemaVersion: USAGE_STORE_SCHEMA_VERSION }),
+        ok: true,
+      });
+      expect(backup.stdout).not.toContain(fixture.root);
+      const copyPath = path.join(fixture.root, 'operator-backups', report.file);
+      expect((await lstat(copyPath)).mode % 0o1000).toBe(0o600);
+      expect(await sha256(copyPath)).toBe(report.manifest.sha256);
+      const copy = usageStoreSnapshot(copyPath);
+      expect(copy.rowKeys).toEqual(committed.rowKeys);
+      expect(copy.userVersion).toBe(USAGE_STORE_SCHEMA_VERSION);
+
+      // The serving engine kept its lease and its readiness throughout.
+      await expect(readLockOwner(fixture.usageLockPath)).resolves.toEqual(leaseOwner);
+      expect((await statusRequest(rendezvous)).status).toBe(200);
+      expect(await stopEngine(engine)).toBe(0);
+      await expect(residualRuntimeFiles(fixture)).resolves.toEqual([]);
     },
     TEST_TIMEOUT_MS,
   );

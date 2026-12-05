@@ -13,7 +13,7 @@ const commandRequest = JSON.stringify({
 });
 
 describe('usage engine process arguments', () => {
-  test('parses serve, once, and check modes with canonical ports', () => {
+  test('parses serve, once, check, and backup modes with canonical ports', () => {
     expect(parseUsageEngineProcessArguments(['serve'])).toEqual({ mode: 'serve', port: 0 });
     expect(parseUsageEngineProcessArguments(['serve', '--port', '0'])).toEqual({ mode: 'serve', port: 0 });
     expect(parseUsageEngineProcessArguments(['serve', '--port', '65535'])).toEqual({ mode: 'serve', port: 65_535 });
@@ -22,6 +22,15 @@ describe('usage engine process arguments', () => {
       request: JSON.parse(commandRequest),
     });
     expect(parseUsageEngineProcessArguments(['check'])).toEqual({ mode: 'check' });
+    // The directory is kept as given; the process resolves a relative one against the operator's directory.
+    expect(parseUsageEngineProcessArguments(['backup', '--to', '/backups/ai-usage'])).toEqual({
+      directory: '/backups/ai-usage',
+      mode: 'backup',
+    });
+    expect(parseUsageEngineProcessArguments(['backup', '--to', 'relative/backups'])).toEqual({
+      directory: 'relative/backups',
+      mode: 'backup',
+    });
   });
 
   test('accepts bounded operator-file commands in foreground mode', () => {
@@ -54,10 +63,17 @@ describe('usage engine process arguments', () => {
       ['once', '{'],
       ['once', commandRequest, 'trailing'],
       ['check', 'trailing'],
+      ['backup'],
+      ['backup', '--to'],
+      ['backup', '--to', ''],
+      ['backup', '/backups/ai-usage'],
+      ['backup', '--into', '/backups/ai-usage'],
+      ['backup', '--to', '/backups/ai-usage', 'trailing'],
     ];
     for (const args of invalidArguments) {
       expect(() => parseUsageEngineProcessArguments(args)).toThrow();
     }
+    expect(() => parseUsageEngineProcessArguments(['unknown'])).toThrow('serve, once, check, or backup');
 
     expect(() =>
       parseUsageEngineProcessArguments([

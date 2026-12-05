@@ -347,12 +347,22 @@ mutations.
 
 ### SQLite backup and recovery
 
-Do not copy only the main database file while the engine may have an active WAL.
-The supported operator path is to stop the engine cleanly before copying the
-database. A separately reviewed SQLite online-backup procedure may also produce
-a coherent backup, but ai-usage currently exposes no online-backup command. Web
-and CLI must never migrate, checkpoint, retain, repair, or back up the live
-database through a write-capable connection.
+Never copy the database file or its `-wal`/`-shm` siblings by hand while an
+engine may have an active WAL. A store backup (ADR 0094) is a consistent,
+owner-only SQLite copy written by `VACUUM INTO` with a manifest beside it, and
+there are two supported ways to get one:
+
+- **On demand:** `bun --no-env-file apps/usage-engine/src/main.ts backup --to
+  <directory>`, whether the engine runs or is stopped. It opens the store
+  read-only at any schema version and never takes the writer lease.
+- **Before every migration:** when the writer open finds migration work on an
+  existing store, the engine copies the store as it was into
+  `<store dir>/backups/pre-migration/` before it commits the migration. A
+  snapshot that fails stops the migration (`migration-failure`). Snapshots are
+  never deleted by code.
+
+Web and CLI have no backup path, and must never migrate, checkpoint, retain,
+repair, or back up the live database through a write-capable connection.
 
 The database backup does not include machine/config files; back those up
 separately when desired. Writer locks, rendezvous, inbox files, logs, and other

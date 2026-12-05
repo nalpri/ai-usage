@@ -1,3 +1,5 @@
+export type { UsageStoreBackupManifest, UsageStoreBackupResult } from './backup';
+export { backupUsageStore } from './backup';
 export type {
   ClaudeDesktopSessionImportResult,
   ImportClaudeDesktopSessionsInput,

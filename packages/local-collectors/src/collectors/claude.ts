@@ -404,8 +404,9 @@ const readClaudeHistoryFallbacks = (
 // days; the default applies when `cleanupPeriodDays` is unset in settings.json.
 const CLAUDE_DEFAULT_CLEANUP_DAYS = 30;
 
-// Surface a heads-up when Claude Code is configured to delete transcripts, since
-// this report is rebuilt from those transcripts: anything pruned is unrecoverable.
+// Surface a heads-up when Claude Code is configured to delete transcripts: usage not yet
+// collected when its transcript is pruned is lost, and for usage already collected the
+// usage store keeps the rows (ADR 0089) and becomes their only copy.
 export const collectClaudeRetentionWarnings: Effect.Effect<LocalHistoryWarning[], never, LocalHistoryStorage> =
   Effect.gen(function* () {
     const storage = yield* LocalHistoryStorage;

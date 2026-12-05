@@ -210,6 +210,10 @@ _Avoid_: backup, provider export
 A portable, versioned file of normalized machine-scoped usage facts. The `/sync` file-transfer workspace exports and imports merge bundles through the local usage store.
 _Avoid_: usage snapshot, database backup, report payload
 
+**Store backup**:
+A consistent, owner-only SQLite copy of the usage store with a manifest, taken by the engine's backup mode or before a migration. It is not portable and is never merged.
+_Avoid_: usage snapshot, merge bundle, export
+
 **Manual transfer**:
 An explicit export, out-of-band file copy, and import. It does not imply discovery, a listener available to another machine, or background synchronization.
 _Avoid_: pairing, replication, automatic transfer
