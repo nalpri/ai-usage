@@ -132,6 +132,19 @@ retirements, and withholds every session whose id the file name of an omitted
 or unreadable rollout may carry, counting them in the `historyFileBudget` or
 `unreadableHistoryFile` warning.
 
+## Unrecognized record types (2026-12-05)
+
+A Claude Code format change used to pass silently: a record of a new type was
+ignored like housekeeping. The parser now knows its record types
+(`CLAUDE_KNOWN_RECORD_TYPES`: the ones it consults, the housekeeping it
+ignores, and the types a census of real transcripts found) and counts every
+object record of another declared type, keeping up to eight distinct names
+reduced to `[a-zA-Z0-9._-]` and 64 characters. The count is informational: it
+changes no classification, no retirement and no `partial` flag. The collector
+caches it per file (the same cache version 26) and reports one `claude`
+warning (operation `unrecognizedRecordType`, `rejectedRecords` = the count,
+the names in the local message) last, after lineage.
+
 ## Evidence
 
 - `packages/local-collectors/src/collectors/claude.ts`
@@ -144,9 +157,10 @@ or unreadable rollout may carry, counting them in the `historyFileBudget` or
   `packages/local-machine/src/history-walk.ts` (`readWalkedDirectory`)
 - Tests: `packages/local-collectors/src/claude-collector-cache.test.ts`
   (unreadable file, retry, no fallback row, no retirement, withheld shorter
-  copy, over the record budget, past the file budget) and
+  copy, over the record budget, unknown record types, past the file budget)
+  and
   `packages/local-machine/src/local-history.test.ts` (vanished subdirectory,
   root and non-`ENOENT` failures, vanished entry, newest files past the
   budget, visited-file bound),
   `packages/local-machine/src/claude-session-facts.test.ts` (over the record
-  budget).
+  budget, unrecognized record types).

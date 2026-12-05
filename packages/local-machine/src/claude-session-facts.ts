@@ -66,6 +66,56 @@ const MAX_CLAUDE_LINK_LABEL_LENGTH = 256;
 // Nested conflicting records are resolved recursively; past this depth the
 // activity stays unattributed rather than risking the call stack.
 const MAX_CLAUDE_CONFLICT_DEPTH = 64;
+/**
+ * Every top-level record `type` this reader knows. A record of another declared type is counted
+ * and named (`unrecognizedRecords`, `unrecognizedTypes`) so a Claude Code format change shows up
+ * instead of passing silently; it changes no classification.
+ */
+const CLAUDE_KNOWN_RECORD_TYPES: ReadonlySet<string> = new Set([
+  // Consulted by this parser.
+  'user',
+  'assistant',
+  'system',
+  'ai-title',
+  'pr-link',
+  // Housekeeping it deliberately ignores, named in its doc comments and tests.
+  'mode',
+  'last-prompt',
+  'bridge-session',
+  'permission-mode',
+  // Further types a census of real transcripts found (2026-12-05); never consulted.
+  'agent-name',
+  'api-request',
+  'api-request-blob',
+  'api-request-shape',
+  'artifact-autoreact-ledger',
+  'artifact-comment-monitor',
+  'atis-latch',
+  'attachment',
+  'cost-state',
+  'custom-title',
+  'data-flow-incomplete',
+  'data-flow-records',
+  'denial-counts',
+  'derived-from',
+  'failed',
+  'file-history-delta',
+  'file-history-snapshot',
+  'fork-context-ref',
+  'frame-link',
+  'launched',
+  'queue-operation',
+  'relocated',
+  'result',
+  'session-owner',
+  'started',
+  'tools-used',
+  'worktree-state',
+]);
+/** Distinct unrecognized type names kept per transcript and per collection pass. */
+export const MAX_UNRECOGNIZED_CLAUDE_TYPES = 8;
+const MAX_UNRECOGNIZED_CLAUDE_TYPE_LENGTH = 64;
+const unrecognizedTypeCharacters = /[^a-zA-Z0-9._-]/g;
 
 /**
  * The collector names an agent transcript by its file stem, `agent-<id>`, so
@@ -129,6 +179,21 @@ export interface ClaudeReportFacts {
   tokens: { cr: number; cw: number; in: number; out: number };
   tools: number;
   turns: number;
+  unrecognizedRecords: number;
+  unrecognizedTypes: readonly string[];
+}
+
+/**
+ * Records whose declared `type` this reader does not know, read within the record budget. Informational:
+ * they change no classification, no retirement and no `partial` flag.
+ */
+interface ClaudeUnrecognizedRecords {
+  unrecognizedRecords: number;
+  /**
+   * Up to `MAX_UNRECOGNIZED_CLAUDE_TYPES` distinct names in order of first sight, each reduced to
+   * `[a-zA-Z0-9._-]` and 64 characters.
+   */
+  unrecognizedTypes: readonly string[];
 }
 
 export interface ClaudeSourceFacts {
@@ -194,9 +259,13 @@ export type ClaudeTranscriptRejection =
  * "no usage".
  */
 export type ClaudeTranscriptParseResult =
-  | { kind: 'empty' }
+  | ({ kind: 'empty' } & ClaudeUnrecognizedRecords)
   | { kind: 'facts'; facts: ClaudeSessionFacts }
-  | { kind: 'rejected'; reason: ClaudeTranscriptRejection; rejectedMetricRecords: number };
+  | ({
+      kind: 'rejected';
+      reason: ClaudeTranscriptRejection;
+      rejectedMetricRecords: number;
+    } & ClaudeUnrecognizedRecords);
 
 interface ClaudeEvent {
   at: Date;
@@ -557,7 +626,29 @@ interface ClaudeParsedEvents {
    * other declared type are Claude Code housekeeping and are not counted.
    */
   unreadableRecords: number;
+  unrecognized: ClaudeUnrecognizedRecords;
 }
+
+const noUnrecognizedRecords = (): ClaudeUnrecognizedRecords => ({ unrecognizedRecords: 0, unrecognizedTypes: [] });
+
+/** Count a record of a declared type outside `CLAUDE_KNOWN_RECORD_TYPES` and keep its reduced name. */
+const noteUnrecognizedRecord = (
+  unrecognized: { unrecognizedRecords: number; unrecognizedTypes: string[] },
+  record: Record<string, unknown>,
+): void => {
+  if (typeof record.type !== 'string' || CLAUDE_KNOWN_RECORD_TYPES.has(record.type)) {
+    return;
+  }
+  unrecognized.unrecognizedRecords += 1;
+  const name = record.type.replace(unrecognizedTypeCharacters, '-').slice(0, MAX_UNRECOGNIZED_CLAUDE_TYPE_LENGTH);
+  if (
+    name &&
+    unrecognized.unrecognizedTypes.length < MAX_UNRECOGNIZED_CLAUDE_TYPES &&
+    !unrecognized.unrecognizedTypes.includes(name)
+  ) {
+    unrecognized.unrecognizedTypes.push(name);
+  }
+};
 
 const isUndatedConversationRecord = (record: Record<string, unknown>): boolean =>
   record.type === 'user' || record.type === 'assistant' || typeof record.type !== 'string';
@@ -565,11 +656,14 @@ const isUndatedConversationRecord = (record: Record<string, unknown>): boolean =
 const parseClaudeEvents = (records: readonly unknown[]): ClaudeParsedEvents => {
   const events: ClaudeEvent[] = [];
   let unreadableRecords = 0;
+  const unrecognizedTypes: string[] = [];
+  const unrecognized = { unrecognizedRecords: 0, unrecognizedTypes };
   for (const [index, value] of records.entries()) {
     if (!isRecord(value)) {
       unreadableRecords += 1;
       continue;
     }
+    noteUnrecognizedRecord(unrecognized, value);
     const at = eventDate(value.timestamp);
     if (!at) {
       if (isUndatedConversationRecord(value)) {
@@ -586,7 +680,7 @@ const parseClaudeEvents = (records: readonly unknown[]): ClaudeParsedEvents => {
     });
   }
   events.sort((left, right) => left.at.getTime() - right.at.getTime() || left.index - right.index);
-  return { events, unreadableRecords };
+  return { events, unreadableRecords, unrecognized };
 };
 
 const createClaudeGraphIndex = (events: readonly ClaudeEvent[]): ClaudeGraphIndex => {
@@ -2094,8 +2188,9 @@ export const parseClaudeSessionFacts = (input: ClaudeSessionInput): ClaudeSessio
 
 const rejectedTranscript = (
   reason: ClaudeTranscriptRejection,
+  unrecognized: ClaudeUnrecognizedRecords,
   rejectedMetricRecords = 0,
-): ClaudeTranscriptParseResult => ({ kind: 'rejected', reason, rejectedMetricRecords });
+): ClaudeTranscriptParseResult => ({ kind: 'rejected', reason, rejectedMetricRecords, ...unrecognized });
 
 /**
  * Read one transcript. Past `MAX_CLAUDE_RECORDS` the first records within the budget are read and
@@ -2105,7 +2200,7 @@ const rejectedTranscript = (
  */
 export const parseClaudeTranscript = (input: ClaudeSessionInput): ClaudeTranscriptParseResult => {
   if (!input.sourceSessionId) {
-    return rejectedTranscript('no-session-id');
+    return rejectedTranscript('no-session-id', noUnrecognizedRecords());
   }
   const omittedRecords = Math.max(0, input.records.length - MAX_CLAUDE_RECORDS);
   if (omittedRecords === 0) {
@@ -2115,7 +2210,12 @@ export const parseClaudeTranscript = (input: ClaudeSessionInput): ClaudeTranscri
   if (parsed.kind === 'facts') {
     return parsed;
   }
-  return rejectedTranscript('record-budget', parsed.kind === 'rejected' ? parsed.rejectedMetricRecords : 0);
+  const { unrecognizedRecords, unrecognizedTypes } = parsed;
+  return rejectedTranscript(
+    'record-budget',
+    { unrecognizedRecords, unrecognizedTypes },
+    parsed.kind === 'rejected' ? parsed.rejectedMetricRecords : 0,
+  );
 };
 
 /** Over the record budget the activity of the unread records is unknown, and so is their count. */
@@ -2134,11 +2234,11 @@ const claudeGroupingCoverage = (
 
 // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
 const parseClaudeRecords = (input: ClaudeSessionInput, omittedRecords: number): ClaudeTranscriptParseResult => {
-  const { events, unreadableRecords } = parseClaudeEvents(input.records);
+  const { events, unreadableRecords, unrecognized } = parseClaudeEvents(input.records);
   const start = events[0]?.at;
   const end = events.at(-1)?.at;
   if (!(start && end)) {
-    return rejectedTranscript('no-timestamped-record');
+    return rejectedTranscript('no-timestamped-record', unrecognized);
   }
 
   const graph = createClaudeGraphIndex(events);
@@ -2152,15 +2252,15 @@ const parseClaudeRecords = (input: ClaudeSessionInput, omittedRecords: number): 
     // validation, or carried none, or a record the parser could not place,
     // may be the usage.
     if (assistantFacts.rejectedMetricRecords > 0) {
-      return rejectedTranscript('rejected-usage', assistantFacts.rejectedMetricRecords);
+      return rejectedTranscript('rejected-usage', unrecognized, assistantFacts.rejectedMetricRecords);
     }
     if (assistantFacts.usageAbsentRecords > 0) {
-      return rejectedTranscript('usage-absent');
+      return rejectedTranscript('usage-absent', unrecognized);
     }
     if (unreadableRecords > 0) {
-      return rejectedTranscript('unreadable-record');
+      return rejectedTranscript('unreadable-record', unrecognized);
     }
-    return { kind: 'empty' };
+    return { kind: 'empty', ...unrecognized };
   }
 
   const mutableTurns = createClaudeTurns(
@@ -2336,6 +2436,7 @@ const parseClaudeRecords = (input: ClaudeSessionInput, omittedRecords: number): 
       },
       tools,
       turns: prompts.length,
+      ...unrecognized,
     },
     source: {
       ...(links.codexLaunches.length > 0

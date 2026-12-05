@@ -147,6 +147,24 @@ export const recordBudgetHistoryFileWarning = (
     : null;
 
 /**
+ * Records of a declared type the parser does not know. They change nothing it collected; the
+ * warning makes a harness format change visible and names the types (at most eight) locally.
+ */
+export const unrecognizedHistoryRecordWarning = (
+  harness: string,
+  records: number,
+  types: readonly string[],
+): LocalHistoryWarning | null =>
+  records > 0
+    ? {
+        harness,
+        operation: 'unrecognizedRecordType',
+        message: `Ignored ${records} ${harness} history record(s) of a type this reader does not know (${types.join(', ')}); nothing collected depends on them.`,
+        rejectedRecords: records,
+      }
+    : null;
+
+/**
  * A secondary history directory whose walk failed, so the sessions under it
  * are missing from this pass while the rest of the source was collected. Its
  * file count is unknown, so no `rejectedRecords` is claimed.

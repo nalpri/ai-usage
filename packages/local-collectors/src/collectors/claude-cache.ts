@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { MAX_CLAUDE_SOURCE_PATHS } from '@ai-usage/local-machine/claude-session-facts';
+import { MAX_CLAUDE_SOURCE_PATHS, MAX_UNRECOGNIZED_CLAUDE_TYPES } from '@ai-usage/local-machine/claude-session-facts';
 import type { LocalHistoryStorage } from '@ai-usage/local-machine/local-history';
 import { isRecord } from '@ai-usage/report-core/datasets';
 import type { SkillObservation } from '@ai-usage/report-core/skill-observation';
@@ -56,6 +56,10 @@ export interface ClaudeFileResult {
   rows: CollectorRow[];
   /** The session's distinct working folders in order of first observation; the first is the launch folder. */
   sourcePaths: string[];
+  /** Records of a type the parser does not know; cached so a warm pass reports the same warning. */
+  unrecognizedRecords: number;
+  /** Their reduced type names, at most `MAX_UNRECOGNIZED_CLAUDE_TYPES`. */
+  unrecognizedTypes: readonly string[];
 }
 export interface ClaudeCacheEntry extends FileFingerprint, ClaudeFileResult {}
 interface ClaudeCache {
@@ -96,9 +100,11 @@ interface ClaudeCache {
 // `user`/`assistant`/untyped record) or a model reply whose `message` is not an object is rejected,
 // never observed empty; version 24 entries may hold such a retirement.
 // 26: a transcript over the record budget yields a lower-bound row from the records within it,
-// with `recordBudgetTruncated` cached; version 25 entries hold no row for such a transcript.
+// with `recordBudgetTruncated` cached; version 25 entries hold no row for such a transcript. The
+// same bump adds `unrecognizedRecords` and `unrecognizedTypes` (one bump for both, plan 130).
 const CLAUDE_CACHE_VERSION = 26;
 const MAX_DECLARED_CLAUDE_CHILDREN = 512;
+const UNRECOGNIZED_TYPE_NAME = /^[a-zA-Z0-9._-]{1,64}$/;
 const claudeCachePath = (storage: LocalHistoryStorage) => collectorCachePath(storage, 'claude-cache.json');
 
 export const readClaudeCache = (storage: LocalHistoryStorage): ClaudeCache | null => {
@@ -137,7 +143,8 @@ export const reviveClaudeCacheEntry = (value: unknown, provider: ClaudeProvider)
   const oversizedLines = parseNonNegativeSafeInteger(value.oversizedLines);
   const rejectedMetricRecords = parseNonNegativeSafeInteger(value.rejectedMetricRecords);
   const rejectedObservations = parseNonNegativeSafeInteger(value.rejectedObservations);
-  const { projectRoot, repositoryKey, repositorySourcePath, sourcePaths } = value;
+  const unrecognizedRecords = parseNonNegativeSafeInteger(value.unrecognizedRecords);
+  const { projectRoot, repositoryKey, repositorySourcePath, sourcePaths, unrecognizedTypes } = value;
   if (
     !(
       size.ok &&
@@ -152,6 +159,10 @@ export const reviveClaudeCacheEntry = (value: unknown, provider: ClaudeProvider)
       oversizedLines.ok &&
       rejectedMetricRecords.ok &&
       rejectedObservations.ok &&
+      unrecognizedRecords.ok &&
+      Array.isArray(unrecognizedTypes) &&
+      unrecognizedTypes.length <= MAX_UNRECOGNIZED_CLAUDE_TYPES &&
+      unrecognizedTypes.every((name: unknown) => typeof name === 'string' && UNRECOGNIZED_TYPE_NAME.test(name)) &&
       revived.valid &&
       revived.rejectedMetricRecords === 0 &&
       revived.rows.length <= 1 &&
@@ -185,6 +196,8 @@ export const reviveClaudeCacheEntry = (value: unknown, provider: ClaudeProvider)
     repositorySourcePath,
     rows: revived.rows,
     sourcePaths,
+    unrecognizedRecords: unrecognizedRecords.value,
+    unrecognizedTypes,
   };
 };
 

@@ -1266,7 +1266,11 @@ describe('parseClaudeTranscript', () => {
       ],
     },
   ])('observes an explicit empty transcript: $name', ({ records }) => {
-    expect(parseClaudeTranscript({ records, repository: null, sourceSessionId: 'idle' })).toEqual({ kind: 'empty' });
+    expect(parseClaudeTranscript({ records, repository: null, sourceSessionId: 'idle' })).toEqual({
+      kind: 'empty',
+      unrecognizedRecords: 0,
+      unrecognizedTypes: [],
+    });
     expect(parseClaudeSessionFacts({ records, repository: null, sourceSessionId: 'idle' })).toBeNull();
   });
 
@@ -1274,33 +1278,69 @@ describe('parseClaudeTranscript', () => {
     {
       name: 'no record carries a timestamp',
       records: [event({ type: 'bridge-session', sessionId: 'bridge' }), event({ type: 'mode', mode: 'normal' })],
-      rejection: { kind: 'rejected', reason: 'no-timestamped-record', rejectedMetricRecords: 0 },
+      rejection: {
+        kind: 'rejected',
+        reason: 'no-timestamped-record',
+        rejectedMetricRecords: 0,
+        unrecognizedRecords: 0,
+        unrecognizedTypes: [],
+      },
     },
     {
       name: 'no record at all',
       records: [],
-      rejection: { kind: 'rejected', reason: 'no-timestamped-record', rejectedMetricRecords: 0 },
+      rejection: {
+        kind: 'rejected',
+        reason: 'no-timestamped-record',
+        rejectedMetricRecords: 0,
+        unrecognizedRecords: 0,
+        unrecognizedTypes: [],
+      },
     },
     {
       name: 'the only usage is malformed',
       records: [reply(0, { model: 'claude-sonnet-4-6', usage: { input_tokens: -1, output_tokens: 'many' } })],
-      rejection: { kind: 'rejected', reason: 'rejected-usage', rejectedMetricRecords: 1 },
+      rejection: {
+        kind: 'rejected',
+        reason: 'rejected-usage',
+        rejectedMetricRecords: 1,
+        unrecognizedRecords: 0,
+        unrecognizedTypes: [],
+      },
     },
     {
       name: 'a model reply carries no usage',
       records: [reply(0, { model: 'claude-sonnet-4-6' })],
-      rejection: { kind: 'rejected', reason: 'usage-absent', rejectedMetricRecords: 0 },
+      rejection: {
+        kind: 'rejected',
+        reason: 'usage-absent',
+        rejectedMetricRecords: 0,
+        unrecognizedRecords: 0,
+        unrecognizedTypes: [],
+      },
     },
     {
       name: 'the transcript exceeds the record budget',
       records: Array.from({ length: MAX_CLAUDE_RECORDS + 1 }, () => event({ type: 'mode', mode: 'normal' })),
-      rejection: { kind: 'rejected', reason: 'record-budget', rejectedMetricRecords: 0 },
+      rejection: {
+        kind: 'rejected',
+        reason: 'record-budget',
+        rejectedMetricRecords: 0,
+        unrecognizedRecords: 0,
+        unrecognizedTypes: [],
+      },
     },
     {
       // A JSON line that is not an object record: nothing says what it was.
       name: 'a record is not an object',
       records: [...housekeeping, 'not-a-record'],
-      rejection: { kind: 'rejected', reason: 'unreadable-record', rejectedMetricRecords: 0 },
+      rejection: {
+        kind: 'rejected',
+        reason: 'unreadable-record',
+        rejectedMetricRecords: 0,
+        unrecognizedRecords: 0,
+        unrecognizedTypes: [],
+      },
     },
     {
       name: 'a model reply carries no readable timestamp',
@@ -1308,7 +1348,13 @@ describe('parseClaudeTranscript', () => {
         ...housekeeping,
         event({ type: 'assistant', uuid: 'undated', message: { model: 'claude-sonnet-4-6', usage } }),
       ],
-      rejection: { kind: 'rejected', reason: 'unreadable-record', rejectedMetricRecords: 0 },
+      rejection: {
+        kind: 'rejected',
+        reason: 'unreadable-record',
+        rejectedMetricRecords: 0,
+        unrecognizedRecords: 0,
+        unrecognizedTypes: [],
+      },
     },
     {
       name: 'a human prompt carries no readable timestamp',
@@ -1316,18 +1362,36 @@ describe('parseClaudeTranscript', () => {
         ...housekeeping,
         event({ type: 'user', timestamp: 'yesterday', uuid: 'undated', message: { content: 'Hi' } }),
       ],
-      rejection: { kind: 'rejected', reason: 'unreadable-record', rejectedMetricRecords: 0 },
+      rejection: {
+        kind: 'rejected',
+        reason: 'unreadable-record',
+        rejectedMetricRecords: 0,
+        unrecognizedRecords: 0,
+        unrecognizedTypes: [],
+      },
     },
     {
       name: 'an untyped record carries no readable timestamp',
       records: [...housekeeping, event({ uuid: 'shapeless' })],
-      rejection: { kind: 'rejected', reason: 'unreadable-record', rejectedMetricRecords: 0 },
+      rejection: {
+        kind: 'rejected',
+        reason: 'unreadable-record',
+        rejectedMetricRecords: 0,
+        unrecognizedRecords: 0,
+        unrecognizedTypes: [],
+      },
     },
     {
       // The reply is declared by its type; a `message` that is not an object is a lost usage record.
       name: "a model reply's message is not an object",
       records: [event({ type: 'assistant', timestamp: stamp(0), uuid: 'assistant-0', message: 'cut' })],
-      rejection: { kind: 'rejected', reason: 'rejected-usage', rejectedMetricRecords: 1 },
+      rejection: {
+        kind: 'rejected',
+        reason: 'rejected-usage',
+        rejectedMetricRecords: 1,
+        unrecognizedRecords: 0,
+        unrecognizedTypes: [],
+      },
     },
   ])('rejects instead of observing an empty transcript when $name', ({ records, rejection }) => {
     expect(parseClaudeTranscript({ records, repository: null, sourceSessionId: 'unknown' })).toEqual(rejection);
@@ -1356,6 +1420,8 @@ describe('parseClaudeTranscript', () => {
       kind: 'rejected',
       reason: 'no-session-id',
       rejectedMetricRecords: 0,
+      unrecognizedRecords: 0,
+      unrecognizedTypes: [],
     });
   });
 
@@ -1368,7 +1434,81 @@ describe('parseClaudeTranscript', () => {
       repository: null,
       sourceSessionId: 'broken',
     });
-    expect(result).toEqual({ kind: 'rejected', reason: 'rejected-usage', rejectedMetricRecords: 2 });
+    expect(result).toEqual({
+      kind: 'rejected',
+      reason: 'rejected-usage',
+      rejectedMetricRecords: 2,
+      unrecognizedRecords: 0,
+      unrecognizedTypes: [],
+    });
+  });
+
+  describe('unrecognized record types', () => {
+    const exchange = [prompt(0), reply(0, { model: 'claude-sonnet-4-6', usage })];
+    /** The facts with the observation time and the unrecognized-record fields neutralised. */
+    const comparable = (result: ReturnType<typeof parseClaudeTranscript>) => {
+      if (result.kind !== 'facts') {
+        throw new Error('expected facts');
+      }
+      const { facts } = result;
+      return {
+        ...facts,
+        detailFacts: { ...facts.detailFacts, observedAt: '' },
+        report: { ...facts.report, unrecognizedRecords: 0, unrecognizedTypes: [] },
+      };
+    };
+
+    test('counts records of a type it does not know without changing the facts', () => {
+      const withUnknown = parseClaudeTranscript({
+        records: [
+          exchange[0],
+          event({ type: 'future-kind', timestamp: stamp(0), payload: { size: 1 } }),
+          exchange[1],
+          event({ type: 'future-kind', sessionId: 'future' }),
+        ],
+        repository: null,
+        sourceSessionId: 'future',
+      });
+      const plain = parseClaudeTranscript({ records: exchange, repository: null, sourceSessionId: 'future' });
+      expect(withUnknown.kind === 'facts' && withUnknown.facts.report).toMatchObject({
+        unrecognizedRecords: 2,
+        unrecognizedTypes: ['future-kind'],
+      });
+      expect(plain.kind === 'facts' && plain.facts.report).toMatchObject({
+        unrecognizedRecords: 0,
+        unrecognizedTypes: [],
+      });
+      expect(comparable(withUnknown)).toEqual(comparable(plain));
+    });
+
+    test('keeps at most eight distinct names, reduced to the warning-code alphabet', () => {
+      const names = ['kind one', 'x'.repeat(80), ...Array.from({ length: 8 }, (_, index) => `kind-${index}`)];
+      const result = parseClaudeTranscript({
+        records: [...housekeeping, ...names.map((type) => event({ type })), event({ type: 'kind one' })],
+        repository: null,
+        sourceSessionId: 'idle',
+      });
+      expect(result).toEqual({
+        kind: 'empty',
+        unrecognizedRecords: 11,
+        unrecognizedTypes: ['kind-one', 'x'.repeat(64), 'kind-0', 'kind-1', 'kind-2', 'kind-3', 'kind-4', 'kind-5'],
+      });
+    });
+
+    test('counts them on a rejected transcript too', () => {
+      const result = parseClaudeTranscript({
+        records: [event({ type: 'future-kind' }), event({ type: 'mode', mode: 'normal' })],
+        repository: null,
+        sourceSessionId: 'unknown',
+      });
+      expect(result).toEqual({
+        kind: 'rejected',
+        reason: 'no-timestamped-record',
+        rejectedMetricRecords: 0,
+        unrecognizedRecords: 1,
+        unrecognizedTypes: ['future-kind'],
+      });
+    });
   });
 
   describe('over the record budget', () => {

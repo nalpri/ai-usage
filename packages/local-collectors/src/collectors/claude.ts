@@ -5,6 +5,7 @@ import {
   type ClaudeTranscriptParseResult,
   extractClaudeSkillObservations,
   MAX_CLAUDE_RECORDS,
+  MAX_UNRECOGNIZED_CLAUDE_TYPES,
   parseClaudeSessionFacts,
   parseClaudeTranscript,
 } from '@ai-usage/local-machine/claude-session-facts';
@@ -32,6 +33,7 @@ import {
   skillObservationTruncationWarning,
   skillObservationValidationWarning,
   unreadableHistoryFileWarning,
+  unrecognizedHistoryRecordWarning,
 } from '../metric-validation';
 import { withPerfSpan } from '../perf';
 import type { CollectorRow } from '../rtk-enrichment';
@@ -304,6 +306,14 @@ const claudeRecordBudgetTruncated = (parsed: ClaudeTranscriptParseResult): boole
     ? parsed.facts.report.omittedRecords > 0
     : parsed.kind === 'rejected' && parsed.reason === 'record-budget';
 
+/** The records of a type the parser does not know, from whichever variant the parse produced. */
+const claudeUnrecognizedRecords = (
+  parsed: ClaudeTranscriptParseResult,
+): Pick<ClaudeFileResult, 'unrecognizedRecords' | 'unrecognizedTypes'> => {
+  const { unrecognizedRecords, unrecognizedTypes } = parsed.kind === 'facts' ? parsed.facts.report : parsed;
+  return { unrecognizedRecords, unrecognizedTypes };
+};
+
 const parseClaudeFile = (
   storage: LocalHistoryStorage,
   filePath: string,
@@ -352,6 +362,7 @@ const parseClaudeFile = (
       repositorySourcePath: null,
       rows: [],
       sourcePaths: [],
+      ...claudeUnrecognizedRecords(parsed),
     };
     if (parsed.kind !== 'facts') {
       // Only the parser's explicit empty observation retires a session, and only
@@ -640,6 +651,8 @@ const unreadClaudeFileResult = (): ClaudeFileResult => ({
   repositorySourcePath: null,
   rows: [],
   sourcePaths: [],
+  unrecognizedRecords: 0,
+  unrecognizedTypes: [],
 });
 
 interface ClaudeParsePass {
@@ -732,6 +745,8 @@ interface ClaudePassTotals {
   recordBudgetFiles: number;
   rejectedMetricRecords: number;
   rejectedObservations: number;
+  unrecognizedRecords: number;
+  unrecognizedTypes: string[];
 }
 
 const addClaudeFileTotals = (totals: ClaudePassTotals, result: ClaudeFileResult): void => {
@@ -740,12 +755,18 @@ const addClaudeFileTotals = (totals: ClaudePassTotals, result: ClaudeFileResult)
   totals.observationsTruncated ||= result.observationsTruncated;
   totals.oversizedLines += result.oversizedLines;
   totals.recordBudgetFiles += Number(result.recordBudgetTruncated);
+  totals.unrecognizedRecords += result.unrecognizedRecords;
+  for (const name of result.unrecognizedTypes) {
+    if (totals.unrecognizedTypes.length < MAX_UNRECOGNIZED_CLAUDE_TYPES && !totals.unrecognizedTypes.includes(name)) {
+      totals.unrecognizedTypes.push(name);
+    }
+  }
 };
 
 /**
  * Loss first, because the control plane keeps at most eight warnings per source (ADR 0095): files
  * not read, files left out, files read only up to the record budget; then record validation, then
- * lineage.
+ * lineage; last the informational count of records of an unknown type.
  */
 const claudePassWarnings = (
   totals: ClaudePassTotals,
@@ -764,6 +785,7 @@ const claudePassWarnings = (
       ? skillObservationTruncationWarning('claude', MAX_SKILL_OBSERVATIONS_PER_SESSION)
       : null,
     ...lineageWarnings,
+    unrecognizedHistoryRecordWarning('claude', totals.unrecognizedRecords, totals.unrecognizedTypes),
   ].filter((value) => value !== null);
 
 /**
@@ -816,6 +838,8 @@ export const collectClaudeResultWith = (options: { maxFiles?: number }) =>
       recordBudgetFiles: 0,
       rejectedMetricRecords: 0,
       rejectedObservations: 0,
+      unrecognizedRecords: 0,
+      unrecognizedTypes: [],
     };
 
     const parsedFiles = yield* withPerfSpan(

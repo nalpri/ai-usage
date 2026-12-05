@@ -706,6 +706,8 @@ describe('Claude per-file collector cache', () => {
     { field: 'oversizedLines', value: -1 },
     { field: 'observationsTruncated', value: 'false' },
     { field: 'recordBudgetTruncated', value: 'false' },
+    { field: 'unrecognizedRecords', value: -1 },
+    { field: 'unrecognizedTypes', value: ['not a code'] },
     { field: 'declaredChildSourceSessionIds', value: [null] },
     { field: 'lineageIncomplete', value: null },
     { field: 'size', value: -1 },
@@ -881,6 +883,29 @@ describe('Claude per-file collector cache', () => {
     expect(reads.size).toBe(0);
     expect(warm.warnings).toEqual(cold.warnings);
     expect(warm.rows).toEqual(cold.rows);
+  });
+
+  test('names the record types it does not know in one counted warning, last', async () => {
+    const { cachePath, directory, reads, run } = await fixture();
+    const future = path.join(directory, 'future.jsonl');
+    const unknown = { type: 'future-kind', sessionId: 'future' };
+    await writeFile(future, `${jsonl(assistant('future'), unknown, unknown)}{"cut\n`);
+    const cold = await run();
+    expect(cold.warnings.map(({ operation }) => operation)).toEqual([
+      'skillObservationValidation',
+      'unrecognizedRecordType',
+    ]);
+    expect(cold.warnings.at(-1)).toMatchObject({ harness: 'claude', rejectedRecords: 2 });
+    expect(cold.warnings.at(-1)?.message).toContain('future-kind');
+    expect(cold.rows.find((row) => row.source?.sourceSessionId === 'future')).toMatchObject({ tokIn: 10 });
+    expect(record((await readCache(cachePath)).files[future])).toMatchObject({
+      unrecognizedRecords: 2,
+      unrecognizedTypes: ['future-kind'],
+    });
+    reads.clear();
+    const warm = await run();
+    expect(reads.size).toBe(0);
+    expect(warm.warnings).toEqual(cold.warnings);
   });
 
   describe('past the file budget', () => {
