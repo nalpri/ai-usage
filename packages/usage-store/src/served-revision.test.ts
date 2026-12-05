@@ -22,6 +22,7 @@ import {
   queryUsageStoreGenerations,
   type UsageStoreError,
 } from './reader';
+import { SERVED_REPORT_PROJECTION_SCHEMA_VERSION, ServedRevisionProjectionMismatchError } from './served-revision';
 import { setServedReportPublicationFaultInjectorForTesting } from './testing';
 import {
   importLocalRows,
@@ -1246,5 +1247,51 @@ describe('a served revision is a function of its capture', () => {
 
     expect(restored).toMatchObject({ changed: true, renewed: false });
     expect(await storedCurrentRevision(dbPath)).toEqual(original);
+  });
+});
+
+describe('a served revision written by another projection version', () => {
+  const failureOf = async (dbPath: string): Promise<UsageStoreError> =>
+    await Effect.runPromise(Effect.flip(queryCurrentServedReportRevision({ dbPath, now: 1000 })));
+  const rewrite = async (dbPath: string, sql: readonly string[]): Promise<void> => {
+    const { Database } = await import('bun:sqlite');
+    const database = new Database(dbPath, { create: false, readwrite: true });
+    try {
+      for (const statement of sql) {
+        database.exec(statement);
+      }
+    } finally {
+      database.close(true);
+    }
+  };
+
+  test('fails typed as corrupt, with a cause that names both projection versions', async () => {
+    const dbPath = await createStore();
+    await Effect.runPromise(publishServedReportRevision(publication(dbPath, 'revision-a', [row('a', 1)])));
+    await rewrite(dbPath, [
+      "UPDATE served_report_revisions SET projection_schema_version = 16 WHERE revision = 'revision-a'",
+    ]);
+
+    const failure = await failureOf(dbPath);
+
+    expect(failure.reason).toBe('corrupt');
+    expect(failure.cause).toBeInstanceOf(ServedRevisionProjectionMismatchError);
+    expect(failure.cause).toMatchObject({ stored: 16, supported: SERVED_REPORT_PROJECTION_SCHEMA_VERSION });
+    expect(String((failure.cause as Error).message)).toContain('16');
+    expect(String((failure.cause as Error).message)).toContain(String(SERVED_REPORT_PROJECTION_SCHEMA_VERSION));
+  });
+
+  test('other invalid metadata stays corrupt without the projection mismatch cause', async () => {
+    const dbPath = await createStore();
+    await Effect.runPromise(publishServedReportRevision(publication(dbPath, 'revision-a', [row('a', 1)])));
+    await rewrite(dbPath, [
+      'PRAGMA ignore_check_constraints = ON',
+      "UPDATE served_report_revisions SET row_count = -1 WHERE revision = 'revision-a'",
+    ]);
+
+    const failure = await failureOf(dbPath);
+
+    expect(failure.reason).toBe('corrupt');
+    expect(failure.cause).not.toBeInstanceOf(ServedRevisionProjectionMismatchError);
   });
 });

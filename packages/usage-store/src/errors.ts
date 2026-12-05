@@ -1,5 +1,9 @@
 import { Data } from 'effect';
-import { ServedRevisionQueryValidationError, ServedRevisionSchemaValidationError } from './served-revision';
+import {
+  ServedRevisionProjectionMismatchError,
+  ServedRevisionQueryValidationError,
+  ServedRevisionSchemaValidationError,
+} from './served-revision';
 
 export const usageStoreErrorReasons = [
   'busy',
@@ -51,7 +55,9 @@ const sqliteErrorText = (cause: unknown): string =>
   cause instanceof Error ? `${cause.name} ${cause.message}`.toLowerCase() : String(cause).toLowerCase();
 
 const readFailureReason = (cause: unknown): UsageStoreErrorReason => {
-  if (cause instanceof ServedRevisionSchemaValidationError) {
+  // A projection written by another code version keeps `corrupt`: Work fact sources read
+  // `revision-unavailable` as "no served inputs" and would seed pull-request threads without declarations.
+  if (cause instanceof ServedRevisionSchemaValidationError || cause instanceof ServedRevisionProjectionMismatchError) {
     return 'corrupt';
   }
   if (cause instanceof ServedRevisionQueryValidationError) {
