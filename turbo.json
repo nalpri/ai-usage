@@ -49,7 +49,6 @@
       "dependsOn": ["^build"],
       "inputs": [
         "$TURBO_DEFAULT$",
-        "$TURBO_ROOT$/README.md",
         "$TURBO_ROOT$/tools/check-web-client-manifest.ts"
       ],
       "outputs": []
