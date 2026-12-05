@@ -13,7 +13,9 @@ import {
   countLabel,
   formatSessionDuration,
   GAP_COMPRESSION_THRESHOLD_MS,
+  phaseRenderKey,
   phaseTokenShare,
+  phaseToneIndex,
   positionOnScale,
   positionOnTimeline,
   sessionDurationCaption,
@@ -130,6 +132,25 @@ describe('session analysis model', () => {
     expect(phaseTokenShare(phases[0]!, phases)).toBe(75);
     expect(phaseTokenShare(phases[1]!, phases)).toBe(25);
     expect(phaseTokenShare(phase(0), [phase(0), phase(0)])).toBe(0);
+  });
+
+  test('gives identical phases at different indexes distinct render keys', () => {
+    const first = phase(10);
+    const repeated = phase(10);
+
+    expect(phaseRenderKey(first, 0)).not.toBe(phaseRenderKey(repeated, 1));
+    expect(phaseRenderKey(first, 0)).toBe(phaseRenderKey(repeated, 0));
+  });
+
+  test('shares one tone between phases of the same model and effort, wrapping over the tone count', () => {
+    const first = phase(10, '2026-07-18T10:00:00.000Z');
+    const other = { ...phase(20, '2026-07-18T10:20:00.000Z'), model: 'gpt-5.6-mini' };
+    const third = { ...phase(5, '2026-07-18T10:30:00.000Z'), effort: 'low' };
+    const again = phase(30, '2026-07-18T10:40:00.000Z');
+    const phases = [first, other, third, again];
+
+    expect(phases.map((candidate) => phaseToneIndex(candidate, phases, 3))).toEqual([0, 1, 2, 0]);
+    expect(phaseToneIndex(third, phases, 2)).toBe(0);
   });
 
   test('merges overlapping and touching turns into active bursts', () => {

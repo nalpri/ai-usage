@@ -304,6 +304,20 @@ export const positionOnTimeline = (
   };
 };
 
+/** A phase's model and effort; phases that share it share a tone. */
+const phaseKey = (phase: SessionDetailPhase): string => `${phase.model}\0${phase.effortKind}\0${phase.effort ?? ''}`;
+
+/** The keyed-each identity of a phase: its index keeps two otherwise identical phases distinct. */
+export const phaseRenderKey = (phase: SessionDetailPhase, index: number): string =>
+  `${phaseKey(phase)}\0${phase.startAt}\0${phase.endAt}\0${index}`;
+
+/** The tone of a phase among `phases`: one per distinct model and effort, in first-seen order, wrapping over `toneCount`. */
+export const phaseToneIndex = (
+  phase: SessionDetailPhase,
+  phases: readonly SessionDetailPhase[],
+  toneCount: number,
+): number => Math.max(0, [...new Set(phases.map(phaseKey))].indexOf(phaseKey(phase))) % toneCount;
+
 export const phaseTokenShare = (phase: SessionDetailPhase, phases: readonly SessionDetailPhase[]): number => {
   const totalTokens = phases.reduce((total, candidate) => total + candidate.tokens.total, 0);
   return totalTokens > 0 ? (phase.tokens.total / totalTokens) * 100 : 0;

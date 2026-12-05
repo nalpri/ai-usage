@@ -9,7 +9,7 @@
   "scripts": {
     "benchmark:session-scroll": "bun --bun playwright test --config playwright.session-scroll.config.ts e2e/session-scroll-benchmark.scale.ts",
     "build": "bun --no-env-file sveltekit-production-build.ts",
-    "check": "bun --filter @ai-usage/design-system build && bun run dev:prepare && bun run typecheck",
+    "check": "bun --filter @ai-usage/design-system build && bun run dev:prepare && bun run typecheck && bun ../../tools/check-theme-token-references.ts",
     "check:svelte": "AI_USAGE_SVELTEKIT_PHASE=check bun --no-env-file svelte-kit sync && AI_USAGE_SVELTEKIT_PHASE=check bun --no-env-file svelte-check --tsconfig ./tsconfig.json",
     "dev": "AI_USAGE_SVELTEKIT_PHASE=dev bun --no-env-file --bun vite --host 127.0.0.1",
     "dev:prepare": "AI_USAGE_SVELTEKIT_PHASE=check bun --no-env-file svelte-kit sync && bun --filter @ai-usage/design-system remove-panda-1-output consumer \"$PWD/styled-system\" && CI=1 bun --bun panda codegen --log-level warn && raw=$(mktemp) && trap 'rm -f \"$raw\"' EXIT HUP INT TERM && CI=1 bun --bun panda cssgen --outfile \"$raw\" --log-level warn && bun --filter @ai-usage/design-system scope-breakpoints-to-screen \"$raw\" \"$PWD/styled-system/styles.css\"",

@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test';
+import { existsSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 
@@ -9,24 +9,28 @@ import path from 'node:path';
  * `setProperty`) or through the generated `token()` helper of `styled-system/tokens`: Panda never
  * sees such a reference, so the variable it needs can be pruned and the style silently resolves to
  * nothing. Importing the token helper is refused by a `noRestrictedImports` rule in biome.json; a
- * variable named in source text has no import to restrict, so this scan holds the runtime sources of
- * the app and of the design system to that half of the rule.
+ * variable named in source text has no import to restrict, so this checker holds the runtime sources
+ * of the app and of the design system to that half of the rule.
  *
- * It reads the design system's generated `styled-system` (its preset manifest and stylesheet), which
- * `bun run test` builds first; it needs no app build.
+ * It reads the design system's generated `styled-system` (its preset manifest and stylesheet), so it
+ * runs at the end of the `apps/web` `check` script, after that script builds the design system, and
+ * not in the root `lint` (CI lints before any build). A missing build fails it, naming the command.
  */
-const APP_DIRECTORY = import.meta.dir;
-const DESIGN_SYSTEM_SOURCE_ROOT = path.dirname(Bun.resolveSync('@ai-usage/design-system/preset', APP_DIRECTORY));
-const DESIGN_SYSTEM_DIRECTORY = path.dirname(DESIGN_SYSTEM_SOURCE_ROOT);
-const SOURCE_ROOTS = [path.join(APP_DIRECTORY, 'src'), DESIGN_SYSTEM_SOURCE_ROOT] as const;
+
 const SOURCE_FILE_PATTERN = /\.(?:css|html|svelte|ts)$/;
 const TEST_FILE_PATTERN = /\.test\.ts$/;
+const DESIGN_SYSTEM_BUILD_COMMAND = 'bun --filter @ai-usage/design-system build';
+/** A floor on the scan, so a moved source root fails instead of passing on an empty tree. */
+const MINIMUM_SCANNED_FILES = 300;
+/** A floor on the declared theme, so a stylesheet whose token layer moved fails instead of passing. */
+const MINIMUM_THEME_VARIABLES = 100;
+const EXPECTED_TOKEN_PREFIXES = ['--breakpoints-', '--colors-', '--font-sizes-', '--spacing-'] as const;
 
 /**
  * Custom properties the app and the design system declare and set themselves; none is a theme token.
  * A new one is listed here, so a reference to a variable nobody declares cannot pass as local.
  */
-const APP_LOCAL_CUSTOM_PROPERTIES: ReadonlySet<string> = new Set([
+export const APP_LOCAL_CUSTOM_PROPERTIES: ReadonlySet<string> = new Set([
   // Shell and table geometry.
   '--ai-usage-shell-header-height',
   '--ai-usage-table-max-height',
@@ -121,33 +125,52 @@ const dashCase = (name: string): string => name.replace(UPPERCASE_PATTERN, (lett
 
 const keysOf = (value: unknown): string[] => (isRecord(value) ? Object.keys(value) : []);
 
+/** The generated design-system files the checker reads, or a failure naming the build that writes them. */
+export const designSystemBuildOutputs = (designSystemDirectory: string): { manifest: string; stylesheet: string } => {
+  const outputs = {
+    manifest: path.join(designSystemDirectory, 'styled-system', 'panda', 'preset.mjs'),
+    stylesheet: path.join(designSystemDirectory, 'styled-system', 'styles.css'),
+  };
+  const missing = Object.values(outputs).filter((file) => !existsSync(file));
+  if (missing.length > 0) {
+    throw new Error(
+      `The theme-token checker reads the generated design system, and ${missing.join(' and ')} is missing. Run \`${DESIGN_SYSTEM_BUILD_COMMAND}\` first.`,
+    );
+  }
+  return outputs;
+};
+
 /**
  * The token categories of every preset the design system publishes to the app (`panda lib`'s
  * preset manifest, the list apps/web's Panda loads through `designSystem`), as the variable prefix
  * Panda gives them: `fontSizes` → `--font-sizes-`. Breakpoints become `--breakpoints-` variables too.
  */
-const themeTokenPrefixes = async (): Promise<string[]> => {
-  const manifest: unknown = (await import(Bun.resolveSync('@ai-usage/design-system/panda/preset.mjs', APP_DIRECTORY)))
-    .default;
+/** The token categories one preset's theme and its `extend` layer define. */
+const presetTokenCategories = (preset: unknown): string[] => {
+  const theme = isRecord(preset) ? preset.theme : undefined;
+  const extended = isRecord(theme) ? theme.extend : undefined;
+  return [theme, extended].flatMap((layer) =>
+    isRecord(layer)
+      ? [
+          ...keysOf(layer.tokens),
+          ...keysOf(layer.semanticTokens),
+          ...(isRecord(layer.breakpoints) ? ['breakpoints'] : []),
+        ]
+      : [],
+  );
+};
+
+export const themeTokenPrefixes = async (designSystemDirectory: string): Promise<string[]> => {
+  const manifest: unknown = (await import(designSystemBuildOutputs(designSystemDirectory).manifest)).default;
   if (!(isRecord(manifest) && Array.isArray(manifest.presets))) {
     throw new Error('Expected the design system preset manifest to list its presets');
   }
   const categories = new Set<string>();
   for (const entry of manifest.presets) {
     const preset: unknown =
-      typeof entry === 'string' ? (await import(Bun.resolveSync(entry, DESIGN_SYSTEM_DIRECTORY))).default : entry;
-    const theme = isRecord(preset) ? preset.theme : undefined;
-    const extended = isRecord(theme) ? theme.extend : undefined;
-    for (const layer of [theme, extended]) {
-      if (!isRecord(layer)) {
-        continue;
-      }
-      for (const category of [...keysOf(layer.tokens), ...keysOf(layer.semanticTokens)]) {
-        categories.add(category);
-      }
-      if (isRecord(layer.breakpoints)) {
-        categories.add('breakpoints');
-      }
+      typeof entry === 'string' ? (await import(Bun.resolveSync(entry, designSystemDirectory))).default : entry;
+    for (const category of presetTokenCategories(preset)) {
+      categories.add(category);
     }
   }
   if (categories.size === 0) {
@@ -157,8 +180,8 @@ const themeTokenPrefixes = async (): Promise<string[]> => {
 };
 
 /** The variables Panda declares in the design system stylesheet's `@layer tokens`: every theme token. */
-const declaredThemeVariables = async (): Promise<string[]> => {
-  const css = await readFile(Bun.resolveSync('@ai-usage/design-system/styles.css', APP_DIRECTORY), 'utf8');
+export const declaredThemeVariables = async (designSystemDirectory: string): Promise<string[]> => {
+  const css = await readFile(designSystemBuildOutputs(designSystemDirectory).stylesheet, 'utf8');
   const names = new Set<string>();
   for (const match of css.matchAll(TOKEN_LAYER_PATTERN)) {
     let depth = 1;
@@ -180,7 +203,7 @@ const escapeRegExp = (text: string): string => text.replace(REGEXP_SPECIAL_CHARA
 const lineOf = (source: string, index: number): number =>
   (source.slice(0, index).match(LINE_BREAK_PATTERN)?.length ?? 0) + 1;
 
-interface TokenReferenceFindings {
+export interface TokenReferenceFindings {
   /** Every app-local custom property the source uses. */
   readonly local: string[];
   /** Custom properties in a CSS position that are neither theme tokens nor declared app-local. */
@@ -190,7 +213,7 @@ interface TokenReferenceFindings {
 }
 
 /** What one runtime source reads by variable name, as `path:line: name` findings. */
-const tokenReferenceFindings = (
+export const tokenReferenceFindings = (
   relativePath: string,
   source: string,
   tokenPrefixes: readonly string[],
@@ -226,69 +249,96 @@ const sourceFilesUnder = async (directory: string): Promise<string[]> => {
   return files;
 };
 
-const prefixes = await themeTokenPrefixes();
+export interface ThemeTokenScan {
+  /** How many runtime sources were read. */
+  readonly scanned: number;
+  /** Entries of {@link APP_LOCAL_CUSTOM_PROPERTIES} no source uses: a stale entry would let a later reference pass unexamined. */
+  readonly staleLocal: string[];
+  readonly undeclared: string[];
+  readonly violations: string[];
+}
 
-describe('theme token variables stay inside the extracted styles', () => {
-  test('derives a prefix for every variable the design system theme declares', async () => {
-    const themeVariables = await declaredThemeVariables();
-
-    expect(prefixes).toContain('--colors-');
-    expect(prefixes).toContain('--font-sizes-');
-    expect(prefixes).toContain('--spacing-');
-    expect(prefixes).toContain('--breakpoints-');
-    expect(themeVariables.length).toBeGreaterThan(100);
-    expect(themeVariables.filter((name) => !prefixes.some((prefix) => name.startsWith(prefix)))).toEqual([]);
-  });
-
-  test('no runtime source names a theme token variable', async () => {
-    const violations: string[] = [];
-    const undeclared: string[] = [];
-    const local = new Set<string>();
-    let scanned = 0;
-    for (const root of SOURCE_ROOTS) {
-      for (const file of await sourceFilesUnder(root)) {
-        scanned += 1;
-        const findings = tokenReferenceFindings(
-          path.relative(path.resolve(APP_DIRECTORY, '../..'), file),
-          await readFile(file, 'utf8'),
-          prefixes,
-        );
-        violations.push(...findings.violations);
-        undeclared.push(...findings.undeclared);
-        for (const name of findings.local) {
-          local.add(name);
-        }
+/** Scans every runtime source under `sourceRoots`; findings name paths relative to `reportRoot`. */
+export const scanThemeTokenReferences = async (
+  sourceRoots: readonly string[],
+  tokenPrefixes: readonly string[],
+  reportRoot: string,
+): Promise<ThemeTokenScan> => {
+  const violations: string[] = [];
+  const undeclared: string[] = [];
+  const local = new Set<string>();
+  let scanned = 0;
+  for (const root of sourceRoots) {
+    for (const file of await sourceFilesUnder(root)) {
+      scanned += 1;
+      const findings = tokenReferenceFindings(
+        path.relative(reportRoot, file),
+        await readFile(file, 'utf8'),
+        tokenPrefixes,
+      );
+      violations.push(...findings.violations);
+      undeclared.push(...findings.undeclared);
+      for (const name of findings.local) {
+        local.add(name);
       }
     }
+  }
+  return {
+    scanned,
+    staleLocal: [...APP_LOCAL_CUSTOM_PROPERTIES].filter((name) => !local.has(name)),
+    undeclared,
+    violations,
+  };
+};
 
-    expect(scanned).toBeGreaterThan(300);
-    expect(violations).toEqual([]);
-    expect(undeclared).toEqual([]);
-    // A stale entry would let a later reference to that name pass unexamined.
-    expect([...APP_LOCAL_CUSTOM_PROPERTIES].filter((name) => !local.has(name))).toEqual([]);
-  });
+/** The checker's failures for one app: theme derivation, then the source scan; empty when the rule holds. */
+export const themeTokenReferenceFailures = async (appDirectory: string): Promise<string[]> => {
+  const designSystemSourceRoot = path.dirname(Bun.resolveSync('@ai-usage/design-system/preset', appDirectory));
+  const designSystemDirectory = path.dirname(designSystemSourceRoot);
+  const prefixes = await themeTokenPrefixes(designSystemDirectory);
+  const themeVariables = await declaredThemeVariables(designSystemDirectory);
+  const failures = [
+    ...EXPECTED_TOKEN_PREFIXES.filter((prefix) => !prefixes.includes(prefix)).map(
+      (prefix) => `the design system presets no longer derive the ${prefix} prefix`,
+    ),
+    ...(themeVariables.length > MINIMUM_THEME_VARIABLES
+      ? []
+      : [
+          `the design system stylesheet declares ${themeVariables.length} theme variables, expected more than ${MINIMUM_THEME_VARIABLES}`,
+        ]),
+    ...themeVariables
+      .filter((name) => !prefixes.some((prefix) => name.startsWith(prefix)))
+      .map((name) => `theme variable without a derived prefix: ${name}`),
+  ];
+  const scan = await scanThemeTokenReferences(
+    [path.join(appDirectory, 'src'), designSystemSourceRoot],
+    prefixes,
+    path.resolve(appDirectory, '../..'),
+  );
+  return [
+    ...failures,
+    ...(scan.scanned > MINIMUM_SCANNED_FILES
+      ? []
+      : [`scanned ${scan.scanned} runtime sources, expected more than ${MINIMUM_SCANNED_FILES}`]),
+    ...scan.violations.map((finding) => `theme token named in source: ${finding}`),
+    ...scan.undeclared.map((finding) => `undeclared custom property: ${finding}`),
+    ...scan.staleLocal.map((name) => `app-local custom property no source uses: ${name}`),
+  ];
+};
 
-  test('flags a planted token reference or undeclared variable', () => {
-    const source = [
-      "const ring = css({ outline: '1px solid var(--colors-accent)' });",
-      '<span style:--colors-accent={value}></span>',
-      // biome-ignore lint/suspicious/noTemplateCurlyInString: sample source naming a token variable it builds.
-      'element.style.setProperty(`--spacing-${step}`, size);',
-      "const fill = 'color-mix(in srgb, var(--colors-chart-c1) 40%, transparent)';",
-      "const width = css({ w: 'var(--made-up-width)' });",
-      "const height = css({ h: 'var(--session-surface-height, 100dvh)' });",
-      "Bun.spawn(['gh', 'pr', 'list', '--repo', repository, '--json']);",
-    ].join('\n');
-
-    const findings = tokenReferenceFindings('apps/web/src/planted.svelte', source, prefixes);
-
-    expect(findings.violations).toEqual([
-      'apps/web/src/planted.svelte:1: --colors-accent',
-      'apps/web/src/planted.svelte:2: --colors-accent',
-      'apps/web/src/planted.svelte:3: --spacing-',
-      'apps/web/src/planted.svelte:4: --colors-chart-c1',
-    ]);
-    expect(findings.undeclared).toEqual(['apps/web/src/planted.svelte:5: --made-up-width']);
-    expect(findings.local).toEqual(['--session-surface-height']);
-  });
-});
+if (import.meta.main) {
+  // The apps/web `check` script runs it from the app directory; another app directory may be named.
+  const appDirectory = path.resolve(process.argv[2] ?? process.cwd());
+  const failures = await themeTokenReferenceFailures(appDirectory);
+  if (failures.length > 0) {
+    console.error(
+      'Runtime sources must reach theme tokens through extracted Panda styles (removeUnusedTokens prunes the rest). Declare an app-local custom property in tools/check-theme-token-references.ts, or style through css().',
+    );
+    for (const failure of failures) {
+      console.error(failure);
+    }
+    process.exitCode = 1;
+  } else {
+    console.log(`Theme token references: ${appDirectory} keeps theme variables inside extracted styles.`);
+  }
+}
