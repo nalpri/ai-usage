@@ -23,8 +23,9 @@ publication settle window therefore takes 0048.
 ADRs 0049–0069 are left to the concurrent work-resume and work-continuity
 branches, which held 0049–0062 on 2026-10-24. The dependency upgrade of plan 119
 therefore takes 0070–0073, and the follow-up local-only programme starts at 0074.
-References to ADRs 0049–0059 in this table and in the records mean those on
-`feat/work-resume-cockpit`, which land with PR #67.
+References to ADRs 0049–0059 in this table and in the records mean those that
+were on `feat/work-resume-cockpit` and landed on `main` with PR #67
+(`4088634a`, 2026-10-25).
 
 On 2026-10-24 the set was reviewed critically for plan 120. A record is
 **Superseded** when a newer ADR replaces it, **Retired** when its rule no
@@ -41,7 +42,7 @@ was deleted.
 | [0003](0003-isolated-synthetic-runtime.md) | Isolate the synthetic (demo) runtime | 2026-07-22 | Accepted, amended 2026-10-24 (unavailable capabilities) |
 | [0004](0004-bounded-continuous-session-scrolling.md) | Page data and window continuous session scrolling | 2026-07-22 | Accepted; amended by 0039; paging ownership in 0076 (formerly 0012) |
 | [0005](0005-compact-accessible-visualizations.md) | Compact visuals with equivalent controls | 2026-07-22 | Superseded by 0013 (consolidated 2026-10-24) |
-| [0006](0006-one-browser-regression-stack.md) | One browser regression stack (Playwright) | 2026-07-22 | Accepted, amended 2026-10-24 (design-system fixture exception) |
+| [0006](0006-one-browser-regression-stack.md) | One browser regression stack (Playwright) | 2026-07-22 | Accepted, amended 2026-10-24 (design-system fixture exception) and 2026-12-05 (eight Linux baselines in two specs) |
 | [0007](0007-server-render-report-bootstrap.md) | Server-render the report bootstrap and initial destination | 2026-07-22 | Accepted, amended 2026-08-08, 2026-10-24 and by 0009 and 0076 |
 | [0008](0008-wide-event-presentation-provenance-and-delivery.md) | Wide-event presentation, provenance, delivery diagnostics | 2026-07-22 | Accepted; supersedes clauses of 0014; consolidated in 0014's current statement |
 | [0009](0009-sole-writer-usage-engine-and-direct-sqlite-readers.md) | Sole-writer usage engine, direct SQLite readers | 2026-07-31 | Accepted; amends 0001, 0002, 0007, 0008, 0014; amended by 0024 and 2026-10-24; extended by 0075 |
@@ -98,11 +99,11 @@ was deleted.
 | [0060](0060-attribute-work-responses-to-their-requests.md) | Attribute Work responses to their requests | 2026-10-22 | Accepted; amends 0056 |
 | [0061](0061-local-codex-request-observations.md) | Keep native Codex request observations local and attributable | 2026-10-22 | Accepted; amends 0059; extends 0050, 0060 |
 | [0062](0062-owned-codex-review-through-app-server.md) | Run owned Codex reviews through the subscription app-server | 2026-10-22 | Accepted; amends 0053, 0055; extends 0057 |
-| [0063](0063-durable-work-threads-and-personal-follow-up.md) | Durable Work threads carry the operator's follow-up | 2026-10-24 | Accepted; extends 0050, 0051, 0054 |
+| [0063](0063-durable-work-threads-and-personal-follow-up.md) | Durable Work threads carry the operator's follow-up | 2026-10-24 | Accepted; extends 0050, 0051, 0054; amended 2026-12-05 (only the web reads Work threads; outbox clause) |
 | [0070](0070-bun-1-4-runtime.md) | Run on the Bun 1.4 line, pinned once in `packageManager` | 2026-10-22 | Accepted; extends 0011; amended 2026-10-24, 2026-10-28 (Bun 1.4.4) |
 | [0071](0071-effect-4.md) | Run every Effect surface on Effect 4 | 2026-10-22 | Accepted; amends 0001; amended 2026-10-24 |
 | [0072](0072-sveltekit-3-official-bun-adapter.md) | Run SvelteKit 3 on the official `@sveltejs/adapter-bun` | 2026-10-22 | Accepted; amends 0011; amended 2026-10-24 |
-| [0073](0073-ultracite-8-rule-policy.md) | Ultracite 8 rule policy: rules that churn style, misread the code or change behaviour stay off | 2026-10-22 | Accepted, amended 2026-10-24 (platform-only text removed; nursery promise and Svelte rules on) |
+| [0073](0073-ultracite-8-rule-policy.md) | Ultracite 8 rule policy: rules that churn style, misread the code or change behaviour stay off | 2026-10-22 | Accepted, amended 2026-10-24 (platform-only text removed; nursery promise and Svelte rules on) and 2026-12-05 (complexity and file-length limits; two unlisted off rules) |
 | [0074](0074-local-only-single-operator-product.md) | Local-only, single-operator product; manual transfer bundles are the only cross-machine path | 2026-10-24 | Accepted; supersedes 0023, 0030, 0031, 0033–0036; amends 0024, 0026–0029, 0038; phase B executed by 0084 |
 | [0075](0075-local-store-schema-evolution.md) | Local store schema evolution: forward-only, additive where possible, widen-only reads | 2026-10-24 | Accepted; extends 0009; amended 2026-10-25 (nullable columns); rule 4 applied by 0084 |
 | [0076](0076-browser-boundary-orpc-contract-and-tanstack-query.md) | Browser boundary: oRPC contract + TanStack Query, derived once | 2026-10-24 | Accepted; supersedes 0010 and 0012; "Derive once" implemented 2026-10-27 |

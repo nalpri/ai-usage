@@ -6,6 +6,13 @@
 - **Plan:** [123](../../plans/123-work-thread-convergence.md)
 - **Amended by:** [0078](0078-work-association-evidence-and-activity.md), [0079](0079-ticket-routing-and-jira-intake.md) (assigned issues enter an intake, not tasks), [0080](0080-combined-work-threads.md) (combined tasks), [0081](0081-work-branch-evidence.md) (sessions by recorded branch), [0082](0082-work-priorities-reports-team-reviews-handed-off-tickets.md) (team reviews, handed-off tickets), [0083](0083-pull-request-status-history-milestones.md) (pull request milestones on the timeline)
 
+> Amended 2026-12-05 (plan 141): the decision said "the web and the CLI read it
+> through `query_only` connections". Only the web reads Work threads; no CLI
+> command and no MCP tool reads them (`work.context` reads its own bounded
+> projection, ADR 0058). A future CLI or MCP read stays read-only through
+> `query_only`. The replication outbox named in the same clause was removed by
+> ADR 0084; Work threads were never in it. The decision is otherwise unchanged.
+
 ## Context
 
 The Work view listed one row per session family. A pull request with no local
