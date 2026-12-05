@@ -155,8 +155,27 @@ export interface StateTransition<Decision> {
 
 export const toIso = (milliseconds: number): string => new Date(milliseconds).toISOString();
 
+/**
+ * The lifecycle of a source that is not running. A queued job stays queued whatever detection or
+ * policy say: it still owes its waiter an outcome, and `startSourceJobTransition` skips it when the
+ * source is no longer eligible, or skips and requeues it after a policy change. So the lifecycle
+ * shows `queued` only while that job leads to a run, and `dormant` while the source is disabled or
+ * not detected.
+ */
+const lifecycleAtRest = ({
+  availability,
+  enabled,
+  queued,
+}: Pick<InternalSourceState, 'availability' | 'enabled' | 'queued'>): SourceLifecycle => {
+  if (!(enabled && availability === 'detected')) {
+    return 'dormant';
+  }
+  return queued ? 'queued' : 'scheduled';
+};
+
+/** The lifecycle of a source whose queued job just left the queue (skipped or cancelled). */
 export const lifecycleForIdleSource = (state: InternalSourceState): SourceLifecycle =>
-  state.enabled && state.availability === 'detected' ? 'scheduled' : 'dormant';
+  lifecycleAtRest({ ...state, queued: false });
 
 export const lifecycleAfterDetection = (
   source: InternalSourceState,
@@ -165,10 +184,7 @@ export const lifecycleAfterDetection = (
   if (source.running) {
     return source.enabled ? 'running' : 'pausing';
   }
-  if (source.queued) {
-    return source.lifecycle;
-  }
-  return source.enabled && availability === 'detected' ? 'scheduled' : 'dormant';
+  return lifecycleAtRest({ ...source, availability });
 };
 
 export const outcomeAfterRun = (
@@ -213,7 +229,7 @@ export const lifecycleAfterPolicyChange = (source: InternalSourceState, enabled:
   if (source.running) {
     return enabled ? 'running' : 'pausing';
   }
-  return enabled && source.availability === 'detected' && !source.queued ? 'scheduled' : 'dormant';
+  return lifecycleAtRest({ ...source, enabled });
 };
 
 export const reasonForAvailability = (availability: SourceAvailability): SourceReason => {
@@ -569,6 +585,17 @@ export const applyDetectionTransition = (
   );
 };
 
+/** Why a queued job was skipped at start: the policy, the availability detection reported, or a stale revision. */
+const skippedJobReason = (source: InternalSourceState): SourceReason => {
+  if (!source.enabled) {
+    return { code: 'policy-disabled', message: 'Collection is disabled.' };
+  }
+  if (source.availability !== 'detected') {
+    return source.reason;
+  }
+  return { code: 'stale-policy', message: 'A stale queued job was skipped.' };
+};
+
 export const startSourceJobTransition = (
   state: InternalControlState,
   job: SourceJob,
@@ -589,9 +616,7 @@ export const startSourceJobTransition = (
       lastOutcome: 'skipped',
       lifecycle: lifecycleForIdleSource(entry),
       queued: false,
-      reason: entry.enabled
-        ? { code: 'stale-policy', message: 'A stale queued job was skipped.' }
-        : { code: 'policy-disabled', message: 'Collection is disabled.' },
+      reason: skippedJobReason(entry),
     }));
     return transition(
       state,
