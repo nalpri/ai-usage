@@ -409,6 +409,64 @@ Each plan states its options and what each one changes. Recommended defaults:
 | 149 | Downloading SDK v2 for a scratch spike; what to do if one client fails | Approve the spike; stay on v1 for the MCP adapter if a client fails |
 | 150-155 | Build or stop after each plan's step 0 | See each plan; 155 packet C (retired rows) defaults to not building |
 
+### Operator answers (2026-12-05)
+
+Given in chat on 2026-12-05 at `2846a077`, after an autonomy review of plans
+129–156. They answer the table above and the plans' own decision sections; an
+executor applies them without asking again. Plan bodies stay unchanged (plan
+141, design decision 1): where an answer departs from a plan's recommendation,
+this section wins.
+
+**Product direction.** Session lineage first (154, then a refreshed 116), with
+the small legibility slices 153 and 155 alongside. Delegation work (152 B, 156,
+and the multi-account delegation plan kept on an unmerged branch) waits until
+the delegation feature sees real use, about twenty real jobs; 152 A and C run
+only when they are cheap.
+
+| Plan | Answer |
+| --- | --- |
+| 129 | Decision 1 option 1; decision 2 option 1. Decision 3: packet D measures first against the oldest available backup; a restore plan is written only if rows were lost |
+| 130 | O1: amend ADR 0047 |
+| 131 | D1 wide event only; D2 no browser reporting |
+| 132 | O1: source timeout plus two minutes, from one shared constant |
+| 133 | Decision 1 default (on by default, owner-only `pre-migration` directory, never deleted by code). A `VACUUM INTO` of the real store measured on 2026-12-05 ran far under the 15 s/GiB threshold of step A0, so decision 2 does not arise |
+| 134 | Decision 1 option A: warnings on stderr, exit 0. The operator's external quota timer treats a non-zero exit as a unit failure, and staleness is shown in the web (134 D, 138 I). Departs from the recommended default above |
+| 135 | OD-1 option 1, with a revisit clause (a multi-user host, or sandboxed agents allowed loopback TCP). Packet E: `bun audit` and `bun info` are approved; install the 3.1.x patch only if a real advisory affects 3.1.0 and the install moves no other dependency |
+| 136 | Decision 1 option A. The executor runs V1 and V2 itself on the operator's accounts in scratch repositories and shows the outputs before packets B and C merge |
+| 137 | D1 (a); D2 (a); D3 (a) |
+| 138 | Decisions 1 and 2: recommended defaults |
+| 139 | Work naming option A; step C3 also renames the Disk view eyebrow ("My work · Disk") |
+| 140 | OD1 by hand; OD2 a gate only under 60 s; OD3 asked only if F1 renames required jobs |
+| 142 | OD-1 (a): the executor runs the shape-only extraction tool; the operator reviews the samples before they are committed |
+| 143 | OD1 default |
+| 145, 146 | Interface proposals are decided by the executor with an independent second opinion and recorded as execution notes in the plan. 145 OD-2 (a) and OD-3 (a). 146 decision 2 accepted; decision 3 by the F0 rule |
+| 147 | D1 option B: report the size, plus the 10,000 B tripwire against the base |
+| 148 | OD1 (a); OD2: the executor runs the comparison on a store copy (operator counts below) |
+| 149 | OD1 (b): the scratch spike may download SDK v2 outside the repository; the executor runs the client checks itself |
+| 150 | D1 build, gated by the real-store check after step 0; D2 (a) API value only; D3 (a); D4 list meta line and detail summary |
+| 151 | OD-1 (A); OD-2 (A), the note included; OD-3 decided from the step 1 counts |
+| 152 | Packet B is not built (no route reached its threshold on 2026-12-05); A and C when cheap |
+| 153 | D1 (a) "Non-interactive"; D2 (a); D3 from the census; D4 (a) |
+| 154 | D1 (A); D2 (a); D3 (a). Not urgent on the operator's machine (its Claude retention is set far above 30 days); grouped with 129 and 130 so the Claude cache version moves once |
+| 155 | D1 (b); D2 (a), not built; D3 default copy |
+| 156 | Parked (see product direction) |
+| 083 | Phase B0 only (classify and explain the unmanaged backlog); adoption (B1, B2) deferred |
+| 084 | REJECTED, per the spike's verdict |
+| 085 | Kept in reserve, not scheduled |
+| 125 | Measure first: one real Claude session with OTEL variables set for that session only, against a throwaway loopback receiver. Refresh and build the plan only if the unrecorded share is material (about 5 % or more) |
+| Usage schema 6 | Taken by the first plan that needs it; 143's conditional change goes with plan 126's deferred schema change |
+
+**Operator counts.** Steps marked operator-run that only count are run by the
+executor on a `VACUUM INTO` copy of the store in an owner-only scratch
+directory, and on harness history metadata. Only counts, distributions and
+field names are read and reported; no prompt, title or path is quoted in a
+report, commit, plan or pull request; the copy is deleted after use. Anything
+that writes the real store (migration, restore, first start after an upgrade)
+stays the operator's.
+
+**Publication.** One branch and one pull request per wave, pushed after the
+full gate and the adversarial review. The executor never merges.
+
 ### What the plan writers corrected in the audit
 
 These audit statements were checked against the code and do not hold as
