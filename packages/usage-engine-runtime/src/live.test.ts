@@ -60,6 +60,9 @@ import type { SourceControlService } from './source-control';
 import { isolatedSourceOptions } from './source-test-fixtures';
 import { createUsageEngineWriterGate } from './writer-gate';
 
+// A bound on settling, not a performance target; a blocked operation never settles.
+const SETTLE_BOUND_MS = 5000;
+
 const roots: string[] = [];
 const machine: UsageMachine = { id: 'engine-machine', label: 'Engine Machine' };
 const now = new Date('2026-07-30T10:00:00.000Z');
@@ -452,7 +455,7 @@ describe('live usage engine publication', () => {
         () => 'resolved' as const,
         () => 'rejected' as const,
       ),
-      Bun.sleep(25).then(() => 'timed-out' as const),
+      Bun.sleep(SETTLE_BOUND_MS).then(() => 'timed-out' as const),
     ]);
     if (outcome === 'timed-out') {
       await Effect.runPromise(Deferred.succeed(allowDetection, undefined));
@@ -776,7 +779,7 @@ describe('live usage engine publication', () => {
     try {
       const replay = await Promise.race([
         iterator.next(),
-        Bun.sleep(50).then(() => {
+        Bun.sleep(SETTLE_BOUND_MS).then(() => {
           throw new Error('Source-control snapshot replay timed out.');
         }),
       ]);
