@@ -44,7 +44,8 @@ collector, starting with Claude.
    of a Session id with a failed copy are withheld from the pass even when
    another copy was read: the unread copy may be the fuller one, and a shorter
    row would overwrite the stored one. The stored row stays active and the
-   Session is read again on the next pass that reads every copy.
+   Session is read again on the next pass that reads every copy. The
+   `unreadableHistoryFile` message counts the Sessions withheld this way.
 3. **The shared reader is unchanged.** A truncated multi-byte tail is still a
    read failure of that file. The decoder is shared by every harness and by
    the archive path; per-file isolation already bounds the cost to the file.
@@ -119,8 +120,9 @@ cliff closer.
    every Session id among the omitted keys (the omitted copy may be the
    fuller one, decision 2), adds the omitted count to the invocation tier's
    rejected sources, and reports one `claude` warning (operation
-   `historyFileBudget`, `rejectedRecords` = omitted files) after
-   `unreadableHistoryFile` and before `historyRecordBudget`.
+   `historyFileBudget`, `rejectedRecords` = omitted files, the withheld
+   Sessions counted in its message) after `unreadableHistoryFile` and before
+   `historyRecordBudget`.
 
 ## Codex listing (2026-12-05)
 

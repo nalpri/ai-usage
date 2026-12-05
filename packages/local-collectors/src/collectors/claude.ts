@@ -721,16 +721,33 @@ const claudeCacheHit = (
  * The rows of a session one of whose copies this pass did not read are withheld (ADR 0095): the
  * unread copy may be the fuller one, and a shorter row would overwrite the stored one. A withheld
  * session keeps its stored row, which stays active, and is read again on a pass that sees every copy.
+ * The sessions held back are counted by the cause that held them, in that cause's warning.
  */
 const withholdClaudeSessions = (
   retained: readonly ClaudeParsedFile[],
-  withheld: ReadonlySet<string>,
-): ClaudeParsedFile[] =>
-  retained.map((file) =>
-    file.result.rows.length > 0 && withheld.has(path.basename(file.filePath, '.jsonl'))
-      ? { ...file, result: { ...file.result, rows: [] } }
-      : file,
-  );
+  causes: ClaudeWithholding<ReadonlySet<string>>,
+): { files: ClaudeParsedFile[]; withheld: ClaudeWithholding<number> } => {
+  const withheld = { omitted: new Set<string>(), unreadable: new Set<string>() };
+  const files = retained.map((file) => {
+    const sessionId = path.basename(file.filePath, '.jsonl');
+    const omitted = file.result.rows.length > 0 && causes.omitted.has(sessionId);
+    const unreadable = file.result.rows.length > 0 && causes.unreadable.has(sessionId);
+    if (omitted) {
+      withheld.omitted.add(sessionId);
+    }
+    if (unreadable) {
+      withheld.unreadable.add(sessionId);
+    }
+    return omitted || unreadable ? { ...file, result: { ...file.result, rows: [] } } : file;
+  });
+  return { files, withheld: { omitted: withheld.omitted.size, unreadable: withheld.unreadable.size } };
+};
+
+/** Per cause of withholding: a copy left out past the file budget, or one that failed to read. */
+interface ClaudeWithholding<T> {
+  omitted: T;
+  unreadable: T;
+}
 
 const claudeSessionIdOf = (fileName: string): string => path.basename(fileName, '.jsonl');
 
@@ -772,11 +789,12 @@ const claudePassWarnings = (
   totals: ClaudePassTotals,
   readFailures: readonly LocalHistoryError[],
   omitted: { files: number; budget: number },
+  withheld: ClaudeWithholding<number>,
   lineageWarnings: readonly LocalHistoryWarning[],
 ): LocalHistoryWarning[] =>
   [
-    unreadableHistoryFileWarning('claude', readFailures),
-    omittedHistoryFilesWarning('claude', omitted.files, omitted.budget),
+    unreadableHistoryFileWarning('claude', readFailures, withheld.unreadable),
+    omittedHistoryFilesWarning('claude', omitted.files, omitted.budget, withheld.omitted),
     recordBudgetHistoryFileWarning('claude', totals.recordBudgetFiles, MAX_CLAUDE_RECORDS),
     metricValidationWarning('claude', totals.rejectedMetricRecords),
     skillObservationValidationWarning('claude', totals.rejectedObservations),
@@ -868,8 +886,11 @@ export const collectClaudeResultWith = (options: { maxFiles?: number }) =>
           transcripts.push({ filePath, result });
         }
         const selected = selectClaudeTranscripts(transcripts);
-        const withheld = new Set([...pass.unreadSessionIds, ...walked.omittedKeys]);
-        for (const { result } of withholdClaudeSessions(selected.retained, withheld)) {
+        const withholding = withholdClaudeSessions(selected.retained, {
+          omitted: walked.omittedKeys,
+          unreadable: pass.unreadSessionIds,
+        });
+        for (const { result } of withholding.files) {
           rows.push(...result.rows);
           for (const row of result.rows) {
             declaredChildren.set(row, result);
@@ -885,6 +906,8 @@ export const collectClaudeResultWith = (options: { maxFiles?: number }) =>
           hits,
           pruned,
           unreadable: pass.readFailures.length,
+          withheldOmitted: withholding.withheld.omitted,
+          withheldUnreadable: withholding.withheld.unreadable,
           duplicates: selected.duplicates,
           lines: pass.lines,
           observations: observations.length,
@@ -943,6 +966,7 @@ export const collectClaudeResultWith = (options: { maxFiles?: number }) =>
         totals,
         pass.readFailures,
         { files: omittedFiles, budget: fileBudget },
+        { omitted: parsedFiles.withheldOmitted, unreadable: parsedFiles.withheldUnreadable },
         lineage.warnings,
       ),
     };
