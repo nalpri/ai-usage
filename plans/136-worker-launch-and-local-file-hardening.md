@@ -1176,3 +1176,32 @@ them in a scratch git repository, never in a real project.
 - `CLAUDE.md`'s statement that the engine owns one SQLite store ignores
   `codex-session-cache.sqlite`; correcting that sentence belongs to the
   documentation plan (141), not here.
+
+## Execution note — packet C (2026-12-07)
+
+Packet C (keep repository instructions out of Codex workers) merges on the
+operator's decision of 2026-12-07 to accept the V2 evidence as recorded on
+2026-12-06, although the app-server leg of V2 did not run to its end.
+
+- **Exec leg (observed, with a control)**: in a scratch repository whose
+  `AGENTS.md` asks for a canary word, the same `codex exec` vector without
+  `-c project_doc_max_bytes=0` answered with the canary; the delegation
+  worker with the override answered without it.
+- **App-server leg (configuration only)**: an app-server started with the
+  exact `CODEX_REVIEW_ARGUMENTS` answers `config/read` with
+  `project_doc_max_bytes: 0`, and `32768` without the override, so the new
+  `cli-unqualified` assertion does not refuse a real launch.
+- **Not observed**: no review ran to its end on the app-server path, so no
+  model turn showed that the canary is ignored there. The product's own
+  credit guard refused the launch before any model turn; the guard is
+  unchanged.
+- No real harness CLI was run for this reintegration: the packet was
+  cherry-picked onto today's main, its tests were seen failing with the two
+  source changes reverted by hand and passing with them, and the guarantee's
+  new control is now asserted by the exec worker's exact-vector test.
+- The two Codex launches that hand repository content to Codex (the
+  `codex exec` delegation worker and the `codex app-server` review) both
+  carry the override. The other Codex processes the product starts
+  (`--version`, `--help`, `login status`, the quota and account app-server
+  probes, `codex mcp` registration) open no thread and hand no repository
+  content.

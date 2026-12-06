@@ -4,6 +4,7 @@
 - **Date**: 2026-10-25
 - **Extends**: 0009, 0052, 0053, 0055, 0057, 0058, 0074, 0075
 - **Amends**: 0051 (the bounded runner may classify stderr into a closed vocabulary)
+- **Amended by**: 2026-12-06 (plan 136), no project instruction files on either Codex path
 
 ## Context
 
@@ -284,3 +285,23 @@ field both sides changed keeps the latest value and is listed.
   `apps/cli/src/delegation.ts`.
 - `apps/web/src/lib/features/delegation/*`, `apps/web/e2e/delegation.spec.ts`.
 - [`docs/delegation.md`](../delegation.md), plan 121.
+
+## Amendment 2026-12-06 (plan 136): no project instruction files
+
+A reviewed branch could steer or silence its own review through the `AGENTS.md` (or fallback
+project doc) Codex loads from the checkout as instructions. Both Codex paths now pass
+`-c project_doc_max_bytes=0` per invocation: the `codex exec` delegation worker and the
+`codex app-server` review. On the app-server path the effective configuration read through
+`config/read` must answer `project_doc_max_bytes: 0`, or the launch is refused as
+`cli-unqualified` before any thread starts; the exec path has no such read and relies on the
+override alone (its limit, "-c overrides are not validated by the CLI", already says so). The
+app-server review now also refuses a checkout carrying `.codex/config.toml`
+(`project-config-present`) before the app-server is opened, as the exec worker already did. The
+delegation guarantee lists the control "project instruction files (AGENTS.md) not loaded".
+Checked against codex-cli 0.174.0 from a scratch repository whose `AGENTS.md` asks for a
+canary word (plan 136, check V2): the exec worker answered without it (the same vector without
+the override answered with it), and the app-server launched with this vector echoed
+`project_doc_max_bytes: 0` through `config/read` (`32768` without the override). No review ran to
+its end on the app-server path: the credit guard refused it before any model turn, so that path
+is checked by its configuration answer only, not by an observed review. The operator accepted this
+evidence on 2026-12-07.

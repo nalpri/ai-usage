@@ -551,6 +551,8 @@ describe('codex review worker specifics', () => {
       'web_search="disabled"',
       '-c',
       'hide_agent_reasoning=true',
+      '-c',
+      'project_doc_max_bytes=0',
       '--disable',
       'hooks',
       '--disable',
@@ -568,6 +570,8 @@ describe('codex review worker specifics', () => {
       schemaPath,
       '-',
     ]);
+    // The job's guarantee names the project-instruction override the vector carries.
+    expect(run.guarantee.controls).toContain('project instruction files (AGENTS.md) not loaded');
     // While the process runs, the schema file is there for the CLI to read.
     expect(JSON.parse(await Bun.file(schemaPath).text())).toEqual(schema);
     expect((await run.outcome).kind).toBe('finished');

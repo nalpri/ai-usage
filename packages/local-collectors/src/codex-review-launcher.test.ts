@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { codexAccountFingerprint, codexProcessEnvironment } from './codex-app-server-client';
-import { launchCodexReview } from './codex-review-launcher';
+import { CODEX_REVIEW_ARGUMENTS, launchCodexReview } from './codex-review-launcher';
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -109,6 +109,33 @@ describe('owned Codex app-server review', () => {
     const f = await fixture(mode);
     await expect(launchCodexReview(f.spec, {}, f.options)).rejects.toThrow();
     expect((await f.requests()).some((request) => request.method === 'turn/start')).toBe(false);
+  });
+  test('passes the project instruction override to the app-server', () => {
+    const index = CODEX_REVIEW_ARGUMENTS.indexOf('project_doc_max_bytes=0');
+    expect(index).toBeGreaterThan(0);
+    expect(CODEX_REVIEW_ARGUMENTS[index - 1]).toBe('-c');
+  });
+  test('refuses as unqualified when Codex does not confirm project instruction files disabled', async () => {
+    const f = await fixture('project-doc-enabled');
+    await expect(launchCodexReview(f.spec, {}, f.options)).rejects.toMatchObject({
+      kind: 'cli-unqualified',
+      message: 'Codex did not confirm project instruction files disabled',
+    });
+    const requests = await f.requests();
+    expect(requests.some((request) => request.method === 'config/read')).toBe(true);
+    expect(requests.some((request) => request.method === 'thread/start' || request.method === 'turn/start')).toBe(
+      false,
+    );
+  });
+  test('refuses a checkout carrying .codex/config.toml before opening the app-server', async () => {
+    const f = await fixture();
+    await mkdir(path.join(f.spec.checkoutPath, '.codex'));
+    await writeFile(path.join(f.spec.checkoutPath, '.codex', 'config.toml'), 'sandbox_mode = "danger-full-access"\n');
+    const refused = await launchCodexReview(f.spec, {}, f.options).catch((error: unknown) => error);
+    expect(refused).toMatchObject({ kind: 'project-config-present' });
+    expect((refused as Error).message).not.toContain('danger-full-access');
+    // The fake app-server logs every request it receives; it was never started.
+    expect(await Bun.file(path.join(f.spec.checkoutPath, 'rpc.jsonl')).exists()).toBe(false);
   });
   test.each(['exit', 'lost-ack'])('preserves uncertain %s and partial result as lost', async (mode) => {
     const f = await fixture(mode);
