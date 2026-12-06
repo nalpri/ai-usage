@@ -174,6 +174,12 @@ describe('acceptedGrowthReason', () => {
     expect(acceptedGrowthReason('fix(web): Bundle-Growth: not at the start of a line')).toBeUndefined();
   });
 
+  test('accepts only one space after the colon, as the frozen pattern says', () => {
+    expect(acceptedGrowthReason('fix(web): something\n\nBundle-Growth:\tlazy chart\n')).toBeUndefined();
+    expect(acceptedGrowthReason('fix(web): something\n\nBundle-Growth:   lazy chart\n')).toBeUndefined();
+    expect(acceptedGrowthReason('fix(web): something\n\nBundle-Growth: lazy chart\n')).toBe('lazy chart');
+  });
+
   test('reads the whole push range, where only the first of three commits carries the line', () => {
     const pushRange = [
       'feat(web): third commit\n',

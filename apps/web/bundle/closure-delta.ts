@@ -17,7 +17,7 @@ export const CLOSURE_JUMP_TRIPWIRE_GZIP_BYTES = 10_000;
 
 /** How many chunk groups the summary lists, largest absolute change first. */
 const SUMMARY_GROUP_LIMIT = 10;
-const BUNDLE_GROWTH_LINE_PATTERN = /^Bundle-Growth:[ \t]+(\S.*)$/m;
+const BUNDLE_GROWTH_LINE_PATTERN = /^Bundle-Growth: (\S.*)$/m;
 const ZERO_COMMIT_PATTERN = /^0+$/;
 const TABLE_CELL_PIPE_PATTERN = /\|/g;
 const LINE_BREAK_PATTERN = /[\r\n]+/g;
