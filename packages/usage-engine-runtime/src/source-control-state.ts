@@ -502,9 +502,9 @@ export const publicationBackoffOpen = ({ publication }: InternalControlState, ge
  * The firing of the timer armed for backoff `armedFor`. The open backoff's
  * timer closes it, whatever the wall clock reads, and admits the retry unless
  * a publication is queued or running or no demand is pending. Another timer
- * admits nothing; while a backoff is open and no attempt is queued or running
- * (whose end arms the next timer) it sleeps on until that deadline by the wall
- * clock (at most `maxDelayMs`): it may be the only timer left.
+ * admits nothing; while a backoff is open and no attempt is running (whose end
+ * arms the next timer; a queued job may be held back for RTK) it sleeps on
+ * until that deadline by the wall clock (at most `maxDelayMs`).
  */
 export const admitPublicationRetry = (
   state: InternalControlState,
@@ -515,7 +515,7 @@ export const admitPublicationRetry = (
   const { retryDueAt, ...publication } = state.publication;
   const busy = publication.queued || publication.running;
   const open = publicationBackoffOpen(state, armedFor);
-  if (retryDueAt === undefined || (busy && !open)) {
+  if (retryDueAt === undefined || (publication.running && !open)) {
     return transition(state, state, { _tag: 'refused' }, queuedAt);
   }
   if (!open) {

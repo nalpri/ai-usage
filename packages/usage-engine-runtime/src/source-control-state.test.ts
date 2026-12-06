@@ -975,9 +975,11 @@ describe('publication retry ownership', () => {
     | 'explicit'
     | 'fail'
     | 'fail-held'
+    | 'hold-start'
     | 'other-wake'
     | 'producer-change'
     | 'rtk'
+    | 'start'
     | 'succeed'
     | `clock:${number}`
     | `late-arm:${number}`
@@ -1003,6 +1005,8 @@ describe('publication retry ownership', () => {
     /** Monotonic time: what timers sleep on. */
     now: number;
     open: number | undefined;
+    /** Set by `hold-start`: the worker leaves the queued job waiting until `start`. */
+    parked: boolean;
     running: { readonly dataTarget: number; readonly requestTarget: number; readonly startedAt: number } | undefined;
     readonly started: Step[];
     state: ReturnType<typeof initialSourceControlState>;
@@ -1129,7 +1133,7 @@ describe('publication retry ownership', () => {
   const fireTimer = (simulation: Simulation, label: string, timerIndex: number): void => {
     const timer = simulation.timers[timerIndex];
     if (timer === undefined) {
-      simulation.broken.push(`${label}: this timer no longer sleeps`);
+      // A stopped timer fires nothing, as an interrupted fiber does.
       return;
     }
     simulation.now = Math.max(simulation.now, timer.firesAt);
@@ -1140,6 +1144,7 @@ describe('publication retry ownership', () => {
     }
     const owner = timer.backoff === simulation.open;
     const idle = publicationIdle(simulation);
+    const running = simulation.state.publication.running;
     const demand = sourceControlView(simulation.state).publication.pendingDemand;
     const admission = admitPublicationRetry(simulation.state, wall(simulation), backoff.identity, retryPolicy);
     simulation.state = admission.state;
@@ -1166,9 +1171,9 @@ describe('publication retry ownership', () => {
     } else if (owner && idle && demand) {
       simulation.broken.push(`${label}: the open backoff's timer admitted nothing`);
     }
-    if (admission.decision._tag === 'rearm' && !idle) {
-      // The queued or running attempt arms the next timer when it ends.
-      simulation.broken.push(`${label}: an obsolete timer went on sleeping while an attempt was queued or running`);
+    if (admission.decision._tag === 'rearm' && running) {
+      // Design invariant: the running attempt arms the next timer when it ends.
+      simulation.broken.push(`${label}: an obsolete timer went on sleeping while an attempt was running`);
     }
     if (admission.decision._tag === 'rearm') {
       const { delayMs, generation } = admission.decision;
@@ -1200,6 +1205,8 @@ describe('publication retry ownership', () => {
         step === 'succeed' ? { revision: 'c'.repeat(64) } : undefined,
         step !== 'fail-held',
       );
+    } else if (step === 'hold-start' || step === 'start') {
+      simulation.parked = step === 'hold-start';
     } else if (step === 'other-wake') {
       runSource(simulation, label, 'checkouts.status', changed);
     } else if (step === 'producer-change') {
@@ -1211,7 +1218,7 @@ describe('publication retry ownership', () => {
 
   /** Starts the queued job, as the worker does: RTK lagging holds it back without an attempt. */
   const drain = (simulation: Simulation, step: Step): void => {
-    if (simulation.job === undefined) {
+    if (simulation.job === undefined || simulation.parked) {
       return;
     }
     simulation.job = undefined;
@@ -1231,6 +1238,7 @@ describe('publication retry ownership', () => {
       job: undefined,
       now: 10_000,
       open: undefined,
+      parked: false,
       running: undefined,
       started: [],
       state: requestPublicationTransition(detectedState('claude.sessions', 'checkouts.status', 'rtk.savings'), 10_000)
@@ -1295,8 +1303,38 @@ describe('publication retry ownership', () => {
     ],
     [
       'an obsolete timer firing during an attempt stops: it takes over no backoff opened after two forward steps',
-      ['fail', 'explicit', 'fail', 'explicit', 'clock:1000', 'timer:1', 'fail', 'clock:4000', 'timer:3'],
+      [
+        'fail',
+        'explicit',
+        'fail',
+        'explicit',
+        'clock:1000',
+        'timer:1',
+        'fail',
+        'clock:4000',
+        'timer:1',
+        'timer:1',
+        'timer:3',
+      ],
       ['explicit', 'explicit', 'timer:3'],
+    ],
+    [
+      'an obsolete timer firing while a job waits to start sleeps on, so a start RTK holds back loses no retry',
+      [
+        'fail-held',
+        'explicit',
+        'fail',
+        'late-arm:1',
+        'clock:3000',
+        'hold-start',
+        'producer-change',
+        'clock:-5000',
+        'timer:1',
+        'start',
+        'rtk',
+        'timer:1',
+      ],
+      ['explicit', 'timer:1'],
     ],
     [
       'a backward clock step holds a source wake until the timer, which admits the retry',
