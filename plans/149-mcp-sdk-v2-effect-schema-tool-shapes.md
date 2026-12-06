@@ -1007,7 +1007,7 @@ the top-level property names of `delegation.start`
 annotations (`delegation.test.ts:181-200`) and three of `work.context`'s four
 hints (`index.test.ts:71`); Step 4's advertised-schema assertions add the
 parts of `delegation.start`, `work.context` and `delegation.list` that they
-name. Everything else in the golden, including the input schemas of
+name. The rest of the golden's input schemas, including those of
 `delegation.qualify`, `delegation.status`, `delegation.cancel` and
 `delegation.evaluate` (apart from the UUID pattern construct above), is
 compared by none of these. Recommended for Step 4:
