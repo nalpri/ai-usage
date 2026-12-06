@@ -1965,6 +1965,31 @@ describe('source control plane', () => {
       },
       outcome: 'success',
     });
+    // No Desktop row was refused: the event carries no count for it.
+    expect(event?.annotations).not.toHaveProperty('claudeDesktopTitlesSkipped');
+  });
+
+  test('records the Desktop rows the publication capture refused, without a flag', async () => {
+    const capture = withCaptureSink();
+    const program = Effect.scoped(
+      Effect.gen(function* () {
+        const { store } = yield* makePolicyStore();
+        const control = yield* createSourceControl({
+          policyStore: store,
+          publication: {
+            publish: Effect.succeed({ changed: true, claudeDesktopTitlesSkipped: 2, revision: 'revision-refused' }),
+          },
+          sources: new Map(),
+        });
+        yield* waitFor(control, (view) => view.publication.lastOutcome === 'success');
+      }),
+    );
+
+    await Effect.runPromise(program.pipe(Effect.provide(capture.layer)));
+    expect(boundaryEvents(capture.events(), 'publication')[0]).toMatchObject({
+      annotations: { claudeDesktopTitlesSkipped: 2, revision: 'revision-refused' },
+      outcome: 'success',
+    });
   });
 
   test('records the projected store cause of a failed publication without the database path', async () => {

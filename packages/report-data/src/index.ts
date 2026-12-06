@@ -85,6 +85,11 @@ export interface StoredReportSourceFingerprint {
 }
 
 export interface StoredReportCapture {
+  /**
+   * Claude Desktop rows the shared title read refused (they name no Session). Not served: the engine
+   * writes it on its publication event when it is above zero.
+   */
+  readonly claudeDesktopTitlesSkipped: number;
   readonly machineFreshness: FocusedMachineFreshness;
   readonly payload: UsageReportPayload;
   readonly projectAliases: readonly ProjectAliasEntry[];
@@ -348,6 +353,7 @@ export const createStoredReportCapture = (request: StoredReportPayloadRequest) =
             skippedRows: storedCapture.machineFleet.skipped,
           };
           return {
+            claudeDesktopTitlesSkipped: storedCapture.claudeDesktopTitlesSkipped,
             machineFreshness,
             payload: assembly.payload,
             projectAliases: request.config.projectAliases ?? [],

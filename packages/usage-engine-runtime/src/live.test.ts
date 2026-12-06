@@ -24,7 +24,10 @@ import {
   parseSourceControlSnapshot,
   type SourceControlView,
 } from '@ai-usage/report-core/source-control';
+import { claudeDesktopFixtureRegistry } from '@ai-usage/report-core/test-fixtures/claude-desktop-sessions';
 import { actualCost, normalizeUsageRow } from '@ai-usage/report-core/usage-row';
+import type { ClaudeDesktopSessionObservation } from '@ai-usage/report-core/work-attention';
+import { parseClaudeDesktopSessionFile } from '@ai-usage/report-core/work-attention-native';
 import {
   parseUsageEngineHandoffId,
   parseUsageEngineProjectSourceReference,
@@ -32,6 +35,7 @@ import {
 } from '@ai-usage/usage-engine-control';
 import type { UsageFileMergeService } from '@ai-usage/usage-merge';
 import {
+  importClaudeDesktopSessions,
   importLocalRows,
   importSkillObservations,
   initializeUsageStore,
@@ -149,8 +153,71 @@ describe('live usage engine publication', () => {
       rowsBytes: first.rowsBytes,
     });
     expect(first).not.toHaveProperty('previousRowCount');
+    expect(first).not.toHaveProperty('claudeDesktopTitlesSkipped');
     expect(current.revision).toBe(first.revision);
     expect(current.rowCount).toBe(0);
+  });
+
+  test('returns the Desktop rows the publication capture refused, so the publication event carries them', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'plan155-engine-desktop-refused-'));
+    roots.push(root);
+    const dbPath = path.join(root, 'state', 'usage.sqlite');
+    await Effect.runPromise(initializeUsageStore({ dbPath }));
+    await Effect.runPromise(importLocalRows({ dbPath, machine, rows: [] }));
+    await Effect.runPromise(updateUsageMachineLabel({ dbPath, machine, updatedAt: now }));
+    const registry = claudeDesktopFixtureRegistry({
+      cliSessionIdWithTranscript: 'cli-fixture-transcript',
+      epoch: now,
+      repository: '/fixture/repository',
+      variant: 'minimal',
+    });
+    const observations: ClaudeDesktopSessionObservation[] = [];
+    for (const entry of registry.documents) {
+      const parsed = parseClaudeDesktopSessionFile(entry.document, {
+        accountDirectory: entry.account,
+        fileModifiedAt: entry.modifiedAt.toISOString(),
+        machineId: machine.id,
+        observedAt: entry.modifiedAt.toISOString(),
+        organizationDirectory: entry.organization,
+        relativeFilePath: `.config/Claude/claude-code-sessions/${entry.account}/${entry.organization}/${entry.fileName}`,
+      });
+      if (parsed.kind === 'observation') {
+        observations.push(parsed.observation);
+      }
+    }
+    await Effect.runPromise(
+      importClaudeDesktopSessions({
+        collectedAt: now,
+        completeness: {
+          filesParsed: observations.length,
+          filesSeen: registry.documents.length,
+          rejected: 0,
+          truncated: false,
+          unsupported: registry.documents.length - observations.length,
+        },
+        dbPath,
+        machineId: machine.id,
+        observations,
+      }),
+    );
+    const { Database } = await import('bun:sqlite');
+    const writable = new Database(dbPath);
+    try {
+      writable
+        .query('UPDATE claude_desktop_sessions SET prior_cli_session_ids_json = ? WHERE desktop_session_id = ?')
+        .run('not json', observations[0]?.desktopSessionId ?? '');
+    } finally {
+      writable.close(true);
+    }
+    const publisher = createDurableReportPublisher({
+      configCwd: root,
+      dbPath,
+      machine,
+      now: () => now,
+      storage: createLocalHistoryStorage(path.join(root, 'home')),
+    });
+
+    expect(await publisher.publish()).toMatchObject({ changed: true, claudeDesktopTitlesSkipped: 1 });
   });
 
   test('reports the publication phases with memory figures when AI_USAGE_PERF is enabled, and nothing otherwise', async () => {

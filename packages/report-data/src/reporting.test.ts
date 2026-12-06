@@ -287,6 +287,50 @@ describe('stored reporting', () => {
     }
   });
 
+  test('counts a Desktop row the title read refuses in the capture, and only then', async () => {
+    const home = mkdtempSync(path.join(tmpdir(), 'plan155-reporting-desktop-title-refused-'));
+    try {
+      const dbPath = usageStorePath(home);
+      await Effect.runPromise(updateUsageMachineLabel({ dbPath, machine: testMachine }));
+      await Effect.runPromise(
+        importClaudeDesktopSessions({
+          completeness: { filesParsed: 2, filesSeen: 2, rejected: 0, truncated: false, unsupported: 0 },
+          dbPath,
+          machineId: testMachine.id,
+          observations: [
+            desktopSession('cli-kept', 'Fixture: kept'),
+            desktopSession('cli-corrupt', 'Fixture: corrupt', { priorCliSessionIds: ['cli-corrupt-earlier'] }),
+          ],
+        }),
+      );
+      const capture = () =>
+        Effect.runPromise(
+          createStoredReportCapture({
+            config: {},
+            dbPath,
+            generatedAt: new Date('2026-01-01T12:00:00.000Z'),
+            harness: null,
+            includeCursor: false,
+            machine: testMachine,
+            options: defaultOptions,
+          }),
+        );
+      expect((await capture()).claudeDesktopTitlesSkipped).toBe(0);
+      const { Database } = await import('bun:sqlite');
+      const writable = new Database(dbPath);
+      try {
+        writable
+          .query('UPDATE claude_desktop_sessions SET prior_cli_session_ids_json = ? WHERE desktop_session_id = ?')
+          .run('not json', 'local_cli-corrupt');
+      } finally {
+        writable.close(true);
+      }
+      expect((await capture()).claudeDesktopTitlesSkipped).toBe(1);
+    } finally {
+      rmSync(home, { force: true, recursive: true });
+    }
+  });
+
   test('never gives a Session the Desktop title of another machine whose ids join to the same text', async () => {
     const home = mkdtempSync(path.join(tmpdir(), 'plan155-reporting-desktop-title-key-'));
     try {
