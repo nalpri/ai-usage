@@ -3,6 +3,7 @@ import { readLocalRoutingDeclarations } from '@ai-usage/local-machine/routing-co
 import type {
   DelegationConfig,
   DelegationConfigIssue,
+  DelegationEvaluation,
   DelegationJob,
   DelegationModelEntry,
   DelegationQualification,
@@ -61,6 +62,11 @@ import type { RuntimeMode } from '../lib/foundation/runtime-mode';
 import type { DelegationFailure, DelegationOutcome } from '../lib/server/rpc/delegation';
 import { delegationOk } from '../lib/server/rpc/delegation';
 import { validateTrustedLocalRequest } from './local-request-trust.server';
+import {
+  createResolveSessionRows,
+  type ResolveSessionRows,
+  resolveNativeSessionRowIds,
+} from './native-session-rows.server';
 import { getServerRuntimeMode } from './runtime-mode.server';
 import {
   type ExecuteUsageEngineCommandOptions,
@@ -117,6 +123,8 @@ export interface DelegationServerReaders {
   readonly readJobs: (input: { readonly limit: number; readonly liveOnly: boolean }) => Promise<DelegationJobsRead>;
   readonly readObservations: (machineId: string | null) => Promise<readonly ExecutorObservation[]>;
   readonly readQuota: (machineId: string | null) => Promise<readonly ProviderStatus[]>;
+  /** Worker session ids → served Session row ids at the current revision, for the "Open session detail" link. */
+  readonly resolveSessionRows: ResolveSessionRows;
 }
 
 export const createDelegationServerReaders = (
@@ -167,6 +175,7 @@ export const createDelegationServerReaders = (
     }
     throw outcome.failure;
   },
+  resolveSessionRows: createResolveSessionRows(paths.databasePath),
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -460,6 +469,24 @@ const storeReadFailure = (read: DelegationStoreReadFailure, what: string): Deleg
   }
 };
 
+/** A store failure thrown by a reader, classified as the job reads classify theirs; anything else is rethrown. */
+const thrownStoreReadFailure = (error: unknown, what: string): DelegationFailure => {
+  const reason = usageStoreErrorReasonFrom(error);
+  if (reason === undefined) {
+    throw error;
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  switch (reason) {
+    case 'schema-too-old':
+      return storeReadFailure({ kind: 'store-not-upgraded', message }, what);
+    case 'corrupt':
+    case 'schema-too-new':
+      return storeReadFailure({ kind: 'incompatible-store', message, reason }, what);
+    default:
+      return storeReadFailure({ kind: 'unavailable', message, reason }, what);
+  }
+};
+
 const nowOf = (options: DelegationServerOptions): string =>
   (options.now ?? options.readers?.now ?? (() => new Date()))().toISOString();
 
@@ -504,15 +531,46 @@ export const getDelegationSettingsForServer = async (
 
 const viewEncoder = new TextEncoder();
 
+/** A job view as the web wire carries it: the shared view plus the served Session row of the worker's own session. */
+export type DelegationJobWebView = DelegationJobView & { readonly nativeSessionRowId: string | null };
+
+/**
+ * Projects one job for the web edge. The row id is appended after the projection, so the projection
+ * reserves its serialized bytes: the enriched view stays under the same `maxJobViewBytes` bound the
+ * wire schema checks.
+ */
+export const projectDelegationJobWebView = (
+  job: DelegationJob,
+  evaluations: readonly DelegationEvaluation[],
+  now: string,
+  nativeSessionRowId: string | null,
+): DelegationJobWebView => {
+  const reservedBytes = viewEncoder.encode(`,"nativeSessionRowId":${JSON.stringify(nativeSessionRowId)}`).byteLength;
+  return { ...projectDelegationJobView(job, evaluations, { now, reservedBytes }), nativeSessionRowId };
+};
+
+/** The served row id per job, in order, or the classified failure of the join: never silently missing links. */
+const sessionRowIdsOf = async (
+  readers: DelegationServerReaders,
+  jobs: readonly DelegationJob[],
+  what: string,
+): Promise<DelegationFailure | { readonly kind: 'resolved'; readonly rowIds: readonly (string | null)[] }> => {
+  try {
+    return { kind: 'resolved', rowIds: await resolveNativeSessionRowIds(jobs, readers.resolveSessionRows) };
+  } catch (error) {
+    return thrownStoreReadFailure(error, what);
+  }
+};
+
 /**
  * The views one answer carries: the newest first, cut at the tail once the serialized list would
  * pass `DELEGATION_WEB_BOUNDS.maxJobsListBytes` (fifty views of up to 64 KiB would not fit). The
  * jobs left out are counted in `omitted`, never silently dropped.
  */
 const boundedJobViews = (
-  views: readonly DelegationJobView[],
-): { readonly jobs: readonly DelegationJobView[]; readonly omitted: number } => {
-  const jobs: DelegationJobView[] = [];
+  views: readonly DelegationJobWebView[],
+): { readonly jobs: readonly DelegationJobWebView[]; readonly omitted: number } => {
+  const jobs: DelegationJobWebView[] = [];
   // The brackets, then each view with its separator.
   let bytes = 2;
   for (const view of views) {
@@ -530,7 +588,11 @@ export const listDelegationJobsForServer = async (
   input: DelegationJobsInput,
   options: DelegationServerOptions = {},
 ): Promise<
-  DelegationOutcome<{ readonly jobs: readonly DelegationJobView[]; readonly omitted: number; readonly skipped: number }>
+  DelegationOutcome<{
+    readonly jobs: readonly DelegationJobWebView[];
+    readonly omitted: number;
+    readonly skipped: number;
+  }>
 > => {
   const mode = options.mode ?? getServerRuntimeMode();
   options.signal?.throwIfAborted();
@@ -553,9 +615,14 @@ export const listDelegationJobsForServer = async (
   if (read.kind !== 'ok') {
     return storeReadFailure(read, 'Delegation jobs');
   }
+  const rows = await sessionRowIdsOf(readers, read.jobs, 'Delegation jobs');
+  options.signal?.throwIfAborted();
+  if (rows.kind !== 'resolved') {
+    return rows;
+  }
   const now = nowOf(options);
   const { jobs, omitted } = boundedJobViews(
-    read.jobs.map((job) => projectDelegationJobView(job, read.evaluations, { now })),
+    read.jobs.map((job, index) => projectDelegationJobWebView(job, read.evaluations, now, rows.rowIds[index] ?? null)),
   );
   return delegationOk({ jobs, omitted, skipped: read.skipped });
 };
@@ -563,7 +630,7 @@ export const listDelegationJobsForServer = async (
 export const getDelegationJobForServer = async (
   input: DelegationJobInput,
   options: DelegationServerOptions = {},
-): Promise<DelegationOutcome<DelegationJobView>> => {
+): Promise<DelegationOutcome<DelegationJobWebView>> => {
   const mode = options.mode ?? getServerRuntimeMode();
   options.signal?.throwIfAborted();
   if (mode === 'demo') {
@@ -584,7 +651,12 @@ export const getDelegationJobForServer = async (
   if (read.kind !== 'ok') {
     return storeReadFailure(read, 'The delegation job');
   }
-  return delegationOk(projectDelegationJobView(read.job, read.evaluations, { now: nowOf(options) }));
+  const rows = await sessionRowIdsOf(readers, [read.job], 'The delegation job');
+  options.signal?.throwIfAborted();
+  if (rows.kind !== 'resolved') {
+    return rows;
+  }
+  return delegationOk(projectDelegationJobWebView(read.job, read.evaluations, nowOf(options), rows.rowIds[0] ?? null));
 };
 
 // ---------------------------------------------------------------------------------------------

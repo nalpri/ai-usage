@@ -2,8 +2,10 @@ import { beforeEach, describe, expect, test } from 'bun:test';
 import type { LocalRoutingDeclarations } from '@ai-usage/local-machine/routing-config';
 import type { DelegationJob } from '@ai-usage/report-core/delegation-contracts';
 import { DEFAULT_DELEGATION_CONFIG } from '@ai-usage/report-core/delegation-policy';
+import { DELEGATION_BOUNDS } from '@ai-usage/report-core/delegation-vocabulary';
 import type { UsageEngineCommandCompletion, UsageEngineCommandId } from '@ai-usage/usage-engine-control';
-import { DELEGATION_WEB_BOUNDS } from '@ai-usage/web-contract/delegation';
+import { UsageStoreError } from '@ai-usage/usage-store/reader';
+import { DELEGATION_WEB_BOUNDS, parseDelegationJobView } from '@ai-usage/web-contract/delegation';
 import {
   cancelDelegationForServer,
   type DelegationDeclarationsRead,
@@ -18,7 +20,11 @@ import {
   saveDelegationSettingsForServer,
   simulateDelegationForServer,
 } from './delegation.server';
-import { E2E_DELEGATION_JOB_IDS, resetE2EDelegationFixture } from './delegation-e2e-fixture.server';
+import {
+  E2E_DELEGATION_JOB_IDS,
+  E2E_DELEGATION_SESSION_ROW_ID,
+  resetE2EDelegationFixture,
+} from './delegation-e2e-fixture.server';
 
 const NOW = new Date('2026-10-25T10:00:00.000Z');
 const JOB_ID = '0f2c2b0e-6b1a-4c3e-9f1d-2a7b8c9d0e1f';
@@ -146,7 +152,30 @@ const readers = (overrides: Partial<DelegationServerReaders> = {}): DelegationSe
       },
     ]),
   readQuota: () => Promise.resolve([]),
+  resolveSessionRows: () => Promise.resolve(new Map()),
   ...overrides,
+});
+
+/** A job whose view only fits the byte bound once its findings are cut: the near-limit case. */
+const heavyJob = (jobId: string): DelegationJob => ({
+  ...job,
+  jobId,
+  result: {
+    excerpt: null,
+    kind: 'review',
+    review: {
+      checks: [],
+      coverage: { notReviewed: [], reviewed: 'x' },
+      findings: Array.from({ length: 50 }, (_entry, finding) => ({
+        detail: `${finding} ${'d'.repeat(1990)}`,
+        evidence: Array.from({ length: 8 }, (_line, line) => ({ line: line + 1, path: `src/${'p'.repeat(400)}` })),
+        severity: 'minor' as const,
+        title: `Finding ${finding}`,
+      })),
+      limits: [],
+      summary: 'Heavy.',
+    },
+  },
 });
 
 const completion = (command: UsageEngineCommandCompletion['command'], output: unknown): UsageEngineCommandCompletion =>
@@ -231,6 +260,12 @@ describe('delegation server: modes', () => {
       ['finished', 'succeeded', 'not-verified'],
       ['refused', 'not-run', 'not-verified'],
       ['lost', 'unknown', 'not-verified'],
+    ]);
+    // The finished job's worker session is served; the lost job's worker session is not in the report.
+    expect(jobs.data.jobs.map((view) => [view.nativeSessionId, view.nativeSessionRowId])).toEqual([
+      ['fixture-native-session-1', E2E_DELEGATION_SESSION_ROW_ID],
+      [null, null],
+      ['fixture-native-session-2', null],
     ]);
     const finished = jobs.data.jobs[0];
     expect(finished?.result?.findings).toHaveLength(2);
@@ -360,26 +395,9 @@ describe('delegation server: live reads', () => {
     });
 
     // Twenty jobs at the view bound do not fit one answer: the newest are kept, the trailing ones are counted.
-    const heavy: DelegationJob[] = Array.from({ length: 20 }, (_, index) => ({
-      ...job,
-      jobId: `0f2c2b0e-6b1a-4c3e-9f1d-${String(index).padStart(12, '0')}`,
-      result: {
-        excerpt: null,
-        kind: 'review',
-        review: {
-          checks: [],
-          coverage: { notReviewed: [], reviewed: 'x' },
-          findings: Array.from({ length: 50 }, (_entry, finding) => ({
-            detail: `${finding} ${'d'.repeat(1990)}`,
-            evidence: Array.from({ length: 8 }, (_line, line) => ({ line: line + 1, path: `src/${'p'.repeat(400)}` })),
-            severity: 'minor' as const,
-            title: `Finding ${finding}`,
-          })),
-          limits: [],
-          summary: 'Heavy.',
-        },
-      },
-    }));
+    const heavy: DelegationJob[] = Array.from({ length: 20 }, (_, index) =>
+      heavyJob(`0f2c2b0e-6b1a-4c3e-9f1d-${String(index).padStart(12, '0')}`),
+    );
     const bounded = await listDelegationJobsForServer(
       { limit: 20 },
       {
@@ -446,6 +464,122 @@ describe('delegation server: live reads', () => {
     );
     expect(busy).toMatchObject({ kind: 'unavailable', reason: 'usage-store-unavailable' });
     expect(JSON.stringify(busy)).not.toContain('/private/x');
+  });
+
+  test("links each job to its worker's served session row, per harness, and fails typed when the join fails", async () => {
+    const CODEX_JOB_ID = '0f2c2b0e-6b1a-4c3e-9f1d-000000000002';
+    const BARE_JOB_ID = '0f2c2b0e-6b1a-4c3e-9f1d-000000000003';
+    const jobs: DelegationJob[] = [
+      { ...job, nativeSessionId: 'claude-session-1' },
+      { ...job, executorHarness: 'codex', jobId: CODEX_JOB_ID, nativeSessionId: 'codex-thread-1' },
+      { ...job, jobId: BARE_JOB_ID, nativeSessionId: null },
+    ];
+    const calls: { harnessKey: string; machineId: string; sourceSessionIds: readonly string[] }[] = [];
+    const served = readers({
+      readJob: () => Promise.resolve({ evaluations: [], job: jobs[0] ?? job, kind: 'ok', skipped: 0 }),
+      readJobs: () => Promise.resolve({ evaluations: [], jobs, kind: 'ok', skipped: 0, truncated: false }),
+      resolveSessionRows: (input) => {
+        calls.push(input);
+        const rows: Record<string, string> = { 'claude-session-1': 'row-claude-1', 'codex-thread-1': 'row-codex-1' };
+        return Promise.resolve(
+          new Map(input.sourceSessionIds.flatMap((id) => (rows[id] === undefined ? [] : [[id, rows[id]] as const]))),
+        );
+      },
+    });
+    const listed = await listDelegationJobsForServer({}, { mode: 'live', readers: served });
+    if (listed.kind !== 'ok') {
+      throw new Error(`jobs: ${listed.kind}`);
+    }
+    expect(
+      listed.data.jobs.map(({ jobId, nativeSessionId, nativeSessionRowId }) => ({
+        jobId,
+        nativeSessionId,
+        nativeSessionRowId,
+      })),
+    ).toEqual([
+      { jobId: JOB_ID, nativeSessionId: 'claude-session-1', nativeSessionRowId: 'row-claude-1' },
+      { jobId: CODEX_JOB_ID, nativeSessionId: 'codex-thread-1', nativeSessionRowId: 'row-codex-1' },
+      { jobId: BARE_JOB_ID, nativeSessionId: null, nativeSessionRowId: null },
+    ]);
+    // One call per collected harness key, on the job's own machine; the job without a session id asks nothing.
+    expect(calls).toEqual([
+      { harnessKey: 'claude', machineId: MACHINE, sourceSessionIds: ['claude-session-1'] },
+      { harnessKey: 'codex', machineId: MACHINE, sourceSessionIds: ['codex-thread-1'] },
+    ]);
+    for (const view of listed.data.jobs) {
+      expect<unknown>(parseDelegationJobView(view)).toEqual(view);
+    }
+    const single = await getDelegationJobForServer({ jobId: JOB_ID }, { mode: 'live', readers: served });
+    expect(single).toMatchObject({ data: { nativeSessionRowId: 'row-claude-1' }, kind: 'ok' });
+
+    // A job without a session id never reaches the resolver.
+    const untouched = await getDelegationJobForServer(
+      { jobId: JOB_ID },
+      {
+        mode: 'live',
+        readers: readers({
+          resolveSessionRows: () => Promise.reject(new Error('the resolver must not be called')),
+        }),
+      },
+    );
+    expect(untouched).toMatchObject({ data: { nativeSessionId: null, nativeSessionRowId: null }, kind: 'ok' });
+
+    // A near-limit view with the longest row id appended still parses against the wire's byte bound.
+    const longRowId = 'r'.repeat(512);
+    const nearLimit = await getDelegationJobForServer(
+      { jobId: JOB_ID },
+      {
+        mode: 'live',
+        readers: readers({
+          readJob: () =>
+            Promise.resolve({
+              evaluations: [],
+              job: { ...heavyJob(JOB_ID), nativeSessionId: 'claude-session-1' },
+              kind: 'ok',
+              skipped: 0,
+            }),
+          resolveSessionRows: () => Promise.resolve(new Map([['claude-session-1', longRowId]])),
+        }),
+      },
+    );
+    if (nearLimit.kind !== 'ok') {
+      throw new Error(`job: ${nearLimit.kind}`);
+    }
+    expect(nearLimit.data.truncation.findings).toBeGreaterThan(0);
+    expect(nearLimit.data.nativeSessionRowId).toBe(longRowId);
+    expect<unknown>(parseDelegationJobView(nearLimit.data)).toEqual(nearLimit.data);
+    expect(new TextEncoder().encode(JSON.stringify(nearLimit.data)).byteLength).toBeLessThanOrEqual(
+      DELEGATION_BOUNDS.maxJobViewBytes,
+    );
+
+    // A failed join fails the read, classified; never a list with silently missing links.
+    const failing = (reason: 'busy' | 'corrupt' | 'schema-too-old') =>
+      readers({
+        readJobs: () => Promise.resolve({ evaluations: [], jobs, kind: 'ok', skipped: 0, truncated: false }),
+        resolveSessionRows: () =>
+          Promise.reject(
+            new UsageStoreError({ message: 'unreadable at /private/x', operation: 'querySessionRows', reason }),
+          ),
+      });
+    const busy = await listDelegationJobsForServer({}, { mode: 'live', readers: failing('busy') });
+    expect(busy).toMatchObject({ kind: 'unavailable', reason: 'usage-store-unavailable' });
+    expect(JSON.stringify(busy)).not.toContain('/private/x');
+    expect(await listDelegationJobsForServer({}, { mode: 'live', readers: failing('schema-too-old') })).toEqual({
+      kind: 'incompatible-store',
+      message: STORE_NOT_UPGRADED_MESSAGE,
+    });
+    expect(
+      await getDelegationJobForServer(
+        { jobId: JOB_ID },
+        {
+          mode: 'live',
+          readers: {
+            ...failing('corrupt'),
+            readJob: () => Promise.resolve({ evaluations: [], job: jobs[0] ?? job, kind: 'ok', skipped: 0 }),
+          },
+        },
+      ),
+    ).toMatchObject({ kind: 'incompatible-store' });
   });
 
   test('regroups one routing read by section and keeps only the owner and login of a GitHub account', () => {
