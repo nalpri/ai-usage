@@ -1003,12 +1003,14 @@ No complete comparison of each real tool's advertised schema against
 declares (the lists above); the adapter's existing registration tests assert
 the top-level property names of `delegation.start`
 (`packages/mcp-adapter/src/delegation.test.ts:209-213`) and `work.context`
-(`packages/mcp-adapter/src/index.test.ts:72-77`) and the tool annotations
-(`delegation.test.ts:181-200`, `index.test.ts:71`); Step 4's advertised-schema
-assertions add the parts of `delegation.start`, `work.context` and
-`delegation.list` that they name. Everything else in the golden, including
-all of `delegation.qualify`, `delegation.status`, `delegation.cancel` and
-`delegation.evaluate`, is compared by none of these. Recommended for Step 4:
+(`packages/mcp-adapter/src/index.test.ts:72-77`), the delegation tools'
+annotations (`delegation.test.ts:181-200`) and three of `work.context`'s four
+hints (`index.test.ts:71`); Step 4's advertised-schema assertions add the
+parts of `delegation.start`, `work.context` and `delegation.list` that they
+name. Everything else in the golden, including the input schemas of
+`delegation.qualify`, `delegation.status`, `delegation.cancel` and
+`delegation.evaluate` (apart from the UUID pattern construct above), is
+compared by none of these. Recommended for Step 4:
 assert each real tool's whole advertised schema against the golden, with the
 expected differences listed above as the only allowed ones.
 
