@@ -1,6 +1,7 @@
 import type { Page } from '@playwright/test';
 import { expect, test, waitForHydratedNavigation, waitForHydratedReport } from './browser-test';
 import { encodeRpcResponseBody } from './rpc-test-transport';
+import { afterAnimationFrame } from './session-scroll-driver';
 import { settleAnimations } from './settle-animations';
 
 test('the Work threads route has neither report header drift nor report progress', async ({ page }) => {
@@ -254,6 +255,11 @@ for (const surface of [
     const outage = await failRpcReadUntilReleased(page, surface.rpcPath);
     await navigateInDocument(page, surface.link);
     const unavailable = page.getByRole('region', { name: surface.label, exact: true });
+    await expect(unavailable.getByText(`${surface.label} is temporarily unavailable.`)).toBeVisible();
+    // The page enables its queries one frame after it mounts, and an errored read without data is asked
+    // again then. Let that request fail too before the outage ends, so only Retry can recover the page.
+    await afterAnimationFrame(page);
+    await afterAnimationFrame(page);
     await expect(unavailable.getByText(`${surface.label} is temporarily unavailable.`)).toBeVisible();
     const failedReads = outage.failures();
     expect(failedReads).toBeGreaterThan(0);
