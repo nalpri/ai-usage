@@ -411,6 +411,9 @@ const createSourceControlScheduler = (runtime: SourceControlRuntime) => {
       if (decision.cancelTimer) {
         yield* FiberMap.remove(runtime.timers, sourceId);
       }
+      if (decision.wakePublication) {
+        yield* ensurePublicationQueued('source-wake');
+      }
       if (!(decision.shouldQueue || attach)) {
         return;
       }
@@ -540,11 +543,17 @@ const runSourceJobBody = (
     return completion;
   });
 
-const cancelQueuedSourceJob = (runtime: SourceControlRuntime, job: SourceJob): Effect.Effect<void> =>
+const cancelQueuedSourceJob = (
+  runtime: SourceControlRuntime,
+  scheduler: SourceControlScheduler,
+  job: SourceJob,
+): Effect.Effect<void> =>
   modifyAndSettle(
     runtime.stateRef,
     (state, modifiedAt) => cancelQueuedSourceJobTransition(state, job, modifiedAt),
-    (_, next) => [undefined, dropIdleRun(runtime, next, job.sourceId)],
+    (cancelled, next) => [cancelled.wakePublication, dropIdleRun(runtime, next, job.sourceId)],
+  ).pipe(
+    Effect.flatMap((wake) => (wake ? Effect.asVoid(scheduler.ensurePublicationQueued('source-wake')) : Effect.void)),
   );
 
 const processSourceJob = (
@@ -554,7 +563,7 @@ const processSourceJob = (
 ): Effect.Effect<void, never, WideEventResourceService | WideEventSink> =>
   Effect.gen(function* () {
     if (AUTONOMOUS_SOURCE_TRIGGERS.has(job.trigger) && !runtime.autonomousCollection.open) {
-      yield* cancelQueuedSourceJob(runtime, job);
+      yield* cancelQueuedSourceJob(runtime, scheduler, job);
       return;
     }
     // A stale skip that requeues keeps the waiter for the requeued job; any other skip drops it.
@@ -762,7 +771,7 @@ const startSourceControlWorkers = (
   Effect.gen(function* () {
     const cancelJobAfterWriterGateClosed = (job: ControlPlaneJob): Effect.Effect<void> =>
       job._tag === 'source'
-        ? cancelQueuedSourceJob(runtime, job)
+        ? cancelQueuedSourceJob(runtime, scheduler, job)
         : Effect.gen(function* () {
             const decision = yield* modifyControlState(runtime, startPublicationJobTransition);
             if (!decision.ready) {

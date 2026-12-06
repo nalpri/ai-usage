@@ -34,13 +34,16 @@ import {
  * transitions with valid arguments, the way the runtime calls them: a job is started, cancelled or
  * finished only while the walk holds it, a publication is finished only while it runs. Jobs enter
  * the queue through `admitSourceJob` and `admitPublicationJob` whenever a transition's decision
- * says the runtime would queue one. After every step the invariants below must hold; a failure
- * names its seed and step, so `walk(seed)` replays it exactly.
+ * says the runtime would queue one (a finish that needs RTK queues it before its publication wake;
+ * the policy command requests a publication). After every step the invariants below must hold; a
+ * failure names its walk, seed and step, so `walk(seed, sourceIds)` replays it exactly.
  */
 
 const SEEDS = 200;
 const STEPS = 200;
 const SOURCE_IDS: readonly CollectionSourceId[] = collectionSourceDefinitions.map(({ id }) => id);
+// A producer, a source RTK does not wait for, and RTK: walks over them reach the RTK holds and their endings.
+const RTK_FOCUS_SOURCE_IDS: readonly CollectionSourceId[] = ['claude.sessions', 'checkouts.status', 'rtk.savings'];
 const AVAILABILITIES: readonly SourceAvailability[] = ['detected', 'detected', 'not-detected', 'misconfigured'];
 const PROGRESS_PHASES: readonly SourceProgressPhase[] = ['discovering', 'reading', 'normalizing', 'importing'];
 // The runtime's policy (source-control.ts): 1, 2, 4, 8, 16 and 32 s, then only on new demand.
@@ -111,7 +114,11 @@ interface WalkRuntime {
   queuedSourceJobs: SourceJob[];
   /** When the publication retry timer fires, as the runtime's timer fiber would; undefined without one. */
   retryTimer: { readonly firesAt: number; readonly generation: number } | undefined;
+  /** The RTK holds a detection or a skipped RTK start ended with an attempt owed: their decision woke it. */
+  readonly rtkHoldsEnded: { detection: number; skippedStart: number };
   runningSourceJobs: RunningSourceJob[];
+  /** The sources the steps pick from. */
+  readonly sourceIds: readonly CollectionSourceId[];
   state: InternalControlState;
 }
 
@@ -135,11 +142,19 @@ const admitSource = (runtime: WalkRuntime, sourceId: CollectionSourceId, trigger
   }
 };
 
+/** Holds an admitted publication job: at most one publication is queued or running. */
+const holdPublicationJob = (runtime: WalkRuntime, job: PublicationJob): void => {
+  if (runtime.publicationJob || runtime.publicationRun) {
+    throw new Error('a second publication was admitted while one was queued or running');
+  }
+  runtime.publicationJob = job;
+};
+
 const admitPublication = (runtime: WalkRuntime, reason: Exclude<PublicationJob['reason'], 'retry'>): void => {
   const admitted = admitPublicationJob(runtime.state, runtime.now, reason);
   runtime.state = admitted.state;
   if (admitted.decision) {
-    runtime.publicationJob = admitted.decision;
+    holdPublicationJob(runtime, admitted.decision);
   }
 };
 
@@ -166,7 +181,7 @@ const availableSteps = (runtime: WalkRuntime): StepName[] => [
 
 const sourceSteps = {
   applyDetection: (runtime: WalkRuntime, random: Random): void => {
-    const sourceId = pick(random, SOURCE_IDS);
+    const sourceId = pick(random, runtime.sourceIds);
     const availability = pick(random, AVAILABILITIES);
     const applied = applyDetectionTransition(
       runtime.state,
@@ -175,13 +190,22 @@ const sourceSteps = {
       runtime.now,
     );
     runtime.state = applied.state;
+    if (applied.decision.wakePublication) {
+      runtime.rtkHoldsEnded.detection += 1;
+      admitPublication(runtime, 'source-wake');
+    }
     if (applied.decision.shouldQueue) {
       admitSource(runtime, sourceId, 'detection');
     }
   },
   cancelQueuedSourceJob: (runtime: WalkRuntime, random: Random): void => {
     const job = takeAt(runtime.queuedSourceJobs, integerBelow(random, runtime.queuedSourceJobs.length));
-    runtime.state = cancelQueuedSourceJobTransition(runtime.state, job, runtime.now).state;
+    const cancelled = cancelQueuedSourceJobTransition(runtime.state, job, runtime.now);
+    runtime.state = cancelled.state;
+    if (cancelled.decision.wakePublication) {
+      runtime.rtkHoldsEnded.skippedStart += 1;
+      admitPublication(runtime, 'source-wake');
+    }
   },
   finishSourceJob: (runtime: WalkRuntime, random: Random): void => {
     const run = takeAt(runtime.runningSourceJobs, integerBelow(random, runtime.runningSourceJobs.length));
@@ -194,21 +218,27 @@ const sourceSteps = {
       runtime.now,
     );
     runtime.state = finished.state;
+    // As runSourceJobBody does: the RTK dependency is queued before the publication wake.
+    if (finished.decision.needsRtk || finished.decision.needsRtkRerun) {
+      admitSource(runtime, 'rtk.savings', 'dependency');
+    }
     if (finished.decision.needsPublicationWake) {
       admitPublication(runtime, 'source-wake');
     }
   },
   scheduleSource: (runtime: WalkRuntime, random: Random): void => {
     const dueAt = runtime.now + integerBelow(random, 60_000);
-    runtime.state = scheduleSourceTransition(runtime.state, pick(random, SOURCE_IDS), dueAt, runtime.now).state;
+    runtime.state = scheduleSourceTransition(runtime.state, pick(random, runtime.sourceIds), dueAt, runtime.now).state;
   },
+  // As the policy command does once the policy is saved: admit the run, then request a publication.
   setSourcePolicy: (runtime: WalkRuntime, random: Random): void => {
-    const sourceId = pick(random, SOURCE_IDS);
+    const sourceId = pick(random, runtime.sourceIds);
     const changed = setSourcePolicyTransition(runtime.state, sourceId, random() < 0.6, runtime.now);
     runtime.state = changed.state;
     if (changed.decision.shouldQueue) {
       admitSource(runtime, sourceId, 'manual');
     }
+    publicationSteps.requestPublication(runtime);
   },
   startSourceJob: (runtime: WalkRuntime, random: Random): void => {
     const job = takeAt(runtime.queuedSourceJobs, integerBelow(random, runtime.queuedSourceJobs.length));
@@ -228,7 +258,7 @@ const sourceSteps = {
     const total = integerBelow(random, 100) + 1;
     runtime.state = updateSourceProgressTransition(
       runtime.state,
-      pick(random, SOURCE_IDS),
+      pick(random, runtime.sourceIds),
       { completed: integerBelow(random, total + 1), phase: pick(random, PROGRESS_PHASES), total },
       runtime.now,
     ).state;
@@ -300,7 +330,7 @@ const fireDueRetryTimer = (runtime: WalkRuntime): void => {
   const admitted = admitPublicationRetry(runtime.state, runtime.now, timer.generation, RETRY_POLICY);
   runtime.state = admitted.state;
   if (admitted.decision._tag === 'admitted') {
-    runtime.publicationJob = admitted.decision.job;
+    holdPublicationJob(runtime, admitted.decision.job);
   } else if (admitted.decision._tag === 'rearm') {
     runtime.retryTimer = { firesAt: runtime.now + admitted.decision.delayMs, generation: admitted.decision.generation };
   }
@@ -329,6 +359,17 @@ const applyStep = (runtime: WalkRuntime, step: StepName, random: Random): boolea
  */
 const hasQueuedUndetectedSource = (state: InternalControlState): boolean =>
   Object.values(state.sources).some((source) => source.queued && source.availability !== 'detected');
+
+/** RTK holds publications back: enabled, detected, behind, with a job queued or running that can catch up. */
+const rtkHolds = ({ rtkCompletedGeneration, rtkRequiredGeneration, sources }: InternalControlState): boolean => {
+  const rtk = sources['rtk.savings'];
+  return (
+    rtk.enabled &&
+    rtk.availability === 'detected' &&
+    rtkRequiredGeneration > rtkCompletedGeneration &&
+    (rtk.queued || rtk.running)
+  );
+};
 
 /** Every invariant broken between `before` and `after`, as messages; empty when all hold. */
 const brokenInvariants = (
@@ -361,49 +402,109 @@ const brokenInvariants = (
   if (after.queueDepth < 0) {
     broken.push(`queueDepth is ${after.queueDepth}`);
   }
+  if (next.running && !previous.running && rtkHolds(before)) {
+    broken.push('an attempt started while RTK held publications back');
+  }
   return broken;
 };
 
-const newRuntime = (seed: number): WalkRuntime => ({
+/**
+ * A publication attempt that is owed is never left with nothing that will start it: when demand is
+ * pending and no publication is queued or running, RTK holds it (enabled, detected, behind, with a
+ * job queued or running that can release it), or the demand is not explicit and either the open
+ * backoff's timer will retry it or the automatic retries are spent (ADR 0097: then only new demand
+ * starts an attempt). Returns the broken rule with the state fields that matter, or undefined.
+ */
+const unownedPublicationDemand = (runtime: WalkRuntime): string | undefined => {
+  const { publication, rtkCompletedGeneration, rtkRequiredGeneration, sources } = runtime.state;
+  const owed =
+    publication.dirtyGeneration > publication.publishedGeneration ||
+    publication.requestedGeneration > publication.acknowledgedRequestGeneration;
+  if (!owed || publication.queued || publication.running) {
+    return;
+  }
+  const rtk = sources['rtk.savings'];
+  const retryOwns =
+    !publication.explicitRequestPending &&
+    ((publication.retryDueAt !== undefined && runtime.retryTimer !== undefined) ||
+      publication.consecutiveFailures > RETRY_POLICY.maxAutomaticRetries);
+  if (rtkHolds(runtime.state) || retryOwns) {
+    return;
+  }
+  return (
+    'an owed publication attempt has nothing that will start it: ' +
+    `explicitRequestPending ${publication.explicitRequestPending}, ` +
+    `dirty ${publication.dirtyGeneration} published ${publication.publishedGeneration}, ` +
+    `requested ${publication.requestedGeneration} acknowledged ${publication.acknowledgedRequestGeneration}, ` +
+    `rtk ${rtk.enabled ? 'enabled' : 'disabled'} ${rtk.availability} queued ${rtk.queued} running ${rtk.running}, ` +
+    `rtk required ${rtkRequiredGeneration} completed ${rtkCompletedGeneration}, ` +
+    `retryDueAt ${publication.retryDueAt ?? 'none'}, consecutiveFailures ${publication.consecutiveFailures}`
+  );
+};
+const newRuntime = (seed: number, sourceIds: readonly CollectionSourceId[]): WalkRuntime => ({
   now: 1000,
   publicationJob: undefined,
   publicationRun: undefined,
   queuedSourceJobs: [],
   retryTimer: undefined,
+  rtkHoldsEnded: { detection: 0, skippedStart: 0 },
   runningSourceJobs: [],
+  sourceIds,
   state: initialSourceControlState(`walk-${seed}`, SOURCE_IDS, {}, 1000),
 });
 
-/** Walks `STEPS` steps from the initial state; returns the first broken invariants with their step. */
-const walk = (seed: number): string | undefined => {
+/** The walks: over every source, and over the RTK focus, whose steps reach the RTK holds far more often. */
+const WALKS = [
+  { name: 'all sources', sourceIds: SOURCE_IDS },
+  { name: 'RTK focus', sourceIds: RTK_FOCUS_SOURCE_IDS },
+] as const;
+
+/** Walks `STEPS` steps from the initial state; returns the first broken invariants with their step, and the runtime. */
+const walk = (seed: number, sourceIds: readonly CollectionSourceId[]) => {
   const random = mulberry32(seed);
-  const runtime = newRuntime(seed);
+  const runtime = newRuntime(seed, sourceIds);
   for (let index = 0; index < STEPS; index += 1) {
     runtime.now += integerBelow(random, 1000) + 1;
     const before = runtime.state;
     fireDueRetryTimer(runtime);
     const step = pick(random, availableSteps(runtime));
     const successfulPublicationFinish = applyStep(runtime, step, random);
-    const broken = brokenInvariants(before, runtime.state, successfulPublicationFinish);
+    const unowned = unownedPublicationDemand(runtime);
+    const broken = [
+      ...brokenInvariants(before, runtime.state, successfulPublicationFinish),
+      ...(unowned === undefined ? [] : [unowned]),
+    ];
     if (broken.length > 0) {
-      return `seed ${seed}, step ${index} (${step}): ${broken.join('; ')}`;
+      return { failure: `seed ${seed}, step ${index} (${step}): ${broken.join('; ')}`, runtime };
     }
   }
+  return { failure: undefined, runtime };
 };
 
 describe('source control state seeded walk', () => {
-  test(`keeps the publication generations and the view valid over ${SEEDS} seeds of ${STEPS} steps`, () => {
+  test(`keeps the publication generations, the view and every owed attempt valid over ${SEEDS} seeds of ${STEPS} steps per walk`, () => {
     const failures: string[] = [];
-    for (let seed = 1; seed <= SEEDS; seed += 1) {
-      const failure = walk(seed);
-      if (failure) {
-        failures.push(failure);
+    const focusHoldsEnded = { detection: 0, skippedStart: 0 };
+    for (const { name, sourceIds } of WALKS) {
+      for (let seed = 1; seed <= SEEDS; seed += 1) {
+        const { failure, runtime } = walk(seed, sourceIds);
+        if (failure) {
+          failures.push(`${name}: ${failure}`);
+        }
+        if (sourceIds === RTK_FOCUS_SOURCE_IDS) {
+          focusHoldsEnded.detection += runtime.rtkHoldsEnded.detection;
+          focusHoldsEnded.skippedStart += runtime.rtkHoldsEnded.skippedStart;
+        }
       }
     }
 
     expect(failures).toEqual([]);
-    // A fixed amount of pure computation (SEEDS × STEPS steps): about 1.5 s alone, above 5 s on a
-    // CI runner that runs every package's tests at once. The budget only catches a hang.
+    // The owed-attempt invariant is exercised where it matters: the RTK focus reaches holds that a
+    // detection and a skipped RTK start ended with an attempt owed (a few seeds each).
+    expect(focusHoldsEnded.detection).toBeGreaterThan(0);
+    expect(focusHoldsEnded.skippedStart).toBeGreaterThan(0);
+    // A fixed amount of pure computation (2 × SEEDS × STEPS steps): about 3 s alone, more on a CI
+    // runner that runs every package's tests at once. The budget only catches a hang.
   }, 30_000);
 
   test('reaches every transition and a queued source detection lost, so the walk exercises more than the always-valid steps', () => {
@@ -411,7 +512,7 @@ describe('source control state seeded walk', () => {
     let queuedUndetectedStates = 0;
     for (let seed = 1; seed <= 20; seed += 1) {
       const random = mulberry32(seed);
-      const runtime = newRuntime(seed);
+      const runtime = newRuntime(seed, SOURCE_IDS);
       for (let index = 0; index < STEPS; index += 1) {
         runtime.now += integerBelow(random, 1000) + 1;
         fireDueRetryTimer(runtime);
