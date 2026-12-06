@@ -81,6 +81,10 @@ const withheldSessionsSentence = (withheldSessions: number): string =>
     ? ` ${withheldSessions} session(s) with a copy among them were held back and keep their stored rows.`
     : '';
 
+/** The count itself, for the control plane, which never forwards the local message. */
+const withheldSessionsField = (withheldSessions: number): Pick<LocalHistoryWarning, 'withheldSessions'> =>
+  withheldSessions > 0 ? { withheldSessions } : {};
+
 /**
  * History files the reader could not open or decompress, so the sessions they
  * hold are missing from this pass. One warning carries the count because the
@@ -102,6 +106,7 @@ export const unreadableHistoryFileWarning = (
     operation: 'unreadableHistoryFile',
     message: `Skipped ${failures.length} ${harness} history file(s) that could not be read; their sessions are missing from this pass.${withheldSessionsSentence(withheldSessions)} First: ${formatLocalHistoryError(first)}`,
     rejectedRecords: failures.length,
+    ...withheldSessionsField(withheldSessions),
     ...(first.path ? { path: first.path } : {}),
   };
 };
@@ -124,6 +129,7 @@ export const omittedHistoryFilesWarning = (
         operation: 'historyFileBudget',
         message: `Read the ${kept} most recently changed ${harness} history files of ${kept + omitted}; ${omitted} older file(s) were not read this pass and their stored sessions are unchanged.${withheldSessionsSentence(withheldSessions)}`,
         rejectedRecords: omitted,
+        ...withheldSessionsField(withheldSessions),
       }
     : null;
 

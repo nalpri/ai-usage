@@ -93,7 +93,7 @@ roster never labelled.
 | Packet | What | Kind | Shares files with | Status |
 |---|---|---|---|---|
 | A | Remove the cause of three unstable browser checks | CODE | none | IN PROGRESS (started 2026-12-06, branch `fix-unstable-browser-tests`) |
-| B | Source warnings say what they mean across the control plane | CODE | D (`local-collectors/src/metric-validation.ts`) | TODO |
+| B | Source warnings say what they mean across the control plane | CODE | D (`local-collectors/src/metric-validation.ts`) | EXECUTED 2026-12-06 on branch `fix/source-warnings-say-what-they-mean` (`9216f5d6`..`4e112d23`, merged with main at `abd8c3b1`) |
 | C | Detail and quota reads past the history file budget | CODE | none | TODO (after 146 A, E) |
 | D | Codex loss warnings first; Codex and OpenCode format-drift counters | CODE | E (the Codex and OpenCode cache versions); B (`local-collectors/src/metric-validation.ts`) | TODO (after 146 C1) |
 | E | Price the Codex models the catalogue misses | DATA | D | TODO (after D, OD-1) |

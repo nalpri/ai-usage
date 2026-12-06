@@ -18,6 +18,9 @@ export interface LocalHistoryWarning {
   // statement, so the control plane cannot forward it; a count carries no local detail and can.
   readonly rejectedRecords?: number;
   readonly sql?: string;
+  // How many sessions the pass held back because a copy of them sat in a file it did not read.
+  // Like `rejectedRecords`, a count carries no local detail, so the control plane can publish it.
+  readonly withheldSessions?: number;
 }
 
 /**
