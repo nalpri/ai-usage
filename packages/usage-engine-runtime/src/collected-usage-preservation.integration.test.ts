@@ -5,8 +5,8 @@ import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createLocalHistoryStorage, LocalHistoryStorage } from '@ai-usage/local-machine/local-history';
-import { queryReportRows } from '@ai-usage/usage-store/testing';
-import { usageStorePath } from '@ai-usage/usage-store/writer';
+import { importPeerMergeBundle, queryReportRows } from '@ai-usage/usage-store/testing';
+import { exportLocalMergeBundle, previewPeerMergeBundle, usageStorePath } from '@ai-usage/usage-store/writer';
 import { Console, Effect } from 'effect';
 import { stageCursorUsageExport } from './input-file';
 import { createScheduledSourceRegistry } from './source-adapters';
@@ -705,6 +705,147 @@ describe('overlapping Cursor exports count each turn once', () => {
         // export row holding the 10:00 turn (15): the turn counts twice, and no token is lost (ADR 0100 residual).
         expect(await activeTotal(dbPath)).toBe(55);
       }, "export default { cursor: { usageExportPaths: ['export.csv'] } };\n");
+    });
+  });
+
+  /**
+   * ADR 0099 (a replayed Claude call counts in its origin) lowers a Claude row in the collector and writes
+   * no status; ADRs 0098 and 0100 supersede Cursor rows in the store. In one store neither touches the other's
+   * rows, and no reader (reports, the merge bundle, the `/sync` preview) can take one for the other.
+   */
+  test('the replayed Claude call rule and the Cursor supersession rules keep to their own rows', async () => {
+    await withCursorFixture(async ({ dbPath, home, run, stage }) => {
+      const ORIGIN = '2b3c4d5e-6f70-4a81-9b2c-3d4e5f607182';
+      const FORK = '8a9b0c1d-2e3f-4a5b-8c6d-7e8f9a0b1c2d';
+      const record = (index: number, sessionId: string, inputTokens?: number) => ({
+        cwd: CWD,
+        message:
+          inputTokens === undefined
+            ? { content: [{ text: 'Go on', type: 'text' }], role: 'user' }
+            : {
+                content: [{ text: 'Done.', type: 'text' }],
+                id: `message-${index}`,
+                model: 'claude-sonnet-4-6',
+                role: 'assistant',
+                usage: { input_tokens: inputTokens, output_tokens: 100 },
+              },
+        parentUuid: index === 0 ? null : `record-${index - 1}`,
+        ...(inputTokens === undefined ? {} : { requestId: `request-${index}` }),
+        sessionId,
+        timestamp: `2026-07-30T09:0${index}:00.000Z`,
+        type: inputTokens === undefined ? 'user' : 'assistant',
+        uuid: `record-${index}`,
+      });
+      const origin = [record(0, ORIGIN), record(1, ORIGIN, 1000)];
+      const fork = (marked: boolean) => [
+        ...origin.map((copied) => ({
+          ...copied,
+          sessionId: FORK,
+          ...(marked ? { forkedFrom: { messageUuid: copied.uuid, sessionId: ORIGIN } } : {}),
+        })),
+        record(2, FORK),
+        record(3, FORK, 300),
+      ];
+      const directory = path.join(home, '.claude', 'projects', '-work-fixture');
+      mkdirSync(directory, { recursive: true });
+      const writeJsonl = (sessionId: string, records: readonly unknown[], mtime: Date) => {
+        const file = path.join(directory, `${sessionId}.jsonl`);
+        writeFileSync(file, `${records.map((line) => JSON.stringify(line)).join('\n')}\n`);
+        utimesSync(file, mtime, mtime);
+      };
+      const claude = await runSource(home, dbPath, 'claude.sessions');
+      const peerMachine = { id: 'peer-machine', label: 'Synthetic peer' };
+      const peerPath = usageStorePath(path.join(home, 'peer'));
+      const statuses = () => {
+        const db = new Database(dbPath, { readonly: true });
+        try {
+          return {
+            records: db
+              .query(
+                'SELECT row_key, harness_key, row_content_hash, turn_keys, coverage_only FROM usage_row_source_turns',
+              )
+              .all(),
+            rows: db
+              .query(
+                'SELECT harness_key, row_key, content_hash, status, superseded_by FROM usage_rows ORDER BY harness_key, row_key',
+              )
+              .all() as {
+              content_hash: string;
+              harness_key: string;
+              row_key: string;
+              status: string;
+              superseded_by: string | null;
+            }[],
+          };
+        } finally {
+          db.close();
+        }
+      };
+      const ofHarness = (state: ReturnType<typeof statuses>, harness: string) =>
+        state.rows.filter((row) => row.harness_key === harness);
+
+      // Before either rule: the fork counts the copied call, one Cursor export is stored, a peer imports both.
+      writeJsonl(ORIGIN, origin, stagedAt(1));
+      writeJsonl(FORK, fork(false), stagedAt(1));
+      await claude.run();
+      await stage('a.csv', exportA, stagedAt(10));
+      await run();
+      await Effect.runPromise(
+        importPeerMergeBundle({
+          bundle: await Effect.runPromise(exportLocalMergeBundle({ dbPath, machine })),
+          dbPath: peerPath,
+          localMachineId: peerMachine.id,
+        }),
+      );
+      expect(tokenTotal(await storedClaudeRow(dbPath, FORK))).toBe(1500);
+
+      // ADR 0099 lowers the fork; a newer export makes a Cursor rule supersede the older export row.
+      writeJsonl(FORK, fork(true), stagedAt(2));
+      await claude.run();
+      const afterClaude = statuses();
+      await stage('b.csv', exportText([turn('10:00'), turn('10:02'), turn('10:04')]), stagedAt(20));
+      await run();
+      const afterCursor = statuses();
+
+      expect(tokenTotal(await storedClaudeRow(dbPath, FORK))).toBe(400);
+      // The Cursor pass changed no Claude row, and no Claude row has a source turn record.
+      expect(ofHarness(afterCursor, 'claude')).toEqual(ofHarness(afterClaude, 'claude'));
+      expect(ofHarness(afterCursor, 'claude').map(({ status, superseded_by }) => [status, superseded_by])).toEqual([
+        ['active', null],
+        ['active', null],
+      ]);
+      const recordKeys = afterCursor.records.map((stored) => (stored as { row_key: string }).row_key).sort();
+      expect(recordKeys).toEqual(
+        ofHarness(afterCursor, 'cursor')
+          .map(({ row_key }) => row_key)
+          .sort(),
+      );
+      expect(
+        ofHarness(afterCursor, 'cursor')
+          .map(({ status }) => status)
+          .sort(),
+      ).toEqual(['active', 'superseded']);
+
+      // Another Claude pass that reads the fork again changes no Cursor row and no record.
+      writeJsonl(FORK, fork(true), stagedAt(3));
+      await claude.run();
+      expect(ofHarness(statuses(), 'cursor')).toEqual(ofHarness(afterCursor, 'cursor'));
+      expect(statuses().records).toEqual(afterCursor.records);
+
+      // Readers: reports hide only the superseded Cursor row; the bundle carries each rule's own form; the
+      // peer's preview counts the lowered fork as an update and the stale export row as a supersession.
+      const reported = await Effect.runPromise(queryReportRows({ dbPath, harnessKeys: ['claude', 'cursor'] }));
+      expect(reported.rows.map((row) => row.harness).sort()).toEqual(['Claude Code', 'Claude Code', 'Cursor']);
+      const bundle = await Effect.runPromise(exportLocalMergeBundle({ dbPath, machine }));
+      expect(bundle.rows.map((row) => [row.source.harnessKey, row.status]).sort()).toEqual([
+        ['claude', 'active'],
+        ['claude', 'active'],
+        ['cursor', 'active'],
+        ['cursor', 'superseded'],
+      ]);
+      expect(
+        await Effect.runPromise(previewPeerMergeBundle({ bundle, dbPath: peerPath, localMachineId: peerMachine.id })),
+      ).toMatchObject({ deleted: 0, inserted: 1, superseded: 1, updated: 1 });
     });
   });
 });
