@@ -168,6 +168,17 @@ section by section on an expected revision. The unrelated Skills control plane
 remains web-owned and may update only the `skills` field through a field-scoped
 config store that preserves unrelated configuration.
 
+A failed Source publication keeps its demand and is retried after 1 s,
+doubling to at most 60 s, for at most six automatic retries in a row; after
+that only new demand (a source wake or an explicit request) starts an attempt.
+An explicit request does not wait for the backoff, unless it is first held back
+for RTK savings: it then waits for the scheduled retry (ADR 0097).
+
+A review or delegation worker the engine stops (a cancel, a shutdown, a
+timeout or its deadline) receives SIGTERM, then SIGKILL after 5 s. Once it has
+exited, its stdout is read for at most 10 s more, so a descendant that holds
+the pipe cannot keep it open (`local-collectors/src/review-worker-process.ts`).
+
 The engine holds one writer lease, on the usage store, and serves one listener,
 the control plane below (ADR 0084).
 
@@ -191,6 +202,18 @@ It never returns report rows, focused results, Session pages, quota history,
 SQLite bytes, or arbitrary files. Bounded web uploads use an owner-only,
 no-follow inbox file plus an opaque server-generated handoff ID; the engine
 revalidates identity, containment, ownership, and size before consuming it.
+
+Source control resolves each command with the terminal outcome of what it
+admitted or joined, never by inferring it from status snapshots: a source run
+resolves after the run and, when it changed served inputs, the publication
+covering them; a publication request resolves when an attempt that captured it
+succeeds and fails with `SourcePublicationError` when one fails (plan 132
+packet F, `usage-engine-runtime/src/source-control-requests.ts`). A client
+waits for a command's completion at most its ceiling: the source run timeout
+plus two minutes for a collection command, five minutes for any other
+(`usageEngineCommandCompletionCeilingMs` in
+`usage-engine-control/src/completion.ts`); the CLI uses the same ceiling as
+the deadline of a foreground `once`.
 
 ### Read path
 
@@ -445,6 +468,21 @@ Usage-bearing runtime values are finite and non-negative before aggregation.
 ai-usage-owned private state is owner-only; harness-owned files are never
 chmodded or otherwise normalized by a reader.
 
+Machine and config writes take an exclusive `<file>.lock` beside the file and
+wait at most 15 s for it. A lock is stale when its owner process on this host
+has exited or when it is at least a minute old. A writer removes a stale lock
+only after re-checking that it is still the lock it judged stale, which
+narrows, but does not close, the race between two writers reclaiming the same
+lock. Right before its atomic write, a writer checks by owner id that it still
+holds the lock; otherwise the write fails (`ConfigLockLostError`)
+(`machine-config.ts`, `withConfigFileLock`).
+
+Local executables run for reads (`git`, `gh`) go through `bounded-process.ts`:
+a deadline and an output ceiling enforced with SIGKILL and, once the process
+has exited, at most 1 s without output and 5 s in all for its pipes to close;
+past that the call fails as `stdio-held`, unless it had already been aborted,
+timed out or passed its output ceiling, which is reported instead.
+
 ### `@ai-usage/local-collectors`
 
 Owns collection-only adapters for Claude, Codex, OpenCode, Cursor, Cursor CSV,
@@ -459,6 +497,10 @@ facts/parser owner per harness rather than competing interpretations. Claude's
 recorded turn activity remains distinct from the full Session span, and effort
 remains unavailable. OpenCode report/detail attribution, parent kinds, turns,
 tools, costs, and intervals come from the same facts implementation.
+
+A Claude transcript or Codex rollout that cannot be read costs itself, not the
+source: the pass reports it in one counted warning, withholds the Sessions
+that file may hold, and reads it again on the next pass (ADR 0095, ADR 0047).
 
 ### `@ai-usage/report-data`
 

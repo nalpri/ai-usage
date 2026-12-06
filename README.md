@@ -61,7 +61,7 @@ bun run cli -- --since 30d --harness codex
 | `bun run cli -- quota` | Remaining subscription quota per provider |
 | `bun run build` then `bun run start` | Production build, then engine + dashboard without the dev tooling |
 | `bun run mcp` | Local MCP server that lets a coding agent read its Work context |
-| `bun run verify` | Everything a pull request must pass: checks, lint, typecheck, tests, build |
+| `bun run verify` | Local gate: check, lint, typecheck (with Effect diagnostics), tests, build, client manifest, client bundle. The production, dev/build isolation and browser checks run in CI only |
 
 ## What is in the dashboard
 
