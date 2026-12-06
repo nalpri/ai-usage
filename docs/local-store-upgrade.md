@@ -538,6 +538,28 @@ a loss, and running the newer code fixes it again. Back up the usage store
 first (see [Backup](#backup)). These changes were validated on disposable
 stores only; packet C of plan 157 gives the expected counts on a copy.
 
+## Session launch edges (additive, usage schema 5, 2026-12-06, plan 154)
+
+Two additive tables under usage version 5,
+[ADR 0111](adr/0111-lineage-evidence-that-outlives-the-transcript.md):
+`session_launch_edges` (the dated launches and messages a Claude session
+declared, text-free) and `session_launch_edge_sessions` (whether the latest
+capture of a parent session was complete). `user_version` stays 5. The first
+start creates them empty, so that migration takes a pre-migration snapshot
+(see [Pre-migration snapshot](#pre-migration-snapshot)). The edges are not
+report data: no row, total or store generation changes.
+
+The Claude collector cache version is the 27 of plan 157, shared with it: the
+first Claude pass re-reads every transcript once (the same re-read as plan 157,
+not a second one) and stores the edges of every transcript still on disk.
+Edges of transcripts Claude Code already deleted are gone; their parents have
+no coverage row. Edges are never deleted afterwards, even when Claude Code
+prunes the transcript.
+
+Rollback: an older binary at usage version 5 ignores both tables and keeps them.
+Back up the usage store first (see [Backup](#backup)). Validated on disposable
+stores only.
+
 ## Backup
 
 1. Back up before updating the checkout, with the revision that last wrote the
