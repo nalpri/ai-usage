@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
@@ -12,6 +12,7 @@ import {
   WideEventResourceService,
   WideEventSink,
 } from '@ai-usage/effect-runtime';
+import { formatLocalHistoryError, LocalHistoryError } from '@ai-usage/local-machine/errors';
 import { createLocalHistoryStorage, LocalHistoryStorage } from '@ai-usage/local-machine/local-history';
 import { ensureMachineConfig, readAiUsageConfig, writeMachineConfig } from '@ai-usage/local-machine/machine-config';
 import { createUsageMergeBundle, serializeUsageMergeBundle } from '@ai-usage/report-core/merge-bundle';
@@ -1874,16 +1875,72 @@ describe('live usage engine publication', () => {
     const failure = await runtime.start().catch((error: unknown) => error);
     await runtime.dispose().catch(() => undefined);
 
-    // Startup cleanup can fail too (shutdown reads the machine that config validation never set);
-    // the lifecycle then rejects with an AggregateError whose first error is the startup failure.
-    const startupFailure = failure instanceof AggregateError ? failure.errors[0] : failure;
-    expect(startupFailure).toBeInstanceOf(UsageEngineStartupError);
-    expect(startupFailure).toMatchObject({ phase: 'config-validation' });
-    expect((startupFailure as UsageEngineStartupError).cause).toBeInstanceOf(SyntaxError);
-    expect((startupFailure as Error).message).not.toContain(root);
+    // The machine was never set, so cleanup has no worker to stop: the start rejects with the startup
+    // failure itself, whose cause is the typed config read failure.
+    expect(failure).toBeInstanceOf(UsageEngineStartupError);
+    expect(failure).toMatchObject({ phase: 'config-validation' });
+    const cause = (failure as UsageEngineStartupError).cause;
+    expect(cause).toBeInstanceOf(LocalHistoryError);
+    expect(cause).toMatchObject({ operation: 'readAiUsageConfig' });
+    expect((failure as Error).message).not.toContain(root);
+    expect(formatLocalHistoryError(cause as LocalHistoryError)).not.toContain('sourcePolicies');
     const events = capture.events();
     expect(events.find((event) => event.boundary === 'migration')).toMatchObject({ outcome: 'success' });
     expect(JSON.stringify(events)).not.toContain(root);
+  });
+
+  test('does not reopen or migrate the store during cleanup after store initialization failed', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'plan159-engine-failed-store-initialization-'));
+    roots.push(root);
+    const home = path.join(root, 'home');
+    const dbPath = path.join(root, 'state', 'usage.sqlite');
+    const inboxDirectory = path.join(root, 'state', 'inbox');
+    const temporaryRoot = path.join(root, 'legacy-temp');
+    await Promise.all([
+      mkdir(inboxDirectory, { mode: 0o700, recursive: true }),
+      mkdir(temporaryRoot, { mode: 0o700, recursive: true }),
+      mkdir(home, { mode: 0o700, recursive: true }),
+    ]);
+    // A store from a newer engine: every writer open refuses it, so a second open in cleanup would fail again.
+    const { Database } = await import('bun:sqlite');
+    const newerStore = new Database(dbPath, { create: true, readwrite: true });
+    newerStore.exec('PRAGMA user_version = 999');
+    newerStore.close();
+    await chmod(dbPath, 0o600);
+    const instanceId = '77777777-7777-4777-8777-777777777777';
+    const runtime = createLiveUsageEngineRuntime({
+      sourceOptions: isolatedSourceOptions,
+      acquireWriterLease: async () => ({ release: async () => undefined }),
+      codexLiveAvailable: () => false,
+      configCwd: root,
+      dbPath,
+      inboxDirectory,
+      instanceId,
+      now: () => now,
+      operatorCwd: root,
+      storage: createLocalHistoryStorage(home),
+      temporaryRoot,
+      wideEventSinkLayer: Layer.merge(
+        Layer.succeed(WideEventSink, makeCaptureWideEventSink()),
+        Layer.succeed(
+          WideEventResourceService,
+          makeAiUsageWideEventResource({ instanceId, nodeEnvironment: 'test', surface: 'engine' }),
+        ),
+      ),
+    });
+
+    const failure = await runtime.start().catch((error: unknown) => error);
+    await runtime.dispose().catch(() => undefined);
+
+    // Cleanup skips the store quiesce, which would reopen the writer and run the migrations a second time.
+    expect(failure).toBeInstanceOf(UsageEngineStartupError);
+    expect(failure).toMatchObject({ phase: 'store-initialization' });
+    const inspection = new Database(dbPath, { create: false, readonly: true });
+    try {
+      expect(inspection.query('PRAGMA user_version').get()).toEqual({ user_version: 999 });
+    } finally {
+      inspection.close();
+    }
   });
 
   test('starts lock-first against isolated paths and reports the initial durable revision ready', async () => {
