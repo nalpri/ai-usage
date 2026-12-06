@@ -12,11 +12,13 @@ import {
   WORK_ATTENTION_BOUNDS,
 } from '@ai-usage/report-core/work-attention';
 import { Effect } from 'effect';
+import { readClaudeDesktopTitlesWithDatabase } from './claude-desktop-session-store';
 import {
   queryClaudeDesktopCollectionState,
   queryClaudeDesktopSessions,
   queryClaudeDesktopTurnDeclarations,
   queryLocalMergeBundle,
+  queryStoredReportCapture,
   queryUsageStoreGeneration,
   type UsageStoreError,
 } from './reader';
@@ -133,11 +135,11 @@ describe('claude desktop session store', () => {
     const generationBefore = await Effect.runPromise(queryUsageStoreGeneration({ dbPath }));
 
     const first = await importBatch(dbPath, [observation(), { desktopSessionId: 'broken' }]);
-    expect(first).toEqual({ inserted: 1, skipped: 1, unchanged: 0, updated: 0 });
+    expect(first).toEqual({ inserted: 1, skipped: 1, titleIdentityChanged: true, unchanged: 0, updated: 0 });
 
     // The sweep time moved but neither the file nor its content did: unchanged, no write.
     const repeat = await importBatch(dbPath, [observation({ observedAt: '2026-10-20T09:06:00.000Z' } as never)]);
-    expect(repeat).toEqual({ inserted: 0, skipped: 0, unchanged: 1, updated: 0 });
+    expect(repeat).toEqual({ inserted: 0, skipped: 0, titleIdentityChanged: false, unchanged: 1, updated: 0 });
 
     const rewritten = await importBatch(dbPath, [
       observation({
@@ -146,10 +148,10 @@ describe('claude desktop session store', () => {
         turnSummary: { detail: 'Done.', needsAction: null, status: 'completed', summarizesUuid: 'uuid-2' },
       } as never),
     ]);
-    expect(rewritten).toEqual({ inserted: 0, skipped: 0, unchanged: 0, updated: 1 });
+    expect(rewritten).toEqual({ inserted: 0, skipped: 0, titleIdentityChanged: false, unchanged: 0, updated: 1 });
 
     const otherMachine = await importBatch(dbPath, [observation({ machineId: 'machine-other' } as never)]);
-    expect(otherMachine).toEqual({ inserted: 0, skipped: 1, unchanged: 0, updated: 0 });
+    expect(otherMachine).toEqual({ inserted: 0, skipped: 1, titleIdentityChanged: false, unchanged: 0, updated: 0 });
 
     const read = await Effect.runPromise(queryClaudeDesktopSessions({ dbPath, machineId: MACHINE }));
     expect(read.skipped).toBe(0);
@@ -160,8 +162,9 @@ describe('claude desktop session store', () => {
     expect(read.observations[0]?.sideSessionNotes).toHaveLength(1);
     expect(read.observations[0]?.resolvedSuggestions).toEqual({ task_0: 'dismissed' });
 
-    // The family lives outside the served revision, so a sweep never advances the generation.
-    expect(await Effect.runPromise(queryUsageStoreGeneration({ dbPath }))).toBe(generationBefore);
+    // Only the first import named a CLI session with a new title (ADR 0050, amended 2026-12-06):
+    // the generation moved once, and the turn-only rewrite after it moved nothing.
+    expect(await Effect.runPromise(queryUsageStoreGeneration({ dbPath }))).toBe(generationBefore + 1);
 
     const state = await Effect.runPromise(queryClaudeDesktopCollectionState({ dbPath, machineId: MACHINE }));
     expect(state.states).toEqual([
@@ -246,6 +249,44 @@ describe('claude desktop session store', () => {
     db.close(true);
     expect(columns.some(({ name }) => PROMPT_COLUMN_PATTERN.test(name))).toBe(false);
     expect(columns.map(({ name }) => name)).toContain('needs_action');
+  });
+
+  test('keeps the current and prior CLI session ids beside the title, the join keys to usage rows', async () => {
+    const dbPath = await createStore('desktop-join-keys');
+    await importBatch(dbPath, [
+      observation({ cliSessionId: 'cli-first', desktopSessionId: 'local_first', title: 'Fixture: first title' }),
+      observation({
+        cliSessionId: 'cli-second',
+        desktopSessionId: 'local_second',
+        filePath: '.config/Claude/claude-code-sessions/account-a/org-a/local_second.json',
+        priorCliSessionIds: ['cli-first'],
+        title: 'Fixture: second title',
+      }),
+    ]);
+    const db = new Database(dbPath, { readonly: true });
+    const rows = db
+      .query(`
+        SELECT machine_id, desktop_session_id, cli_session_id, prior_cli_session_ids_json, title
+        FROM claude_desktop_sessions ORDER BY desktop_session_id
+      `)
+      .all();
+    db.close(true);
+    expect(rows).toEqual([
+      {
+        cli_session_id: 'cli-first',
+        desktop_session_id: 'local_first',
+        machine_id: MACHINE,
+        prior_cli_session_ids_json: '[]',
+        title: 'Fixture: first title',
+      },
+      {
+        cli_session_id: 'cli-second',
+        desktop_session_id: 'local_second',
+        machine_id: MACHINE,
+        prior_cli_session_ids_json: '["cli-first"]',
+        title: 'Fixture: second title',
+      },
+    ]);
   });
 
   test('stays outside the served revision and the merge bundle', async () => {
@@ -439,9 +480,21 @@ describe('claude desktop turn declaration history (ADR 0056)', () => {
     writable.exec('DELETE FROM claude_desktop_turn_declarations');
     writable.close(true);
     // A store from before the history: the session row is unchanged, the history starts from this sweep.
-    expect(await importBatch(dbPath, [first])).toEqual({ inserted: 0, skipped: 0, unchanged: 1, updated: 0 });
+    expect(await importBatch(dbPath, [first])).toEqual({
+      inserted: 0,
+      skipped: 0,
+      titleIdentityChanged: false,
+      unchanged: 1,
+      updated: 0,
+    });
     expect((await declarations(dbPath)).declarations.map((row) => row.declarationKey)).toEqual(['uuid-q1']);
-    expect(await importBatch(dbPath, [first])).toEqual({ inserted: 0, skipped: 0, unchanged: 1, updated: 0 });
+    expect(await importBatch(dbPath, [first])).toEqual({
+      inserted: 0,
+      skipped: 0,
+      titleIdentityChanged: false,
+      unchanged: 1,
+      updated: 0,
+    });
     expect((await declarations(dbPath)).declarations).toHaveLength(1);
   });
 
@@ -502,5 +555,144 @@ describe('claude desktop turn declaration history (ADR 0056)', () => {
     expect(await failureReason(queryClaudeDesktopSessions({ dbPath, olderThanLastActivityAt: 'yesterday' }))).toBe(
       'invalid-input',
     );
+  });
+});
+
+describe('claude desktop titles for the served revision (ADR 0050, amended 2026-12-06)', () => {
+  const titlesOf = (dbPath: string) => {
+    const db = new Database(dbPath, { readonly: true });
+    try {
+      return Object.fromEntries(readClaudeDesktopTitlesWithDatabase(db).titles);
+    } finally {
+      db.close(true);
+    }
+  };
+  const generationOf = (dbPath: string) => Effect.runPromise(queryUsageStoreGeneration({ dbPath }));
+  const session = (name: string, overrides: Record<string, unknown> = {}) =>
+    observation({
+      cliSessionId: `cli-${name}`,
+      desktopSessionId: `local_${name}`,
+      filePath: `.config/Claude/claude-code-sessions/account-a/org-a/local_${name}.json`,
+      title: `Fixture: ${name}`,
+      ...overrides,
+    } as never);
+
+  test('maps current and prior CLI ids to the title, skips empty titles, and lets the most recent session win', async () => {
+    const dbPath = await createStore('desktop-titles-read');
+    await importBatch(dbPath, [
+      session('resumed', { priorCliSessionIds: ['cli-earlier'], title: '  Fixture: resumed  ' }),
+      session('untitled', { title: '   ' }),
+      // Two Desktop sessions both name `cli-shared`; the later activity wins.
+      session('older', { lastActivityAt: '2026-10-20T08:00:00.000Z', priorCliSessionIds: ['cli-shared'] }),
+      session('newer', { lastActivityAt: '2026-10-20T09:30:00.000Z', priorCliSessionIds: ['cli-shared'] }),
+    ]);
+    expect(titlesOf(dbPath)).toEqual({
+      [`${MACHINE}/cli-earlier`]: 'Fixture: resumed',
+      [`${MACHINE}/cli-newer`]: 'Fixture: newer',
+      [`${MACHINE}/cli-older`]: 'Fixture: older',
+      [`${MACHINE}/cli-resumed`]: 'Fixture: resumed',
+      [`${MACHINE}/cli-shared`]: 'Fixture: newer',
+    });
+  });
+
+  test('refuses a whole Desktop row whose stored prior ids are not a list of ids, and counts it', async () => {
+    const dbPath = await createStore('desktop-titles-corrupt');
+    await importBatch(dbPath, [
+      session('kept', { priorCliSessionIds: ['cli-kept-earlier'] }),
+      session('malformed', { priorCliSessionIds: ['cli-malformed-earlier'] }),
+      session('scalar', { priorCliSessionIds: ['cli-scalar-earlier'] }),
+      session('object', { priorCliSessionIds: ['cli-object-earlier'] }),
+    ]);
+    const writable = new Database(dbPath);
+    try {
+      const corrupt = writable.query(
+        'UPDATE claude_desktop_sessions SET prior_cli_session_ids_json = ? WHERE desktop_session_id = ?',
+      );
+      corrupt.run('not json', 'local_malformed');
+      corrupt.run(JSON.stringify('unrelated-cli'), 'local_scalar');
+      corrupt.run(JSON.stringify({ x: 'unrelated-cli' }), 'local_object');
+    } finally {
+      writable.close(true);
+    }
+
+    const db = new Database(dbPath, { readonly: true });
+    try {
+      const read = readClaudeDesktopTitlesWithDatabase(db);
+      // The Work read refuses the same rows; the title read never trusts any part of them.
+      expect({ skipped: read.skipped, titles: Object.fromEntries(read.titles) }).toEqual({
+        skipped: 3,
+        titles: {
+          [`${MACHINE}/cli-kept`]: 'Fixture: kept',
+          [`${MACHINE}/cli-kept-earlier`]: 'Fixture: kept',
+        },
+      });
+    } finally {
+      db.close(true);
+    }
+    const work = await Effect.runPromise(queryClaudeDesktopSessions({ dbPath }));
+    expect(work.skipped).toBe(3);
+    const capture = await Effect.runPromise(queryStoredReportCapture({ dbPath }));
+    expect({ skipped: capture.claudeDesktopTitlesSkipped, titles: capture.claudeDesktopTitles.size }).toEqual({
+      skipped: 3,
+      titles: 2,
+    });
+  });
+
+  test('advances the generation once per change of a resolved title, never for any other Desktop change', async () => {
+    const dbPath = await createStore('desktop-titles-generation');
+    const base = await generationOf(dbPath);
+    const steps: { observations: ClaudeDesktopSessionObservation[]; titleIdentityChanged: boolean; why: string }[] = [
+      { observations: [session('one')], titleIdentityChanged: true, why: 'a new session with a title' },
+      { observations: [session('one')], titleIdentityChanged: false, why: 'an unchanged re-import' },
+      {
+        observations: [
+          session('one', {
+            fileModifiedAt: '2026-10-20T10:00:00.000Z',
+            turnSummary: { detail: 'Done.', needsAction: null, status: 'completed', summarizesUuid: 'uuid-2' },
+          }),
+        ],
+        titleIdentityChanged: false,
+        why: 'a status-only change',
+      },
+      {
+        observations: [session('one', { fileModifiedAt: '2026-10-20T10:05:00.000Z', title: 'Fixture: renamed' })],
+        titleIdentityChanged: true,
+        why: 'a title change',
+      },
+      { observations: [session('blank', { title: '' })], titleIdentityChanged: false, why: 'a new untitled session' },
+    ];
+    let expected = base;
+    for (const step of steps) {
+      const result = await importBatch(dbPath, step.observations);
+      expected += step.titleIdentityChanged ? 1 : 0;
+      expect({ why: step.why, changed: result.titleIdentityChanged, generation: await generationOf(dbPath) }).toEqual({
+        why: step.why,
+        changed: step.titleIdentityChanged,
+        generation: expected,
+      });
+    }
+  });
+
+  test('advances the generation when a turn-only update changes which Desktop session wins a shared CLI id', async () => {
+    const dbPath = await createStore('desktop-titles-winner');
+    const first = session('first', { lastActivityAt: '2026-10-20T09:00:00.000Z', priorCliSessionIds: ['cli-shared'] });
+    const second = session('second', {
+      lastActivityAt: '2026-10-20T08:00:00.000Z',
+      priorCliSessionIds: ['cli-shared'],
+    });
+    await importBatch(dbPath, [first, second]);
+    expect(titlesOf(dbPath)[`${MACHINE}/cli-shared`]).toBe('Fixture: first');
+    const before = await generationOf(dbPath);
+
+    const secondTurn = {
+      ...second,
+      fileModifiedAt: '2026-10-20T10:00:00.000Z',
+      lastActivityAt: '2026-10-20T10:00:00.000Z',
+    };
+    const result = await importBatch(dbPath, [secondTurn]);
+
+    expect(titlesOf(dbPath)[`${MACHINE}/cli-shared`]).toBe('Fixture: second');
+    expect(result.titleIdentityChanged).toBe(true);
+    expect(await generationOf(dbPath)).toBe(before + 1);
   });
 });

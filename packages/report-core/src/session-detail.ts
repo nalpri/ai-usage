@@ -338,7 +338,13 @@ export type SessionDetailUnavailableReason =
 
 export type SessionDetailResponse =
   | { consistency: SessionDetailConsistency; detail: SessionDetail; revision: string; status: 'available' }
-  | { message: string; reason: SessionDetailUnavailableReason; status: 'unavailable' };
+  | {
+      /** `not-found` only: when local history last confirmed the stored usage of this session (plan 155). */
+      lastReadFromLocalHistoryAt?: string;
+      message: string;
+      reason: SessionDetailUnavailableReason;
+      status: 'unavailable';
+    };
 
 const assertExactKeys = (record: Record<string, unknown>, keys: readonly string[], label: string): void => {
   const allowed = new Set(keys);
@@ -1073,6 +1079,20 @@ export const parseSessionDetail = (value: unknown): SessionDetail => {
   return detail;
 };
 
+/** The last-read date is a fact about a stored row whose local history was not found, and nothing else. */
+const parseLastReadFromLocalHistoryAt = (
+  value: unknown,
+  reason: SessionDetailUnavailableReason,
+): { lastReadFromLocalHistoryAt?: string } => {
+  if (value === undefined) {
+    return {};
+  }
+  if (reason !== 'not-found') {
+    throw new SessionDetailValidationError('Session detail response.lastReadFromLocalHistoryAt requires not-found');
+  }
+  return { lastReadFromLocalHistoryAt: requireTimestamp(value, 'Session detail response.lastReadFromLocalHistoryAt') };
+};
+
 export const parseSessionDetailResponse = (value: unknown): SessionDetailResponse => {
   if (!isRecord(value)) {
     throw new SessionDetailValidationError('Session detail response must be an object');
@@ -1091,7 +1111,7 @@ export const parseSessionDetailResponse = (value: unknown): SessionDetailRespons
     };
   }
   if (value.status === 'unavailable') {
-    assertExactKeys(value, ['message', 'reason', 'status'], 'Session detail response');
+    assertExactKeys(value, ['lastReadFromLocalHistoryAt', 'message', 'reason', 'status'], 'Session detail response');
     if (
       value.reason !== 'history-unavailable' &&
       value.reason !== 'not-found' &&
@@ -1104,6 +1124,7 @@ export const parseSessionDetailResponse = (value: unknown): SessionDetailRespons
       throw new SessionDetailValidationError('Session detail response.reason is invalid');
     }
     return {
+      ...parseLastReadFromLocalHistoryAt(value.lastReadFromLocalHistoryAt, value.reason),
       message: requireString(value.message, 'Session detail response.message', 1024),
       reason: value.reason,
       status: 'unavailable',

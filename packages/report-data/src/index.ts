@@ -19,6 +19,7 @@ import type {
 import { createUsageSnapshot, type UsageMachine } from '@ai-usage/report-core/snapshot';
 import { systemReportTimeZone } from '@ai-usage/report-core/time-zone';
 import type { Row, SourcedRow } from '@ai-usage/report-core/types';
+import { withClaudeDesktopTitles } from '@ai-usage/report-core/usage-row';
 import {
   queryLatestProviderQuotaObservations,
   queryReportRows,
@@ -271,9 +272,18 @@ export const createStoredReportCapture = (request: StoredReportPayloadRequest) =
           dbPath: request.dbPath,
           ...(selectedHarnesses === undefined ? {} : { harnessKeys: selectedHarnesses }),
         }),
-        (result) => ({ machines: result.machineFleet.machines.length, rows: result.reportRows.rows.length }),
+        (result) => ({
+          desktopTitlesSkipped: result.claudeDesktopTitlesSkipped,
+          machines: result.machineFleet.machines.length,
+          rows: result.reportRows.rows.length,
+        }),
       );
-      const stored = storedCapture.reportRows;
+      // Id-titled Claude Sessions take their Desktop title here, in the capture only: the stored rows
+      // and the merge bundles built from them keep the collector's name (ADR 0050, amended 2026-12-06).
+      const stored = {
+        ...storedCapture.reportRows,
+        rows: withClaudeDesktopTitles(storedCapture.reportRows.rows, storedCapture.claudeDesktopTitles),
+      };
       const projection = yield* withPerfSpan(
         'aiUsage.report.projectStoredGroups',
         Effect.sync(() =>

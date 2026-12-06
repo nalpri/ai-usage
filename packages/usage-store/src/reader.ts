@@ -95,6 +95,7 @@ export {
 } from './provider-quota-store';
 export type {
   QueryLocalMergeBundleInput,
+  QueryLocalRowLastSeenInput,
   QueryReportRowsInput,
   QueryRowsResult,
   QueryStoredReportCaptureInput,
@@ -104,6 +105,7 @@ export type {
 } from './report-rows';
 export {
   queryLocalMergeBundle,
+  queryLocalRowLastSeen,
   queryReportRows,
   queryStoredReportCapture,
   queryUsageStoreGeneration,

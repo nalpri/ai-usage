@@ -15,6 +15,7 @@ import type { UsageMachineFleetItem } from '@ai-usage/usage-store/reader';
 import type { UsageReadModel } from '../usage-read-model.server';
 
 const CURRENT_MACHINE = { id: 'e2e-current-machine', label: 'E2E current machine' } as const;
+const E2E_LOCAL_ROW_LAST_SEEN_AT = '2026-07-01T09:00:00.000Z';
 // Mirrors the merge service's preview warning truncation so the fixture stays inside the contract.
 const MAX_E2E_PREVIEW_WARNING_ITEMS = 20;
 const MAX_E2E_PREVIEW_WARNING_CHARACTERS = 512;
@@ -149,6 +150,7 @@ const readModel: UsageReadModel = {
   readSkillObservations: unsupportedRead,
   readLocalMergeBundle: () => Promise.resolve(localBundle()),
   readLocalMachine: () => Promise.resolve({ ...CURRENT_MACHINE }),
+  readLocalRowLastSeen: () => Promise.resolve(E2E_LOCAL_ROW_LAST_SEEN_AT),
   readSyncFleet: () =>
     Promise.resolve({
       currentMachine: { ...CURRENT_MACHINE },

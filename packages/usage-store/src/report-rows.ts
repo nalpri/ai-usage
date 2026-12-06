@@ -1,3 +1,4 @@
+import { isCanonicalInstant } from '@ai-usage/report-core/canonical-instant';
 import {
   createUsageMergeBundle,
   deserializeMergeRow,
@@ -8,6 +9,7 @@ import { MAX_PORTABLE_USAGE_ROWS } from '@ai-usage/report-core/portable-usage';
 import type { UsageMachine } from '@ai-usage/report-core/snapshot';
 import type { CollectedUsageRow } from '@ai-usage/report-core/types';
 import { Effect } from 'effect';
+import { readClaudeDesktopTitlesWithDatabase } from './claude-desktop-session-store';
 import { withUsageStoreReader } from './connections';
 import { type UsageStoreError, usageStoreError, usageStoreReadError } from './errors';
 import {
@@ -64,6 +66,13 @@ export interface QueryStoredReportCaptureInput extends QueryReportRowsInput {
 }
 
 export interface QueryStoredReportCaptureResult {
+  /**
+   * Desktop titles by `claudeDesktopTitleKey`, read in the capture's transaction: the one Desktop
+   * field the served revision carries (ADR 0050, amended 2026-12-06). Never written to `usage_rows`.
+   */
+  claudeDesktopTitles: ReadonlyMap<string, string>;
+  /** Stored Desktop rows the contract decode refused, so they name no Session (the Work read counts them too). */
+  claudeDesktopTitlesSkipped: number;
   generations: UsageStoreGenerations;
   machineFleet: QueryUsageMachineFleetResult;
   reportRows: QueryRowsResult;
@@ -187,6 +196,50 @@ export const queryReportRows = (input: QueryReportRowsInput): Effect.Effect<Quer
     Effect.try({
       try: () => readReportRows(db, input),
       catch: (cause) => usageStoreReadError('queryReportRows', input.dbPath, cause),
+    }),
+  );
+
+export interface QueryLocalRowLastSeenInput {
+  readonly dbPath: string;
+  readonly harnessKey: string;
+  readonly machineId: string;
+  readonly sourceSessionId: string;
+}
+
+/**
+ * When local history last confirmed this machine's active row(s) of one session (`last_seen_at`, ADR 0046
+ * heartbeat precision), or `null` when the store holds no such row. Several rows of one session answer with
+ * the latest confirmation. A stored value that is not a canonical instant is a typed `corrupt` failure.
+ */
+export const queryLocalRowLastSeen = (
+  input: QueryLocalRowLastSeenInput,
+): Effect.Effect<string | null, UsageStoreError> =>
+  withUsageStoreReader(input.dbPath, (db) =>
+    Effect.try({
+      try: () => {
+        const records = db
+          .query(`
+            SELECT last_seen_at FROM usage_rows
+            WHERE origin_machine_id = ? AND harness_key = ? AND source_session_id = ?
+              AND source_authority = 'local-observed' AND status = 'active'
+          `)
+          .all(input.machineId, input.harnessKey, input.sourceSessionId) as { last_seen_at: unknown }[];
+        const confirmations: string[] = [];
+        for (const { last_seen_at: value } of records) {
+          if (!isCanonicalInstant(value)) {
+            throw usageStoreError(
+              'queryLocalRowLastSeen',
+              input.dbPath,
+              new Error('usage_rows.last_seen_at is not a canonical instant'),
+              'corrupt',
+            );
+          }
+          confirmations.push(value);
+        }
+        // Canonical instants order as strings.
+        return confirmations.sort().at(-1) ?? null;
+      },
+      catch: (cause) => usageStoreReadError('queryLocalRowLastSeen', input.dbPath, cause),
     }),
   );
 
@@ -342,11 +395,21 @@ export const queryStoredReportCapture = (
           dbPath: input.dbPath,
           ...(input.maximumMachines === undefined ? {} : { maximumMachines: input.maximumMachines }),
         });
+        const desktopTitles = yield* Effect.try({
+          try: () => readClaudeDesktopTitlesWithDatabase(db),
+          catch: (cause) => usageStoreReadError('queryStoredReportCapture', input.dbPath, cause),
+        });
         yield* Effect.try({
           try: () => db.exec('COMMIT'),
           catch: (cause) => usageStoreReadError('queryStoredReportCapture', input.dbPath, cause),
         });
-        return { generations, machineFleet, reportRows };
+        return {
+          claudeDesktopTitles: desktopTitles.titles,
+          claudeDesktopTitlesSkipped: desktopTitles.skipped,
+          generations,
+          machineFleet,
+          reportRows,
+        };
       }).pipe(
         Effect.catch((error) =>
           Effect.sync(() => {

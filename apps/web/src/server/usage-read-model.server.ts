@@ -18,6 +18,7 @@ import {
   queryCurrentServedReportRevisionBootstrap,
   queryLatestProviderQuotaObservations,
   queryLocalMergeBundle,
+  queryLocalRowLastSeen,
   queryUsageLocalMachine,
   queryUsageSyncFleet,
   type ServedReportRevisionManifest,
@@ -55,6 +56,12 @@ export interface SkillObservationReadOptions extends UsageReadModelCallOptions {
   readonly minimumProducerCollectedAt?: string;
 }
 
+export interface UsageLocalRowIdentity {
+  readonly harnessKey: string;
+  readonly machineId: string;
+  readonly sourceSessionId: string;
+}
+
 export interface UsageReadModel {
   readonly queryRevision: (
     input: UsageReadModelQuery,
@@ -75,6 +82,11 @@ export interface UsageReadModel {
     options?: UsageReadModelCallOptions,
   ) => Promise<{ readonly id: string; readonly label: string }>;
   readonly readLocalMergeBundle: (options?: UsageReadModelCallOptions) => Promise<UsageMergeBundle>;
+  /** When local history last confirmed this machine's active stored row of one session; `null` without one. */
+  readonly readLocalRowLastSeen: (
+    input: UsageLocalRowIdentity,
+    options?: UsageReadModelCallOptions,
+  ) => Promise<string | null>;
   /**
    * The skill-observation fact family (ADR 0022), folded into its presented dataset.
    *
@@ -206,6 +218,8 @@ export const createSqliteUsageReadModel = (options: SqliteUsageReadModelOptions)
       callOptions,
     ),
   readLocalMachine: (callOptions) => runReadEffect(queryUsageLocalMachine({ dbPath: options.dbPath }), callOptions),
+  readLocalRowLastSeen: (input, callOptions) =>
+    runReadEffect(queryLocalRowLastSeen({ dbPath: options.dbPath, ...input }), callOptions),
   readSkillObservations: (callOptions = {}) =>
     runReadEffect(
       querySkillObservationDataset({

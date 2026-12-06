@@ -76,6 +76,18 @@ describe('usage row provenance', () => {
     expect(provenanceForMetric(row({ titleSource: 'ai' }), 'title')).toEqual([]);
   });
 
+  test('names a Claude Desktop title as such, not as derived', () => {
+    expect(provenanceForMetric(row({ titleSource: 'desktop' }), 'title')).toEqual([
+      {
+        appliesTo: ['title'],
+        description: 'This title comes from the Claude Desktop session list, not from the transcript.',
+        kind: 'title-desktop',
+        label: 'Claude Desktop title',
+        severity: 'info',
+      },
+    ]);
+  });
+
   test('usageUnavailable applies to unavailable usage metrics but not turns', () => {
     const provenance = provenanceForUsageRow(row({ usageUnavailable: true }));
     const usageUnavailable = provenance.find((item) => item.kind === 'usage-unavailable');

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { ProviderQuotaBatchSource } from '@ai-usage/local-collectors';
@@ -732,7 +732,7 @@ describe('scheduled source adapters', () => {
     }
   });
 
-  test('imports the Claude Desktop registry into its own tables without waking a publication', async () => {
+  test('imports the Claude Desktop registry into its own tables, waking a publication only for a title change', async () => {
     const home = mkdtempSync(path.join(tmpdir(), 'plan117-engine-source-desktop-'));
     try {
       const absent = await createRegistry(home, { codexLiveAvailable: () => false });
@@ -755,10 +755,10 @@ describe('scheduled source adapters', () => {
         queryClaudeDesktopSessions({ dbPath: usageStorePath(home), machineId: machine.id }),
       );
 
-      // The family is outside the served revision: a full import is not a report change, but new
-      // rows wake the two fact producers that read them.
+      // The family is outside the served revision except for the title (ADR 0050, amended
+      // 2026-12-06): new titled sessions are a report change, and new rows wake the fact producers.
       expect(first).toEqual({
-        changed: false,
+        changed: true,
         inputCount: 2,
         outputCount: 2,
         wake: ['checkouts.status', 'github.pull-requests', 'jira.issues'],
@@ -780,6 +780,28 @@ describe('scheduled source adapters', () => {
       // An unchanged registry wakes nothing.
       const second = await Effect.runPromise(source?.run(progressContext([])) ?? Effect.die('missing source'));
       expect(second).toEqual({ changed: false, inputCount: 2, outputCount: 2, warnings: [] });
+
+      // A turn rewrites the file without touching the title: no report change.
+      const rootFile = path.join(
+        home,
+        '.config',
+        'Claude',
+        'claude-code-sessions',
+        'account-a',
+        'org-a',
+        'local_desktop-root.json',
+      );
+      const root = JSON.parse(readFileSync(rootFile, 'utf8')) as Record<string, unknown>;
+      writeFileSync(rootFile, JSON.stringify({ ...root, lastActivityAt: Date.UTC(2026, 9, 20, 11, 30) }));
+      utimesSync(rootFile, new Date('2026-10-20T11:30:00.000Z'), new Date('2026-10-20T11:30:00.000Z'));
+      const turn = await Effect.runPromise(source?.run(progressContext([])) ?? Effect.die('missing source'));
+      expect(turn).toMatchObject({ changed: false, outputCount: 2 });
+
+      // A renamed session is: the report names id-titled Claude Sessions with it.
+      writeFileSync(rootFile, JSON.stringify({ ...root, title: 'Fixture: renamed root' }));
+      utimesSync(rootFile, new Date('2026-10-20T11:40:00.000Z'), new Date('2026-10-20T11:40:00.000Z'));
+      const renamed = await Effect.runPromise(source?.run(progressContext([])) ?? Effect.die('missing source'));
+      expect(renamed).toMatchObject({ changed: true, outputCount: 2 });
     } finally {
       rmSync(home, { force: true, recursive: true });
     }
