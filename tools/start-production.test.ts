@@ -456,6 +456,7 @@ describe('production environment', () => {
     const environment = createProductionEnvironment(rootDirectory, {
       AI_USAGE_HOME: homeDirectory,
       ...hostileAdapterNames,
+      AI_USAGE_SVELTEKIT_PRIVATE_E2E_OVERRIDES: '1',
       PATH: '/fixture/bin',
       TMPDIR: '/var/tmp/ai-usage-fixture',
     });
@@ -465,6 +466,7 @@ describe('production environment', () => {
       AI_USAGE_ENGINE_STATE_DIR: path.join(homeDirectory, '.config/ai-usage/engine'),
       AI_USAGE_HOME: homeDirectory,
       AI_USAGE_ROOT_DIR: rootDirectory,
+      AI_USAGE_SVELTEKIT_PRIVATE_E2E_OVERRIDES: '0',
       HOME: homeDirectory,
       NODE_ENV: 'production',
       PATH: '/fixture/bin',

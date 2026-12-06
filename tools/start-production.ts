@@ -134,6 +134,8 @@ export const createProductionEnvironment = (
     AI_USAGE_ENGINE_INSTANCE_ID: randomUUID(),
     AI_USAGE_LOG_DIR: runtimePaths.logDirectory,
     AI_USAGE_ROOT_DIR: runtimePaths.configCwd,
+    // A production start never honours the dev e2e request overrides, whoever launches it.
+    AI_USAGE_SVELTEKIT_PRIVATE_E2E_OVERRIDES: '0',
     AI_USAGE_TEMP_ROOT: runtimePaths.temporaryRoot,
     HOME: runtimePaths.homeDirectory,
     NODE_ENV: 'production',

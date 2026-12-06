@@ -1,6 +1,6 @@
 import type { WebContractClient } from '@ai-usage/web-contract';
 import { createRouterClient, ORPCError } from '@orpc/server';
-import { getServerRuntimeMode } from '../../../server/runtime-mode.server';
+import { getServerRuntimeMode, privateE2eOverridesEnabled } from '../../../server/runtime-mode.server';
 import type { RuntimeMode } from '../../foundation/runtime-mode';
 import { type E2ESkillsFixtureVariant, e2eSkillsFixtureVariantForHeaders } from './e2e-fixture-profile';
 import { observeRpcProcedure } from './procedure-observation.server';
@@ -20,7 +20,7 @@ export interface InProcessWebRpcClientOptions {
  */
 export const ssrSkillsFixtureVariant = (
   documentRequest: Request,
-  privateE2eOverrides: boolean = process.env.AI_USAGE_SVELTEKIT_PRIVATE_E2E_OVERRIDES === '1',
+  privateE2eOverrides: boolean = privateE2eOverridesEnabled(),
 ): E2ESkillsFixtureVariant =>
   privateE2eOverrides ? e2eSkillsFixtureVariantForHeaders(documentRequest.headers) : 'extended';
 
