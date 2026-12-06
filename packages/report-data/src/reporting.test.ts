@@ -68,6 +68,47 @@ const makeSourcedRow = (input: {
   },
 });
 
+/** A Claude Desktop session observation as the collector normalizes it, for the title overlay tests. */
+const desktopSession = (
+  cliSessionId: string,
+  title: string,
+  { machineId = testMachine.id, priorCliSessionIds = [] as string[] } = {},
+) => ({
+  accountDirectory: 'account',
+  archived: false,
+  branch: null,
+  cliSessionId,
+  completedTurns: null,
+  createdAt: '2026-01-01T08:00:00.000Z',
+  cwd: '/work/local',
+  declaredPullRequests: [],
+  desktopSessionId: `local_${cliSessionId}`,
+  effort: null,
+  fileModifiedAt: '2026-01-01T08:01:00.000Z',
+  filePath: `.config/Claude/claude-code-sessions/account/org/local_${cliSessionId}.json`,
+  format: 'claude-desktop-session-v1',
+  lastActivityAt: '2026-01-01T08:01:00.000Z',
+  lastTurnReport: null,
+  machineId,
+  model: null,
+  observedAt: '2026-01-01T08:02:00.000Z',
+  openSuggestions: [],
+  organizationDirectory: 'org',
+  originCwd: null,
+  priorCliSessionIds,
+  resolvedSuggestions: {},
+  sideSessionNotes: [],
+  sourceBranch: null,
+  spawnedFrom: null,
+  title,
+  titleSource: 'auto',
+  turnSummary: null,
+  unsupportedReason: null,
+  worktreePath: null,
+  wrapUpDescription: null,
+  writtenBranches: [],
+});
+
 const QUOTA_FIRST_SIGHTING = '2026-07-30T08:00:00.000Z';
 const QUOTA_CONFIRMATION = '2026-07-30T08:20:00.000Z';
 
@@ -192,41 +233,6 @@ describe('stored reporting', () => {
         }),
       );
       await Effect.runPromise(updateUsageMachineLabel({ dbPath, machine: testMachine }));
-      const desktopSession = (cliSessionId: string, title: string) => ({
-        accountDirectory: 'account',
-        archived: false,
-        branch: null,
-        cliSessionId,
-        completedTurns: null,
-        createdAt: '2026-01-01T08:00:00.000Z',
-        cwd: '/work/local',
-        declaredPullRequests: [],
-        desktopSessionId: `local_${cliSessionId}`,
-        effort: null,
-        fileModifiedAt: '2026-01-01T08:01:00.000Z',
-        filePath: `.config/Claude/claude-code-sessions/account/org/local_${cliSessionId}.json`,
-        format: 'claude-desktop-session-v1',
-        lastActivityAt: '2026-01-01T08:01:00.000Z',
-        lastTurnReport: null,
-        machineId: testMachine.id,
-        model: null,
-        observedAt: '2026-01-01T08:02:00.000Z',
-        openSuggestions: [],
-        organizationDirectory: 'org',
-        originCwd: null,
-        priorCliSessionIds: [],
-        resolvedSuggestions: {},
-        sideSessionNotes: [],
-        sourceBranch: null,
-        spawnedFrom: null,
-        title,
-        titleSource: 'auto',
-        turnSummary: null,
-        unsupportedReason: null,
-        worktreePath: null,
-        wrapUpDescription: null,
-        writtenBranches: [],
-      });
       await Effect.runPromise(
         importClaudeDesktopSessions({
           completeness: { filesParsed: 2, filesSeen: 2, rejected: 0, truncated: false, unsupported: 0 },
@@ -276,6 +282,69 @@ describe('stored reporting', () => {
       expect(JSON.stringify(bundle)).not.toContain('Fixture: desktop title');
       const stored = await Effect.runPromise(queryReportRows({ dbPath }));
       expect(JSON.stringify(stored)).not.toContain('Fixture: desktop title');
+    } finally {
+      rmSync(home, { force: true, recursive: true });
+    }
+  });
+
+  test('never gives a Session the Desktop title of another machine whose ids join to the same text', async () => {
+    const home = mkdtempSync(path.join(tmpdir(), 'plan155-reporting-desktop-title-key-'));
+    try {
+      const dbPath = usageStorePath(home);
+      const local: UsageMachine = { id: 'a', label: 'Local Machine' };
+      // Machine `a` records a Desktop session whose prior CLI id is `b/c`; peer machine `a/b` has an
+      // id-titled Claude Session `c`. Joined with a bare `/`, both read `a/b/c`.
+      await Effect.runPromise(updateUsageMachineLabel({ dbPath, machine: local }));
+      await Effect.runPromise(
+        importPeerMergeBundle({
+          bundle: createUsageMergeBundle({
+            machine: { id: 'a/b', label: 'Peer Machine' },
+            rows: [
+              {
+                ...makeSourcedRow({ project: 'peer-project', sessionId: 'c', sourcePath: '/work/peer' }),
+                name: 'claude c',
+                titleSource: 'id' as const,
+              },
+            ],
+          }),
+          dbPath,
+          importedAt: new Date('2026-01-01T11:00:00.000Z'),
+          localMachineId: local.id,
+        }),
+      );
+      await Effect.runPromise(
+        importClaudeDesktopSessions({
+          completeness: { filesParsed: 1, filesSeen: 1, rejected: 0, truncated: false, unsupported: 0 },
+          dbPath,
+          machineId: local.id,
+          observations: [
+            desktopSession('cli-local', 'Fixture: local desktop title', {
+              machineId: local.id,
+              priorCliSessionIds: ['b/c'],
+            }),
+          ],
+        }),
+      );
+
+      const capture = await Effect.runPromise(
+        createStoredReportCapture({
+          config: {},
+          dbPath,
+          generatedAt: new Date('2026-01-01T12:00:00.000Z'),
+          harness: null,
+          includeCursor: false,
+          machine: local,
+          options: defaultOptions,
+        }),
+      );
+      expect(
+        capture.payload.rows.map((row) => ({
+          machineId: row.source?.machineId,
+          name: row.name,
+          sessionId: row.source?.sourceSessionId,
+          titleSource: row.titleSource,
+        })),
+      ).toEqual([{ machineId: 'a/b', name: 'claude c', sessionId: 'c', titleSource: 'id' }]);
     } finally {
       rmSync(home, { force: true, recursive: true });
     }

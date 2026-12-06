@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { FocusedReportSupport } from '@ai-usage/report-core/focused-report-query';
 import type { SerializedRow } from '@ai-usage/report-core/report-data';
-import { actualCost, normalizeUsageRow } from '@ai-usage/report-core/usage-row';
+import { actualCost, claudeDesktopTitleKey, normalizeUsageRow } from '@ai-usage/report-core/usage-row';
 import {
   type ClaudeDesktopSessionObservation,
   parseClaudeDesktopSessionObservation,
@@ -587,11 +587,11 @@ describe('claude desktop titles for the served revision (ADR 0050, amended 2026-
       session('newer', { lastActivityAt: '2026-10-20T09:30:00.000Z', priorCliSessionIds: ['cli-shared'] }),
     ]);
     expect(titlesOf(dbPath)).toEqual({
-      [`${MACHINE}/cli-earlier`]: 'Fixture: resumed',
-      [`${MACHINE}/cli-newer`]: 'Fixture: newer',
-      [`${MACHINE}/cli-older`]: 'Fixture: older',
-      [`${MACHINE}/cli-resumed`]: 'Fixture: resumed',
-      [`${MACHINE}/cli-shared`]: 'Fixture: newer',
+      [claudeDesktopTitleKey(MACHINE, 'cli-earlier')]: 'Fixture: resumed',
+      [claudeDesktopTitleKey(MACHINE, 'cli-newer')]: 'Fixture: newer',
+      [claudeDesktopTitleKey(MACHINE, 'cli-older')]: 'Fixture: older',
+      [claudeDesktopTitleKey(MACHINE, 'cli-resumed')]: 'Fixture: resumed',
+      [claudeDesktopTitleKey(MACHINE, 'cli-shared')]: 'Fixture: newer',
     });
   });
 
@@ -622,8 +622,8 @@ describe('claude desktop titles for the served revision (ADR 0050, amended 2026-
       expect({ skipped: read.skipped, titles: Object.fromEntries(read.titles) }).toEqual({
         skipped: 3,
         titles: {
-          [`${MACHINE}/cli-kept`]: 'Fixture: kept',
-          [`${MACHINE}/cli-kept-earlier`]: 'Fixture: kept',
+          [claudeDesktopTitleKey(MACHINE, 'cli-kept')]: 'Fixture: kept',
+          [claudeDesktopTitleKey(MACHINE, 'cli-kept-earlier')]: 'Fixture: kept',
         },
       });
     } finally {
@@ -681,7 +681,7 @@ describe('claude desktop titles for the served revision (ADR 0050, amended 2026-
       priorCliSessionIds: ['cli-shared'],
     });
     await importBatch(dbPath, [first, second]);
-    expect(titlesOf(dbPath)[`${MACHINE}/cli-shared`]).toBe('Fixture: first');
+    expect(titlesOf(dbPath)[claudeDesktopTitleKey(MACHINE, 'cli-shared')]).toBe('Fixture: first');
     const before = await generationOf(dbPath);
 
     const secondTurn = {
@@ -691,7 +691,7 @@ describe('claude desktop titles for the served revision (ADR 0050, amended 2026-
     };
     const result = await importBatch(dbPath, [secondTurn]);
 
-    expect(titlesOf(dbPath)[`${MACHINE}/cli-shared`]).toBe('Fixture: second');
+    expect(titlesOf(dbPath)[claudeDesktopTitleKey(MACHINE, 'cli-shared')]).toBe('Fixture: second');
     expect(result.titleIdentityChanged).toBe(true);
     expect(await generationOf(dbPath)).toBe(before + 1);
   });

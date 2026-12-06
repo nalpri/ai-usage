@@ -308,9 +308,13 @@ export const usageRowApiPriceMeasurement = (row: ModelSegmentRow): ApiPriceMeasu
 
 export const usageRowSessionLabel = (row: Row): string => row.name;
 
-/** The key of a Claude CLI session in a Desktop title map: `<machineId>/<cliSessionId>`. */
+/**
+ * The key of a Claude CLI session in a Desktop title map. The pair is encoded as a JSON array, so no
+ * machine id or session id can join with another pair into the same key (`a` with `b/c` and `a/b`
+ * with `c` stay apart).
+ */
 export const claudeDesktopTitleKey = (machineId: string, cliSessionId: string): string =>
-  `${machineId}/${cliSessionId}`;
+  JSON.stringify([machineId, cliSessionId]);
 
 /**
  * Names id-titled Claude Sessions with the title Claude Desktop gave them (ADR 0050, amended
