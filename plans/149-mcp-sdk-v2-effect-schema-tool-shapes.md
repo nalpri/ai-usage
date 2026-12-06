@@ -809,8 +809,10 @@ delegation.start: arguments contain more than the maximum of 64 elements`.
   invalid payload reaches the schema. Design decision 7 therefore keeps passing
   the SDK option; `tool-input.ts` does not need its own counter, and the
   "adapter owns the bound" tests of Step 2 do not apply.
-- **Q5.** Invalid input comes back as a `CallToolResult` with `isError: true`,
-  not as a JSON-RPC error: the `tools/call` handler catches and calls
+- **Q5.** Input that fails the element count or the tool's input schema
+  (both run after the protocol-level parse of Q3) comes back as a
+  `CallToolResult` with `isError: true`, not as a JSON-RPC error: the
+  `tools/call` handler catches and calls
   `createToolError` (`mcp-oHn3ureC.mjs:1614-1633`). Text:
   `Input validation error: Invalid arguments for tool <name>: <path>: <message>[, …]`
   (v1 prefixed `MCP error -32602: `; v2 does not). Issue messages are
@@ -826,8 +828,10 @@ delegation.start: arguments contain more than the maximum of 64 elements`.
   pattern; the bad type), and none of the 17 results echoed it, for either
   client. The other rejected cases used values without the marker (a short
   key, an empty array, `1.5`, `51`, element-count arrays, an unknown tool).
-  An unknown tool is a JSON-RPC error `-32602`
-  (`Tool <name> not found`, `:1605`).
+  Two cases are JSON-RPC errors `-32602` instead: an unknown tool
+  (`Tool <name> not found`, `:1605`), and an `arguments` value that is not a
+  record, which the protocol-level parse refuses with
+  `Invalid tools/call request: …` before that catch runs (`:987-990`).
 - **Q6.** The abort signal is at `ctx.mcpReq.signal` (`BaseContext`,
   `mcp-BCJHyo7l.d.mts:2111-2190`); it was an `AbortSignal` in every run. The
   client name is still `server.server.getClientVersion()?.name` on every
