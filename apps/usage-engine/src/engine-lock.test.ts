@@ -621,22 +621,24 @@ describe('usage engine writer lock', () => {
         }
       };
 
-      const causeOf = (failure: unknown): Expected['cause'] => {
+      // 'none' only for an absent cause: any cause the model does not name is reported as itself, so the row fails.
+      const causeOf = (failure: unknown): Expected['cause'] | `unexpected: ${string}` => {
         const cause = failure instanceof Error ? failure.cause : undefined;
         if (cause === undefined) {
           return 'none';
         }
+        const codeOf = (error: unknown): unknown => (error as { code?: unknown } | null)?.code;
         if (cause instanceof AggregateError) {
-          const codes = cause.errors.map((error: unknown) => (error as { code?: unknown }).code);
-          return codes.length === 2 && codes[0] === 'EIO' && codes[1] === 'ENOTEMPTY'
-            ? 'io-error-and-not-empty'
-            : 'none';
-        }
-        const code = (cause as { code?: unknown }).code;
-        if (code === 'EIO') {
+          const codes = cause.errors.map(codeOf);
+          if (codes.length === 2 && codes[0] === 'EIO' && codes[1] === 'ENOTEMPTY') {
+            return 'io-error-and-not-empty';
+          }
+        } else if (codeOf(cause) === 'EIO') {
           return 'io-error';
+        } else if (codeOf(cause) === 'ENOTEMPTY') {
+          return 'not-empty';
         }
-        return code === 'ENOTEMPTY' ? 'not-empty' : 'none';
+        return `unexpected: ${String(cause)}`;
       };
 
       const acquireIn = (layout: Layout, row: Row | undefined, synced: string[]) =>
