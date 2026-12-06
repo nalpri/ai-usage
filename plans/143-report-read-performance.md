@@ -954,3 +954,30 @@ connection not opened by `withUsageStoreWriter`, STOP.
   145 must keep F-T2..F-T4 passing.
 - Reviewers: check that every changed SQL-count assertion is named in its
   commit body, and that no packet touched the served schema.
+
+## Execution notes
+
+### 2026-12-06 — packets E, F, D and B done; A rejected (measured); C waiting
+
+Executed on the branch `plan-143-report-read-performance` (one branch for the
+wave, not the per-packet branches named under "Packet status"). Measurements
+were taken on disposable synthetic stores, median of 5 after one warm-up,
+before and after interleaved, under machine load.
+
+- **Packet A: REJECTED (measured) at A0.** At 10,000 rows the basic call
+  (`includeAdvanced: false`, the SQL path) took 307–335 ms and the advanced
+  call (`includeAdvanced: true`, the JS path) 174–191 ms: advanced/basic ratio
+  0.54–0.57. At 50,000 rows: 2,016 ms basic, 880 ms advanced (ratio 0.44). The
+  threshold (advanced at least 1.5× basic and at least 50 ms more) fails: the
+  advanced call is the faster one, so nothing was built. A per-statement
+  profile of the SQL path at 10,000 rows puts its time in the existing
+  aggregates the JS path does not run (Overview item selection, timeline,
+  range reads, executive dimensions, day buckets, summary).
+- **Packet B: done, below its B3 target, kept as B3 allows.** `materialize`
+  went from 17.1–18.1 ms to 14.5–15.0 ms (about −15 %, against the 50 %
+  target); the page from 17.9–19.1 ms to 15.2–15.8 ms. SQLite still parses
+  each member's JSON for the extracted fields. Operator decision 1 was raised
+  for the record; the operator's answer is the default, so no column was added.
+- **Packet C: not started.** It waits for plan 137 packet A.
+- Packets E, F and D met their thresholds; their numbers are in the commit
+  bodies.
