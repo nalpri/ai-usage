@@ -1,3 +1,4 @@
+import { isCanonicalInstant } from '@ai-usage/report-core/canonical-instant';
 import {
   createUsageMergeBundle,
   deserializeMergeRow,
@@ -187,6 +188,50 @@ export const queryReportRows = (input: QueryReportRowsInput): Effect.Effect<Quer
     Effect.try({
       try: () => readReportRows(db, input),
       catch: (cause) => usageStoreReadError('queryReportRows', input.dbPath, cause),
+    }),
+  );
+
+export interface QueryLocalRowLastSeenInput {
+  readonly dbPath: string;
+  readonly harnessKey: string;
+  readonly machineId: string;
+  readonly sourceSessionId: string;
+}
+
+/**
+ * When local history last confirmed this machine's active row(s) of one session (`last_seen_at`, ADR 0046
+ * heartbeat precision), or `null` when the store holds no such row. Several rows of one session answer with
+ * the latest confirmation. A stored value that is not a canonical instant is a typed `corrupt` failure.
+ */
+export const queryLocalRowLastSeen = (
+  input: QueryLocalRowLastSeenInput,
+): Effect.Effect<string | null, UsageStoreError> =>
+  withUsageStoreReader(input.dbPath, (db) =>
+    Effect.try({
+      try: () => {
+        const records = db
+          .query(`
+            SELECT last_seen_at FROM usage_rows
+            WHERE origin_machine_id = ? AND harness_key = ? AND source_session_id = ?
+              AND source_authority = 'local-observed' AND status = 'active'
+          `)
+          .all(input.machineId, input.harnessKey, input.sourceSessionId) as { last_seen_at: unknown }[];
+        const confirmations: string[] = [];
+        for (const { last_seen_at: value } of records) {
+          if (!isCanonicalInstant(value)) {
+            throw usageStoreError(
+              'queryLocalRowLastSeen',
+              input.dbPath,
+              new Error('usage_rows.last_seen_at is not a canonical instant'),
+              'corrupt',
+            );
+          }
+          confirmations.push(value);
+        }
+        // Canonical instants order as strings.
+        return confirmations.sort().at(-1) ?? null;
+      },
+      catch: (cause) => usageStoreReadError('queryLocalRowLastSeen', input.dbPath, cause),
     }),
   );
 

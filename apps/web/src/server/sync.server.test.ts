@@ -21,6 +21,7 @@ const readModel = (overrides: Partial<UsageReadModel>): UsageReadModel => ({
   readSkillObservations: () => Promise.reject(new Error('Unexpected skill observation query')),
   readLocalMergeBundle: () => Promise.resolve(bundle),
   readLocalMachine: () => Promise.resolve(bundle.machine),
+  readLocalRowLastSeen: () => Promise.reject(new Error('Unexpected last-seen read')),
   readSyncFleet: () =>
     Promise.resolve({
       currentMachine: bundle.machine,

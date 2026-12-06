@@ -301,6 +301,29 @@ describe('P4 Svelte detail rendering', () => {
     );
   });
 
+  test('dates a not-found answer with when its usage was last read from local history, only when known', () => {
+    const notFound = {
+      message: 'The local Claude history for this session is no longer available.',
+      reason: 'not-found',
+      status: 'unavailable',
+    } as const;
+    const sentence = `Its usage was last read from local history on ${fmtDateTime('2026-08-01T11:00:00.000Z')}; the stored usage is kept.`;
+    const dated = render(SessionAnalysis, {
+      props: {
+        harnessKey: 'claude',
+        loading: false,
+        response: { ...notFound, lastReadFromLocalHistoryAt: '2026-08-01T11:00:00.000Z' },
+        target,
+      },
+    }).body;
+    const undated = render(SessionAnalysis, {
+      props: { harnessKey: 'claude', loading: false, response: notFound, target },
+    }).body;
+    expect(dated).toContain(`${notFound.message} ${sentence}`);
+    expect(undated).toContain(notFound.message);
+    expect(undated).not.toContain('last read from local history');
+  });
+
   test('keeps unavailable Retry semantics and sanitized VCS links exact', () => {
     const retryable = render(SessionAnalysis, {
       props: {
