@@ -34,6 +34,14 @@ const MATCHING_SESSIONS_PATTERN = /matching sessions$/;
 const ROUNDS_TAB_PATTERN = /^Rounds · \d+$/;
 const SOURCES_URL_PATTERN = /\/sources$/;
 const SESSION_PAGE_PATH = '/rpc/session/page';
+/**
+ * The seeded Claude transcript (`claude-fixture-025`) is id-titled; the default production profile's
+ * Claude Desktop registry names it through its blocked root
+ * (`packages/report-core/src/claude-desktop-sessions.test-fixture.ts`, which exports no title constant),
+ * so the served revision shows that title with its own provenance note (plan 155, decision D1 (b)).
+ */
+const CLAUDE_DESKTOP_TITLE = 'Fixture: investigate checkout 3';
+const CLAUDE_DESKTOP_TITLE_PROVENANCE_PATTERN = /^Claude Desktop title: /;
 const EXPECTED_ENABLED_SOURCE_COUNT = collectionSourceDefinitions.filter(
   (definition) => definition.defaultEnabled,
 ).length;
@@ -1009,21 +1017,23 @@ test('opens Claude chronology and recorded source control from the production re
   await expect
     .poll(
       async () =>
-        await sessionViewport.evaluate((element) => {
+        await sessionViewport.evaluate((element, title) => {
           element.scrollTop = element.scrollHeight;
 
-          const claudeRow = Array.from(element.querySelectorAll('tr[data-index]')).find((row) =>
-            row.textContent?.includes('claude claude-f'),
-          );
-          if (!(claudeRow instanceof HTMLElement)) {
-            return false;
-          }
-
-          claudeRow.click();
-          return true;
-        }),
+          return Array.from(element.querySelectorAll('tr[data-index]')).some((row) => row.textContent?.includes(title));
+        }, CLAUDE_DESKTOP_TITLE),
     )
     .toBe(true);
+
+  const claudeRow = sessionViewport.locator('tr[data-index]').filter({ hasText: CLAUDE_DESKTOP_TITLE });
+  await expect(claudeRow).toHaveCount(1);
+  await expect(claudeRow.getByRole('button', { name: CLAUDE_DESKTOP_TITLE_PROVENANCE_PATTERN })).toBeVisible();
+  await claudeRow.evaluate((row) => {
+    if (!(row instanceof HTMLElement)) {
+      throw new Error('The Claude Session row is not an HTML element.');
+    }
+    row.click();
+  });
 
   const claudeDrawer = page.getByRole('dialog', { name: 'Session details' });
   await claudeDrawer.getByRole('tab', { name: 'Summary' }).click();
