@@ -1568,3 +1568,255 @@ describe('parseClaudeTranscript', () => {
     });
   });
 });
+
+describe('replayed prefix of a forked or resumed session', () => {
+  const ORIGIN = 'origin-1';
+  const FORK = 'fork-1';
+  const originStart = '2026-07-01T15:00:00.000Z';
+  const ownStart = '2026-07-01T16:00:00.000Z';
+  const sonnet = 'claude-sonnet-4-6';
+  /** The origin session as its own transcript writes it: one prompt and two calls. */
+  const originRecords = (): Record<string, unknown>[] => [
+    event({
+      type: 'user',
+      timestamp: originStart,
+      uuid: 'origin-user-0',
+      parentUuid: null,
+      sessionId: ORIGIN,
+      message: { role: 'user', content: 'Review the fixture module please' },
+    }),
+    event({
+      type: 'assistant',
+      timestamp: '2026-07-01T15:00:10.000Z',
+      uuid: 'origin-assistant-0',
+      parentUuid: 'origin-user-0',
+      requestId: 'req-origin-0',
+      sessionId: ORIGIN,
+      message: { id: 'message-origin-0', model: sonnet, usage: { input_tokens: 100, output_tokens: 10 } },
+    }),
+    event({
+      type: 'assistant',
+      timestamp: '2026-07-01T15:00:20.000Z',
+      uuid: 'origin-assistant-1',
+      parentUuid: 'origin-assistant-0',
+      requestId: 'req-origin-1',
+      sessionId: ORIGIN,
+      message: { id: 'message-origin-1', model: sonnet, usage: { input_tokens: 200, output_tokens: 20 } },
+    }),
+  ];
+  /** The `sdk-ts` encoding: the copy carries the fork's ids and a `forkedFrom` naming the origin record. */
+  const forkedFromCopy = (records: readonly Record<string, unknown>[]) =>
+    records.map((record, index) =>
+      event({
+        ...record,
+        uuid: `fork-copy-${index}`,
+        parentUuid: index === 0 ? null : `fork-copy-${index - 1}`,
+        sessionId: FORK,
+        forkedFrom: { sessionId: ORIGIN, messageUuid: record.uuid },
+      }),
+    );
+  /** The `claude-desktop` encoding: the copy keeps the origin's session id and uuid. */
+  const keptOriginCopy = (records: readonly Record<string, unknown>[]) => records.map((record) => event({ ...record }));
+  const ownRecords = (parentUuid: string): Record<string, unknown>[] => [
+    event({
+      type: 'user',
+      timestamp: ownStart,
+      uuid: 'fork-user-0',
+      parentUuid,
+      sessionId: FORK,
+      message: { role: 'user', content: 'Now continue with the next step' },
+    }),
+    event({
+      type: 'assistant',
+      timestamp: '2026-07-01T16:00:10.000Z',
+      uuid: 'fork-assistant-0',
+      parentUuid: 'fork-user-0',
+      requestId: 'req-fork-0',
+      sessionId: FORK,
+      message: { id: 'message-fork-0', model: sonnet, usage: { input_tokens: 30, output_tokens: 3 } },
+    }),
+  ];
+  const forkedFromFork = (): Record<string, unknown>[] => [
+    ...forkedFromCopy(originRecords()),
+    event({ type: 'atis-latch', sessionId: FORK }),
+    ...ownRecords('fork-copy-2'),
+  ];
+  const keptOriginFork = (): Record<string, unknown>[] => {
+    const [prompt, ...replies] = keptOriginCopy(originRecords());
+    return [
+      prompt as Record<string, unknown>,
+      event({ type: 'file-history-delta', timestamp: '2026-07-01T15:00:05.000Z' }),
+      ...replies,
+      event({ type: 'custom-title', sessionId: FORK, customTitle: 'Fixture title' }),
+      ...ownRecords('origin-assistant-1'),
+    ];
+  };
+  const factsOf = (records: readonly unknown[], sourceSessionId = FORK) => {
+    const result = parseClaudeTranscript({ records, repository: null, sourceSessionId });
+    if (result.kind !== 'facts') {
+      throw new Error(`expected facts, got ${result.kind}`);
+    }
+    return result.facts;
+  };
+
+  test.each([
+    { name: 'forkedFrom', records: forkedFromFork },
+    { name: 'a kept origin session id', records: keptOriginFork },
+  ])('counts only the calls the session made itself, replayed with $name', ({ records }) => {
+    const facts = factsOf(records());
+    expect(facts.report).toMatchObject({ calls: 1, tokens: { cr: 0, cw: 0, in: 30, out: 3 }, turns: 1 });
+    expect(facts.report.start.toISOString()).toBe(ownStart);
+    expect(facts.projection.partial).toBe(false);
+    expect(facts.detailFacts.coverage.grouping.status).toBe('complete');
+    const origin = factsOf(originRecords(), ORIGIN);
+    expect(origin.report).toMatchObject({ calls: 2, tokens: { in: 300, out: 30 }, turns: 1 });
+  });
+
+  test('a spawn inside the replayed prefix is not declared by the fork', () => {
+    const spawning = originRecords();
+    spawning.push(
+      event({
+        type: 'assistant',
+        timestamp: '2026-07-01T15:00:30.000Z',
+        uuid: 'origin-assistant-2',
+        parentUuid: 'origin-assistant-1',
+        requestId: 'req-origin-2',
+        sessionId: ORIGIN,
+        message: {
+          id: 'message-origin-2',
+          model: sonnet,
+          content: [{ type: 'tool_use', id: 'toolu-spawn', name: 'Task', input: { description: 'Child work' } }],
+          usage: { input_tokens: 1, output_tokens: 1 },
+        },
+      }),
+      event({
+        type: 'user',
+        timestamp: '2026-07-01T15:00:40.000Z',
+        uuid: 'origin-result-2',
+        parentUuid: 'origin-assistant-2',
+        sessionId: ORIGIN,
+        toolUseResult: { agentId: 'c1' },
+        message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu-spawn', content: 'done' }] },
+      }),
+    );
+    expect(factsOf(spawning, ORIGIN).detailFacts.interactions.map((entry) => entry.childSourceSessionId)).toEqual([
+      'agent-c1',
+    ]);
+    const fork = [
+      ...forkedFromCopy(spawning),
+      event({ type: 'atis-latch', sessionId: FORK }),
+      ...ownRecords('fork-copy-4'),
+    ];
+    expect(factsOf(fork).detailFacts.interactions).toEqual([]);
+  });
+
+  test('a Skill call inside the replayed prefix is not observed for the fork', () => {
+    const skillReply = (uuid: string, toolUseId: string, sessionId: string, timestamp: string) =>
+      event({
+        type: 'assistant',
+        timestamp,
+        uuid,
+        sessionId,
+        requestId: `req-${uuid}`,
+        message: {
+          id: `message-${uuid}`,
+          model: sonnet,
+          content: [{ type: 'tool_use', id: toolUseId, name: 'Skill', input: { skill: 'review' } }],
+          usage: { input_tokens: 1, output_tokens: 1 },
+        },
+      });
+    const records = [
+      ...forkedFromCopy([...originRecords(), skillReply('origin-skill', 'toolu-replayed', ORIGIN, originStart)]),
+      event({ type: 'atis-latch', sessionId: FORK }),
+      ...ownRecords('fork-copy-3'),
+      skillReply('fork-skill', 'toolu-own', FORK, '2026-07-01T16:00:20.000Z'),
+    ];
+    const extraction = extractClaudeSkillObservations({ records, sourceSessionId: FORK });
+    expect(extraction.observations.map(({ observationKey }) => observationKey)).toEqual(['toolu-own']);
+  });
+
+  test('the record budget counts only the own records', () => {
+    const housekeeping = Array.from({ length: MAX_CLAUDE_RECORDS }, (_, index) =>
+      event({ type: 'file-history-snapshot', messageId: `snapshot-${index}` }),
+    );
+    const records = [
+      ...forkedFromCopy(originRecords()),
+      ...housekeeping.slice(0, 10),
+      ...forkedFromCopy(originRecords()).map((record) => event({ ...record, uuid: `${record.uuid}-again` })),
+      event({ type: 'atis-latch', sessionId: FORK }),
+      ...ownRecords('fork-copy-2'),
+      ...housekeeping.slice(0, MAX_CLAUDE_RECORDS - 3),
+    ];
+    expect(records.length).toBeGreaterThan(MAX_CLAUDE_RECORDS);
+    const facts = factsOf(records);
+    expect(facts.report.omittedRecords).toBe(0);
+    expect(facts.projection.partial).toBe(false);
+    expect(facts.report.calls).toBe(1);
+  });
+
+  test('a transcript that only replays its origin is observed empty, even with an undated own title', () => {
+    const empty = { kind: 'empty' as const, unrecognizedRecords: 0, unrecognizedTypes: [] };
+    const replayed = forkedFromCopy(originRecords());
+    expect(parseClaudeTranscript({ records: replayed, repository: null, sourceSessionId: FORK })).toEqual(empty);
+    expect(
+      parseClaudeTranscript({
+        records: [...replayed, event({ type: 'custom-title', sessionId: FORK, customTitle: 'Fixture title' })],
+        repository: null,
+        sourceSessionId: FORK,
+      }),
+    ).toEqual(empty);
+  });
+
+  test('an undated own conversation record after the replayed prefix stays rejected', () => {
+    const records = [
+      ...forkedFromCopy(originRecords()),
+      event({ type: 'user', uuid: 'fork-undated', sessionId: FORK, message: { content: 'Undated prompt here' } }),
+    ];
+    expect(parseClaudeTranscript({ records, repository: null, sourceSessionId: FORK })).toEqual({
+      kind: 'rejected',
+      reason: 'no-timestamped-record',
+      rejectedMetricRecords: 0,
+      unrecognizedRecords: 0,
+      unrecognizedTypes: [],
+    });
+  });
+
+  test('own records over the budget after a dated replayed prefix stay rejected for the budget', () => {
+    const records = [
+      ...forkedFromCopy(originRecords()),
+      ...Array.from({ length: MAX_CLAUDE_RECORDS + 1 }, () => event({ type: 'mode', mode: 'normal', sessionId: FORK })),
+    ];
+    expect(parseClaudeTranscript({ records, repository: null, sourceSessionId: FORK })).toEqual({
+      kind: 'rejected',
+      reason: 'record-budget',
+      rejectedMetricRecords: 0,
+      unrecognizedRecords: 0,
+      unrecognizedTypes: [],
+    });
+  });
+
+  test('an own Skill call without a tool use id keeps its position in the whole transcript', () => {
+    const records = [
+      ...forkedFromCopy(originRecords()),
+      event({ type: 'atis-latch', sessionId: FORK }),
+      ...ownRecords('fork-copy-2'),
+      event({
+        type: 'assistant',
+        timestamp: '2026-07-01T16:00:30.000Z',
+        uuid: 'fork-skill',
+        sessionId: FORK,
+        requestId: 'req-fork-skill',
+        message: {
+          id: 'message-fork-skill',
+          model: sonnet,
+          content: [{ type: 'tool_use', name: 'Skill', input: { skill: 'review' } }],
+          usage: { input_tokens: 1, output_tokens: 1 },
+        },
+      }),
+    ];
+    const extraction = extractClaudeSkillObservations({ records, sourceSessionId: FORK });
+    expect(extraction.observations.map(({ observationKey }) => observationKey)).toEqual([
+      `record-${records.length - 1}-block-0`,
+    ]);
+  });
+});

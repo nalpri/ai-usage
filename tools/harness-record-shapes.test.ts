@@ -34,6 +34,20 @@ const numericFacts = (value: unknown, prefix = '', found: Record<string, number>
 
 const TIMESTAMP_PATTERN = /"(\d{4}-\d{2}-\d{2}T[^"]+Z)"/g;
 
+/**
+ * The parsed report of a top-level Claude transcript, named by the session id its last record
+ * carries (the scrub replaces it). A session's own records are a suffix of its transcript, and a
+ * foreign name would read every record as a copy replayed from another session (ADR 0099).
+ */
+const reportOf = (recordLines: readonly string[]) => {
+  const parsed: { sessionId?: unknown }[] = recordLines.map((line) => JSON.parse(line));
+  const sessionId = parsed.findLast((record) => typeof record.sessionId === 'string')?.sessionId;
+  if (typeof sessionId !== 'string') {
+    throw new Error('expected the records to carry a session id');
+  }
+  return parseClaudeSessionFacts({ records: parsed, repository: null, sourceSessionId: sessionId })?.report;
+};
+
 describe('Claude record shapes', () => {
   const lines = jsonLines(
     {
@@ -188,13 +202,6 @@ describe('Claude record shapes', () => {
       },
       { ...base, durationMs: 36_250, parentUuid: 'a2', subtype: 'turn_duration', timestamp: at(77), type: 'system' },
     );
-    const reportOf = (recordLines: readonly string[]) =>
-      parseClaudeSessionFacts({
-        records: recordLines.map((line) => JSON.parse(line)),
-        repository: null,
-        sourceSessionId: 'p',
-      })?.report;
-
     const scrubbed = scrubHarnessRecords('claude', records);
     const original = reportOf(records);
 
@@ -208,6 +215,78 @@ describe('Claude record shapes', () => {
     for (const secret of [PRIVATE_PROMPT, PRIVATE_HOME_PATH, 'private-session', 'command-name', 'No response']) {
       expect(output).not.toContain(secret);
     }
+  });
+
+  describe('a forked transcript keeps its replay marks', () => {
+    const at = (seconds: number) => new Date(Date.parse('2026-07-14T16:20:07.250Z') + seconds * 1000).toISOString();
+    const prompt = (sessionId: string, seconds: number, uuid: string) => ({
+      cwd: PRIVATE_HOME_PATH,
+      message: { content: [{ text: PRIVATE_PROMPT, type: 'text' }], role: 'user' },
+      sessionId,
+      timestamp: at(seconds),
+      type: 'user',
+      uuid,
+    });
+    const call = (sessionId: string, seconds: number, index: number, inputTokens: number) => ({
+      cwd: PRIVATE_HOME_PATH,
+      message: {
+        content: [{ text: 'Done.', type: 'text' }],
+        id: `msg-${index}`,
+        model: 'claude-sonnet-4-6',
+        role: 'assistant',
+        usage: { input_tokens: inputTokens, output_tokens: 10 },
+      },
+      requestId: `req-${index}`,
+      sessionId,
+      timestamp: at(seconds),
+      type: 'assistant',
+      uuid: `a${index}`,
+    });
+    const ownRecords = (fork: string) => [prompt(fork, 60, 'own-u'), call(fork, 61, 9, 7)];
+    const forkedFrom = (record: { sessionId: string; uuid: string }) => ({
+      ...record,
+      forkedFrom: { messageUuid: record.uuid, sessionId: 'origin-private-session' },
+      sessionId: 'fork-private-session',
+    });
+
+    test.each([
+      {
+        name: 'forkedFrom',
+        records: () => [
+          forkedFrom(prompt('origin-private-session', 0, 'u0')),
+          forkedFrom(call('origin-private-session', 1, 1, 100)),
+          { snapshot: { [PRIVATE_HOME_PATH]: 'x' }, type: 'file-history-snapshot' },
+          forkedFrom(call('origin-private-session', 2, 2, 200)),
+          { sessionId: 'fork-private-session', type: 'atis-latch' },
+          ...ownRecords('fork-private-session'),
+        ],
+      },
+      {
+        name: 'a kept origin session id',
+        records: () => [
+          prompt('origin-private-session', 0, 'u0'),
+          call('origin-private-session', 1, 1, 100),
+          { type: 'file-history-delta' },
+          { type: 'started' },
+          { type: 'launched' },
+          call('origin-private-session', 2, 2, 200),
+          { customTitle: 'Private title', sessionId: 'fork-private-session', type: 'custom-title' },
+          ...ownRecords('fork-private-session'),
+        ],
+      },
+    ])('the replayed calls stay out after scrubbing a fork encoded with $name', ({ records }) => {
+      const forkLines = jsonLines(...records());
+      const original = reportOf(forkLines);
+
+      expect(original?.calls).toBe(1);
+      // The end-of-prefix record types (`atis-latch`, `custom-title`) are outside the kept type
+      // literals, so the scrubbed sample counts one unrecognized record more; usage is held exact.
+      const { unrecognizedRecords: _scrubbedType, ...scrubbedFacts } = numericFacts(
+        reportOf(scrubHarnessRecords('claude', forkLines)),
+      );
+      const { unrecognizedRecords: _originalType, ...originalFacts } = numericFacts(original);
+      expect(scrubbedFacts).toEqual(originalFacts);
+    });
   });
 });
 

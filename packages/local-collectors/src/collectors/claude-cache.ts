@@ -102,7 +102,9 @@ interface ClaudeCache {
 // 26: a transcript over the record budget yields a lower-bound row from the records within it,
 // with `recordBudgetTruncated` cached; version 25 entries hold no row for such a transcript. The
 // same bump adds `unrecognizedRecords` and `unrecognizedTypes` (one bump for both, plan 130).
-const CLAUDE_CACHE_VERSION = 26;
+// 27: a forked or resumed session's rows exclude the prefix it replays from its origin session
+// (plan 157); version 26 entries count those calls twice. Plans 153 and 154 share this bump.
+const CLAUDE_CACHE_VERSION = 27;
 const MAX_DECLARED_CLAUDE_CHILDREN = 512;
 const UNRECOGNIZED_TYPE_NAME = /^[a-zA-Z0-9._-]{1,64}$/;
 const claudeCachePath = (storage: LocalHistoryStorage) => collectorCachePath(storage, 'claude-cache.json');

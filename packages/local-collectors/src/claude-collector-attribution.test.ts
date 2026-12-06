@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createLocalHistoryStorage, LocalHistoryStorage } from '@ai-usage/local-machine/local-history';
@@ -307,5 +307,152 @@ describe('Claude retired sessions', () => {
     const result = await run();
     expect(result.retiredSourceSessionIds).toEqual([]);
     expect(rowFor(result.rows, 'late')).toHaveLength(1);
+  });
+});
+
+describe('Claude replayed calls', () => {
+  const ORIGIN = 'origin-1';
+  const FORK = 'fork-1';
+  const withSession = (record: Record<string, unknown>, sessionId: string) => ({ ...record, sessionId });
+  /** The origin's own transcript: one prompt answered by two calls. */
+  const originRecords = (): Record<string, unknown>[] => [
+    withSession(user(0, '/clone', 'Review the fixture module'), ORIGIN),
+    withSession(assistant(1, '/clone', 100), ORIGIN),
+    withSession({ ...assistant(2, '/clone', 200), parentUuid: 'assistant-1' }, ORIGIN),
+  ];
+  /** The `sdk-ts` encoding: each copy carries the fork's ids and a `forkedFrom` naming its origin record. */
+  const forkedFromCopy = (records: readonly Record<string, unknown>[]) =>
+    records.map((record, index) => ({
+      ...record,
+      uuid: `fork-copy-${index}`,
+      sessionId: FORK,
+      forkedFrom: { sessionId: ORIGIN, messageUuid: record.uuid },
+    }));
+  const ownRecords = (): Record<string, unknown>[] => [
+    withSession({ ...user(30, '/clone', 'Continue with the next step'), parentUuid: 'fork-copy-2' }, FORK),
+    withSession(assistant(31, '/clone', 30), FORK),
+  ];
+  const forkedFromFork = () => [
+    ...forkedFromCopy(originRecords()),
+    { type: 'atis-latch', sessionId: FORK },
+    ...ownRecords(),
+  ];
+  /** The `claude-desktop` encoding: the copies keep the origin's session id and uuid. */
+  const keptOriginFork = () => [
+    ...originRecords(),
+    { type: 'custom-title', sessionId: FORK, customTitle: 'Fixture title' },
+    ...ownRecords(),
+  ];
+  const tokensOf = (row: CollectorRow | undefined) => (row?.tokIn ?? 0) + (row?.tokOut ?? 0);
+
+  test.each([
+    { name: 'forkedFrom', fork: forkedFromFork },
+    { name: 'a kept origin session id', fork: keptOriginFork },
+  ])('counts each call once when the fork replays it with $name', async ({ fork }) => {
+    const alone = await fixture();
+    await alone.transcript(`${ORIGIN}.jsonl`, ...originRecords());
+    const [originAlone] = alone.rowFor((await alone.run()).rows, ORIGIN);
+
+    const { run, rowFor, transcript } = await fixture();
+    await transcript(`${ORIGIN}.jsonl`, ...originRecords());
+    await transcript(`${FORK}.jsonl`, ...fork());
+    const result = await run();
+    const [origin] = rowFor(result.rows, ORIGIN);
+    const [forkRow] = rowFor(result.rows, FORK);
+    expect(origin).toEqual(originAlone);
+    expect(forkRow).toMatchObject({ calls: 1, tokIn: 30, tokOut: 5 });
+    expect(forkRow?.date?.toISOString()).toBe(at(30));
+    // Three distinct calls: 100 + 200 + 30 input tokens, 5 output tokens each.
+    expect(tokensOf(origin) + tokensOf(forkRow)).toBe(345);
+  });
+
+  test('keeps the fork to its own calls once its origin is pruned, and retires nothing', async () => {
+    const { run, rowFor, transcript } = await fixture();
+    const originPath = await transcript(`${ORIGIN}.jsonl`, ...originRecords());
+    const forkPath = await transcript(`${FORK}.jsonl`, ...forkedFromFork());
+    const [before] = rowFor((await run()).rows, FORK);
+    await rm(originPath);
+    // A new mtime misses the collector cache, so the fork is parsed again without its origin.
+    const later = new Date('2026-04-25T09:00:00.000Z');
+    await utimes(forkPath, later, later);
+    const result = await run();
+    expect(rowFor(result.rows, FORK)).toEqual([before as CollectorRow]);
+    expect(rowFor(result.rows, FORK)[0]).toMatchObject({ calls: 1, tokIn: 30 });
+    expect(result.retiredSourceSessionIds).not.toContain(ORIGIN);
+    expect(result.retiredSourceSessionIds).toEqual([]);
+  });
+
+  test('a spawn the fork replays does not give the child a second parent', async () => {
+    const { run, rowFor, transcript } = await fixture();
+    const spawning = [
+      ...originRecords(),
+      withSession(
+        {
+          ...assistant(3, '/clone', 1),
+          parentUuid: 'assistant-2',
+          message: {
+            id: 'message-3',
+            model: 'claude-sonnet-4-6',
+            content: [{ type: 'tool_use', id: 'toolu-spawn', name: 'Task', input: { description: 'Child work' } }],
+            usage: { input_tokens: 1, output_tokens: 1 },
+          },
+        },
+        ORIGIN,
+      ),
+      withSession(
+        {
+          type: 'user',
+          timestamp: at(4),
+          uuid: 'result-3',
+          parentUuid: 'assistant-3',
+          cwd: '/clone',
+          toolUseResult: { agentId: 'c1' },
+          message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu-spawn', content: 'done' }] },
+        },
+        ORIGIN,
+      ),
+    ];
+    await transcript(`${ORIGIN}.jsonl`, ...spawning);
+    await transcript(
+      `${ORIGIN}/subagents/agent-c1.jsonl`,
+      ...[user(5, '/clone'), assistant(6, '/clone')].map((record) => ({
+        ...record,
+        isSidechain: true,
+        sessionId: ORIGIN,
+      })),
+    );
+    await transcript(
+      `${FORK}.jsonl`,
+      ...forkedFromCopy(spawning),
+      { type: 'atis-latch', sessionId: FORK },
+      ...ownRecords(),
+    );
+    const result = await run();
+    expect(rowFor(result.rows, 'agent-c1')[0]?.source?.parentSourceSessionId).toBe(ORIGIN);
+    expect(result.warnings.map(({ operation }) => operation)).not.toContain('claude.lineage-conflict');
+  });
+
+  test("keeps every call of a sub-agent transcript that carries its parent's session id", async () => {
+    const { run, rowFor, transcript } = await fixture();
+    await transcript(`${ORIGIN}.jsonl`, ...originRecords());
+    await transcript(
+      `${ORIGIN}/subagents/agent-c2.jsonl`,
+      ...[user(10, '/clone'), assistant(11, '/clone', 40), user(12, '/clone'), assistant(13, '/clone', 50)].map(
+        (record) => ({ ...record, isSidechain: true, sessionId: ORIGIN }),
+      ),
+    );
+    const [row] = rowFor((await run()).rows, 'agent-c2');
+    expect(row).toMatchObject({ calls: 2, tokIn: 90, tokOut: 10 });
+    expect(row?.source?.parentSourceSessionId).toBe(ORIGIN);
+  });
+
+  test('retires a cleanly parsed fork whose every record is replayed', async () => {
+    const { run, rowFor, transcript } = await fixture();
+    await transcript(`${ORIGIN}.jsonl`, ...originRecords());
+    await transcript(`${FORK}.jsonl`, ...forkedFromCopy(originRecords()));
+    const result = await run();
+    expect(rowFor(result.rows, FORK)).toHaveLength(0);
+    expect(result.retiredSourceSessionIds).toEqual([FORK]);
+    expect(rowFor(result.rows, ORIGIN)[0]).toMatchObject({ calls: 2 });
   });
 });

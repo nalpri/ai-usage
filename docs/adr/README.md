@@ -128,6 +128,7 @@ was deleted.
 | [0095](0095-collection-degrades-per-history-file.md) | A file-based collector degrades per history file: an unreadable file costs itself, never the source | 2026-12-05 | Accepted; extends 0016, 0017, 0047, 0089 |
 | [0097](0097-bounded-publication-retry.md) | A failed Source publication retries with bounded exponential backoff; explicit requests are never delayed | 2026-12-05 | Accepted; extends 0048 |
 | [0098](0098-reproduced-export-rows-are-superseded.md) | A sessionless export row a newer read reproduces exactly is superseded, never re-keyed; a failed Cursor database read defers the export | 2026-12-05 | Accepted; extends 0075, 0089 |
+| [0099](0099-replayed-claude-calls-belong-to-their-origin.md) | A model call a Claude session replays from the session it forked or resumed counts only in the session it was replayed from; the proof is the mark on the copy | 2026-12-06 | Accepted; extends 0089, 0090 |
 | [0100](0100-source-turn-records-prove-cursor-duplicates.md) | A Cursor row records the export turns it holds, so a stale copy of them is superseded | 2026-12-05 | Proposed (plan 158); extends 0075, 0089, 0094, 0098 |
 | [0106](0106-effect-schema-one-validation-library.md) | Effect Schema is the one validation library; owned formats are strict, stored rows are guarded and only widen | 2026-12-06 | Accepted (plan 148 phases A–E implement it); amends 0076 |
 
