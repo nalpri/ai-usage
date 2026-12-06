@@ -272,7 +272,11 @@ export const createStoredReportCapture = (request: StoredReportPayloadRequest) =
           dbPath: request.dbPath,
           ...(selectedHarnesses === undefined ? {} : { harnessKeys: selectedHarnesses }),
         }),
-        (result) => ({ machines: result.machineFleet.machines.length, rows: result.reportRows.rows.length }),
+        (result) => ({
+          desktopTitlesSkipped: result.claudeDesktopTitlesSkipped,
+          machines: result.machineFleet.machines.length,
+          rows: result.reportRows.rows.length,
+        }),
       );
       // Id-titled Claude Sessions take their Desktop title here, in the capture only: the stored rows
       // and the merge bundles built from them keep the collector's name (ADR 0050, amended 2026-12-06).

@@ -18,6 +18,7 @@ import {
   queryClaudeDesktopSessions,
   queryClaudeDesktopTurnDeclarations,
   queryLocalMergeBundle,
+  queryStoredReportCapture,
   queryUsageStoreGeneration,
   type UsageStoreError,
 } from './reader';
@@ -561,7 +562,7 @@ describe('claude desktop titles for the served revision (ADR 0050, amended 2026-
   const titlesOf = (dbPath: string) => {
     const db = new Database(dbPath, { readonly: true });
     try {
-      return Object.fromEntries(readClaudeDesktopTitlesWithDatabase(db));
+      return Object.fromEntries(readClaudeDesktopTitlesWithDatabase(db).titles);
     } finally {
       db.close(true);
     }
@@ -591,6 +592,49 @@ describe('claude desktop titles for the served revision (ADR 0050, amended 2026-
       [`${MACHINE}/cli-older`]: 'Fixture: older',
       [`${MACHINE}/cli-resumed`]: 'Fixture: resumed',
       [`${MACHINE}/cli-shared`]: 'Fixture: newer',
+    });
+  });
+
+  test('refuses a whole Desktop row whose stored prior ids are not a list of ids, and counts it', async () => {
+    const dbPath = await createStore('desktop-titles-corrupt');
+    await importBatch(dbPath, [
+      session('kept', { priorCliSessionIds: ['cli-kept-earlier'] }),
+      session('malformed', { priorCliSessionIds: ['cli-malformed-earlier'] }),
+      session('scalar', { priorCliSessionIds: ['cli-scalar-earlier'] }),
+      session('object', { priorCliSessionIds: ['cli-object-earlier'] }),
+    ]);
+    const writable = new Database(dbPath);
+    try {
+      const corrupt = writable.query(
+        'UPDATE claude_desktop_sessions SET prior_cli_session_ids_json = ? WHERE desktop_session_id = ?',
+      );
+      corrupt.run('not json', 'local_malformed');
+      corrupt.run(JSON.stringify('unrelated-cli'), 'local_scalar');
+      corrupt.run(JSON.stringify({ x: 'unrelated-cli' }), 'local_object');
+    } finally {
+      writable.close(true);
+    }
+
+    const db = new Database(dbPath, { readonly: true });
+    try {
+      const read = readClaudeDesktopTitlesWithDatabase(db);
+      // The Work read refuses the same rows; the title read never trusts any part of them.
+      expect({ skipped: read.skipped, titles: Object.fromEntries(read.titles) }).toEqual({
+        skipped: 3,
+        titles: {
+          [`${MACHINE}/cli-kept`]: 'Fixture: kept',
+          [`${MACHINE}/cli-kept-earlier`]: 'Fixture: kept',
+        },
+      });
+    } finally {
+      db.close(true);
+    }
+    const work = await Effect.runPromise(queryClaudeDesktopSessions({ dbPath }));
+    expect(work.skipped).toBe(3);
+    const capture = await Effect.runPromise(queryStoredReportCapture({ dbPath }));
+    expect({ skipped: capture.claudeDesktopTitlesSkipped, titles: capture.claudeDesktopTitles.size }).toEqual({
+      skipped: 3,
+      titles: 2,
     });
   });
 

@@ -71,6 +71,8 @@ export interface QueryStoredReportCaptureResult {
    * field the served revision carries (ADR 0050, amended 2026-12-06). Never written to `usage_rows`.
    */
   claudeDesktopTitles: ReadonlyMap<string, string>;
+  /** Stored Desktop rows the contract decode refused, so they name no Session (the Work read counts them too). */
+  claudeDesktopTitlesSkipped: number;
   generations: UsageStoreGenerations;
   machineFleet: QueryUsageMachineFleetResult;
   reportRows: QueryRowsResult;
@@ -393,7 +395,7 @@ export const queryStoredReportCapture = (
           dbPath: input.dbPath,
           ...(input.maximumMachines === undefined ? {} : { maximumMachines: input.maximumMachines }),
         });
-        const claudeDesktopTitles = yield* Effect.try({
+        const desktopTitles = yield* Effect.try({
           try: () => readClaudeDesktopTitlesWithDatabase(db),
           catch: (cause) => usageStoreReadError('queryStoredReportCapture', input.dbPath, cause),
         });
@@ -401,7 +403,13 @@ export const queryStoredReportCapture = (
           try: () => db.exec('COMMIT'),
           catch: (cause) => usageStoreReadError('queryStoredReportCapture', input.dbPath, cause),
         });
-        return { claudeDesktopTitles, generations, machineFleet, reportRows };
+        return {
+          claudeDesktopTitles: desktopTitles.titles,
+          claudeDesktopTitlesSkipped: desktopTitles.skipped,
+          generations,
+          machineFleet,
+          reportRows,
+        };
       }).pipe(
         Effect.catch((error) =>
           Effect.sync(() => {

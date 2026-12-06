@@ -108,7 +108,8 @@ const rebuildSessionBranches = (
   db.query('DELETE FROM work_session_branches').run();
   db.query('DELETE FROM work_session_branch_builds').run();
   // A Claude session titled after its id reads better under its Desktop title, when it has one.
-  const desktopTitles = readClaudeDesktopTitlesWithDatabase(db);
+  // A Desktop row the decode refuses is left out here and counted by the Work read (`skipped`).
+  const desktopTitles = readClaudeDesktopTitlesWithDatabase(db).titles;
   // A `codex exec` a Claude session launched is listed on the parent only; invert that edge first.
   const delegatedBy = new Map<string, string>();
   for (const value of db

@@ -367,41 +367,44 @@ interface ClaudeDesktopTitleReadDatabase {
   query: (sql: string) => { all: () => unknown[] };
 }
 
+export interface ClaudeDesktopTitleRead {
+  /** Stored Desktop rows the contract parser refused; none of their ids or title is trusted. */
+  readonly skipped: number;
+  readonly titles: Map<string, string>;
+}
+
 /**
  * The Desktop title of every Claude CLI session a Desktop row names, current or prior, keyed by
  * `claudeDesktopTitleKey` (ADR 0050, amended 2026-12-06). When one CLI id appears in two Desktop
  * sessions the most recently active one wins; empty titles are skipped. Work's branch index and the
- * report capture both read titles through here, so they can never disagree on a winner.
+ * report capture both read titles through here, so they can never disagree on a winner. Each row is
+ * re-validated by the same decode the Work read uses: a row it refuses is refused whole and counted
+ * in `skipped`, never partially trusted.
  */
-export const readClaudeDesktopTitlesWithDatabase = (db: ClaudeDesktopTitleReadDatabase): Map<string, string> => {
+export const readClaudeDesktopTitlesWithDatabase = (db: ClaudeDesktopTitleReadDatabase): ClaudeDesktopTitleRead => {
   const titles = new Map<string, string>();
+  let skipped = 0;
   const records = db
-    .query(`
-      SELECT machine_id, cli_session_id, title FROM (
-        SELECT id, machine_id, cli_session_id, title, last_activity_at FROM claude_desktop_sessions
-        UNION ALL
-        SELECT desktop.id, desktop.machine_id, prior.value, desktop.title, desktop.last_activity_at
-        FROM claude_desktop_sessions desktop, json_each(desktop.prior_cli_session_ids_json) prior
-        WHERE json_valid(desktop.prior_cli_session_ids_json)
-      )
-      ORDER BY last_activity_at DESC, id DESC
-    `)
-    .all();
-  for (const value of records) {
-    if (!isRecord(value)) {
+    .query('SELECT * FROM claude_desktop_sessions ORDER BY last_activity_at DESC, id DESC')
+    .all() as ClaudeDesktopSessionRecord[];
+  for (const record of records) {
+    const observation = observationFromRecord(record);
+    if (observation === null) {
+      skipped++;
       continue;
     }
-    const { cli_session_id: cliSessionId, machine_id: machineId, title } = value;
-    if (typeof machineId !== 'string' || typeof cliSessionId !== 'string' || typeof title !== 'string') {
+    const title = observation.title.trim().slice(0, WORK_ATTENTION_BOUNDS.maxShortText).trim();
+    if (title.length === 0) {
       continue;
     }
-    const key = claudeDesktopTitleKey(machineId, cliSessionId);
-    const trimmed = title.trim().slice(0, WORK_ATTENTION_BOUNDS.maxShortText).trim();
-    if (trimmed.length > 0 && !titles.has(key)) {
-      titles.set(key, trimmed);
+    for (const cliSessionId of [observation.cliSessionId, ...observation.priorCliSessionIds]) {
+      const key = claudeDesktopTitleKey(observation.machineId, cliSessionId);
+      if (!titles.has(key)) {
+        titles.set(key, title);
+      }
     }
   }
-  return titles;
+  return { skipped, titles };
 };
 
 /** Whether an import changed the title any CLI session resolves to: the only Desktop change the report shows. */
@@ -439,7 +442,7 @@ export const importClaudeDesktopSessions = (
         const importedAt = (input.collectedAt ?? new Date()).toISOString();
         db.exec('BEGIN IMMEDIATE');
         try {
-          const titlesBefore = readClaudeDesktopTitlesWithDatabase(db);
+          const titlesBefore = readClaudeDesktopTitlesWithDatabase(db).titles;
           const existing = db.query(`
               SELECT file_modified_at, content_hash
               FROM claude_desktop_sessions
@@ -684,7 +687,10 @@ export const importClaudeDesktopSessions = (
             input.completeness.rejected,
             Number(input.completeness.truncated),
           );
-          result.titleIdentityChanged = resolvedTitlesChanged(titlesBefore, readClaudeDesktopTitlesWithDatabase(db));
+          result.titleIdentityChanged = resolvedTitlesChanged(
+            titlesBefore,
+            readClaudeDesktopTitlesWithDatabase(db).titles,
+          );
           if (result.titleIdentityChanged) {
             // The served revision names id-titled Claude Sessions with these titles: it is stale now.
             db.query("UPDATE usage_store_metadata SET value = value + 1 WHERE key = 'generation'").run();
