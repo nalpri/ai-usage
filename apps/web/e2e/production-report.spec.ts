@@ -42,6 +42,8 @@ const SESSION_PAGE_PATH = '/rpc/session/page';
  */
 const CLAUDE_DESKTOP_TITLE = 'Fixture: investigate checkout 3';
 const CLAUDE_DESKTOP_TITLE_PROVENANCE_PATTERN = /^Claude Desktop title: /;
+/** The production fixture lists 205 root Session rows over two pages, so the last rendered index is 204. */
+const LAST_LOADED_SESSION_ROW_INDEX = 204;
 const EXPECTED_ENABLED_SOURCE_COUNT = collectionSourceDefinitions.filter(
   (definition) => definition.defaultEnabled,
 ).length;
@@ -1025,15 +1027,30 @@ test('opens Claude chronology and recorded source control from the production re
     )
     .toBe(true);
 
-  // The table is virtualized, so one rendered window proves nothing about the rest of the list: once every
-  // page is loaded, walk the whole viewport and collect the row identity of each row carrying the title.
-  await expect(page.getByText('207 / 207 sessions', { exact: true })).toBeVisible();
-  const titledRowIds = await sessionViewport.evaluate(async (element, title) => {
+  // The table is virtualized, so one rendered window proves nothing about the rest of the list. "207 / 207
+  // sessions" is a server total, not a loaded-row count: wait until the last page is rendered (index 204, as
+  // the paging test does), then walk the whole viewport and collect the row identity of each titled row.
+  await expect
+    .poll(
+      async () =>
+        await sessionViewport.evaluate((element) => {
+          element.scrollTop = element.scrollHeight;
+          const indices = Array.from(element.querySelectorAll<HTMLElement>('tr[data-index]')).map((row) =>
+            Number(row.dataset.index),
+          );
+          return Math.max(...indices, -1);
+        }),
+    )
+    .toBe(LAST_LOADED_SESSION_ROW_INDEX);
+  await expect(page.getByRole('button', { name: 'Load more sessions' })).toHaveCount(0);
+  const { titledRowIds, visitedIndexCount } = await sessionViewport.evaluate(async (element, title) => {
     const nextFrame = () =>
       new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
     const rowIds = new Set<string>();
+    const visitedIndices = new Set<string>();
     const collect = () => {
-      for (const row of element.querySelectorAll<HTMLElement>('tr[data-session-row-id]')) {
+      for (const row of element.querySelectorAll<HTMLElement>('tr[data-session-row-id][data-index]')) {
+        visitedIndices.add(row.dataset.index ?? '');
         if (row.textContent?.includes(title)) {
           rowIds.add(row.dataset.sessionRowId ?? '');
         }
@@ -1051,8 +1068,10 @@ test('opens Claude chronology and recorded source control from the production re
         throw new Error('The Sessions viewport stopped scrolling before its end.');
       }
     }
-    return [...rowIds];
+    return { titledRowIds: [...rowIds], visitedIndexCount: visitedIndices.size };
   }, CLAUDE_DESKTOP_TITLE);
+  // Every listed row, 0 through the last index, passed through the rendered window during the walk.
+  expect(visitedIndexCount).toBe(LAST_LOADED_SESSION_ROW_INDEX + 1);
   expect(titledRowIds).toHaveLength(1);
 
   const claudeRow = sessionViewport.locator(`tr[data-session-row-id="${titledRowIds[0]}"]`);
