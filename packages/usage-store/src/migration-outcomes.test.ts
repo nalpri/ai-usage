@@ -1074,6 +1074,8 @@ const FRESH_TABLES: readonly string[] = [
   'served_report_support',
   'served_session_model_filter_keys',
   'served_session_model_segments',
+  'session_launch_edge_sessions',
+  'session_launch_edges',
   'skill_observation_collection_state',
   'skill_observations',
   'usage_local_machine',
@@ -1135,6 +1137,7 @@ const FRESH_INDEXES: readonly string[] = [
   'idx_served_report_rows_local_time_cell',
   'idx_served_report_rows_provider_scope',
   'idx_served_session_model_segments_model',
+  'idx_session_launch_edges_child',
   'idx_skill_observations_identity',
   'idx_skill_observations_machine',
   'idx_skill_observations_range',
@@ -1158,7 +1161,7 @@ const FRESH_INDEXES: readonly string[] = [
 // The SHA-256 of the fresh store's DDL: the `sqlite_schema` text of every table, index, trigger and view,
 // `--` comments removed and whitespace normalised, one `type name: sql` line each, ordered by name. See the
 // tripwire test for what a change means.
-const FRESH_SCHEMA_DIGEST = 'c07c4cf582ddf3cbd219c59c4e2733ca4b9b28386ef8b71fe5e93828c699f261';
+const FRESH_SCHEMA_DIGEST = '6e24987e7dcf2436124d2282f83b27f6d4c9636dd6821dcd3d109fc9afa8bd98';
 
 const freshSchemaDigest = (dbPath: string): string => {
   const lines = (
@@ -1608,6 +1611,11 @@ describe('families added under the same version', () => {
       name: 'Codex work tables',
       sql: 'DROP TABLE codex_work_observations; DROP TABLE codex_work_collection_coverage;',
       tables: ['codex_work_collection_coverage', 'codex_work_observations'],
+    },
+    {
+      name: 'session launch edge tables',
+      sql: 'DROP TABLE session_launch_edges; DROP TABLE session_launch_edge_sessions;',
+      tables: ['session_launch_edge_sessions', 'session_launch_edges'],
     },
     {
       name: 'Work thread tables',

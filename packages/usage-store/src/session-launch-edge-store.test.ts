@@ -1,0 +1,237 @@
+import { Database } from 'bun:sqlite';
+import { afterEach, describe, expect, test } from 'bun:test';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import type { SessionLaunchEdge, SessionLaunchEvidence } from '@ai-usage/report-core/session-lineage';
+import { Effect } from 'effect';
+import { querySessionLaunchEdges, queryUsageStoreGenerations } from './reader';
+import { importSessionLaunchEvidence, initializeUsageStore } from './writer';
+
+const temporaryRoots: string[] = [];
+
+afterEach(async () => {
+  await Promise.all(temporaryRoots.splice(0).map((root) => rm(root, { force: true, recursive: true })));
+});
+
+const MACHINE = 'machine-launch-edges';
+const OBSERVED_AT = '2026-12-06T09:00:00.000Z';
+
+const createStore = async (): Promise<string> => {
+  const root = await mkdtemp(path.join(tmpdir(), 'usage-store-launch-edges-'));
+  temporaryRoots.push(root);
+  const dbPath = path.join(root, 'usage-store.sqlite');
+  await Effect.runPromise(initializeUsageStore({ dbPath }));
+  return dbPath;
+};
+
+const edge = (overrides: Partial<SessionLaunchEdge> = {}): SessionLaunchEdge => ({
+  childSourceSessionId: 'agent-a1',
+  evidence: 'claude-tool-call',
+  kind: 'spawn',
+  launchKey: 'toolu-1',
+  occurredAt: '2026-12-01T10:00:10.000Z',
+  parentSourceSessionId: 'parent',
+  ...overrides,
+});
+
+const evidenceOf = (edges: SessionLaunchEdge[], complete = true, parent = 'parent'): SessionLaunchEvidence => ({
+  complete,
+  edges,
+  parentSourceSessionId: parent,
+});
+
+const importEvidence = (dbPath: string, evidence: readonly unknown[], observedAt = OBSERVED_AT) =>
+  Effect.runPromise(
+    importSessionLaunchEvidence({ dbPath, evidence, harnessKey: 'claude', machineId: MACHINE, observedAt }),
+  );
+
+const query = (dbPath: string, parentSourceSessionIds: readonly string[] = ['parent']) =>
+  Effect.runPromise(
+    querySessionLaunchEdges({ dbPath, harnessKey: 'claude', machineId: MACHINE, parentSourceSessionIds }),
+  );
+
+const generations = (dbPath: string) => Effect.runPromise(queryUsageStoreGenerations({ dbPath }));
+
+describe('session launch edges', () => {
+  test('an import then a query round-trips the edges and the coverage', async () => {
+    const dbPath = await createStore();
+    const edges = [edge(), edge({ childSourceSessionId: null, kind: 'message', launchKey: 'toolu-2' })];
+
+    expect(await importEvidence(dbPath, [evidenceOf(edges)])).toEqual({
+      inserted: 3,
+      rejected: 0,
+      unchanged: 0,
+      updated: 0,
+    });
+    expect(await query(dbPath)).toEqual({
+      edges,
+      sessions: [{ complete: true, firstObservedAt: OBSERVED_AT, parentSourceSessionId: 'parent' }],
+      skipped: 0,
+      truncated: false,
+    });
+  });
+
+  test('neither the first import of new edges nor a re-import moves the store generations', async () => {
+    const dbPath = await createStore();
+    const before = await generations(dbPath);
+
+    await importEvidence(dbPath, [evidenceOf([edge()])]);
+    expect(await generations(dbPath)).toEqual(before);
+    expect(await importEvidence(dbPath, [evidenceOf([edge()])], '2026-12-06T10:00:00.000Z')).toEqual({
+      inserted: 0,
+      rejected: 0,
+      unchanged: 2,
+      updated: 0,
+    });
+    expect(await generations(dbPath)).toEqual(before);
+    expect((await query(dbPath)).sessions[0]?.firstObservedAt).toBe(OBSERVED_AT);
+  });
+
+  test('a later capture that no longer shows an edge leaves it stored', async () => {
+    const dbPath = await createStore();
+    await importEvidence(dbPath, [evidenceOf([edge(), edge({ launchKey: 'toolu-2' })])]);
+
+    await importEvidence(dbPath, [evidenceOf([edge({ launchKey: 'toolu-2' })])]);
+
+    expect((await query(dbPath)).edges.map((item) => item.launchKey)).toEqual(['toolu-1', 'toolu-2']);
+  });
+
+  test('a later partial capture turns the coverage partial, keeps every edge and never forgets a known child', async () => {
+    const dbPath = await createStore();
+    await importEvidence(dbPath, [evidenceOf([edge(), edge({ launchKey: 'toolu-2' })])]);
+
+    expect(await importEvidence(dbPath, [evidenceOf([edge({ childSourceSessionId: null })], false)])).toEqual({
+      inserted: 0,
+      rejected: 0,
+      unchanged: 1,
+      updated: 1,
+    });
+
+    const read = await query(dbPath);
+    expect(read.sessions).toEqual([{ complete: false, firstObservedAt: OBSERVED_AT, parentSourceSessionId: 'parent' }]);
+    expect(read.edges).toEqual([edge(), edge({ launchKey: 'toolu-2' })]);
+  });
+
+  test('a later capture fills a child the earlier one did not know', async () => {
+    const dbPath = await createStore();
+    await importEvidence(dbPath, [evidenceOf([edge({ childSourceSessionId: null })], false)]);
+
+    await importEvidence(dbPath, [evidenceOf([edge()])]);
+
+    const read = await query(dbPath);
+    expect(read.edges).toEqual([edge()]);
+    expect(read.sessions[0]?.complete).toBe(true);
+  });
+
+  test('a parent never imported has no coverage row, which is not a parent that launched nothing', async () => {
+    const dbPath = await createStore();
+    await importEvidence(dbPath, [evidenceOf([], true, 'launched-nothing')]);
+
+    expect(await query(dbPath, ['never-imported', 'launched-nothing'])).toEqual({
+      edges: [],
+      sessions: [{ complete: true, firstObservedAt: OBSERVED_AT, parentSourceSessionId: 'launched-nothing' }],
+      skipped: 0,
+      truncated: false,
+    });
+  });
+
+  test('keeps machines and harnesses apart', async () => {
+    const dbPath = await createStore();
+    await importEvidence(dbPath, [evidenceOf([edge()])]);
+
+    expect(
+      await Effect.runPromise(
+        querySessionLaunchEdges({
+          dbPath,
+          harnessKey: 'claude',
+          machineId: 'another-machine',
+          parentSourceSessionIds: ['parent'],
+        }),
+      ),
+    ).toEqual({ edges: [], sessions: [], skipped: 0, truncated: false });
+    expect(
+      await Effect.runPromise(
+        querySessionLaunchEdges({
+          dbPath,
+          harnessKey: 'codex',
+          machineId: MACHINE,
+          parentSourceSessionIds: ['parent'],
+        }),
+      ),
+    ).toEqual({ edges: [], sessions: [], skipped: 0, truncated: false });
+  });
+
+  test('a stored row of an unknown kind is counted as skipped, not thrown', async () => {
+    const dbPath = await createStore();
+    await importEvidence(dbPath, [evidenceOf([edge(), edge({ launchKey: 'toolu-2' })])]);
+    const db = new Database(dbPath);
+    try {
+      db.query("UPDATE session_launch_edges SET kind = 'fork' WHERE launch_key = 'toolu-2'").run();
+    } finally {
+      db.close();
+    }
+
+    const read = await query(dbPath);
+    expect(read.edges).toEqual([edge()]);
+    expect(read.skipped).toBe(1);
+  });
+
+  test('evidence that does not validate is counted as rejected and writes nothing', async () => {
+    const dbPath = await createStore();
+
+    expect(
+      await importEvidence(dbPath, [
+        { ...evidenceOf([edge()]), label: 'Review the loader' },
+        evidenceOf([edge({ parentSourceSessionId: 'other' })]),
+      ]),
+    ).toEqual({ inserted: 0, rejected: 2, unchanged: 0, updated: 0 });
+    expect((await query(dbPath, ['parent', 'other'])).sessions).toEqual([]);
+  });
+
+  test('more than 512 parent ids, or an over-bound import, fail with a typed invalid-input', async () => {
+    const dbPath = await createStore();
+    const ids = Array.from({ length: 513 }, (_, index) => `parent-${index}`);
+
+    const read = await Effect.runPromise(
+      Effect.flip(
+        querySessionLaunchEdges({ dbPath, harnessKey: 'claude', machineId: MACHINE, parentSourceSessionIds: ids }),
+      ),
+    );
+    expect(read.reason).toBe('invalid-input');
+    const write = await Effect.runPromise(
+      Effect.flip(
+        importSessionLaunchEvidence({
+          dbPath,
+          evidence: ids.map((id) => evidenceOf([], true, id)),
+          harnessKey: 'claude',
+          machineId: MACHINE,
+          observedAt: OBSERVED_AT,
+        }),
+      ),
+    );
+    expect(write.reason).toBe('invalid-input');
+  });
+
+  test('a store without the family answers schema-too-old', async () => {
+    const dbPath = await createStore();
+    const db = new Database(dbPath);
+    try {
+      db.exec('DROP TABLE session_launch_edges; DROP TABLE session_launch_edge_sessions;');
+    } finally {
+      db.close();
+    }
+
+    const error = await Effect.runPromise(
+      Effect.flip(
+        querySessionLaunchEdges({
+          dbPath,
+          harnessKey: 'claude',
+          machineId: MACHINE,
+          parentSourceSessionIds: ['parent'],
+        }),
+      ),
+    );
+    expect(error.reason).toBe('schema-too-old');
+  });
+});
