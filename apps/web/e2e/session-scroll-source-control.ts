@@ -15,6 +15,12 @@ const FREEZE_TIMEOUT_MS = 60_000;
 
 type CollectionSourceId = (typeof collectionSourceDefinitions)[number]['id'];
 
+/** What the helper needs from the engine: its source-control snapshot and one policy command. */
+export interface SourceControlPort {
+  readonly read: () => Promise<SourceControlView>;
+  readonly setEnabled: (sourceId: CollectionSourceId, enabled: boolean) => Promise<void>;
+}
+
 const setCollectionSourceEnabled = async (
   request: APIRequestContext,
   requestOrigin: string,
@@ -100,7 +106,7 @@ const isSettled = (snapshot: SourceControlView, enabledFor: DesiredPolicy, dorma
 };
 
 const pollSnapshot = async (
-  requestOrigin: string,
+  engine: SourceControlPort,
   settled: (snapshot: SourceControlView) => boolean,
   message: string,
 ): Promise<SourceControlView> => {
@@ -108,7 +114,7 @@ const pollSnapshot = async (
   await expect
     .poll(
       async () => {
-        latest = await readSourceControlSnapshot(requestOrigin);
+        latest = await engine.read();
         return settled(latest);
       },
       { message, timeout: FREEZE_TIMEOUT_MS },
@@ -132,58 +138,55 @@ const pollSnapshot = async (
  * next command as `engine-busy`. So this commands only the sources whose policy differs, one
  * command at a time, and reads progress from the event stream instead.
  *
- * A policy command changes the policy before it requests its publication, so a settled snapshot
- * can still predate the last command's publication. One last command fences it: once nothing
- * runs, only commands request publications, the engine applies them in admission order, and so a
- * publication request newer than the settled snapshot, once acknowledged, proves every earlier
- * command has published.
+ * A policy command changes the policy before it requests its publication, so a snapshot that shows
+ * the policy does not show that publication. Each command requests exactly one publication, so the
+ * helper counts them: once the engine acknowledges the request generation of the first snapshot plus
+ * the commands sent, every command sent has published, unless another client requested publications
+ * meanwhile.
  */
-const settleCollectionSourcePolicies = async (
-  request: APIRequestContext,
-  requestOrigin: string,
+export const settleCollectionSourcePolicies = async (
+  engine: SourceControlPort,
   enabledFor: DesiredPolicy,
   dormant: boolean,
 ): Promise<SourceControlView> => {
-  const probeSource = collectionSourceDefinitions[0];
-  if (!probeSource) {
-    throw new Error('The production fixture must declare at least one collection source');
-  }
-  let snapshot = await readSourceControlSnapshot(requestOrigin);
+  let snapshot = await engine.read();
+  const publicationFence = snapshot.publication.requestedGeneration;
+  let commandsSent = 0;
   for (const { id } of collectionSourceDefinitions) {
     const enabled = enabledFor(id);
     if (policyFor(snapshot, id) === expectedPolicy(enabled)) {
       continue;
     }
-    await setCollectionSourceEnabled(request, requestOrigin, id, enabled);
+    await engine.setEnabled(id, enabled);
+    commandsSent += 1;
     // The policy changes only when the engine applies the command, so the next command never
     // queues behind more than this one.
     snapshot = await pollSnapshot(
-      requestOrigin,
+      engine,
       (current) => policyFor(current, id) === expectedPolicy(enabled),
       `The engine must apply the policy of ${id}`,
     );
   }
-
-  const settled = await pollSnapshot(
-    requestOrigin,
-    (current) => isSettled(current, enabledFor, dormant),
-    'The fixture collection sources and their publication must settle',
-  );
-  const fence = settled.publication.requestedGeneration;
-  await setCollectionSourceEnabled(request, requestOrigin, probeSource.id, enabledFor(probeSource.id));
   return await pollSnapshot(
-    requestOrigin,
-    (current) => isSettled(current, enabledFor, dormant) && current.publication.acknowledgedRequestGeneration > fence,
+    engine,
+    (current) =>
+      isSettled(current, enabledFor, dormant) &&
+      current.publication.acknowledgedRequestGeneration >= publicationFence + commandsSent,
     'Every policy command must have published',
   );
 };
+
+const httpSourceControl = (request: APIRequestContext, requestOrigin: string): SourceControlPort => ({
+  read: () => readSourceControlSnapshot(requestOrigin),
+  setEnabled: (sourceId, enabled) => setCollectionSourceEnabled(request, requestOrigin, sourceId, enabled),
+});
 
 /** Disables every collection source and returns the revision published once they all rest. */
 export const freezeSessionScrollCollectionSources = async (
   request: APIRequestContext,
   requestOrigin: string,
 ): Promise<string> => {
-  const settled = await settleCollectionSourcePolicies(request, requestOrigin, () => false, true);
+  const settled = await settleCollectionSourcePolicies(httpSourceControl(request, requestOrigin), () => false, true);
   const revision = settled.publication.revision;
   if (!revision) {
     throw new Error('The settled scale fixture must expose its publication revision');
@@ -197,5 +200,9 @@ export const restoreCollectionSourceDefaults = async (
   requestOrigin: string,
 ): Promise<void> => {
   const defaults = new Map(collectionSourceDefinitions.map(({ defaultEnabled, id }) => [id, defaultEnabled]));
-  await settleCollectionSourcePolicies(request, requestOrigin, (id) => defaults.get(id) === true, false);
+  await settleCollectionSourcePolicies(
+    httpSourceControl(request, requestOrigin),
+    (id) => defaults.get(id) === true,
+    false,
+  );
 };
