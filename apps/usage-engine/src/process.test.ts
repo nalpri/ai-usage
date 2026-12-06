@@ -16,6 +16,7 @@ import {
   createUsageEngineProcess,
   type UsageEngineBackupReport,
   type UsageEngineCheckReport,
+  UsageEngineCommandError,
   type UsageEngineProcessDependencies,
   type UsageEngineProcessPaths,
   type UsageEngineTerminationSignal,
@@ -799,5 +800,85 @@ describe('usage engine process lifecycle', () => {
       }),
     ).resolves.toBe(1);
     expect(output).toEqual([JSON.stringify({ ok: false, reason: 'invalid-input' })]);
+  });
+});
+
+describe('foreground command failures after runtime startup', () => {
+  const request = parseUsageEngineCommandRequest({
+    command: { command: 'publish' },
+    commandId: 'command-1',
+    protocolVersion: USAGE_ENGINE_PROTOCOL_VERSION,
+  });
+
+  const runOnceWith = async (overrides: Partial<UsageEngineRuntimeHost>): Promise<unknown> => {
+    const trace: string[] = [];
+    const runtime = createRuntime(trace, overrides);
+    try {
+      return {
+        exitCode: await createUsageEngineProcess(createDependencies(trace, [], { createRuntime: () => runtime })).run({
+          mode: { mode: 'once', request },
+          paths,
+          termination: new Promise(() => undefined),
+        }),
+      };
+    } catch (error) {
+      return error;
+    }
+  };
+
+  const cause = new Error('private /synthetic/store.sqlite failure');
+
+  for (const operation of ['executeCommand', 'waitForCommand', 'status'] as const) {
+    test(`a ${operation} rejection is a command failure carrying its cause`, async () => {
+      const failure = await runOnceWith({ [operation]: () => Promise.reject(cause) });
+
+      expect(failure).toBeInstanceOf(UsageEngineCommandError);
+      expect((failure as UsageEngineCommandError).cause).toBe(cause);
+    });
+  }
+
+  test('a runtime disposal rejection after a completed command is a command failure', async () => {
+    const failure = await runOnceWith({ dispose: () => Promise.reject(cause) });
+
+    expect(failure).toBeInstanceOf(UsageEngineCommandError);
+    expect((failure as UsageEngineCommandError).cause).toBe(cause);
+  });
+
+  test('a command failure whose cleanup also fails carries both under one command failure', async () => {
+    const cleanup = new Error('private cleanup failure');
+    const failure = await runOnceWith({
+      dispose: () => Promise.reject(cleanup),
+      executeCommand: () => Promise.reject(cause),
+    });
+
+    expect(failure).toBeInstanceOf(UsageEngineCommandError);
+    const aggregate = (failure as UsageEngineCommandError).cause;
+    expect(aggregate).toBeInstanceOf(AggregateError);
+    const [first, second] = (aggregate as AggregateError).errors;
+    expect(first).toBe(cause);
+    expect((second as AggregateError).errors).toEqual([cleanup]);
+  });
+
+  test('a runtime start rejection keeps its own error, with or without a cleanup failure', async () => {
+    expect(await runOnceWith({ start: () => Promise.reject(cause) })).toBe(cause);
+
+    const failure = await runOnceWith({
+      dispose: () => Promise.reject(new Error('private cleanup failure')),
+      start: () => Promise.reject(cause),
+    });
+    expect(failure).not.toBeInstanceOf(UsageEngineCommandError);
+    expect((failure as AggregateError).errors[0]).toBe(cause);
+  });
+
+  test('a completed command whose state is failed still exits 1 without a throw', async () => {
+    const failed = parseUsageEngineCommandCompletion({
+      command: 'publish',
+      commandId: 'command-1',
+      completedAt: NOW,
+      error: { code: 'command-failed', message: 'Usage engine command failed.' },
+      state: 'failed',
+    });
+
+    expect(await runOnceWith({ waitForCommand: () => Promise.resolve(failed) })).toEqual({ exitCode: 1 });
   });
 });
