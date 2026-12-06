@@ -30,9 +30,10 @@ export const quotaRailHistoryRequest = (now: Date): ProviderQuotaHistoryRequest 
   to: now.toISOString(),
 });
 
+/** The rail is a current readout of collection-written heads: it polls on the collection cadence. */
 export const quotaRailQueryOptions = (client: QuotaQueryClient, execution: QuotaQueryExecution) =>
   queryOptions({
-    ...webQueryPolicies.finiteSwr,
+    ...webQueryPolicies.collectionFactsSwr,
     enabled: execution.browser && execution.enabled,
     queryFn: async ({ signal }) =>
       await client.getProviderQuotaHistory(quotaRailHistoryRequest(new Date()), { signal }),
