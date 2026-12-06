@@ -26,11 +26,13 @@
   step; F M; G S–M; H M; I S–M; J S; K S–M; L M; M S; N M; O S)
 - **Risk**: LOW for B, C, J, M, O; LOW–MED for D, F, G, H, I, K, L (engine,
   store reads, control contract, user-visible text); MED for E (stored costs
-  change: a DATA packet) and N (privacy of the shape samples)
+  change: a DATA packet) and N (privacy of the shape samples). H is a DATA
+  packet too (it writes the release of unreadable delegation and review rows)
 - **Depends on**: the 2026-12-06 order puts this plan last. Per packet: A none
   (in progress); C after plan 146 packets A and E; D after plan 146 packet C1;
   E after D and operator decision OD-1; F after operator decision OD-2; L after
-  plans 137, 138 and 139; O after I. Every other packet has no plan dependency
+  plans 137, 138 and 139, and after F when F runs (shared `/sync` files); O
+  after I. Every other packet has no plan dependency
   beyond the drift check.
 - **Category**: residuals (bugs, robustness, tests, presentation, docs)
 - **Planned at**: commit `fe3dfec1`, 2026-12-06
@@ -61,8 +63,8 @@ roster never labelled.
 | Label | Statement | Packet | Confirmed at `fe3dfec1` |
 |---|---|---|---|
 | F-3, CI flakes | Two browser tests fail now and then with no relation to the change; `engine-busy` 409s in the campaign-continuity step of `test:e2e-production` | A (in progress) | `apps/web/e2e/production-localhost-mutation.scale.ts:15` failed the only red `main` run (`9d5251a5`, docs only); `apps/web/e2e/svelte-shell.spec.ts:498` (`routeData` 4 for 3) under load; F-3 recorded in the plan 142 row of `plans/README.md` |
-| R1 | Only a code and a generic "rejected N records as incomplete or malformed" cross the control plane, so "held back", "lower bound" and "left out" never reach the web, and budget warnings read as malformed records | B | `packages/usage-engine-runtime/src/source-warnings.ts:34-67` (fallback `:61-66`); collector sentences at `packages/local-collectors/src/metric-validation.ts:78-219`; the web shows `warning.message` (`apps/web/src/lib/features/sources/source-control-summary.svelte:256-257`, `source-card.svelte:117-132`) |
-| R2 | Codex can emit ten warning codes against a cap of eight, and its loss warnings sit after its informational ones | D | `packages/local-collectors/src/collectors/codex.ts:109-120` (order: metric, skill validation, oversized, malformed, skill truncation, unreadable, file budget, unlisted, deferred ownership, thread metadata); cap `packages/report-core/src/source-control.ts:445`, applied at `source-warnings.ts:39`; Claude puts loss first (`collectors/claude.ts:784-808`). With all ten present the cap drops `deferredUsageOwnership` and `codex.threadMetadata`, both losses, and every engine-added warning after them (`source-adapters.ts:839-844`) |
+| R1 | Only a code and a generic "rejected N records as incomplete or malformed" cross the control plane, so "held back", "lower bound" and "left out" never reach the web, and budget warnings and store refusals read as malformed records | B | `packages/usage-engine-runtime/src/source-warnings.ts:34-67` (fallback `:61-66`); collector sentences at `packages/local-collectors/src/metric-validation.ts:78-219`; the web shows `warning.message` (`apps/web/src/lib/features/sources/source-control-summary.svelte:256-257`, `source-card.svelte:117-132`) |
+| R2 | Codex can emit ten warning codes against a cap of eight, and its loss warnings sit after its informational ones; the engine's own warnings come after any collector's | D (collector order), B (engine warnings first) | `packages/local-collectors/src/collectors/codex.ts:109-120` (order: metric, skill validation, oversized, malformed, skill truncation, unreadable, file budget, unlisted, deferred ownership, thread metadata); cap `packages/report-core/src/source-control.ts:445`, applied at `source-warnings.ts:39`; Claude puts loss first (`collectors/claude.ts:784-808`). With all ten present the cap drops `deferredUsageOwnership` and `codex.threadMetadata`, both losses, and every engine-added warning after them (`source-adapters.ts:839-844`) |
 | K10 (first half) | No unknown-record-type counter for Codex and OpenCode | D | `rg -n unrecognizedRecordType packages --glob '!*.test.ts'` → Claude files and `metric-validation.ts` only. Plan 130 scoped them out (`plans/130-sources-degrade-per-file.md:906-917`) and named the designs used here |
 | R3 | Claude session detail fails past 50,000 directory entries | C | `packages/local-machine/src/claude-session-analysis.ts:48-56` (`readClaudeSessionAnalysis.fileLimit` on `HISTORY_SCAN_MAX_FILES`, `history-budgets.ts:14`); plan 146 rewrites the file (packet A) but never names this |
 | R4 | The Codex quota backfill fails past 50,000 rollouts | C (check only) | `packages/local-collectors/src/codex-quota-history.ts:411-416` still uses `walkFiles`; plan 146 step E3 removes it (`plans/146-collection-seams.md:838`) |
@@ -92,29 +94,34 @@ roster never labelled.
 | A | Remove the cause of three unstable browser checks | CODE | none | IN PROGRESS (assignment `flaky-e2e`, branch `fix-unstable-browser-tests`) |
 | B | Source warnings say what they mean across the control plane | CODE | none | TODO |
 | C | Detail and quota reads past the history file budget | CODE | none | TODO (after 146 A, E) |
-| D | Codex loss warnings first; Codex and OpenCode format-drift counters | CODE | E (`codex-history.ts` cache version) | TODO (after 146 C1) |
+| D | Codex loss warnings first; Codex and OpenCode format-drift counters | CODE | E (the Codex and OpenCode cache versions) | TODO (after 146 C1) |
 | E | Price the Codex models the catalogue misses | DATA | D | TODO (after D, OD-1) |
-| F | An older merge bundle cannot silently undo a retirement | CODE (OD-2 option B) | none | TODO (OD-2) |
+| F | An older merge bundle cannot silently undo a retirement | CODE (OD-2 option B) | L (`sync/manual-transfer-model.ts`, `sync/manual-transfer.svelte` and their tests) | TODO (OD-2) |
 | G | Machine config: lock owner check, typed read, startup cleanup | CODE | none | TODO |
-| H | Unreadable delegation and review rows release their reservation | CODE | none | TODO |
+| H | Unreadable delegation and review rows release their reservation | DATA (writes delegation and review rows) | none | TODO (operator merge) |
 | I | A failure during `once` is not called a startup failure | CODE | O (doc line) | TODO |
 | J | Sync the directory after the Skills write and the store directory creation | CODE | none | TODO |
 | K | Failures carry their cause: git `stdio-held`, web RPC | CODE | none | TODO |
-| L | One notation and truthful bars | CODE, user-visible | none | TODO (after 137, 138, 139) |
+| L | One notation and truthful bars | CODE, user-visible | F (the `/sync` files) | TODO (after 137, 138, 139, and after F when F runs) |
 | M | Hermetic CLI integration tests; drop the dead dev-watch list | CODE | none | TODO |
 | N | OpenCode and Cursor shape samples | CODE, operator review | none | TODO |
 | O | Documents in phase with waves A and B | docs | I | TODO (after I) |
 
-B, C, D, F, G, H, I, J, K, L, M and N touch disjoint files and may run in
-parallel. E follows D (one cache constant). O follows I (it documents I's new
-value). **DATA** means the packet changes stored rows or merge rules: per the
-operator answers of 2026-12-06 it waits for the operator's merge, and the
-real-store comparison after it waits for the operator's go-ahead. Only E is
-DATA. H writes delegation and review rows, but only the release transition the
-engine already writes for readable rows, and only when an unreadable live row
-exists; it changes no usage row and no merge rule. D raises two disposable
-cache versions and must leave every stored row byte-identical (its done
-criteria check that).
+B, C, D, G, H, I, J, K, M and N touch disjoint files and may run in
+parallel. F or L may join them, but not both at once: F and L both edit
+`sync/manual-transfer-model.ts`, `sync/manual-transfer.svelte` and their
+tests, so L runs after F (or alone when F is not executed). E follows D (the
+Codex and OpenCode cache constants). O follows I (it documents I's new value).
+**DATA** means
+the packet changes stored rows or merge rules: per the operator answers of
+2026-12-06 it waits for the operator's merge, and the real-store comparison
+after it waits for the operator's go-ahead. E and H are DATA. E re-costs
+stored usage rows. H changes no usage row and no merge rule, but on the first
+start that finds an unreadable live delegation or review row it writes
+`released_at`, the release evidence and `updated_at` on that row, which
+today's code never writes for it: a stored-row change, so H waits for the
+operator's merge like E. D raises two disposable cache versions and must
+leave every stored row byte-identical (its done criteria check that).
 
 ## Operator decisions
 
@@ -200,20 +207,38 @@ are committed, under the 2026-12-05 answer for plan 142 (OD-1 (a)).
 6. **A stale lock is removed only if it is still the lock that was judged
    stale (G).** Removal re-reads the lock synchronously and unlinks only when
    the file identity and the owner id (or, for a lock without readable
-   metadata, its size and mtime) still match what the judgement read. Between
-   that check and the unlink the process makes only synchronous calls, the
-   same accepted window `withConfigFileLock` documents (`machine-config.ts:189-195`).
-   A rename-based protocol was considered and rejected: putting back a live
-   lock renamed by mistake is itself racy.
+   metadata, its size and mtime) still match what the judgement read, with
+   only synchronous calls between that re-read and the unlink. This narrows
+   R6; it does not close it, and it is not the window `withConfigFileLock`
+   documents (`machine-config.ts:189-195`, which needs a fresh lock to expire
+   during a stall of over a minute). The residual: writers B and C both judge
+   the same already expired lock X stale; between B's re-read and B's unlink,
+   C unlinks X and creates Y; B then unlinks Y. Today that happens whenever C
+   recreates the lock on X's inode anywhere between B's judgement and B's
+   unlink; after G it needs C's unlink and exclusive create to land inside
+   B's few synchronous microseconds. Its outcome is unchanged: usually C's
+   `assertLockHeld` throws `ConfigLockLostError` (a visible, typed failure),
+   rarely one config update is lost. That residual is accepted and recorded
+   in the comment above `removeConfigLockIfUnchanged`; closing it needs
+   cross-process exclusion around reclamation. A rename-based protocol was
+   considered and rejected: putting back a live lock renamed by mistake is
+   itself racy.
 7. **No worker can exist without a machine (G).** Workers start only after
    the machine is set, so `quiesceStore` skips the review-attempt and
    delegation shutdowns when it was never set, instead of catching their
    failure.
-8. **Unreadable live rows are released from their columns (H).** The release
-   needs only `job_id`/`attempt_id`, `launch_marker`, `state` and
-   `released_at`, which are plain columns. The queries return those columns
-   for the rows they skip, beside the parsed rows; recovery and settlement
-   scan their launch markers like any other row. Failing the whole read
+8. **Unreadable live rows are released from their columns (H).** A
+   delegation job's release needs only `job_id`, `launch_marker`, `state` and
+   `released_at`; a review attempt's needs `attempt_id`, `executor_harness`,
+   `launch_session_id`, `state` and `released_at` (review attempts have no
+   `launch_marker` column, `review-attempt-store.ts:246-251`). All are plain
+   columns. The queries return those columns for the rows they skip, beside
+   the parsed rows, and recovery and settlement apply to them exactly the
+   rule they apply to a parsed row: a job is scanned by its launch marker; a
+   review attempt is scanned by its launch session id only when its harness is
+   not `codex` (`review-attempts.ts:703`, `:282`, `:816`), so an unreadable Codex
+   attempt, like a readable one, has no process evidence and stays reserved.
+   Failing the whole read
    (`corrupt`) was rejected: one bad row would stop all delegation, the
    retroactive-brick pitfall schema hardening already caused once.
 9. **One diagnostic line, one more value (I).** `usage-engine startupFailureKind=…`
@@ -353,14 +378,17 @@ use a worktree outside `.claude/`.
   Counting steps (D2, D4, E0) follow the 2026-12-05 "Operator counts" answer:
   harness history metadata and `VACUUM INTO` copies in an owner-only scratch
   directory; only counts, distributions and field names are reported; copies
-  are deleted after use.
+  are deleted after use. A counting script keeps only the structural field it
+  counts (a record type, a role, a model name) and never prints, stores or
+  logs message content.
 - Effect code: typed errors, no silent fallback. Non-test files stay under
   1,000 lines and cognitive complexity 20; no new `legacy, plan 127`
   suppression; remove one when your change removes its cause.
 - Tests assert through a model, store, HTTP, process or browser seam, never by
   reading source text. No `.only`/`.skip`. A test that fixes a defect is seen
   failing before the fix.
-- Every packet but E leaves stored usage rows unchanged.
+- Every packet but E leaves stored usage rows unchanged; every packet but E
+  and H leaves every stored row unchanged.
 
 ---
 
@@ -430,6 +458,28 @@ as it is.
   and `unrecognizedRecordType` ("nothing collected depends on them") both read
   as malformed records, and "held back" and "lower bound" never appear.
   Callers: `source-adapters.ts:839-844`, `:1008`, `:1089`.
+- Codes outside `metric-validation.ts` reach the same fallback:
+  the engine's own `rowRetirement.emittedAndRetired`,
+  `rowRetirement.storeRefused` (`source-adapters.ts:639,641`),
+  `rowSupersession.storeRefused` (`:679`) and
+  `claudeDesktopSessions.storeRefused` (`:1078`), all with
+  `rejectedRecords`; Claude's `claude.lineage-partial`,
+  `claude.lineage-unresolved`, `claude.lineage-conflict`
+  (`collectors/claude.ts:557-573`, `affectedSessions` only) and
+  `claude.settings` (`:249`, `:271`, no count, appended by the engine as
+  `retentionWarnings`, `source-adapters.ts:804-807`); Cursor's
+  `cursor.workspaceStorage` (`collectors/cursor.ts:261`), `cursorCsv.input`
+  (`collectors/cursor-csv.ts:89,96-101`), `cursorCsv.deferred`
+  (`cursor.ts:669`, `:813-817`) and `cursorCsv.supersessionSkipped`
+  (`:668`, `:730-733`), none with a count. So a store refusing five
+  retirements publishes "<label> rejected 5 local records as incomplete or
+  malformed". The remaining warnings are built from a `LocalHistoryError`
+  (`localHistoryWarningFromError`, 14 call sites in `local-collectors/src`)
+  and carry that error's operation, an open set of read failures.
+- The cap keeps the first eight warnings in caller order
+  (`source-warnings.ts:39`), and the engine appends its own warnings after
+  the collector's (`source-adapters.ts:839-844`): a collector that emits
+  eight warnings pushes out a store refusal or the Claude retention warning.
 - Published messages are cut to `sourceControlBounds.maxMessageLength` (240,
   `packages/report-core/src/source-control.ts:439`, applied in
   `source-control-state.ts:256-262`).
@@ -457,7 +507,9 @@ as it is.
    given a warning with that `operation`, a `rejectedRecords` count, and a
    `message`, `path` and `sql` holding a fake path such as `/private/x.jsonl`
    and a SQL text, the published message equals the literal sentence of the
-   table and contains none of those strings. Add: a `withheldSessions` that is
+   table and contains none of those strings (the three lineage codes carry
+   `affectedSessions` instead of `rejectedRecords`; the no-count codes carry
+   neither). Add: a `withheldSessions` that is
    negative, fractional, zero or above `1_000_000` publishes the sentence
    without its withheld part; a code missing from the table keeps today's
    fallback; every table sentence with the longest source label
@@ -483,8 +535,38 @@ as it is.
    - `skillObservationTruncated` (no count): `{label} read only part of the skill observations; their count is a lower bound.`
    - `unlistedHistoryDirectory` (no count): `{label} could not list one history directory; the sessions there are missing from this pass.`
    - `*.threadMetadata` (no count): `{label} could not read its thread metadata; parent, model, origin and title are missing this pass.`
+   - `rowRetirement.emittedAndRetired`: `{label} both collected and retired {n} session(s) in one pass; they stay active.`
+   - `rowRetirement.storeRefused`: `The usage store refused to retire {n} {label} session(s); they stay active.`
+   - `rowSupersession.storeRefused`: `The usage store refused {n} {label} row replacement(s); the older rows stay active.`
+   - `claudeDesktopSessions.storeRefused`: `The usage store refused {n} {label} record(s); they are missing from this pass.`
+   - `claude.lineage-partial` (`a` = validated `affectedSessions`): `{label}: {a} session(s) have incomplete launch evidence; related sessions may be unlinked.`
+   - `claude.lineage-unresolved` (`a`): `{label}: {a} session link(s) name a session absent from collected history; related work may be missing.`
+   - `claude.lineage-conflict` (`a`): `{label}: {a} session(s) have conflicting lineage evidence; no ambiguous parent is added.`
+   - `claude.settings` (no count): `{label} history may be deleted by Claude Code's transcript retention; check cleanupPeriodDays in its settings.`
+   - `cursor.workspaceStorage` (no count): `{label} read only part of the workspace storage; some sessions carry no project.`
+   - `cursorCsv.input` (no count): `{label}: a configured usage export path does not exist.`
+   - `cursorCsv.deferred` (no count): `{label} did not reconcile the usage export because the Cursor database could not be read.`
+   - `cursorCsv.supersessionSkipped` (no count): `{label} skipped replacing export rows this pass; the older rows stay active.`
    - `metricValidation`: unchanged.
+   `a` uses the same bounds as `n`; a lineage code without a valid `a` uses
+   the fallback. Every other code (the error-derived read failures listed
+   under "Current state", an open set) keeps the fallback: each is a failed
+   read, which the fallback sentence describes. Before writing the table, run
+   `rg -o -N "operation: ['\`][^'\`]+['\`]|_OPERATION = '[^']+'" packages/local-collectors/src packages/usage-engine-runtime/src/source-adapters.ts --glob '!*.test.ts'`;
+   a fixed code it lists that is neither above nor a `LocalHistoryError`
+   operation is a drift: give it a sentence in the same style and record it.
    **Verify**: same command → pass.
+3b. **Engine warnings survive the cap (test first).** In
+   `source-warnings.test.ts`: eight collector warnings followed by one
+   `rowRetirement.storeRefused` publish the store refusal, and a
+   `claude.settings` warning after eight collector warnings is published too.
+   Then, in `sanitizeSourceWarnings`, before the cap, move the warnings whose
+   code is `rowRetirement.emittedAndRetired`, `rowRetirement.storeRefused`,
+   `rowSupersession.storeRefused`, `claudeDesktopSessions.storeRefused` or
+   `claude.settings` ahead of the others with a stable partition (their own
+   order and the collectors' order kept). The collectors' own order (packet D
+   for Codex) decides what the cap drops among the rest. **Verify**: same
+   command → pass.
 4. **Callers.** `cd packages/local-collectors && bun test` and
    `cd packages/usage-engine-runtime && bun test --parallel` → pass; update a
    test that asserted the old generic sentence for one of these codes to the
@@ -494,6 +576,7 @@ as it is.
 
 - [ ] `rg -n "as incomplete or malformed" packages/usage-engine-runtime/src/source-warnings.ts` → exactly one match (the fallback).
 - [ ] The step 2 cases pass, including "no path, SQL or local message text in any published sentence".
+- [ ] The step 3b cases pass: an engine-added warning is published after eight collector warnings.
 - [ ] `bun run check && bun run lint && bun run typecheck && bun run test` → exit 0.
 
 ---
@@ -607,7 +690,11 @@ as it is.
    (decompress `.jsonl.zst` as a stream), apply
    `^\{"timestamp":"[^"]*","type":"([A-Za-z0-9._-]{1,64})"` to the first 300
    characters of each line; report the count per captured type and the number
-   of lines that do not match. Report counts only. **STOP** if more than 0.1 %
+   of lines that do not match. Report counts only. The script keeps, per
+   line, only the captured record type name (a structural field the harness
+   writes, the same metadata the plan 130 O2 census counted on real Claude
+   histories, `plans/README.md` row 130) or a mismatch tally; it prints,
+   stores and logs no other part of a line. **STOP** if more than 0.1 %
    of lines do not match (design decision 3 is wrong for this history), or if a
    type other than `session_meta`, `turn_context`, `response_item`,
    `event_msg` and `compacted` appears: list it in the report and ask whether
@@ -664,6 +751,23 @@ as it is.
   `CODEX_SESSION_CACHE_VERSION` (`codex-history.ts:233`). Packet D raises it
   too; rebase on D and raise it once more, or share one raise when both land
   in one branch.
+- Codex is not the only harness that prices from this catalogue and caches
+  the result. OpenCode prices at collection (`priceFor` in
+  `packages/local-machine/src/opencode-session-facts.ts:433`, `costKnown`
+  from `pricing.known`) and serves those rows from `opencode-db-cache.json`,
+  keyed by database stat, whose version comment says "Rows include calculated
+  costs; invalidate them when newly priced models land"
+  (`collectors/opencode.ts:134`, `OPENCODE_DB_CACHE_VERSION = 18` at `:148`).
+  Cursor's database cache carries the same comment
+  (`collectors/cursor.ts:63`, `CURSOR_DB_CACHE_VERSION = 9` at `:66`), its
+  rows priced through `report-core/src/usage-row.ts:191`. Without a raise, a
+  warm pass keeps serving a `gpt-6.2-sol` OpenCode or Cursor row unpriced
+  until that database changes, while a cold pass prices it. Claude also
+  prices at collection (`claude-session-facts.ts:562,591,1078`) behind
+  `CLAUDE_CACHE_VERSION`, which this plan never touches; a Claude transcript
+  names Anthropic models, so step 0 checks that it holds neither name.
+  Cursor CSV rows (`collectors/cursor-csv.ts:268`) are priced on every pass
+  with no cache.
 - The shape tool keeps a model name only when the catalogue knows it
   (`tools/harness-record-shapes.ts:16-17`); that is expected to change for
   `gpt-6.2-sol`.
@@ -672,24 +776,38 @@ as it is.
 
 - `packages/report-core/src/pricing.ts` and `pricing.test.ts`
 - `packages/local-collectors/src/codex-history.ts` (the version constant)
-- one Codex collector test that asserts a priced cost for `gpt-6.2-sol`
+- `packages/local-collectors/src/collectors/opencode.ts` and
+  `collectors/cursor.ts` (the version constants only; D also raises
+  OpenCode's, share one raise when both land in one branch)
+- one Codex collector test that asserts a priced cost for `gpt-6.2-sol`, and
+  one OpenCode collector test that asserts a warm pass re-costs it
 
 ### Steps
 
-0. **Confirm (counting step).** Count Codex sessions per model for the two
-   names in the real Codex history metadata (counts only). Zero sessions for
-   both: record it and stop the packet (nothing stored to price).
+0. **Confirm (counting step).** Count sessions per model for the two names
+   in the real history metadata of Codex, OpenCode (on a `VACUUM INTO` copy),
+   Cursor (database copy and CSV exports) and Claude (counts only). Zero
+   sessions for both names in every harness: record it and stop the packet
+   (nothing stored to price). **STOP** if Claude counts any: its cache version
+   is not this plan's to raise.
 1. **Rates per OD-1.** Test first in `pricing.test.ts`: `priceFor('gpt-6.2-sol')`
    is known with the literal rates of the source; `priceFor('codex-auto-review')`
    is unknown (option A). Add the rates with the "checked <date> at <url>"
    comment; add the comment for `codex-auto-review`. **Verify**:
    `cd packages/report-core && bun test src/pricing.test.ts` → pass.
-2. **Re-cost.** Raise `CODEX_SESSION_CACHE_VERSION`; add a collector test
-   whose rollout uses `gpt-6.2-sol` and asserts `costKnown` and the literal
-   cost. **Verify**: `cd packages/local-collectors && bun test src/codex-history.test.ts` → pass.
+2. **Re-cost.** Raise `CODEX_SESSION_CACHE_VERSION`,
+   `OPENCODE_DB_CACHE_VERSION` and `CURSOR_DB_CACHE_VERSION` by one each, each
+   with a comment naming the newly priced model. Add a collector test whose
+   rollout uses `gpt-6.2-sol` and asserts `costKnown` and the literal cost,
+   and an OpenCode collector test that writes a cache entry under the old
+   version for a `gpt-6.2-sol` session and asserts the next pass returns it
+   priced. **Verify**: `cd packages/local-collectors && bun test src/codex-history.test.ts`
+   and the OpenCode collector test
+   (`rg -l "collectOpenCodeResult" packages/local-collectors/src --glob '*.test.ts'`) → pass.
 3. **Operator step after the merge.** On the operator's go-ahead: back up the
-   store, update the checkout, compare Codex totals before and after on store
-   copies. Only Codex rows of the two models may change, and only their cost.
+   store, update the checkout, compare totals per harness and model before
+   and after on store copies. Only Codex, OpenCode and Cursor rows of the two
+   models may change, and only their cost.
 
 ### Done criteria
 
@@ -797,7 +915,9 @@ Under OD-2 (A) or (C) this packet is not executed (see OD-2).
    succeed. Reach the gap through an internal hook called between judgement
    and removal, exported from the module for tests only and defaulting to a
    no-op (the pattern of `servedReportReadFaultInjector` in the usage store).
-   Implement design decision 6. **Verify**:
+   Implement design decision 6, and state the remaining check-to-unlink
+   window in the comment above `removeConfigLockIfUnchanged` as decision 6
+   words it (narrowed, not closed). **Verify**:
    `cd packages/local-machine && bun test src/machine-config.test.ts` → fails, then passes.
 2. **Typed read (test first).** A malformed `config.json`, and an unsafe one
    (a hard link), make `readAiUsageConfig` fail (`Exit` is a failure, not a
@@ -820,7 +940,11 @@ Under OD-2 (A) or (C) this packet is not executed (see OD-2).
 
 ---
 
-## Packet H: Unreadable delegation and review rows release their reservation
+## Packet H: Unreadable delegation and review rows release their reservation (DATA)
+
+A DATA packet: it writes the release of a stored delegation or review row
+that today's code leaves untouched, so its pull request says DATA and waits
+for the operator's merge (operator answers of 2026-12-06).
 
 ### Current state
 
@@ -840,7 +964,13 @@ Under OD-2 (A) or (C) this packet is not executed (see OD-2).
   reservation. `settleLostDelegationJobs` (`:540-556`) re-reads lost reserving
   jobs through the same parsing query and never sees it. Review attempts have
   the same shape: `recoverLost` (`review-attempts.ts:694-721`) and
-  `markReviewAttemptsLost` (`review-attempt-store.ts:~575`).
+  `markReviewAttemptsLost` (`review-attempt-store.ts:~575`). A review attempt
+  stores `executor_harness` and `launch_session_id`, not a launch marker
+  (`review-attempt-store.ts:246,251`), and recovery scans the process table
+  only when `attempt.executorHarness !== 'codex' && attempt.launchSessionId !== null`
+  (`review-attempts.ts:703`; settlement `:282`; the operator release command
+  `:816`): a Codex attempt has no
+  verifiable process marker and stays reserved.
 
 ### Scope
 
@@ -856,21 +986,30 @@ Under OD-2 (A) or (C) this packet is not executed (see OD-2).
    example `request_json = '{"x":1}'`) through a test-only writable
    `bun:sqlite` handle; `queryDelegationJobs` returns it in a new
    `unreadable` list as `{ jobId, launchMarker, state, releasedAt }` (plain
-   columns) and still counts it in `skipped`. Same for review attempts
-   (`{ attemptId, launchMarker, state, releasedAt }`). Implement by reading
-   those columns from the skipped records (design decision 8). **Verify**:
+   columns) and still counts it in `skipped`. Same for review attempts, as
+   `{ attemptId, executorHarness, launchSessionId, state, releasedAt }` (the
+   real column names; there is no launch marker on a review attempt).
+   Implement by reading those columns from the skipped records (design
+   decision 8). **Verify**:
    `cd packages/usage-store && bun test src/delegation-store.test.ts src/review-attempt-store.test.ts` → fails, then passes.
 2. **Engine (test first).** In `delegation.test.ts`: an unreadable live job
    whose launch marker no process carries is released (`process-absent`) by
    `recoverLost`; one whose marker a process still carries stays held; a later
    `startJob` on the same target is admitted after the release. Same for
-   review attempts in `review-attempts.test.ts`. Include `unreadable` rows in
-   `recoverLost`, `settleLostDelegationJobs` and the review-attempt
-   equivalent. **Verify**: `cd packages/usage-engine-runtime && bun test src/delegation.test.ts src/review-attempts.test.ts` → pass.
+   review attempts in `review-attempts.test.ts`, with a non-Codex harness and
+   a launch session id no process carries. Add, for review attempts: an
+   unreadable live **Codex** attempt stays reserved at startup recovery and at
+   later settlement, and the process scanner is never called for it (assert
+   through the injected `findProcesses`); a second review on its target is
+   still refused. Include `unreadable` rows in `recoverLost`,
+   `settleLostDelegationJobs` and the review-attempt equivalent, through the
+   same scan rule as parsed rows (one shared predicate, not a copy).
+   **Verify**: `cd packages/usage-engine-runtime && bun test src/delegation.test.ts src/review-attempts.test.ts` → pass.
 
 ### Done criteria
 
-- [ ] An unreadable live row can no longer hold a reservation once its process is gone (the step 2 tests).
+- [ ] An unreadable live row can no longer hold a reservation once its process is gone, and an unreadable Codex review attempt stays reserved (the step 2 tests).
+- [ ] The pull request says DATA and waits for the operator's merge.
 - [ ] `bun run check && bun run lint && bun run typecheck && bun run test` → exit 0.
 
 ---
@@ -1147,7 +1286,8 @@ to delete: `threadAge` at `work/threads/work-thread-compact-row.svelte:140`;
 
 ### Done criteria
 
-- [ ] Both `rg` checks above → no match; `bun run verify` → exit 0.
+- [ ] `rg -n "process\.env\.PATH" apps/cli/src/main.integration.test.ts` → no match.
+- [ ] `bun test tools/start-production.test.ts` → pass (its pin asserts the engine dev task declares no `inputs`); `bun run verify` → exit 0.
 - [ ] The packet report says whether the cherry-pick applied. Never delete the side branch.
 
 ---
@@ -1174,7 +1314,9 @@ to delete: `threadAge` at `work/threads/work-thread-compact-row.svelte:140`;
 
 - `tools/harness-record-shapes.ts` (or a sibling `tools/harness-database-shapes.ts`
   if the file would pass 1,000 lines) and its test
-- new samples under `packages/local-machine/src/test-fixtures/shapes/`
+- new samples under `packages/local-machine/src/test-fixtures/shapes/`, named
+  `opencode-<yyyy-mm>….sql` and `cursor-<yyyy-mm>….sql` (or `.csv`), like the
+  existing `<harness>-<yyyy-mm>` samples
 - `packages/local-machine/src/harness-record-shapes.test.ts` (or an
   OpenCode/Cursor sibling test) and the Cursor CSV reader's test fixtures if
   a CSV sample is added
@@ -1203,7 +1345,8 @@ to delete: `threadAge` at `work/threads/work-thread-compact-row.svelte:140`;
 ### Done criteria
 
 - [ ] The operator approved the samples (recorded in the packet report).
-- [ ] `rg -n '@|/home/|/Users/|[A-Za-z0-9_-]{32,}' packages/local-machine/src/test-fixtures/shapes` → no match.
+- [ ] `rg -n --glob 'opencode-*' --glob 'cursor-*' '@|/home/|/Users/|[A-Za-z0-9_-]{32,}' packages/local-machine/src/test-fixtures/shapes` → no match, or only names on the tool's key or column allowlist, each listed in the packet report with its allowlist entry. The scan covers N's new samples only: the approved Codex samples already match it 69 times, every match the allowlisted key `internal_chat_message_metadata_passthrough` (plan 142 row of `plans/README.md`).
+- [ ] The step 2 privacy check (every non-placeholder key and string listed against the structured allowlists, plan 142 G3) lists nothing outside them for the committed samples.
 - [ ] `bun run check && bun run lint && bun run typecheck && bun run test` → exit 0.
 
 ---
@@ -1290,7 +1433,7 @@ Documentation only: reference and diff checks, no `verify`.
 - [ ] Every executed packet's done criteria hold; packet A's result is recorded.
 - [ ] `bun run verify` → exit 0 after the last code packet.
 - [ ] `bun run build && bun run test:e2e-production` → exit 0 after packets A, F and L.
-- [ ] E, if executed, merged by the operator; its real-store comparison done on the operator's go-ahead.
+- [ ] E and H, if executed, merged by the operator; E's real-store comparison done on the operator's go-ahead.
 - [ ] `plans/README.md` status row updated, with the operator step "degraded peer row on the other machine" until done.
 
 ## STOP conditions
@@ -1302,7 +1445,8 @@ Documentation only: reference and diff checks, no `verify`.
   D step 5: an ignored OpenCode type carries tokens.
 - D: any stored row differs with the drift counters in place (the counters
   must change no row).
-- E: OD-1 is (C), or step 0 counts no session.
+- E: OD-1 is (C), step 0 counts no session, or step 0 counts a Claude
+  session of either model.
 - I step 0: the failure carries a `startupPhase=`.
 - H: a release needs a JSON column of the unreadable row.
 - N: the privacy check lists a value outside the allowlists, or the operator
@@ -1314,15 +1458,20 @@ Documentation only: reference and diff checks, no `verify`.
 ## Maintenance notes
 
 - Packet B's table is the one place that decides what a warning says on the
-  control plane. A collector that adds a warning code adds its sentence there,
-  or the code publishes the generic fallback; `source-warnings.test.ts`
-  carries one case per code.
+  control plane. A collector or the engine that adds a fixed warning code adds
+  its sentence there, or the code publishes the generic fallback;
+  `source-warnings.test.ts` carries one case per fixed code. Warnings built
+  from a `LocalHistoryError` carry its operation, an open set of read
+  failures, and keep the fallback by design. An engine-added warning that
+  must survive the cap joins the partition of step B3b.
 - Packet D's known type lists are the drift signal: a harness upgrade that
   adds a record type shows as `unrecognizedRecordType` until someone decides
   whether the new type matters and adds it to the list with a comment.
-- Two cache versions move in D (Codex, OpenCode) and one in E (Codex). They
-  are disposable caches; neither is `CLAUDE_CACHE_VERSION`, which this plan
-  never touches.
+- Two cache versions move in D (Codex, OpenCode) and three in E (Codex,
+  OpenCode, Cursor). They are disposable caches; none is
+  `CLAUDE_CACHE_VERSION`, which this plan never touches. A later price added
+  to the catalogue needs the same raises for every harness whose cache holds
+  rows of that model.
 - OD-2 (A), ordering imports by origin bundle time, stays open after F. It
   needs a stored per-origin watermark (a usage schema change) and a DATA plan
   of its own.
