@@ -1721,8 +1721,11 @@ Documentation only: reference and diff checks, no `verify`.
      before its manifest was written (`:295`). It is a complete snapshot
      without its marker, kept like any snapshot.
    Tell the operator to check the file size, and to run
-   `sqlite3 -readonly <file> 'PRAGMA quick_check;'` (expected `ok`), before relying on
-   a snapshot that has no manifest.
+   `bun --print 'new (require("bun:sqlite").Database)(process.argv.at(-1), { readonly: true }).query("PRAGMA quick_check").get().quick_check' <file>`
+   (expected `ok`) before relying on a snapshot that has no manifest. The
+   check uses Bun, which the repository already requires, because the
+   `sqlite3` command line is not part of the development shell
+   (`flake.nix`) and may be missing.
 4. Check, do not redo: `plans/README.md` rows 129, 133, 135, 136, 138, 142,
    147, 156 and the 0096/0099 note in `docs/adr/README.md` were corrected by
    the change that recorded the 2026-12-06 operator answers. Report anything still stale.
