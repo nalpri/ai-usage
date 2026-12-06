@@ -197,31 +197,79 @@ const validateDatabaseCandidate = (databasePath: string, stats: Stats | undefine
   }
 };
 
+interface CreatedDirectory {
+  readonly canonicalParent: string;
+  readonly identity: Stats;
+  readonly path: string;
+}
+
+const storeDirectoryChanged = (directoryPath: string): Error =>
+  new Error(`Usage engine store directory changed during start; its created directories remain: ${directoryPath}`);
+
 // `mkdir` with `recursive` returns the first directory it created; every one from there down to the store
-// directory is new, so it is removed deepest first. A directory already gone counts as removed; one something else
-// already wrote into is not empty, and that failure is attached to the error that refused the start.
-const removeCreatedDirectories = async (firstCreated: string, directoryPath: string): Promise<void> => {
-  const first = path.resolve(firstCreated);
-  for (let created = path.resolve(directoryPath); ; created = path.dirname(created)) {
-    await rmdir(created).catch((error: unknown) => {
+// directory is new. Each is recorded by identity and by the canonical path of its parent, read right after the
+// creation, so the removal can tell it from whatever a symlink swapped into the chain now points at.
+const recordCreatedDirectories = async (
+  firstCreated: string,
+  directoryPath: string,
+): Promise<readonly CreatedDirectory[]> => {
+  const anchor = path.dirname(path.resolve(firstCreated));
+  let canonicalParent = await realpath(anchor);
+  let created = anchor;
+  const recorded: CreatedDirectory[] = [];
+  for (const name of path.relative(anchor, path.resolve(directoryPath)).split(path.sep)) {
+    created = path.join(created, name);
+    const identity = await lstat(created);
+    if (
+      identity.isSymbolicLink() ||
+      !identity.isDirectory() ||
+      (await realpath(path.dirname(created))) !== canonicalParent
+    ) {
+      throw storeDirectoryChanged(created);
+    }
+    recorded.push({ canonicalParent, identity, path: created });
+    canonicalParent = path.join(canonicalParent, path.basename(created));
+  }
+  return recorded;
+};
+
+// Removes deepest first. A directory already gone counts as removed; one something else already wrote into is not
+// empty. A directory whose identity or parent no longer matches the record is left, with everything above it, so
+// the removal never follows a symlink swapped into the chain.
+const removeCreatedDirectories = async (created: readonly CreatedDirectory[]): Promise<void> => {
+  for (const directory of [...created].reverse()) {
+    const current = await lstat(directory.path).catch((error: unknown) => {
+      if (errorHasCode(error, 'ENOENT')) {
+        return;
+      }
+      throw error;
+    });
+    if (!current) {
+      continue;
+    }
+    if (
+      current.isSymbolicLink() ||
+      !current.isDirectory() ||
+      !sameIdentity(directory.identity, current) ||
+      (await realpath(path.dirname(directory.path))) !== directory.canonicalParent
+    ) {
+      throw storeDirectoryChanged(directory.path);
+    }
+    await rmdir(directory.path).catch((error: unknown) => {
       if (!errorHasCode(error, 'ENOENT')) {
         throw error;
       }
     });
-    if (created === first || path.dirname(created) === created) {
-      return;
-    }
   }
 };
 
 // The removal never replaces the error that refused the start: its failure is attached as that error's cause.
 const removeCreatedDirectoriesAfter = async (
   failure: unknown,
-  firstCreated: string,
-  directoryPath: string,
+  created: readonly CreatedDirectory[],
 ): Promise<unknown> => {
   try {
-    await removeCreatedDirectories(firstCreated, directoryPath);
+    await removeCreatedDirectories(created);
   } catch (removalError) {
     if (!(failure instanceof Error)) {
       return new AggregateError([failure, removalError], 'Usage engine start failed and its store directories remain.');
@@ -246,8 +294,9 @@ interface StoreDirectoryCreation {
 
 // An acquisition that creates directories resolves only once the parent of every directory it created is synced
 // (a parent this process may not open is skipped, as on Windows). If it rejects, for any reason, before the target
-// is returned, it removes what it created, so the next start creates the chain again and syncs it. An acquisition
-// that creates nothing syncs nothing and removes nothing.
+// is returned, it removes what it created, so the next start creates the chain again and syncs it. A directory
+// something else already wrote into, or whose path changed, stays: that failure is the refusal's cause, and later
+// starts do not sync it. An acquisition that creates nothing syncs nothing and removes nothing.
 const createDatabaseLockTarget = async (
   absoluteDatabasePath: string,
   creation: StoreDirectoryCreation,
@@ -257,6 +306,7 @@ const createDatabaseLockTarget = async (
   if (firstCreated === undefined) {
     return inspectDatabaseLockTarget(absoluteDatabasePath);
   }
+  const created = await recordCreatedDirectories(firstCreated, directoryPath);
   try {
     await creation.afterStoreDirectoryCreated?.(directoryPath);
     const target = await inspectDatabaseLockTarget(absoluteDatabasePath);
@@ -273,7 +323,7 @@ const createDatabaseLockTarget = async (
     }
     return target;
   } catch (error) {
-    throw await removeCreatedDirectoriesAfter(error, firstCreated, directoryPath);
+    throw await removeCreatedDirectoriesAfter(error, created);
   }
 };
 

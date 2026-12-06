@@ -266,6 +266,46 @@ describe('usage engine writer lock', () => {
       expect(((failure as Error).cause as AggregateError).errors).toHaveLength(2);
     });
 
+    test.each([
+      ['the created parent', 'nothing'],
+      ['the existing parent', 'parent'],
+    ] as const)(
+      'removes nothing it no longer recognises when %s is swapped for a symlink',
+      async (_swapped, existing) => {
+        const fixture = await realpath(await createFixture());
+        const base = path.join(fixture, 'base');
+        const parent = path.join(base, 'config');
+        const parked = path.join(base, 'parked');
+        const foreign = path.join(fixture, 'other');
+        const foreignStore = path.join(foreign, 'store');
+        await mkdir(base, { mode: 0o700 });
+        if (existing === 'parent') {
+          await mkdir(parent, { mode: 0o700 });
+        }
+        await mkdir(foreignStore, { mode: 0o700, recursive: true });
+        await chmod(foreignStore, 0o755);
+        const swapParentForSymlink = async (): Promise<void> => {
+          await rename(parent, parked);
+          await symlink(foreign, parent);
+        };
+
+        const failure = await acquireUsageEngineLock({
+          afterStoreDirectoryCreated: swapParentForSymlink,
+          databasePath: path.join(parent, 'store', 'usage.sqlite'),
+          instanceId: INSTANCE_ID,
+          stateDirectory: path.join(fixture, 'state'),
+        }).catch((error: unknown) => error);
+
+        expect(failure).toBeInstanceOf(Error);
+        expect((failure as Error).message).toBe(
+          `Usage engine state directory must be an owned directory: ${foreignStore}`,
+        );
+        expect(String((failure as Error).cause)).toContain('changed during start');
+        expect((await lstat(foreignStore)).isDirectory()).toBe(true);
+        expect((await lstat(path.join(parked, 'store'))).isDirectory()).toBe(true);
+      },
+    );
+
     describe('the creation rule', () => {
       // One acquisition that creates directories either resolves with the parent of every directory it created
       // synced (or not permitted to be opened), or rejects with its first error and removes what it created.
