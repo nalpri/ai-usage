@@ -69,6 +69,7 @@ import {
   type PublicationFinishDecision,
   type PublicationJob,
   type PublicationRetryPolicy,
+  publicationBackoffOpen,
   publicationSettleDecision,
   requestPublicationTransition,
   type SourceExecutionCompletion,
@@ -333,17 +334,17 @@ const createSourceControlScheduler = (runtime: SourceControlRuntime) => {
       return true;
     });
 
-  /** Sleeps, then admits the retry armed for `dueAt`; sleeps again while a later failure replaced that deadline. */
-  const retryPublicationAfter = (delayMs: number, dueAt: number): Effect.Effect<void> =>
+  /** Sleeps, then admits the retry of backoff `generation`, or sleeps on for the backoff open then. */
+  const retryPublicationAfter = (delayMs: number, generation: number): Effect.Effect<void> =>
     Effect.gen(function* () {
       yield* Effect.sleep(Duration.millis(delayMs));
       const admission = yield* modifyControlState(runtime, (state, queuedAt) =>
-        admitPublicationRetry(state, queuedAt, dueAt, PUBLICATION_RETRY_POLICY),
+        admitPublicationRetry(state, queuedAt, generation, PUBLICATION_RETRY_POLICY),
       );
       if (admission._tag === 'admitted') {
         yield* Queue.offer(runtime.queue, admission.job);
       } else if (admission._tag === 'rearm') {
-        yield* retryPublicationAfter(admission.delayMs, admission.dueAt);
+        yield* retryPublicationAfter(admission.delayMs, admission.generation);
       }
     });
 
@@ -720,7 +721,10 @@ const runPublicationJobBody = (
 /**
  * Schedules what follows a finished attempt. It runs after the protected
  * body, on the worker, and never waits there: a retry sleeps on its own
- * interruptible timer fiber and only re-offers the job (ADR 0097).
+ * interruptible timer fiber and only re-offers the job (ADR 0097), armed only
+ * while its backoff is the open one. With several workers a failure can open
+ * another backoff between that check and the arming: the timer then sleeps on
+ * for it, so the retry comes late by at most this timer's delay, never early.
  */
 const followPublicationAttempt = (
   runtime: SourceControlRuntime,
@@ -731,12 +735,13 @@ const followPublicationAttempt = (
     if (attempt._tag === 'published' || finish.requeue === 'now') {
       yield* FiberHandle.clear(runtime.publicationRetry);
     }
+    const state = yield* SubscriptionRef.get(runtime.stateRef);
     if (finish.requeue === 'now') {
       yield* scheduler.ensurePublicationQueued('request');
-    } else if (finish.requeue === 'after') {
+    } else if (finish.requeue === 'after' && publicationBackoffOpen(state, finish.generation)) {
       yield* FiberHandle.run(
         runtime.publicationRetry,
-        Effect.interruptible(scheduler.retryPublicationAfter(finish.delayMs, finish.dueAt)),
+        Effect.interruptible(scheduler.retryPublicationAfter(finish.delayMs, finish.generation)),
       );
     }
   });

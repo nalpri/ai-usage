@@ -494,7 +494,7 @@ describe('source control state transitions', () => {
       4,
       retryPolicy,
     );
-    expect(failed.decision).toEqual({ delayMs: 1000, dueAt: 1004, requeue: 'after' });
+    expect(failed.decision).toEqual({ delayMs: 1000, generation: 1, requeue: 'after' });
     expect(failed.state.publication).toMatchObject({
       acknowledgedRequestGeneration: 0,
       lastOutcome: 'failed',
@@ -559,13 +559,21 @@ describe('publication retry backoff', () => {
   test('backs off after a failure with pending demand and resets after a success', () => {
     const first = runningAttempt(requested(), 2);
     const firstFailure = finish(first, first.state, undefined, 10);
-    expect(firstFailure.decision).toEqual({ delayMs: 1000, dueAt: 1010, requeue: 'after' });
-    expect(firstFailure.state.publication).toMatchObject({ consecutiveFailures: 1, retryDueAt: 1010 });
+    expect(firstFailure.decision).toEqual({ delayMs: 1000, generation: 1, requeue: 'after' });
+    expect(firstFailure.state.publication).toMatchObject({
+      consecutiveFailures: 1,
+      retryDueAt: 1010,
+      retryGeneration: 1,
+    });
 
     const second = runningAttempt(firstFailure.state, 1010);
     const secondFailure = finish(second, second.state, undefined, 1020);
-    expect(secondFailure.decision).toEqual({ delayMs: 2000, dueAt: 3020, requeue: 'after' });
-    expect(secondFailure.state.publication).toMatchObject({ consecutiveFailures: 2, retryDueAt: 3020 });
+    expect(secondFailure.decision).toEqual({ delayMs: 2000, generation: 2, requeue: 'after' });
+    expect(secondFailure.state.publication).toMatchObject({
+      consecutiveFailures: 2,
+      retryDueAt: 3020,
+      retryGeneration: 2,
+    });
 
     const third = runningAttempt(secondFailure.state, 3020);
     const success = finish(third, third.state, { revision: 'a'.repeat(64) }, 3030);
@@ -640,56 +648,63 @@ describe('publication retry backoff', () => {
     expect(sourceFinish.state.publication.explicitRequestPending).toBe(false);
 
     const failed = finish(attempt, sourceFinish.state, undefined, 20);
-    expect(failed.decision).toEqual({ delayMs: 1000, dueAt: 1020, requeue: 'after' });
+    expect(failed.decision).toEqual({ delayMs: 1000, generation: 1, requeue: 'after' });
   });
 
   test('stops a retry timer after a success ended the backoff, while a job is queued, or when no demand is pending', () => {
     const attempt = runningAttempt(requested(), 2);
     const failed = finish(attempt, attempt.state, undefined, 10).state;
-    expect(admitPublicationRetry(failed, 1010, 1010, retryPolicy).decision).toMatchObject({
+    expect(admitPublicationRetry(failed, 1010, 1, retryPolicy).decision).toMatchObject({
       _tag: 'admitted',
       job: { reason: 'retry' },
     });
 
+    // Firing while a job is queued closes the backoff without a second job.
     const queued = admitPublicationJob(failed, 20, 'request').state;
-    expect(admitPublicationRetry(queued, 1010, 1010, retryPolicy).decision).toEqual({ _tag: 'refused' });
+    const firedWhileQueued = admitPublicationRetry(queued, 1010, 1, retryPolicy);
+    expect(firedWhileQueued.decision).toEqual({ _tag: 'refused' });
+    expect(firedWhileQueued.state.publication.retryDueAt).toBeUndefined();
+    expect(firedWhileQueued.state.queueDepth).toBe(queued.queueDepth);
 
     const explicit = runningAttempt(requestPublicationTransition(failed, 20).state, 20);
     const succeeded = finish(explicit, explicit.state, { revision: 'b'.repeat(64) }, 30).state;
     expect(succeeded.publication.retryDueAt).toBeUndefined();
-    const obsolete = admitPublicationRetry(succeeded, 1010, 1010, retryPolicy);
+    const obsolete = admitPublicationRetry(succeeded, 1010, 1, retryPolicy);
     expect(obsolete.decision).toEqual({ _tag: 'refused' });
     expect(obsolete.state).toBe(succeeded);
 
     const withoutDemand = { ...succeeded, publication: { ...succeeded.publication, retryDueAt: 1010 } };
-    expect(admitPublicationRetry(withoutDemand, 1010, 1010, retryPolicy).decision).toEqual({ _tag: 'refused' });
+    expect(admitPublicationRetry(withoutDemand, 1010, 1, retryPolicy).decision).toEqual({ _tag: 'refused' });
   });
 
-  test('admits the retry armed for the current deadline whatever the wall clock reads', () => {
+  test('admits the retry of the open backoff once, whatever the wall clock reads, and closes it', () => {
     const attempt = runningAttempt(requested(), 2);
     const failed = finish(attempt, attempt.state, undefined, 10).state;
     expect(failed.publication.retryDueAt).toBe(1010);
     // The wall clock stepped back 500 ms while the timer slept its 1000 ms.
-    expect(admitPublicationRetry(failed, 510, 1010, retryPolicy).decision).toMatchObject({ _tag: 'admitted' });
+    const admitted = admitPublicationRetry(failed, 510, 1, retryPolicy);
+    expect(admitted.decision).toMatchObject({ _tag: 'admitted' });
+    expect(admitted.state.publication.retryDueAt).toBeUndefined();
   });
 
-  test('sends a timer whose deadline a later failure replaced to sleep until the current deadline', () => {
+  test('sends a timer whose backoff a later failure replaced to sleep until the open deadline', () => {
     const attempt = runningAttempt(requested(), 2);
     const failed = finish(attempt, attempt.state, undefined, 10).state;
-    const staleDueAt = failed.publication.retryDueAt ?? 0;
     const early = runningAttempt(requestPublicationTransition(failed, 20).state, 20);
     const failedAgain = finish(early, early.state, undefined, 30).state;
-    expect(failedAgain.publication.retryDueAt).toBe(2030);
+    expect(failedAgain.publication).toMatchObject({ retryDueAt: 2030, retryGeneration: 2 });
 
-    const stale = admitPublicationRetry(failedAgain, staleDueAt, staleDueAt, retryPolicy);
-    expect(stale.decision).toEqual({ _tag: 'rearm', delayMs: 1020, dueAt: 2030 });
+    const stale = admitPublicationRetry(failedAgain, 1010, 1, retryPolicy);
+    expect(stale.decision).toEqual({ _tag: 'rearm', delayMs: 1020, generation: 2 });
     expect(stale.state).toBe(failedAgain);
-    expect(admitPublicationRetry(failedAgain, 2030, 2030, retryPolicy).decision).toMatchObject({ _tag: 'admitted' });
+    // Even when the wall clock reads the open deadline.
+    expect(admitPublicationRetry(failedAgain, 2030, 1, retryPolicy).decision).toMatchObject({ _tag: 'rearm' });
+    expect(admitPublicationRetry(failedAgain, 2030, 2, retryPolicy).decision).toMatchObject({ _tag: 'admitted' });
     // A wall clock far behind the deadline sleeps at most the longest retry delay.
-    expect(admitPublicationRetry(failedAgain, -100_000, staleDueAt, retryPolicy).decision).toEqual({
+    expect(admitPublicationRetry(failedAgain, -100_000, 1, retryPolicy).decision).toEqual({
       _tag: 'rearm',
       delayMs: 60_000,
-      dueAt: 2030,
+      generation: 2,
     });
   });
 
@@ -721,7 +736,7 @@ describe('publication orderings around a backoff and the RTK wait', () => {
     explicitGeneration: number;
     job: PublicationJob | undefined;
     now: number;
-    retryDueAt: number | undefined;
+    retryTimer: { readonly firesAt: number; readonly generation: number } | undefined;
     running: { readonly dataTarget: number; readonly requestTarget: number; readonly startedAt: number } | undefined;
     readonly started: { readonly coversExplicit: boolean; readonly event: Event }[];
     state: ReturnType<typeof initialSourceControlState>;
@@ -797,7 +812,8 @@ describe('publication orderings around a backoff and the RTK wait', () => {
     if (finished.decision.requeue === 'now') {
       admit(simulation, 'request');
     } else if (finished.decision.requeue === 'after') {
-      simulation.retryDueAt = finished.decision.dueAt;
+      const { delayMs, generation } = finished.decision;
+      simulation.retryTimer = { firesAt: simulation.now + delayMs, generation };
     }
   };
 
@@ -816,13 +832,13 @@ describe('publication orderings around a backoff and the RTK wait', () => {
     'other-wake': (simulation) => runSource(simulation, 'checkouts.status', changed),
     'producer-change': (simulation) => runSource(simulation, 'claude.sessions', changed),
     'retry-timer': (simulation) => {
-      const armedFor = simulation.retryDueAt;
-      if (armedFor === undefined) {
+      const timer = simulation.retryTimer;
+      if (timer === undefined) {
         return;
       }
-      simulation.now = Math.max(simulation.now, armedFor);
-      simulation.retryDueAt = undefined;
-      const admitted = admitPublicationRetry(simulation.state, simulation.now, armedFor, retryPolicy);
+      simulation.now = Math.max(simulation.now, timer.firesAt);
+      simulation.retryTimer = undefined;
+      const admitted = admitPublicationRetry(simulation.state, simulation.now, timer.generation, retryPolicy);
       simulation.state = admitted.state;
       if (admitted.decision._tag === 'admitted') {
         simulation.job = admitted.decision.job;
@@ -861,7 +877,7 @@ describe('publication orderings around a backoff and the RTK wait', () => {
       explicitGeneration: Number.POSITIVE_INFINITY,
       job: undefined,
       now: 10,
-      retryDueAt: undefined,
+      retryTimer: undefined,
       running: undefined,
       started: [],
       // A source due within the settle window defers a source-woken job that may settle.
@@ -942,6 +958,305 @@ describe('publication orderings around a backoff and the RTK wait', () => {
     ],
   ])('%s', (_name, events, expected) => {
     expect(simulate(events)).toEqual(expected);
+  });
+});
+
+/**
+ * Who owns the automatic retry (ADR 0097). A failed attempt with pending demand opens a backoff;
+ * only the timer armed for the backoff still open admits a retry, at most one; its firing closes
+ * the backoff whatever the wall clock reads, and so does the end of any attempt. Obsolete timers
+ * stay alive here, as a late follow-up on another worker can leave one. The rule is checked after
+ * every step; each row lists the steps on which an attempt started after the first one.
+ */
+describe('publication retry ownership', () => {
+  type Step =
+    | 'explicit'
+    | 'fail'
+    | 'other-wake'
+    | 'producer-change'
+    | 'rtk'
+    | 'succeed'
+    | `clock:${number}`
+    | `timer:${number}`;
+
+  interface Backoff {
+    admitted: number;
+    clockStepped: boolean;
+    readonly delayMs: number;
+    readonly identity: number;
+    readonly openedAt: number;
+  }
+
+  interface Simulation {
+    backoffs: Backoff[];
+    readonly broken: string[];
+    job: PublicationJob | undefined;
+    /** Monotonic time: what timers sleep on. */
+    now: number;
+    open: number | undefined;
+    running: { readonly dataTarget: number; readonly requestTarget: number; readonly startedAt: number } | undefined;
+    readonly started: Step[];
+    state: ReturnType<typeof initialSourceControlState>;
+    /** Each timer by the backoff that armed it (`timer:1` is the first): the backoff it sleeps for and when it fires. */
+    readonly timers: ({ backoff: number; firesAt: number } | undefined)[];
+    wallOffset: number;
+  }
+
+  const wall = (simulation: Simulation): number => simulation.now + simulation.wallOffset;
+
+  const publicationIdle = (simulation: Simulation): boolean =>
+    !(simulation.state.publication.queued || simulation.state.publication.running);
+
+  const admit = (simulation: Simulation, reason: Exclude<PublicationJob['reason'], 'retry'>): boolean => {
+    const admitted = admitPublicationJob(simulation.state, wall(simulation), reason);
+    simulation.state = admitted.state;
+    simulation.job = admitted.decision ?? simulation.job;
+    return admitted.decision !== undefined;
+  };
+
+  const finishAttempt = (simulation: Simulation, step: string, result: { readonly revision: string } | undefined) => {
+    const running = simulation.running;
+    if (running === undefined) {
+      throw new Error(`${step} needs a running attempt`);
+    }
+    simulation.running = undefined;
+    const finished = finishPublicationJobTransition(
+      simulation.state,
+      running.startedAt,
+      running.requestTarget,
+      running.dataTarget,
+      result,
+      wall(simulation),
+      retryPolicy,
+    );
+    simulation.state = finished.state;
+    // The end of an attempt closes the backoff; a failure may open the next one.
+    simulation.open = undefined;
+    if (finished.decision.requeue === 'now') {
+      admit(simulation, 'request');
+    } else if (finished.decision.requeue === 'after') {
+      const index = simulation.backoffs.length;
+      simulation.backoffs.push({
+        admitted: 0,
+        clockStepped: false,
+        delayMs: finished.decision.delayMs,
+        identity: finished.decision.generation,
+        openedAt: simulation.now,
+      });
+      simulation.open = index;
+      simulation.timers[index] = { backoff: index, firesAt: simulation.now + finished.decision.delayMs };
+    }
+  };
+
+  const changed = { _tag: 'success', result: { changed: true, inputCount: 1, outputCount: 1, warnings: [] } } as const;
+  const unchanged = {
+    _tag: 'success',
+    result: { changed: false, inputCount: 1, outputCount: 1, warnings: [] },
+  } as const;
+
+  const runSource = (
+    simulation: Simulation,
+    label: string,
+    sourceId: 'checkouts.status' | 'claude.sessions' | 'rtk.savings',
+    completion: typeof changed | typeof unchanged,
+  ): void => {
+    const admitted = admitSourceJob(simulation.state, sourceId, true, wall(simulation), 'manual');
+    if (admitted.decision === undefined) {
+      throw new Error(`Expected ${sourceId} to be admitted`);
+    }
+    const started = startSourceJobTransition(admitted.state, admitted.decision, wall(simulation));
+    const finished = finishSourceJobTransition(
+      started.state,
+      admitted.decision,
+      wall(simulation),
+      started.decision.rtkTargetGeneration,
+      completion,
+      wall(simulation),
+    );
+    simulation.state = finished.state;
+    if (!finished.decision.needsPublicationWake) {
+      return;
+    }
+    const idle = publicationIdle(simulation);
+    if (!admit(simulation, 'source-wake') && idle && simulation.open === undefined) {
+      simulation.broken.push(`${label}: a source wake was refused while no backoff is open`);
+    }
+  };
+
+  const fireTimer = (simulation: Simulation, label: string, timerIndex: number): void => {
+    const timer = simulation.timers[timerIndex];
+    if (timer === undefined) {
+      simulation.broken.push(`${label}: this timer no longer sleeps`);
+      return;
+    }
+    simulation.now = Math.max(simulation.now, timer.firesAt);
+    simulation.timers[timerIndex] = undefined;
+    const backoff = simulation.backoffs[timer.backoff];
+    if (backoff === undefined) {
+      throw new Error(`${label}: the timer sleeps for no backoff`);
+    }
+    const owner = timer.backoff === simulation.open;
+    const idle = publicationIdle(simulation);
+    const demand = sourceControlView(simulation.state).publication.pendingDemand;
+    const admission = admitPublicationRetry(simulation.state, wall(simulation), backoff.identity, retryPolicy);
+    simulation.state = admission.state;
+    if (owner) {
+      simulation.open = undefined;
+    }
+    if (admission.decision._tag === 'admitted') {
+      simulation.job = admission.decision.job;
+      backoff.admitted += 1;
+      if (!owner) {
+        simulation.broken.push(`${label}: a timer of a backoff that is not open admitted a retry`);
+      }
+      if (backoff.admitted > 1) {
+        simulation.broken.push(`${label}: a second retry was admitted for one backoff`);
+      }
+      if (!backoff.clockStepped && simulation.now < backoff.openedAt + backoff.delayMs) {
+        simulation.broken.push(`${label}: a retry was admitted before its delay`);
+      }
+    } else if (owner && idle && demand) {
+      simulation.broken.push(`${label}: the open backoff's timer admitted nothing`);
+    }
+    if (admission.decision._tag === 'rearm') {
+      const { delayMs, generation } = admission.decision;
+      const target = simulation.backoffs.findIndex((candidate) => candidate.identity === generation);
+      if (target !== simulation.open) {
+        simulation.broken.push(`${label}: a timer went on sleeping for a backoff that is not open`);
+      }
+      simulation.timers[timerIndex] = { backoff: target, firesAt: simulation.now + delayMs };
+    }
+  };
+
+  const apply = (simulation: Simulation, step: Step, label: string): void => {
+    if (step.startsWith('clock:')) {
+      simulation.wallOffset += Number(step.slice('clock:'.length));
+      for (const backoff of simulation.backoffs) {
+        backoff.clockStepped = true;
+      }
+    } else if (step.startsWith('timer:')) {
+      fireTimer(simulation, label, Number(step.slice('timer:'.length)) - 1);
+    } else if (step === 'explicit') {
+      const requested = requestPublicationTransition(simulation.state, wall(simulation));
+      simulation.state = requested.state;
+      if (requested.decision.shouldQueue) {
+        admit(simulation, 'request');
+      }
+    } else if (step === 'fail' || step === 'succeed') {
+      finishAttempt(simulation, label, step === 'succeed' ? { revision: 'c'.repeat(64) } : undefined);
+    } else if (step === 'other-wake') {
+      runSource(simulation, label, 'checkouts.status', changed);
+    } else if (step === 'producer-change') {
+      runSource(simulation, label, 'claude.sessions', changed);
+    } else {
+      runSource(simulation, label, 'rtk.savings', unchanged);
+    }
+  };
+
+  /** Starts the queued job, as the worker does: RTK lagging holds it back without an attempt. */
+  const drain = (simulation: Simulation, step: Step): void => {
+    if (simulation.job === undefined) {
+      return;
+    }
+    simulation.job = undefined;
+    const started = startPublicationJobTransition(simulation.state, wall(simulation));
+    simulation.state = started.state;
+    if (started.decision.ready) {
+      simulation.running = started.decision;
+      simulation.started.push(step);
+    }
+  };
+
+  /** Runs `steps` after a first attempt captured one request; returns what broke and what started. */
+  const simulate = (steps: readonly Step[]) => {
+    const simulation: Simulation = {
+      backoffs: [],
+      broken: [],
+      job: undefined,
+      now: 10_000,
+      open: undefined,
+      running: undefined,
+      started: [],
+      state: requestPublicationTransition(detectedState('claude.sessions', 'checkouts.status', 'rtk.savings'), 10_000)
+        .state,
+      timers: [],
+      wallOffset: 0,
+    };
+    admit(simulation, 'request');
+    drain(simulation, 'explicit');
+    simulation.started.length = 0;
+    for (const [index, step] of steps.entries()) {
+      simulation.now += 10;
+      apply(simulation, step, `step ${index + 1} (${step})`);
+      drain(simulation, step);
+    }
+    return { broken: simulation.broken, started: simulation.started };
+  };
+
+  test.each<[string, readonly Step[], readonly Step[]]>([
+    [
+      'a retry held back for RTK after a backward clock step starts when RTK completes',
+      ['fail', 'producer-change', 'clock:-5000', 'timer:1', 'rtk'],
+      ['rtk'],
+    ],
+    [
+      'after the timer fired, another source waking is admitted whatever the wall clock reads',
+      ['fail', 'producer-change', 'clock:-5000', 'timer:1', 'other-wake', 'rtk'],
+      ['rtk'],
+    ],
+    [
+      'a timer whose backoff a second failure replaced admits nothing, even at the same deadline',
+      ['fail', 'explicit', 'clock:-1030', 'fail', 'timer:1', 'timer:2', 'timer:1'],
+      ['explicit', 'timer:2'],
+    ],
+    [
+      'with both timers alive, the open backoff admits one retry at its own delay',
+      ['fail', 'explicit', 'fail', 'timer:1', 'timer:2', 'timer:1'],
+      ['explicit', 'timer:2'],
+    ],
+    [
+      'an obsolete timer left alone sleeps on for the open backoff: late, not lost, not early',
+      ['fail', 'explicit', 'fail', 'timer:1', 'timer:1'],
+      ['explicit', 'timer:1'],
+    ],
+    [
+      'a backward clock step holds a source wake until the timer, which admits the retry',
+      ['fail', 'clock:-5000', 'other-wake', 'timer:1'],
+      ['timer:1'],
+    ],
+    [
+      'a forward clock step admits a source wake early; the timer then admits nothing',
+      ['fail', 'clock:5000', 'other-wake', 'succeed', 'timer:1'],
+      ['other-wake'],
+    ],
+    [
+      'an explicit request held for RTK starts when RTK completes; the backoff it ended admits nothing',
+      ['fail', 'producer-change', 'explicit', 'rtk', 'timer:1', 'fail', 'timer:2'],
+      ['rtk', 'timer:2'],
+    ],
+    ['a success closes the backoff', ['fail', 'explicit', 'succeed', 'timer:1'], ['explicit']],
+    [
+      'six automatic retries, then only new demand',
+      [
+        'fail',
+        'timer:1',
+        'fail',
+        'timer:2',
+        'fail',
+        'timer:3',
+        'fail',
+        'timer:4',
+        'fail',
+        'timer:5',
+        'fail',
+        'timer:6',
+        'fail',
+        'other-wake',
+      ],
+      ['timer:1', 'timer:2', 'timer:3', 'timer:4', 'timer:5', 'timer:6', 'other-wake'],
+    ],
+  ])('%s', (_name, steps, expected) => {
+    expect(simulate(steps)).toEqual({ broken: [], started: [...expected] });
   });
 });
 

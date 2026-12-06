@@ -110,7 +110,7 @@ interface WalkRuntime {
   publicationRun: RunningPublication | undefined;
   queuedSourceJobs: SourceJob[];
   /** When the publication retry timer fires, as the runtime's timer fiber would; undefined without one. */
-  retryTimerDueAt: number | undefined;
+  retryTimer: { readonly firesAt: number; readonly generation: number } | undefined;
   runningSourceJobs: RunningSourceJob[];
   state: InternalControlState;
 }
@@ -257,12 +257,12 @@ const publicationSteps = {
     // `now` queues at once and `after` (re)arms the timer.
     const follow = finished.decision;
     if (succeeded || follow.requeue === 'now') {
-      runtime.retryTimerDueAt = undefined;
+      runtime.retryTimer = undefined;
     }
     if (follow.requeue === 'now') {
       admitPublication(runtime, 'request');
     } else if (follow.requeue === 'after') {
-      runtime.retryTimerDueAt = follow.dueAt;
+      runtime.retryTimer = { firesAt: runtime.now + follow.delayMs, generation: follow.generation };
     }
     return succeeded;
   },
@@ -288,21 +288,21 @@ const publicationSteps = {
 } as const;
 
 /**
- * Fires the retry timer once the clock reached it: the runtime then admits the retry armed for
- * that deadline, or sleeps again for a later one.
+ * Fires the retry timer once the clock reached it: the runtime then admits the retry of the
+ * backoff it was armed for, or sleeps again for the open one.
  */
 const fireDueRetryTimer = (runtime: WalkRuntime): void => {
-  const armedFor = runtime.retryTimerDueAt;
-  if (armedFor === undefined || runtime.now < armedFor) {
+  const timer = runtime.retryTimer;
+  if (timer === undefined || runtime.now < timer.firesAt) {
     return;
   }
-  runtime.retryTimerDueAt = undefined;
-  const admitted = admitPublicationRetry(runtime.state, runtime.now, armedFor, RETRY_POLICY);
+  runtime.retryTimer = undefined;
+  const admitted = admitPublicationRetry(runtime.state, runtime.now, timer.generation, RETRY_POLICY);
   runtime.state = admitted.state;
   if (admitted.decision._tag === 'admitted') {
     runtime.publicationJob = admitted.decision.job;
   } else if (admitted.decision._tag === 'rearm') {
-    runtime.retryTimerDueAt = admitted.decision.dueAt;
+    runtime.retryTimer = { firesAt: runtime.now + admitted.decision.delayMs, generation: admitted.decision.generation };
   }
 };
 
@@ -369,7 +369,7 @@ const newRuntime = (seed: number): WalkRuntime => ({
   publicationJob: undefined,
   publicationRun: undefined,
   queuedSourceJobs: [],
-  retryTimerDueAt: undefined,
+  retryTimer: undefined,
   runningSourceJobs: [],
   state: initialSourceControlState(`walk-${seed}`, SOURCE_IDS, {}, 1000),
 });

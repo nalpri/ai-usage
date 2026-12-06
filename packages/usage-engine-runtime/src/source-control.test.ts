@@ -1964,7 +1964,7 @@ describe('source control plane', () => {
     await Effect.runPromise(program.pipe(Effect.provide(capture.layer)));
   });
 
-  test('keeps the later retry when an earlier attempt re-arms its timer last on another worker', async () => {
+  test('keeps the later retry at its own delay when an earlier attempt follows up last on another worker', async () => {
     const capture = withFirstPublicationEventHeld();
     const program = Effect.scoped(
       Effect.gen(function* () {
@@ -1983,9 +1983,12 @@ describe('source control plane', () => {
         const request = yield* forkCommand(control.publish);
         expect(yield* Fiber.join(request).pipe(Effect.flip)).toMatchObject({ reason: 'attempt-failed' });
         yield* waitForSleeps(capture.pendingSleeps, 2000, 1);
-        // The first attempt's follow-up then replaces that timer with its own, due at 1 s.
+        // The first attempt's follow-up then runs: its backoff is no longer the open one, so it
+        // arms nothing and the 2 s timer stays.
         yield* capture.release;
-        yield* waitForSleeps(capture.pendingSleeps, 1000, 1);
+        yield* waitFor(control, (view) => !(view.publication.running || view.publication.queued));
+        yield* yieldToHost(20);
+        expect(capture.pendingSleeps()).toEqual([2000]);
 
         yield* TestClock.adjust(Duration.seconds(1));
         yield* yieldToHost(20);
@@ -2069,6 +2072,76 @@ describe('source control plane', () => {
         yield* TestClock.adjust(Duration.seconds(2));
         yield* yieldToHost(20);
         expect(yield* Ref.get(port.calls)).toBe(2);
+      }),
+    );
+
+    await Effect.runPromise(program.pipe(Effect.provide(capture.layer)));
+  });
+
+  test('attempts a retry RTK held back on RTK completion after the wall clock stepped back', async () => {
+    const capture = withCaptureSink();
+    const program = Effect.scoped(
+      Effect.gen(function* () {
+        const { store } = yield* makePolicyStore();
+        const port = yield* makeFailingPublication({ succeedFrom: 2 });
+        const claudeRuns = yield* Ref.make(0);
+        const claudeStarted = yield* Deferred.make<void>();
+        const releaseClaude = yield* Deferred.make<void>();
+        const control = yield* createSourceControl({
+          initialDetection: 'deferred',
+          initialPublicationOrder: 'externally-published',
+          policyStore: store,
+          publication: port.port,
+          sources: new Map<CollectionSourceId, ScheduledSource>([
+            [
+              'claude.sessions',
+              fakeSource(
+                'claude.sessions',
+                () =>
+                  Effect.gen(function* () {
+                    if ((yield* Ref.updateAndGet(claudeRuns, (count) => count + 1)) === 2) {
+                      yield* Deferred.succeed(claudeStarted, undefined);
+                      yield* Deferred.await(releaseClaude);
+                    }
+                    return successResult(true);
+                  }),
+                Effect.succeed(detected),
+                Duration.hours(1),
+              ),
+            ],
+            [
+              'rtk.savings',
+              fakeSource(
+                'rtk.savings',
+                () => Effect.succeed(successResult()),
+                Effect.succeed(detected),
+                Duration.hours(1),
+              ),
+            ],
+          ]),
+        });
+        expect(yield* control.detectSource('rtk.savings')).toMatchObject({ publication: null });
+        // Claude's change needs RTK; the publication RTK's run releases fails and arms the 1 s retry.
+        const firstRun = yield* forkCommand(control.detectSource('claude.sessions'));
+        yield* waitForCount(port.calls, 1);
+        yield* waitForSleeps(capture.pendingSleeps, (yield* Clock.currentTimeMillis) + 1000, 1);
+        expect(yield* Fiber.join(firstRun).pipe(Effect.flip)).toMatchObject({ reason: 'attempt-failed' });
+        capture.stepWallClock(-5000);
+
+        // The timer fires while Claude changes again: its retry is queued, then held back for RTK.
+        const secondRun = yield* forkCommand(control.runSource('claude.sessions'));
+        yield* Deferred.await(claudeStarted);
+        yield* TestClock.adjust(Duration.seconds(1));
+        yield* waitFor(control, (view) => view.publication.queued);
+        yield* Deferred.succeed(releaseClaude, undefined);
+
+        // The wall clock still reads before the retry's deadline: RTK's wake starts the attempt.
+        yield* waitForCount(port.calls, 2);
+        expect(yield* Fiber.join(secondRun)).toEqual({
+          kind: 'completed',
+          lastOutcome: 'success',
+          publication: { changed: true, revision: 'revision-2' },
+        });
       }),
     );
 
