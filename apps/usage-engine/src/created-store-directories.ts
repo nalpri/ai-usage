@@ -79,8 +79,7 @@ const makeOwnDirectory = async (directory: string): Promise<boolean> => {
 };
 
 // Read right after the directory's own `mkdir`: its identity, and the canonical path of its parent, which must be
-// the recorded canonical path when the parent is this start's too. Accepted residual: Node has no `mkdirat`, so a
-// directory swapped in between the `mkdir` and this record is taken for the created one.
+// the recorded canonical path when the parent is this start's too.
 const recordCreated = async (directory: string, created: readonly CreatedDirectory[]): Promise<CreatedDirectory> => {
   const identity = await lstat(directory);
   const canonicalParent = await realpath(path.dirname(directory));

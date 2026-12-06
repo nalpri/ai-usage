@@ -155,16 +155,14 @@ The writer lock is keyed to the canonical durable database path, not the state
 directory. Two engines targeting one database therefore contend even if their
 rendezvous directories differ. Lock and rendezvous recovery validate identity,
 ownership, file type, link count, PID liveness, and process start time and fail
-closed when evidence is suspicious. A writer start that creates the store
-directory resolves only once the parent of every directory it created is synced
-(a parent the engine may not open for reading is skipped, as on Windows, where a
-directory cannot be opened); a start refused before then removes the
-directories it created, so the next start creates and syncs them again. A
-created directory that something else has already written into, whose path
-changed during the start, or that the start could not record after creating
-it, stays, and the refusal says so; later starts sync only the parents of the
-directories they create themselves, so the entry of a directory that stayed is
-not synced.
+closed when evidence is suspicious. A writer start that creates store
+directories (a directory is the start's only when its own `mkdir` created it)
+resolves only once it synced the parent of every directory it created, or could
+not open that parent, as on Windows; a refused start removes what it created,
+and says so in the refusal when it could not. This holds for crashes, refused
+starts and two honest starts at once, not for a process of the same user that
+replaces path components during the start (the full rule is the doc comment of
+`apps/usage-engine/src/created-store-directories.ts`).
 
 The engine owns all usage-domain mutations, including source policies, machine
 identity/label, project groups, Cursor imports, merge preview/confirmation,
