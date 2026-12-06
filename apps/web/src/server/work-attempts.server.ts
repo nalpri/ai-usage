@@ -16,7 +16,6 @@ import {
 import {
   queryReviewAttempts,
   queryReviewTargetResolution,
-  querySessionRowsBySourceSessionIds,
   type ReviewTargetResolutionFacts,
   usageStoreErrorReasonFrom,
 } from '@ai-usage/usage-store/reader';
@@ -39,6 +38,11 @@ import {
 import { Effect } from 'effect';
 import type { RuntimeMode } from '../lib/foundation/runtime-mode';
 import { validateTrustedLocalRequest } from './local-request-trust.server';
+import {
+  createResolveSessionRows,
+  type ResolveSessionRows,
+  resolveNativeSessionRowIds,
+} from './native-session-rows.server';
 import { getServerRuntimeMode } from './runtime-mode.server';
 import {
   type ExecuteUsageEngineCommandOptions,
@@ -83,11 +87,7 @@ export interface WorkAttemptsServerReaders {
     readonly reviewTargets: readonly ReviewTargetDeclaration[];
   }>;
   /** Native session ids → served Session row ids at the current revision, for the "Open session detail" link. */
-  readonly resolveSessionRows: (input: {
-    readonly harnessKey: string;
-    readonly machineId: string;
-    readonly sourceSessionIds: readonly string[];
-  }) => Promise<ReadonlyMap<string, string>>;
+  readonly resolveSessionRows: ResolveSessionRows;
   readonly resolveTarget: (input: {
     readonly harness: string;
     readonly machineId: string;
@@ -135,21 +135,7 @@ export const createWorkAttemptsServerReaders = (
     const routing = await readLocalRoutingDeclarations(paths.homeDirectory);
     return { machineId: routing.machineId, reviewTargets: routing.reviewTargets };
   },
-  resolveSessionRows: async (input) => {
-    if (input.sourceSessionIds.length === 0) {
-      return new Map();
-    }
-    const outcome = await Effect.runPromise(
-      Effect.result(querySessionRowsBySourceSessionIds({ dbPath: paths.databasePath, ...input })),
-    );
-    if (outcome._tag === 'Success') {
-      return new Map(outcome.success.rows.map((row) => [row.sourceSessionId, row.rowId] as const));
-    }
-    if (usageStoreErrorReasonFrom(outcome.failure) === 'store-missing') {
-      return new Map();
-    }
-    throw outcome.failure;
-  },
+  resolveSessionRows: createResolveSessionRows(paths.databasePath),
   resolveTarget: async (input) => {
     const outcome = await Effect.runPromise(
       Effect.result(queryReviewTargetResolution({ dbPath: paths.databasePath, ...input })),
@@ -163,10 +149,6 @@ export const createWorkAttemptsServerReaders = (
     throw outcome.failure;
   },
 });
-
-/** The harness key a launched executor's own session is collected under. */
-const nativeHarnessKey = (executorHarness: ReviewAttempt['executorHarness']): string =>
-  executorHarness === 'claude-code' ? 'claude' : 'codex';
 
 const guaranteeToWire = (guarantee: ReviewAttempt['guarantee']): WorkAttemptWire['guarantee'] => {
   if (guarantee === null) {
@@ -268,21 +250,17 @@ export const listWorkAttemptsForServer = async (
       target,
     });
     options.signal?.throwIfAborted();
-    const sessionRows = new Map<string, string>();
+    let sessionRowIds: readonly (string | null)[] = [];
     if (routing.machineId !== null) {
-      const byHarness = new Map<string, string[]>();
-      for (const attempt of read.attempts) {
-        if (attempt.nativeSessionId !== null) {
-          const key = nativeHarnessKey(attempt.executorHarness);
-          byHarness.set(key, [...(byHarness.get(key) ?? []), attempt.nativeSessionId]);
-        }
-      }
-      for (const [harnessKey, sourceSessionIds] of byHarness) {
-        const rows = await readers.resolveSessionRows({ harnessKey, machineId: routing.machineId, sourceSessionIds });
-        for (const [sourceSessionId, rowId] of rows) {
-          sessionRows.set(`${harnessKey}\u0000${sourceSessionId}`, rowId);
-        }
-      }
+      const machineId = routing.machineId;
+      sessionRowIds = await resolveNativeSessionRowIds(
+        read.attempts.map((attempt) => ({
+          executorHarness: attempt.executorHarness,
+          machineId,
+          nativeSessionId: attempt.nativeSessionId,
+        })),
+        readers.resolveSessionRows,
+      );
       options.signal?.throwIfAborted();
     }
     let resolved: WorkAttemptsResolvedTarget | null = null;
@@ -303,15 +281,7 @@ export const listWorkAttemptsForServer = async (
     }
     return parseWorkAttemptsListOutput({
       data: {
-        attempts: read.attempts.map((attempt) =>
-          toWorkAttemptWire(
-            attempt,
-            attempt.nativeSessionId === null
-              ? null
-              : (sessionRows.get(`${nativeHarnessKey(attempt.executorHarness)}\u0000${attempt.nativeSessionId}`) ??
-                  null),
-          ),
-        ),
+        attempts: read.attempts.map((attempt, index) => toWorkAttemptWire(attempt, sessionRowIds[index] ?? null)),
         generatedAt: now,
         skipped: read.skipped,
         target: resolved,

@@ -224,6 +224,8 @@ const jobFixture: DelegationJobViewWire = {
   jobId: JOB_ID,
   live: false,
   machineId: 'machine-a',
+  nativeSessionId: 'native-session-1',
+  nativeSessionRowId: 'session:machine-a/claude/native-session-1',
   notes: ['A finished execution is not a verification.', 'A verification is not an acceptance.'],
   qualification: {
     admissibleRoutes: 1,
@@ -637,6 +639,7 @@ const maximalJob = (char = FILL): DelegationJob => {
     machineId: text(DELEGATION_JOB_BOUNDS.maxTextCharacters),
     modelRequested: text(DELEGATION_JOB_BOUNDS.maxTextCharacters),
     modelResolved: text(DELEGATION_JOB_BOUNDS.maxTextCharacters),
+    nativeSessionId: text(DELEGATION_JOB_BOUNDS.maxIdCharacters),
     poolId: text(DELEGATION_JOB_BOUNDS.maxIdCharacters),
     qualification: {
       ...storedJob.qualification,
@@ -692,8 +695,14 @@ const maximalJob = (char = FILL): DelegationJob => {
   };
 };
 
-const projected = (job: DelegationJob, evaluations: readonly DelegationEvaluation[] = []) => {
-  const view = projectDelegationJobView(job, evaluations, { now: LATER });
+/** The web edge's enrichment: the projection reserves the bytes of the row id it appends afterwards. */
+const projected = (
+  job: DelegationJob,
+  evaluations: readonly DelegationEvaluation[] = [],
+  nativeSessionRowId: string | null = null,
+) => {
+  const reservedBytes = bytesOf({ nativeSessionRowId }) - bytesOf({}) + 1;
+  const view = { ...projectDelegationJobView(job, evaluations, { now: LATER, reservedBytes }), nativeSessionRowId };
   const parsed = safeParse(delegationJobViewSchema, view);
   return {
     bytes: bytesOf(view),
@@ -826,6 +835,16 @@ describe('job views projected by report-core through the web schema', () => {
       skipped: 0,
     });
     expect(list.jobs).toHaveLength(DELEGATION_WEB_BOUNDS.maxListLimit);
+  });
+
+  test("the maximal record with the longest served row id appended is accepted, the worker's session id kept", () => {
+    const heavy = maximalJob();
+    const rowId = fill(DELEGATION_JOB_BOUNDS.maxIdCharacters, 'r');
+    const result = projected(heavy, crowd(), rowId);
+    expect(acceptance(result)).toEqual(ACCEPTED);
+    expect(result.view.nativeSessionRowId).toBe(rowId);
+    expect(result.view.nativeSessionId).toBe(heavy.nativeSessionId);
+    expect(() => parseDelegationJobView({ ...result.view, nativeSessionRowId: `${rowId}r` })).toThrow();
   });
 });
 

@@ -494,7 +494,8 @@ export const delegationQualificationSchema = pipe(
 );
 
 // ---------------------------------------------------------------------------------------------
-// Job view (delegation.jobs, delegation.job): the report-core `DelegationJobView`, field for field
+// Job view (delegation.jobs, delegation.job): the report-core `DelegationJobView`, field for field,
+// plus the web-only `nativeSessionRowId`
 // ---------------------------------------------------------------------------------------------
 
 export const delegationEvaluationViewSchema = strictObject({
@@ -637,6 +638,9 @@ export const delegationJobViewSchema = pipe(
     jobId: uuidSchema,
     live: boolean(),
     machineId: textSchema,
+    nativeSessionId: nullable(idSchema),
+    /** The served Session row for the native session once the report collected it; the link target of "Open session detail". */
+    nativeSessionRowId: nullable(idSchema),
     notes: lineList(DELEGATION_WEB_BOUNDS.maxNotes, DELEGATION_WEB_BOUNDS.maxNoteCharacters),
     qualification: nullable(
       strictObject({

@@ -18,6 +18,17 @@ export {
 export type { CodexWorkQueryResult, QueryCodexWorkObservationsInput } from './codex-work-store';
 export { queryCodexWorkObservations } from './codex-work-store';
 export type {
+  DelegationCatalogObservation,
+  DelegationCatalogTallyEntry,
+  DelegationModelTally,
+  DelegationModelTallyRow,
+} from './delegation-job-tally';
+export {
+  DELEGATION_TALLY_BOUNDS,
+  queryDelegationCatalogTally,
+  queryDelegationModelTally,
+} from './delegation-job-tally';
+export type {
   DelegationJobRead,
   DelegationJobsRead,
   DelegationStoreReadFailure,

@@ -303,6 +303,15 @@ A `lost` job means the engine lost contact (restart, shutdown). It is never
 relaunched; it keeps its reservation until the engine shows that the process
 it started is gone.
 
+A job also records the worker's own harness session id, as the harness
+reported it at launch (`nativeSessionId`; `ai-usage delegation status` prints
+it as `Worker session`, and `delegation.status` returns it). **My work →
+Delegation results** links a job to that session in the report ("Open session
+detail") once a collection has read the session into the current served
+report; until then it says the worker session is not in the current report
+yet. The link adds no number to the job: the session's own row carries its
+volume.
+
 A job view stays under 64 KiB once serialized, whatever the job holds. When it
 would not, it drops material in this order, each only as far as needed:
 

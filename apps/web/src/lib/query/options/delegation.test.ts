@@ -31,6 +31,8 @@ const job = (state: DelegationJobViewWire['state'], live: boolean): DelegationJo
   jobId: JOB_ID,
   live,
   machineId: 'm',
+  nativeSessionId: null,
+  nativeSessionRowId: null,
   notes: [],
   qualification: null,
   refusal: null,

@@ -272,6 +272,7 @@ const maximalJob = (char = FILL): DelegationJob => {
     machineId: text(DELEGATION_JOB_BOUNDS.maxTextCharacters),
     modelRequested: text(DELEGATION_JOB_BOUNDS.maxTextCharacters),
     modelResolved: text(DELEGATION_JOB_BOUNDS.maxTextCharacters),
+    nativeSessionId: text(DELEGATION_JOB_BOUNDS.maxIdCharacters),
     poolId: text(DELEGATION_JOB_BOUNDS.maxIdCharacters),
     qualification: {
       ...job.qualification,
@@ -976,6 +977,7 @@ describe('projectDelegationJobView', () => {
       frozenScope: heavy.scope,
       jobId: JOB_ID,
       machineId: heavy.machineId,
+      nativeSessionId: heavy.nativeSessionId,
       request: { checkoutPath: heavy.request.checkout.path, scope: heavy.request.scope },
       retryOf: RETRY_OF,
       route: { poolId: heavy.poolId, routeId: heavy.routeId },
@@ -1051,6 +1053,26 @@ describe('projectDelegationJobView', () => {
     expect(bare.truncation.scopeFiles).toBeGreaterThan(0);
     expect(bare.executedScope?.fileCount).toBe(256);
     expect(bare.frozenScope).toEqual(base.scope);
+  });
+
+  test("carries the worker's own session id, null when the harness reported none", () => {
+    expect(projectDelegationJobView({ ...job, nativeSessionId: 'abc' }, [], { now: LATER }).nativeSessionId).toBe(
+      'abc',
+    );
+    expect(projectDelegationJobView({ ...job, nativeSessionId: null }, [], { now: LATER }).nativeSessionId).toBeNull();
+  });
+
+  test('keeps the reserved bytes free under the bound for a field an edge appends, and refuses an invalid reservation', () => {
+    const heavy = maximalJob();
+    const crowd = maximalCrowd();
+    const reserved = projectDelegationJobView(heavy, crowd, { now: LATER, reservedBytes: 2048 });
+    expect(bytesOf(reserved)).toBeLessThanOrEqual(DELEGATION_BOUNDS.maxJobViewBytes - 2048);
+    expect(reserved.nativeSessionId).toBe(heavy.nativeSessionId);
+    // Without a reservation the same record uses the space it was given back.
+    expect(bytesOf(projectDelegationJobView(heavy, crowd, { now: LATER }))).toBeGreaterThan(bytesOf(reserved));
+    for (const reservedBytes of [-1, 1.5, Number.NaN]) {
+      expect(() => projectDelegationJobView(job, [], { now: LATER, reservedBytes })).toThrow(RangeError);
+    }
   });
 });
 

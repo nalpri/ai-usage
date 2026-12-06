@@ -447,6 +447,7 @@ export const renderDelegationJob = (view: DelegationJobView, json: boolean): str
     }`,
     frozenScopeLine(view.frozenScope),
     `Route: ${routeSummary(view)}`,
+    ...(view.nativeSessionId === null ? [] : [`Worker session: ${view.nativeSessionId}`]),
     `Executed: ${view.status.executed}`,
     `Verified: ${view.status.verified}`,
     `Accepted: ${view.status.accepted}`,
