@@ -69,6 +69,7 @@ describe('narrow project group reference command parser', () => {
     { ...command, extra: true },
     { command: command.command, projectGroups: command.projectGroups },
     { ...command, projectGroups: null },
+    { ...command, projectGroups: null, 'projectGroups.0': 1 },
     { ...command, projectGroups: Array.from({ length: usageEngineControlBounds.maxProjectGroups + 1 }, () => group) },
     { ...command, projectGroups: [group, group] },
     { ...command, projectGroups: [{ ...group, extra: true }] },
@@ -160,6 +161,57 @@ describe('narrow project group reference command parser', () => {
     [{ ...command, revision: '' }, 'Usage engine publication revision is invalid.'],
     [null, 'Usage engine command must be an object.'],
     [{ command: 7 }, 'Usage engine command must be an object.'],
+    // Several faults at once: the editor shows the first one in the order the hand parser checked
+    // (command keys, then each group in turn: its keys, sources, ID, ID uniqueness, each source,
+    // source uniqueness, name; then the revision).
+    [
+      { ...command, projectGroups: null, 'projectGroups.0': 1 },
+      'Usage engine replace-project-groups-by-reference command contains unknown fields.',
+    ],
+    [
+      { ...command, extra: true, projectGroups: [{ ...group, id: '' }] },
+      'Usage engine replace-project-groups-by-reference command contains unknown fields.',
+    ],
+    [
+      { ...command, projectGroups: null, revision: '' },
+      'Usage engine project group references are invalid or exceed their limit.',
+    ],
+    [
+      { ...command, projectGroups: [{ ...group, id: '' }], revision: '' },
+      'Project group ID is invalid or exceeds its byte limit.',
+    ],
+    [
+      { ...command, projectGroups: [{ id: 'g', name: '', sources: [] }] },
+      'Usage engine project group source references are invalid.',
+    ],
+    [
+      { ...command, projectGroups: [{ id: '', name: 'n', sources: [] }] },
+      'Usage engine project group source references are invalid.',
+    ],
+    [
+      { ...command, projectGroups: [{ id: 'g', name: '', sources: ['bad'] }] },
+      'Usage engine project source reference is invalid.',
+    ],
+    [
+      { ...command, projectGroups: [{ ...group, id: 7, sources: [reference, reference] }] },
+      'Project group ID is invalid or exceeds its byte limit.',
+    ],
+    [
+      { ...command, projectGroups: [{ ...group, name: '', sources: [reference, reference] }] },
+      'Usage engine project group source references must be unique.',
+    ],
+    [
+      { ...command, projectGroups: [group, group, { ...group, id: 'group-b', name: '' }] },
+      'Usage engine project group reference IDs must be unique.',
+    ],
+    [
+      { ...command, projectGroups: [group, { ...group, extra: true }, group] },
+      'Usage engine project group reference contains unknown or missing fields.',
+    ],
+    [
+      { ...command, projectGroups: [{ ...group, name: '' }, { id: 'group-b' }] },
+      'Project group name is invalid or exceeds its byte limit.',
+    ],
   ])('keeps the text the project group editor shows for %j', (input, message) => {
     let thrown: unknown;
     try {

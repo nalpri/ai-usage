@@ -586,34 +586,63 @@ const ProjectGroupReferencesCommand = Schema.Struct({
 });
 const decodeProjectGroupReferencesCommand = decodeOwned(ProjectGroupReferencesCommand);
 
-const projectGroupReferenceFields = new Set(['id', 'name', 'sources']);
+const isProjectGroupText = Schema.is(BoundedString(maxMessageBytes));
+const isProjectSourceReference = Schema.is(ProjectSourceReference);
+const isPublicationRevision = Schema.is(PublicationRevision);
 
-/** The editor-facing text of the first issue of a refused reference command. */
-const projectGroupReferenceText = (command: Record<string, unknown>, issue: BoundaryIssue): string => {
-  if (
-    issue.message === projectGroupReferenceMessages.uniqueIds ||
-    issue.message === projectGroupReferenceMessages.uniqueSources
-  ) {
-    return issue.message;
-  }
-  const [key = '', index, field, ...rest] = issue.path.split('.');
-  if (!((key === 'projectGroups' || key === 'revision') && Object.hasOwn(command, key))) {
-    return projectGroupReferenceMessages.keys;
-  }
-  if (key === 'revision') {
-    return projectGroupReferenceMessages.revision;
-  }
-  if (index === undefined) {
-    return projectGroupReferenceMessages.groups;
-  }
-  const group = (command.projectGroups as readonly Record<string, unknown>[])[Number(index)] ?? {};
-  if (field === undefined || !(projectGroupReferenceFields.has(field) && Object.hasOwn(group, field))) {
+const hasExactFields = (record: Record<string, unknown>, fields: readonly string[]): boolean => {
+  const keys = Object.keys(record);
+  return keys.length === fields.length && fields.every((field) => Object.hasOwn(record, field));
+};
+
+/** The editor text of a group's first fault, in the order the editor's texts were defined. */
+const projectGroupReferenceFault = (group: unknown, seenIds: Set<unknown>): string | undefined => {
+  if (!(isRecord(group) && hasExactFields(group, ['id', 'name', 'sources']))) {
     return projectGroupReferenceMessages.group;
   }
-  if (field === 'sources') {
-    return rest.length === 0 ? projectGroupReferenceMessages.sources : projectGroupReferenceMessages.source;
+  if (!(Array.isArray(group.sources) && group.sources.length > 0)) {
+    return projectGroupReferenceMessages.sources;
   }
-  return field === 'id' ? projectGroupReferenceMessages.id : projectGroupReferenceMessages.name;
+  if (!isProjectGroupText(group.id)) {
+    return projectGroupReferenceMessages.id;
+  }
+  if (seenIds.has(group.id)) {
+    return projectGroupReferenceMessages.uniqueIds;
+  }
+  seenIds.add(group.id);
+  if (!group.sources.every(isProjectSourceReference)) {
+    return projectGroupReferenceMessages.source;
+  }
+  if (new Set(group.sources).size !== group.sources.length) {
+    return projectGroupReferenceMessages.uniqueSources;
+  }
+  return isProjectGroupText(group.name) ? undefined : projectGroupReferenceMessages.name;
+};
+
+/**
+ * The editor text of a command the schema refused. The schema alone decides acceptance; this only
+ * picks which fault the editor names when there are several, in a fixed order (command keys, each
+ * group in turn, then the revision). It reads the raw value, never a joined issue path, because a key
+ * may itself contain a dot. A refusal it cannot name keeps the boundary message, never a guess.
+ */
+const projectGroupReferenceText = (command: Record<string, unknown>, issues: readonly BoundaryIssue[]): string => {
+  if (!hasExactFields(command, ['command', 'projectGroups', 'revision'])) {
+    return projectGroupReferenceMessages.keys;
+  }
+  const groups = command.projectGroups;
+  if (!(Array.isArray(groups) && groups.length <= usageEngineControlBounds.maxProjectGroups)) {
+    return projectGroupReferenceMessages.groups;
+  }
+  const seenIds = new Set<unknown>();
+  for (const group of groups) {
+    const fault = projectGroupReferenceFault(group, seenIds);
+    if (fault !== undefined) {
+      return fault;
+    }
+  }
+  return isPublicationRevision(command.revision)
+    ? boundaryFailureMessage('Usage engine replace-project-groups-by-reference command', issues)
+    : projectGroupReferenceMessages.revision;
 };
 
 const ProjectAliases = Schema.Array(
@@ -855,12 +884,9 @@ export const parseUsageEngineProjectGroupReferenceCommand = (value: unknown): Pr
   }
   const decoded = decodeProjectGroupReferencesCommand(value);
   if (Result.isFailure(decoded)) {
-    const [first] = decoded.failure;
     throw new UsageEngineContractError(
       'invalid-contract',
-      first === undefined
-        ? projectGroupReferenceMessages.keys
-        : projectGroupReferenceText(value as Record<string, unknown>, first),
+      projectGroupReferenceText(value as Record<string, unknown>, decoded.failure),
       decoded.failure,
     );
   }
