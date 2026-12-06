@@ -7,7 +7,7 @@ export interface Rates {
   out: number;
 }
 
-export type TitleSource = 'ai' | 'first-prompt' | 'agent-role' | 'id';
+export type TitleSource = 'ai' | 'first-prompt' | 'agent-role' | 'id' | 'desktop';
 
 export const originProvenanceKinds = ['origin-unsupported', 'origin-absent', 'origin-degraded'] as const;
 export type OriginProvenanceKind = (typeof originProvenanceKinds)[number];

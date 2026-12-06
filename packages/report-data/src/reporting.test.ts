@@ -9,13 +9,16 @@ import { createUsageSnapshot, type UsageMachine } from '@ai-usage/report-core/sn
 import type { SourcedRow } from '@ai-usage/report-core/types';
 import { approximateApiCost, normalizeUsageRow } from '@ai-usage/report-core/usage-row';
 import {
+  importClaudeDesktopSessions,
   importLocalRows,
   importPeerMergeBundle,
   importProviderQuotaBatch,
   initializeUsageStore,
+  queryReportRows,
   USAGE_ROW_FRESHNESS_HEARTBEAT_MS,
   usageStorePath,
 } from '@ai-usage/usage-store/testing';
+import { exportLocalMergeBundle } from '@ai-usage/usage-store/writer';
 import { Effect } from 'effect';
 import {
   assembleMergedUsageReport,
@@ -160,6 +163,117 @@ describe('stored reporting', () => {
         'peer-machine': { label: 'Peer Machine', lastSeenAt: '2026-01-01T11:00:00.000Z' },
         [testMachine.id]: { label: testMachine.label, lastSeenAt: '2026-01-01T10:00:00.000Z' },
       });
+    } finally {
+      rmSync(home, { force: true, recursive: true });
+    }
+  });
+
+  test('names an id-titled Claude Session with its Desktop title in the capture, never in the merge bundle', async () => {
+    const home = mkdtempSync(path.join(tmpdir(), 'plan155-reporting-desktop-title-'));
+    try {
+      const dbPath = usageStorePath(home);
+      const idTitled = (sessionId: string) => ({
+        ...makeSourcedRow({ project: 'local-project', sessionId, sourcePath: '/work/local' }),
+        name: `claude ${sessionId.slice(0, 8)}`,
+        titleSource: 'id' as const,
+      });
+      const aiTitled = {
+        ...makeSourcedRow({ project: 'local-project', sessionId: 'cli-ai-titled', sourcePath: '/work/local' }),
+        name: 'Fixture: transcript title',
+        titleSource: 'ai' as const,
+      };
+      await Effect.runPromise(
+        importLocalRows({
+          dbPath,
+          importedAt: new Date('2026-01-01T10:00:00.000Z'),
+          machine: testMachine,
+          rows: [idTitled('cli-desktop-titled'), idTitled('cli-untitled'), aiTitled],
+        }),
+      );
+      const desktopSession = (cliSessionId: string, title: string) => ({
+        accountDirectory: 'account',
+        archived: false,
+        branch: null,
+        cliSessionId,
+        completedTurns: null,
+        createdAt: '2026-01-01T08:00:00.000Z',
+        cwd: '/work/local',
+        declaredPullRequests: [],
+        desktopSessionId: `local_${cliSessionId}`,
+        effort: null,
+        fileModifiedAt: '2026-01-01T08:01:00.000Z',
+        filePath: `.config/Claude/claude-code-sessions/account/org/local_${cliSessionId}.json`,
+        format: 'claude-desktop-session-v1',
+        lastActivityAt: '2026-01-01T08:01:00.000Z',
+        lastTurnReport: null,
+        machineId: testMachine.id,
+        model: null,
+        observedAt: '2026-01-01T08:02:00.000Z',
+        openSuggestions: [],
+        organizationDirectory: 'org',
+        originCwd: null,
+        priorCliSessionIds: [],
+        resolvedSuggestions: {},
+        sideSessionNotes: [],
+        sourceBranch: null,
+        spawnedFrom: null,
+        title,
+        titleSource: 'auto',
+        turnSummary: null,
+        unsupportedReason: null,
+        worktreePath: null,
+        wrapUpDescription: null,
+        writtenBranches: [],
+      });
+      await Effect.runPromise(
+        importClaudeDesktopSessions({
+          completeness: { filesParsed: 2, filesSeen: 2, rejected: 0, truncated: false, unsupported: 0 },
+          dbPath,
+          machineId: testMachine.id,
+          observations: [
+            desktopSession('cli-desktop-titled', 'Fixture: desktop title'),
+            desktopSession('cli-ai-titled', 'Fixture: ignored desktop title'),
+          ],
+        }),
+      );
+
+      const capture = await Effect.runPromise(
+        createStoredReportCapture({
+          config: {},
+          dbPath,
+          generatedAt: new Date('2026-01-01T12:00:00.000Z'),
+          harness: null,
+          includeCursor: false,
+          machine: testMachine,
+          options: defaultOptions,
+        }),
+      );
+      const served = Object.fromEntries(
+        capture.payload.rows.map((row) => [
+          row.source?.sourceSessionId,
+          { name: row.name, sessionLabel: row.sessionLabel, titleSource: row.titleSource },
+        ]),
+      );
+      expect(served).toEqual({
+        'cli-ai-titled': {
+          name: 'Fixture: transcript title',
+          sessionLabel: 'Fixture: transcript title',
+          titleSource: 'ai',
+        },
+        'cli-desktop-titled': {
+          name: 'Fixture: desktop title',
+          sessionLabel: 'Fixture: desktop title',
+          titleSource: 'desktop',
+        },
+        'cli-untitled': { name: 'claude cli-unti', sessionLabel: 'claude cli-unti', titleSource: 'id' },
+      });
+
+      const bundle = await Effect.runPromise(exportLocalMergeBundle({ dbPath, machine: testMachine }));
+      const bundled = bundle.rows.find((row) => row.source?.sourceSessionId === 'cli-desktop-titled');
+      expect(bundled).toMatchObject({ name: 'claude cli-desk', titleSource: 'id' });
+      expect(JSON.stringify(bundle)).not.toContain('Fixture: desktop title');
+      const stored = await Effect.runPromise(queryReportRows({ dbPath }));
+      expect(JSON.stringify(stored)).not.toContain('Fixture: desktop title');
     } finally {
       rmSync(home, { force: true, recursive: true });
     }

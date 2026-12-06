@@ -1206,7 +1206,7 @@ describe('usage-store forward migration', () => {
         ],
       }),
     );
-    expect(imported).toEqual({ inserted: 1, skipped: 0, unchanged: 0, updated: 0 });
+    expect(imported).toEqual({ inserted: 1, skipped: 0, titleIdentityChanged: true, unchanged: 0, updated: 0 });
     const read = await Effect.runPromise(queryClaudeDesktopSessions({ dbPath, machineId: machine.id }));
     expect(read.skipped).toBe(0);
     expect(read.observations.map(({ desktopSessionId }) => desktopSessionId)).toEqual(['local_legacy']);
@@ -1217,7 +1217,6 @@ describe('usage-store forward migration', () => {
     temporaryRoots.push(root);
     const dbPath = path.join(root, 'usage-store.sqlite');
     await Effect.runPromise(initializeUsageStore({ dbPath }));
-    const generationBefore = await Effect.runPromise(queryUsageStoreGeneration({ dbPath }));
     await Effect.runPromise(
       importClaudeDesktopSessions({
         completeness: { filesParsed: 1, filesSeen: 1, rejected: 0, truncated: false, unsupported: 0 },
@@ -1251,6 +1250,8 @@ describe('usage-store forward migration', () => {
       }),
     );
 
+    // The import named a CLI session with a title and advanced the generation; the migration must not.
+    const generationBefore = await Effect.runPromise(queryUsageStoreGeneration({ dbPath }));
     // The family as ADR 0050 created it: no history table, no message-time column.
     const before = new Database(dbPath, { create: false, readwrite: true });
     before.exec('DROP TABLE claude_desktop_turn_declarations;');

@@ -1,7 +1,19 @@
 import { modelGroupKey } from './model-identity';
 import { approxCost, priceFor } from './pricing';
 import { type ApiPriceMeasurement, apiPriceMeasurement, combineApiPriceMeasurements } from './provenance';
-import type { OriginProvenanceKind, Row, SessionOrigin, TitleSource, UsageModelSegment } from './types';
+import type {
+  OriginProvenanceKind,
+  Row,
+  SessionOrigin,
+  TitleSource,
+  UsageModelSegment,
+  UsageRow,
+  UsageRowSource,
+} from './types';
+import { WORK_ATTENTION_BOUNDS } from './work-attention';
+
+/** The Desktop collector clamps a title to this bound before it is stored; the overlay holds to it too. */
+const MAX_DESKTOP_TITLE_LENGTH = WORK_ATTENTION_BOUNDS.maxShortText;
 
 export interface TokenCounts {
   cr: number;
@@ -292,3 +304,32 @@ export const usageRowApiPriceMeasurement = (row: ModelSegmentRow): ApiPriceMeasu
   combineApiPriceMeasurements(usageRowModelSegments(row).map(usageModelSegmentApiPriceMeasurement));
 
 export const usageRowSessionLabel = (row: Row): string => row.name;
+
+/** The key of a Claude CLI session in a Desktop title map: `<machineId>/<cliSessionId>`. */
+export const claudeDesktopTitleKey = (machineId: string, cliSessionId: string): string =>
+  `${machineId}/${cliSessionId}`;
+
+/**
+ * Names id-titled Claude Sessions with the title Claude Desktop gave them (ADR 0050, amended
+ * 2026-12-06). Only a row with `source.harnessKey === 'claude'` (never the display label in
+ * `harness`), `titleSource === 'id'` and a non-empty title for its machine and session changes: its
+ * `name`, so its session label, becomes the trimmed, bounded title and its `titleSource` becomes
+ * `'desktop'`. A title the transcript declared (`ai`), a first prompt or an agent role is never
+ * overwritten. Rows are never mutated; unchanged rows are returned as they are.
+ */
+export const withClaudeDesktopTitles = <Value extends UsageRow & { readonly source: UsageRowSource }>(
+  rows: readonly Value[],
+  titles: ReadonlyMap<string, string>,
+): Value[] =>
+  rows.map((row) => {
+    const { harnessKey, machineId, sourceSessionId } = row.source;
+    if (harnessKey !== 'claude' || row.titleSource !== 'id' || !machineId || !sourceSessionId) {
+      return row;
+    }
+    const title = titles
+      .get(claudeDesktopTitleKey(machineId, sourceSessionId))
+      ?.trim()
+      .slice(0, MAX_DESKTOP_TITLE_LENGTH)
+      .trim();
+    return title ? { ...row, name: title, titleSource: 'desktop' } : row;
+  });

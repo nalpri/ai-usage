@@ -1,6 +1,7 @@
 import type { CanonicalInstant } from '@ai-usage/report-core/canonical-instant';
 import { isRecord } from '@ai-usage/report-core/datasets';
 import { normalizeIsoTimestamp } from '@ai-usage/report-core/provider-status';
+import { claudeDesktopTitleKey } from '@ai-usage/report-core/usage-row';
 import { jiraKeysInBranch } from '@ai-usage/report-core/work-attention-facts';
 import {
   isBranchRefName,
@@ -10,6 +11,7 @@ import {
   WORK_THREAD_BOUNDS,
 } from '@ai-usage/report-core/work-thread';
 import type { Effect } from 'effect';
+import { readClaudeDesktopTitlesWithDatabase } from './claude-desktop-session-store';
 import type { UsageStoreError } from './errors';
 import { readWorkSessionDelegations } from './work-session-join';
 import { effectiveThread, jiraKeyFollowers } from './work-thread-combination';
@@ -106,17 +108,7 @@ const rebuildSessionBranches = (
   db.query('DELETE FROM work_session_branches').run();
   db.query('DELETE FROM work_session_branch_builds').run();
   // A Claude session titled after its id reads better under its Desktop title, when it has one.
-  const desktopTitles = new Map<string, string>();
-  for (const value of db
-    .query(`SELECT machine_id, cli_session_id, title FROM claude_desktop_sessions
-      UNION ALL SELECT desktop.machine_id, prior.value, desktop.title
-      FROM claude_desktop_sessions desktop, json_each(desktop.prior_cli_session_ids_json) prior`)
-    .all()) {
-    const row = record(value);
-    if (typeof row.title === 'string' && row.title.trim()) {
-      desktopTitles.set(`${String(row.machine_id)}/${String(row.cli_session_id)}`, row.title.trim());
-    }
-  }
+  const desktopTitles = readClaudeDesktopTitlesWithDatabase(db);
   // A `codex exec` a Claude session launched is listed on the parent only; invert that edge first.
   const delegatedBy = new Map<string, string>();
   for (const value of db
@@ -187,7 +179,7 @@ const rebuildSessionBranches = (
         // A title made from the session id says nothing; the Desktop title or the branch reads better.
         (typeof row.title === 'string' && row.title_source !== 'id'
           ? row.title
-          : (desktopTitles.get(`${machineId}/${row.session_id}`) ?? null)
+          : (desktopTitles.get(claudeDesktopTitleKey(machineId, String(row.session_id))) ?? null)
         )?.slice(0, WORK_THREAD_BOUNDS.maxTitle) ?? null,
         typeof row.source_path === 'string' ? row.source_path : null,
       );

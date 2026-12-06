@@ -9,6 +9,7 @@ import { MAX_PORTABLE_USAGE_ROWS } from '@ai-usage/report-core/portable-usage';
 import type { UsageMachine } from '@ai-usage/report-core/snapshot';
 import type { CollectedUsageRow } from '@ai-usage/report-core/types';
 import { Effect } from 'effect';
+import { readClaudeDesktopTitlesWithDatabase } from './claude-desktop-session-store';
 import { withUsageStoreReader } from './connections';
 import { type UsageStoreError, usageStoreError, usageStoreReadError } from './errors';
 import {
@@ -65,6 +66,11 @@ export interface QueryStoredReportCaptureInput extends QueryReportRowsInput {
 }
 
 export interface QueryStoredReportCaptureResult {
+  /**
+   * Desktop titles by `claudeDesktopTitleKey`, read in the capture's transaction: the one Desktop
+   * field the served revision carries (ADR 0050, amended 2026-12-06). Never written to `usage_rows`.
+   */
+  claudeDesktopTitles: ReadonlyMap<string, string>;
   generations: UsageStoreGenerations;
   machineFleet: QueryUsageMachineFleetResult;
   reportRows: QueryRowsResult;
@@ -387,11 +393,15 @@ export const queryStoredReportCapture = (
           dbPath: input.dbPath,
           ...(input.maximumMachines === undefined ? {} : { maximumMachines: input.maximumMachines }),
         });
+        const claudeDesktopTitles = yield* Effect.try({
+          try: () => readClaudeDesktopTitlesWithDatabase(db),
+          catch: (cause) => usageStoreReadError('queryStoredReportCapture', input.dbPath, cause),
+        });
         yield* Effect.try({
           try: () => db.exec('COMMIT'),
           catch: (cause) => usageStoreReadError('queryStoredReportCapture', input.dbPath, cause),
         });
-        return { generations, machineFleet, reportRows };
+        return { claudeDesktopTitles, generations, machineFleet, reportRows };
       }).pipe(
         Effect.catch((error) =>
           Effect.sync(() => {

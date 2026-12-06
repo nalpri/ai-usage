@@ -1013,11 +1013,13 @@ const createRtkSource = (input: {
 
 /**
  * Claude Desktop's session registry (ADR 0050). The rows land in their own tables, outside the
- * served revision, so `changed` is always `false` here: in `finishSourceJobTransition` a changed
- * run marks the served projection dirty and wakes a publication, and nothing this source writes
- * is read by that projection. A publication per Desktop turn would re-assemble the report for no
- * reader. `servedProjectionChanged` is likewise left unset. Consumers of this family poll the
- * table on their own cadence (the Work view's collection-SWR policy).
+ * served revision, so `changed` is `false` for nearly every run: in `finishSourceJobTransition` a
+ * changed run marks the served projection dirty and wakes a publication, and a publication per
+ * Desktop turn would re-assemble the report for no reader. The one exception (ADR 0050, amended
+ * 2026-12-06): the report names id-titled Claude Sessions with their Desktop title, so a run whose
+ * import changed the title some CLI session resolves to (`titleIdentityChanged`, which also advanced
+ * the store generation) reports `changed: true`. `servedProjectionChanged` is left unset. Consumers
+ * of the rest of this family poll the table on their own cadence (the Work view's collection-SWR policy).
  */
 const createClaudeDesktopSessionSource = (input: {
   dbPath: string;
@@ -1082,7 +1084,7 @@ const createClaudeDesktopSessionSource = (input: {
       // their cadence. Neither producer wakes anything, so this never chains.
       const changedRows = imported.inserted + imported.updated;
       return {
-        changed: false,
+        changed: imported.titleIdentityChanged,
         inputCount: collection.completeness.filesSeen,
         outputCount: imported.inserted + imported.updated + imported.unchanged,
         ...(changedRows > 0 ? { wake: ['checkouts.status', 'github.pull-requests', 'jira.issues'] as const } : {}),
