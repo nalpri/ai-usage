@@ -1,7 +1,8 @@
 # Plan 159: Close What the Executed Plans Left Without an Owner
 
-> **Executor instructions**: This plan is fifteen packets (A–O). Packet A is
-> already being worked as assignment `flaky-e2e`; do not start it again. Run
+> **Executor instructions**: This plan is fifteen packets (A–O). Packet A was
+> started first, on its own branch (`fix-unstable-browser-tests`), on
+> 2026-12-06; do not start it again. Run
 > one packet per agent, inside the packet's write scope, in the order and
 > parallelism of "Packet status". Run every verification command and confirm
 > the expected result before the next step. If a STOP condition occurs, stop
@@ -91,7 +92,7 @@ roster never labelled.
 
 | Packet | What | Kind | Shares files with | Status |
 |---|---|---|---|---|
-| A | Remove the cause of three unstable browser checks | CODE | none | IN PROGRESS (assignment `flaky-e2e`, branch `fix-unstable-browser-tests`) |
+| A | Remove the cause of three unstable browser checks | CODE | none | IN PROGRESS (started 2026-12-06, branch `fix-unstable-browser-tests`) |
 | B | Source warnings say what they mean across the control plane | CODE | none | TODO |
 | C | Detail and quota reads past the history file budget | CODE | none | TODO (after 146 A, E) |
 | D | Codex loss warnings first; Codex and OpenCode format-drift counters | CODE | E (the Codex and OpenCode cache versions) | TODO (after 146 C1) |
@@ -350,7 +351,7 @@ are committed, under the 2026-12-05 answer for plan 142 (OD-1 (a)).
   `node_modules` is disposable and `check-workspace-root.ts` ignores extra
   links by design.
 - **Stale rows of `plans/README.md` and the 0096/0099 note in
-  `docs/adr/README.md`**: the 2026-12-06 assignment `docs-answers` owns them.
+  `docs/adr/README.md`**: the change that recorded the 2026-12-06 operator answers owns them.
   Packet O only checks they were done.
 - **A stderr line for paused sources on every quota refresh** (plan 134
   executor note): the consequence of answer 134 option A, which the operator
@@ -433,9 +434,9 @@ use a worktree outside `.claude/`.
 
 ## Packet A: Remove the cause of three unstable browser checks (IN PROGRESS)
 
-Being executed as assignment `flaky-e2e` of the 2026-12-06 campaign
-(`.agent-memory/campaign-2026-12-06/assignments/flaky-e2e.md`, branch
-`fix-unstable-browser-tests`). Recorded here so the plan owns it; do not start
+Started first, on 2026-12-06, on its own branch
+(`fix-unstable-browser-tests`), under the rules below. Recorded here so the
+plan owns it; do not start
 it again. When that branch merges, record its result in this plan's status row.
 
 ### Current state
@@ -453,7 +454,7 @@ it again. When that branch merges, record its result in this plan's status row.
    (the command coordinator's queue depth and its identity cache at
    `MAX_COMMAND_IDENTITIES = 256`), identically on the untouched base.
 
-### Rules of the assignment
+### Rules of the packet
 
 State the mechanism before changing anything (read-only `gh run view
 --log-failed`, local reproduction under the e2e lock, `taskset -c 0-3` if
@@ -465,7 +466,7 @@ as it is.
 
 ### Done criteria
 
-- [ ] The assignment report states a mechanism and a fix (or what was ruled
+- [ ] The packet report states a mechanism and a fix (or what was ruled
   out) for each of the three.
 - [ ] `bun run build && bun run test:e2e-production` → exit 0, and the dev spec
   of item 2 passes repeated under CPU restriction.
@@ -1724,7 +1725,7 @@ Documentation only: reference and diff checks, no `verify`.
    a snapshot that has no manifest.
 4. Check, do not redo: `plans/README.md` rows 129, 133, 135, 136, 138, 142,
    147, 156 and the 0096/0099 note in `docs/adr/README.md` were corrected by
-   the 2026-12-06 `docs-answers` assignment. Report anything still stale.
+   the change that recorded the 2026-12-06 operator answers. Report anything still stale.
 
 ### Done criteria
 
@@ -1738,7 +1739,7 @@ Documentation only: reference and diff checks, no `verify`.
 
 | Packet | New or changed tests | Model after |
 |---|---|---|
-| A | per the assignment | — |
+| A | per the packet rules | — |
 | B | `source-warnings.test.ts` (one case per code, privacy, bounds) | its existing cases |
 | C | `claude-session-analysis.test.ts`; `codex-quota-history.test.ts` if needed | `local-history.test.ts` budget cases |
 | D | `codex-collector-warnings.test.ts`, `codex-history.test.ts`, `codex-incremental-collection.test.ts`, OpenCode collector test | `claude-collector-cache.test.ts:890` |
