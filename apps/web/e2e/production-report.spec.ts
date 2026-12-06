@@ -673,7 +673,8 @@ test('records one exact expiry and one failed background refresh while retaining
   let interceptedCount = 0;
   await page.route('**/rpc/report/focusedOverview', async (route) => {
     interceptedCount += 1;
-    if (interceptedCount > 2) {
+    // Two expired answers (the read and its one retry at a fresh descriptor), then one failed refresh.
+    if (interceptedCount > 3) {
       await route.continue();
       return;
     }
@@ -702,7 +703,9 @@ test('records one exact expiry and one failed background refresh while retaining
   await expect(completeOutput).toBeVisible();
   await expect(workspace).toHaveAttribute('data-plan-069-workspace', 'last-good');
   const expiryCounts = trace.counts('expiry');
-  expect(expiryCounts.operations).toEqual({ 'report.focusedOverview': 1, 'report.revisionBootstrap': 1 });
+  // A failed exact read is never cached, so the one retry at a fresh descriptor asks for the Overview
+  // again even when the bootstrap names the same revision (plan 138, packet A).
+  expect(expiryCounts.operations).toEqual({ 'report.focusedOverview': 2, 'report.revisionBootstrap': 1 });
   writeCharacterization('exact-revision-expiry', expiryCounts);
 
   interceptedOutcome = 'QueryFailed';
