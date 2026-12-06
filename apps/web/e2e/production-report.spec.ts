@@ -1025,8 +1025,40 @@ test('opens Claude chronology and recorded source control from the production re
     )
     .toBe(true);
 
-  const claudeRow = sessionViewport.locator('tr[data-index]').filter({ hasText: CLAUDE_DESKTOP_TITLE });
+  // The table is virtualized, so one rendered window proves nothing about the rest of the list: once every
+  // page is loaded, walk the whole viewport and collect the row identity of each row carrying the title.
+  await expect(page.getByText('207 / 207 sessions', { exact: true })).toBeVisible();
+  const titledRowIds = await sessionViewport.evaluate(async (element, title) => {
+    const nextFrame = () =>
+      new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    const rowIds = new Set<string>();
+    const collect = () => {
+      for (const row of element.querySelectorAll<HTMLElement>('tr[data-session-row-id]')) {
+        if (row.textContent?.includes(title)) {
+          rowIds.add(row.dataset.sessionRowId ?? '');
+        }
+      }
+    };
+    element.scrollTop = 0;
+    await nextFrame();
+    collect();
+    while (element.scrollTop + element.clientHeight < element.scrollHeight - 1) {
+      const previousScrollTop = element.scrollTop;
+      element.scrollTop = previousScrollTop + element.clientHeight * 0.75;
+      await nextFrame();
+      collect();
+      if (element.scrollTop <= previousScrollTop) {
+        throw new Error('The Sessions viewport stopped scrolling before its end.');
+      }
+    }
+    return [...rowIds];
+  }, CLAUDE_DESKTOP_TITLE);
+  expect(titledRowIds).toHaveLength(1);
+
+  const claudeRow = sessionViewport.locator(`tr[data-session-row-id="${titledRowIds[0]}"]`);
+  await claudeRow.scrollIntoViewIfNeeded();
   await expect(claudeRow).toHaveCount(1);
+  await expect(claudeRow).toContainText(CLAUDE_DESKTOP_TITLE);
   await expect(claudeRow.getByRole('button', { name: CLAUDE_DESKTOP_TITLE_PROVENANCE_PATTERN })).toBeVisible();
   await claudeRow.evaluate((row) => {
     if (!(row instanceof HTMLElement)) {
