@@ -38,7 +38,7 @@ export interface SupersedeHeldSourceTurnRowsResult {
   readonly reactivated: number;
   /**
    * Records written for verified holders and for rows the legacy rule superseded, and records of emitted
-   * turnless rows moved to the row's current content.
+   * turnless rows moved, coverage-only, to the row's current content.
    */
   readonly recordsWritten: number;
   /** Rows whose record is corrupt or whose stored JSON failed strict validation; status unchanged. */
@@ -67,6 +67,7 @@ const emptyResult = (): MutableResult => ({
 });
 
 const OPERATION = 'supersedeHeldSourceTurnRows';
+const COVERAGE_OPERATION = 'keepSourceTurnCoverage';
 const SOURCE_TURN_KEY = /^[0-9a-f]{32}$/;
 const COST_TOLERANCE = 1e-9;
 
@@ -86,6 +87,7 @@ const encodeTurnKeys = (keys: Iterable<string>): EncodedTurnKeys => {
 };
 
 interface StoredRecord {
+  readonly coverage_only: number | null;
   readonly row_content_hash: string | null;
   readonly turn_count: number | null;
   readonly turn_digest: string | null;
@@ -113,11 +115,12 @@ const parseRecordKeys = (record: StoredRecord): readonly string[] | null => {
 type DecodedRecord =
   | { readonly kind: 'absent' }
   | { readonly kind: 'corrupt' }
-  | { readonly keys: readonly string[]; readonly kind: 'valid' };
+  | { readonly coverageOnly: boolean; readonly keys: readonly string[]; readonly kind: 'valid' };
 
 /**
  * A record describes `activeContentHash` under `keyVersion` or is treated as absent; a record that does and
- * fails its parse or digest is corrupt (ADR 0100, decision 1).
+ * fails its parse or digest is corrupt (ADR 0100, decision 1). A valid coverage-only record keeps its turns
+ * counted and never decides its row (decision 3).
  */
 const decodeRecord = (record: StoredRecord | null, activeContentHash: string, keyVersion: number): DecodedRecord => {
   if (
@@ -129,7 +132,7 @@ const decodeRecord = (record: StoredRecord | null, activeContentHash: string, ke
     return { kind: 'absent' };
   }
   const keys = parseRecordKeys(record);
-  return keys === null ? { kind: 'corrupt' } : { keys, kind: 'valid' };
+  return keys === null ? { kind: 'corrupt' } : { coverageOnly: record.coverage_only === 1, keys, kind: 'valid' };
 };
 
 // ---------------------------------------------------------------------------------------------------------
@@ -237,14 +240,15 @@ interface RecordStatements {
 
 const prepareRecordStatements = (db: SqliteDatabase): RecordStatements => ({
   existing: db.query(`
-    SELECT turn_key_version, row_content_hash, turn_count, turn_digest, turn_keys
+    SELECT turn_key_version, row_content_hash, turn_count, turn_digest, turn_keys, coverage_only
     FROM usage_row_source_turns
     WHERE row_key = ?
   `),
   upsert: db.query(`
     INSERT INTO usage_row_source_turns (
-      row_key, harness_key, turn_key_version, row_content_hash, turn_count, turn_digest, turn_keys, recorded_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      row_key, harness_key, turn_key_version, row_content_hash, turn_count, turn_digest, turn_keys, coverage_only,
+      recorded_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)
     ON CONFLICT (row_key) DO UPDATE SET
       harness_key = excluded.harness_key,
       turn_key_version = excluded.turn_key_version,
@@ -252,6 +256,7 @@ const prepareRecordStatements = (db: SqliteDatabase): RecordStatements => ({
       turn_count = excluded.turn_count,
       turn_digest = excluded.turn_digest,
       turn_keys = excluded.turn_keys,
+      coverage_only = 0,
       recorded_at = excluded.recorded_at
   `),
 });
@@ -262,7 +267,10 @@ interface RecordWrite {
   readonly rowKey: string;
 }
 
-/** Writes a record unless an identical one (version, content hash and digest) is stored; `true` when written. */
+/**
+ * Writes a record that decides its row, unless an identical one (version, content hash, digest, not
+ * coverage-only) is stored; `true` when written.
+ */
 const writeRecord = (
   statements: RecordStatements,
   input: SupersedeHeldSourceTurnRowsInput,
@@ -274,7 +282,8 @@ const writeRecord = (
   if (
     existing?.turn_key_version === input.heldTurns.keyVersion &&
     existing.row_content_hash === write.contentHash &&
-    existing.turn_digest === encoded.digest
+    existing.turn_digest === encoded.digest &&
+    existing.coverage_only === 0
   ) {
     return false;
   }
@@ -460,7 +469,7 @@ const loadCandidates = (
       ...(db
         .query(`
           SELECT u.row_key, u.content_hash, u.row_json,
-            t.turn_key_version, t.row_content_hash, t.turn_count, t.turn_digest, t.turn_keys
+            t.turn_key_version, t.row_content_hash, t.turn_count, t.turn_digest, t.turn_keys, t.coverage_only
           FROM usage_rows u
           LEFT JOIN usage_row_source_turns t ON t.row_key = u.row_key
           WHERE u.row_key IN (${placeholders}) AND u.status = 'active'
@@ -494,7 +503,7 @@ const decideCandidate = (candidate: CandidateRow, held: HeldIndex, heldTurns: He
   if (record.kind === 'corrupt') {
     return { kind: 'skipped' } as const;
   }
-  if (record.kind === 'valid') {
+  if (record.kind === 'valid' && !record.coverageOnly) {
     return decideByRecord(record.keys, held);
   }
   const decoded = decodeStoredJson('usage_rows.row_json', candidate.row_json, anyJsonValue);
@@ -564,7 +573,7 @@ const loadReactivationCandidates = (context: PassContext): readonly Reactivation
   context.db
     .query(`
       SELECT u.row_key, u.row_json,
-        t.turn_key_version, t.row_content_hash, t.turn_count, t.turn_digest, t.turn_keys
+        t.turn_key_version, t.row_content_hash, t.turn_count, t.turn_digest, t.turn_keys, t.coverage_only
       FROM usage_rows u
       JOIN usage_row_source_turns t ON t.row_key = u.row_key
       WHERE u.origin_machine_id = ? AND u.harness_key = ? AND u.source_authority = 'local-observed'
@@ -574,37 +583,37 @@ const loadReactivationCandidates = (context: PassContext): readonly Reactivation
     .all(...context.scope, context.input.heldTurns.keyVersion) as ReactivationRow[];
 
 /**
- * The record of an emitted row stored active that holds no turn this pass (a composer fallen back to its
- * database tokens, which stand for the same requests) moves to the row's current content hash. Its turns then
- * stay counted after the collector stops emitting the row, which Cursor never retires. A corrupt record or
- * one of another key version is left as it is.
+ * Keeps the turns of rows the collector rebuilt without them counted (ADR 0100, decision 3). The record of
+ * each given row that is stored active with other content than the record names moves to the row's current
+ * content and becomes coverage-only: Cursor never retires a composer row, and a composer whose turns left the
+ * input still counts them in its database measure. A corrupt record is left as it is. Returns the records
+ * moved; decides no row.
  */
-const repointTurnlessRecords = (context: PassContext): void => {
-  const turnless = [...context.emittedKeys].filter((key) => !context.holderKeys.has(key));
-  const repoint = context.db.query(`
-    UPDATE usage_row_source_turns SET row_content_hash = ?, recorded_at = ? WHERE row_key = ?
+const keepCoverage = (db: SqliteDatabase, rowKeys: readonly string[], harnessKey: string, now: string): number => {
+  const move = db.query(`
+    UPDATE usage_row_source_turns SET row_content_hash = ?, coverage_only = 1, recorded_at = ? WHERE row_key = ?
   `);
-  for (const batch of chunkRows(turnless, IMPORT_EXISTING_ROW_LOOKUP_BATCH_SIZE)) {
+  let moved = 0;
+  for (const batch of chunkRows([...rowKeys], IMPORT_EXISTING_ROW_LOOKUP_BATCH_SIZE)) {
     const placeholders = batch.map(() => '?').join(', ');
-    const records = context.db
+    const records = db
       .query(`
         SELECT t.row_key, u.content_hash,
-          t.turn_key_version, t.row_content_hash, t.turn_count, t.turn_digest, t.turn_keys
+          t.turn_key_version, t.row_content_hash, t.turn_count, t.turn_digest, t.turn_keys, t.coverage_only
         FROM usage_row_source_turns t
         JOIN usage_rows u ON u.row_key = t.row_key
-        WHERE t.row_key IN (${placeholders}) AND u.status = 'active' AND t.turn_key_version = ?
+        WHERE t.row_key IN (${placeholders}) AND t.harness_key = ? AND u.status = 'active'
+          AND u.source_authority = 'local-observed'
       `)
-      .all(...batch, context.input.heldTurns.keyVersion) as (StoredRecord & {
-      content_hash: string;
-      row_key: string;
-    })[];
+      .all(...batch, harnessKey) as (StoredRecord & { content_hash: string; row_key: string })[];
     for (const record of records) {
       if (record.row_content_hash !== record.content_hash && parseRecordKeys(record) !== null) {
-        repoint.run(record.content_hash, context.now, record.row_key);
-        context.result.recordsWritten++;
+        move.run(record.content_hash, now, record.row_key);
+        moved++;
       }
     }
   }
+  return moved;
 };
 
 /** Keys counted elsewhere: held by a verified holder, or recorded validly by a row active after this pass. */
@@ -612,7 +621,8 @@ const countedKeys = (context: PassContext): Set<string> => {
   const counted = new Set(context.held.byKey.keys());
   const activeRecords = context.db
     .query(`
-      SELECT u.content_hash, t.turn_key_version, t.row_content_hash, t.turn_count, t.turn_digest, t.turn_keys
+      SELECT u.content_hash,
+        t.turn_key_version, t.row_content_hash, t.turn_count, t.turn_digest, t.turn_keys, t.coverage_only
       FROM usage_row_source_turns t
       JOIN usage_rows u ON u.row_key = t.row_key
       WHERE u.origin_machine_id = ? AND u.harness_key = ? AND u.source_authority = 'local-observed'
@@ -691,6 +701,25 @@ const reactivateUncountedRows = (context: PassContext): void => {
 // ---------------------------------------------------------------------------------------------------------
 // The pass.
 
+const inImmediateTransaction = <A>(dbPath: string, operation: string, run: (db: SqliteDatabase) => A) =>
+  withUsageStoreWriter(dbPath, (db) =>
+    Effect.try({
+      try: () => {
+        db.exec('BEGIN IMMEDIATE');
+        try {
+          const result = run(db);
+          db.exec('COMMIT');
+          return result;
+        } catch (cause) {
+          db.exec('ROLLBACK');
+          throw cause;
+        }
+      },
+      catch: (cause) =>
+        cause instanceof UsageStoreError ? cause : usageStoreError(operation, dbPath, cause, 'storage-failure'),
+    }),
+  );
+
 const runPass = (db: SqliteDatabase, input: SupersedeHeldSourceTurnRowsInput, holders: readonly DeclaredHolder[]) => {
   const now = (input.supersededAt ?? new Date()).toISOString();
   const result = emptyResult();
@@ -718,7 +747,12 @@ const runPass = (db: SqliteDatabase, input: SupersedeHeldSourceTurnRowsInput, ho
     };
     result.recordsWritten += writeRecord(context.records, input, write, now) ? 1 : 0;
   }
-  repointTurnlessRecords(context);
+  result.recordsWritten += keepCoverage(
+    db,
+    [...emittedKeys].filter((key) => !context.holderKeys.has(key)),
+    input.harnessKey,
+    now,
+  );
   supersedeCandidates(context);
   reactivateUncountedRows(context);
   if (result.superseded + result.reactivated > 0) {
@@ -732,10 +766,11 @@ const runPass = (db: SqliteDatabase, input: SupersedeHeldSourceTurnRowsInput, ho
 };
 
 /**
- * Records which source turns each verified holder of this pass holds, then marks `superseded` every stored
- * active row of this machine and harness that this pass did not emit and whose turns are all proved held:
- * by its record, or for a row stored without one by the legacy interval rule. Then makes active again any
- * recorded superseded row one of whose turns is counted in no active row (ADR 0100). One IMMEDIATE
+ * Records which source turns each verified holder of this pass holds and makes the records of the other
+ * emitted rows the import rebuilt coverage-only. Then marks `superseded` every stored active row of this
+ * machine and harness that this pass did not emit and whose turns are all proved held: by its record, or for
+ * a row stored without one (or with a coverage-only one) by the legacy interval rule. Then makes active
+ * again any recorded superseded row one of whose turns is counted in no active row (ADR 0100). One IMMEDIATE
  * transaction; records never advance a generation; `last_seen_at` is never touched; no key changes.
  */
 export const supersedeHeldSourceTurnRows = (
@@ -754,21 +789,37 @@ export const supersedeHeldSourceTurnRows = (
   if (invalid !== null) {
     return Effect.fail(usageStoreError(OPERATION, input.dbPath, invalid, 'invalid-input'));
   }
-  return withUsageStoreWriter(input.dbPath, (db) =>
-    Effect.try({
-      try: () => {
-        db.exec('BEGIN IMMEDIATE');
-        try {
-          const result = runPass(db, input, holders);
-          db.exec('COMMIT');
-          return result;
-        } catch (cause) {
-          db.exec('ROLLBACK');
-          throw cause;
-        }
-      },
-      catch: (cause) =>
-        cause instanceof UsageStoreError ? cause : usageStoreError(OPERATION, input.dbPath, cause, 'storage-failure'),
-    }),
+  return inImmediateTransaction(input.dbPath, OPERATION, (db) => runPass(db, input, holders));
+};
+
+export interface KeepSourceTurnCoverageInput {
+  readonly dbPath: string;
+  /** Every row a pass without a declaration emitted (and imported). */
+  readonly emittedRows: readonly UsageRowWithOptionalSource[];
+  readonly harnessKey: string;
+  readonly machine: UsageMachine;
+  readonly recordedAt?: Date;
+}
+
+/**
+ * For a pass that read no source turns (no declaration): the records of the emitted rows the import rebuilt
+ * become coverage-only on their new content, as in a declared pass (ADR 0100, decision 3). Nothing is
+ * superseded or reactivated, and no generation moves. Returns the number of records moved.
+ */
+export const keepSourceTurnCoverage = (input: KeepSourceTurnCoverageInput): Effect.Effect<number, UsageStoreError> => {
+  if (input.machine.id.length === 0 || input.harnessKey.length === 0) {
+    return Effect.fail(
+      usageStoreError(
+        COVERAGE_OPERATION,
+        input.dbPath,
+        'Machine identity and harness key must be non-empty.',
+        'invalid-input',
+      ),
+    );
+  }
+  const rowKeys = input.emittedRows.map((row) => storedFormOf(row, input.machine).rowKey);
+  const now = (input.recordedAt ?? new Date()).toISOString();
+  return inImmediateTransaction(input.dbPath, COVERAGE_OPERATION, (db) =>
+    keepCoverage(db, rowKeys, input.harnessKey, now),
   );
 };

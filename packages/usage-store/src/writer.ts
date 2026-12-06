@@ -229,8 +229,12 @@ export type {
   SkillObservationImportResult,
 } from './skill-observation-store';
 export { importSkillObservations, retainSkillObservations } from './skill-observation-store';
-export type { SupersedeHeldSourceTurnRowsInput, SupersedeHeldSourceTurnRowsResult } from './source-turn-records';
-export { supersedeHeldSourceTurnRows } from './source-turn-records';
+export type {
+  KeepSourceTurnCoverageInput,
+  SupersedeHeldSourceTurnRowsInput,
+  SupersedeHeldSourceTurnRowsResult,
+} from './source-turn-records';
+export { keepSourceTurnCoverage, supersedeHeldSourceTurnRows } from './source-turn-records';
 export type { StoredSourceAuthority, StoredUsageRowStatus } from './stored-usage-row';
 export type {
   ImportCheckoutStatusObservationsInput,

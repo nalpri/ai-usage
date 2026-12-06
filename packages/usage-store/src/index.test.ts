@@ -28,7 +28,7 @@ import type { UsageMachine } from '@ai-usage/report-core/snapshot';
 import type { SourceTurn, UsageRowWithOptionalSource } from '@ai-usage/report-core/types';
 import { actualCost, normalizeUsageRow } from '@ai-usage/report-core/usage-row';
 import { Effect } from 'effect';
-import { initializeUsageStore } from './connections';
+import { initializeUsageStore, setUsageStoreConnectionsForTesting } from './connections';
 import { queryEnrichableUsageRows, upsertRtkSavingsContributions } from './enrichment';
 import { UsageStoreError } from './errors';
 import {
@@ -60,7 +60,12 @@ import {
   queryUsageStoreGeneration,
   queryUsageStoreGenerations,
 } from './report-rows';
-import { type SupersedeHeldSourceTurnRowsResult, supersedeHeldSourceTurnRows } from './source-turn-records';
+import {
+  keepSourceTurnCoverage,
+  type SupersedeHeldSourceTurnRowsResult,
+  supersedeHeldSourceTurnRows,
+} from './source-turn-records';
+import { createTrackedSqliteDatabase, type RawSqliteDatabase, type SqliteDatabase } from './sqlite-database';
 
 const machineA: UsageMachine = { id: 'machine-a', label: 'Machine A' };
 const machineB: UsageMachine = { id: 'machine-b', label: 'Machine B' };
@@ -4382,5 +4387,321 @@ describe('held source turn supersession', () => {
       expect(fourth.generationDelta).toBe(0);
       expect(third.result).toEqual(counts({ recordsWritten: 1 }));
     });
+  });
+
+  /**
+   * Every pass sequence over one composer C and one export turn T (ADR 0100, decision 3). Each distinct
+   * store state is expanded once with every step until no new state appears, so every sequence of any
+   * length is a path of the explored graph and is checked after each step. C's database measure counts T
+   * and, in one world, one request U that no export holds. The machine is renamed at most once; C's
+   * usage-unavailable row may arrive in any pass. Each pass runs as the engine runs it: the import, then
+   * the declaration, or `keepSourceTurnCoverage` when the pass has none.
+   */
+  describe('every pass sequence of one composer and one export turn', () => {
+    type ExportState = 'fails' | 'holds' | 'lacks' | 'none';
+    type ComposerState = 'gone' | 'in' | 'unavailable';
+    type Step =
+      | { readonly composer: ComposerState; readonly export: ExportState; readonly kind: 'pass' }
+      | { readonly kind: 'rename' };
+    /** What the import last stored under a key: the content the collector built, not its status. */
+    type Content = 'database' | 'holds' | 'unavailable';
+    type Status = 'active' | 'superseded';
+    interface Model {
+      readonly composer?: Content;
+      readonly exported?: 'holds';
+      readonly renamed: boolean;
+    }
+    interface Observed {
+      readonly activeTotal: number;
+      readonly composer?: Status | undefined;
+      readonly exported?: Status | undefined;
+      readonly key: string;
+    }
+    interface Node {
+      readonly model: Model;
+      readonly observed: Observed;
+      readonly path: readonly string[];
+      readonly snapshot: Uint8Array;
+    }
+
+    const T = sourceTurn(1, 15);
+    const T_TOKENS = 15;
+    const U_TOKENS = 30;
+    const holdingC = session([T]);
+    const orphanE = rowOf([T]);
+    const databaseC = (tokens: number) =>
+      rowOf([sourceTurn(1, tokens, 'gpt-5', { label: 'database measure' })], {
+        artifactPath: null,
+        date: at(0),
+        sessionId: 'composer-1',
+      });
+    const unavailableC: UsageRowWithOptionalSource = {
+      ...normalizeUsageRow({
+        calls: 0,
+        cost: actualCost(null),
+        date: new Date(at(0)),
+        endDate: new Date(at(1)),
+        harness: 'Cursor',
+        model: 'usage unavailable',
+        name: 'Composer composer-1',
+        provider: 'Cursor sub',
+        tokens: { cr: 0, cw: 0, in: 0, out: 0 },
+        turns: 1,
+        usageUnavailable: true,
+      }),
+      source: { harnessKey: 'cursor', sourceSessionId: 'composer-1' },
+    };
+    const renamedMachine: UsageMachine = { id: machineA.id, label: `${machineA.label} renamed` };
+    const SEQUENCE_DB_PATH = '/fixture/held-source-turn-sequences.sqlite';
+
+    // A failed export read and an unconfigured export give the store the same input: database rows only, no
+    // declaration. Both stay in the steps so the sequences read as the operator would see them. An export
+    // that holds T merges it into C whatever C's database usage is, so `holds` with `unavailable` is `holds`
+    // with `in` and is left out.
+    const passSteps: readonly Step[] = (['holds', 'lacks', 'fails', 'none'] as const).flatMap((exportState) =>
+      (['in', 'gone', 'unavailable'] as const)
+        .filter((composer) => !(exportState === 'holds' && composer === 'unavailable'))
+        .map((composer) => ({ composer, export: exportState, kind: 'pass' as const })),
+    );
+    const labelOf = (step: Step) => (step.kind === 'rename' ? 'rename' : `export ${step.export}, C ${step.composer}`);
+
+    type PassStep = Extract<Step, { kind: 'pass' }>;
+
+    /** What the collector builds for C in one pass: nothing when C left the database. */
+    const composerContentOf = (step: PassStep): Content | undefined => {
+      if (step.composer === 'gone') {
+        return;
+      }
+      if (step.composer === 'unavailable') {
+        return 'unavailable';
+      }
+      return step.export === 'holds' ? 'holds' : 'database';
+    };
+    const exportEmittedBy = (step: PassStep) => step.export === 'holds' && step.composer === 'gone';
+
+    /** The rows the collector emits for one pass, and its declaration (absent when the export was not read). */
+    const passInput = (step: PassStep, databaseTokens: number) => {
+      const composerRows: Record<Content, UsageRowWithOptionalSource> = {
+        database: databaseC(databaseTokens),
+        holds: holdingC,
+        unavailable: unavailableC,
+      };
+      const composerContent = composerContentOf(step);
+      const rows = [
+        ...(exportEmittedBy(step) ? [orphanE] : []),
+        ...(composerContent === undefined ? [] : [composerRows[composerContent]]),
+      ];
+      const holders = step.export === 'holds' ? rows.map((row) => ({ row, turns: [T] })) : [];
+      return { declared: step.export === 'holds' || step.export === 'lacks', holders, rows };
+    };
+
+    /** The import's half of the reference model: what each key stores, and whether the import made it active. */
+    const importModel = (model: Model, step: PassStep) => {
+      const composerIncoming = composerContentOf(step);
+      // An incoming usage-unavailable row never replaces stored usage (ADR 0089).
+      const composerKept =
+        composerIncoming === 'unavailable' && (model.composer === 'holds' || model.composer === 'database');
+      const exportEmitted = exportEmittedBy(step);
+      return {
+        activated: { composer: composerIncoming !== undefined && !composerKept, exported: exportEmitted },
+        model: {
+          ...model,
+          ...(composerIncoming === undefined || composerKept ? {} : { composer: composerIncoming }),
+          ...(exportEmitted ? { exported: 'holds' as const } : {}),
+        },
+      };
+    };
+
+    let current: import('bun:sqlite').Database | null = null;
+    const route = <A>(_dbPath: string, use: (db: SqliteDatabase) => Effect.Effect<A, UsageStoreError>) => {
+      if (current === null) {
+        throw new Error('no sequence store is open');
+      }
+      const db = createTrackedSqliteDatabase(current as unknown as RawSqliteDatabase);
+      return use(db).pipe(Effect.ensuring(Effect.sync(() => db.clearStatements())));
+    };
+
+    const observe = (db: import('bun:sqlite').Database): Observed => {
+      const rows = db
+        .query('SELECT row_key, status, content_hash, superseded_by, token_total FROM usage_rows ORDER BY row_key')
+        .all() as { row_key: string; status: Status; token_total: number }[];
+      const records = (
+        db.query('SELECT * FROM usage_row_source_turns ORDER BY row_key').all() as Record<string, unknown>[]
+      ).map(({ recorded_at: _recordedAt, ...record }) => record);
+      return {
+        activeTotal: rows.filter((row) => row.status === 'active').reduce((sum, row) => sum + row.token_total, 0),
+        composer: rows.find((row) => row.row_key === keyOf(holdingC))?.status,
+        exported: rows.find((row) => row.row_key === keyOf(orphanE))?.status,
+        key: JSON.stringify([rows, records]),
+      };
+    };
+
+    const applyStep = async (step: Step, model: Model, databaseTokens: number) => {
+      const machine = model.renamed ? renamedMachine : machineA;
+      if (step.kind === 'rename') {
+        await Effect.runPromise(updateUsageMachineLabel({ dbPath: SEQUENCE_DB_PATH, machine: renamedMachine }));
+        return;
+      }
+      const { declared, holders, rows } = passInput(step, databaseTokens);
+      if (rows.length > 0) {
+        await Effect.runPromise(importLocalRows({ dbPath: SEQUENCE_DB_PATH, machine, rows }));
+      }
+      if (declared) {
+        await Effect.runPromise(
+          supersedeHeldSourceTurnRows({
+            dbPath: SEQUENCE_DB_PATH,
+            emittedRows: rows,
+            harnessKey: 'cursor',
+            heldTurns: { holders, keyVersion: 1, sessionLeadMs: 180_000 },
+            machine,
+            supersededAt: PASS_AT,
+          }),
+        );
+      } else {
+        await Effect.runPromise(
+          keepSourceTurnCoverage({
+            dbPath: SEQUENCE_DB_PATH,
+            emittedRows: rows,
+            harnessKey: 'cursor',
+            machine,
+            recordedAt: PASS_AT,
+          }),
+        );
+      }
+    };
+
+    /**
+     * The invariants, checked after one step from `before`. Requests: C's database measure counts T, plus U
+     * in the first world; an export row or a composer holding T counts T; an unavailable row counts nothing.
+     */
+    const violationsOf = (
+      step: Step,
+      before: Observed,
+      after: Observed,
+      model: Model,
+      activated: { readonly composer: boolean; readonly exported: boolean },
+      databaseTokens: number,
+    ): { readonly residual: boolean; readonly violations: readonly string[] } => {
+      const countsT = (content: Content | undefined) => content === 'holds' || content === 'database';
+      const collectedT = countsT(model.composer) || model.exported === 'holds';
+      const collectedU = model.composer === 'database' && databaseTokens > T_TOKENS;
+      const collected = (collectedT ? T_TOKENS : 0) + (collectedU ? U_TOKENS : 0);
+      // The one allowed residual: C's database measure, active next to an active export row holding T.
+      const residual = model.composer === 'database' && after.composer === 'active' && after.exported === 'active';
+      const violations: string[] = [];
+      if (after.activeTotal < collected) {
+        violations.push(`no loss: ${after.activeTotal} active, ${collected} collected`);
+      }
+      if (after.activeTotal > collected + (residual ? T_TOKENS : 0)) {
+        violations.push(`no provable duplicate: ${after.activeTotal} active, ${collected} collected`);
+      }
+      if (collectedU && after.composer === 'superseded') {
+        violations.push('a database measure of T and U was superseded by a record of T');
+      }
+      const reactivated = (status: 'composer' | 'exported', other: boolean) =>
+        before[status] === 'superseded' && after[status] === 'active' && !activated[status] && other;
+      if (
+        reactivated('exported', after.composer === 'active' && countsT(model.composer)) ||
+        reactivated('composer', after.exported === 'active')
+      ) {
+        violations.push('a superseded row was reactivated while another active row counts T');
+      }
+      const undeclared = step.kind === 'rename' || step.export === 'fails' || step.export === 'none';
+      const decided = (status: 'composer' | 'exported') =>
+        after[status] !== (activated[status] ? 'active' : before[status]);
+      if (undeclared && (decided('composer') || decided('exported'))) {
+        violations.push('a step without a declaration superseded or reactivated a row');
+      }
+      return { residual, violations };
+    };
+
+    const explore = async (databaseTokens: number) => {
+      const home = mkdtempSync(path.join(tmpdir(), 'ai-usage-store-held-turn-sequences-'));
+      const { Database } = await import('bun:sqlite');
+      const dispose = setUsageStoreConnectionsForTesting(SEQUENCE_DB_PATH, {
+        withUsageStoreReader: route,
+        withUsageStoreWriter: route,
+      });
+      try {
+        const realPath = usageStorePath(home);
+        await Effect.runPromise(initializeUsageStore({ dbPath: realPath }));
+        // A WAL image cannot be written in memory: the disposable copy goes back to a rollback journal first.
+        const initial = new Database(realPath);
+        initial.exec('PRAGMA journal_mode = DELETE');
+        const snapshot = initial.serialize();
+        initial.close();
+        const start: Node = {
+          model: { renamed: false },
+          observed: { activeTotal: 0, key: '' },
+          path: [],
+          snapshot,
+        };
+        const queue: Node[] = [start];
+        const seen = new Set<string>();
+        const firstViolations = new Map<string, readonly string[]>();
+        let residualStates = 0;
+        // The queue grows while it is walked: every state found is expanded in turn.
+        for (const node of queue) {
+          const steps =
+            node.model.renamed || node.path.length === 0 ? passSteps : [...passSteps, { kind: 'rename' as const }];
+          for (const step of steps) {
+            current = Database.deserialize(node.snapshot);
+            current.exec('PRAGMA foreign_keys = ON');
+            const { activated, model } =
+              step.kind === 'rename'
+                ? { activated: { composer: false, exported: false }, model: { ...node.model, renamed: true } }
+                : importModel(node.model, step);
+            await applyStep(step, node.model, databaseTokens);
+            const observed = observe(current);
+            const stepPath = [...node.path, labelOf(step)];
+            const { residual, violations } = violationsOf(
+              step,
+              node.observed,
+              observed,
+              model,
+              activated,
+              databaseTokens,
+            );
+            for (const violation of violations) {
+              const invariant = violation.split(':')[0] ?? violation;
+              if (!firstViolations.has(invariant)) {
+                firstViolations.set(invariant, [violation, ...stepPath]);
+              }
+            }
+            const stateKey = JSON.stringify([model, observed.key]);
+            if (!seen.has(stateKey)) {
+              seen.add(stateKey);
+              residualStates += residual ? 1 : 0;
+              queue.push({ model, observed, path: stepPath, snapshot: current.serialize() });
+            }
+            current.close();
+            current = null;
+          }
+        }
+        return {
+          depth: Math.max(...queue.map((node) => node.path.length)),
+          residualStates,
+          violations: [...firstViolations.values()],
+        };
+      } finally {
+        dispose();
+        rmSync(home, { force: true, recursive: true });
+      }
+    };
+
+    test.each([
+      { databaseTokens: T_TOKENS + U_TOKENS, world: 'C measures T and U' },
+      { databaseTokens: T_TOKENS, world: 'C measures exactly T' },
+    ])(
+      'no sequence loses a request or counts T twice outside the residual ($world)',
+      async ({ databaseTokens }) => {
+        const explored = await explore(databaseTokens);
+        expect(explored.violations).toEqual([]);
+        expect(explored.residualStates).toBeGreaterThan(0);
+        // The findings this test was written for need four passes to show; the graph is deeper than that.
+        expect(explored.depth).toBeGreaterThanOrEqual(4);
+      },
+      60_000,
+    );
   });
 });

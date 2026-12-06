@@ -5,8 +5,10 @@ export const SOURCE_TURN_TABLES = ['usage_row_source_turns'] as const;
 
 /**
  * One record per local usage row: the sorted, distinct keys of the source turns it holds, joined by `\n`,
- * tied to the content hash of the row's active form. A rowid table because a record can hold kilobytes.
- * Auxiliary local evidence: no generation, bundle, served revision or snapshot reads it.
+ * tied to the content hash of the row's active form. `coverage_only` marks a record moved onto content the
+ * collector rebuilt without those turns: it keeps them counted and decides nothing (ADR 0100, decision 3).
+ * A rowid table because a record can hold kilobytes. Auxiliary local evidence: no generation, bundle,
+ * served revision or snapshot reads it.
  */
 const sourceTurnSchemaSql = `
   CREATE TABLE IF NOT EXISTS usage_row_source_turns (
@@ -17,6 +19,7 @@ const sourceTurnSchemaSql = `
     turn_count INTEGER NOT NULL CHECK (turn_count > 0),
     turn_digest TEXT NOT NULL CHECK (length(turn_digest) = 64),
     turn_keys TEXT NOT NULL,
+    coverage_only INTEGER NOT NULL DEFAULT 0 CHECK (coverage_only IN (0, 1)),
     recorded_at TEXT NOT NULL
   );
 `;

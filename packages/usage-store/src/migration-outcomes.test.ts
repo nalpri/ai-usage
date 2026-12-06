@@ -1159,7 +1159,7 @@ const FRESH_INDEXES: readonly string[] = [
 // The SHA-256 of the fresh store's DDL: the `sqlite_schema` text of every table, index, trigger and view,
 // `--` comments removed and whitespace normalised, one `type name: sql` line each, ordered by name. See the
 // tripwire test for what a change means.
-const FRESH_SCHEMA_DIGEST = '624e30b938cc24d2121f3523868ceb390004ccb589a565e82b0cca84bff8c892';
+const FRESH_SCHEMA_DIGEST = '51ec580381c91b6fc6077d8bce62b2b3829c9a5b61afdb83a53f1026331b8103';
 
 const freshSchemaDigest = (dbPath: string): string => {
   const lines = (
