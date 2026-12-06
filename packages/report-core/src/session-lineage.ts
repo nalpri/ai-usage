@@ -131,8 +131,11 @@ const hasExactKeys = (value: Record<string, unknown>, keys: ReadonlySet<string>)
   return own.length === keys.size && own.every((key) => keys.has(key));
 };
 
+// Well-formed UTF-16 only: the SQLite binding stores a lone surrogate as U+FFFD, so two distinct ids
+// would collide on one stored key.
 const isLaunchIdentifier = (value: unknown): value is string =>
   typeof value === 'string' &&
+  value.isWellFormed() &&
   value.trim().length > 0 &&
   value.length <= MAX_LAUNCH_IDENTIFIER_LENGTH &&
   !CONTROL_CHARACTERS.test(value);

@@ -193,6 +193,19 @@ describe('session launch edges', () => {
     expect((await query(dbPath, ['parent', 'other'])).sessions).toEqual([]);
   });
 
+  test('two launch keys that differ only by a lone surrogate are refused, never merged into one stored edge', async () => {
+    const dbPath = await createStore();
+    const edges = [edge({ launchKey: 'toolu-\uD800' }), edge({ launchKey: 'toolu-\uD801', kind: 'message' })];
+
+    expect(await importEvidence(dbPath, [evidenceOf(edges)])).toEqual({
+      inserted: 0,
+      rejected: 1,
+      unchanged: 0,
+      updated: 0,
+    });
+    expect(await query(dbPath)).toEqual({ edges: [], sessions: [], skipped: 0, truncated: false });
+  });
+
   test('bounds the read per requested parent: one parent over the bound never hides another', async () => {
     const dbPath = await createStore();
     const manyEdges = (from: number, count: number) =>

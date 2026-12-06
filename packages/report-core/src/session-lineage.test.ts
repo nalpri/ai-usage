@@ -268,6 +268,16 @@ describe('claudeLaunchEvidenceFromDetail', () => {
 
     expect(evidence).toEqual({ complete: false, edges: [], parentSourceSessionId: 'parent' });
   });
+
+  test('a call id that is not well-formed UTF-16 is left out and makes the capture partial', () => {
+    const evidence = claudeLaunchEvidenceFromDetail(
+      'parent',
+      detailOf([interaction({ toolUseId: 'toolu-\uD800' }), interaction({ toolUseId: 'toolu-\uD801' })]),
+      0,
+    );
+
+    expect(evidence).toEqual({ complete: false, edges: [], parentSourceSessionId: 'parent' });
+  });
 });
 
 describe('parseSessionLaunchEdge', () => {
@@ -284,6 +294,8 @@ describe('parseSessionLaunchEdge', () => {
     ['an empty child', edge({ childSourceSessionId: '' })],
     ['an over-long id', edge({ launchKey: 'x'.repeat(513) })],
     ['a control character', edge({ launchKey: 'toolu\u0000' })],
+    ['a lone surrogate in a launch key', edge({ launchKey: 'toolu-\uD800' })],
+    ['a lone surrogate in a child', edge({ childSourceSessionId: 'agent-\uDC00' })],
     ['an invalid instant', edge({ occurredAt: '2026-08-17 10:00' })],
     ['an unknown kind', edge({ kind: 'fork' })],
     ['an unknown evidence', edge({ evidence: 'codex-spawn-output' })],
