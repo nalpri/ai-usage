@@ -3,6 +3,7 @@
   import { onMount } from 'svelte';
   import { browser } from '$app/env';
   import { page as pageState } from '$app/state';
+  import { createRetainedQueryFailure } from '../../../query/retained-failure.svelte';
   import { activeReportTab, reportDestinationHeading } from '../../shell/navigation';
   import ReportDestinationOwner from '../composition/report-destination-owner.svelte';
   import type { ReportPageData } from './report-bootstrap';
@@ -31,6 +32,9 @@
   });
   const liveQuery = createHydratedReportBootstrapQuery(() => browser && data.mode === 'live');
   const liveResult = $derived(liveQuery.data);
+  // Query clears the failure of a bootstrap without data while it asks again; the refusal and its Retry
+  // stay shown until an answer settles, so Retry never trades them for "Updating report…".
+  const liveFailure = createRetainedQueryFailure(() => liveQuery);
   // SvelteKit 3 types `page.url` as read-only; the shared URL helpers take a URL.
   const pageUrl = $derived(new URL(pageState.url.href));
   const model = $derived(
@@ -48,12 +52,13 @@
       showFreshness={data.mode !== 'live' || liveResult === undefined}
     />
     <ReportDestinationOwner
-      liveError={liveQuery.error}
+      liveError={liveFailure.current}
       {liveResult}
       mode={data.mode}
       {model}
       onRetryBootstrap={async () => {
-        // The failure stays visible through the query error; Retry only asks the server again.
+        // Retry only asks the server again: the retained failure stays visible, and ReportStatus keeps
+        // its Retry busy, until the answer settles.
         await liveQuery.refetch();
       }}
     />

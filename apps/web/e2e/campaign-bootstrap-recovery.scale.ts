@@ -234,3 +234,60 @@ test('shows derived campaign titles with a notice when the saved labels cannot b
   await expect(page.locator('[data-campaign-card]').first()).toContainText(CONTINUITY_ROOT_TITLE);
   expect(labelReads).toBeGreaterThan(0);
 });
+
+test('keeps a refused campaign bootstrap and its Retry while the retry waits for the network', async ({ page }) => {
+  const bootstrap = await installBootstrapFailure(page);
+  bootstrap.release();
+  try {
+    await enterCampaigns(page);
+    await page.context().setOffline(true);
+    await page.getByRole('button', { name: 'Retry', exact: true }).click({ timeout: 20_000 });
+    // A bounded interval for the paused retry to settle into the page.
+    await page.waitForTimeout(350);
+    await expect(page.getByText(INITIAL_FAILURE, { exact: false })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Retry', exact: true })).toBeVisible();
+    await expect(page.getByText('Loading report…', { exact: true })).toHaveCount(0);
+
+    await page.context().setOffline(false);
+    await expect(page.locator('[data-campaign-card]').first()).toContainText(CONTINUITY_ROOT_TITLE);
+  } finally {
+    await page.context().setOffline(false);
+    bootstrap.release();
+  }
+});
+
+test('keeps a refused report bootstrap and a busy Retry on the Overview while it is asked again', async ({ page }) => {
+  const bootstrap = await installBootstrapFailure(page, 2);
+  try {
+    await page.goto('/sources?range=all&q=Continuity');
+    await waitForHydratedNavigation(page);
+    await expect(page.getByRole('button', { name: 'Detect all', exact: true })).toBeEnabled();
+    await page.locator('[data-app-navigation="desktop"]').getByRole('link', { name: 'Overview', exact: true }).click();
+    await expect(page.locator('main[data-route-shell="report"]')).toBeVisible();
+    const failure = page.locator('[data-report-refresh-error]');
+    await expect(failure).toContainText(INITIAL_FAILURE);
+    const retry = failure.getByRole('button', { name: 'Retry', exact: true });
+
+    await retry.click({ timeout: 20_000 });
+    await expect.poll(bootstrap.attempts).toBe(2);
+    // No report is kept, yet the refusal and its Retry stay, busy, instead of "Updating report…".
+    await expect(failure).toContainText(INITIAL_FAILURE);
+    await expect(retry).toHaveAttribute('aria-disabled', 'true');
+    await expect(page.locator('[data-report-refresh-pending]')).toHaveCount(0);
+    await retry.click({ force: true });
+    await retry.click({ force: true });
+    // A bounded quiescence interval catches retries started by repeated gestures.
+    await page.waitForTimeout(350);
+    expect(bootstrap.attempts()).toBe(2);
+    bootstrap.release();
+
+    await expect(failure).toContainText(REPEATED_FAILURE);
+    await expect(retry).not.toHaveAttribute('aria-disabled', 'true');
+    await retry.click();
+    await expect(page.getByRole('heading', { level: 2, name: 'Executive overview', exact: true })).toBeVisible();
+    await expect(failure).toHaveCount(0);
+    expect(bootstrap.attempts()).toBe(3);
+  } finally {
+    bootstrap.release();
+  }
+});

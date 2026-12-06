@@ -30,6 +30,7 @@
   import { campaignLabelOverridesQueryOptions, reportBootstrapQueryOptions } from '../../query/options/report';
   import { optionalSessionLookupQueryOptions } from '../../query/options/session';
   import { SessionRevisionExpiredError, type SessionWindowIntent } from '../../query/options/session-window';
+  import { createRetainedQueryFailure } from '../../query/retained-failure.svelte';
   import { useOptionalWebQueryRpcContext } from '../../query/rpc-context.svelte';
   import SessionDetailQuerySlot from '../sessions/detail/session-detail-query-slot.svelte';
   import { dashboardSearchCodec } from '../shell/navigation';
@@ -149,16 +150,10 @@
   );
   const bootstrap = $derived(bootstrapQuery.data ?? null);
   // A refused bootstrap is a Query error, and Query clears the error of a query without data while it
-  // asks again. The failure stays shown, its Retry busy, until an answer replaces it.
-  let lastBootstrapFailure = $state<Error | null>(null);
-  $effect(() => {
-    if (bootstrapQuery.error) {
-      lastBootstrapFailure = bootstrapQuery.error;
-    } else if (bootstrapQuery.status === 'success') {
-      lastBootstrapFailure = null;
-    }
-  });
-  const bootstrapFailure = $derived(bootstrapQuery.error ?? (bootstrapQuery.isFetching ? lastBootstrapFailure : null));
+  // asks again. The failure stays shown, its Retry busy, until an answer settles, also while the retry
+  // waits for the network.
+  const retainedBootstrapFailure = createRetainedQueryFailure(() => bootstrapQuery);
+  const bootstrapFailure = $derived(retainedBootstrapFailure.current);
   const labelsQuery = createQuery(() =>
     campaignLabelOverridesQueryOptions(clients.report, { browser: browser && data.mode === 'live' }),
   );
