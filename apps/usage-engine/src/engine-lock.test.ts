@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { closeSync, fsyncSync, openSync, writeFileSync } from 'node:fs';
+import { closeSync, fsyncSync, mkdtempSync, openSync, rmSync, writeFileSync } from 'node:fs';
 import {
   chmod,
   link,
@@ -174,6 +174,82 @@ describe('usage engine writer lock', () => {
       });
       await lock.release();
     },
+  );
+
+  // A case-folding directory answers to several spellings of one database file. Linux expresses it without privileges
+  // in a user and mount namespace with a casefold tmpfs (kernel 6.13 or later, unprivileged user namespaces allowed);
+  // where the probe cannot build one, the row is left out, as the root-only rows are.
+  const CASE_FOLDING_SETUP =
+    'mount -t tmpfs -o casefold,mode=700 tmpfs "$1" && mkdir -m 700 "$1/folded" && chattr +F "$1/folded" || exit 77';
+  const runInCaseFoldingDirectory = (mountPoint: string, then: string, args: readonly string[] = []) =>
+    Bun.spawnSync(['unshare', '-rm', 'sh', '-c', `${CASE_FOLDING_SETUP}; ${then}`, 'sh', mountPoint, ...args], {
+      stderr: 'pipe',
+      stdout: 'pipe',
+    });
+  const caseFoldingDirectoryAvailable = ((): boolean => {
+    const mountPoint = mkdtempSync(path.join(tmpdir(), 'plan159-casefold-probe-'));
+    try {
+      return runInCaseFoldingDirectory(mountPoint, 'exit 0').exitCode === 0;
+    } catch {
+      return false;
+    } finally {
+      rmSync(mountPoint, { force: true, recursive: true });
+    }
+  })();
+  const CASE_FOLDING_CHILD = `
+    const [directory, modulePath] = process.argv.slice(-2);
+    const { mkdir, writeFile } = await import('node:fs/promises');
+    const { acquireUsageEngineLock, inspectUsageEngineLock, usageEngineLockPath } = await import(modulePath);
+    const store = directory + '/store';
+    await mkdir(store, { mode: 0o700 });
+    await writeFile(store + '/usage.sqlite', '', { mode: 0o600 });
+    const first = await acquireUsageEngineLock({
+      databasePath: store + '/usage.sqlite',
+      instanceId: '${INSTANCE_ID}',
+      stateDirectory: directory + '/state-first',
+    });
+    const second = await acquireUsageEngineLock({
+      databasePath: store + '/USAGE.sqlite',
+      instanceId: '${OTHER_INSTANCE_ID}',
+      stateDirectory: directory + '/state-second',
+    }).then(
+      async (lock) => { await lock.release(); return { name: 'acquired', path: lock.path }; },
+      (error) => ({ message: error.message, name: error.name }),
+    );
+    const inspection = await inspectUsageEngineLock(store + '/USAGE.sqlite');
+    await first.release();
+    console.log(JSON.stringify({
+      first: first.path,
+      helper: usageEngineLockPath(store + '/usage.sqlite'),
+      inspection: { path: inspection.path, state: inspection.state },
+      second,
+    }));
+  `;
+
+  test.each(caseFoldingDirectoryAvailable ? (['a case-folding directory'] as const) : [])(
+    'gives two spellings of an existing database one lock path in %s',
+    async () => {
+      const mountPoint = await createFixture();
+      const run = runInCaseFoldingDirectory(mountPoint, 'exec "$2" -e "$3" "$1/folded" "$4"', [
+        process.execPath,
+        CASE_FOLDING_CHILD,
+        path.join(import.meta.dir, 'engine-lock.ts'),
+      ]);
+
+      expect({ exitCode: run.exitCode, stderr: run.stderr.toString() }).toEqual({ exitCode: 0, stderr: '' });
+      const result = JSON.parse(run.stdout.toString());
+      const lockPath = usageEngineLockPath(path.join(mountPoint, 'folded', 'store', 'usage.sqlite'));
+      expect(result).toEqual({
+        first: lockPath,
+        helper: lockPath,
+        inspection: { path: lockPath, state: 'live' },
+        second: {
+          message: expect.stringContaining(lockPath),
+          name: 'UsageEngineWriterLockContendedError',
+        },
+      });
+    },
+    30_000,
   );
 
   test('rejects a shared database parent without changing its mode', async () => {
