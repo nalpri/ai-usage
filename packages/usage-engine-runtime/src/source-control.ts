@@ -17,7 +17,6 @@ import {
   type CollectionSourceId,
   type SourceControlView,
   type SourcePolicyOverrides,
-  sanitizeSourceWarningCodes,
   sourceControlBounds,
 } from '@ai-usage/report-core/source-control';
 import {
@@ -40,6 +39,7 @@ import {
 } from 'effect';
 import { ENGINE_ERROR_POLICY, projectEngineFailureCause } from './runtime-errors';
 import type { ScheduledSource } from './source-adapters';
+import { boundedQueueDelayMs, classifySourceRunOutcome, sourceRunAnnotations } from './source-control-observation';
 import {
   awaitRun,
   awaitRuns,
@@ -65,7 +65,6 @@ import {
   finishSourceJobTransition,
   type InternalControlState,
   initialSourceControlState,
-  outcomeAfterRun,
   type PublicationFinishDecision,
   type PublicationJob,
   type PublicationRetryPolicy,
@@ -439,52 +438,6 @@ const createSourceControlScheduler = (runtime: SourceControlRuntime) => {
     scheduleCadence,
     scheduleCadenceAt,
   };
-};
-
-const sourceRunAnnotations = (
-  completion: SourceExecutionCompletion,
-  changed: boolean,
-  servedProjectionChanged: boolean,
-): Readonly<Record<string, LogValue>> => {
-  const result = completion._tag === 'success' ? completion.result : undefined;
-  const domainOutcome = outcomeAfterRun(completion, result?.unavailable, result?.warnings.length ?? 0);
-  const warningCodes = sanitizeSourceWarningCodes(result?.warnings ?? []);
-  return {
-    changed,
-    domainOutcome,
-    servedProjectionChanged,
-    ...(completion._tag === 'success' && completion.result.unavailable
-      ? { unavailableCode: completion.result.unavailable.code }
-      : {}),
-    ...(completion._tag === 'success'
-      ? {
-          inputCount: completion.result.inputCount,
-          outputCount: completion.result.outputCount,
-          warningsCount: completion.result.warnings.length,
-          ...(warningCodes.length === 0 ? {} : { warningCodes }),
-        }
-      : { failureKind: completion.failureKind }),
-  };
-};
-
-const boundedQueueDelayMs = (queuedAt: number, startedAt: number): number => {
-  const elapsed = startedAt - queuedAt;
-  return Number.isSafeInteger(elapsed) && elapsed >= 0 ? Math.min(elapsed, sourceControlBounds.maxQueueDelayMs) : 0;
-};
-
-const classifySourceRunOutcome = (exit: Exit.Exit<SourceExecutionCompletion, never>): BoundaryClassification => {
-  if (Exit.isFailure(exit)) {
-    return classifyExit(exit, ENGINE_ERROR_POLICY);
-  }
-  const completion = exit.value;
-  if (completion._tag === 'timed-out') {
-    return { outcome: 'timed-out', annotations: { failureKind: completion.failureKind } };
-  }
-  if (completion._tag === 'failed') {
-    return { outcome: 'failure', error: completion.cause, annotations: { failureKind: completion.failureKind } };
-  }
-  const { unavailable, warnings } = completion.result;
-  return { outcome: unavailable || warnings.length > 0 ? 'degraded' : 'success' };
 };
 
 const runSourceJobBody = (
