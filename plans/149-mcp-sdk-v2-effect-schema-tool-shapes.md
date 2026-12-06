@@ -807,7 +807,11 @@ delegation.start: arguments contain more than the maximum of 64 elements`.
      object (`:1725-1732`). Otherwise it enumerates the top-level own
      enumerable keys (`Reflect.ownKeys`, `:1811-1816`), checks each key
      against `z.string()`, and copies each value into a new object
-     (`:1857-1870`). The value schema is `z.unknown()`, whose parse returns
+     (`:1857-1870`). One exception: it skips an own `__proto__` key
+     (`:1812-1813`), and `JSON.parse` creates one when the request carries
+     it, so that key is dropped silently and never reaches the tool's
+     schema, even one that refuses excess properties. The value schema
+     is `z.unknown()`, whose parse returns
      its input unchanged (`:764-767`), so nested values are not walked. This
      parse is one level deep. A refusal here is the JSON-RPC error of Q5.
   3. The element count (`McpServer.validateToolInput`,
@@ -819,22 +823,35 @@ delegation.start: arguments contain more than the maximum of 64 elements`.
   No SDK JSON Schema validator runs on tool arguments: `_jsonSchemaValidator`
   is used for elicitation only (`mcp-oHn3ureC.mjs:1356`).
 
-  v1 runs the same steps in the same order. In the repository's SDK 1.32.1
-  (`node_modules/@modelcontextprotocol/sdk/dist/esm/`):
+  v1 runs the same one-level record parse, twice, before the element count,
+  but the two parses run in the opposite order. In the repository's SDK
+  1.32.1 (`node_modules/@modelcontextprotocol/sdk/dist/esm/`):
   - the envelope's `params` is the same loose object (`types.js:58-63, 85-88, 114-120`);
   - `CallToolRequestParamsSchema` declares the same
     `arguments: z.record(z.string(), z.unknown()).optional()`
     (`types.js:1328-1337`, built with `zod/v4`, `types.js:1`);
-  - `Server.setRequestHandler` parses it for `tools/call`
-    (`server/index.js:106-112`);
-  - the generic wrapper parses it again and passes the copy on
+  - `Server.setRequestHandler` wraps the `tools/call` handler and registers
+    the wrapper through the generic `setRequestHandler`
+    (`server/index.js:106-135`), so the generic wrapper is the outer one:
+    it parses first with `parseWithCompat` and passes its parsed copy on
     (`shared/protocol.js:914-920`);
+  - the `Server` wrapper then parses that copy again and hands it on
+    unchanged (`server/index.js:107-114`);
   - the tool handler then counts elements (`server/mcp.js:165, 206-209`)
     before it runs the tool schema (`:218`).
 
+  In both SDKs the tool handler receives a parsed copy. Because the first
+  parse differs, a record refusal (for example `arguments: []`) comes back
+  with a different code. In v1 `parseWithCompat` throws the raw zod error
+  (`server/zod-json-schema-compat.js:44-49`), which has no numeric `code`,
+  so the response is `-32603` InternalError (`shared/protocol.js:426`).
+  In v2 the `Server` parse runs first and throws `-32602` InvalidParams
+  (`mcp-oHn3ureC.mjs:990`).
+
   Both SDKs resolve zod 4.6.7, and its `v4/core/schemas.js` is byte-identical
-  in the two installs. The migration therefore changes nothing about what
-  runs before the bound.
+  in the two installs, so the `__proto__` exception applies to v1 too. The
+  migration therefore changes nothing about what runs before the bound. On that
+  path it changes only the error code of a record refusal.
 
   Orchestrator's reading of the STOP condition (Outcome paragraph of step 0
   and the STOP conditions): the condition is about the SDK validating the
@@ -978,11 +995,14 @@ these parts was compared:
   compared.
 
 Comparing the real tools against the golden is left to Step 4's
-advertised-schema assertions. As written, those assertions name parts of
-`delegation.start`, `work.context` and `delegation.list` only. The
-`action`, `taskCategory` and `reason` enums, the `client` fields and
-`delegation.evaluate` are not named there, so Step 4 should add them if a
-complete comparison is wanted.
+advertised-schema assertions. As written, those assertions cover only the
+parts of `delegation.start`, `work.context` and `delegation.list` that they
+name. Every other construct of the golden, including all of
+`delegation.qualify`, `delegation.status`, `delegation.cancel` and
+`delegation.evaluate`, is compared neither by 0d nor by those assertions
+(Step 4's other cases test calls, not advertised schemas). A complete
+comparison would diff each real tool's advertised schema against
+`golden-v1.json`.
 
 **0e. Real clients** (spike server over stdio; the v1 fallback was never
 needed):
