@@ -60,7 +60,9 @@ index held one revision and no row without a source path.
    reason (`no-branch-evidence`, `observed-branch-not-recorded`,
    `supplied-branch-not-recorded`, `no-thread-holds-branch`). The branch index
    state is reported once; an index the engine has not built yields no
-   candidate anywhere.
+   candidate anywhere. A store whose local machine is not published yet
+   cannot attribute any recorded session to this machine: every path says
+   `local-machine-unknown`, never that no branch was recorded.
 7. **A project label resolves nothing**: `threads.applicability` is
    `not-applicable-for-project-label`. A projection of a supplied dataset that
    did not read the threads says `not-read`.

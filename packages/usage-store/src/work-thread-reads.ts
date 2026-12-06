@@ -566,6 +566,7 @@ export interface QueryWorkThreadCheckoutCandidatesInput {
 
 export type WorkThreadCheckoutOutcome = 'one-candidate' | 'several-candidates' | 'no-candidate';
 export type WorkThreadCheckoutNoCandidateReason =
+  | 'local-machine-unknown'
   | 'no-branch-evidence'
   | 'observed-branch-not-recorded'
   | 'supplied-branch-not-recorded'
@@ -764,12 +765,16 @@ const resolveCheckout = (
   const observedBranch = checkoutBranch?.outcome === 'observed' ? checkoutBranch.branch : null;
   const narrowBranch = suppliedBranch ?? observedBranch;
   const base = { checkoutBranch, checkoutPath, narrowedByCheckoutBranch: narrowBranch !== null, suppliedBranch };
-  const reason = built
-    ? missingEvidenceReason(db, input.machineId, checkoutPath, {
-        branch: narrowBranch,
-        supplied: suppliedBranch !== null,
-      })
-    : 'no-branch-evidence';
+  let reason: WorkThreadCheckoutNoCandidateReason | null = 'no-branch-evidence';
+  if (input.machineId === null) {
+    // Recorded sessions cannot be attributed to this machine, which is not the same as none recorded.
+    reason = 'local-machine-unknown';
+  } else if (built) {
+    reason = missingEvidenceReason(db, input.machineId, checkoutPath, {
+      branch: narrowBranch,
+      supplied: suppliedBranch !== null,
+    });
+  }
   const candidates = reason === null ? checkoutCandidates(db, input.machineId, checkoutPath, narrowBranch) : [];
   const shown = candidates.slice(0, input.maxThreads);
   let outcome: WorkThreadCheckoutOutcome = 'no-candidate';

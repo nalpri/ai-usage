@@ -568,6 +568,18 @@ describe('queryWorkThreadCheckoutCandidates', () => {
     ]);
   });
 
+  test('without a published local machine every path says the machine is unknown, not that no branch was recorded', async () => {
+    const dbPath = await createStore();
+    await createThread(dbPath, 'Held', [{ key: branch('feat/a'), kind: 'branch' }]);
+    await publishAndIndex(dbPath, [{ branches: ['feat/a'], id: 'held-session' }]);
+    const result = await candidates(dbPath, { checkoutPaths: [REPO, '/fixture/other'], machineId: null });
+    expect(result.resolutions.map(({ outcome, reason }) => [outcome, reason])).toEqual([
+      ['no-candidate', 'local-machine-unknown'],
+      ['no-candidate', 'local-machine-unknown'],
+    ]);
+    expect(result.threads).toEqual([]);
+  });
+
   test('counts exactly what the thread, link and evidence bounds leave out', async () => {
     const dbPath = await createStore();
     const refs = ['feat/0', 'feat/1', 'feat/2', 'feat/3'];

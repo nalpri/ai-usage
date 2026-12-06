@@ -1058,6 +1058,21 @@ describe('candidate Work threads (plan 151)', () => {
     expect(JSON.stringify(context.threads)).not.toContain('pppp');
   });
 
+  test('without a published local machine the resolution says so instead of asserting no branch evidence', async () => {
+    const dbPath = await threadStore();
+    await createThread(dbPath, 'Parser', ['feat/parser']);
+    await publishSessions(dbPath, [{ id: 'parser-session', ref: 'feat/parser', sourcePath: THREAD_REPO }]);
+    const db = new Database(dbPath);
+    try {
+      db.exec('DELETE FROM usage_local_machine');
+    } finally {
+      db.close();
+    }
+    const context = await read(dbPath, { checkoutPath: THREAD_REPO, kind: 'checkout' });
+    expect(context.threads.resolutions).toMatchObject([{ outcome: 'no-candidate', reason: 'local-machine-unknown' }]);
+    expect(context.threads.items).toEqual([]);
+  });
+
   test('cuts sessions before threads and threads before waits, keeping cut thread ids in the resolutions', () => {
     const registry = registryOf(REPOSITORY, 'minimal');
     const template = parse(registry.documents[0] as ClaudeDesktopFixtureDocument, MACHINE);
