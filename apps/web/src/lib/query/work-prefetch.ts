@@ -1,4 +1,4 @@
-import { ReportBootstrapUnavailableError } from '../features/report/core/report-errors';
+import { ReportBootstrapUnavailableError, reportUnavailableCopy } from '../features/report/core/report-errors';
 import { createReportClient } from '../rpc/report-client';
 import { createSessionClientAdapter, type SessionClientAdapter } from '../rpc/session-client';
 import { resolveWorkAttentionClient, type WorkAttentionClient } from '../rpc/work-attention-client';
@@ -104,9 +104,12 @@ const prefetchSessions = async (
     if (isAbort(cause)) {
       throw cause;
     }
-    // No report is published yet: the Work page has no session roots to show, which is not a failure.
     if (cause instanceof ReportBootstrapUnavailableError) {
-      return null;
+      // No store or no report yet: the Work page has no session roots to show, which is not a failure.
+      if (cause.reason === 'no-publication' || cause.reason === 'no-store') {
+        return null;
+      }
+      return { kind: 'bootstrap-unavailable', message: reportUnavailableCopy(cause.reason) };
     }
     if (cause instanceof SessionRevisionExpiredError) {
       return {

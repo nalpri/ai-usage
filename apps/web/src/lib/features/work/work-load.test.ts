@@ -5,7 +5,7 @@ import {
   projectSessionCampaignChildren,
   projectSessionPage,
 } from '@ai-usage/report-core/session-query';
-import type { ReportRevisionBootstrapResult } from '@ai-usage/web-contract/report';
+import type { ReportRevisionBootstrapResult, ReportUnavailableReason } from '@ai-usage/web-contract/report';
 import { StandardRPCJsonSerializer, StandardRPCSerializer } from '@orpc/client/standard';
 import { InfiniteQueryObserver, keepPreviousData, QueryObserver } from '@tanstack/svelte-query';
 import { demoReportPayload } from '../../foundation/report-data';
@@ -24,6 +24,7 @@ import { prefetchWorkQueries } from '../../query/work-prefetch';
 import { createWebRpcClient } from '../../rpc/client';
 import type { SessionClientAdapter } from '../../rpc/session-client';
 import type { WorkAttentionClient } from '../../rpc/work-attention-client';
+import { reportUnavailableCopy } from '../report/core/report-errors';
 import { syntheticWorkAttentionDataset } from './attention/work-attention-synthetic';
 import { loadWorkPageData, workPrefetchSourcesFor } from './work-load';
 import { createSyntheticWorkClient, WORK_DEMO_REVISION } from './work-synthetic';
@@ -129,6 +130,42 @@ describe('Work bounded stored metadata and Query hydration', () => {
     expect(data.queryState.dehydratedState.queries).toEqual([]);
     expect(JSON.stringify(data)).not.toContain('synthetic private transport detail');
   });
+  const loadWithRefusedBootstrap = (reason: ReportUnavailableReason) =>
+    loadWorkPageData(
+      {
+        url: new URL('http://work.invalid/work'),
+        rpc: createWebRpcClient({
+          url: 'http://work.invalid/rpc',
+          fetch: (request) => {
+            if (new URL(request.url).pathname !== '/rpc/report/revisionBootstrap') {
+              return Promise.reject(new Error('Only the report bootstrap is read here'));
+            }
+            const refused: ReportRevisionBootstrapResult = {
+              error: { message: 'synthetic private engine detail', reason, tag: 'RevisionUnavailable' },
+              ok: false,
+              requestFingerprint: 'report-bootstrap:v1:{}',
+            };
+            return Promise.resolve(Response.json(serializer.serialize(refused)));
+          },
+        }),
+      },
+      'live',
+    );
+  test.each(['store-busy', 'store-corrupt'] as const)(
+    'SSR shows a %s bootstrap refusal as a bootstrap failure in its fixed sentence',
+    async (reason) => {
+      const data = await loadWithRefusedBootstrap(reason);
+      expect(data.initialFailure).toEqual({ kind: 'bootstrap-unavailable', message: reportUnavailableCopy(reason) });
+      expect(JSON.stringify(data)).not.toContain('synthetic private engine detail');
+    },
+  );
+  test.each(['no-publication', 'no-store'] as const)(
+    'SSR treats a %s bootstrap as no session roots yet, not as a failure',
+    async (reason) => {
+      const data = await loadWithRefusedBootstrap(reason);
+      expect(data.initialFailure).toBeNull();
+    },
+  );
   test('display-row activity can belong to a later child, never claims a root-only timestamp', () => {
     const root = {
       ...sample,
