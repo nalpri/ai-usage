@@ -4387,6 +4387,40 @@ describe('held source turn supersession', () => {
     });
   });
 
+  const activeTokens = (dbPath: string) =>
+    withRaw(
+      dbPath,
+      (db) =>
+        (
+          db.query("SELECT COALESCE(SUM(token_total), 0) AS total FROM usage_rows WHERE status = 'active'").get() as {
+            total: number;
+          }
+        ).total,
+    );
+
+  for (const { collected, first, name, rebuilt } of [
+    { collected: 30, first: [t1, t2], name: 'the export narrows to one of its two turns', rebuilt: [t2] },
+    { collected: 45, first: [t1], name: 'the export is replaced by another turn', rebuilt: [sourceTurn(2, 30)] },
+  ]) {
+    test(`a composer rebuilt from other turns keeps no coverage when its pass stops after the import (${name})`, async () => {
+      await withStore(async (dbPath) => {
+        await pass(dbPath, [{ row: rowOf(first), turns: first }]);
+        await pass(dbPath, [{ row: session(first), turns: first }]);
+        expect((await readRaw(dbPath, rowOf(first)))?.status).toBe('superseded');
+        // The pass that rebuilds the composer from other turns stops after its import.
+        await Effect.runPromise(importLocalRows({ dbPath, machine: machineA, rows: [session(rebuilt)] }));
+
+        // The composer leaves the database and the export no longer holds any of the turns.
+        const fourth = await pass(dbPath, []);
+
+        // The old turns are counted again (a duplicate the interrupted pass left), never lost.
+        expect((await readRaw(dbPath, rowOf(first)))?.status).toBe('active');
+        expect(fourth.result).toMatchObject({ reactivated: 1 });
+        expect(await activeTokens(dbPath)).toBeGreaterThanOrEqual(collected);
+      });
+    });
+  }
+
   /**
    * Every pass sequence over one composer C and one export turn T (ADR 0100, decision 3). Each distinct
    * store state is expanded once with every step until no new state appears, so every sequence of any
@@ -4612,7 +4646,8 @@ describe('held source turn supersession', () => {
       // The one allowed residual: C's database measure, active next to an active export row holding T.
       const residual = model.composer === 'database' && after.composer === 'active' && after.exported === 'active';
       // The second, named residual: an interrupted pass imported a row holding T next to the row that records
-      // T, and the supersession that would decide them did not run. It lasts until a completed pass holds T.
+      // T, and the supersession that would decide them did not run. In this one-turn world it lasts until a
+      // completed pass holds T; ADR 0100 states when it can last longer.
       const pendingResidual = model.pending === true && after.composer === 'active' && after.exported === 'active';
       const violations: string[] = [];
       if (after.activeTotal < collected) {
@@ -4624,8 +4659,14 @@ describe('held source turn supersession', () => {
       if (collectedU && after.composer === 'superseded') {
         violations.push('a database measure of T and U was superseded by a record of T');
       }
+      // While an interrupted pass's row holding T is undecided it carries no record of T, so a superseded row
+      // recording T may come back next to it: that is the second residual, not a separate defect.
       const reactivated = (status: 'composer' | 'exported', other: boolean) =>
-        before[status] === 'superseded' && after[status] === 'active' && !activated[status] && other;
+        before[status] === 'superseded' &&
+        after[status] === 'active' &&
+        !activated[status] &&
+        other &&
+        model.pending !== true;
       if (
         reactivated('exported', after.composer === 'active' && countsT(model.composer)) ||
         reactivated('composer', after.exported === 'active')

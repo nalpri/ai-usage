@@ -34,13 +34,17 @@ export const parseRecordKeys = (record: StoredRecord): readonly string[] | null 
 };
 
 /**
- * Keeps the turns of session rows rebuilt without them counted (ADR 0100, decision 3). The record of each
- * given session row that is stored active and local-observed with other content than the record names moves
- * to the row's current content and becomes coverage-only: Cursor never retires a composer row. A sessionless
- * row (an export row) holds only what its export holds, so its record stays as it is and its row is decided
- * as a row without a valid record. Called inside the transaction that rewrote the rows, so no interrupted
- * pass leaves a composer record naming content its row no longer has. A corrupt record is left as it is.
- * Returns the records moved; decides no row.
+ * Keeps the turns of composer rows that fell back to their database measure counted (ADR 0100, decision 3).
+ * The record of each given session row that is stored active and local-observed, whose current content
+ * carries no export artifact (it measures no export turn), and that names other content moves to the row's
+ * current content and becomes coverage-only: Cursor never retires a composer row. A row rebuilt from export
+ * turns keeps its stale record, which counts as absent until its pass records the turns it now holds: those
+ * turns may be fewer than the record names, and coverage-only turns it no longer holds would hide a
+ * superseded row whose turns then count nowhere. A sessionless row (an export row) holds only what its
+ * export holds, so its record stays as it is and its row is decided as a row without a valid record. Called
+ * inside the transaction that rewrote the rows, so no interrupted pass leaves a fallen-back composer's record
+ * naming content its row no longer has. A corrupt record, or a row whose JSON does not parse, is left as it
+ * is. Returns the records moved; decides no row.
  */
 export const keepSourceTurnCoverage = (db: SqliteDatabase, rowKeys: readonly string[], now: string): number => {
   const move = db.query(`
@@ -58,6 +62,7 @@ export const keepSourceTurnCoverage = (db: SqliteDatabase, rowKeys: readonly str
         JOIN usage_rows u ON u.row_key = t.row_key AND u.harness_key = t.harness_key
         WHERE t.row_key IN (${placeholders}) AND u.status = 'active' AND u.source_authority = 'local-observed'
           AND u.source_session_id IS NOT NULL
+          AND (CASE WHEN json_valid(u.row_json) THEN COALESCE(json_extract(u.row_json, '$.source.artifactPath'), '') END) = ''
       `)
       .all(...batch) as (StoredRecord & { content_hash: string; row_key: string })[];
     for (const record of records) {
