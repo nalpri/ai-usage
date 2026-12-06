@@ -249,7 +249,10 @@
       attentionQuery.refetch();
     }
     bootstrapQuery.refetch();
-    sessions.refetch();
+    // Without a bootstrap there is no revision to read; its answer enables the sessions read.
+    if (data.mode !== 'live' || bootstrap !== null) {
+      sessions.refetch();
+    }
   };
   const focusDrawerClose = async (): Promise<void> => {
     await tick();

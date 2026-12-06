@@ -611,14 +611,23 @@ test('keeps the latest bootstrap refusal of the Work sessions list through a hel
     await expect(alerts).toHaveCount(1);
     await expect(alerts).toContainText(INITIAL_FAILURE);
 
-    // 2. A held Retry keeps that refusal and its focused Retry while it asks again.
+    // 2. A held Retry keeps that refusal and its focused Retry while it asks again. It asks the
+    // bootstrap once and reads no session page: without a bootstrap there is no revision to read.
+    let sessionPageReads = 0;
+    page.on('request', (request) => {
+      if (new URL(request.url()).pathname === PAGE_PATH) {
+        sessionPageReads += 1;
+      }
+    });
     bootstrap.refuse('store-corrupt');
     bootstrap.hold();
     const requestsBeforeRetry = bootstrap.started();
     await retry.click();
-    await expect.poll(bootstrap.started).toBeGreaterThan(requestsBeforeRetry);
+    await expect.poll(bootstrap.started).toBe(requestsBeforeRetry + 1);
     // A bounded quiescence interval lets the pending Retry settle into the page.
     await page.waitForTimeout(350);
+    expect(bootstrap.started()).toBe(requestsBeforeRetry + 1);
+    expect(sessionPageReads).toBe(0);
     await expect(alerts).toHaveCount(1);
     await expect(alerts).toContainText(INITIAL_FAILURE);
     await expect(retry).toBeFocused();
@@ -628,6 +637,8 @@ test('keeps the latest bootstrap refusal of the Work sessions list through a hel
     await expect(alerts).toContainText(STORE_CORRUPT);
     await expect(alerts).toHaveCount(1);
     await expect(retry).toBeFocused();
+    expect(bootstrap.started()).toBe(requestsBeforeRetry + 1);
+    expect(sessionPageReads).toBe(0);
 
     // 4. A Retry succeeds: no alert is left, and the served session roots are listed.
     bootstrap.pass();
