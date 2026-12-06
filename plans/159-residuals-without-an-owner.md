@@ -230,14 +230,32 @@ are committed, under the 2026-12-05 answer for plan 142 (OD-1 (a)).
 8. **Unreadable live rows are released from their columns (H).** A
    delegation job's release needs only `job_id`, `launch_marker`, `state` and
    `released_at`; a review attempt's needs `attempt_id`, `executor_harness`,
-   `launch_session_id`, `state` and `released_at` (review attempts have no
-   `launch_marker` column, `review-attempt-store.ts:246-251`). All are plain
-   columns. The queries return those columns for the rows they skip, beside
-   the parsed rows, and recovery and settlement apply to them exactly the
-   rule they apply to a parsed row: a job is scanned by its launch marker; a
-   review attempt is scanned by its launch session id only when its harness is
-   not `codex` (`review-attempts.ts:703`, `:282`, `:816`), so an unreadable Codex
-   attempt, like a readable one, has no process evidence and stays reserved.
+   `launch_session_id`, `state`, `released_at` and `ended_at` (review attempts
+   have no `launch_marker` column, `review-attempt-store.ts:245-251`; `ended_at`
+   is the `lostAt` a held reservation's refusal names, `review-attempts.ts:275`).
+   All are plain columns. The queries return those columns for the rows they
+   skip, beside the parsed rows. A plain column is not a validated one: the
+   query passes each scan key through the parser's own bound before it
+   returns it (a launch marker through `optionalLine` with
+   `DELEGATION_JOB_BOUNDS.maxIdCharacters`, `report-core/src/delegation-job.ts:576`;
+   a launch session id through the UUID test of `report-core/src/work-attempts.ts:913`),
+   and a key that fails it is returned as `null`, so the row is never scanned
+   and stays reserved: the process scanner matches the key as a substring of
+   each command line (`review-attempts-process.ts:149-170`), so a damaged key
+   would read as "process absent" while the worker runs. Recovery, settlement
+   and the operator release command then apply to them exactly the rule they
+   apply to a parsed row: a job is scanned by its launch marker; a review
+   attempt is scanned by its launch session id only when its harness is not
+   `codex` (`review-attempts.ts:703`, `:282`, `:816`), so an unreadable Codex
+   attempt, like a readable one, has no process evidence, stays reserved by
+   recovery and settlement, and is freed only by the operator's
+   `release-review-reservation` (`review-attempts.ts:791-834`, recorded as
+   `operator-declared-ended`). That command looks the attempt up among the
+   parsed rows only (`:803-809`) and answers `not-held` for an unreadable one
+   today, so H extends it to the unreadable rows. Delegation jobs have no
+   operator release command (the control contract has only
+   `release-review-reservation`); a job whose marker is missing or fails its
+   bound stays held exactly as a parsed job without a marker does today.
    Failing the whole read
    (`corrupt`) was rejected: one bad row would stop all delegation, the
    retroactive-brick pitfall schema hardening already caused once.
@@ -670,6 +688,11 @@ as it is.
   reading module plan 146 C1 created)
 - `packages/local-collectors/src/codex-history.ts` (cache field and version)
 - `packages/local-collectors/src/collectors/opencode.ts`
+- `packages/local-collectors/src/collector-cache.ts` and
+  `collector-cache.test.ts`: the OpenCode cache entry (`DbRowCacheEntry`,
+  `:361-371`) and its warm-pass projection (`cachedDbCollection`, `:482-518`)
+  name their fields one by one, so the two new counts are added, persisted
+  and read back there
 - tests: `packages/local-collectors/src/codex-history.test.ts`,
   `codex-incremental-collection.test.ts`, the OpenCode collector test
   (`rg -l "collectOpenCodeResult" packages/local-collectors/src --glob '*.test.ts'`),
@@ -715,9 +738,13 @@ as it is.
    runs each, median). **STOP** if the median grows by more than 5 %.
 5. **OpenCode census (counting step).** On a copy of each OpenCode database
    (`VACUUM INTO` into an owner-only scratch directory, source opened
-   read-only): `SELECT type, count(*) FROM session_message GROUP BY type` and
-   `SELECT json_extract(data, '$.role'), count(*) FROM message WHERE json_valid(data) GROUP BY 1`.
-   Report counts only; delete the copies. Classify each type as read by the
+   read-only): first list its tables (`SELECT name FROM sqlite_master WHERE type = 'table'`),
+   then run `SELECT type, count(*) FROM session_message GROUP BY type` only
+   when `session_message` exists and
+   `SELECT json_extract(data, '$.role'), count(*) FROM message WHERE json_valid(data) GROUP BY 1`
+   only when `message` exists (a database may hold either schema or both,
+   `collectors/opencode.ts:281-285`). Report counts only, with the schema
+   kinds each database holds; delete the copies. Classify each type as read by the
    collector or ignored by design, with the line that decides it. **STOP** if
    a type the collector ignores carries token columns: that is missed usage,
    a data finding for the operator, not a counter.
@@ -725,9 +752,17 @@ as it is.
    holding one `session_message` of an unknown type and one legacy message of
    an unknown role: rows equal the database without them, and the result has
    one `unrecognizedRecordType` warning, last, counting 2 and naming both. A
-   warm pass from the cache reports the same. Implement two grouped queries
-   per database read, carry the counts in the cache entry, raise
-   `OPENCODE_DB_CACHE_VERSION` by one. **Verify**: the OpenCode collector test → pass.
+   warm pass from the cache reports the same. Add the same assertions for a
+   legacy-only database (one unknown role, counting 1) and a v2-only database
+   (one unknown type, counting 1), each comparing whole rows with the database
+   without the unknown record and asserting the warning; neither may fail
+   with "no such table" or lose its rows. Implement one grouped query per
+   schema kind, held in `OpenCodeTableSet` beside `malformedMessageSql`
+   (`collectors/opencode.ts:212-215`) so it runs only for the kinds
+   `openCodeSchemaKinds(tables)` detected (`:281-285`), sum the counts
+   across kinds, carry them in the cache entry (`collector-cache.ts`), raise
+   `OPENCODE_DB_CACHE_VERSION` by one. **Verify**: the OpenCode collector
+   test and `cd packages/local-collectors && bun test src/collector-cache.test.ts` → pass.
 
 ### Done criteria
 
@@ -837,7 +872,9 @@ Under OD-2 (A) or (C) this packet is not executed (see OD-2).
 
 - `packages/usage-store/src/local-rows.ts` (count only), the store's preview
   and import result types, `index.test.ts`
-- `packages/usage-engine-control/src/contracts.ts` and its test
+- `packages/usage-engine-control/src/contracts.ts` (the two results and the
+  protocol version) and its test; `apps/usage-engine/src/control-server.test.ts`
+  (the previous-version refusal)
 - the web contract schema for the merge preview and import, the `/sync`
   preview component and its SSR or unit test
   (`rg -ln "superseded" packages/web-contract/src apps/web/src/lib/features/sync`)
@@ -853,8 +890,23 @@ Under OD-2 (A) or (C) this packet is not executed (see OD-2).
    the rows written do not change. **Verify**:
    `cd packages/usage-store && bun test src/index.test.ts` → pass.
 2. **Contract.** Add `reactivated` (a required count, parsed like the others)
-   to both results; contract test for a missing or negative value. **Verify**:
-   `cd packages/usage-engine-control && bun test` → pass.
+   to both results; contract test for a missing or negative value. The result
+   parsers accept exact keys only, so an engine and a client of different
+   builds would both negotiate the same version and every merge preview and
+   import would fail on "unknown or missing fields". Raise
+   `USAGE_ENGINE_PROTOCOL_VERSION` by one (`contracts.ts:82`; 4 at this
+   tree, so 5 unless another plan raised it first) and extend the comment
+   above it (`:79-81`) with one sentence: this version adds `reactivated` to
+   the merge preview and import results. That follows the rule the comment
+   states (a version is never reused, a long-running engine of the previous
+   version fails closed) and turns a mixed pair into the existing typed
+   version refusal at the handshake (`contracts.ts:300`,
+   `apps/usage-engine/src/control-server.ts:268`). Test first: a request
+   carrying the previous version (`USAGE_ENGINE_PROTOCOL_VERSION - 1`) is
+   refused with status 426 (extend the protocol-mismatch case of
+   `apps/usage-engine/src/control-server.test.ts:370-393`).
+   **Verify**: `cd packages/usage-engine-control && bun test` and
+   `cd apps/usage-engine && bun test` → pass.
 3. **`/sync`.** When `reactivated > 0`, the preview states, before the confirm
    button: "`{n}` of the updated rows were retired or superseded here and
    become active again. If this bundle is older than one you already merged,
@@ -970,7 +1022,19 @@ for the operator's merge (operator answers of 2026-12-06).
   only when `attempt.executorHarness !== 'codex' && attempt.launchSessionId !== null`
   (`review-attempts.ts:703`; settlement `:282`; the operator release command
   `:816`): a Codex attempt has no
-  verifiable process marker and stays reserved.
+  verifiable process marker and stays reserved until the operator's
+  `releaseReservation` (`review-attempts.ts:791-834`) releases it as
+  `operator-declared-ended`. That command finds the attempt in
+  `queryReviewAttempts(...).attempts` (`:803-809`), the parsed rows only, so
+  for an unreadable attempt it answers `not-held` and nothing can free it.
+  The refusal for a held attempt names `lostAt: attempt.endedAt`
+  (`settleLostReservation`, `:264-276`).
+- The process scanner (`review-attempts-process.ts:149-170`) answers `absent`
+  when no command line contains the key it is given; it does not validate
+  the key. The parsers do: a launch marker must pass `optionalLine` with
+  `DELEGATION_JOB_BOUNDS.maxIdCharacters` (`report-core/src/delegation-job.ts:576`),
+  a launch session id the UUID test (`report-core/src/work-attempts.ts:913`).
+  A raw column copied from an unreadable row skips both.
 
 ### Scope
 
@@ -978,6 +1042,10 @@ for the operator's merge (operator answers of 2026-12-06).
   and their tests
 - `packages/usage-engine-runtime/src/delegation.ts`, `review-attempts.ts` and
   their tests
+- `packages/report-core/src/delegation-job.ts` and `work-attempts.ts`: export
+  only the two existing scan-key checks (the launch marker bound built on
+  `optionalLine`, `:117,576`, and the session id `UUID` test, `:594,913`) so
+  the store reuses them instead of copying them; no other change there
 
 ### Steps
 
@@ -987,10 +1055,18 @@ for the operator's merge (operator answers of 2026-12-06).
    `bun:sqlite` handle; `queryDelegationJobs` returns it in a new
    `unreadable` list as `{ jobId, launchMarker, state, releasedAt }` (plain
    columns) and still counts it in `skipped`. Same for review attempts, as
-   `{ attemptId, executorHarness, launchSessionId, state, releasedAt }` (the
-   real column names; there is no launch marker on a review attempt).
-   Implement by reading those columns from the skipped records (design
-   decision 8). **Verify**:
+   `{ attemptId, executorHarness, launchSessionId, state, releasedAt, endedAt }`
+   (the real column names; there is no launch marker on a review attempt;
+   `endedAt` is the `lostAt` of the refusal). Add: a job whose
+   `launch_marker` is `'broken\nmarker'` (or longer than
+   `DELEGATION_JOB_BOUNDS.maxIdCharacters`) is returned with
+   `launchMarker: null`, and an attempt whose `launch_session_id` is not a
+   UUID with `launchSessionId: null`. Implement by reading those columns from
+   the skipped records and passing each scan key through the parser's bound
+   (design decision 8); an attempt whose `executor_harness` is outside the
+   parser's set is also returned with `launchSessionId: null`, so it is
+   never scanned.
+   **Verify**:
    `cd packages/usage-store && bun test src/delegation-store.test.ts src/review-attempt-store.test.ts` → fails, then passes.
 2. **Engine (test first).** In `delegation.test.ts`: an unreadable live job
    whose launch marker no process carries is released (`process-absent`) by
@@ -1001,14 +1077,25 @@ for the operator's merge (operator answers of 2026-12-06).
    unreadable live **Codex** attempt stays reserved at startup recovery and at
    later settlement, and the process scanner is never called for it (assert
    through the injected `findProcesses`); a second review on its target is
-   still refused. Include `unreadable` rows in `recoverLost`,
-   `settleLostDelegationJobs` and the review-attempt equivalent, through the
-   same scan rule as parsed rows (one shared predicate, not a copy).
+   still refused. Add, for both: an unreadable live row whose key step 1
+   returned as `null` (the malformed marker, the malformed session id) stays
+   reserved at startup recovery and at settlement, the scanner is never
+   called for it, and a second `startJob` or review on its target is still
+   refused. Add, for the operator release: an unreadable lost **Codex**
+   attempt passed to `releaseReservation` is released as
+   `operator-declared-ended` (not `not-held`), and a second review on its
+   target is admitted afterwards; an unreadable lost non-Codex attempt whose
+   session id a process still carries answers `process-found` and stays held.
+   Include `unreadable` rows in `recoverLost`, `settleLostDelegationJobs`, the
+   review-attempt equivalent and `releaseReservation`
+   (`review-attempts.ts:791-834`, keeping its tracked-run check and its scan
+   rule), through the same scan rule as parsed rows (one shared predicate over
+   the scan fields, not a copy; the refusal reads `endedAt` from the tuple).
    **Verify**: `cd packages/usage-engine-runtime && bun test src/delegation.test.ts src/review-attempts.test.ts` → pass.
 
 ### Done criteria
 
-- [ ] An unreadable live row can no longer hold a reservation once its process is gone, and an unreadable Codex review attempt stays reserved (the step 2 tests).
+- [ ] An unreadable live row can no longer hold a reservation once its process is gone, an unreadable Codex review attempt stays reserved until the operator's release frees it, and a row with a malformed scan key is never scanned (the step 1 and 2 tests).
 - [ ] The pull request says DATA and waits for the operator's merge.
 - [ ] `bun run check && bun run lint && bun run typecheck && bun run test` → exit 0.
 
@@ -1326,11 +1413,28 @@ to delete: `threadAge` at `work/threads/work-thread-compact-row.svelte:140`;
 1. **Tool (test first).** Add `--harness opencode|cursor`: read a SQLite file
    read-only, keep the table and column names the collectors read, and for
    each JSON column apply the same three allowlists, keyed by
-   `<table>.<column>.<json path>`; every other value follows the existing
-   scrubbing rules; output a SQL script that recreates the scrubbed rows. For
-   a Cursor CSV, keep the header and the columns the reader reads
-   (`collectors/cursor-csv.ts`), scrubbing every other cell. Tests use
-   synthetic databases only.
+   `<table>.<column>.<json path>`. Plain columns the collectors filter or
+   slice on get rules of their own, because the existing rule would turn
+   them into `s<n>` and the sample would collect nothing:
+   - the kept-values allowlist also applies to plain columns, keyed
+     `<table>.<column>` (for example `session_message.type`, which the v2
+     queries compare with `'user'` and `'assistant'`,
+     `collectors/opencode.ts:204-210`);
+   - `cursorDiskKV.key` keeps its prefix: `composerData:` and `bubbleId:`
+     stay, and each id segment after them is replaced with the same
+     placeholder the tool gives that id inside the values, so the
+     `LIKE 'composerData:%'` / `LIKE 'bubbleId:%'` filters and the id
+     slice still work (`collectors/cursor.ts:52-54,341`). A key with any
+     other prefix is scrubbed whole.
+   Every other value follows the existing scrubbing rules; output a SQL
+   script that recreates the scrubbed rows. For a Cursor CSV, keep the header
+   and the columns the reader reads (`collectors/cursor-csv.ts`), scrubbing
+   every other cell. Tests use synthetic databases only, and before any real
+   run the tool test loads the scrubbed output of a synthetic OpenCode
+   database (each schema kind) and of a synthetic Cursor database into a
+   temporary database and asserts that the collector returns the same
+   nonzero session and token totals as from the unscrubbed synthetic
+   database.
 2. **Run (counting step).** The executor runs the tool on one OpenCode
    database copy and one Cursor database copy (and one CSV export if
    present), in an owner-only scratch directory; the scripted privacy check of
