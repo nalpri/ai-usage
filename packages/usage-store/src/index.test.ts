@@ -4421,6 +4421,48 @@ describe('held source turn supersession', () => {
     });
   }
 
+  test('a composer whose turn moved to another composer is superseded although its import kept it', async () => {
+    await withStore(async (dbPath) => {
+      const first = session([t1], 'composer-a');
+      const closer = session([t1], 'composer-b');
+      await pass(dbPath, [{ row: first, turns: [t1] }]);
+      const unavailableFirst: UsageRowWithOptionalSource = {
+        ...normalizeUsageRow({
+          calls: 0,
+          cost: actualCost(null),
+          date: new Date(at(0)),
+          endDate: new Date(at(1)),
+          harness: 'Cursor',
+          model: 'usage unavailable',
+          name: 'Composer composer-a',
+          provider: 'Cursor sub',
+          tokens: { cr: 0, cw: 0, in: 0, out: 0 },
+          turns: 1,
+          usageUnavailable: true,
+        }),
+        source: { harnessKey: 'cursor', sourceSessionId: 'composer-a' },
+      };
+      expect(keyOf(unavailableFirst)).toBe(keyOf(first));
+
+      // A closer composer takes the turn; the first comes back without usage, and the import keeps its stored form.
+      const second = await pass(dbPath, [{ row: closer, turns: [t1] }], { alsoEmitted: [unavailableFirst] });
+
+      expect(second.result).toEqual(counts({ recordsWritten: 1, superseded: 1 }));
+      expect(await readRaw(dbPath, first)).toMatchObject({ status: 'superseded', superseded_by: keyOf(closer) });
+      expect(await activeTokens(dbPath)).toBe(15);
+
+      const third = await pass(dbPath, [{ row: closer, turns: [t1] }], { alsoEmitted: [unavailableFirst] });
+      expect(third.result).toEqual(counts({}));
+      expect(await activeTokens(dbPath)).toBe(15);
+
+      // The closer composer leaves the database; Cursor never retires its row, so the turn stays counted there.
+      const fourth = await pass(dbPath, [], { alsoEmitted: [unavailableFirst] });
+      expect(fourth.result).toEqual(counts({ unmatched: 1 }));
+      expect((await readRaw(dbPath, first))?.status).toBe('superseded');
+      expect(await activeTokens(dbPath)).toBe(15);
+    });
+  });
+
   /**
    * Every pass sequence over one composer C and one export turn T (ADR 0100, decision 3). Each distinct
    * store state is expanded once with every step until no new state appears, so every sequence of any

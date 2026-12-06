@@ -410,7 +410,9 @@ const pickHolder = (keys: readonly string[], heldByKey: ReadonlyMap<string, Held
 };
 
 // ---------------------------------------------------------------------------------------------------------
-// Active candidates: active local-observed rows of this machine and harness that this pass did not emit.
+// Active candidates: active local-observed rows of this machine and harness that this pass did not emit, and
+// emitted rows whose stored form the import kept (an incoming usage-unavailable row never replaces stored
+// usage, ADR 0089) when they carry a record that decides them: the pass rebuilt them without their turns.
 
 interface CandidateRow extends StoredRecord {
   readonly content_hash: string;
@@ -418,23 +420,29 @@ interface CandidateRow extends StoredRecord {
   readonly row_key: string;
 }
 
+/** A record that decides its row: valid on the row's content and not coverage-only. */
+const hasDecidingRecord = (candidate: CandidateRow, keyVersion: number): boolean => {
+  const record = decodeRecord(candidate, candidate.content_hash, keyVersion);
+  return record.kind === 'valid' && !record.coverageOnly;
+};
+
 const loadCandidates = (
   db: SqliteDatabase,
   input: SupersedeHeldSourceTurnRowsInput,
-  emittedKeys: ReadonlySet<string>,
+  emitted: ReadonlyMap<string, string>,
 ): readonly CandidateRow[] => {
   const keys = (
     db
       .query(`
-        SELECT row_key
+        SELECT row_key, content_hash
         FROM usage_rows
         WHERE origin_machine_id = ? AND harness_key = ? AND source_authority = 'local-observed' AND status = 'active'
         ORDER BY row_key
       `)
-      .all(input.machine.id, input.harnessKey) as { row_key: string }[]
+      .all(input.machine.id, input.harnessKey) as { content_hash: string; row_key: string }[]
   )
-    .map((row) => row.row_key)
-    .filter((key) => !emittedKeys.has(key));
+    .filter((row) => emitted.get(row.row_key) !== row.content_hash)
+    .map((row) => row.row_key);
   const candidates: CandidateRow[] = [];
   for (const batch of chunkRows(keys, IMPORT_EXISTING_ROW_LOOKUP_BATCH_SIZE)) {
     const placeholders = batch.map(() => '?').join(', ');
@@ -451,7 +459,9 @@ const loadCandidates = (
         .all(...batch) as CandidateRow[]),
     );
   }
-  return candidates;
+  return candidates.filter(
+    (candidate) => !emitted.has(candidate.row_key) || hasDecidingRecord(candidate, input.heldTurns.keyVersion),
+  );
 };
 
 type CandidateDecision =
@@ -493,7 +503,8 @@ const decideCandidate = (candidate: CandidateRow, held: HeldIndex, heldTurns: He
 
 interface PassContext {
   readonly db: SqliteDatabase;
-  readonly emittedKeys: ReadonlySet<string>;
+  /** The content hash this pass's import would store for each emitted row, by row key. */
+  readonly emitted: ReadonlyMap<string, string>;
   readonly held: HeldIndex;
   readonly holderKeys: ReadonlySet<string>;
   readonly input: SupersedeHeldSourceTurnRowsInput;
@@ -506,7 +517,7 @@ interface PassContext {
 
 const supersedeCandidates = (context: PassContext): void => {
   const { input, result } = context;
-  for (const candidate of loadCandidates(context.db, input, context.emittedKeys)) {
+  for (const candidate of loadCandidates(context.db, input, context.emitted)) {
     const decision: CandidateDecision = decideCandidate(candidate, context.held, input.heldTurns);
     if (decision.kind !== 'superseded') {
       result[decision.kind]++;
@@ -662,13 +673,19 @@ const inImmediateTransaction = <A>(dbPath: string, operation: string, run: (db: 
 const runPass = (db: SqliteDatabase, input: SupersedeHeldSourceTurnRowsInput, holders: readonly DeclaredHolder[]) => {
   const now = (input.supersededAt ?? new Date()).toISOString();
   const result = emptyResult();
-  const emittedKeys = new Set(input.emittedRows.map((row) => storedFormOf(row, input.machine).rowKey));
+  const emitted = new Map(
+    input.emittedRows.map((row) => {
+      const stored = storedFormOf(row, input.machine);
+      return [stored.rowKey, stored.contentHash] as const;
+    }),
+  );
+  const emittedKeys = new Set(emitted.keys());
   const verified = verifyHolders(db, input, holders, emittedKeys);
   result.unverifiedHolders = holders.length - verified.length;
   const sorted = heldTurnsOf(verified);
   const context: PassContext = {
     db,
-    emittedKeys,
+    emitted,
     held: { byKey: new Map(sorted.map((held) => [held.turn.key, held])), sorted },
     holderKeys: new Set(holders.map((holder) => holder.rowKey)),
     input,
@@ -707,7 +724,8 @@ const runPass = (db: SqliteDatabase, input: SupersedeHeldSourceTurnRowsInput, ho
  * Records which source turns each verified holder of this pass holds and makes the records of the other
  * emitted rows the import rebuilt coverage-only. Then marks `superseded` every stored active row of this
  * machine and harness that this pass did not emit and whose turns are all proved held: by its record, or for
- * a row stored without one (or with a coverage-only one) by the legacy interval rule. Then makes active
+ * a row stored without one (or with a coverage-only one) by the legacy interval rule. An emitted row whose
+ * stored form the import kept is decided the same way when its record decides it. Then makes active
  * again any recorded superseded row one of whose turns is counted in no active row (ADR 0100). One IMMEDIATE
  * transaction; records never advance a generation; `last_seen_at` is never touched; no key changes.
  */
