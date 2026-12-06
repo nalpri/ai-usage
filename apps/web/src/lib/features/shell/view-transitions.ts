@@ -55,8 +55,8 @@ export interface PreloadDataHost {
  * before it awaits `onNavigate`, and records the new page only afterwards. A timer that fires in
  * that gap preloads the destination again: a second route-data request for one click. A view
  * transition opens the gap, because its update runs only once the browser has captured the old
- * view. SvelteKit reads the preload option when a preload starts, so holding it off on the
- * document for as long as a transition defers a navigation closes the gap.
+ * view. SvelteKit reads the preload option when a preload starts, so holding it off on the links
+ * to the destination for as long as a transition defers a navigation closes the gap.
  */
 export const createPreloadHold = (host: PreloadDataHost): ((settled: Promise<unknown>) => void) => {
   let holds = 0;
@@ -82,16 +82,32 @@ export const createPreloadHold = (host: PreloadDataHost): ((settled: Promise<unk
   };
 };
 
-/** One hold per document, so overlapping navigations share its count. */
-const documentPreloadHolds = new WeakMap<PreloadDataHost, (settled: Promise<unknown>) => void>();
+/** One hold per link, so overlapping navigations to one destination share its count. */
+const linkPreloadHolds = new WeakMap<PreloadDataHost, (settled: Promise<unknown>) => void>();
 
-const holdDocumentPreloads = (settled: Promise<unknown>): void => {
-  let hold = documentPreloadHolds.get(document.body);
-  if (!hold) {
-    hold = createPreloadHold(document.body);
-    documentPreloadHolds.set(document.body, hold);
+const pageKey = (url: URL): string => `${url.origin}${url.pathname}${url.search}`;
+
+/**
+ * Only the links to the destination are held. SvelteKit decides whether to arm hover preloading
+ * once, when the pointer enters a link, and does not revisit that decision; a document-wide hold
+ * would leave a link entered during the transition without hover preloading after it. Links to
+ * the destination lose nothing: once the navigation commits, SvelteKit skips preloading the page
+ * it is on.
+ */
+const holdDestinationPreloads = (destination: URL, settled: Promise<unknown>): void => {
+  const key = pageKey(destination);
+  for (const link of document.querySelectorAll<HTMLAnchorElement>('a[href]')) {
+    // An SVG link exposes an animated href object, not a resolved URL string.
+    if (typeof link.href !== 'string' || !URL.canParse(link.href) || pageKey(new URL(link.href)) !== key) {
+      continue;
+    }
+    let hold = linkPreloadHolds.get(link);
+    if (!hold) {
+      hold = createPreloadHold(link);
+      linkPreloadHolds.set(link, hold);
+    }
+    hold(settled);
   }
-  hold(settled);
 };
 
 /** Navigation remains authoritative: animation failure must never strand an update. */
@@ -119,7 +135,7 @@ export const transitionNavigation = (navigation: {
     navigation.to.url,
     navigation.type === 'popstate' ? navigation.delta : undefined,
   );
-  holdDocumentPreloads(navigation.complete);
+  holdDestinationPreloads(navigation.to.url, navigation.complete);
   return new Promise<void>((resolve) => {
     let transition: ViewTransition | undefined;
     // Observe immediately, even if the browser defers invoking update (e.g. supersession).

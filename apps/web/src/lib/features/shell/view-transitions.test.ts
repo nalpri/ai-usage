@@ -100,17 +100,37 @@ afterEach(() => {
   }
 });
 
-const installTransitionBrowser = (body: PreloadDataHost, reducedMotion: boolean): { readonly updates: number } => {
+type FakeAnchor = ReturnType<typeof fakeHost> & { readonly href: string };
+
+const fakeAnchor = (href: string, initial: string | null = null): FakeAnchor => ({
+  ...fakeHost(initial),
+  href,
+});
+
+/**
+ * The option SvelteKit resolves for a link: the nearest declaration, from the link up to the body.
+ * It reads it both when the pointer enters a link (to decide whether to arm hover preloading at all)
+ * and when a preload starts.
+ */
+const resolvedPreloadData = (anchor: FakeAnchor, body: ReturnType<typeof fakeHost>): string | null =>
+  anchor.value() ?? body.value();
+
+const installTransitionBrowser = (
+  body: PreloadDataHost,
+  reducedMotion: boolean,
+  anchors: readonly FakeAnchor[] = [],
+): { readonly updates: number } => {
   const calls = { updates: 0 };
   const never = new Promise<void>(() => undefined);
   installBrowser({
     document: {
       body,
+      querySelectorAll: (selector: string) => (selector === 'a[href]' ? anchors : []),
       startViewTransition: (update: () => Promise<void>) => {
         calls.updates += 1;
         // The browser runs the update only after it has captured the old view, in a later task.
         setTimeout(update, 0);
-        return { finished: never, ready: never, updateCallbackDone: never };
+        return { finished: never, ready: never, skipTransition: () => undefined, updateCallbackDone: never };
       },
     },
     matchMedia: () => ({ matches: reducedMotion }),
@@ -127,21 +147,50 @@ const navigationBetween = (from: string, to: string, complete: Promise<void>) =>
 });
 
 describe('navigation view transitions', () => {
-  test('hold data preloads off while a transition defers the commit, until the navigation completes', async () => {
+  test('hold data preloads off on links to the destination while a transition defers the commit', async () => {
     const body = fakeHost('hover');
-    installTransitionBrowser(body, false);
+    const destination = fakeAnchor('http://local/');
+    const destinationWithHash = fakeAnchor('http://local/#top');
+    const other = fakeAnchor('http://local/skills');
+    const otherWithChoice = fakeAnchor('http://local/sessions', 'tap');
+    const anchors = [destination, destinationWithHash, other, otherWithChoice];
+    installTransitionBrowser(body, false, anchors);
     const complete = Promise.withResolvers<void>();
 
     const deferred = transitionNavigation(navigationBetween('http://local/sync', 'http://local/', complete.promise));
     expect(deferred).toBeInstanceOf(Promise);
-    expect(body.value()).toBe('false');
+    expect(resolvedPreloadData(destination, body)).toBe('false');
+    expect(resolvedPreloadData(destinationWithHash, body)).toBe('false');
+    // A link the pointer enters during the hold must still arm hover preloading: SvelteKit decides
+    // that once, on entry, and does not revisit it when the hold ends.
+    expect(resolvedPreloadData(other, body)).toBe('hover');
+    expect(resolvedPreloadData(otherWithChoice, body)).toBe('tap');
 
     await deferred;
-    expect(body.value()).toBe('false');
+    expect(resolvedPreloadData(destination, body)).toBe('false');
 
     complete.resolve();
     await settle();
+    expect(anchors.map((anchor) => anchor.value())).toEqual([null, null, null, 'tap']);
     expect(body.value()).toBe('hover');
+  });
+
+  test('keep a destination link held until the last overlapping navigation to it settles', async () => {
+    const body = fakeHost('hover');
+    const destination = fakeAnchor('http://local/');
+    installTransitionBrowser(body, false, [destination]);
+    const first = Promise.withResolvers<void>();
+    const second = Promise.withResolvers<void>();
+
+    await transitionNavigation(navigationBetween('http://local/sync', 'http://local/', first.promise));
+    await transitionNavigation(navigationBetween('http://local/skills', 'http://local/', second.promise));
+    first.reject(new Error('navigation superseded'));
+    await settle();
+    expect(destination.value()).toBe('false');
+
+    second.resolve();
+    await settle();
+    expect(destination.value()).toBeNull();
   });
 
   test('leave preloads alone when no transition defers the navigation', () => {
