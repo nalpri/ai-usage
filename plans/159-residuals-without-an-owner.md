@@ -259,13 +259,60 @@ are committed, under the 2026-12-05 answer for plan 142 (OD-1 (a)).
    have no `launch_marker` column, `review-attempt-store.ts:245-251`; `ended_at`
    is the `lostAt` a held reservation's refusal names, `review-attempts.ts:275`).
    All are plain columns. The queries return those columns for the rows they
-   skip, beside the parsed rows. A plain column is not a validated one: the
-   query passes each scan key through the parser's own bound before it
-   returns it (a launch marker through `optionalLine` with
-   `DELEGATION_JOB_BOUNDS.maxIdCharacters`, `report-core/src/delegation-job.ts:576`;
-   a launch session id through the UUID test of `report-core/src/work-attempts.ts:913`),
-   and a key that fails it is returned as `null`, so the row is never scanned
-   and stays reserved: the process scanner matches the key as a substring of
+   skip, beside the parsed rows. A plain column is not a validated one (a
+   review attempt's `attempt_id`, `ended_at`, `released_at` and
+   `launch_session_id`, `review-attempt-schema.ts:15,32,48,47`, and a job's
+   `job_id`, `launch_marker` and `released_at`, `delegation-schema.ts:41,74,84`,
+   are TEXT with no CHECK), and a
+   raw value that reaches a consumer breaks it: a control character in
+   `ended_at` copied into the `attempt-unresolved` refusal makes the refusal
+   row fail its own re-read (`optionalText` with `isRenderableMultilineText`,
+   `report-core/src/work-attempts.ts:611-615`, `:180`), so the launch errors
+   instead of being refused. **Rule: no raw value of an unreadable row leaves
+   the store read.** It is applied once, where the store builds the tuple of
+   a skipped row, by one function per family exported beside its parser
+   (packet H step 1), so every consumer receives values that already satisfy
+   the parser's contract. Each field is either accepted by the check the
+   parser applies to the same field of a readable row, or replaced by `null`,
+   or the whole row is left out of the tuple list (it is still counted in
+   `skipped`):
+   - review attempt (`parseReviewAttempt`, `report-core/src/work-attempts.ts:903`):
+     `attemptId` must pass the id check `isBoundedText(…, REVIEW_ATTEMPT_BOUNDS.maxId)`
+     (`:952`), else the row is left out; `state` must be one of
+     `REVIEW_ATTEMPT_STATES` (`:957`), else the row is left out;
+     `releasedAt` goes through the canonical timestamp check `optionalInstant`
+     (`:909`, `:617-623`, built on `normalizeIsoTimestamp`), SQL `NULL` stays
+     `null`, and a non-null value that fails leaves the row out;
+     `executorHarness` must be one of `EXECUTOR_HARNESSES` (`:956`), else
+     `null`; `launchSessionId` must pass the UUID test (`:913-914`) and is
+     `null` when it fails or when `executorHarness` is `null`; `endedAt` goes
+     through `optionalInstant` (`:931`) and is `null` when it fails;
+   - delegation job (`parseDelegationJob`, `report-core/src/delegation-job.ts:544`):
+     `jobId` must pass `isLineText(…, DELEGATION_JOB_BOUNDS.maxIdCharacters)`
+     (`:621`), else the row is left out; `state` must be one of
+     `DELEGATION_JOB_STATES` (`:549`), else the row is left out; `releasedAt`
+     goes through the parser's `optionalInstant` (`:565`, `:129-135`), SQL
+     `NULL` stays `null`, and a non-null value that fails leaves the row out;
+     `launchMarker` goes through `optionalLine` with
+     `DELEGATION_JOB_BOUNDS.maxIdCharacters` (`:576`) and is `null` when it
+     fails.
+   A timestamp that passes is carried as the parser carries it, normalized to
+   its canonical instant. Leaving out a row whose state or release instant
+   fails costs no reservation: by the store's own reserving predicate
+   (`RESERVING_SQL`, `review-attempt-schema.ts:8-9`, `delegation-schema.ts:23`)
+   a state outside the list reserves nothing (and the `state` column's CHECK
+   forbids it), and neither does a `lost` row with a non-null `released_at`.
+   A live row with a non-null `released_at` still reserves by SQL, but its
+   only engine consumer of the tuple is startup recovery, which then marks it lost without a
+   scan (`markDelegationJobsLost` and `markReviewAttemptsLost` leave
+   `released_at` as stored, `delegation-store.ts:868-870`,
+   `review-attempt-store.ts:579-581`), after which it reserves nothing. A
+   row whose id fails is left out because the id is the key every consumer
+   names it by (the refusal text, the release command, the list) and a
+   value the parser's id check refuses cannot be carried safely; it stays
+   reserved and is a residual of the packet. A scan key
+   that fails is `null`, so the row is never scanned and stays reserved:
+   the process scanner matches the key as a substring of
    each command line (`review-attempts-process.ts:149-170`), so a damaged key
    would read as "process absent" while the worker runs. Recovery, settlement
    and the operator release command then apply to them exactly the rule they
@@ -1214,17 +1261,25 @@ for the operator's merge (operator answers of 2026-12-06).
   and their tests
 - `packages/usage-engine-runtime/src/delegation.ts`, `review-attempts.ts` and
   their tests
-- `packages/report-core/src/delegation-job.ts` and `work-attempts.ts`: export
-  only the two existing scan-key checks (the launch marker bound built on
-  `optionalLine`, `:117,576`, and the session id `UUID` test, `:594,913`) so
-  the store reuses them instead of copying them; no other change there
+- `packages/report-core/src/delegation-job.ts` and `work-attempts.ts`: one
+  new export each, beside its parser, that turns the plain columns of a
+  skipped row into its cleaned tuple, or `null` when the row is left out
+  (design decision 8). It is built on the parser's own private checks
+  (`isLineText`, `optionalLine`, `optionalInstant`, `isOneOf` in
+  `delegation-job.ts:106,117,129,75`; `isBoundedText`, `optionalInstant`,
+  `isOneOf`, `UUID` in `work-attempts.ts:170,617,167,594`), so no check is
+  copied and none of them becomes public: one export per family rather than
+  five predicates, because the rule is the tuple, not the single checks, and
+  `parseDelegationJob` / `parseReviewAttempt` cannot serve, since they refuse
+  the whole row. No other change there; covered through the store seam test
+  of step 1
 - user-visible, the operator release of an unreadable attempt (step 3):
   `packages/web-contract/src/work-attempts.ts` and its test (a new
-  `unreadable` list in `workAttemptsListDataSchema`, and the id bound and
-  canonical timestamp checks it already has, exported as predicates);
+  `unreadable` list in `workAttemptsListDataSchema`, built on the schemas the
+  module already has; no new predicate);
   `apps/web/src/server/work-attempts.server.ts` (map the store's unreadable
-  rows through the contract checks, the release command's byte bound and
-  `holdsReviewReservation`, all already imported or exported; `EMPTY_READ`
+  rows, which arrive cleaned, through the release command's byte bound and
+  `holdsReviewReservation`, both already imported or exported; `EMPTY_READ`
   gains `unreadable: []`) and its test;
   `apps/web/src/lib/features/work/attempts/work-attempts.svelte` and
   `work-attempts.ssr.test.ts`; and every test that builds a list output
@@ -1242,19 +1297,39 @@ for the operator's merge (operator answers of 2026-12-06).
    then corrupt one JSON column with valid JSON of the wrong shape (for
    example `request_json = '{"x":1}'`) through a test-only writable
    `bun:sqlite` handle; `queryDelegationJobs` returns it in a new
-   `unreadable` list as `{ jobId, launchMarker, state, releasedAt }` (plain
-   columns) and still counts it in `skipped`. Same for review attempts, as
+   `unreadable` list as `{ jobId, launchMarker, state, releasedAt }` and
+   still counts it in `skipped`. Same for review attempts, as
    `{ attemptId, executorHarness, launchSessionId, state, releasedAt, endedAt }`
    (the real column names; there is no launch marker on a review attempt;
-   `endedAt` is the `lostAt` of the refusal). Add: a job whose
-   `launch_marker` is `'broken\nmarker'` (or longer than
-   `DELEGATION_JOB_BOUNDS.maxIdCharacters`) is returned with
-   `launchMarker: null`, and an attempt whose `launch_session_id` is not a
-   UUID with `launchSessionId: null`. Implement by reading those columns from
-   the skipped records and passing each scan key through the parser's bound
-   (design decision 8); an attempt whose `executor_harness` is outside the
-   parser's set is also returned with `launchSessionId: null`, so it is
-   never scanned.
+   `endedAt` is the `lostAt` of the refusal). This step is the one place
+   the rule of design decision 8 is applied: the tuple carries only values
+   the parser's own checks accept, or `null`, or the row is left out of
+   `unreadable`; no later step cleans a field again. Then one table-driven
+   test per family, at the store seam, in which every row carries the
+   wrong-shape JSON column above (for a review attempt
+   `scope_json = '{"x":1}'`; so it is unreadable whatever its plain
+   columns hold) and one hostile plain column, planted through the writable
+   handle (with `PRAGMA ignore_check_constraints = ON` for the two values
+   the table's CHECKs refuse), asserting what the tuple carries:
+
+   | Planted value | Review attempt tuple | Delegation job tuple |
+   | --- | --- | --- |
+   | U+0001 inside `ended_at` | listed, `endedAt: null` | (no such field) |
+   | `ended_at = 'yesterday'` | listed, `endedAt: null` | (no such field) |
+   | `ended_at = '2026-12-06T10:00:00+01:00'` (non-canonical) | listed, `endedAt: '2026-12-06T09:00:00.000Z'` | (no such field) |
+   | U+0001 inside the id (`attempt_id` / `job_id`) | left out, counted in `skipped` | left out, counted in `skipped` |
+   | id one character over its bound (`REVIEW_ATTEMPT_BOUNDS.maxId`, `DELEGATION_JOB_BOUNDS.maxIdCharacters`) | left out, counted in `skipped` | left out, counted in `skipped` |
+   | U+0001 inside the scan key (`launch_session_id` / `launch_marker`), or `'broken\nmarker'` for the marker | listed, `launchSessionId: null` | listed, `launchMarker: null` |
+   | scan key over its bound (a 37-character session id; a marker one over `maxIdCharacters`) | listed, `launchSessionId: null` | listed, `launchMarker: null` |
+   | `executor_harness = 'unknown'` (CHECK ignored), valid UUID session id | listed, `executorHarness: null`, `launchSessionId: null` | (no such field) |
+   | `state = 'unknown'` (CHECK ignored) | left out, counted in `skipped` | left out, counted in `skipped` |
+   | `released_at = 'not a time'` on a `lost` row | left out, counted in `skipped` | left out, counted in `skipped` |
+
+   A row with only the JSON damage is listed with its valid plain values
+   unchanged (`releasedAt: null` for SQL `NULL`). Implement: the store reads
+   those columns from each skipped record and passes them to the new
+   report-core function of its family (scope), which applies the parser's
+   checks field by field.
    **Verify**:
    `cd packages/usage-store && bun test src/delegation-store.test.ts src/review-attempt-store.test.ts` → fails, then passes.
 2. **Engine (test first).** In `delegation.test.ts`: an unreadable live job
@@ -1279,51 +1354,67 @@ for the operator's merge (operator answers of 2026-12-06).
    review-attempt equivalent and `releaseReservation`
    (`review-attempts.ts:791-834`, keeping its tracked-run check and its scan
    rule), through the same scan rule as parsed rows (one shared predicate over
-   the scan fields, not a copy; the refusal reads `endedAt` from the tuple).
-   Include the target's unreadable lost rows in the launch-time settlement
+   the scan fields, not a copy; the refusal reads `attemptId` and `endedAt`
+   from the tuple as its `attemptId` and `lostAt`). Include the target's
+   unreadable lost rows in the launch-time settlement
    loop too (`review-attempts.ts:470-473`), so a second review on the target
    of an unreadable Codex attempt is refused as `attempt-unresolved` with a
    message naming that attempt id (assert it in the "still refused" test).
+   Every consumer here receives the tuple step 1 cleaned and uses it as
+   given: none re-checks a field, and none reads a raw column. The
+   regression of the refusal path, written first: an unreadable lost Codex
+   attempt whose `ended_at` holds U+0001 (planted through the writable
+   handle) still yields an `attempt-unresolved` refusal on the next launch
+   on its target; the refusal row is inserted (the store does not throw
+   "does not satisfy its own contract after insert",
+   `review-attempt-store.ts:521`), a later `queryReviewAttempts` returns it
+   among the parsed `attempts` with a `failureReason` that starts with
+   `attempt-unresolved:` and contains `attempt <id> lost contact, and`
+   (no `lost contact at`, since `lostAt` is `null`;
+   `describeUnresolvedReviewReservation`, `report-core/src/work-attempts.ts:1052`),
+   and `skipped` still counts only the planted row.
+   Without step 1's rule the same launch fails instead of being refused.
    **Verify**: `cd packages/usage-engine-runtime && bun test src/delegation.test.ts src/review-attempts.test.ts` → pass.
 3. **Operator release in the Work view (test first, user-visible).** In
    `packages/web-contract/src/work-attempts.test.ts`: the list data accepts
    `unreadable: [{ attemptId, state, endedAt, reservationHeld }]` (id and
    state with the schemas the attempt row uses, `endedAt` a nullable
    timestamp, at most `REVIEW_ATTEMPT_BOUNDS.maxListLimit` entries) and
-   rejects an extra key or a missing list. The store's `state` column is
-   constrained to the parser's states (`review-attempt-schema.ts:29`); its
-   `attempt_id` and `ended_at` are not, so a raw value may fail the strict
-   id bound (`idSchema`, `work-attempts.ts:60`) or the canonical timestamp
-   check (`:51-59`), and one failing entry would make
-   `parseWorkAttemptsListOutput` throw inside the list read, whose catch
-   answers `Unavailable` for the whole list (`work-attempts.server.ts:304`,
-   `:322-334`). So the contract module also exports the two checks it
-   already has, as predicates built on those same schemas (not copies), and
-   the server maps an unreadable row only through them. The release path
-   also checks the id against the engine command's bound, which counts
-   UTF-8 bytes (`parseWebUsageEngineCommand` at `work-attempts.server.ts:436`,
-   outside its try; `maxReviewIdentityBytes = 512`,
-   `usage-engine-control/src/contracts.ts:87`, `:844`), while the contract's
-   `idSchema` counts characters; so the server also passes the id through
-   that same command parser (inside a try, not a copy of the bound). A row
-   whose `attemptId` fails either check is left out of `unreadable` (the
-   release input uses the contract bound, `work-attempts.ts:266`, the
-   contract's `workAttemptsReleaseInputSchema`, and the release command the
-   byte bound, so it could not be released from the view either) and still
-   counted in `skipped`; an `endedAt` that is not a canonical timestamp is
-   mapped to `null`. In the server test: beside one parsed attempt, the
-   store returns five unreadable rows: a lost Codex attempt with
-   `releasedAt: null` and a canonical `endedAt`, which is listed with
-   `reservationHeld: true`; a lost Codex attempt with `releasedAt: null`
-   and `ended_at = 'yesterday'`, which is listed with `endedAt: null` and
+   rejects an extra key or a missing list. The server receives the
+   unreadable rows already cleaned by step 1, so it does not check the id
+   bound (`idSchema`, `work-attempts.ts:60`), the timestamp (`:51-59`) or
+   the state again: a cleaned id passes `isBoundedText(…, REVIEW_ATTEMPT_BOUNDS.maxId)`,
+   which is stricter than `idSchema`; a cleaned `endedAt` is `null` or the
+   output of `normalizeIsoTimestamp` (`report-core/src/provider-status.ts:138`,
+   `toISOString` form), which the contract's canonical timestamp check
+   accepts; and a cleaned state is one of `REVIEW_ATTEMPT_STATES`. If a
+   regression in step 1 ever let a bad value through,
+   `parseWorkAttemptsListOutput` would throw inside the list read and its
+   catch would answer `Unavailable` for the whole list
+   (`work-attempts.server.ts:304`, `:322-334`): visible, not silent, and
+   pinned against by step 1's test. One check stays here because it belongs
+   to this consumer only: the release path checks the id against the engine
+   command's bound, which counts UTF-8 bytes
+   (`parseWebUsageEngineCommand` at `work-attempts.server.ts:436`, outside
+   its try; `maxReviewIdentityBytes = 512`,
+   `usage-engine-control/src/contracts.ts:87`, `:844`), while the parser's id
+   check counts characters; so the server passes each unreadable id through
+   that same command parser (inside a try, not a copy of the bound) and
+   leaves a row it refuses out of `unreadable` (it could not be released
+   from the view: the release input, `workAttemptsReleaseInputSchema` at
+   `work-attempts.ts:266`, would pass it, and the command would refuse it);
+   that row is still counted in `skipped`. In the server test: beside one
+   parsed attempt, the store returns four cleaned unreadable rows: a lost
+   Codex attempt with `releasedAt: null` and a canonical `endedAt`, which is
+   listed with `reservationHeld: true`; a lost Codex attempt with
+   `releasedAt: null` and `endedAt: null` (what step 1 returns for
+   `ended_at = 'yesterday'`), which is listed with `endedAt: null` and
    `reservationHeld: true`; a `refused` attempt with `releasedAt: null`,
-   which is listed with `reservationHeld: false`; an attempt whose id is
-   longer than `REVIEW_ATTEMPT_BOUNDS.maxId`, which is not listed; and an
-   attempt whose id is 300 `é` characters (under 512 characters, 600
+   which is listed with `reservationHeld: false`; and an attempt whose id is
+   300 `é` characters (under 512 characters, so step 1 keeps it; 600
    bytes), which is not listed. The output is `ok: true`, the parsed
-   attempt is unchanged, and `skipped` counts all five (without the two
-   contract checks the test fails as `Unavailable`; without the byte check
-   the `é` row is listed). In `work-attempts.ssr.test.ts`, the line of an
+   attempt is unchanged, and `skipped` counts all four (without the byte
+   check the `é` row is listed). In `work-attempts.ssr.test.ts`, the line of an
    unreadable attempt depends on its state, and each variant is pinned:
    a `lost` attempt with an `endedAt` renders "Attempt `<id>` could not be
    read; contact lost at `<endedAt>`."; a `lost` attempt with
@@ -1334,8 +1425,9 @@ for the operator's merge (operator answers of 2026-12-06).
    text as a parsed held attempt, with the same `data-work-attempt-release`
    attribute; an unreadable attempt whose reservation is released, or whose
    state is not `lost`, renders its line without the button. Then
-   implement: the schema field and the two exported checks, the server
-   mapping from the store's `unreadable` review rows (`reservationHeld` is
+   implement: the schema field, the server
+   mapping from the store's `unreadable` review rows (the byte check above;
+   `reservationHeld` is
    `holdsReviewReservation({ releasedAt, state })`,
    `report-core/src/work-attempts.ts:97`, the rule a parsed row uses at
    `work-attempts.server.ts:218` and the store's `RESERVING_SQL`), and the
@@ -1366,11 +1458,22 @@ for the operator's merge (operator answers of 2026-12-06).
    target writes a newer `refused` row; so after enough newer rows on the
    same target a held attempt, parsed (as today) or unreadable, drops out
    of the list and its button with it, while the refusal still names it.
+   A third residual the pull request names: a reserving row whose id fails
+   its check (design decision 8) is left out of every consumer, so nothing
+   releases it, neither recovery nor settlement nor the operator (the
+   release command bounds the id it carries); at startup
+   `markDelegationJobsLost` / `markReviewAttemptsLost` still mark it lost by
+   SQL, and the loss reason they write says no marker could be looked for
+   (`delegation.ts:1559-1562`, `review-attempts.ts:707-710`). It stays
+   reserved exactly as it does today; freeing it needs a store repair this
+   packet does not write.
 
 ### Done criteria
 
+- [ ] No raw value of an unreadable row leaves the store read: each field of the delegation and review tuples is accepted by the parser's own check, `null`, or its row is left out, exactly as design decision 8 lists (the step 1 table-driven tests, one per family).
+- [ ] An unreadable lost Codex attempt with a control character in `ended_at` still yields an `attempt-unresolved` refusal on the next launch, and the refusal row parses (the step 2 regression).
 - [ ] An unreadable live row can no longer hold a reservation once its process is gone, an unreadable Codex review attempt stays reserved until the operator's release frees it, and a row with a malformed scan key is never scanned (the step 1 and 2 tests).
-- [ ] The Work attempts list renders an unreadable held attempt with a state-dependent line and the "Declare the review ended" button, with the same `data-work-attempt-release` attribute as a parsed attempt (the step 3 SSR test; the component reuses the existing `release` handler, which the diff shows and no test presses); a malformed id or end time in an unreadable row never makes the list fail, a row whose id the release command would refuse is not listed, and an unreadable terminal row is listed as not holding a reservation (the step 3 server test); the engine releases an unreadable attempt from its id (the step 2 `releaseReservation` test). The pull request quotes the SSR-rendered held-row HTML and names two residuals: the deferred browser and axe check of that row, and a held attempt pushed out of the list by its limit.
+- [ ] The Work attempts list renders an unreadable held attempt with a state-dependent line and the "Declare the review ended" button, with the same `data-work-attempt-release` attribute as a parsed attempt (the step 3 SSR test; the component reuses the existing `release` handler, which the diff shows and no test presses); the server lists the cleaned rows step 1 returns without checking them again, a row whose id the release command would refuse (by its byte bound) is not listed, and an unreadable terminal row is listed as not holding a reservation (the step 3 server test); the engine releases an unreadable attempt from its id (the step 2 `releaseReservation` test). The pull request quotes the SSR-rendered held-row HTML and names three residuals: the deferred browser and axe check of that row, a held attempt pushed out of the list by its limit, and a reserving row whose id fails its check, which nothing releases.
 - [ ] The pull request says DATA and waits for the operator's merge.
 - [ ] `bun run check && bun run lint && bun run typecheck && bun run test` → exit 0.
 
