@@ -1074,6 +1074,15 @@ describe('projectDelegationJobView', () => {
       expect(() => projectDelegationJobView(job, [], { now: LATER, reservedBytes })).toThrow(RangeError);
     }
   });
+
+  test('states the bound it applied, after the reservation, when no reduction fits', () => {
+    const reservedBytes = DELEGATION_BOUNDS.maxJobViewBytes - 1;
+    expect(() => projectDelegationJobView(job, [], { now: LATER, reservedBytes })).toThrow(
+      new RegExp(
+        `over its bound of 1 \\(${String(DELEGATION_BOUNDS.maxJobViewBytes)} bytes less ${String(reservedBytes)} reserved\\)\\.$`,
+      ),
+    );
+  });
 });
 
 describe('summarizeDelegationJobView', () => {

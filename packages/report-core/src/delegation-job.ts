@@ -958,20 +958,27 @@ export interface DelegationJobView {
 }
 
 /**
- * Thrown when no admissible reduction brings a view under `DELEGATION_BOUNDS.maxJobViewBytes`. By
+ * Thrown when no admissible reduction brings a view under the bound applied: `DELEGATION_BOUNDS.maxJobViewBytes`
+ * less the caller's `reservedBytes`. By
  * construction it is unreachable for a record the parsers admit (every list can be emptied and every
  * free text cut to one character; what is left is bounded by the field bounds well under the
  * budget), so reaching it means the field bounds changed without this projection.
  */
 export class DelegationJobViewBoundError extends Error {
+  /** The bound the projection applied: the full limit less the reserved bytes. */
+  readonly bound: number;
   readonly bytes: number;
   readonly jobId: string;
   override readonly name = 'DelegationJobViewBoundError';
 
-  constructor(jobId: string, bytes: number) {
+  constructor(jobId: string, bytes: number, reservedBytes: number) {
+    const bound = DELEGATION_BOUNDS.maxJobViewBytes - reservedBytes;
     super(
-      `The delegation job view stays at ${bytes} bytes after every reduction, over its bound of ${DELEGATION_BOUNDS.maxJobViewBytes}.`,
+      reservedBytes === 0
+        ? `The delegation job view stays at ${bytes} bytes after every reduction, over its bound of ${bound}.`
+        : `The delegation job view stays at ${bytes} bytes after every reduction, over its bound of ${bound} (${DELEGATION_BOUNDS.maxJobViewBytes} bytes less ${reservedBytes} reserved).`,
     );
+    this.bound = bound;
     this.bytes = bytes;
     this.jobId = jobId;
   }
@@ -1536,7 +1543,7 @@ export const projectDelegationJobView = (
   view = build(applied);
   const bytes = viewBytes(view);
   if (bytes > budget) {
-    throw new DelegationJobViewBoundError(job.jobId, bytes);
+    throw new DelegationJobViewBoundError(job.jobId, bytes, reservedBytes);
   }
   return view;
 };
