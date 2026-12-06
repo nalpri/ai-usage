@@ -1416,6 +1416,53 @@ describe('zstd decoder ownership', () => {
   });
 });
 
+describe('SQLite driver ownership', () => {
+  const sqliteImport = "import { Database } from 'bun:sqlite';\n";
+  // Fixture packages may trip other reviewed rules (a guarded package without its seams); only this rule is asserted.
+  const sqliteViolations = async (root: string) =>
+    (await collectFixtureViolations(root))
+      .filter(({ specifier }) => specifier === 'bun:sqlite')
+      .map(({ file, line, packageName }) => ({ file, line, packageName }));
+
+  test('rejects a bun:sqlite import in a package other than the three storage packages', async () => {
+    const root = await createFixture();
+    await writePackage(root, 'packages', 'report-data', { name: `${workspacePackageScope}report-data` });
+    await writeSource(root, 'packages/report-data/src/x.ts', sqliteImport);
+
+    expect(await sqliteViolations(root)).toEqual([
+      { file: 'packages/report-data/src/x.ts', line: 1, packageName: `${workspacePackageScope}report-data` },
+    ]);
+  });
+
+  test('rejects a bun:sqlite literal a computed import could load', async () => {
+    const root = await createFixture();
+    await writePackage(root, 'apps', 'web', { name: `${workspacePackageScope}web` });
+    await writeSource(
+      root,
+      'apps/web/src/lib/server/x.ts',
+      "const name = 'bun:sqlite';\nexport const load = () => import(name);\n",
+    );
+
+    expect(await sqliteViolations(root)).toEqual([
+      { file: 'apps/web/src/lib/server/x.ts', line: 1, packageName: `${workspacePackageScope}web` },
+    ]);
+  });
+
+  test('leaves test-only sources and the three storage packages alone', async () => {
+    const root = await createFixture();
+    await writePackage(root, 'packages', 'report-data', { name: `${workspacePackageScope}report-data` });
+    await writeSource(root, 'packages/report-data/src/x.test.ts', sqliteImport);
+    await writePackage(root, 'apps', 'web', { name: `${workspacePackageScope}web` });
+    await writeSource(root, 'apps/web/e2e/fixture.ts', sqliteImport);
+    for (const directory of ['usage-store', 'local-machine', 'local-collectors']) {
+      await writePackage(root, 'packages', directory, { name: `${workspacePackageScope}${directory}` }, sqliteImport);
+      await writeSource(root, `packages/${directory}/src/x.ts`, sqliteImport);
+    }
+
+    expect(await sqliteViolations(root)).toEqual([]);
+  });
+});
+
 describe('engine package public exports', () => {
   const controlPackage = `${workspacePackageScope}usage-engine-control`;
   const controlExports = {

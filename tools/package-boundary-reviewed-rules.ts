@@ -327,6 +327,47 @@ export const collectZstdDecoderViolations = async (
   return violations;
 };
 
+// Only the storage packages open SQLite (ADR 0009): every other package reads through their interfaces. The
+// rule matches the driver's name as a string literal in any quote, which covers every static import, re-export,
+// `import()`, `require()` and `import.meta.require()` specifier, and a computed `import(name)` built from the
+// literal. Test-only sources (`isTestOnlySource`) are exempt: tests may open a fixture store directly.
+export const sqliteDriverPackages = [
+  '@ai-usage/usage-store',
+  '@ai-usage/local-machine',
+  '@ai-usage/local-collectors',
+] as const;
+const sqliteDriverLiteralPattern = /(['"`])bun:sqlite\1/gu;
+
+export const collectSqliteDriverViolations = async (
+  root: string,
+  packages: ReadonlyMap<string, GuardedPackage>,
+): Promise<PackageBoundaryViolation[]> => {
+  const violations: PackageBoundaryViolation[] = [];
+  for (const [packageName, packageInfo] of packages) {
+    if ((sqliteDriverPackages as readonly string[]).includes(packageName)) {
+      continue;
+    }
+    for (const file of await collectSourceFiles(packageInfo.directory)) {
+      const relativeFile = toRepositoryPath(root, file);
+      if (isTestOnlySource(relativeFile)) {
+        continue;
+      }
+      const text = await readFile(file, 'utf8');
+      for (const match of text.matchAll(sqliteDriverLiteralPattern)) {
+        violations.push({
+          file: relativeFile,
+          line: lineNumberFor(text, match.index),
+          message:
+            'Only usage-store, local-machine and local-collectors open SQLite; other packages read through their interfaces.',
+          packageName,
+          specifier: 'bun:sqlite',
+        });
+      }
+    }
+  }
+  return violations;
+};
+
 // The engine seams are reviewed public surfaces: a new, removed or retargeted subpath is a decision, not a drift.
 const reviewedPackageExports = new Map<string, Readonly<Record<string, string>>>([
   [
