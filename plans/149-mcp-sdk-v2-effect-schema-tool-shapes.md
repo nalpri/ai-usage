@@ -724,3 +724,321 @@ validation. Record versions in the ADR.
 ## Execution notes
 
 (append below)
+
+### Step 0 (2026-12-06, at fe3dfec1)
+
+Gate passed: continue to Step 1 once the two open decisions at the end of these
+notes are settled. OD1 = (b) (the spike may download SDK v2 outside the
+repository) and the client checks of 0e were run by the executor, both per the
+operator answers. The SDK was installed into a scratch directory outside every
+repository; nothing was added to this repository, `apps/mcp/src/main.ts` was
+never started and no step opened the real usage store.
+
+**0a.** The v1 golden lists 7 tools. Every v1 `inputSchema` carries
+`"$schema": "http://json-schema.org/draft-07/schema#"` and every tool carries
+`execution: { taskSupport: 'forbidden' }`. An unknown top-level key next to a
+valid `request` was accepted: the port was called (answer
+`Delegation qualify failed (unavailable).`). An unknown nested key, a bad
+`jobId`, `limit: 51` and `checkoutPath: ''` all came back as `isError: true`
+with `MCP error -32602: Input validation error: …`. The 65-element payload came
+back as `isError: true` with `MCP error -32602: Invalid arguments for tool
+delegation.start: arguments contain more than the maximum of 64 elements`.
+`delegation.list {}` reached the port.
+
+**0c.** Installed: `@modelcontextprotocol/server` 2.4.0, `client` 2.4.0, `core`
+2.4.0 (a dependency of both; no direct import needed), `effect` 4.0.5, `zod`
+4.6.7 (a dependency of the SDK packages). The scratch lockfile holds one
+`effect`. Paths below are under `node_modules/@modelcontextprotocol/server/dist/`.
+
+- **Q1: yes.** `registerTool` accepts any value whose `~standard` has
+  `validate` (`isStandardSchema`, `src-DdvbAHrR.mjs:5363-5369`). It passes
+  non-zod values through unchanged (`normalizeRawShapeSchema`, `:7612-7618`)
+  and advertises `~standard.jsonSchema.input(...)` when present
+  (`standardSchemaToJsonSchema`, `:5384-5388`). The types agree:
+  `registerTool<…, InputArgs extends StandardSchemaWithJSON>`
+  (`mcp-BCJHyo7l.d.mts:3373`), with the handler typed
+  `(args: StandardSchemaWithJSON.InferOutput<Args>, ctx: ServerContext)`
+  (`:3536`). The `toolInput` prototype type-checks with tsc 7.0.2 under the
+  repository's compiler flags (including `exactOptionalPropertyTypes`).
+  Handler arguments are inferred from the Struct (`limit: number`,
+  `retryOf: string | undefined`, readonly arrays); two `@ts-expect-error`
+  probes show that unknown fields and mutation of readonly arrays are
+  rejected. Prototype notes for Step 2:
+  - The generic constraint must be
+    `{ readonly [key: string]: Schema.Constraint & { readonly DecodingServices: never } }`.
+    With `Schema.Struct.Fields`, `toStandardSchemaV1` refuses the struct: its
+    `ConstraintDecoder<unknown, never>` requires `DecodingServices: never`.
+  - One `as unknown as StandardSchemaWithJSON<…>` remains at the SDK seam,
+    after attaching `jsonSchema`.
+  - `fromJsonSchema(document, validator)` exists (`src-DdvbAHrR.mjs:7695-7710`)
+    but is not needed.
+- **Q2.** The server requests `draft-2020-12` and nothing else
+  (`JSON_SCHEMA_CONVERSION_TARGET`, `:5372`). For an input schema it throws
+  when an explicit root `type` is not `'object'`, and otherwise stamps
+  `type: 'object'` on the root (`:5406-5410`). With the prototype,
+  `tools/list` emits:
+  - no `$schema` and no `$ref`/`$defs`;
+  - `additionalProperties: false` on the root and on every closed object,
+    including the `commit`/`range` union members;
+  - `required` listing exactly the non-optional keys;
+  - `maxLength`/`pattern`/`minimum`/`maximum`/`minItems`/`maxItems`
+    preserved; a string `minLength` above 1 is emitted halved (design
+    decision 5; `idempotencyKey` 8 → 4, see 0d);
+  - `Int` rendered as `type: 'integer'`, unions as `anyOf`;
+  - the open `working-tree` member as
+    `{ type: 'object', properties: { kind }, required: ['kind'], allOf: [{ type: 'object', additionalProperties: {} }] }`,
+    with no `additionalProperties: false` on it, so it stays open;
+  - no `execution` field.
+- **Q3.** Only `~standard.validate` validates the tool's input. A `tools/call`
+  request goes through these steps, in order:
+  1. The transport decodes the JSON and parses the JSON-RPC envelope. Its
+     `params` is a loose object (core `schemas-DscsoNZN.mjs:140-150, 176-180`)
+     that passes `arguments` through unchanged: a loose object's undeclared
+     keys go through `z.unknown()` (zod `v4/core/schemas.js:951-981`).
+  2. The request-params parse, run twice. `Server` parses the request first
+     and discards the parsed copy (`mcp-oHn3ureC.mjs:987-990`). The generic
+     request-handler wrapper then parses it again and hands its parsed copy
+     to the tool handler (`src-DdvbAHrR.mjs:6861-6869`). Both parses use the
+     era's `tools/call` schema, whose `arguments` is
+     `z.record(z.string(), z.unknown()).optional()`: the 2025 era at
+     `src-DdvbAHrR.mjs:1216-1219` (selected at `:2262`), the 2026-07-28 era at
+     `:3127-3131`. Zod's record parser (zod 4.6.7,
+     `v4/core/schemas.js:1719-1885`) refuses a value that is not a plain
+     object (`:1725-1732`). Otherwise it enumerates the top-level own
+     enumerable keys (`Reflect.ownKeys`, `:1811-1816`), checks each key
+     against `z.string()`, and copies each value into a new object
+     (`:1857-1870`). One exception: it skips an own `__proto__` key
+     (`:1812-1813`), and `JSON.parse` creates one when the request carries
+     it, so that key is dropped silently and never reaches the tool's
+     schema, even one that refuses excess properties. The value schema
+     is `z.unknown()`, whose parse returns
+     its input unchanged (`:764-767`), so nested values are not walked. This
+     parse is one level deep. A refusal here is the JSON-RPC error of Q5.
+  3. The element count (`McpServer.validateToolInput`,
+     `mcp-oHn3ureC.mjs:1638-1639`), on the copy from step 2.
+  4. `validateStandardSchema` (`src-DdvbAHrR.mjs:5439-5449`), which calls
+     `schema['~standard'].validate(data)` and formats each issue as
+     `path: message`.
+
+  No SDK JSON Schema validator runs on tool arguments: `_jsonSchemaValidator`
+  is used for elicitation only (`mcp-oHn3ureC.mjs:1356`).
+
+  v1 runs the same one-level record parse, twice, before the element count,
+  but the two parses run in the opposite order. In the repository's SDK
+  1.32.1 (`node_modules/@modelcontextprotocol/sdk/dist/esm/`):
+  - the envelope's `params` is the same loose object (`types.js:58-63, 85-88, 114-120`);
+  - `CallToolRequestParamsSchema` declares the same
+    `arguments: z.record(z.string(), z.unknown()).optional()`
+    (`types.js:1328-1337`, built with `zod/v4`, `types.js:1`);
+  - `Server.setRequestHandler` wraps the `tools/call` handler and registers
+    the wrapper through the generic `setRequestHandler`
+    (`server/index.js:106-135`), so the generic wrapper is the outer one:
+    it parses first with `parseWithCompat` and passes its parsed copy on
+    (`shared/protocol.js:914-920`);
+  - the `Server` wrapper then parses that copy again and hands it on
+    unchanged (`server/index.js:107-114`);
+  - the tool handler then counts elements (`server/mcp.js:165, 206-209`)
+    before it runs the tool schema (`:218`).
+
+  In both SDKs the tool handler receives a parsed copy. Both resolve zod
+  4.6.7, and its `v4/core/schemas.js` is byte-identical in the two installs,
+  so the `__proto__` exception applies to v1 too. The migration changes
+  nothing about what parses `arguments` before the bound.
+
+  What changes on that path is how a refusal by the request-params parse is
+  reported, on the 2025-era protocol versions the spike negotiated
+  (2025-06-18 and 2025-11-25, see 0e). A non-record `arguments` (for example
+  `arguments: []`) or a missing or non-string `name` (`types.js:1328-1337`;
+  `src-DdvbAHrR.mjs:1216-1219`) comes back as `-32603` InternalError with the
+  raw zod message in v1 (`server/zod-json-schema-compat.js:44-49`,
+  `shared/protocol.js:426-427`), and as `-32602` InvalidParams with the
+  `Invalid tools/call request: ` prefix in v2 (`mcp-oHn3ureC.mjs:989-990`).
+  Other malformed requests, and the 2026-07-28 era of v2, whose `tools/call`
+  params schema is a different one (`src-DdvbAHrR.mjs:3117-3131`), were not
+  compared.
+
+  Orchestrator's reading of the STOP condition (Outcome paragraph of step 0
+  and the STOP conditions): the condition is about the SDK validating the
+  tool's input before the bound, meaning a deep walk driven by a schema. A
+  one-level parse of the request envelope that v1 already performs is not
+  that case, so step 0 continues. This fact is reported to the operator with
+  the step 0 result.
+- **Q4: yes.** `McpServerOptions = ServerOptions & { maxToolInputElements?: number }`
+  (`mcp-BCJHyo7l.d.mts:3226-3232`), resolved at
+  `mcp-oHn3ureC.mjs:1469-1473, 1522`, and checked before the schema
+  (`:1639`). The message is unchanged:
+  `Invalid arguments for tool <name>: arguments contain more than the maximum of 64 elements`.
+  Measured: 65 elements are refused before the tool's input schema runs
+  (after the shallow protocol-level parse of Q3); a 64-element
+  invalid payload reaches the schema. Design decision 7 therefore keeps passing
+  the SDK option; `tool-input.ts` does not need its own counter, and the
+  "adapter owns the bound" tests of Step 2 do not apply.
+- **Q5.** Input that fails the element count or the tool's input schema
+  (both run after the protocol-level parse of Q3) comes back as a
+  `CallToolResult` with `isError: true`, not as a JSON-RPC error: the
+  `tools/call` handler catches and calls
+  `createToolError` (`mcp-oHn3ureC.mjs:1614-1633`). Text:
+  `Input validation error: Invalid arguments for tool <name>: <path>: <message>[, …]`
+  (v1 prefixed `MCP error -32602: `; v2 does not). Issue messages are
+  included, for example `extra: Expected no excess property`,
+  `checkout.extra: Expected no excess property`,
+  `limit: Expected a value between 1 and 50`,
+  `idempotencyKey: Expected a value with a length of at least 8`,
+  `criteria: Expected array`, and
+  `retryOf: Expected a string matching the RegExp ^[0-9a-f]…$`, which echoes
+  the server's own pattern, not the client value. No client value appeared:
+  six rejected cases carried a `private-value-*` marker (an unknown key at the
+  top level, nested, in the `commit` scope and in `spike.list`; the bad
+  pattern; the bad type), and none of the 17 results echoed it, for either
+  client. The other rejected cases used values without the marker (a short
+  key, an empty array, `1.5`, `51`, element-count arrays, an unknown tool).
+  Two cases are JSON-RPC errors `-32602` instead: an unknown tool
+  (`Tool <name> not found`, `:1605`), and an `arguments` value that is not a
+  record, which the protocol-level parse refuses with
+  `Invalid tools/call request: …` before that catch runs (`:987-990`).
+- **Q6.** The abort signal is at `ctx.mcpReq.signal` (`BaseContext`,
+  `mcp-BCJHyo7l.d.mts:2111-2190`); it was an `AbortSignal` in every run. The
+  client name is still `server.server.getClientVersion()?.name` on every
+  connection seen (in memory, stdio, Claude Code, Codex and OpenCode, all on
+  2025-era protocol revisions). The accessor is `@deprecated`
+  (`:3079-3085`): on 2026-07-28 requests the name is in `ctx.mcpReq.envelope`,
+  and the SDK documents a per-request backfill of the accessor only where
+  `createMcpHandler` serves that revision. Recommendation for Step 3: read the
+  envelope first and fall back to `getClientVersion()`; `authorLabel` may be
+  `null`, so a miss stays visible and safe.
+- **Q7.**
+  - `McpServer`, `InMemoryTransport`, `fromJsonSchema` and the types
+    `CallToolResult`, `ListToolsResult`, `ServerContext`,
+    `StandardSchemaWithJSON` come from `@modelcontextprotocol/server`.
+  - The stdio transport is `StdioServerTransport` (plus `serveStdio`) from
+    `@modelcontextprotocol/server/stdio`.
+  - `Client`, `InMemoryTransport` and `ListToolsResult` come from
+    `@modelcontextprotocol/client`; `StdioClientTransport` from
+    `@modelcontextprotocol/client/stdio`.
+  - `core` is never imported directly.
+  - The v2 `Client.callTool({ name, arguments })` returns the result without a
+    result schema argument. A runtime check exists, `isCallToolResult`
+    (exported by server), if `testing.ts` still wants to narrow.
+- **Q8: yes.** With `limit` omitted the handler receives
+  `limit: 20, liveOnly: false`.
+- **Q9: yes.** Under Bun 1.4.4, the spike server spawned through
+  `StdioClientTransport` and a v2 `Client` listed both tools and called them:
+  the valid call and `{}` reached the handler, and an unknown key was refused.
+  The negotiated protocol was `2025-11-25`.
+- **Q10: yes.** The repository's v1 `Client` 1.32.1 was tried in memory and
+  over stdio. It negotiated `2025-11-25`; in memory, `listTools` returned tool
+  definitions byte-identical to the v2 client's, and every `callTool` gave the
+  same result as v2. The one difference is the unknown-tool JSON-RPC error,
+  whose message the v1 client prefixes with `MCP error -32602: `.
+- **Q11.** `.annotate({ default: v })` on the inner schema, before
+  `withDecodingDefaultKey`, emits `default: 20` in both draft-2020-12 and
+  draft-07, and the decoder still applies the default. Placed on the result, it
+  emits nothing, the same as no annotation. Other prototype checks: an
+  unsupported target throws a typed error naming it; `toolInput({})` throws;
+  two `toolInput` calls on the same field object give independent values, each
+  refusing an unknown key; `validate` is synchronous.
+
+**0d. Diff of the spike's `tools/list` against the v1 golden** (matching parts
+of `delegation.start`, `delegation.list`, `work.context`, `delegation.status`).
+The diff covers only the constructs the spike declares. The spike's two tools
+are a reduced fixture, not copies of the real tools; the list at the end of 0d
+gives what the fixture leaves out. Expected differences, all observed on the
+declared constructs:
+
+- `$schema` draft-07 is gone (the SDK requests draft-2020-12);
+- `execution` is gone;
+- `additionalProperties: false` now appears on the root;
+- unions moved from `oneOf` to `anyOf`;
+- `idempotencyKey` `minLength` went from 8 to 4, while its `pattern` `{8,128}`
+  is unchanged, and a 7-character key is still refused;
+- `default` is kept (Q11 found the placement).
+
+Two differences the plan did not list. Both accept the same documents and
+neither loses a bound:
+
+1. Literals: v1 `{ "const": 1 }` / `{ "const": "commit" }`, v2
+   `{ "enum": [1] }` / `{ "enum": ["commit"] }` (Effect renders
+   `Literal`/`Literals` as `enum`).
+2. The open `working-tree` member: v1 has `additionalProperties: {}` on the
+   member; v2 has `allOf: [{ type: 'object', additionalProperties: {} }]` (the
+   `StructWithRest` rendering).
+
+All three real clients (0e) accepted these exact schemas. Neither difference is
+a STOP.
+
+What the spike fixture leaves out or simplifies compared with the v1 golden.
+These gaps come from the fixture, not from the SDK or Effect, and none of
+these parts was compared:
+
+- Layout: `spike.request` puts the request fields at its root, while
+  `delegation.qualify` and `delegation.start` nest them under a required
+  `request` object (next to `idempotencyKey` and `selection` at the root of
+  `delegation.start`). The spike's root also mixes in fields from elsewhere:
+  `idempotencyKey` (root of `delegation.start`), `confidence` (inside the
+  `choice` member of `selection`), and `checkoutPaths` and `sinceDays`
+  (`work.context`).
+- `action` declares two of the four values (`read-only-review`,
+  `code-change`); `commit` and `publish` are left out.
+- `client` declares only `name`; `correlationId` (1–128) and `sessionRef`
+  (1–256) are left out.
+- The request's `objective` (1–2000), `constraints` (at most 12 strings of
+  1–500) and `taskCategory` (an enum of six values) are left out.
+- `selection` is not declared. That covers the `choice`/`abstain` union and
+  its fields: `qualificationId`, `routeId`, `selectorVersion`, `rationale`
+  (at most 4 strings of 1–300), `note` and the four-value `reason` enum.
+- `work.context` contributes only `checkoutPaths` and `sinceDays`.
+  `checkoutPath`, `projectLabel` and its all-optional root (no `required`)
+  are left out.
+- `delegation.status` and `delegation.cancel` appear only as the UUID pattern
+  construct (on `retryOf`). `delegation.evaluate` is not represented: its
+  `evaluation` object holds `checks`, a `kind` constant, a `note` with
+  `maxLength` and no `minLength`, and a four-value `verdict` enum.
+- `spike.list` matches `delegation.list` field for field (`limit`, `liveOnly`
+  and their defaults).
+- Tool titles, descriptions and annotations are the spike's own and were not
+  compared.
+
+No complete comparison of each real tool's advertised schema against
+`golden-v1.json` exists yet. What exists: 0d compared the constructs the spike
+declares (the lists above); the adapter's existing registration tests assert
+the top-level property names of `delegation.start`
+(`packages/mcp-adapter/src/delegation.test.ts:209-213`) and `work.context`
+(`packages/mcp-adapter/src/index.test.ts:72-77`), the delegation tools'
+annotations (`delegation.test.ts:181-200`) and three of `work.context`'s four
+hints (`index.test.ts:71`); Step 4's advertised-schema assertions add the
+parts of `delegation.start`, `work.context` and `delegation.list` that they
+name. The rest of the golden's input schemas, including those of
+`delegation.qualify`, `delegation.status`, `delegation.cancel` and
+`delegation.evaluate` (apart from the UUID pattern construct above), is
+compared by none of these. Recommended for Step 4:
+assert each real tool's whole advertised schema against the golden, with the
+expected differences listed above as the only allowed ones.
+
+**0e. Real clients** (spike server over stdio; the v1 fallback was never
+needed):
+
+| Client | Version | Config | Protocol | Tools listed | Valid call reached handler | Invalid call refused |
+|---|---|---|---|---|---|---|
+| Claude Code | 2.1.337 | `--mcp-config <json> --strict-mcp-config`, per-server `env` | 2025-11-25 | yes | yes (both tools; `{}` got the defaults) | yes, by the server, for both tools (`extra: Expected no excess property`) |
+| Codex | 0.174.0 (`codex exec`) | `--ignore-user-config --ephemeral`, `-c mcp_servers.<name>.command/args/env` | 2025-06-18 | yes | yes | yes, by the server, for both tools |
+| OpenCode | 2.4.1 (`opencode run --standalone`) | scratch `opencode.json`, `mcp.servers.<name>` with `type: local`, `command`, `environment` | 2025-11-25 | yes (`mcp connected … tools=2`) | yes | not observed: the client dropped the unknown key before sending (the server received the call without it). Substitute check: the client validates arguments against the advertised schema itself, and `limit: 51` was refused client-side ("Expected a value less than or equal to 50") and never reached the server |
+
+OD2 is triggered by a client that fails to list the tools or to call one. All
+three clients listed and called both tools, so OD2 does not apply. The
+unknown-key refusal was observed through Claude Code and Codex only: OpenCode
+dropped the unknown key in these runs, so the server's top-level strictness
+cannot be observed through it, and these captures do not show how it behaves
+with an argument it does not drop. Two further OpenCode runs with another model
+provider failed before any model turn, for a reason unrelated to MCP (the
+server had already connected with 2 tools); they were not counted.
+
+**Open decisions.**
+
+- OD1's repository half is not answered yet: Step 1 adds
+  `@modelcontextprotocol/server` and `@modelcontextprotocol/client` `^2.4.0` to
+  `packages/mcp-adapter` and changes `bun.lock`. The answer recorded so far
+  covers the scratch spike only.
+- Step 4 must either pin or normalise the two differences of 0d that the plan
+  did not list (`const` rendered as `enum`, the open member rendered through
+  `allOf`): pin them in the advertised-schema assertions, or normalise them in
+  `toolInput` and assert the normalised form.
