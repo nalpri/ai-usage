@@ -2,7 +2,13 @@ import { describe, expect, test } from 'bun:test';
 import { serializeUsageRow } from './report-data';
 import { isSerializedUsageRow } from './serialized-usage-validation';
 import type { CollectedUsageRow, TitleSource } from './types';
-import { actualCost, claudeDesktopTitleKey, normalizeUsageRow, withClaudeDesktopTitles } from './usage-row';
+import {
+  actualCost,
+  claudeDesktopTitleKey,
+  MAX_CLAUDE_DESKTOP_TITLE_LENGTH,
+  normalizeUsageRow,
+  withClaudeDesktopTitles,
+} from './usage-row';
 import { WORK_ATTENTION_BOUNDS } from './work-attention';
 
 const MACHINE = 'machine-a';
@@ -74,6 +80,7 @@ describe('withClaudeDesktopTitles', () => {
   });
 
   test('bounds the title as the Desktop collector does, and never mutates its input', () => {
+    expect(MAX_CLAUDE_DESKTOP_TITLE_LENGTH).toBe(WORK_ATTENTION_BOUNDS.maxShortText);
     const original = row();
     const long = 'x'.repeat(WORK_ATTENTION_BOUNDS.maxShortText + 40);
     const [named] = withClaudeDesktopTitles(

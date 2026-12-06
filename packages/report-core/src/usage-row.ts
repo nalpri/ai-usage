@@ -10,10 +10,13 @@ import type {
   UsageRow,
   UsageRowSource,
 } from './types';
-import { WORK_ATTENTION_BOUNDS } from './work-attention';
 
-/** The Desktop collector clamps a title to this bound before it is stored; the overlay holds to it too. */
-const MAX_DESKTOP_TITLE_LENGTH = WORK_ATTENTION_BOUNDS.maxShortText;
+/**
+ * The Desktop collector clamps a title to `WORK_ATTENTION_BOUNDS.maxShortText` before it is stored; the
+ * overlay holds to the same bound. Stated here rather than imported: this module is in the browser's first
+ * load and the Work attention contract is not (a test pins the two equal).
+ */
+export const MAX_CLAUDE_DESKTOP_TITLE_LENGTH = 256;
 
 export interface TokenCounts {
   cr: number;
@@ -329,7 +332,7 @@ export const withClaudeDesktopTitles = <Value extends UsageRow & { readonly sour
     const title = titles
       .get(claudeDesktopTitleKey(machineId, sourceSessionId))
       ?.trim()
-      .slice(0, MAX_DESKTOP_TITLE_LENGTH)
+      .slice(0, MAX_CLAUDE_DESKTOP_TITLE_LENGTH)
       .trim();
     return title ? { ...row, name: title, titleSource: 'desktop' } : row;
   });
