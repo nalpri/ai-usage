@@ -507,9 +507,7 @@ export const writeMergeRowsInTransaction = (
   const result = writeClassifiedMergeRows(db, preparedRows, classifiedRows, now, authority);
   if (authority === 'local-observed') {
     const rewritten = classifiedRows.flatMap(({ classification, kept, replacedContentHash, row }) =>
-      classification === 'updated' && !kept && replacedContentHash !== null
-        ? [{ replacedContentHash, rowKey: row.rowKey }]
-        : [],
+      classification === 'updated' && !kept && replacedContentHash !== null ? [{ replacedContentHash, row }] : [],
     );
     keepSourceTurnCoverage(db, rewritten, now);
   }

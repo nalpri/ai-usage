@@ -4545,6 +4545,91 @@ describe('held source turn supersession', () => {
     });
   });
 
+  /**
+   * One import may hold several rows for one key. What it does to that key's source turn record is what
+   * importing the same rows one at a time, in the same order, does: every sequence of one to three rewrites of
+   * C, each a database measure or an export-backed row, from C stored with a valid record.
+   */
+  describe('several rewrites of one composer in one import', () => {
+    const rewrites = {
+      'database measure 77': databaseMeasure(77),
+      'database measure 99': databaseMeasure(99),
+      'export-backed T1': session([t1]),
+      'export-backed T2': session([t2]),
+    } as const;
+    type RewriteName = keyof typeof rewrites;
+    const names = Object.keys(rewrites) as RewriteName[];
+    const sequences: RewriteName[][] = [];
+    const extend = (prefix: RewriteName[]) => {
+      if (prefix.length > 0) {
+        sequences.push(prefix);
+      }
+      if (prefix.length < 3) {
+        for (const name of names) {
+          extend([...prefix, name]);
+        }
+      }
+    };
+    extend([]);
+
+    /** C's row and record, `recorded_at` left out. */
+    const composerState = (dbPath: string) =>
+      withRaw(dbPath, (db) => ({
+        record: db
+          .query(
+            'SELECT row_key, turn_key_version, row_content_hash, turn_count, turn_keys, coverage_only FROM usage_row_source_turns WHERE row_key = ?',
+          )
+          .get(keyOf(session([t1, t2]))),
+        row: db
+          .query('SELECT row_key, content_hash, status, superseded_by, row_json FROM usage_rows WHERE row_key = ?')
+          .get(keyOf(session([t1, t2]))),
+      }));
+
+    /** C stored with a valid record of T1 and T2; returns that record. */
+    const storedWithRecord = async (dbPath: string) => {
+      await Effect.runPromise(declaredPass(dbPath, [{ row: session([t1, t2]), turns: [t1, t2] }]));
+      return readRecord(dbPath, session([t1, t2]));
+    };
+    const validRecord = {
+      row_content_hash: contentHashOf(session([t1, t2])),
+      turn_keys: keysOf(t1, t2).join('\n'),
+    };
+
+    test('every rewrite is a row of C', () => {
+      for (const rewrite of Object.values(rewrites)) {
+        expect(keyOf(rewrite)).toBe(keyOf(session([t1, t2])));
+      }
+    });
+
+    test.each(sequences.map((sequence) => [sequence.join(', '), sequence] as const))(
+      'one import of %s equals one import per row',
+      async (_label, sequence) => {
+        const rows = sequence.map((name) => rewrites[name]);
+        let together: Awaited<ReturnType<typeof composerState>> | undefined;
+        const starts: unknown[] = [];
+        await withStore(async (dbPath) => {
+          starts.push(await storedWithRecord(dbPath));
+          await Effect.runPromise(importLocalRows({ dbPath, importedAt: PASS_AT, machine: machineA, rows }));
+          together = await composerState(dbPath);
+        });
+        let oneAtATime: Awaited<ReturnType<typeof composerState>> | undefined;
+        await withStore(async (dbPath) => {
+          starts.push(await storedWithRecord(dbPath));
+          for (const row of rows) {
+            await Effect.runPromise(importLocalRows({ dbPath, importedAt: PASS_AT, machine: machineA, rows: [row] }));
+          }
+          oneAtATime = await composerState(dbPath);
+        });
+
+        for (const start of starts) {
+          expect(start).toMatchObject(validRecord);
+        }
+        expect(oneAtATime?.record).not.toBeNull();
+        expect(together).toEqual(oneAtATime);
+      },
+    );
+  });
+
   test('a composer whose turn moved to another composer is superseded although its import kept it', async () => {
     await withStore(async (dbPath) => {
       const first = session([t1], 'composer-a');
