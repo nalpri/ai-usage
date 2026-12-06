@@ -360,6 +360,38 @@ describe('source control stream recovery (K32)', () => {
     }
 
     current().emit(snapshot(2));
+    current().emitControlState('live');
+    expect(client.getState().connection).toBe('live');
+    current().emitControlState('protocol-mismatch');
+    expect(clock.delays()).toEqual([5000]);
+    client.stop();
+  });
+
+  test('keeps doubling and never reports live while an incompatible engine sends a snapshot before each mismatch', () => {
+    const { client, clock, current } = recoveringClient();
+    const connections: string[] = [];
+    client.subscribe((state) => connections.push(state.connection));
+    client.start();
+    current().emit(snapshot(1));
+    current().emitControlState('protocol-mismatch');
+    expect(clock.delays()).toEqual([5000]);
+
+    for (const [index, expected] of [10_000, 20_000, 40_000, 60_000].entries()) {
+      clock.fire();
+      connections.length = 0;
+      current().emit(snapshot(index + 2));
+      current().emitControlState('protocol-mismatch');
+      expect(connections).not.toContain('live');
+      expect(client.getState()).toMatchObject({
+        connection: 'protocol-mismatch',
+        snapshot: { generation: index + 2 },
+      });
+      expect(clock.delays()).toEqual([expected]);
+    }
+
+    clock.fire();
+    current().emit(snapshot(9));
+    current().emitControlState('live');
     expect(client.getState().connection).toBe('live');
     current().emitControlState('protocol-mismatch');
     expect(clock.delays()).toEqual([5000]);

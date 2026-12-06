@@ -49,7 +49,11 @@ export interface SourceControlClientOptions {
   readonly sendCommand?: (command: SourceControlCommand, signal?: AbortSignal) => Promise<SourceControlCommandResponse>;
 }
 
-/** A closed stream reopens after 5 s, doubling up to 60 s; the first snapshot resets the delay. */
+/**
+ * A closed stream reopens after 5 s, doubling up to 60 s. Only the engine's `live` control state
+ * resets the delay: an incompatible engine sends a snapshot before it refuses the stream, so a
+ * snapshot proves nothing about compatibility.
+ */
 export const SOURCE_CONTROL_REOPEN_INITIAL_MS = 5000;
 export const SOURCE_CONTROL_REOPEN_MAXIMUM_MS = 60_000;
 const EVENT_SOURCE_CLOSED = 2;
@@ -131,7 +135,6 @@ export const createSourceControlClient = (options: SourceControlClientOptions = 
   };
 
   const acceptSnapshot = (snapshot: SourceControlView): void => {
-    reopenDelayMs = SOURCE_CONTROL_REOPEN_INITIAL_MS;
     const newest = chooseNewestSourceControlSnapshot(state.snapshot, snapshot);
     const revision = newest.publication.revision;
     const publishedAt = newest.publication.lastPublishedAt;
@@ -146,7 +149,8 @@ export const createSourceControlClient = (options: SourceControlClientOptions = 
         : null;
     update({
       commandError: null,
-      connection: 'live',
+      // A known-incompatible engine stays incompatible until it says `live` again.
+      ...(state.connection === 'protocol-mismatch' ? {} : { connection: 'live' as const }),
       ...(recoveredPublication && recoveredPublication.revision !== state.publication?.revision
         ? { publication: recoveredPublication }
         : {}),
@@ -231,6 +235,9 @@ export const createSourceControlClient = (options: SourceControlClientOptions = 
       try {
         const connection = parseControlState(JSON.parse(event.data) as unknown);
         update({ connection });
+        if (connection === 'live') {
+          reopenDelayMs = SOURCE_CONTROL_REOPEN_INITIAL_MS;
+        }
         if (connection === 'protocol-mismatch') {
           closeAndScheduleReopen(source);
         }
