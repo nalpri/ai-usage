@@ -97,6 +97,7 @@
   import { reportMutationsEnabled } from '../actions/report-mutation-availability';
   import ActiveFilters from '../breakdown/active-filters.svelte';
   import { createBreakdownNavigation } from '../breakdown/navigation';
+  import { ReportBootstrapUnavailableError } from '../core/report-errors';
   import ReportFreshness from '../core/report-freshness.svelte';
   import { installReportIntentResolver } from '../core/report-intent';
   import ReportWarnings from '../core/report-warnings.svelte';
@@ -129,6 +130,7 @@
   type SessionsDestinationModule = typeof import('./sessions-destination.svelte');
 
   let {
+    bootstrapFailure = null,
     bootstrapResult,
     detailRoute,
     modelsHref,
@@ -143,6 +145,8 @@
     omittedSupportItemCount,
     warnings,
   }: {
+    /** The bootstrap failure the owner shows with its Retry; `null` once the bootstrap answers. */
+    bootstrapFailure?: Error | null;
     bootstrapResult: Extract<ReportRevisionBootstrapResult, { readonly ok: true }>;
     modelsHref: string;
     navigate: SearchNavigationIntent<DashboardSearch>;
@@ -275,6 +279,14 @@
     ),
   );
   const commit = $derived(destinationQuery.data);
+  // A refresh refused by the bootstrap is the owner's to show, with its one Retry; the destination
+  // follows once the owner's bootstrap answers again.
+  const refusedByBootstrap = $derived(destinationQuery.error instanceof ReportBootstrapUnavailableError);
+  $effect(() => {
+    if (refusedByBootstrap && bootstrapFailure === null) {
+      untrack(() => destinationQuery.refetch());
+    }
+  });
   const sessionWindow = $derived(
     commit?.sessions === undefined ? undefined : sessionWindowView(commit.sessions, activeSessionWindowIntent, false),
   );
@@ -927,7 +939,7 @@
         },
       }
     : null}
-  refreshError={destinationQuery.error?.message ?? null}
+  refreshError={refusedByBootstrap ? null : (destinationQuery.error?.message ?? null)}
   {sessions}
   sessionsReady={sessionsDestinationModule !== undefined}
   staleRegions={regionStaleness}

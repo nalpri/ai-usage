@@ -58,8 +58,9 @@
       {model}
       onRetryBootstrap={async () => {
         // Retry only asks the server again: the retained failure stays visible, and ReportStatus keeps
-        // its Retry busy, until the answer settles.
-        await liveQuery.refetch();
+        // its Retry busy, until the answer settles. A bootstrap request already in flight (a tab's
+        // hover prefetch asks the same bootstrap) is joined, not cancelled and sent again.
+        await liveQuery.refetch({ cancelRefetch: false });
       }}
     />
   </div>

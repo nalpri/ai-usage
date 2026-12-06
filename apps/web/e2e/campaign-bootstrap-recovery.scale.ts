@@ -1,8 +1,8 @@
-import type { ReportRevisionBootstrapResult } from '@ai-usage/web-contract/report';
+import type { ReportRevisionBootstrapResult, ReportUnavailableReason } from '@ai-usage/web-contract/report';
 import type { Page } from '@playwright/test';
 import { expect, test, waitForHydratedNavigation } from './browser-test';
 import { CONTINUITY_ROOT_TITLE } from './campaign-continuity-fixture';
-import { campaignLabelsFailureFulfillment, encodeRpcResponseBody } from './rpc-test-transport';
+import { campaignLabelsFailureFulfillment, decodeRpcResponseBody, encodeRpcResponseBody } from './rpc-test-transport';
 import { freezeSessionScrollCollectionSources } from './session-scroll-source-control';
 
 const CAMPAIGN_LABELS_GLOB = '**/rpc/campaign/labelOverrides**';
@@ -343,9 +343,7 @@ test('starts no further request when the Retry of a kept report is activated aga
     bootstrap.failRequests();
     await page.clock.setFixedTime(new Date(startedAt + 60_000));
     await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange', { bubbles: true })));
-    // The destination, which reads the same bootstrap, reports the failure below; the first panel is
-    // the bootstrap's own.
-    const failure = page.locator('[data-report-refresh-error]').first();
+    const failure = page.locator('[data-report-refresh-error]');
     await expect(failure).toContainText(INITIAL_FAILURE);
     await expect(overview).toBeVisible();
 
@@ -365,9 +363,160 @@ test('starts no further request when the Retry of a kept report is activated aga
     expect(bootstrap.heldRequests()).toBe(firstRetryRequests);
     bootstrap.release();
 
-    await expect(retry).not.toHaveAttribute('aria-disabled', 'true');
+    // The held bootstrap answers: the Retry succeeded, so its refusal is gone.
+    await expect(failure).toHaveCount(0);
     await expect(overview).toBeVisible();
     expect(bootstrap.heldRequests()).toBe(firstRetryRequests);
+  } finally {
+    bootstrap.release();
+  }
+});
+
+const STORE_CORRUPT = 'The usage store could not be read safely.';
+
+const revisionOfServedBootstrap = (body: string): string | null => {
+  const served = decodeRpcResponseBody(body);
+  if (typeof served !== 'object' || served === null || !('manifest' in served)) {
+    return null;
+  }
+  const { manifest } = served;
+  return typeof manifest === 'object' &&
+    manifest !== null &&
+    'revision' in manifest &&
+    typeof manifest.revision === 'string'
+    ? manifest.revision
+    : null;
+};
+
+/** Bootstrap answers the test sets step by step; a held request waits for `release` before it answers. */
+const installSteppedBootstrap = async (page: Page) => {
+  let answer: { readonly kind: 'pass' } | { readonly kind: 'refuse'; readonly reason: ReportUnavailableReason } = {
+    kind: 'pass',
+  };
+  let gate: PromiseWithResolvers<void> | null = null;
+  let started = 0;
+  let servedRevision: string | null = null;
+  const aborted: string[] = [];
+  const unanswered: string[] = [];
+  page.on('requestfailed', (request) => {
+    if (new URL(request.url()).pathname === BOOTSTRAP_PATH) {
+      aborted.push(request.failure()?.errorText ?? 'failed');
+    }
+  });
+  await page.route(BOOTSTRAP_GLOB, async (route) => {
+    started += 1;
+    await gate?.promise;
+    const current = answer;
+    try {
+      if (current.kind === 'refuse') {
+        const result: ReportRevisionBootstrapResult = {
+          error: { message: FIXTURE_MESSAGE, reason: current.reason, tag: 'RevisionUnavailable' },
+          ok: false,
+          requestFingerprint: 'report-bootstrap:v1:{}',
+        };
+        await route.fulfill({ body: encodeRpcResponseBody(result), contentType: 'application/json', status: 200 });
+        return;
+      }
+      const response = await route.fetch();
+      const body = await response.text();
+      servedRevision = revisionOfServedBootstrap(body);
+      await route.fulfill({ body, contentType: 'application/json', status: response.status() });
+    } catch (cause) {
+      // A request the page cancelled while it was held can no longer be answered.
+      unanswered.push(cause instanceof Error ? cause.message : String(cause));
+    }
+  });
+  return {
+    aborted: () => [...aborted, ...unanswered],
+    hold: () => {
+      gate = Promise.withResolvers<void>();
+    },
+    pass: () => {
+      answer = { kind: 'pass' };
+    },
+    refuse: (reason: ReportUnavailableReason) => {
+      answer = { kind: 'refuse', reason };
+    },
+    release: () => {
+      gate?.resolve();
+      gate = null;
+    },
+    servedRevision: () => servedRevision,
+    started: () => started,
+  };
+};
+
+test('shows one refusal of a kept report, keeps it through a held Retry and clears it when the Retry succeeds', async ({
+  page,
+}) => {
+  const bootstrap = await installSteppedBootstrap(page);
+  const startedAt = Date.now();
+  try {
+    // 1. A report is shown.
+    await page.clock.setFixedTime(new Date(startedAt));
+    await page.goto('/sources?range=all&q=Continuity');
+    await waitForHydratedNavigation(page);
+    await expect(page.getByRole('button', { name: 'Detect all', exact: true })).toBeEnabled();
+    await page.locator('[data-app-navigation="desktop"]').getByRole('link', { name: 'Overview', exact: true }).click();
+    const overview = page.getByRole('heading', { level: 2, name: 'Executive overview', exact: true });
+    await expect(overview).toBeVisible();
+    const refusals = page.locator('[data-report-refresh-error]');
+    const retries = page.getByRole('button', { name: 'Retry', exact: true });
+    const overviewTab = page
+      .locator('[data-app-navigation="desktop"]')
+      .getByRole('link', { name: 'Overview', exact: true });
+    await expect(refusals).toHaveCount(0);
+    // The pointer leaves the navigation: hovering a report tab prefetches it, which asks the bootstrap.
+    await page.locator('[data-overview-headline]').hover();
+
+    // 2. Its refresh is refused: the report stays beside one refusal with one Retry that names the reason.
+    bootstrap.refuse('store-busy');
+    await page.clock.setFixedTime(new Date(startedAt + 60_000));
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange', { bubbles: true })));
+    await expect(refusals).toHaveCount(1);
+    await expect(refusals).toContainText(INITIAL_FAILURE);
+    await expect(retries).toHaveCount(1);
+    await expect(overview).toBeVisible();
+
+    // 3. A held Retry keeps the refusal and a busy, focused Retry, with one bootstrap request in flight:
+    // the hover prefetch of the Overview tab asks the bootstrap first, and Retry joins that request.
+    bootstrap.refuse('store-corrupt');
+    bootstrap.hold();
+    const requestsBeforeRetry = bootstrap.started();
+    await overviewTab.hover();
+    await expect.poll(bootstrap.started).toBe(requestsBeforeRetry + 1);
+    await retries.click();
+    // A bounded quiescence interval lets any request of this activation start.
+    await page.waitForTimeout(350);
+    expect(bootstrap.started()).toBe(requestsBeforeRetry + 1);
+    expect(bootstrap.aborted()).toEqual([]);
+    await expect(refusals).toHaveCount(1);
+    await expect(refusals).toContainText(INITIAL_FAILURE);
+    await expect(retries).toHaveCount(1);
+    await expect(retries).toHaveAttribute('aria-busy', 'true');
+    await expect(retries).toBeFocused();
+
+    // 4. The retry is refused with another reason: the one refusal names it.
+    bootstrap.release();
+    await expect(refusals).toContainText(STORE_CORRUPT);
+    await expect(refusals).toHaveCount(1);
+    await expect(retries).toHaveCount(1);
+    await expect(retries).toHaveAttribute('aria-busy', 'false');
+    await expect(retries).toBeFocused();
+    await expect(overview).toBeVisible();
+
+    // 5. The Retry succeeds: no refusal is left anywhere and the report is the one just served.
+    bootstrap.pass();
+    await retries.click();
+    await expect(refusals).toHaveCount(0);
+    await expect(retries).toHaveCount(0);
+    await expect(overview).toBeVisible();
+    expect(bootstrap.servedRevision()).not.toBeNull();
+    await expect(page.locator('[data-report-overview]')).toHaveAttribute(
+      'data-report-revision',
+      bootstrap.servedRevision() ?? '',
+    );
+    expect(bootstrap.aborted()).toEqual([]);
   } finally {
     bootstrap.release();
   }

@@ -224,6 +224,7 @@
     <ReportStatus onRetry={onRetryBootstrap} pending={false} refreshError={liveError.message} />
   {/if}
   <LiveReportDestination
+    bootstrapFailure={liveError}
     bootstrapResult={liveResult}
     {detailRoute}
     {modelsHref}
