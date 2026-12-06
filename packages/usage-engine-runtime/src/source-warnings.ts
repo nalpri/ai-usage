@@ -98,9 +98,10 @@ const operationMessages: Readonly<Record<string, WarningSentence | EngineAddedSe
   'claudeDesktopSessions.storeRefused': engineAdded(
     withRejected((label, n) => `The usage store refused ${n} ${label} record(s); they are missing from this pass.`),
   ),
-  // Set when the file bound stops the scan and when a directory cannot be listed (the scan goes on).
+  // Set when the file bound stops the scan and when a directory cannot be listed (the scan goes on);
+  // an unlistable directory may hold no session file, so the sentence does not claim one was missed.
   'claudeDesktopSessions.truncated': (label) =>
-    `${label} read only part of the session registry; some session files were not read this pass.`,
+    `${label} read only part of the session registry; some session files may not have been read this pass.`,
   'claudeDesktopSessions.unreadable': withRejected(
     (label, n) => `${label} could not read ${n} session file(s) or their modification time this pass.`,
   ),

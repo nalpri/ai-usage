@@ -241,7 +241,8 @@ describe('source warning publication boundary', () => {
         warning: counted('claudeDesktopSessions.rejectedFormat'),
       },
       {
-        expected: 'Codex sessions read only part of the session registry; some session files were not read this pass.',
+        expected:
+          'Codex sessions read only part of the session registry; some session files may not have been read this pass.',
         warning: uncounted('claudeDesktopSessions.truncated'),
       },
     ];
@@ -419,7 +420,7 @@ describe('source warning publication boundary', () => {
     const published = (warnings: readonly SanitizableSourceWarning[], code: string) =>
       sanitizeSourceWarnings(label, warnings).find((warning) => warning.code === code)?.message;
 
-    const truncatedSentence = `${label} read only part of the session registry; some session files were not read this pass.`;
+    const truncatedSentence = `${label} read only part of the session registry; some session files may not have been read this pass.`;
 
     test('says part of the registry was read when the file bound stops the scan', async () => {
       const home = await seedRegistry({
@@ -439,6 +440,24 @@ describe('source warning publication boundary', () => {
       });
       const storage = createLocalHistoryStorage(home);
       const unlistable = join(registryOf(home), 'account-a');
+      const collection = await collect({
+        ...storage,
+        readDir: (directory) =>
+          directory === unlistable
+            ? Effect.fail(new LocalHistoryError({ cause: new Error('denied'), operation: 'readDir', path: directory }))
+            : storage.readDir(directory),
+      });
+
+      expect(collection.completeness.truncated).toBe(true);
+      expect(collection.observations.map((observation) => observation.desktopSessionId)).toEqual(['local_two']);
+      expect(published(collection.warnings, 'claudeDesktopSessions.truncated')).toBe(truncatedSentence);
+    });
+
+    test('does not claim a file was missed when the directory that cannot be listed is empty', async () => {
+      const home = await seedRegistry({ 'account-b/org-b/local_two.json': session('two') });
+      const unlistable = join(registryOf(home), 'account-a');
+      await mkdir(unlistable, { recursive: true });
+      const storage = createLocalHistoryStorage(home);
       const collection = await collect({
         ...storage,
         readDir: (directory) =>
