@@ -70,7 +70,11 @@ index held one revision and no row without a source path.
    entries per thread, each cut counted. Threads are cut for bytes after
    decisions and before waits; a cut thread keeps its id in the resolutions.
    Resolutions and evidence name a scope path by `scopeIndex`, never by copy,
-   so ten paths at the path bound still fit the 64 KiB answer.
+   and a supplied branch appears once, in the scope (a resolution only says
+   `branchSupplied`), so ten paths at the path bound still fit the 64 KiB
+   answer. A scope whose own encoding leaves no room under the ceiling for the
+   parts that are never cut is refused as invalid input, never answered past
+   the bound.
 9. **`schemaVersion` 2.** Before, the absence of threads meant "not read"; now
    an empty candidate list for a checkout scope is an assertion. A consumer
    pinned to version 1 can tell.

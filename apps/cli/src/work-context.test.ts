@@ -124,8 +124,8 @@ test(
           index: { builtAt: null, state: 'not-built' },
           items: [],
           resolutions: [
-            { outcome: 'no-candidate', reason: 'local-machine-unknown', scopeIndex: 0, suppliedBranch: 'feat/a' },
-            { outcome: 'no-candidate', reason: 'local-machine-unknown', scopeIndex: 1, suppliedBranch: 'feat/b' },
+            { outcome: 'no-candidate', reason: 'local-machine-unknown', scopeIndex: 0, branchSupplied: true },
+            { outcome: 'no-candidate', reason: 'local-machine-unknown', scopeIndex: 1, branchSupplied: true },
           ],
         },
         coverage: { scopeAppliedBeforeBounds: true, attention: { window: { sinceDays: 180 } } },
@@ -313,7 +313,7 @@ test(
           outcome: 'one-candidate',
           reason: null,
           scopeIndex: 0,
-          suppliedBranch: null,
+          branchSupplied: false,
           threadIds: [ids[0] ?? ''],
         }),
         false,
@@ -332,7 +332,7 @@ test(
           outcome: 'several-candidates',
           reason: null,
           scopeIndex: 0,
-          suppliedBranch: null,
+          branchSupplied: false,
           threadIds: ids,
         }),
         false,
@@ -341,16 +341,20 @@ test(
       expect(several).toContain('  - feat/a [following] no objective');
       expect(several).toContain('  - feat/b [following] no objective');
       const none = renderWorkContext(
-        withThreads([], {
-          checkoutBranch: { branch: 'feat/c', observedAt, outcome: 'observed' },
-          narrowedByCheckoutBranch: true,
-          omitted: 0,
-          outcome: 'no-candidate',
-          reason: 'supplied-branch-not-recorded',
-          scopeIndex: 0,
-          suppliedBranch: 'feat/d',
-          threadIds: [],
-        }),
+        {
+          ...withThreads([], {
+            branchSupplied: true,
+            checkoutBranch: { branch: 'feat/c', observedAt, outcome: 'observed' },
+            narrowedByCheckoutBranch: true,
+            omitted: 0,
+            outcome: 'no-candidate',
+            reason: 'supplied-branch-not-recorded',
+            scopeIndex: 0,
+            threadIds: [],
+          }),
+          // The supplied branch is carried once, in the applied scope.
+          scope: { branch: 'feat/d', checkoutPath: repository, kind: 'checkout', match: 'same-or-inside' },
+        },
         false,
       );
       expect(none).toContain(`checkout ${repository}: none (supplied-branch-not-recorded), on feat/d (supplied)`);

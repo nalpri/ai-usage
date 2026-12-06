@@ -608,8 +608,20 @@ export interface WorkContextThreadRead {
 }
 
 /**
+ * The scope, coverage and resolutions are never cut. A scope whose own encoding leaves them no room
+ * under the ceiling (long paths full of characters JSON escapes, with long branches) cannot be
+ * answered within the bound; `queryWorkContext` reports it as invalid input.
+ */
+export class WorkContextOverBoundError extends RangeError {
+  constructor() {
+    super('projectWorkContext: the scope and coverage alone exceed the output bound');
+  }
+}
+
+/**
  * The pure projection of a Work attention dataset onto one scope. `queryWorkContext` feeds it from
- * the store. Throws `RangeError` for a scope `normalizeWorkContextScope` refuses.
+ * the store. Throws `RangeError` for a scope `normalizeWorkContextScope` refuses, and
+ * `WorkContextOverBoundError` when the uncuttable part alone exceeds the output bound.
  */
 export const projectWorkContext = (
   dataset: WorkAttentionDataset,
@@ -747,8 +759,7 @@ export const projectWorkContext = (
   while (encodedBytes(result) > WORK_CONTEXT_BOUNDS.maxOutputBytes) {
     const list = BYTE_CUT_ORDER.find((name) => kept[name].length > 0);
     if (list === undefined) {
-      // Only the scope and coverage remain; they are bounded far below the ceiling.
-      throw new RangeError('projectWorkContext: the coverage alone exceeds the output bound');
+      throw new WorkContextOverBoundError();
     }
     kept[list].pop();
     omitted[list] += 1;
@@ -839,7 +850,16 @@ export const queryWorkContext = (input: QueryWorkContextInput): Effect.Effect<Wo
     // The thread read opens its own read-only connection after the attention read, so the two sections
     // may come from different snapshots. They are independent; plan 137 owns a shared read snapshot.
     const threadRead = applied.kind === 'project-label' ? undefined : yield* readCandidateThreads(input, applied);
-    return projectWorkContext(dataset, applied, 'already-scoped', threadRead);
+    return yield* Effect.suspend(() => {
+      try {
+        return Effect.succeed(projectWorkContext(dataset, applied, 'already-scoped', threadRead));
+      } catch (error) {
+        if (error instanceof WorkContextOverBoundError) {
+          return Effect.fail(invalidInput('the scope does not fit the output bound'));
+        }
+        throw error;
+      }
+    });
   });
 
 const failure = (code: WorkContextFailureCode, message: string): WorkContextReadResult => ({

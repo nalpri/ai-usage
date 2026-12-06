@@ -5,8 +5,8 @@ import type { WorkThreadCheckoutCandidates } from '@ai-usage/usage-store/reader'
 /**
  * Candidate Work threads of a checkout scope (plan 151), as the Work context carries them: a lookup
  * through recorded branch evidence (ADR 0081), never a link and never a choice among several. Paths
- * are not repeated: resolutions and evidence name a scope path by its index in the applied scope, so
- * the uncuttable part of the answer stays small whatever the paths' length. Internal to the package.
+ * and supplied branches are not repeated: resolutions and evidence name a scope path by its index in
+ * the applied scope, so the uncuttable part of the answer stays small whatever the paths' length. Internal to the package.
  */
 
 type StoreResolution = WorkThreadCheckoutCandidates['resolutions'][number];
@@ -39,7 +39,9 @@ export interface WorkContextThread {
   readonly waitingOn: WorkThread['waitingOn'];
 }
 
-export interface WorkContextThreadResolution extends Omit<StoreResolution, 'checkoutPath'> {
+export interface WorkContextThreadResolution extends Omit<StoreResolution, 'checkoutPath' | 'suppliedBranch'> {
+  /** The caller supplied this path's branch; the branch itself is carried once, in the applied scope. */
+  readonly branchSupplied: boolean;
   /** The index of the resolved path in the applied scope (0 for a `checkout` scope). */
   readonly scopeIndex: number;
 }
@@ -102,8 +104,9 @@ export const workContextThreadsOf = (
         waitingOn: thread.waitingOn,
       }),
     ),
-    resolutions: candidates.resolutions.map(({ checkoutPath, ...resolution }) => ({
+    resolutions: candidates.resolutions.map(({ checkoutPath, suppliedBranch, ...resolution }) => ({
       ...resolution,
+      branchSupplied: suppliedBranch !== null,
       scopeIndex: scopeIndexOf(scopePaths, checkoutPath),
     })),
   },

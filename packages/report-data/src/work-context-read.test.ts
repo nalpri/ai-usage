@@ -951,7 +951,7 @@ describe('candidate Work threads (plan 151)', () => {
           outcome: 'one-candidate',
           reason: null,
           scopeIndex: 0,
-          suppliedBranch: null,
+          branchSupplied: false,
           threadIds: [threadId],
         },
       ],
@@ -992,7 +992,7 @@ describe('candidate Work threads (plan 151)', () => {
     expect(supplied.threads.resolutions[0]).toMatchObject({
       outcome: 'no-candidate',
       reason: 'supplied-branch-not-recorded',
-      suppliedBranch: 'feat/other',
+      branchSupplied: true,
     });
     expect(supplied.threads.items).toEqual([]);
   });
@@ -1058,6 +1058,62 @@ describe('candidate Work threads (plan 151)', () => {
     expect(JSON.stringify(context.threads)).not.toContain('pppp');
   });
 
+  /** Each path observed on its own branch, as the engine's checkout status probe records it. */
+  const observeBranches = async (dbPath: string, observed: readonly (readonly [string, string])[]) => {
+    const result = await Effect.runPromise(
+      importCheckoutStatusObservations({
+        dbPath,
+        observations: observed.map(([checkoutPath, branch]) => ({
+          ahead: null,
+          behind: null,
+          branch,
+          checkoutPath,
+          dirty: false,
+          headSha: null,
+          lastCommitAt: null,
+          machineId: MACHINE,
+          modifiedCount: null,
+          observedAt: hoursBefore(1),
+          outcome: 'observed' as const,
+          stagedCount: null,
+          untrackedCount: null,
+          upstream: null,
+        })),
+      }),
+    );
+    if (result.inserted !== observed.length) {
+      throw new Error('the checkout observation fixtures must be stored');
+    }
+  };
+
+  test('ten paths at the path bound with multi-byte supplied and observed branches at their bounds still fit', async () => {
+    const dbPath = await threadStore();
+    const paths = Array.from(
+      { length: 10 },
+      (_value, index) => `/fixture/${String(index)}${'p'.repeat(WORK_ATTENTION_BOUNDS.maxPath - 12)}`,
+    );
+    // Three UTF-8 bytes per character: each branch is at its character bound and far above it in bytes.
+    const supplied = paths.map((_value, index) => `${String(index)}${'中'.repeat(253)}`);
+    await observeBranches(
+      dbPath,
+      paths.map((value, index) => [value, `o${String(index)}${'文'.repeat(WORK_ATTENTION_BOUNDS.maxShortText - 2)}`]),
+    );
+    const result = await readWorkContext({
+      dbPath,
+      now: EPOCH,
+      scope: { branches: supplied, checkoutPaths: paths, kind: 'checkouts' },
+    });
+    if (result.kind !== 'success') {
+      throw new Error(`expected a bounded answer, got ${result.failure.code}`);
+    }
+    expect(new TextEncoder().encode(JSON.stringify(result.value)).byteLength).toBeLessThanOrEqual(
+      WORK_CONTEXT_BOUNDS.maxOutputBytes,
+    );
+    // The supplied branch is carried once, in the scope; a resolution only says it was supplied.
+    expect(result.value.threads.resolutions.map(({ branchSupplied }) => branchSupplied)).toEqual(paths.map(() => true));
+    expect(JSON.stringify(result.value.threads)).not.toContain(supplied[0]);
+  });
+
   test('without a published local machine the resolution says so instead of asserting no branch evidence', async () => {
     const dbPath = await threadStore();
     await createThread(dbPath, 'Parser', ['feat/parser']);
@@ -1071,6 +1127,19 @@ describe('candidate Work threads (plan 151)', () => {
     const context = await read(dbPath, { checkoutPath: THREAD_REPO, kind: 'checkout' });
     expect(context.threads.resolutions).toMatchObject([{ outcome: 'no-candidate', reason: 'local-machine-unknown' }]);
     expect(context.threads.items).toEqual([]);
+  });
+
+  test('a scope whose own encoding cannot fit the answer is a typed invalid input, never a thrown error', async () => {
+    const dbPath = await threadStore();
+    // A quote encodes as two bytes: ten such paths at the path bound alone exceed the 64 KiB answer.
+    const paths = Array.from(
+      { length: 10 },
+      (_value, index) => `/fixture/${String(index)}${'"'.repeat(WORK_ATTENTION_BOUNDS.maxPath - 12)}`,
+    );
+    expect(await readWorkContext({ dbPath, now: EPOCH, scope: { checkoutPaths: paths, kind: 'checkouts' } })).toEqual({
+      failure: { code: 'invalid-input', message: 'The Work context query bounds are invalid.' },
+      kind: 'error',
+    });
   });
 
   test('cuts sessions before threads and threads before waits, keeping cut thread ids in the resolutions', () => {
@@ -1134,7 +1203,7 @@ describe('candidate Work threads (plan 151)', () => {
             outcome: 'several-candidates',
             reason: null,
             scopeIndex: 0,
-            suppliedBranch: null,
+            branchSupplied: false,
             threadIds: ids,
           },
         ],

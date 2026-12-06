@@ -54,8 +54,19 @@ const candidateCount = (resolution: WorkContextThreadResolution): string => {
   return `none (${resolution.reason ?? 'no candidate'})`;
 };
 
-const branchState = ({ checkoutBranch, suppliedBranch }: WorkContextThreadResolution): string => {
-  if (suppliedBranch !== null) {
+/** The branch the caller supplied per scope path, carried once in the applied scope. */
+const scopeBranches = (scope: WorkContextDataset['scope']): readonly (string | undefined)[] => {
+  if (scope.kind === 'checkout') {
+    return [scope.branch];
+  }
+  return scope.kind === 'checkouts' ? (scope.branches ?? []) : [];
+};
+
+const branchState = (
+  { branchSupplied, checkoutBranch }: WorkContextThreadResolution,
+  suppliedBranch: string | undefined,
+): string => {
+  if (branchSupplied && suppliedBranch !== undefined) {
     return `on ${suppliedBranch} (supplied)`;
   }
   if (checkoutBranch?.outcome === 'observed' && checkoutBranch.branch !== null) {
@@ -74,9 +85,10 @@ const threadLines = (context: WorkContextDataset): readonly string[] => {
     return ['  not read'];
   }
   const paths = scopePaths(context.scope);
+  const branches = scopeBranches(context.scope);
   const resolutions = threads.resolutions.map(
     (resolution) =>
-      `  checkout ${paths[resolution.scopeIndex] ?? `#${String(resolution.scopeIndex)}`}: ${candidateCount(resolution)}, ${branchState(resolution)}`,
+      `  checkout ${paths[resolution.scopeIndex] ?? `#${String(resolution.scopeIndex)}`}: ${candidateCount(resolution)}, ${branchState(resolution, branches[resolution.scopeIndex])}`,
   );
   const items = threads.items.flatMap((thread) => [
     `  - ${thread.title} [${thread.followState}] ${thread.objective ?? 'no objective'}`,
