@@ -231,10 +231,25 @@ const navigateInDocument = async (page: Page, linkName: string): Promise<void> =
 };
 
 for (const surface of [
-  { label: 'Skills', link: 'Skills', loaded: '[data-skills-workspace]', rpcPath: '/rpc/skills/snapshot' },
-  { label: 'Machine fleet', link: 'Sync', loaded: '#machine-fleet-title', rpcPath: '/rpc/sync/fleet' },
+  {
+    label: 'Skills',
+    link: 'Skills',
+    loaded: '[data-skills-workspace]',
+    read: 'snapshot',
+    rpcPath: '/rpc/skills/snapshot',
+  },
+  {
+    label: 'Skills',
+    link: 'Skills',
+    loaded: '[data-skills-workspace]',
+    read: 'project inventories',
+    rpcPath: '/rpc/skills/projectInventories',
+  },
+  { label: 'Machine fleet', link: 'Sync', loaded: '#machine-fleet-title', read: 'fleet', rpcPath: '/rpc/sync/fleet' },
 ]) {
-  test(`K37: ${surface.label} offers a Retry that reaches the server after a failed read`, async ({ page }) => {
+  test(`K37: ${surface.label} offers a Retry that reaches the server after a failed ${surface.read} read`, async ({
+    page,
+  }) => {
     await page.setViewportSize({ width: 1600, height: 1000 });
     const outage = await failRpcReadUntilReleased(page, surface.rpcPath);
     await navigateInDocument(page, surface.link);

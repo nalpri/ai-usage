@@ -255,11 +255,16 @@
   const queryContractReady = $derived(queryContractFlags.every(Boolean));
   const hydrated = $derived(hydrationApplied && queryContractReady);
   const loading = $derived(snapshotQuery.isPending || knownPathsQuery.isPending);
-  // Retry asks the server again for each read that failed; a second failure stays visible.
+  // Retry asks the server again for each read the view still lacks, the project inventories of a
+  // configured source included; a second failure stays visible. It tests `data`, which `view` already
+  // reads: a TanStack result property first read here, such as `error`, could still hold a stale value.
   const retryFailedSkillReads = async (): Promise<void> => {
     await Promise.all([
-      snapshotQuery.error ? snapshotQuery.refetch({ throwOnError: true }) : undefined,
-      knownPathsQuery.error ? knownPathsQuery.refetch({ throwOnError: true }) : undefined,
+      snapshotQuery.data === undefined ? snapshotQuery.refetch({ throwOnError: true }) : undefined,
+      knownPathsQuery.data === undefined ? knownPathsQuery.refetch({ throwOnError: true }) : undefined,
+      acceptedSnapshot?.configured === true && inventoriesQuery.data === undefined
+        ? inventoriesQuery.refetch({ throwOnError: true })
+        : undefined,
     ]);
   };
   const statusPanel = css({
