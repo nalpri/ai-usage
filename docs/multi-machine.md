@@ -40,7 +40,11 @@ Usage snapshots and merge bundles serve different workflows: `snapshot` plus
 `merge` does not import peer snapshot rows into the local store; `snapshot` and
 `merge --local` may first collect and publish local usage through the engine.
 By contrast, `/sync` imports a merge bundle into the local usage store for
-future reports. Both write portable schema version 3. Version-3 files can carry
+future reports. To import another machine's usage, open `/sync` on that
+machine and choose **Export current machine**; that action is the only one that
+writes a merge bundle. `/sync` does not import a `snapshot` file and refuses one
+as an invalid merge file. Snapshots and merge bundles both write portable
+schema version 3. Version-3 files can carry
 bounded, credential-free session source-control facts; their rows remain
 portable and cannot authorize local prompt reads or provider lookup. Readers
 migrate version-1 and version-2 files with source-control context absent.

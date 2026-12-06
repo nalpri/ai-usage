@@ -5,6 +5,7 @@ import { svelte } from '@sveltejs/vite-plugin-svelte';
 import type { Component } from 'svelte';
 import { createServer } from 'vite';
 import { createWebRpcClient } from '../../rpc/client';
+import { MANUAL_TRANSFER_EXPORT_ACTION } from './manual-transfer-contract';
 import { loadSyncPageData } from './sync-load';
 
 interface SvelteServerModule {
@@ -29,6 +30,17 @@ const rendererFrom = (loaded: unknown): SvelteServerModule => {
 // representation keeps saying so after the duplicate comparison surfaces are removed (U03/U27).
 const STORED_SESSIONS_FACT_PATTERN = /<span[^>]*>\s*Stored sessions\s*<\/span>/u;
 const BARE_SESSIONS_LABEL_PATTERN = /<(dt|span|th)[^>]*>\s*Sessions\s*<\/\1>/u;
+// Panda class names carry `>` (`[&_>_summary]:…`), so a tag's attributes are matched quote-aware.
+const STALE_GUIDANCE_PATTERN =
+  /<details\b(?:[^>"]|"[^"]*")*\bdata-stale-machine-guidance\b(?:[^>"]|"[^"]*")*>[\s\S]*?<\/details>/gu;
+const REGEXP_SPECIAL_CHARACTERS = /[.*+?^${}()|[\]\\]/g;
+// SSR may wrap an expression's text in hydration comments, so only whitespace and comments may
+// surround the label for the button text to count as exactly that label.
+const buttonWithTextPattern = (label: string): RegExp =>
+  new RegExp(
+    `<button\\b(?:[^>"]|"[^"]*")*>(?:\\s|<!--[^>]*-->)*${label.replace(REGEXP_SPECIAL_CHARACTERS, '\\$&')}(?:\\s|<!--[^>]*-->)*</button>`,
+    'u',
+  );
 
 const fleet: SyncFleet = {
   currentMachine: { id: 'machine-a', label: 'Laptop' },
@@ -115,6 +127,61 @@ describe('Sync rendered SSR parity', () => {
     expect(body).toContain('Import a Cursor usage CSV');
     expect(body).toContain('accept=".csv,text/csv"');
     expect(body).not.toContain('Loading machine fleet');
+  });
+
+  it('points a stale peer at the export action that writes a merge file, not at a CLI snapshot', async () => {
+    const staleFleet: SyncFleet = {
+      ...fleet,
+      machines: [
+        // The current machine is stale too: exporting it and importing the file here would be a
+        // self-merge, so only the peer may be told to transfer a merge file.
+        {
+          hasLocalObservedRows: true,
+          hasPortableRows: true,
+          id: 'machine-a',
+          label: 'Laptop',
+          lastSeenAt: '2026-05-01T08:00:00.000Z',
+          newestSessionAt: '2026-05-01T07:00:00.000Z',
+          sessionCount: 7,
+        },
+        {
+          hasLocalObservedRows: false,
+          hasPortableRows: true,
+          id: 'machine-b',
+          label: 'Peer Desk',
+          lastSeenAt: '2026-06-01T08:00:00.000Z',
+          newestSessionAt: '2026-06-01T07:00:00.000Z',
+          sessionCount: 3,
+        },
+      ],
+    };
+    const data = await loadSyncPageData(
+      {
+        rpc: createWebRpcClient({
+          fetch: () => Promise.reject(new Error('Injected Sync fixture owns this acquisition.')),
+          url: 'http://sync.invalid/rpc',
+        }),
+      },
+      {
+        createClient: () => ({ fleet: () => Promise.resolve(staleFleet) }),
+        now: () => Date.parse('2026-08-03T09:00:00.000Z'),
+      },
+    );
+
+    const { body } = render(syncRoot, { props: { data } });
+    const guidance = body.match(STALE_GUIDANCE_PATTERN) ?? [];
+    expect(body).toContain('Needs collection');
+    expect(guidance).toHaveLength(2);
+    const peerGuidance = guidance.find((block) => block.includes('aria-label="Collection guidance for Peer Desk"'));
+    const currentGuidance = guidance.find((block) => block.includes('aria-label="Collection guidance for Laptop"'));
+    expect(peerGuidance).toContain(MANUAL_TRANSFER_EXPORT_ACTION);
+    expect(peerGuidance).not.toContain('snapshot --out');
+    // The current machine is collected locally: its own export imported here would be a self-merge.
+    expect(currentGuidance).toContain('Run all enabled');
+    expect(currentGuidance).not.toContain(MANUAL_TRANSFER_EXPORT_ACTION);
+    expect(currentGuidance).not.toContain('snapshot --out');
+    // The guidance names an action this page actually offers.
+    expect(body).toMatch(buttonWithTextPattern(MANUAL_TRANSFER_EXPORT_ACTION));
   });
 
   it('renders accessible byte progress and processing elapsed time', () => {

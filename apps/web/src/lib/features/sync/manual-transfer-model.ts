@@ -7,6 +7,7 @@ import {
 } from '../../foundation/machine-freshness-presentation';
 import { fmtAge } from '../../foundation/presentation/format';
 import type { SourceControlConnectionState } from '../../foundation/source-control-client';
+import { MANUAL_TRANSFER_EXPORT_ACTION } from './manual-transfer-contract';
 
 export {
   MACHINE_FLEET_STALE_AFTER_MS,
@@ -27,10 +28,43 @@ export const INVALID_STORED_ROWS_EXPLANATION = 'Rows failed stored-row validatio
 export const invalidStoredRowsSummary = (skippedRows: number): string =>
   `${skippedRows.toLocaleString()} invalid stored ${skippedRows === 1 ? 'row was' : 'rows were'} excluded from fleet metadata.`;
 
-export const STALE_MACHINE_COLLECTION_GUIDANCE = {
-  command: 'bun run cli -- snapshot --out <path>',
-  description: `This machine is outside the ${MACHINE_FLEET_FRESHNESS_WINDOW_DAYS}-day freshness window. Run this command on that machine, then import the snapshot here.`,
-} as const;
+const FRESH_MACHINE_LABEL = 'Fresh';
+
+export const syncMachineFreshnessLabel = (machine: Pick<SyncFleetMachineView, 'current' | 'stale'>): string => {
+  if (!machine.stale) {
+    return FRESH_MACHINE_LABEL;
+  }
+  return machine.current ? 'Needs collection' : 'Stale';
+};
+
+export interface MachineCollectionGuidance {
+  readonly description: string;
+  readonly steps: readonly string[];
+  readonly summary: string;
+}
+
+// A peer reaches this store only as a merge file: `/sync` imports nothing else, and only the export
+// action on that machine's Sync page writes one (a CLI usage snapshot is refused). The export reads
+// that machine's store without collecting, so the steps wait for its own card to read fresh first.
+export const STALE_MACHINE_COLLECTION_GUIDANCE: MachineCollectionGuidance = {
+  description: `This machine is outside the ${MACHINE_FLEET_FRESHNESS_WINDOW_DAYS}-day freshness window. Bring its stored usage here as a merge file:`,
+  steps: [
+    `On that machine, open Sync and wait until its card shows ${FRESH_MACHINE_LABEL}.`,
+    `Choose ${MANUAL_TRANSFER_EXPORT_ACTION}.`,
+    'Copy the downloaded merge file to this machine and import it here.',
+  ],
+  summary: 'Import a merge file from that machine',
+};
+
+// The current machine is collected, never imported: its own export would be refused as a self-merge.
+export const CURRENT_MACHINE_COLLECTION_GUIDANCE: MachineCollectionGuidance = {
+  description: `This machine has not been observed within the ${MACHINE_FLEET_FRESHNESS_WINDOW_DAYS}-day freshness window. Its usage is collected from local history here:`,
+  steps: ['Open Sources.', 'Choose Run all enabled.'],
+  summary: 'Collect this machine',
+};
+
+export const collectionGuidanceFor = (machine: Pick<SyncFleetMachineView, 'current'>): MachineCollectionGuidance =>
+  machine.current ? CURRENT_MACHINE_COLLECTION_GUIDANCE : STALE_MACHINE_COLLECTION_GUIDANCE;
 
 export interface SyncFleetMachineView {
   current: boolean;

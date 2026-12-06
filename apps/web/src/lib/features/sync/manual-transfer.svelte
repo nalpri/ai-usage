@@ -8,6 +8,7 @@
     type ManualTransferOperation,
     type ManualUploadProgress,
   } from './manual-transfer-client';
+  import { MANUAL_TRANSFER_EXPORT_ACTION } from './manual-transfer-contract';
   import { formatManualImportSummary, formatTransferBytes } from './manual-transfer-model';
   import ManualTransferProgress from './manual-transfer-progress.svelte';
   import { actionRow, ghostButton, panelHeader, strongCell } from './styles';
@@ -289,7 +290,7 @@
       <p class={panelSub}>Download this machine's stored usage, ready to import on another machine.</p>
       <div class={actionRow}>
         <button class={ghostButton} disabled={pending !== null} onclick={exportCurrentMachine} type="button">
-          {pending === 'export' ? 'Exporting' : 'Export current machine'}
+          {pending === 'export' ? 'Exporting' : MANUAL_TRANSFER_EXPORT_ACTION}
         </button>
       </div>
     </div>
