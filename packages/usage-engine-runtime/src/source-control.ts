@@ -719,12 +719,11 @@ const runPublicationJobBody = (
   });
 
 /**
- * Schedules what follows a finished attempt. It runs after the protected
- * body, on the worker, and never waits there: a retry sleeps on its own
- * interruptible timer fiber and only re-offers the job (ADR 0097), armed only
- * while its backoff is the open one. With several workers a failure can open
- * another backoff between that check and the arming: the timer then sleeps on
- * for it, so the retry comes late by at most this timer's delay, never early.
+ * Schedules what follows a finished attempt. It runs after the protected body, on the worker, and
+ * never waits there: a retry sleeps on its own interruptible timer fiber and only re-offers the job
+ * (ADR 0097), armed only while its backoff is the open one. With several workers a failure can open
+ * another backoff between that check and the arming: the timer then sleeps on for it, so the retry
+ * comes late by at most this timer's delay, and early only by a forward step of the wall clock.
  */
 const followPublicationAttempt = (
   runtime: SourceControlRuntime,
