@@ -487,6 +487,47 @@ describe('usage engine writer lock', () => {
       },
     );
 
+    test('refuses and removes nothing when a parent another start created is swapped for a symlink before this start records its directory', async () => {
+      const fixture = await realpath(await createFixture());
+      const base = path.join(fixture, 'base');
+      const parent = path.join(base, 'config');
+      const profile = path.join(parent, 'profile');
+      const store = path.join(profile, 'store');
+      const parked = path.join(parent, 'parked');
+      const foreignStore = path.join(fixture, 'other', 'store');
+      await mkdir(base, { mode: 0o700 });
+      await mkdir(foreignStore, { mode: 0o700, recursive: true });
+      const synced: string[] = [];
+
+      const failure = await acquireUsageEngineLock({
+        beforeCreatedDirectoriesRecorded: async (directory) => {
+          if (directory === parent) {
+            // Another start creates the next directory down while this one is between its own `mkdir` calls.
+            await mkdir(profile, { mode: 0o700 });
+          } else if (directory === store) {
+            await rename(profile, parked);
+            await symlink(path.dirname(foreignStore), profile);
+          }
+        },
+        databasePath: path.join(store, 'usage.sqlite'),
+        instanceId: INSTANCE_ID,
+        stateDirectory: path.join(fixture, 'state'),
+        syncDirectory: (directory) => {
+          synced.push(directory);
+          failingSync(directory);
+        },
+      }).catch((error: unknown) => error);
+
+      expect(failure).toBeInstanceOf(Error);
+      expect((failure as Error).message).toBe(
+        `Usage engine store directories this start created could not be recorded; they remain: ${store}`,
+      );
+      expect(String((failure as Error).cause)).toContain('changed during start');
+      expect(synced).toEqual([]);
+      expect((await lstat(foreignStore)).isDirectory()).toBe(true);
+      expect((await lstat(path.join(parked, 'store'))).isDirectory()).toBe(true);
+    });
+
     describe('the creation rule', () => {
       // One acquisition that creates directories either resolves with the parent of every directory it created
       // synced (or not permitted to be opened), or rejects with its first error and removes what it created.

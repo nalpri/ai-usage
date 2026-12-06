@@ -79,15 +79,14 @@ const makeOwnDirectory = async (directory: string): Promise<boolean> => {
 };
 
 // Read right after the directory's own `mkdir`: its identity, and the canonical path of its parent, which must be
-// the recorded canonical path when the parent is this start's too.
-const recordCreated = async (directory: string, created: readonly CreatedDirectory[]): Promise<CreatedDirectory> => {
+// `expectedParent` once this start recorded a directory above it, whoever created the directories in between.
+const recordCreated = async (directory: string, expectedParent: string | undefined): Promise<CreatedDirectory> => {
   const identity = await lstat(directory);
   const canonicalParent = await realpath(path.dirname(directory));
-  const ownParent = created.find((candidate) => candidate.requested === path.dirname(directory));
   if (
     identity.isSymbolicLink() ||
     !identity.isDirectory() ||
-    (ownParent !== undefined && ownParent.path !== canonicalParent)
+    (expectedParent !== undefined && expectedParent !== canonicalParent)
   ) {
     throw storeDirectoryChanged(directory);
   }
@@ -170,14 +169,19 @@ const createMissingDirectories = async (
   beforeRecorded: ((directory: string) => Promise<void>) | undefined,
 ): Promise<Creation> => {
   const created: CreatedDirectory[] = [];
+  // The canonical path the next directory's parent must have, from the first directory this start recorded down.
+  let expectedParent: string | undefined;
   try {
     for (const directory of await missingDirectories(directoryPath)) {
       if (!(await makeOwnDirectory(directory))) {
+        expectedParent = expectedParent === undefined ? undefined : path.join(expectedParent, path.basename(directory));
         continue;
       }
       try {
         await beforeRecorded?.(directory);
-        created.push(await recordCreated(directory, created));
+        const record = await recordCreated(directory, expectedParent);
+        created.push(record);
+        expectedParent = record.path;
       } catch (error) {
         return { created: [], unrecorded: createdDirectoriesUnrecorded(directoryPath, error) };
       }
