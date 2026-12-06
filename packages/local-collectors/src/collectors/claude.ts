@@ -407,8 +407,9 @@ const parseClaudeFile = (
     result.lineageIncomplete =
       facts.detailFacts.coverage.childDiscovery.status !== 'complete' ||
       facts.detailFacts.coverage.interactionAttribution.reasons.includes('interaction-budget');
-    const dropped = rejectedLines + transcriptRead.oversizedLines;
-    result.launchEvidence = claudeLaunchEvidenceFromDetail(sourceSessionId, facts.detailFacts, dropped);
+    const unread = rejectedLines + transcriptRead.oversizedLines + report.omittedRecords + report.unreadableRecords;
+    const launchUnread = unread + report.unkeyedLaunchCalls;
+    result.launchEvidence = claudeLaunchEvidenceFromDetail(sourceSessionId, facts.detailFacts, launchUnread);
     result.rejectedMetricRecords = report.rejectedMetricRecords;
     const session: CollectedSession = {
       source: {

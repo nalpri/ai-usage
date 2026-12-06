@@ -62,8 +62,10 @@ Evidence inventory at decision time:
    column (ADR 0046). A known child is never replaced by an unknown one.
 6. **Coverage is the latest observation's.** `complete` is false when the
    parser's child discovery is partial, when the interaction budget was hit,
-   or when the read dropped a malformed or oversized line, since a dropped line
-   may be a launch record. Each import overwrites it, so a transcript that
+   or when anything that may be a launch record went unread: a malformed or
+   oversized line the read dropped, records past the parser's record budget
+   (`MAX_CLAUDE_RECORDS`), a record the parser could not place (undated), or a
+   launch or message call without a call id. Each import overwrites it, so a transcript that
    gains an unresolved launch turns partial again while its earlier edges stay.
    A parent with no coverage row reads "launch evidence not captured", never
    "launched nothing" (ADR 0017).

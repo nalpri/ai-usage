@@ -191,13 +191,15 @@ export const parseSessionLaunchEvidence = (value: unknown): SessionLaunchEvidenc
 /**
  * The launch evidence of a parsed Claude transcript: one edge per launch or message tool call, keyed by its
  * `toolUseId` and dated by its record. The label and the round link are left out (the round is reader-derived
- * and changes with reader versions). `droppedLines` counts the lines the read could not hand to the parser
- * (malformed or oversized): any of them may have been a launch, so the capture is then partial.
+ * and changes with reader versions). `unreadRecords` counts what may have been a launch the interactions miss:
+ * lines the read could not hand to the parser (malformed or oversized), records past the parser's record
+ * budget, records it could not place (undated) and launch calls without a call id. Any of them makes the
+ * capture partial.
  */
 export const claudeLaunchEvidenceFromDetail = (
   sourceSessionId: string,
   detail: Pick<SessionDetail, 'coverage' | 'interactions'>,
-  droppedLines: number,
+  unreadRecords: number,
 ): SessionLaunchEvidence => {
   const edges: SessionLaunchEdge[] = [];
   const launchKeys = new Set<string>();
@@ -223,7 +225,7 @@ export const claudeLaunchEvidenceFromDetail = (
     complete:
       !invalid &&
       edges.length <= MAX_SESSION_LAUNCH_EDGES &&
-      droppedLines === 0 &&
+      unreadRecords === 0 &&
       childDiscovery.status === 'complete' &&
       !interactionAttribution.reasons.includes('interaction-budget'),
     edges: edges.slice(0, MAX_SESSION_LAUNCH_EDGES),

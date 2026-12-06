@@ -772,6 +772,47 @@ describe('Claude per-file collector cache', () => {
       };
       expect(launchEvidenceOf(await run(boundedStorage), 'alpha')?.complete).toBe(false);
     });
+
+    test('a launch past the record budget makes the capture partial, the same on a warm scan', async () => {
+      const { directory, reads, run } = await fixture();
+      const long = path.join(directory, 'long.jsonl');
+      const filler = `${JSON.stringify({ type: 'system', timestamp: '2026-04-25T08:00:01.000Z' })}\n`;
+      await writeFile(
+        long,
+        `${jsonl(assistant('long'))}${filler.repeat(MAX_CLAUDE_RECORDS)}${jsonl(...launch('long', 'child'))}`,
+      );
+      const cold = await run();
+      expect(launchEvidenceOf(cold, 'long')).toEqual({ complete: false, edges: [], parentSourceSessionId: 'long' });
+      reads.clear();
+      const warm = await run();
+      expect(reads.size).toBe(0);
+      expect(launchEvidenceOf(warm, 'long')).toEqual(launchEvidenceOf(cold, 'long'));
+    });
+
+    test('an undated record makes the capture partial', async () => {
+      const { alpha, run } = await fixture();
+      const undated = {
+        type: 'assistant',
+        message: { content: [{ type: 'tool_use', id: 'launch-undated', name: 'Agent', input: {} }] },
+      };
+      await writeFile(alpha, jsonl(...launch('alpha', 'child'), undated));
+      const evidence = launchEvidenceOf(await run(), 'alpha');
+      expect(evidence?.complete).toBe(false);
+      expect(evidence?.edges.map(({ launchKey }) => launchKey)).toEqual(['launch-alpha-child']);
+    });
+
+    test('a launch call without a call id makes the capture partial', async () => {
+      const { alpha, run } = await fixture();
+      const event = assistant('unkeyed');
+      const unkeyed = {
+        ...event,
+        message: { ...event.message, content: [{ type: 'tool_use', name: 'Agent', input: {} }] },
+      };
+      await writeFile(alpha, jsonl(...launch('alpha', 'child'), unkeyed));
+      const evidence = launchEvidenceOf(await run(), 'alpha');
+      expect(evidence?.complete).toBe(false);
+      expect(evidence?.edges.map(({ launchKey }) => launchKey)).toEqual(['launch-alpha-child']);
+    });
   });
 
   test('caches observations even when their transcript has no usage row', async () => {

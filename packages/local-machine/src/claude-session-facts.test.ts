@@ -1511,6 +1511,42 @@ describe('parseClaudeTranscript', () => {
     });
   });
 
+  describe('records that may have held a launch', () => {
+    test('counts an undated conversation record and a launch or message call without a call id', () => {
+      const launchCall = (name: string, id?: string) => ({ type: 'tool_use', name, input: {}, ...(id ? { id } : {}) });
+      const result = parseClaudeTranscript({
+        records: [
+          prompt(0),
+          reply(0, {
+            model: 'claude-sonnet-4-6',
+            usage,
+            content: [launchCall('Agent'), launchCall('SendMessage'), launchCall('Bash'), launchCall('Agent', 'keyed')],
+          }),
+          event({ type: 'assistant', message: { content: [launchCall('Agent', 'undated')] } }),
+          42,
+        ],
+        repository: null,
+        sourceSessionId: 'unread',
+      });
+      expect(result.kind === 'facts' && result.facts.report).toMatchObject({
+        unkeyedLaunchCalls: 2,
+        unreadableRecords: 2,
+      });
+    });
+
+    test('counts nothing on a clean transcript', () => {
+      const result = parseClaudeTranscript({
+        records: [prompt(0), reply(0, { model: 'claude-sonnet-4-6', usage })],
+        repository: null,
+        sourceSessionId: 'clean',
+      });
+      expect(result.kind === 'facts' && result.facts.report).toMatchObject({
+        unkeyedLaunchCalls: 0,
+        unreadableRecords: 0,
+      });
+    });
+  });
+
   describe('over the record budget', () => {
     const skill = {
       type: 'tool_use',
