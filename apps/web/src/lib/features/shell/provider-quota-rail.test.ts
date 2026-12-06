@@ -199,6 +199,22 @@ describe('provider quota rail', () => {
     expect(codex?.ageMs).toBe(0);
   });
 
+  test('ages a session-log reading on the same fifteen-minute budget as a live one', () => {
+    const localHistory = (generatedAt: string) =>
+      buildProviderQuotaRail(
+        dataset([status({ generatedAt, key: 'codex', source: 'local-history', windows: [window()] })]),
+        NOW,
+      ).find((entry) => entry.key === 'codex');
+
+    const aged = localHistory('2026-08-07T11:44:00.000Z');
+    expect(aged?.stale).toBe(true);
+    expect(aged?.reason).toBe('Last reading is out of date');
+
+    const recent = localHistory('2026-08-07T11:46:00.000Z');
+    expect(recent?.stale).toBe(false);
+    expect(recent?.reason).not.toBe('Last reading is out of date');
+  });
+
   test('survives a missing dataset and reports that nothing is measured', () => {
     const entries = buildProviderQuotaRail(null, NOW);
 

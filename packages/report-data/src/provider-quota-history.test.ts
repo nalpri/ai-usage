@@ -1,11 +1,16 @@
+import { Database } from 'bun:sqlite';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { ProviderQuotaObservation } from '@ai-usage/report-core/provider-quota';
-import { importProviderQuotaBatch } from '@ai-usage/usage-store/testing';
+import { importProviderQuotaBatch, updateUsageMachineLabel } from '@ai-usage/usage-store/testing';
 import { Effect } from 'effect';
-import { queryProviderQuotaHistory } from './provider-quota-history';
+import {
+  flattenProviderQuotaHistoryPoints,
+  queryCurrentProviderQuotaHeads,
+  queryProviderQuotaHistory,
+} from './provider-quota-history';
 
 const roots: string[] = [];
 
@@ -87,5 +92,110 @@ describe('provider quota history read', () => {
       },
     ]);
     expect(history.generatedAt).toBe(QUOTA_READ_AT.toISOString());
+  });
+});
+
+const LATER_READING = '2026-07-30T09:00:00.000Z';
+
+const storeWithTwoMachines = async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'report-data-provider-quota-heads-'));
+  roots.push(root);
+  const dbPath = path.join(root, 'usage.sqlite');
+  await Effect.runPromise(
+    importProviderQuotaBatch({
+      checkpointUpdates: [],
+      dbPath,
+      items: [
+        { observation: liveQuotaReading(QUOTA_FIRST_SIGHTING), sourceEventKey: 'local-head' },
+        {
+          observation: {
+            ...liveQuotaReading(QUOTA_FIRST_SIGHTING),
+            machineId: 'machine-b',
+            machineLabel: 'Machine B',
+            providerKey: 'peer-provider',
+            providerLabel: 'Peer provider',
+          },
+          sourceEventKey: 'peer-head',
+        },
+      ],
+    }),
+  );
+  await Effect.runPromise(updateUsageMachineLabel({ dbPath, machine: { id: 'machine-a', label: 'Machine A' } }));
+  return dbPath;
+};
+
+const headKeys = (heads: readonly { readonly key: string }[]): string[] => heads.map(({ key }) => key).toSorted();
+
+describe('current provider quota heads', () => {
+  test('reads the local machine, every machine, or one named machine', async () => {
+    const dbPath = await storeWithTwoMachines();
+
+    const local = await Effect.runPromise(queryCurrentProviderQuotaHeads({ dbPath, machine: 'local' }));
+    const all = await Effect.runPromise(queryCurrentProviderQuotaHeads({ dbPath, machine: 'all' }));
+    const peer = await Effect.runPromise(queryCurrentProviderQuotaHeads({ dbPath, machine: { id: 'machine-b' } }));
+
+    expect(headKeys(local.heads)).toEqual(['codex']);
+    expect(headKeys(all.heads)).toEqual(['codex', 'peer-provider']);
+    expect(headKeys(peer.heads)).toEqual(['peer-provider']);
+    expect(local.heads[0]).toMatchObject({ generatedAt: QUOTA_FIRST_SIGHTING, source: 'live-api' });
+    expect([local.skipped, all.skipped, peer.skipped]).toEqual([0, 0, 0]);
+  });
+
+  test('flattens each stored observation into one point per limit window', () => {
+    const reading = liveQuotaReading(QUOTA_FIRST_SIGHTING);
+    const secondWindow = { ...reading.windows[0]!, group: '7d', id: 'codex:secondary', label: '7d' };
+    const points = flattenProviderQuotaHistoryPoints([
+      {
+        firstObservedAt: QUOTA_FIRST_SIGHTING,
+        lastObservedAt: QUOTA_CONFIRMATION,
+        observation: { ...reading, windows: [...reading.windows, secondWindow] },
+      },
+    ]);
+
+    expect(points.map(({ windowId }) => windowId)).toEqual(['codex:primary', 'codex:secondary']);
+    expect(points[0]).toMatchObject({
+      firstObservedAt: QUOTA_FIRST_SIGHTING,
+      lastObservedAt: QUOTA_CONFIRMATION,
+      machineId: 'machine-a',
+      providerKey: 'codex',
+      resetAt: '2026-07-30T12:00:00.000Z',
+      usedPercent: 25,
+    });
+  });
+
+  test('counts a corrupt head row as skipped, and the history read keeps that count', async () => {
+    const dbPath = await storeWithTwoMachines();
+    await Effect.runPromise(
+      importProviderQuotaBatch({
+        checkpointUpdates: [],
+        dbPath,
+        items: [
+          {
+            observation: { ...liveQuotaReading(LATER_READING), providerKey: 'corrupt-provider' },
+            sourceEventKey: 'corrupt-head',
+          },
+        ],
+      }),
+    );
+    const raw = new Database(dbPath);
+    raw
+      .query("UPDATE provider_quota_observations SET state = 'not-a-state' WHERE provider_key = 'corrupt-provider'")
+      .run();
+    raw.close();
+
+    const heads = await Effect.runPromise(queryCurrentProviderQuotaHeads({ dbPath, machine: 'all' }));
+    // The corrupt row is newer than the history range, so only the heads read can have skipped it.
+    const history = await Effect.runPromise(
+      queryProviderQuotaHistory({
+        dbPath,
+        from: '2026-07-30T07:00:00.000Z',
+        now: () => QUOTA_READ_AT,
+        to: QUOTA_READ_AT.toISOString(),
+      }),
+    );
+
+    expect(heads.skipped).toBe(1);
+    expect(headKeys(heads.heads)).toEqual(['codex', 'peer-provider']);
+    expect(history.skipped).toBe(1);
   });
 });

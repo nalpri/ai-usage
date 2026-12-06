@@ -9,7 +9,7 @@ import {
   type ProviderStatusDataset,
   type ProviderStatusState,
   providerFamilyLabel,
-  providerStatusWithFreshness,
+  providerStatusWithFeedFreshness,
 } from '@ai-usage/report-core/provider-status';
 
 /**
@@ -161,7 +161,7 @@ const toRailWindow = (window: ProviderLimitWindow): ProviderQuotaRailWindow => (
 });
 
 const toRailEntry = (key: HarnessKey, status: ProviderStatus, now: Date): ProviderQuotaRailEntry => {
-  const fresh = providerStatusWithFreshness(status, now);
+  const fresh = providerStatusWithFeedFreshness(status, now);
   const planParts = [fresh.plan, fresh.accountLabel].filter((value) => value?.trim());
   const generatedAt = new Date(fresh.generatedAt).getTime();
   return {
