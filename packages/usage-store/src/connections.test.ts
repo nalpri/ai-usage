@@ -254,4 +254,26 @@ describe('store opens validate or migrate once per schema state', () => {
       holder.close();
     }
   });
+
+  const writerFailureReason = async (dbPath: string): Promise<string> => {
+    const outcome = await Effect.runPromise(Effect.result(withUsageStoreWriter(dbPath, () => Effect.void)));
+    return outcome._tag === 'Failure' ? outcome.failure.reason : 'opened';
+  };
+
+  test('a newer store whose metadata table has another shape is refused as schema-too-new', async () => {
+    const dbPath = await createStore();
+    editStore(
+      dbPath,
+      `DROP TABLE usage_store_metadata;
+       CREATE TABLE usage_store_metadata (name TEXT PRIMARY KEY);
+       PRAGMA user_version = ${USAGE_STORE_SCHEMA_VERSION + 1};`,
+    );
+    expect(await writerFailureReason(dbPath)).toBe('schema-too-new');
+  });
+
+  test('a current store whose metadata table has another shape fails as a migration failure', async () => {
+    const dbPath = await createStore();
+    editStore(dbPath, 'DROP TABLE usage_store_metadata; CREATE TABLE usage_store_metadata (name TEXT PRIMARY KEY);');
+    expect(await writerFailureReason(dbPath)).toBe('migration-failure');
+  });
 });

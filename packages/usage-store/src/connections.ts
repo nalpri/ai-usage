@@ -163,9 +163,16 @@ const migrationDataState = (db: SqliteDatabase): string => {
 };
 
 // The writer opens by path, so the file is identified before the open (`before`) and again after the key
-// is read; a file swapped in between gets no key and is migrated.
+// is read; a file swapped in between gets no key and is migrated. A store whose key cannot be read (a newer
+// or damaged metadata table) gets no key either: `migrate()` then runs and its typed failure is the one
+// reported (`schema-too-new`, `migration-failure`), not the key read's.
 const writerSchemaStateKey = (db: SqliteDatabase, dbPath: string, before: StoreFileIdentity): string | null => {
-  const key = `${schemaStateKey(db, before)}\0${migrationDataState(db)}`;
+  let key: string;
+  try {
+    key = `${schemaStateKey(db, before)}\0${migrationDataState(db)}`;
+  } catch {
+    return null;
+  }
   return sameStoreFile(before, storeFileIdentity(dbPath)) ? key : null;
 };
 
