@@ -7,6 +7,7 @@ import {
 import { type CanonicalInstant, canonicalInstantFromDate } from '@ai-usage/report-core/canonical-instant';
 import { isRecord } from '@ai-usage/report-core/datasets';
 import { normalizeIsoTimestamp } from '@ai-usage/report-core/provider-status';
+import { decodeForeign } from '@ai-usage/report-core/schema-boundary';
 import {
   PULL_REQUEST_HISTORY_BOUNDS,
   PULL_REQUEST_STATES,
@@ -19,6 +20,8 @@ import {
   WORK_ATTENTION_BOUNDS,
 } from '@ai-usage/report-core/work-attention';
 import { Effect } from 'effect';
+import * as Result from 'effect/Result';
+import * as Schema from 'effect/Schema';
 
 /**
  * External fact: what GitHub shows for one explicitly linked pull request at one instant, read
@@ -240,106 +243,98 @@ const lifecycleInstant = (value: unknown): CanonicalInstant | null | undefined =
   }
 };
 
-const boundedText = (value: unknown, maximum: number): string | undefined =>
-  typeof value === 'string' ? value.slice(0, maximum) : undefined;
+/** The JSON document `gh` printed, or `undefined` when stdout is not JSON (refused like any other bad shape). */
+const parseJson = (text: string): unknown => {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * `gh pr view --json` with the fields this collector requests. `gh` owns the format, so unknown keys
+ * are ignored. Timestamps stay `Unknown` here: `normalizeIsoTimestamp` reads numbers and anything
+ * whose string form is a date, and the lifecycle dates degrade to a message instead of refusing.
+ */
+const PullRequestViewSchema = Schema.Struct({
+  baseRefName: Schema.String,
+  closedAt: Schema.optional(Schema.Unknown),
+  createdAt: Schema.optional(Schema.Unknown),
+  headRefName: Schema.String,
+  isCrossRepository: Schema.optional(Schema.Unknown),
+  isDraft: Schema.Boolean,
+  mergeable: Schema.optional(Schema.NullOr(Schema.Literals(['MERGEABLE', 'CONFLICTING', 'UNKNOWN']))),
+  mergedAt: Schema.optional(Schema.Unknown),
+  mergeStateStatus: Schema.optional(Schema.NullOr(Schema.String)),
+  reviewDecision: Schema.optional(Schema.NullOr(Schema.String)),
+  state: Schema.Literals(PULL_REQUEST_STATES),
+  statusCheckRollup: Schema.optional(Schema.NullOr(Schema.Array(Schema.Unknown))),
+  title: Schema.String,
+  updatedAt: Schema.optional(Schema.Unknown),
+  url: Schema.String.check(Schema.isMaxLength(maxPath)),
+});
+const decodePullRequestView = decodeForeign(PullRequestViewSchema);
+
+/** The web URL must name exactly the linked pull request: `https://<host>/<owner>/<name>/pull/<number>`. */
+const urlMatchesLink = (url: string, link: PullRequestLink): boolean => {
+  try {
+    const parsed = new URL(url);
+    const segments = parsed.pathname.split('/');
+    return (
+      parsed.protocol === 'https:' &&
+      parsed.hostname === link.host &&
+      segments.length === 5 &&
+      `${segments[1]}/${segments[2]}`.toLowerCase() === link.repository.toLowerCase() &&
+      segments[3] === 'pull' &&
+      segments[4] === String(link.number)
+    );
+  } catch {
+    return false;
+  }
+};
 
 /** Strict read of `gh pr view --json`: expected keys with expected types, unknown keys ignored. */
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
 export const parsePullRequestView = (stdout: string, link: PullRequestLink): ParsedPullRequest | null => {
-  let value: unknown;
-  try {
-    value = JSON.parse(stdout);
-  } catch {
-    return null;
-  }
+  const value = parseJson(stdout);
   if (!isRecord(value)) {
     return null;
   }
-  const state =
-    typeof value.state === 'string' && (PULL_REQUEST_STATES as readonly string[]).includes(value.state)
-      ? (value.state as PullRequestState)
-      : undefined;
-  const draft = typeof value.isDraft === 'boolean' ? value.isDraft : undefined;
-  const reviewDecision =
-    value.reviewDecision === null || value.reviewDecision === undefined || value.reviewDecision === ''
-      ? null
-      : boundedText(value.reviewDecision, maxShortText);
-  const validMergeable =
-    value.mergeable === 'MERGEABLE' || value.mergeable === 'CONFLICTING' || value.mergeable === 'UNKNOWN'
-      ? value.mergeable
-      : undefined;
-  const mergeable = value.mergeable === undefined || value.mergeable === null ? null : validMergeable;
-  const mergeStateStatus =
-    value.mergeStateStatus === undefined || value.mergeStateStatus === null
-      ? null
-      : boundedText(value.mergeStateStatus, maxShortText);
-  const createdAt = lifecycleInstant(value.createdAt);
-  const closedAt = lifecycleInstant(value.closedAt);
+  // Read before the structural verdict, as the hand parser did: a value whose string conversion
+  // throws (an object with a non-callable `toString`) still throws here, whatever else is wrong.
+  const mergedAt = optionalInstant(value.mergedAt);
+  const updatedAt = normalizeIsoTimestamp(value.updatedAt);
+  const decoded = decodePullRequestView(value);
+  if (Result.isFailure(decoded) || mergedAt === undefined || updatedAt === null) {
+    return null;
+  }
+  const view = decoded.success;
+  if (!urlMatchesLink(view.url, link)) {
+    return null;
+  }
+  const createdAt = lifecycleInstant(view.createdAt);
+  const closedAt = lifecycleInstant(view.closedAt);
   const invalidDates = [
     createdAt === undefined ? 'createdAt' : null,
     closedAt === undefined ? 'closedAt' : null,
   ].filter((field) => field !== null);
-  const mergedAt = optionalInstant(value.mergedAt);
-  const updatedAt = normalizeIsoTimestamp(value.updatedAt);
-  const title = boundedText(value.title, maxShortText);
-  const headRef = boundedText(value.headRefName, maxShortText);
-  const baseRef = boundedText(value.baseRefName, maxShortText);
-  const crossRepository = typeof value.isCrossRepository === 'boolean' ? value.isCrossRepository : null;
-  const url = typeof value.url === 'string' && value.url.length <= maxPath ? value.url : undefined;
-  let urlMatchesLink = false;
-  if (url !== undefined) {
-    try {
-      const parsed = new URL(url);
-      const segments = parsed.pathname.split('/');
-      urlMatchesLink =
-        parsed.protocol === 'https:' &&
-        parsed.hostname === link.host &&
-        segments.length === 5 &&
-        `${segments[1]}/${segments[2]}`.toLowerCase() === link.repository.toLowerCase() &&
-        segments[3] === 'pull' &&
-        segments[4] === String(link.number);
-    } catch {
-      urlMatchesLink = false;
-    }
-  }
-  if (
-    state === undefined ||
-    draft === undefined ||
-    reviewDecision === undefined ||
-    mergeable === undefined ||
-    mergeStateStatus === undefined ||
-    mergedAt === undefined ||
-    updatedAt === null ||
-    title === undefined ||
-    headRef === undefined ||
-    baseRef === undefined ||
-    url === undefined ||
-    !urlMatchesLink ||
-    !(
-      value.statusCheckRollup === null ||
-      value.statusCheckRollup === undefined ||
-      Array.isArray(value.statusCheckRollup)
-    )
-  ) {
-    return null;
-  }
   return {
-    baseRef,
-    checksRollup: rollupChecks(value.statusCheckRollup),
+    baseRef: view.baseRefName.slice(0, maxShortText),
+    checksRollup: rollupChecks(view.statusCheckRollup),
     closedAt: closedAt ?? null,
     createdAt: createdAt ?? null,
-    crossRepository,
-    draft,
-    headRef,
+    crossRepository: typeof view.isCrossRepository === 'boolean' ? view.isCrossRepository : null,
+    draft: view.isDraft,
+    headRef: view.headRefName.slice(0, maxShortText),
     lifecycleDateMessage: invalidDates.length > 0 ? `Invalid lifecycle dates: ${invalidDates.join(', ')}` : null,
-    mergeable,
+    mergeable: view.mergeable ?? null,
     mergedAt,
-    mergeStateStatus,
-    reviewDecision,
-    state,
-    title,
+    mergeStateStatus: view.mergeStateStatus?.slice(0, maxShortText) ?? null,
+    reviewDecision: view.reviewDecision ? view.reviewDecision.slice(0, maxShortText) : null,
+    state: view.state,
+    title: view.title.slice(0, maxShortText),
     updatedAt,
-    url,
+    url: view.url,
   };
 };
 
@@ -385,6 +380,9 @@ interface Classification {
   readonly outcome: Exclude<PullRequestObservationOutcome, 'observed'>;
 }
 
+/** A REST error body as `gh api` prints it: the HTTP status as text (`"404"`); a number is no status. */
+const decodeRestErrorBody = decodeForeign(Schema.Struct({ status: Schema.String }));
+
 const classifyRestError = (read: GhRead): Classification => {
   if (read.kind === 'timeout') {
     return { haltsRun: true, message: 'gh timed out during the follow-up REST read', outcome: 'timeout' };
@@ -413,7 +411,8 @@ const classifyRestError = (read: GhRead): Classification => {
       outcome: 'invalid',
     };
   }
-  const status = isRecord(value) && typeof value.status === 'string' ? value.status : null;
+  const errorBody = decodeRestErrorBody(value);
+  const status = Result.isSuccess(errorBody) ? errorBody.success.status : null;
   if (status === '404') {
     return {
       haltsRun: false,
@@ -460,32 +459,23 @@ const unknownHistory = (reason: string): HistoryRead => ({
 });
 
 /** Only a complete connection establishes a count; partial GraphQL data never establishes zero. */
-const parseReviewThreads = (pullRequest: Record<string, unknown>): ReviewThreadRead => {
-  const connection = pullRequest.reviewThreads;
-  if (
-    !isRecord(connection) ||
-    typeof connection.totalCount !== 'number' ||
-    !Number.isSafeInteger(connection.totalCount) ||
-    connection.totalCount < 0
-  ) {
+const parseReviewThreads = (connection: unknown): ReviewThreadRead => {
+  const decoded = decodeReviewThreadConnection(connection);
+  if (Result.isFailure(decoded)) {
     return unknownReviewThreads('invalid review thread connection');
   }
-  if (connection.totalCount > 100) {
+  const { nodes, totalCount } = decoded.success;
+  if (totalCount > 100) {
     return unknownReviewThreads('more than 100 threads; count is incomplete');
   }
-  if (!Array.isArray(connection.nodes) || connection.nodes.length !== connection.totalCount) {
+  if (!Array.isArray(nodes) || nodes.length !== totalCount) {
     return unknownReviewThreads('incomplete review thread connection');
   }
-  let count = 0;
-  for (const node of connection.nodes) {
-    if (!isRecord(node) || typeof node.isResolved !== 'boolean') {
-      return unknownReviewThreads('invalid review thread node');
-    }
-    if (!node.isResolved) {
-      count += 1;
-    }
+  const threads = decodeReviewThreadNodes(nodes);
+  if (Result.isFailure(threads)) {
+    return unknownReviewThreads('invalid review thread node');
   }
-  return { count, message: null };
+  return { count: threads.success.filter((thread) => !thread.isResolved).length, message: null };
 };
 
 const REVIEW_MILESTONES = { APPROVED: 'approved', CHANGES_REQUESTED: 'changes-requested' } as const;
@@ -496,62 +486,98 @@ const TIMELINE_MILESTONES = {
   ReopenedEvent: 'reopened',
 } as const;
 
+/** A non-negative safe integer, as GraphQL reports `totalCount`. */
+const Count = Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0));
+const decodeReviewThreadConnection = decodeForeign(
+  Schema.Struct({ nodes: Schema.optional(Schema.Unknown), totalCount: Count }),
+);
+const decodeReviewThreadNodes = decodeForeign(Schema.Array(Schema.Struct({ isResolved: Schema.Boolean })));
+
 /** A deleted account is reported as a null author; that leaves the milestone without an actor. */
-const loginOf = (value: unknown): string | null | undefined => {
-  if (value === null || value === undefined) {
-    return null;
+const Actor = Schema.optional(Schema.NullOr(Schema.Struct({ login: Schema.String.check(Schema.isMinLength(1)) })));
+
+/** A history connection: no more nodes than `totalCount`; fewer means GitHub held more than it returned. */
+const atMostTotalCount = Schema.makeFilter(
+  (connection: { readonly nodes: readonly unknown[]; readonly totalCount: number }) =>
+    connection.nodes.length <= connection.totalCount || 'Expected at most totalCount nodes',
+);
+const decodeReviewConnection = decodeForeign(
+  Schema.Struct({
+    nodes: Schema.Array(
+      Schema.Struct({
+        author: Actor,
+        state: Schema.Literals(['APPROVED', 'CHANGES_REQUESTED']),
+        submittedAt: Schema.optional(Schema.Unknown),
+      }),
+    ),
+    totalCount: Count,
+  }).check(atMostTotalCount),
+);
+const decodeTimelineConnection = decodeForeign(
+  Schema.Struct({
+    nodes: Schema.Array(
+      Schema.Struct({
+        __typename: Schema.Literals(['ReadyForReviewEvent', 'ConvertToDraftEvent', 'ClosedEvent', 'ReopenedEvent']),
+        actor: Actor,
+        createdAt: Schema.optional(Schema.Unknown),
+      }),
+    ),
+    totalCount: Count,
+  }).check(atMostTotalCount),
+);
+
+interface HistoryConnection {
+  readonly complete: boolean;
+  readonly items: readonly PullRequestMilestone[];
+}
+
+/** A milestone needs a readable instant; `null` when any node lacks one, like a malformed node. */
+const milestonesOf = (
+  nodes: readonly {
+    readonly at: unknown;
+    readonly actor: { readonly login: string } | null | undefined;
+    readonly kind: PullRequestMilestone['kind'];
+  }[],
+): PullRequestMilestone[] | null => {
+  const items: PullRequestMilestone[] = [];
+  for (const node of nodes) {
+    const at = lifecycleInstant(node.at);
+    if (at === undefined || at === null) {
+      return null;
+    }
+    items.push({ actor: node.actor ? node.actor.login.slice(0, maxShortText) : null, at, kind: node.kind });
   }
-  return isRecord(value) && typeof value.login === 'string' && value.login.length > 0
-    ? value.login.slice(0, maxShortText)
-    : undefined;
+  return items;
 };
 
 /** `null` when the connection is malformed; `complete` is false when it held more than it returned. */
-const historyConnection = (
-  value: unknown,
-  milestoneOf: (node: Record<string, unknown>) => PullRequestMilestone | null,
-): { readonly complete: boolean; readonly items: readonly PullRequestMilestone[] } | null => {
-  if (
-    !isRecord(value) ||
-    typeof value.totalCount !== 'number' ||
-    !Number.isSafeInteger(value.totalCount) ||
-    value.totalCount < 0 ||
-    !Array.isArray(value.nodes) ||
-    value.nodes.length > value.totalCount
-  ) {
+const reviewHistory = (value: unknown): HistoryConnection | null => {
+  const decoded = decodeReviewConnection(value);
+  if (Result.isFailure(decoded)) {
     return null;
   }
-  const items: PullRequestMilestone[] = [];
-  for (const node of value.nodes) {
-    const item = isRecord(node) ? milestoneOf(node) : null;
-    if (item === null) {
-      return null;
-    }
-    items.push(item);
+  const { nodes, totalCount } = decoded.success;
+  const items = milestonesOf(
+    nodes.map((node) => ({ actor: node.author, at: node.submittedAt, kind: REVIEW_MILESTONES[node.state] })),
+  );
+  return items === null ? null : { complete: nodes.length === totalCount, items };
+};
+
+const timelineHistory = (value: unknown): HistoryConnection | null => {
+  const decoded = decodeTimelineConnection(value);
+  if (Result.isFailure(decoded)) {
+    return null;
   }
-  return { complete: value.nodes.length === value.totalCount, items };
+  const { nodes, totalCount } = decoded.success;
+  const items = milestonesOf(
+    nodes.map((node) => ({ actor: node.actor, at: node.createdAt, kind: TIMELINE_MILESTONES[node.__typename] })),
+  );
+  return items === null ? null : { complete: nodes.length === totalCount, items };
 };
 
-const reviewMilestone = (node: Record<string, unknown>): PullRequestMilestone | null => {
-  const kind = node.state === 'APPROVED' || node.state === 'CHANGES_REQUESTED' ? REVIEW_MILESTONES[node.state] : null;
-  const at = lifecycleInstant(node.submittedAt);
-  const actor = loginOf(node.author);
-  return kind === null || at === undefined || at === null || actor === undefined ? null : { actor, at, kind };
-};
-
-const timelineMilestone = (node: Record<string, unknown>): PullRequestMilestone | null => {
-  const kind =
-    typeof node.__typename === 'string' && Object.hasOwn(TIMELINE_MILESTONES, node.__typename)
-      ? TIMELINE_MILESTONES[node.__typename as keyof typeof TIMELINE_MILESTONES]
-      : null;
-  const at = lifecycleInstant(node.createdAt);
-  const actor = loginOf(node.actor);
-  return kind === null || at === undefined || at === null || actor === undefined ? null : { actor, at, kind };
-};
-
-const parseHistory = (pullRequest: Record<string, unknown>): HistoryRead => {
-  const reviews = historyConnection(pullRequest.reviews, reviewMilestone);
-  const timeline = historyConnection(pullRequest.timelineItems, timelineMilestone);
+const parseHistory = (pullRequest: PullRequestNode): HistoryRead => {
+  const reviews = reviewHistory(pullRequest.reviews);
+  const timeline = timelineHistory(pullRequest.timelineItems);
   if (reviews === null || timeline === null) {
     return unknownHistory(reviews === null ? 'invalid review connection' : 'invalid timeline connection');
   }
@@ -570,23 +596,36 @@ const unknownDetail = (reason: string): DetailRead => ({
   reviewThreads: unknownReviewThreads(reason),
 });
 
+/** A GraphQL response: an `errors` member, when present, must be an empty array. */
+const decodeGraphQlEnvelope = decodeForeign(
+  Schema.Struct({ errors: Schema.optional(Schema.Array(Schema.Unknown).check(Schema.isMaxLength(0))) }),
+);
+/** The pull request node; each connection is read on its own, so one malformed connection spoils only itself. */
+const PullRequestNodeSchema = Schema.Struct({
+  reviews: Schema.optional(Schema.Unknown),
+  reviewThreads: Schema.optional(Schema.Unknown),
+  timelineItems: Schema.optional(Schema.Unknown),
+});
+type PullRequestNode = typeof PullRequestNodeSchema.Type;
+const decodePullRequestNode = decodeForeign(
+  Schema.Struct({ data: Schema.Struct({ repository: Schema.Struct({ pullRequest: PullRequestNodeSchema }) }) }),
+);
+
 /** Errors anywhere in the response establish nothing: GraphQL may return partial data beside them. */
 const parsePullRequestDetail = (stdout: string): DetailRead => {
-  let body: unknown;
-  try {
-    body = JSON.parse(stdout);
-  } catch {
+  const body = parseJson(stdout);
+  if (body === undefined) {
     return unknownDetail('invalid GraphQL response');
   }
-  if (!isRecord(body) || (body.errors !== undefined && (!Array.isArray(body.errors) || body.errors.length > 0))) {
+  if (Result.isFailure(decodeGraphQlEnvelope(body))) {
     return unknownDetail('GraphQL response contains errors');
   }
-  const repository = isRecord(body.data) ? body.data.repository : undefined;
-  const pullRequest = isRecord(repository) ? repository.pullRequest : undefined;
-  if (!isRecord(pullRequest)) {
+  const node = decodePullRequestNode(body);
+  if (Result.isFailure(node)) {
     return unknownDetail('invalid pull request node');
   }
-  return { history: parseHistory(pullRequest), reviewThreads: parseReviewThreads(pullRequest) };
+  const pullRequest = node.success.data.repository.pullRequest;
+  return { history: parseHistory(pullRequest), reviewThreads: parseReviewThreads(pullRequest.reviewThreads) };
 };
 
 const observeDetail = (context: RunContext, link: PullRequestLink): Effect.Effect<DetailRead> =>
