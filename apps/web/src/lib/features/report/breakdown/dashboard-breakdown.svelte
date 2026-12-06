@@ -11,6 +11,7 @@
     type DashboardTab,
     type FieldFilterKey,
   } from '../../../foundation/dashboard/dashboard-search';
+  import type { ReportEmptyState } from '../report-empty-state';
   import type { WebReportPayloadWithoutRows } from '../web-report-payload';
   import HarnessProviderPanel from './harness-provider-panel.svelte';
   import ModelAnalysisTable from './model-analysis-table.svelte';
@@ -21,6 +22,7 @@
 
   let {
     data,
+    emptyState = null,
     navigation,
     onFieldFilter,
     onHarnessFilter,
@@ -35,6 +37,8 @@
       models: readonly AnalyticsGroup[];
       projects: readonly ProjectGroup[];
     };
+    /** Why the report has no session, shared with Overview and Sessions; null when it has some. */
+    emptyState?: ReportEmptyState | null;
     navigation: {
       onSortChange: (sort: BreakdownSort) => void;
       onTabChange: (tab: BreakdownTab) => void;
@@ -61,6 +65,7 @@
 {#snippet modelsPanel()}
   <section class={section}>
     <ModelAnalysisTable
+      {emptyState}
       generatedAt={data.generatedAt}
       groups={data.models}
       onModelFilter={(value) => onFieldFilter('model', value)}
@@ -88,6 +93,7 @@
   <section class={section}>
     <ProjectsPanel
       disabled={projectEditor.disabled}
+      {emptyState}
       generatedAt={data.generatedAt}
       groups={data.projects}
       machineCount={data.machineCount ?? null}

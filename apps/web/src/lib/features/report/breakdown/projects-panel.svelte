@@ -15,12 +15,14 @@
   import ProjectGroupEditor from '../actions/project-group-editor.svelte';
   import ReportSharingActions from '../actions/report-sharing-actions.svelte';
   import { projectSearchRows, projectsEmptyMessage } from '../project-presentation';
+  import type { ReportEmptyState } from '../report-empty-state';
   import type { WebReportPayloadWithoutRows } from '../web-report-payload';
   import ProjectSummary from './project-summary.svelte';
   import { analysisActions } from './styles';
 
   let {
     disabled,
+    emptyState = null,
     generatedAt,
     groups,
     machineCount = null,
@@ -29,6 +31,7 @@
     payload,
   }: {
     disabled: boolean;
+    emptyState?: ReportEmptyState | null;
     generatedAt: string;
     groups: readonly ProjectGroup[];
     /** Store-wide machine count when known exactly; null when unknown or truncated. */
@@ -88,7 +91,7 @@
     </header>
     <ProjectSummary
       {...payload.projectGroups === undefined ? {} : { catalogue: payload.projectGroups }}
-      emptyMessage={projectsEmptyMessage(query)}
+      emptyMessage={projectsEmptyMessage(query, emptyState)}
       groups={visible}
       onManageProjectGroups={openManagement}
       {onProjectFilter}

@@ -4,12 +4,15 @@
     columnVisibilityForSessionPreset,
     type SessionColumnPresetId,
   } from '../../../foundation/session/session-table-schema';
+  import type { ReportEmptyState } from '../../report/report-empty-state';
   import type { SessionSurfaceMode } from '../session-surface-mode';
   import { syntheticCampaignRow, syntheticSessionRow, syntheticSessionRows } from './session-table.fixtures';
   import SessionTable from './session-table.svelte';
 
   let {
     childTitleSource,
+    emptyState = null,
+    emptyRows = false,
     expanded = false,
     mode = 'desktop',
     pagedCampaign = false,
@@ -17,6 +20,8 @@
     unavailable = false,
   }: {
     childTitleSource?: TitleSource;
+    emptyRows?: boolean;
+    emptyState?: ReportEmptyState | null;
     expanded?: boolean;
     mode?: Exclude<SessionSurfaceMode, 'pending'>;
     pagedCampaign?: boolean;
@@ -62,13 +67,14 @@
   );
   const singleton = syntheticCampaignRow(3);
   const filtered = { ...syntheticCampaignRow(4), campaignTotalCount: 3, campaignVisibleCount: 1 };
-  const rows = $derived([campaign, singleton, filtered, ...syntheticSessionRows(4997, 10)]);
+  const rows = $derived(emptyRows ? [] : [campaign, singleton, filtered, ...syntheticSessionRows(4997, 10)]);
   const noop = () => undefined;
 </script>
 
 <SessionTable
   {campaignChildren}
   columnVisibility={columnVisibilityForSessionPreset(preset)}
+  {emptyState}
   initialExpanded={expanded ? { [campaign.rowId]: true } : {}}
   initialSurfaceMode={mode}
   initialWindowAnchor

@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import type { Component } from 'svelte';
 import { createServer } from 'vite';
+import { reportEmptyStateFor } from '../../report/report-empty-state';
 
 const CAMPAIGN_ANNOTATION_PATTERN = /data-session-campaign-annotation[^>]*>\s*Campaign · 2 sessions<\/span>/;
 const EXTRA_CAMPAIGN_SEPARATOR_PATTERN = /data-session-campaign-annotation[^>]*>\s*· Campaign/;
@@ -60,6 +61,24 @@ const campaignRowMarkup = (body: string): string => {
 };
 
 describe('session table Svelte rendering', () => {
+  test('says why it is empty: no local usage opens Sources, a filtered-zero view clears filters', () => {
+    const noLocalData = render(fixture, {
+      props: { emptyRows: true, emptyState: reportEmptyStateFor({ matchingSessionCount: 0, totalSessionCount: 0 }) },
+    }).body;
+    expect(noLocalData).toContain('data-session-empty-kind="no-local-data"');
+    expect(noLocalData).toContain('No local usage yet');
+    expect(noLocalData).toContain('href="/sources"');
+    expect(noLocalData).not.toContain('Clear filters');
+
+    const filteredZero = render(fixture, {
+      props: { emptyRows: true, emptyState: reportEmptyStateFor({ matchingSessionCount: 0, totalSessionCount: 3 }) },
+    }).body;
+    expect(filteredZero).toContain('data-session-empty-kind="filtered-zero"');
+    expect(filteredZero).toContain('No sessions match these filters');
+    expect(filteredZero).toContain('Clear filters');
+    expect(filteredZero).not.toContain('No local usage yet');
+  });
+
   test('server-renders meaningful table semantics, sorting, columns, and a bounded desktop window', () => {
     const { body } = render(fixture);
 

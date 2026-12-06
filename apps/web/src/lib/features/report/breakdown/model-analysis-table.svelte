@@ -15,6 +15,7 @@
   import type { BreakdownSort } from '../../../foundation/dashboard/dashboard-search';
   import { fmtNum } from '../../../foundation/presentation/format';
   import ReportSharingActions from '../actions/report-sharing-actions.svelte';
+  import type { ReportEmptyState } from '../report-empty-state';
   import { analyticsExportRows, modelAnalysisEmptyMessage, modelAnalysisRows, modelComparisonBars } from './model';
   import {
     analysisActions,
@@ -44,12 +45,14 @@
   } from './styles';
 
   let {
+    emptyState = null,
     generatedAt,
     groups,
     onModelFilter,
     onSortChange,
     sort,
   }: {
+    emptyState?: ReportEmptyState | null;
     generatedAt: string;
     groups: readonly AnalyticsGroup[];
     onModelFilter: (value: string) => void;
@@ -136,7 +139,7 @@
 
   const tableDescription =
     'Known API-equivalent value divided by processed tokens, multiplied by 1,000,000. API value / 1M tokens is an observed aggregate comparison, not a published model price. Processed tokens are cache read + cache write + input + output. Share is calculated from the known API-value subtotal.';
-  const emptyMessage = $derived(modelAnalysisEmptyMessage(query));
+  const emptyMessage = $derived(modelAnalysisEmptyMessage(query, emptyState));
 </script>
 
 <section class={analysisPanel} data-breakdown-panel="models">
