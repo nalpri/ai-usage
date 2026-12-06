@@ -106,7 +106,7 @@ roster never labelled.
 | L | One notation and truthful bars | CODE, user-visible | F (the `/sync` files) | TODO (after 137, 138, 139, and after F when F runs) |
 | M | Hermetic CLI integration tests; drop the dead dev-watch list | CODE | none | EXECUTED 2026-12-06 on `residuals-plan-159-g-i-j-m` (wave pull request not yet opened): the CLI integration tests run on the sandbox PATH only, and the engine dev task's dead watch inputs are dropped |
 | N | OpenCode and Cursor shape samples | CODE, operator review | none | TODO |
-| O | Documents in phase with waves A and B | docs | I | TODO (after I) |
+| O | Documents in phase with waves A and B | docs | I | EXECUTED 2026-12-06 on `residuals-plan-159-g-i-j-m` (wave pull request not yet opened): five commits `875e034a` to `ee67f770`, merged in `398e8f17`, corrected against this branch in `f6cb1519` |
 
 B, C, D, G, H, I, J, K, M and N may run in parallel, except the pairs
 named below. F or L may join them, but not both at once: F and L both edit
