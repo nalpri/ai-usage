@@ -818,6 +818,7 @@ describe('gh api graphql pull request detail (parsePullRequestDetail)', () => {
       ['threads 100 of 100', detailCase(withPullRequest(threads(100)))],
       ['threads 101 of 101', detailCase(withPullRequest(threads(101)))],
       ['threads 1 of 2', detailCase(withPullRequest(threads(1, 2)))],
+      ['threads 0 of 0', detailCase(withPullRequest(threads(0)))],
       ['threads total negative', detailCase(withPullRequest(threads(0, -1)))],
       ['threads total fractional', detailCase(withPullRequest(threads(0, 0.5)))],
       [
@@ -931,6 +932,7 @@ describe('gh api graphql pull request detail (parsePullRequestDetail)', () => {
         "review submittedAt invalid": "history=absent outcomeMessage="Status history unavailable: invalid review connection"",
         "reviews nodes over total": "history=absent outcomeMessage="Status history unavailable: invalid review connection"",
         "reviews under total": "history={"complete":false,"items":[{"actor":"author-a","at":"2026-10-21T09:00:00.000Z","kind":"ready-for-review"},{"actor":"reviewer-a","at":"2026-10-21T10:00:00.000Z","kind":"approved"}]}",
+        "threads 0 of 0": "unresolvedReviewThreads=0",
         "threads 1 of 2": "outcomeMessage="Review threads unavailable: incomplete review thread connection" unresolvedReviewThreads=null",
         "threads 100 of 100": "unresolvedReviewThreads=100",
         "threads 101 of 101": "outcomeMessage="Review threads unavailable: more than 100 threads; count is incomplete" unresolvedReviewThreads=null",
@@ -1240,6 +1242,8 @@ describe('gh search prs --json (parsePullRequestSearch)', () => {
       ['nameWithOwner dotted owner', json([row(12, 'fix.ture/project')])],
       // Its URL names the same ownerless repository, so only the repository pattern can refuse it.
       ['nameWithOwner without owner', json([row(12, 'project')])],
+      ['nameWithOwner empty name', json([row(12, 'fixture/')])],
+      ['nameWithOwner one-character name', json([row(12, 'fixture/a')])],
       ['url other host', json([{ ...row(12), url: 'https://example.invalid/fixture/project/pull/12' }])],
       ['url other number', json([{ ...row(12), url: 'https://github.com/fixture/project/pull/13' }])],
       ['url repository case differs', json([{ ...row(12), url: 'https://github.com/Fixture/project/pull/12' }])],
@@ -1289,6 +1293,8 @@ describe('gh search prs --json (parsePullRequestSearch)', () => {
         "nameWithOwner at 256": "observed links=[fixture/pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp#12] truncated=false",
         "nameWithOwner at 257": "invalid: gh returned an unexpected pull request search shape links=[] truncated=false",
         "nameWithOwner dotted owner": "invalid: gh returned an unexpected pull request search shape links=[] truncated=false",
+        "nameWithOwner empty name": "invalid: gh returned an unexpected pull request search shape links=[] truncated=false",
+        "nameWithOwner one-character name": "observed links=[fixture/a#12] truncated=false",
         "nameWithOwner without owner": "invalid: gh returned an unexpected pull request search shape links=[] truncated=false",
         "not JSON": "invalid: gh returned an unexpected pull request search shape links=[] truncated=false",
         "number fractional": "invalid: gh returned an unexpected pull request search shape links=[] truncated=false",
