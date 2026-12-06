@@ -208,14 +208,17 @@ export { MAX_WORK_SCOPE_CHECKOUTS, type WorkSessionReadScope } from './work-sess
 export { queryJiraIntake } from './work-thread-jira-intake';
 export type {
   QueryWorkThreadByIdInput,
+  QueryWorkThreadCheckoutCandidatesInput,
   QueryWorkThreadLinksInput,
   QueryWorkThreadsPageInput,
   QueryWorkThreadsPageResult,
+  WorkThreadCheckoutCandidates,
   WorkThreadPageRow,
 } from './work-thread-reads';
 export {
   countWorkThreads,
   queryWorkThreadById,
+  queryWorkThreadCheckoutCandidates,
   queryWorkThreadCombinations,
   queryWorkThreadCombineSuggestions,
   queryWorkThreadEvents,
