@@ -4,6 +4,8 @@ import {
   type FocusedOverviewRequest,
   type FocusedOverviewResult,
   type FocusedReportQueryScope,
+  type FocusedRevisionRequest,
+  type FocusedSupportResult,
   focusedBreakdownFingerprint,
   focusedOverviewFingerprint,
   focusedRevisionFingerprint,
@@ -121,6 +123,44 @@ const resultError = (result: {
   result.error.tag === 'RevisionExpired'
     ? new FocusedReportRevisionExpiredError()
     : new ReportReadUnavailableError(result.error.message);
+
+export const requireFocusedSupport = (
+  result: Awaited<ReturnType<ReportQueryClient['getFocusedReportSupport']>>,
+  request: FocusedRevisionRequest,
+): FocusedSupportResult => {
+  if (!result.ok) {
+    throw resultError(result);
+  }
+  const fingerprint = focusedRevisionFingerprint('support', request);
+  if (
+    result.revision !== request.revision ||
+    result.requestFingerprint !== fingerprint ||
+    result.data.revision !== request.revision ||
+    result.data.requestFingerprint !== fingerprint
+  ) {
+    throw new Error('The focused support result does not match its exact request');
+  }
+  return result.data;
+};
+
+export const requireFocusedOverview = (
+  result: Awaited<ReturnType<ReportQueryClient['getFocusedReportOverview']>>,
+  request: FocusedOverviewRequest,
+): FocusedOverviewResult => {
+  if (!result.ok) {
+    throw resultError(result);
+  }
+  const fingerprint = focusedOverviewFingerprint(request);
+  if (
+    result.revision !== request.query.revision ||
+    result.requestFingerprint !== fingerprint ||
+    result.data.revision !== request.query.revision ||
+    result.data.requestFingerprint !== fingerprint
+  ) {
+    throw new Error('The focused Overview result does not match its exact request');
+  }
+  return result.data;
+};
 
 export const requireFocusedBreakdown = (
   result: Awaited<ReturnType<ReportQueryClient['getFocusedReportBreakdown']>>,

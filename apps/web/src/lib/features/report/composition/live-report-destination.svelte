@@ -113,7 +113,6 @@
     type FocusedReportDestination,
     INITIAL_REPORT_TIMELINE,
     initialFocusedReportDescriptor,
-    requireFocusedBreakdown,
   } from './report-destination';
   import ReportDestinationPresentation from './report-destination-presentation.svelte';
   import { reportRegionStaleness, reportVisibleRequestPending } from './report-region-staleness';
@@ -702,7 +701,7 @@
     };
     const result = await fetchReportBreakdown(queryClient, reportClient, request);
     return {
-      groups: requireFocusedBreakdown(result, request).context.projectGroupConfigs ?? [],
+      groups: result.context.projectGroupConfigs ?? [],
       revision,
     };
   };

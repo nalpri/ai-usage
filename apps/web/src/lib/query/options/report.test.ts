@@ -1,6 +1,11 @@
 import { describe, expect, test } from 'bun:test';
 import type { CampaignLabelOverride } from '@ai-usage/report-core/campaign-label';
-import { focusedRevisionFingerprint } from '@ai-usage/report-core/focused-report-query';
+import {
+  focusedBreakdownFingerprint,
+  focusedOverviewFingerprint,
+  focusedRevisionFingerprint,
+  projectFocusedSupport,
+} from '@ai-usage/report-core/focused-report-query';
 import type {
   FocusedBreakdownRequest,
   FocusedOverviewRequest,
@@ -11,6 +16,8 @@ import type {
   ReportRevisionManifestResult,
 } from '@ai-usage/web-contract/report';
 import { isCancelledError, MutationObserver, QueryObserver } from '@tanstack/svelte-query';
+import { ReportReadUnavailableError } from '../../features/report/core/report-errors';
+import { demoReportPayload } from '../../foundation/report-data';
 import { createHydratedWebQueryClient, createWebQueryClient, dehydrateWebQueryClient } from '../client';
 import { controlPlaneKey, finiteSwrKey } from '../keys';
 import { DEFAULT_BOUNDED_GC_TIME_MS, FINITE_SWR_STALE_TIME_MS } from '../policies';
@@ -47,6 +54,28 @@ const supportUnavailable: FocusedReportServerResult<FocusedSupportResult> = {
   requestFingerprint: 'focused-support-v1:fingerprint',
   revision,
 };
+const { rows: _rows, tableRows: _tableRows, ...demoSupport } = demoReportPayload;
+const supportData = projectFocusedSupport(demoSupport, { harness: [], machine: [], truncated: false }, { revision });
+const supportAvailable: FocusedReportServerResult<FocusedSupportResult> = {
+  data: supportData,
+  ok: true,
+  requestFingerprint: focusedRevisionFingerprint('support', { revision }),
+  revision,
+};
+const manifestAvailable: Extract<ReportRevisionManifestResult, { readonly ok: true }> = {
+  manifest: {
+    captureFingerprint: `${revision}-capture`,
+    expiresAt: 2,
+    generatedAt: demoSupport.generatedAt,
+    publishedAt: 1,
+    revision,
+    rowsBytes: 1,
+    supportBytes: 1,
+  },
+  ok: true,
+  requestFingerprint: 'report-manifest:v1:{}',
+};
+const bootstrapAvailable: ReportRevisionBootstrapResult = { ...manifestAvailable, bootstrap: supportData };
 const reportQuery: FocusedOverviewRequest['query'] = {
   filters: { fields: {}, harness: [], machine: [], origin: [], query: '' },
   range: { from: null, to: null },
@@ -186,7 +215,7 @@ describe('Report Query options', () => {
     mutableBreakdown.query.filters.query = 'mutated-filter';
 
     const queryClient = createWebQueryClient();
-    await Promise.all([
+    await Promise.allSettled([
       queryClient.fetchQuery(supportOptions),
       queryClient.fetchQuery(overviewOptions),
       queryClient.fetchQuery(breakdownOptions),
@@ -287,15 +316,15 @@ describe('Report Query options', () => {
     const reportClient = createReportClientStub({
       getFocusedReportSupport: () => {
         exactCalls += 1;
-        return Promise.resolve(supportUnavailable);
+        return Promise.resolve(supportAvailable);
       },
       getReportRevisionBootstrap: () => {
         bootstrapCalls += 1;
-        return Promise.resolve(bootstrapUnavailable);
+        return Promise.resolve(bootstrapAvailable);
       },
       getReportRevisionManifest: () => {
         manifestCalls += 1;
-        return Promise.resolve(manifestUnavailable);
+        return Promise.resolve(manifestAvailable);
       },
     });
     const manifestOptions = reportManifestQueryOptions(reportClient, { browser: true });
@@ -377,5 +406,68 @@ describe('Report Query options', () => {
     expect(queryClient.getQueryState(skillsKey)?.isInvalidated).toBe(false);
     expect(queryClient.getQueryState(exactKey)?.isInvalidated).toBe(false);
     queryClient.clear();
+  });
+
+  test('NUM-13: a failed exact read rejects with its typed error and is fetched again, never cached as data', async () => {
+    const queryFailed = (currentRevision: string, requestFingerprint: string) => ({
+      error: { message: 'Read unavailable.', revision: currentRevision, tag: 'QueryFailed' as const },
+      ok: false as const,
+      requestFingerprint,
+      revision: currentRevision,
+    });
+    const calls = { breakdown: 0, overview: 0, support: 0 };
+    const client = createReportClientStub({
+      getFocusedReportBreakdown: (request) => {
+        calls.breakdown += 1;
+        return Promise.resolve(queryFailed(request.query.revision, focusedBreakdownFingerprint(request)));
+      },
+      getFocusedReportOverview: (request) => {
+        calls.overview += 1;
+        return Promise.resolve(queryFailed(request.query.revision, focusedOverviewFingerprint(request)));
+      },
+      getFocusedReportSupport: (request) => {
+        calls.support += 1;
+        if (calls.support > 1) {
+          return Promise.resolve(supportAvailable);
+        }
+        return Promise.resolve(queryFailed(request.revision, focusedRevisionFingerprint('support', request)));
+      },
+    });
+    const queryClient = createWebQueryClient();
+    const supportOptions = reportSupportQueryOptions(client, { revision }, { browser: true });
+    const overviewOptions = reportOverviewQueryOptions(client, overviewRequest, { browser: true });
+    const breakdownOptions = reportBreakdownQueryOptions(client, breakdownRequest, { browser: true });
+    try {
+      await expect(queryClient.query(supportOptions)).rejects.toBeInstanceOf(ReportReadUnavailableError);
+      await expect(queryClient.query(overviewOptions)).rejects.toBeInstanceOf(ReportReadUnavailableError);
+      await expect(queryClient.query(breakdownOptions)).rejects.toBeInstanceOf(ReportReadUnavailableError);
+      expect(queryClient.getQueryData(supportOptions.queryKey)).toBeUndefined();
+      expect(queryClient.getQueryData(overviewOptions.queryKey)).toBeUndefined();
+      expect(queryClient.getQueryData(breakdownOptions.queryKey)).toBeUndefined();
+      expect(calls).toEqual({ breakdown: 1, overview: 1, support: 1 });
+      expect(await queryClient.query(supportOptions)).toEqual(supportData);
+      await expect(queryClient.query(overviewOptions)).rejects.toBeInstanceOf(ReportReadUnavailableError);
+      await expect(queryClient.query(breakdownOptions)).rejects.toBeInstanceOf(ReportReadUnavailableError);
+      expect(calls).toEqual({ breakdown: 2, overview: 2, support: 2 });
+    } finally {
+      queryClient.clear();
+    }
+  });
+
+  test('an exact read whose envelope names another revision is rejected, not cached', async () => {
+    const queryClient = createWebQueryClient();
+    const options = reportSupportQueryOptions(
+      createReportClientStub({
+        getFocusedReportSupport: () => Promise.resolve({ ...supportAvailable, revision: 'revision-other' }),
+      }),
+      { revision },
+      { browser: true },
+    );
+    try {
+      await expect(queryClient.query(options)).rejects.toThrow('does not match its exact request');
+      expect(queryClient.getQueryData(options.queryKey)).toBeUndefined();
+    } finally {
+      queryClient.clear();
+    }
   });
 });

@@ -14,6 +14,11 @@ import type {
   SaveProjectGroupsInput,
 } from '@ai-usage/web-contract/report';
 import { mutationOptions, type QueryClient, queryOptions } from '@tanstack/svelte-query';
+import {
+  requireFocusedBreakdown,
+  requireFocusedOverview,
+  requireFocusedSupport,
+} from '../../features/report/composition/report-destination';
 import type { ReportClient } from '../../rpc/report-client';
 import { finiteSwrKey, immutableRevisionKey } from '../keys';
 import { webQueryPolicies } from '../policies';
@@ -89,7 +94,8 @@ export const reportSupportQueryOptions = (
   return queryOptions({
     ...webQueryPolicies.immutableRevision,
     enabled: execution.browser,
-    queryFn: async ({ signal }) => await client.getFocusedReportSupport(parsed, { signal }),
+    queryFn: async ({ signal }) =>
+      requireFocusedSupport(await client.getFocusedReportSupport(parsed, { signal }), parsed),
     queryKey: reportSupportKey(parsed),
   });
 };
@@ -103,7 +109,8 @@ export const reportOverviewQueryOptions = (
   return queryOptions({
     ...webQueryPolicies.immutableRevision,
     enabled: execution.browser,
-    queryFn: async ({ signal }) => await client.getFocusedReportOverview(parsed, { signal }),
+    queryFn: async ({ signal }) =>
+      requireFocusedOverview(await client.getFocusedReportOverview(parsed, { signal }), parsed),
     queryKey: reportOverviewKey(parsed),
   });
 };
@@ -117,7 +124,8 @@ export const reportBreakdownQueryOptions = (
   return queryOptions({
     ...webQueryPolicies.immutableRevision,
     enabled: execution.browser,
-    queryFn: async ({ signal }) => await client.getFocusedReportBreakdown(parsed, { signal }),
+    queryFn: async ({ signal }) =>
+      requireFocusedBreakdown(await client.getFocusedReportBreakdown(parsed, { signal }), parsed),
     queryKey: reportBreakdownKey(parsed),
   });
 };

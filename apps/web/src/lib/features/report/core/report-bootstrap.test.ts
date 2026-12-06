@@ -444,16 +444,16 @@ describe('report bootstrap', () => {
     let overviewCount = 0;
     const queryState = await acquireLiveReportQueryState(liveOptions(), {
       createClient: () =>
-        reportClientFixture(successfulResult(), () => {
+        reportClientFixture(successfulResult(), (request) => {
           overviewCount += 1;
-          return Promise.resolve({ error: { message: 'stub', tag: 'RevisionUnavailable' }, ok: false } as never);
+          return successfulOverviewClient().getFocusedReportOverview(request);
         }),
     });
 
     expect(overviewCount).toBe(1);
     const keys = queryState.dehydratedState.queries.map((query) => query.queryKey);
-    expect(keys).toHaveLength(2);
     expect(keys).toContainEqual(reportBootstrapKey());
+    expect(keys.some((key) => key[2] === 'report' && key[5] === 'overview')).toBe(true);
   });
 
   it('keeps the route usable when the Overview prefetch fails', async () => {

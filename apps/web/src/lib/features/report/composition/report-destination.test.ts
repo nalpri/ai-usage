@@ -822,4 +822,72 @@ describe('report destination Query', () => {
     unsubscribe();
     queryClient.clear();
   });
+
+  test('a failed Overview read is not served from cache: the next refresh calls the server again', async () => {
+    let calls = 0;
+    const dependencies = overviewDependencies((request) => {
+      calls += 1;
+      if (calls === 1) {
+        return Promise.resolve({
+          error: {
+            message: 'Overview read unavailable',
+            revision: request.query.revision,
+            tag: 'QueryFailed' as const,
+          },
+          ok: false as const,
+          requestFingerprint: focusedOverviewFingerprint(request),
+          revision: request.query.revision,
+        });
+      }
+      return Promise.resolve(successfulOverview(request));
+    });
+    const destination = overviewDestination();
+    try {
+      await expect(refreshReportDestination(dependencies, destination)).rejects.toBeInstanceOf(
+        ReportReadUnavailableError,
+      );
+      const result = await refreshReportDestination(dependencies, destination);
+      expect(result.descriptor.revision).toBe('revision-refresh');
+      expect(result.overview.revision).toBe('revision-refresh');
+      expect(calls).toBe(2);
+    } finally {
+      dependencies.queryClient.clear();
+    }
+  });
+
+  test('a failed Breakdown read is not served from cache: the next refresh calls the server again', async () => {
+    let breakdownCalls = 0;
+    const overview = overviewDependencies((request) => Promise.resolve(successfulOverview(request)));
+    const reportClient: ReportQueryClient = {
+      ...overview.reportClient,
+      getFocusedReportBreakdown: (request) => {
+        breakdownCalls += 1;
+        if (breakdownCalls === 1) {
+          return Promise.resolve({
+            error: {
+              message: 'Breakdown read unavailable',
+              revision: request.query.revision,
+              tag: 'QueryFailed' as const,
+            },
+            ok: false as const,
+            requestFingerprint: focusedBreakdownFingerprint(request),
+            revision: request.query.revision,
+          });
+        }
+        return Promise.resolve(successfulBreakdown(request));
+      },
+    };
+    const dependencies = { ...overview, reportClient };
+    const destination = breakdownDestination();
+    try {
+      await expect(refreshReportDestination(dependencies, destination)).rejects.toBeInstanceOf(
+        ReportReadUnavailableError,
+      );
+      const result = await refreshReportDestination(dependencies, destination);
+      expect(result.breakdown?.revision).toBe('revision-refresh');
+      expect(breakdownCalls).toBe(2);
+    } finally {
+      dependencies.queryClient.clear();
+    }
+  });
 });

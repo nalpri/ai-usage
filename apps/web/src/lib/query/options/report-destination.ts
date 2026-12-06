@@ -1,4 +1,3 @@
-import { focusedBreakdownFingerprint, focusedOverviewFingerprint } from '@ai-usage/report-core/focused-report-query';
 import { type QueryClient, queryOptions } from '@tanstack/svelte-query';
 import type {
   FocusedReportCommit,
@@ -10,9 +9,7 @@ import {
   FocusedReportRevisionExpiredError,
   initialFocusedReportDescriptor,
   overviewRequestFor,
-  requireFocusedBreakdown,
 } from '../../features/report/composition/report-destination';
-import { ReportReadUnavailableError } from '../../features/report/core/report-errors';
 import type { SessionClientAdapter } from '../../rpc/session-client';
 import { currentAliasKey } from '../keys';
 import { queryPolicy } from '../policies';
@@ -69,30 +66,6 @@ export const reportDestinationExactKey = (
   destination.kind === 'sessions' ? sessionWindowIntentFingerprint(intent) : 'no-session-window',
 ];
 
-const resultError = (result: { readonly error: { readonly message: string; readonly tag: string } }): Error =>
-  result.error.tag === 'RevisionExpired'
-    ? new FocusedReportRevisionExpiredError()
-    : new ReportReadUnavailableError(result.error.message);
-
-const requireOverview = (
-  result: Awaited<ReturnType<ReportQueryClient['getFocusedReportOverview']>>,
-  request: Parameters<ReportQueryClient['getFocusedReportOverview']>[0],
-) => {
-  if (!result.ok) {
-    throw resultError(result);
-  }
-  const fingerprint = focusedOverviewFingerprint(request);
-  if (
-    result.revision !== request.query.revision ||
-    result.requestFingerprint !== fingerprint ||
-    result.data.revision !== request.query.revision ||
-    result.data.requestFingerprint !== fingerprint
-  ) {
-    throw new Error('The focused Overview result does not match its exact request');
-  }
-  return result.data;
-};
-
 const descriptorFor = async (
   dependencies: ReportDestinationQueryDependencies,
   force: boolean,
@@ -120,12 +93,12 @@ const loadDestination = async (
     reportOverviewQueryOptions(dependencies.reportClient, overviewRequest, { browser: true }),
   );
   if (destination.kind === 'overview') {
-    const overview = requireOverview(await overviewPromise, overviewRequest);
+    const overview = await overviewPromise;
     signal.throwIfAborted();
     return { descriptor, destination, overview };
   }
   if (destination.kind === 'sessions') {
-    const [overviewResult, sessions] = await Promise.all([
+    const [overview, sessions] = await Promise.all([
       overviewPromise,
       ensureSessionWindow({
         client: dependencies.sessionClient,
@@ -140,29 +113,25 @@ const loadDestination = async (
     return {
       descriptor,
       destination,
-      overview: requireOverview(overviewResult, overviewRequest),
+      overview,
       sessions,
     };
   }
   const breakdownRequest = {
     query: { ...destination.query, revision: descriptor.revision },
   };
-  const [overviewResult, breakdownResult] = await Promise.all([
+  const [overview, breakdown] = await Promise.all([
     overviewPromise,
     dependencies.queryClient.query(
       reportBreakdownQueryOptions(dependencies.reportClient, breakdownRequest, { browser: true }),
     ),
   ]);
   signal.throwIfAborted();
-  const breakdown = requireFocusedBreakdown(breakdownResult, breakdownRequest);
-  if (breakdown.requestFingerprint !== focusedBreakdownFingerprint(breakdownRequest)) {
-    throw new Error('The focused Breakdown projection fingerprint is invalid');
-  }
   return {
     breakdown,
     descriptor,
     destination,
-    overview: requireOverview(overviewResult, overviewRequest),
+    overview,
   };
 };
 
