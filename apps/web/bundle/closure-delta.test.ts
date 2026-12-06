@@ -322,4 +322,18 @@ describe('closure-delta CLI', () => {
     expect(runCli([...chooseBase, '--before-ancestor', 'false', '--event', 'schedule'], root).exitCode).toBe(2);
     expect(runCli([...chooseBase, '--before-ancestor', 'maybe', '--event', 'push'], root).stderr).toContain('Usage:');
   });
+
+  test('exits 2 instead of measuring the current directory when --base or --head is empty', async () => {
+    const root = await syntheticRoot();
+
+    for (const args of [
+      ['--head', 'web', '--base', ''],
+      ['--head', '', '--base', 'web'],
+      ['--head', ''],
+    ]) {
+      const result = runCli(args, root);
+      expect(result.exitCode).toBe(2);
+      expect(result.stderr).toContain('must not be empty');
+    }
+  });
 });

@@ -340,14 +340,22 @@ const parseChooseBaseArgs = (argv: readonly string[]): ComparisonBaseFacts => {
   };
 };
 
+/** `path.resolve('')` is the current directory, so an empty build path would compare a build with itself. */
+const buildDirectory = (value: string, name: string): string => {
+  if (value === '') {
+    throw new UsageError(`--${name} must not be empty`);
+  }
+  return path.resolve(value);
+};
+
 const parseMeasureArgs = (argv: readonly string[]): MeasureOptions => {
   const values = parseFlags(argv, ['head', 'base', 'commit-messages', 'base-note', 'summary']);
   const base = values.base;
   return {
-    base: base === undefined ? undefined : path.resolve(base),
+    base: base === undefined ? undefined : buildDirectory(base, 'base'),
     baseNote: values['base-note'] || undefined,
     commitMessages: values['commit-messages'],
-    head: path.resolve(requiredFlag(values, 'head')),
+    head: buildDirectory(requiredFlag(values, 'head'), 'head'),
     summary: values.summary,
   };
 };
