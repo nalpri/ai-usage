@@ -100,6 +100,8 @@ export interface AcquireUsageEngineLockOptions {
   readonly afterRecoveredLockLinked?: (lockPath: string) => Promise<void>;
   /** @internal Fault injection after this acquisition created the store directory, before its checks. */
   readonly afterStoreDirectoryCreated?: (directory: string) => Promise<void>;
+  /** @internal Fault injection after this acquisition created the store directory, before it records what it created. */
+  readonly beforeCreatedDirectoriesRecorded?: (directory: string) => Promise<void>;
   /** @internal Fault injection before replacement-final rollback inspection. */
   readonly beforePublishedLockRollbackInspection?: (lockPath: string) => Promise<void>;
   /** @internal Fault injection at the post-takeover crash boundary. */
@@ -200,15 +202,26 @@ const validateDatabaseCandidate = (databasePath: string, stats: Stats | undefine
 interface CreatedDirectory {
   readonly canonicalParent: string;
   readonly identity: Stats;
+  /** The canonical path, so the removal does not go through a symlink repointed after the record. */
   readonly path: string;
 }
 
 const storeDirectoryChanged = (directoryPath: string): Error =>
   new Error(`Usage engine store directory changed during start; its created directories remain: ${directoryPath}`);
 
+const storeDirectoryReplaced = (directoryPath: string): Error =>
+  new Error(`Usage engine store directory was replaced during start: ${directoryPath}`);
+
+const createdDirectoriesUnrecorded = (directoryPath: string, cause: unknown): Error =>
+  new Error(`Usage engine store directories this start created could not be recorded; they remain: ${directoryPath}`, {
+    cause,
+  });
+
 // `mkdir` with `recursive` returns the first directory it created; every one from there down to the store
-// directory is new. Each is recorded by identity and by the canonical path of its parent, read right after the
-// creation, so the removal can tell it from whatever a symlink swapped into the chain now points at.
+// directory is new. Each is recorded by identity, canonical path and the canonical path of its parent, read right
+// after the creation, so the removal can tell it from whatever a symlink swapped into the chain now points at.
+// Accepted residual: Node has no `mkdirat`, so a directory swapped in between `mkdir` and this record is taken for
+// the created one, as a swap between the removal's last check and its `rmdir` is.
 const recordCreatedDirectories = async (
   firstCreated: string,
   directoryPath: string,
@@ -227,8 +240,9 @@ const recordCreatedDirectories = async (
     ) {
       throw storeDirectoryChanged(created);
     }
-    recorded.push({ canonicalParent, identity, path: created });
-    canonicalParent = path.join(canonicalParent, path.basename(created));
+    const canonicalPath = path.join(canonicalParent, name);
+    recorded.push({ canonicalParent, identity, path: canonicalPath });
+    canonicalParent = canonicalPath;
   }
   return recorded;
 };
@@ -264,6 +278,17 @@ const removeCreatedDirectories = async (created: readonly CreatedDirectory[]): P
 };
 
 // The removal never replaces the error that refused the start: its failure is attached as that error's cause.
+const attachRemainingCause = (failure: unknown, second: unknown): unknown => {
+  if (!(failure instanceof Error)) {
+    return new AggregateError([failure, second], 'Usage engine start failed and its store directories remain.');
+  }
+  failure.cause =
+    failure.cause === undefined
+      ? second
+      : new AggregateError([failure.cause, second], 'Usage engine start failed and its store directories remain.');
+  return failure;
+};
+
 const removeCreatedDirectoriesAfter = async (
   failure: unknown,
   created: readonly CreatedDirectory[],
@@ -271,32 +296,52 @@ const removeCreatedDirectoriesAfter = async (
   try {
     await removeCreatedDirectories(created);
   } catch (removalError) {
-    if (!(failure instanceof Error)) {
-      return new AggregateError([failure, removalError], 'Usage engine start failed and its store directories remain.');
-    }
-    failure.cause =
-      failure.cause === undefined
-        ? removalError
-        : new AggregateError(
-            [failure.cause, removalError],
-            'Usage engine start failed and its store directories remain.',
-          );
+    return attachRemainingCause(failure, removalError);
   }
   return failure;
+};
+
+// The checks go through the path again, so the target they accept must be the store directory this start created.
+const assertTargetIsCreatedStore = (
+  target: ValidatedDatabaseLockTarget,
+  created: readonly CreatedDirectory[],
+  directoryPath: string,
+): void => {
+  const store = created.at(-1);
+  if (store && (target.directory.path !== store.path || !sameIdentity(store.identity, target.directory.identity))) {
+    throw storeDirectoryReplaced(directoryPath);
+  }
 };
 
 const DATABASE_DIRECTORY_UNPREPARED = 'Usage engine database directory could not be prepared for writer exclusion.';
 
 interface StoreDirectoryCreation {
   readonly afterStoreDirectoryCreated: ((directory: string) => Promise<void>) | undefined;
+  readonly beforeCreatedDirectoriesRecorded: ((directory: string) => Promise<void>) | undefined;
   readonly syncDirectory: ((directory: string) => void) | undefined;
 }
+
+const recordCreatedDirectoriesOrFailure = async (
+  firstCreated: string,
+  directoryPath: string,
+  creation: StoreDirectoryCreation,
+): Promise<{ readonly created: readonly CreatedDirectory[]; readonly unrecorded: Error | undefined }> => {
+  try {
+    await creation.beforeCreatedDirectoriesRecorded?.(directoryPath);
+    return { created: await recordCreatedDirectories(firstCreated, directoryPath), unrecorded: undefined };
+  } catch (error) {
+    return { created: [], unrecorded: createdDirectoriesUnrecorded(directoryPath, error) };
+  }
+};
 
 // An acquisition that creates directories resolves only once the parent of every directory it created is synced
 // (a parent this process may not open is skipped, as on Windows). If it rejects, for any reason, before the target
 // is returned, it removes what it created, so the next start creates the chain again and syncs it. A directory
-// something else already wrote into, or whose path changed, stays: that failure is the refusal's cause, and later
-// starts do not sync it. An acquisition that creates nothing syncs nothing and removes nothing.
+// something else already wrote into, whose path changed, or that this start could not record after creating it,
+// stays, and the refusal says so (as its message or its cause); later starts sync only the parents of directories
+// they create themselves, so the entry of a directory that stayed is not synced. A refusal for a failed record
+// comes after the safety checks, so a safety rejection stays first. An acquisition that creates nothing syncs
+// nothing and removes nothing.
 const createDatabaseLockTarget = async (
   absoluteDatabasePath: string,
   creation: StoreDirectoryCreation,
@@ -306,13 +351,17 @@ const createDatabaseLockTarget = async (
   if (firstCreated === undefined) {
     return inspectDatabaseLockTarget(absoluteDatabasePath);
   }
-  const created = await recordCreatedDirectories(firstCreated, directoryPath);
+  const { created, unrecorded } = await recordCreatedDirectoriesOrFailure(firstCreated, directoryPath, creation);
   try {
     await creation.afterStoreDirectoryCreated?.(directoryPath);
     const target = await inspectDatabaseLockTarget(absoluteDatabasePath);
+    if (unrecorded) {
+      throw unrecorded;
+    }
     if (!target) {
       throw new Error(DATABASE_DIRECTORY_UNPREPARED);
     }
+    assertTargetIsCreatedStore(target, created, directoryPath);
     try {
       syncParentsOfCreatedDirectories(firstCreated, directoryPath, creation.syncDirectory);
     } catch (syncError) {
@@ -323,6 +372,9 @@ const createDatabaseLockTarget = async (
     }
     return target;
   } catch (error) {
+    if (unrecorded) {
+      throw error === unrecorded ? error : attachRemainingCause(error, unrecorded);
+    }
     throw await removeCreatedDirectoriesAfter(error, created);
   }
 };
@@ -1550,6 +1602,7 @@ export const acquireUsageEngineLock = async ({
   afterRecoveredLockLinked,
   afterStoreDirectoryCreated,
   afterPublishedLockRollbackAbsent,
+  beforeCreatedDirectoriesRecorded,
   beforeRecoveredLockPublication,
   beforePublishedLockRollbackInspection,
   databasePath: databasePathValue,
@@ -1558,7 +1611,11 @@ export const acquireUsageEngineLock = async ({
   syncDirectory,
 }: AcquireUsageEngineLockOptions): Promise<UsageEngineLock> => {
   const instanceId = parseUsageEngineInstanceId(instanceIdValue);
-  const target = await resolveDatabaseLockTarget(databasePathValue, { afterStoreDirectoryCreated, syncDirectory });
+  const target = await resolveDatabaseLockTarget(databasePathValue, {
+    afterStoreDirectoryCreated,
+    beforeCreatedDirectoriesRecorded,
+    syncDirectory,
+  });
   if (!target) {
     throw new Error(DATABASE_DIRECTORY_UNPREPARED);
   }

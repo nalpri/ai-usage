@@ -306,6 +306,84 @@ describe('usage engine writer lock', () => {
       },
     );
 
+    test.each([
+      ['a private', 0o700],
+      ['an unsafe', 0o755],
+    ] as const)(
+      'refuses, keeps the safety rejection first and says the directories remain when the created parent is swapped for a symlink to %s store before it is recorded',
+      async (_foreign, foreignMode) => {
+        const fixture = await realpath(await createFixture());
+        const base = path.join(fixture, 'base');
+        const parent = path.join(base, 'config');
+        const parked = path.join(base, 'parked');
+        const foreignStore = path.join(fixture, 'other', 'store');
+        await mkdir(base, { mode: 0o700 });
+        await mkdir(foreignStore, { mode: 0o700, recursive: true });
+        await chmod(foreignStore, foreignMode);
+        const synced: string[] = [];
+
+        const failure = await acquireUsageEngineLock({
+          beforeCreatedDirectoriesRecorded: async () => {
+            await rename(parent, parked);
+            await symlink(path.dirname(foreignStore), parent);
+          },
+          databasePath: path.join(parent, 'store', 'usage.sqlite'),
+          instanceId: INSTANCE_ID,
+          stateDirectory: path.join(fixture, 'state'),
+          syncDirectory: (directory) => synced.push(directory),
+        }).catch((error: unknown) => error);
+
+        const unrecorded = `Usage engine store directories this start created could not be recorded; they remain: ${path.join(parent, 'store')}`;
+        expect(failure).toBeInstanceOf(Error);
+        if (foreignMode === 0o700) {
+          expect((failure as Error).message).toBe(unrecorded);
+          expect(String((failure as Error).cause)).toContain('changed during start');
+        } else {
+          expect((failure as Error).message).toBe(
+            `Usage engine state directory must be an owned directory: ${foreignStore}`,
+          );
+          expect((failure as Error).cause).toMatchObject({ message: unrecorded });
+        }
+        expect(synced).toEqual([]);
+        expect((await lstat(foreignStore)).isDirectory()).toBe(true);
+        expect((await lstat(path.join(parked, 'store'))).isDirectory()).toBe(true);
+      },
+    );
+
+    test('refuses, syncs nothing and removes what it created when an ancestor symlink is repointed to another store', async () => {
+      const fixture = await realpath(await createFixture());
+      const base = path.join(fixture, 'base');
+      const ancestor = path.join(base, 'link');
+      const created = path.join(fixture, 'created');
+      const otherStore = path.join(fixture, 'other', 'config', 'store');
+      await mkdir(base, { mode: 0o700 });
+      await mkdir(created, { mode: 0o700 });
+      await mkdir(otherStore, { mode: 0o700, recursive: true });
+      await symlink(created, ancestor);
+      const storeDirectory = path.join(ancestor, 'config', 'store');
+      const synced: string[] = [];
+
+      const failure = await acquireUsageEngineLock({
+        afterStoreDirectoryCreated: async () => {
+          await unlink(ancestor);
+          await symlink(path.join(fixture, 'other'), ancestor);
+        },
+        databasePath: path.join(storeDirectory, 'usage.sqlite'),
+        instanceId: INSTANCE_ID,
+        stateDirectory: path.join(fixture, 'state'),
+        syncDirectory: (directory) => synced.push(directory),
+      }).catch((error: unknown) => error);
+
+      expect(failure).toBeInstanceOf(Error);
+      expect((failure as Error).message).toBe(
+        `Usage engine store directory was replaced during start: ${storeDirectory}`,
+      );
+      expect((failure as Error).cause).toBeUndefined();
+      expect(synced).toEqual([]);
+      expect(await readdir(created)).toEqual([]);
+      expect(await readdir(otherStore)).toEqual([]);
+    });
+
     describe('the creation rule', () => {
       // One acquisition that creates directories either resolves with the parent of every directory it created
       // synced (or not permitted to be opened), or rejects with its first error and removes what it created.
