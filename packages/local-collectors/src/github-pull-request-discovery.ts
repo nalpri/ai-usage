@@ -3,10 +3,12 @@ import {
   type BoundedProcessRunner,
   runBoundedProcess,
 } from '@ai-usage/local-machine/bounded-process';
-import { isRecord } from '@ai-usage/report-core/datasets';
 import { normalizeIsoTimestamp } from '@ai-usage/report-core/provider-status';
+import { decodeForeign } from '@ai-usage/report-core/schema-boundary';
 import { WORK_ATTENTION_BOUNDS } from '@ai-usage/report-core/work-attention';
 import { Effect } from 'effect';
+import * as Result from 'effect/Result';
+import * as Schema from 'effect/Schema';
 import { GITHUB_PULL_REQUEST_DEFAULTS, type PullRequestLink, SUPPORTED_GITHUB_HOST } from './github-pull-requests';
 import { httpStatusOf } from './jira-issues';
 
@@ -47,34 +49,52 @@ export interface PullRequestDiscoveryBatch {
   readonly truncated: boolean;
 }
 
+/**
+ * One row of `gh search prs --json`; `gh` owns the format, so unknown keys are ignored. `updatedAt`
+ * and `url` are checked after the row's other fields, in that order, as the hand parser did.
+ */
+const decodeSearchRow = decodeForeign(
+  Schema.Struct({
+    isDraft: Schema.Boolean,
+    number: Schema.Number.check(Schema.isInt(), Schema.isGreaterThan(0)),
+    repository: Schema.Struct({
+      nameWithOwner: Schema.String.check(
+        Schema.isMaxLength(WORK_ATTENTION_BOUNDS.maxShortText),
+        Schema.isPattern(REPOSITORY),
+      ),
+    }),
+    title: Schema.String,
+    updatedAt: Schema.optional(Schema.Unknown),
+    url: Schema.optional(Schema.Unknown),
+  }),
+);
+const decodeSearchRows = decodeForeign(Schema.Array(Schema.Unknown));
+
+const parseJson = (text: string): unknown => {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+};
+
 /** Strict fields, unknown keys ignored. URL identity must agree with the repository and number. */
 export const parsePullRequestSearch = (stdout: string): readonly PullRequestLink[] | null => {
-  let value: unknown;
-  try {
-    value = JSON.parse(stdout);
-  } catch {
-    return null;
-  }
-  if (!Array.isArray(value)) {
+  const rows = decodeSearchRows(parseJson(stdout));
+  if (Result.isFailure(rows)) {
     return null;
   }
   const links: PullRequestLink[] = [];
-  for (const row of value) {
-    if (!(isRecord(row) && isRecord(row.repository))) {
+  // Row by row: a later row is never read once an earlier one is refused.
+  for (const candidate of rows.success) {
+    const decoded = decodeSearchRow(candidate);
+    if (Result.isFailure(decoded)) {
       return null;
     }
+    const row = decoded.success;
     const repository = row.repository.nameWithOwner;
     if (
-      typeof repository !== 'string' ||
-      repository.length > WORK_ATTENTION_BOUNDS.maxShortText ||
-      !REPOSITORY.test(repository) ||
-      typeof row.number !== 'number' ||
-      !Number.isSafeInteger(row.number) ||
-      row.number <= 0 ||
-      typeof row.title !== 'string' ||
-      typeof row.isDraft !== 'boolean' ||
       normalizeIsoTimestamp(row.updatedAt) === null ||
-      typeof row.url !== 'string' ||
       row.url !== `https://${SUPPORTED_GITHUB_HOST}/${repository}/pull/${String(row.number)}`
     ) {
       return null;

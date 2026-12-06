@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import { access } from 'node:fs/promises';
 import path from 'node:path';
-import { isRecord } from '@ai-usage/report-core/datasets';
+import { decodeOwned } from '@ai-usage/report-core/schema-boundary';
 import type { SessionDetailAnchorResult } from '@ai-usage/report-core/session-detail';
 import type { SessionQueryServerResult } from '@ai-usage/report-core/session-query';
 import {
@@ -13,6 +13,8 @@ import {
   type SessionVcsResolveRequest,
   type SessionVcsResolveResponse,
 } from '@ai-usage/report-core/session-vcs';
+import * as Result from 'effect/Result';
+import * as Schema from 'effect/Schema';
 import {
   BoundedStdoutProcessError,
   type BoundedStdoutProcessOptions,
@@ -75,14 +77,36 @@ const defaultGhDependencies: GhResolverDependencies = {
 const unavailable = (reason: Extract<SessionVcsResolveResponse, { status: 'unavailable' }>['reason']) =>
   ({ reason, status: 'unavailable' }) as const;
 
-const providerPullRequests = (stdout: string, repository: SessionVcsRepository): SessionVcsPullRequest[] | null => {
-  let parsed: unknown;
+/**
+ * `gh pr list --json number,url`: at most the requested pull requests, bounded before any entry is
+ * read, as the hand parser did; then each entry has exactly the two requested fields.
+ */
+const decodeProviderPullRequestList = decodeOwned(
+  Schema.Array(Schema.Unknown).check(Schema.isMaxLength(MAX_SESSION_VCS_PULL_REQUESTS)),
+);
+// `gh` owns this format, but the strict decoder applies: the resolver asks for exactly these two
+// fields, so another key means the tool changed, and the hand parser refused it too.
+const decodeProviderPullRequests = decodeOwned(
+  Schema.Array(
+    Schema.Struct({ number: Schema.Number.check(Schema.isInt(), Schema.isGreaterThan(0)), url: Schema.String }),
+  ),
+);
+
+const parseJson = (text: string): unknown => {
   try {
-    parsed = JSON.parse(stdout);
+    return JSON.parse(text);
   } catch {
+    return undefined;
+  }
+};
+
+const providerPullRequests = (stdout: string, repository: SessionVcsRepository): SessionVcsPullRequest[] | null => {
+  const list = decodeProviderPullRequestList(parseJson(stdout));
+  if (Result.isFailure(list)) {
     return null;
   }
-  if (!Array.isArray(parsed) || parsed.length > MAX_SESSION_VCS_PULL_REQUESTS) {
+  const decoded = decodeProviderPullRequests(list.success);
+  if (Result.isFailure(decoded)) {
     return null;
   }
   const repositoryPath = repository.webUrl ? new URL(repository.webUrl).pathname.replace(TRAILING_SLASH, '') : null;
@@ -90,18 +114,7 @@ const providerPullRequests = (stdout: string, repository: SessionVcsRepository):
     return null;
   }
   const pullRequests: SessionVcsPullRequest[] = [];
-  for (const item of parsed) {
-    if (!isRecord(item)) {
-      return null;
-    }
-    if (
-      Object.keys(item).some((key) => key !== 'number' && key !== 'url') ||
-      !Number.isSafeInteger(item.number) ||
-      Number(item.number) <= 0 ||
-      typeof item.url !== 'string'
-    ) {
-      return null;
-    }
+  for (const item of decoded.success) {
     let url: URL;
     try {
       url = new URL(item.url);

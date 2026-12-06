@@ -232,6 +232,22 @@
     },
     {
       "includes": [
+        "packages/local-collectors/src/github-pull-request-discovery.ts",
+        "packages/local-collectors/src/github-pull-requests.ts",
+        "packages/local-collectors/src/jira-issue-discovery.ts",
+        "packages/local-collectors/src/jira-issues.ts",
+        "apps/web/src/server/session-vcs.server.ts"
+      ],
+      "linter": {
+        "rules": {
+          "performance": {
+            "noNamespaceImport": "off"
+          }
+        }
+      }
+    },
+    {
+      "includes": [
         "apps/web/src/lib/features/report/overview/overview-page.svelte",
         "apps/web/src/lib/features/report/overview/executive-overview.svelte"
       ],
