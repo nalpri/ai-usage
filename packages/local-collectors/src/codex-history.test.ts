@@ -1,6 +1,17 @@
 import { Database } from 'bun:sqlite';
 import { describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { readCodexSessionAnalysis } from '@ai-usage/local-machine/codex-session-analysis';
@@ -112,6 +123,37 @@ const jsonl = (...events: unknown[]) => `${events.map((event) => JSON.stringify(
 // a synchronous test with an AsyncFiberException.
 const runWithStorage = <A, E>(effect: Effect.Effect<A, E, LocalHistoryStorage>, storage: TestMemoryStorage) =>
   Effect.runPromise(effect.pipe(Effect.provideService(LocalHistoryStorage, storage)));
+/** One Codex session with one turn and its token count, enough for one collected row. */
+const writeMinimalCodexSession = (home: string): void => {
+  const sessionPath = path.join(home, '.codex', 'sessions', '2026', 'minimal.jsonl');
+  mkdirSync(path.dirname(sessionPath), { recursive: true });
+  writeFileSync(
+    sessionPath,
+    jsonl(
+      {
+        timestamp: '2026-01-01T00:00:00.000Z',
+        type: 'session_meta',
+        payload: { id: 'minimal-thread', cwd: '/work/minimal-project' },
+      },
+      {
+        timestamp: '2026-01-01T00:01:00.000Z',
+        type: 'turn_context',
+        payload: { model: 'gpt-5.6-sol', turn_id: 'minimal-turn' },
+      },
+      {
+        timestamp: '2026-01-01T00:02:00.000Z',
+        type: 'event_msg',
+        payload: {
+          type: 'token_count',
+          info: {
+            total_token_usage: { total_tokens: 42, input_tokens: 30, cached_input_tokens: 10, output_tokens: 12 },
+          },
+        },
+      },
+    ),
+  );
+};
+
 const runWithRealStorage = <A, E>(effect: Effect.Effect<A, E, LocalHistoryStorage>, home: string) =>
   Effect.runPromise(effect.pipe(Effect.provideService(LocalHistoryStorage, createLocalHistoryStorage(home))));
 
@@ -2589,6 +2631,47 @@ Preserve the existing aggregation semantics.`,
     expect(detail?.phases[0]?.tokens.total).toBe(38);
     expect(detail?.turns[0]?.tokens.total).toBe(38);
     expect(result.warnings[0]?.message).toBe('Rejected 1 malformed codex metric record(s).');
+  });
+
+  test('creates the Codex session cache owner-only and repairs a wider existing cache', async () => {
+    const home = mkdtempSync(path.join(tmpdir(), 'ai-usage-codex-cache-mode-'));
+    try {
+      writeMinimalCodexSession(home);
+      const cachePath = path.join(home, '.config', 'ai-usage', 'codex-session-cache.sqlite');
+
+      const first = await runWithRealStorage(collectCodexResult, home);
+      expect(first.rows).toHaveLength(1);
+      expect(lstatSync(cachePath).mode % 0o1000).toBe(0o600);
+      expect(lstatSync(path.dirname(cachePath)).mode % 0o1000).toBe(0o700);
+
+      chmodSync(cachePath, 0o644);
+      const second = await runWithRealStorage(collectCodexResult, home);
+      expect(second.rows).toEqual(first.rows);
+      expect(lstatSync(cachePath).mode % 0o1000).toBe(0o600);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test('collects without the cache when a symlink sits at the cache path, never writing its target', async () => {
+    const home = mkdtempSync(path.join(tmpdir(), 'ai-usage-codex-cache-symlink-'));
+    try {
+      writeMinimalCodexSession(home);
+      const cachePath = path.join(home, '.config', 'ai-usage', 'codex-session-cache.sqlite');
+      const target = path.join(home, 'elsewhere.sqlite');
+      writeFileSync(target, '');
+      mkdirSync(path.dirname(cachePath), { recursive: true });
+      symlinkSync(target, cachePath);
+
+      const result = await runWithRealStorage(collectCodexResult, home);
+
+      expect(result.rows).toHaveLength(1);
+      expect(result.rows[0]?.tokOut).toBe(12);
+      expect(readFileSync(target).byteLength).toBe(0);
+      expect(lstatSync(cachePath).isSymbolicLink()).toBe(true);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 
   test('caches parsed Codex session files by mtime and size', async () => {

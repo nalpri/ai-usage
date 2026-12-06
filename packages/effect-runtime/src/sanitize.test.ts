@@ -5,6 +5,7 @@ import {
   MAX_ANNOTATION_LEVELS,
   MAX_COMPLETED_HOPS,
   MAX_SERIALIZED_EVENT_BYTES,
+  MAX_STRING_BYTES,
   type WideEventSnapshot,
 } from './model';
 import { sanitizeWideEventResource, sanitizeWideEventSnapshot, serializeWideEventSnapshot } from './sanitize';
@@ -65,6 +66,26 @@ describe('wide-event sanitizer', () => {
       count: 1,
     });
     expect(result.value.annotations.redacted).toBe('[REDACTED]');
+  });
+
+  test('scrubs credential-shaped annotation strings under any key and still bounds them', () => {
+    const result = sanitizeWideEventSnapshot(
+      baseEvent({
+        annotations: {
+          header: 'Bearer abc123',
+          plain: 'GET /x?page=2',
+          request: 'GET /x?token=abc',
+          long: 'x'.repeat(MAX_STRING_BYTES + 100),
+          nested: { url: 'https://example.test/cb?access_token=abc&next=1' },
+        },
+      }),
+    );
+    expect(result.value.annotations.request).toBe('GET /x?token=[REDACTED]');
+    expect(result.value.annotations.header).toBe('Bearer [REDACTED]');
+    expect(result.value.annotations.plain).toBe('GET /x?page=2');
+    expect(result.value.annotations.nested).toEqual({ url: 'https://example.test/cb?access_token=[REDACTED]&next=1' });
+    expect(String(result.value.annotations.long).length).toBe(MAX_STRING_BYTES);
+    expect(result.truncated).toBe(true);
   });
 
   test('handles cycles and bigint without invoking accessors', () => {
