@@ -131,6 +131,8 @@ Browser cost, measured with gzip level 9 on production builds of `fe3dfec1`
 | Measure | Before | After | Delta |
 | --- | ---: | ---: | ---: |
 | Report route initial closure (N0 → N1, `apps/web/bundle/client-bundle.test.ts` method) | 312,012 B | 312,012 B | 0 |
+| Report route initial closure, after the merge preview conversion | 312,012 B | 312,011 B | −1 B |
+| Report page node alone (the chunk that contains `project-group-control`), after the merge preview conversion | 52,849 B | 52,848 B | −1 B |
 | `/work/sessions` page closure beyond the initial closure | 101,365 B | 126,867 B | +25,502 B |
 | `/delegation` page closure beyond the initial closure | 50,958 B | 76,459 B | +25,501 B |
 | Sync page node alone (the chunk that contains `manual-transfer-client`), after the merge preview conversion | 11,716 B | 11,716 B | 0 |
@@ -139,8 +141,11 @@ Browser cost, measured with gzip level 9 on production builds of `fe3dfec1`
 | That control parser chunk alone | 2,419 B | 2,492 B | +73 B |
 
 `project-group-control` itself sits in the report page node, inside the
-initial closure (N1 equals N0); its save path loads the control parser chunk
-lazily, so that chunk is what measures it.
+initial closure; its save path loads the control parser chunk lazily. After
+the merge preview conversion the report page node and the initial closure each
+shrink by one byte (the node names the renamed lazy chunk); on that path Effect
+reaches only the lazily loaded control parser chunk. The "after" columns of the merge preview rows come
+from the spike commit `95ba0bf5`.
 
 - The report route's first load does not reach the work-routing family:
   N1 equals N0. Each other page that adopts Effect Schema pays about 25 KB gzip
