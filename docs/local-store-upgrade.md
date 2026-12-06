@@ -549,7 +549,10 @@ retired; on 2026-12-05 the one such transcript had no stored row, and on
 
 Skill observations are not rewritten: a declared observation already stored
 for a replayed `Skill` call under the fork's session id stays stored (ADR 0099,
-residuals). On 2026-12-06 the operator's store held none.
+residuals). On 2026-12-06 the operator's store held none under the fork's
+session id; that count did not cover a replayed `Skill` call whose `tool_use`
+block has no id: the origin's observation is shared by a kept-origin copy only
+when the block carries an id.
 
 **Launch mode** (plan 153,
 [ADR 0110](adr/0110-launch-mode-is-each-harness-declaration.md)). A root

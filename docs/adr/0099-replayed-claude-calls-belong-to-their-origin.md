@@ -106,14 +106,17 @@ parent link is derived from them here; fork lineage is separate work (plans
     bundle from this code.
   - **Skill observations stored before the upgrade.** The skill extraction
     stamps a call with its record's `sessionId`. A kept-origin copy carries the
-    origin's id and the same `tool_use` id, so it always shared the origin's
-    observation. A `forkedFrom` copy carries the fork's id, so a cache 26 pass
+    origin's id and the same `tool_use` id, so it shared the origin's
+    observation when the `tool_use` block carries an id; without one, the
+    observation key falls back to the record and block index, which this
+    decision does not cover. A `forkedFrom` copy carries the fork's id, so a cache 26 pass
     stored a replayed `Skill` call as a declared observation of the fork. The
     upgraded extraction no longer emits it, but the skill store only upserts
     declared observations and never deletes them, so such a row would survive
     and count that invocation twice. On 2026-12-06 no replayed `Skill` call
     carried the fork's id (2 carried the origin's) and the store held 0 such
-    rows. Removing stale observations would be a store change, outside this
+    rows; that count covered the observations stored under the fork's session
+    id only. Removing stale observations would be a store change, outside this
     decision; the count is repeated after the first start.
   - **Format drift.** A third replay encoding would count twice again. A future
     top-level record carrying a foreign `sessionId` without being a replay
