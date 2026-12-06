@@ -789,16 +789,59 @@ delegation.start: arguments contain more than the maximum of 64 elements`.
     `{ type: 'object', properties: { kind }, required: ['kind'], allOf: [{ type: 'object', additionalProperties: {} }] }`,
     with no `additionalProperties: false` on it, so it stays open;
   - no `execution` field.
-- **Q3.** Only `~standard.validate`. After the SDK's shallow protocol-level
-  parse of the request, which only checks that `arguments` is a record
-  (`CallToolRequestParamsSchema`, `src-DdvbAHrR.mjs:1216-1219`), the order is:
-  the element count
-  (`McpServer.validateToolInput`, `mcp-oHn3ureC.mjs:1638-1644`), then
-  `validateStandardSchema` (`src-DdvbAHrR.mjs:5439-5449`), which calls
-  `schema['~standard'].validate(data)` and formats each issue as
-  `path: message`. No SDK JSON Schema validator runs on tool arguments:
-  `_jsonSchemaValidator` is used for elicitation only
-  (`mcp-oHn3ureC.mjs:1356`). Not a STOP.
+- **Q3.** Only `~standard.validate` validates the tool's input. A `tools/call`
+  request goes through these steps, in order:
+  1. The transport decodes the JSON and parses the JSON-RPC envelope. Its
+     `params` is a loose object (core `schemas-DscsoNZN.mjs:140-150, 176-180`)
+     that passes `arguments` through unchanged: a loose object's undeclared
+     keys go through `z.unknown()` (zod `v4/core/schemas.js:951-981`).
+  2. The request-params parse, run twice. `Server` parses the request first
+     and discards the parsed copy (`mcp-oHn3ureC.mjs:987-990`). The generic
+     request-handler wrapper then parses it again and hands its parsed copy
+     to the tool handler (`src-DdvbAHrR.mjs:6861-6869`). Both parses use the
+     era's `tools/call` schema, whose `arguments` is
+     `z.record(z.string(), z.unknown()).optional()`: the 2025 era at
+     `src-DdvbAHrR.mjs:1216-1219` (selected at `:2262`), the 2026-07-28 era at
+     `:3127-3131`. Zod's record parser (zod 4.6.7,
+     `v4/core/schemas.js:1719-1885`) refuses a value that is not a plain
+     object (`:1725-1732`). Otherwise it enumerates the top-level own
+     enumerable keys (`Reflect.ownKeys`, `:1811-1816`), checks each key
+     against `z.string()`, and copies each value into a new object
+     (`:1857-1870`). The value schema is `z.unknown()`, whose parse returns
+     its input unchanged (`:764-767`), so nested values are not walked. This
+     parse is one level deep. A refusal here is the JSON-RPC error of Q5.
+  3. The element count (`McpServer.validateToolInput`,
+     `mcp-oHn3ureC.mjs:1638-1639`), on the copy from step 2.
+  4. `validateStandardSchema` (`src-DdvbAHrR.mjs:5439-5449`), which calls
+     `schema['~standard'].validate(data)` and formats each issue as
+     `path: message`.
+
+  No SDK JSON Schema validator runs on tool arguments: `_jsonSchemaValidator`
+  is used for elicitation only (`mcp-oHn3ureC.mjs:1356`).
+
+  v1 runs the same steps in the same order. In the repository's SDK 1.32.1
+  (`node_modules/@modelcontextprotocol/sdk/dist/esm/`):
+  - the envelope's `params` is the same loose object (`types.js:58-63, 85-88, 114-120`);
+  - `CallToolRequestParamsSchema` declares the same
+    `arguments: z.record(z.string(), z.unknown()).optional()`
+    (`types.js:1328-1337`, built with `zod/v4`, `types.js:1`);
+  - `Server.setRequestHandler` parses it for `tools/call`
+    (`server/index.js:106-112`);
+  - the generic wrapper parses it again and passes the copy on
+    (`shared/protocol.js:914-920`);
+  - the tool handler then counts elements (`server/mcp.js:165, 206-209`)
+    before it runs the tool schema (`:218`).
+
+  Both SDKs resolve zod 4.6.7, and its `v4/core/schemas.js` is byte-identical
+  in the two installs. The migration therefore changes nothing about what
+  runs before the bound.
+
+  Orchestrator's reading of the STOP condition (Outcome paragraph of step 0
+  and the STOP conditions): the condition is about the SDK validating the
+  tool's input before the bound, meaning a deep walk driven by a schema. A
+  one-level parse of the request envelope that v1 already performs is not
+  that case, so step 0 continues. This fact is reported to the operator with
+  the step 0 result.
 - **Q4: yes.** `McpServerOptions = ServerOptions & { maxToolInputElements?: number }`
   (`mcp-BCJHyo7l.d.mts:3226-3232`), resolved at
   `mcp-oHn3ureC.mjs:1469-1473, 1522`, and checked before the schema
@@ -876,7 +919,10 @@ delegation.start: arguments contain more than the maximum of 64 elements`.
 
 **0d. Diff of the spike's `tools/list` against the v1 golden** (matching parts
 of `delegation.start`, `delegation.list`, `work.context`, `delegation.status`).
-Expected differences, all observed:
+The diff covers only the constructs the spike declares. The spike's two tools
+are a reduced fixture, not copies of the real tools; the list at the end of 0d
+gives what the fixture leaves out. Expected differences, all observed on the
+declared constructs:
 
 - `$schema` draft-07 is gone (the SDK requests draft-2020-12);
 - `execution` is gone;
@@ -898,6 +944,45 @@ neither loses a bound:
 
 All three real clients (0e) accepted these exact schemas. Neither difference is
 a STOP.
+
+What the spike fixture leaves out or simplifies compared with the v1 golden.
+These gaps come from the fixture, not from the SDK or Effect, and none of
+these parts was compared:
+
+- Layout: `spike.request` puts the request fields at its root, while
+  `delegation.qualify` and `delegation.start` nest them under a required
+  `request` object (next to `idempotencyKey` and `selection` at the root of
+  `delegation.start`). The spike's root also mixes in fields from elsewhere:
+  `idempotencyKey` (root of `delegation.start`), `confidence` (inside the
+  `choice` member of `selection`), and `checkoutPaths` and `sinceDays`
+  (`work.context`).
+- `action` declares two of the four values (`read-only-review`,
+  `code-change`); `commit` and `publish` are left out.
+- `client` declares only `name`; `correlationId` (1–128) and `sessionRef`
+  (1–256) are left out.
+- The request's `objective` (1–2000), `constraints` (at most 12 strings of
+  1–500) and `taskCategory` (an enum of six values) are left out.
+- `selection` is not declared. That covers the `choice`/`abstain` union and
+  its fields: `qualificationId`, `routeId`, `selectorVersion`, `rationale`
+  (at most 4 strings of 1–300), `note` and the four-value `reason` enum.
+- `work.context` contributes only `checkoutPaths` and `sinceDays`.
+  `checkoutPath`, `projectLabel` and its all-optional root (no `required`)
+  are left out.
+- `delegation.status` and `delegation.cancel` appear only as the UUID pattern
+  construct (on `retryOf`). `delegation.evaluate` is not represented: its
+  `evaluation` object holds `checks`, a `kind` constant, a `note` with
+  `maxLength` and no `minLength`, and a four-value `verdict` enum.
+- `spike.list` matches `delegation.list` field for field (`limit`, `liveOnly`
+  and their defaults).
+- Tool titles, descriptions and annotations are the spike's own and were not
+  compared.
+
+Comparing the real tools against the golden is left to Step 4's
+advertised-schema assertions. As written, those assertions name parts of
+`delegation.start`, `work.context` and `delegation.list` only. The
+`action`, `taskCategory` and `reason` enums, the `client` fields and
+`delegation.evaluate` are not named there, so Step 4 should add them if a
+complete comparison is wanted.
 
 **0e. Real clients** (spike server over stdio; the v1 fallback was never
 needed):
