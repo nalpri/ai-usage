@@ -11,10 +11,9 @@ import {
   focusedRevisionFingerprint,
 } from '@ai-usage/report-core/focused-report-query';
 import { type SessionQueryProtocolErrorTag, sessionQueryFingerprint } from '@ai-usage/report-core/session-query';
-import type { ReportRevisionBootstrapResult } from '@ai-usage/web-contract/report';
-import type { ReportQueryClient } from '../../../query/options/report';
+import type { AvailableReportBootstrap, ReportQueryClient } from '../../../query/options/report';
 import type { SessionQueryScope } from '../../../query/options/session-window';
-import { ReportBootstrapUnavailableError, ReportReadUnavailableError } from '../core/report-errors';
+import { ReportReadUnavailableError } from '../core/report-errors';
 
 export type FocusedQuerySnapshot = Omit<FocusedReportQueryScope, 'revision'>;
 
@@ -38,7 +37,7 @@ export type FocusedReportDestination =
     };
 
 export interface FocusedReportDescriptor {
-  readonly bootstrap: Extract<ReportRevisionBootstrapResult, { readonly ok: true }>['bootstrap'];
+  readonly bootstrap: AvailableReportBootstrap['bootstrap'];
   readonly captureFingerprint: string;
   readonly revision: string;
 }
@@ -57,10 +56,7 @@ export class FocusedReportRevisionExpiredError extends Error {
   }
 }
 
-const descriptorFromBootstrap = (result: ReportRevisionBootstrapResult): FocusedReportDescriptor => {
-  if (!result.ok) {
-    throw new ReportBootstrapUnavailableError();
-  }
+const descriptorFromBootstrap = (result: AvailableReportBootstrap): FocusedReportDescriptor => {
   const { bootstrap, manifest } = result;
   const expectedSupportFingerprint = focusedRevisionFingerprint('support', { revision: manifest.revision });
   if (
@@ -77,7 +73,7 @@ const descriptorFromBootstrap = (result: ReportRevisionBootstrapResult): Focused
   };
 };
 
-export const initialFocusedReportDescriptor = (result: ReportRevisionBootstrapResult): FocusedReportDescriptor =>
+export const initialFocusedReportDescriptor = (result: AvailableReportBootstrap): FocusedReportDescriptor =>
   descriptorFromBootstrap(result);
 
 const queryForRevision = (query: FocusedQuerySnapshot, revision: string): FocusedReportQueryScope => ({

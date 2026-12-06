@@ -13,7 +13,6 @@ import { sessionLookupQueryOptions } from '../../query/options/session';
 import { initialSessionWindowIntent } from '../../query/options/session-window';
 import { createReportClient } from '../../rpc/report-client';
 import { createSessionClientAdapter } from '../../rpc/session-client';
-import { requireAvailableReportBootstrap } from '../report/core/report-bootstrap';
 import { dashboardSearchCodec } from '../shell/navigation';
 import { reportUnexpectedPrefetchFailure } from '../shell/prefetch-errors';
 import { createAwaitedRouteQueryState, type RouteQueryLoadOptions } from '../shell/query-load';
@@ -47,10 +46,8 @@ export const prefetchCampaignsRoute = async (runtime: WebQueryRuntime, url: URL,
     mode === 'live' ? createSessionClientAdapter(runtime.rpc.session) : createSyntheticCampaignClient();
   const bootstrap =
     mode === 'live'
-      ? requireAvailableReportBootstrap(
-          await runtime.queryClient.query(
-            reportBootstrapQueryOptions(createReportClient(runtime.rpc), { browser: false }),
-          ),
+      ? await runtime.queryClient.query(
+          reportBootstrapQueryOptions(createReportClient(runtime.rpc), { browser: false }),
         )
       : null;
   const revision = bootstrap?.manifest.revision ?? 'synthetic-campaign-map-v1';

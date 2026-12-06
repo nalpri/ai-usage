@@ -1,6 +1,11 @@
 import { parseWebUsageEngineCommand, type WebUsageEngineCommand } from '@ai-usage/usage-engine-control';
 import type { UsageEngineControlClient } from '@ai-usage/usage-engine-control/client';
-import type { ServedReportRevisionManifest } from '@ai-usage/usage-store/reader';
+import {
+  type ServedReportRevisionManifest,
+  type UsageStoreErrorReason,
+  usageStoreErrorReasonFrom,
+} from '@ai-usage/usage-store/reader';
+import type { ReportUnavailableReason } from '@ai-usage/web-contract/report';
 import {
   parseReportRevision,
   reportManifestRequestFingerprint,
@@ -32,8 +37,26 @@ const toWebManifest = (manifest: ServedReportRevisionManifest): WebReportRevisio
   supportBytes: manifest.supportBytes,
 });
 
-const revisionUnavailable = (): Extract<WebReportRevisionManifestResult, { readonly ok: false }> => ({
-  error: { message: UNAVAILABLE_MESSAGE, tag: 'RevisionUnavailable' },
+const usageStoreReportReasons: Partial<Record<UsageStoreErrorReason, ReportUnavailableReason>> = {
+  busy: 'store-busy',
+  corrupt: 'store-corrupt',
+  'revision-unavailable': 'no-publication',
+  'schema-too-new': 'store-newer',
+  'schema-too-old': 'store-older',
+  'store-missing': 'no-store',
+};
+
+/**
+ * Maps a report read failure to the closed reason the browser presents. Only the token crosses the
+ * boundary: the store error message names the database path and never leaves the server.
+ */
+export const reportUnavailableReasonFor = (cause: unknown): ReportUnavailableReason => {
+  const storeReason = usageStoreErrorReasonFrom(cause);
+  return (storeReason === undefined ? undefined : usageStoreReportReasons[storeReason]) ?? 'read-failed';
+};
+
+const revisionUnavailable = (cause: unknown): Extract<WebReportRevisionManifestResult, { readonly ok: false }> => ({
+  error: { message: UNAVAILABLE_MESSAGE, reason: reportUnavailableReasonFor(cause), tag: 'RevisionUnavailable' },
   ok: false,
   requestFingerprint: reportManifestRequestFingerprint,
 });
@@ -53,9 +76,9 @@ export const getReportRevisionManifestForServer = async (
       ok: true,
       requestFingerprint: reportManifestRequestFingerprint,
     };
-  } catch {
+  } catch (cause) {
     options.signal?.throwIfAborted();
-    return revisionUnavailable();
+    return revisionUnavailable(cause);
   }
 };
 
@@ -75,9 +98,9 @@ export const getReportRevisionBootstrapForServer = async (
       ok: true,
       requestFingerprint: reportManifestRequestFingerprint,
     };
-  } catch {
+  } catch (cause) {
     options.signal?.throwIfAborted();
-    return revisionUnavailable();
+    return revisionUnavailable(cause);
   }
 };
 

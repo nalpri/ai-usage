@@ -16,7 +16,7 @@ import type {
   ReportRevisionManifestResult,
 } from '@ai-usage/web-contract/report';
 import { isCancelledError, MutationObserver, QueryObserver } from '@tanstack/svelte-query';
-import { ReportReadUnavailableError } from '../../features/report/core/report-errors';
+import { ReportBootstrapUnavailableError, ReportReadUnavailableError } from '../../features/report/core/report-errors';
 import { demoReportPayload } from '../../foundation/report-data';
 import { createHydratedWebQueryClient, createWebQueryClient, dehydrateWebQueryClient } from '../client';
 import { controlPlaneKey, finiteSwrKey } from '../keys';
@@ -42,12 +42,11 @@ import {
 } from './report';
 
 const revision = 'revision-1';
-const manifestUnavailable: ReportRevisionManifestResult = {
-  error: { message: 'No publication.', tag: 'RevisionUnavailable' },
+const storeBusy: ReportRevisionBootstrapResult = {
+  error: { message: 'Report data is unavailable.', reason: 'store-busy', tag: 'RevisionUnavailable' },
   ok: false,
   requestFingerprint: 'report-manifest:v1:{}',
 };
-const bootstrapUnavailable: ReportRevisionBootstrapResult = manifestUnavailable;
 const supportUnavailable: FocusedReportServerResult<FocusedSupportResult> = {
   error: { message: 'Expired.', revision, tag: 'RevisionExpired' },
   ok: false,
@@ -240,7 +239,7 @@ describe('Report Query options', () => {
       createReportClientStub({
         getReportRevisionBootstrap: (_options) => {
           serverCalls += 1;
-          return Promise.resolve(bootstrapUnavailable);
+          return Promise.resolve(bootstrapAvailable);
         },
       }),
       { browser: false },
@@ -249,7 +248,7 @@ describe('Report Query options', () => {
     expect(serverOptions.enabled).toBe(false);
     expect(serverOptions.staleTime).toBe(FINITE_SWR_STALE_TIME_MS);
     expect(serverOptions.gcTime).toBe(DEFAULT_BOUNDED_GC_TIME_MS);
-    expect(await serverClient.fetchQuery(serverOptions)).toEqual(bootstrapUnavailable);
+    expect(await serverClient.fetchQuery(serverOptions)).toEqual(bootstrapAvailable);
 
     const browserClient = createHydratedWebQueryClient(dehydrateWebQueryClient(serverClient));
     let browserCalls = 0;
@@ -259,7 +258,7 @@ describe('Report Query options', () => {
         createReportClientStub({
           getReportRevisionBootstrap: () => {
             browserCalls += 1;
-            return Promise.resolve(bootstrapUnavailable);
+            return Promise.resolve(bootstrapAvailable);
           },
         }),
         { browser: true },
@@ -270,7 +269,7 @@ describe('Report Query options', () => {
 
     expect(serverCalls).toBe(1);
     expect(browserCalls).toBe(0);
-    expect(observer.getCurrentResult().data).toEqual(bootstrapUnavailable);
+    expect(observer.getCurrentResult().data).toEqual(bootstrapAvailable);
 
     unsubscribe();
     serverClient.clear();
@@ -466,6 +465,56 @@ describe('Report Query options', () => {
     try {
       await expect(queryClient.query(options)).rejects.toThrow('does not match its exact request');
       expect(queryClient.getQueryData(options.queryKey)).toBeUndefined();
+    } finally {
+      queryClient.clear();
+    }
+  });
+
+  test('K30: a failed bootstrap refresh keeps the last good report and exposes the closed reason as the error', async () => {
+    const answers: ReportRevisionBootstrapResult[] = [bootstrapAvailable, storeBusy];
+    let calls = 0;
+    const queryClient = createWebQueryClient();
+    const observer = new QueryObserver(
+      queryClient,
+      reportBootstrapQueryOptions(
+        createReportClientStub({
+          getReportRevisionBootstrap: () => {
+            const answer = answers[Math.min(calls, answers.length - 1)];
+            calls += 1;
+            return answer ? Promise.resolve(answer) : Promise.reject(new Error('No answer'));
+          },
+        }),
+        { browser: true },
+      ),
+    );
+    const unsubscribe = observer.subscribe(() => undefined);
+    try {
+      await observer.refetch();
+      expect(queryClient.getQueryData(reportBootstrapKey())).toEqual(bootstrapAvailable);
+      const refreshed = await observer.refetch();
+      expect(calls).toBe(2);
+      expect(queryClient.getQueryData(reportBootstrapKey())).toEqual(bootstrapAvailable);
+      expect(refreshed.data).toEqual(bootstrapAvailable);
+      expect(refreshed.error).toBeInstanceOf(ReportBootstrapUnavailableError);
+      expect((refreshed.error as ReportBootstrapUnavailableError).reason).toBe('store-busy');
+      expect(refreshed.error?.message).toBe('The usage store is busy. Retry in a moment.');
+    } finally {
+      unsubscribe();
+      queryClient.clear();
+    }
+  });
+
+  test('an unavailable manifest rejects with the same typed reason and is never cached as data', async () => {
+    const queryClient = createWebQueryClient();
+    const options = reportManifestQueryOptions(
+      createReportClientStub({ getReportRevisionManifest: () => Promise.resolve(storeBusy) }),
+      { browser: true },
+    );
+    try {
+      const failure = await queryClient.query(options).catch((cause: unknown) => cause);
+      expect(failure).toBeInstanceOf(ReportBootstrapUnavailableError);
+      expect(failure).toMatchObject({ reason: 'store-busy' });
+      expect(queryClient.getQueryData(reportManifestKey())).toBeUndefined();
     } finally {
       queryClient.clear();
     }

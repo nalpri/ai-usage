@@ -45,8 +45,17 @@
       hasReportData={model.hasReportData}
       heading={reportDestinationHeading(activeReportTab(pageUrl))}
       isDemo={model.isDemo}
-      showFreshness={data.mode !== 'live' || !liveResult?.ok}
+      showFreshness={data.mode !== 'live' || liveResult === undefined}
     />
-    <ReportDestinationOwner {liveResult} mode={data.mode} {model} />
+    <ReportDestinationOwner
+      liveError={liveQuery.error}
+      {liveResult}
+      mode={data.mode}
+      {model}
+      onRetryBootstrap={async () => {
+        // The failure stays visible through the query error; Retry only asks the server again.
+        await liveQuery.refetch();
+      }}
+    />
   </div>
 </main>

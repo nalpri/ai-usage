@@ -125,10 +125,37 @@ export interface ReportRevisionManifest {
   readonly supportBytes: number;
 }
 
+/**
+ * Why no report can be served, as a closed vocabulary. The browser chooses its sentence from this
+ * token alone: the error message never carries store or engine detail (paths stay on the server).
+ */
+export const reportUnavailableReasons = [
+  'no-store',
+  'no-publication',
+  'store-newer',
+  'store-older',
+  'store-corrupt',
+  'store-busy',
+  'read-failed',
+] as const;
+
+export type ReportUnavailableReason = (typeof reportUnavailableReasons)[number];
+
+const reportUnavailableReasonSet = new Set<string>(reportUnavailableReasons);
+
+export const isReportUnavailableReason = (value: unknown): value is ReportUnavailableReason =>
+  typeof value === 'string' && reportUnavailableReasonSet.has(value);
+
+export interface RevisionUnavailableError {
+  readonly message: string;
+  readonly reason: ReportUnavailableReason;
+  readonly tag: 'RevisionUnavailable';
+}
+
 export type ReportRevisionManifestResult =
   | { readonly manifest: ReportRevisionManifest; readonly ok: true; readonly requestFingerprint: string }
   | {
-      readonly error: { readonly message: string; readonly tag: 'RevisionUnavailable' };
+      readonly error: RevisionUnavailableError;
       readonly ok: false;
       readonly requestFingerprint: string;
     };
@@ -168,18 +195,20 @@ const parseManifest = (value: unknown): ReportRevisionManifest => {
   };
 };
 
-const parseRevisionUnavailable = (
-  value: unknown,
-): { readonly message: string; readonly tag: 'RevisionUnavailable' } => {
+const parseRevisionUnavailable = (value: unknown): RevisionUnavailableError => {
   if (!isRecord(value)) {
     throw new Error('Invalid revision unavailable error.');
   }
-  assertExactKeys(value, ['message', 'tag'], 'revision unavailable error');
+  assertExactKeys(value, ['message', 'reason', 'tag'], 'revision unavailable error');
   if (value.tag !== 'RevisionUnavailable') {
     throw new Error('Invalid revision unavailable tag.');
   }
+  if (!isReportUnavailableReason(value.reason)) {
+    throw new Error('Invalid revision unavailable reason.');
+  }
   return {
     message: parseNonEmptyText(value.message, 'revision unavailable message', MAX_PUBLIC_ERROR_MESSAGE_CHARACTERS),
+    reason: value.reason,
     tag: value.tag,
   };
 };

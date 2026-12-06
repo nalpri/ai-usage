@@ -11,6 +11,9 @@ import type {
   FocusedBreakdownRequest,
   FocusedOverviewRequest,
   FocusedRevisionRequest,
+  ReportRevisionBootstrapResult,
+  ReportRevisionManifestResult,
+  RevisionUnavailableError,
   SaveProjectGroupsInput,
 } from '@ai-usage/web-contract/report';
 import { mutationOptions, type QueryClient, queryOptions } from '@tanstack/svelte-query';
@@ -19,6 +22,7 @@ import {
   requireFocusedOverview,
   requireFocusedSupport,
 } from '../../features/report/composition/report-destination';
+import { ReportBootstrapUnavailableError } from '../../features/report/core/report-errors';
 import type { ReportClient } from '../../rpc/report-client';
 import { finiteSwrKey, immutableRevisionKey } from '../keys';
 import { webQueryPolicies } from '../policies';
@@ -69,11 +73,27 @@ export const campaignLabelOverridesQueryOptions = (
     queryKey: campaignLabelOverridesKey(),
   });
 
+export type AvailableReportManifest = Extract<ReportRevisionManifestResult, { readonly ok: true }>;
+export type AvailableReportBootstrap = Extract<ReportRevisionBootstrapResult, { readonly ok: true }>;
+
+/**
+ * The current alias caches only an available answer. An unavailable one rejects with its closed
+ * reason, so Query keeps the last good report and exposes the failure as `error`.
+ */
+const unavailableReport = (result: { readonly error: RevisionUnavailableError }): ReportBootstrapUnavailableError =>
+  new ReportBootstrapUnavailableError(result.error.reason);
+
 export const reportManifestQueryOptions = (client: ReportQueryClient, execution: ReportQueryExecution) =>
   queryOptions({
     ...webQueryPolicies.currentAliasSwr,
     enabled: execution.browser,
-    queryFn: async ({ signal }) => await client.getReportRevisionManifest({ signal }),
+    queryFn: async ({ signal }): Promise<AvailableReportManifest> => {
+      const result = await client.getReportRevisionManifest({ signal });
+      if (!result.ok) {
+        throw unavailableReport(result);
+      }
+      return result;
+    },
     queryKey: reportManifestKey(),
   });
 
@@ -81,7 +101,13 @@ export const reportBootstrapQueryOptions = (client: ReportQueryClient, execution
   queryOptions({
     ...webQueryPolicies.currentAliasSwr,
     enabled: execution.browser,
-    queryFn: async ({ signal }) => await client.getReportRevisionBootstrap({ signal }),
+    queryFn: async ({ signal }): Promise<AvailableReportBootstrap> => {
+      const result = await client.getReportRevisionBootstrap({ signal });
+      if (!result.ok) {
+        throw unavailableReport(result);
+      }
+      return result;
+    },
     queryKey: reportBootstrapKey(),
   });
 

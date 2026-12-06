@@ -31,7 +31,7 @@
     ...reportBootstrapQueryOptions(client, { browser }),
     enabled: browser && data.mode === 'live',
   }));
-  const manifest = $derived(bootstrap.data?.ok ? bootstrap.data.manifest : null);
+  const manifest = $derived(bootstrap.data?.manifest ?? null);
   const revision = $derived(data.mode === 'live' ? manifest?.revision : observatoryFixtureRevision);
   const generatedAt = $derived(manifest?.generatedAt ?? observatoryFixtureDate);
   const request = $derived(observatoryRequest(new URL(page.url.href), revision ?? 'pending-observatory', generatedAt));
@@ -88,7 +88,7 @@
       {#if data.mode !== 'live'}
         <p class={muted}>Synthetic demonstration · no local history is read.</p>
       {/if}
-      {#if query.error || bootstrap.error || bootstrap.data?.ok === false}
+      {#if query.error || bootstrap.error}
         <p role="alert">{query.error?.message ?? bootstrap.error?.message ?? 'The report revision is unavailable.'}</p>
         <button
           class={ghostButton}
@@ -105,7 +105,7 @@
           Report captured {generatedAt}. The diagram uses all matching recorded sessions. Automated reviews follow the
           selected origin filters. Tokens do not measure cost or current activity.
         </p>
-        {#if bootstrap.data?.ok && bootstrap.data.bootstrap.support.omittedRows > 0}
+        {#if bootstrap.data && bootstrap.data.bootstrap.support.omittedRows > 0}
           <p class={muted} role="status">
             The report omitted {bootstrap.data.bootstrap.support.omittedRows} rows before filtering. Coverage is
             incomplete.

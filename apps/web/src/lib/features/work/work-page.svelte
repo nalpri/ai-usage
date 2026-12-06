@@ -196,7 +196,7 @@
   const bootstrapQuery = createQuery(() =>
     reportBootstrapQueryOptions(clients.report, { browser: browser && data.mode === 'live' }),
   );
-  const bootstrap = $derived(bootstrapQuery.data?.ok ? bootstrapQuery.data : null);
+  const bootstrap = $derived(bootstrapQuery.data ?? null);
   const revision = $derived(
     data.mode === 'live' ? (bootstrap?.manifest.revision ?? 'work-unavailable') : WORK_DEMO_REVISION,
   );
@@ -233,12 +233,7 @@
   const reviews = $derived(items.filter((item) => item.row.origin === 'classifier'));
   let reviewsOpen = $state(false);
   const sessionsUnavailable = $derived(
-    Boolean(
-      bootstrapQuery.error ||
-        (bootstrapQuery.data && !bootstrapQuery.data.ok) ||
-        sessions.error ||
-        (data.initialFailure && !sessions.data),
-    ),
+    Boolean(bootstrapQuery.error || sessions.error || (data.initialFailure && !sessions.data)),
   );
   const retryAll = (): void => {
     if (contextRead.ok) {

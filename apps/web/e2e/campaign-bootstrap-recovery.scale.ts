@@ -11,8 +11,10 @@ const BOOTSTRAP_PATH = '/rpc/report/revisionBootstrap';
 const BOOTSTRAP_GLOB = '**/rpc/report/revisionBootstrap**';
 const PAGE_PATH = '/rpc/session/page';
 const CHILDREN_PATH = '/rpc/session/campaignChildren';
-const INITIAL_FAILURE = 'The fixture report is temporarily unavailable.';
-const REPEATED_FAILURE = 'The fixture report is still unavailable after retry.';
+// The page shows the fixed sentence of the closed reason, never the transported message.
+const FIXTURE_MESSAGE = 'Report data is unavailable.';
+const INITIAL_FAILURE = 'The usage store is busy. Retry in a moment.';
+const REPEATED_FAILURE = 'The usage engine has not published a report yet.';
 
 const installBootstrapFailure = async (page: Page, failedAttempts = 1) => {
   const released = Promise.withResolvers<void>();
@@ -28,7 +30,8 @@ const installBootstrapFailure = async (page: Page, failedAttempts = 1) => {
       if (attempt <= failedAttempts) {
         const result: ReportRevisionBootstrapResult = {
           error: {
-            message: attempt === 1 ? INITIAL_FAILURE : REPEATED_FAILURE,
+            message: FIXTURE_MESSAGE,
+            reason: attempt === 1 ? 'store-busy' : 'no-publication',
             tag: 'RevisionUnavailable',
           },
           ok: false,

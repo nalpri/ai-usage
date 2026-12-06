@@ -1,5 +1,4 @@
 <script lang="ts">
-  import type { ReportRevisionBootstrapResult } from '@ai-usage/web-contract/report';
   import { useQueryClient } from '@tanstack/svelte-query';
   import { onDestroy, onMount, tick, untrack } from 'svelte';
   import { dev } from '$app/env';
@@ -14,6 +13,7 @@
   } from '../../../foundation/navigation/svelte/dashboard-url';
   import { createSvelteNavigationPort } from '../../../foundation/navigation/svelte/navigation';
   import type { RuntimeMode } from '../../../foundation/runtime-mode';
+  import type { AvailableReportBootstrap } from '../../../query/options/report';
   import { useOptionalWebQueryRpcContext } from '../../../query/rpc-context.svelte';
   import { createReportClient } from '../../../rpc/report-client';
   import { createSessionClientAdapter } from '../../../rpc/session-client';
@@ -30,6 +30,7 @@
   import { dashboardSearchCodec } from '../../shell/navigation';
   import { useShellNavigationOwner } from '../../shell/navigation-owner-context';
   import ReportBootstrapOverview from '../core/report-bootstrap-overview.svelte';
+  import ReportStatus from '../core/report-status.svelte';
   import type { ReportShellModel } from '../core/report-view-model';
   import ReportWarnings from '../core/report-warnings.svelte';
   import ReportWorkspace from '../core/report-workspace.svelte';
@@ -38,13 +39,18 @@
   import SyntheticReportDestination from './synthetic-report-destination.svelte';
 
   let {
+    liveError = null,
     liveResult,
     mode,
     model,
+    onRetryBootstrap = () => Promise.resolve(),
   }: {
-    liveResult: ReportRevisionBootstrapResult | undefined;
+    /** The last bootstrap refresh failure. A report already shown stays mounted beside it. */
+    liveError?: Error | null;
+    liveResult: AvailableReportBootstrap | undefined;
     mode: RuntimeMode;
     model: ReportShellModel;
+    onRetryBootstrap?: () => Promise<void>;
   } = $props();
 
   const queryClient = useQueryClient();
@@ -211,7 +217,10 @@
   <p aria-live="polite" role="status">{navigationFailure}</p>
 {/if}
 
-{#if mode === 'live' && liveResult?.ok && runtime}
+{#if mode === 'live' && liveResult && runtime}
+  {#if liveError}
+    <ReportStatus onRetry={onRetryBootstrap} pending={false} refreshError={liveError.message} />
+  {/if}
   <LiveReportDestination
     bootstrapResult={liveResult}
     {detailRoute}
@@ -246,7 +255,12 @@
   />
 {:else}
   <ReportWarnings omittedSupportItemCount={model.omittedSupportItemCount} warnings={model.warnings} />
-  <ReportWorkspace hasOutput={model.hasReportData} pending={mode === 'live' && liveResult === undefined}>
+  <ReportWorkspace
+    hasOutput={model.hasReportData}
+    onRetry={onRetryBootstrap}
+    pending={mode === 'live' && liveResult === undefined && liveError === null}
+    refreshError={liveError?.message ?? null}
+  >
     {#snippet children()}
       <ReportBootstrapOverview
         items={model.overviewItems}

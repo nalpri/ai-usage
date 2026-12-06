@@ -40,7 +40,7 @@ export const load: LayoutServerLoad = async ({ depends, isDataRequest, locals, r
     return { reportQueryState };
   } catch (cause) {
     if (cause instanceof ReportBootstrapUnavailableError) {
-      error(cause.status, cause.message);
+      error(cause.status, { message: cause.message, reason: cause.reason });
     }
     throw cause;
   }

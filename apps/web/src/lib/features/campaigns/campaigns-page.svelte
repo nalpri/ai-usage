@@ -147,10 +147,7 @@
   const bootstrapQuery = createQuery(() =>
     reportBootstrapQueryOptions(clients.report, { browser: browser && data.mode === 'live' }),
   );
-  const bootstrap = $derived(bootstrapQuery.data?.ok ? bootstrapQuery.data : null);
-  const bootstrapUnavailable = $derived(
-    bootstrapQuery.data && !bootstrapQuery.data.ok ? bootstrapQuery.data.error.message : null,
-  );
+  const bootstrap = $derived(bootstrapQuery.data ?? null);
   const labelsQuery = createQuery(() =>
     campaignLabelOverridesQueryOptions(clients.report, { browser: browser && data.mode === 'live' }),
   );
@@ -550,9 +547,9 @@
         <button class={ghostButton} onclick={clearSelection} type="button">Clear selection</button>
       </p>
     {/if}
-    {#if bootstrapUnavailable || bootstrapQuery.error || exploration.error}
+    {#if bootstrapQuery.error || exploration.error}
       <div class={notice} role="status">
-        {bootstrapQuery.error?.message ?? bootstrapUnavailable ?? exploration.error?.message}
+        {bootstrapQuery.error?.message ?? exploration.error?.message}
         <button aria-busy={recoveryBusy} class={ghostButton} disabled={recoveryBusy} onclick={retry} type="button">
           Retry
         </button>
