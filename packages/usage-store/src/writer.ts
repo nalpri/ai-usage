@@ -223,6 +223,11 @@ export {
   retainServedReportRevisions,
 } from './served-report-store';
 export type {
+  ImportSessionLaunchEvidenceInput,
+  SessionLaunchEvidenceImportResult,
+} from './session-launch-edge-store';
+export { importSessionLaunchEvidence, MAX_SESSION_LAUNCH_EVIDENCE_BATCH } from './session-launch-edge-store';
+export type {
   ImportSkillObservationsInput,
   RetainSkillObservationsInput,
   RetainSkillObservationsResult,

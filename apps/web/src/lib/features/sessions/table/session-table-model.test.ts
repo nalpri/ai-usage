@@ -158,6 +158,39 @@ describe('Svelte session table schema adapter', () => {
     );
   });
 
+  test('marks a declared non-interactive launch at every depth, and nothing for interactive or absent launches', () => {
+    const withLaunch = (
+      row: ReturnType<typeof syntheticSessionRow>,
+      launchMode: 'exec' | 'interactive' | undefined,
+    ): ReturnType<typeof syntheticSessionRow> => ({
+      ...row,
+      source: {
+        harnessKey: 'codex',
+        sourceSessionId: row.rowId,
+        ...(launchMode === undefined ? {} : { launchMode }),
+      },
+    });
+    const launchLabel = (row: ReturnType<typeof syntheticSessionRow>) =>
+      (projectSessionCell(row, 'session', '') as { launchLabel?: unknown }).launchLabel;
+    const child = withLaunch(syntheticSessionRow(2), 'exec');
+    const root = withLaunch(syntheticCampaignRow(1, [child]), 'exec');
+    const expanded = createSessionTableModel({ expanded: toggleSessionRowExpanded({}, root.rowId), rows: [root] });
+    expect(expanded.rows.map((row) => [row.depth, launchLabel(row.original)])).toEqual([
+      [0, 'Non-interactive'],
+      [1, 'Non-interactive'],
+    ]);
+
+    expect(launchLabel(withLaunch(root, 'interactive'))).toBeNull();
+    expect(launchLabel(withLaunch(root, undefined))).toBeNull();
+    const { source: _source, ...withoutSource } = root;
+    expect(launchLabel(withoutSource)).toBeNull();
+    // The origin qualifier keeps its own rule: only an automated review carries it.
+    expect(projectSessionCell(withLaunch(root, 'exec'), 'session', '')).toMatchObject({ originLabel: null });
+    expect(
+      projectSessionCell({ ...withLaunch(root, 'exec'), origin: 'classifier' as const }, 'session', ''),
+    ).toMatchObject({ launchLabel: 'Non-interactive', originLabel: 'Automated review' });
+  });
+
   test('presents unknown campaign actual and subscription value as unknown and partial ones as lower bounds', () => {
     const campaign = { ...syntheticCampaignRow(3), costActual: null };
     expect(projectSessionCell(campaign, 'actual', '')).toMatchObject({ kind: 'value', label: '—' });

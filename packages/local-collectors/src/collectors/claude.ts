@@ -15,6 +15,7 @@ import { readLocalGitRepository } from '@ai-usage/local-machine/local-git';
 import { LocalHistoryStorage, readRegularFileText, walkNewestFiles } from '@ai-usage/local-machine/local-history';
 import { type HarnessPaths, resolvePaths } from '@ai-usage/local-machine/platform-paths';
 import { base, safeJSON, usablePrompt } from '@ai-usage/local-machine/text';
+import { claudeLaunchEvidenceFromDetail, type SessionLaunchEvidence } from '@ai-usage/report-core/session-lineage';
 import type { SessionVcsRepository } from '@ai-usage/report-core/session-vcs';
 import {
   MAX_SKILL_OBSERVATIONS_PER_SESSION,
@@ -47,6 +48,13 @@ import {
   reviveClaudeCacheEntry,
   writeClaudeCache,
 } from './claude-cache';
+import {
+  type ClaudeParsedFile,
+  type ClaudeWithholding,
+  claudeRetirements,
+  selectClaudeTranscripts,
+  withholdClaudeSessions,
+} from './claude-copies';
 
 interface ClaudeHistoryFallback {
   end: Date;
@@ -346,10 +354,11 @@ const parseClaudeFile = (
     });
     // Extract independently: a transcript can record a skill invocation without
     // producing a usage row, and that invocation remains a fact about the skill.
-    const extraction = extractClaudeSkillObservations({ records, sourceSessionId });
+    const extraction = extractClaudeSkillObservations({ isAgentFile, records, sourceSessionId });
     const parsed = parseClaudeTranscript({ isAgentFile, records, repository: null, sourceSessionId });
     const result: ClaudeFileResult = {
       declaredChildSourceSessionIds: [],
+      launchEvidence: null,
       lineageIncomplete: false,
       observations: extraction.observations,
       observationsTruncated: extraction.truncated,
@@ -405,12 +414,16 @@ const parseClaudeFile = (
     result.lineageIncomplete =
       facts.detailFacts.coverage.childDiscovery.status !== 'complete' ||
       facts.detailFacts.coverage.interactionAttribution.reasons.includes('interaction-budget');
+    const unread = rejectedLines + transcriptRead.oversizedLines + report.omittedRecords + report.unreadableRecords;
+    const launchUnread = unread + report.unkeyedLaunchCalls;
+    result.launchEvidence = claudeLaunchEvidenceFromDetail(sourceSessionId, facts.detailFacts, launchUnread);
     result.rejectedMetricRecords = report.rejectedMetricRecords;
     const session: CollectedSession = {
       source: {
         harnessKey: 'claude',
         sourceSessionId,
         ...(source.delegatedSessions ? { delegatedSessions: source.delegatedSessions } : {}),
+        ...(source.launchMode === undefined ? {} : { launchMode: source.launchMode }),
         ...(source.parentSourceSessionId === null ? {} : { parentSourceSessionId: source.parentSourceSessionId }),
         sourcePath: source.sourcePath,
         ...(source.vcs ? { vcs: source.vcs } : {}),
@@ -577,68 +590,10 @@ const reconcileClaudeLineage = (
   return { rows: linkedRows, warnings };
 };
 
-interface ClaudeParsedFile {
-  filePath: string;
-  result: ClaudeFileResult;
-}
-
-const rowTokenTotal = (row: CollectorRow): number => row.tokIn + row.tokOut + row.tokCr + row.tokCw;
-const rowEndTime = (row: CollectorRow): number => (row.endDate ?? row.date)?.getTime() ?? 0;
-
-/** Negative when `left` is the more complete copy of one session; the path breaks exact ties. */
-const compareClaudeCopies = (left: ClaudeParsedFile, right: ClaudeParsedFile): number => {
-  const leftRow = left.result.rows[0];
-  const rightRow = right.result.rows[0];
-  if (!(leftRow && rightRow)) {
-    return (
-      Number(rightRow !== undefined) - Number(leftRow !== undefined) || left.filePath.localeCompare(right.filePath)
-    );
-  }
-  return (
-    rowTokenTotal(rightRow) - rowTokenTotal(leftRow) ||
-    rowEndTime(rightRow) - rowEndTime(leftRow) ||
-    left.filePath.localeCompare(right.filePath)
-  );
-};
-
-/**
- * One transcript per session. A sub-agent transcript is copied under every parent that forked or
- * resumed the conversation, so the same session id can appear in two `subagents/` folders; the
- * copies are identical or one is a prefix of the other. Keeping the most complete copy (most
- * deduplicated usage, then the later last event, then the path) makes the result independent of
- * the walk order instead of letting the store keep whichever copy it saw last. A session is
- * retired only when every copy positively parsed without usage.
- */
-const selectClaudeTranscripts = (
-  files: readonly ClaudeParsedFile[],
-): { duplicates: number; retained: ClaudeParsedFile[]; retiredSourceSessionIds: string[] } => {
-  const copiesBySession = new Map<string, ClaudeParsedFile[]>();
-  for (const file of files) {
-    const sourceSessionId = path.basename(file.filePath, '.jsonl');
-    const copies = copiesBySession.get(sourceSessionId) ?? [];
-    copies.push(file);
-    copiesBySession.set(sourceSessionId, copies);
-  }
-  const retained: ClaudeParsedFile[] = [];
-  const retiredSourceSessionIds: string[] = [];
-  let duplicates = 0;
-  for (const [sourceSessionId, copies] of copiesBySession) {
-    const winner = [...copies].sort(compareClaudeCopies)[0];
-    if (!winner) {
-      continue;
-    }
-    retained.push(winner);
-    duplicates += copies.length - 1;
-    if (winner.result.rows.length === 0 && copies.every((copy) => copy.result.parsedWithoutUsage)) {
-      retiredSourceSessionIds.push(sourceSessionId);
-    }
-  }
-  return { duplicates, retained, retiredSourceSessionIds: retiredSourceSessionIds.sort() };
-};
-
 /** A history file whose read failed: no row, and never observed empty, so it can neither retire its session nor win selection. */
 const unreadClaudeFileResult = (): ClaudeFileResult => ({
   declaredChildSourceSessionIds: [],
+  launchEvidence: null,
   lineageIncomplete: false,
   observations: [],
   observationsTruncated: false,
@@ -718,43 +673,7 @@ const claudeCacheHit = (
     : null;
 };
 
-/**
- * The rows of a session one of whose copies this pass did not read are withheld (ADR 0095): the
- * unread copy may be the fuller one, and a shorter row would overwrite the stored one. A withheld
- * session keeps its stored row, which stays active, and is read again on a pass that sees every copy.
- * The sessions held back are counted by the cause that held them, in that cause's warning.
- */
-const withholdClaudeSessions = (
-  retained: readonly ClaudeParsedFile[],
-  causes: ClaudeWithholding<ReadonlySet<string>>,
-): { files: ClaudeParsedFile[]; withheld: ClaudeWithholding<number> } => {
-  const withheld = { omitted: new Set<string>(), unreadable: new Set<string>() };
-  const files = retained.map((file) => {
-    const sessionId = path.basename(file.filePath, '.jsonl');
-    const omitted = file.result.rows.length > 0 && causes.omitted.has(sessionId);
-    const unreadable = file.result.rows.length > 0 && causes.unreadable.has(sessionId);
-    if (omitted) {
-      withheld.omitted.add(sessionId);
-    }
-    if (unreadable) {
-      withheld.unreadable.add(sessionId);
-    }
-    return omitted || unreadable ? { ...file, result: { ...file.result, rows: [] } } : file;
-  });
-  return { files, withheld: { omitted: withheld.omitted.size, unreadable: withheld.unreadable.size } };
-};
-
-/** Per cause of withholding: a copy left out past the file budget, or one that failed to read. */
-interface ClaudeWithholding<T> {
-  omitted: T;
-  unreadable: T;
-}
-
 const claudeSessionIdOf = (fileName: string): string => path.basename(fileName, '.jsonl');
-
-/** A pass that left files out cannot tell an omitted copy from a pruned one, so it retires nothing (ADR 0095). */
-const claudeRetirements = (retired: readonly string[], omittedFiles: number): readonly string[] =>
-  omittedFiles > 0 ? [] : retired;
 
 /** Partial-data counters summed over the history files a pass retained. */
 interface ClaudePassTotals {
@@ -849,6 +768,7 @@ export const collectClaudeResultWith = (options: { maxFiles?: number }) =>
     const pass: ClaudeParsePass = { lines: 0, nextFiles: {}, parsed: 0, readFailures: [], unreadSessionIds: new Set() };
     const { nextFiles } = pass;
     const observations: SkillObservation[] = [];
+    const launchEvidence: SessionLaunchEvidence[] = [];
     const retiredSourceSessionIds: string[] = [];
     const existingSessionIds = new Set(files.map((filePath) => path.basename(filePath, '.jsonl')));
     const totals: ClaudePassTotals = {
@@ -899,6 +819,7 @@ export const collectClaudeResultWith = (options: { maxFiles?: number }) =>
           observations.push(...result.observations);
           addClaudeFileTotals(totals, result);
         }
+        launchEvidence.push(...withholding.evidence);
         retiredSourceSessionIds.push(...claudeRetirements(selected.retiredSourceSessionIds, omittedFiles));
         const pruned = Object.keys(cache?.files ?? {}).filter((filePath) => !Object.hasOwn(nextFiles, filePath)).length;
         return {
@@ -960,6 +881,8 @@ export const collectClaudeResultWith = (options: { maxFiles?: number }) =>
         totals.rejectedObservations + pass.readFailures.length + omittedFiles,
         totals.observationsTruncated,
       ),
+      // Each retained file's evidence, once; a withheld session's is partial.
+      launchEvidence,
       observations,
       retiredSourceSessionIds,
       rows: lineage.rows,

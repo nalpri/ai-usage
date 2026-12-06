@@ -18,6 +18,7 @@ import type { CodexWorkObservation } from '@ai-usage/report-core/codex-work-obse
 import type { FocusedReportSupport } from '@ai-usage/report-core/focused-report-query';
 import { HARNESS_METADATA } from '@ai-usage/report-core/harness-metadata';
 import type { SerializedRow } from '@ai-usage/report-core/report-data';
+import type { SessionLaunchEdge, SessionLaunchEvidence } from '@ai-usage/report-core/session-lineage';
 import { completeSkillObservationCollection, type SkillObservation } from '@ai-usage/report-core/skill-observation';
 import { collectionSourceIds } from '@ai-usage/report-core/source-control';
 import { actualCost, normalizeUsageRow } from '@ai-usage/report-core/usage-row';
@@ -29,6 +30,7 @@ import {
   queryLatestExecutorObservations,
   queryLatestProviderQuotaObservations,
   queryReportRows,
+  querySessionLaunchEdges,
   querySkillObservations,
   queryWorkThreadLinks,
   usageStorePath,
@@ -42,6 +44,7 @@ import {
   queryLatestCheckoutStatusObservations,
   queryLatestJiraIssueObservations,
   queryLatestPullRequestObservations,
+  queryUsageStoreGeneration,
   queryWorkFactRunStates,
   queryWorkThreadsPage,
   updateUsageMachineLabel,
@@ -3406,6 +3409,201 @@ describe('source run branches (plan 127 characterization)', () => {
           sourceId: 'jira.issues',
         }),
       );
+    } finally {
+      rmSync(home, { force: true, recursive: true });
+    }
+  });
+});
+
+describe('session launch evidence', () => {
+  const PARENT = 'launch-parent';
+  const claudeRow = (sourceSessionId: string) => ({
+    ...normalizeUsageRow({
+      calls: 1,
+      cost: actualCost(null),
+      date: new Date('2026-07-16T09:00:00.000Z'),
+      durationMs: 60_000,
+      endDate: new Date('2026-07-16T09:01:00.000Z'),
+      harness: 'Claude Code',
+      model: 'claude-sonnet-4-6',
+      name: `Session ${sourceSessionId}`,
+      project: 'fixture',
+      provider: 'Claude sub',
+      tokens: { in: 10, out: 5, cr: 0, cw: 0 },
+    }),
+    source: { harnessKey: 'claude', sourceSessionId },
+  });
+  const launchEdge = (launchKey: string, minute: number): SessionLaunchEdge => ({
+    childSourceSessionId: `agent-${launchKey}`,
+    evidence: 'claude-tool-call',
+    kind: 'spawn',
+    launchKey,
+    occurredAt: `2026-07-16T09:0${minute}:00.000Z`,
+    parentSourceSessionId: PARENT,
+  });
+  const storedLaunches = (dbPath: string) =>
+    Effect.runPromise(
+      querySessionLaunchEdges({
+        dbPath,
+        harnessKey: 'claude',
+        machineId: machine.id,
+        parentSourceSessionIds: [PARENT],
+      }),
+    );
+
+  test('stores the collected evidence, and a pass whose only new facts are launch edges reports no change', async () => {
+    const home = mkdtempSync(path.join(tmpdir(), 'engine-source-launch-evidence-'));
+    try {
+      const dbPath = usageStorePath(home);
+      let launchEvidence: SessionLaunchEvidence[] = [
+        { complete: true, edges: [launchEdge('toolu-1', 1)], parentSourceSessionId: PARENT },
+      ];
+      const adapter: HarnessAdapter = {
+        collect: Effect.sync(() => [claudeRow(PARENT)]),
+        collectResult: Effect.sync(() => ({ launchEvidence, rows: [claudeRow(PARENT)], warnings: [] })),
+        metadata: HARNESS_METADATA.claude,
+      };
+      const source = createSessionSource({
+        adapter: () => Effect.succeed(adapter),
+        dbPath,
+        detect: Effect.succeed({ availability: 'detected', reason: { code: 'none' } }),
+        id: 'claude.sessions',
+        label: 'Claude sessions',
+        machine,
+        now: () => new Date('2026-07-16T10:00:00.000Z'),
+        storage: createLocalHistoryStorage(home),
+      });
+
+      const first = await Effect.runPromise(source.run(progressContext([])));
+      expect(first).toMatchObject({ changed: true });
+      expect((await storedLaunches(dbPath)).edges).toEqual([launchEdge('toolu-1', 1)]);
+      const generation = await Effect.runPromise(queryUsageStoreGeneration({ dbPath }));
+
+      launchEvidence = [
+        { complete: false, edges: [launchEdge('toolu-1', 1), launchEdge('toolu-2', 2)], parentSourceSessionId: PARENT },
+      ];
+      const second = await Effect.runPromise(source.run(progressContext([])));
+
+      expect(second.changed).toBe(false);
+      expect(second.warnings.map(({ code }) => code)).not.toContain('launchEvidence.storeRefused');
+      expect(await Effect.runPromise(queryUsageStoreGeneration({ dbPath }))).toBe(generation);
+      expect(await storedLaunches(dbPath)).toMatchObject({
+        edges: [launchEdge('toolu-1', 1), launchEdge('toolu-2', 2)],
+        sessions: [{ complete: false, parentSourceSessionId: PARENT }],
+      });
+    } finally {
+      rmSync(home, { force: true, recursive: true });
+    }
+  });
+
+  test('reports evidence the store refused as one counted warning', async () => {
+    const home = mkdtempSync(path.join(tmpdir(), 'engine-source-launch-refused-'));
+    try {
+      const adapter: HarnessAdapter = {
+        collect: Effect.sync(() => [claudeRow(PARENT)]),
+        collectResult: Effect.sync(() => ({
+          launchEvidence: [
+            {
+              complete: true,
+              edges: [{ ...launchEdge('toolu-1', 1), parentSourceSessionId: 'other' }],
+              parentSourceSessionId: PARENT,
+            },
+          ],
+          rows: [claudeRow(PARENT)],
+          warnings: [],
+        })),
+        metadata: HARNESS_METADATA.claude,
+      };
+      const source = createSessionSource({
+        adapter: () => Effect.succeed(adapter),
+        dbPath: usageStorePath(home),
+        detect: Effect.succeed({ availability: 'detected', reason: { code: 'none' } }),
+        id: 'claude.sessions',
+        label: 'Claude sessions',
+        machine,
+        now: () => new Date('2026-07-16T10:00:00.000Z'),
+        storage: createLocalHistoryStorage(home),
+      });
+
+      const result = await Effect.runPromise(source.run(progressContext([])));
+
+      expect(result.warnings).toContainEqual(
+        expect.objectContaining({
+          code: 'launchEvidence.storeRefused',
+          message: expect.stringContaining('1 local record'),
+        }),
+      );
+    } finally {
+      rmSync(home, { force: true, recursive: true });
+    }
+  });
+
+  test('keeps the launch evidence of a Claude transcript after the transcript is deleted', async () => {
+    const home = mkdtempSync(path.join(tmpdir(), 'engine-source-launch-pruned-'));
+    try {
+      const directory = path.join(home, '.claude', 'projects', '-work-project');
+      mkdirSync(directory, { recursive: true });
+      const transcript = path.join(directory, `${PARENT}.jsonl`);
+      const record = (value: Record<string, unknown>) =>
+        JSON.stringify({ cwd: '/work/project', sessionId: PARENT, ...value });
+      writeFileSync(
+        transcript,
+        `${[
+          record({
+            message: { content: 'Review the module', role: 'user' },
+            timestamp: '2026-07-16T09:00:00.000Z',
+            type: 'user',
+            uuid: 'user-1',
+          }),
+          record({
+            message: {
+              content: [{ id: 'toolu-launch', input: { description: 'Review' }, name: 'Agent', type: 'tool_use' }],
+              id: 'message-1',
+              model: 'claude-sonnet-4-6',
+              usage: { input_tokens: 10, output_tokens: 5 },
+            },
+            parentUuid: 'user-1',
+            requestId: 'request-1',
+            timestamp: '2026-07-16T09:01:00.000Z',
+            type: 'assistant',
+            uuid: 'assistant-1',
+          }),
+          record({
+            message: {
+              content: [{ content: 'Launched', tool_use_id: 'toolu-launch', type: 'tool_result' }],
+              role: 'user',
+            },
+            parentUuid: 'assistant-1',
+            timestamp: '2026-07-16T09:01:10.000Z',
+            toolUseResult: { agentId: 'child-1' },
+            type: 'user',
+            uuid: 'result-1',
+          }),
+        ].join('\n')}\n`,
+      );
+      const registry = await createRegistry(home);
+      const run = () =>
+        Effect.runPromise(registry.get('claude.sessions')?.run(progressContext([])) ?? Effect.die('missing'));
+      const expected = {
+        edges: [
+          {
+            childSourceSessionId: 'agent-child-1',
+            evidence: 'claude-tool-call',
+            kind: 'spawn',
+            launchKey: 'toolu-launch',
+            occurredAt: '2026-07-16T09:01:00.000Z',
+            parentSourceSessionId: PARENT,
+          },
+        ],
+        sessions: [{ complete: true, parentSourceSessionId: PARENT }],
+        skipped: 0,
+      };
+
+      await run();
+      expect(await storedLaunches(usageStorePath(home))).toMatchObject(expected);
+      rmSync(transcript);
+      await run();
+      expect(await storedLaunches(usageStorePath(home))).toMatchObject(expected);
     } finally {
       rmSync(home, { force: true, recursive: true });
     }
