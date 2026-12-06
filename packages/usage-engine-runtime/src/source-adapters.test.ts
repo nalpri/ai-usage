@@ -2014,11 +2014,15 @@ test('a PR run that rebuilds the branch index warns with the count of Desktop ro
     // Eight accounts whose discovery fails carry enough warnings to fill the cap on their own.
     writeHomeConfig(home, {
       github: {
-        accounts: Array.from({ length: 8 }, (_, index) => ({
-          ghUser: `fixture-user-${String(index)}`,
-          host: 'github.com',
-          owner: `fixture-owner-${String(index)}`,
-        })),
+        accounts: [
+          ...Array.from({ length: 8 }, (_, index) => ({
+            ghUser: `fixture-user-${String(index)}`,
+            host: 'github.com',
+            owner: `fixture-owner-${String(index)}`,
+          })),
+          // A search that fills its limit is a bounded truncation warning.
+          { ghUser: 'fixture-user-full', host: 'github.com', owner: 'fixture' },
+        ],
       },
     });
     const now = new Date('2026-10-21T21:00:00.000Z');
@@ -2066,12 +2070,47 @@ test('a PR run that rebuilds the branch index warns with the count of Desktop ro
         ],
       }),
     );
+    // A proven declaration while the declarations are incomplete is a bounded identity warning.
+    writeFileSync(
+      path.join(directory, 'local_declaring.json'),
+      JSON.stringify({
+        cliSessionId: 'cli-declaring',
+        sessionId: 'local_declaring',
+        createdAt: now.getTime() - 7_200_000,
+        lastActivityAt: now.getTime() - 3_600_000,
+        cwd: '/fixture/checkout',
+        isArchived: false,
+        title: 'Fixture: declaring session',
+        titleSource: 'auto',
+        prs: [
+          {
+            autoFix: false,
+            baseRef: 'main',
+            branch: 'declared',
+            host: 'github.com',
+            own: true,
+            prNumber: 13,
+            provider: 'github',
+            repo: 'fixture/project',
+            state: 'OPEN',
+            url: 'https://github.com/fixture/project/pull/13',
+          },
+        ],
+      }),
+    );
     const registry = await createRegistry(home, {
       ghAvailable: () => true,
       now: () => now,
       workFactProcessRunner: (options) => {
         if (options.args[0] === 'auth') {
           return Effect.succeed({ durationMs: 1, exitCode: 0, stdout: 'SYNTHETIC_ACCOUNT_TOKEN' });
+        }
+        if (options.args[0] === 'search' && options.args.includes('fixture')) {
+          return Effect.succeed({
+            durationMs: 1,
+            exitCode: 0,
+            stdout: JSON.stringify(Array.from({ length: 50 }, (_, index) => discoveredPullRequest(index + 100))),
+          });
         }
         return options.args[0] === 'search'
           ? Effect.succeed({ durationMs: 1, exitCode: 1, stdout: '' })
@@ -2140,21 +2179,20 @@ test('a PR run that rebuilds the branch index warns with the count of Desktop ro
         }),
       }),
     );
-    // More thread PRs than one run observes is a bounded truncation warning.
-    await createLinkedThread(
-      home,
-      Array.from({ length: 41 }, (_, index) => ({
-        kind: 'pull-request' as const,
-        key: `github.com/fixture/project#${String(index + 100)}`,
-      })),
-    );
+    await createLinkedThread(home, [{ kind: 'session', key: `session:${machine.id}/claude/cli-declaring` }]);
     const source = registry.get('github.pull-requests')!;
     const rebuilt = await Effect.runPromise(source.run(progressContext([])));
     const discovery = rebuilt.warnings.filter(({ code }) => code.startsWith('pull-request-discovery-'));
     expect(discovery).toHaveLength(8);
     // The source-control snapshot and the logged codes keep only the first warnings of a run:
-    // every bounded category, then discovery warnings in the slots left.
-    const bounded = ['work-branches-desktop-titles-skipped', 'declared-sessions-truncated', 'pull-requests-truncated'];
+    // every bounded category, then discovery warnings in the slots left. The wait category is
+    // not produced here; only the pullRequestRunWarnings tests below pin its place.
+    const bounded = [
+      'work-branches-desktop-titles-skipped',
+      'declared-sessions-truncated',
+      'work-thread-identity-uncertain',
+      'pull-requests-truncated',
+    ];
     const snapshot = sanitizeWarnings(rebuilt.warnings);
     const logged = sanitizeSourceWarningCodes(rebuilt.warnings);
     expect(snapshot).toContainEqual({
