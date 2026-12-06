@@ -316,7 +316,9 @@ are committed, under the 2026-12-05 answer for plan 142 (OD-1 (a)).
   The window is the milliseconds between the rename and the manifest, and the
   copy was verified with `quick_check` before the rename (`backup.ts:281`,
   ADR 0094 decision 6), so it is a complete snapshot without its marker.
-  Packet O tells the operator what such a file is.
+  A kill before the rename leaves instead the empty file that reserved the
+  name (`backup.ts:241-273`), which is not a snapshot. Packet O tells the
+  operator how to tell the two apart.
 - **No `fsync` in `local-collectors/src/private-storage.ts`**: it writes the
   collector caches only. Both readers return "no cache" on any failure
   (`collector-cache.ts:378-388`, `collectors/claude-cache.ts:110-114`), so a
@@ -1594,9 +1596,24 @@ Documentation only: reference and diff checks, no `verify`.
 3. `docs/local-store-upgrade.md`: document the full line
    `usage-engine startupFailureKind=<kind>[ startupPhase=<phase>][ startupReason=<reason>]`,
    the three kinds (with `command-failure` if packet I landed), and what to do
-   for each; under "Pre-migration snapshot", say that a `.sqlite` copy without
-   its `.json` manifest is a complete, verified copy whose start was killed
-   between rename and manifest, kept like any snapshot.
+   for each; under "Pre-migration snapshot", say what a `.sqlite` copy
+   without its `.json` manifest is. A killed start leaves one of two things
+   (`packages/usage-store/src/backup.ts:241-298`):
+   - an **empty** `.sqlite` (0 bytes): the owner-only file that reserves the
+     copy's name (`createCopyFile`, `:246-262`), left when the start was
+     killed before the verified copy was renamed onto it, often beside a
+     `<stem>.<key>.partial`. It is not a snapshot. The next snapshot of the
+     same store removes it together with its `.partial`
+     (`removeAbandonedCopies`, `:468-487`); one left without any `.partial`
+     (the kill came before `:270` created it) is never removed automatically
+     and may be deleted by hand;
+   - a **non-empty** `.sqlite` with no `.partial` of the same stem: the copy
+     that was verified with `quick_check` and then renamed (`:276-281`), killed
+     before its manifest was written (`:295`). It is a complete snapshot
+     without its marker, kept like any snapshot.
+   Tell the operator to check the file size, and to run
+   `sqlite3 -readonly <file> 'PRAGMA quick_check;'` (expected `ok`), before relying on
+   a snapshot that has no manifest.
 4. Check, do not redo: `plans/README.md` rows 129, 133, 135, 136, 138, 142,
    147, 156 and the 0096/0099 note in `docs/adr/README.md` were corrected by
    the 2026-12-06 `docs-answers` assignment. Report anything still stale.
