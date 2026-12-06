@@ -335,19 +335,22 @@ are committed, under the 2026-12-05 answer for plan 142 (OD-1 (a)).
    inside the first 512 characters of that text (the store cuts the reason
    there before the insert, `review-attempt-store.ts:513`, `:358-359`), makes
    every launch it reserves against (same target, or same pool while the
-   pool is full) fail with "does not satisfy its own contract after insert"
-   (`review-attempt-store.ts:517-521`) instead of being refused: the re-read
+   pool is full) fail with a storage failure instead of being refused
+   (`review-attempt-store.ts:518-521`, `:529`): the re-read
    allows TAB, LF and CR in a reason (`isRenderableMultilineText`,
    `report-core/src/work-attempts.ts:180`) and refuses every other control.
-   An id that fails its check otherwise (a TAB or line break, blank, over
-   its bound) still yields a refusal row that parses. This is true
+   A refusal by the shared admission over an id that fails otherwise (TAB,
+   line break, blank, over its bound) parses. This is true
    today, for readable and unreadable rows alike (a readable row's id passes
    the check, so in practice only an unreadable one), and H does not change
    it: the admission is shared by both families and its holder type reaches
    the delegation start result (`delegation-store.ts:739`) and the
    qualification (`delegation.ts:659`, `:675`), so cleaning it is a change of
    its own, not part of releasing unreadable rows. It is named as a residual
-   of the packet, with the row whose id fails. A scan key
+   of the packet, with the row whose id fails. Separately, and unchanged by
+   H, a later launch whose idempotency key matches an unreadable reserving
+   row fails in `requestReviewAttempt` before that admission runs
+   (`review-attempt-store.ts:450-460`). A scan key
    that fails is `null`, so the row is never scanned and stays reserved:
    the process scanner matches the key as a substring of
    each command line (`review-attempts-process.ts:149-170`), so a damaged key
@@ -1351,7 +1354,7 @@ for the operator's merge (operator answers of 2026-12-06).
 
    | Planted value | Review attempt tuple | Delegation job tuple |
    | --- | --- | --- |
-   | U+0001 inside `ended_at` | listed, `endedAt: null` | (no such field) |
+   | `ended_at = '2026-12-06T09:\u000100:00.000Z'` (U+0001 inside the time digits) | listed, `endedAt: null` | (no such field) |
    | `ended_at = 'yesterday'` | listed, `endedAt: null` | (no such field) |
    | `ended_at = '2026-12-06T10:00:00+01:00'` (non-canonical) | listed, `endedAt: '2026-12-06T09:00:00.000Z'` | (no such field) |
    | U+0001 inside the id (`attempt_id` / `job_id`) | left out, counted in `skipped` | left out, counted in `skipped` |
@@ -1365,7 +1368,10 @@ for the operator's merge (operator answers of 2026-12-06).
    | `released_at = '2026-12-06T09:00:00.000Z'` (valid) on a `lost` row | listed, `releasedAt: '2026-12-06T09:00:00.000Z'` | listed, `releasedAt: '2026-12-06T09:00:00.000Z'` |
 
    A row with only the JSON damage is listed with its valid plain values
-   unchanged (`releasedAt: null` for SQL `NULL`). The one combination check
+   unchanged (`releasedAt: null` for SQL `NULL`). The timestamp check is a
+   canonical re-parse (`optionalInstant` → `normalizeIsoTimestamp`, which
+   builds a `Date`), not a control-character check, so some strings with a
+   control character parse to a valid instant. The one combination check
    the tuple applies is the parser's own: a non-null `releasedAt` on a state
    other than `lost` leaves the row out (design decision 8). Implement: the store reads
    those columns from each skipped record and passes them to the new
@@ -1404,11 +1410,10 @@ for the operator's merge (operator answers of 2026-12-06).
    Every consumer here receives the tuple step 1 cleaned and uses it as
    given: none re-checks a field, and none reads a raw column. The
    regression of the refusal path, written first: an unreadable lost Codex
-   attempt whose `ended_at` holds U+0001 (planted through the writable
-   handle) still yields an `attempt-unresolved` refusal on the next launch
-   on its target; the refusal row is inserted (the store does not throw
-   "does not satisfy its own contract after insert",
-   `review-attempt-store.ts:521`), a later `queryReviewAttempts` returns it
+   attempt whose `ended_at` is `'2026-12-06T09:\u000100:00.000Z'` (step
+   1's planted value) still yields an `attempt-unresolved` refusal on the
+   next launch on its target; the refusal row is inserted (no storage
+   failure), a later `queryReviewAttempts` returns it
    among the parsed `attempts` with a `failureReason` that starts with
    `attempt-unresolved:` and contains `attempt <id> lost contact, and`
    (no `lost contact at`, since `lostAt` is `null`;
@@ -1429,16 +1434,13 @@ for the operator's merge (operator answers of 2026-12-06).
    output of `normalizeIsoTimestamp` (`report-core/src/provider-status.ts:138`,
    `toISOString` form), which the contract's canonical timestamp check
    accepts; and a cleaned state is one of `REVIEW_ATTEMPT_STATES`. If a
-   regression in step 1 ever let through a value the contract itself
-   rejects (a non-canonical `endedAt`, an id empty or over
-   `REVIEW_ATTEMPT_BOUNDS.maxId` characters, a state outside the list),
-   `parseWorkAttemptsListOutput` would throw inside the list read and its
-   catch would answer `Unavailable` for the whole list
-   (`work-attempts.server.ts:304`, `:322-334`): visible, not silent. The
-   contract's `idSchema` has no control-character check, so a control
-   character in the id, the very case design decision 8 targets, would
-   pass it and be rendered; only step 1's store-seam test catches that
-   regression. One check stays here because it belongs
+   regression in step 1 ever let through a non-canonical `endedAt` or a
+   state outside the list, `parseWorkAttemptsListOutput` would throw inside
+   the list read and its catch would answer `Unavailable` for the whole list
+   (`work-attempts.server.ts:304`, `:322-334`): visible, not silent. An id
+   regression is hidden here (the byte filter below drops what `idSchema`
+   would refuse, and `idSchema` has no control-character check); only step
+   1's store-seam test catches it. One check stays here because it belongs
    to this consumer only: the release path checks the id against the engine
    command's bound, which counts UTF-8 bytes
    (`parseWebUsageEngineCommand` at `work-attempts.server.ts:436`, outside
@@ -1517,8 +1519,7 @@ for the operator's merge (operator answers of 2026-12-06).
    refused but fails: the shared reservation admission prints its raw id
    into the refusal text, and the refusal row then fails its own re-read
    (design decision 8, `review-reservations.ts:203`, `:233-234`,
-   `review-attempt-store.ts:517-521`); an id that fails its check
-   otherwise still lets the launch be refused. Cleaning that admission text is a
+   `review-attempt-store.ts:518-521`). Cleaning that admission text is a
    change of its own, outside this packet.
    A fourth residual the pull request names: a live row (requested,
    starting or running) with a non-null `released_at` is unreadable (the
@@ -1533,7 +1534,7 @@ for the operator's merge (operator answers of 2026-12-06).
 ### Done criteria
 
 - [ ] No raw value of an unreadable row leaves the store read that builds its tuple: each field of the delegation and review tuples is accepted by the parser's own check, `null`, or its row is left out, exactly as design decision 8 lists (the step 1 table-driven tests, one per family).
-- [ ] An unreadable lost Codex attempt with a control character in `ended_at` still yields an `attempt-unresolved` refusal on the next launch, and the refusal row parses (the step 2 regression).
+- [ ] An unreadable lost Codex attempt with step 1's planted `ended_at` still yields an `attempt-unresolved` refusal on the next launch, and the refusal row parses (the step 2 regression).
 - [ ] An unreadable live row can no longer hold a reservation once its process is gone, an unreadable Codex review attempt whose `released_at` is SQL `NULL` stays reserved until the operator's release frees it (a live row with a non-null `released_at` is the fourth residual below), and a row with a malformed scan key is never scanned (the step 1 and 2 tests).
 - [ ] The Work attempts list renders an unreadable held attempt with a state-dependent line and the "Declare the review ended" button, with the same `data-work-attempt-release` attribute as a parsed attempt (the step 3 SSR test; the component reuses the existing `release` handler, which the diff shows and no test presses); the server lists the cleaned rows step 1 returns without checking them again, a row whose id the release command would refuse (by its byte bound) is not listed, and an unreadable terminal row is listed as not holding a reservation (the step 3 server test); the engine releases an unreadable attempt from its id (the step 2 `releaseReservation` test). The pull request quotes the SSR-rendered held-row HTML and names four residuals: the deferred browser and axe check of that row, a held attempt pushed out of the list by its limit, a reserving row whose id fails its check, which nothing releases and which, when the id holds a C0 or C1 control other than TAB, LF or CR, makes a launch it reserves against fail instead of being refused, and a live row with a non-null `released_at`, which startup frees without release evidence.
 - [ ] The pull request says DATA and waits for the operator's merge.
