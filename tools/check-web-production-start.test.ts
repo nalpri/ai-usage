@@ -72,6 +72,23 @@ test('rejects a document that breaks one rule of the security header contract', 
       'object-src',
     ],
     [
+      // 'none' counts only as the sole source of its list; next to another source a browser ignores it.
+      'framing allowed beside none',
+      {
+        ...SECURE_DOCUMENT_HEADERS,
+        'content-security-policy': "script-src 'self' 'nonce-a'; frame-ancestors 'none' *; object-src 'none'",
+      },
+      "frame-ancestors must hold exactly 'none'",
+    ],
+    [
+      'plugins allowed beside none',
+      {
+        ...SECURE_DOCUMENT_HEADERS,
+        'content-security-policy': "script-src 'self' 'nonce-a'; frame-ancestors 'none'; object-src 'none' *",
+      },
+      "object-src must hold exactly 'none'",
+    ],
+    [
       'unsafe-eval anywhere',
       {
         ...SECURE_DOCUMENT_HEADERS,

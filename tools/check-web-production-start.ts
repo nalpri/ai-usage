@@ -91,8 +91,9 @@ export const assertDocumentSecurityHeaders = (headers: HttpResponseHeaders): voi
     throw new Error('The CSP script-src must hold a per-response nonce.');
   }
   for (const name of ['frame-ancestors', 'object-src']) {
-    if (!directives.get(name)?.has("'none'")) {
-      throw new Error(`The CSP ${name} must hold 'none'.`);
+    const sources = directives.get(name);
+    if (!(sources?.size === 1 && sources.has("'none'"))) {
+      throw new Error(`The CSP ${name} must hold exactly 'none'.`);
     }
   }
   for (const forbidden of ["'unsafe-eval'", "'strict-dynamic'"]) {
