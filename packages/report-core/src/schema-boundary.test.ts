@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
 import {
+  boundaryFailureMessage,
   boundaryIssues,
   contractSchema,
   decodeForeign,
@@ -53,6 +54,24 @@ describe('owned and foreign decoding', () => {
     for (const issue of issues) {
       expect(issue.message).not.toContain(secret);
     }
+  });
+});
+
+describe('boundaryFailureMessage', () => {
+  test('names the label, then the first issue path and message, cut to 512 characters', () => {
+    expect(
+      boundaryFailureMessage('Thing is invalid', [
+        { message: 'Missing key', path: 'a.b' },
+        { message: 'ignored', path: 'c' },
+      ]),
+    ).toBe('Thing is invalid: a.b Missing key');
+    expect(boundaryFailureMessage('Thing is invalid', [{ message: 'Expected string', path: '' }])).toBe(
+      'Thing is invalid: (root) Expected string',
+    );
+    expect(boundaryFailureMessage('Thing is invalid', [])).toBe('Thing is invalid');
+    const long = boundaryFailureMessage('Thing is invalid', [{ message: 'm', path: 'k'.repeat(1000) }]);
+    expect(long).toHaveLength(512);
+    expect(long.endsWith('…')).toBe(true);
   });
 });
 

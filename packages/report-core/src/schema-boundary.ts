@@ -31,6 +31,19 @@ const pathText = (path: ReadonlyArray<PropertyKey | { readonly key: PropertyKey 
 export const boundaryIssues = (issue: SchemaIssue.Issue): readonly BoundaryIssue[] =>
   standardFormatter(issue).issues.map((entry) => ({ message: entry.message, path: pathText(entry.path) }));
 
+const maxBoundaryMessageCharacters = 512;
+
+/**
+ * The message of a converted parser's failure: `<label>: <path> <message>` from the first issue, cut
+ * to 512 characters. Tests assert the label, the class, the reason and the issue path, never the
+ * wording Effect gives the issue.
+ */
+export const boundaryFailureMessage = (label: string, issues: readonly BoundaryIssue[]): string => {
+  const first = issues[0];
+  const text = first === undefined ? label : `${label}: ${first.path === '' ? '(root)' : first.path} ${first.message}`;
+  return text.length <= maxBoundaryMessageCharacters ? text : `${text.slice(0, maxBoundaryMessageCharacters - 1)}…`;
+};
+
 const decodeWith =
   <S extends Schema.ConstraintDecoder<unknown>>(schema: S, options: SchemaAST.ParseOptions) =>
   (input: unknown): Result.Result<S['Type'], readonly BoundaryIssue[]> => {
