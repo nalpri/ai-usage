@@ -443,6 +443,28 @@ const outputs: Record<string, { readonly command: string; readonly output: Paylo
   },
 };
 
+/**
+ * One bounded string at its UTF-8 byte bound and one byte over, in ASCII and in two-byte UTF-8 ('é',
+ * fewer characters than bytes), placed into a valid payload by `place`. `prefix` starts every text
+ * (a leading '/' for absolute paths).
+ */
+const boundOutcomes = (
+  parse: Parse,
+  bytes: number,
+  place: (text: string) => unknown,
+  prefix = '',
+): Record<string, string> => {
+  const room = bytes - prefix.length;
+  const asciiAtBound = `${prefix}${'x'.repeat(room)}`;
+  const utf8AtBound = `${prefix}${'é'.repeat(Math.floor(room / 2))}${'x'.repeat(room % 2)}`;
+  return scalarOutcomes(parse, {
+    'ascii at bound': place(asciiAtBound),
+    'ascii one byte over': place(`${asciiAtBound}x`),
+    'utf-8 at bound': place(utf8AtBound),
+    'utf-8 one byte over': place(`${utf8AtBound}x`),
+  });
+};
+
 const nestedOutputCases = (name: string, output: Payload): Record<string, unknown> => {
   const cases: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(output)) {
@@ -1256,6 +1278,517 @@ describe('control-plane acceptance corpus', () => {
         "release pid negative": "UsageEngineContractError invalid-contract",
         "review refusal message over 1024 bytes": "UsageEngineContractError invalid-contract",
         "work-thread success": "accepted",
+      }
+    `);
+  });
+
+  test('every bounded command string at its byte bound and one byte over', () => {
+    const command = (name: string): Payload => commands[name] as Payload;
+    const parse = parseUsageEngineCommand;
+    const routing = command('qualify-review-routing');
+    const target = routing.target as Payload;
+    const evaluation = command('record-delegation-evaluation');
+    const aliases = command('replace-project-aliases');
+    const groups = command('replace-project-groups');
+    const group = { id: 'group-1', name: 'Group 1', sources: [{ machineId: 'machine-1', project: 'project-1' }] };
+    const byReference = command('replace-project-groups-by-reference');
+    const referenceGroup = { id: 'group-1', name: 'Group 1', sources: [reference] };
+    const withSource = (source: Payload) => ({ ...groups, projectGroups: [{ ...group, sources: [source] }] });
+    expect({
+      'cancel-delegation jobId': boundOutcomes(parse, 512, (text) => ({
+        ...command('cancel-delegation'),
+        jobId: text,
+      })),
+      'import-cursor handoffId': boundOutcomes(parse, 160, (text) => ({
+        ...command('import-cursor'),
+        input: { handoffId: text, kind: 'inbox-handoff' },
+      })),
+      'preview-merge filePath': boundOutcomes(
+        parse,
+        4096,
+        (text) => ({ ...command('preview-merge (operator file)'), input: { filePath: text, kind: 'operator-file' } }),
+        '/',
+      ),
+      'qualify-review-routing target.desktopSessionId': boundOutcomes(parse, 512, (text) => ({
+        ...routing,
+        target: { ...target, desktopSessionId: text },
+      })),
+      'qualify-review-routing target.harness': boundOutcomes(parse, maxMessage, (text) => ({
+        ...routing,
+        target: { ...target, harness: text },
+      })),
+      'qualify-review-routing target.sourceSessionId': boundOutcomes(parse, 512, (text) => ({
+        ...routing,
+        target: { ...target, sourceSessionId: text },
+      })),
+      'record-delegation-evaluation authorLabel': boundOutcomes(parse, maxMessage, (text) => ({
+        ...evaluation,
+        authorLabel: text,
+      })),
+      'record-delegation-evaluation jobId': boundOutcomes(parse, 512, (text) => ({ ...evaluation, jobId: text })),
+      'release-review-reservation attemptId': boundOutcomes(parse, 512, (text) => ({
+        ...command('release-review-reservation'),
+        attemptId: text,
+      })),
+      'replace-project-aliases match': boundOutcomes(parse, 4096, (text) => ({
+        ...aliases,
+        projectAliases: [{ match: [text], name: 'F' }],
+      })),
+      'replace-project-aliases name': boundOutcomes(parse, maxMessage, (text) => ({
+        ...aliases,
+        projectAliases: [{ match: ['fixture/*'], name: text }],
+      })),
+      'replace-project-groups id': boundOutcomes(parse, maxMessage, (text) => ({
+        ...groups,
+        projectGroups: [{ ...group, id: text }],
+      })),
+      'replace-project-groups name': boundOutcomes(parse, maxMessage, (text) => ({
+        ...groups,
+        projectGroups: [{ ...group, name: text }],
+      })),
+      'replace-project-groups source gitRemote': boundOutcomes(parse, 4096, (text) => withSource({ gitRemote: text })),
+      'replace-project-groups source machineId': boundOutcomes(parse, 4096, (text) => withSource({ machineId: text })),
+      'replace-project-groups source project': boundOutcomes(parse, 4096, (text) => withSource({ project: text })),
+      'replace-project-groups source sourcePath': boundOutcomes(
+        parse,
+        4096,
+        (text) => withSource({ sourcePath: text }),
+        '/',
+      ),
+      'replace-project-groups-by-reference id': boundOutcomes(
+        parseUsageEngineProjectGroupReferenceCommand,
+        maxMessage,
+        (text) => ({ ...byReference, projectGroups: [{ ...referenceGroup, id: text }] }),
+      ),
+      'replace-project-groups-by-reference name': boundOutcomes(
+        parseUsageEngineProjectGroupReferenceCommand,
+        maxMessage,
+        (text) => ({ ...byReference, projectGroups: [{ ...referenceGroup, name: text }] }),
+      ),
+      'set-machine-label label': boundOutcomes(parse, maxMessage, (text) => ({
+        ...command('set-machine-label'),
+        label: text,
+      })),
+      'start-review-attempt candidateId': boundOutcomes(parse, 512, (text) => ({
+        ...command('start-review-attempt'),
+        candidateId: text,
+      })),
+      'stop-review-attempt attemptId': boundOutcomes(parse, 512, (text) => ({
+        ...command('stop-review-attempt'),
+        attemptId: text,
+      })),
+      'update-delegation-config expectedRevision': boundOutcomes(parse, 64, (text) => ({
+        ...command('update-delegation-config'),
+        expectedRevision: text,
+      })),
+    }).toMatchInlineSnapshot(`
+      {
+        "cancel-delegation jobId": {
+          "ascii at bound": "accepted",
+          "ascii one byte over": "UsageEngineContractError invalid-contract",
+          "utf-8 at bound": "accepted",
+          "utf-8 one byte over": "UsageEngineContractError invalid-contract",
+        },
+        "import-cursor handoffId": {
+          "ascii at bound": "accepted",
+          "ascii one byte over": "UsageEngineContractError invalid-contract",
+          "utf-8 at bound": "UsageEngineContractError invalid-contract",
+          "utf-8 one byte over": "UsageEngineContractError invalid-contract",
+        },
+        "preview-merge filePath": {
+          "ascii at bound": "accepted",
+          "ascii one byte over": "UsageEngineContractError invalid-contract",
+          "utf-8 at bound": "accepted",
+          "utf-8 one byte over": "UsageEngineContractError invalid-contract",
+        },
+        "qualify-review-routing target.desktopSessionId": {
+          "ascii at bound": "accepted",
+          "ascii one byte over": "UsageEngineContractError invalid-contract",
+          "utf-8 at bound": "accepted",
+          "utf-8 one byte over": "UsageEngineContractError invalid-contract",
+        },
+        "qualify-review-routing target.harness": {
+          "ascii at bound": "accepted",
+          "ascii one byte over": "UsageEngineContractError invalid-contract",
+          "utf-8 at bound": "accepted",
+          "utf-8 one byte over": "UsageEngineContractError invalid-contract",
+        },
+        "qualify-review-routing target.sourceSessionId": {
+          "ascii at bound": "accepted",
+          "ascii one byte over": "UsageEngineContractError invalid-contract",
+          "utf-8 at bound": "accepted",
+          "utf-8 one byte over": "UsageEngineContractError invalid-contract",
+        },
+        "record-delegation-evaluation authorLabel": {
+          "ascii at bound": "accepted",
+          "ascii one byte over": "UsageEngineContractError invalid-contract",
+          "utf-8 at bound": "accepted",
+          "utf-8 one byte over": "UsageEngineContractError invalid-contract",
+        },
+        "record-delegation-evaluation jobId": {
+          "ascii at bound": "accepted",
+          "ascii one byte over": "UsageEngineContractError invalid-contract",
+          "utf-8 at bound": "accepted",
+          "utf-8 one byte over": "UsageEngineContractError invalid-contract",
+        },
+        "release-review-reservation attemptId": {
+          "ascii at bound": "accepted",
+          "ascii one byte over": "UsageEngineContractError invalid-contract",
+          "utf-8 at bound": "accepted",
+          "utf-8 one byte over": "UsageEngineContractError invalid-contract",
+        },
+        "replace-project-aliases match": {
+          "ascii at bound": "accepted",
+          "ascii one byte over": "UsageEngineContractError invalid-contract",
+          "utf-8 at bound": "accepted",
+          "utf-8 one byte over": "UsageEngineContractError invalid-contract",
+        },
+        "replace-project-aliases name": {
+          "ascii at bound": "accepted",
+          "ascii one byte over": "UsageEngineContractError invalid-contract",
+          "utf-8 at bound": "accepted",
+          "utf-8 one byte over": "UsageEngineContractError invalid-contract",
+        },
+        "replace-project-groups id": {
+          "ascii at bound": "accepted",
+          "ascii one byte over": "UsageEngineContractError invalid-contract",
+          "utf-8 at bound": "accepted",
+          "utf-8 one byte over": "UsageEngineContractError invalid-contract",
+        },
+        "replace-project-groups name": {
+          "ascii at bound": "accepted",
+          "ascii one byte over": "UsageEngineContractError invalid-contract",
+          "utf-8 at bound": "accepted",
+          "utf-8 one byte over": "UsageEngineContractError invalid-contract",
+        },
+        "replace-project-groups source gitRemote": {
+          "ascii at bound": "accepted",
+          "ascii one byte over": "UsageEngineContractError invalid-contract",
+          "utf-8 at bound": "accepted",
+          "utf-8 one byte over": "UsageEngineContractError invalid-contract",
+        },
+        "replace-project-groups source machineId": {
+          "ascii at bound": "accepted",
+          "ascii one byte over": "UsageEngineContractError invalid-contract",
+          "utf-8 at bound": "accepted",
+          "utf-8 one byte over": "UsageEngineContractError invalid-contract",
+        },
+        "replace-project-groups source project": {
+          "ascii at bound": "accepted",
+          "ascii one byte over": "UsageEngineContractError invalid-contract",
+          "utf-8 at bound": "accepted",
+          "utf-8 one byte over": "UsageEngineContractError invalid-contract",
+        },
+        "replace-project-groups source sourcePath": {
+          "ascii at bound": "accepted",
+          "ascii one byte over": "UsageEngineContractError invalid-contract",
+          "utf-8 at bound": "accepted",
+          "utf-8 one byte over": "UsageEngineContractError invalid-contract",
+        },
+        "replace-project-groups-by-reference id": {
+          "ascii at bound": "accepted",
+          "ascii one byte over": "UsageEngineContractError invalid-contract",
+          "utf-8 at bound": "accepted",
+          "utf-8 one byte over": "UsageEngineContractError invalid-contract",
+        },
+        "replace-project-groups-by-reference name": {
+          "ascii at bound": "accepted",
+          "ascii one byte over": "UsageEngineContractError invalid-contract",
+          "utf-8 at bound": "accepted",
+          "utf-8 one byte over": "UsageEngineContractError invalid-contract",
+        },
+        "set-machine-label label": {
+          "ascii at bound": "accepted",
+          "ascii one byte over": "UsageEngineContractError invalid-contract",
+          "utf-8 at bound": "accepted",
+          "utf-8 one byte over": "UsageEngineContractError invalid-contract",
+        },
+        "start-review-attempt candidateId": {
+          "ascii at bound": "accepted as {"action":"read-only-review","candidateId":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx","command":"start-review-attempt","target":{"desktopSessionId":null,"harness":"claude","sourceSessionId":"session-a"}}",
+          "ascii one byte over": "UsageEngineContractError invalid-contract",
+          "utf-8 at bound": "accepted as {"action":"read-only-review","candidateId":"éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé","command":"start-review-attempt","target":{"desktopSessionId":null,"harness":"claude","sourceSessionId":"session-a"}}",
+          "utf-8 one byte over": "UsageEngineContractError invalid-contract",
+        },
+        "stop-review-attempt attemptId": {
+          "ascii at bound": "accepted",
+          "ascii one byte over": "UsageEngineContractError invalid-contract",
+          "utf-8 at bound": "accepted",
+          "utf-8 one byte over": "UsageEngineContractError invalid-contract",
+        },
+        "update-delegation-config expectedRevision": {
+          "ascii at bound": "accepted",
+          "ascii one byte over": "UsageEngineContractError invalid-contract",
+          "utf-8 at bound": "accepted",
+          "utf-8 one byte over": "UsageEngineContractError invalid-contract",
+        },
+      }
+    `);
+  });
+
+  test('every bounded output string at its byte bound and one byte over', () => {
+    const output = (name: string): Payload => outputs[name]?.output as Payload;
+    const preview = output('preview-merge') as typeof mergePreview;
+    const config = output('update-delegation-config');
+    const reviewAttempt = output('start-review-attempt');
+    const failure = output('work-thread').result as Payload;
+    const error = (text: string) => ({ code: 'engine-busy', message: text });
+    const resultEnvelope = {
+      commandId: 'command-1',
+      instanceId: fixtureInstanceId,
+      ok: false,
+      protocolVersion: USAGE_ENGINE_PROTOCOL_VERSION,
+    };
+    expect({
+      'cancel-delegation jobId': boundOutcomes(parseUsageEngineDelegationCancelOutput, 512, (text) => ({
+        ...output('cancel-delegation'),
+        jobId: text,
+      })),
+      'command result error.message': boundOutcomes(parseUsageEngineCommandResult, maxMessage, (text) => ({
+        ...resultEnvelope,
+        error: error(text),
+      })),
+      'error response error.message': boundOutcomes(parseUsageEngineErrorResponse, maxMessage, (text) => ({
+        instanceId: fixtureInstanceId,
+        ok: false,
+        protocolVersion: USAGE_ENGINE_PROTOCOL_VERSION,
+        error: error(text),
+      })),
+      'import-cursor artifactName': boundOutcomes(parseUsageEngineCursorImportOutput, 4096, (text) => ({
+        ...output('import-cursor'),
+        artifactName: text,
+      })),
+      'preview-merge bundle.machineId': boundOutcomes(parseUsageEngineMergePreviewOutput, 160, (text) => ({
+        ...preview,
+        bundle: { ...preview.bundle, machineId: text },
+      })),
+      'preview-merge bundle.machineLabel': boundOutcomes(parseUsageEngineMergePreviewOutput, maxMessage, (text) => ({
+        ...preview,
+        bundle: { ...preview.bundle, machineLabel: text },
+      })),
+      'preview-merge warningItems (a character bound)': boundOutcomes(
+        parseUsageEngineMergePreviewOutput,
+        512,
+        (text) => ({ ...preview, warningItems: [text] }),
+      ),
+      'qualify-delegation qualificationId': boundOutcomes(
+        parseUsageEngineDelegationQualificationOutput,
+        512,
+        (text) => ({
+          kind: 'delegation-qualification',
+          qualification: { outcome: 'no-admissible-route', qualificationId: text, schemaVersion: 1 },
+        }),
+      ),
+      'record-delegation-evaluation evaluationId': boundOutcomes(
+        parseUsageEngineDelegationEvaluationOutput,
+        512,
+        (text) => ({ ...output('record-delegation-evaluation'), evaluationId: text }),
+      ),
+      'record-delegation-evaluation refusal.message': boundOutcomes(
+        parseUsageEngineDelegationEvaluationOutput,
+        1024,
+        (text) => ({
+          evaluationId: null,
+          kind: 'delegation-evaluation',
+          refusal: { message: text, reason: 'not-found' },
+        }),
+      ),
+      'release-review-reservation attemptId': boundOutcomes(
+        parseUsageEngineReviewReservationReleaseOutput,
+        512,
+        (text) => ({ ...output('release-review-reservation'), attemptId: text }),
+      ),
+      'set-machine-label machine.id': boundOutcomes(parseUsageEngineMachineOutput, 160, (text) => ({
+        kind: 'machine',
+        machine: { id: text, label: 'Workstation' },
+      })),
+      'set-machine-label machine.label': boundOutcomes(parseUsageEngineMachineOutput, maxMessage, (text) => ({
+        kind: 'machine',
+        machine: { id: 'machine-a', label: text },
+      })),
+      'start-delegation job.jobId': boundOutcomes(parseUsageEngineDelegationStartOutput, 512, (text) => ({
+        job: { jobId: text, reused: false, state: 'starting' },
+        kind: 'delegation-start',
+        refusal: null,
+      })),
+      'start-delegation refusal.message': boundOutcomes(parseUsageEngineDelegationStartOutput, 1024, (text) => ({
+        job: null,
+        kind: 'delegation-start',
+        refusal: { message: text, reason: 'invalid-request' },
+      })),
+      'start-review-attempt attempt.attemptId': boundOutcomes(parseUsageEngineReviewAttemptOutput, 512, (text) => ({
+        ...reviewAttempt,
+        attempt: { ...(reviewAttempt.attempt as Payload), attemptId: text },
+      })),
+      'start-review-attempt refusal.message': boundOutcomes(parseUsageEngineReviewAttemptOutput, 1024, (text) => ({
+        ...reviewAttempt,
+        refusal: { message: text, reason: 'pool-busy' },
+      })),
+      'status degradedReason.message': boundOutcomes(parseUsageEngineStatus, maxMessage, (text) => ({
+        ...status,
+        degradedReason: { code: 'store-missing', message: text },
+        readiness: 'degraded',
+      })),
+      'stop-review-attempt attemptId': boundOutcomes(parseUsageEngineReviewAttemptStopOutput, 512, (text) => ({
+        ...output('stop-review-attempt'),
+        attemptId: text,
+      })),
+      'update-delegation-config issues.0.path': boundOutcomes(parseUsageEngineDelegationConfigOutput, 1024, (text) => ({
+        ...config,
+        issues: [{ path: text, reason: 'r' }],
+      })),
+      'update-delegation-config issues.0.reason': boundOutcomes(
+        parseUsageEngineDelegationConfigOutput,
+        1024,
+        (text) => ({ ...config, issues: [{ path: 'p', reason: text }] }),
+      ),
+      'update-delegation-config revision': boundOutcomes(parseUsageEngineDelegationConfigOutput, 64, (text) => ({
+        ...config,
+        revision: text,
+      })),
+      'work-thread failure message': boundOutcomes(parseUsageEngineWorkThreadOutput, maxMessage, (text) => ({
+        kind: 'work-thread',
+        result: { ...failure, message: text },
+      })),
+    }).toMatchInlineSnapshot(`
+      {
+        "cancel-delegation jobId": {
+          "ascii at bound": "accepted",
+          "ascii one byte over": "UsageEngineContractError invalid-contract",
+          "utf-8 at bound": "accepted",
+          "utf-8 one byte over": "UsageEngineContractError invalid-contract",
+        },
+        "command result error.message": {
+          "ascii at bound": "accepted",
+          "ascii one byte over": "UsageEngineContractError invalid-contract",
+          "utf-8 at bound": "accepted",
+          "utf-8 one byte over": "UsageEngineContractError invalid-contract",
+        },
+        "error response error.message": {
+          "ascii at bound": "accepted",
+          "ascii one byte over": "UsageEngineContractError invalid-contract",
+          "utf-8 at bound": "accepted",
+          "utf-8 one byte over": "UsageEngineContractError invalid-contract",
+        },
+        "import-cursor artifactName": {
+          "ascii at bound": "accepted",
+          "ascii one byte over": "UsageEngineContractError invalid-contract",
+          "utf-8 at bound": "accepted",
+          "utf-8 one byte over": "UsageEngineContractError invalid-contract",
+        },
+        "preview-merge bundle.machineId": {
+          "ascii at bound": "accepted",
+          "ascii one byte over": "UsageEngineContractError invalid-contract",
+          "utf-8 at bound": "accepted",
+          "utf-8 one byte over": "UsageEngineContractError invalid-contract",
+        },
+        "preview-merge bundle.machineLabel": {
+          "ascii at bound": "accepted",
+          "ascii one byte over": "UsageEngineContractError invalid-contract",
+          "utf-8 at bound": "accepted",
+          "utf-8 one byte over": "UsageEngineContractError invalid-contract",
+        },
+        "preview-merge warningItems (a character bound)": {
+          "ascii at bound": "accepted",
+          "ascii one byte over": "UsageEngineContractError invalid-contract",
+          "utf-8 at bound": "accepted",
+          "utf-8 one byte over": "accepted",
+        },
+        "qualify-delegation qualificationId": {
+          "ascii at bound": "accepted",
+          "ascii one byte over": "UsageEngineContractError invalid-contract",
+          "utf-8 at bound": "accepted",
+          "utf-8 one byte over": "UsageEngineContractError invalid-contract",
+        },
+        "record-delegation-evaluation evaluationId": {
+          "ascii at bound": "accepted",
+          "ascii one byte over": "UsageEngineContractError invalid-contract",
+          "utf-8 at bound": "accepted",
+          "utf-8 one byte over": "UsageEngineContractError invalid-contract",
+        },
+        "record-delegation-evaluation refusal.message": {
+          "ascii at bound": "accepted",
+          "ascii one byte over": "UsageEngineContractError invalid-contract",
+          "utf-8 at bound": "accepted",
+          "utf-8 one byte over": "UsageEngineContractError invalid-contract",
+        },
+        "release-review-reservation attemptId": {
+          "ascii at bound": "accepted",
+          "ascii one byte over": "UsageEngineContractError invalid-contract",
+          "utf-8 at bound": "accepted",
+          "utf-8 one byte over": "UsageEngineContractError invalid-contract",
+        },
+        "set-machine-label machine.id": {
+          "ascii at bound": "accepted",
+          "ascii one byte over": "UsageEngineContractError invalid-contract",
+          "utf-8 at bound": "accepted",
+          "utf-8 one byte over": "UsageEngineContractError invalid-contract",
+        },
+        "set-machine-label machine.label": {
+          "ascii at bound": "accepted",
+          "ascii one byte over": "UsageEngineContractError invalid-contract",
+          "utf-8 at bound": "accepted",
+          "utf-8 one byte over": "UsageEngineContractError invalid-contract",
+        },
+        "start-delegation job.jobId": {
+          "ascii at bound": "accepted",
+          "ascii one byte over": "UsageEngineContractError invalid-contract",
+          "utf-8 at bound": "accepted",
+          "utf-8 one byte over": "UsageEngineContractError invalid-contract",
+        },
+        "start-delegation refusal.message": {
+          "ascii at bound": "accepted",
+          "ascii one byte over": "UsageEngineContractError invalid-contract",
+          "utf-8 at bound": "accepted",
+          "utf-8 one byte over": "UsageEngineContractError invalid-contract",
+        },
+        "start-review-attempt attempt.attemptId": {
+          "ascii at bound": "accepted",
+          "ascii one byte over": "UsageEngineContractError invalid-contract",
+          "utf-8 at bound": "accepted",
+          "utf-8 one byte over": "UsageEngineContractError invalid-contract",
+        },
+        "start-review-attempt refusal.message": {
+          "ascii at bound": "accepted",
+          "ascii one byte over": "UsageEngineContractError invalid-contract",
+          "utf-8 at bound": "accepted",
+          "utf-8 one byte over": "UsageEngineContractError invalid-contract",
+        },
+        "status degradedReason.message": {
+          "ascii at bound": "accepted",
+          "ascii one byte over": "UsageEngineContractError invalid-contract",
+          "utf-8 at bound": "accepted",
+          "utf-8 one byte over": "UsageEngineContractError invalid-contract",
+        },
+        "stop-review-attempt attemptId": {
+          "ascii at bound": "accepted",
+          "ascii one byte over": "UsageEngineContractError invalid-contract",
+          "utf-8 at bound": "accepted",
+          "utf-8 one byte over": "UsageEngineContractError invalid-contract",
+        },
+        "update-delegation-config issues.0.path": {
+          "ascii at bound": "accepted",
+          "ascii one byte over": "UsageEngineContractError invalid-contract",
+          "utf-8 at bound": "accepted",
+          "utf-8 one byte over": "UsageEngineContractError invalid-contract",
+        },
+        "update-delegation-config issues.0.reason": {
+          "ascii at bound": "accepted",
+          "ascii one byte over": "UsageEngineContractError invalid-contract",
+          "utf-8 at bound": "accepted",
+          "utf-8 one byte over": "UsageEngineContractError invalid-contract",
+        },
+        "update-delegation-config revision": {
+          "ascii at bound": "accepted",
+          "ascii one byte over": "UsageEngineContractError invalid-contract",
+          "utf-8 at bound": "accepted",
+          "utf-8 one byte over": "UsageEngineContractError invalid-contract",
+        },
+        "work-thread failure message": {
+          "ascii at bound": "accepted",
+          "ascii one byte over": "UsageEngineContractError invalid-contract",
+          "utf-8 at bound": "accepted",
+          "utf-8 one byte over": "UsageEngineContractError invalid-contract",
+        },
       }
     `);
   });
