@@ -1,4 +1,7 @@
 import { beforeEach, describe, expect, test } from 'bun:test';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import type { LocalRoutingDeclarations } from '@ai-usage/local-machine/routing-config';
 import type { DelegationJob } from '@ai-usage/report-core/delegation-contracts';
 import { DEFAULT_DELEGATION_CONFIG } from '@ai-usage/report-core/delegation-policy';
@@ -8,6 +11,7 @@ import { UsageStoreError } from '@ai-usage/usage-store/reader';
 import { DELEGATION_WEB_BOUNDS, parseDelegationJobView } from '@ai-usage/web-contract/delegation';
 import {
   cancelDelegationForServer,
+  createDelegationServerReaders,
   type DelegationDeclarationsRead,
   type DelegationServerReaders,
   declarationsFromRouting,
@@ -132,11 +136,29 @@ const job: DelegationJob = {
   usage: null,
 };
 
+/** The tally of the one fixture job, as the store would count it. */
+const observedRow = {
+  harness: 'claude-code',
+  jobs: 1,
+  lastSeenAt: '2026-10-25T09:00:00.000Z',
+  modelRequested: 'claude-opus-4-1',
+  modelResolved: 'claude-opus-4-1-20260901',
+} as const;
+
 const readers = (overrides: Partial<DelegationServerReaders> = {}): DelegationServerReaders => ({
   now: () => NOW,
+  readCatalogTally: (entries) =>
+    Promise.resolve(
+      entries.map((entry) =>
+        entry.nativeId === observedRow.modelRequested
+          ? { jobs: 1, lastSeenAt: observedRow.lastSeenAt, modelResolved: observedRow.modelResolved }
+          : null,
+      ),
+    ),
   readDeclarations: () => Promise.resolve(declared),
   readJob: () => Promise.resolve({ evaluations: [], job, kind: 'ok', skipped: 0 }),
   readJobs: () => Promise.resolve({ evaluations: [], jobs: [job], kind: 'ok', skipped: 1, truncated: false }),
+  readModelTally: () => Promise.resolve({ rows: [observedRow] }),
   readObservations: () =>
     Promise.resolve([
       {
@@ -379,6 +401,81 @@ describe('delegation server: live reads', () => {
         modelResolved: 'claude-opus-4-1-20260901',
       },
     ]);
+  });
+
+  test('counts observed models over every job from the tallies, not from a window of the newest jobs', async () => {
+    const entries: unknown[] = [];
+    const outcome = await getDelegationSettingsForServer({
+      mode: 'live',
+      readers: readers({
+        readCatalogTally: (asked) => {
+          entries.push(asked);
+          return Promise.resolve([
+            { jobs: 60, lastSeenAt: '2026-10-25T09:59:00.000Z', modelResolved: 'claude-opus-4-1-20260901' },
+          ]);
+        },
+        // The newest-jobs list is not read for the settings: a list read of 50 cannot count 60.
+        readJobs: () => Promise.reject(new Error('the settings view must not read the job list')),
+        readModelTally: () =>
+          Promise.resolve({ rows: [{ ...observedRow, jobs: 60, lastSeenAt: '2026-10-25T09:59:00.000Z' }] }),
+      }),
+    });
+    if (outcome.kind !== 'ok') {
+      throw new Error(`settings: ${outcome.kind}`);
+    }
+    expect(outcome.data.observedModels[0]?.jobs).toBe(60);
+    expect(outcome.data.models[0]?.observed?.jobs).toBe(60);
+    // The catalog tally is asked for each declared model, by native id, alias and harnesses.
+    expect(entries).toEqual([[{ alias: 'opus', harnesses: ['claude-code'], nativeId: 'claude-opus-4-1' }]]);
+  });
+
+  test('a missing store counts nothing; any other tally failure fails the settings read, classified', async () => {
+    const storeFailure = (reason: 'busy' | 'schema-too-old' | 'store-missing') =>
+      new UsageStoreError({ message: 'unreadable at /private/x', operation: 'queryDelegationModelTally', reason });
+    // The live readers map a missing store to empty tallies; the settings view then shows no observed model.
+    const empty = await getDelegationSettingsForServer({
+      mode: 'live',
+      readers: readers({
+        readCatalogTally: (entries) => Promise.resolve(entries.map(() => null)),
+        readModelTally: () => Promise.resolve({ rows: [] }),
+      }),
+    });
+    expect(empty).toMatchObject({ data: { models: [{ observed: null }], observedModels: [] }, kind: 'ok' });
+    const busy = await getDelegationSettingsForServer({
+      mode: 'live',
+      readers: readers({ readModelTally: () => Promise.reject(storeFailure('busy')) }),
+    });
+    expect(busy).toMatchObject({ kind: 'unavailable', reason: 'usage-store-unavailable' });
+    expect(JSON.stringify(busy)).not.toContain('/private/x');
+    expect(
+      await getDelegationSettingsForServer({
+        mode: 'live',
+        readers: readers({ readCatalogTally: () => Promise.reject(storeFailure('schema-too-old')) }),
+      }),
+    ).toEqual({ kind: 'incompatible-store', message: STORE_NOT_UPGRADED_MESSAGE });
+  });
+
+  test('the store readers answer a missing store with empty tallies and no session row, never a failure', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'delegation-server-readers-'));
+    try {
+      const live = createDelegationServerReaders({
+        configCwd: root,
+        databasePath: path.join(root, 'absent', 'usage-store.sqlite'),
+        homeDirectory: root,
+        inboxDirectory: path.join(root, 'inbox'),
+        rendezvousPath: path.join(root, 'rendezvous.json'),
+        stateDirectory: root,
+      });
+      expect(await live.readModelTally()).toEqual({ rows: [] });
+      expect(await live.readCatalogTally([{ alias: null, harnesses: ['codex'], nativeId: 'gpt-5.3-codex' }])).toEqual([
+        null,
+      ]);
+      expect(
+        await live.resolveSessionRows({ harnessKey: 'codex', machineId: MACHINE, sourceSessionIds: ['thread-1'] }),
+      ).toEqual(new Map());
+    } finally {
+      await rm(root, { force: true, recursive: true });
+    }
   });
 
   test('projects the jobs and classifies store failures', async () => {

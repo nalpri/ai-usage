@@ -17,6 +17,11 @@ import { isLiveDelegationState } from '@ai-usage/report-core/delegation-vocabula
 import type { ProviderStatus } from '@ai-usage/report-core/provider-status';
 import { parseReviewTargetDeclarations } from '@ai-usage/report-core/work-attempts';
 import { type ExecutorObservation, parseExecutorDeclarations } from '@ai-usage/report-core/work-executors';
+import type {
+  DelegationCatalogObservation,
+  DelegationCatalogTallyEntry,
+  DelegationModelTallyRow,
+} from '@ai-usage/usage-store/reader';
 import {
   DELEGATION_WEB_BOUNDS,
   type DelegationJobsInput,
@@ -28,6 +33,7 @@ import {
 import type { DelegationOutcome } from '../lib/server/rpc/delegation';
 import {
   assembleDelegationSettings,
+  catalogTallyEntries,
   type DelegationDeclarationsRead,
   type DelegationJobWebView,
   projectDelegationJobWebView,
@@ -349,13 +355,63 @@ const qualify = async (
   });
 };
 
+const laterOf = (left: string, right: string): string => (left >= right ? left : right);
+
+/**
+ * The fixture's in-memory counterpart of the store's model tally (`queryDelegationModelTally`) over
+ * its three jobs: jobs per (harness, model requested, model resolved), ordered by harness, model
+ * requested, then model resolved with `null` last.
+ */
+const fixtureModelTally = (jobs: readonly DelegationJob[]): DelegationModelTallyRow[] => {
+  const rows = new Map<string, DelegationModelTallyRow>();
+  for (const job of jobs) {
+    if (job.executorHarness !== null && job.modelRequested !== null) {
+      const key = JSON.stringify([job.executorHarness, job.modelRequested, job.modelResolved]);
+      const existing = rows.get(key);
+      rows.set(key, {
+        harness: job.executorHarness,
+        jobs: (existing?.jobs ?? 0) + 1,
+        lastSeenAt: existing === undefined ? job.requestedAt : laterOf(existing.lastSeenAt, job.requestedAt),
+        modelRequested: job.modelRequested,
+        modelResolved: job.modelResolved,
+      });
+    }
+  }
+  const order = (row: DelegationModelTallyRow): string =>
+    JSON.stringify([row.harness, row.modelRequested, row.modelResolved === null ? 1 : 0, row.modelResolved ?? '']);
+  return [...rows.values()].sort((left, right) => (order(left) < order(right) ? -1 : 1));
+};
+
+/** The fixture's counterpart of the store's catalog tally (`queryDelegationCatalogTally`) over its jobs. */
+const fixtureCatalogTally = (
+  jobs: readonly DelegationJob[],
+  entries: readonly DelegationCatalogTallyEntry[],
+): (DelegationCatalogObservation | null)[] =>
+  entries.map((entry) => {
+    const matching = jobs
+      .filter(
+        (job) =>
+          job.modelResolved !== null &&
+          job.executorHarness !== null &&
+          entry.harnesses.includes(job.executorHarness) &&
+          (job.modelRequested === entry.nativeId || (entry.alias !== null && job.modelRequested === entry.alias)),
+      )
+      .sort((left, right) => (laterOf(left.requestedAt, right.requestedAt) === left.requestedAt ? -1 : 1));
+    const latest = matching[0];
+    return latest?.modelResolved == null
+      ? null
+      : { jobs: matching.length, lastSeenAt: latest.requestedAt, modelResolved: latest.modelResolved };
+  });
+
 export const e2eDelegationSettings = async (): Promise<DelegationSettingsView> => {
-  const [declared, jobs] = await Promise.all([readDeclared(), fixtureJobs()]);
+  const [declared, fixture] = await Promise.all([readDeclared(), fixtureJobs()]);
+  const jobs = fixture.map(({ job }) => job);
   return assembleDelegationSettings({
+    catalogObserved: fixtureCatalogTally(jobs, catalogTallyEntries(declared.delegation.config)),
     declared,
-    jobs: jobs.map(({ job }) => job),
     now: E2E_DELEGATION_NOW,
     observations: observationsAt(E2E_DELEGATION_NOW),
+    observedModels: fixtureModelTally(jobs),
     providers: providersAt(E2E_DELEGATION_NOW),
   });
 };
