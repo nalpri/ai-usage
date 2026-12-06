@@ -106,13 +106,20 @@ export const syncDirectory = (directory: string, platform: NodeJS.Platform = pro
   }
 };
 
-// A directory's entry lives in its parent, so the parent of every directory created for the store or a backup
-// is synced: a power loss must not drop the directory that holds the store or a committed copy. `mkdirSync`
-// with `recursive` returns the first directory it created; every one from there down to `directory` is new.
-export const syncParentsOfCreatedDirectories = (
+// A directory this process may not open for reading is the Windows case again: the files' own syncs are all that
+// is available. Only the open's EACCES or EPERM is skipped; a failed fsync, or any other failed open, still fails.
+const cannotBeOpened = (error: unknown): boolean =>
+  typeof error === 'object' &&
+  error !== null &&
+  'syscall' in error &&
+  error.syscall === 'open' &&
+  'code' in error &&
+  (error.code === 'EACCES' || error.code === 'EPERM');
+
+const syncEachParentOfCreatedDirectories = (
   firstCreated: string,
   directory: string,
-  sync: (directory: string) => void = syncDirectory,
+  sync: (directory: string) => void,
 ): void => {
   const first = path.resolve(firstCreated);
   for (let created = path.resolve(directory); ; created = path.dirname(created)) {
@@ -122,6 +129,36 @@ export const syncParentsOfCreatedDirectories = (
       return;
     }
   }
+};
+
+// A directory's entry lives in its parent, so the parent of every directory created for the store is synced: a
+// power loss must not drop the directory that holds the store. A parent this process may not open is skipped, as
+// on Windows. `mkdirSync` with `recursive` returns the first directory it created; every one from there down to
+// `directory` is new.
+export const syncParentsOfCreatedDirectories = (
+  firstCreated: string,
+  directory: string,
+  sync: (directory: string) => void = syncDirectory,
+): void => {
+  syncEachParentOfCreatedDirectories(firstCreated, directory, (parent) => {
+    try {
+      sync(parent);
+    } catch (error) {
+      if (!cannotBeOpened(error)) {
+        throw error;
+      }
+    }
+  });
+};
+
+// A backup is reported committed only once the directory that holds it is durable, so here a parent that cannot be
+// opened fails the backup instead of being skipped.
+export const syncParentsOfCreatedBackupDirectories = (
+  firstCreated: string,
+  directory: string,
+  sync: (directory: string) => void = syncDirectory,
+): void => {
+  syncEachParentOfCreatedDirectories(firstCreated, directory, sync);
 };
 
 export const preparePrivateStoreFile = (

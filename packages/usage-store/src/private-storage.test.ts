@@ -2,7 +2,12 @@ import { describe, expect, test } from 'bun:test';
 import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { preparePrivateStoreFile, syncDirectory, syncParentsOfCreatedDirectories } from './private-storage';
+import {
+  preparePrivateStoreFile,
+  syncDirectory,
+  syncParentsOfCreatedBackupDirectories,
+  syncParentsOfCreatedDirectories,
+} from './private-storage';
 
 const withTemporaryDirectory = (run: (directory: string) => void): void => {
   const directory = fs.realpathSync(fs.mkdtempSync(path.join(tmpdir(), 'ai-usage-private-storage-')));
@@ -66,6 +71,66 @@ describe('syncParentsOfCreatedDirectories', () => {
     });
 
     expect(synced).toEqual(['/root/a/b', '/root/a', '/root']);
+  });
+
+  const errnoError = (code: string, syscall: string): Error =>
+    Object.assign(new Error(`${code}: ${syscall}`), { code, syscall });
+
+  test('skips a parent this process may not open and syncs the others', () => {
+    for (const code of ['EACCES', 'EPERM']) {
+      const synced: string[] = [];
+
+      syncParentsOfCreatedDirectories('/root/a', '/root/a/b', (directory) => {
+        if (directory === '/root') {
+          throw errnoError(code, 'open');
+        }
+        synced.push(directory);
+      });
+
+      expect(synced).toEqual(['/root/a']);
+    }
+  });
+
+  test('fails on a failed fsync and on any other failed open', () => {
+    for (const failure of [errnoError('EIO', 'fsync'), errnoError('EACCES', 'fsync'), errnoError('ENOENT', 'open')]) {
+      expect(() =>
+        syncParentsOfCreatedDirectories('/root/a', '/root/a', () => {
+          throw failure;
+        }),
+      ).toThrow(failure);
+    }
+  });
+
+  test('skips, with the real sync, a parent that can be written and traversed but not read', () => {
+    if (typeof process.getuid === 'function' && process.getuid() === 0) {
+      return; // root opens any directory: there is no unreadable parent to observe
+    }
+    withTemporaryDirectory((root) => {
+      const parent = path.join(root, 'parent');
+      fs.mkdirSync(parent, { mode: 0o700 });
+      fs.chmodSync(parent, 0o300);
+      try {
+        const filePath = path.join(parent, 'store', 'usage.sqlite');
+
+        preparePrivateStoreFile(filePath);
+
+        expect(fs.lstatSync(filePath).isFile()).toBe(true);
+      } finally {
+        fs.chmodSync(parent, 0o700);
+      }
+    });
+  });
+});
+
+describe('syncParentsOfCreatedBackupDirectories', () => {
+  test('fails when a parent cannot be opened, because the backup would be reported committed', () => {
+    const failure = Object.assign(new Error('EACCES: open'), { code: 'EACCES', syscall: 'open' });
+
+    expect(() =>
+      syncParentsOfCreatedBackupDirectories('/root/a', '/root/a', () => {
+        throw failure;
+      }),
+    ).toThrow(failure);
   });
 });
 

@@ -7,7 +7,7 @@ import { Effect } from 'effect';
 import { withUsageStoreBackupSource } from './connections';
 import { UsageStoreError, usageStoreError, usageStoreReadError } from './errors';
 import { type MigrationChange, USAGE_STORE_SCHEMA_VERSION } from './migration';
-import { syncDirectory, syncParentsOfCreatedDirectories, syncPath } from './private-storage';
+import { syncDirectory, syncParentsOfCreatedBackupDirectories, syncPath } from './private-storage';
 import { createTrackedSqliteDatabase, type RawSqliteDatabase, type SqliteDatabase } from './sqlite-database';
 
 // Store backups (ADR 0094). A copy is written with `VACUUM INTO`, which reads the source in one read
@@ -281,7 +281,7 @@ const prepareManualBackupDirectory = (directory: string): void => {
       fs.chmodSync(directory, PRIVATE_DIRECTORY_MODE);
     }
     if (firstCreated !== undefined) {
-      syncParentsOfCreatedDirectories(firstCreated, directory);
+      syncParentsOfCreatedBackupDirectories(firstCreated, directory);
     }
     return;
   }
@@ -356,7 +356,7 @@ const preparePreMigrationDirectory = (dbPath: string): string => {
     const stat = fs.lstatSync(directory, { throwIfNoEntry: false });
     if (stat === undefined) {
       fs.mkdirSync(directory, { mode: PRIVATE_DIRECTORY_MODE });
-      syncParentsOfCreatedDirectories(directory, directory);
+      syncParentsOfCreatedBackupDirectories(directory, directory);
     } else if (!(isRealDirectory(stat) && isCurrentUser(stat))) {
       throw new Error(`The ${path.basename(directory)} directory beside the usage store is unsafe.`);
     }
