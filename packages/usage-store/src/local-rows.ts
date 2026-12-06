@@ -534,6 +534,9 @@ export const updateUsageMachineLabel = (
           SET content_hash = ?, row_json = ?, updated_at = ?
           WHERE row_key = ? AND origin_machine_id = ? AND source_authority = 'local-observed'
         `);
+        const rehashSourceTurnRecord = db.query(`
+          UPDATE usage_row_source_turns SET row_content_hash = ? WHERE row_key = ? AND row_content_hash = ?
+        `);
         const validateFleetMetadata = db.query(`
           UPDATE usage_rows
           SET machine_label = ?, fleet_metadata_valid = 1
@@ -602,6 +605,12 @@ export const updateUsageMachineLabel = (
               throw new Error('Relabeled usage row failed strict validation.');
             }
             update.run(relabeled.contentHash, JSON.stringify(relabeled), updatedAt, record.row_key, input.machine.id);
+            // A source turn record names the active form's hash (ADR 0100): follow it unless already stale.
+            rehashSourceTurnRecord.run(
+              usageContentHash({ ...content, status: 'active' }),
+              record.row_key,
+              usageContentHash({ ...storedContent, status: 'active' }),
+            );
             validateFleetMetadata.run(input.machine.label, record.row_key);
             updatedRows++;
           }

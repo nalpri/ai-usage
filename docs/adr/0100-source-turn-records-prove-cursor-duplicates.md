@@ -86,15 +86,18 @@ contributions (CONTEXT "Enrichment contribution"), which a turn set is not.
    (`partiallyHeld`). Its other turns are in no input any more, so superseding
    it would hide them. A row with a valid record is decided by its record
    alone. A supersession lasts only while it holds. In the same transaction,
-   after the supersessions, a superseded row with a valid record that this
-   pass did not emit is reactivated when one of its recorded keys is
-   counted nowhere. A key is counted in three cases:
+   after the supersessions, a superseded row with a valid record is
+   reactivated when one of its recorded keys is counted nowhere. This
+   includes a row this pass emitted but the import kept superseded (an
+   incoming usage-unavailable row never replaces stored usage). A key is
+   counted in three cases:
    - a verified holder holds it;
    - the valid record of another active row of this machine and harness
      records it;
    - the record, even a stale one, of a row this pass emitted without any
-     turn records it. A composer whose turns left the input falls back to its
-     database tokens, which stand for the same requests.
+     turn, and that is stored active, records it. A composer whose turns
+     left the input falls back to its database tokens, which stand for the
+     same requests.
 
    Candidates are decided in row-key order, and a reactivated row's keys count
    for the next one. The reactivated row then counts its held turns twice
@@ -232,6 +235,9 @@ Given at `fe3dfec1` for plan 158's three operator decisions:
   every session the pass did not emit. A superseded session row that a later
   pass emits unchanged then reaches the store and becomes active again,
   instead of being left out as already imported.
+- Renaming the machine rewrites the content hash of every local row, so the
+  same transaction moves each record that described the row's active form
+  to the new active-form hash. A record that was already stale stays stale.
 
 ## Evidence
 

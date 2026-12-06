@@ -553,25 +553,27 @@ interface ReactivationRow extends StoredRecord {
   readonly row_key: string;
 }
 
+/**
+ * Superseded recorded rows, the emitted ones included: an emitted row is still superseded when the import
+ * kept its stored form (an incoming usage-unavailable row never replaces stored usage, ADR 0089).
+ */
 const loadReactivationCandidates = (context: PassContext): readonly ReactivationRow[] =>
-  (
-    context.db
-      .query(`
-        SELECT u.row_key, u.row_json,
-          t.turn_key_version, t.row_content_hash, t.turn_count, t.turn_digest, t.turn_keys
-        FROM usage_rows u
-        JOIN usage_row_source_turns t ON t.row_key = u.row_key
-        WHERE u.origin_machine_id = ? AND u.harness_key = ? AND u.source_authority = 'local-observed'
-          AND u.status = 'superseded' AND t.turn_key_version = ?
-        ORDER BY u.row_key
-      `)
-      .all(...context.scope, context.input.heldTurns.keyVersion) as ReactivationRow[]
-  ).filter((row) => !context.emittedKeys.has(row.row_key));
+  context.db
+    .query(`
+      SELECT u.row_key, u.row_json,
+        t.turn_key_version, t.row_content_hash, t.turn_count, t.turn_digest, t.turn_keys
+      FROM usage_rows u
+      JOIN usage_row_source_turns t ON t.row_key = u.row_key
+      WHERE u.origin_machine_id = ? AND u.harness_key = ? AND u.source_authority = 'local-observed'
+        AND u.status = 'superseded' AND t.turn_key_version = ?
+      ORDER BY u.row_key
+    `)
+    .all(...context.scope, context.input.heldTurns.keyVersion) as ReactivationRow[];
 
 /**
  * Keys counted elsewhere: held by a verified holder, recorded validly by a row active after this pass's
- * supersessions, or recorded (even stale) by an emitted row that holds no turn, whose database measure
- * stands for the same requests.
+ * supersessions, or recorded (even stale) by an emitted row stored active that holds no turn, whose
+ * database measure stands for the same requests.
  */
 const countedKeys = (context: PassContext): Set<string> => {
   const counted = new Set(context.held.byKey.keys());
@@ -595,9 +597,10 @@ const countedKeys = (context: PassContext): Set<string> => {
     const placeholders = batch.map(() => '?').join(', ');
     const records = context.db
       .query(`
-        SELECT turn_key_version, row_content_hash, turn_count, turn_digest, turn_keys
-        FROM usage_row_source_turns
-        WHERE row_key IN (${placeholders})
+        SELECT t.turn_key_version, t.row_content_hash, t.turn_count, t.turn_digest, t.turn_keys
+        FROM usage_row_source_turns t
+        JOIN usage_rows u ON u.row_key = t.row_key
+        WHERE t.row_key IN (${placeholders}) AND u.status = 'active'
       `)
       .all(...batch) as StoredRecord[];
     for (const key of records.flatMap((record) => parseRecordKeys(record) ?? [])) {

@@ -3777,11 +3777,13 @@ describe('held source turn supersession', () => {
     options: {
       readonly alsoEmitted?: readonly UsageRowWithOptionalSource[];
       readonly keyVersion?: number;
+      readonly machine?: UsageMachine;
       readonly supersededAt?: Date;
     } = {},
   ) => {
+    const machine = options.machine ?? machineA;
     const emittedRows = [...holders.map((holder) => holder.row), ...(options.alsoEmitted ?? [])];
-    await Effect.runPromise(importLocalRows({ dbPath, machine: machineA, rows: emittedRows }));
+    await Effect.runPromise(importLocalRows({ dbPath, machine, rows: emittedRows }));
     const before = await generations(dbPath);
     const result = await Effect.runPromise(
       supersedeHeldSourceTurnRows({
@@ -3789,7 +3791,7 @@ describe('held source turn supersession', () => {
         emittedRows,
         harnessKey: 'cursor',
         heldTurns: { holders, keyVersion: options.keyVersion ?? 1, sessionLeadMs: 180_000 },
-        machine: machineA,
+        machine,
         supersededAt: options.supersededAt ?? PASS_AT,
       }),
     );
@@ -4281,6 +4283,56 @@ describe('held source turn supersession', () => {
       expect(third.result).toMatchObject({ reactivated: 1 });
       const smaller = [keyOf(exportE3), keyOf(E3b)].sort()[0] ?? '';
       expect((await rowKeys(dbPath)).filter((key) => key !== keyOf(session([t1, t3])))).toEqual([smaller]);
+    });
+  });
+
+  test('a superseded composer that comes back without usage is reactivated when its turns count nowhere', async () => {
+    await withStore(async (dbPath) => {
+      const A = session([t1], 'composer-a');
+      const holderE = rowOf([t1]);
+      await pass(dbPath, [{ row: A, turns: [t1] }]);
+      await pass(dbPath, [{ row: holderE, turns: [t1] }]);
+      expect((await readRaw(dbPath, A))?.status).toBe('superseded');
+      const rebuiltE = rowOf([sourceTurn(0, 30)]);
+      expect(keyOf(rebuiltE)).toBe(keyOf(holderE));
+      await Effect.runPromise(importLocalRows({ dbPath, machine: machineA, rows: [rebuiltE] }));
+      const unavailableA: UsageRowWithOptionalSource = {
+        ...normalizeUsageRow({
+          calls: 0,
+          cost: actualCost(null),
+          date: new Date(at(0)),
+          endDate: new Date(at(1)),
+          harness: 'Cursor',
+          model: 'usage unavailable',
+          name: 'Composer composer-a',
+          provider: 'Cursor sub',
+          tokens: { cr: 0, cw: 0, in: 0, out: 0 },
+          turns: 1,
+          usageUnavailable: true,
+        }),
+        source: { harnessKey: 'cursor', sourceSessionId: 'composer-a' },
+      };
+      expect(keyOf(unavailableA)).toBe(keyOf(A));
+
+      const third = await pass(dbPath, [], { alsoEmitted: [unavailableA] });
+
+      expect(third.result).toEqual(counts({ reactivated: 1, unmatched: 1 }));
+      expect(await readRaw(dbPath, A)).toMatchObject({ content_hash: contentHashOf(A), status: 'active' });
+    });
+  });
+
+  test('a superseded row is reactivated after the machine was renamed', async () => {
+    await withStore(async (dbPath) => {
+      const renamed = { id: machineA.id, label: `${machineA.label} renamed` };
+      await pass(dbPath, [{ row: exportE3, turns: [t1, t2, t3] }]);
+      await pass(dbPath, [{ row: session([t1, t2, t3]), turns: [t1, t2, t3] }]);
+      expect((await readRaw(dbPath, exportE3))?.status).toBe('superseded');
+      await Effect.runPromise(updateUsageMachineLabel({ dbPath, machine: renamed }));
+
+      const third = await pass(dbPath, [{ row: session([t1, t3]), turns: [t1, t3] }], { machine: renamed });
+
+      expect(third.result).toEqual(counts({ reactivated: 1, recordsWritten: 1 }));
+      expect((await readRaw(dbPath, exportE3))?.status).toBe('active');
     });
   });
 
