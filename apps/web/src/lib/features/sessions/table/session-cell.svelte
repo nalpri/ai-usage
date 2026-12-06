@@ -88,6 +88,9 @@
     {#if depth > 0 && projection.originLabel}
       <span class={muted} data-session-origin="classifier"> {projection.originLabel}</span>
     {/if}
+    {#if projection.launchLabel}
+      <span class={muted} data-session-launch="exec">{' · '}{projection.launchLabel}</span>
+    {/if}
     {#if projection.campaignLabel}
       <span
         class={css({ display: 'block', color: 'muted', fontSize: '11px', fontWeight: 400, lineHeight: 1.5 })}

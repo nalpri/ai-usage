@@ -131,6 +131,7 @@ was deleted.
 | [0099](0099-replayed-claude-calls-belong-to-their-origin.md) | A model call a Claude session replays from the session it forked or resumed counts only in the session it was replayed from; the proof is the mark on the copy | 2026-12-06 | Accepted; extends 0089, 0090 |
 | [0100](0100-source-turn-records-prove-cursor-duplicates.md) | A Cursor row records the export turns it holds, so a stale copy of them is superseded | 2026-12-05 | Proposed (plan 158); extends 0075, 0089, 0094, 0098 |
 | [0106](0106-effect-schema-one-validation-library.md) | Effect Schema is the one validation library; owned formats are strict, stored rows are guarded and only widen | 2026-12-06 | Accepted (plan 148 phases A–E implement it); amends 0076 |
+| [0110](0110-launch-mode-is-each-harness-declaration.md) | Launch mode is each harness's own declaration: Claude maps only the `entrypoint` values whose meaning Claude Code fixes; an exec session creates no Work task | 2026-12-06 | Accepted; extends 0016, 0017, 0081 |
 
 ADRs 0015–0021 were recorded on 2026-08-25 by extracting standing decisions
 from executed plans (048/049, 053, 064, 088, 089), merged PRs (#41), and the

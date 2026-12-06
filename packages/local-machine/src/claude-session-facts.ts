@@ -199,6 +199,8 @@ interface ClaudeUnrecognizedRecords {
 
 export interface ClaudeSourceFacts {
   delegatedSessions?: UsageRowSource['delegatedSessions'];
+  /** From the session's own first `entrypoint` (ADR 0110); absent when not declared or not mapped. */
+  launchMode?: UsageRowSource['launchMode'];
   parentSourceSessionId: string | null;
   sourcePath: string | null;
   /**
@@ -1895,6 +1897,38 @@ const collectClaudeLinks = (
   };
 };
 
+/**
+ * The `entrypoint` values whose launch meaning Claude Code itself fixes (ADR 0110). `sdk-cli` is what
+ * a non-interactive run (`claude -p`, no TTY) writes; `cli` an interactive terminal. Claude Code
+ * writes those two only when no host set a value. A host value (`claude-desktop`, `claude-vscode`,
+ * `sdk-ts`, `sdk-py`, anything unseen) is kept even for a run without a TTY, so it names the host,
+ * not a launch mode.
+ */
+const CLAUDE_ENTRYPOINT_LAUNCH_MODES: ReadonlyMap<string, NonNullable<UsageRowSource['launchMode']>> = new Map([
+  ['sdk-cli', 'exec'],
+  ['cli', 'interactive'],
+]);
+
+/**
+ * How a root session says it was started: its first string `entrypoint` in file order (how the file
+ * recorded the start, dated or not), read from the records it was given, which are the session's
+ * own once a replayed prefix is cut (ADR 0099). A delegated transcript says it through its origin.
+ */
+const claudeLaunchMode = (
+  records: readonly unknown[],
+  delegated: boolean,
+): UsageRowSource['launchMode'] | undefined => {
+  if (delegated) {
+    return undefined;
+  }
+  for (const record of records) {
+    if (isRecord(record) && typeof record.entrypoint === 'string') {
+      return CLAUDE_ENTRYPOINT_LAUNCH_MODES.get(record.entrypoint);
+    }
+  }
+  return undefined;
+};
+
 // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
 const collectClaudeMetadata = (events: readonly ClaudeEvent[], input: ClaudeSessionInput): ClaudeMetadataFacts => {
   let title: string | null = null;
@@ -2345,6 +2379,7 @@ const parseClaudeRecords = (input: ClaudeSessionInput, omittedRecords: number): 
 
   const metadata = collectClaudeMetadata(events, input);
   const { sidechain, title } = metadata;
+  const launchMode = claudeLaunchMode(input.records, sidechain);
   const name = title ?? `${sidechain ? 'subagent ' : 'claude '}${input.sourceSessionId.slice(0, 8)}`;
   let titleSource: ClaudeReportFacts['titleSource'] = 'id';
   if (title) {
@@ -2483,6 +2518,7 @@ const parseClaudeRecords = (input: ClaudeSessionInput, omittedRecords: number): 
             })),
           }
         : {}),
+      ...(launchMode === undefined ? {} : { launchMode }),
       parentSourceSessionId: metadata.parentSourceSessionId,
       sourcePath: metadata.sourcePath,
       sourcePaths: metadata.sourcePaths,

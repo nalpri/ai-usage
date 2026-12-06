@@ -1820,3 +1820,144 @@ describe('replayed prefix of a forked or resumed session', () => {
     ]);
   });
 });
+
+describe('launch mode declared by the transcript entrypoint', () => {
+  const SESSION = 'launch-1';
+  const prompt = (timestamp: string | undefined, entrypoint?: unknown, extra: Record<string, unknown> = {}) =>
+    event({
+      type: 'user',
+      ...(timestamp === undefined ? {} : { timestamp }),
+      uuid: `user-${timestamp ?? 'undated'}`,
+      sessionId: SESSION,
+      ...(entrypoint === undefined ? {} : { entrypoint }),
+      message: { role: 'user', content: 'Run the fixture check' },
+      ...extra,
+    });
+  const reply = (timestamp: string, entrypoint?: unknown, extra: Record<string, unknown> = {}) =>
+    event({
+      type: 'assistant',
+      timestamp,
+      uuid: `assistant-${timestamp}`,
+      parentUuid: 'user-2026-07-01T15:00:00.000Z',
+      requestId: `req-${timestamp}`,
+      sessionId: SESSION,
+      ...(entrypoint === undefined ? {} : { entrypoint }),
+      message: {
+        id: `message-${timestamp}`,
+        model: 'claude-sonnet-4-6',
+        usage: { input_tokens: 10, output_tokens: 5 },
+      },
+      ...extra,
+    });
+  const parse = (records: readonly unknown[], input: { isAgentFile?: boolean; sourceSessionId?: string } = {}) => {
+    const facts = parseClaudeSessionFacts({ records, repository: null, sourceSessionId: SESSION, ...input });
+    if (!facts) {
+      throw new Error('expected facts');
+    }
+    return facts.source;
+  };
+
+  test('a print-mode run (sdk-cli) declares a non-interactive launch', () => {
+    const source = parse([prompt('2026-07-01T15:00:00.000Z', 'sdk-cli'), reply('2026-07-01T15:00:10.000Z', 'sdk-cli')]);
+    expect(source.launchMode).toBe('exec');
+  });
+
+  test('an interactive terminal run (cli) declares an interactive launch', () => {
+    const source = parse([prompt('2026-07-01T15:00:00.000Z', 'cli'), reply('2026-07-01T15:00:10.000Z')]);
+    expect(source.launchMode).toBe('interactive');
+  });
+
+  // A host keeps its own value even for a process it runs without a TTY, so a host label is not a
+  // launch mode, the same as `sdk-ts`.
+  test.each(['claude-desktop', 'claude-vscode', 'sdk-ts', 'sdk-py', 'opencode', 'mcp', 'remote', '', 42])(
+    'an ambiguous or unrecognised entrypoint %p leaves the launch mode absent',
+    (entrypoint) => {
+      const source = parse([prompt('2026-07-01T15:00:00.000Z', entrypoint), reply('2026-07-01T15:00:10.000Z')]);
+      expect('launchMode' in source).toBe(false);
+    },
+  );
+
+  test('a transcript without entrypoint has no launch mode', () => {
+    const source = parse([prompt('2026-07-01T15:00:00.000Z'), reply('2026-07-01T15:00:10.000Z')]);
+    expect('launchMode' in source).toBe(false);
+  });
+
+  test('a later record with another value does not override the first', () => {
+    const source = parse([prompt('2026-07-01T15:00:00.000Z', 'cli'), reply('2026-07-01T15:00:10.000Z', 'sdk-cli')]);
+    expect(source.launchMode).toBe('interactive');
+  });
+
+  test('the first declaration skips a non-string entrypoint', () => {
+    const source = parse([prompt('2026-07-01T15:00:00.000Z', null), reply('2026-07-01T15:00:10.000Z', 'sdk-cli')]);
+    expect(source.launchMode).toBe('exec');
+  });
+
+  test('file order wins over time order, and an undated first record counts', () => {
+    const outOfOrder = parse([
+      reply('2026-07-01T15:00:30.000Z', 'sdk-cli'),
+      prompt('2026-07-01T15:00:00.000Z', 'cli'),
+      reply('2026-07-01T15:00:10.000Z'),
+    ]);
+    expect(outOfOrder.launchMode).toBe('exec');
+    const undatedFirst = parse([
+      event({ type: 'permission-mode', sessionId: SESSION, entrypoint: 'sdk-cli' }),
+      prompt('2026-07-01T15:00:00.000Z', 'cli'),
+      reply('2026-07-01T15:00:10.000Z'),
+    ]);
+    expect(undatedFirst.launchMode).toBe('exec');
+  });
+
+  test('an agent file or a sidechain transcript declares no launch mode', () => {
+    const agent = parse(
+      [
+        prompt('2026-07-01T15:00:00.000Z', 'sdk-cli', { isSidechain: true }),
+        reply('2026-07-01T15:00:10.000Z', 'sdk-cli', { isSidechain: true }),
+      ],
+      { isAgentFile: true, sourceSessionId: 'agent-child' },
+    );
+    expect('launchMode' in agent).toBe(false);
+    const sidechain = parse([
+      prompt('2026-07-01T15:00:00.000Z', 'sdk-cli'),
+      reply('2026-07-01T15:00:10.000Z', 'sdk-cli', { isSidechain: true }),
+    ]);
+    expect('launchMode' in sidechain).toBe(false);
+  });
+
+  test("a fork's launch mode comes from its own records, not the prefix it replays", () => {
+    const origin = 'origin-launch';
+    const replayed = [
+      event({
+        type: 'user',
+        timestamp: '2026-07-01T14:00:00.000Z',
+        uuid: 'fork-copy-0',
+        parentUuid: null,
+        sessionId: SESSION,
+        entrypoint: 'cli',
+        forkedFrom: { sessionId: origin, messageUuid: 'origin-user-0' },
+        message: { role: 'user', content: 'Original prompt' },
+      }),
+      event({
+        type: 'assistant',
+        timestamp: '2026-07-01T14:00:10.000Z',
+        uuid: 'fork-copy-1',
+        parentUuid: 'fork-copy-0',
+        requestId: 'req-origin-0',
+        sessionId: SESSION,
+        entrypoint: 'cli',
+        forkedFrom: { sessionId: origin, messageUuid: 'origin-assistant-0' },
+        message: {
+          id: 'message-origin-0',
+          model: 'claude-sonnet-4-6',
+          usage: { input_tokens: 100, output_tokens: 10 },
+        },
+      }),
+    ];
+    const source = parse([
+      ...replayed,
+      event({ type: 'atis-latch', sessionId: SESSION }),
+      prompt('2026-07-01T15:00:00.000Z', 'sdk-cli', { parentUuid: 'fork-copy-1' }),
+      reply('2026-07-01T15:00:10.000Z', 'sdk-cli'),
+    ]);
+    expect(source.launchMode).toBe('exec');
+  });
+});
