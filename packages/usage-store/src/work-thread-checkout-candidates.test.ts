@@ -574,10 +574,8 @@ describe('queryWorkThreadCheckoutCandidates', () => {
       'Many links',
       refs.map((ref) => ({ key: branch(ref), kind: 'branch' as const })),
     );
-    const others = [
-      await createThread(dbPath, 'Other x', [{ key: branch('other/x'), kind: 'branch' }]),
-      await createThread(dbPath, 'Other y', [{ key: branch('other/y'), kind: 'branch' }]),
-    ];
+    const otherX = await createThread(dbPath, 'Other x', [{ key: branch('other/x'), kind: 'branch' }]);
+    await createThread(dbPath, 'Other y', [{ key: branch('other/y'), kind: 'branch' }]);
     await publishAndIndex(dbPath, [
       ...refs.map((ref, index) => ({ branches: [ref], id: `many-${String(index)}`, hours: -1 - index })),
       { branches: ['other/x'], id: 'other-x', hours: -30 },
@@ -585,7 +583,7 @@ describe('queryWorkThreadCheckoutCandidates', () => {
     ]);
     const result = await candidates(dbPath, { maxThreadEvidence: 2, maxThreadLinks: 3, maxThreads: 2 });
     expect(result.resolutions[0]).toMatchObject({ omitted: 1, outcome: 'several-candidates' });
-    expect(result.resolutions[0]?.threadIds).toEqual([many, others[0]]);
+    expect(result.resolutions[0]?.threadIds).toEqual([many, otherX]);
     expect(result.threadsOmitted).toBe(1);
     expect(result.threads).toHaveLength(2);
     expect(result.threads[0]).toMatchObject({ evidenceOmitted: 2, linksOmitted: 1 });
