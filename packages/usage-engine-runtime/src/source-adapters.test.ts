@@ -52,6 +52,7 @@ import {
   createScheduledSourceRegistry,
   createSessionSource,
   prepareSkillObservationImport,
+  type ScheduledSource,
   type SourceRunContext,
 } from './source-adapters';
 import {
@@ -3406,5 +3407,107 @@ describe('source run branches (plan 127 characterization)', () => {
     } finally {
       rmSync(home, { force: true, recursive: true });
     }
+  });
+});
+
+describe('Claude Desktop registry wakes', () => {
+  const DESKTOP_NOW = new Date('2026-10-20T12:00:00.000Z');
+  const desktopDirectory = (home: string): string =>
+    path.join(home, '.config', 'Claude', 'claude-code-sessions', 'account-a', 'org-a');
+
+  const writeDesktopSession = (home: string, sessionId: string, fields: Record<string, unknown> = {}): void => {
+    mkdirSync(desktopDirectory(home), { recursive: true });
+    writeFileSync(
+      path.join(desktopDirectory(home), `${sessionId}.json`),
+      JSON.stringify({
+        cliSessionId: `cli-${sessionId}`,
+        completedTurns: 1,
+        createdAt: Date.UTC(2026, 9, 20, 9),
+        cwd: '/home/fixture/work/project',
+        isArchived: false,
+        lastActivityAt: Date.UTC(2026, 9, 20, 10),
+        sessionId,
+        title: `Fixture: ${sessionId}`,
+        titleSource: 'auto',
+        ...fields,
+      }),
+    );
+  };
+
+  const declaredPullRequest = (prNumber: number, fields: Record<string, unknown> = {}) => ({
+    host: 'github.com',
+    own: true,
+    prNumber,
+    repo: 'fixture-org/fixture-repo',
+    state: 'open',
+    ...fields,
+  });
+
+  const runDesktop = async (source: ScheduledSource | undefined): Promise<unknown> =>
+    (await Effect.runPromise(source?.run(progressContext([])) ?? Effect.die('missing source'))) as unknown;
+
+  const wakeOf = (result: unknown): unknown => (result as { wake?: unknown }).wake;
+
+  const withDesktopSource = async (
+    label: string,
+    use: (home: string, source: ScheduledSource | undefined) => Promise<void>,
+  ): Promise<void> => {
+    const home = mkdtempSync(path.join(tmpdir(), `plan143-desktop-wake-${label}-`));
+    try {
+      writeDesktopSession(home, 'local_desktop-a', { prs: [declaredPullRequest(7)] });
+      const registry = await createRegistry(home, { codexLiveAvailable: () => false, now: () => DESKTOP_NOW });
+      await use(home, registry.get('claude.desktop-sessions'));
+    } finally {
+      rmSync(home, { force: true, recursive: true });
+    }
+  };
+
+  test('the first changed run of the process wakes the three fact producers', async () => {
+    await withDesktopSource('first', async (_home, source) => {
+      expect(wakeOf(await runDesktop(source))).toEqual(['checkouts.status', 'github.pull-requests', 'jira.issues']);
+    });
+  });
+
+  test('a turn-only change names no new target and wakes nothing', async () => {
+    await withDesktopSource('turn-only', async (home, source) => {
+      await runDesktop(source);
+      writeDesktopSession(home, 'local_desktop-a', {
+        completedTurns: 2,
+        lastActivityAt: Date.UTC(2026, 9, 20, 11),
+        prs: [declaredPullRequest(7)],
+      });
+      const second = await runDesktop(source);
+      expect(second).toMatchObject({ changed: false, outputCount: 1 });
+      expect(wakeOf(second)).toBeUndefined();
+    });
+  });
+
+  test('a new worktree path wakes only the checkout producer', async () => {
+    await withDesktopSource('worktree', async (home, source) => {
+      await runDesktop(source);
+      writeDesktopSession(home, 'local_desktop-a', {
+        prs: [declaredPullRequest(7)],
+        worktreePath: '/home/fixture/work/project/.worktrees/feature',
+      });
+      expect(wakeOf(await runDesktop(source))).toEqual(['checkouts.status']);
+    });
+  });
+
+  test('a new declared pull request whose branch names a Jira key wakes the pull request and Jira producers', async () => {
+    await withDesktopSource('pull-request', async (home, source) => {
+      await runDesktop(source);
+      writeDesktopSession(home, 'local_desktop-a', {
+        prs: [declaredPullRequest(7), declaredPullRequest(8, { branch: 'feat/FIX-123/wake' })],
+      });
+      expect(wakeOf(await runDesktop(source))).toEqual(['github.pull-requests', 'jira.issues']);
+    });
+  });
+
+  test('a second session declaring an already declared pull request as its own wakes the pull request producer', async () => {
+    await withDesktopSource('declaration', async (home, source) => {
+      await runDesktop(source);
+      writeDesktopSession(home, 'local_desktop-b', { prs: [declaredPullRequest(7)] });
+      expect(wakeOf(await runDesktop(source))).toEqual(['github.pull-requests']);
+    });
   });
 });
