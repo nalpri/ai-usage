@@ -34,11 +34,13 @@
     sessionsExportButtonLabel,
     sessionsExportScopeLabel,
   } from '../dashboard-breakdown-export';
+  import type { ReportEmptyState } from '../report-empty-state';
   import type { SessionQueryScopeSnapshot } from './report-search';
   import SessionIdentityPublisher from './session-identity-publisher.svelte';
   import SessionsDestinationState from './sessions-destination-state.svelte';
 
   let {
+    emptyState = null,
     generatedAt,
     navigate,
     initialSessionWindowAnchor,
@@ -57,6 +59,7 @@
     selectedCampaignKey,
     selectedRowId,
   }: {
+    emptyState?: ReportEmptyState | null;
     generatedAt?: string;
     initialSessionWindowAnchor: boolean;
     navigate: SearchNavigationIntent<DashboardSearch>;
@@ -151,6 +154,7 @@
     <SessionTable
       {...queryState?.campaignChildren === undefined ? {} : { campaignChildren: queryState.campaignChildren }}
       {columnVisibility}
+      {emptyState}
       hasMoreRows={Boolean(queryState?.nextCursor)}
       initialWindowAnchor={initialSessionWindowAnchor}
       loading={pending && !queryState}

@@ -3,7 +3,7 @@ import type { ProviderQuotaHistoryRequest, ProviderQuotaHistoryResult } from '@a
 import { isCancelledError, QueryObserver } from '@tanstack/svelte-query';
 import { createWebQueryClient } from '../client';
 import { controlPlaneKey, finiteSwrKey } from '../keys';
-import { DEFAULT_BOUNDED_GC_TIME_MS, FINITE_SWR_STALE_TIME_MS } from '../policies';
+import { COLLECTION_FACTS_STALE_TIME_MS, DEFAULT_BOUNDED_GC_TIME_MS, FINITE_SWR_STALE_TIME_MS } from '../policies';
 import {
   invalidateQuotaHistory,
   type QuotaQueryClient,
@@ -38,7 +38,7 @@ const createReportClientStub = (overrides: Partial<QuotaQueryClient> = {}): Quot
 });
 
 describe('Quota Query options', () => {
-  test('QUERY-QUOTA-RAIL: uses one stable finite-SWR key and a two-point all-provider history request', async () => {
+  test('QUERY-QUOTA-RAIL: polls one stable key on the collection cadence with a two-point all-provider history request', async () => {
     const requests: ProviderQuotaHistoryRequest[] = [];
     const signals: AbortSignal[] = [];
     const queryClient = createWebQueryClient();
@@ -57,12 +57,17 @@ describe('Quota Query options', () => {
 
     await expect(queryClient.fetchQuery(options)).resolves.toEqual(quotaResult);
 
-    expect(quotaRailKey()).toEqual(['web', 'finite-swr', 'quota', 'rail']);
+    expect(quotaRailKey()).toEqual(['web', 'collection-swr', 'quota', 'rail']);
     expect(options).toMatchObject({
       gcTime: DEFAULT_BOUNDED_GC_TIME_MS,
       queryKey: quotaRailKey(),
-      staleTime: FINITE_SWR_STALE_TIME_MS,
+      refetchInterval: 60_000,
+      refetchOnMount: true,
+      refetchOnWindowFocus: true,
+      staleTime: COLLECTION_FACTS_STALE_TIME_MS,
     });
+    expect(COLLECTION_FACTS_STALE_TIME_MS).toBe(60_000);
+    expect(options.refetchIntervalInBackground).toBeUndefined();
     expect(requests).toHaveLength(1);
     expect(requests[0]).toMatchObject({ maximumPoints: 2 });
     expect(requests[0]?.machineId).toBeUndefined();

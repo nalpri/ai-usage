@@ -12,7 +12,10 @@
   const queryClient = createWebQueryClient();
   onDestroy(() => queryClient.clear());
   let duration = $state(500);
-  const revision = $derived(`fractional-replay-${duration}`);
+  // `history-unavailable` answers the first native-events read as unreadable local history, then recovers.
+  let firstAnswer = $state<'available' | 'history-unavailable'>('available');
+  let detailRequests = $state(0);
+  const revision = $derived(`fractional-replay-${duration}-${firstAnswer}`);
   const response = $derived(fractionalCampaignReplayFixture(revision, duration));
   const map = $derived.by(() => {
     if (response.status !== 'available') {
@@ -32,7 +35,20 @@
       totalCount: 1,
     });
   });
-  const client = $derived({ ...createSyntheticCampaignClient(), detail: () => Promise.resolve(response) });
+  const historyUnavailable = {
+    message: 'Local history is unavailable.',
+    reason: 'history-unavailable',
+    status: 'unavailable',
+  } as const;
+  const client = $derived({
+    ...createSyntheticCampaignClient(),
+    detail: () => {
+      detailRequests += 1;
+      return Promise.resolve(
+        firstAnswer === 'history-unavailable' && detailRequests === 1 ? historyUnavailable : response,
+      );
+    },
+  });
 </script>
 
 <h1>Fractional replay endpoint fixture</h1>
@@ -42,8 +58,21 @@
     <option value={1500}>1500 ms</option>
   </select></label
 >
+<label
+  >First answer<select
+    aria-label="Fixture first answer"
+    onchange={() => {
+      detailRequests = 0;
+    }}
+    bind:value={firstAnswer}
+  >
+    <option value="available">Available</option>
+    <option value="history-unavailable">History unavailable</option>
+  </select></label
+>
+<p data-detail-requests={detailRequests}>Native event reads: {detailRequests}</p>
 <QueryClientProvider client={queryClient}>
-  {#key duration}
+  {#key revision}
     <CampaignReplay {client} {map} onOpen={() => undefined} {revision} />
   {/key}
 </QueryClientProvider>

@@ -120,6 +120,8 @@ export interface SkillObservationsView {
    * truncating it costs nothing a verdict rests on.
    */
   invocationEvidenceComplete: boolean;
+  /** Rows carrying declared or inferred evidence; 0 means the response recorded no invocation at all. */
+  invocationEvidenceRowCount: number;
   /** Whether declared/inferred populations and counts are floors. */
   invocationLowerBound: boolean;
   /**
@@ -658,6 +660,7 @@ export const buildSkillObservationsView = (
     harnesses: observations.harnesses,
     invocationLowerBound: observations.invocationLowerBound,
     invocationEvidenceComplete: producerProofCurrent && !observations.invocationLowerBound,
+    invocationEvidenceRowCount: rows.filter((row) => observationEvidenceRank(row) > 0).length,
     invocationRows: rows
       .filter((row) => row.managed || observationEvidenceRank(row) > 0)
       .toSorted(compareObservationRows),

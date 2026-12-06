@@ -9,7 +9,7 @@ import {
   type ProviderStatusDataset,
   type ProviderStatusState,
   providerFamilyLabel,
-  providerStatusWithFreshness,
+  providerStatusWithFeedFreshness,
 } from '@ai-usage/report-core/provider-status';
 
 /**
@@ -161,7 +161,7 @@ const toRailWindow = (window: ProviderLimitWindow): ProviderQuotaRailWindow => (
 });
 
 const toRailEntry = (key: HarnessKey, status: ProviderStatus, now: Date): ProviderQuotaRailEntry => {
-  const fresh = providerStatusWithFreshness(status, now);
+  const fresh = providerStatusWithFeedFreshness(status, now);
   const planParts = [fresh.plan, fresh.accountLabel].filter((value) => value?.trim());
   const generatedAt = new Date(fresh.generatedAt).getTime();
   return {
@@ -201,6 +201,31 @@ export const buildProviderQuotaRail = (
   });
 };
 
+/**
+ * The instant the rail measures reading ages at. A successful poll answers with its own time; a
+ * failed poll answers nothing, so readings kept after it are aged at that attempt instead: otherwise
+ * they would keep reading as fresh for as long as the polls keep failing.
+ */
+export const providerQuotaRailMeasuredAt = (lastAnswerAt: string, lastFailedPollAt: number): Date =>
+  new Date(Math.max(new Date(lastAnswerAt).getTime(), lastFailedPollAt));
+
 /** True when at least one provider reports a real percentage — the rail is worth its slot. */
 export const providerQuotaRailIsMeasured = (entries: readonly ProviderQuotaRailEntry[]): boolean =>
   entries.some((entry) => entry.measured);
+
+/**
+ * What the rail shows for one query state. The rail polls, so a failed poll after a good one keeps
+ * the readings it has (they still say how old they are) and only adds a retryable refresh failure;
+ * the whole rail is unavailable only when no reading was ever received.
+ */
+export type ProviderQuotaRailQueryView = 'readings' | 'readings-refresh-failed' | 'unavailable';
+
+export const providerQuotaRailQueryView = (state: {
+  readonly failed: boolean;
+  readonly hasReadings: boolean;
+}): ProviderQuotaRailQueryView => {
+  if (!state.failed) {
+    return 'readings';
+  }
+  return state.hasReadings ? 'readings-refresh-failed' : 'unavailable';
+};

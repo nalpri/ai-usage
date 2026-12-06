@@ -104,6 +104,7 @@
   import { buildProjectGroupReferenceCommand } from '../project-group-control';
   import { buildProviderStatusViews, providerHistoryAvailable } from '../provider-status-model';
   import type { TimelineGranularityPreference } from '../range/report-range-model';
+  import { reportEmptyStateFor } from '../report-empty-state';
   import type { WebReportPayloadWithoutRows } from '../web-report-payload';
   import { activeTimelineSeriesKeys } from './active-timeline-series';
   import { importReportLazyModule } from './lazy-module-e2e-fixture';
@@ -113,7 +114,6 @@
     type FocusedReportDestination,
     INITIAL_REPORT_TIMELINE,
     initialFocusedReportDescriptor,
-    requireFocusedBreakdown,
   } from './report-destination';
   import ReportDestinationPresentation from './report-destination-presentation.svelte';
   import { reportRegionStaleness, reportVisibleRequestPending } from './report-region-staleness';
@@ -554,6 +554,14 @@
     ),
   );
   const totalSessions = $derived(bootstrap.support.analytics.sessionCount);
+  const reportEmptyState = $derived(
+    commit
+      ? reportEmptyStateFor({
+          matchingSessionCount: commit.overview.summary.sessionCount,
+          totalSessionCount: totalSessions,
+        })
+      : null,
+  );
   const visibleSessions = $derived(
     visiblePrimary === 'sessions'
       ? (servedSessionCount ?? totalSessions)
@@ -702,7 +710,7 @@
     };
     const result = await fetchReportBreakdown(queryClient, reportClient, request);
     return {
-      groups: requireFocusedBreakdown(result, request).context.projectGroupConfigs ?? [],
+      groups: result.context.projectGroupConfigs ?? [],
       revision,
     };
   };
@@ -770,6 +778,7 @@
     {@const SessionsDestination = sessionsDestinationModule.default}
     <SessionsDestination
       destinationScope={commit?.destination.kind === 'sessions' ? commit.destination.sessions : destination.sessions}
+      emptyState={reportEmptyState}
       initialSessionWindowAnchor={sessionWindowAnchorOwner.available()}
       {navigate}
       onCampaignControlsChange={(binding) => (campaignSessionControls = binding)}
@@ -805,6 +814,7 @@
         models: commit.breakdown.groups.models,
         projects: commit.breakdown.groups.projects,
       }}
+      emptyState={reportEmptyState}
       navigation={{
         onSortChange: navigation.setBreakdownSort,
         onTabChange: navigation.setBreakdownTab,

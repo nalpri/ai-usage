@@ -27,7 +27,9 @@ const setCollectionSourceEnabled = async (
   });
   const result = parseSourceControlCommandResponse(await response.json());
   if (!(response.ok() && result.ok)) {
-    throw new Error(`Could not set the synthetic collection source ${sourceId} to enabled=${enabled}`);
+    throw new Error(
+      `Could not set the synthetic collection source ${sourceId} to enabled=${enabled} (${result.ok ? response.status() : result.error.reason})`,
+    );
   }
 };
 

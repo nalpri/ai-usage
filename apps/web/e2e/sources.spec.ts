@@ -556,3 +556,28 @@ test('renders count-free source progress without assigning a non-finite native v
   await page.locator('[data-healthy-source-summary] > summary').click();
   await expect(page.getByText('Reading local rollout history')).toBeVisible();
 });
+
+test('a refused enable keeps the checkbox on the stored policy', async ({ browserFailureGate, page }) => {
+  // The command never reaches the engine: the client answers `false`, exactly as for a refused command.
+  let refusedCommands = 0;
+  const releaseCommandAbort = browserFailureGate.allowRequestAbortOnce({
+    pathname: '/api/source-control/command',
+    resourceType: 'fetch',
+  });
+  await page.route('**/api/source-control/command', async (route) => {
+    refusedCommands += 1;
+    await route.abort('aborted');
+  });
+  await openHydratedSources(page);
+  await page.locator('[data-healthy-source-summary] > summary').click();
+  const enabled = sourceSurface(page, 'Codex sessions').getByRole('checkbox', { name: 'Enabled' });
+  await expect(enabled).toBeChecked();
+  await expect(enabled).toBeEnabled();
+
+  await enabled.click();
+
+  await expect.poll(() => refusedCommands).toBe(1);
+  await expect(enabled).toBeEnabled();
+  await expect(enabled).toBeChecked();
+  releaseCommandAbort();
+});

@@ -3,15 +3,17 @@ import { fileURLToPath } from 'node:url';
 import { projectFocusedSupport } from '@ai-usage/report-core/focused-report-query';
 import type { ReportRevisionBootstrapResult } from '@ai-usage/web-contract/report';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
+import { dehydrate } from '@tanstack/svelte-query';
 import type { Component } from 'svelte';
 import { createServer } from 'vite';
 import { demoReportPayload } from '../../../foundation/report-data';
-import { createWebQueryClient, dehydrateWebQueryClient } from '../../../query/client';
+import { createWebQueryClient, dehydrateWebQueryClient, type WebQueryHydrationState } from '../../../query/client';
 import type { ReportQueryClient } from '../../../query/options/report';
 import { reportBootstrapKey } from '../../../query/options/report';
 import { createWebRpcClient } from '../../../rpc/client';
 import { toWebReportPayload } from '../web-report-payload';
 import { acquireLiveReportQueryState } from './report-bootstrap';
+import { ReportBootstrapUnavailableError, reportUnavailableCopy } from './report-errors';
 
 const CLASS_ATTRIBUTE_PATTERN = /class="([^"]*)"/g;
 const REPORT_FRESHNESS_PATTERN = /Data as of Jun 11, \d{2}:\d{2}/;
@@ -144,6 +146,28 @@ const reportClientFixture = (result: ReportRevisionBootstrapResult, onBootstrap:
   };
 };
 
+// A Query error is never dehydrated by the route (only successful queries are). The browser reaches
+// these states after a failed refetch; the test seeds the same observer state through hydration.
+const bootstrapQueryStateWith = (state: {
+  readonly data?: ReportRevisionBootstrapResult;
+  readonly error: Error;
+}): WebQueryHydrationState => {
+  const queryClient = createWebQueryClient();
+  const query = queryClient.getQueryCache().build(queryClient, { queryKey: reportBootstrapKey() });
+  query.setState({
+    ...query.state,
+    data: state.data,
+    dataUpdatedAt: state.data === undefined ? 0 : Date.now(),
+    error: state.error,
+    errorUpdatedAt: Date.now(),
+    fetchStatus: 'idle',
+    status: 'error',
+  });
+  const dehydratedState = dehydrate(queryClient, { shouldDehydrateQuery: () => true });
+  queryClient.clear();
+  return { dehydratedState };
+};
+
 describe('report Svelte SSR components', () => {
   it('renders meaningful successful and compatible-last publication HTML during SSR', () => {
     const { body } = render(overview, {
@@ -260,19 +284,28 @@ describe('report Svelte SSR components', () => {
     expect(body).not.toContain('data-report-unavailable');
   });
 
-  it('renders the unavailable ReportRoot with normalized empty warnings', () => {
-    const queryClient = createWebQueryClient();
-    queryClient.setQueryData(reportBootstrapKey(), {
-      error: { message: 'No compatible publication.', tag: 'RevisionUnavailable' },
-      ok: false,
-      requestFingerprint: 'report-manifest:v1:{}',
-    } satisfies ReportRevisionBootstrapResult);
-    const data = { mode: 'live', queryState: dehydrateWebQueryClient(queryClient) } as const;
-
-    const { body } = render(reportRoot, { props: { data } });
+  it('renders the unavailable ReportRoot with its reason, a Retry and normalized empty warnings', () => {
+    const queryState = bootstrapQueryStateWith({ error: new ReportBootstrapUnavailableError('no-store') });
+    const { body } = render(reportRoot, { props: { data: { mode: 'live', queryState } } });
     expect(body).toContain('Report payload unavailable');
     expect(body).toContain('data-report-unavailable');
+    expect(body).toContain('data-report-refresh-error');
+    expect(body).toContain(reportUnavailableCopy('no-store'));
+    expect(body).toContain('>Retry</button>');
     expect(body).not.toContain('Report warnings');
+  });
+
+  it('keeps the live report mounted beside a failed bootstrap refresh, with the reason and a Retry', () => {
+    const queryState = bootstrapQueryStateWith({
+      data: compatiblePublication(),
+      error: new ReportBootstrapUnavailableError('store-busy'),
+    });
+    const { body } = render(reportRoot, { props: { data: { mode: 'live', queryState } } });
+    expect(body).toContain('data-dashboard-filter-stack');
+    expect(body).not.toContain('data-report-unavailable');
+    expect(body).toContain('data-report-refresh-error');
+    expect(body).toContain('The usage store is busy. Retry in a moment.');
+    expect(body).toContain('>Retry</button>');
   });
 });
 

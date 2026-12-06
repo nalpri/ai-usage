@@ -14,6 +14,7 @@ import {
   breakdownPriceStateLabel,
   filterAndSortBreakdownGroups,
 } from '../group-panel-presentation';
+import type { ReportEmptyState } from '../report-empty-state';
 
 export interface BreakdownRowView {
   readonly ariaLabel: string;
@@ -233,8 +234,13 @@ export const modelAnalysisRows = (
   });
 };
 
-export const modelAnalysisEmptyMessage = (query: string): string =>
-  query.trim() ? 'No breakdown rows match this search' : 'No models';
+/** A search miss stays a search miss; an unsearched empty list says why the report has no rows. */
+export const modelAnalysisEmptyMessage = (query: string, emptyState: ReportEmptyState | null): string => {
+  if (query.trim()) {
+    return 'No breakdown rows match this search';
+  }
+  return emptyState?.title ?? 'No models';
+};
 
 export const analyticsExportRows = (
   rows: readonly Pick<BreakdownRowView, 'group' | 'label'>[],

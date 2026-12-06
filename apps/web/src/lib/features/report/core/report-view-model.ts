@@ -1,6 +1,6 @@
 import type { FocusedSupportResult } from '@ai-usage/report-core/focused-report-query';
 import type { UsageReportWarning } from '@ai-usage/report-core/report-data';
-import type { ReportRevisionBootstrapResult } from '@ai-usage/web-contract/report';
+import type { AvailableReportBootstrap } from '../../../query/options/report';
 import type { WebReportPayload } from '../web-report-payload';
 
 export interface ReportOverviewItem {
@@ -38,8 +38,8 @@ const omittedSupportItems = (truncation: FocusedSupportResult['truncation']): nu
   truncation.providerStatusesOmitted +
   truncation.warningsOmitted;
 
-export const liveReportShellModel = (result: ReportRevisionBootstrapResult | undefined): ReportShellModel => {
-  if (!result?.ok) {
+export const liveReportShellModel = (result: AvailableReportBootstrap | undefined): ReportShellModel => {
+  if (result === undefined) {
     return {
       generatedAt: null,
       hasReportData: false,

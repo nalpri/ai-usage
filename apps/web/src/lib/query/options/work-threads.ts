@@ -73,7 +73,7 @@ export const invalidateWorkThreadQueries = async (
  * the same window) and the open task's detail, awaited before the page renders.
  */
 export const prefetchWorkThreadRoute = async (
-  queryClient: Pick<QueryClient, 'fetchQuery'>,
+  queryClient: Pick<QueryClient, 'query'>,
   client: Pick<WorkThreadsClient, 'detail' | 'list'>,
   input: {
     readonly cursors: readonly (string | null)[];
@@ -84,11 +84,11 @@ export const prefetchWorkThreadRoute = async (
   const context = { browser: true, enabled: true };
   await Promise.all([
     ...input.cursors.map((cursor) =>
-      queryClient.fetchQuery(workThreadListQueryOptions(client, { ...input.query, cursor }, context)),
+      queryClient.query(workThreadListQueryOptions(client, { ...input.query, cursor }, context)),
     ),
     ...(input.threadId === null
       ? []
-      : [queryClient.fetchQuery(workThreadDetailQueryOptions(client, input.threadId, context))]),
+      : [queryClient.query(workThreadDetailQueryOptions(client, input.threadId, context))]),
   ]);
 };
 

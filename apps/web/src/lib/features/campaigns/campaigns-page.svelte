@@ -30,6 +30,7 @@
   import { campaignLabelOverridesQueryOptions, reportBootstrapQueryOptions } from '../../query/options/report';
   import { optionalSessionLookupQueryOptions } from '../../query/options/session';
   import { SessionRevisionExpiredError, type SessionWindowIntent } from '../../query/options/session-window';
+  import { createRetainedQueryFailure } from '../../query/retained-failure.svelte';
   import { useOptionalWebQueryRpcContext } from '../../query/rpc-context.svelte';
   import SessionDetailQuerySlot from '../sessions/detail/session-detail-query-slot.svelte';
   import { dashboardSearchCodec } from '../shell/navigation';
@@ -147,10 +148,12 @@
   const bootstrapQuery = createQuery(() =>
     reportBootstrapQueryOptions(clients.report, { browser: browser && data.mode === 'live' }),
   );
-  const bootstrap = $derived(bootstrapQuery.data?.ok ? bootstrapQuery.data : null);
-  const bootstrapUnavailable = $derived(
-    bootstrapQuery.data && !bootstrapQuery.data.ok ? bootstrapQuery.data.error.message : null,
-  );
+  const bootstrap = $derived(bootstrapQuery.data ?? null);
+  // A refused bootstrap is a Query error, and Query clears the error of a query without data while it
+  // asks again. The failure stays shown, its Retry busy, until an answer settles, also while the retry
+  // waits for the network.
+  const retainedBootstrapFailure = createRetainedQueryFailure(() => bootstrapQuery);
+  const bootstrapFailure = $derived(retainedBootstrapFailure.current);
   const labelsQuery = createQuery(() =>
     campaignLabelOverridesQueryOptions(clients.report, { browser: browser && data.mode === 'live' }),
   );
@@ -550,9 +553,9 @@
         <button class={ghostButton} onclick={clearSelection} type="button">Clear selection</button>
       </p>
     {/if}
-    {#if bootstrapUnavailable || bootstrapQuery.error || exploration.error}
+    {#if bootstrapFailure || exploration.error}
       <div class={notice} role="status">
-        {bootstrapQuery.error?.message ?? bootstrapUnavailable ?? exploration.error?.message}
+        {bootstrapFailure?.message ?? exploration.error?.message}
         <button aria-busy={recoveryBusy} class={ghostButton} disabled={recoveryBusy} onclick={retry} type="button">
           Retry
         </button>
@@ -561,7 +564,7 @@
     {#if labelsQuery.error}
       <p class={notice} role="status">Saved campaign labels are unavailable. Showing derived titles.</p>
     {/if}
-    {#if data.mode === 'live' && bootstrapQuery.isPending}
+    {#if data.mode === 'live' && bootstrapQuery.isPending && !bootstrapFailure}
       <p aria-live="polite" class={notice} role="status">Loading report…</p>
     {/if}
     {#if listPages.length > 0 && !listAnswersRequest}

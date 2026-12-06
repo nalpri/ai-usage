@@ -38,6 +38,11 @@ const EXPLORATION_TITLE = /Detail exploration \d{4}/;
 const FILTER_PROJECT = /^Filter project:/;
 const FILTER_MODEL = /^Filter model:/;
 const DETAIL_PATH = '/rpc/session/detail';
+/**
+ * Every collection source is disabled while these tests run (`freezeSessionScrollCollectionSources`),
+ * so the settled header pill truthfully says "No active source", never "Up to date".
+ */
+const FROZEN_SUMMARY_PHASE = 'inactive';
 const LOOKUP_PATH = '/rpc/session/lookup';
 const PAGE_PATH = '/rpc/session/page';
 const CHILDREN_PATH = '/rpc/session/campaignChildren';
@@ -226,7 +231,10 @@ test('explains freshness from first paint while the collection connection is del
     await expect(page.locator('[data-report-overview]')).toBeVisible();
     await expect(page.locator('[data-report-freshness]')).toHaveCount(1);
     release.resolve();
-    await expect(page.locator('[data-source-summary]')).toHaveAttribute('data-source-summary-phase', 'current');
+    await expect(page.locator('[data-source-summary]')).toHaveAttribute(
+      'data-source-summary-phase',
+      FROZEN_SUMMARY_PHASE,
+    );
     await expect(freshness).toHaveAttribute('data-freshness-revision', await reportRevision(page));
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     const { violations } = await new AxeBuilder({ page }).include('[data-workspace-topbar]').analyze();
@@ -243,14 +251,20 @@ test('updates Overview automatically and resumes after closing a preserved detai
 }) => {
   await openHydratedReport(page, '/?range=all');
   const freshness = page.getByRole('region', { name: 'Report freshness' });
-  await expect(page.locator('[data-source-summary]')).toHaveAttribute('data-source-summary-phase', 'current');
+  await expect(page.locator('[data-source-summary]')).toHaveAttribute(
+    'data-source-summary-phase',
+    FROZEN_SUMMARY_PHASE,
+  );
   const originalRevision = await reportRevision(page);
   await publishRevision(request, baseURL!, 'freshness-overview-auto');
   await expect.poll(() => reportRevision(page)).not.toBe(originalRevision);
   await expect(freshness).toHaveAttribute('data-freshness-revision', await reportRevision(page));
   await expect(page.locator('[data-session-revision-update]')).toHaveCount(0);
   await freezeSessionScrollCollectionSources(request, baseURL!);
-  await expect(page.locator('[data-source-summary]')).toHaveAttribute('data-source-summary-phase', 'current');
+  await expect(page.locator('[data-source-summary]')).toHaveAttribute(
+    'data-source-summary-phase',
+    FROZEN_SUMMARY_PHASE,
+  );
   await page.getByRole('button', { name: LONGEST_SESSION }).click();
   await expect(drawerFor(page)).toBeVisible();
   const inspectedRevision = await reportRevision(page);

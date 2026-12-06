@@ -18,8 +18,18 @@
   const unavailableText = css({ color: 'ink', fontSize: '13px' });
   const unavailableContent = css({ alignItems: 'start', display: 'grid', gap: '12px', justifyItems: 'start' });
   const retryButton = css({ minH: '44px' });
+  let retrying = $state(false);
+  // One retry at a time: a second activation would restart the request already in flight.
   const retry = async (): Promise<void> => {
-    await onRetry();
+    if (retrying) {
+      return;
+    }
+    retrying = true;
+    try {
+      await onRetry();
+    } finally {
+      retrying = false;
+    }
   };
 </script>
 
@@ -27,7 +37,16 @@
   <section aria-live="polite" class={unavailablePanel} data-report-refresh-error>
     <div class={unavailableContent}>
       <div class={unavailableText}>{refreshError}</div>
-      <button class={cx(ghostButton, retryButton)} onclick={retry} type="button">Retry</button>
+      <!-- aria-disabled keeps keyboard focus on the busy control; the handler drops repeated activations. -->
+      <button
+        aria-busy={retrying}
+        aria-disabled={retrying}
+        class={cx(ghostButton, retryButton)}
+        onclick={retry}
+        type="button"
+      >
+        Retry
+      </button>
     </div>
   </section>
 {:else if pending}

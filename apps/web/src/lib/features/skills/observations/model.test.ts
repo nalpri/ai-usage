@@ -266,6 +266,22 @@ describe('skill observations view', () => {
     expect(inferredOnly === undefined ? -1 : observationEvidenceRank(inferredOnly)).toBe(0);
   });
 
+  test('counts only declared or inferred rows as invocation evidence', () => {
+    expect(view().invocationEvidenceRowCount).toBe(
+      syntheticObservations.skills.filter((skill) => observationEvidenceRank(skill) > 0).length,
+    );
+    expect(view().invocationEvidenceRowCount).toBeGreaterThan(0);
+
+    const exposureOnly = view({
+      ...syntheticObservations,
+      skills: syntheticObservations.skills.map((skill) => ({
+        ...skill,
+        tallies: skill.tallies.filter((tally) => tally.tier === 'exposed'),
+      })),
+    });
+    expect(exposureOnly.invocationEvidenceRowCount).toBe(0);
+  });
+
   test('orders equal-evidence rows by most recent observation', () => {
     const alpha = skillObservationRow(view(), 'alpha-skill');
     const projectReview = skillObservationRow(view(), 'project-review');

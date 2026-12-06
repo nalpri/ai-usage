@@ -42,7 +42,7 @@ const reportManifest = {
 } as const;
 
 const bootstrapUnavailable = {
-  error: { message: 'Revision unavailable.', tag: 'RevisionUnavailable' },
+  error: { message: 'Revision unavailable.', reason: 'no-publication', tag: 'RevisionUnavailable' },
   ok: false,
   requestFingerprint: 'report-manifest:v1:{}',
 } as const;

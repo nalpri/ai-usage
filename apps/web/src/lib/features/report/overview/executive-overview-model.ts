@@ -19,6 +19,7 @@ import {
   aggregateApiPriceProvenance,
   aggregateApiValuePresentation,
 } from '../../../foundation/presentation/report-value';
+import { type ReportEmptyState, reportEmptyStateFor } from '../report-empty-state';
 import {
   type PeriodComparisonMetricCopy,
   type PeriodComparisonPresentation,
@@ -91,24 +92,8 @@ export interface ExecutivePeriodInsight {
   readonly text: string;
 }
 
-export type ExecutiveEmptyState =
-  | {
-      readonly actionIntent: 'open-sources';
-      readonly actionLabel: 'Open Sources';
-      readonly description: string;
-      readonly kind: 'no-local-data';
-      readonly title: 'No local usage yet';
-    }
-  | {
-      readonly actionIntent: 'clear-filters';
-      readonly actionLabel: 'Clear filters';
-      readonly description: string;
-      readonly kind: 'filtered-zero';
-      readonly title: 'No sessions match these filters';
-    };
-
 export interface ExecutiveOverviewModel {
-  readonly emptyState: ExecutiveEmptyState | null;
+  readonly emptyState: ReportEmptyState | null;
   readonly harnesses: readonly ExecutiveGroupPresentation[];
   readonly insight: ExecutivePeriodInsight | null;
   readonly models: readonly ExecutiveGroupPresentation[];
@@ -259,28 +244,6 @@ const periodInsight = (
   return { sentences, text: sentences.join(' ') };
 };
 
-const emptyStateFor = (summary: FocusedReportSummary, totalSessionCount: number): ExecutiveEmptyState | null => {
-  if (summary.sessionCount > 0) {
-    return null;
-  }
-  if (totalSessionCount === 0) {
-    return {
-      actionIntent: 'open-sources',
-      actionLabel: 'Open Sources',
-      description: 'Connect or refresh a source to begin analyzing local usage.',
-      kind: 'no-local-data',
-      title: 'No local usage yet',
-    };
-  }
-  return {
-    actionIntent: 'clear-filters',
-    actionLabel: 'Clear filters',
-    description: 'Change or clear the active filters to restore matching sessions.',
-    kind: 'filtered-zero',
-    title: 'No sessions match these filters',
-  };
-};
-
 export const buildExecutiveOverviewModel = ({
   comparisonPeriod,
   executive,
@@ -299,7 +262,7 @@ export const buildExecutiveOverviewModel = ({
     API_VALUE_COMPARISON_COPY,
   );
   return {
-    emptyState: emptyStateFor(summary, totalSessionCount),
+    emptyState: reportEmptyStateFor({ matchingSessionCount: summary.sessionCount, totalSessionCount }),
     harnesses: executive.harnesses.map((group) => groupPresentation(group, summary.totalCost)),
     insight: periodInsight(apiValueComparison, topItems),
     models: executive.models.map((group) => groupPresentation(group, summary.totalCost)),

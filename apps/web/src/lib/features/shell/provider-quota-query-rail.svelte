@@ -5,9 +5,14 @@
   import { browser } from '$app/env';
   import type { RuntimeMode } from '../../foundation/runtime-mode';
   import { type QuotaQueryClient, quotaRailQueryOptions } from '../../query/options/quota';
+  import { createRetainedQueryFailure } from '../../query/retained-failure.svelte';
   import { useOptionalWebQueryRpcContext } from '../../query/rpc-context.svelte';
   import { createReportClient } from '../../rpc/report-client';
-  import { buildProviderQuotaRail } from './provider-quota-rail';
+  import {
+    buildProviderQuotaRail,
+    providerQuotaRailMeasuredAt,
+    providerQuotaRailQueryView,
+  } from './provider-quota-rail';
   import ProviderQuotaRail from './provider-quota-rail.svelte';
   import UnavailableRegion from './unavailable-region.svelte';
 
@@ -36,19 +41,25 @@
   const entries = $derived(
     buildProviderQuotaRail(
       query.data ? { generatedAt: query.data.generatedAt, providers: query.data.latest, schemaVersion: 1 } : null,
-      query.data?.generatedAt ?? new Date(),
+      query.data ? providerQuotaRailMeasuredAt(query.data.generatedAt, query.errorUpdatedAt) : new Date(),
     ),
   );
+  // With no reading yet, Query clears the failure while a poll, a focus refetch or a Retry asks again;
+  // the unavailable region and its focused Retry stay until an answer settles.
+  const failure = createRetainedQueryFailure(() => query);
+  const view = $derived(
+    providerQuotaRailQueryView({ failed: failure.current !== null, hasReadings: query.data !== undefined }),
+  );
+  const retry = async (): Promise<void> => {
+    await query.refetch({ throwOnError: true });
+  };
 </script>
 
-{#if query.error}
-  <UnavailableRegion
-    compact
-    label="Provider quota"
-    onRetry={async () => {
-      await query.refetch({ throwOnError: true });
-    }}
-  />
+{#if view === 'unavailable'}
+  <UnavailableRegion compact label="Provider quota" onRetry={retry} />
 {:else}
   <ProviderQuotaRail {entries} />
+  {#if view === 'readings-refresh-failed'}
+    <UnavailableRegion compact label="Provider quota refresh" onRetry={retry} />
+  {/if}
 {/if}

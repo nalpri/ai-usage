@@ -20,7 +20,8 @@ const PAGE_PATH = '/rpc/session/page';
 const CHILDREN_PATH = '/rpc/session/campaignChildren';
 const BOOTSTRAP_PATH = '/rpc/report/revisionBootstrap';
 const BOOTSTRAP_GLOB = '**/rpc/report/revisionBootstrap**';
-const BOOTSTRAP_UNAVAILABLE = 'The current fixture revision is temporarily unavailable.';
+// The page shows the fixed sentence of the closed reason, never the transported message.
+const BOOTSTRAP_UNAVAILABLE = 'The usage store is busy. Retry in a moment.';
 const OPEN_SESSION_PATTERN = /^Open session/;
 const RETRY_PATTERN = /Retry/;
 const REFRESH_PATTERN = /^Apply new data$/;
@@ -433,7 +434,7 @@ for (const outcome of ['mismatched response', 'expired revision'] as const) {
         }
         failedBootstraps++;
         const unavailable: ReportRevisionBootstrapResult = {
-          error: { tag: 'RevisionUnavailable', message: BOOTSTRAP_UNAVAILABLE },
+          error: { message: 'Report data is unavailable.', reason: 'store-busy', tag: 'RevisionUnavailable' },
           ok: false,
           requestFingerprint: 'report-bootstrap:v1:{}',
         };

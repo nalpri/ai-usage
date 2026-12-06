@@ -14,6 +14,7 @@
     deviationSources,
     healthySources,
     orderedSources,
+    sourceControlPlaceholder,
     sourcesInGroup,
   } from './model';
   import { presentSourceState, sourceToneClass } from './presentation';
@@ -321,7 +322,7 @@
           </div>
         </details>
       {:else}
-        <div class={panel}>Connecting to the source control plane…</div>
+        <div class={panel} role="status">{sourceControlPlaceholder(controlState)}</div>
       {/if}
     </div>
   </div>

@@ -1,6 +1,12 @@
 declare global {
   // biome-ignore lint/style/noNamespace: SvelteKit augments its generated global App contract through this namespace.
   namespace App {
+    interface Error {
+      message: string;
+      /** Set only when the report could not be served: the closed reason its sentence came from. */
+      reason?: import('@ai-usage/web-contract/report').ReportUnavailableReason;
+    }
+
     interface Locals {
       quotaE2eFailure?: boolean;
       runtimeMode?: import('./lib/foundation/runtime-mode').RuntimeMode;

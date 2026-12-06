@@ -15,7 +15,6 @@ import {
   parseDelegationQualification,
 } from '@ai-usage/report-core/delegation-qualification';
 import { DELEGATION_LIVE_STATES, type DelegationExecutorHarness } from '@ai-usage/report-core/delegation-vocabulary';
-import { projectLatestProviderQuotaObservation } from '@ai-usage/report-core/provider-quota';
 import type { ProviderStatus } from '@ai-usage/report-core/provider-status';
 import type { ReviewTargetDeclaration } from '@ai-usage/report-core/work-attempts';
 import type { ExecutorDeclaration, ExecutorObservation } from '@ai-usage/report-core/work-executors';
@@ -25,6 +24,7 @@ import {
   quotaWindowAppliesToModel,
   type ReviewCandidate,
 } from '@ai-usage/report-core/work-routing';
+import { queryCurrentProviderQuotaHeads } from '@ai-usage/report-data/provider-quota-history';
 import {
   parseWebUsageEngineCommand,
   type UsageEngineCommandCompletion,
@@ -35,7 +35,6 @@ import {
   type DelegationJobsRead,
   type DelegationStoreReadFailure,
   queryLatestExecutorObservations,
-  queryLatestProviderQuotaObservations,
   readDelegationJob,
   readDelegationJobs,
   usageStoreErrorReasonFrom,
@@ -153,14 +152,14 @@ export const createDelegationServerReaders = (
   readQuota: async (machineId) => {
     const outcome = await Effect.runPromise(
       Effect.result(
-        queryLatestProviderQuotaObservations({
+        queryCurrentProviderQuotaHeads({
           dbPath: paths.databasePath,
-          ...(machineId === null ? {} : { machineId }),
+          machine: machineId === null ? 'all' : { id: machineId },
         }),
       ),
     );
     if (outcome._tag === 'Success') {
-      return outcome.success.observations.map(projectLatestProviderQuotaObservation);
+      return outcome.success.heads;
     }
     if (usageStoreErrorReasonFrom(outcome.failure) === 'store-missing') {
       return [];
