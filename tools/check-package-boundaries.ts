@@ -5,6 +5,7 @@ import { collectModuleClosureViolations } from './package-boundary-module-closur
 import {
   collectPackageExportsViolations,
   collectSourceFiles,
+  collectSqliteDriverViolations,
   collectWebContractClosureViolations,
   collectZstdDecoderViolations,
   type GuardedPackagePresence,
@@ -633,6 +634,7 @@ export async function collectViolations(
   violations.push(...(await collectApplicationProductionClosureViolations(root, packages)));
   violations.push(...(await collectWebContractClosureViolations(root, packages, guardedPackages)));
   violations.push(...(await collectZstdDecoderViolations(root, packages, guardedPackages)));
+  violations.push(...(await collectSqliteDriverViolations(root, packages)));
   violations.push(...collectPackageExportsViolations(root, packages, guardedPackages));
 
   for (const policy of boundaryPolicies) {

@@ -13,13 +13,13 @@ describe('report warning presentation', () => {
         message: 'Project group "coding-challenge" has unmatched selectors: machine=…',
         reason: 'partial-group',
         selectors: [
-          { machineId: machine, sourcePath: '/Users/nathan/projects/coding-challenge/react/apps/dashboard' },
+          { machineId: machine, sourcePath: '/Users/you/projects/coding-challenge/react/apps/dashboard' },
           {
             gitRemote: 'git@github.com:x/coding-challenge.git',
             machineId: machine,
-            sourcePath: '/Users/nathan/projects/coding-challenge/.claude/worktrees/orbital',
+            sourcePath: '/Users/you/projects/coding-challenge/.claude/worktrees/orbital',
           },
-          { machineId: machine, sourcePath: '/Users/nathan/projects/coding-challenge' },
+          { machineId: machine, sourcePath: '/Users/you/projects/coding-challenge' },
           { project: 'orbital', sourcePath: '/home/other/thing' },
           { machineId: machine, project: 'loose' },
         ],
@@ -70,7 +70,7 @@ describe('report warning presentation', () => {
       groupName: 'Meridian',
       message: 'x',
       reason: 'partial-group',
-      selectors: [{ machineId: machine, sourcePath: '/Users/nathan/projects/Meridian' }],
+      selectors: [{ machineId: machine, sourcePath: '/Users/you/projects/Meridian' }],
     });
     expect(notice.headline).toBe('Project group "Meridian": 1 configured source matched nothing');
     expect(notice.selectorGroups[0]?.machine).toBe('Unknown machine 87df7ab3');
@@ -91,7 +91,7 @@ describe('report warning presentation', () => {
     expect(commonDirectoryPrefix(['/a/b/c'])).toBeNull();
     expect(commonDirectoryPrefix(['/a/b/c', '/a/b'])).toBe('/a');
     expect(commonDirectoryPrefix(['/a/x', '/b/y'])).toBeNull();
-    expect(tildePath('/home/nathan/Projects/x')).toBe('~/Projects/x');
+    expect(tildePath('/home/you/Projects/x')).toBe('~/Projects/x');
     expect(tildePath('/srv/data')).toBe('/srv/data');
   });
 

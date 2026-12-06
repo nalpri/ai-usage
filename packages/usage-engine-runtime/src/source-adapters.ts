@@ -3,7 +3,13 @@ import { createHash, randomUUID } from 'node:crypto';
 import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import { annotateWideEventIfAvailable } from '@ai-usage/effect-runtime';
-import { createClaudeAgentSdkBatchSource, createOpenCodeUsageLimitsBatchSource } from '@ai-usage/local-collectors';
+import {
+  type ClaudeAgentSdkSourceOptions,
+  ClaudeQuotaCollectionError,
+  createClaudeAgentSdkBatchSource,
+  createOpenCodeUsageLimitsBatchSource,
+  OpenCodeQuotaCollectionError,
+} from '@ai-usage/local-collectors';
 import { CHECKOUT_STATUS_DEFAULTS, observeCheckoutStatus } from '@ai-usage/local-collectors/checkout-status';
 import { collectClaudeDesktopSessions } from '@ai-usage/local-collectors/claude-desktop-sessions';
 import {
@@ -168,10 +174,46 @@ export interface SourceAdapterOptions {
   /** Defaults to `opencode` being on PATH; the OpenCode usage-limits source is not detected without it. */
   readonly opencodeLiveAvailable?: () => boolean;
   readonly providerQuotaOptions?: ProviderQuotaRuntimeOptions;
+  /**
+   * The empty, owner-only directory the Claude and OpenCode quota helpers run from. The engine
+   * creates it at start; without it both quota sources fail their live read as `unsupported`.
+   */
+  readonly quotaHelperDirectory?: string;
+  /** The Claude session opener and OpenCode runner of the quota helpers; tests inject fakes. */
+  readonly quotaHelperProcesses?: {
+    readonly openClaudeQuery?: ClaudeAgentSdkSourceOptions['openQuery'];
+    readonly runOpenCode?: BoundedProcessRunner;
+  };
   readonly workFactInputs?: WorkFactInputs;
   /** The bounded runner for `git` and `gh`; tests inject a fake. */
   readonly workFactProcessRunner?: BoundedProcessRunner;
 }
+
+const MISSING_QUOTA_HELPER_DIRECTORY = 'No engine-owned working directory was given for the quota helper.';
+
+/** The Claude and OpenCode live quota reads, run from the helper directory or refused as `unsupported` without it. */
+const createQuotaHelperSources = (options: SourceAdapterOptions) => {
+  const directory = options.quotaHelperDirectory;
+  if (directory === undefined) {
+    const refusal = { message: MISSING_QUOTA_HELPER_DIRECTORY, reason: 'unsupported' } as const;
+    return {
+      claude: { collect: () => Effect.fail(new ClaudeQuotaCollectionError(refusal)) },
+      opencode: { collect: () => Effect.fail(new OpenCodeQuotaCollectionError(refusal)) },
+    };
+  }
+  const { openClaudeQuery, runOpenCode } = options.quotaHelperProcesses ?? {};
+  return {
+    claude: createClaudeAgentSdkBatchSource({
+      annotate: annotateWideEventIfAvailable,
+      ...(openClaudeQuery === undefined ? {} : { openQuery: openClaudeQuery }),
+      workingDirectory: directory,
+    }),
+    opencode: createOpenCodeUsageLimitsBatchSource({
+      ...(runOpenCode === undefined ? {} : { run: runOpenCode }),
+      workingDirectory: directory,
+    }),
+  };
+};
 
 const detected = (): SourceDetectionResult => ({
   availability: 'detected',
@@ -2448,6 +2490,7 @@ export const createScheduledSourceRegistry = (
       const liveAvailable = options.opencodeLiveAvailable?.() ?? Bun.which('opencode') !== null;
       return liveAvailable && history.availability === 'detected' ? detected() : notDetected();
     });
+    const quotaHelperSources = createQuotaHelperSources(options);
     // At least one harness CLI on the PATH. Only metadata commands run, so no local history is
     // required: an installed but never-used CLI is still a fact worth recording.
     const executorDetection = Effect.sync(() => {
@@ -2554,7 +2597,7 @@ export const createScheduledSourceRegistry = (
           backfillSource: null,
           identity: CLAUDE_QUOTA_SOURCE_IDENTITY,
           // The CLI version, or its typed startup refusal, lands on the read's `quota.refresh` hop.
-          liveSource: createClaudeAgentSdkBatchSource({ annotate: annotateWideEventIfAvailable }),
+          liveSource: quotaHelperSources.claude,
         },
         storage,
       }),
@@ -2567,7 +2610,7 @@ export const createScheduledSourceRegistry = (
         quotaOptions: {
           backfillSource: null,
           identity: OPENCODE_QUOTA_SOURCE_IDENTITY,
-          liveSource: createOpenCodeUsageLimitsBatchSource(),
+          liveSource: quotaHelperSources.opencode,
         },
         storage,
       }),

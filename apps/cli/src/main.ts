@@ -1,4 +1,7 @@
-#!/usr/bin/env bun
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+// The installed `ai-usage` bin runs in any project directory: `--no-env-file` and `--config=/dev/null`
+// keep Bun from reading that directory's `.env` (which could set AI_USAGE_ROOT_DIR) or `bunfig.toml`
+// (whose `preload` would run its code) before this file starts (ADR 0103).
 import { randomUUID } from 'node:crypto';
 import { makeAiUsageWideEventResource } from '@ai-usage/effect-runtime';
 import { makeCliWideEventSinkLayer } from '@ai-usage/effect-runtime/node';

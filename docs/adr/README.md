@@ -93,9 +93,9 @@ was deleted.
 | [0050](0050-work-attention-facts-outside-the-served-revision.md) | Work attention facts stay outside the served revision | 2026-10-21 | Accepted; extends 0009, 0016, 0017; amended by 0056 |
 | [0051](0051-engine-read-only-github-and-checkout-observation.md) | Engine-side read-only GitHub and checkout status observation | 2026-10-21 | Accepted; extends 0009, 0044; amended 2026-10-25 by 0077 (stderr classification), 2026-10-27 by 0083 (status history read) |
 | [0052](0052-review-routing-qualification.md) | Review routing qualification: declared executors, observed availability, observed quota | 2026-10-21 | Accepted; extends 0009, 0016, 0017, 0045 |
-| [0053](0053-first-read-only-review-attempt-launched-by-the-engine.md) | First read-only review attempt launched by the engine | 2026-10-22 | Accepted; extends 0009, 0050, 0052; amended by 0055 |
+| [0053](0053-first-read-only-review-attempt-launched-by-the-engine.md) | First read-only review attempt launched by the engine | 2026-10-22 | Accepted; extends 0009, 0050, 0052; amended by 0055; amended 2026-12-06 (prompt on stdin) |
 | [0054](0054-jira-issue-facts-explicit-keys-read-only.md) | Jira issue facts: explicit keys only, read through the operator's CLI session, never written | 2026-10-22 | Accepted; extends 0009, 0050, 0051 |
-| [0055](0055-review-attempt-reservation-scope-and-harness-guarantee.md) | Review attempt reservation, reviewed scope and harness guarantee | 2026-10-22 | Accepted; amends 0053 |
+| [0055](0055-review-attempt-reservation-scope-and-harness-guarantee.md) | Review attempt reservation, reviewed scope and harness guarantee | 2026-10-22 | Accepted; amends 0053; amended 2026-12-06 (prompt on stdin) |
 | [0056](0056-native-records-may-settle-a-derived-wait.md) | A dated native record may settle a derived wait; an inference may not | 2026-10-22 | Accepted; amends 0050 |
 | [0057](0057-observed-account-identity-and-on-demand-routing-qualification.md) | Observed account identity, models of one account, on-demand routing qualification | 2026-10-22 | Accepted; extends 0009, 0052, 0053 |
 | [0058](0058-harness-sessions-read-work-context-through-one-bounded-projection.md) | Harness sessions read Work context through one bounded, read-only projection (CLI and local MCP) | 2026-10-22 | Accepted; extends 0009, 0027, 0050, 0056 |
@@ -135,6 +135,7 @@ was deleted.
 | [0100](0100-source-turn-records-prove-cursor-duplicates.md) | A Cursor row records the export turns it holds, so a stale copy of them is superseded | 2026-12-05 | Proposed (plan 158); extends 0075, 0089, 0094, 0098 |
 | [0101](0101-web-responses-nonce-csp-and-baseline-headers.md) | Web pages carry a nonce CSP; every response that passes through `handle` carries `nosniff` and `referrer-policy: same-origin` | 2026-12-06 | Accepted |
 | [0102](0102-web-listener-trusts-every-local-process.md) | The web listener authenticates no local caller: every process that can reach its loopback port is trusted | 2026-12-06 | Accepted |
+| [0103](0103-cli-config-root-is-the-installation.md) | The CLI's config root is the installation, never the caller's working directory | 2026-12-06 | Accepted; extends 0009, 0077 |
 | [0105](0105-client-closure-delta-against-the-base.md) | The client first load is reported against each change's base, with a 10,000 B gzip tripwire; when the job fails is stated in the ADR ("No silent fallback") | 2026-12-06 | Accepted; supersedes the guard clauses of 0020 |
 | [0106](0106-effect-schema-one-validation-library.md) | Effect Schema is the one validation library; owned formats are strict, stored rows are guarded and only widen | 2026-12-06 | Accepted (plan 148 phases A–E implement it); amends 0076 |
 

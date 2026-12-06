@@ -54,6 +54,7 @@ import type { CollectedSession } from './collected-session';
 import { reviveSkillObservationsResult } from './collector-cache';
 import { parseNonNegativeSafeInteger } from './metric-validation';
 import { withPerfSpan } from './perf';
+import { preparePrivateSqliteFile } from './private-storage';
 
 export {
   codexSessionsDir,
@@ -582,7 +583,9 @@ const reviveCachedSession = (json: string): CodexSession | null => {
 const openCodexSessionCache = async (storage: LocalHistoryStorageService): Promise<SqliteDatabase> => {
   const { Database } = await import('bun:sqlite');
   const dbPath = codexSessionCachePath(storage);
-  fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+  // Owner-only before SQLite opens it (SQLite creates its journal with the file's mode); a symlink,
+  // a non-regular file or a second hard link is refused, and every caller treats the cache as best-effort.
+  preparePrivateSqliteFile(dbPath);
   const db = new Database(dbPath) as SqliteDatabase;
   try {
     db.exec('PRAGMA busy_timeout = 5000');

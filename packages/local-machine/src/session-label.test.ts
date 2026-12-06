@@ -28,13 +28,13 @@ Repair the Codex history cache. Keep corrupt entries isolated.`;
 
   test('reduces local Markdown file links to their readable mention', () => {
     const prompt =
-      'Review [@plans/045-valorize-the-report-dimensions.md](file:///home/nathan/Projects/Github/ai-usage/plans/045-valorize-the-report-dimensions.md). Then implement Wave 4.';
+      'Review [@plans/045-valorize-the-report-dimensions.md](file:///home/you/Projects/Github/ai-usage/plans/045-valorize-the-report-dimensions.md). Then implement Wave 4.';
 
     expect(deriveSessionLabelFromPrompt(prompt)).toBe('Review @plans/045-valorize-the-report-dimensions.md.');
   });
 
   test('prefers the first line below the first Markdown heading over a French preamble', () => {
-    const prompt = `Tu travailles dans le repository suivant : /home/nathan/Projects/Github/ai-usage.
+    const prompt = `Tu travailles dans le repository suivant : /home/you/Projects/Github/ai-usage.
 Lis les instructions du dépôt avant toute modification.
 
 # Mission

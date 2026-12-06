@@ -1,11 +1,32 @@
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { ensurePrivateDirectory } from '@ai-usage/local-machine/private-storage';
+import { assertPrivateAuthoritativeFile, ensurePrivateDirectory } from '@ai-usage/local-machine/private-storage';
 
 export { assertPrivateAuthoritativeFile, ensurePrivateDirectory } from '@ai-usage/local-machine/private-storage';
 
 const privateFileMode = 0o600;
+// biome-ignore lint/suspicious/noBitwiseOperators: Node file-open flags are a documented bitmask API.
+const createNewFileFlags = fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY;
+
+/**
+ * Makes `filePath` an owner-only file SQLite can open, in an owner-only directory, before any
+ * connection exists: SQLite creates the database (and its rollback journal) with the file's mode. A
+ * symlink, a non-regular file or a file with a second hard link is refused before any chmod or open;
+ * an absent file is created exclusively with mode 0600; an existing one is repaired to 0600.
+ */
+export const preparePrivateSqliteFile = (filePath: string): void => {
+  ensurePrivateDirectory(path.dirname(filePath));
+  assertPrivateAuthoritativeFile(filePath);
+  if (fs.lstatSync(filePath, { throwIfNoEntry: false }) === undefined) {
+    fs.closeSync(fs.openSync(filePath, createNewFileFlags, privateFileMode));
+    return;
+  }
+  // Windows cannot chmod to owner-only.
+  if (process.platform !== 'win32') {
+    fs.chmodSync(filePath, privateFileMode);
+  }
+};
 
 export const readPrivateJson = (filePath: string, maxBytes: number): unknown | undefined => {
   const existing = fs.lstatSync(filePath, { throwIfNoEntry: false });
