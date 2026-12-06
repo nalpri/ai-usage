@@ -219,6 +219,56 @@ const readEdge = (row: unknown): SessionLaunchEdge | null =>
       })
     : null;
 
+// The bound applies to each requested parent: a window numbers each parent's edges, and a parent with a
+// row past `MAX_SESSION_LAUNCH_EDGES` marks the read truncated without crowding out the other parents.
+const readLaunchEvidenceRows = (
+  db: SqliteDatabase,
+  machineId: string,
+  harnessKey: HarnessKey,
+  ids: readonly string[],
+): SessionLaunchEdgesQueryResult => {
+  const placeholders = ids.map(() => '?').join(',');
+  const scope = [machineId, harnessKey] as const;
+  let skipped = 0;
+  const sessions: StoredSessionLaunchCoverage[] = [];
+  for (const row of db
+    .query(`SELECT parent_source_session_id, complete, first_observed_at FROM session_launch_edge_sessions
+      WHERE machine_id = ? AND harness_key = ? AND parent_source_session_id IN (${placeholders})
+      ORDER BY parent_source_session_id`)
+    .all(...scope, ...ids)) {
+    const coverage = readCoverage(row);
+    if (coverage === null) {
+      skipped++;
+    } else {
+      sessions.push(coverage);
+    }
+  }
+  const rows = db
+    .query(`SELECT parent_source_session_id, launch_key, kind, evidence, child_source_session_id, occurred_at, position
+      FROM (SELECT *, ROW_NUMBER() OVER (
+          PARTITION BY parent_source_session_id ORDER BY occurred_at, launch_key) AS position
+        FROM session_launch_edges
+        WHERE machine_id = ? AND harness_key = ? AND parent_source_session_id IN (${placeholders}))
+      WHERE position <= ?
+      ORDER BY parent_source_session_id, position`)
+    .all(...scope, ...ids, MAX_SESSION_LAUNCH_EDGES + 1);
+  const edges: SessionLaunchEdge[] = [];
+  let truncated = false;
+  for (const row of rows) {
+    if (isRecord(row) && typeof row.position === 'number' && row.position > MAX_SESSION_LAUNCH_EDGES) {
+      truncated = true;
+      continue;
+    }
+    const edge = readEdge(row);
+    if (edge === null) {
+      skipped++;
+    } else {
+      edges.push(edge);
+    }
+  }
+  return { edges, sessions, skipped, truncated };
+};
+
 /**
  * The stored launch evidence of some parent sessions, re-validated on read. No production caller until
  * plan 116 phase 2 draws it (ADR 0111): a dead-export sweep must not delete it.
@@ -258,39 +308,17 @@ export const querySessionLaunchEdges = (
             'schema-too-old',
           );
         }
-        const placeholders = ids.map(() => '?').join(',');
-        const scope = [input.machineId, input.harnessKey] as const;
-        let skipped = 0;
-        const sessions: StoredSessionLaunchCoverage[] = [];
-        for (const row of db
-          .query(`SELECT parent_source_session_id, complete, first_observed_at FROM session_launch_edge_sessions
-            WHERE machine_id = ? AND harness_key = ? AND parent_source_session_id IN (${placeholders})
-            ORDER BY parent_source_session_id`)
-          .all(...scope, ...ids)) {
-          const coverage = readCoverage(row);
-          if (coverage === null) {
-            skipped++;
-          } else {
-            sessions.push(coverage);
-          }
+        // One read transaction: the coverage and the edges come from one committed state, never a coverage
+        // row of one capture beside the edges of the next.
+        db.exec('BEGIN');
+        try {
+          const result = readLaunchEvidenceRows(db, input.machineId, input.harnessKey, ids);
+          db.exec('COMMIT');
+          return result;
+        } catch (error) {
+          db.exec('ROLLBACK');
+          throw error;
         }
-        const bound = ids.length * MAX_SESSION_LAUNCH_EDGES;
-        const rows = db
-          .query(`SELECT parent_source_session_id, launch_key, kind, evidence, child_source_session_id, occurred_at
-            FROM session_launch_edges
-            WHERE machine_id = ? AND harness_key = ? AND parent_source_session_id IN (${placeholders})
-            ORDER BY parent_source_session_id, occurred_at, launch_key LIMIT ?`)
-          .all(...scope, ...ids, bound + 1);
-        const edges: SessionLaunchEdge[] = [];
-        for (const row of rows.slice(0, bound)) {
-          const edge = readEdge(row);
-          if (edge === null) {
-            skipped++;
-          } else {
-            edges.push(edge);
-          }
-        }
-        return { edges, sessions, skipped, truncated: rows.length > bound };
       },
       catch: (cause) =>
         cause instanceof UsageStoreError ? cause : usageStoreReadError('querySessionLaunchEdges', input.dbPath, cause),

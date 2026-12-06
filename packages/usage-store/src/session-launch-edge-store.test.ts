@@ -3,7 +3,11 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import type { SessionLaunchEdge, SessionLaunchEvidence } from '@ai-usage/report-core/session-lineage';
+import {
+  MAX_SESSION_LAUNCH_EDGES,
+  type SessionLaunchEdge,
+  type SessionLaunchEvidence,
+} from '@ai-usage/report-core/session-lineage';
 import { Effect } from 'effect';
 import { querySessionLaunchEdges, queryUsageStoreGenerations } from './reader';
 import { importSessionLaunchEvidence, initializeUsageStore } from './writer';
@@ -187,6 +191,28 @@ describe('session launch edges', () => {
       ]),
     ).toEqual({ inserted: 0, rejected: 2, unchanged: 0, updated: 0 });
     expect((await query(dbPath, ['parent', 'other'])).sessions).toEqual([]);
+  });
+
+  test('bounds the read per requested parent: one parent over the bound never hides another', async () => {
+    const dbPath = await createStore();
+    const manyEdges = (from: number, count: number) =>
+      Array.from({ length: count }, (_, index) =>
+        edge({ launchKey: `toolu-${String(from + index).padStart(5, '0')}`, parentSourceSessionId: 'alpha' }),
+      );
+    // Imports never delete, so two captures leave one parent with more than one capture's bound.
+    await importEvidence(dbPath, [evidenceOf(manyEdges(0, MAX_SESSION_LAUNCH_EDGES), true, 'alpha')]);
+    await importEvidence(dbPath, [evidenceOf(manyEdges(MAX_SESSION_LAUNCH_EDGES, 1), true, 'alpha')]);
+    await importEvidence(dbPath, [evidenceOf([edge({ parentSourceSessionId: 'beta' })], true, 'beta')]);
+
+    const read = await query(dbPath, ['alpha', 'beta']);
+    expect(read.edges.filter(({ parentSourceSessionId }) => parentSourceSessionId === 'alpha')).toEqual(
+      manyEdges(0, MAX_SESSION_LAUNCH_EDGES),
+    );
+    expect(read.edges.filter(({ parentSourceSessionId }) => parentSourceSessionId === 'beta')).toEqual([
+      edge({ parentSourceSessionId: 'beta' }),
+    ]);
+    expect(read.truncated).toBe(true);
+    expect((await query(dbPath, ['beta'])).truncated).toBe(false);
   });
 
   test('more than 512 parent ids, or an over-bound import, fail with a typed invalid-input', async () => {
