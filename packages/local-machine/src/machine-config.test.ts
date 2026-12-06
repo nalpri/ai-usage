@@ -30,7 +30,7 @@ import {
 } from '@ai-usage/local-machine/machine-config';
 import { type CollectionSourceId, updateSourcePolicyOverrides } from '@ai-usage/report-core/source-control';
 import { Effect } from 'effect';
-import { writeJsonAtomically } from './machine-config';
+import { setConfigLockReclaimHookForTesting, writeJsonAtomically } from './machine-config';
 
 const setSourcePolicyOverride = (sourceId: CollectionSourceId, enabled: boolean | undefined) =>
   updateAiUsageConfig((config) => {
@@ -300,6 +300,44 @@ describe('machine config', () => {
         rmSync(fixture.home, { recursive: true, force: true });
       }
     }, 20_000);
+
+    test('leaves a stale lock that another writer re-created in place between judgement and removal', async () => {
+      // Writer C reclaimed the expired lock and re-created it on the same inode (file systems reuse a freed
+      // inode at once) after this writer judged it stale: rewriting the same file makes that deterministic.
+      const fixture = await lockFixture('ai-usage-config-lock-reclaimed-');
+      try {
+        writeFileSync(fixture.lockPath, lockMetadata('stale-owner'));
+        ageLock(fixture.lockPath, 61_000);
+        const staleInode = lstatSync(fixture.lockPath).ino;
+        const otherOwner = lockMetadata('reclaiming-writer');
+        let reclaimed: (() => void) | undefined;
+        const reclaimedInPlace = new Promise<void>((resolve) => {
+          reclaimed = resolve;
+        });
+        const restore = setConfigLockReclaimHookForTesting(() => {
+          writeFileSync(fixture.lockPath, otherOwner);
+          reclaimed?.();
+        });
+        let update: Promise<unknown> | undefined;
+        try {
+          update = fixture.run((current) => ({ ...current, cursor: { clusterGapMs: 1234 } }));
+          await reclaimedInPlace;
+        } finally {
+          restore();
+        }
+        await Bun.sleep(100);
+
+        expect(lstatSync(fixture.lockPath).ino).toBe(staleInode);
+        expect(readFileSync(fixture.lockPath, 'utf8')).toBe(otherOwner);
+        rmSync(fixture.lockPath);
+        await update;
+
+        expect(JSON.parse(readFileSync(fixture.configPath, 'utf8'))).toEqual({ cursor: { clusterGapMs: 1234 } });
+        expect(readdirSync(path.dirname(fixture.configPath))).toEqual(['config.json']);
+      } finally {
+        rmSync(fixture.home, { recursive: true, force: true });
+      }
+    });
 
     test('a holder whose lock another writer re-created in place neither writes nor removes that lock', async () => {
       // File systems reuse a freed inode at once, so a lock re-created by another writer can carry the
