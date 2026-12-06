@@ -9,7 +9,7 @@ const warningCodeCharacters = /[^a-zA-Z0-9._-]/g;
 // A warning that reports no rejected record gets its own wording, keyed on its operation code.
 const operationMessages: Readonly<Record<string, string>> = {
   'claudeDesktopSessions.wakeReadFailed':
-    'Claude Desktop sessions could not be read back after the import; every work fact producer was woken to read them itself.',
+    'Claude Desktop sessions could not be read back after the import; every work fact producer was asked to read them itself.',
 };
 
 export interface SanitizableSourceWarning {

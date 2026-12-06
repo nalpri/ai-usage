@@ -78,7 +78,7 @@ describe('source warning publication boundary', () => {
     expect(warnings[0]).toEqual({
       code: 'claudeDesktopSessions.wakeReadFailed',
       message:
-        'Claude Desktop sessions could not be read back after the import; every work fact producer was woken to read them itself.',
+        'Claude Desktop sessions could not be read back after the import; every work fact producer was asked to read them itself.',
     });
     expect(sanitizeSourceWarnings('Codex sessions', [{ operation: 'constructor' }])[0]?.message).toBe(
       'Codex sessions completed with an incomplete or rejected local record.',

@@ -126,7 +126,7 @@ const desktopWakeTargetKeys = (targets: DesktopWorkFactTargets): Readonly<Record
  * A producer's targets count as consumed only when a run of it read them and then succeeded, so a wake the
  * scheduler did not follow (a foreground collection, a producer already running on older inputs, a failed
  * run) is asked again by the next changed registry. Kept in memory for one source registry, that is one
- * engine process: a restart wakes every producer on its first changed run.
+ * engine process: after a restart, the first changed run asks every producer to wake.
  */
 export interface DesktopWakeLedger {
   /** Runs one producer run: the targets it read count as consumed only if it succeeds. */
@@ -151,8 +151,8 @@ export interface DesktopWakeDecision {
 /**
  * The producers to wake after an import, decided on the sessions the producers will read. An import that
  * changed no row wakes none and reads nothing. A failed read cannot tell which targets are new, so it
- * wakes every producer, each of which then reads the sessions itself, and says so in a warning rather
- * than lose a wake.
+ * asks every producer to wake and read the sessions itself, and says so in a warning rather than lose
+ * a wake.
  */
 export const decideDesktopWake = (input: {
   readonly changedRows: number;
