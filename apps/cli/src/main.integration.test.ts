@@ -85,13 +85,37 @@ const errorCode = (error: unknown): string | undefined =>
     : undefined;
 
 /**
+ * The sandbox's curated PATH behind a directory of fake binaries. Never the host PATH: the engine a
+ * test starts must not find the operator's `gh`, `acli`, `opencode`, `claude` or `codex`.
+ */
+const curatedPathWith = (binaryDirectory: string, environment: Readonly<Record<string, string>>): string => {
+  const curatedPath = environment.PATH;
+  if (curatedPath === undefined) {
+    throw new Error('The CLI sandbox environment carries no curated PATH.');
+  }
+  return `${binaryDirectory}:${curatedPath}`;
+};
+
+/**
+ * The absolute host path of a command the curated PATH leaves out, for a fake binary that needs it.
+ * Resolved from the test process, so the sandboxed engine still cannot find it by name.
+ */
+const hostCommandPath = (command: string): string => {
+  const target = Bun.which(command);
+  if (target === null) {
+    throw new Error(`A fake binary needs \`${command}\` on the host PATH, and it is not there.`);
+  }
+  return target;
+};
+
+/**
  * A `codex app-server` that never answers. It records its parent (the engine that spawned it) and
  * its own pid, then blocks well past the engine's quota read timeout. The engine only spawns it from
  * inside an active `collect-fresh-quota` command, after taking its writer lease, so the marker
  * appearing is the moment the CLI is held mid-command.
  */
 const unansweredCodexAppServer = (markerPath: string): string =>
-  `#!/bin/sh\nprintf '%s %s\\n' "$PPID" "$$" > "${markerPath}.tmp"\nmv "${markerPath}.tmp" "${markerPath}"\nexec sleep 30\n`;
+  `#!/bin/sh\nprintf '%s %s\\n' "$PPID" "$$" > "${markerPath}.tmp"\n${hostCommandPath('mv')} "${markerPath}.tmp" "${markerPath}"\nexec ${hostCommandPath('sleep')} 30\n`;
 
 interface HeldProvider {
   readonly enginePid: number;
@@ -334,7 +358,7 @@ test.each([
 ] as const)(
   'forwards Ctrl-C sent to %s through a foreground engine held mid-command and leaves no writer, listener or process behind',
   async (_recipient, target) => {
-    await withCliSandbox(async ({ root, runCli }) => {
+    await withCliSandbox(async ({ environment, root, runCli }) => {
       const profile = path.join(root, 'profile');
       const binaryDirectory = path.join(root, 'bin');
       const databasePath = path.join(root, 'store', 'usage.sqlite');
@@ -347,7 +371,7 @@ test.each([
       const observed: { held?: HeldProvider } = {};
 
       const interrupted = await runCli(['quota', '--json'], {
-        env: { PATH: `${binaryDirectory}:${process.env.PATH ?? ''}` },
+        env: { PATH: curatedPathWith(binaryDirectory, environment) },
         interrupt: {
           signal: 'SIGINT',
           target,
@@ -513,13 +537,13 @@ test('drains a payload larger than one MiB without truncation', async () => {
 });
 
 test('normal reports do not invoke provider quota collection', async () => {
-  await withCliSandbox(async ({ root, runCli }) => {
+  await withCliSandbox(async ({ environment, root, runCli }) => {
     const home = path.join(root, 'profile');
     const binaryDirectory = path.join(root, 'bin');
     const markerPath = path.join(root, 'codex-invoked');
     await mkdir(binaryDirectory, { recursive: true });
     const fakeCodexPath = path.join(binaryDirectory, 'codex');
-    await writeFile(fakeCodexPath, `#!/bin/sh\ntouch "${markerPath}"\nexit 1\n`);
+    await writeFile(fakeCodexPath, `#!/bin/sh\n: > "${markerPath}"\nexit 1\n`);
     await chmod(fakeCodexPath, 0o700);
     await mkdir(path.join(home, '.codex', 'sessions', '2026', '01', '01'), {
       recursive: true,
@@ -527,7 +551,7 @@ test('normal reports do not invoke provider quota collection', async () => {
     await writeFile(path.join(home, '.codex', 'sessions', '2026', '01', '01', 'fixture.jsonl'), codexHistory);
 
     const result = await runCli(['--json', '--no-cursor'], {
-      env: { PATH: `${binaryDirectory}:${process.env.PATH ?? ''}` },
+      env: { PATH: curatedPathWith(binaryDirectory, environment) },
     });
 
     expect(result.exitCode).toBe(0);
@@ -545,7 +569,7 @@ test('normal reports do not invoke provider quota collection', async () => {
       }),
     );
     const pausedResult = await runCli(['--json', '--no-cursor'], {
-      env: { PATH: `${binaryDirectory}:${process.env.PATH ?? ''}` },
+      env: { PATH: curatedPathWith(binaryDirectory, environment) },
     });
 
     expect(pausedResult.exitCode).toBe(0);
@@ -589,7 +613,7 @@ test('quota reports a paused policy without invoking the provider', async () => 
 });
 
 test('quota persists a degraded boundary and names the failed live refresh on stderr', async () => {
-  await withCliSandbox(async ({ root, runCli }) => {
+  await withCliSandbox(async ({ environment, root, runCli }) => {
     const profile = path.join(root, 'profile');
     const binaryDirectory = path.join(root, 'bin');
     const logDirectory = path.join(root, 'logs');
@@ -622,7 +646,7 @@ test('quota persists a degraded boundary and names the failed live refresh on st
     const result = await runCli(['quota', '--no-color'], {
       env: {
         AI_USAGE_LOG_DIR: logDirectory,
-        PATH: `${binaryDirectory}:${process.env.PATH ?? ''}`,
+        PATH: curatedPathWith(binaryDirectory, environment),
       },
     });
 
@@ -641,7 +665,7 @@ test('quota persists a degraded boundary and names the failed live refresh on st
 });
 
 test('quota persists a failed boundary when refresh fails without durable data', async () => {
-  await withCliSandbox(async ({ root, runCli }) => {
+  await withCliSandbox(async ({ environment, root, runCli }) => {
     const binaryDirectory = path.join(root, 'bin');
     const logDirectory = path.join(root, 'logs');
     await mkdir(binaryDirectory, { recursive: true });
@@ -652,7 +676,7 @@ test('quota persists a failed boundary when refresh fails without durable data',
     const result = await runCli(['quota', '--no-color'], {
       env: {
         AI_USAGE_LOG_DIR: logDirectory,
-        PATH: `${binaryDirectory}:${process.env.PATH ?? ''}`,
+        PATH: curatedPathWith(binaryDirectory, environment),
       },
     });
 
@@ -682,19 +706,19 @@ test('quota persists a failed boundary when refresh fails without durable data',
 });
 
 test('quota --history reads stored observations without invoking provider collection', async () => {
-  await withCliSandbox(async ({ root, runCli }) => {
+  await withCliSandbox(async ({ environment, root, runCli }) => {
     const binaryDirectory = path.join(root, 'bin');
     const logDirectory = path.join(root, 'logs');
     const markerPath = path.join(root, 'codex-invoked');
     await mkdir(binaryDirectory, { recursive: true });
     const fakeCodexPath = path.join(binaryDirectory, 'codex');
-    await writeFile(fakeCodexPath, `#!/bin/sh\ntouch "${markerPath}"\nexit 1\n`);
+    await writeFile(fakeCodexPath, `#!/bin/sh\n: > "${markerPath}"\nexit 1\n`);
     await chmod(fakeCodexPath, 0o700);
 
     const result = await runCli(['quota', '--history', '--no-color'], {
       env: {
         AI_USAGE_LOG_DIR: logDirectory,
-        PATH: `${binaryDirectory}:${process.env.PATH ?? ''}`,
+        PATH: curatedPathWith(binaryDirectory, environment),
       },
     });
 
@@ -763,7 +787,7 @@ test('quota --stored --json reads an empty sandbox as an empty feed without star
 });
 
 test('quota --json refreshes into the feed and quota --stored reads it back without collecting', async () => {
-  await withCliSandbox(async ({ root, runCli }) => {
+  await withCliSandbox(async ({ environment, root, runCli }) => {
     const binaryDirectory = path.join(root, 'bin');
     const databasePath = path.join(root, 'store', 'usage.sqlite');
     const markerPath = path.join(root, 'codex-invoked');
@@ -771,7 +795,7 @@ test('quota --json refreshes into the feed and quota --stored reads it back with
     await mkdir(binaryDirectory, { recursive: true });
     await mkdir(sessionDirectory, { recursive: true });
     const fakeCodexPath = path.join(binaryDirectory, 'codex');
-    await writeFile(fakeCodexPath, `#!/bin/sh\ntouch "${markerPath}"\nexit 1\n`);
+    await writeFile(fakeCodexPath, `#!/bin/sh\n: > "${markerPath}"\nexit 1\n`);
     await chmod(fakeCodexPath, 0o700);
     const observedAt = new Date(Date.now() - 60_000);
     await writeFile(
@@ -791,7 +815,7 @@ test('quota --json refreshes into the feed and quota --stored reads it back with
         },
       })}\n`,
     );
-    const env = { PATH: `${binaryDirectory}:${process.env.PATH ?? ''}` };
+    const env = { PATH: curatedPathWith(binaryDirectory, environment) };
 
     // The refresh path: collect-fresh-quota through a bounded engine, then the same feed shape. The live
     // provider fails, so the run is degraded and still exits 0 exactly as the human path does; the
@@ -888,17 +912,20 @@ const writeIdenticalCodexReadings = async (root: string, observedAt: readonly Da
   await writeFile(path.join(sessionDirectory, 'rollout.jsonl'), `${lines.join('\n')}\n`);
 };
 
-const failingCodexPath = async (root: string): Promise<Record<string, string>> => {
+const failingCodexPath = async (
+  root: string,
+  environment: Readonly<Record<string, string>>,
+): Promise<Record<string, string>> => {
   const binaryDirectory = path.join(root, 'bin');
   await mkdir(binaryDirectory, { recursive: true });
   await writeFile(path.join(binaryDirectory, 'codex'), '#!/bin/sh\nexit 1\n');
   await chmod(path.join(binaryDirectory, 'codex'), 0o700);
-  return { PATH: `${binaryDirectory}:${process.env.PATH ?? ''}` };
+  return { PATH: curatedPathWith(binaryDirectory, environment) };
 };
 
 test('quota --json dates a merged reading by its newest confirmation, so a steady reading stays fresh', async () => {
-  await withCliSandbox(async ({ root, runCli }) => {
-    const env = await failingCodexPath(root);
+  await withCliSandbox(async ({ environment, root, runCli }) => {
+    const env = await failingCodexPath(root, environment);
     const now = Date.now();
     // First seen 20 minutes ago, confirmed unchanged 2 minutes ago: one stored row, still current.
     const lastConfirmedAt = new Date(now - 2 * MINUTE_MS);
@@ -923,8 +950,8 @@ test('quota --json dates a merged reading by its newest confirmation, so a stead
 });
 
 test('quota --stored --json reports a session-log reading as stale once its newest confirmation is old', async () => {
-  await withCliSandbox(async ({ root, runCli }) => {
-    const env = await failingCodexPath(root);
+  await withCliSandbox(async ({ environment, root, runCli }) => {
+    const env = await failingCodexPath(root, environment);
     const now = Date.now();
     const lastConfirmedAt = new Date(now - 25 * MINUTE_MS);
     await writeIdenticalCodexReadings(root, [new Date(now - 40 * MINUTE_MS), lastConfirmedAt]);
