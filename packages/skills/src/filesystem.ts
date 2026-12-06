@@ -328,7 +328,19 @@ export const existingRegularFileMode = async (filePath: string, defaultMode: num
   }
 };
 
-export const writeExclusiveFile = async (filePath: string, content: string | Buffer, mode: number): Promise<void> => {
+/** The part of a file handle the write needs to make its content durable; a test seam records the sync through it. */
+export interface SyncableFile {
+  readonly sync: () => Promise<void>;
+}
+
+const syncFileHandle = (file: SyncableFile): Promise<void> => file.sync();
+
+export const writeExclusiveFile = async (
+  filePath: string,
+  content: string | Buffer,
+  mode: number,
+  syncFile: (file: SyncableFile) => Promise<void> = syncFileHandle,
+): Promise<void> => {
   let temporaryFile: Awaited<ReturnType<typeof open>> | undefined;
   let created = false;
   try {
@@ -336,7 +348,7 @@ export const writeExclusiveFile = async (filePath: string, content: string | Buf
     created = true;
     await temporaryFile.chmod(mode);
     await temporaryFile.writeFile(content);
-    await temporaryFile.sync();
+    await syncFile(temporaryFile);
     await temporaryFile.close();
     temporaryFile = undefined;
   } catch (error) {
@@ -352,23 +364,55 @@ export const writeTemporarySibling = async (
   filePath: string,
   content: string | Buffer,
   mode: number,
+  syncFile: (file: SyncableFile) => Promise<void> = syncFileHandle,
 ): Promise<string> => {
   const temporaryPath = path.join(path.dirname(filePath), `.${path.basename(filePath)}.${randomUUID()}.tmp`);
-  await writeExclusiveFile(temporaryPath, content, mode);
+  await writeExclusiveFile(temporaryPath, content, mode, syncFile);
   return temporaryPath;
 };
 
+// A new name lives in its directory, so a rename or a link is durable only once the directory is synced. Windows
+// cannot open a directory for fsync; there the file's own sync is all that is available.
+export const syncDirectory = async (directory: string, platform: NodeJS.Platform = process.platform): Promise<void> => {
+  if (platform === 'win32') {
+    return;
+  }
+  const handle = await open(directory, fsConstants.O_RDONLY);
+  try {
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+};
+
+export interface AtomicWritePort {
+  readonly rename: (from: string, to: string) => Promise<void>;
+  readonly syncDirectory: (directory: string) => Promise<void>;
+  readonly syncFile: (file: SyncableFile) => Promise<void>;
+}
+
+export const nodeAtomicWritePort: AtomicWritePort = {
+  syncFile: syncFileHandle,
+  rename,
+  syncDirectory: (directory) => syncDirectory(directory),
+};
+
+// The temporary file is synced before it takes the name, and the directory after it, so a power loss leaves
+// either the old content or the new one under the name. A failing directory sync rejects: the new content is
+// in place, but the caller must not count it as durable.
 export const atomicWriteFile = async (
   filePath: string,
   content: string | Buffer,
   defaultMode = 0o600,
+  port: AtomicWritePort = nodeAtomicWritePort,
 ): Promise<void> => {
   const mode = await existingRegularFileMode(filePath, defaultMode);
-  const temporaryPath = await writeTemporarySibling(filePath, content, mode);
+  const temporaryPath = await writeTemporarySibling(filePath, content, mode, port.syncFile);
   try {
-    await rename(temporaryPath, filePath);
+    await port.rename(temporaryPath, filePath);
   } catch (error) {
     await unlink(temporaryPath).catch(() => undefined);
     throw error;
   }
+  await port.syncDirectory(path.dirname(filePath));
 };
