@@ -90,15 +90,55 @@ export const revalidatePrivateStoreForConfirmation = (
   }
 };
 
-export const preparePrivateStoreFile = (filePath: string): void => {
+export const syncPath = (target: string): void => {
+  const descriptor = fs.openSync(target, 'r');
+  try {
+    fs.fsyncSync(descriptor);
+  } finally {
+    fs.closeSync(descriptor);
+  }
+};
+
+// Windows cannot open a directory for fsync; there the files' own syncs are all that is available.
+export const syncDirectory = (directory: string, platform: NodeJS.Platform = process.platform): void => {
+  if (platform !== 'win32') {
+    syncPath(directory);
+  }
+};
+
+// A directory's entry lives in its parent, so the parent of every directory created for the store or a backup
+// is synced: a power loss must not drop the directory that holds the store or a committed copy. `mkdirSync`
+// with `recursive` returns the first directory it created; every one from there down to `directory` is new.
+export const syncParentsOfCreatedDirectories = (
+  firstCreated: string,
+  directory: string,
+  sync: (directory: string) => void = syncDirectory,
+): void => {
+  const first = path.resolve(firstCreated);
+  for (let created = path.resolve(directory); ; created = path.dirname(created)) {
+    const parent = path.dirname(created);
+    sync(parent);
+    if (created === first || parent === created) {
+      return;
+    }
+  }
+};
+
+export const preparePrivateStoreFile = (
+  filePath: string,
+  sync: (directory: string) => void = (directory) => syncDirectory(directory),
+): void => {
   const directory = path.dirname(filePath);
   const directoryStat = fs.lstatSync(directory, { throwIfNoEntry: false });
   if (directoryStat?.isSymbolicLink() || (directoryStat && !directoryStat.isDirectory())) {
     throw new Error(`usage-store directory is unsafe: ${directory}`);
   }
-  fs.mkdirSync(directory, { mode: privateDirectoryMode, recursive: true });
+  const firstCreated = fs.mkdirSync(directory, { mode: privateDirectoryMode, recursive: true });
   if (process.platform !== 'win32') {
     fs.chmodSync(directory, privateDirectoryMode);
+  }
+  if (firstCreated !== undefined) {
+    syncParentsOfCreatedDirectories(firstCreated, directory, sync);
   }
   for (const candidate of [filePath, `${filePath}-wal`, `${filePath}-shm`]) {
     const stat = fs.lstatSync(candidate, { throwIfNoEntry: false });
