@@ -3,7 +3,12 @@ import { createHash, randomUUID } from 'node:crypto';
 import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import { annotateWideEventIfAvailable } from '@ai-usage/effect-runtime';
-import { createClaudeAgentSdkBatchSource, createOpenCodeUsageLimitsBatchSource } from '@ai-usage/local-collectors';
+import {
+  ClaudeQuotaCollectionError,
+  createClaudeAgentSdkBatchSource,
+  createOpenCodeUsageLimitsBatchSource,
+  OpenCodeQuotaCollectionError,
+} from '@ai-usage/local-collectors';
 import { CHECKOUT_STATUS_DEFAULTS, observeCheckoutStatus } from '@ai-usage/local-collectors/checkout-status';
 import { collectClaudeDesktopSessions } from '@ai-usage/local-collectors/claude-desktop-sessions';
 import {
@@ -168,10 +173,17 @@ export interface SourceAdapterOptions {
   /** Defaults to `opencode` being on PATH; the OpenCode usage-limits source is not detected without it. */
   readonly opencodeLiveAvailable?: () => boolean;
   readonly providerQuotaOptions?: ProviderQuotaRuntimeOptions;
+  /**
+   * The empty, owner-only directory the Claude and OpenCode quota helpers run from. The engine
+   * creates it at start; without it both quota sources fail their live read as `unsupported`.
+   */
+  readonly quotaHelperDirectory?: string;
   readonly workFactInputs?: WorkFactInputs;
   /** The bounded runner for `git` and `gh`; tests inject a fake. */
   readonly workFactProcessRunner?: BoundedProcessRunner;
 }
+
+const MISSING_QUOTA_HELPER_DIRECTORY = 'No engine-owned working directory was given for the quota helper.';
 
 const detected = (): SourceDetectionResult => ({
   availability: 'detected',
@@ -2554,7 +2566,21 @@ export const createScheduledSourceRegistry = (
           backfillSource: null,
           identity: CLAUDE_QUOTA_SOURCE_IDENTITY,
           // The CLI version, or its typed startup refusal, lands on the read's `quota.refresh` hop.
-          liveSource: createClaudeAgentSdkBatchSource({ annotate: annotateWideEventIfAvailable }),
+          liveSource:
+            options.quotaHelperDirectory === undefined
+              ? {
+                  collect: () =>
+                    Effect.fail(
+                      new ClaudeQuotaCollectionError({
+                        message: MISSING_QUOTA_HELPER_DIRECTORY,
+                        reason: 'unsupported',
+                      }),
+                    ),
+                }
+              : createClaudeAgentSdkBatchSource({
+                  annotate: annotateWideEventIfAvailable,
+                  workingDirectory: options.quotaHelperDirectory,
+                }),
         },
         storage,
       }),
@@ -2567,7 +2593,18 @@ export const createScheduledSourceRegistry = (
         quotaOptions: {
           backfillSource: null,
           identity: OPENCODE_QUOTA_SOURCE_IDENTITY,
-          liveSource: createOpenCodeUsageLimitsBatchSource(),
+          liveSource:
+            options.quotaHelperDirectory === undefined
+              ? {
+                  collect: () =>
+                    Effect.fail(
+                      new OpenCodeQuotaCollectionError({
+                        message: MISSING_QUOTA_HELPER_DIRECTORY,
+                        reason: 'unsupported',
+                      }),
+                    ),
+                }
+              : createOpenCodeUsageLimitsBatchSource({ workingDirectory: options.quotaHelperDirectory }),
         },
         storage,
       }),

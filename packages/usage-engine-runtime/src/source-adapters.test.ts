@@ -42,6 +42,7 @@ import {
   queryLatestCheckoutStatusObservations,
   queryLatestJiraIssueObservations,
   queryLatestPullRequestObservations,
+  queryProviderQuotaSourceState,
   queryWorkFactRunStates,
   queryWorkThreadsPage,
   updateUsageMachineLabel,
@@ -444,6 +445,45 @@ describe('scheduled source adapters', () => {
       writeFileSync(path.join(store, 'opencode.db'), '');
       expect(await detect(await createRegistry(home, { opencodeLiveAvailable: () => true }))).toBe('detected');
       expect(await detect(await createRegistry(home, { opencodeLiveAvailable: () => false }))).toBe('not-detected');
+    } finally {
+      rmSync(home, { force: true, recursive: true });
+    }
+  });
+
+  test('fails the OpenCode quota read as unsupported when no engine-owned helper directory was given', async () => {
+    const home = mkdtempSync(path.join(tmpdir(), 'engine-opencode-quota-no-helper-directory-'));
+    try {
+      const store = path.join(home, '.local', 'share', 'opencode');
+      mkdirSync(store, { recursive: true });
+      writeFileSync(path.join(store, 'opencode.db'), '');
+      await Effect.runPromise(initializeUsageStore({ dbPath: usageStorePath(home) }));
+      // No `quotaHelperDirectory`: the live read must fail as `unsupported`, never fall back to a default directory.
+      const registry = await createRegistry(home, {
+        now: () => new Date('2026-07-16T10:00:00.000Z'),
+        opencodeLiveAvailable: () => true,
+      });
+      const source = registry.get('opencode.usage-limits');
+      if (!source) {
+        throw new Error('Quota source is missing');
+      }
+
+      const result = await Effect.runPromise(source.run(progressContext([])));
+      const state = await Effect.runPromise(
+        queryProviderQuotaSourceState({
+          cursorKey: 'refresh',
+          dbPath: usageStorePath(home),
+          machineId: machine.id,
+          providerKey: 'opencode',
+          sourceKey: 'opencode-usage-limits',
+        }),
+      );
+
+      expect(result.warnings).toContainEqual({
+        code: 'provider-warning',
+        message: 'The OpenCode CLI is unavailable, so stored quota history may be stale.',
+      });
+      expect(state).toMatchObject({ lastSuccessAt: null });
+      expect(state?.lastAttemptAt).not.toBeNull();
     } finally {
       rmSync(home, { force: true, recursive: true });
     }
