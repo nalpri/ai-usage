@@ -44,6 +44,11 @@ explicit request. A success resets the count.
   attempt, whose wake the running attempt refused; this happens only with
   more than one source-control worker, since the engine runs one. (Added
   2026-12-05 after review.)
+- Any attempt, an explicit one included, waits for RTK savings while RTK is
+  enabled, detected and behind the session data, with a run queued or running
+  to catch up. That wait ends when RTK has caught up, is disabled, is no longer
+  detected or loses its queued run, and whatever ends it wakes the publication
+  through the admission above. (Added 2026-12-07.)
 
 ## Consequences
 
