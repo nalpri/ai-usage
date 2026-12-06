@@ -71,6 +71,17 @@ keeps quiet explorations reachable; omitted sessions are counted. Existing
 payload and family bounds remain in force. Native Codex requests can enter
 `waiting` under [ADR 0061](0061-local-codex-request-observations.md).
 
+### Amendment: candidate Work threads (2026-12-06, plan 151)
+
+For a checkout scope the answer also carries `threads`: the Work threads that
+hold a branch the checkout's Claude Code and Codex sessions recorded, listed as
+candidates and never chosen or linked, narrowed by the checkout's observed
+branch or a branch the caller supplies, with their resolution per scope path.
+The answer moves to `schemaVersion` 2, threads are cut for bytes after
+decisions and before waits, and the `claude-desktop-only` note now speaks of
+waits and sessions only. See
+[ADR 0108](0108-harness-sessions-see-candidate-work-threads-through-branch-evidence.md).
+
 - A harness gets declarations dated by the session, never presented as a
   current state, with the same uncertainty the Work view shows.
 - A store swept only once cannot show answered decisions (ADR 0056); the

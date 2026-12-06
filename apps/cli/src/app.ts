@@ -340,10 +340,10 @@ export const app = Effect.gen(function* () {
     // A stored read (ADR 0058): the store opens read-only, no engine starts, none is contacted.
     let { scope } = command.args;
     if (scope.kind === 'checkout') {
-      scope = { checkoutPath: path.resolve(runtime.paths.operatorCwd, scope.checkoutPath), kind: 'checkout' };
+      scope = { ...scope, checkoutPath: path.resolve(runtime.paths.operatorCwd, scope.checkoutPath) };
     } else if (scope.kind === 'checkouts') {
       scope = {
-        kind: 'checkouts',
+        ...scope,
         checkoutPaths: scope.checkoutPaths.map((value) => path.resolve(runtime.paths.operatorCwd, value)),
       };
     }

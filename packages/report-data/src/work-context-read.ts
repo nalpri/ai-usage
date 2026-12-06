@@ -15,14 +15,24 @@ import {
   type WorkRootProject,
   type WorkSessionKey,
 } from '@ai-usage/report-core/work-attention';
+import { isBranchRefName } from '@ai-usage/report-core/work-thread';
 import {
   MAX_WORK_SCOPE_CHECKOUTS,
+  queryUsageLocalMachine,
+  queryWorkThreadCheckoutCandidates,
   UsageStoreError,
   usageStoreErrorReasonFrom,
   type WorkSessionReadScope,
 } from '@ai-usage/usage-store/reader';
 import { Effect, Result } from 'effect';
 import { queryWorkAttention } from './work-attention-read';
+import { type WorkContextThreads, workContextThreadsNotRead, workContextThreadsOf } from './work-context-threads';
+
+export type {
+  WorkContextThread,
+  WorkContextThreadResolution,
+  WorkContextThreads,
+} from './work-context-threads';
 
 /**
  * Work context (ADR 0058): the bounded, read-only answer a harness session gets to "what exists,
@@ -35,15 +45,24 @@ import { queryWorkAttention } from './work-attention-read';
  * It copies less than the dataset exposes, never more: a declaration's question and detail, the
  * interpretations' own sentences, and the linked pull request, checkout and Jira facts. Turn
  * reports, wrap-ups, side-session notes and proposals are cited by id and date only.
+ *
+ * For a checkout scope it also lists candidate Work threads (plan 151): the threads holding a branch
+ * the checkout's Claude Code and Codex sessions recorded, never chosen among and never linked.
  */
 
-export const WORK_CONTEXT_SCHEMA_VERSION = 1 as const;
+export const WORK_CONTEXT_SCHEMA_VERSION = 2 as const;
 
 export const WORK_CONTEXT_BOUNDS = {
   maxCheckouts: 10,
   maxScopeCheckouts: MAX_WORK_SCOPE_CHECKOUTS,
   maxSessions: 20,
   maxDecisions: 20,
+  /** Active links listed per candidate Work thread; the rest are counted. */
+  maxThreadLinks: 20,
+  /** Distinct candidate Work threads per answer. */
+  maxThreads: 5,
+  /** Evidence entries (branch and checkout path) per candidate Work thread. */
+  maxThreadEvidence: 3,
   maxEvidencePerReading: 8,
   maxJiraIssues: 10,
   /** Ceiling of the compact JSON encoding; lists are cut from the least to the most urgent to fit. */
@@ -69,7 +88,11 @@ export type WorkContextDecisionKind = (typeof WORK_CONTEXT_DECISION_KINDS)[numbe
 export const WORK_CONTEXT_COVERAGE_NOTES = [
   {
     code: 'claude-desktop-only',
-    text: 'Only Claude Desktop sessions are represented. Claude Code sessions started outside Claude Desktop, and Codex, OpenCode and Cursor sessions, are not.',
+    text: 'Waits and sessions represent only Claude Desktop sessions. Claude Code sessions started outside Claude Desktop, and Codex, OpenCode and Cursor sessions, are not among them.',
+  },
+  {
+    code: 'threads-by-branch-evidence',
+    text: "For a checkout scope, Work threads are listed only as candidates: the threads holding a branch that Claude Code or Codex sessions recorded in the checkout, narrowed to the checkout's last observed branch (or the branch the caller supplied). OpenCode and Cursor record no branch. A new session or branch appears after the engine's next publication. Several candidates are all listed, never chosen; a candidate is not a link, and no follow state changes. A project label resolves no thread.",
   },
   {
     code: 'declarations-not-transcripts',
@@ -99,7 +122,7 @@ export const WORK_CONTEXT_COVERAGE_NOTES = [
  */
 export const WORK_CONTEXT_CODEX_NOTE = {
   code: 'desktop-waits-codex-sessions',
-  text: 'Claude Desktop sessions carry their declared waits. Codex sessions include supported native structured requests: acceptance is not a human answer, and only an exact linked response settles its questions. General turn status and runtime approvals remain unknown. Coverage is limited to the selected served campaign members; older or omitted requests may remain pending. Claude Code outside Desktop, OpenCode and Cursor are not represented.',
+  text: 'In waits and sessions, Claude Desktop sessions carry their declared waits. Codex sessions include supported native structured requests: acceptance is not a human answer, and only an exact linked response settles its questions. General turn status and runtime approvals remain unknown. Coverage is limited to the selected served campaign members; older or omitted requests may remain pending. Claude Code outside Desktop, OpenCode and Cursor are not represented among waits and sessions.',
 } as const;
 
 export type WorkContextCoverageNote = (typeof WORK_CONTEXT_COVERAGE_NOTES)[number] | typeof WORK_CONTEXT_CODEX_NOTE;
@@ -120,15 +143,29 @@ export interface WorkContextHarnessCoverage {
   };
 }
 
+/**
+ * `branch` (or `branches`, one per path in order) is the caller's current branch of the checkout,
+ * used instead of the checkout's last observed branch to narrow candidate Work threads.
+ */
 export type WorkContextScope =
-  | { readonly checkoutPath: string; readonly kind: 'checkout' }
-  | { readonly checkoutPaths: readonly string[]; readonly kind: 'checkouts' }
+  | { readonly branch?: string; readonly checkoutPath: string; readonly kind: 'checkout' }
+  | { readonly branches?: readonly string[]; readonly checkoutPaths: readonly string[]; readonly kind: 'checkouts' }
   | { readonly kind: 'project-label'; readonly projectLabel: string };
 
 /** The scope as applied: a checkout matches roots in that path or inside it, a label matches exactly. */
 export type WorkContextAppliedScope =
-  | { readonly checkoutPath: string; readonly kind: 'checkout'; readonly match: 'same-or-inside' }
-  | { readonly checkoutPaths: readonly string[]; readonly kind: 'checkouts'; readonly match: 'same-or-inside' }
+  | {
+      readonly branch?: string;
+      readonly checkoutPath: string;
+      readonly kind: 'checkout';
+      readonly match: 'same-or-inside';
+    }
+  | {
+      readonly branches?: readonly string[];
+      readonly checkoutPaths: readonly string[];
+      readonly kind: 'checkouts';
+      readonly match: 'same-or-inside';
+    }
   | { readonly kind: 'project-label'; readonly match: 'exact'; readonly projectLabel: string };
 
 export interface WorkContextRootReference {
@@ -197,6 +234,8 @@ export interface WorkContextOmitted {
   readonly jiraIssues: number;
   readonly pullRequests: number;
   readonly sessions: number;
+  /** Candidate Work threads beyond `maxThreads` or dropped for bytes; their ids stay in the resolutions. */
+  readonly threads: number;
   readonly waits: number;
 }
 
@@ -248,6 +287,8 @@ export interface WorkContextDataset {
   readonly schemaVersion: typeof WORK_CONTEXT_SCHEMA_VERSION;
   readonly scope: WorkContextAppliedScope;
   readonly sessions: readonly WorkContextSession[];
+  /** Candidate Work threads of a checkout scope, through recorded branch evidence (plan 151). */
+  readonly threads: WorkContextThreads;
   /** Any list was cut, for count or bytes, or the underlying read was a selection. */
   readonly truncated: boolean;
   readonly truncation: WorkContextTruncation;
@@ -279,34 +320,67 @@ const isDecisionKind = (kind: WorkInterpretationKind): kind is WorkContextDecisi
 const isWaitingAttention = (attention: WorkRoot['attention']): attention is WorkContextWait['attention'] =>
   attention === 'human-request' || attention === 'external-wait';
 
+const BRANCH_PROBLEM = 'branch must be a Git branch name of 1 to 255 characters';
+
+/** One checkout path and its optional branch, validated; the problem as a path-free sentence otherwise. */
+const normalizeCheckout = (
+  checkoutPath: string,
+  branch: string | undefined,
+): Extract<WorkContextAppliedScope, { readonly kind: 'checkout' }> | string => {
+  if (checkoutPath.length === 0 || checkoutPath.length > WORK_ATTENTION_BOUNDS.maxPath) {
+    return `checkoutPath must be 1 to ${String(WORK_ATTENTION_BOUNDS.maxPath)} characters`;
+  }
+  if (checkoutPath.includes('\0') || !path.isAbsolute(checkoutPath)) {
+    return 'checkoutPath must be an absolute path';
+  }
+  if (branch !== undefined && !isBranchRefName(branch)) {
+    return BRANCH_PROBLEM;
+  }
+  return {
+    ...(branch === undefined ? {} : { branch }),
+    checkoutPath: path.resolve(checkoutPath),
+    kind: 'checkout',
+    match: 'same-or-inside',
+  };
+};
+
+const normalizeCheckouts = (
+  scope: Extract<WorkContextScope, { readonly kind: 'checkouts' }>,
+): WorkContextAppliedScope | string => {
+  if (scope.checkoutPaths.length === 0 || scope.checkoutPaths.length > WORK_CONTEXT_BOUNDS.maxScopeCheckouts) {
+    return `checkoutPaths must contain 1 to ${String(WORK_CONTEXT_BOUNDS.maxScopeCheckouts)} explicit paths`;
+  }
+  if (scope.branches !== undefined && scope.branches.length !== scope.checkoutPaths.length) {
+    return 'branches must name one branch per checkout path, in the same order';
+  }
+  // A path given twice is read once; given twice with two branches, it has no single branch.
+  const branchOf = new Map<string, string | undefined>();
+  for (const [index, checkoutPath] of scope.checkoutPaths.entries()) {
+    const normalized = normalizeCheckout(checkoutPath, scope.branches?.[index]);
+    if (typeof normalized === 'string') {
+      return normalized;
+    }
+    if (branchOf.has(normalized.checkoutPath) && branchOf.get(normalized.checkoutPath) !== normalized.branch) {
+      return 'a checkout path given twice must name the same branch';
+    }
+    branchOf.set(normalized.checkoutPath, normalized.branch);
+  }
+  const checkoutPaths = [...branchOf.keys()];
+  return {
+    ...(scope.branches === undefined ? {} : { branches: checkoutPaths.map((value) => branchOf.get(value) ?? '') }),
+    checkoutPaths,
+    kind: 'checkouts',
+    match: 'same-or-inside',
+  };
+};
+
 /** Validates and normalizes a scope; returns the problem as a path-free sentence when it is not usable. */
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
 export const normalizeWorkContextScope = (scope: WorkContextScope): WorkContextAppliedScope | string => {
   if (scope.kind === 'checkouts') {
-    if (scope.checkoutPaths.length === 0 || scope.checkoutPaths.length > WORK_CONTEXT_BOUNDS.maxScopeCheckouts) {
-      return `checkoutPaths must contain 1 to ${String(WORK_CONTEXT_BOUNDS.maxScopeCheckouts)} explicit paths`;
-    }
-    const paths: string[] = [];
-    for (const checkoutPath of scope.checkoutPaths) {
-      const normalized = normalizeWorkContextScope({ checkoutPath, kind: 'checkout' });
-      if (typeof normalized === 'string') {
-        return normalized;
-      }
-      if (normalized.kind === 'checkout') {
-        paths.push(normalized.checkoutPath);
-      }
-    }
-    return { checkoutPaths: [...new Set(paths)], kind: 'checkouts', match: 'same-or-inside' };
+    return normalizeCheckouts(scope);
   }
   if (scope.kind === 'checkout') {
-    const { checkoutPath } = scope;
-    if (checkoutPath.length === 0 || checkoutPath.length > WORK_ATTENTION_BOUNDS.maxPath) {
-      return `checkoutPath must be 1 to ${String(WORK_ATTENTION_BOUNDS.maxPath)} characters`;
-    }
-    if (checkoutPath.includes('\0') || !path.isAbsolute(checkoutPath)) {
-      return 'checkoutPath must be an absolute path';
-    }
-    return { checkoutPath: path.resolve(checkoutPath), kind: 'checkout', match: 'same-or-inside' };
+    return normalizeCheckout(scope.checkoutPath, scope.branch);
   }
   const { projectLabel } = scope;
   if (projectLabel.trim().length === 0 || projectLabel.length > WORK_CONTEXT_BOUNDS.maxProjectLabel) {
@@ -513,23 +587,60 @@ const jiraIssuesOf = (entries: readonly LinkedEntry[]): WorkContextLinkedFact<'j
 
 const encodedBytes = (value: unknown): number => new TextEncoder().encode(JSON.stringify(value)).byteLength;
 
-/** Lists cut first when the encoding is over its ceiling: the least urgent first, the waits last. */
-const BYTE_CUT_ORDER = ['sessions', 'jiraIssues', 'checkouts', 'pullRequests', 'decisions', 'waits'] as const;
+/**
+ * Lists cut first when the encoding is over its ceiling: the least urgent first, the waits last. A
+ * candidate thread cut for bytes keeps its id in the resolutions, so the gap stays visible.
+ */
+const BYTE_CUT_ORDER = [
+  'sessions',
+  'jiraIssues',
+  'checkouts',
+  'pullRequests',
+  'decisions',
+  'threads',
+  'waits',
+] as const;
+
+/** Candidate threads read for the scope, and how many the store's thread bound already left out. */
+export interface WorkContextThreadRead {
+  readonly omitted: number;
+  readonly threads: WorkContextThreads;
+}
+
+/**
+ * The scope, coverage and resolutions are never cut. A scope whose own encoding leaves them no room
+ * under the ceiling (long paths full of characters JSON escapes, with long branches) cannot be
+ * answered within the bound; `queryWorkContext` reports it as invalid input.
+ */
+export class WorkContextOverBoundError extends RangeError {
+  constructor() {
+    super('projectWorkContext: the scope and coverage alone exceed the output bound');
+  }
+}
 
 /**
  * The pure projection of a Work attention dataset onto one scope. `queryWorkContext` feeds it from
- * the store. Throws `RangeError` for a scope `normalizeWorkContextScope` refuses.
+ * the store. Throws `RangeError` for a scope `normalizeWorkContextScope` refuses, and
+ * `WorkContextOverBoundError` when the uncuttable part alone exceeds the output bound.
  */
 export const projectWorkContext = (
   dataset: WorkAttentionDataset,
   scope: WorkContextScope,
   /** Store-scoped reads already selected families by any member, including members outside the preview. */
   selection: 'project-dataset' | 'already-scoped' = 'project-dataset',
+  /** Omitted: the section states that it did not read the Work threads (or that a label resolves none). */
+  threadRead?: WorkContextThreadRead,
 ): WorkContextDataset => {
   const applied = normalizeWorkContextScope(scope);
   if (typeof applied === 'string') {
     throw new RangeError(`projectWorkContext: ${applied}`);
   }
+  const { omitted: threadsOmitted, threads } = threadRead ?? {
+    omitted: 0,
+    threads: workContextThreadsNotRead(
+      applied.kind === 'project-label' ? 'not-applicable-for-project-label' : 'not-read',
+    ),
+  };
   const roots =
     selection === 'already-scoped' ? dataset.roots : dataset.roots.filter((root) => rootInScope(root, applied));
   const waits: WorkContextWait[] = [];
@@ -567,6 +678,7 @@ export const projectWorkContext = (
     decisions: decisions.map(({ sortAt: _sortAt, ...decision }): WorkContextDecision => decision),
     jiraIssues: jiraIssuesOf(linked),
     pullRequests: pullRequestsOf(linked),
+    threads: threads.items,
     waits,
   };
   const limits = {
@@ -575,6 +687,7 @@ export const projectWorkContext = (
     decisions: WORK_CONTEXT_BOUNDS.maxDecisions,
     jiraIssues: WORK_CONTEXT_BOUNDS.maxJiraIssues,
     pullRequests: WORK_CONTEXT_BOUNDS.maxPullRequests,
+    threads: WORK_CONTEXT_BOUNDS.maxThreads,
     waits: WORK_CONTEXT_BOUNDS.maxWaits,
   };
   const omitted = {
@@ -583,6 +696,7 @@ export const projectWorkContext = (
     decisions: Math.max(0, lists.decisions.length - limits.decisions),
     jiraIssues: Math.max(0, lists.jiraIssues.length - limits.jiraIssues),
     pullRequests: Math.max(0, lists.pullRequests.length - limits.pullRequests),
+    threads: threadsOmitted + Math.max(0, lists.threads.length - limits.threads),
     waits: Math.max(0, lists.waits.length - limits.waits),
   };
   const kept = {
@@ -591,6 +705,7 @@ export const projectWorkContext = (
     decisions: lists.decisions.slice(0, limits.decisions),
     jiraIssues: lists.jiraIssues.slice(0, limits.jiraIssues),
     pullRequests: lists.pullRequests.slice(0, limits.pullRequests),
+    threads: lists.threads.slice(0, limits.threads),
     waits: lists.waits.slice(0, limits.waits),
   };
   const unscopedPaths =
@@ -634,6 +749,7 @@ export const projectWorkContext = (
       linked: { checkouts: kept.checkouts, jiraIssues: kept.jiraIssues, pullRequests: kept.pullRequests },
       schemaVersion: WORK_CONTEXT_SCHEMA_VERSION,
       scope: applied,
+      threads: { ...threads, items: kept.threads },
       truncated: bytes || dataset.truncated || Object.values(omitted).some((count) => count > 0),
       truncation,
       waiting: kept.waits,
@@ -643,8 +759,7 @@ export const projectWorkContext = (
   while (encodedBytes(result) > WORK_CONTEXT_BOUNDS.maxOutputBytes) {
     const list = BYTE_CUT_ORDER.find((name) => kept[name].length > 0);
     if (list === undefined) {
-      // Only the scope and coverage remain; they are bounded far below the ceiling.
-      throw new RangeError('projectWorkContext: the coverage alone exceeds the output bound');
+      throw new WorkContextOverBoundError();
     }
     kept[list].pop();
     omitted[list] += 1;
@@ -668,6 +783,44 @@ export interface QueryWorkContextInput {
   /** Explicit exploration window (1–3650 days); defaults to the same 30 days as Work. */
   readonly sinceDays?: number;
 }
+
+/** The local machine whose recorded sessions are branch evidence; `null` before the engine published it. */
+const evidenceMachineId = (input: QueryWorkContextInput): Effect.Effect<string | null, UsageStoreError> =>
+  input.machineId === undefined
+    ? queryUsageLocalMachine({ dbPath: input.dbPath }).pipe(
+        Effect.map((machine): string | null => machine.id),
+        Effect.catch((error) =>
+          usageStoreErrorReasonFrom(error) === 'machine-unavailable' ? Effect.succeed(null) : Effect.fail(error),
+        ),
+      )
+    : Effect.succeed(input.machineId);
+
+/** Candidate Work threads of a checkout scope (plan 151): a read of the store, never a link. */
+const readCandidateThreads = (
+  input: QueryWorkContextInput,
+  applied: Exclude<WorkContextAppliedScope, { readonly kind: 'project-label' }>,
+): Effect.Effect<WorkContextThreadRead, UsageStoreError> =>
+  Effect.gen(function* () {
+    const checkoutPaths = applied.kind === 'checkout' ? [applied.checkoutPath] : applied.checkoutPaths;
+    const suppliedBranches = applied.kind === 'checkout' ? [applied.branch] : (applied.branches ?? []);
+    const branches = new Map<string, string>();
+    for (const [index, checkoutPath] of checkoutPaths.entries()) {
+      const branch = suppliedBranches[index];
+      if (branch !== undefined) {
+        branches.set(checkoutPath, branch);
+      }
+    }
+    const candidates = yield* queryWorkThreadCheckoutCandidates({
+      branches,
+      checkoutPaths,
+      dbPath: input.dbPath,
+      machineId: yield* evidenceMachineId(input),
+      maxThreadEvidence: WORK_CONTEXT_BOUNDS.maxThreadEvidence,
+      maxThreadLinks: WORK_CONTEXT_BOUNDS.maxThreadLinks,
+      maxThreads: WORK_CONTEXT_BOUNDS.maxThreads,
+    });
+    return workContextThreadsOf(candidates, checkoutPaths);
+  });
 
 /**
  * The scope is applied by the store before the bounded Work read. A matching family retains its
@@ -694,7 +847,19 @@ export const queryWorkContext = (input: QueryWorkContextInput): Effect.Effect<Wo
       ...(input.machineId === undefined ? {} : { machineId: input.machineId }),
       ...(input.now === undefined ? {} : { now: input.now }),
     });
-    return projectWorkContext(dataset, applied, 'already-scoped');
+    // The thread read opens its own read-only connection after the attention read, so the two sections
+    // may come from different snapshots. They are independent; plan 137 owns a shared read snapshot.
+    const threadRead = applied.kind === 'project-label' ? undefined : yield* readCandidateThreads(input, applied);
+    return yield* Effect.suspend(() => {
+      try {
+        return Effect.succeed(projectWorkContext(dataset, applied, 'already-scoped', threadRead));
+      } catch (error) {
+        if (error instanceof WorkContextOverBoundError) {
+          return Effect.fail(invalidInput('the scope does not fit the output bound'));
+        }
+        throw error;
+      }
+    });
   });
 
 const failure = (code: WorkContextFailureCode, message: string): WorkContextReadResult => ({
