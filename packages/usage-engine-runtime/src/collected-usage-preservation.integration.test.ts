@@ -1,3 +1,4 @@
+import { Database } from 'bun:sqlite';
 import { describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
@@ -317,5 +318,130 @@ describe('overlapping Cursor exports count each turn once', () => {
       // 60 = the four turns of the current inputs; the replaced 10:01 turn's 15 tokens count nowhere.
       expect(await activeTotal(dbPath)).toBe(60);
     }, "export default { cursor: { usageExportPaths: ['export.csv'] } };\n");
+  });
+});
+
+describe('a replayed Claude call counts once', () => {
+  const ORIGIN_ID = '1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f';
+  const FORK_ID = '7e8f9a0b-1c2d-4e3f-9a4b-5c6d7e8f9a0b';
+  const call = (index: number, sessionId: string, inputTokens: number) => ({
+    cwd: CWD,
+    message: {
+      content: [{ text: 'Done.', type: 'text' }],
+      id: `message-${index}`,
+      model: 'claude-sonnet-4-6',
+      role: 'assistant',
+      usage: { input_tokens: inputTokens, output_tokens: 100 },
+    },
+    parentUuid: `record-${index - 1}`,
+    requestId: `request-${index}`,
+    sessionId,
+    timestamp: `2026-07-30T10:0${index}:00.000Z`,
+    type: 'assistant',
+    uuid: `record-${index}`,
+  });
+  const prompt = (index: number, sessionId: string, text: string) => ({
+    cwd: CWD,
+    message: { content: [{ text, type: 'text' }], role: 'user' },
+    parentUuid: index === 0 ? null : `record-${index - 1}`,
+    sessionId,
+    timestamp: `2026-07-30T10:0${index}:00.000Z`,
+    type: 'user',
+    uuid: `record-${index}`,
+  });
+  /** The origin: one prompt and two calls, (1,000 + 100) + (2,000 + 100) = 3,200 tokens. */
+  const originRecords = () => [
+    prompt(0, ORIGIN_ID, 'Build the usage report'),
+    call(1, ORIGIN_ID, 1000),
+    call(2, ORIGIN_ID, 2000),
+  ];
+  /** The fork: the origin copied with the fork's ids, then its own prompt and one 400-token call. */
+  const forkRecords = (marked: boolean) => [
+    ...originRecords().map((record, index) => ({
+      ...record,
+      sessionId: FORK_ID,
+      uuid: `fork-copy-${index}`,
+      ...(marked ? { forkedFrom: { messageUuid: record.uuid, sessionId: ORIGIN_ID } } : {}),
+    })),
+    { sessionId: FORK_ID, type: 'atis-latch' },
+    { ...prompt(5, FORK_ID, 'Now add the summary'), parentUuid: 'fork-copy-2', uuid: 'fork-user-5' },
+    { ...call(6, FORK_ID, 300), parentUuid: 'fork-user-5', uuid: 'fork-assistant-6' },
+  ];
+  const writeSession = (home: string, sessionId: string, records: readonly unknown[]): string => {
+    const directory = path.join(home, '.claude', 'projects', '-work-fixture');
+    mkdirSync(directory, { recursive: true });
+    const transcript = path.join(directory, `${sessionId}.jsonl`);
+    writeFileSync(transcript, `${records.map((record) => JSON.stringify(record)).join('\n')}\n`);
+    return transcript;
+  };
+  const storedForkKeys = (dbPath: string) => {
+    const db = new Database(dbPath, { readonly: true });
+    try {
+      return db
+        .query<{ row_key: string; status: string }, [string]>(
+          'SELECT row_key, status FROM usage_rows WHERE source_session_id = ?',
+        )
+        .all(FORK_ID);
+    } finally {
+      db.close();
+    }
+  };
+
+  test('stores each call once: the fork row holds only its own call', async () => {
+    await withHome(async (home, dbPath) => {
+      writeSession(home, ORIGIN_ID, originRecords());
+      writeSession(home, FORK_ID, forkRecords(true));
+      const first = await (await runSource(home, dbPath, 'claude.sessions')).run();
+
+      expect(first).toMatchObject({ changed: true });
+      expect(tokenTotal(await storedClaudeRow(dbPath, ORIGIN_ID))).toBe(3200);
+      expect(tokenTotal(await storedClaudeRow(dbPath, FORK_ID))).toBe(400);
+      expect((await storedClaudeRow(dbPath, FORK_ID))?.calls).toBe(1);
+    });
+  });
+
+  test('a pruned origin keeps its stored usage and the fork row does not grow back', async () => {
+    await withHome(async (home, dbPath) => {
+      const origin = writeSession(home, ORIGIN_ID, originRecords());
+      const fork = writeSession(home, FORK_ID, forkRecords(true));
+      const source = await runSource(home, dbPath, 'claude.sessions');
+      await source.run();
+      const forkBefore = await storedClaudeRow(dbPath, FORK_ID);
+
+      rmSync(origin);
+      // A new mtime misses the collector cache, so the fork is parsed again without its origin.
+      const later = new Date('2026-07-30T11:00:00.000Z');
+      utimesSync(fork, later, later);
+      const second = await source.run();
+
+      expect(second).toMatchObject({ changed: false });
+      expect(tokenTotal(await storedClaudeRow(dbPath, ORIGIN_ID))).toBe(3200);
+      expect(await storedClaudeRow(dbPath, FORK_ID)).toEqual(forkBefore);
+    });
+  });
+
+  test('an inflated stored fork row is updated in place to its own call', async () => {
+    await withHome(async (home, dbPath) => {
+      writeSession(home, ORIGIN_ID, originRecords());
+      const fork = writeSession(home, FORK_ID, forkRecords(false));
+      await (await runSource(home, dbPath, 'claude.sessions')).run();
+      // Unmarked copies are indistinguishable from own records: the fork counts the replayed calls.
+      expect(tokenTotal(await storedClaudeRow(dbPath, FORK_ID))).toBe(3600);
+      const [keyBefore, ...otherKeys] = storedForkKeys(dbPath);
+
+      writeFileSync(
+        fork,
+        `${forkRecords(true)
+          .map((record) => JSON.stringify(record))
+          .join('\n')}\n`,
+      );
+      const upgraded = await (await runSource(home, dbPath, 'claude.sessions')).run();
+
+      expect(otherKeys).toEqual([]);
+      expect(upgraded).toMatchObject({ changed: true });
+      expect(tokenTotal(await storedClaudeRow(dbPath, FORK_ID))).toBe(400);
+      expect(tokenTotal(await storedClaudeRow(dbPath, ORIGIN_ID))).toBe(3200);
+      expect(storedForkKeys(dbPath)).toEqual([{ row_key: keyBefore?.row_key ?? '', status: 'active' }]);
+    });
   });
 });

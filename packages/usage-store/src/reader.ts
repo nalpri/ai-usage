@@ -147,6 +147,12 @@ export {
 } from './served-report-store';
 export type { ServedRevisionQueryTrace } from './served-revision';
 export type {
+  QuerySessionLaunchEdgesInput,
+  SessionLaunchEdgesQueryResult,
+  StoredSessionLaunchCoverage,
+} from './session-launch-edge-store';
+export { MAX_SESSION_LAUNCH_EDGE_QUERY_IDS, querySessionLaunchEdges } from './session-launch-edge-store';
+export type {
   SessionQueryKind,
   SessionQuerySqliteDatabase,
   SessionQuerySqliteStatement,
