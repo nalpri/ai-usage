@@ -23,6 +23,7 @@
   } from '../../../query/options/skills';
   import { useWebQueryRpcContext } from '../../../query/rpc-context.svelte';
   import { createSkillsClient } from '../../../rpc/skills-client';
+  import UnavailableRegion from '../../shell/unavailable-region.svelte';
   import { createSkillsManagementOperationEpisode } from '../management/operation-episode.svelte';
   import { createSkillsPresentationProjection } from '../presentation';
   import { createSkillsShellViewModel, normalizeSkillsQuerySnapshot } from './model';
@@ -254,8 +255,13 @@
   const queryContractReady = $derived(queryContractFlags.every(Boolean));
   const hydrated = $derived(hydrationApplied && queryContractReady);
   const loading = $derived(snapshotQuery.isPending || knownPathsQuery.isPending);
-  const messageFromError = (error: unknown): string | undefined => (error instanceof Error ? error.message : undefined);
-  const errorMessage = $derived(messageFromError(snapshotQuery.error) ?? messageFromError(knownPathsQuery.error));
+  // Retry asks the server again for each read that failed; a second failure stays visible.
+  const retryFailedSkillReads = async (): Promise<void> => {
+    await Promise.all([
+      snapshotQuery.error ? snapshotQuery.refetch({ throwOnError: true }) : undefined,
+      knownPathsQuery.error ? knownPathsQuery.refetch({ throwOnError: true }) : undefined,
+    ]);
+  };
   const statusPanel = css({
     display: 'grid',
     minH: '260px',
@@ -322,10 +328,5 @@
 {:else if loading}
   <div aria-busy="true" class={statusPanel}>Loading skills…</div>
 {:else}
-  <section aria-live="polite" class={statusPanel}>
-    <div>
-      <h2>Skills unavailable</h2>
-      <p>{errorMessage ?? 'Skill data could not be loaded.'}</p>
-    </div>
-  </section>
+  <UnavailableRegion label="Skills" onRetry={retryFailedSkillReads} />
 {/if}

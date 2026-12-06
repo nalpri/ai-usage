@@ -5,6 +5,7 @@
   import { browser } from '$app/env';
   import type { SourceControlConnectionState } from '../../foundation/source-control-client';
   import { invalidateSyncFleet } from '../../query/options/sync';
+  import UnavailableRegion from '../shell/unavailable-region.svelte';
   import WorkspaceHeader from '../shell/workspace-header.svelte';
   import MachineFleet from './machine-fleet.svelte';
   import ManualTransfer from './manual-transfer.svelte';
@@ -90,9 +91,12 @@
           <div class={unavailableText}>Loading machine fleet…</div>
         </section>
       {:else}
-        <section aria-live="polite" class={unavailablePanel}>
-          <div class={unavailableText}>Sync fleet data could not be read safely.</div>
-        </section>
+        <UnavailableRegion
+          label="Machine fleet"
+          onRetry={async () => {
+            await fleetQuery.refetch({ throwOnError: true });
+          }}
+        />
       {/if}
       {#key manualTransferEpoch}
         <ManualTransfer

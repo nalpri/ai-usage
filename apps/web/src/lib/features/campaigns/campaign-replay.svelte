@@ -209,6 +209,10 @@
         <button class={ghostButton} onclick={() => detailQuery.refetch()} type="button">Retry native events</button>
       {:else if response?.status === 'unavailable'}
         <p role="status">Native events unavailable: {response.message}</p>
+        {#if response.reason === 'history-unavailable'}
+          <!-- Local history that could not be read now may be readable on the next attempt. -->
+          <button class={ghostButton} onclick={() => detailQuery.refetch()} type="button">Retry native events</button>
+        {/if}
       {:else if detail && native}
         <p class={cx('muted', tone.muted)}>
           Native history observed {detail.observedAt}. {native.startedRounds} of {native.totalRounds} rounds have a

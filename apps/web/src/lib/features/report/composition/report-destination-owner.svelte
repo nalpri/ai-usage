@@ -103,6 +103,8 @@
     return null;
   };
   afterNavigate(() => {
+    // A completed navigation ends the failure it may have followed.
+    navigationFailure = null;
     const generation = ++focusRestoreGeneration;
     const currentRoute = sessionRouteFor(page.url.pathname);
     const closed = previousRoute !== null && currentRoute === null;

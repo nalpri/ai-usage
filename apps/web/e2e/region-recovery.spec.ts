@@ -1,5 +1,6 @@
 import type { Page } from '@playwright/test';
 import { expect, test, waitForHydratedNavigation, waitForHydratedReport } from './browser-test';
+import { encodeRpcResponseBody } from './rpc-test-transport';
 import { settleAnimations } from './settle-animations';
 
 test('the Work threads route has neither report header drift nor report progress', async ({ page }) => {
@@ -185,3 +186,66 @@ test('optional quota failure preserves a 200 document and exposes a local client
   await expect(page.locator('[data-report-overview]')).toBeVisible();
   expect(await page.evaluate(() => Reflect.get(globalThis, '__quotaRetryDocument'))).toBe('retained');
 });
+
+/**
+ * Fails one browser read the way its procedure reports an outage, marked as intended for the browser
+ * failure gate, until `release` is called. The SPA navigation below makes the page read in the browser.
+ */
+const failRpcReadUntilReleased = async (page: Page, rpcPath: string) => {
+  let failing = true;
+  let failures = 0;
+  await page.route(
+    (url) => url.pathname === rpcPath,
+    async (route) => {
+      if (!failing) {
+        await route.fallback();
+        return;
+      }
+      failures += 1;
+      await route.fulfill({
+        body: encodeRpcResponseBody({
+          code: 'Unavailable',
+          data: {},
+          defined: true,
+          message: 'Temporarily unavailable.',
+          status: 503,
+        }),
+        contentType: 'application/json',
+        headers: { 'x-ai-usage-expected-error': 'shell-route' },
+        status: 503,
+      });
+    },
+  );
+  return {
+    failures: () => failures,
+    release: () => {
+      failing = false;
+    },
+  };
+};
+
+const navigateInDocument = async (page: Page, linkName: string): Promise<void> => {
+  await page.goto('/sources');
+  await waitForHydratedNavigation(page);
+  await page.locator('[data-app-navigation="desktop"]').getByRole('link', { name: linkName, exact: true }).click();
+};
+
+for (const surface of [
+  { label: 'Skills', link: 'Skills', loaded: '[data-skills-workspace]', rpcPath: '/rpc/skills/snapshot' },
+  { label: 'Machine fleet', link: 'Sync', loaded: '#machine-fleet-title', rpcPath: '/rpc/sync/fleet' },
+]) {
+  test(`K37: ${surface.label} offers a Retry that reaches the server after a failed read`, async ({ page }) => {
+    await page.setViewportSize({ width: 1600, height: 1000 });
+    const outage = await failRpcReadUntilReleased(page, surface.rpcPath);
+    await navigateInDocument(page, surface.link);
+    const unavailable = page.getByRole('region', { name: surface.label, exact: true });
+    await expect(unavailable.getByText(`${surface.label} is temporarily unavailable.`)).toBeVisible();
+    const failedReads = outage.failures();
+    expect(failedReads).toBeGreaterThan(0);
+
+    outage.release();
+    await unavailable.getByRole('button', { name: 'Retry', exact: true }).click();
+    await expect(page.locator(surface.loaded).first()).toBeVisible();
+    await expect(page.locator('[data-region-unavailable]')).toHaveCount(0);
+  });
+}
