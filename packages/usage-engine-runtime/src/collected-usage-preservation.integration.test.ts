@@ -6,7 +6,7 @@ import path from 'node:path';
 import { createLocalHistoryStorage, LocalHistoryStorage } from '@ai-usage/local-machine/local-history';
 import { queryReportRows } from '@ai-usage/usage-store/testing';
 import { usageStorePath } from '@ai-usage/usage-store/writer';
-import { Effect } from 'effect';
+import { Console, Effect } from 'effect';
 import { stageCursorUsageExport } from './input-file';
 import { createScheduledSourceRegistry } from './source-adapters';
 import { isolatedSourceOptions } from './source-test-fixtures';
@@ -38,6 +38,30 @@ const runSource = async (
   }
   return {
     run: () => Effect.runPromise(source.run({ reportProgress: () => Effect.void })),
+    /** One pass with performance spans on; returns the span lines it printed. */
+    runLogged: async () => {
+      const lines: string[] = [];
+      const capture: Console.Console = {
+        ...globalThis.console,
+        error: (...values: unknown[]) => {
+          lines.push(values.map(String).join(' '));
+        },
+      };
+      const previous = process.env.AI_USAGE_PERF;
+      process.env.AI_USAGE_PERF = '1';
+      try {
+        await Effect.runPromise(
+          source.run({ reportProgress: () => Effect.void }).pipe(Effect.provideService(Console.Console, capture)),
+        );
+      } finally {
+        if (previous === undefined) {
+          delete process.env.AI_USAGE_PERF;
+        } else {
+          process.env.AI_USAGE_PERF = previous;
+        }
+      }
+      return lines;
+    },
   };
 };
 
@@ -181,6 +205,7 @@ describe('overlapping Cursor exports count each turn once', () => {
     readonly home: string;
     readonly root: string;
     readonly run: () => Promise<{ changed: boolean }>;
+    readonly runLogged: () => Promise<readonly string[]>;
     /** Stages an export as the managed inbox does and returns the managed copy's path. */
     readonly stage: (name: string, text: string, mtime: Date) => Promise<string>;
   }
@@ -202,6 +227,7 @@ describe('overlapping Cursor exports count each turn once', () => {
         home,
         root,
         run: source.run,
+        runLogged: source.runLogged,
         stage: async (name, text, mtime) => {
           const filePath = path.join(root, name);
           writeFileSync(filePath, text);
@@ -527,6 +553,79 @@ describe('overlapping Cursor exports count each turn once', () => {
         expect(await cursorRows(fixture.dbPath, ['superseded'])).toEqual([]);
         // 75 = the reactivated export row (45) and the session row re-merged with 10:00 and 10:02 (30).
         expect(await activeTotal(fixture.dbPath)).toBe(75);
+      }, "export default { cursor: { usageExportPaths: ['export.csv'] } };\n");
+    });
+
+    /** Every Cursor row, status and source turn record the store holds, `recorded_at` left out. */
+    const storeState = async (dbPath: string) => {
+      const { Database } = await import('bun:sqlite');
+      const db = new Database(dbPath, { readonly: true });
+      try {
+        return JSON.stringify([
+          db.query('SELECT row_key, content_hash, status, row_json FROM usage_rows ORDER BY row_key').all(),
+          db
+            .query(
+              'SELECT row_key, row_content_hash, turn_keys, coverage_only FROM usage_row_source_turns ORDER BY row_key',
+            )
+            .all(),
+        ]);
+      } finally {
+        db.close();
+      }
+    };
+
+    test('a pass whose store transaction fails leaves every row and record as it was', async () => {
+      await withCursorFixture(async (fixture) => {
+        const passes = await supersedeByComposer(fixture);
+        expect(passes).toEqual({ afterFirst: 45, afterSecond: 45, supersededAfterSecond: 1 });
+        const before = await storeState(fixture.dbPath);
+        const { Database } = await import('bun:sqlite');
+        const refuse = (sql: string) => {
+          const db = new Database(fixture.dbPath);
+          try {
+            db.exec(sql);
+          } finally {
+            db.close();
+          }
+        };
+        // The export narrows to two of the three turns; the store refuses the record of the rebuilt composer.
+        writeFileSync(path.join(fixture.root, 'export.csv'), exportText([turn('10:00'), turn('10:02')]));
+        refuse(`
+          CREATE TRIGGER refuse_source_turn_records BEFORE INSERT ON usage_row_source_turns
+          BEGIN
+            SELECT RAISE(ABORT, 'source turn record refused');
+          END;
+        `);
+
+        await expect(fixture.run()).rejects.toThrow();
+        refuse('DROP TRIGGER refuse_source_turn_records');
+
+        // Neither the narrowed composer nor anything else was written: the 10:01 turn still counts.
+        expect(await storeState(fixture.dbPath)).toBe(before);
+        expect(await activeTotal(fixture.dbPath)).toBe(45);
+
+        const next = await fixture.run();
+
+        expect(next).toMatchObject({ changed: true });
+        // 75 = the reactivated export row (45) and the composer re-merged with 10:00 and 10:02 (30).
+        expect(await activeTotal(fixture.dbPath)).toBe(75);
+      }, "export default { cursor: { usageExportPaths: ['export.csv'] } };\n");
+    });
+
+    test('a pass that leaves every row in the store still records the turns of its holders', async () => {
+      await withCursorFixture(async (fixture) => {
+        await supersedeByComposer(fixture);
+        const rowsBefore = await cursorRows(fixture.dbPath, ['active', 'superseded']);
+        // The store as a binary from before ADR 0100 left it: rows, no records.
+        await withoutRecords(fixture.dbPath);
+
+        const lines = await fixture.runLogged();
+        const span = lines.find((line) => line.includes('.supersedeHeldSourceTurnRows ')) ?? '';
+
+        // No row reached the import, and the composer's record was written all the same.
+        expect(span).toContain(' rows=0 ');
+        expect(span).toContain(' recordsWritten=1 ');
+        expect(await cursorRows(fixture.dbPath, ['active', 'superseded'])).toEqual(rowsBefore);
       }, "export default { cursor: { usageExportPaths: ['export.csv'] } };\n");
     });
 

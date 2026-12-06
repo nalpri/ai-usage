@@ -536,12 +536,88 @@ const rememberImportedSessionRows = (
   }
 };
 
+/** A pass without a declaration imports its rows alone; the import keeps recorded turns counted (ADR 0100). */
+const importUndeclaredSessionRows = (
+  input: SessionSourceInput,
+  importEveryRow: boolean,
+  rows: CollectorRow[],
+  rowsToImport: CollectorRow[],
+  importedAt: Date,
+) =>
+  withPerfSpan(
+    `aiUsage.engine.${input.id}.importLocalRows`,
+    importEveryRow || rowsToImport.length > 0
+      ? importLocalRows({
+          dbPath: input.dbPath,
+          importedAt,
+          machine: input.machine,
+          rows: rowsToImport,
+        })
+      : Effect.succeed(emptyLocalImport()),
+    (result) => ({
+      fleetChanged: result.fleetChanged,
+      inserted: result.inserted,
+      leftInStore: rows.length - rowsToImport.length,
+      rows: rowsToImport.length,
+      unchanged: result.unchanged,
+      updated: result.updated,
+    }),
+  ).pipe(Effect.mapError((cause) => sourceFailure(input.id, cause)));
+
+/**
+ * A pass with a declaration of source turns (ADR 0100) imports its rows and decides their turns in one store
+ * transaction, so the store holds both or neither. Only holders this pass emitted reach the store, which
+ * verifies each one, records its turns and supersedes or reactivates rows. The decision runs even when every
+ * row is left in the store: a pass that changed no row still records its holders.
+ */
+const importDeclaredSessionRows = (
+  input: SessionSourceInput,
+  context: SourceRunContext,
+  pass: { readonly importedAt: Date; readonly rows: CollectorRow[]; readonly rowsToImport: CollectorRow[] },
+  harnessKey: HarnessAdapter['metadata']['key'],
+  declared: HeldSourceTurns<CollectorRow>,
+) =>
+  Effect.gen(function* () {
+    const normalize = (row: CollectorRow) => stripProjectPath(stripRtkContribution(row));
+    const emitted = new Set(pass.rows.map(sessionRowFingerprint));
+    const holders = declared.holders
+      .map(({ row, turns }) => ({ row: normalize(row), turns }))
+      .filter(({ row }) => emitted.has(sessionRowFingerprint(row)));
+    yield* abortIfRequested(context.signal);
+    const { imported, ...decided } = yield* withPerfSpan(
+      `aiUsage.engine.${input.id}.supersedeHeldSourceTurnRows`,
+      supersedeHeldSourceTurnRows({
+        dbPath: input.dbPath,
+        emittedRows: pass.rows,
+        harnessKey,
+        heldTurns: { ...declared, holders },
+        machine: input.machine,
+        rows: pass.rowsToImport,
+        supersededAt: pass.importedAt,
+      }),
+      ({ imported: rowsImported, ...outcome }) => ({
+        declared: declared.holders.length,
+        holders: holders.length,
+        ...outcome,
+        fleetChanged: rowsImported.fleetChanged,
+        inserted: rowsImported.inserted,
+        leftInStore: pass.rows.length - pass.rowsToImport.length,
+        rows: pass.rowsToImport.length,
+        unchanged: rowsImported.unchanged,
+        updated: rowsImported.updated,
+      }),
+    ).pipe(Effect.mapError((cause) => sourceFailure(input.id, cause)));
+    return { decided, imported };
+  });
+
 const importSessionRows = (
   input: SessionSourceInput,
+  context: SourceRunContext,
   memory: SessionSourceMemory,
   rows: CollectorRow[],
   harnessKey: HarnessAdapter['metadata']['key'],
   complete: boolean,
+  declared: SessionPassCollection['sourceTurns'],
 ) =>
   Effect.gen(function* () {
     const importedAt = input.now();
@@ -566,27 +642,24 @@ const importSessionRows = (
           const identity = rememberedSessionIdentity(rowIdentities, identityCounts, index);
           return identity === null || memory.imported.get(identity) !== rowFingerprints[index];
         });
-    const imported = yield* withPerfSpan(
-      `aiUsage.engine.${input.id}.importLocalRows`,
-      importEveryRow || rowsToImport.length > 0
-        ? importLocalRows({
-            dbPath: input.dbPath,
-            importedAt,
-            machine: input.machine,
-            rows: rowsToImport,
-          })
-        : Effect.succeed(emptyLocalImport()),
-      (result) => ({
-        fleetChanged: result.fleetChanged,
-        inserted: result.inserted,
-        leftInStore: rows.length - rowsToImport.length,
-        rows: rowsToImport.length,
-        unchanged: result.unchanged,
-        updated: result.updated,
-      }),
-    ).pipe(Effect.mapError((cause) => sourceFailure(input.id, cause)));
+    const pass =
+      declared === undefined
+        ? {
+            decided: undefined,
+            imported: yield* importUndeclaredSessionRows(input, importEveryRow, rows, rowsToImport, importedAt),
+          }
+        : yield* importDeclaredSessionRows(input, context, { importedAt, rows, rowsToImport }, harnessKey, declared);
     rememberImportedSessionRows(memory, importEveryRow, importBucket, rowIdentities, rowFingerprints, identityCounts);
-    return imported;
+    // A session row superseded here was not emitted: if it comes back unchanged, it must reach the store.
+    if ((pass.decided?.superseded ?? 0) > 0) {
+      const emittedIdentities = new Set(rowIdentities);
+      for (const identity of memory.imported.keys()) {
+        if (!emittedIdentities.has(identity)) {
+          memory.imported.delete(identity);
+        }
+      }
+    }
+    return pass;
   });
 
 /**
@@ -644,63 +717,6 @@ const retireDeclaredSessions = (
       ...(retired.skipped > 0 ? [{ operation: 'rowRetirement.storeRefused', rejectedRecords: retired.skipped }] : []),
     ];
     return { retired, retirementWarnings };
-  });
-
-/**
- * Source turn records (ADR 0100) follow the import and come before ADR 0098: only holders this pass
- * emitted reach the store, which verifies each one, records its turns and supersedes or reactivates rows.
- * A pass without a declaration has nothing to do here: the import already kept the turns of the composer
- * rows it rewrote counted, in its own transaction.
- */
-const supersedeHeldSourceTurnSessionRows = (
-  input: SessionSourceInput,
-  context: SourceRunContext,
-  memory: SessionSourceMemory,
-  rows: CollectorRow[],
-  harnessKey: HarnessAdapter['metadata']['key'],
-  declared: SessionPassCollection['sourceTurns'],
-) =>
-  Effect.gen(function* () {
-    if (declared === undefined) {
-      return { changed: false, heldTurnWarnings: [] };
-    }
-    const normalize = (row: CollectorRow) => stripProjectPath(stripRtkContribution(row));
-    const emitted = new Set(rows.map(sessionRowFingerprint));
-    const holders = declared.holders
-      .map(({ row, turns }) => ({ row: normalize(row), turns }))
-      .filter(({ row }) => emitted.has(sessionRowFingerprint(row)));
-    yield* abortIfRequested(context.signal);
-    const result = yield* withPerfSpan(
-      `aiUsage.engine.${input.id}.supersedeHeldSourceTurnRows`,
-      supersedeHeldSourceTurnRows({
-        dbPath: input.dbPath,
-        emittedRows: rows,
-        harnessKey,
-        heldTurns: { ...declared, holders },
-        machine: input.machine,
-        rows: [],
-        supersededAt: input.now(),
-      }),
-      ({ imported: _imported, ...outcome }) => ({
-        declared: declared.holders.length,
-        holders: holders.length,
-        ...outcome,
-      }),
-    ).pipe(Effect.mapError((cause) => sourceFailure(input.id, cause)));
-    // A session row superseded here was not emitted: if it comes back unchanged, it must reach the store.
-    if (result.superseded > 0) {
-      const emittedIdentities = new Set(
-        rows.map((row) => sessionRowIdentity(row.source?.harnessKey, row.source?.sourceSessionId)),
-      );
-      for (const identity of memory.imported.keys()) {
-        if (!emittedIdentities.has(identity)) {
-          memory.imported.delete(identity);
-        }
-      }
-    }
-    const heldTurnWarnings: SanitizableSourceWarning[] =
-      result.skipped > 0 ? [{ operation: 'rowSupersession.storeRefused', rejectedRecords: result.skipped }] : [];
-    return { changed: result.superseded + result.reactivated > 0, heldTurnWarnings };
   });
 
 /**
@@ -880,7 +896,15 @@ const runSessionSource = (input: SessionSourceInput, memory: SessionSourceMemory
     });
     yield* abortIfRequested(context.signal);
     const harnessKey = adapter.metadata.key;
-    const imported = yield* importSessionRows(input, memory, rows, harnessKey, complete);
+    const { decided, imported } = yield* importSessionRows(
+      input,
+      context,
+      memory,
+      rows,
+      harnessKey,
+      complete,
+      collection.sourceTurns,
+    );
     const { retired, retirementWarnings } = yield* retireDeclaredSessions(
       input,
       context,
@@ -889,14 +913,10 @@ const runSessionSource = (input: SessionSourceInput, memory: SessionSourceMemory
       harnessKey,
       collection.retiredSourceSessionIds ?? [],
     );
-    const { changed: heldTurnsChanged, heldTurnWarnings } = yield* supersedeHeldSourceTurnSessionRows(
-      input,
-      context,
-      memory,
-      rows,
-      harnessKey,
-      collection.sourceTurns,
-    );
+    const heldTurnWarnings: SanitizableSourceWarning[] =
+      decided !== undefined && decided.skipped > 0
+        ? [{ operation: 'rowSupersession.storeRefused', rejectedRecords: decided.skipped }]
+        : [];
     const { superseded, supersessionWarnings } = yield* supersedeReproducedSessionRows(
       input,
       context,
@@ -931,7 +951,7 @@ const runSessionSource = (input: SessionSourceInput, memory: SessionSourceMemory
         imported.updated > 0 ||
         retired.retired > 0 ||
         superseded > 0 ||
-        heldTurnsChanged ||
+        (decided !== undefined && decided.superseded + decided.reactivated > 0) ||
         importedObservations.inserted > 0 ||
         importedObservations.updated > 0 ||
         importedWork.changed > 0 ||
