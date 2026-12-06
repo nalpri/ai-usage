@@ -4,9 +4,11 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Effect } from 'effect';
+import { setUsageStoreConnectionsForTesting } from './connections';
 import type { NewDelegationJob } from './delegation-store';
 import type { UsageStoreError } from './errors';
 import { DELEGATION_TALLY_BOUNDS, queryDelegationCatalogTally, queryDelegationModelTally } from './reader';
+import { createTrackedSqliteDatabase, type RawSqliteDatabase } from './sqlite-database';
 import { initializeUsageStore, requestDelegationJob } from './writer';
 
 const roots: string[] = [];
@@ -119,6 +121,83 @@ const storeWith = async (clones: readonly Clone[]): Promise<string> => {
   return dbPath;
 };
 
+/** Adds one more clone of the first clone row, from a separate writing connection. */
+const addClone = (dbPath: string, id: string, clone: Required<Omit<Clone, 'harness'>>): void => {
+  const db = new Database(dbPath);
+  try {
+    const columns = (db.query('PRAGMA table_info(delegation_jobs)').all() as { name: string }[]).map(
+      ({ name }) => name,
+    );
+    const overridden = ['job_id', 'idempotency_key', 'model_requested', 'model_resolved', 'requested_at'];
+    const kept = columns.filter((name) => !overridden.includes(name));
+    db.query(`
+      INSERT INTO delegation_jobs (${[...overridden, ...kept].join(', ')})
+      SELECT ?, ?, ?, ?, ?, ${kept.join(', ')} FROM delegation_jobs WHERE job_id = 'clone-00000'
+    `).run(id, `caller:${id}`, clone.modelRequested, clone.modelResolved, clone.requestedAt);
+  } finally {
+    db.close();
+  }
+};
+
+/** Runs `write` once, right after the first call to `read` returns. */
+const thenWriteOnce =
+  <Args extends unknown[], Result>(read: (...args: Args) => Result, write: () => void) =>
+  (...args: Args): Result => {
+    const result = read(...args);
+    write();
+    return result;
+  };
+
+/**
+ * Routes the tally's reader through a read-only connection on which another connection commits `write`
+ * right after the tally's first COUNT statement has run: a write landing between its statements.
+ */
+const interleaveAfterFirstCount = (dbPath: string, write: () => void): (() => void) =>
+  setUsageStoreConnectionsForTesting(dbPath, {
+    withUsageStoreReader: (_path, use) =>
+      Effect.acquireUseRelease(
+        // Bun 1.4 types `query` bindings more narrowly than the store's structural reader seam.
+        Effect.sync(() =>
+          createTrackedSqliteDatabase(new Database(dbPath, { readonly: true }) as unknown as RawSqliteDatabase),
+        ),
+        (db) => {
+          let pending = true;
+          const writeOnce = (): void => {
+            if (pending) {
+              pending = false;
+              write();
+            }
+          };
+          const interleaving = new Proxy(db, {
+            get: (target, property) => {
+              const value = Reflect.get(target, property, target);
+              if (property !== 'query') {
+                return typeof value === 'function' ? value.bind(target) : value;
+              }
+              return (sql: string) => {
+                const statement = target.query(sql);
+                if (!(pending && sql.includes('COUNT(*)'))) {
+                  return statement;
+                }
+                return new Proxy(statement, {
+                  get: (inner, name) => {
+                    const member = Reflect.get(inner, name, inner);
+                    if (typeof member !== 'function') {
+                      return member;
+                    }
+                    const bound = member.bind(inner);
+                    return name === 'get' || name === 'all' ? thenWriteOnce(bound, writeOnce) : bound;
+                  },
+                });
+              };
+            },
+          });
+          return use(interleaving);
+        },
+        (db) => Effect.sync(() => db.close()),
+      ),
+  });
+
 const instant = (minute: number): string => new Date(Date.parse(NOW) + minute * 60_000).toISOString();
 
 describe('queryDelegationModelTally', () => {
@@ -185,6 +264,24 @@ describe('queryDelegationModelTally', () => {
     expect(tally.skipped).toBe(1);
   });
 
+  test('reads the group count and the groups from one snapshot when a job lands between them', async () => {
+    const dbPath = await storeWith([{ requestedAt: instant(1) }]);
+    const dispose = interleaveAfterFirstCount(dbPath, () =>
+      addClone(dbPath, 'clone-late', {
+        modelRequested: 'late-model',
+        modelResolved: 'late-model',
+        requestedAt: instant(2),
+      }),
+    );
+    try {
+      const tally = await run(queryDelegationModelTally({ dbPath }));
+      expect(tally.omitted).toBe(0);
+      expect(tally.rows.map((row) => row.modelRequested)).toEqual(['claude-opus-4-1']);
+    } finally {
+      dispose();
+    }
+  });
+
   test('a store without the delegation tables answers the typed schema-too-old', async () => {
     const dbPath = await storeWith([]);
     const db = new Database(dbPath);
@@ -231,6 +328,29 @@ describe('queryDelegationCatalogTally', () => {
       null,
       null,
     ]);
+  });
+
+  test('reads the count and the newest job from one snapshot when a matching job lands between them', async () => {
+    const dbPath = await storeWith([{ modelResolved: 'claude-opus-4-1-20250805', requestedAt: instant(1) }]);
+    const dispose = interleaveAfterFirstCount(dbPath, () =>
+      addClone(dbPath, 'clone-late', {
+        modelRequested: 'claude-opus-4-1',
+        modelResolved: 'claude-opus-4-1-20261001',
+        requestedAt: instant(2),
+      }),
+    );
+    try {
+      expect(
+        await run(
+          queryDelegationCatalogTally({
+            dbPath,
+            entries: [{ alias: null, harnesses: ['claude-code'], nativeId: 'claude-opus-4-1' }],
+          }),
+        ),
+      ).toEqual([{ jobs: 1, lastSeenAt: instant(1), modelResolved: 'claude-opus-4-1-20250805' }]);
+    } finally {
+      dispose();
+    }
   });
 
   test('refuses more entries than the config admits', async () => {

@@ -8,6 +8,7 @@ import { Effect } from 'effect';
 import { withUsageStoreReader } from './connections';
 import { assertDelegationTables } from './delegation-store';
 import { type UsageStoreError, usageStoreError, usageStoreReadError } from './errors';
+import type { SqliteDatabase } from './sqlite-database';
 
 /**
  * Counts over every recorded delegation job, computed in SQL through the query-only reader (ADR
@@ -57,6 +58,22 @@ export interface DelegationCatalogObservation {
   readonly modelResolved: string;
 }
 
+/**
+ * Runs every statement of one tally in one read transaction, so a job the engine commits between two of
+ * them cannot make one answer mix two database states (a count from one, the rows from the next).
+ */
+const inOneSnapshot = <Value>(db: SqliteDatabase, read: () => Value): Value => {
+  db.exec('BEGIN');
+  try {
+    const value = read();
+    db.exec('COMMIT');
+    return value;
+  } catch (cause) {
+    db.exec('ROLLBACK');
+    throw cause;
+  }
+};
+
 const isExecutorHarness = (value: string): value is DelegationExecutorHarness =>
   (DELEGATION_EXECUTOR_HARNESSES as readonly string[]).includes(value);
 
@@ -80,41 +97,42 @@ export const queryDelegationModelTally = (input: {
 }): Effect.Effect<DelegationModelTally, UsageStoreError> =>
   withUsageStoreReader(input.dbPath, (db) =>
     Effect.try({
-      try: () => {
-        assertDelegationTables(db, (message) =>
-          usageStoreError('queryDelegationModelTally', input.dbPath, message, 'schema-too-old'),
-        );
-        const total = (
-          db.query(`SELECT COUNT(*) AS groups FROM (SELECT 1 ${GROUPED_MODELS})`).get() as {
-            groups: number;
-          }
-        ).groups;
-        const records = db
-          .query(`
+      try: () =>
+        inOneSnapshot(db, () => {
+          assertDelegationTables(db, (message) =>
+            usageStoreError('queryDelegationModelTally', input.dbPath, message, 'schema-too-old'),
+          );
+          const total = (
+            db.query(`SELECT COUNT(*) AS groups FROM (SELECT 1 ${GROUPED_MODELS})`).get() as {
+              groups: number;
+            }
+          ).groups;
+          const records = db
+            .query(`
               SELECT executor_harness, model_requested, model_resolved,
                      COUNT(*) AS jobs, MAX(requested_at) AS last_seen_at
               ${GROUPED_MODELS}
               ORDER BY executor_harness, model_requested, model_resolved IS NULL, model_resolved
               LIMIT ?
             `)
-          .all(DELEGATION_TALLY_BOUNDS.maxGroups) as ModelGroupRecord[];
-        const rows: DelegationModelTallyRow[] = [];
-        let skipped = 0;
-        for (const record of records) {
-          if (isExecutorHarness(record.executor_harness)) {
-            rows.push({
-              harness: record.executor_harness,
-              jobs: record.jobs,
-              lastSeenAt: record.last_seen_at,
-              modelRequested: record.model_requested,
-              modelResolved: record.model_resolved,
-            });
-          } else {
-            skipped++;
+            .all(DELEGATION_TALLY_BOUNDS.maxGroups) as ModelGroupRecord[];
+          const rows: DelegationModelTallyRow[] = [];
+          let skipped = 0;
+          for (const record of records) {
+            if (isExecutorHarness(record.executor_harness)) {
+              rows.push({
+                harness: record.executor_harness,
+                jobs: record.jobs,
+                lastSeenAt: record.last_seen_at,
+                modelRequested: record.model_requested,
+                modelResolved: record.model_resolved,
+              });
+            } else {
+              skipped++;
+            }
           }
-        }
-        return { omitted: total - records.length, rows, skipped };
-      },
+          return { omitted: total - records.length, rows, skipped };
+        }),
       catch: (cause) => usageStoreReadError('queryDelegationModelTally', input.dbPath, cause),
     }),
   );
@@ -144,37 +162,38 @@ export const queryDelegationCatalogTally = (input: {
   }
   return withUsageStoreReader(input.dbPath, (db) =>
     Effect.try({
-      try: () => {
-        assertDelegationTables(db, (message) =>
-          usageStoreError('queryDelegationCatalogTally', input.dbPath, message, 'schema-too-old'),
-        );
-        return input.entries.map((entry): DelegationCatalogObservation | null => {
-          if (entry.harnesses.length === 0) {
-            return null;
-          }
-          const models = entry.alias === null ? [entry.nativeId] : [entry.nativeId, entry.alias];
-          const where = `
+      try: () =>
+        inOneSnapshot(db, () => {
+          assertDelegationTables(db, (message) =>
+            usageStoreError('queryDelegationCatalogTally', input.dbPath, message, 'schema-too-old'),
+          );
+          return input.entries.map((entry): DelegationCatalogObservation | null => {
+            if (entry.harnesses.length === 0) {
+              return null;
+            }
+            const models = entry.alias === null ? [entry.nativeId] : [entry.nativeId, entry.alias];
+            const where = `
             WHERE model_resolved IS NOT NULL
               AND executor_harness IN (${entry.harnesses.map(() => '?').join(', ')})
               AND model_requested IN (${models.map(() => '?').join(', ')})
           `;
-          const params = [...entry.harnesses, ...models];
-          const { jobs } = db.query(`SELECT COUNT(*) AS jobs FROM delegation_jobs ${where}`).get(...params) as {
-            jobs: number;
-          };
-          if (jobs === 0) {
-            return null;
-          }
-          const latest = db
-            .query(`
+            const params = [...entry.harnesses, ...models];
+            const { jobs } = db.query(`SELECT COUNT(*) AS jobs FROM delegation_jobs ${where}`).get(...params) as {
+              jobs: number;
+            };
+            if (jobs === 0) {
+              return null;
+            }
+            const latest = db
+              .query(`
                 SELECT requested_at, model_resolved FROM delegation_jobs ${where}
                 ORDER BY requested_at DESC, job_id DESC
                 LIMIT 1
               `)
-            .get(...params) as { model_resolved: string; requested_at: string };
-          return { jobs, lastSeenAt: latest.requested_at, modelResolved: latest.model_resolved };
-        });
-      },
+              .get(...params) as { model_resolved: string; requested_at: string };
+            return { jobs, lastSeenAt: latest.requested_at, modelResolved: latest.model_resolved };
+          });
+        }),
       catch: (cause) => usageStoreReadError('queryDelegationCatalogTally', input.dbPath, cause),
     }),
   );
