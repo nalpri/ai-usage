@@ -291,3 +291,84 @@ test('keeps a refused report bootstrap and a busy Retry on the Overview while it
     bootstrap.release();
   }
 });
+
+const installSwitchableBootstrap = async (page: Page) => {
+  let mode: 'fail' | 'hold' | 'pass' = 'pass';
+  let heldRequests = 0;
+  const released = Promise.withResolvers<void>();
+  await page.route(BOOTSTRAP_GLOB, async (route) => {
+    if (mode === 'fail') {
+      const result: ReportRevisionBootstrapResult = {
+        error: { message: FIXTURE_MESSAGE, reason: 'store-busy', tag: 'RevisionUnavailable' },
+        ok: false,
+        requestFingerprint: 'report-bootstrap:v1:{}',
+      };
+      await route.fulfill({ body: encodeRpcResponseBody(result), contentType: 'application/json', status: 200 });
+      return;
+    }
+    if (mode === 'hold') {
+      heldRequests += 1;
+      const response = await route.fetch();
+      await released.promise;
+      await route.fulfill({ response });
+      return;
+    }
+    await route.fulfill({ response: await route.fetch() });
+  });
+  return {
+    failRequests: () => {
+      mode = 'fail';
+    },
+    heldRequests: () => heldRequests,
+    holdRequests: () => {
+      mode = 'hold';
+    },
+    release: () => released.resolve(),
+  };
+};
+
+test('starts one more request however often the Retry of a kept report is activated', async ({ page }) => {
+  const bootstrap = await installSwitchableBootstrap(page);
+  const startedAt = Date.now();
+  try {
+    await page.clock.setFixedTime(new Date(startedAt));
+    await page.goto('/sources?range=all&q=Continuity');
+    await waitForHydratedNavigation(page);
+    await expect(page.getByRole('button', { name: 'Detect all', exact: true })).toBeEnabled();
+    await page.locator('[data-app-navigation="desktop"]').getByRole('link', { name: 'Overview', exact: true }).click();
+    const overview = page.getByRole('heading', { level: 2, name: 'Executive overview', exact: true });
+    await expect(overview).toBeVisible();
+
+    // A stale bootstrap asks again when the page regains focus; that refresh fails.
+    bootstrap.failRequests();
+    await page.clock.setFixedTime(new Date(startedAt + 60_000));
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange', { bubbles: true })));
+    // The destination, which reads the same bootstrap, reports the failure below; the first panel is
+    // the bootstrap's own.
+    const failure = page.locator('[data-report-refresh-error]').first();
+    await expect(failure).toContainText(INITIAL_FAILURE);
+    await expect(overview).toBeVisible();
+
+    bootstrap.holdRequests();
+    const retry = failure.getByRole('button', { name: 'Retry', exact: true });
+    await retry.click();
+    await expect.poll(bootstrap.heldRequests).toBeGreaterThan(0);
+    await expect(retry).toHaveAttribute('aria-disabled', 'true');
+    // A bounded quiescence interval lets the first activation's requests start.
+    await page.waitForTimeout(350);
+    const firstRetryRequests = bootstrap.heldRequests();
+    await retry.click({ force: true });
+    await retry.click({ force: true });
+    await retry.click({ force: true });
+    // The same interval catches requests started by the repeated activations.
+    await page.waitForTimeout(350);
+    expect(bootstrap.heldRequests()).toBe(firstRetryRequests);
+    bootstrap.release();
+
+    await expect(retry).not.toHaveAttribute('aria-disabled', 'true');
+    await expect(overview).toBeVisible();
+    expect(bootstrap.heldRequests()).toBe(firstRetryRequests);
+  } finally {
+    bootstrap.release();
+  }
+});
