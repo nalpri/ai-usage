@@ -359,11 +359,18 @@ describe('version before structure (ADR 0106)', () => {
     ['command request', () => parseUsageEngineCommandRequest(request)],
     ['command result', () => parseUsageEngineCommandResult(result)],
     ['cancellation result', () => parseUsageEngineCommandCancellationResult(cancellation)],
-    ['status', () => parseUsageEngineStatus({ ...fixtureStatus, protocolVersion: next, zzExtra: 1 })],
+    ['status', () => parseUsageEngineStatus({ ...fixtureStatus(), protocolVersion: next, zzExtra: 1 })],
     ['foreground outcome', () => parseUsageEngineForegroundOutcome({ outcome: 'lost', protocolVersion: next })],
     ['error response', () => parseUsageEngineErrorResponse({ error: null, ok: true, protocolVersion: next })],
   ])('a %s with another version and an invalid structure is a protocol mismatch', (_name, parse) => {
     expect(contractFailure(parse)).toEqual({ path: null, reason: 'protocol-mismatch' });
+  });
+
+  test('the same status with the current version fails on its structure', () => {
+    expect(contractFailure(() => parseUsageEngineStatus({ ...fixtureStatus(), zzExtra: 1 }))).toEqual({
+      path: 'zzExtra',
+      reason: 'invalid-contract',
+    });
   });
 
   test('a missing version or a non-object keeps its structural failure', () => {
