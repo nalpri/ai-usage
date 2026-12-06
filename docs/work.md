@@ -231,8 +231,13 @@ Both forms read the usage store read-only, start no engine and never write:
 bun run cli -- work context --checkout "$PWD" --json   # this checkout and paths inside it
 bun run cli -- work context --project-label ai-usage   # the project directory's name, exact
 bun run cli -- work context --checkout /src/project --checkout /src/known-worktree --since-days 180 --json
-bun run cli -- work context --checkout "$PWD" --branch "$(git branch --show-current)" --json
+b=$(git branch --show-current); bun run cli -- work context --checkout "$PWD" ${b:+--branch "$b"} --json
 ```
+
+The last form passes `--branch` only when the checkout is on a branch: in a
+detached checkout `git branch --show-current` prints nothing, and an empty
+`--branch` is refused, so leave it out (over MCP, omit `branches`) and the
+checkout's last observed branch narrows the candidates instead.
 
 The local stdio MCP server (`bun run mcp`) exposes the same read as the
 read-only tool `work.context`, with exactly one of `checkoutPath` (absolute),

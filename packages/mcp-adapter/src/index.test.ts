@@ -70,6 +70,8 @@ describe('Work context MCP tool', () => {
       const work = tools.tools.find(({ name }) => name === 'work.context');
       expect(work?.annotations).toMatchObject({ destructiveHint: false, openWorldHint: false, readOnlyHint: true });
       expect(work?.description).toContain('candidate Work threads');
+      // A detached checkout has no current branch: the caller omits branches rather than passing HEAD or nothing.
+      expect(work?.description).toContain('omit branches when a checkout is detached');
       expect(Object.keys(work?.inputSchema.properties ?? {}).sort()).toEqual([
         'branches',
         'checkoutPath',
