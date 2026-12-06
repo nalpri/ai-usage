@@ -314,7 +314,8 @@ describe('usage engine writer lock', () => {
       type Permission = 'readable' | 'write-traverse';
       type Safety = 'safe' | 'store-directory-unsafe' | 'database-unsafe';
       type SyncOutcome = 'succeeds' | 'io-error' | 'cannot-open' | 'real';
-      type Removal = 'succeeds' | 'not-empty' | 'not-attempted';
+      // `not-empty` obstructs the store directory, `parent-not-empty` only the created directory above it.
+      type Removal = 'succeeds' | 'not-empty' | 'parent-not-empty' | 'not-attempted';
       interface Row {
         readonly existing: Existing;
         readonly permission: Permission;
@@ -395,12 +396,19 @@ describe('usage engine writer lock', () => {
         if (!failure) {
           return { cause: 'none', message: undefined, name: undefined, remaining: created, synced };
         }
-        const removed = created.length === 0 || row.removal === 'succeeds';
+        // The removal stops at the first directory it cannot remove: that one and every created one above it stay.
+        let remaining: readonly string[] = [];
+        if (created.length > 0 && row.removal === 'not-empty') {
+          remaining = created;
+        }
+        if (created.length > 0 && row.removal === 'parent-not-empty') {
+          remaining = [layout.parent];
+        }
         let cause: Expected['cause'] = primaryCause;
-        if (!removed) {
+        if (remaining.length > 0) {
           cause = primaryCause === 'io-error' ? 'io-error-and-not-empty' : 'not-empty';
         }
-        return { cause, ...failure, remaining: removed ? [] : created, synced };
+        return { cause, ...failure, remaining, synced };
       };
 
       const allRows = (): Row[] => {
@@ -411,7 +419,7 @@ describe('usage engine writer lock', () => {
               const syncs: readonly SyncOutcome[] =
                 permission === 'readable' ? ['succeeds', 'io-error', 'cannot-open'] : ['real'];
               for (const sync of syncs) {
-                for (const removal of ['succeeds', 'not-empty'] as const) {
+                for (const removal of ['succeeds', 'not-empty', 'parent-not-empty'] as const) {
                   rows.push({ existing, permission, removal, safety, sync });
                 }
               }
@@ -427,6 +435,8 @@ describe('usage engine writer lock', () => {
       // - a resolving acquisition attempts no removal;
       // - an unsafe database inside a directory this acquisition created is itself an entry of that directory,
       //   so the removal of a creating start always finds it not empty;
+      // - only a start that creates both directories has a created parent to obstruct, and an unsafe database
+      //   obstructs the store directory itself;
       // - a write-and-traverse-only directory is real, so its sync is the real one;
       // - a process running as root opens any directory, so the write-and-traverse-only rows are left out there.
       const canExist = (row: Row): boolean => {
@@ -440,6 +450,9 @@ describe('usage engine writer lock', () => {
         const rejects = row.safety !== 'safe' || row.sync === 'io-error';
         if (!rejects) {
           return row.removal === 'succeeds';
+        }
+        if (row.removal === 'parent-not-empty' && (row.existing !== 'nothing' || row.safety === 'database-unsafe')) {
+          return false;
         }
         return !(row.safety === 'database-unsafe' && row.removal === 'succeeds');
       };
@@ -516,11 +529,15 @@ describe('usage engine writer lock', () => {
         if (row.removal === 'not-empty') {
           await writeFile(path.join(layout.store, FOREIGN_FILE), '', { mode: 0o600 });
         }
+        if (row.removal === 'parent-not-empty') {
+          await writeFile(path.join(layout.parent, FOREIGN_FILE), '', { mode: 0o600 });
+        }
       };
 
       const restoreNormalConditions = async (layout: Layout): Promise<void> => {
         await rm(layout.database, { force: true });
         await rm(path.join(layout.store, FOREIGN_FILE), { force: true });
+        await rm(path.join(layout.parent, FOREIGN_FILE), { force: true });
         if (await exists(layout.store)) {
           await chmod(layout.store, 0o700);
         }
