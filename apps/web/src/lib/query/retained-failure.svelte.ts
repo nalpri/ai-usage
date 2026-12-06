@@ -94,9 +94,14 @@ export const reportSurfaceRead = (options: {
   readonly retry: () => Promise<void>;
 }): void => {
   const retained = createRetainedQueryFailure(options.query);
-  $effect(() => {
+  // A boolean, so the effect runs when the owner answers and not on every notification of the query:
+  // a second refetch would cancel the acquisition the first one started.
+  const ownerAnswered = $derived.by(() => {
     const { error } = options.query();
-    if (error !== null && options.ownedByOwner(error) && options.ownerFailure() === null) {
+    return error !== null && options.ownedByOwner(error) && options.ownerFailure() === null;
+  });
+  $effect(() => {
+    if (ownerAnswered) {
       untrack(() => options.query().refetch());
     }
   });
