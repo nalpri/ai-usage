@@ -100,12 +100,9 @@ jobs:
       - run: bun run test:web-client-manifest
       - run: bun run test:web-bundle
 
-  # The report first load of the change against its base, both built here and
-  # measured by the change's closure-delta.ts (ADR 0105). The summary is
-  # written to the job summary. The job fails on a jump above the tripwire, or
-  # on a base it cannot measure, unless a commit carries a `Bundle-Growth:`
-  # line; a base or head that does not build or measure, or an unsupported
-  # event, fails outright (ADR 0105).
+  # Builds the change and its base, measures the report first load of both
+  # with the change's closure-delta.ts and writes the delta to the job summary.
+  # When it fails: ADR 0105, "No silent fallback".
   bundle-delta:
     name: Report First Load
     needs: changes
