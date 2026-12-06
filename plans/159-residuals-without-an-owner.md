@@ -191,9 +191,17 @@ are committed, under the 2026-12-05 answer for plan 142 (OD-1 (a)).
    (`internal/codex-history.ts:695-704`). Codex writes the record type as the
    second key of every line (`{"timestamp":"…","type":"<t>",…`), so one
    anchored regular expression over the 300-character prefix the reader
-   already takes (`:668`) reads it at no parse cost. A line whose type is not
-   known, or whose prefix does not match the layout, counts as drift. Step D2
-   measures the layout on real history before this is built.
+   already takes (`:668`) reads it at no parse cost. Only a line the reader
+   ignores counts: one the prefix gate drops without a parse (`:695-704`)
+   and that is not a skill-catalogue line, and whose prefix either carries a
+   type outside the known set or does not match the layout. The gate is a
+   substring test, not a key-order test, so a line it admits (a `token_count`
+   line with reordered keys, or an unknown type whose prefix holds
+   `token_count`) is parsed and collected as today and is never counted: the
+   warning's "Ignored … nothing collected depends on them"
+   (`metric-validation.ts:162`) then stays true for every counted line. A
+   wholesale key reorder still shows, as a large count of dropped lines.
+   Step D2 measures the layout on real history before this is built.
 4. **OpenCode drift is one grouped count per read (D).** `GROUP BY type` over
    `session_message`, and `GROUP BY json_extract(data, '$.role')` over the
    legacy `message`, the design plan 130 named. The known lists come from step
@@ -735,15 +743,24 @@ as it is.
    type other than `session_meta`, `turn_context`, `response_item`,
    `event_msg` and `compacted` appears: list it in the report and ask whether
    it carries usage before going on.
-3. **Codex counter (tests first).** In `codex-history.test.ts`: a rollout with
-   one line of type `future_kind` and one line whose keys are reordered is
-   collected with the same rows as without them, and its result reports
-   `unrecognizedRecords: 2` and `unrecognizedTypes: ['future_kind']`; a warm
-   pass from the session cache reports the same; the incremental collector
-   reports the same after a restart. Then implement: count in `visit` before
-   the prefix gate; known types from step 2 in one `ReadonlySet`; at most
-   eight names, filtered by the Claude name pattern; carry both fields in the
-   cached session payload; raise `CODEX_SESSION_CACHE_VERSION` by one; emit
+3. **Codex counter (tests first).** In `codex-history.test.ts`, a rollout
+   with three extra lines: one of type `future_kind` that the prefix gate
+   drops; one `response_item` line the gate drops (an assistant message, no
+   gate word in its first 300 characters) with its keys reordered
+   (`{"type":…,"timestamp":…`); and one `event_msg` `token_count` line with
+   its keys reordered. Assert: its rows equal the rows of the same rollout
+   with the first two lines removed and the `token_count` line in the usual
+   key order (whole-row comparison, so the reordered line's usage is
+   collected); its result reports `unrecognizedRecords: 2` and
+   `unrecognizedTypes: ['future_kind']` (the reordered dropped line is
+   counted without a name; the reordered `token_count` line is not counted);
+   a warm pass from the session cache reports the same; the incremental
+   collector reports the same after a restart. Then implement: in `visit`,
+   decide after the prefix gate, counting only a line the gate drops and that
+   is not a skill-catalogue line (design decision 3); known types from step 2
+   in one `ReadonlySet`; at most eight names, filtered by the Claude name
+   pattern; carry both fields in the cached session payload; raise
+   `CODEX_SESSION_CACHE_VERSION` by one; emit
    `unrecognizedHistoryRecordWarning('codex', …)` last in `codex.ts`.
    **Verify**: `cd packages/local-collectors && bun test src/codex-history.test.ts src/codex-incremental-collection.test.ts` → pass.
 4. **Codex cost check.** In a scratch script outside the repository, time the
