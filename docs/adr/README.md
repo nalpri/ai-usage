@@ -129,6 +129,7 @@ was deleted.
 | [0097](0097-bounded-publication-retry.md) | A failed Source publication retries with bounded exponential backoff; explicit requests are never delayed | 2026-12-05 | Accepted; extends 0048 |
 | [0098](0098-reproduced-export-rows-are-superseded.md) | A sessionless export row a newer read reproduces exactly is superseded, never re-keyed; a failed Cursor database read defers the export | 2026-12-05 | Accepted; extends 0075, 0089 |
 | [0100](0100-source-turn-records-prove-cursor-duplicates.md) | A Cursor row records the export turns it holds, so a stale copy of them is superseded | 2026-12-05 | Proposed (plan 158); extends 0075, 0089, 0094, 0098 |
+| [0103](0103-cli-config-root-is-the-installation.md) | The CLI's config root is the installation, never the caller's working directory | 2026-12-06 | Accepted; extends 0009, 0077 |
 
 ADRs 0015–0021 were recorded on 2026-08-25 by extracting standing decisions
 from executed plans (048/049, 053, 064, 088, 089), merged PRs (#41), and the
