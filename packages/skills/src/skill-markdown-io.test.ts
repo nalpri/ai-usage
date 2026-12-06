@@ -7,6 +7,7 @@ import {
   mkdtemp,
   readdir,
   readFile,
+  realpath,
   rename,
   rm,
   stat,
@@ -18,6 +19,7 @@ import {
 import { hostname, tmpdir } from 'node:os';
 import path from 'node:path';
 import { maxSkillMarkdownBytes } from './contracts';
+import { syncDirectory } from './filesystem';
 import {
   parseSkillMarkdownWriteInput,
   readSkillMarkdown,
@@ -847,6 +849,70 @@ describe('skill markdown IO', () => {
       }
     });
   }
+
+  test('syncs the skill directory after the publishing link', async () => {
+    const sourceRepoPath = await mkdtemp(path.join(tmpdir(), 'ai-usage-skill-md-publish-sync-'));
+    try {
+      await writeSourceSkill(sourceRepoPath, 'example-skill', '# Original\n');
+      const skillPath = await realpath(path.join(sourceRepoPath, 'skills', 'example-skill'));
+      const markdownPath = path.join(skillPath, 'SKILL.md');
+      const document = await readSkillMarkdown({ skillName: 'example-skill', sourceRepoPath });
+      const calls: string[] = [];
+
+      const result = await writeSkillMarkdownWithHooks(
+        { baseSha256: document.sha256, content: '# Edited\n', skillName: 'example-skill', sourceRepoPath },
+        {
+          publish: {
+            link: async (existingPath, newPath) => {
+              calls.push(
+                `link ${path.basename(existingPath).endsWith('.tmp') ? 'temporary' : existingPath} ${newPath}`,
+              );
+              await link(existingPath, newPath);
+            },
+            syncDirectory: async (directory) => {
+              calls.push(`sync ${directory}`);
+              await syncDirectory(directory);
+            },
+          },
+        },
+      );
+
+      expect(result).toEqual({ ok: true });
+      expect(calls).toEqual([`link temporary ${markdownPath}`, `sync ${skillPath}`]);
+      await expect(readFile(markdownPath, 'utf8')).resolves.toBe('# Edited\n');
+      expect(await readdir(skillPath)).toEqual(['SKILL.md']);
+    } finally {
+      await rm(sourceRepoPath, { recursive: true, force: true });
+    }
+  });
+
+  test('a failing directory sync after the publishing link rejects, and the next read finishes the publication', async () => {
+    const sourceRepoPath = await mkdtemp(path.join(tmpdir(), 'ai-usage-skill-md-publish-sync-failure-'));
+    try {
+      await writeSourceSkill(sourceRepoPath, 'example-skill', '# Original\n');
+      const skillPath = await realpath(path.join(sourceRepoPath, 'skills', 'example-skill'));
+      const document = await readSkillMarkdown({ skillName: 'example-skill', sourceRepoPath });
+      const failure = Object.assign(new Error('directory sync failed'), { code: 'EIO' });
+
+      await expect(
+        writeSkillMarkdownWithHooks(
+          { baseSha256: document.sha256, content: '# Edited\n', skillName: 'example-skill', sourceRepoPath },
+          {
+            publish: {
+              link,
+              syncDirectory: () => Promise.reject(failure),
+            },
+          },
+        ),
+      ).rejects.toBe(failure);
+
+      const recovered = await readSkillMarkdown({ skillName: 'example-skill', sourceRepoPath });
+      expect(recovered.content).toBe('# Edited\n');
+      expect(await readdir(skillPath)).toEqual(['SKILL.md']);
+    } finally {
+      await rm(sourceRepoPath, { recursive: true, force: true });
+    }
+  });
 
   test('preserves existing markdown permissions through an atomic save', async () => {
     const sourceRepoPath = await mkdtemp(path.join(tmpdir(), 'ai-usage-skill-md-mode-'));

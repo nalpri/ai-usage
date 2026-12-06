@@ -8,6 +8,7 @@ import {
   existingRegularFileMode,
   readBoundedRegularFile,
   sameFileIdentity,
+  syncDirectory,
   withSerializedFileMutation,
   writeExclusiveFile,
 } from './filesystem';
@@ -106,8 +107,20 @@ const linkClaimedMarkdownNoClobber = async (claimedPath: string, markdownPath: s
 
 type SkillMarkdownWriteResult = { ok: true } | { ok: false; reason: 'conflict' | 'not-found' | 'too-large' };
 
+export interface SkillMarkdownPublishPort {
+  readonly link: (existingPath: string, newPath: string) => Promise<void>;
+  readonly syncDirectory: (directory: string) => Promise<void>;
+}
+
+const nodeSkillMarkdownPublishPort: SkillMarkdownPublishPort = {
+  link,
+  syncDirectory: (directory) => syncDirectory(directory),
+};
+
 export interface SkillMarkdownWriteHooks {
   afterClaim?: (paths: SkillMarkdownRecoveryPaths) => Promise<void>;
+  /** The publishing link and the directory sync after it; the real calls when absent. */
+  publish?: SkillMarkdownPublishPort;
 }
 
 interface SkillMarkdownWriteJournal {
@@ -526,8 +539,9 @@ export const writeSkillMarkdownWithHooks = async (
       await restoreClaimAndCleanupJournal(recoveryPaths, journal, 'conflict');
       throw error;
     }
+    const publish = hooks.publish ?? nodeSkillMarkdownPublishPort;
     try {
-      await link(temporaryPath, location.markdownPath);
+      await publish.link(temporaryPath, location.markdownPath);
     } catch (error) {
       if (isRecord(error) && error.code === 'EEXIST') {
         await cleanupValidatedSkillMarkdownJournal(recoveryPaths, journal);
@@ -536,6 +550,9 @@ export const writeSkillMarkdownWithHooks = async (
       await restoreClaimAndCleanupJournal(recoveryPaths, journal, 'conflict');
       throw error;
     }
+    // The new name is durable only once its directory is synced. A failing sync rejects with the journal still
+    // `claimed`; the next read or write finds the publication complete and finishes its cleanup.
+    await publish.syncDirectory(path.dirname(location.markdownPath));
     journal = { ...journal, phase: 'published' };
     await writeSkillMarkdownJournal(recoveryPaths.journalPath, journal);
     const publishedJournalRead = await readSkillMarkdownWriteJournal(recoveryPaths.journalPath);

@@ -358,17 +358,46 @@ export const writeTemporarySibling = async (
   return temporaryPath;
 };
 
+// A new name lives in its directory, so a rename or a link is durable only once the directory is synced. Windows
+// cannot open a directory for fsync; there the file's own sync is all that is available.
+export const syncDirectory = async (directory: string, platform: NodeJS.Platform = process.platform): Promise<void> => {
+  if (platform === 'win32') {
+    return;
+  }
+  const handle = await open(directory, fsConstants.O_RDONLY);
+  try {
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+};
+
+export interface AtomicWritePort {
+  readonly rename: (from: string, to: string) => Promise<void>;
+  readonly syncDirectory: (directory: string) => Promise<void>;
+}
+
+const nodeAtomicWritePort: AtomicWritePort = {
+  rename,
+  syncDirectory: (directory) => syncDirectory(directory),
+};
+
+// The temporary file is synced before it takes the name, and the directory after it, so a power loss leaves
+// either the old content or the new one under the name. A failing directory sync rejects: the new content is
+// in place, but the caller must not count it as durable.
 export const atomicWriteFile = async (
   filePath: string,
   content: string | Buffer,
   defaultMode = 0o600,
+  port: AtomicWritePort = nodeAtomicWritePort,
 ): Promise<void> => {
   const mode = await existingRegularFileMode(filePath, defaultMode);
   const temporaryPath = await writeTemporarySibling(filePath, content, mode);
   try {
-    await rename(temporaryPath, filePath);
+    await port.rename(temporaryPath, filePath);
   } catch (error) {
     await unlink(temporaryPath).catch(() => undefined);
     throw error;
   }
+  await port.syncDirectory(path.dirname(filePath));
 };
