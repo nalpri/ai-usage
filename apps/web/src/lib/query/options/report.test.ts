@@ -504,6 +504,37 @@ describe('Report Query options', () => {
     }
   });
 
+  test('a navigation prefetch that found the report unavailable is shown by the destination observer, not requested again', async () => {
+    let calls = 0;
+    const client = createReportClientStub({
+      getReportRevisionBootstrap: () => {
+        calls += 1;
+        return Promise.resolve(storeBusy);
+      },
+    });
+    const queryClient = createWebQueryClient();
+    const failure = await queryClient
+      .query(reportBootstrapQueryOptions(client, { browser: false }))
+      .catch((cause: unknown) => cause);
+    expect(failure).toBeInstanceOf(ReportBootstrapUnavailableError);
+    const observer = new QueryObserver(queryClient, reportBootstrapQueryOptions(client, { browser: true }));
+    const unsubscribe = observer.subscribe(() => undefined);
+    try {
+      await Bun.sleep(0);
+      const mounted = observer.getCurrentResult();
+      expect(calls).toBe(1);
+      expect(mounted.isPending).toBe(false);
+      expect(mounted.error).toBeInstanceOf(ReportBootstrapUnavailableError);
+      expect((mounted.error as ReportBootstrapUnavailableError).reason).toBe('store-busy');
+
+      await observer.refetch();
+      expect(calls).toBe(2);
+    } finally {
+      unsubscribe();
+      queryClient.clear();
+    }
+  });
+
   test('an unavailable manifest rejects with the same typed reason and is never cached as data', async () => {
     const queryClient = createWebQueryClient();
     const options = reportManifestQueryOptions(

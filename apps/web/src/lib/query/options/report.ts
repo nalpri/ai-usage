@@ -79,6 +79,9 @@ export type AvailableReportBootstrap = Extract<ReportRevisionBootstrapResult, { 
 /**
  * The current alias caches only an available answer. An unavailable one rejects with its closed
  * reason, so Query keeps the last good report and exposes the failure as `error`.
+ * The failure is an answer too: a destination that mounts after a navigation prefetch was refused
+ * shows that refusal and its Retry instead of silently asking again (`retryOnMount: false`). Focus,
+ * reconnect, a publication and Retry still ask again.
  */
 const unavailableReport = (result: { readonly error: RevisionUnavailableError }): ReportBootstrapUnavailableError =>
   new ReportBootstrapUnavailableError(result.error.reason);
@@ -87,6 +90,7 @@ export const reportManifestQueryOptions = (client: ReportQueryClient, execution:
   queryOptions({
     ...webQueryPolicies.currentAliasSwr,
     enabled: execution.browser,
+    retryOnMount: false,
     queryFn: async ({ signal }): Promise<AvailableReportManifest> => {
       const result = await client.getReportRevisionManifest({ signal });
       if (!result.ok) {
@@ -101,6 +105,7 @@ export const reportBootstrapQueryOptions = (client: ReportQueryClient, execution
   queryOptions({
     ...webQueryPolicies.currentAliasSwr,
     enabled: execution.browser,
+    retryOnMount: false,
     queryFn: async ({ signal }): Promise<AvailableReportBootstrap> => {
       const result = await client.getReportRevisionBootstrap({ signal });
       if (!result.ok) {
