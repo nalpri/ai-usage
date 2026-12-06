@@ -1793,6 +1793,57 @@ describe('control-plane acceptance corpus', () => {
     `);
   });
 
+  test('every pattern-bounded control string at its bound and one over', () => {
+    const hexReference = (digits: number): string => `project-source:${'a'.repeat(digits)}`;
+    const byReference = commands['replace-project-groups-by-reference'] as Payload;
+    const referenceGroup = (source: string) => ({
+      ...byReference,
+      projectGroups: [{ id: 'group-1', name: 'Group 1', sources: [source] }],
+    });
+    expect({
+      'project source reference, parser': scalarOutcomes(parseUsageEngineProjectSourceReference, {
+        '64 hex digits': hexReference(64),
+        '65 hex digits': hexReference(65),
+      }),
+      'replace-project-groups-by-reference source': scalarOutcomes(parseUsageEngineCommand, {
+        '64 hex digits': referenceGroup(hexReference(64)),
+        '65 hex digits': referenceGroup(hexReference(65)),
+      }),
+      'start-delegation idempotencyKey': boundOutcomes(parseUsageEngineCommand, 128, (text) => ({
+        ...commands['start-delegation'],
+        idempotencyKey: text,
+      })),
+      'status degradedReason.code': boundOutcomes(parseUsageEngineStatus, 64, (text) => ({
+        ...status,
+        degradedReason: { code: text, message: 'The store is missing.' },
+        readiness: 'degraded',
+      })),
+    }).toMatchInlineSnapshot(`
+      {
+        "project source reference, parser": {
+          "64 hex digits": "accepted",
+          "65 hex digits": "UsageEngineContractError invalid-contract",
+        },
+        "replace-project-groups-by-reference source": {
+          "64 hex digits": "accepted",
+          "65 hex digits": "UsageEngineContractError invalid-contract",
+        },
+        "start-delegation idempotencyKey": {
+          "ascii at bound": "accepted",
+          "ascii one byte over": "UsageEngineContractError invalid-contract",
+          "utf-8 at bound": "UsageEngineContractError invalid-contract",
+          "utf-8 one byte over": "UsageEngineContractError invalid-contract",
+        },
+        "status degradedReason.code": {
+          "ascii at bound": "accepted",
+          "ascii one byte over": "UsageEngineContractError invalid-contract",
+          "utf-8 at bound": "UsageEngineContractError invalid-contract",
+          "utf-8 one byte over": "UsageEngineContractError invalid-contract",
+        },
+      }
+    `);
+  });
+
   test('command completion parser', () => {
     const parsed: Record<string, Record<string, string>> = {};
     for (const [name, { command, output }] of Object.entries(outputs)) {
