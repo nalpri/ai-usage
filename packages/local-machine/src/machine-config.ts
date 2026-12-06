@@ -742,6 +742,18 @@ const mergeAiUsageConfig = (base: AiUsageConfig, override: AiUsageConfig): AiUsa
   return merged;
 };
 
+/**
+ * Parses config text. The engine's `SyntaxError` quotes the offending token, which can be any part of
+ * the file, so a parse failure is replaced by a message that holds none of it.
+ */
+const parseConfigJson = (text: string): unknown => {
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    throw new Error('ai-usage config is not valid JSON');
+  }
+};
+
 export const readAiUsageConfig: Effect.Effect<AiUsageConfig, LocalHistoryError, LocalHistoryStorageService> =
   Effect.gen(function* () {
     const storage = yield* LocalHistoryStorage;
@@ -749,8 +761,10 @@ export const readAiUsageConfig: Effect.Effect<AiUsageConfig, LocalHistoryError, 
     if (!(yield* storage.exists(filePath).pipe(Effect.catch(() => Effect.succeed(false))))) {
       return {};
     }
-    assertPrivateAuthoritativeFile(filePath);
-    const parsed = JSON.parse(yield* storage.readText(filePath)) as unknown;
+    const readFailure = machineConfigError('readAiUsageConfig', filePath);
+    yield* Effect.try({ try: () => assertPrivateAuthoritativeFile(filePath), catch: readFailure });
+    const text = yield* storage.readText(filePath);
+    const parsed = yield* Effect.try({ try: () => parseConfigJson(text), catch: readFailure });
     return parseAiUsageConfig(parsed, filePath);
   });
 

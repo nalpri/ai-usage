@@ -386,6 +386,49 @@ describe('machine config', () => {
     }
   });
 
+  describe('typed config read failures', () => {
+    // `Effect.flip` turns a typed failure into the value; a defect would still reject the promise.
+    const readFailure = (storage: ReturnType<typeof createLocalHistoryStorage>) =>
+      Effect.runPromise(readAiUsageConfig.pipe(Effect.flip, Effect.provideService(LocalHistoryStorage, storage)));
+
+    test('a malformed config fails typed without quoting its content', async () => {
+      const home = await mkdtemp('ai-usage-machine-config-malformed-');
+      try {
+        const storage = createLocalHistoryStorage(home);
+        mkdirSync(path.dirname(aiUsageConfigPath(storage)), { recursive: true });
+        writeFileSync(aiUsageConfigPath(storage), '{"sourcePolicies": fixturetoken}', { mode: 0o600 });
+
+        const failure = await readFailure(storage);
+
+        expect(failure).toBeInstanceOf(LocalHistoryError);
+        expect(failure.operation).toBe('readAiUsageConfig');
+        expect(formatLocalHistoryError(failure)).not.toContain('fixturetoken');
+        expect(JSON.stringify(failure)).not.toContain('fixturetoken');
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+      }
+    });
+
+    test('a multiply-linked config fails typed', async () => {
+      const home = await mkdtemp('ai-usage-machine-config-linked-');
+      try {
+        const storage = createLocalHistoryStorage(home);
+        const configPath = aiUsageConfigPath(storage);
+        mkdirSync(path.dirname(configPath), { recursive: true });
+        writeFileSync(configPath, '{"cursor": {"clusterGapMs": 1234}}', { mode: 0o600 });
+        linkSync(configPath, path.join(path.dirname(configPath), 'alias.json'));
+
+        const failure = await readFailure(storage);
+
+        expect(failure).toBeInstanceOf(LocalHistoryError);
+        expect(failure.operation).toBe('readAiUsageConfig');
+        expect(formatLocalHistoryError(failure)).not.toContain('clusterGapMs');
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+      }
+    });
+  });
+
   test('reads valid project groups from user config', async () => {
     const home = await mkdtemp('ai-usage-machine-config-');
     try {
