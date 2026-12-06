@@ -871,6 +871,7 @@ export const createLiveUsageEngineRuntime = (options: LiveUsageEngineRuntimeOpti
   const pendingDiagnostics = new Set<Promise<void>>();
   let sharedWideEventLayerPromise: Promise<Layer.Layer<WideEventResourceService | WideEventSink>> | undefined;
   let machine: UsageMachine | undefined;
+  let storeInitialized = false;
   let publisher: DurableReportPublisher | undefined;
   let sourceControl: UsageEngineSourceControlPort | undefined;
   let mutation: UsageEngineMutationPort | undefined;
@@ -1111,14 +1112,15 @@ export const createLiveUsageEngineRuntime = (options: LiveUsageEngineRuntimeOpti
     acquireWriterLease: options.acquireWriterLease,
     initialSourceControl: createInitialUsageEngineSourceControlView(options.instanceId, now()),
     initializeStore: async () =>
-      await writerGate.run(
-        async () =>
-          await observe(
-            'migration',
-            async () => await Effect.runPromise(initializeUsageStore({ dbPath: options.dbPath })),
-            { phase: 'startup' },
-          ),
-      ),
+      await writerGate.run(async () => {
+        const initialized = await observe(
+          'migration',
+          async () => await Effect.runPromise(initializeUsageStore({ dbPath: options.dbPath })),
+          { phase: 'startup' },
+        );
+        storeInitialized = true;
+        return initialized;
+      }),
     instanceId: options.instanceId,
     mutation: mutationPort,
     now,
@@ -1157,9 +1159,13 @@ export const createLiveUsageEngineRuntime = (options: LiveUsageEngineRuntimeOpti
           await reviewAttempts.shutdown();
           await delegation.shutdown();
         }
-        await writerGate.run(async () => {
-          await Effect.runPromise(quiesceUsageStoreForShutdown({ dbPath: options.dbPath }));
-        });
+        // Quiescing opens the writer, which migrates: a start whose store initialization failed leaves
+        // the store as it found it.
+        if (storeInitialized) {
+          await writerGate.run(async () => {
+            await Effect.runPromise(quiesceUsageStoreForShutdown({ dbPath: options.dbPath }));
+          });
+        }
       } finally {
         await Promise.all([...pendingDiagnostics]);
         await eventRuntime.dispose();
