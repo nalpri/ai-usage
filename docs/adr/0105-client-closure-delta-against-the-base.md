@@ -65,20 +65,25 @@ Schema work of plan 148.
   legitimate single-commit growth on record (+8,739 B) and below a route node
   or one of the larger lazy chunks going eager. The number never follows the
   measurement; it changes only through an amendment of this record.
-- **No silent fallback.** A base that cannot be measured fails the job with
-  the missing file named, and is never read as zero. A `Bundle-Growth:` line
-  accepts that case too (a framework upgrade that moves the build manifests),
-  and the summary says "base not measured".
-- **No absolute size remains in the tests.** `apps/web/bundle/client-bundle.test.ts`
+- **No silent fallback.** A base build that cannot be measured fails the job
+  with the reason printed (the missing manifest or asset, for example), and is never read as zero. A `Bundle-Growth:`
+  line accepts that case too (a framework upgrade that moves the build
+  manifests), and the summary says "base not measured". A base that does not
+  build at all fails the job at its build step, before any measurement, and no
+  line accepts that.
+- **No first-load size remains in the tests.** The gzip ceiling and the
+  recorded measurement are deleted. `apps/web/bundle/client-bundle.test.ts`
   keeps its structural assertions (resolved Panda tokens, breakpoints, the
-  token and keyframe set, compiled-out e2e fixtures) and the coarse limit on
-  the uncompressed report page entry. `bun run --cwd apps/web bundle:closure`
-  prints the first load of a local build.
+  token and keyframe set, compiled-out e2e fixtures) and one absolute size:
+  the coarse 720,000 B limit on the uncompressed report page entry.
+  `bun run --cwd apps/web bundle:closure` prints the first load of a local
+  build.
 
 ## Consequences
 
 - Creep is visible in the summary of every change that reaches the browser
-  scope, and no failing check bounds it any more. Slow accumulation, which is
+  scope, and no failing check bounds the first load any more (only the coarse
+  raw limit on the report page entry, one asset of it, remains). Slow accumulation, which is
   what both historical reductions undid, and small lazy chunks (4–5 KB) going
   eager are no longer caught by a check; someone has to read the summary.
 - A push to `main` is measured against that push's own previous tip, not
@@ -93,8 +98,10 @@ Schema work of plan 148.
 - Plan 148's browser-side phases report their cost like any other change;
   nothing gates them unless one change grows the closure by more than
   10,000 B, and then a `Bundle-Growth:` line with the measured cost accepts it.
-- The delta needs a base build, so it stays a CI job; `bun run verify` runs
-  only the structural bundle tests, which cannot fail on size.
+- The delta needs a base build, so it stays a CI job. `bun run verify` runs
+  `test:web-bundle`, which no longer holds the aggregate gzip ceiling or the
+  recorded measurement, but keeps the coarse 720,000 B raw limit on the report
+  page entry: that limit can still fail `verify`.
 
 ## Evidence
 
