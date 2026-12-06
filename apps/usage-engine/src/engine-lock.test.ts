@@ -323,7 +323,10 @@ describe('usage engine writer lock', () => {
         const synced: string[] = [];
 
         const failure = await acquireUsageEngineLock({
-          beforeCreatedDirectoriesRecorded: async () => {
+          beforeCreatedDirectoriesRecorded: async (directory) => {
+            if (directory !== path.join(parent, 'store')) {
+              return;
+            }
             await rename(parent, parked);
             await symlink(path.dirname(foreignStore), parent);
           },
@@ -383,6 +386,74 @@ describe('usage engine writer lock', () => {
       expect(await readdir(created)).toEqual([]);
       expect(await readdir(otherStore)).toEqual([]);
     });
+
+    // Two honest first starts on the same missing chain: the second creates the store directory while the first is
+    // between its own `mkdir` calls, resolves and stops; the first is then refused. The table's model is one start,
+    // so this sequence sits beside it.
+    test.each([
+      ['a failed sync', 'sync'],
+      ['a safety rejection', 'safety'],
+    ] as const)(
+      'a start refused by %s after a concurrent start created the store directory removes only what its own mkdir created',
+      async (_refusal, refusal) => {
+        const fixture = await realpath(await createFixture());
+        const base = path.join(fixture, 'base');
+        const parent = path.join(base, 'config');
+        const store = path.join(parent, 'store');
+        const database = path.join(store, 'usage.sqlite');
+        await mkdir(base, { mode: 0o700 });
+        const secondSynced: string[] = [];
+        let second: { readonly resolved: boolean } | undefined;
+        const runSecondStart = async (): Promise<void> => {
+          if (second) {
+            return;
+          }
+          second = await acquireUsageEngineLock({
+            databasePath: database,
+            instanceId: OTHER_INSTANCE_ID,
+            stateDirectory: path.join(fixture, 'state-b'),
+            syncDirectory: (directory) => secondSynced.push(directory),
+          }).then(
+            async (lock) => {
+              await lock.release();
+              return { resolved: true };
+            },
+            () => ({ resolved: false }),
+          );
+        };
+
+        const failure = await acquireUsageEngineLock({
+          afterStoreDirectoryCreated: async () => {
+            if (refusal === 'safety') {
+              await chmod(store, 0o755);
+            }
+          },
+          beforeCreatedDirectoriesRecorded: runSecondStart,
+          databasePath: database,
+          instanceId: INSTANCE_ID,
+          stateDirectory: path.join(fixture, 'state-a'),
+          syncDirectory: (directory) => {
+            if (refusal === 'sync' && directory === base) {
+              throw Object.assign(new Error(`EIO: fsync ${directory}`), { code: 'EIO', syscall: 'fsync' });
+            }
+          },
+        }).catch((error: unknown) => error);
+
+        expect(second).toEqual({ resolved: true });
+        expect(secondSynced).toEqual([parent]);
+        expect(failure).toBeInstanceOf(Error);
+        expect((failure as Error).message).toBe(
+          refusal === 'sync'
+            ? `Usage engine store directory could not be synced to disk: ${store}`
+            : `Usage engine state directory must be an owned directory: ${store}`,
+        );
+        const removalFailure =
+          refusal === 'sync' ? ((failure as Error).cause as AggregateError).errors[1] : (failure as Error).cause;
+        expect(removalFailure).toMatchObject({ code: 'ENOTEMPTY', path: parent });
+        expect((await lstat(store)).isDirectory()).toBe(true);
+        expect((await lstat(parent)).isDirectory()).toBe(true);
+      },
+    );
 
     describe('the creation rule', () => {
       // One acquisition that creates directories either resolves with the parent of every directory it created

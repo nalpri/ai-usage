@@ -1,16 +1,18 @@
 /**
  * The directories one engine start creates on its store path, and what the start owes them.
  *
- * The rule: a start that resolves has synced the parent of every directory it created, or could not open that
- * parent (skipped, as on Windows), so a crash after it resolved does not drop the directory that holds the store; a
- * start that is refused removes what it created, deepest first, and when it cannot (something else already wrote
- * into the directory, its path changed, or it could not be recorded) the refusal carries that failure as its cause.
- * Later starts sync only the parents of what they create themselves. The rule holds for crashes and refused starts.
- * It does not cover a process of the same user replacing path components during the start: such a process can
+ * A start creates the missing directories one non-recursive `mkdir` at a time; a directory is this start's only
+ * when its own `mkdir` created it (`EEXIST` means another start did). The rule: a start that resolves has synced
+ * the parent of every directory it created, or could not open that parent (skipped, as on Windows), so a crash
+ * after it resolved does not drop the directory that holds the store; a start that is refused removes what it
+ * created, deepest first, and when it cannot (something else already wrote into the directory, its path changed,
+ * or it could not be recorded) the refusal carries that failure as its cause. Later starts sync only the parents
+ * of what they create themselves. The rule holds for crashes, refused starts and two honest starts at once. It
+ * does not cover a process of the same user replacing path components during the start: such a process can
  * already read and write the store.
  */
 import type { Stats } from 'node:fs';
-import { lstat, mkdir, realpath, rmdir } from 'node:fs/promises';
+import { lstat, mkdir, realpath, rmdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { errorHasCode, type FileIdentity, sameFileIdentity as sameIdentity } from '@ai-usage/usage-engine-control/node';
 import { syncParentsOfCreatedDirectories } from '@ai-usage/usage-store/reader';
@@ -63,7 +65,20 @@ const attachRemainingCause = (failure: unknown, second: unknown): unknown => {
   return failure;
 };
 
-// Read right after the `mkdir`: its identity, and the canonical path of its parent, which must be
+// True only when this call's own `mkdir` created the directory; an existing directory belongs to someone else.
+const makeOwnDirectory = async (directory: string): Promise<boolean> => {
+  try {
+    await mkdir(directory, { mode: 0o700 });
+    return true;
+  } catch (error) {
+    if (errorHasCode(error, 'EEXIST') && (await stat(directory).catch(() => undefined))?.isDirectory()) {
+      return false;
+    }
+    throw error;
+  }
+};
+
+// Read right after the directory's own `mkdir`: its identity, and the canonical path of its parent, which must be
 // the recorded canonical path when the parent is this start's too. Accepted residual: Node has no `mkdirat`, so a
 // directory swapped in between the `mkdir` and this record is taken for the created one.
 const recordCreated = async (directory: string, created: readonly CreatedDirectory[]): Promise<CreatedDirectory> => {
@@ -127,32 +142,49 @@ const removeCreatedDirectoriesAfter = async (
   return failure;
 };
 
+// The directories from the deepest existing ancestor down to `directoryPath`, shallowest first.
+const missingDirectories = async (directoryPath: string): Promise<readonly string[]> => {
+  const missing: string[] = [];
+  for (let current = directoryPath; ; current = path.dirname(current)) {
+    const existing = await lstat(current).catch((error: unknown) => {
+      if (errorHasCode(error, 'ENOENT')) {
+        return;
+      }
+      throw error;
+    });
+    if (existing || path.dirname(current) === current) {
+      return missing.reverse();
+    }
+    missing.push(current);
+  }
+};
+
 interface Creation {
   readonly created: readonly CreatedDirectory[];
   readonly unrecorded: Error | undefined;
 }
 
-// `mkdir` with `recursive` returns the first directory it created; every one from there down to the store
-// directory is recorded. A failed record means what was created is no longer known, so nothing is removed and the
-// refusal says the directories remain.
+// Creates each missing directory with its own `mkdir` and records it right after. A failed record stops the
+// creation: what was created is no longer known, so nothing is removed and the refusal says the directories remain.
 const createMissingDirectories = async (
   directoryPath: string,
   beforeRecorded: ((directory: string) => Promise<void>) | undefined,
 ): Promise<Creation> => {
-  const firstCreated = await mkdir(directoryPath, { mode: 0o700, recursive: true });
-  if (firstCreated === undefined) {
-    return { created: [], unrecorded: undefined };
-  }
   const created: CreatedDirectory[] = [];
   try {
-    await beforeRecorded?.(directoryPath);
-    let directory = path.dirname(path.resolve(firstCreated));
-    for (const name of path.relative(directory, directoryPath).split(path.sep)) {
-      directory = path.join(directory, name);
-      created.push(await recordCreated(directory, created));
+    for (const directory of await missingDirectories(directoryPath)) {
+      if (!(await makeOwnDirectory(directory))) {
+        continue;
+      }
+      try {
+        await beforeRecorded?.(directory);
+        created.push(await recordCreated(directory, created));
+      } catch (error) {
+        return { created: [], unrecorded: createdDirectoriesUnrecorded(directoryPath, error) };
+      }
     }
   } catch (error) {
-    return { created: [], unrecorded: createdDirectoriesUnrecorded(directoryPath, error) };
+    throw await removeCreatedDirectoriesAfter(error, created);
   }
   return { created, unrecorded: undefined };
 };
