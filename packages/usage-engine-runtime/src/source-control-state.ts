@@ -442,9 +442,9 @@ const publicationDemandPending = (publication: InternalPublicationState): boolea
 /**
  * A source wake waits for a scheduled retry, which covers its data, unless an
  * explicit request is pending: one that RTK held back is attempted on RTK's
- * wake. A retry whose backoff was ended (by a success or an explicit attempt)
- * or that finds no demand admits nothing. An explicit request is never refused
- * here.
+ * wake. A retry whose backoff was ended (by a success or an explicit attempt),
+ * that comes before the due time a later failure set, or that finds no demand
+ * admits nothing. An explicit request is never refused here.
  */
 const publicationAdmissionRefused = (
   publication: InternalPublicationState,
@@ -460,7 +460,11 @@ const publicationAdmissionRefused = (
     );
   }
   if (reason === 'retry') {
-    return publication.retryDueAt === undefined || !publicationDemandPending(publication);
+    return (
+      publication.retryDueAt === undefined ||
+      queuedAt < publication.retryDueAt ||
+      !publicationDemandPending(publication)
+    );
   }
   return false;
 };

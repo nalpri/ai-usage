@@ -658,6 +658,21 @@ describe('publication retry backoff', () => {
     expect(admitPublicationJob(withoutDemand, 1010, 'retry').decision).toBeUndefined();
   });
 
+  test('refuses a retry admission before the due time a later failure set', () => {
+    const attempt = runningAttempt(requested(), 2);
+    const failed = finish(attempt, attempt.state, undefined, 10).state;
+    const staleDueAt = failed.publication.retryDueAt ?? 0;
+    const early = runningAttempt(requestPublicationTransition(failed, 20).state, 20);
+    const failedAgain = finish(early, early.state, undefined, 30).state;
+    const dueAt = failedAgain.publication.retryDueAt ?? 0;
+    expect(dueAt).toBeGreaterThan(staleDueAt);
+
+    const stale = admitPublicationJob(failedAgain, staleDueAt, 'retry');
+    expect(stale.decision).toBeUndefined();
+    expect(stale.state).toBe(failedAgain);
+    expect(admitPublicationJob(failedAgain, dueAt, 'retry').decision).toMatchObject({ reason: 'retry' });
+  });
+
   test('never settles a retry behind a queued source', () => {
     const queued = admitSourceJob(detectedState('codex.sessions'), 'codex.sessions', true, 1000, 'manual').state;
     const retry: PublicationJob = { _tag: 'publication', deferrals: 0, queuedAt: 1000, reason: 'retry' };
