@@ -51,7 +51,9 @@ and never starts an engine.
 
 ## Environment variables
 
-Paths must be absolute; a relative value is refused.
+Paths must be absolute. The engine, web, CLI and MCP server refuse a relative value, with one
+exception: only `bun run start` refuses a relative `AI_USAGE_LOG_DIR`; elsewhere a relative
+`AI_USAGE_LOG_DIR` is ignored and the default is used.
 
 Operator settings:
 

@@ -43,17 +43,22 @@ attributes), and a `style` attribute cannot carry a nonce.
    `apps/web/src/server/response-security-headers.server.ts` sets
    `x-content-type-options: nosniff` and `referrer-policy: same-origin` on the response it
    returns. It sits just inside response compression and outside the trusted-local check in
-   `apps/web/src/hooks.server.ts`, so trust rejections, the demo 404 and 307 answers and the perf
-   route carry the headers too. `same-origin`, not `no-referrer`, keeps the same-origin `Referer`
+   `apps/web/src/hooks.server.ts`, so trust rejections, the demo 404 answers, the demo 307 answers
+   to document requests and the perf route carry the headers too. `same-origin`, not `no-referrer`, keeps the same-origin `Referer`
    the CSRF fallback reads and strips the local URL from requests that follow external links.
-3. **What the headers do not reach.** Two kinds of response never pass through `handle`, and this
-   decision does not promise headers on them:
+3. **What the headers do not reach.** Three kinds of response are not the one `handle` returned,
+   and this decision does not promise headers on them:
    - static client assets (`/_app/immutable/...`, `favicon.svg`), which the Bun adapter serves
      from its static routes table before SvelteKit's `respond`. They are JavaScript, CSS and SVG
      with correct content types;
    - SvelteKit's own form-CSRF refusal: in a production build Kit answers a form-encoded,
      `text/plain` or content-type-less cross-origin `POST`/`PUT`/`PATCH`/`DELETE` with a 403
-     before the handle chain runs. It is a short plain-text or JSON refusal.
+     before the handle chain runs. It is a short plain-text or JSON refusal;
+   - a 30x that `handle` returns for a client-navigation data request (`.../__data.json`), such as
+     the demo redirect to `/`: after the handle chain returns, Kit's `respond` replaces it with a
+     new 200 JSON redirect response that carries none of the headers set in `handle`. Its body is
+     only Kit's redirect record (the target location), and the browser reads it through `fetch`,
+     never as a document.
 
 ## Rejected alternatives
 
