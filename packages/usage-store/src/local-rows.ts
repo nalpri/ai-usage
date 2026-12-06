@@ -136,6 +136,8 @@ interface ClassifiedMergeRow {
   /** The stored row is kept as is: nothing is written for this incoming row. */
   kept: boolean;
   repairFleetMetadata: boolean;
+  /** The content hash stored under the key before this row; null when the key was new. */
+  replacedContentHash: string | null;
   reportProjectionChanged: boolean;
   row: SerializedMergeRow;
 }
@@ -342,6 +344,7 @@ export const classifyMergeRows = (
         classification: 'unchanged',
         fleetProjectionChanged: false,
         kept: true,
+        replacedContentHash: existing?.content_hash ?? null,
         repairFleetMetadata: false,
         reportProjectionChanged: false,
         row,
@@ -405,7 +408,15 @@ export const classifyMergeRows = (
       status: row.status,
       usage_unavailable: row.usageUnavailable === true ? 1 : null,
     });
-    return { classification, fleetProjectionChanged, kept: false, repairFleetMetadata, reportProjectionChanged, row };
+    return {
+      classification,
+      fleetProjectionChanged,
+      kept: false,
+      replacedContentHash: existing?.content_hash ?? null,
+      repairFleetMetadata,
+      reportProjectionChanged,
+      row,
+    };
   });
 };
 
@@ -477,6 +488,34 @@ export const writeClassifiedMergeRows = (
   return result;
 };
 
+/**
+ * The import's body, inside a transaction its caller opened: classifies and writes the rows, and for locally
+ * observed rows keeps the turns of the session rows it rewrote counted (ADR 0100, decision 3).
+ */
+export const writeMergeRowsInTransaction = (
+  db: SqliteDatabase,
+  preparedRows: PreparedMergeRow[],
+  now: string,
+  authority: StoredSourceAuthority,
+): ImportResult => {
+  const classifiedRows = classifyMergeRows(
+    db,
+    preparedRows.map(({ row }) => row),
+    authority,
+    now,
+  );
+  const result = writeClassifiedMergeRows(db, preparedRows, classifiedRows, now, authority);
+  if (authority === 'local-observed') {
+    const rewritten = classifiedRows.flatMap(({ classification, kept, replacedContentHash, row }) =>
+      classification === 'updated' && !kept && replacedContentHash !== null
+        ? [{ replacedContentHash, rowKey: row.rowKey }]
+        : [],
+    );
+    keepSourceTurnCoverage(db, rewritten, now);
+  }
+  return result;
+};
+
 export const importMergeRows = (
   dbPath: string,
   rows: SerializedMergeRow[],
@@ -491,24 +530,7 @@ export const importMergeRows = (
 
         db.exec('BEGIN IMMEDIATE');
         try {
-          const classifiedRows = classifyMergeRows(
-            db,
-            preparedRows.map(({ row }) => row),
-            authority,
-            now,
-          );
-          const result = writeClassifiedMergeRows(db, preparedRows, classifiedRows, now, authority);
-          if (authority === 'local-observed') {
-            // In the import's transaction: no later step of the pass has to run for recorded turns to stay counted.
-            const rewritten = classifiedRows.filter(
-              ({ classification, kept }) => classification === 'updated' && !kept,
-            );
-            keepSourceTurnCoverage(
-              db,
-              rewritten.map(({ row }) => row.rowKey),
-              now,
-            );
-          }
+          const result = writeMergeRowsInTransaction(db, preparedRows, now, authority);
           db.exec('COMMIT');
           return result;
         } catch (error) {

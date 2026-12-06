@@ -678,9 +678,14 @@ const supersedeHeldSourceTurnSessionRows = (
         harnessKey,
         heldTurns: { ...declared, holders },
         machine: input.machine,
+        rows: [],
         supersededAt: input.now(),
       }),
-      (outcome) => ({ declared: declared.holders.length, holders: holders.length, ...outcome }),
+      ({ imported: _imported, ...outcome }) => ({
+        declared: declared.holders.length,
+        holders: holders.length,
+        ...outcome,
+      }),
     ).pipe(Effect.mapError((cause) => sourceFailure(input.id, cause)));
     // A session row superseded here was not emitted: if it comes back unchanged, it must reach the store.
     if (result.superseded > 0) {

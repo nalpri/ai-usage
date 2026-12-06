@@ -1,5 +1,10 @@
 import { createHash } from 'node:crypto';
-import { isSerializedMergeRow, type SerializedMergeRow, usageContentHash } from '@ai-usage/report-core/merge-bundle';
+import {
+  isSerializedMergeRow,
+  type SerializedMergeRow,
+  toSerializedMergeRow,
+  usageContentHash,
+} from '@ai-usage/report-core/merge-bundle';
 import { IMPORT_EXISTING_ROW_LOOKUP_BATCH_SIZE, MAX_SOURCE_TURNS_PER_ROW } from '@ai-usage/report-core/report-budgets';
 import type { UsageMachine } from '@ai-usage/report-core/snapshot';
 import type { HeldSourceTurns, SourceTurn, UsageRowWithOptionalSource } from '@ai-usage/report-core/types';
@@ -8,39 +13,45 @@ import { withUsageStoreWriter } from './connections';
 import { UsageStoreError, usageStoreError } from './errors';
 import {
   chunkRows,
+  type ImportResult,
+  prepareMergeRow,
   prepareSupersedeStatements,
   rewriteActiveRowAsSuperseded,
   type SupersedeStatements,
   storedFormOf,
+  writeMergeRowsInTransaction,
 } from './local-rows';
 import { rebuildUsageMachineFleetOrder, usageMachineFleetOrderChanged } from './machine-fleet-order';
-import { keepSourceTurnCoverage, parseRecordKeys, SOURCE_TURN_KEY, type StoredRecord } from './source-turn-coverage';
+import { parseRecordKeys, SOURCE_TURN_KEY, type StoredRecord } from './source-turn-coverage';
 import type { SqliteDatabase, SqliteStatement } from './sqlite-database';
 import { anyJsonValue, decodeStoredJson } from './stored-json';
 
 /**
- * One pass's declaration of which emitted row holds each source turn it read (ADR 0100). The store re-checks
- * every holder against what the same pass imported, and never changes a row key.
+ * One declared pass (ADR 0100): the rows it imports and its declaration of which emitted row holds each source
+ * turn it read. The store re-checks every holder against what the same pass imported, and never changes a row
+ * key.
  */
 export interface SupersedeHeldSourceTurnRowsInput {
   readonly dbPath: string;
-  /** Every row this pass emitted (and imported): none of them is a candidate. */
+  /** Every row this pass emitted, imported now or before: none of them is a candidate. */
   readonly emittedRows: readonly UsageRowWithOptionalSource[];
   readonly harnessKey: string;
   readonly heldTurns: HeldSourceTurns<UsageRowWithOptionalSource>;
   readonly machine: UsageMachine;
+  /** The emitted rows to import, in the same transaction; may be empty when the store already holds them. */
+  readonly rows: readonly UsageRowWithOptionalSource[];
+  /** The pass's instant: the import's and the decision's. */
   readonly supersededAt?: Date;
 }
 
 export interface SupersedeHeldSourceTurnRowsResult {
+  /** What the import of `rows` did. */
+  readonly imported: ImportResult;
   /** Recorded candidates some, but not all, of whose turns a verified holder holds; left active. */
   readonly partiallyHeld: number;
   /** Superseded rows made active again because one of their recorded turns is counted in no active row. */
   readonly reactivated: number;
-  /**
-   * Records written for verified holders and for rows the legacy rule superseded, and records of emitted
-   * turnless rows moved, coverage-only, to the row's current content.
-   */
+  /** Records written for verified holders and for rows the legacy rule superseded. */
   readonly recordsWritten: number;
   /** Rows whose record is corrupt or whose stored JSON failed strict validation; status unchanged. */
   readonly skipped: number;
@@ -54,7 +65,9 @@ export interface SupersedeHeldSourceTurnRowsResult {
   readonly unverifiedHolders: number;
 }
 
-type MutableResult = { -readonly [Key in keyof SupersedeHeldSourceTurnRowsResult]: number };
+type MutableResult = {
+  -readonly [Key in Exclude<keyof SupersedeHeldSourceTurnRowsResult, 'imported'>]: number;
+};
 
 const emptyResult = (): MutableResult => ({
   partiallyHeld: 0,
@@ -506,7 +519,6 @@ interface PassContext {
   /** The content hash this pass's import would store for each emitted row, by row key. */
   readonly emitted: ReadonlyMap<string, string>;
   readonly held: HeldIndex;
-  readonly holderKeys: ReadonlySet<string>;
   readonly input: SupersedeHeldSourceTurnRowsInput;
   readonly now: string;
   readonly records: RecordStatements;
@@ -670,8 +682,12 @@ const inImmediateTransaction = <A>(dbPath: string, operation: string, run: (db: 
     }),
   );
 
-const runPass = (db: SqliteDatabase, input: SupersedeHeldSourceTurnRowsInput, holders: readonly DeclaredHolder[]) => {
-  const now = (input.supersededAt ?? new Date()).toISOString();
+const runPass = (
+  db: SqliteDatabase,
+  input: SupersedeHeldSourceTurnRowsInput,
+  holders: readonly DeclaredHolder[],
+  now: string,
+): MutableResult => {
   const result = emptyResult();
   const emitted = new Map(
     input.emittedRows.map((row) => {
@@ -687,7 +703,6 @@ const runPass = (db: SqliteDatabase, input: SupersedeHeldSourceTurnRowsInput, ho
     db,
     emitted,
     held: { byKey: new Map(sorted.map((held) => [held.turn.key, held])), sorted },
-    holderKeys: new Set(holders.map((holder) => holder.rowKey)),
     input,
     now,
     records: prepareRecordStatements(db),
@@ -703,11 +718,6 @@ const runPass = (db: SqliteDatabase, input: SupersedeHeldSourceTurnRowsInput, ho
     };
     result.recordsWritten += writeRecord(context.records, input, write, now) ? 1 : 0;
   }
-  result.recordsWritten += keepSourceTurnCoverage(
-    db,
-    [...emittedKeys].filter((key) => !context.holderKeys.has(key)),
-    now,
-  );
   supersedeCandidates(context);
   reactivateUncountedRows(context);
   if (result.superseded + result.reactivated > 0) {
@@ -721,13 +731,13 @@ const runPass = (db: SqliteDatabase, input: SupersedeHeldSourceTurnRowsInput, ho
 };
 
 /**
- * Records which source turns each verified holder of this pass holds and makes the records of the other
- * emitted rows the import rebuilt coverage-only. Then marks `superseded` every stored active row of this
- * machine and harness that this pass did not emit and whose turns are all proved held: by its record, or for
- * a row stored without one (or with a coverage-only one) by the legacy interval rule. An emitted row whose
- * stored form the import kept is decided the same way when its record decides it. Then makes active
- * again any recorded superseded row one of whose turns is counted in no active row (ADR 0100). One IMMEDIATE
- * transaction; records never advance a generation; `last_seen_at` is never touched; no key changes.
+ * One declared pass, in one IMMEDIATE transaction (ADR 0100): imports `rows` as `importLocalRows` does, records
+ * which source turns each verified holder holds, then marks `superseded` every stored active row of this
+ * machine and harness that this pass did not emit and whose turns are all proved held: by its record, or for a
+ * row stored without one (or with a coverage-only one) by the legacy interval rule. An emitted row whose stored
+ * form the import kept is decided the same way when its record decides it. Then makes active again any
+ * recorded superseded row one of whose turns is counted in no active row. A failure anywhere writes nothing.
+ * Records never advance a generation; the decision never touches `last_seen_at`; no key changes.
  */
 export const supersedeHeldSourceTurnRows = (
   input: SupersedeHeldSourceTurnRowsInput,
@@ -745,5 +755,10 @@ export const supersedeHeldSourceTurnRows = (
   if (invalid !== null) {
     return Effect.fail(usageStoreError(OPERATION, input.dbPath, invalid, 'invalid-input'));
   }
-  return inImmediateTransaction(input.dbPath, OPERATION, (db) => runPass(db, input, holders));
+  return inImmediateTransaction(input.dbPath, OPERATION, (db) => {
+    const now = (input.supersededAt ?? new Date()).toISOString();
+    const prepared = input.rows.map((row) => prepareMergeRow(toSerializedMergeRow(row, input.machine)));
+    const imported = writeMergeRowsInTransaction(db, prepared, now, 'local-observed');
+    return { imported, ...runPass(db, input, holders, now) };
+  });
 };

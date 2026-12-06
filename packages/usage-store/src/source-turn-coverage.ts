@@ -33,23 +33,25 @@ export const parseRecordKeys = (record: StoredRecord): readonly string[] | null 
   return createHash('sha256').update(record.turn_keys).digest('hex') === record.turn_digest ? keys : null;
 };
 
+/** A row the import rewrote, with the content hash it replaced. */
+export interface RewrittenRow {
+  readonly replacedContentHash: string;
+  readonly rowKey: string;
+}
+
 /**
- * Keeps the turns of composer rows that fell back to their database measure counted (ADR 0100, decision 3).
- * The record of each given session row that is stored active and local-observed, whose current content
- * carries no export artifact (it measures no export turn), and that names other content moves to the row's
- * current content and becomes coverage-only: Cursor never retires a composer row. A row rebuilt from export
- * turns keeps its stale record, which counts as absent until its pass records the turns it now holds: those
- * turns may be fewer than the record names, and coverage-only turns it no longer holds would hide a
- * superseded row whose turns then count nowhere. A sessionless row (an export row) holds only what its
- * export holds, so its record stays as it is and its row is decided as a row without a valid record. Called
- * inside the transaction that rewrote the rows, so no interrupted pass leaves a fallen-back composer's record
- * naming content its row no longer has. A corrupt record, or a row whose JSON does not parse, is left as it
- * is. Returns the records moved; decides no row.
+ * Called by the import, in its transaction, for the rows it rewrote (ADR 0100, decision 3). A composer row
+ * that fell back to its database measure (a session row, stored active and local-observed, whose content
+ * carries no export artifact) keeps its turns counted: its record moves to the row's new content and becomes
+ * coverage-only, when it named the content the import replaced. Any other record is left as it is. Returns
+ * the records moved; decides no row.
  */
-export const keepSourceTurnCoverage = (db: SqliteDatabase, rowKeys: readonly string[], now: string): number => {
+export const keepSourceTurnCoverage = (db: SqliteDatabase, rows: readonly RewrittenRow[], now: string): number => {
   const move = db.query(`
     UPDATE usage_row_source_turns SET row_content_hash = ?, coverage_only = 1, recorded_at = ? WHERE row_key = ?
   `);
+  const replaced = new Map(rows.map((row) => [row.rowKey, row.replacedContentHash]));
+  const rowKeys = [...replaced.keys()];
   let moved = 0;
   for (let offset = 0; offset < rowKeys.length; offset += IMPORT_EXISTING_ROW_LOOKUP_BATCH_SIZE) {
     const batch = rowKeys.slice(offset, offset + IMPORT_EXISTING_ROW_LOOKUP_BATCH_SIZE);
@@ -66,7 +68,11 @@ export const keepSourceTurnCoverage = (db: SqliteDatabase, rowKeys: readonly str
       `)
       .all(...batch) as (StoredRecord & { content_hash: string; row_key: string })[];
     for (const record of records) {
-      if (record.row_content_hash !== record.content_hash && parseRecordKeys(record) !== null) {
+      if (
+        record.row_content_hash === replaced.get(record.row_key) &&
+        record.row_content_hash !== record.content_hash &&
+        parseRecordKeys(record) !== null
+      ) {
         move.run(record.content_hash, now, record.row_key);
         moved++;
       }
