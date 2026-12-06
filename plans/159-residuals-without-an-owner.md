@@ -211,7 +211,10 @@ are committed, under the 2026-12-05 answer for plan 142 (OD-1 (a)).
    layout this reader does not recognize (types: a, b); nothing collected
    depends on them.", with the "(types: …)" part left out when no name was
    kept. The code, the fields and the count stay; Claude's message takes the
-   same wording, which stays true for it (it counts unknown types only). A
+   same wording, which stays true for it (it counts unknown types only).
+   The control plane publishes packet B's table sentence for this code, not
+   the local message, so B's sentence says "of a type or layout it does not
+   recognize" too. A
    wholesale key reorder still shows, as a large count of dropped lines.
    Step D2 measures the layout on real history before this is built.
 4. **OpenCode drift is one grouped count per read (D).** `GROUP BY type` over
@@ -546,7 +549,9 @@ as it is.
   (`rg -n "incomplete or malformed" packages apps --glob '*.test.ts'`)
 - Out of scope: the collectors' local messages (packet D rewords the one of
   `unrecognizedHistoryRecordWarning` in the same file, so B and D run one
-  after the other, in either order), `codex.ts` (packet D), the web
+  after the other, in either order; B's published `unrecognizedRecordType`
+  sentence in step 3 uses the same "type or layout" wording), `codex.ts`
+  (packet D), the web
   (it already renders `warning.message`).
 
 ### Steps
@@ -583,7 +588,7 @@ as it is.
    - `oversizedHistoryLine`: `{label} dropped {n} oversized history record(s); the affected sessions are lower bounds.`
    - `malformedHistoryLine`: `{label} dropped {n} unreadable history record(s); the affected sessions are lower bounds.`
    - `deferredUsageOwnership`: `{label} held back {n} child session(s) until their parent history can be read.`
-   - `unrecognizedRecordType`: `{label} ignored {n} history record(s) of a type it does not know; nothing collected depends on them.`
+   - `unrecognizedRecordType`: `{label} ignored {n} history record(s) of a type or layout it does not recognize; nothing collected depends on them.` (packet D also counts, under this code, Codex lines of a known type whose layout does not match, design decision 3, so the sentence names the layout too; D's wording decision governs it)
    - `skillObservationValidation`: `{label} rejected {n} malformed skill observation record(s); usage is unaffected.`
    - `skillObservationTruncated` (no count): `{label} read only part of the skill observations; their count is a lower bound.`
    - `unlistedHistoryDirectory` (no count): `{label} could not list one history directory; the sessions there are missing from this pass.`
