@@ -519,6 +519,29 @@ non-active: back up the usage store first (see [Backup](#backup)). Plan 129's
 packet D gives an upper bound beforehand (check D3, interval containment).
 These changes were validated on disposable stores only.
 
+## Source turn records (2026-12-06, plan 158)
+
+An additive table, `usage_row_source_turns`, under usage version 5
+([ADR 0100](adr/0100-source-turn-records-prove-cursor-duplicates.md)): an
+older binary still opens the store and ignores the table. Creating it counts as
+migration work, so the first start takes a pre-migration snapshot (see
+[Pre-migration snapshot](#pre-migration-snapshot)) before any row changes.
+
+On a machine that reads Cursor exports, the first Cursor pass records the
+export turns each emitted row holds and marks `superseded` the stored Cursor
+rows it does not emit whose turns it proves held elsewhere: by their record, or,
+for rows stored before this change, by an exact match of their totals with the
+turns in their interval. Session rows left behind by a vanished composer count
+too. That lowers Cursor totals by those duplicates only; a row it cannot prove
+stays active, and a superseded row becomes active again when a later pass
+leaves one of its recorded turns counted nowhere. The engine's wide event
+reports the counts as attributes of the
+`aiUsage.engine.cursor.sessions.supersedeHeldSourceTurnRows` span. Other
+machines get the new statuses through that machine's next merge bundle, which
+the `/sync` preview shows as `superseded`. There is no downgrade path: back up
+the usage store first (see [Backup](#backup)). These changes were validated on
+disposable stores only.
+
 ## Backup
 
 1. Back up before updating the checkout, with the revision that last wrote the
@@ -611,7 +634,11 @@ migrated the store, their read-only connections refuse it as `schema-too-old`.
 - `PRAGMA user_version` reads 5, `PRAGMA integrity_check` returns `ok`, and
   `sqlite_schema` lists no `replication_outbox` object.
 - The `usage_rows` count matches the pre-upgrade figure, and the report
-  Overview renders the same totals.
+  Overview renders the same totals, except where the version history above
+  announces a change for this upgrade. The source turn records release
+  (plan 158) lowers Cursor totals, on a machine that reads Cursor exports, by
+  the duplicates it supersedes (the `superseded` attribute of the engine's
+  wide event).
 - `memory.sqlite`, when present, still has the checksum recorded at backup.
 
 ## Recover

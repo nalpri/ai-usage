@@ -1,6 +1,6 @@
 # ADR 0100: A Cursor row records the export turns it holds, so a stale copy of them is superseded
 
-- **Status**: Proposed (plan 158; becomes Accepted when its packet C lands)
+- **Status**: Accepted (2026-12-06, plan 158; operator answers below)
 - **Date**: 2026-12-05
 - **Extends**: [ADR 0098](0098-reproduced-export-rows-are-superseded.md) (its future
   work: per-row turn sets), [ADR 0089](0089-collector-declared-row-retirement.md)
@@ -206,9 +206,43 @@ contributions (CONTEXT "Enrichment contribution"), which a turn set is not.
 - **A data-quality flag on overlapping rows.** Provenance is per metric, never
   a global flag (ADR 0016). A residual is counted in the source's wide event.
 
+## Operator answers (2026-12-06)
+
+Given at `fe3dfec1` for plan 158's three operator decisions:
+
+1. **Rows stored before records**: option 1, the legacy interval rule of
+   decision 4 (equal aggregates on the compared fields).
+2. **Stale session rows**: option 1, a session row is a candidate like an
+   export row (decision 6).
+3. **Where the fix runs**: on the machine that collected the rows (decision 8).
+   The code lands now; counting and upgrading on that machine, then importing
+   its bundle here, stays the operator's (plan 158, packet D).
+
+## Execution notes (2026-12-06)
+
+- A declared holder counts as verified only when the same pass also emitted
+  it, besides being stored active with exactly that content. A declaration
+  with an empty holder, a row declared twice, a malformed turn key or a
+  non-finite turn value is refused like a duplicated turn (`invalid-input`).
+- `supersededLegacy` is the part of `superseded` the legacy rule proved; the
+  engine adds `superseded + reactivated > 0` to the pass's `changed`.
+- The migration step is named `migrateSourceTurnRecords` in the migration
+  digest of the pre-migration snapshot.
+- When the store supersedes a row, the engine forgets what it imported for
+  every session the pass did not emit. A superseded session row that a later
+  pass emits unchanged then reaches the store and becomes active again,
+  instead of being left out as already imported.
+
 ## Evidence
 
-To be filled by plan 158's packet C: the store tests (`held source turn
-supersession`, reactivation included), the collector tests (`Cursor declares
-held source turns`), and the engine regressions (`a Cursor turn counts once
-whichever row holds it`).
+- [Store module](../../packages/usage-store/src/source-turn-records.ts) (`supersedeHeldSourceTurnRows`) and
+  [table](../../packages/usage-store/src/source-turn-schema.ts); the shared status rewrite and the ADR 0098
+  restriction in [`local-rows.ts`](../../packages/usage-store/src/local-rows.ts) (`rewriteActiveRowAsSuperseded`)
+- [Cursor declaration](../../packages/local-collectors/src/collectors/cursor-csv.ts) (`cursorSourceTurn`,
+  `declareCursorSourceTurns`) and [reconciliation](../../packages/local-collectors/src/collectors/cursor-reconcile.ts)
+- [Engine session pass](../../packages/usage-engine-runtime/src/source-adapters.ts) (`supersedeHeldSourceTurnSessionRows`)
+- [Store regressions](../../packages/usage-store/src/index.test.ts) ("held source turn supersession") and
+  [migration](../../packages/usage-store/src/migration-outcomes.test.ts) ("families added under the same version")
+- [Collector regressions](../../packages/local-collectors/src/db-collectors.test.ts) ("Cursor declares held source turns")
+- [Engine regressions](../../packages/usage-engine-runtime/src/collected-usage-preservation.integration.test.ts)
+  ("a Cursor turn counts once whichever row holds it", and the two "exactly colliding cluster" tests)
