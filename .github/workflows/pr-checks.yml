@@ -102,8 +102,10 @@ jobs:
 
   # The report first load of the change against its base, both built here and
   # measured by the change's closure-delta.ts (ADR 0105). The summary is
-  # written to the job summary; the job fails only on a jump above the
-  # tripwire with no `Bundle-Growth:` line, or on a base it cannot measure.
+  # written to the job summary. The job fails on a jump above the tripwire, or
+  # on a base it cannot measure, unless a commit carries a `Bundle-Growth:`
+  # line; a base or head that does not build or measure, or an unsupported
+  # event, fails outright (ADR 0105).
   bundle-delta:
     name: Report First Load
     needs: changes
