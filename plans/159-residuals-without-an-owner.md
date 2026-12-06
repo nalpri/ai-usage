@@ -98,7 +98,7 @@ roster never labelled.
 | E | Price the Codex models the catalogue misses | DATA | D | TODO (after D, OD-1) |
 | F | An older merge bundle cannot silently undo a retirement | CODE (OD-2 option B) | L (`sync/manual-transfer-model.ts`, `sync/manual-transfer.svelte` and their tests); G (`usage-engine-runtime/src/live.ts`, `live.test.ts`) | TODO (OD-2) |
 | G | Machine config: lock owner check, typed read, startup cleanup | CODE | F (`usage-engine-runtime/src/live.ts`, `live.test.ts`) | TODO |
-| H | Unreadable delegation and review rows release their reservation | DATA (writes delegation and review rows) | none | TODO (operator merge) |
+| H | Unreadable delegation and review rows release their reservation | DATA (writes delegation and review rows), user-visible (release control for unreadable attempts) | none | TODO (operator merge) |
 | I | A failure during `once` is not called a startup failure | CODE | O (doc line) | TODO |
 | J | Sync the directory after the Skills write and the store directory creation | CODE | none | TODO |
 | K | Failures carry their cause: git `stdio-held`, web RPC | CODE | none | TODO |
@@ -254,7 +254,16 @@ are committed, under the 2026-12-05 answer for plan 142 (OD-1 (a)).
    `release-review-reservation` (`review-attempts.ts:791-834`, recorded as
    `operator-declared-ended`). That command looks the attempt up among the
    parsed rows only (`:803-809`) and answers `not-held` for an unreadable one
-   today, so H extends it to the unreadable rows. Delegation jobs have no
+   today, so H extends it to the unreadable rows. The operator reaches that
+   command only through the "Declare the review ended" button of the Work
+   attempts list, which today draws only parsed rows; H lists the unreadable
+   attempts there too (attempt id, state, `endedAt`, whether the reservation
+   is held) with the same button. A CLI command taking an attempt id was
+   considered and rejected as the larger change: it adds a command surface
+   the release does not have today, the operator would still need a way to
+   learn the id, and the refusal text already sends the operator to "that
+   attempt in the Work view" (`report-core/src/work-attempts.ts:1051-1066`).
+   Delegation jobs have no
    operator release command (the control contract has only
    `release-review-reservation`); a job whose marker is missing or fails its
    bound stays held exactly as a parsed job without a marker does today.
@@ -1133,6 +1142,20 @@ for the operator's merge (operator answers of 2026-12-06).
   `DELEGATION_JOB_BOUNDS.maxIdCharacters` (`report-core/src/delegation-job.ts:576`),
   a launch session id the UUID test (`report-core/src/work-attempts.ts:913`).
   A raw column copied from an unreadable row skips both.
+- The operator's only way to send `release-review-reservation` is the
+  "Declare the review ended" button
+  (`apps/web/src/lib/features/work/attempts/work-attempts.svelte:136-146`,
+  drawn for a listed `lost` attempt whose reservation is held), which posts
+  the attempt id (`apps/web/src/server/work-attempts.server.ts:436`); no CLI
+  or MCP command sends it. The list read maps `read.attempts`, the parsed
+  rows, only (`work-attempts.server.ts:304-314`); an unreadable row appears
+  only in the `skipped` count (`packages/web-contract/src/work-attempts.ts:213-219`,
+  shown at `work-attempts.svelte:211-216`). The refusal for a held
+  reservation tells the operator to use that button "on that attempt in the
+  Work view" (`describeUnresolvedReviewReservation`,
+  `report-core/src/work-attempts.ts:1051-1066`). The launch-time settlement
+  loop that builds that refusal reads the parsed lost rows of the target only
+  (`review-attempts.ts:470-473`).
 
 ### Scope
 
@@ -1144,6 +1167,20 @@ for the operator's merge (operator answers of 2026-12-06).
   only the two existing scan-key checks (the launch marker bound built on
   `optionalLine`, `:117,576`, and the session id `UUID` test, `:594,913`) so
   the store reuses them instead of copying them; no other change there
+- user-visible, the operator release of an unreadable attempt (step 3):
+  `packages/web-contract/src/work-attempts.ts` and its test (a new
+  `unreadable` list in `workAttemptsListDataSchema`);
+  `apps/web/src/server/work-attempts.server.ts` (map the store's unreadable
+  rows, `EMPTY_READ` gains `unreadable: []`) and its test;
+  `apps/web/src/lib/features/work/attempts/work-attempts.svelte` and
+  `work-attempts.ssr.test.ts`; and every test that builds a list output
+  literal, which gains `unreadable: []` only (at `fe3dfec1`:
+  `work-attempts-model.test.ts`, `work/routing/work-routing.ssr.test.ts`,
+  `apps/web/src/lib/rpc/work-attempts-client.test.ts`,
+  `apps/web/src/lib/query/options/work-attempts.test.ts`,
+  `apps/web/src/lib/server/rpc/work-attempts.test.ts`; re-run
+  `rg -l "WorkAttemptsList|parseWorkAttemptsListOutput" apps packages` after
+  the drift check). No other packet edits these files
 
 ### Steps
 
@@ -1189,11 +1226,41 @@ for the operator's merge (operator answers of 2026-12-06).
    (`review-attempts.ts:791-834`, keeping its tracked-run check and its scan
    rule), through the same scan rule as parsed rows (one shared predicate over
    the scan fields, not a copy; the refusal reads `endedAt` from the tuple).
+   Include the target's unreadable lost rows in the launch-time settlement
+   loop too (`review-attempts.ts:470-473`), so a second review on the target
+   of an unreadable Codex attempt is refused as `attempt-unresolved` with a
+   message naming that attempt id (assert it in the "still refused" test).
    **Verify**: `cd packages/usage-engine-runtime && bun test src/delegation.test.ts src/review-attempts.test.ts` → pass.
+3. **Operator release in the Work view (test first, user-visible).** In
+   `packages/web-contract/src/work-attempts.test.ts`: the list data accepts
+   `unreadable: [{ attemptId, state, endedAt, reservationHeld }]` (id and
+   state with the schemas the attempt row uses, `endedAt` a nullable
+   timestamp, at most `REVIEW_ATTEMPT_BOUNDS.maxListLimit` entries) and
+   rejects an extra key or a missing list. In the server test: a read whose
+   store returns one unreadable lost attempt with `releasedAt: null` lists it
+   with `reservationHeld: true` and still counts it in `skipped`. In
+   `work-attempts.ssr.test.ts`: an unreadable lost attempt whose reservation
+   is held renders one line ("Attempt `<id>` could not be read; contact lost
+   at `<endedAt>`.") and the same "Declare the review ended" button and
+   caution text as a parsed held attempt, with the same
+   `data-work-attempt-release` attribute; an unreadable attempt whose
+   reservation is released, or whose state is not `lost`, renders the line
+   without the button. Then implement: the schema field, the server mapping
+   from the store's `unreadable` review rows (`reservationHeld` is
+   `releasedAt === null`), and the component, which reuses the existing
+   `release` handler and its pending and result messages. The server
+   release path (`work-attempts.server.ts:425-460`) needs no change: it
+   sends the attempt id, and step 2 makes the engine find the unreadable
+   row. **Verify**:
+   `cd packages/web-contract && bun test src/work-attempts.test.ts` and the
+   web unit tests of the files in scope (the "One web unit test" command)
+   → pass; the dev browser spec that covers the Work attempts list passes
+   with axe clean.
 
 ### Done criteria
 
 - [ ] An unreadable live row can no longer hold a reservation once its process is gone, an unreadable Codex review attempt stays reserved until the operator's release frees it, and a row with a malformed scan key is never scanned (the step 1 and 2 tests).
+- [ ] The Work attempts list shows an unreadable held attempt with the "Declare the review ended" button, and pressing it releases the reservation through the existing release command (the step 3 tests); screenshots of the list with such a row in the pull request.
 - [ ] The pull request says DATA and waits for the operator's merge.
 - [ ] `bun run check && bun run lint && bun run typecheck && bun run test` → exit 0.
 
@@ -1637,7 +1704,7 @@ Documentation only: reference and diff checks, no `verify`.
 | E | `pricing.test.ts`, one Codex collector case | existing `pricing.test.ts` |
 | F | `index.test.ts` known-limit case, `contracts.test.ts`, `usage-engine-public-exports.test.ts`, `control-server.test.ts`, `live.test.ts` preview case, merge fixtures, `/sync` preview test | `index.test.ts:3265-3411` |
 | G | `machine-config.test.ts`, `live.test.ts:1876` | "config lock hard age" describe |
-| H | `delegation-store.test.ts`, `review-attempt-store.test.ts`, `delegation.test.ts`, `review-attempts.test.ts` | `delegation.test.ts:888-938` |
+| H | `delegation-store.test.ts`, `review-attempt-store.test.ts`, `delegation.test.ts`, `review-attempts.test.ts`, web-contract `work-attempts.test.ts`, the Work attempts server test, `work-attempts.ssr.test.ts` | `delegation.test.ts:888-938` |
 | I | `main.test.ts`, `process.test.ts`, `process-crash-recovery.test.ts` | `process-child-stores.test.ts:35-40` |
 | J | new `filesystem.test.ts` (skills), new `private-storage.test.ts` (usage store) | `machine-config.test.ts:999` |
 | K | new `git-runner.test.ts`, `claude-review-scope.test.ts`, RPC router tests, handler test, observability test | `procedure-observation.server.test.ts:174` |
