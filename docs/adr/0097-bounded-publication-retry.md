@@ -33,7 +33,9 @@ explicit request. A success resets the count.
   follow-up runs after it on the worker, and a retry sleeps on its own
   interruptible timer fiber, which scope close interrupts.
 - The backoff state (`consecutiveFailures`, `retryDueAt`) stays internal: it is
-  not part of `SourceControlView`.
+  not part of `SourceControlView`. Each backoff has an identity, the timer
+  armed for it carries that identity, and only the open backoff's timer admits
+  its retry.
 - A command never waits past the last attempt. An attempt settles the waiters
   it captured, and later ones wait for the attempt that follows it; when it
   fails and nothing follows it (the retries are spent and no request joined
