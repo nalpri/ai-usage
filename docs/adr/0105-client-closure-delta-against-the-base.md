@@ -91,8 +91,15 @@ Schema work of plan 148.
     manifests, for example).
   - The tripwire is crossed: the summary says "tripped" and the job fails
     unless an accepting line is present, in which case it says "accepted".
-  - Otherwise the job passes and the summary reports the delta, a shrinking
-    one included.
+  - `closure-delta.ts` is invoked wrongly (a missing or empty `--head` or
+    `--base`, an unknown flag, a chooser boolean other than `true` or
+    `false`): it exits 2 without a summary and the job fails at that step.
+    The Compare step fails the same way when `git log` cannot list
+    `<base>..HEAD`, or when the commit messages cannot be read or the
+    summary cannot be written. No line accepts any of these. The workflow
+    as written passes valid arguments, so this guards a future edit of it.
+  - In every case not listed above, the job passes and the summary reports
+    the delta, a shrinking one included.
 - **No first-load size remains in the tests.** The gzip ceiling and the
   recorded measurement are deleted. `apps/web/bundle/client-bundle.test.ts`
   keeps its structural assertions (resolved Panda tokens, breakpoints, the
