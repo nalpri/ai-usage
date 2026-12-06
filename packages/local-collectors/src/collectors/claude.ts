@@ -346,7 +346,7 @@ const parseClaudeFile = (
     });
     // Extract independently: a transcript can record a skill invocation without
     // producing a usage row, and that invocation remains a fact about the skill.
-    const extraction = extractClaudeSkillObservations({ records, sourceSessionId });
+    const extraction = extractClaudeSkillObservations({ isAgentFile, records, sourceSessionId });
     const parsed = parseClaudeTranscript({ isAgentFile, records, repository: null, sourceSessionId });
     const result: ClaudeFileResult = {
       declaredChildSourceSessionIds: [],

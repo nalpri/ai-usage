@@ -32,6 +32,7 @@ import {
   type SkillObservationExtraction,
 } from '@ai-usage/report-core/skill-observation';
 import type { UsageModelSegment, UsageRowSource } from '@ai-usage/report-core/types';
+import { claudeReplayedPrefixLength } from './claude-replayed-records';
 import { addNonNegativeSafeIntegers, parseOptionalNonNegativeSafeInteger } from './metric-validation';
 import { dominant, usablePrompt } from './text';
 
@@ -2013,6 +2014,8 @@ const CLAUDE_SKILL_TOOL_NAME = 'Skill';
 const CLAUDE_SKILL_BASE_DIRECTORY = /^Base directory for this skill:[ \t]*(\S.*)$/m;
 
 export interface ClaudeSkillObservationInput {
+  /** True for a sub-agent transcript, whose records carry the parent's session id by design. */
+  isAgentFile?: boolean;
   records: readonly unknown[];
   sourceSessionId: string;
 }
@@ -2105,30 +2108,36 @@ const claudeSkillLookahead = (
  * ADR 0022 forbids persisting them.
  */
 export const extractClaudeSkillObservations = (input: ClaudeSkillObservationInput): SkillObservationExtraction => {
-  const overBudget = input.records.length > MAX_CLAUDE_RECORDS;
   if (!input.sourceSessionId) {
-    return { observations: [], rejected: 0, truncated: overBudget };
+    return { observations: [], rejected: 0, truncated: input.records.length > MAX_CLAUDE_RECORDS };
   }
-  if (!overBudget) {
-    return extractClaudeSkillObservationsWithinBudget(input);
+  // A replayed prefix belongs to the session it was copied from (ADR 0099). The
+  // own records are read in place, so a position key does not move.
+  const firstIndex = claudeReplayedPrefixLength(input);
+  if (input.records.length - firstIndex <= MAX_CLAUDE_RECORDS) {
+    return extractClaudeSkillObservationsWithinBudget(input, firstIndex);
   }
   // The records past the budget may contain invocations: the extraction reads
   // the same records as the usage parser and says it is truncated, so no
   // absence is certified downstream.
-  const extraction = extractClaudeSkillObservationsWithinBudget({
-    records: input.records.slice(0, MAX_CLAUDE_RECORDS),
-    sourceSessionId: input.sourceSessionId,
-  });
+  const extraction = extractClaudeSkillObservationsWithinBudget(
+    { records: input.records.slice(0, firstIndex + MAX_CLAUDE_RECORDS), sourceSessionId: input.sourceSessionId },
+    firstIndex,
+  );
   return { ...extraction, truncated: true };
 };
 
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
-const extractClaudeSkillObservationsWithinBudget = (input: ClaudeSkillObservationInput): SkillObservationExtraction => {
+const extractClaudeSkillObservationsWithinBudget = (
+  input: ClaudeSkillObservationInput,
+  firstIndex: number,
+  // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
+): SkillObservationExtraction => {
   const observations: SkillObservation[] = [];
   let rejected = 0;
   let truncated = false;
   const ceiling = claudeSkillObservationCeiling();
-  for (const [index, record] of input.records.entries()) {
+  for (let index = firstIndex; index < input.records.length; index += 1) {
+    const record = input.records[index];
     if (truncated) {
       break;
     }
@@ -2202,11 +2211,19 @@ export const parseClaudeTranscript = (input: ClaudeSessionInput): ClaudeTranscri
   if (!input.sourceSessionId) {
     return rejectedTranscript('no-session-id', noUnrecognizedRecords());
   }
-  const omittedRecords = Math.max(0, input.records.length - MAX_CLAUDE_RECORDS);
-  if (omittedRecords === 0) {
-    return parseClaudeRecords(input, 0);
+  // A forked or resumed session's replayed prefix is its origin's (ADR 0099):
+  // only the own records reach the budget and the parse.
+  const replayed = claudeReplayedPrefixLength(input);
+  const replayOnly = replayed === 0 ? null : replayOnlyTranscript(input.records, replayed);
+  if (replayOnly) {
+    return replayOnly;
   }
-  const parsed = parseClaudeRecords({ ...input, records: input.records.slice(0, MAX_CLAUDE_RECORDS) }, omittedRecords);
+  const own = replayed === 0 ? input : { ...input, records: input.records.slice(replayed) };
+  const omittedRecords = Math.max(0, own.records.length - MAX_CLAUDE_RECORDS);
+  if (omittedRecords === 0) {
+    return parseClaudeRecords(own, 0);
+  }
+  const parsed = parseClaudeRecords({ ...own, records: own.records.slice(0, MAX_CLAUDE_RECORDS) }, omittedRecords);
   if (parsed.kind === 'facts') {
     return parsed;
   }
@@ -2216,6 +2233,25 @@ export const parseClaudeTranscript = (input: ClaudeSessionInput): ClaudeTranscri
     { unrecognizedRecords, unrecognizedTypes },
     parsed.kind === 'rejected' ? parsed.rejectedMetricRecords : 0,
   );
+};
+
+/**
+ * A dated replayed prefix followed by nothing the session did is a positive "no usage" observation:
+ * the usage is the origin's (ADR 0099). The parser would otherwise reject it for its missing dated
+ * record. Own records over the budget, unreadable or dated take the ordinary path.
+ */
+const replayOnlyTranscript = (records: readonly unknown[], replayed: number): ClaudeTranscriptParseResult | null => {
+  if (records.length - replayed > MAX_CLAUDE_RECORDS) {
+    return null;
+  }
+  const own = parseClaudeEvents(records.slice(replayed));
+  if (own.events.length > 0 || own.unreadableRecords > 0) {
+    return null;
+  }
+  const prefixDated = records
+    .slice(0, replayed)
+    .some((record) => isRecord(record) && eventDate(record.timestamp) !== null);
+  return prefixDated ? { kind: 'empty', ...own.unrecognized } : null;
 };
 
 /** Over the record budget the activity of the unread records is unknown, and so is their count. */

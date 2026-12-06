@@ -210,7 +210,7 @@ describe('Claude per-file collector cache', () => {
     }
     await writeFile(cachePath, JSON.stringify(cache));
     expect(await run()).toEqual(cold);
-    expect((await readCache(cachePath)).version).toBe(26);
+    expect((await readCache(cachePath)).version).toBe(27);
     expect(reads).toEqual(
       new Map([
         [alpha, 2],
@@ -284,7 +284,7 @@ describe('Claude per-file collector cache', () => {
         { harness: 'codex', sourceSessionId: delegatedId(0) },
       ]);
       const cache = await readCache(cachePath);
-      expect(cache.version).toBe(26);
+      expect(cache.version).toBe(27);
       cache.version = version;
       const cachedRows = record(cache.files[alpha]).rows;
       if (!Array.isArray(cachedRows)) {
@@ -301,7 +301,7 @@ describe('Claude per-file collector cache', () => {
           [beta, 2],
         ]),
       );
-      expect((await readCache(cachePath)).version).toBe(26);
+      expect((await readCache(cachePath)).version).toBe(27);
       expect(await run()).toEqual(cold);
       expect(await run()).toEqual(cold);
       expect(reads).toEqual(
@@ -372,7 +372,7 @@ describe('Claude per-file collector cache', () => {
     reads.clear();
     expect(await run()).toEqual(cold);
     expect([...reads.keys()].sort()).toEqual([alpha, beta, child].sort());
-    expect((await readCache(cachePath)).version).toBe(26);
+    expect((await readCache(cachePath)).version).toBe(27);
   });
 
   test('keeps competing declarations unresolved on cold and warm scans, then rechecks the remaining evidence', async () => {
@@ -511,7 +511,7 @@ describe('Claude per-file collector cache', () => {
     );
     expect(result.rows).toHaveLength(2);
     const cache = await readCache(cachePath);
-    expect(cache.version).toBe(26);
+    expect(cache.version).toBe(27);
     expect(cache.provider).toBe('Claude sub');
     expect(Object.keys(cache.files)).toEqual([...reads.keys()]);
     expect(result.rows.map((row) => row.source?.sourceSessionId)).toEqual(
@@ -632,7 +632,7 @@ describe('Claude per-file collector cache', () => {
     expect(Object.keys((await readCache(cachePath)).files)).toEqual([beta]);
   });
 
-  test('ignores version 14 caches and rewrites them as version 26 after a full parse', async () => {
+  test('ignores version 14 caches and rewrites them as version 27 after a full parse', async () => {
     const { alpha, beta, cachePath, reads, run } = await fixture();
     const cold = await run();
     await writeFile(
@@ -648,7 +648,7 @@ describe('Claude per-file collector cache', () => {
       ]),
     );
     const cache = await readCache(cachePath);
-    expect(cache.version).toBe(26);
+    expect(cache.version).toBe(27);
     expect(Object.keys(cache.files)).toEqual([...reads.keys()]);
   });
 
