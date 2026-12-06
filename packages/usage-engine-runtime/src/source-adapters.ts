@@ -62,7 +62,7 @@ import {
   getCollectionSourceDefinition,
   sourceControlBounds,
 } from '@ai-usage/report-core/source-control';
-import type { UsageRowWithOptionalSource } from '@ai-usage/report-core/types';
+import type { HeldSourceTurns, UsageRowWithOptionalSource } from '@ai-usage/report-core/types';
 import type { PullRequestObservation } from '@ai-usage/report-core/work-attention';
 import { explicitJiraKeys, jiraKeysInBranch } from '@ai-usage/report-core/work-attention-facts';
 import {
@@ -101,6 +101,7 @@ import {
   retireLocalRows,
   type ServedLocalProjectSource,
   seedWorkThreads,
+  supersedeHeldSourceTurnRows,
   supersedeReproducedLocalRows,
   USAGE_ROW_FRESHNESS_HEARTBEAT_MS,
   type UsageStoreError,
@@ -355,6 +356,8 @@ interface SessionPassCollection {
   /** Collector-declared retirements (ADR 0089); absent or empty when the pass retires nothing. */
   retiredSourceSessionIds?: readonly string[];
   rows: CollectorRow[];
+  /** Every source turn the pass read, grouped by the emitted row holding it (ADR 0100). */
+  sourceTurns?: HeldSourceTurns<CollectorRow>;
   /** Collector-rebuilt sessionless rows and the emitted rows holding their turns (ADR 0098). */
   supersededSessionlessRows?: readonly { readonly row: CollectorRow; readonly supersededBy: CollectorRow }[];
   warnings: readonly SanitizableSourceWarning[];
@@ -644,6 +647,56 @@ const retireDeclaredSessions = (
   });
 
 /**
+ * Source turn records (ADR 0100) follow the import and come before ADR 0098: only holders this pass
+ * emitted reach the store, which verifies each one, records its turns and supersedes or reactivates rows.
+ */
+const supersedeHeldSourceTurnSessionRows = (
+  input: SessionSourceInput,
+  context: SourceRunContext,
+  memory: SessionSourceMemory,
+  rows: CollectorRow[],
+  harnessKey: HarnessAdapter['metadata']['key'],
+  declared: SessionPassCollection['sourceTurns'],
+) =>
+  Effect.gen(function* () {
+    if (declared === undefined) {
+      return { changed: false, heldTurnWarnings: [] };
+    }
+    const normalize = (row: CollectorRow) => stripProjectPath(stripRtkContribution(row));
+    const emitted = new Set(rows.map(sessionRowFingerprint));
+    const holders = declared.holders
+      .map(({ row, turns }) => ({ row: normalize(row), turns }))
+      .filter(({ row }) => emitted.has(sessionRowFingerprint(row)));
+    yield* abortIfRequested(context.signal);
+    const result = yield* withPerfSpan(
+      `aiUsage.engine.${input.id}.supersedeHeldSourceTurnRows`,
+      supersedeHeldSourceTurnRows({
+        dbPath: input.dbPath,
+        emittedRows: rows,
+        harnessKey,
+        heldTurns: { ...declared, holders },
+        machine: input.machine,
+        supersededAt: input.now(),
+      }),
+      (outcome) => ({ declared: declared.holders.length, holders: holders.length, ...outcome }),
+    ).pipe(Effect.mapError((cause) => sourceFailure(input.id, cause)));
+    // A session row superseded here was not emitted: if it comes back unchanged, it must reach the store.
+    if (result.superseded > 0) {
+      const emittedIdentities = new Set(
+        rows.map((row) => sessionRowIdentity(row.source?.harnessKey, row.source?.sourceSessionId)),
+      );
+      for (const identity of memory.imported.keys()) {
+        if (!emittedIdentities.has(identity)) {
+          memory.imported.delete(identity);
+        }
+      }
+    }
+    const heldTurnWarnings: SanitizableSourceWarning[] =
+      result.skipped > 0 ? [{ operation: 'rowSupersession.storeRefused', rejectedRecords: result.skipped }] : [];
+    return { changed: result.superseded + result.reactivated > 0, heldTurnWarnings };
+  });
+
+/**
  * Supersession of sessionless rows the collector rebuilt exactly (ADR 0098) follows the import: only
  * pairs whose holding row this pass emitted reach the store, which re-checks every condition itself.
  */
@@ -653,6 +706,7 @@ const supersedeReproducedSessionRows = (
   rows: CollectorRow[],
   harnessKey: HarnessAdapter['metadata']['key'],
   declared: SessionPassCollection['supersededSessionlessRows'],
+  sourceTurnKeyVersion: number | undefined,
 ) =>
   Effect.gen(function* () {
     if (!declared?.length) {
@@ -671,6 +725,7 @@ const supersedeReproducedSessionRows = (
         harnessKey,
         machine: input.machine,
         pairs,
+        ...(sourceTurnKeyVersion === undefined ? {} : { sourceTurnKeyVersion }),
         supersededAt: input.now(),
       }),
       (outcome) => ({ declared: declared.length, pairs: pairs.length, ...outcome }),
@@ -827,12 +882,21 @@ const runSessionSource = (input: SessionSourceInput, memory: SessionSourceMemory
       harnessKey,
       collection.retiredSourceSessionIds ?? [],
     );
+    const { changed: heldTurnsChanged, heldTurnWarnings } = yield* supersedeHeldSourceTurnSessionRows(
+      input,
+      context,
+      memory,
+      rows,
+      harnessKey,
+      collection.sourceTurns,
+    );
     const { superseded, supersessionWarnings } = yield* supersedeReproducedSessionRows(
       input,
       context,
       rows,
       harnessKey,
       collection.supersededSessionlessRows,
+      collection.sourceTurns?.keyVersion,
     );
     const importedObservations = yield* importSessionSkillObservations(input, context, harnessKey, collection);
     const importedWork = yield* importSessionWorkObservations(input, context, collection, codexCollectionId);
@@ -840,6 +904,7 @@ const runSessionSource = (input: SessionSourceInput, memory: SessionSourceMemory
       ...collection.warnings,
       ...retentionWarnings,
       ...retirementWarnings,
+      ...heldTurnWarnings,
       ...supersessionWarnings,
     ]);
     // Everything this pass collected is recorded: the next pass may build on it.
@@ -859,6 +924,7 @@ const runSessionSource = (input: SessionSourceInput, memory: SessionSourceMemory
         imported.updated > 0 ||
         retired.retired > 0 ||
         superseded > 0 ||
+        heldTurnsChanged ||
         importedObservations.inserted > 0 ||
         importedObservations.updated > 0 ||
         importedWork.changed > 0 ||

@@ -178,9 +178,11 @@ describe('overlapping Cursor exports count each turn once', () => {
 
   interface CursorFixture {
     readonly dbPath: string;
+    readonly home: string;
     readonly root: string;
     readonly run: () => Promise<{ changed: boolean }>;
-    readonly stage: (name: string, text: string, mtime: Date) => Promise<void>;
+    /** Stages an export as the managed inbox does and returns the managed copy's path. */
+    readonly stage: (name: string, text: string, mtime: Date) => Promise<string>;
   }
 
   const withCursorFixture = async (run: (fixture: CursorFixture) => Promise<void>, configText?: string) => {
@@ -197,6 +199,7 @@ describe('overlapping Cursor exports count each turn once', () => {
       const source = await runSource(home, dbPath, 'cursor.sessions', root);
       await run({
         dbPath,
+        home,
         root,
         run: source.run,
         stage: async (name, text, mtime) => {
@@ -208,6 +211,7 @@ describe('overlapping Cursor exports count each turn once', () => {
           );
           // A managed export's modification time is its staging time; pin it so the order is exact.
           utimesSync(staged.path, mtime, mtime);
+          return staged.path;
         },
       });
     } finally {
@@ -287,35 +291,262 @@ describe('overlapping Cursor exports count each turn once', () => {
     }, "export default { cursor: { usageExportPaths: ['export.csv'] } };\n");
   });
 
-  // Pins a known residual (ADR 0098, consequences, 2026-12-05): supersession proves the stored row has
-  // the rebuilt row's key and content (interval, call count, totals, model segments, first file), not
-  // the same member turns. A configured export replaced by one whose cluster collides on all of those
-  // supersedes the stored row although one of its turns is in no input any more. Turn digests in usage
-  // schema 6 would refuse this; until then the behaviour below is the accepted one.
-  test('a row whose configured export was replaced by an exactly colliding cluster is superseded', async () => {
-    await withCursorFixture(async ({ dbPath, root, run, stage }) => {
-      const configured = path.join(root, 'export.csv');
-      writeFileSync(configured, exportText([turn('10:00'), turn('10:01'), turn('10:02')]));
-      await run();
-      const [before, ...others] = await cursorRows(dbPath, ['active']);
-      if (before === undefined) {
-        throw new Error('expected the first pass to store one Cursor row');
-      }
-      // The same first and last turn and the same totals, but the 10:01 turn is now one at 10:01:30.
-      const movedTurn = '2026-07-30T10:01:30.000Z,user,On-Demand,gpt-5,0,10,0,5,0.01';
-      writeFileSync(configured, exportText([turn('10:00'), movedTurn, turn('10:02')]));
-      utimesSync(configured, stagedAt(10), stagedAt(10));
-      // A newer export extends the cluster, so this pass no longer emits the stored row's key.
-      await stage('b.csv', exportText([turn('10:04')]), stagedAt(20));
-      await run();
-      const [superseded, ...otherSuperseded] = await cursorRows(dbPath, ['superseded']);
+  /** Deletes every source turn record: the store as a binary from before ADR 0100 left it. */
+  const withoutRecords = async (dbPath: string) => {
+    const { Database } = await import('bun:sqlite');
+    const db = new Database(dbPath);
+    try {
+      db.run('DELETE FROM usage_row_source_turns');
+    } finally {
+      db.close();
+    }
+  };
 
-      expect(others).toEqual([]);
+  /**
+   * A configured export whose 10:01 turn is replaced by one at 10:01:30 (same first and last turn, same
+   * totals), plus a newer staged export that extends the cluster, so the pass no longer emits the stored
+   * row's key. Returns the stored row as the first pass left it.
+   */
+  const replaceByCollidingCluster = async ({ dbPath, root, run, stage }: CursorFixture, legacy: boolean) => {
+    const configured = path.join(root, 'export.csv');
+    writeFileSync(configured, exportText([turn('10:00'), turn('10:01'), turn('10:02')]));
+    await run();
+    const [before, ...others] = await cursorRows(dbPath, ['active']);
+    if (before === undefined || others.length > 0) {
+      throw new Error('expected the first pass to store one Cursor row');
+    }
+    if (legacy) {
+      await withoutRecords(dbPath);
+    }
+    const movedTurn = '2026-07-30T10:01:30.000Z,user,On-Demand,gpt-5,0,10,0,5,0.01';
+    writeFileSync(configured, exportText([turn('10:00'), movedTurn, turn('10:02')]));
+    utimesSync(configured, stagedAt(10), stagedAt(10));
+    await stage('b.csv', exportText([turn('10:04')]), stagedAt(20));
+    const second = await run();
+    return { before, second };
+  };
+
+  // ADR 0098 proves that a stored row has the rebuilt row's key and content (interval, call count,
+  // totals, model segments, first file), not the same member turns. Source turn records (ADR 0100)
+  // remove that residual for a recorded row: its replaced 10:01 turn is held by no row, so it stays
+  // active and the two kept turns count twice, an overcount that hides no usage. A row stored before
+  // records keeps the ADR 0098 residual: it is superseded and the replaced turn counts nowhere.
+  test('a row whose configured export was replaced by an exactly colliding cluster stays active once its turns are recorded', async () => {
+    await withCursorFixture(async (fixture) => {
+      const { before } = await replaceByCollidingCluster(fixture, false);
+
+      expect(await cursorRows(fixture.dbPath, ['superseded'])).toEqual([]);
+      expect(await cursorRows(fixture.dbPath, ['active'])).toContainEqual(before);
+      // 105 = the stored row (45) and the four turns of the current inputs (60).
+      expect(await activeTotal(fixture.dbPath)).toBe(105);
+    }, "export default { cursor: { usageExportPaths: ['export.csv'] } };\n");
+  });
+
+  test('a row whose configured export was replaced by an exactly colliding cluster is superseded when it was stored before turn records', async () => {
+    await withCursorFixture(async (fixture) => {
+      const { before } = await replaceByCollidingCluster(fixture, true);
+      const [superseded, ...otherSuperseded] = await cursorRows(fixture.dbPath, ['superseded']);
+
       expect(otherSuperseded).toEqual([]);
-      // The stored row, with its 10:01 turn, is now among the superseded rows.
       expect(superseded).toEqual(before);
       // 60 = the four turns of the current inputs; the replaced 10:01 turn's 15 tokens count nowhere.
-      expect(await activeTotal(dbPath)).toBe(60);
+      expect(await activeTotal(fixture.dbPath)).toBe(60);
     }, "export default { cursor: { usageExportPaths: ['export.csv'] } };\n");
+  });
+
+  describe('a Cursor turn counts once whichever row holds it', () => {
+    const COMPOSER_START = Date.parse('2026-07-30T10:00:00.000Z');
+    let databaseMtime = Date.parse('2026-07-30T11:00:00.000Z');
+
+    /**
+     * A real Cursor database in the temporary home. Each composer has a user bubble and an assistant
+     * bubble with a token count (0 unless given), the shapes the collector maps to a session row. A
+     * fresh modification time makes the collector cache see a new database.
+     */
+    const writeCursorDb = async (
+      home: string,
+      composers: readonly { readonly createdAtMs: number; readonly id: string; readonly tokens?: number }[],
+    ) => {
+      const { Database } = await import('bun:sqlite');
+      const databasePath = path.join(home, '.config', 'Cursor', 'User', 'globalStorage', 'state.vscdb');
+      mkdirSync(path.dirname(databasePath), { recursive: true });
+      rmSync(databasePath, { force: true });
+      const db = new Database(databasePath, { create: true });
+      try {
+        db.run('CREATE TABLE cursorDiskKV (key TEXT PRIMARY KEY, value BLOB)');
+        const insert = db.prepare('INSERT INTO cursorDiskKV VALUES (?, ?)');
+        for (const { createdAtMs, id, tokens = 0 } of composers) {
+          insert.run(
+            `composerData:${id}`,
+            JSON.stringify({
+              name: `Composer ${id}`,
+              createdAt: createdAtMs,
+              totalLinesAdded: 0,
+              totalLinesRemoved: 0,
+            }),
+          );
+          insert.run(`bubbleId:${id}:user-1`, JSON.stringify({ type: 1, text: 'Run the fixture' }));
+          insert.run(
+            `bubbleId:${id}:assistant-1`,
+            JSON.stringify({ tokenCount: { inputTokens: tokens, outputTokens: 0 } }),
+          );
+        }
+      } finally {
+        db.close();
+      }
+      databaseMtime += 60_000;
+      utimesSync(databasePath, new Date(databaseMtime), new Date(databaseMtime));
+    };
+    const composer = { createdAtMs: COMPOSER_START, id: 'composer-1' };
+    const otherComposer = { createdAtMs: Date.parse('2026-07-29T10:00:00.000Z'), id: 'composer-0' };
+    const sessionRowCount = async (dbPath: string, status: 'active' | 'superseded') =>
+      (await cursorRows(dbPath, [status])).filter((row) => row.source.sourceSessionId !== null).length;
+
+    for (const legacy of [true, false]) {
+      test(`a stale export row whose turns a session row now holds is superseded (${legacy ? 'stored before records' : 'recorded'})`, async () => {
+        await withCursorFixture(async ({ dbPath, home, run, stage }) => {
+          await stage('a.csv', exportA, stagedAt(10));
+          await run();
+          if (legacy) {
+            await withoutRecords(dbPath);
+          }
+          await writeCursorDb(home, [composer]);
+          const second = await run();
+          const third = await run();
+
+          expect(second).toMatchObject({ changed: true });
+          expect(third).toMatchObject({ changed: false });
+          expect(await activeTotal(dbPath)).toBe(30);
+          expect(await cursorRows(dbPath, ['superseded'])).toHaveLength(1);
+          expect(await sessionRowCount(dbPath, 'active')).toBe(1);
+        });
+      });
+
+      test(`a stale session row whose turns an export row now holds is superseded (${legacy ? 'stored before records' : 'recorded'})`, async () => {
+        await withCursorFixture(async ({ dbPath, home, run, stage }) => {
+          await writeCursorDb(home, [composer]);
+          await stage('a.csv', exportA, stagedAt(10));
+          await run();
+          expect(await sessionRowCount(dbPath, 'active')).toBe(1);
+          if (legacy) {
+            await withoutRecords(dbPath);
+          }
+          await writeCursorDb(home, [otherComposer]);
+          const second = await run();
+          const third = await run();
+
+          expect(second).toMatchObject({ changed: true });
+          expect(third).toMatchObject({ changed: false });
+          expect(await activeTotal(dbPath)).toBe(30);
+          expect(await sessionRowCount(dbPath, 'superseded')).toBe(1);
+        });
+      });
+    }
+
+    test('a superseded session row becomes active again when its composer comes back unchanged', async () => {
+      await withCursorFixture(async ({ dbPath, home, run, stage }) => {
+        await writeCursorDb(home, [composer]);
+        await stage('a.csv', exportA, stagedAt(10));
+        await run();
+        await writeCursorDb(home, [otherComposer]);
+        await run();
+        expect(await sessionRowCount(dbPath, 'superseded')).toBe(1);
+
+        await writeCursorDb(home, [composer]);
+        const third = await run();
+        const fourth = await run();
+
+        expect(third).toMatchObject({ changed: true });
+        expect(fourth).toMatchObject({ changed: false });
+        // composer-1 holds both turns again; composer-0, which the database still holds, stays active.
+        expect(await sessionRowCount(dbPath, 'active')).toBe(2);
+        expect(await sessionRowCount(dbPath, 'superseded')).toBe(0);
+        expect(await cursorRows(dbPath, ['superseded'])).toHaveLength(1);
+        expect(await activeTotal(dbPath)).toBe(30);
+      });
+    });
+
+    test('an export row whose turns are no longer read stays active', async () => {
+      await withCursorFixture(async ({ dbPath, home, run, stage }) => {
+        const staged = await stage('a.csv', exportA, stagedAt(10));
+        await run();
+        rmSync(staged);
+        await writeCursorDb(home, [composer]);
+        const second = await run();
+        const third = await run();
+
+        expect(second).toMatchObject({ changed: true });
+        expect(third).toMatchObject({ changed: false });
+        expect(await cursorRows(dbPath, ['superseded'])).toEqual([]);
+        expect(await activeTotal(dbPath)).toBe(30);
+      });
+    });
+
+    test('a recorded row only partly held stays active: the kept turns count twice, none counts nowhere', async () => {
+      await withCursorFixture(async ({ dbPath, root, run, stage }) => {
+        const configured = path.join(root, 'export.csv');
+        writeFileSync(configured, exportText([turn('10:00'), turn('10:01'), turn('10:02')]));
+        await run();
+        const movedTurn = '2026-07-30T10:01:30.000Z,user,On-Demand,gpt-5,0,10,0,5,0.01';
+        writeFileSync(configured, exportText([turn('10:00'), movedTurn, turn('10:02')]));
+        await stage('b.csv', exportText([turn('10:04')]), stagedAt(20));
+        const second = await run();
+        const third = await run();
+
+        expect(second).toMatchObject({ changed: true });
+        expect(third).toMatchObject({ changed: false });
+        expect(await cursorRows(dbPath, ['superseded'])).toEqual([]);
+        expect(await activeTotal(dbPath)).toBe(105);
+      }, "export default { cursor: { usageExportPaths: ['export.csv'] } };\n");
+    });
+
+    /** Pass 1 without a database (one export row, 45), pass 2 with the composer (the session row holds all three turns). */
+    const supersedeByComposer = async ({ dbPath, home, root, run }: CursorFixture, composerTokens = 0) => {
+      writeFileSync(path.join(root, 'export.csv'), exportText([turn('10:00'), turn('10:01'), turn('10:02')]));
+      await run();
+      const afterFirst = await activeTotal(dbPath);
+      await writeCursorDb(home, [{ ...composer, tokens: composerTokens }]);
+      await run();
+      return {
+        afterFirst,
+        afterSecond: await activeTotal(dbPath),
+        supersededAfterSecond: (await cursorRows(dbPath, ['superseded'])).length,
+      };
+    };
+
+    test('a superseded export row becomes active again when a narrower input leaves a turn counted nowhere', async () => {
+      await withCursorFixture(async (fixture) => {
+        const passes = await supersedeByComposer(fixture);
+        expect(passes).toEqual({ afterFirst: 45, afterSecond: 45, supersededAfterSecond: 1 });
+        writeFileSync(path.join(fixture.root, 'export.csv'), exportText([turn('10:00'), turn('10:02')]));
+        const third = await fixture.run();
+        const fourth = await fixture.run();
+
+        expect(third).toMatchObject({ changed: true });
+        expect(fourth).toMatchObject({ changed: false });
+        expect(await cursorRows(fixture.dbPath, ['superseded'])).toEqual([]);
+        // 75 = the reactivated export row (45) and the session row re-merged with 10:00 and 10:02 (30).
+        expect(await activeTotal(fixture.dbPath)).toBe(75);
+      }, "export default { cursor: { usageExportPaths: ['export.csv'] } };\n");
+    });
+
+    test('a superseded export row stays superseded when its composer falls back to its database tokens', async () => {
+      await withCursorFixture(async (fixture) => {
+        const passes = await supersedeByComposer(fixture, 7);
+        expect(passes).toEqual({ afterFirst: 45, afterSecond: 45, supersededAfterSecond: 1 });
+        writeFileSync(
+          path.join(fixture.root, 'export.csv'),
+          exportText(['2026-07-30T14:00:00.000Z,user,On-Demand,gpt-5,0,10,0,5,0.01']),
+        );
+        const third = await fixture.run();
+        const fourth = await fixture.run();
+
+        expect(third).toMatchObject({ changed: true });
+        expect(fourth).toMatchObject({ changed: false });
+        expect(await cursorRows(fixture.dbPath, ['superseded'])).toHaveLength(1);
+        // 22 = the composer's database measure (7) and the 14:00 export row (15).
+        expect(await activeTotal(fixture.dbPath)).toBe(22);
+      }, "export default { cursor: { usageExportPaths: ['export.csv'] } };\n");
+    });
   });
 });
