@@ -51,8 +51,11 @@ and never starts an engine.
 
 ## Checks
 
-`bun run verify` is the broad gate: check, lint, typecheck, tests and build.
-The individual gates follow.
+`bun run verify` is the broad local gate: check, lint, typecheck (with Effect
+diagnostics), tests, build, client manifest and client bundle. The production
+start and dev/build isolation checks (`test:web-production`,
+`test:web-dev-build-isolation`) and the browser suites run in CI only. The
+individual gates follow.
 
 Formatting and static checks (Biome through the Ultracite preset), then autofix:
 
@@ -183,8 +186,7 @@ Stryker copies the package into a sandbox under `<package-dir>/.stryker-tmp/`,
 two directories deeper than the package itself, so any test that resolves a path
 above its package relative to its own file (`import.meta.dir` or
 `import.meta.url` followed by `..`) fails the initial run. That holds today for
-`apps/web` (the README checks of `first-run.test.ts` and the SSR tests that
-locate the repository root), `apps/cli` (`src/main.integration.test.ts`, which
+`apps/web` (the SSR tests that locate the repository root), `apps/cli` (`src/main.integration.test.ts`, which
 spawns the usage-engine entry point), `apps/usage-engine`
 (`src/process-child.test.ts` and `src/process-child-stores.test.ts`),
 `apps/mcp` (`src/main.test.ts`, which checks the installation root) and
