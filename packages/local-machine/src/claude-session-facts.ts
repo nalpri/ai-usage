@@ -1899,15 +1899,14 @@ const collectClaudeLinks = (
 
 /**
  * The `entrypoint` values whose launch meaning Claude Code itself fixes (ADR 0110). `sdk-cli` is what
- * a non-interactive run (`claude -p`, no TTY) writes; `cli` an interactive terminal; `claude-vscode`
- * the editor extension; `claude-desktop` the Desktop app. Every other value (`sdk-ts`, shared by
- * Agent SDK programs and OpenCode's `claude-agent`; `sdk-py`; anything unseen) is not a launch mode.
+ * a non-interactive run (`claude -p`, no TTY) writes; `cli` an interactive terminal. Claude Code
+ * writes those two only when no host set a value. A host value (`claude-desktop`, `claude-vscode`,
+ * `sdk-ts`, `sdk-py`, anything unseen) is kept even for a run without a TTY, so it names the host,
+ * not a launch mode.
  */
 const CLAUDE_ENTRYPOINT_LAUNCH_MODES: ReadonlyMap<string, NonNullable<UsageRowSource['launchMode']>> = new Map([
   ['sdk-cli', 'exec'],
   ['cli', 'interactive'],
-  ['claude-vscode', 'interactive'],
-  ['claude-desktop', 'interactive'],
 ]);
 
 /**

@@ -55,9 +55,12 @@ revision, root Codex sessions declared `exec` hold 3,941,695,582 of
      another string gives `interactive`; a sub-agent object or no source
      gives nothing.
    - Claude: the session's own first string `entrypoint` in file order.
-     `sdk-cli` gives `exec`; `cli`, `claude-vscode` and `claude-desktop` give
-     `interactive`. Every other value (`sdk-ts`, `sdk-py`, `opencode`, `mcp`,
-     `remote*`, anything unseen) gives nothing. Sub-agent files and sidechain
+     `sdk-cli` gives `exec`; `cli` gives `interactive`. Claude Code writes
+     these two only when no host set a value, and chooses between them by its
+     own TTY test. A host value (`claude-desktop`, `claude-vscode`, `sdk-ts`,
+     `sdk-py`, `opencode`, `mcp`, `remote*`, anything unseen) is kept even for a
+     run the host starts without a TTY, so it names the host, not a launch
+     mode, and gives nothing. Sub-agent files and sidechain
      transcripts give nothing: their origin already says how they started.
    - OpenCode and Cursor declare nothing that is read today.
 3. **An ambiguous or unrecognised value leaves the field absent.** Absence is
@@ -79,8 +82,9 @@ revision, root Codex sessions declared `exec` hold 3,941,695,582 of
 - The Claude collector cache version 27 (shared with plans 157 and 154) makes
   the first pass re-read every Claude transcript; root transcripts whose first
   `entrypoint` maps gain `source.launchMode`. On the census figures, a few
-  Claude rows become `exec` and stop creating Work tasks; most become
-  `interactive`, which changes nothing visible or in Work.
+  Claude rows become `exec` and stop creating Work tasks; the `cli` rows
+  become `interactive`, which changes nothing visible or in Work. Desktop,
+  editor and SDK-hosted rows, most of the history, keep no launch mode.
 - Rows whose transcript was purged keep no launch mode, which is accurate.
 - No validator, bundle or schema changes: `launchMode` keeps its two values,
   so an older ai-usage on another machine still reads the new rows.
@@ -92,6 +96,12 @@ revision, root Codex sessions declared `exec` hold 3,941,695,582 of
 - **Mapping `sdk-ts` to `exec`.** It would label OpenCode `claude-agent` turns
   and any SDK-hosted interactive session as non-interactive and remove them
   from task creation on an ambiguous signal.
+- **Mapping `claude-desktop` and `claude-vscode` to `interactive`.** They are
+  host labels like `sdk-ts`: the host keeps its value when it runs Claude Code
+  without a TTY (a scheduled or headless Desktop run), so `interactive` would
+  claim something the harness did not say. The Desktop registry lists every
+  Desktop session as `claude-desktop`, which says where the session ran, not
+  how it was launched.
 - **A "Driven by: human / automated" facet.** It claims who drove the session,
   which no harness declares.
 

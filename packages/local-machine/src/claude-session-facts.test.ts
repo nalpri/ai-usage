@@ -1862,12 +1862,14 @@ describe('launch mode declared by the transcript entrypoint', () => {
     expect(source.launchMode).toBe('exec');
   });
 
-  test.each(['cli', 'claude-vscode', 'claude-desktop'])('%s declares an interactive launch', (entrypoint) => {
-    const source = parse([prompt('2026-07-01T15:00:00.000Z', entrypoint), reply('2026-07-01T15:00:10.000Z')]);
+  test('an interactive terminal run (cli) declares an interactive launch', () => {
+    const source = parse([prompt('2026-07-01T15:00:00.000Z', 'cli'), reply('2026-07-01T15:00:10.000Z')]);
     expect(source.launchMode).toBe('interactive');
   });
 
-  test.each(['sdk-ts', 'sdk-py', 'opencode', 'mcp', 'remote', '', 42])(
+  // A host keeps its own value even for a process it runs without a TTY, so a host label is not a
+  // launch mode, the same as `sdk-ts`.
+  test.each(['claude-desktop', 'claude-vscode', 'sdk-ts', 'sdk-py', 'opencode', 'mcp', 'remote', '', 42])(
     'an ambiguous or unrecognised entrypoint %p leaves the launch mode absent',
     (entrypoint) => {
       const source = parse([prompt('2026-07-01T15:00:00.000Z', entrypoint), reply('2026-07-01T15:00:10.000Z')]);
