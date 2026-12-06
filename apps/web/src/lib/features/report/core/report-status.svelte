@@ -1,3 +1,16 @@
+<script lang="ts" module>
+  import { getContext, setContext } from 'svelte';
+
+  const surfaceRefusalKey = Symbol('report-surface-refusal');
+  /**
+   * A surface with one refusal region tells the statuses inside it whether that region shows a failure,
+   * so none of them says the report is updating beside it, as a status that shows a failure does not.
+   */
+  export const provideSurfaceRefusal = (shown: () => boolean): void => {
+    setContext(surfaceRefusalKey, shown);
+  };
+</script>
+
 <script lang="ts">
   import { css, cx } from '@ai-usage/design-system/css';
   import { ghostButton } from '@ai-usage/design-system/report';
@@ -28,6 +41,7 @@
   const unavailableText = css({ color: 'ink', fontSize: '13px' });
   const unavailableContent = css({ alignItems: 'start', display: 'grid', gap: '12px', justifyItems: 'start' });
   const retryButton = css({ minH: '44px' });
+  const surfaceRefusalShown = getContext<(() => boolean) | undefined>(surfaceRefusalKey);
   let retrying = $state(false);
   // The Retry's own request settled, but the read it asked may still be fetched: a request it joined
   // can be cancelled and asked again by someone else, which settles the joined promise early.
@@ -101,6 +115,6 @@
       </button>
     </div>
   </section>
-{:else if pending}
+{:else if pending && !surfaceRefusalShown?.()}
   <p aria-live="polite" data-report-refresh-pending>Updating report…</p>
 {/if}

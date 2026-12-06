@@ -17,6 +17,7 @@ import { ReportBootstrapUnavailableError, reportUnavailableCopy } from './report
 
 const CLASS_ATTRIBUTE_PATTERN = /class="([^"]*)"/g;
 const REPORT_FRESHNESS_PATTERN = /Data as of Jun 11, \d{2}:\d{2}/;
+const REFRESH_ERROR_PATTERN = /data-report-refresh-error/g;
 
 const liveAcquisitionOptions = () => ({
   pageUrl: new URL('http://report.invalid/'),
@@ -306,6 +307,9 @@ describe('report Svelte SSR components', () => {
     expect(body).toContain('data-report-refresh-error');
     expect(body).toContain('The usage store is busy. Retry in a moment.');
     expect(body).toContain('>Retry</button>');
+    // The one refusal region speaks for the surface: no status inside it says the report is updating.
+    expect(body.match(REFRESH_ERROR_PATTERN)).toHaveLength(1);
+    expect(body).not.toContain('data-report-refresh-pending');
   });
 });
 

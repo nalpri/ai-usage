@@ -607,6 +607,7 @@ test('shows one refusal of a kept report, keeps it through a held Retry and clea
     await expect(overview).toBeVisible();
     const refusals = page.locator('[data-report-refresh-error]');
     const retries = page.getByRole('button', { name: 'Retry', exact: true });
+    const refreshPending = page.locator('[data-report-refresh-pending]');
     const overviewTab = page
       .locator('[data-app-navigation="desktop"]')
       .getByRole('link', { name: 'Overview', exact: true });
@@ -737,6 +738,8 @@ test('shows one refusal of a kept report, keeps it through a held Retry and clea
       await expect.poll(destination.started).toBeGreaterThan(readsBeforeRetry);
       await expect(retries).toHaveAttribute('aria-busy', 'true');
       await expectMarkedRetryFocused(page, refusals);
+      // The region speaks for the surface: no status says the report is updating beside the failure.
+      await expect(refreshPending).toHaveCount(0);
       const bootstrapFailureText = bootstrapFailure === 'refused' ? STORE_NEWER : TRANSPORT_FAILURE;
       if (bootstrapFailure === 'refused') {
         bootstrap.refuse('store-newer');
@@ -761,6 +764,7 @@ test('shows one refusal of a kept report, keeps it through a held Retry and clea
       await expect(refusals).not.toContainText(DESTINATION_FAILURE);
       await expect(retries).toHaveCount(1);
       await expectMarkedRetryFocused(page, refusals);
+      await expect(refreshPending).toHaveCount(0);
       // The destination's held read fails again; the bootstrap's failure stays the one named.
       destination.release();
       await expect(retries).toHaveAttribute('aria-busy', 'false');

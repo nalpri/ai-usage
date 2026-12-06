@@ -31,7 +31,7 @@
   import { dashboardSearchCodec } from '../../shell/navigation';
   import { useShellNavigationOwner } from '../../shell/navigation-owner-context';
   import ReportBootstrapOverview from '../core/report-bootstrap-overview.svelte';
-  import ReportStatus from '../core/report-status.svelte';
+  import ReportStatus, { provideSurfaceRefusal } from '../core/report-status.svelte';
   import type { ReportShellModel } from '../core/report-view-model';
   import ReportWarnings from '../core/report-warnings.svelte';
   import ReportWorkspace from '../core/report-workspace.svelte';
@@ -67,6 +67,8 @@
       ['destination', destinationRead],
     ]),
   );
+  // The pending text of the destination's workspace would contradict the failure this region names.
+  provideSurfaceRefusal(() => shownFailure !== null);
   // Retry stays busy while the read it asked is being fetched.
   let retriedSource = $state<'bootstrap' | 'destination'>('bootstrap');
   const retriedFetching = $derived(retriedSource === 'bootstrap' ? liveFetching : (destinationRead?.fetching ?? false));
