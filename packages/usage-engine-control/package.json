@@ -19,6 +19,7 @@
     "test": "bun test"
   },
   "dependencies": {
-    "@ai-usage/report-core": "workspace:*"
+    "@ai-usage/report-core": "workspace:*",
+    "effect": "^4.0.5"
   }
 }
