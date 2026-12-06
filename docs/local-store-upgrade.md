@@ -634,13 +634,15 @@ migrated the store, their read-only connections refuse it as `schema-too-old`.
 
 ## Recover
 
-A failed engine start or `once` run prints
+An engine start or `once` run that fails with an error prints
 `Usage engine failed to start or complete its command.` on stderr, then one
 line:
 `usage-engine startupFailureKind=<kind>[ startupPhase=<phase>][ startupReason=<reason>]`.
 `startupPhase=` names the startup step that failed; `startupReason=`, when
 present, is a closed reason such as the usage store's `schema-too-new` or
-`storage-failure`.
+`storage-failure`. A `once` run whose command was rejected at admission or did
+not succeed prints no such line: it writes its JSON outcome on stdout and exits
+with code 1, so a missing stderr line does not mean success.
 
 - `startupFailureKind=writer-lock-contended`: another engine is alive on the
   usage store. Stop it; do not delete a lock whose PID is alive.
@@ -651,7 +653,9 @@ present, is a closed reason such as the usage store's `schema-too-new` or
   then failed in its command or while releasing the store after it. The line
   has no `startupPhase=`, and has `startupReason=` only when a usage store
   error caused the failure. Run `check` before running the command again; a
-  store it reports as `unavailable` is handled as above.
+  store it reports as `unavailable` with `store.reason` `busy` is in use by
+  another process, so run `check` again once that process has stopped; any
+  other `unavailable` store is handled as above.
 - Restore: stop the engine, put the backup files back (the usage store, and
   `memory.sqlite` when the target revision predates usage schema 5), remove
   any `-wal`/`-shm` siblings left beside the restored files, check out the
