@@ -8,11 +8,7 @@
   import { createRetainedQueryFailure } from '../../query/retained-failure.svelte';
   import { useOptionalWebQueryRpcContext } from '../../query/rpc-context.svelte';
   import { createReportClient } from '../../rpc/report-client';
-  import {
-    buildProviderQuotaRail,
-    providerQuotaRailMeasuredAt,
-    providerQuotaRailQueryView,
-  } from './provider-quota-rail';
+  import { providerQuotaRailEntriesForQuery, providerQuotaRailQueryView } from './provider-quota-rail';
   import ProviderQuotaRail from './provider-quota-rail.svelte';
   import UnavailableRegion from './unavailable-region.svelte';
 
@@ -38,12 +34,7 @@
       enabled: runtimeMode === 'live' || fixtureEnabled,
     }),
   );
-  const entries = $derived(
-    buildProviderQuotaRail(
-      query.data ? { generatedAt: query.data.generatedAt, providers: query.data.latest, schemaVersion: 1 } : null,
-      query.data ? providerQuotaRailMeasuredAt(query.data.generatedAt, query.errorUpdatedAt) : new Date(),
-    ),
-  );
+  const entries = $derived(providerQuotaRailEntriesForQuery(query));
   // With no reading yet, Query clears the failure while a poll, a focus refetch or a Retry asks again;
   // the unavailable region and its focused Retry stay until an answer settles.
   const failure = createRetainedQueryFailure(() => query);

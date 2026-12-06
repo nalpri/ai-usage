@@ -1,4 +1,5 @@
 import { type HarnessKey, harnessKeys } from '@ai-usage/report-core/harness-metadata';
+import type { ProviderQuotaHistoryResult } from '@ai-usage/report-core/provider-quota';
 import {
   type LimitWindowSeverity,
   limitWindowRemainingPercent,
@@ -202,12 +203,21 @@ export const buildProviderQuotaRail = (
 };
 
 /**
- * The instant the rail measures reading ages at. A successful poll answers with its own time; a
+ * The rail entries for the state of the rail query. A successful poll answers with its own time; a
  * failed poll answers nothing, so readings kept after it are aged at that attempt instead: otherwise
  * they would keep reading as fresh for as long as the polls keep failing.
  */
-export const providerQuotaRailMeasuredAt = (lastAnswerAt: string, lastFailedPollAt: number): Date =>
-  new Date(Math.max(new Date(lastAnswerAt).getTime(), lastFailedPollAt));
+export const providerQuotaRailEntriesForQuery = (query: {
+  readonly data: Pick<ProviderQuotaHistoryResult, 'generatedAt' | 'latest'> | undefined;
+  readonly errorUpdatedAt: number;
+}): ProviderQuotaRailEntry[] => {
+  if (!query.data) {
+    return buildProviderQuotaRail(null, new Date());
+  }
+  const { generatedAt, latest } = query.data;
+  const measuredAt = new Date(Math.max(new Date(generatedAt).getTime(), query.errorUpdatedAt));
+  return buildProviderQuotaRail({ generatedAt, providers: latest, schemaVersion: 1 }, measuredAt);
+};
 
 /** True when at least one provider reports a real percentage — the rail is worth its slot. */
 export const providerQuotaRailIsMeasured = (entries: readonly ProviderQuotaRailEntry[]): boolean =>

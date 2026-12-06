@@ -2,8 +2,8 @@ import { describe, expect, test } from 'bun:test';
 import type { ProviderStatus, ProviderStatusDataset } from '@ai-usage/report-core/provider-status';
 import {
   buildProviderQuotaRail,
+  providerQuotaRailEntriesForQuery,
   providerQuotaRailIsMeasured,
-  providerQuotaRailMeasuredAt,
   providerQuotaRailQueryView,
 } from './provider-quota-rail';
 
@@ -241,22 +241,28 @@ describe('provider quota rail query view', () => {
   });
 });
 
-describe('provider quota rail clock', () => {
+describe('provider quota rail entries for the rail query', () => {
+  const codexAt = (query: Parameters<typeof providerQuotaRailEntriesForQuery>[0]) =>
+    providerQuotaRailEntriesForQuery(query).find((entry) => entry.key === 'codex');
+  const answer = { generatedAt: NOW, latest: [status({ key: 'codex', windows: [window()] })] };
+
   test('measures ages at the last answer while polls succeed', () => {
-    expect(providerQuotaRailMeasuredAt(NOW, 0).toISOString()).toBe(NOW);
-    expect(providerQuotaRailMeasuredAt(NOW, Date.parse('2026-08-07T11:59:00.000Z')).toISOString()).toBe(NOW);
+    expect(codexAt({ data: answer, errorUpdatedAt: 0 })?.ageMs).toBe(0);
+    expect(codexAt({ data: answer, errorUpdatedAt: Date.parse('2026-08-07T11:59:00.000Z') })?.ageMs).toBe(0);
   });
 
-  test('keeps kept readings aging through failed polls, so they turn stale', () => {
-    const failedPollAt = Date.parse('2026-08-07T12:16:00.000Z');
-    const measuredAt = providerQuotaRailMeasuredAt(NOW, failedPollAt);
-    const codex = buildProviderQuotaRail(dataset([status({ key: 'codex', windows: [window()] })]), measuredAt).find(
-      (entry) => entry.key === 'codex',
-    );
+  test('keeps readings aging through a failed poll well after their answer, so they turn stale', () => {
+    const codex = codexAt({ data: answer, errorUpdatedAt: Date.parse('2026-08-07T12:16:00.000Z') });
 
-    expect(measuredAt.toISOString()).toBe('2026-08-07T12:16:00.000Z');
     expect(codex?.ageMs).toBe(16 * 60_000);
     expect(codex?.stale).toBe(true);
     expect(codex?.reason).toBe('Last reading is out of date');
+  });
+
+  test('shows every harness unmeasured before the first answer', () => {
+    const entries = providerQuotaRailEntriesForQuery({ data: undefined, errorUpdatedAt: Date.parse(NOW) });
+
+    expect(entries).toHaveLength(4);
+    expect(providerQuotaRailIsMeasured(entries)).toBe(false);
   });
 });
