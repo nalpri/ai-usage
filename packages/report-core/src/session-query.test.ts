@@ -302,6 +302,63 @@ describe('session query contracts', () => {
     expect(firstSource).not.toBe(secondSource);
   });
 
+  test('keeps the literal row identities written from the original hash', () => {
+    const literalRow: SerializedRow = {
+      activeDate: null,
+      calls: 1,
+      costActual: null,
+      costApprox: 1,
+      costKnown: true,
+      date: '2026-06-10T11:00:00.000Z',
+      durationMs: 0,
+      endDate: null,
+      freshTokens: 2,
+      harness: 'Codex',
+      lineDelta: null,
+      linesAdded: null,
+      linesDeleted: null,
+      model: 'openai/gpt-5.4-high',
+      name: 'n',
+      project: 'alpha',
+      provider: 'Codex API',
+      sessionLabel: 'Base session',
+      tokCr: 0,
+      tokCw: 0,
+      tokenTotal: 2,
+      tokIn: 1,
+      tokOut: 1,
+      tools: 0,
+      turns: 1,
+    };
+
+    expect(sessionRowIdentity(literalRow)).toBe('session-row-v1:3a2ad6411b7f8ce6');
+    expect(
+      sessionRowIdentity({
+        ...literalRow,
+        activeDate: '2026-06-10T12:00:00.000Z',
+        models: ['gpt-5.4', 'gpt-5.4-mini'],
+        projectSourceId: 'machine-a|/fixture',
+        source: {
+          artifactPath: '/fixture/a.art',
+          harnessKey: 'codex',
+          machineId: 'machine-a',
+          sourcePath: '/fixture/a.jsonl',
+          sourceSessionId: 'source-a',
+        },
+      }),
+    ).toBe('session-row-v1:562484fe76683783');
+    expect(
+      sessionRowIdentity({
+        ...literalRow,
+        harness: 'Claude',
+        model: 'claude-opus',
+        project: '会话',
+        provider: 'Anthropic',
+        sessionLabel: 'Label \u{1F600} \uD800',
+      }),
+    ).toBe('session-row-v1:dc1b4c7c036d5632');
+  });
+
   test('strictly validates and canonically normalizes query inputs', () => {
     const parsed = parseSessionQueryRequest({
       cursor: 'opaque-client-value',
