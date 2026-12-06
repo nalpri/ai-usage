@@ -13,8 +13,7 @@ import {
   type SkillObservation,
 } from '@ai-usage/report-core/skill-observation';
 import { actualCost, normalizeUsageRow } from '@ai-usage/report-core/usage-row';
-import { queryReportRows } from '@ai-usage/usage-store/reader';
-import { usageStorePath } from '@ai-usage/usage-store/testing';
+import { queryReportRows, usageStorePath } from '@ai-usage/usage-store/testing';
 import { importLocalRows, retireLocalRows, updateUsageMachineLabel } from '@ai-usage/usage-store/writer';
 import { Console, Effect } from 'effect';
 import {

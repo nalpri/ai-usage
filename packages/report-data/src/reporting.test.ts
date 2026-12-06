@@ -8,6 +8,7 @@ import { createProviderStatusDataset } from '@ai-usage/report-core/provider-stat
 import { createUsageSnapshot, type UsageMachine } from '@ai-usage/report-core/snapshot';
 import type { SourcedRow } from '@ai-usage/report-core/types';
 import { approximateApiCost, normalizeUsageRow } from '@ai-usage/report-core/usage-row';
+import { queryLocalMergeBundle } from '@ai-usage/usage-store/reader';
 import {
   importClaudeDesktopSessions,
   importLocalRows,
@@ -16,9 +17,9 @@ import {
   initializeUsageStore,
   queryReportRows,
   USAGE_ROW_FRESHNESS_HEARTBEAT_MS,
+  updateUsageMachineLabel,
   usageStorePath,
 } from '@ai-usage/usage-store/testing';
-import { exportLocalMergeBundle } from '@ai-usage/usage-store/writer';
 import { Effect } from 'effect';
 import {
   assembleMergedUsageReport,
@@ -190,6 +191,7 @@ describe('stored reporting', () => {
           rows: [idTitled('cli-desktop-titled'), idTitled('cli-untitled'), aiTitled],
         }),
       );
+      await Effect.runPromise(updateUsageMachineLabel({ dbPath, machine: testMachine }));
       const desktopSession = (cliSessionId: string, title: string) => ({
         accountDirectory: 'account',
         archived: false,
@@ -268,7 +270,7 @@ describe('stored reporting', () => {
         'cli-untitled': { name: 'claude cli-unti', sessionLabel: 'claude cli-unti', titleSource: 'id' },
       });
 
-      const bundle = await Effect.runPromise(exportLocalMergeBundle({ dbPath, machine: testMachine }));
+      const bundle = await Effect.runPromise(queryLocalMergeBundle({ dbPath }));
       const bundled = bundle.rows.find((row) => row.source?.sourceSessionId === 'cli-desktop-titled');
       expect(bundled).toMatchObject({ name: 'claude cli-desk', titleSource: 'id' });
       expect(JSON.stringify(bundle)).not.toContain('Fixture: desktop title');
