@@ -89,11 +89,15 @@ branch index already read that title; the report did not.
 The title, and only the title, now enters the served revision:
 
 - One shared read, `readClaudeDesktopTitlesWithDatabase` in
-  `claude-desktop-session-store.ts`, maps `<machine>/<cliSessionId>` to a
-  title for the current and the prior CLI session ids of every Desktop row.
+  `claude-desktop-session-store.ts`, maps the pair (machine, CLI session id),
+  keyed by `claudeDesktopTitleKey` so no two pairs share a key, to a title for
+  the current and the prior CLI session ids of every Desktop row.
   Empty titles are skipped; when one CLI id appears in two Desktop sessions the
   most recently active one wins (`last_activity_at DESC, id DESC`). Work's
-  branch index and the report capture both call it.
+  branch index and the report capture both call it. A Desktop row the read
+  refuses is left out whole and counted; the engine writes the count on its
+  `publication` event (capture) and its `work.branches` event (index
+  rebuild) when it is above zero.
 - `queryStoredReportCapture` reads that map in its existing reader
   transaction, and `createStoredReportCapture` applies the pure overlay
   `withClaudeDesktopTitles` (`report-core/usage-row.ts`) before the
