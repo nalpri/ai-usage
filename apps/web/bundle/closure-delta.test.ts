@@ -287,6 +287,35 @@ describe('closure-delta CLI', () => {
     expect(result.stdout).toContain(path.join(root, 'missing-base'));
   });
 
+  test('passes on a base it cannot measure when a commit carries a Bundle-Growth line', async () => {
+    const root = await syntheticRoot();
+    const messagesFile = path.join(root, 'messages.txt');
+    await writeFile(messagesFile, SQUASH_BODY);
+    const result = runCli(['--base', 'missing-base', '--head', 'web', '--commit-messages', messagesFile], root);
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toContain('Base not measured');
+    expect(result.stdout).toContain('lazy chart joins the overview');
+  });
+
+  test('fails without a summary on a head it cannot measure, even when a commit carries a Bundle-Growth line', async () => {
+    const root = await syntheticRoot();
+    const summaryFile = path.join(root, 'summary.md');
+    const messagesFile = path.join(root, 'messages.txt');
+    await writeFile(summaryFile, 'previous step\n');
+    await writeFile(messagesFile, SQUASH_BODY);
+    const result = runCli(
+      ['--base', 'web', '--head', 'missing-head', '--commit-messages', messagesFile, '--summary', summaryFile],
+      root,
+    );
+
+    expect(result.exitCode).not.toBe(0);
+    expect(result.exitCode).not.toBe(2);
+    expect(result.stderr).toContain(path.join(root, 'missing-head'));
+    expect(result.stdout).not.toContain('Report first load');
+    expect(await readFile(summaryFile, 'utf8')).toBe('previous step\n');
+  });
+
   test('prints the chosen base in the GITHUB_OUTPUT format', async () => {
     const root = await syntheticRoot();
     const result = runCli(
