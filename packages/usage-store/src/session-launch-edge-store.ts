@@ -63,8 +63,13 @@ export interface SessionLaunchEdgesQueryResult {
 }
 
 const CONTROL_CHARACTERS = /\p{Cc}/u;
+// Well-formed only: the SQLite binding stores a lone surrogate as U+FFFD, so two ids would share a key.
 const validId = (value: unknown): value is string =>
-  typeof value === 'string' && value.trim().length > 0 && value.length <= 512 && !CONTROL_CHARACTERS.test(value);
+  typeof value === 'string' &&
+  value.trim().length > 0 &&
+  value.length <= 512 &&
+  value.isWellFormed() &&
+  !CONTROL_CHARACTERS.test(value);
 const validHarnessKey = (value: unknown): value is HarnessKey =>
   typeof value === 'string' && (harnessKeys as readonly string[]).includes(value);
 

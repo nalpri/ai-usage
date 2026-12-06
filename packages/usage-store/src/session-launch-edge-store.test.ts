@@ -206,6 +206,32 @@ describe('session launch edges', () => {
     expect(await query(dbPath)).toEqual({ edges: [], sessions: [], skipped: 0, truncated: false });
   });
 
+  test('a machine or parent id that is not well-formed UTF-16 fails with a typed invalid-input', async () => {
+    const dbPath = await createStore();
+    const write = await Effect.runPromise(
+      Effect.flip(
+        importSessionLaunchEvidence({
+          dbPath,
+          evidence: [evidenceOf([edge()])],
+          harnessKey: 'claude',
+          machineId: 'machine-\uD800',
+          observedAt: OBSERVED_AT,
+        }),
+      ),
+    );
+    expect(write.reason).toBe('invalid-input');
+    for (const [machineId, parentSourceSessionIds] of [
+      ['machine-\uD801', ['parent']],
+      [MACHINE, ['parent-\uDC00']],
+    ] as const) {
+      const read = await Effect.runPromise(
+        Effect.flip(querySessionLaunchEdges({ dbPath, harnessKey: 'claude', machineId, parentSourceSessionIds })),
+      );
+      expect(read.reason).toBe('invalid-input');
+    }
+    expect(await query(dbPath)).toEqual({ edges: [], sessions: [], skipped: 0, truncated: false });
+  });
+
   test('bounds the read per requested parent: one parent over the bound never hides another', async () => {
     const dbPath = await createStore();
     const manyEdges = (from: number, count: number) =>
