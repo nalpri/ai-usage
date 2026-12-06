@@ -188,12 +188,16 @@ describe('Claude record shapes', () => {
       },
       { ...base, durationMs: 36_250, parentUuid: 'a2', subtype: 'turn_duration', timestamp: at(77), type: 'system' },
     );
-    const reportOf = (recordLines: readonly string[]) =>
-      parseClaudeSessionFacts({
-        records: recordLines.map((line) => JSON.parse(line)),
-        repository: null,
-        sourceSessionId: 'p',
-      })?.report;
+    // A top-level transcript is named by the session id its records carry (the scrub replaces it);
+    // a foreign name would read every record as a copy replayed from another session (ADR 0099).
+    const reportOf = (recordLines: readonly string[]) => {
+      const parsed: { sessionId?: unknown }[] = recordLines.map((line) => JSON.parse(line));
+      const sessionId = parsed.find((record) => typeof record.sessionId === 'string')?.sessionId;
+      if (typeof sessionId !== 'string') {
+        throw new Error('expected the records to carry a session id');
+      }
+      return parseClaudeSessionFacts({ records: parsed, repository: null, sourceSessionId: sessionId })?.report;
+    };
 
     const scrubbed = scrubHarnessRecords('claude', records);
     const original = reportOf(records);
