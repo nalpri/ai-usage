@@ -1,8 +1,13 @@
 import type { ReportRevisionBootstrapResult, ReportUnavailableReason } from '@ai-usage/web-contract/report';
-import type { Page, Request } from '@playwright/test';
+import type { Locator, Page, Request } from '@playwright/test';
 import { expect, test, waitForHydratedNavigation } from './browser-test';
 import { CONTINUITY_ROOT_TITLE } from './campaign-continuity-fixture';
-import { campaignLabelsFailureFulfillment, decodeRpcResponseBody, encodeRpcResponseBody } from './rpc-test-transport';
+import {
+  campaignLabelsFailureFulfillment,
+  decodeRpcResponseBody,
+  encodeRpcResponseBody,
+  rpcStringFieldValues,
+} from './rpc-test-transport';
 import { freezeSessionScrollCollectionSources } from './session-scroll-source-control';
 
 const CAMPAIGN_LABELS_GLOB = '**/rpc/campaign/labelOverrides**';
@@ -464,12 +469,101 @@ const installSteppedBootstrap = async (page: Page) => {
   };
 };
 
+const FOCUSED_READ_GLOBS = ['**/rpc/report/focusedOverview**', '**/rpc/report/focusedBreakdown**'] as const;
+const DESTINATION_FAILURE = 'The focused report read failed in this test.';
+const TRANSPORT_FAILURE = 'Failed to fetch';
+const STORE_NEWER = 'The usage store was written by a newer version of ai-usage.';
+const FILTER_INPUT = 'Filter sessions by title, project, model, provider, or harness';
+
+/**
+ * The focused reads of a report destination (its Overview and its breakdown), answered by the server or
+ * refused as a failed query of the exact revision they asked; a held read waits for `release`.
+ */
+const installSteppedDestinationReads = async (page: Page) => {
+  let failing = false;
+  let gate: PromiseWithResolvers<void> | null = null;
+  let started = 0;
+  for (const glob of FOCUSED_READ_GLOBS) {
+    await page.route(glob, async (route) => {
+      started += 1;
+      await gate?.promise;
+      const refuse = failing;
+      try {
+        const response = await route.fetch();
+        if (!refuse) {
+          await route.fulfill({ response });
+          return;
+        }
+        const body = await response.text();
+        const revision = rpcStringFieldValues(body, 'revision')[0];
+        const requestFingerprint = rpcStringFieldValues(body, 'requestFingerprint')[0];
+        await route.fulfill({
+          body: encodeRpcResponseBody({
+            error: { message: DESTINATION_FAILURE, revision, tag: 'QueryFailed' },
+            ok: false,
+            requestFingerprint,
+            revision,
+          }),
+          contentType: 'application/json',
+          status: 200,
+        });
+      } catch {
+        // A read the page cancelled while it was held can no longer be answered.
+      }
+    });
+  }
+  return {
+    fail: () => {
+      failing = true;
+    },
+    hold: () => {
+      gate = Promise.withResolvers<void>();
+    },
+    pass: () => {
+      failing = false;
+    },
+    release: () => {
+      gate?.resolve();
+      gate = null;
+    },
+    started: () => started,
+  };
+};
+
+const FIRST_RETRY_MARK = 'data-test-first-retry';
+
+/** Marks the Retry element now in the page, so later steps can tell it from a newly mounted one. */
+const markRetry = async (retry: Locator): Promise<void> => {
+  await retry.evaluate((element, mark) => {
+    for (const marked of document.querySelectorAll(`[${mark}]`)) {
+      marked.removeAttribute(mark);
+    }
+    element.setAttribute(mark, '');
+  }, FIRST_RETRY_MARK);
+};
+
+/** The one refusal region holds the marked Retry element, and keyboard focus is on it. */
+const expectMarkedRetryFocused = async (page: Page, refusals: Locator): Promise<void> => {
+  await expect(refusals.locator(`[${FIRST_RETRY_MARK}]`)).toHaveCount(1);
+  expect(await page.evaluate((mark) => document.activeElement?.hasAttribute(mark) === true, FIRST_RETRY_MARK)).toBe(
+    true,
+  );
+};
+
 test('shows one refusal of a kept report, keeps it through a held Retry and clears it when the Retry succeeds', async ({
   browserFailureGate,
   page,
 }) => {
   const bootstrap = await installSteppedBootstrap(page);
+  const destination = await installSteppedDestinationReads(page);
   const startedAt = Date.now();
+  let now = startedAt;
+  // The bootstrap goes stale and the page asks it again when it becomes visible.
+  const refreshStaleBootstrap = async (): Promise<void> => {
+    now += 60_000;
+    await page.clock.setFixedTime(new Date(now));
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange', { bubbles: true })));
+  };
   try {
     // 1. A report is shown.
     await page.clock.setFixedTime(new Date(startedAt));
@@ -490,12 +584,12 @@ test('shows one refusal of a kept report, keeps it through a held Retry and clea
 
     // 2. Its refresh is refused: the report stays beside one refusal with one Retry that names the reason.
     bootstrap.refuse('store-busy');
-    await page.clock.setFixedTime(new Date(startedAt + 60_000));
-    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange', { bubbles: true })));
+    await refreshStaleBootstrap();
     await expect(refusals).toHaveCount(1);
     await expect(refusals).toContainText(INITIAL_FAILURE);
     await expect(retries).toHaveCount(1);
     await expect(overview).toBeVisible();
+    await markRetry(retries);
 
     // 3. A held Retry keeps the refusal and a busy, focused Retry, with one bootstrap request in flight:
     // the hover prefetch of the Overview tab asks the bootstrap first, and Retry joins that request.
@@ -522,6 +616,7 @@ test('shows one refusal of a kept report, keeps it through a held Retry and clea
     await expect(retries).toHaveCount(1);
     await expect(retries).toHaveAttribute('aria-busy', 'false');
     await expect(retries).toBeFocused();
+    await expectMarkedRetryFocused(page, refusals);
     await expect(overview).toBeVisible();
 
     // 4b. The reader opens another report destination, and the bootstrap it asks fails in transport,
@@ -555,8 +650,11 @@ test('shows one refusal of a kept report, keeps it through a held Retry and clea
     }
     await expect(refusals).toHaveCount(1);
     await expect(refusals).not.toContainText(STORE_CORRUPT);
+    await expect(refusals).toContainText(TRANSPORT_FAILURE);
     await expect(retries).toHaveCount(1);
     await expect(breakdownPanels).toHaveCount(0);
+    // The region that named the earlier refusal names this one: the same element, not a second region.
+    await expect(refusals.locator(`[${FIRST_RETRY_MARK}]`)).toHaveCount(1);
 
     // 5. The Retry succeeds with nothing else asking: it sends exactly one bootstrap request, then no
     // refusal is left anywhere and the destination the reader opened is read at the revision just served.
@@ -582,8 +680,82 @@ test('shows one refusal of a kept report, keeps it through a held Retry and clea
     // The destination follows the answered bootstrap without asking it again.
     expect(bootstrap.started()).toBe(requestsBeforeSuccess + 1);
     expect(bootstrap.aborted()).toEqual([]);
+
+    // a. A filter change makes the destination's own read fail while the bootstrap is fine: one region
+    // names that failure, and the reader moves keyboard focus to its Retry.
+    await page.locator('main h1').hover();
+    destination.fail();
+    const filter = page.getByRole('textbox', { name: FILTER_INPUT, exact: true });
+    await filter.fill('Continuity campaign 0001');
+    await filter.press('Enter');
+    await expect.poll(() => new URL(page.url()).searchParams.get('q')).toBe('Continuity campaign 0001');
+    await expect(refusals).toHaveCount(1);
+    await expect(refusals).toContainText(DESTINATION_FAILURE);
+    await expect(retries).toHaveCount(1);
+    await retries.focus();
+    await markRetry(retries);
+    await expectMarkedRetryFocused(page, refusals);
+
+    for (const bootstrapFailure of ['refused', 'transport'] as const) {
+      // b. The destination's Retry is held; the bootstrap then fails. The one region, the same element,
+      // names the bootstrap's failure, and its Retry keeps focus.
+      destination.hold();
+      const readsBeforeRetry = destination.started();
+      await page.keyboard.press('Enter');
+      await expect.poll(destination.started).toBeGreaterThan(readsBeforeRetry);
+      await expect(retries).toHaveAttribute('aria-busy', 'true');
+      await expectMarkedRetryFocused(page, refusals);
+      const bootstrapFailureText = bootstrapFailure === 'refused' ? STORE_NEWER : TRANSPORT_FAILURE;
+      if (bootstrapFailure === 'refused') {
+        bootstrap.refuse('store-newer');
+        await refreshStaleBootstrap();
+        await expect(refusals).toContainText(bootstrapFailureText);
+      } else {
+        bootstrap.failTransport();
+        const releaseBootstrapAbort = browserFailureGate.allowRequestAbortOnce({
+          pathname: BOOTSTRAP_PATH,
+          resourceType: 'fetch',
+        });
+        try {
+          await refreshStaleBootstrap();
+          await expect(refusals).toContainText(bootstrapFailureText);
+          // A bounded interval lets the failed request settle into the page.
+          await page.waitForTimeout(350);
+        } finally {
+          releaseBootstrapAbort();
+        }
+      }
+      await expect(refusals).toHaveCount(1);
+      await expect(refusals).not.toContainText(DESTINATION_FAILURE);
+      await expect(retries).toHaveCount(1);
+      await expectMarkedRetryFocused(page, refusals);
+      // The destination's held read fails again; the bootstrap's failure stays the one named.
+      destination.release();
+      await expect(retries).toHaveAttribute('aria-busy', 'false');
+      await expect(refusals).toContainText(bootstrapFailureText);
+      await expectMarkedRetryFocused(page, refusals);
+
+      // c. The bootstrap's Retry succeeds while the destination's read still fails: the same element now
+      // names the destination's failure, and its Retry keeps focus.
+      bootstrap.pass();
+      await page.keyboard.press('Enter');
+      await expect(refusals).toContainText(DESTINATION_FAILURE);
+      await expect(refusals).toHaveCount(1);
+      await expect(retries).toHaveAttribute('aria-busy', 'false');
+      await expectMarkedRetryFocused(page, refusals);
+    }
+
+    // d. The destination's Retry succeeds: no region is left, and focus goes to the report results the
+    // reader recovered, as a recovered region takes back the focus its Retry held.
+    destination.pass();
+    await page.keyboard.press('Enter');
+    await expect(refusals).toHaveCount(0);
+    await expect(retries).toHaveCount(0);
+    await expect(breakdownPanels.first()).toBeVisible();
+    await expect(page.getByRole('region', { name: 'Report results', exact: true })).toBeFocused();
   } finally {
     bootstrap.release();
+    destination.release();
   }
 });
 

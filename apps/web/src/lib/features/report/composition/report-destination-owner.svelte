@@ -14,6 +14,7 @@
   import { createSvelteNavigationPort } from '../../../foundation/navigation/svelte/navigation';
   import type { RuntimeMode } from '../../../foundation/runtime-mode';
   import type { AvailableReportBootstrap } from '../../../query/options/report';
+  import { currentSurfaceFailure, type SurfaceRead } from '../../../query/retained-failure.svelte';
   import { useOptionalWebQueryRpcContext } from '../../../query/rpc-context.svelte';
   import { createReportClient } from '../../../rpc/report-client';
   import { createSessionClientAdapter } from '../../../rpc/session-client';
@@ -52,6 +53,22 @@
     model: ReportShellModel;
     onRetryBootstrap?: () => Promise<void>;
   } = $props();
+
+  // A kept report has one refusal region. It names the failure of the first failing read, the bootstrap
+  // and then the destination's own, and its Retry asks that read again. It stays the same element while
+  // the failure it names changes, so focus and what is announced follow it.
+  let destinationRead = $state.raw<SurfaceRead | null>(null);
+  const shownFailure = $derived(
+    currentSurfaceFailure([
+      ['bootstrap', { failure: liveError, retry: onRetryBootstrap }],
+      ['destination', destinationRead],
+    ]),
+  );
+  const retryShownFailure = async (): Promise<void> => {
+    await shownFailure?.read.retry();
+  };
+  // A recovered report takes back the focus its Retry held, as a recovered region does.
+  const reportResults = (): HTMLElement | null => document.querySelector<HTMLElement>('[data-dashboard-panel]');
 
   const queryClient = useQueryClient();
   const shellNavigation = useShellNavigationOwner();
@@ -220,9 +237,12 @@
 {/if}
 
 {#if mode === 'live' && liveResult && runtime}
-  {#if liveError}
-    <ReportStatus onRetry={onRetryBootstrap} pending={false} refreshError={liveError.message} />
-  {/if}
+  <ReportStatus
+    onRetry={retryShownFailure}
+    pending={false}
+    recoveredFocus={reportResults}
+    refreshError={shownFailure?.failure.message ?? null}
+  />
   <LiveReportDestination
     bootstrapFailure={liveError}
     bootstrapResult={liveResult}
@@ -232,6 +252,7 @@
     omittedSupportItemCount={model.omittedSupportItemCount}
     onDetailRouteChange={changeDetailRoute}
     onOpenRowChange={(rowId) => (openRowId = rowId)}
+    onRefreshRead={(read) => (destinationRead = read)}
     {queryClient}
     reportClient={runtime.reportClient}
     runtimeMode={mode}

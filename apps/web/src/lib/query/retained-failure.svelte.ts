@@ -48,3 +48,63 @@ export const createRetainedQueryFailure = (
     },
   };
 };
+
+/** One read of a surface: its failure as the surface keeps it, and its Retry. */
+export interface SurfaceRead {
+  readonly failure: Error | null;
+  readonly retry: () => Promise<void>;
+}
+
+/** The failing read a surface shows in its one refusal region, and which of its reads that is. */
+export interface SurfaceFailure<Source extends string> {
+  readonly failure: Error;
+  readonly read: SurfaceRead;
+  readonly source: Source;
+}
+
+/**
+ * The one failure a surface shows. Its reads are listed so that each depends on the ones before it (a
+ * report destination reads its bootstrap first), so the first failing read is the one to name and to
+ * ask again: a later read cannot answer while an earlier one fails, and its Retry would ask the earlier
+ * one anyway. Each read keeps its own latest failure (`retainedQueryFailure`).
+ */
+export const currentSurfaceFailure = <Source extends string>(
+  reads: readonly (readonly [Source, SurfaceRead | null])[],
+): SurfaceFailure<Source> | null => {
+  for (const [source, read] of reads) {
+    if (read?.failure) {
+      return { failure: read.failure, read, source };
+    }
+  }
+  return null;
+};
+
+/**
+ * Hands the read of a component's query to the surface that shows its failure: its retained failure and
+ * its Retry; `null` once the component is gone. A failure the owner of the surface already shows as its
+ * own read's (`ownedByOwner`) is left to it, and the query is asked again once that owner's read
+ * answers. It must be created during component initialisation.
+ */
+export const reportSurfaceRead = (options: {
+  readonly ownedByOwner: (failure: Error) => boolean;
+  readonly ownerFailure: () => Error | null;
+  readonly query: () => QueryFailureObservation & { readonly refetch: () => Promise<unknown> };
+  readonly report: (read: SurfaceRead | null) => void;
+  readonly retry: () => Promise<void>;
+}): void => {
+  const retained = createRetainedQueryFailure(options.query);
+  $effect(() => {
+    const { error } = options.query();
+    if (error !== null && options.ownedByOwner(error) && options.ownerFailure() === null) {
+      untrack(() => options.query().refetch());
+    }
+  });
+  $effect(() => {
+    const failure = retained.current;
+    options.report({
+      failure: failure === null || options.ownedByOwner(failure) ? null : failure,
+      retry: options.retry,
+    });
+  });
+  $effect(() => () => options.report(null));
+};

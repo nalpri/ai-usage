@@ -81,6 +81,7 @@
     sessionWindowView,
   } from '../../../query/options/session-window';
   import { resetReportRegionQueries } from '../../../query/report-region-recovery';
+  import { reportSurfaceRead, type SurfaceRead } from '../../../query/retained-failure.svelte';
   import type { ReportClient } from '../../../rpc/report-client';
   import type { SessionClientAdapter } from '../../../rpc/session-client';
   import { resolveDetailSelection, routeForSelection } from '../../sessions/detail/detail-selection';
@@ -140,6 +141,7 @@
     navigate,
     onDetailRouteChange,
     onOpenRowChange = () => undefined,
+    onRefreshRead = () => undefined,
     queryClient,
     reportClient,
     runtimeMode,
@@ -163,6 +165,8 @@
     detailRoute: SessionRoute | null;
     onDetailRouteChange: (route: SessionRoute | null, closingRowId: string | null) => void;
     onOpenRowChange?: (rowId: string | null) => void;
+    /** Hands the owner this destination's refresh read, whose failure it shows in its one region. */
+    onRefreshRead?: (read: SurfaceRead | null) => void;
   } = $props();
 
   const sessionWindowAnchorOwner = useSessionWindowAnchorOwner();
@@ -282,13 +286,13 @@
     ),
   );
   const commit = $derived(destinationQuery.data);
-  // A refresh that could not read the bootstrap, refused or failed in any other way, is the owner's to
-  // show, with its one Retry; the destination follows once the owner's bootstrap answers again.
-  const refusedByBootstrap = $derived(isReportBootstrapReadFailure(destinationQuery.error));
-  $effect(() => {
-    if (refusedByBootstrap && bootstrapFailure === null) {
-      untrack(() => destinationQuery.refetch());
-    }
+  // The owner shows the refresh failure in its one region; a failed bootstrap read is its own failure.
+  reportSurfaceRead({
+    ownedByOwner: isReportBootstrapReadFailure,
+    ownerFailure: () => bootstrapFailure,
+    query: () => destinationQuery,
+    report: (read) => onRefreshRead(read),
+    retry: () => retryReportDestination(),
   });
   const sessionWindow = $derived(
     commit?.sessions === undefined ? undefined : sessionWindowView(commit.sessions, activeSessionWindowIntent, false),
@@ -942,7 +946,6 @@
         },
       }
     : null}
-  refreshError={refusedByBootstrap ? null : (destinationQuery.error?.message ?? null)}
   {sessions}
   sessionsReady={sessionsDestinationModule !== undefined}
   staleRegions={regionStaleness}
