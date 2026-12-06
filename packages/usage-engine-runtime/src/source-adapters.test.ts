@@ -62,6 +62,7 @@ import {
   reviewThreadsFixtureArgs,
   reviewThreadsFixtureResponse,
 } from './source-test-fixtures';
+import { sanitizeSourceWarnings } from './source-warnings';
 
 const machine = { id: 'machine-a', label: 'Machine A' };
 const SECRET_LIKE_VARIABLE = /TOKEN|SECRET/i;
@@ -3696,10 +3697,19 @@ describe('Claude Desktop registry wakes', () => {
           decideDesktopWake({ changedRows, dbPath, desktopWake: createDesktopWakeLedger(), machine, now: DESKTOP_NOW }),
         );
       expect(await decide(0)).toEqual({ wake: [], warnings: [] });
-      expect(await decide(1)).toEqual({
+      const failed = await decide(1);
+      expect(failed).toEqual({
         wake: ['checkouts.status', 'github.pull-requests', 'jira.issues'],
         warnings: [{ operation: 'claudeDesktopSessions.wakeReadFailed' }],
       });
+      // What the operator reads: the failed read, never a rejected local record.
+      expect(sanitizeSourceWarnings('Claude Desktop sessions', failed.warnings)).toEqual([
+        {
+          code: 'claudeDesktopSessions.wakeReadFailed',
+          message:
+            'Claude Desktop sessions could not be read back after the import; every work fact producer was woken to read them itself.',
+        },
+      ]);
     } finally {
       rmSync(directory, { force: true, recursive: true });
     }

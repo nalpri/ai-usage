@@ -6,6 +6,11 @@ const MAX_WARNING_CODE_CHARACTERS = 64;
 // A fixed collection-wide window, independent of the report's selected period.
 const RECENT_METRIC_WINDOW_MS = 7 * 86_400_000;
 const warningCodeCharacters = /[^a-zA-Z0-9._-]/g;
+// A warning that reports no rejected record gets its own wording, keyed on its operation code.
+const operationMessages: Readonly<Record<string, string>> = {
+  'claudeDesktopSessions.wakeReadFailed':
+    'Claude Desktop sessions could not be read back after the import; every work fact producer was woken to read them itself.',
+};
 
 export interface SanitizableSourceWarning {
   readonly affectedSessions?: number;
@@ -21,6 +26,10 @@ const rejectedRecordDescription = (rejectedRecords: number | undefined): string 
   rejectedRecords <= MAX_REPORTED_REJECTED_RECORDS
     ? `${rejectedRecords} local ${rejectedRecords === 1 ? 'record' : 'records'}`
     : null;
+
+const unrejectedWarningMessage = (label: string, operation: string | undefined): string =>
+  (operation !== undefined && Object.hasOwn(operationMessages, operation) ? operationMessages[operation] : undefined) ??
+  `${label} completed with an incomplete or rejected local record.`;
 
 const warningCode = (operation: string | undefined): string => {
   const code = (operation ?? 'collector-warning')
@@ -60,6 +69,6 @@ export const sanitizeSourceWarnings = (
       code: warningCode(warning.operation),
       message: rejected
         ? `${label} rejected ${rejected} as incomplete or malformed.`
-        : `${label} completed with an incomplete or rejected local record.`,
+        : unrejectedWarningMessage(label, warning.operation),
     };
   });

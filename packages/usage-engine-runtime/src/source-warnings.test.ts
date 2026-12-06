@@ -69,6 +69,22 @@ describe('source warning publication boundary', () => {
     );
   });
 
+  test('names a failed read-back of the stored Desktop sessions instead of a rejected record', () => {
+    const warnings = sanitizeSourceWarnings('Claude Desktop sessions', [
+      { operation: 'claudeDesktopSessions.wakeReadFailed' },
+      ...Array.from({ length: sourceControlBounds.maxWarningsPerSource }, () => ({ operation: 'metricValidation' })),
+    ]);
+
+    expect(warnings[0]).toEqual({
+      code: 'claudeDesktopSessions.wakeReadFailed',
+      message:
+        'Claude Desktop sessions could not be read back after the import; every work fact producer was woken to read them itself.',
+    });
+    expect(sanitizeSourceWarnings('Codex sessions', [{ operation: 'constructor' }])[0]?.message).toBe(
+      'Codex sessions completed with an incomplete or rejected local record.',
+    );
+  });
+
   test('caps warning count and code length at the source-control boundary', () => {
     const warnings = sanitizeSourceWarnings(
       'Cursor sessions',

@@ -1098,9 +1098,9 @@ const createClaudeDesktopSessionSource = (input: {
         outputCount: imported.inserted + imported.updated + imported.unchanged,
         ...(wake.length > 0 ? { wake } : {}),
         warnings: sanitizeSourceWarnings('Claude Desktop sessions', [
+          ...warnings,
           ...collection.warnings,
           ...storeWarnings,
-          ...warnings,
         ]),
       };
     }),
