@@ -45,10 +45,68 @@ export const assertSyntheticSkillsProductionPrivacy = (html: string, privateMark
 const RUNNER_FAILURE_PATTERN =
   /Invalid ai-usage workspace root|Unable to discover the ai-usage workspace|ENOENT[^\n]*revision-query-runner|revisionQueryRunner failed/;
 
+type HttpResponseHeaders = Record<string, string | string[] | undefined>;
+
 interface HttpResponse {
   body: string;
+  headers: HttpResponseHeaders;
   status: number;
 }
+
+const singleHeader = (headers: HttpResponseHeaders, name: string): string => {
+  const value = headers[name];
+  if (typeof value !== 'string' || value.trim() === '') {
+    throw new Error(`The document must carry exactly one ${name} header.`);
+  }
+  return value;
+};
+
+const CSP_TOKEN_SEPARATOR = /\s+/;
+
+const parseContentSecurityPolicy = (policy: string): Map<string, Set<string>> => {
+  const directives = new Map<string, Set<string>>();
+  for (const directive of policy.split(';')) {
+    const [name, ...tokens] = directive.trim().split(CSP_TOKEN_SEPARATOR);
+    if (name === undefined || name === '') {
+      continue;
+    }
+    const directiveName = name.toLowerCase();
+    // A browser enforces the first occurrence and ignores the rest, so a repeat could hide it.
+    if (directives.has(directiveName)) {
+      throw new Error(`The CSP repeats the ${directiveName} directive.`);
+    }
+    directives.set(directiveName, new Set(tokens));
+  }
+  return directives;
+};
+
+/** Pins ADR 0101 on the built server, order-independently, without matching Kit's emitted text. */
+export const assertDocumentSecurityHeaders = (headers: HttpResponseHeaders): void => {
+  const directives = parseContentSecurityPolicy(singleHeader(headers, 'content-security-policy'));
+  const scriptSources = directives.get('script-src') ?? new Set<string>();
+  if (!scriptSources.has("'self'")) {
+    throw new Error("The CSP script-src must hold 'self'.");
+  }
+  if (![...scriptSources].some((token) => token.startsWith("'nonce-"))) {
+    throw new Error('The CSP script-src must hold a per-response nonce.');
+  }
+  for (const name of ['frame-ancestors', 'object-src']) {
+    if (!directives.get(name)?.has("'none'")) {
+      throw new Error(`The CSP ${name} must hold 'none'.`);
+    }
+  }
+  for (const forbidden of ["'unsafe-eval'", "'strict-dynamic'"]) {
+    if ([...directives.values()].some((tokens) => tokens.has(forbidden))) {
+      throw new Error(`No CSP directive may hold ${forbidden}.`);
+    }
+  }
+  if (singleHeader(headers, 'x-content-type-options') !== 'nosniff') {
+    throw new Error('The document must carry x-content-type-options: nosniff.');
+  }
+  if (singleHeader(headers, 'referrer-policy') !== 'same-origin') {
+    throw new Error('The document must carry referrer-policy: same-origin.');
+  }
+};
 
 const within = async <Value>(phase: string, deadlineMs: number, promise: Promise<Value>): Promise<Value> => {
   let timeout: Timer | undefined;
@@ -166,7 +224,11 @@ const sendHttpRequest = (
         });
         response.on('end', () => {
           finish({
-            response: { body: Buffer.concat(chunks).toString('utf8'), status: response.statusCode ?? 0 },
+            response: {
+              body: Buffer.concat(chunks).toString('utf8'),
+              headers: response.headers,
+              status: response.statusCode ?? 0,
+            },
           });
         });
       },
@@ -330,6 +392,9 @@ const assertRuntimeOriginContract = async (port: number): Promise<void> => {
     throw new Error(
       `A same-origin command without fetch metadata was rejected (status ${metadataFreeCommand.status}); the request origin is not the listener origin.`,
     );
+  }
+  if (metadataFreeCommand.headers['x-content-type-options'] !== 'nosniff') {
+    throw new Error('The source-control command JSON response lacks x-content-type-options: nosniff.');
   }
   const sameOriginForm = await sendHttpRequest(port, {
     body: 'detect-all',
@@ -812,7 +877,8 @@ const runHealthyProductionSmoke = async (): Promise<void> => {
             OVERALL_DEADLINE_MS,
             // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
             (async () => {
-              await waitForApplicationPage(port, child, '/', OVERVIEW_SHELL_MARKER);
+              const overview = await waitForApplicationPage(port, child, '/', OVERVIEW_SHELL_MARKER);
+              assertDocumentSecurityHeaders(overview.headers);
               if (!(await Bun.file(rendezvousPath).exists())) {
                 throw new Error('Production supervisor started web without an engine rendezvous.');
               }

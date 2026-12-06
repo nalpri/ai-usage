@@ -57,4 +57,21 @@ describe('trusted local request boundary', () => {
 
     expect(validateTrustedLocalRequest(request)).toBeNull();
   });
+
+  test('accepts typed-navigation fetch metadata and refuses same-site metadata', async () => {
+    const typedNavigation = validateTrustedLocalRequest(
+      localRequest({ host: 'localhost:3000', 'sec-fetch-site': 'none' }),
+    );
+    const sameSite = validateTrustedLocalRequest(
+      localRequest({ host: 'localhost:3000', 'sec-fetch-site': 'same-site' }),
+    );
+
+    expect(typedNavigation).toBeNull();
+    expect(sameSite?.status).toBe(403);
+    expect(await sameSite?.json()).toMatchObject({ error: { tag: 'CrossOriginRequest' }, ok: false });
+  });
+
+  test('accepts unauthenticated local requests by design until ADR 0102 is revisited: no Origin, no fetch metadata', () => {
+    expect(validateTrustedLocalRequest(localRequest({ host: '127.0.0.1:3000' }))).toBeNull();
+  });
 });

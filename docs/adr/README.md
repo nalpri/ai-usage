@@ -133,6 +133,8 @@ was deleted.
 | [0097](0097-bounded-publication-retry.md) | A failed Source publication retries with bounded exponential backoff; explicit requests are never delayed | 2026-12-05 | Accepted; extends 0048 |
 | [0098](0098-reproduced-export-rows-are-superseded.md) | A sessionless export row a newer read reproduces exactly is superseded, never re-keyed; a failed Cursor database read defers the export | 2026-12-05 | Accepted; extends 0075, 0089 |
 | [0100](0100-source-turn-records-prove-cursor-duplicates.md) | A Cursor row records the export turns it holds, so a stale copy of them is superseded | 2026-12-05 | Proposed (plan 158); extends 0075, 0089, 0094, 0098 |
+| [0101](0101-web-responses-nonce-csp-and-baseline-headers.md) | Web pages carry a nonce CSP; every response that passes through `handle` carries `nosniff` and `referrer-policy: same-origin` | 2026-12-06 | Accepted |
+| [0102](0102-web-listener-trusts-every-local-process.md) | The web listener authenticates no local caller: every process that can reach its loopback port is trusted | 2026-12-06 | Accepted |
 | [0105](0105-client-closure-delta-against-the-base.md) | The client first load is reported against each change's base, with a 10,000 B gzip tripwire; when the job fails is stated in the ADR ("No silent fallback") | 2026-12-06 | Accepted; supersedes the guard clauses of 0020 |
 | [0106](0106-effect-schema-one-validation-library.md) | Effect Schema is the one validation library; owned formats are strict, stored rows are guarded and only widen | 2026-12-06 | Accepted (plan 148 phases A–E implement it); amends 0076 |
 
