@@ -93,15 +93,16 @@ const operationMessages: Readonly<Record<string, WarningSentence | EngineAddedSe
     (label, n) => `${label} did not read ${n} session file(s) larger than the file size bound.`,
   ),
   'claudeDesktopSessions.rejectedFormat': withRejected(
-    (label, n) => `${label} rejected ${n} session file(s) without the required identity fields.`,
+    (label, n) => `${label} rejected ${n} session file(s) that are not a valid session record.`,
   ),
   'claudeDesktopSessions.storeRefused': engineAdded(
     withRejected((label, n) => `The usage store refused ${n} ${label} record(s); they are missing from this pass.`),
   ),
+  // Set when the file bound stops the scan and when a directory cannot be listed (the scan goes on).
   'claudeDesktopSessions.truncated': (label) =>
-    `${label} read only part of the session registry; later files were not read this pass.`,
+    `${label} read only part of the session registry; some session files were not read this pass.`,
   'claudeDesktopSessions.unreadable': withRejected(
-    (label, n) => `${label} could not read ${n} session file(s) this pass.`,
+    (label, n) => `${label} could not read ${n} session file(s) or their modification time this pass.`,
   ),
   'claudeDesktopSessions.wakeReadFailed': engineAdded(
     () =>

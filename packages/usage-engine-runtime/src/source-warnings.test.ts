@@ -1,5 +1,16 @@
-import { describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, test } from 'bun:test';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { collectClaudeDesktopSessions } from '@ai-usage/local-collectors/claude-desktop-sessions';
+import { LocalHistoryError } from '@ai-usage/local-machine/errors';
+import {
+  createLocalHistoryStorage,
+  LocalHistoryStorage,
+  type LocalHistoryStorage as LocalHistoryStorageService,
+} from '@ai-usage/local-machine/local-history';
 import { collectionSourceDefinitions, sourceControlBounds } from '@ai-usage/report-core/source-control';
+import { Effect } from 'effect';
 import { type SanitizableSourceWarning, sanitizeSourceWarnings } from './source-warnings';
 
 describe('source warning publication boundary', () => {
@@ -222,15 +233,15 @@ describe('source warning publication boundary', () => {
         warning: counted('claudeDesktopSessions.invalidJson'),
       },
       {
-        expected: 'Codex sessions could not read 3 session file(s) this pass.',
+        expected: 'Codex sessions could not read 3 session file(s) or their modification time this pass.',
         warning: counted('claudeDesktopSessions.unreadable'),
       },
       {
-        expected: 'Codex sessions rejected 3 session file(s) without the required identity fields.',
+        expected: 'Codex sessions rejected 3 session file(s) that are not a valid session record.',
         warning: counted('claudeDesktopSessions.rejectedFormat'),
       },
       {
-        expected: 'Codex sessions read only part of the session registry; later files were not read this pass.',
+        expected: 'Codex sessions read only part of the session registry; some session files were not read this pass.',
         warning: uncounted('claudeDesktopSessions.truncated'),
       },
     ];
@@ -363,6 +374,113 @@ describe('source warning publication boundary', () => {
         'malformedHistoryLine',
         'oversizedHistoryLine',
       ]);
+    });
+  });
+
+  describe('Claude Desktop registry sentences through the collector seam', () => {
+    const label = 'Claude Desktop sessions';
+    const temporaryHomes: string[] = [];
+    const registryOf = (home: string) => join(home, '.config', 'Claude', 'claude-code-sessions');
+    const session = (id: string) => ({
+      cliSessionId: `cli-${id}`,
+      createdAt: Date.UTC(2026, 9, 18, 12),
+      cwd: '/fixture/work',
+      isArchived: false,
+      lastActivityAt: Date.UTC(2026, 9, 19, 12),
+      sessionId: `local_${id}`,
+      title: `Fixture ${id}`,
+    });
+
+    afterEach(async () => {
+      await Promise.all(temporaryHomes.splice(0).map((home) => rm(home, { force: true, recursive: true })));
+    });
+
+    const seedRegistry = async (files: Readonly<Record<string, unknown>>): Promise<string> => {
+      const home = await mkdtemp(join(tmpdir(), 'source-warnings-desktop-'));
+      temporaryHomes.push(home);
+      for (const [relativePath, value] of Object.entries(files)) {
+        const filePath = join(registryOf(home), relativePath);
+        await mkdir(dirname(filePath), { recursive: true });
+        await writeFile(filePath, typeof value === 'string' ? value : JSON.stringify(value));
+      }
+      return home;
+    };
+
+    const collect = (
+      storage: LocalHistoryStorageService,
+      options: Partial<Parameters<typeof collectClaudeDesktopSessions>[0]> = {},
+    ) =>
+      Effect.runPromise(
+        collectClaudeDesktopSessions({ machineId: 'machine-fixture', ...options }).pipe(
+          Effect.provideService(LocalHistoryStorage, storage),
+        ),
+      );
+
+    const published = (warnings: readonly SanitizableSourceWarning[], code: string) =>
+      sanitizeSourceWarnings(label, warnings).find((warning) => warning.code === code)?.message;
+
+    const truncatedSentence = `${label} read only part of the session registry; some session files were not read this pass.`;
+
+    test('says part of the registry was read when the file bound stops the scan', async () => {
+      const home = await seedRegistry({
+        'account-a/org-a/local_one.json': session('one'),
+        'account-b/org-b/local_two.json': session('two'),
+      });
+      const collection = await collect(createLocalHistoryStorage(home), { maximumFiles: 1 });
+
+      expect(collection.observations.map((observation) => observation.desktopSessionId)).toEqual(['local_one']);
+      expect(published(collection.warnings, 'claudeDesktopSessions.truncated')).toBe(truncatedSentence);
+    });
+
+    test('says the same when one directory cannot be listed and the later ones are still read', async () => {
+      const home = await seedRegistry({
+        'account-a/org-a/local_one.json': session('one'),
+        'account-b/org-b/local_two.json': session('two'),
+      });
+      const storage = createLocalHistoryStorage(home);
+      const unlistable = join(registryOf(home), 'account-a');
+      const collection = await collect({
+        ...storage,
+        readDir: (directory) =>
+          directory === unlistable
+            ? Effect.fail(new LocalHistoryError({ cause: new Error('denied'), operation: 'readDir', path: directory }))
+            : storage.readDir(directory),
+      });
+
+      expect(collection.completeness.truncated).toBe(true);
+      expect(collection.observations.map((observation) => observation.desktopSessionId)).toEqual(['local_two']);
+      expect(published(collection.warnings, 'claudeDesktopSessions.truncated')).toBe(truncatedSentence);
+    });
+
+    test('counts a file without a usable modification time with the files that could not be read', async () => {
+      const home = await seedRegistry({ 'account-a/org-a/local_one.json': session('one') });
+      const storage = createLocalHistoryStorage(home);
+      const readFileMetadata = storage.readFileMetadata?.bind(storage);
+      if (readFileMetadata === undefined) {
+        throw new Error('The local history storage must expose file metadata.');
+      }
+      const collection = await collect({
+        ...storage,
+        readFileMetadata: (filePath) =>
+          readFileMetadata(filePath).pipe(Effect.map((metadata) => ({ ...metadata, mtimeMs: Number.NaN }))),
+      });
+
+      expect(published(collection.warnings, 'claudeDesktopSessions.unreadable')).toBe(
+        `${label} could not read 1 session file(s) or their modification time this pass.`,
+      );
+    });
+
+    test('names every rejected file shape as not a valid session record', async () => {
+      const { title: _title, ...withoutTitle } = session('two');
+      const home = await seedRegistry({
+        'account-a/org-a/local_one.json': [],
+        'account-a/org-a/local_two.json': withoutTitle,
+      });
+      const collection = await collect(createLocalHistoryStorage(home));
+
+      expect(published(collection.warnings, 'claudeDesktopSessions.rejectedFormat')).toBe(
+        `${label} rejected 2 session file(s) that are not a valid session record.`,
+      );
     });
   });
 
