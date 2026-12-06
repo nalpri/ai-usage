@@ -43,7 +43,7 @@ import {
   type SourcePolicyStore,
   SourcePublicationError,
 } from './source-control';
-import { createUsageEngineWriterGate } from './writer-gate';
+import { createUsageEngineWriterGate, type UsageEngineWriterGate } from './writer-gate';
 
 const testEnvLayer = Layer.merge(TestClock.layer(), makeTestWideEventSinkLayer(noopWideEventSink));
 
@@ -1970,11 +1970,18 @@ describe('source control plane', () => {
       Effect.gen(function* () {
         const { store } = yield* makePolicyStore();
         const port = yield* makeFailingPublication({ succeedFrom: 3 });
+        // A gate without a permit limit that counts the jobs a worker finished, follow-up included.
+        const finishedJobs = yield* Ref.make(0);
+        const writerGate: UsageEngineWriterGate = {
+          ...createUsageEngineWriterGate(),
+          withPermit: (effect) => effect.pipe(Effect.ensuring(Ref.update(finishedJobs, (count) => count + 1))),
+        };
         const control = yield* createSourceControl({
           policyStore: store,
           publication: port.port,
           sources: new Map(),
           workerCount: 2,
+          writerGate,
         });
         // The first attempt failed (retry due at 1 s); its follow-up waits on its event.
         yield* capture.reached;
@@ -1983,11 +1990,12 @@ describe('source control plane', () => {
         const request = yield* forkCommand(control.publish);
         expect(yield* Fiber.join(request).pipe(Effect.flip)).toMatchObject({ reason: 'attempt-failed' });
         yield* waitForSleeps(capture.pendingSleeps, 2000, 1);
+        yield* waitForCount(finishedJobs, 1);
+        expect(yield* Ref.get(finishedJobs)).toBe(1);
         // The first attempt's follow-up then runs: its backoff is no longer the open one, so it
         // arms nothing and the 2 s timer stays.
         yield* capture.release;
-        yield* waitFor(control, (view) => !(view.publication.running || view.publication.queued));
-        yield* yieldToHost(20);
+        yield* waitForCount(finishedJobs, 2);
         expect(capture.pendingSleeps()).toEqual([2000]);
 
         yield* TestClock.adjust(Duration.seconds(1));
