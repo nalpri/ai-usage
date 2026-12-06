@@ -55,22 +55,40 @@ Schema work of plan 148.
   because one push can carry several commits. When that tip cannot serve
   (first push, not fetched, or not an ancestor after a force push), the base
   falls back to the parent and the summary says why. Any other event is
-  refused. The same base starts the commit-message range below.
-- **One tripwire, fixed by policy.** The job fails when the change grows the
-  closure by more than **10,000 B gzip** against its base, unless a commit
-  message in `<base>..HEAD` carries a line `Bundle-Growth: <reason>`; the
-  reason is printed in the summary. The line counts anywhere in a message,
+  refused (see "No silent fallback"). The same base starts the commit-message
+  range below.
+- **One tripwire, fixed by policy.** The tripwire is a growth of the closure
+  by more than **10,000 B gzip** against the base. A line
+  `Bundle-Growth: <reason>` in a commit message of `<base>..HEAD` accepts it,
+  and the summary prints the reason. The line counts anywhere in a message,
   not only as a trailer, because a GitHub squash message concatenates the
   bodies of the pull request's commits. 10,000 B sits above the largest
   legitimate single-commit growth on record (+8,739 B) and below a route node
   or one of the larger lazy chunks going eager. The number never follows the
   measurement; it changes only through an amendment of this record.
-- **No silent fallback.** A base build that cannot be measured fails the job
-  with the reason printed (the missing manifest or asset, for example), and is never read as zero. A `Bundle-Growth:`
-  line accepts that case too (a framework upgrade that moves the build
-  manifests), and the summary says "base not measured". A base that does not
-  build at all fails the job at its build step, before any measurement, and no
-  line accepts that.
+- **No silent fallback.** This is the complete rule for when the job fails;
+  every other sentence of this record that mentions a failure of the job
+  points here. An unmeasured build is never read as zero.
+  - The head does not install or build: the job fails at its build step. No
+    line accepts it.
+  - The event is not `pull_request`, `push` or `workflow_dispatch`: the base
+    chooser exits 2 and the job fails at that step. No line accepts it. The
+    workflow's current triggers are exactly these three, so this guards a
+    future trigger.
+  - The base does not check out, install or build: the job fails at the base
+    build step, before any measurement. No line accepts it.
+  - The head builds but cannot be measured (a missing manifest or asset): the
+    measurement throws and the job fails without writing a summary. No line
+    accepts it.
+  - The base builds but cannot be measured: the summary says "base not
+    measured", with the reason, and reports no delta. The job fails unless a
+    `Bundle-Growth:` line is present (a framework upgrade that moves the build
+    manifests, for example).
+  - The tripwire is crossed: the summary says "tripped" and the job fails
+    unless a `Bundle-Growth:` line is present, in which case it says
+    "accepted".
+  - Otherwise the job passes and the summary reports the delta, a shrinking
+    one included.
 - **No first-load size remains in the tests.** The gzip ceiling and the
   recorded measurement are deleted. `apps/web/bundle/client-bundle.test.ts`
   keeps its structural assertions (resolved Panda tokens, breakpoints, the
@@ -97,11 +115,11 @@ Schema work of plan 148.
   local fast-forward pushed in such a burst is not. A job-level concurrency
   group would not close this, because it applies the same pending rule.
 - No number has to be moved by hand when the closure grows legitimately.
-- Plan 148's browser-side phases report their cost like any other change;
-  by size, the delta job gates them when one change grows the closure by more
-  than 10,000 B, and then a `Bundle-Growth:` line with the measured cost
-  accepts it (the other failures are in "No silent fallback"). The raw limit on each report layout and page entry can also
-  fail them, in `verify`, and no line accepts that.
+- Plan 148's browser-side phases report their cost like any other change.
+  The delta job fails them as "No silent fallback" states; a phase that
+  crosses the tripwire carries a `Bundle-Growth:` line with its measured
+  cost. The raw limit on each report layout and page entry can also fail
+  them, in `verify`, and no line accepts that.
 - The delta needs a base build, so it stays a CI job. `bun run verify` runs
   `test:web-bundle`, which no longer holds the aggregate gzip ceiling or the
   recorded measurement, but keeps the coarse 720,000 B raw limit on each
