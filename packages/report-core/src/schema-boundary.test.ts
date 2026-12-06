@@ -107,14 +107,17 @@ describe('contractSchema', () => {
 describe('storedGuard', () => {
   const guard = storedGuard(Pair);
 
-  test('rejects an unknown key and accepts a valid value without copying it', () => {
+  test('rejects an unknown key and accepts a valid value', () => {
     expect(guard({ count: 1, extra: true, name: 'a' })).toBe(false);
-    const stored: unknown = { count: 1, name: 'a' };
+    expect(guard({ count: 1, name: 'a' })).toBe(true);
+  });
+
+  test('leaves the stored object as it was: not frozen, same keys in the same order', () => {
+    const stored = { name: 'a', count: 1 };
+    const before = JSON.stringify(stored);
     expect(guard(stored)).toBe(true);
-    if (guard(stored)) {
-      const kept: { readonly count: number; readonly name: string } = stored;
-      expect(kept).toBe(stored as typeof kept);
-    }
+    expect(Object.isFrozen(stored)).toBe(false);
+    expect(JSON.stringify(stored)).toBe(before);
   });
 });
 
