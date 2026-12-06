@@ -1,7 +1,15 @@
+import {
+  isSessionQueryPerformanceCaptureEnabled,
+  readSessionQueryPerformanceCapture,
+  resetSessionQueryPerformanceCapture,
+} from '@ai-usage/usage-store/performance-testing';
 import { type Handle, type HandleServerError, sequence } from '@sveltejs/kit/hooks';
 import { demoRouteDecision } from '#lib/features/shell/demo-policy.server.ts';
 import { webReadObservabilityLifecycle } from '#lib/server/observability/web-read-lifecycle.server.ts';
-import { handleSessionQueryPerfSnapshot } from '#lib/server/perf/session-query-perf-route.server.ts';
+import {
+  handleSessionQueryPerfSnapshot,
+  type SessionQueryPerfCapture,
+} from '#lib/server/perf/session-query-perf-route.server.ts';
 import {
   observeUnexpectedServerError,
   printServerErrorLikeSvelteKit,
@@ -17,13 +25,20 @@ const initializeObservability = (): Promise<void> => {
   return observabilityInitialization;
 };
 
+// The package boundary lets only this hook import the benchmark instrumentation.
+const sessionQueryPerfCapture: SessionQueryPerfCapture = {
+  isEnabled: isSessionQueryPerformanceCaptureEnabled,
+  read: readSessionQueryPerformanceCapture,
+  reset: resetSessionQueryPerformanceCapture,
+};
+
 process.once('sveltekit:shutdown', async () => {
   await webReadObservabilityLifecycle.dispose();
   process.exit(0);
 });
 
 const handleApplicationRequest: Handle = async ({ event, resolve }) => {
-  const perfSnapshot = handleSessionQueryPerfSnapshot(event.request);
+  const perfSnapshot = handleSessionQueryPerfSnapshot(event.request, sessionQueryPerfCapture);
   if (perfSnapshot) {
     return perfSnapshot;
   }
