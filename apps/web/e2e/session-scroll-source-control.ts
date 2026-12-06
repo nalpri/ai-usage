@@ -15,18 +15,19 @@ const FREEZE_TIMEOUT_MS = 60_000;
 
 type CollectionSourceId = (typeof collectionSourceDefinitions)[number]['id'];
 
-const disableCollectionSource = async (
+const setCollectionSourceEnabled = async (
   request: APIRequestContext,
   requestOrigin: string,
   sourceId: CollectionSourceId,
+  enabled: boolean,
 ): Promise<void> => {
   const response = await request.post(SOURCE_CONTROL_COMMAND_PATH, {
-    data: { command: 'set-enabled', enabled: false, sourceId },
+    data: { command: 'set-enabled', enabled, sourceId },
     headers: { origin: requestOrigin },
   });
   const result = parseSourceControlCommandResponse(await response.json());
   if (!(response.ok() && result.ok)) {
-    throw new Error('Could not disable the synthetic collection source');
+    throw new Error(`Could not set the synthetic collection source ${sourceId} to enabled=${enabled}`);
   }
 };
 
@@ -75,11 +76,19 @@ const readSourceControlSnapshot = async (requestOrigin: string): Promise<SourceC
   }
 };
 
-const isFrozen = (snapshot: SourceControlView): boolean => {
+type DesiredPolicy = (sourceId: CollectionSourceId) => boolean;
+
+const policyFor = (snapshot: SourceControlView, sourceId: CollectionSourceId): string | undefined =>
+  snapshot.sources.find((source) => source.id === sourceId)?.policy;
+
+const expectedPolicy = (enabled: boolean): string => (enabled ? 'enabled' : 'disabled');
+
+const isSettled = (snapshot: SourceControlView, enabledFor: DesiredPolicy, dormant: boolean): boolean => {
   const { publication } = snapshot;
   return (
     snapshot.sources.length === collectionSourceDefinitions.length &&
-    snapshot.sources.every(({ lifecycle, policy }) => lifecycle === 'dormant' && policy === 'disabled') &&
+    collectionSourceDefinitions.every(({ id }) => policyFor(snapshot, id) === expectedPolicy(enabledFor(id))) &&
+    (!dormant || snapshot.sources.every(({ lifecycle }) => lifecycle === 'dormant')) &&
     !(publication.dirty || publication.pendingDemand || publication.queued || publication.running) &&
     publication.publishedGeneration >= publication.dirtyGeneration &&
     publication.acknowledgedRequestGeneration >= publication.requestedGeneration &&
@@ -110,60 +119,81 @@ const pollSnapshot = async (
 };
 
 /**
- * Disables every collection source and returns once the engine has applied and published all of
- * it, without asking the engine for more than that.
+ * Sets every collection source's policy and returns once the engine has applied and published all
+ * of it, without asking the engine for more than that.
  *
- * Every disable, even of a source that is already disabled, costs the engine one publication, and
- * a command response only confirms admission: the engine queues commands and applies them one at
- * a time. Disabling every source on every call, and probing with yet another disable on every
- * poll, used to queue work faster than the engine applied it, until its bounded command queue
- * refused the next command as `engine-busy`. So this disables only what is still enabled, one
+ * Every policy command, even one that changes nothing, costs the engine a publication (an enable
+ * may also admit a run), and a command response only confirms admission: the engine queues
+ * commands and applies them one at a time. Commanding every source on every call, and probing with
+ * yet another command on every poll, used to queue work faster than the engine applied it. The backlog
+ * then ran into the next test, or filled the engine's bounded command queue until it refused the
+ * next command as `engine-busy`. So this commands only the sources whose policy differs, one
  * command at a time, and reads progress from the event stream instead.
  *
- * A disable changes its policy before it requests its publication, so a frozen snapshot can still
- * predate the last disable's publication. One last disable fences it: with every source dormant,
- * only commands request publications, the engine applies them in admission order, and so a
- * publication request newer than the frozen snapshot, once acknowledged, proves every earlier
+ * A policy command changes the policy before it requests its publication, so a settled snapshot
+ * can still predate the last command's publication. One last command fences it: once nothing
+ * runs, only commands request publications, the engine applies them in admission order, and so a
+ * publication request newer than the settled snapshot, once acknowledged, proves every earlier
  * command has published.
  */
-export const freezeSessionScrollCollectionSources = async (
+const settleCollectionSourcePolicies = async (
   request: APIRequestContext,
   requestOrigin: string,
-): Promise<string> => {
+  enabledFor: DesiredPolicy,
+  dormant: boolean,
+): Promise<SourceControlView> => {
   const probeSource = collectionSourceDefinitions[0];
   if (!probeSource) {
     throw new Error('The production fixture must declare at least one collection source');
   }
   let snapshot = await readSourceControlSnapshot(requestOrigin);
   for (const { id } of collectionSourceDefinitions) {
-    if (snapshot.sources.find((source) => source.id === id)?.policy === 'disabled') {
+    const enabled = enabledFor(id);
+    if (policyFor(snapshot, id) === expectedPolicy(enabled)) {
       continue;
     }
-    await disableCollectionSource(request, requestOrigin, id);
-    // Its policy changes only when the engine applies it, so the next disable never queues behind
-    // more than this one.
+    await setCollectionSourceEnabled(request, requestOrigin, id, enabled);
+    // The policy changes only when the engine applies the command, so the next command never
+    // queues behind more than this one.
     snapshot = await pollSnapshot(
       requestOrigin,
-      (current) => current.sources.find((source) => source.id === id)?.policy === 'disabled',
-      `The engine must apply the disable of ${id}`,
+      (current) => policyFor(current, id) === expectedPolicy(enabled),
+      `The engine must apply the policy of ${id}`,
     );
   }
 
-  const frozen = await pollSnapshot(
-    requestOrigin,
-    isFrozen,
-    'The scale fixture collection sources must become fully dormant before traversal',
-  );
-  const fence = frozen.publication.requestedGeneration;
-  await disableCollectionSource(request, requestOrigin, probeSource.id);
   const settled = await pollSnapshot(
     requestOrigin,
-    (current) => isFrozen(current) && current.publication.acknowledgedRequestGeneration > fence,
-    'Every disable must have published before traversal',
+    (current) => isSettled(current, enabledFor, dormant),
+    'The fixture collection sources and their publication must settle',
   );
+  const fence = settled.publication.requestedGeneration;
+  await setCollectionSourceEnabled(request, requestOrigin, probeSource.id, enabledFor(probeSource.id));
+  return await pollSnapshot(
+    requestOrigin,
+    (current) => isSettled(current, enabledFor, dormant) && current.publication.acknowledgedRequestGeneration > fence,
+    'Every policy command must have published',
+  );
+};
+
+/** Disables every collection source and returns the revision published once they all rest. */
+export const freezeSessionScrollCollectionSources = async (
+  request: APIRequestContext,
+  requestOrigin: string,
+): Promise<string> => {
+  const settled = await settleCollectionSourcePolicies(request, requestOrigin, () => false, true);
   const revision = settled.publication.revision;
   if (!revision) {
     throw new Error('The settled scale fixture must expose its publication revision');
   }
   return revision;
+};
+
+/** Gives every collection source back its default policy, as the production fixture starts. */
+export const restoreCollectionSourceDefaults = async (
+  request: APIRequestContext,
+  requestOrigin: string,
+): Promise<void> => {
+  const defaults = new Map(collectionSourceDefinitions.map(({ defaultEnabled, id }) => [id, defaultEnabled]));
+  await settleCollectionSourcePolicies(request, requestOrigin, (id) => defaults.get(id) === true, false);
 };
