@@ -69,7 +69,8 @@ Schema work of plan 148.
   measurement; it changes only through an amendment of this record.
 - **No silent fallback.** This is the rule for what the job decides, as the
   job is written in `.github/workflows/pr-checks.yml`; every other sentence
-  of this record that mentions a failure of the job points here. An unmeasured build is never read as zero. An accepting line
+  of this record that mentions a failure of the job points here. An
+  unmeasured build is never read as zero. An accepting line
   is a line of a commit message in `<base>..HEAD` that starts with
   `Bundle-Growth:`, then exactly one space, then a reason that is not empty.
   A bare `Bundle-Growth:`, one followed only by whitespace, or one whose
@@ -103,8 +104,8 @@ Schema work of plan 148.
   entry and to the report page entry.
   `bun run --cwd apps/web bundle:closure` prints the first load of a local
   build: it runs `closure-delta.ts` without `--base`, and in that mode the
-  tool only measures the head, prints it and exits 0. The job always passes
-  `--base`.
+  tool measures the head and prints it; it reads no commit messages and
+  writes no summary. The job always passes `--base`.
 
 ## Consequences
 
