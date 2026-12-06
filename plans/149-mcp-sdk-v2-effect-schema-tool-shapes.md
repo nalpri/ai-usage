@@ -841,17 +841,23 @@ delegation.start: arguments contain more than the maximum of 64 elements`.
     before it runs the tool schema (`:218`).
 
   In both SDKs the tool handler receives a parsed copy. Because the first
-  parse differs, a record refusal (for example `arguments: []`) comes back
-  with a different code. In v1 `parseWithCompat` throws the raw zod error
-  (`server/zod-json-schema-compat.js:44-49`), which has no numeric `code`,
-  so the response is `-32603` InternalError (`shared/protocol.js:426`).
-  In v2 the `Server` parse runs first and throws `-32602` InvalidParams
-  (`mcp-oHn3ureC.mjs:990`).
+  parse differs, any refusal by the request-params parse comes back with a
+  different error. That covers a non-record `arguments` (for example
+  `arguments: []`), a missing or non-string `name`, a `params` that is not an
+  object, or a malformed `task` or `_meta`. In v1 `parseWithCompat` throws
+  the raw zod error (`server/zod-json-schema-compat.js:44-49`). That error
+  has no numeric `code`, so the response is `-32603` InternalError, and its
+  message is the zod error's own message (`shared/protocol.js:426-427`). In
+  v2 the `Server` parse runs first and throws `-32602` InvalidParams, with
+  the message `Invalid tools/call request: ` followed by the validator's
+  message (`mcp-oHn3ureC.mjs:989-990`).
 
   Both SDKs resolve zod 4.6.7, and its `v4/core/schemas.js` is byte-identical
   in the two installs, so the `__proto__` exception applies to v1 too. The
-  migration therefore changes nothing about what runs before the bound. On that
-  path it changes only the error code of a record refusal.
+  migration therefore changes nothing about what parses the arguments before
+  the bound. On that path it changes only the error code and the error message
+  of a refusal by the request-params parse: `-32603` with the raw zod message
+  in v1, `-32602` with the `Invalid tools/call request: ` prefix in v2.
 
   Orchestrator's reading of the STOP condition (Outcome paragraph of step 0
   and the STOP conditions): the condition is about the SDK validating the
