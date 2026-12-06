@@ -1,4 +1,10 @@
-import { describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import type { DehydratedState } from '@tanstack/svelte-query';
+import {
+  recordReportHydrationBytes,
+  resetReportHydrationBytes,
+  snapshotReportHydrationBytes,
+} from './report-hydration-perf.ts';
 import { handleSessionQueryPerfSnapshot, type SessionQueryPerfCapture } from './session-query-perf-route.server';
 
 const PERF_URL = 'http://127.0.0.1:3000/__ai-usage/perf/session-query';
@@ -15,7 +21,33 @@ const fakeCapture = (enabled = true): SessionQueryPerfCapture & { readonly reset
   };
 };
 
+// One dehydrated report query, so the module-global hydration counters hold a non-zero total.
+const recordOneHydratedQuery = (): void => {
+  const dehydratedState = {
+    mutations: [],
+    queries: [{ queryHash: 'overview', queryKey: ['ai-usage', 'r1', 'report', 'overview'], state: { data: { n: 1 } } }],
+  } as unknown as DehydratedState;
+  recordReportHydrationBytes({ dehydratedState });
+};
+
 describe('session query perf route', () => {
+  let previousPerf: string | undefined;
+
+  beforeEach(() => {
+    previousPerf = process.env.AI_USAGE_PERF;
+    process.env.AI_USAGE_PERF = '1';
+    resetReportHydrationBytes();
+  });
+
+  afterEach(() => {
+    if (previousPerf === undefined) {
+      delete process.env.AI_USAGE_PERF;
+    } else {
+      process.env.AI_USAGE_PERF = previousPerf;
+    }
+    resetReportHydrationBytes();
+  });
+
   test('answers nothing while the perf capture is disabled', () => {
     const capture = fakeCapture(false);
 
@@ -46,6 +78,8 @@ describe('session query perf route', () => {
 
   test('resets the counters on a DELETE from the listener origin', () => {
     const capture = fakeCapture();
+    recordOneHydratedQuery();
+    expect(snapshotReportHydrationBytes().totalBytes).toBeGreaterThan(0);
     const response = handleSessionQueryPerfSnapshot(
       new Request(PERF_URL, { headers: { origin: 'http://127.0.0.1:3000' }, method: 'DELETE' }),
       capture,
@@ -53,6 +87,7 @@ describe('session query perf route', () => {
 
     expect(response?.status).toBe(204);
     expect(capture.resets()).toBe(1);
+    expect(snapshotReportHydrationBytes().totalBytes).toBe(0);
   });
 
   test('resets the counters on a DELETE with same-origin fetch metadata', () => {
@@ -68,6 +103,9 @@ describe('session query perf route', () => {
 
   test('refuses a DELETE whose origin cannot be verified and keeps the counters', async () => {
     const capture = fakeCapture();
+    recordOneHydratedQuery();
+    const hydrationBefore = snapshotReportHydrationBytes();
+    expect(hydrationBefore.totalBytes).toBeGreaterThan(0);
     const response = handleSessionQueryPerfSnapshot(
       new Request(PERF_URL, { headers: { 'content-type': 'application/json' }, method: 'DELETE' }),
       capture,
@@ -80,5 +118,6 @@ describe('session query perf route', () => {
       ok: false,
     });
     expect(capture.resets()).toBe(0);
+    expect(snapshotReportHydrationBytes()).toEqual(hydrationBefore);
   });
 });
