@@ -820,6 +820,10 @@ describe('gh api graphql pull request detail (parsePullRequestDetail)', () => {
       ['threads 1 of 2', detailCase(withPullRequest(threads(1, 2)))],
       ['threads total negative', detailCase(withPullRequest(threads(0, -1)))],
       ['threads total fractional', detailCase(withPullRequest(threads(0, 0.5)))],
+      [
+        'threads total largest safe integer',
+        detailCase(withPullRequest({ reviewThreads: { nodes: [], totalCount: Number.MAX_SAFE_INTEGER } })),
+      ],
       ['threads total unsafe', detailCase(withPullRequest({ reviewThreads: { nodes: [], totalCount: 2 ** 53 } }))],
       ['reviews nodes over total', detailCase(withPullRequest({ reviews: { ...pullRequest.reviews, totalCount: 0 } }))],
       ['reviews under total', detailCase(withPullRequest({ reviews: { ...pullRequest.reviews, totalCount: 5 } }))],
@@ -931,6 +935,7 @@ describe('gh api graphql pull request detail (parsePullRequestDetail)', () => {
         "threads 100 of 100": "unresolvedReviewThreads=100",
         "threads 101 of 101": "outcomeMessage="Review threads unavailable: more than 100 threads; count is incomplete" unresolvedReviewThreads=null",
         "threads total fractional": "outcomeMessage="Review threads unavailable: invalid review thread connection" unresolvedReviewThreads=null",
+        "threads total largest safe integer": "outcomeMessage="Review threads unavailable: more than 100 threads; count is incomplete" unresolvedReviewThreads=null",
         "threads total negative": "outcomeMessage="Review threads unavailable: invalid review thread connection" unresolvedReviewThreads=null",
         "threads total unsafe": "outcomeMessage="Review threads unavailable: invalid review thread connection" unresolvedReviewThreads=null",
         "timeline ClosedEvent": "history={"complete":true,"items":[{"actor":"author-a","at":"2026-10-21T09:00:00.000Z","kind":"closed"},{"actor":"reviewer-a","at":"2026-10-21T10:00:00.000Z","kind":"approved"}]}",
