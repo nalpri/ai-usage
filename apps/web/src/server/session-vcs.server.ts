@@ -77,13 +77,20 @@ const defaultGhDependencies: GhResolverDependencies = {
 const unavailable = (reason: Extract<SessionVcsResolveResponse, { status: 'unavailable' }>['reason']) =>
   ({ reason, status: 'unavailable' }) as const;
 
-/** `gh pr list --json number,url`: at most the requested pull requests, each exactly the two requested fields. */
-const ProviderPullRequestsSchema = Schema.Array(
-  Schema.Struct({ number: Schema.Number.check(Schema.isInt(), Schema.isGreaterThan(0)), url: Schema.String }),
-).check(Schema.isMaxLength(MAX_SESSION_VCS_PULL_REQUESTS));
+/**
+ * `gh pr list --json number,url`: at most the requested pull requests, bounded before any entry is
+ * read, as the hand parser did; then each entry has exactly the two requested fields.
+ */
+const decodeProviderPullRequestList = decodeOwned(
+  Schema.Array(Schema.Unknown).check(Schema.isMaxLength(MAX_SESSION_VCS_PULL_REQUESTS)),
+);
 // `gh` owns this format, but the strict decoder applies: the resolver asks for exactly these two
 // fields, so another key means the tool changed, and the hand parser refused it too.
-const decodeProviderPullRequests = decodeOwned(ProviderPullRequestsSchema);
+const decodeProviderPullRequests = decodeOwned(
+  Schema.Array(
+    Schema.Struct({ number: Schema.Number.check(Schema.isInt(), Schema.isGreaterThan(0)), url: Schema.String }),
+  ),
+);
 
 const parseJson = (text: string): unknown => {
   try {
@@ -94,7 +101,11 @@ const parseJson = (text: string): unknown => {
 };
 
 const providerPullRequests = (stdout: string, repository: SessionVcsRepository): SessionVcsPullRequest[] | null => {
-  const decoded = decodeProviderPullRequests(parseJson(stdout));
+  const list = decodeProviderPullRequestList(parseJson(stdout));
+  if (Result.isFailure(list)) {
+    return null;
+  }
+  const decoded = decodeProviderPullRequests(list.success);
   if (Result.isFailure(decoded)) {
     return null;
   }
