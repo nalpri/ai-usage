@@ -37,7 +37,7 @@ const ignoredDirectories = new Set([
   'node_modules',
   'styled-system',
 ]);
-const checkedExtensions = new Set(['.cjs', '.js', '.jsx', '.mjs', '.svelte', '.ts', '.tsx']);
+const checkedExtensions = new Set(['.cjs', '.cts', '.js', '.jsx', '.mjs', '.mts', '.svelte', '.ts', '.tsx']);
 const testOnlySourcePattern =
   /(?:^|\/)(?:__tests__|e2e|fixture|fixtures|test|tests)(?:\/|$)|(?:^|[.-])(?:e2e|spec|test)\.[^/]+$/u;
 const testSourcePattern = /\.test\.[^/]+$/u;

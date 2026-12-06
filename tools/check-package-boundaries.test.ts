@@ -1434,6 +1434,18 @@ describe('SQLite driver ownership', () => {
     ]);
   });
 
+  test('rejects a bun:sqlite import in an .mts or .cts module', async () => {
+    const root = await createFixture();
+    await writePackage(root, 'packages', 'report-data', { name: `${workspacePackageScope}report-data` });
+    await writeSource(root, 'packages/report-data/src/open.mts', sqliteImport);
+    await writeSource(root, 'packages/report-data/src/open-legacy.cts', "const sqlite = require('bun:sqlite');\n");
+
+    expect(await sqliteViolations(root)).toEqual([
+      { file: 'packages/report-data/src/open-legacy.cts', line: 1, packageName: `${workspacePackageScope}report-data` },
+      { file: 'packages/report-data/src/open.mts', line: 1, packageName: `${workspacePackageScope}report-data` },
+    ]);
+  });
+
   test('rejects a bun:sqlite literal a computed import could load', async () => {
     const root = await createFixture();
     await writePackage(root, 'apps', 'web', { name: `${workspacePackageScope}web` });
