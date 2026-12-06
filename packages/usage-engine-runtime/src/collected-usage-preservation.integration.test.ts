@@ -558,5 +558,57 @@ describe('overlapping Cursor exports count each turn once', () => {
         expect(await activeTotal(fixture.dbPath)).toBe(22);
       }, "export default { cursor: { usageExportPaths: ['export.csv'] } };\n");
     });
+
+    test('a superseded export row stays superseded after a failed export read rewrote its composer', async () => {
+      await withCursorFixture(async ({ dbPath, home, root, run }) => {
+        const configured = path.join(root, 'export.csv');
+        writeFileSync(configured, exportText([turn('10:00')]));
+        await run();
+        await writeCursorDb(home, [{ ...composer, tokens: 40 }]);
+        await run();
+        expect(await cursorRows(dbPath, ['superseded'])).toHaveLength(1);
+        expect(await activeTotal(dbPath)).toBe(15);
+
+        // The export cannot be read: the pass stores the composer's database measure and declares nothing.
+        writeFileSync(configured, `Date,Model\n${turn('10:00')}\n`);
+        await run();
+        expect(await activeTotal(dbPath)).toBe(40);
+        // The composer leaves the database and the export is readable again, without the turn.
+        await writeCursorDb(home, []);
+        writeFileSync(configured, exportText([]));
+        await run();
+        const last = await run();
+
+        expect(last).toMatchObject({ changed: false });
+        expect(await cursorRows(dbPath, ['superseded'])).toHaveLength(1);
+        // 40 = the composer's database measure, which counts the 10:00 turn: the export row stays superseded.
+        expect(await activeTotal(dbPath)).toBe(40);
+      }, "export default { cursor: { usageExportPaths: ['export.csv'] } };\n");
+    });
+
+    test('a composer fallen back to a database measure above its turns is not superseded when they return', async () => {
+      await withCursorFixture(async ({ dbPath, home, root, run }) => {
+        const configured = path.join(root, 'export.csv');
+        await writeCursorDb(home, [{ ...composer, tokens: 40 }]);
+        writeFileSync(configured, exportText([turn('10:00')]));
+        await run();
+        expect(await activeTotal(dbPath)).toBe(15);
+        writeFileSync(configured, exportText([]));
+        await run();
+        expect(await activeTotal(dbPath)).toBe(40);
+
+        // The composer leaves the database and the export holding the 10:00 turn comes back.
+        await writeCursorDb(home, []);
+        writeFileSync(configured, exportText([turn('10:00')]));
+        await run();
+        const last = await run();
+
+        expect(last).toMatchObject({ changed: false });
+        expect(await cursorRows(dbPath, ['superseded'])).toEqual([]);
+        // 55 = the composer's database measure (40, the 10:00 turn and 25 tokens no export holds) and the
+        // export row holding the 10:00 turn (15): the turn counts twice, and no token is lost (ADR 0100 residual).
+        expect(await activeTotal(dbPath)).toBe(55);
+      }, "export default { cursor: { usageExportPaths: ['export.csv'] } };\n");
+    });
   });
 });

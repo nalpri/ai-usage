@@ -82,6 +82,7 @@ import {
   importLocalRows,
   importPullRequestObservations,
   importSkillObservations,
+  keepSourceTurnCoverage,
   type LocalRowsWatermark,
   MAX_CLAUDE_DESKTOP_SESSION_READ,
   MAX_CODEX_WORK_BATCH,
@@ -649,6 +650,7 @@ const retireDeclaredSessions = (
 /**
  * Source turn records (ADR 0100) follow the import and come before ADR 0098: only holders this pass
  * emitted reach the store, which verifies each one, records its turns and supersedes or reactivates rows.
+ * A pass without a declaration that rewrote stored rows only keeps their recorded turns counted.
  */
 const supersedeHeldSourceTurnSessionRows = (
   input: SessionSourceInput,
@@ -657,9 +659,24 @@ const supersedeHeldSourceTurnSessionRows = (
   rows: CollectorRow[],
   harnessKey: HarnessAdapter['metadata']['key'],
   declared: SessionPassCollection['sourceTurns'],
+  rewroteRows: boolean,
 ) =>
   Effect.gen(function* () {
     if (declared === undefined) {
+      if (rewroteRows) {
+        yield* abortIfRequested(context.signal);
+        yield* withPerfSpan(
+          `aiUsage.engine.${input.id}.keepSourceTurnCoverage`,
+          keepSourceTurnCoverage({
+            dbPath: input.dbPath,
+            emittedRows: rows,
+            harnessKey,
+            machine: input.machine,
+            recordedAt: input.now(),
+          }),
+          (recordsMoved) => ({ recordsMoved }),
+        ).pipe(Effect.mapError((cause) => sourceFailure(input.id, cause)));
+      }
       return { changed: false, heldTurnWarnings: [] };
     }
     const normalize = (row: CollectorRow) => stripProjectPath(stripRtkContribution(row));
@@ -889,6 +906,7 @@ const runSessionSource = (input: SessionSourceInput, memory: SessionSourceMemory
       rows,
       harnessKey,
       collection.sourceTurns,
+      imported.updated > 0,
     );
     const { superseded, supersessionWarnings } = yield* supersedeReproducedSessionRows(
       input,
