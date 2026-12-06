@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { writeFileSync } from 'node:fs';
+import { closeSync, fsyncSync, openSync, writeFileSync } from 'node:fs';
 import {
   chmod,
   link,
@@ -259,37 +259,319 @@ describe('usage engine writer lock', () => {
       );
 
       expect(failure).toMatchObject({ name: 'UsageEngineStoreDirectorySyncError' });
-      expect((failure as Error).message).toContain('could not be removed');
+      expect((failure as Error).message).toBe(
+        `Usage engine store directory could not be synced to disk: ${storeDirectory}`,
+      );
       expect((failure as Error).cause).toBeInstanceOf(AggregateError);
       expect(((failure as Error).cause as AggregateError).errors).toHaveLength(2);
     });
 
-    test('keeps the safety rejection of an unsafe store directory ahead of a failing sync', async () => {
-      const fixture = await createFixture();
-      const sharedDirectory = path.join(fixture, 'shared-store');
-      await mkdir(sharedDirectory, { mode: 0o755 });
+    describe('the creation rule', () => {
+      // One acquisition that creates directories either resolves with the parent of every directory it created
+      // synced (or not permitted to be opened), or rejects with its first error and removes what it created.
+      // An acquisition that creates nothing syncs nothing and removes nothing.
+      type Existing = 'nothing' | 'parent' | 'store';
+      type Permission = 'readable' | 'write-traverse';
+      type Safety = 'safe' | 'store-directory-unsafe' | 'database-unsafe';
+      type SyncOutcome = 'succeeds' | 'io-error' | 'cannot-open' | 'real';
+      type Removal = 'succeeds' | 'not-empty' | 'not-attempted';
+      interface Row {
+        readonly existing: Existing;
+        readonly permission: Permission;
+        readonly removal: Removal;
+        readonly safety: Safety;
+        readonly sync: SyncOutcome;
+      }
+      interface Layout {
+        readonly base: string;
+        readonly database: string;
+        readonly parent: string;
+        readonly state: string;
+        readonly store: string;
+      }
+      interface Expected {
+        readonly cause: 'none' | 'io-error' | 'not-empty' | 'io-error-and-not-empty';
+        readonly message: string | undefined;
+        readonly name: string | undefined;
+        readonly remaining: readonly string[];
+        readonly synced: readonly string[];
+      }
 
-      await expect(
+      // The second acquisition of a rejected row: no injected fault, the real sync.
+      const normalRow: Row = {
+        existing: 'nothing',
+        permission: 'readable',
+        removal: 'not-attempted',
+        safety: 'safe',
+        sync: 'succeeds',
+      };
+      const runningAsRoot = typeof process.getuid === 'function' && process.getuid() === 0;
+      const FOREIGN_FILE = 'concurrent-starter.intent';
+
+      const createdBy = (row: Row, layout: Layout): readonly string[] => {
+        if (row.existing === 'nothing') {
+          return [layout.store, layout.parent];
+        }
+        return row.existing === 'parent' ? [layout.store] : [];
+      };
+      // The existing directory the acquisition creates under: the one whose permission the row sets.
+      const nearestExisting = (row: Row, layout: Layout): string =>
+        row.existing === 'nothing' ? layout.base : layout.parent;
+      const parentsToSync = (created: readonly string[]): readonly string[] =>
+        created.map((directory) => path.dirname(directory));
+      const unopenable = (row: Row, layout: Layout): string | undefined =>
+        row.permission === 'write-traverse' || row.sync === 'cannot-open' ? nearestExisting(row, layout) : undefined;
+
+      const safetyFailure = (row: Row, layout: Layout): Pick<Expected, 'message' | 'name'> | undefined => {
+        if (row.safety === 'store-directory-unsafe') {
+          return { message: `Usage engine state directory must be an owned directory: ${layout.store}`, name: 'Error' };
+        }
+        if (row.safety === 'database-unsafe') {
+          return { message: `Usage engine database path is unsafe: ${layout.database}`, name: 'Error' };
+        }
+      };
+
+      const expectedFor = (row: Row, layout: Layout): Expected => {
+        const created = createdBy(row, layout);
+        const skipped = unopenable(row, layout);
+        const synced: string[] = [];
+        let failure = safetyFailure(row, layout);
+        let primaryCause: 'none' | 'io-error' = 'none';
+        if (!failure && created.length > 0) {
+          for (const directory of parentsToSync(created)) {
+            if (row.sync === 'io-error' && directory === nearestExisting(row, layout)) {
+              failure = {
+                message: `Usage engine store directory could not be synced to disk: ${layout.store}`,
+                name: 'UsageEngineStoreDirectorySyncError',
+              };
+              primaryCause = 'io-error';
+              break;
+            }
+            if (directory !== skipped) {
+              synced.push(directory);
+            }
+          }
+        }
+        if (!failure) {
+          return { cause: 'none', message: undefined, name: undefined, remaining: created, synced };
+        }
+        const removed = created.length === 0 || row.removal === 'succeeds';
+        let cause: Expected['cause'] = primaryCause;
+        if (!removed) {
+          cause = primaryCause === 'io-error' ? 'io-error-and-not-empty' : 'not-empty';
+        }
+        return { cause, ...failure, remaining: removed ? [] : created, synced };
+      };
+
+      const allRows = (): Row[] => {
+        const rows: Row[] = [];
+        for (const existing of ['nothing', 'parent', 'store'] as const) {
+          for (const permission of ['readable', 'write-traverse'] as const) {
+            for (const safety of ['safe', 'store-directory-unsafe', 'database-unsafe'] as const) {
+              const syncs: readonly SyncOutcome[] =
+                permission === 'readable' ? ['succeeds', 'io-error', 'cannot-open'] : ['real'];
+              for (const sync of syncs) {
+                for (const removal of ['succeeds', 'not-empty'] as const) {
+                  rows.push({ existing, permission, removal, safety, sync });
+                }
+              }
+            }
+          }
+        }
+        return rows;
+      };
+
+      // Rows that cannot exist, or that collapse into another row:
+      // - nothing created: no sync and no removal is attempted, so only one sync and removal outcome remains;
+      // - a safety rejection comes before the sync, so only one sync outcome remains for it;
+      // - a resolving acquisition attempts no removal;
+      // - an unsafe database inside a directory this acquisition created is itself an entry of that directory,
+      //   so the removal of a creating start always finds it not empty;
+      // - a write-and-traverse-only directory is real, so its sync is the real one;
+      // - a process running as root opens any directory, so the write-and-traverse-only rows are left out there.
+      const canExist = (row: Row): boolean => {
+        const creates = row.existing !== 'store';
+        if (!creates) {
+          return row.sync === (row.permission === 'readable' ? 'succeeds' : 'real') && row.removal === 'succeeds';
+        }
+        if (row.safety !== 'safe' && row.sync !== (row.permission === 'readable' ? 'succeeds' : 'real')) {
+          return false;
+        }
+        const rejects = row.safety !== 'safe' || row.sync === 'io-error';
+        if (!rejects) {
+          return row.removal === 'succeeds';
+        }
+        return !(row.safety === 'database-unsafe' && row.removal === 'succeeds');
+      };
+      const rows = allRows()
+        .filter(canExist)
+        .filter((row) => !(runningAsRoot && row.permission === 'write-traverse'))
+        .map((row): Row => {
+          const creates = row.existing !== 'store';
+          const rejects = row.safety !== 'safe' || row.sync === 'io-error';
+          return creates && rejects ? row : { ...row, removal: 'not-attempted' };
+        });
+
+      const layoutFor = async (): Promise<Layout> => {
+        const fixture = await realpath(await createFixture());
+        const base = path.join(fixture, 'base');
+        const parent = path.join(base, 'config');
+        const store = path.join(parent, 'store');
+        return { base, database: path.join(store, 'usage.sqlite'), parent, state: path.join(fixture, 'state'), store };
+      };
+
+      const exists = async (directory: string): Promise<boolean> =>
+        (await lstat(directory).catch(() => undefined)) !== undefined;
+
+      const realSync = (directory: string): void => {
+        const descriptor = openSync(directory, 'r');
+        try {
+          fsyncSync(descriptor);
+        } finally {
+          closeSync(descriptor);
+        }
+      };
+      const errnoError = (code: string, syscall: string, directory: string): Error =>
+        Object.assign(new Error(`${code}: ${syscall} ${directory}`), { code, syscall });
+
+      const recordingSync =
+        (row: Row, layout: Layout, synced: string[]) =>
+        (directory: string): void => {
+          if (directory === nearestExisting(row, layout)) {
+            if (row.sync === 'io-error') {
+              throw errnoError('EIO', 'fsync', directory);
+            }
+            if (row.sync === 'cannot-open') {
+              throw errnoError('EACCES', 'open', directory);
+            }
+          }
+          realSync(directory);
+          synced.push(directory);
+        };
+
+      const arrange = async (row: Row, layout: Layout): Promise<void> => {
+        await mkdir(layout.base, { mode: 0o700 });
+        if (row.existing !== 'nothing') {
+          await mkdir(layout.parent, { mode: 0o700 });
+        }
+        if (row.existing === 'store') {
+          await mkdir(layout.store, { mode: 0o700 });
+          await faultAfterCreation(row, layout);
+        }
+        if (row.permission === 'write-traverse') {
+          await chmod(nearestExisting(row, layout), 0o300);
+        }
+      };
+
+      // Something the acquisition does not create: a concurrent actor between the creation and the checks.
+      const faultAfterCreation = async (row: Row, layout: Layout): Promise<void> => {
+        if (row.safety === 'store-directory-unsafe') {
+          await chmod(layout.store, 0o755);
+        }
+        if (row.safety === 'database-unsafe') {
+          const elsewhere = path.join(path.dirname(layout.state), 'elsewhere.sqlite');
+          await writeFile(elsewhere, '', { mode: 0o600 });
+          await symlink(elsewhere, layout.database);
+        }
+        if (row.removal === 'not-empty') {
+          await writeFile(path.join(layout.store, FOREIGN_FILE), '', { mode: 0o600 });
+        }
+      };
+
+      const restoreNormalConditions = async (layout: Layout): Promise<void> => {
+        await rm(layout.database, { force: true });
+        await rm(path.join(layout.store, FOREIGN_FILE), { force: true });
+        if (await exists(layout.store)) {
+          await chmod(layout.store, 0o700);
+        }
+      };
+
+      const causeOf = (failure: unknown): Expected['cause'] => {
+        const cause = failure instanceof Error ? failure.cause : undefined;
+        if (cause === undefined) {
+          return 'none';
+        }
+        if (cause instanceof AggregateError) {
+          const codes = cause.errors.map((error: unknown) => (error as { code?: unknown }).code);
+          return codes.length === 2 && codes[0] === 'EIO' && codes[1] === 'ENOTEMPTY'
+            ? 'io-error-and-not-empty'
+            : 'none';
+        }
+        const code = (cause as { code?: unknown }).code;
+        if (code === 'EIO') {
+          return 'io-error';
+        }
+        return code === 'ENOTEMPTY' ? 'not-empty' : 'none';
+      };
+
+      const acquireIn = (layout: Layout, row: Row | undefined, synced: string[]) =>
         acquireUsageEngineLock({
-          databasePath: path.join(sharedDirectory, 'usage.sqlite'),
+          ...(row === undefined ? {} : { afterStoreDirectoryCreated: () => faultAfterCreation(row, layout) }),
+          databasePath: layout.database,
           instanceId: INSTANCE_ID,
-          stateDirectory: path.join(fixture, 'private-state'),
-          syncDirectory: failingSync,
-        }),
-      ).rejects.toThrow('must be an owned directory');
-    });
+          stateDirectory: layout.state,
+          syncDirectory: recordingSync(row ?? normalRow, layout, synced),
+        });
 
-    test('keeps the unsafe-database rejection ahead of a failing sync', async () => {
-      const stateDirectory = await createFixture();
-      const databasePath = nestedDatabasePathFor(stateDirectory);
-      await mkdir(path.dirname(databasePath), { mode: 0o700, recursive: true });
-      const elsewhere = path.join(stateDirectory, 'elsewhere.sqlite');
-      await writeFile(elsewhere, '', { mode: 0o600 });
-      await symlink(elsewhere, databasePath);
+      const acquireAndObserve = async (row: Row, layout: Layout) => {
+        const synced: string[] = [];
+        const outcome = await acquireIn(layout, row, synced).then(
+          async (lock) => {
+            await lock.release();
+            return { failure: undefined, resolved: true };
+          },
+          (failure: unknown) => ({ failure, resolved: false }),
+        );
+        const remaining: string[] = [];
+        for (const directory of createdBy(row, layout)) {
+          if (await exists(directory)) {
+            remaining.push(directory);
+          }
+        }
+        return { ...outcome, remaining, synced };
+      };
 
-      await expect(acquireRecordingSyncs(stateDirectory, failingSync)).rejects.toThrow(
-        'Usage engine database path is unsafe',
-      );
+      const retryUnderNormalConditions = async (row: Row, layout: Layout, remaining: readonly string[]) => {
+        await restoreNormalConditions(layout);
+        const synced: string[] = [];
+        const lock = await acquireIn(layout, undefined, synced);
+        await lock.release();
+        const recreated = createdBy(row, layout).filter((directory) => !remaining.includes(directory));
+        const skipped = row.permission === 'write-traverse' ? nearestExisting(row, layout) : undefined;
+        return { expected: parentsToSync(recreated).filter((directory) => directory !== skipped), synced };
+      };
+
+      for (const row of rows) {
+        const name = `${row.existing} exists, ${row.permission} parent, ${row.safety}, sync ${row.sync}, removal ${row.removal}`;
+        test(name, async () => {
+          const layout = await layoutFor();
+          await arrange(row, layout);
+          try {
+            const expected = expectedFor(row, layout);
+            const observed = await acquireAndObserve(row, layout);
+
+            expect({
+              cause: causeOf(observed.failure),
+              message: observed.failure instanceof Error ? observed.failure.message : undefined,
+              name: observed.failure instanceof Error ? observed.failure.name : undefined,
+              remaining: observed.remaining,
+              resolved: observed.resolved,
+              synced: observed.synced,
+            }).toEqual({
+              ...expected,
+              remaining: [...expected.remaining],
+              resolved: expected.name === undefined,
+              synced: [...expected.synced],
+            });
+            if (!observed.resolved) {
+              const retry = await retryUnderNormalConditions(row, layout, observed.remaining);
+              expect(retry.synced).toEqual(retry.expected);
+            }
+          } finally {
+            await chmod(nearestExisting(row, layout), 0o700).catch(() => undefined);
+          }
+        });
+      }
     });
   });
 

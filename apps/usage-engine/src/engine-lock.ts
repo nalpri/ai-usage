@@ -98,6 +98,8 @@ export interface AcquireUsageEngineLockOptions {
   readonly afterPublishedLockRollbackAbsent?: (lockPath: string) => Promise<void>;
   /** @internal Fault injection after the replacement final is linked. */
   readonly afterRecoveredLockLinked?: (lockPath: string) => Promise<void>;
+  /** @internal Fault injection after this acquisition created the store directory, before its checks. */
+  readonly afterStoreDirectoryCreated?: (directory: string) => Promise<void>;
   /** @internal Fault injection before replacement-final rollback inspection. */
   readonly beforePublishedLockRollbackInspection?: (lockPath: string) => Promise<void>;
   /** @internal Fault injection at the post-takeover crash boundary. */
@@ -196,8 +198,8 @@ const validateDatabaseCandidate = (databasePath: string, stats: Stats | undefine
 };
 
 // `mkdir` with `recursive` returns the first directory it created; every one from there down to the store
-// directory is new, so it is removed deepest first. A directory already gone counts as removed; one a concurrent
-// starter already wrote into is not empty, and that failure is reported with the sync failure.
+// directory is new, so it is removed deepest first. A directory already gone counts as removed; one something else
+// already wrote into is not empty, and that failure is attached to the error that refused the start.
 const removeCreatedDirectories = async (firstCreated: string, directoryPath: string): Promise<void> => {
   const first = path.resolve(firstCreated);
   for (let created = path.resolve(directoryPath); ; created = path.dirname(created)) {
@@ -212,44 +214,83 @@ const removeCreatedDirectories = async (firstCreated: string, directoryPath: str
   }
 };
 
-// The writer start that creates the store directory syncs the parent of every directory it created. When a sync
-// fails, the start removes what it created before anything is written there, so the next start creates the whole
-// chain again and syncs every parent. A start that creates nothing syncs nothing: an established store never needs
-// a readable ancestor.
-const syncCreatedStoreDirectories = async (
+// The removal never replaces the error that refused the start: its failure is attached as that error's cause.
+const removeCreatedDirectoriesAfter = async (
+  failure: unknown,
   firstCreated: string,
   directoryPath: string,
-  sync: ((directory: string) => void) | undefined,
-): Promise<void> => {
+): Promise<unknown> => {
   try {
-    syncParentsOfCreatedDirectories(firstCreated, directoryPath, sync);
-  } catch (syncError) {
-    try {
-      await removeCreatedDirectories(firstCreated, directoryPath);
-    } catch (removalError) {
-      throw new UsageEngineStoreDirectorySyncError(
-        `Usage engine store directory could not be synced to disk, and the directories this start created could not be removed: ${directoryPath}`,
-        { cause: new AggregateError([syncError, removalError], 'Store directory sync and removal both failed.') },
-      );
+    await removeCreatedDirectories(firstCreated, directoryPath);
+  } catch (removalError) {
+    if (!(failure instanceof Error)) {
+      return new AggregateError([failure, removalError], 'Usage engine start failed and its store directories remain.');
     }
-    throw new UsageEngineStoreDirectorySyncError(
-      'Usage engine store directory could not be synced to disk; the directories this start created were removed.',
-      { cause: syncError },
-    );
+    failure.cause =
+      failure.cause === undefined
+        ? removalError
+        : new AggregateError(
+            [failure.cause, removalError],
+            'Usage engine start failed and its store directories remain.',
+          );
   }
+  return failure;
 };
 
+const DATABASE_DIRECTORY_UNPREPARED = 'Usage engine database directory could not be prepared for writer exclusion.';
+
 interface StoreDirectoryCreation {
+  readonly afterStoreDirectoryCreated: ((directory: string) => Promise<void>) | undefined;
   readonly syncDirectory: ((directory: string) => void) | undefined;
 }
 
-const resolveDatabaseLockTarget = async (
+// An acquisition that creates directories resolves only once the parent of every directory it created is synced
+// (a parent this process may not open is skipped, as on Windows). If it rejects, for any reason, before the target
+// is returned, it removes what it created, so the next start creates the chain again and syncs it. An acquisition
+// that creates nothing syncs nothing and removes nothing.
+const createDatabaseLockTarget = async (
+  absoluteDatabasePath: string,
+  creation: StoreDirectoryCreation,
+): Promise<ValidatedDatabaseLockTarget | undefined> => {
+  const directoryPath = path.dirname(absoluteDatabasePath);
+  const firstCreated = await mkdir(directoryPath, { mode: 0o700, recursive: true });
+  if (firstCreated === undefined) {
+    return inspectDatabaseLockTarget(absoluteDatabasePath);
+  }
+  try {
+    await creation.afterStoreDirectoryCreated?.(directoryPath);
+    const target = await inspectDatabaseLockTarget(absoluteDatabasePath);
+    if (!target) {
+      throw new Error(DATABASE_DIRECTORY_UNPREPARED);
+    }
+    try {
+      syncParentsOfCreatedDirectories(firstCreated, directoryPath, creation.syncDirectory);
+    } catch (syncError) {
+      throw new UsageEngineStoreDirectorySyncError(
+        `Usage engine store directory could not be synced to disk: ${directoryPath}`,
+        { cause: syncError },
+      );
+    }
+    return target;
+  } catch (error) {
+    throw await removeCreatedDirectoriesAfter(error, firstCreated, directoryPath);
+  }
+};
+
+const resolveDatabaseLockTarget = (
   databasePathValue: string,
   creation: StoreDirectoryCreation | undefined,
 ): Promise<ValidatedDatabaseLockTarget | undefined> => {
   const absoluteDatabasePath = path.resolve(databasePathValue);
+  return creation
+    ? createDatabaseLockTarget(absoluteDatabasePath, creation)
+    : inspectDatabaseLockTarget(absoluteDatabasePath);
+};
+
+const inspectDatabaseLockTarget = async (
+  absoluteDatabasePath: string,
+): Promise<ValidatedDatabaseLockTarget | undefined> => {
   const directoryPath = path.dirname(absoluteDatabasePath);
-  const firstCreated = creation ? await mkdir(directoryPath, { mode: 0o700, recursive: true }) : undefined;
   const directoryStats = await lstat(directoryPath).catch((error: unknown): Stats | undefined => {
     if (errorHasCode(error, 'ENOENT')) {
       return;
@@ -271,9 +312,6 @@ const resolveDatabaseLockTarget = async (
     throw error;
   });
   validateDatabaseCandidate(absoluteDatabasePath, databaseStats);
-  if (creation && firstCreated !== undefined) {
-    await syncCreatedStoreDirectories(firstCreated, directoryPath, creation.syncDirectory);
-  }
   const databasePath = databaseStats
     ? await realpath(absoluteDatabasePath)
     : path.join(directory.path, path.basename(absoluteDatabasePath));
@@ -1460,6 +1498,7 @@ export const inspectUsageEngineLock = async (databasePathValue: string): Promise
 
 export const acquireUsageEngineLock = async ({
   afterRecoveredLockLinked,
+  afterStoreDirectoryCreated,
   afterPublishedLockRollbackAbsent,
   beforeRecoveredLockPublication,
   beforePublishedLockRollbackInspection,
@@ -1469,9 +1508,9 @@ export const acquireUsageEngineLock = async ({
   syncDirectory,
 }: AcquireUsageEngineLockOptions): Promise<UsageEngineLock> => {
   const instanceId = parseUsageEngineInstanceId(instanceIdValue);
-  const target = await resolveDatabaseLockTarget(databasePathValue, { syncDirectory });
+  const target = await resolveDatabaseLockTarget(databasePathValue, { afterStoreDirectoryCreated, syncDirectory });
   if (!target) {
-    throw new Error('Usage engine database directory could not be prepared for writer exclusion.');
+    throw new Error(DATABASE_DIRECTORY_UNPREPARED);
   }
   const stateDirectory = await ensurePrivateStateDirectory(stateDirectoryValue);
   const lockPath = target.lockPath;
