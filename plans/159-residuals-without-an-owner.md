@@ -93,9 +93,9 @@ roster never labelled.
 | Packet | What | Kind | Shares files with | Status |
 |---|---|---|---|---|
 | A | Remove the cause of three unstable browser checks | CODE | none | IN PROGRESS (started 2026-12-06, branch `fix-unstable-browser-tests`) |
-| B | Source warnings say what they mean across the control plane | CODE | none | TODO |
+| B | Source warnings say what they mean across the control plane | CODE | D (`local-collectors/src/metric-validation.ts`) | TODO |
 | C | Detail and quota reads past the history file budget | CODE | none | TODO (after 146 A, E) |
-| D | Codex loss warnings first; Codex and OpenCode format-drift counters | CODE | E (the Codex and OpenCode cache versions) | TODO (after 146 C1) |
+| D | Codex loss warnings first; Codex and OpenCode format-drift counters | CODE | E (the Codex and OpenCode cache versions); B (`local-collectors/src/metric-validation.ts`) | TODO (after 146 C1) |
 | E | Price the Codex models the catalogue misses | DATA | D | TODO (after D, OD-1) |
 | F | An older merge bundle cannot silently undo a retirement | CODE (OD-2 option B) | L (`sync/manual-transfer-model.ts`, `sync/manual-transfer.svelte` and their tests); G (`usage-engine-runtime/src/live.ts`, `live.test.ts`) | TODO (OD-2) |
 | G | Machine config: lock owner check, typed read, startup cleanup | CODE | F (`usage-engine-runtime/src/live.ts`, `live.test.ts`) | TODO |
@@ -108,12 +108,14 @@ roster never labelled.
 | N | OpenCode and Cursor shape samples | CODE, operator review | none | TODO |
 | O | Documents in phase with waves A and B | docs | I | TODO (after I) |
 
-B, C, D, G, H, I, J, K, M and N touch disjoint files and may run in
-parallel. F or L may join them, but not both at once: F and L both edit
+B, C, D, G, H, I, J, K, M and N may run in parallel, except the pairs
+named below. F or L may join them, but not both at once: F and L both edit
 `sync/manual-transfer-model.ts`, `sync/manual-transfer.svelte` and their
 tests, so L runs after F (or alone when F is not executed). F also edits
 `usage-engine-runtime/src/live.ts` and `live.test.ts`, which G edits, so F
-and G run one after the other, in either order. E follows D (the
+and G run one after the other, in either order. B and D both edit
+`local-collectors/src/metric-validation.ts`, so they also run one after
+the other, in either order. E follows D (the
 Codex and OpenCode cache constants). O follows I (it documents I's new value).
 **DATA** means
 the packet changes stored rows or merge rules: per the operator answers of
@@ -201,6 +203,15 @@ are committed, under the 2026-12-05 answer for plan 142 (OD-1 (a)).
    `token_count`) is parsed and collected as today and is never counted: the
    warning's "Ignored … nothing collected depends on them"
    (`metric-validation.ts:162`) then stays true for every counted line. A
+   counted line whose layout does not match has no type name, and it may be
+   of a known type (a dropped `response_item` with reordered keys), so the
+   builder's "of a type this reader does not know (…)" would misname it and,
+   with drift lines only, print empty parentheses. D therefore rewords that
+   one message line: "Ignored N <harness> history record(s) of a type or
+   layout this reader does not recognize (types: a, b); nothing collected
+   depends on them.", with the "(types: …)" part left out when no name was
+   kept. The code, the fields and the count stay; Claude's message takes the
+   same wording, which stays true for it (it counts unknown types only). A
    wholesale key reorder still shows, as a large count of dropped lines.
    Step D2 measures the layout on real history before this is built.
 4. **OpenCode drift is one grouped count per read (D).** `GROUP BY type` over
@@ -533,7 +544,9 @@ as it is.
 - `packages/usage-engine-runtime/src/source-warnings.ts` and its test
 - the collector tests that assert a published message, if any break
   (`rg -n "incomplete or malformed" packages apps --glob '*.test.ts'`)
-- Out of scope: the collectors' local messages, `codex.ts` (packet D), the web
+- Out of scope: the collectors' local messages (packet D rewords the one of
+  `unrecognizedHistoryRecordWarning` in the same file, so B and D run one
+  after the other, in either order), `codex.ts` (packet D), the web
   (it already renders `warning.message`).
 
 ### Steps
@@ -719,7 +732,11 @@ as it is.
   `codex-incremental-collection.test.ts`, the OpenCode collector test
   (`rg -l "collectOpenCodeResult" packages/local-collectors/src --glob '*.test.ts'`),
   a new `packages/local-collectors/src/codex-collector-warnings.test.ts`
-- Out of scope: `metric-validation.ts` (packet B), Claude, Cursor.
+- `packages/local-collectors/src/metric-validation.ts`: the message line of
+  `unrecognizedHistoryRecordWarning` only (`:162`, design decision 3).
+  Packet B edits the same file (it sets a field on the builders), so B and D
+  run one after the other, in either order.
+- Out of scope: the rest of `metric-validation.ts` (packet B), Claude, Cursor.
 
 ### Steps
 
@@ -756,14 +773,25 @@ as it is.
    `unrecognizedTypes: ['future_kind']` (the reordered dropped line is
    counted without a name; the reordered `token_count` line is not counted);
    a warm pass from the session cache reports the same; the incremental
-   collector reports the same after a restart. Then implement: in `visit`,
+   collector reports the same after a restart. In
+   `codex-collector-warnings.test.ts`, assert the warning message (design
+   decision 3): a read result with `unrecognizedRecords: 2` and
+   `unrecognizedTypes: ['future_kind']` gives "Ignored 2 codex history
+   record(s) of a type or layout this reader does not recognize (types:
+   future_kind); nothing collected depends on them."; one with
+   `unrecognizedRecords: 1` and `unrecognizedTypes: []` (only a reordered
+   dropped line) gives "Ignored 1 codex history record(s) of a type or
+   layout this reader does not recognize; nothing collected depends on
+   them." (no parentheses); both fail against today's wording. Then
+   implement: in `visit`,
    decide after the prefix gate, counting only a line the gate drops and that
    is not a skill-catalogue line (design decision 3); known types from step 2
    in one `ReadonlySet`; at most eight names, filtered by the Claude name
    pattern; carry both fields in the cached session payload; raise
    `CODEX_SESSION_CACHE_VERSION` by one; emit
-   `unrecognizedHistoryRecordWarning('codex', …)` last in `codex.ts`.
-   **Verify**: `cd packages/local-collectors && bun test src/codex-history.test.ts src/codex-incremental-collection.test.ts` → pass.
+   `unrecognizedHistoryRecordWarning('codex', …)` last in `codex.ts`; reword
+   its message line in `metric-validation.ts:162` as design decision 3 says.
+   **Verify**: `cd packages/local-collectors && bun test src/codex-history.test.ts src/codex-incremental-collection.test.ts src/codex-collector-warnings.test.ts` → pass.
 4. **Codex cost check.** In a scratch script outside the repository, time the
    parser over a synthetic 50,000-line rollout before and after step 3 (five
    runs each, median). **STOP** if the median grows by more than 5 %.
