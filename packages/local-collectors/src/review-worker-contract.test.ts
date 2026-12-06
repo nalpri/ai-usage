@@ -312,6 +312,8 @@ describe.each(HARNESSES)('review worker adapter contract: $adapter.harness', (ha
       limits: [...DELEGATION_HARNESS_CONTROLS[adapter.harness].limits],
       model: 'declared-model',
     });
+    // Neither adapter confines reads to the checkout; the guarantee says so.
+    expect(run.guarantee.limits).toContain('reads are not confined to the checkout');
     const outcome = await run.outcome;
     expect(outcome).toMatchObject({
       exitCode: 0,

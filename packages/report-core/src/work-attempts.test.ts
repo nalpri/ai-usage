@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { DELEGATION_PROMPT_DATA_SENTENCE } from './delegation-vocabulary';
 import type { ProviderStatus } from './provider-status';
 import {
   boundReviewExcerpt,
@@ -499,6 +500,11 @@ describe('prompt and stream-json reading', () => {
     expect(prompt).toContain('say which files you could not assess and that the review is partial');
     expect(prompt).toContain(`<<<patch sha256=${'d'.repeat(64)}\n${patch}>>>end of patch`);
     expect(prompt).not.toContain('working tree has uncommitted changes');
+    // The reviewed text (patch, file names, commit subject, session title) is labelled as data
+    // before the patch fence opens.
+    expect(prompt).toContain(DELEGATION_PROMPT_DATA_SENTENCE);
+    expect(prompt.indexOf(DELEGATION_PROMPT_DATA_SENTENCE)).toBeLessThan(prompt.indexOf('<<<patch'));
+    expect(DELEGATION_PROMPT_DATA_SENTENCE).toContain('the session title');
 
     const root = buildReviewPrompt({
       patch,

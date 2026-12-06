@@ -1,5 +1,6 @@
 // biome-ignore-all lint/style/noExcessiveLinesPerFile: legacy, plan 127
 import { isRecord } from './datasets';
+import { DELEGATION_PROMPT_DATA_SENTENCE } from './delegation-vocabulary';
 import type { ProviderStatus } from './provider-status';
 import { normalizeIsoTimestamp } from './provider-status';
 import { isPrintableSkillObservationText } from './skill-observation';
@@ -1246,7 +1247,7 @@ export const buildReviewPrompt = (input: ReviewPromptInput): string => {
     ...listed,
     ...(unlisted > 0 ? [`- and ${unlisted} more files not listed`] : []),
     '',
-    REVIEW_PROMPT_INSTRUCTION,
+    `${REVIEW_PROMPT_INSTRUCTION} ${DELEGATION_PROMPT_DATA_SENTENCE}`,
     '',
     `<<<patch sha256=${scope.patchSha256}`,
     `${input.patch}>>>end of patch`,
