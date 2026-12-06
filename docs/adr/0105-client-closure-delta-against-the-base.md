@@ -59,8 +59,9 @@ Schema work of plan 148.
   range below.
 - **One tripwire, fixed by policy.** The tripwire is a growth of the closure
   by more than **10,000 B gzip** against the base. A line
-  `Bundle-Growth: <reason>` in a commit message of `<base>..HEAD` accepts it,
-  and the summary prints the reason. The line counts anywhere in a message,
+  `Bundle-Growth: <reason>` in a commit message of `<base>..HEAD` accepts it
+  (what counts as such a line: "No silent fallback"), and the summary prints
+  the reason. The line counts anywhere in a message,
   not only as a trailer, because a GitHub squash message concatenates the
   bodies of the pull request's commits. 10,000 B sits above the largest
   legitimate single-commit growth on record (+8,739 B) and below a route node
@@ -68,9 +69,13 @@ Schema work of plan 148.
   measurement; it changes only through an amendment of this record.
 - **No silent fallback.** This is the complete rule for when the job fails;
   every other sentence of this record that mentions a failure of the job
-  points here. An unmeasured build is never read as zero.
-  - The head does not install or build: the job fails at its build step. No
-    line accepts it.
+  points here. An unmeasured build is never read as zero. An accepting line
+  is a line of a commit message in `<base>..HEAD` that starts with
+  `Bundle-Growth:`, then exactly one space, then a reason that is not empty.
+  A bare `Bundle-Growth:`, one followed only by whitespace, or one whose
+  reason follows two spaces or a tab accepts nothing.
+  - The head does not install or build: the job fails at its install or
+    build step. No line accepts it.
   - The event is not `pull_request`, `push` or `workflow_dispatch`: the base
     chooser exits 2 and the job fails at that step. No line accepts it. The
     workflow's current triggers are exactly these three, so this guards a
@@ -81,12 +86,11 @@ Schema work of plan 148.
     measurement throws and the job fails without writing a summary. No line
     accepts it.
   - The base builds but cannot be measured: the summary says "base not
-    measured", with the reason, and reports no delta. The job fails unless a
-    `Bundle-Growth:` line is present (a framework upgrade that moves the build
+    measured", with the reason, and reports no delta. The job fails unless an
+    accepting line is present (a framework upgrade that moves the build
     manifests, for example).
   - The tripwire is crossed: the summary says "tripped" and the job fails
-    unless a `Bundle-Growth:` line is present, in which case it says
-    "accepted".
+    unless an accepting line is present, in which case it says "accepted".
   - Otherwise the job passes and the summary reports the delta, a shrinking
     one included.
 - **No first-load size remains in the tests.** The gzip ceiling and the
