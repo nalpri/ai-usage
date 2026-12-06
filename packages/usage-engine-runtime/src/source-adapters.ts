@@ -63,11 +63,10 @@ import {
   sourceControlBounds,
 } from '@ai-usage/report-core/source-control';
 import type { UsageRowWithOptionalSource } from '@ai-usage/report-core/types';
-import type { ClaudeDesktopSessionObservation, PullRequestObservation } from '@ai-usage/report-core/work-attention';
-import { explicitJiraKeys, jiraKeysInBranch } from '@ai-usage/report-core/work-attention-facts';
+import type { PullRequestObservation } from '@ai-usage/report-core/work-attention';
+import { jiraKeysInBranch } from '@ai-usage/report-core/work-attention-facts';
 import {
   parseWorkThreadLinkKey,
-  sessionLinkKey,
   pullRequestLinkKey as workThreadPullRequestKey,
 } from '@ai-usage/report-core/work-thread';
 import { workThreadSeedsFromPullRequests } from '@ai-usage/report-core/work-thread-seeds';
@@ -109,6 +108,14 @@ import {
   type WorkFactSourceId,
 } from '@ai-usage/usage-store/writer';
 import { Data, Duration, Effect, Exit } from 'effect';
+import {
+  createDesktopWakeLedger,
+  DESKTOP_WORK_FACT_WINDOW_MS,
+  type DesktopWakeLedger,
+  type DesktopWakeTarget,
+  desktopWorkFactTargets,
+  pullRequestLinkKey,
+} from './desktop-work-fact-wake';
 import { listManagedCursorUsageExportPaths } from './input-file';
 import { prepareJiraSync } from './jira-sync';
 import type { ProviderQuotaRuntimeOptions } from './provider-quota';
@@ -1021,88 +1028,78 @@ const createRtkSource = (input: {
  */
 const createClaudeDesktopSessionSource = (input: {
   dbPath: string;
+  desktopWake: DesktopWakeLedger;
   detect: Effect.Effect<SourceDetectionResult>;
   machine: UsageMachine;
   now: () => Date;
   storage: LocalHistoryStorageService;
-}): ScheduledSource => {
-  // The fact targets each producer was last woken for, in this process only: an engine restart
-  // wakes the three producers on its first changed run, as before.
-  let woken: DesktopWokenTargets | null = null;
-  return {
-    cadence: Duration.millis(getCollectionSourceDefinition('claude.desktop-sessions').cadenceMs),
-    detect: input.detect,
-    id: 'claude.desktop-sessions',
-    run: (context) =>
-      Effect.gen(function* () {
-        // One sweep identity is shared by its observations and completeness record. A failed
-        // detection/read/cancel must not leave an older successful sweep looking current.
-        const collectedAt = input.now();
-        yield* importClaudeDesktopSessions({
-          collectedAt,
-          dbPath: input.dbPath,
-          machineId: input.machine.id,
-          observations: [],
-          completeness: { filesSeen: 0, filesParsed: 0, rejected: 0, unsupported: 0, truncated: true },
-        }).pipe(Effect.mapError((cause) => sourceFailure('claude.desktop-sessions', cause)));
-        yield* reportProgress(context, { phase: 'reading' });
-        const availability = yield* input.detect;
-        if (availability.availability !== 'detected') {
-          return sourceUnavailableResult();
-        }
-        const collection = yield* collectClaudeDesktopSessions({
-          machineId: input.machine.id,
-          now: () => collectedAt,
-        }).pipe(
-          Effect.provideService(LocalHistoryStorage, input.storage),
-          Effect.mapError((cause) => sourceFailure('claude.desktop-sessions', cause)),
-        );
-        yield* reportProgress(context, {
-          completed: collection.observations.length,
-          phase: 'normalizing',
-          total: collection.observations.length,
-        });
-        yield* abortIfRequested(context.signal);
-        yield* reportProgress(context, {
-          completed: 0,
-          phase: 'importing',
-          total: collection.observations.length,
-        });
-        const imported = yield* importClaudeDesktopSessions({
-          collectedAt,
-          completeness: collection.completeness,
-          dbPath: input.dbPath,
-          machineId: input.machine.id,
-          observations: collection.observations,
-        }).pipe(Effect.mapError((cause) => sourceFailure('claude.desktop-sessions', cause)));
-        // A candidate the store refused is a collector defect; it surfaces as a warning count rather
-        // than disappearing between the sweep and the table.
-        const storeWarnings: SanitizableSourceWarning[] =
-          imported.skipped > 0
-            ? [{ operation: 'claudeDesktopSessions.storeRefused', rejectedRecords: imported.skipped }]
-            : [];
-        // New or changed registry rows can name checkouts, pull requests, declarations or Jira keys
-        // a fact producer has not observed yet: wake that producer once rather than leave the Work
-        // view without facts until its cadence. A change that names no new target (turn count,
-        // activity time, turn summary) wakes none: no producer reads it. The first changed run of
-        // the process wakes all three. No producer wakes anything, so this never chains.
-        const changedRows = imported.inserted + imported.updated;
-        let wake: readonly DesktopWakeTarget[] = [];
-        if (changedRows > 0) {
-          const decided = desktopRegistryWake(collection.observations, collectedAt, woken);
-          woken = decided.woken;
-          wake = decided.wake;
-        }
-        return {
-          changed: false,
-          inputCount: collection.completeness.filesSeen,
-          outputCount: imported.inserted + imported.updated + imported.unchanged,
-          ...(wake.length > 0 ? { wake } : {}),
-          warnings: sanitizeSourceWarnings('Claude Desktop sessions', [...collection.warnings, ...storeWarnings]),
-        };
-      }),
-  };
-};
+}): ScheduledSource => ({
+  cadence: Duration.millis(getCollectionSourceDefinition('claude.desktop-sessions').cadenceMs),
+  detect: input.detect,
+  id: 'claude.desktop-sessions',
+  run: (context) =>
+    Effect.gen(function* () {
+      // One sweep identity is shared by its observations and completeness record. A failed
+      // detection/read/cancel must not leave an older successful sweep looking current.
+      const collectedAt = input.now();
+      yield* importClaudeDesktopSessions({
+        collectedAt,
+        dbPath: input.dbPath,
+        machineId: input.machine.id,
+        observations: [],
+        completeness: { filesSeen: 0, filesParsed: 0, rejected: 0, unsupported: 0, truncated: true },
+      }).pipe(Effect.mapError((cause) => sourceFailure('claude.desktop-sessions', cause)));
+      yield* reportProgress(context, { phase: 'reading' });
+      const availability = yield* input.detect;
+      if (availability.availability !== 'detected') {
+        return sourceUnavailableResult();
+      }
+      const collection = yield* collectClaudeDesktopSessions({
+        machineId: input.machine.id,
+        now: () => collectedAt,
+      }).pipe(
+        Effect.provideService(LocalHistoryStorage, input.storage),
+        Effect.mapError((cause) => sourceFailure('claude.desktop-sessions', cause)),
+      );
+      yield* reportProgress(context, {
+        completed: collection.observations.length,
+        phase: 'normalizing',
+        total: collection.observations.length,
+      });
+      yield* abortIfRequested(context.signal);
+      yield* reportProgress(context, {
+        completed: 0,
+        phase: 'importing',
+        total: collection.observations.length,
+      });
+      const imported = yield* importClaudeDesktopSessions({
+        collectedAt,
+        completeness: collection.completeness,
+        dbPath: input.dbPath,
+        machineId: input.machine.id,
+        observations: collection.observations,
+      }).pipe(Effect.mapError((cause) => sourceFailure('claude.desktop-sessions', cause)));
+      // A candidate the store refused is a collector defect; it surfaces as a warning count rather
+      // than disappearing between the sweep and the table.
+      const storeWarnings: SanitizableSourceWarning[] =
+        imported.skipped > 0
+          ? [{ operation: 'claudeDesktopSessions.storeRefused', rejectedRecords: imported.skipped }]
+          : [];
+      // New or changed registry rows can name checkouts, pull requests, declarations or Jira keys a
+      // fact producer has not consumed yet: wake that producer rather than leave the Work view without
+      // facts until its cadence. A change that names nothing a producer has not consumed (turn count,
+      // activity time, turn summary) wakes none. No producer wakes anything, so this never chains.
+      const changedRows = imported.inserted + imported.updated;
+      const wake = changedRows > 0 ? input.desktopWake.wake(collection.observations, collectedAt) : [];
+      return {
+        changed: false,
+        inputCount: collection.completeness.filesSeen,
+        outputCount: imported.inserted + imported.updated + imported.unchanged,
+        ...(wake.length > 0 ? { wake } : {}),
+        warnings: sanitizeSourceWarnings('Claude Desktop sessions', [...collection.warnings, ...storeWarnings]),
+      };
+    }),
+});
 
 const createExecutorCapabilitiesSource = (input: {
   dbPath: string;
@@ -1270,11 +1267,6 @@ const servedInputsOrEmpty = <Value>(
     ),
   );
 
-const pullRequestLinkKey = (link: PullRequestLink): string => JSON.stringify([link.host, link.repository, link.number]);
-
-/** Desktop sessions active within this window name the checkouts and pull requests to observe. */
-const DESKTOP_WORK_FACT_WINDOW_MS = 14 * 86_400_000;
-
 interface DesktopWorkFactInputs {
   readonly declarations: readonly { readonly pullRequestKey: string; readonly sessionKey: string }[];
   readonly declarationsTruncated: boolean;
@@ -1384,113 +1376,6 @@ const withoutMergedLinks = (
     ),
   );
 
-interface DesktopWorkFactTargets {
-  readonly declarations: readonly { readonly pullRequestKey: string; readonly sessionKey: string }[];
-  /** A session's own pull request whose pull request or session key does not parse: not declared. */
-  readonly invalidDeclarations: boolean;
-  readonly jiraKeys: readonly string[];
-  readonly links: readonly PullRequestLink[];
-  readonly paths: readonly string[];
-}
-
-const appendOnce = <A>(values: A[], seen: Set<string>, key: string, value: A): void => {
-  if (!seen.has(key)) {
-    seen.add(key);
-    values.push(value);
-  }
-};
-
-/**
- * The fact targets the given Desktop sessions name, in their order, each once: the checkout
- * (`worktreePath ?? cwd`), the Jira keys of their branch names, every listed pull request, and a
- * declaration (pull request key, session key) for each pull request a session declares as its own.
- * Desktop also lists pull requests observed in a shared checkout: only its own one is evidence of
- * continuity, while observing one still makes it eligible for facts.
- */
-const desktopWorkFactTargets = (observations: readonly ClaudeDesktopSessionObservation[]): DesktopWorkFactTargets => {
-  const paths: string[] = [];
-  const seenPaths = new Set<string>();
-  const jiraKeys: string[] = [];
-  const seenJiraKeys = new Set<string>();
-  const links: PullRequestLink[] = [];
-  const seenLinks = new Set<string>();
-  const declarations: { pullRequestKey: string; sessionKey: string }[] = [];
-  const seenDeclarations = new Set<string>();
-  let invalidDeclarations = false;
-  for (const observation of observations) {
-    const checkoutPath = observation.worktreePath ?? observation.cwd;
-    appendOnce(paths, seenPaths, checkoutPath, checkoutPath);
-    for (const key of explicitJiraKeys(observation)) {
-      appendOnce(jiraKeys, seenJiraKeys, key, key);
-    }
-    const sessionKey = sessionLinkKey({
-      machineId: observation.machineId,
-      harness: 'claude',
-      sessionId: observation.cliSessionId,
-    });
-    for (const pullRequest of observation.declaredPullRequests) {
-      const link: PullRequestLink = {
-        host: pullRequest.host,
-        number: pullRequest.number,
-        repository: pullRequest.repository,
-      };
-      if (pullRequest.own === true) {
-        const declaration = { pullRequestKey: workThreadPullRequestKey(link), sessionKey };
-        if (
-          parseWorkThreadLinkKey('pull-request', declaration.pullRequestKey) &&
-          parseWorkThreadLinkKey('session', declaration.sessionKey)
-        ) {
-          appendOnce(declarations, seenDeclarations, JSON.stringify(declaration), declaration);
-        } else {
-          invalidDeclarations = true;
-        }
-      }
-      appendOnce(links, seenLinks, pullRequestLinkKey(link), link);
-    }
-  }
-  return { declarations, invalidDeclarations, jiraKeys, links, paths };
-};
-
-/** The fact producers a Desktop registry change can wake, in wake order. */
-const DESKTOP_WAKE_TARGETS = ['checkouts.status', 'github.pull-requests', 'jira.issues'] as const;
-
-type DesktopWakeTarget = (typeof DESKTOP_WAKE_TARGETS)[number];
-
-/** Per fact producer, the target keys it was last woken for. */
-type DesktopWokenTargets = Readonly<Record<DesktopWakeTarget, ReadonlySet<string>>>;
-
-const desktopWakeTargetKeys = (targets: DesktopWorkFactTargets): DesktopWokenTargets => ({
-  'checkouts.status': new Set(targets.paths),
-  // A new declaration of an already listed pull request is new input for the pull request
-  // source: it seeds threads and attaches the declaring session on every run.
-  'github.pull-requests': new Set([
-    ...targets.links.map((link) => `link:${pullRequestLinkKey(link)}`),
-    ...targets.declarations.map((declaration) => `declaration:${JSON.stringify(declaration)}`),
-  ]),
-  'jira.issues': new Set(targets.jiraKeys),
-});
-
-/**
- * Which fact producers a changed Desktop registry wakes. With no memory (the first changed run of
- * the process) all three, as before; afterwards only a producer one of whose targets is new
- * since its last wake. The Desktop sessions are taken in the window the producers read.
- */
-const desktopRegistryWake = (
-  observations: readonly ClaudeDesktopSessionObservation[],
-  now: Date,
-  woken: DesktopWokenTargets | null,
-): { readonly wake: readonly DesktopWakeTarget[]; readonly woken: DesktopWokenTargets } => {
-  const since = now.getTime() - DESKTOP_WORK_FACT_WINDOW_MS;
-  const current = desktopWakeTargetKeys(
-    desktopWorkFactTargets(observations.filter((observation) => Date.parse(observation.lastActivityAt) >= since)),
-  );
-  if (woken === null) {
-    return { wake: DESKTOP_WAKE_TARGETS, woken: current };
-  }
-  const wake = DESKTOP_WAKE_TARGETS.filter((target) => [...current[target]].some((key) => !woken[target].has(key)));
-  return { wake, woken: current };
-};
-
 /**
  * What the Claude Desktop sessions active in the last fourteen days named: `worktreePath ?? cwd`
  * as the checkout, `prs[]` as the pull requests, the Jira keys written in their branch names as
@@ -1498,12 +1383,15 @@ const desktopRegistryWake = (
  * The Work read attaches facts only to these families, so they lead the served inputs under the
  * per-run bounds. A store that does not exist yet means no candidates; a read that fails for any
  * other reason also yields none and is said in a warning, so the run goes on with the served and
- * injected inputs instead of failing because of a table it does not own.
+ * injected inputs instead of failing because of a table it does not own. The targets read are
+ * handed to the wake ledger for the reading producer.
  */
 const desktopWorkFactInputs = (input: {
   readonly dbPath: string;
+  readonly desktopWake: DesktopWakeLedger;
   readonly machineId: string;
   readonly now: () => Date;
+  readonly producer: DesktopWakeTarget;
 }): Effect.Effect<DesktopWorkFactInputs> =>
   queryClaudeDesktopSessions({
     dbPath: input.dbPath,
@@ -1513,6 +1401,7 @@ const desktopWorkFactInputs = (input: {
   }).pipe(
     Effect.flatMap(({ observations, skipped, truncated }) => {
       const targets = desktopWorkFactTargets(observations);
+      input.desktopWake.read(input.producer, targets);
       return withoutMergedLinks(input.dbPath, input.machineId, targets.links).pipe(
         Effect.map(
           (open): DesktopWorkFactInputs => ({
@@ -1566,6 +1455,7 @@ const ghEnvironment = (): Record<string, string> => {
 
 const createCheckoutStatusSource = (input: {
   dbPath: string;
+  desktopWake: DesktopWakeLedger;
   detect: Effect.Effect<SourceDetectionResult>;
   machine: UsageMachine;
   now: () => Date;
@@ -1589,8 +1479,10 @@ const createCheckoutStatusSource = (input: {
       );
       const desktop = yield* desktopWorkFactInputs({
         dbPath: input.dbPath,
+        desktopWake: input.desktopWake,
         machineId: input.machine.id,
         now: input.now,
+        producer: 'checkouts.status',
       });
       const injected = input.options.workFactInputs?.candidateCheckoutPaths
         ? yield* input.options.workFactInputs.candidateCheckoutPaths()
@@ -1692,6 +1584,7 @@ const createCheckoutStatusSource = (input: {
 /** The inputs of the process-backed work-fact sources (pull requests, Jira issues). */
 interface WorkFactSourceInput {
   dbPath: string;
+  desktopWake: DesktopWakeLedger;
   detect: Effect.Effect<SourceDetectionResult>;
   machine: UsageMachine;
   now: () => Date;
@@ -1963,8 +1856,10 @@ const runPullRequestSource = (
     );
     const desktop = yield* desktopWorkFactInputs({
       dbPath: input.dbPath,
+      desktopWake: input.desktopWake,
       machineId: input.machine.id,
       now: input.now,
+      producer: 'github.pull-requests',
     });
     const injected = input.options.workFactInputs?.linkedPullRequests
       ? yield* input.options.workFactInputs.linkedPullRequests()
@@ -2295,8 +2190,10 @@ const runJiraIssueSource = (
     }
     const desktop = yield* desktopWorkFactInputs({
       dbPath: input.dbPath,
+      desktopWake: input.desktopWake,
       machineId: input.machine.id,
       now: input.now,
+      producer: 'jira.issues',
     });
     yield* abortIfRequested(context.signal);
     const discovery = yield* discoverJiraIssues({
@@ -2476,6 +2373,16 @@ const harnessAdapter = (
   return adapter ? Effect.succeed(adapter) : Effect.fail(sourceFailure(sourceId, new Error('Missing harness adapter')));
 };
 
+/** A fact producer whose successful runs record the Desktop targets they read as consumed. */
+const consumingDesktopTargets = (
+  desktopWake: DesktopWakeLedger,
+  producer: DesktopWakeTarget,
+  source: ScheduledSource,
+): ScheduledSource => ({
+  ...source,
+  run: (context) => desktopWake.consuming(producer, source.run(context)),
+});
+
 export const createScheduledSourceRegistry = (
   options: SourceAdapterOptions = {},
 ): Effect.Effect<ReadonlyMap<CollectionSourceId, ScheduledSource>, LocalHistoryError, LocalHistoryStorageService> =>
@@ -2548,6 +2455,7 @@ export const createScheduledSourceRegistry = (
       );
       return Exit.isFailure(config) ? misconfigured() : detected();
     });
+    const desktopWake = createDesktopWakeLedger();
     const sources: ScheduledSource[] = [
       createSessionSource({
         adapter: () => harnessAdapter('claude.sessions'),
@@ -2646,6 +2554,7 @@ export const createScheduledSourceRegistry = (
       // Before the fact producers it feeds; the registry map keeps this order for the startup runs.
       createClaudeDesktopSessionSource({
         dbPath,
+        desktopWake,
         detect: detections.claudeDesktop,
         machine,
         now: options.now ?? (() => new Date()),
@@ -2658,29 +2567,44 @@ export const createScheduledSourceRegistry = (
         now: options.now ?? (() => new Date()),
         observation: options.executorObservation,
       }),
-      createCheckoutStatusSource({
-        dbPath,
-        detect: checkoutStatusDetection,
-        machine,
-        now: options.now ?? (() => new Date()),
-        options,
-      }),
-      createPullRequestSource({
-        dbPath,
-        detect: pullRequestDetection,
-        machine,
-        now: options.now ?? (() => new Date()),
-        options,
-        storage,
-      }),
-      createJiraIssueSource({
-        dbPath,
-        detect: jiraIssueDetection,
-        machine,
-        now: options.now ?? (() => new Date()),
-        options,
-        storage,
-      }),
+      consumingDesktopTargets(
+        desktopWake,
+        'checkouts.status',
+        createCheckoutStatusSource({
+          dbPath,
+          desktopWake,
+          detect: checkoutStatusDetection,
+          machine,
+          now: options.now ?? (() => new Date()),
+          options,
+        }),
+      ),
+      consumingDesktopTargets(
+        desktopWake,
+        'github.pull-requests',
+        createPullRequestSource({
+          dbPath,
+          desktopWake,
+          detect: pullRequestDetection,
+          machine,
+          now: options.now ?? (() => new Date()),
+          options,
+          storage,
+        }),
+      ),
+      consumingDesktopTargets(
+        desktopWake,
+        'jira.issues',
+        createJiraIssueSource({
+          dbPath,
+          desktopWake,
+          detect: jiraIssueDetection,
+          machine,
+          now: options.now ?? (() => new Date()),
+          options,
+          storage,
+        }),
+      ),
     ];
     const registry = new Map(sources.map((source) => [source.id, source] as const));
     if (

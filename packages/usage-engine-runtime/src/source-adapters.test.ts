@@ -3443,71 +3443,150 @@ describe('Claude Desktop registry wakes', () => {
     ...fields,
   });
 
-  const runDesktop = async (source: ScheduledSource | undefined): Promise<unknown> =>
+  const runSource = async (source: ScheduledSource | undefined): Promise<unknown> =>
     (await Effect.runPromise(source?.run(progressContext([])) ?? Effect.die('missing source'))) as unknown;
 
   const wakeOf = (result: unknown): unknown => (result as { wake?: unknown }).wake;
 
+  interface DesktopWakeFixture {
+    /** One Claude Desktop sessions run; resolves to its result. */
+    readonly desktop: () => Promise<unknown>;
+    readonly home: string;
+    /** One run of each fact producer, as the wakes would start them; each must succeed. */
+    readonly producers: () => Promise<void>;
+  }
+
   const withDesktopSource = async (
     label: string,
-    use: (home: string, source: ScheduledSource | undefined) => Promise<void>,
+    use: (fixture: DesktopWakeFixture) => Promise<void>,
   ): Promise<void> => {
     const home = mkdtempSync(path.join(tmpdir(), `plan143-desktop-wake-${label}-`));
     try {
       writeDesktopSession(home, 'local_desktop-a', { prs: [declaredPullRequest(7)] });
-      const registry = await createRegistry(home, { codexLiveAvailable: () => false, now: () => DESKTOP_NOW });
-      await use(home, registry.get('claude.desktop-sessions'));
+      const registry = await createRegistry(home, {
+        acliAvailable: () => true,
+        codexLiveAvailable: () => false,
+        ghAvailable: () => true,
+        gitAvailable: () => true,
+        now: () => DESKTOP_NOW,
+        workFactProcessRunner: fakeWorkFactRunner([]),
+      });
+      await use({
+        desktop: () => runSource(registry.get('claude.desktop-sessions')),
+        home,
+        producers: async () => {
+          for (const producer of ['checkouts.status', 'github.pull-requests', 'jira.issues'] as const) {
+            await runSource(registry.get(producer));
+          }
+        },
+      });
     } finally {
       rmSync(home, { force: true, recursive: true });
     }
   };
 
   test('the first changed run of the process wakes the three fact producers', async () => {
-    await withDesktopSource('first', async (_home, source) => {
-      expect(wakeOf(await runDesktop(source))).toEqual(['checkouts.status', 'github.pull-requests', 'jira.issues']);
+    await withDesktopSource('first', async ({ desktop }) => {
+      expect(wakeOf(await desktop())).toEqual(['checkouts.status', 'github.pull-requests', 'jira.issues']);
     });
   });
 
-  test('a turn-only change names no new target and wakes nothing', async () => {
-    await withDesktopSource('turn-only', async (home, source) => {
-      await runDesktop(source);
+  test('a turn-only change names no target a producer has not consumed and wakes nothing', async () => {
+    await withDesktopSource('turn-only', async ({ desktop, home, producers }) => {
+      await desktop();
+      await producers();
       writeDesktopSession(home, 'local_desktop-a', {
         completedTurns: 2,
         lastActivityAt: Date.UTC(2026, 9, 20, 11),
         prs: [declaredPullRequest(7)],
       });
-      const second = await runDesktop(source);
+      const second = await desktop();
       expect(second).toMatchObject({ changed: false, outputCount: 1 });
       expect(wakeOf(second)).toBeUndefined();
     });
   });
 
   test('a new worktree path wakes only the checkout producer', async () => {
-    await withDesktopSource('worktree', async (home, source) => {
-      await runDesktop(source);
+    await withDesktopSource('worktree', async ({ desktop, home, producers }) => {
+      await desktop();
+      await producers();
       writeDesktopSession(home, 'local_desktop-a', {
         prs: [declaredPullRequest(7)],
         worktreePath: '/home/fixture/work/project/.worktrees/feature',
       });
-      expect(wakeOf(await runDesktop(source))).toEqual(['checkouts.status']);
+      expect(wakeOf(await desktop())).toEqual(['checkouts.status']);
     });
   });
 
   test('a new declared pull request whose branch names a Jira key wakes the pull request and Jira producers', async () => {
-    await withDesktopSource('pull-request', async (home, source) => {
-      await runDesktop(source);
+    await withDesktopSource('pull-request', async ({ desktop, home, producers }) => {
+      await desktop();
+      await producers();
       writeDesktopSession(home, 'local_desktop-a', {
         prs: [declaredPullRequest(7), declaredPullRequest(8, { branch: 'feat/FIX-123/wake' })],
       });
-      expect(wakeOf(await runDesktop(source))).toEqual(['github.pull-requests', 'jira.issues']);
+      expect(wakeOf(await desktop())).toEqual(['github.pull-requests', 'jira.issues']);
     });
   });
 
   test('a second session declaring an already declared pull request as its own wakes the pull request producer', async () => {
-    await withDesktopSource('declaration', async (home, source) => {
-      await runDesktop(source);
+    await withDesktopSource('declaration', async ({ desktop, home, producers }) => {
+      await desktop();
+      await producers();
       writeDesktopSession(home, 'local_desktop-b', { prs: [declaredPullRequest(7)] });
-      expect(wakeOf(await runDesktop(source))).toEqual(['github.pull-requests']);
+      expect(wakeOf(await desktop())).toEqual(['github.pull-requests']);
+    });
+  });
+
+  test('a wake no producer run followed is asked again by the next changed run', async () => {
+    await withDesktopSource('unfollowed', async ({ desktop, home, producers }) => {
+      await desktop();
+      await producers();
+      writeDesktopSession(home, 'local_desktop-a', { prs: [declaredPullRequest(7), declaredPullRequest(8)] });
+      expect(wakeOf(await desktop())).toEqual(['github.pull-requests']);
+      // The scheduler did not start the pull request producer (it was already running on older inputs, or
+      // the run was a foreground collection): a later turn-only change still names an unconsumed target.
+      writeDesktopSession(home, 'local_desktop-a', {
+        completedTurns: 2,
+        lastActivityAt: Date.UTC(2026, 9, 20, 11),
+        prs: [declaredPullRequest(7), declaredPullRequest(8)],
+      });
+      expect(wakeOf(await desktop())).toEqual(['github.pull-requests']);
+      await producers();
+      writeDesktopSession(home, 'local_desktop-a', {
+        completedTurns: 3,
+        lastActivityAt: Date.UTC(2026, 9, 20, 11, 30),
+        prs: [declaredPullRequest(7), declaredPullRequest(8)],
+      });
+      expect(wakeOf(await desktop())).toBeUndefined();
+    });
+  });
+
+  test('a session beyond the sessions the producers read wakes them when it becomes one of them', async () => {
+    await withDesktopSource('read-bound', async ({ desktop, home, producers }) => {
+      // The producers read the 500 most recently active sessions. The oldest of 501 declares its own
+      // pull request; the 500 others name the same checkout and pull request 7.
+      writeDesktopSession(home, 'local_desktop-old', {
+        lastActivityAt: Date.UTC(2026, 9, 19, 10),
+        prs: [declaredPullRequest(9)],
+      });
+      for (let index = 0; index < 499; index += 1) {
+        writeDesktopSession(home, `local_desktop-recent-${String(index)}`, { prs: [declaredPullRequest(7)] });
+      }
+      await desktop();
+      await producers();
+      writeDesktopSession(home, 'local_desktop-a', {
+        completedTurns: 2,
+        lastActivityAt: Date.UTC(2026, 9, 20, 11),
+        prs: [declaredPullRequest(7)],
+      });
+      expect(wakeOf(await desktop())).toBeUndefined();
+      writeDesktopSession(home, 'local_desktop-old', {
+        completedTurns: 2,
+        lastActivityAt: Date.UTC(2026, 9, 20, 11, 30),
+        prs: [declaredPullRequest(9)],
+      });
+      expect(wakeOf(await desktop())).toEqual(['github.pull-requests']);
     });
   });
 });
