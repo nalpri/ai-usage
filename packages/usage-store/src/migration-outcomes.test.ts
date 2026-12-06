@@ -1,7 +1,7 @@
 import { Database } from 'bun:sqlite';
 import { afterAll, afterEach, beforeEach, describe, expect, setSystemTime, test } from 'bun:test';
 import { existsSync } from 'node:fs';
-import { copyFile, mkdtemp, rm } from 'node:fs/promises';
+import { copyFile, mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { toSerializedMergeRow, usageContentHash } from '@ai-usage/report-core/merge-bundle';
@@ -1079,6 +1079,7 @@ const FRESH_TABLES: readonly string[] = [
   'usage_local_machine',
   'usage_machine_fleet_order',
   'usage_row_enrichments',
+  'usage_row_source_turns',
   'usage_rows',
   'usage_store_metadata',
   'work_branch_reconciliation',
@@ -1158,7 +1159,7 @@ const FRESH_INDEXES: readonly string[] = [
 // The SHA-256 of the fresh store's DDL: the `sqlite_schema` text of every table, index, trigger and view,
 // `--` comments removed and whitespace normalised, one `type name: sql` line each, ordered by name. See the
 // tripwire test for what a change means.
-const FRESH_SCHEMA_DIGEST = 'c07c4cf582ddf3cbd219c59c4e2733ca4b9b28386ef8b71fe5e93828c699f261';
+const FRESH_SCHEMA_DIGEST = '624e30b938cc24d2121f3523868ceb390004ccb589a565e82b0cca84bff8c892';
 
 const freshSchemaDigest = (dbPath: string): string => {
   const lines = (
@@ -1610,6 +1611,11 @@ describe('families added under the same version', () => {
       tables: ['codex_work_collection_coverage', 'codex_work_observations'],
     },
     {
+      name: 'source turn records',
+      sql: 'DROP TABLE usage_row_source_turns;',
+      tables: ['usage_row_source_turns'],
+    },
+    {
       name: 'Work thread tables',
       sql: 'DROP TABLE work_thread_combinations; DROP TABLE work_jira_intake; DROP TABLE work_thread_commands; DROP TABLE work_thread_events; DROP TABLE work_thread_links; DROP TABLE work_threads',
       tables: [
@@ -1630,6 +1636,30 @@ describe('families added under the same version', () => {
       expect(after[table]).toEqual([]);
     }
     expect(withoutTables(after, tables)).toEqual(before);
+  });
+
+  test('a schema 5 store without source turn records gets the table and a pre-migration snapshot', async () => {
+    const dbPath = await temporaryPath();
+    await Effect.runPromise(initializeUsageStore({ dbPath }));
+    await Effect.runPromise(importLocalRows({ dbPath, machine: MACHINE, rows: [claudeRow()] }));
+    execOn('DROP TABLE usage_row_source_turns;')(dbPath);
+    const snapshotDirectory = path.join(path.dirname(dbPath), 'backups', 'pre-migration');
+    const manifests = async () =>
+      existsSync(snapshotDirectory)
+        ? (await readdir(snapshotDirectory)).filter((name) => name.endsWith('-pre-migration.json'))
+        : [];
+    expect(await manifests()).toEqual([]);
+
+    await Effect.runPromise(initializeUsageStore({ dbPath }));
+
+    expect(userVersionOf(dbPath)).toBe(USAGE_STORE_SCHEMA_VERSION);
+    expect(rowsOf(dbPath, "SELECT name FROM sqlite_schema WHERE name = 'usage_row_source_turns'")).toEqual([
+      { name: 'usage_row_source_turns' },
+    ]);
+    expect(await manifests()).toHaveLength(1);
+
+    await Effect.runPromise(initializeUsageStore({ dbPath }));
+    expect(await manifests()).toHaveLength(1);
   });
 
   test('a Claude Desktop family before the declaration history and the message time gains both; the session reads no message time', async () => {

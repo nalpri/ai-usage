@@ -39,6 +39,7 @@ export {
   type SessionQuerySqliteDatabase,
 } from './session-query-sqlite';
 export { importSkillObservations, querySkillObservations } from './skill-observation-store';
+export { supersedeHeldSourceTurnRows } from './source-turn-records';
 export {
   importCheckoutStatusObservations,
   importJiraIssueObservations,

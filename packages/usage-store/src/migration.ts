@@ -17,6 +17,7 @@ import {
   rtkSavingsFromRow,
 } from './rtk-savings';
 import { servedReportSchemaSql } from './served-revision';
+import { migrateSourceTurnRecords, SOURCE_TURN_TABLES } from './source-turn-schema';
 import type { SqliteDatabase } from './sqlite-database';
 import type { StoredUsageRowStatus } from './stored-usage-row';
 import {
@@ -103,6 +104,8 @@ const additiveFamiliesMissing = (db: SqliteDatabase): boolean =>
     // rule under user_version 4: presence of the three tables is the signal.
     DELEGATION_TABLES,
     WORK_THREAD_TABLES,
+    // Source turn records (ADR 0100): additive under user_version 5, presence of the table is the signal.
+    SOURCE_TURN_TABLES,
   ]
     .map((tables) => familyTablesMissing(db, tables))
     .includes(true);
@@ -539,6 +542,9 @@ const createCodexWorkTables: MigrationStep = (db) => {
   return false;
 };
 
+// Source turn records (ADR 0100) are created when absent, under the same user_version (ADR 0075).
+const migrateSourceTurnRecordTable: MigrationStep = (db) => migrateSourceTurnRecords(db);
+
 // Additive under the same user_version (ADR 0056): a claude_desktop_sessions table created before
 // the harness's message time was recorded gains the nullable column; older rows read as "none".
 const addClaudeDesktopMessageTime: MigrationStep = (db) => {
@@ -830,6 +836,7 @@ const MIGRATION_STEPS = {
   migrateDelegation,
   createClaudeDesktopSessionTables,
   createCodexWorkTables,
+  migrateSourceTurnRecords: migrateSourceTurnRecordTable,
   addClaudeDesktopMessageTime,
   dropReplicationOutbox,
   createServedReportTables,
