@@ -72,12 +72,18 @@ describe('usage engine rendezvous', () => {
     await chmod(filePath, 0o644);
     await expect(loadUsageEngineRendezvous(filePath)).rejects.toThrow('owner-only');
 
-    expect(() => parseUsageEngineRendezvous({ ...rendezvousValue, host: '127.0.0.1' })).toThrow('unknown');
+    expect(() => parseUsageEngineRendezvous({ ...rendezvousValue, host: '127.0.0.1' })).toThrow(
+      'Usage engine rendezvous is invalid: host',
+    );
     expect(() => parseUsageEngineRendezvous({ ...rendezvousValue, token: 'x'.repeat(5000) })).toThrow('token');
     expect(() => parseUsageEngineRendezvous({ ...rendezvousValue, token: '🔥'.repeat(32) })).toThrow('token');
     expect(() => parseUsageEngineRendezvous({ ...rendezvousValue, token: `${'x'.repeat(32)}+` })).toThrow('token');
-    expect(() => parseUsageEngineRendezvous({ ...rendezvousValue, targetId: 'A'.repeat(64) })).toThrow('target');
-    expect(() => parseUsageEngineRendezvous({ ...rendezvousValue, targetId: 'a'.repeat(63) })).toThrow('target');
+    expect(() => parseUsageEngineRendezvous({ ...rendezvousValue, targetId: 'A'.repeat(64) })).toThrow(
+      'Usage engine rendezvous is invalid: targetId',
+    );
+    expect(() => parseUsageEngineRendezvous({ ...rendezvousValue, targetId: 'a'.repeat(63) })).toThrow(
+      'Usage engine rendezvous is invalid: targetId',
+    );
     expect(() => usageEngineTargetIdFor({ configCwd: 'relative', databasePath: '/absolute/store' })).toThrow(
       'absolute',
     );
@@ -94,6 +100,30 @@ describe('usage engine rendezvous', () => {
     };
     expect(parseMismatch).toThrow(UsageEngineRendezvousError);
     expect(parseMismatch).toThrow(expect.objectContaining({ reason: 'protocol-mismatch' }));
+  });
+
+  test('names a protocol mismatch before any structural failure of the same document', () => {
+    const mismatched = {
+      ...rendezvousValue,
+      host: '127.0.0.1',
+      port: 0,
+      protocolVersion: USAGE_ENGINE_PROTOCOL_VERSION + 1,
+    };
+    expect(() => parseUsageEngineRendezvous(mismatched)).toThrow(
+      expect.objectContaining({ name: 'UsageEngineRendezvousError', reason: 'protocol-mismatch' }),
+    );
+    // A missing version or a non-object keeps its structural failure.
+    const { protocolVersion: _version, ...withoutVersion } = rendezvousValue;
+    expect(() => parseUsageEngineRendezvous(withoutVersion)).toThrow(
+      'Usage engine rendezvous is invalid: protocolVersion',
+    );
+    expect(() => parseUsageEngineRendezvous(null)).toThrow('Usage engine rendezvous is invalid: (root)');
+  });
+
+  test('returns a frozen rendezvous', () => {
+    const rendezvous = parseUsageEngineRendezvous(rendezvousValue);
+    expect(Object.isFrozen(rendezvous)).toBe(true);
+    expect(Number(rendezvous.protocolVersion)).toBe(USAGE_ENGINE_PROTOCOL_VERSION);
   });
 
   test('fails closed when a live client loads a previous-protocol rendezvous file', async () => {
@@ -138,13 +168,13 @@ describe('usage engine rendezvous', () => {
     };
 
     for (const protocolVersion of [0, -1, 3.5, '3', null, 2 ** 53]) {
-      await rejects({ ...previousProtocol, protocolVersion }, 'protocol version');
+      await rejects({ ...previousProtocol, protocolVersion }, 'Usage engine rendezvous is invalid: protocolVersion');
     }
-    await rejects({ ...previousProtocol, host: '127.0.0.1' }, 'unknown');
-    await rejects(withoutToken, 'missing');
-    await rejects({ ...previousProtocol, port: 0 }, 'port');
+    await rejects({ ...previousProtocol, host: '127.0.0.1' }, 'Usage engine rendezvous is invalid: host');
+    await rejects(withoutToken, 'Usage engine rendezvous is invalid: token');
+    await rejects({ ...previousProtocol, port: 0 }, 'Usage engine rendezvous is invalid: port');
     await rejects({ ...previousProtocol, instanceId: '' }, 'instance');
-    await rejects({ ...previousProtocol, targetId: 'A'.repeat(64) }, 'target');
+    await rejects({ ...previousProtocol, targetId: 'A'.repeat(64) }, 'Usage engine rendezvous is invalid: targetId');
     await rejects({ ...previousProtocol, token: `${'x'.repeat(32)}+` }, 'token');
 
     await writeFile(filePath, '{"instanceId":', { mode: 0o600 });
