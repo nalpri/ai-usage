@@ -327,7 +327,7 @@ const installSwitchableBootstrap = async (page: Page) => {
   };
 };
 
-test('starts one more request however often the Retry of a kept report is activated', async ({ page }) => {
+test('starts no further request when the Retry of a kept report is activated again', async ({ page }) => {
   const bootstrap = await installSwitchableBootstrap(page);
   const startedAt = Date.now();
   try {
