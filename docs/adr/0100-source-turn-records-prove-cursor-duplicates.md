@@ -79,7 +79,11 @@ contributions (CONTEXT "Enrichment contribution"), which a turn set is not.
    warning. In one IMMEDIATE transaction, the store keeps only holders stored
    active with exactly this pass's content (verified holders). It writes their
    records when they changed, then decides the stored rows this pass did not
-   emit: active, local-observed rows of this machine and harness.
+   emit: active, local-observed rows of this machine and harness. An emitted
+   row whose stored form the import kept (an incoming usage-unavailable row
+   never replaces stored usage, ADR 0089) is decided the same way when it has
+   a record that decides it: the pass rebuilt it without its turns, which
+   another composer may now hold.
 3. **Recorded rule.** A record proves which turns its row holds. A row with
    a valid record is superseded when every recorded turn is held by a verified
    holder. Its `superseded_by` names the holder of most of them, ties broken
@@ -89,13 +93,19 @@ contributions (CONTEXT "Enrichment contribution"), which a turn set is not.
 
    A coverage-only record proves less: only that its row is taken to still
    count the recorded turns. A record becomes coverage-only when the import
-   rewrites a session row, stored active, to other content than the record
-   names: a composer whose turns left the input falls back to its database
-   measure, and Cursor never retires its row. The import moves the record to
-   the row's new content hash and marks it (`coverage_only`) in its own
-   transaction, whatever kind of pass ran it, so a pass that stops after its
-   import leaves no record naming content its row no longer has. A declared
-   pass then writes a fresh record for each verified holder. A pass without a
+   rewrites a session row, stored active, to content that carries no export
+   artifact and differs from what the record names: a composer whose turns
+   left the input falls back to its database measure, and Cursor never
+   retires its row. The import moves the record to the row's new content hash
+   and marks it (`coverage_only`) in its own transaction, whatever kind of
+   pass ran it, so a pass that stops after its import leaves no fallen-back
+   composer's record naming content its row no longer has. A session row
+   rebuilt from export turns gets no move: those turns may be fewer than, or
+   other than, the recorded ones, and keeping turns it no longer holds counted
+   would hide a superseded row whose turns then count nowhere. Its record
+   stays stale, so it counts as absent until a declared pass writes the
+   record of the turns the row now holds. A declared pass writes a fresh
+   record for each verified holder. A pass without a
    declaration (the export read failed, or no export is configured) does
    nothing more: it supersedes and reactivates nothing. A sessionless row's
    record is never moved, because an export row holds only what its export
@@ -134,10 +144,17 @@ contributions (CONTEXT "Enrichment contribution"), which a turn set is not.
    counts twice. The store cannot split a database measure, and a row built
    from database tokens carries no export artifact, so decision 4 never
    supersedes it either. And a declared pass that stops after its import (the
-   engine is stopped, or the process dies, before the supersession runs)
-   leaves a row it imported holding the turn active next to the row that
-   records it, so the turn counts twice until a completed pass holds it
-   again.
+   engine is stopped, the process dies, or the supersession transaction
+   fails) leaves the rows it imported undecided and without a record of
+   their turns. A row it imported holding a turn stays active next to the
+   row that records it, or a superseded row recording that turn comes back
+   next to it, so the turn counts twice. That is a duplicate, never a loss.
+   It ends when a completed pass proves one of the two rows held elsewhere:
+   by its record, or, for the row left without a record, by the exact
+   aggregates of decision 4. When the turns later held in that row's
+   interval no longer add up to its fields (a wider export adds a turn
+   inside it), decision 4 cannot prove it, and the duplicate lasts until the
+   row is emitted again and recorded.
 4. **Legacy interval rule.** A row without a valid record (stored before this
    decision, or since rewritten), or whose record is coverage-only, is
    superseded when the held turns in its interval add up exactly to its
@@ -284,8 +301,13 @@ Given at `fe3dfec1` for plan 158's three operator decisions:
   rename, explored until no new store state
   appears. After every step it checks that no collected request is lost, that
   the turn counts twice only in the residuals of decision 3, that no
-  superseded row is reactivated while another active row counts the turn, and
-  that a pass without a declaration decides nothing.
+  superseded row is reactivated while another active row counts the turn
+  outside the interrupted-pass residual, and that a pass without a
+  declaration decides nothing. Its one-turn, one-composer world cannot
+  replace or narrow an export, or move a turn between composers: separate
+  store regressions pin those sequences (a composer rebuilt from other turns
+  by a pass that stops after its import; a turn taken by a closer composer
+  while the import keeps the first one's stored form).
 
 ## Evidence
 
