@@ -1592,14 +1592,37 @@ to delete: `threadAge` at `work/threads/work-thread-compact-row.svelte:140`;
      slice still work (`collectors/cursor.ts:52-54,341`). A key with any
      other prefix is scrubbed whole.
    Every other value follows the existing scrubbing rules; output a SQL
-   script that recreates the scrubbed rows. For a Cursor CSV, keep the header
-   and the columns the reader reads (`collectors/cursor-csv.ts`), scrubbing
-   every other cell. Tests use synthetic databases only, and before any real
-   run the tool test loads the scrubbed output of a synthetic OpenCode
-   database (each schema kind) and of a synthetic Cursor database into a
-   temporary database and asserts that the collector returns the same
-   nonzero session and token totals as from the unscrubbed synthetic
-   database.
+   script that recreates the scrubbed rows. For a Cursor CSV, the privacy
+   rule comes first: the reader reads `User`, `Date`, `Kind`, `Model`, the
+   four token columns and `Cost` (`REQUIRED_HEADERS`,
+   `collectors/cursor-csv.ts:103-113`; `rowToTurn`, `:236-268`), and `User`
+   holds the account value (usually an email) that `rowToTurn` compares with
+   the configured `user` (`:237`). So no input cell is copied unless a rule
+   below keeps it:
+   - header: the nine required column names stay; any other column name
+     prints as `k<n>` and its cells as `s<n>`;
+   - `User`: every value is replaced with `user-<n>` (one placeholder per
+     distinct value, so the reader's user filter still selects the same
+     rows); the account value is never printed, kept or logged;
+   - `Date`: moved by the tool's whole-second time shift (the first row to
+     the start of its month), never copied;
+   - `Model`: kept only when the price catalogue knows it (the existing
+     model rule), otherwise `s<n>`;
+   - `Kind`: kept only when it is `On-Demand` or `Included` (the values the
+     reader compares, `:264-266`), otherwise `s<n>`;
+   - the four token columns and `Cost`: kept as numbers (the reader checks
+     and sums them); a cell that is not a number prints as `s<n>`.
+   Tests use synthetic inputs only, and before any real run: the tool test
+   loads the scrubbed output of a synthetic OpenCode database (each schema
+   kind) and of a synthetic Cursor database into a temporary database and
+   asserts that the collector returns the same nonzero session and token
+   totals as from the unscrubbed synthetic database; and a synthetic Cursor
+   CSV whose `User` is `operator@example.invalid`, with an extra column
+   holding a path and a row of an unknown model, scrubs to an output that
+   contains neither that address, nor the path, nor the model name, nor any
+   original date, and that the CSV collector, given `user: 'user-1'`, reads
+   with the same nonzero token totals as the unscrubbed CSV given
+   `user: 'operator@example.invalid'`.
 2. **Run (counting step).** The executor runs the tool on one OpenCode
    database copy and one Cursor database copy (and one CSV export if
    present), in an owner-only scratch directory; the scripted privacy check of
@@ -1610,6 +1633,7 @@ to delete: `threadAge` at `work/threads/work-thread-compact-row.svelte:140`;
 4. **Tests.** Load each approved sample into a temporary database and assert
    zero rejections and literal hand-counted totals per collector, with the
    derivation in comments (model: `harness-record-shapes.test.ts:58-154`).
+   A CSV sample is read with `user: 'user-1'`, the placeholder of step 1.
 
 ### Done criteria
 
