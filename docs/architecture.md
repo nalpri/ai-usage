@@ -808,6 +808,11 @@ jq -c 'select(.boundary == "publication") | {emittedAt, revision: .annotations.r
 - Production listeners bind only to numeric loopback. Multi-machine
   transfer remains explicit files copied out of band; there is no peer discovery
   or LAN transport.
+- Web pages carry a nonce Content-Security-Policy (scripts need the nonce,
+  nothing loads from another origin), and every response that passes through
+  `handle` carries `nosniff` and `referrer-policy: same-origin`; static assets
+  and SvelteKit's form-CSRF refusal are served before `handle`
+  ([ADR 0101](adr/0101-web-responses-nonce-csp-and-baseline-headers.md)).
 
 ## Guardrails
 

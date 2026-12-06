@@ -12,6 +12,7 @@ import {
   printServerErrorLikeSvelteKit,
 } from '#lib/server/rpc/procedure-observation.server.ts';
 import { handleResponseCompression } from '../src/server/response-compression.server';
+import { handleResponseSecurityHeaders } from '../src/server/response-security-headers.server';
 import { getServerRuntimeMode } from '../src/server/runtime-mode.server';
 import { handleTrustedLocalRequest } from '../src/server/trusted-local-hook.server';
 
@@ -137,4 +138,10 @@ export const handleError: HandleServerError = async (input) => {
 };
 
 // Compression is outermost so it also covers the trust-rejection and demo-policy short circuits.
-export const handle: Handle = sequence(handleResponseCompression, handleTrustedLocalRequest, handleApplicationRequest);
+// Security headers sit just inside it, outside the trust check, so those short circuits carry them too.
+export const handle: Handle = sequence(
+  handleResponseCompression,
+  handleResponseSecurityHeaders,
+  handleTrustedLocalRequest,
+  handleApplicationRequest,
+);
