@@ -408,7 +408,7 @@ cases.
 | C — web and security | 135, 136, 138 packets A–G, I and J | 131 before 135 on `hooks.server.ts`; 134 packet C before 138 packet J; whichever of 135 packet C and 136 packet E lands second updates the `AI_USAGE_ROOT_DIR` documentation |
 | D — structure | 137, 138 packets E4, H and K, 139, 143, 144, 145, 146 | 137 after 133 packet D and 138 A–G; then 138 E4, H, K and 139 packet E; 143 packet C after 137 packet A; 144 packet F2 after 137 packet D; 145 after 131 and 132 (its packet F after 137 and 143); 146 after 129 and 130, its packet D not concurrent with 145 packet B |
 | E — validation | 147, 148, 149 | 147 first; 148 phases B and C after 147, D3 after 135, E after 133 and 142 packet A; 149 after 148 phase A, its step 0 at any time |
-| F — direction | 150-155 | 150 after 137; 154 after 129 and 130; 155 packet B after 142 packet A; 153 and 154 each raise the Claude cache version by one at execution time |
+| F — direction | 150-155 | 150 after 137; 154 after 129 and 130; 155 packet B after 142 packet A; 157, 153 and 154 share one Claude cache version bump and 146 takes the next ([2026-12-06 answer](#operator-answers-2026-12-06)) |
 
 New ADRs take the next free number in `docs/adr/` at execution time (0093 is
 the last one at `bd020477`). Two plans executed in parallel worktrees will pick
