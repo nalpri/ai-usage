@@ -1,7 +1,9 @@
 import { type BoundedProcessRunner, runBoundedProcess } from '@ai-usage/local-machine/bounded-process';
-import { isRecord } from '@ai-usage/report-core/datasets';
+import { decodeForeign } from '@ai-usage/report-core/schema-boundary';
 import { JIRA_ISSUE_KEY_PATTERN, WORK_ATTENTION_BOUNDS } from '@ai-usage/report-core/work-attention';
 import { Effect } from 'effect';
+import * as Result from 'effect/Result';
+import * as Schema from 'effect/Schema';
 import { httpStatusOf, JIRA_ISSUE_DEFAULTS, JIRA_NOT_INSTALLED_MESSAGE } from './jira-issues';
 
 /** ASSUMED CLI shape, as for ADR 0054's view command; only synthetic fixtures validate this mapping. */
@@ -28,42 +30,49 @@ export interface JiraIssueDiscoveryBatch {
   readonly truncated: boolean;
 }
 
+/** An issue key as search results carry it: bounded, upper-case project, positive number. */
+const SearchKey = Schema.String.check(
+  Schema.isMaxLength(WORK_ATTENTION_BOUNDS.maxShortText),
+  Schema.isPattern(JIRA_ISSUE_KEY_PATTERN),
+  Schema.makeFilter(
+    (key: string) => Number(key.slice(key.lastIndexOf('-') + 1)) > 0 || 'Expected a positive issue number',
+  ),
+);
+const SearchRows = Schema.Array(Schema.Struct({ key: SearchKey }));
+/** The assumed bare array, or the REST envelope whose `total` (when present) counts at least its rows. */
+const decodeIssueSearch = decodeForeign(
+  Schema.Union([
+    SearchRows,
+    Schema.Struct({ issues: SearchRows, total: Schema.optional(Schema.Number.check(Schema.isInt())) }).check(
+      Schema.makeFilter(
+        (envelope) =>
+          envelope.total === undefined ||
+          envelope.total >= envelope.issues.length ||
+          'Expected total to count the rows',
+      ),
+    ),
+  ]),
+);
+
+const parseJson = (text: string): unknown => {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+};
+
 /** Accept the assumed array or REST search envelope; every consumed key must be valid. */
 export const parseJiraIssueSearch = (
   stdout: string,
 ): { readonly keys: readonly string[]; readonly total: number | null } | null => {
-  let value: unknown;
-  try {
-    value = JSON.parse(stdout);
-  } catch {
+  const decoded = decodeIssueSearch(parseJson(stdout));
+  if (Result.isFailure(decoded)) {
     return null;
   }
-  const envelopeRows = isRecord(value) ? value.issues : undefined;
-  const rows = Array.isArray(value) ? value : envelopeRows;
-  if (!Array.isArray(rows)) {
-    return null;
-  }
-  const reportedTotal = isRecord(value) ? value.total : undefined;
-  if (
-    reportedTotal !== undefined &&
-    (typeof reportedTotal !== 'number' || !Number.isSafeInteger(reportedTotal) || reportedTotal < rows.length)
-  ) {
-    return null;
-  }
-  const keys: string[] = [];
-  for (const row of rows) {
-    if (
-      !isRecord(row) ||
-      typeof row.key !== 'string' ||
-      row.key.length > WORK_ATTENTION_BOUNDS.maxShortText ||
-      !JIRA_ISSUE_KEY_PATTERN.test(row.key) ||
-      Number(row.key.slice(row.key.lastIndexOf('-') + 1)) <= 0
-    ) {
-      return null;
-    }
-    keys.push(row.key);
-  }
-  return { keys, total: typeof reportedTotal === 'number' ? reportedTotal : null };
+  const search = decoded.success;
+  const rows = 'issues' in search ? search.issues : search;
+  return { keys: rows.map((row) => row.key), total: 'issues' in search ? (search.total ?? null) : null };
 };
 
 /** One bounded personal search. A missing CLI is unavailable, never a successful empty result. */

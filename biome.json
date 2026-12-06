@@ -233,7 +233,9 @@
     {
       "includes": [
         "packages/local-collectors/src/github-pull-request-discovery.ts",
-        "packages/local-collectors/src/github-pull-requests.ts"
+        "packages/local-collectors/src/github-pull-requests.ts",
+        "packages/local-collectors/src/jira-issue-discovery.ts",
+        "packages/local-collectors/src/jira-issues.ts"
       ],
       "linter": {
         "rules": {

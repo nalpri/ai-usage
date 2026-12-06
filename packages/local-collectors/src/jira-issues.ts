@@ -7,6 +7,7 @@ import {
 import { type CanonicalInstant, canonicalInstantFromDate } from '@ai-usage/report-core/canonical-instant';
 import { isRecord } from '@ai-usage/report-core/datasets';
 import { normalizeIsoTimestamp } from '@ai-usage/report-core/provider-status';
+import { decodeForeign } from '@ai-usage/report-core/schema-boundary';
 import {
   JIRA_ISSUE_KEY_PATTERN,
   type JiraIssueComment,
@@ -17,6 +18,8 @@ import {
   WORK_ATTENTION_BOUNDS,
 } from '@ai-usage/report-core/work-attention';
 import { Effect } from 'effect';
+import * as Result from 'effect/Result';
+import * as Schema from 'effect/Schema';
 
 /**
  * External fact (ADR 0054): what Jira shows for one explicitly linked issue at one instant, read
@@ -82,14 +85,6 @@ const newestFirst = (left: JiraIssueComment, right: JiraIssueComment): number =>
     return 0;
   }
   return left.createdAt < right.createdAt ? 1 : -1;
-};
-
-/** A status as a number, or a three-digit string; anything else is no status. */
-const httpStatusValue = (raw: unknown): number | null => {
-  if (typeof raw === 'number') {
-    return raw;
-  }
-  return typeof raw === 'string' && HTTP_STATUS_TEXT.test(raw) ? Number(raw) : null;
 };
 
 const normalizeKey = (key: string): string | null => {
@@ -233,17 +228,23 @@ interface ParsedStatus {
 }
 
 /** `status` as a REST object (`{ name, statusCategory }`) or a bare name; absent is no status. */
-const parseStatus = (value: unknown): ParsedStatus | undefined => {
-  if (value === null || value === undefined) {
+const StatusSchema = Schema.optional(
+  Schema.NullOr(
+    Schema.Union([
+      Schema.String,
+      Schema.Struct({ name: Schema.String, statusCategory: Schema.optional(Schema.Unknown) }),
+    ]),
+  ),
+);
+
+const statusOf = (status: typeof StatusSchema.Type): ParsedStatus => {
+  if (status === null || status === undefined) {
     return { category: null, name: null };
   }
-  if (typeof value === 'string') {
-    return { category: 'unknown', name: value.slice(0, maxShortText) };
+  if (typeof status === 'string') {
+    return { category: 'unknown', name: status.slice(0, maxShortText) };
   }
-  if (!(isRecord(value) && typeof value.name === 'string')) {
-    return;
-  }
-  return { category: statusCategoryOf(value.statusCategory), name: value.name.slice(0, maxShortText) };
+  return { category: statusCategoryOf(status.statusCategory), name: status.name.slice(0, maxShortText) };
 };
 
 /** A sprint as a `{ name }` object, a list of them (the last is current), or a bare name; other shapes are "unknown", not invalid. */
@@ -263,46 +264,53 @@ const commentId = (value: unknown, index: number): string => {
   return typeof value === 'number' ? String(value) : `comment-${String(index)}`;
 };
 
-const parseComment = (value: unknown, index: number): JiraIssueComment | undefined => {
-  if (!isRecord(value)) {
-    return;
-  }
-  const createdAt = jiraInstant(value.created ?? value.createdAt);
-  if (createdAt === null || createdAt === undefined) {
-    return;
-  }
-  return {
-    authorLabel: personLabel(value.author),
-    createdAt,
-    excerpt: excerptOf(value.body),
-    id: commentId(value.id, index),
-  };
-};
+/** One comment: any object; it must carry a readable `created` (or `createdAt`) instant. */
+const CommentSchema = Schema.Struct({
+  author: Schema.optional(Schema.Unknown),
+  body: Schema.optional(Schema.Unknown),
+  created: Schema.optional(Schema.Unknown),
+  createdAt: Schema.optional(Schema.Unknown),
+  id: Schema.optional(Schema.Unknown),
+});
+
+/** `comment: { comments[], total }` (REST) or a bare `comments[]`. */
+const decodeCommentContainer = decodeForeign(
+  Schema.Union([
+    Schema.Array(CommentSchema),
+    Schema.Struct({ comments: Schema.Array(CommentSchema), total: Schema.optional(Schema.Unknown) }),
+  ]),
+);
 
 interface ParsedComments {
   readonly comments: readonly JiraIssueComment[];
   readonly total: number | null;
 }
 
-/** `comment: { comments[], total }` (REST) or a bare `comments[]`; absent means no comment information. */
-const parseComments = (fields: Record<string, unknown>): ParsedComments | undefined => {
-  const container = fields.comment ?? fields.comments;
+/** Absent means no comment information; a comment without a readable instant refuses the issue. */
+const parseComments = (container: unknown): ParsedComments | undefined => {
   if (container === null || container === undefined) {
     return { comments: [], total: null };
   }
-  const entries = isRecord(container) ? container.comments : container;
-  if (!Array.isArray(entries)) {
+  const decoded = decodeCommentContainer(container);
+  if (Result.isFailure(decoded)) {
     return;
   }
+  const read = decoded.success;
+  const entries = 'comments' in read ? read.comments : read;
   const comments: JiraIssueComment[] = [];
   for (const [index, entry] of entries.entries()) {
-    const comment = parseComment(entry, index);
-    if (comment === undefined) {
+    const createdAt = jiraInstant(entry.created ?? entry.createdAt);
+    if (createdAt === null || createdAt === undefined) {
       return;
     }
-    comments.push(comment);
+    comments.push({
+      authorLabel: personLabel(entry.author),
+      createdAt,
+      excerpt: excerptOf(entry.body),
+      id: commentId(entry.id, index),
+    });
   }
-  const reportedTotal = isRecord(container) ? container.total : undefined;
+  const reportedTotal = 'comments' in read ? read.total : undefined;
   const total =
     typeof reportedTotal === 'number' && Number.isSafeInteger(reportedTotal) && reportedTotal >= 0
       ? reportedTotal
@@ -325,54 +333,93 @@ export interface ParsedJiraIssue {
   readonly url?: string;
 }
 
+/** The issue envelope: a `key`, when present, is a string; the fields sit under `fields` or at the top. */
+const decodeIssueEnvelope = decodeForeign(
+  Schema.Struct({
+    fields: Schema.optional(Schema.Unknown),
+    key: Schema.optional(Schema.String),
+    self: Schema.optional(Schema.Unknown),
+    url: Schema.optional(Schema.Unknown),
+  }),
+);
+
+/** The issue fields the collector reads; unknown keys are ignored. */
+const decodeIssueFields = decodeForeign(
+  Schema.Struct({
+    assignee: Schema.optional(
+      Schema.NullOr(
+        Schema.Union([
+          Schema.String,
+          Schema.Struct({
+            displayName: Schema.optional(Schema.Unknown),
+            emailAddress: Schema.optional(Schema.Unknown),
+            name: Schema.optional(Schema.Unknown),
+          }),
+        ]),
+      ),
+    ),
+    comment: Schema.optional(Schema.Unknown),
+    comments: Schema.optional(Schema.Unknown),
+    parent: Schema.optional(
+      Schema.NullOr(
+        Schema.Union([Schema.String, Schema.Struct({ key: Schema.optional(Schema.NullOr(Schema.String)) })]),
+      ),
+    ),
+    sprint: Schema.optional(Schema.Unknown),
+    status: StatusSchema,
+    summary: Schema.optional(Schema.NullOr(Schema.String)),
+    updated: Schema.optional(Schema.Unknown),
+    updatedAt: Schema.optional(Schema.Unknown),
+  }),
+);
+
+const parseJson = (text: string): unknown => {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+};
+
 /**
  * Tolerant read of the assumed `acli jira workitem view --json` body: unknown keys are ignored,
  * the keys used must have the expected types, and a `key` that names another issue is refused.
  */
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
 export const parseJiraIssueView = (stdout: string, key: string): ParsedJiraIssue | null => {
-  let value: unknown;
-  try {
-    value = JSON.parse(stdout);
-  } catch {
+  const value = parseJson(stdout);
+  const envelope = decodeIssueEnvelope(value);
+  if (Result.isFailure(envelope) || !isRecord(value)) {
     return null;
   }
-  if (!isRecord(value)) {
+  const { self, url } = envelope.success;
+  if (envelope.success.key !== undefined && envelope.success.key.trim().toUpperCase() !== key) {
     return null;
   }
-  if (value.key !== undefined && !(typeof value.key === 'string' && value.key.trim().toUpperCase() === key)) {
+  const decoded = decodeIssueFields(isRecord(envelope.success.fields) ? envelope.success.fields : value);
+  if (Result.isFailure(decoded)) {
     return null;
   }
-  const fields = isRecord(value.fields) ? value.fields : value;
-  const summary = fields.summary === null || fields.summary === undefined ? null : fields.summary;
-  const status = parseStatus(fields.status);
+  const fields = decoded.success;
   const updatedAt = jiraInstant(fields.updated ?? fields.updatedAt);
-  const assignee = fields.assignee;
-  const parent = isRecord(fields.parent) ? fields.parent.key : fields.parent;
-  const comments = parseComments(fields);
-  if (
-    !(summary === null || typeof summary === 'string') ||
-    status === undefined ||
-    updatedAt === undefined ||
-    !(assignee === null || assignee === undefined || typeof assignee === 'string' || isRecord(assignee)) ||
-    !(parent === null || parent === undefined || typeof parent === 'string') ||
-    comments === undefined
-  ) {
+  const comments = parseComments(fields.comment ?? fields.comments);
+  if (updatedAt === undefined || comments === undefined) {
     return null;
   }
-  const parentKey = typeof parent === 'string' ? normalizeKey(parent) : null;
+  const status = statusOf(fields.status);
+  const parent = typeof fields.parent === 'string' ? fields.parent : fields.parent?.key;
+  const browseUrl = jiraBrowseUrl(self ?? url, key);
   return {
-    assigneeLabel: assignee === null || assignee === undefined ? null : personLabel(assignee),
+    assigneeLabel: fields.assignee === null || fields.assignee === undefined ? null : personLabel(fields.assignee),
     commentCount: comments.total,
     comments: comments.comments,
-    parentKey,
+    parentKey: typeof parent === 'string' ? normalizeKey(parent) : null,
     sprint: parseSprint(fields.sprint),
     status: status.name,
     statusCategory: status.category,
-    summary: summary === null ? null : summary.slice(0, maxShortText),
+    summary: fields.summary === null || fields.summary === undefined ? null : fields.summary.slice(0, maxShortText),
     updatedAt,
-    ...(typeof value.self === 'string' && value.self.includes('.atl-paas.net/') ? { browserSiteRequired: true } : {}),
-    ...(jiraBrowseUrl(value.self ?? value.url, key) ? { url: jiraBrowseUrl(value.self ?? value.url, key)! } : {}),
+    ...(typeof self === 'string' && self.includes('.atl-paas.net/') ? { browserSiteRequired: true } : {}),
+    ...(browseUrl ? { url: browseUrl } : {}),
   };
 };
 
@@ -424,17 +471,33 @@ interface Classification {
   readonly outcome: Exclude<JiraIssueObservationOutcome, 'observed'>;
 }
 
-const HTTP_STATUS_FIELDS = ['status', 'statusCode', 'httpStatus', 'code'];
+const HTTP_STATUS_FIELDS = ['status', 'statusCode', 'httpStatus', 'code'] as const;
+/** The objects of an error body that may carry a status: the body itself, `error` and `response`. */
+const decodeErrorBody = decodeForeign(
+  Schema.Struct({ error: Schema.optional(Schema.Unknown), response: Schema.optional(Schema.Unknown) }),
+);
+const decodeStatusCarrier = decodeForeign(
+  Schema.Struct(Object.fromEntries(HTTP_STATUS_FIELDS.map((field) => [field, Schema.optional(Schema.Unknown)]))),
+);
+/** A status as a number, or a three-digit string; anything else is no status. */
+const decodeHttpStatus = decodeForeign(
+  Schema.Union([Schema.Number, Schema.String.check(Schema.isPattern(HTTP_STATUS_TEXT))]),
+);
 
 /** An HTTP status in an error body: a number or numeric string at the top level or under `error` / `response`. */
 export const httpStatusOf = (value: unknown): number | null => {
-  const candidates = isRecord(value) ? [value, value.error, value.response] : [];
-  for (const candidate of candidates) {
-    if (!isRecord(candidate)) {
+  const body = decodeErrorBody(value);
+  if (Result.isFailure(body)) {
+    return null;
+  }
+  for (const candidate of [value, body.success.error, body.success.response]) {
+    const carrier = decodeStatusCarrier(candidate);
+    if (Result.isFailure(carrier)) {
       continue;
     }
     for (const field of HTTP_STATUS_FIELDS) {
-      const status = httpStatusValue(candidate[field]);
+      const decoded = decodeHttpStatus(carrier.success[field]);
+      const status = Result.isSuccess(decoded) ? Number(decoded.success) : null;
       if (status !== null && status >= 100 && status <= 599) {
         return status;
       }
