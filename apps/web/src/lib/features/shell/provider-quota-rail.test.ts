@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import type { ProviderStatus, ProviderStatusDataset } from '@ai-usage/report-core/provider-status';
-import { buildProviderQuotaRail, providerQuotaRailIsMeasured } from './provider-quota-rail';
+import { buildProviderQuotaRail, providerQuotaRailIsMeasured, providerQuotaRailQueryView } from './provider-quota-rail';
 
 const NOW = '2026-08-07T12:00:00.000Z';
 
@@ -221,5 +221,17 @@ describe('provider quota rail', () => {
     expect(entries).toHaveLength(4);
     expect(providerQuotaRailIsMeasured(entries)).toBe(false);
     expect(providerQuotaRailIsMeasured(buildProviderQuotaRail(dataset([status({ key: 'codex' })]), NOW))).toBe(false);
+  });
+});
+
+describe('provider quota rail query view', () => {
+  test('keeps the last good readings when a later poll fails', () => {
+    expect(providerQuotaRailQueryView({ failed: true, hasReadings: true })).toBe('readings-refresh-failed');
+  });
+
+  test('is unavailable only when a failure left no readings to show', () => {
+    expect(providerQuotaRailQueryView({ failed: true, hasReadings: false })).toBe('unavailable');
+    expect(providerQuotaRailQueryView({ failed: false, hasReadings: false })).toBe('readings');
+    expect(providerQuotaRailQueryView({ failed: false, hasReadings: true })).toBe('readings');
   });
 });

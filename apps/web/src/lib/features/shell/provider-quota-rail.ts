@@ -204,3 +204,20 @@ export const buildProviderQuotaRail = (
 /** True when at least one provider reports a real percentage — the rail is worth its slot. */
 export const providerQuotaRailIsMeasured = (entries: readonly ProviderQuotaRailEntry[]): boolean =>
   entries.some((entry) => entry.measured);
+
+/**
+ * What the rail shows for one query state. The rail polls, so a failed poll after a good one keeps
+ * the readings it has (they still say how old they are) and only adds a retryable refresh failure;
+ * the whole rail is unavailable only when no reading was ever received.
+ */
+export type ProviderQuotaRailQueryView = 'readings' | 'readings-refresh-failed' | 'unavailable';
+
+export const providerQuotaRailQueryView = (state: {
+  readonly failed: boolean;
+  readonly hasReadings: boolean;
+}): ProviderQuotaRailQueryView => {
+  if (!state.failed) {
+    return 'readings';
+  }
+  return state.hasReadings ? 'readings-refresh-failed' : 'unavailable';
+};

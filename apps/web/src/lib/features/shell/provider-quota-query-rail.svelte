@@ -7,7 +7,7 @@
   import { type QuotaQueryClient, quotaRailQueryOptions } from '../../query/options/quota';
   import { useOptionalWebQueryRpcContext } from '../../query/rpc-context.svelte';
   import { createReportClient } from '../../rpc/report-client';
-  import { buildProviderQuotaRail } from './provider-quota-rail';
+  import { buildProviderQuotaRail, providerQuotaRailQueryView } from './provider-quota-rail';
   import ProviderQuotaRail from './provider-quota-rail.svelte';
   import UnavailableRegion from './unavailable-region.svelte';
 
@@ -39,16 +39,19 @@
       query.data?.generatedAt ?? new Date(),
     ),
   );
+  const view = $derived(
+    providerQuotaRailQueryView({ failed: query.error !== null, hasReadings: query.data !== undefined }),
+  );
+  const retry = async (): Promise<void> => {
+    await query.refetch({ throwOnError: true });
+  };
 </script>
 
-{#if query.error}
-  <UnavailableRegion
-    compact
-    label="Provider quota"
-    onRetry={async () => {
-      await query.refetch({ throwOnError: true });
-    }}
-  />
+{#if view === 'unavailable'}
+  <UnavailableRegion compact label="Provider quota" onRetry={retry} />
 {:else}
   <ProviderQuotaRail {entries} />
+  {#if view === 'readings-refresh-failed'}
+    <UnavailableRegion compact label="Provider quota refresh" onRetry={retry} />
+  {/if}
 {/if}
