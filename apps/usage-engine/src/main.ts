@@ -8,13 +8,14 @@ import { createUsageEngineBearerToken } from '@ai-usage/usage-engine-control/nod
 import { UsageEngineStartupError, type UsageEngineStartupPhase } from '@ai-usage/usage-engine-runtime';
 import { createLiveUsageEngineRuntime } from '@ai-usage/usage-engine-runtime/live';
 import { SourceControlStartupError } from '@ai-usage/usage-engine-runtime/source-control';
-import { usageStoreErrorReasonFrom } from '@ai-usage/usage-store/reader';
+import { UsageStoreError, usageStoreErrorReasonFrom } from '@ai-usage/usage-store/reader';
 import { startUsageEngineControlServer, type UsageEngineInternalFailureBoundary } from './control-server';
 import { acquireUsageEngineLock, UsageEngineWriterLockContendedError } from './engine-lock';
 import {
   createUsageEngineProcess,
   interruptedExitCode,
   type UsageEngineCleanupResource,
+  UsageEngineCommandError,
   type UsageEngineProcessDependencies,
 } from './process';
 import { parseUsageEngineProcessArguments } from './process-arguments';
@@ -129,7 +130,8 @@ export const runUsageEngineMain = async (
   }
 };
 
-export type UsageEngineStartupFailureKind = 'startup-failure' | 'writer-lock-contended';
+/** `command-failure`: a `once` run whose runtime started, then failed (design decision 9 of plan 159). */
+export type UsageEngineStartupFailureKind = 'command-failure' | 'startup-failure' | 'writer-lock-contended';
 
 export interface UsageEngineStartupDiagnostic {
   readonly kind: UsageEngineStartupFailureKind;
@@ -176,18 +178,30 @@ const findStartupCause = <Wanted>(
 const isStartupError = (value: unknown): value is UsageEngineStartupError => value instanceof UsageEngineStartupError;
 const isWriterLockContended = (value: unknown): value is UsageEngineWriterLockContendedError =>
   value instanceof UsageEngineWriterLockContendedError;
+const isCommandError = (value: unknown): value is UsageEngineCommandError => value instanceof UsageEngineCommandError;
+const isReasonedStoreError = (value: unknown): value is UsageStoreError =>
+  value instanceof UsageStoreError && usageStoreErrorReasonFrom(value) !== undefined;
 
 // Startup diagnostics are a closed public vocabulary. Never derive them from an error tag, class
 // name, or message: those values are not stable and may carry private local details.
-export const usageEngineStartupFailureKind = (error: unknown): UsageEngineStartupFailureKind =>
-  findStartupCause(error, isWriterLockContended) === undefined ? 'startup-failure' : 'writer-lock-contended';
+export const usageEngineStartupFailureKind = (error: unknown): UsageEngineStartupFailureKind => {
+  if (findStartupCause(error, isWriterLockContended) !== undefined) {
+    return 'writer-lock-contended';
+  }
+  return findStartupCause(error, isCommandError) === undefined ? 'startup-failure' : 'command-failure';
+};
 
 /**
  * The phase comes from the closed `UsageEngineStartupPhase` union; the reason only from the usage
- * store's closed reason list or the source-control startup error's own closed reason.
+ * store's closed reason list or the source-control startup error's own closed reason. A command
+ * failure has no phase (startup finished) and takes the first usage store error's closed reason.
  */
 export const usageEngineStartupDiagnostic = (error: unknown): UsageEngineStartupDiagnostic => {
   const kind = usageEngineStartupFailureKind(error);
+  if (kind === 'command-failure') {
+    const reason = usageStoreErrorReasonFrom(findStartupCause(error, isReasonedStoreError));
+    return reason === undefined ? { kind } : { kind, reason };
+  }
   const startupError = findStartupCause(error, isStartupError);
   if (startupError === undefined) {
     return { kind };
