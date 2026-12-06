@@ -313,3 +313,30 @@ for (const surface of [
     await expect(unavailable.getByRole('button', { name: 'Retry', exact: true })).toBeFocused();
   });
 }
+
+test('K37: a Provider quota Retry that fails again keeps its region, its focus and says the retry failed', async ({
+  context,
+  page,
+}) => {
+  await page.setViewportSize({ width: 1600, height: 1000 });
+  await context.setExtraHTTPHeaders({ 'x-ai-usage-sveltekit-quota-error': 'once' });
+  const outage = await failRpcReadUntilReleased(page, '/rpc/quota/history');
+  await page.goto('/');
+  await waitForHydratedReport(page);
+  const unavailable = page.getByRole('region', { name: 'Provider quota', exact: true });
+  await expect(unavailable.getByText('Provider quota is temporarily unavailable.')).toBeVisible();
+
+  const answerHeldFailures = outage.holdFailures();
+  const failedReads = outage.failures();
+  const retry = unavailable.getByRole('button', { name: 'Provider quota unavailable. Retry', exact: true });
+  await retry.focus();
+  await page.keyboard.press('Enter');
+  await expect.poll(outage.failures).toBeGreaterThan(failedReads);
+  // No reading ever arrived, so the retry keeps the unavailable region and its busy Retry focused.
+  await expect(unavailable).toHaveAttribute('aria-busy', 'true');
+  await expect(retry).toBeFocused();
+  answerHeldFailures();
+
+  await expect(unavailable).toContainText('Retry failed. Try again.');
+  await expect(retry).toBeFocused();
+});

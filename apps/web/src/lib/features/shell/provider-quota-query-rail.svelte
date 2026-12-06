@@ -5,6 +5,7 @@
   import { browser } from '$app/env';
   import type { RuntimeMode } from '../../foundation/runtime-mode';
   import { type QuotaQueryClient, quotaRailQueryOptions } from '../../query/options/quota';
+  import { createRetainedQueryFailure } from '../../query/retained-failure.svelte';
   import { useOptionalWebQueryRpcContext } from '../../query/rpc-context.svelte';
   import { createReportClient } from '../../rpc/report-client';
   import {
@@ -43,8 +44,11 @@
       query.data ? providerQuotaRailMeasuredAt(query.data.generatedAt, query.errorUpdatedAt) : new Date(),
     ),
   );
+  // With no reading yet, Query clears the failure while a poll, a focus refetch or a Retry asks again;
+  // the unavailable region and its focused Retry stay until an answer settles.
+  const failure = createRetainedQueryFailure(() => query);
   const view = $derived(
-    providerQuotaRailQueryView({ failed: query.error !== null, hasReadings: query.data !== undefined }),
+    providerQuotaRailQueryView({ failed: failure.current !== null, hasReadings: query.data !== undefined }),
   );
   const retry = async (): Promise<void> => {
     await query.refetch({ throwOnError: true });
