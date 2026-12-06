@@ -1,7 +1,7 @@
 // biome-ignore-all lint/style/noExcessiveLinesPerFile: legacy, plan 127
 import { createHash, randomUUID } from 'node:crypto';
 import { constants, type Stats } from 'node:fs';
-import { chmod, link, lstat, mkdir, open, opendir, realpath, rename, unlink } from 'node:fs/promises';
+import { chmod, link, lstat, mkdir, open, opendir, realpath, rename, rmdir, unlink } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { parseUsageEngineInstanceId, type UsageEngineInstanceId } from '@ai-usage/usage-engine-control';
@@ -195,20 +195,47 @@ const validateDatabaseCandidate = (databasePath: string, stats: Stats | undefine
   }
 };
 
-// The writer start creates the store directory, so it syncs the parent of every directory it created. It also
-// syncs the store directory's parent on every start (one fsync): a start whose sync failed left the directory in
-// place, and the next start would otherwise never make its entry durable.
-const syncStoreDirectoryParents = (
-  firstCreated: string | undefined,
+// `mkdir` with `recursive` returns the first directory it created; every one from there down to the store
+// directory is new, so it is removed deepest first. A directory already gone counts as removed; one a concurrent
+// starter already wrote into is not empty, and that failure is reported with the sync failure.
+const removeCreatedDirectories = async (firstCreated: string, directoryPath: string): Promise<void> => {
+  const first = path.resolve(firstCreated);
+  for (let created = path.resolve(directoryPath); ; created = path.dirname(created)) {
+    await rmdir(created).catch((error: unknown) => {
+      if (!errorHasCode(error, 'ENOENT')) {
+        throw error;
+      }
+    });
+    if (created === first || path.dirname(created) === created) {
+      return;
+    }
+  }
+};
+
+// The writer start that creates the store directory syncs the parent of every directory it created. When a sync
+// fails, the start removes what it created before anything is written there, so the next start creates the whole
+// chain again and syncs every parent. A start that creates nothing syncs nothing: an established store never needs
+// a readable ancestor.
+const syncCreatedStoreDirectories = async (
+  firstCreated: string,
   directoryPath: string,
   sync: ((directory: string) => void) | undefined,
-): void => {
+): Promise<void> => {
   try {
-    syncParentsOfCreatedDirectories(firstCreated ?? directoryPath, directoryPath, sync);
-  } catch (error) {
-    throw new UsageEngineStoreDirectorySyncError('Usage engine store directory could not be synced to disk.', {
-      cause: error,
-    });
+    syncParentsOfCreatedDirectories(firstCreated, directoryPath, sync);
+  } catch (syncError) {
+    try {
+      await removeCreatedDirectories(firstCreated, directoryPath);
+    } catch (removalError) {
+      throw new UsageEngineStoreDirectorySyncError(
+        `Usage engine store directory could not be synced to disk, and the directories this start created could not be removed: ${directoryPath}`,
+        { cause: new AggregateError([syncError, removalError], 'Store directory sync and removal both failed.') },
+      );
+    }
+    throw new UsageEngineStoreDirectorySyncError(
+      'Usage engine store directory could not be synced to disk; the directories this start created were removed.',
+      { cause: syncError },
+    );
   }
 };
 
@@ -237,9 +264,6 @@ const resolveDatabaseLockTarget = async (
   if (!directory) {
     return;
   }
-  if (creation) {
-    syncStoreDirectoryParents(firstCreated, directoryPath, creation.syncDirectory);
-  }
   const databaseStats = await lstat(absoluteDatabasePath).catch((error: unknown): Stats | undefined => {
     if (errorHasCode(error, 'ENOENT')) {
       return;
@@ -247,6 +271,9 @@ const resolveDatabaseLockTarget = async (
     throw error;
   });
   validateDatabaseCandidate(absoluteDatabasePath, databaseStats);
+  if (creation && firstCreated !== undefined) {
+    await syncCreatedStoreDirectories(firstCreated, directoryPath, creation.syncDirectory);
+  }
   const databasePath = databaseStats
     ? await realpath(absoluteDatabasePath)
     : path.join(directory.path, path.basename(absoluteDatabasePath));

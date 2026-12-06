@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
 import {
   chmod,
   link,
@@ -184,18 +185,35 @@ describe('usage engine writer lock', () => {
       await lock.release();
     });
 
-    test('syncs the parent of an existing store directory on every acquisition', async () => {
+    test('syncs nothing when the store directory already exists', async () => {
       const stateDirectory = await createFixture();
       await mkdir(path.dirname(nestedDatabasePathFor(stateDirectory)), { mode: 0o700, recursive: true });
       const synced: string[] = [];
 
       const lock = await acquireRecordingSyncs(stateDirectory, (directory) => synced.push(directory));
 
-      expect(synced).toEqual([path.join(stateDirectory, 'config')]);
+      expect(synced).toEqual([]);
       await lock.release();
     });
 
-    test('rejects a failed store directory sync by name and holds no lock', async () => {
+    test('starts an established store whose parent can be traversed but not read', async () => {
+      const stateDirectory = await createFixture();
+      const parent = path.join(stateDirectory, 'config');
+      await mkdir(path.join(parent, 'store'), { mode: 0o700, recursive: true });
+      await chmod(parent, 0o300);
+      try {
+        const lock = await acquireUsageEngineLock({
+          databasePath: nestedDatabasePathFor(stateDirectory),
+          instanceId: INSTANCE_ID,
+          stateDirectory,
+        });
+        await lock.release();
+      } finally {
+        await chmod(parent, 0o700);
+      }
+    });
+
+    test('rejects a failed store directory sync by name, holds no lock and removes what it created', async () => {
       const stateDirectory = await createFixture();
       const databasePath = nestedDatabasePathFor(stateDirectory);
 
@@ -207,18 +225,43 @@ describe('usage engine writer lock', () => {
         path: usageEngineLockPath(databasePath),
         state: 'absent',
       });
-      expect(await readdir(path.dirname(databasePath))).toEqual([]);
+      expect(await readdir(stateDirectory)).toEqual([]);
     });
 
-    test('syncs the store directory parent again on the start after a failed sync', async () => {
+    test('syncs every created parent again on the start after the sync of the higher ancestor failed', async () => {
       const stateDirectory = await createFixture();
-      await acquireRecordingSyncs(stateDirectory, failingSync).catch(() => undefined);
+      const failingOnStateDirectory = (directory: string): void => {
+        if (directory === stateDirectory) {
+          failingSync(directory);
+        }
+      };
+      await expect(acquireRecordingSyncs(stateDirectory, failingOnStateDirectory)).rejects.toMatchObject({
+        name: 'UsageEngineStoreDirectorySyncError',
+      });
       const synced: string[] = [];
 
       const lock = await acquireRecordingSyncs(stateDirectory, (directory) => synced.push(directory));
 
-      expect(synced).toEqual([path.join(stateDirectory, 'config')]);
+      expect(synced).toEqual([path.join(stateDirectory, 'config'), stateDirectory]);
       await lock.release();
+    });
+
+    test('names both failures when the directories a failed sync created cannot be removed', async () => {
+      const stateDirectory = await createFixture();
+      const storeDirectory = path.dirname(nestedDatabasePathFor(stateDirectory));
+      const syncAfterAConcurrentWrite = (directory: string): void => {
+        writeFileSync(path.join(storeDirectory, 'concurrent-starter.intent'), '');
+        failingSync(directory);
+      };
+
+      const failure = await acquireRecordingSyncs(stateDirectory, syncAfterAConcurrentWrite).catch(
+        (error: unknown) => error,
+      );
+
+      expect(failure).toMatchObject({ name: 'UsageEngineStoreDirectorySyncError' });
+      expect((failure as Error).message).toContain('could not be removed');
+      expect((failure as Error).cause).toBeInstanceOf(AggregateError);
+      expect(((failure as Error).cause as AggregateError).errors).toHaveLength(2);
     });
 
     test('keeps the safety rejection of an unsafe store directory ahead of a failing sync', async () => {
@@ -234,6 +277,19 @@ describe('usage engine writer lock', () => {
           syncDirectory: failingSync,
         }),
       ).rejects.toThrow('must be an owned directory');
+    });
+
+    test('keeps the unsafe-database rejection ahead of a failing sync', async () => {
+      const stateDirectory = await createFixture();
+      const databasePath = nestedDatabasePathFor(stateDirectory);
+      await mkdir(path.dirname(databasePath), { mode: 0o700, recursive: true });
+      const elsewhere = path.join(stateDirectory, 'elsewhere.sqlite');
+      await writeFile(elsewhere, '', { mode: 0o600 });
+      await symlink(elsewhere, databasePath);
+
+      await expect(acquireRecordingSyncs(stateDirectory, failingSync)).rejects.toThrow(
+        'Usage engine database path is unsafe',
+      );
     });
   });
 
