@@ -965,26 +965,35 @@ describe('publication orderings around a backoff and the RTK wait', () => {
  * Who owns the automatic retry (ADR 0097). A failed attempt with pending demand opens a backoff;
  * only the timer armed for the backoff still open admits a retry, at most one; its firing closes
  * the backoff whatever the wall clock reads, and so does the end of any attempt. Obsolete timers
- * stay alive here, as a late follow-up on another worker can leave one. The rule is checked after
- * every step; each row lists the steps on which an attempt started after the first one.
+ * stay alive here, as a late follow-up on another worker can leave one. `fail-held` is a failure
+ * whose follow-up has not run yet; `late-arm:k` runs it after it passed its check while backoff k
+ * was open: its timer replaces the open backoff's one. The rule is checked after every step; each
+ * row lists the steps on which an attempt started after the first one.
  */
 describe('publication retry ownership', () => {
   type Step =
     | 'explicit'
     | 'fail'
+    | 'fail-held'
     | 'other-wake'
     | 'producer-change'
     | 'rtk'
     | 'succeed'
     | `clock:${number}`
+    | `late-arm:${number}`
     | `timer:${number}`;
 
   interface Backoff {
     admitted: number;
-    clockStepped: boolean;
+    /** How far the wall clock has stood behind (`backwardMs`) or ahead (`forwardMs`) of where it was at the opening. */
+    backwardMs: number;
     readonly delayMs: number;
+    forwardMs: number;
     readonly identity: number;
+    /** The delay of an obsolete timer a late follow-up armed over this backoff's own timer. */
+    lateMs: number;
     readonly openedAt: number;
+    readonly wallOffsetAtOpen: number;
   }
 
   interface Simulation {
@@ -1014,7 +1023,12 @@ describe('publication retry ownership', () => {
     return admitted.decision !== undefined;
   };
 
-  const finishAttempt = (simulation: Simulation, step: string, result: { readonly revision: string } | undefined) => {
+  const finishAttempt = (
+    simulation: Simulation,
+    step: string,
+    result: { readonly revision: string } | undefined,
+    armTimer = true,
+  ) => {
     const running = simulation.running;
     if (running === undefined) {
       throw new Error(`${step} needs a running attempt`);
@@ -1038,14 +1052,43 @@ describe('publication retry ownership', () => {
       const index = simulation.backoffs.length;
       simulation.backoffs.push({
         admitted: 0,
-        clockStepped: false,
+        backwardMs: 0,
         delayMs: finished.decision.delayMs,
+        forwardMs: 0,
         identity: finished.decision.generation,
+        lateMs: 0,
         openedAt: simulation.now,
+        wallOffsetAtOpen: simulation.wallOffset,
       });
       simulation.open = index;
-      simulation.timers[index] = { backoff: index, firesAt: simulation.now + finished.decision.delayMs };
+      if (armTimer) {
+        simulation.timers[index] = { backoff: index, firesAt: simulation.now + finished.decision.delayMs };
+      }
     }
+  };
+
+  const stepWallClock = (simulation: Simulation, stepMs: number): void => {
+    simulation.wallOffset += stepMs;
+    for (const backoff of simulation.backoffs) {
+      const displacement = simulation.wallOffset - backoff.wallOffsetAtOpen;
+      backoff.forwardMs = Math.max(backoff.forwardMs, displacement);
+      backoff.backwardMs = Math.max(backoff.backwardMs, -displacement);
+    }
+  };
+
+  /** The held follow-up of backoff `index` arms its timer now; the open backoff's timer is replaced. */
+  const lateArm = (simulation: Simulation, label: string, index: number): void => {
+    const backoff = simulation.backoffs[index];
+    if (backoff === undefined || simulation.timers[index] !== undefined) {
+      throw new Error(`${label} needs a held follow-up`);
+    }
+    const openIndex = simulation.open;
+    const open = openIndex === undefined || openIndex === index ? undefined : simulation.backoffs[openIndex];
+    if (openIndex !== undefined && open !== undefined) {
+      simulation.timers[openIndex] = undefined;
+      open.lateMs = Math.max(open.lateMs, backoff.delayMs);
+    }
+    simulation.timers[index] = { backoff: index, firesAt: simulation.now + backoff.delayMs };
   };
 
   const changed = { _tag: 'success', result: { changed: true, inputCount: 1, outputCount: 1, warnings: [] } } as const;
@@ -1112,11 +1155,20 @@ describe('publication retry ownership', () => {
       if (backoff.admitted > 1) {
         simulation.broken.push(`${label}: a second retry was admitted for one backoff`);
       }
-      if (!backoff.clockStepped && simulation.now < backoff.openedAt + backoff.delayMs) {
+      // The wall clock only shapes a rearm: a step moves the retry by at most its size.
+      const dueAt = backoff.openedAt + backoff.delayMs;
+      if (timer.firesAt < dueAt - backoff.forwardMs) {
         simulation.broken.push(`${label}: a retry was admitted before its delay`);
+      }
+      if (timer.firesAt > dueAt + backoff.backwardMs + backoff.lateMs) {
+        simulation.broken.push(`${label}: a retry was admitted later than an obsolete timer's delay allows`);
       }
     } else if (owner && idle && demand) {
       simulation.broken.push(`${label}: the open backoff's timer admitted nothing`);
+    }
+    if (admission.decision._tag === 'rearm' && !idle) {
+      // The queued or running attempt arms the next timer when it ends.
+      simulation.broken.push(`${label}: an obsolete timer went on sleeping while an attempt was queued or running`);
     }
     if (admission.decision._tag === 'rearm') {
       const { delayMs, generation } = admission.decision;
@@ -1130,10 +1182,9 @@ describe('publication retry ownership', () => {
 
   const apply = (simulation: Simulation, step: Step, label: string): void => {
     if (step.startsWith('clock:')) {
-      simulation.wallOffset += Number(step.slice('clock:'.length));
-      for (const backoff of simulation.backoffs) {
-        backoff.clockStepped = true;
-      }
+      stepWallClock(simulation, Number(step.slice('clock:'.length)));
+    } else if (step.startsWith('late-arm:')) {
+      lateArm(simulation, label, Number(step.slice('late-arm:'.length)) - 1);
     } else if (step.startsWith('timer:')) {
       fireTimer(simulation, label, Number(step.slice('timer:'.length)) - 1);
     } else if (step === 'explicit') {
@@ -1142,8 +1193,13 @@ describe('publication retry ownership', () => {
       if (requested.decision.shouldQueue) {
         admit(simulation, 'request');
       }
-    } else if (step === 'fail' || step === 'succeed') {
-      finishAttempt(simulation, label, step === 'succeed' ? { revision: 'c'.repeat(64) } : undefined);
+    } else if (step === 'fail' || step === 'fail-held' || step === 'succeed') {
+      finishAttempt(
+        simulation,
+        label,
+        step === 'succeed' ? { revision: 'c'.repeat(64) } : undefined,
+        step !== 'fail-held',
+      );
     } else if (step === 'other-wake') {
       runSource(simulation, label, 'checkouts.status', changed);
     } else if (step === 'producer-change') {
@@ -1215,9 +1271,32 @@ describe('publication retry ownership', () => {
       ['explicit', 'timer:2'],
     ],
     [
-      'an obsolete timer left alone sleeps on for the open backoff: late, not lost, not early',
+      'an obsolete timer left alone sleeps on for the open backoff and admits its retry at its delay',
       ['fail', 'explicit', 'fail', 'timer:1', 'timer:1'],
       ['explicit', 'timer:1'],
+    ],
+    [
+      'a follow-up that arms an obsolete timer over the open one: late by at most that delay, not lost, not early',
+      [
+        'fail',
+        'timer:1',
+        'fail',
+        'timer:2',
+        'fail-held',
+        'explicit',
+        'succeed',
+        'explicit',
+        'fail',
+        'late-arm:3',
+        'timer:3',
+        'timer:3',
+      ],
+      ['timer:1', 'timer:2', 'explicit', 'explicit', 'timer:3'],
+    ],
+    [
+      'an obsolete timer firing during an attempt stops: it takes over no backoff opened after two forward steps',
+      ['fail', 'explicit', 'fail', 'explicit', 'clock:1000', 'timer:1', 'fail', 'clock:4000', 'timer:3'],
+      ['explicit', 'explicit', 'timer:3'],
     ],
     [
       'a backward clock step holds a source wake until the timer, which admits the retry',

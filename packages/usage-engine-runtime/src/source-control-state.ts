@@ -502,8 +502,9 @@ export const publicationBackoffOpen = ({ publication }: InternalControlState, ge
  * The firing of the timer armed for backoff `armedFor`. The open backoff's
  * timer closes it, whatever the wall clock reads, and admits the retry unless
  * a publication is queued or running or no demand is pending. Another timer
- * admits nothing; while a backoff is open it sleeps on until that deadline
- * (at most `maxDelayMs`): it may be the only timer left.
+ * admits nothing; while a backoff is open and no attempt is queued or running
+ * (whose end arms the next timer) it sleeps on until that deadline by the wall
+ * clock (at most `maxDelayMs`): it may be the only timer left.
  */
 export const admitPublicationRetry = (
   state: InternalControlState,
@@ -512,15 +513,17 @@ export const admitPublicationRetry = (
   policy: PublicationRetryPolicy,
 ): StateTransition<PublicationRetryAdmission> => {
   const { retryDueAt, ...publication } = state.publication;
-  if (retryDueAt === undefined) {
+  const busy = publication.queued || publication.running;
+  const open = publicationBackoffOpen(state, armedFor);
+  if (retryDueAt === undefined || (busy && !open)) {
     return transition(state, state, { _tag: 'refused' }, queuedAt);
   }
-  if (!publicationBackoffOpen(state, armedFor)) {
+  if (!open) {
     const delayMs = Math.min(Math.max(retryDueAt - queuedAt, 0), policy.maxDelayMs);
     return transition(state, state, { _tag: 'rearm', delayMs, generation: publication.retryGeneration }, queuedAt);
   }
   const closed = { ...state, publication };
-  if (publication.queued || publication.running || !publicationDemandPending(publication)) {
+  if (busy || !publicationDemandPending(publication)) {
     return transition(state, closed, { _tag: 'refused' }, queuedAt);
   }
   const queued = queuePublicationJob(closed, queuedAt, 'retry');
