@@ -12,6 +12,11 @@
 > projection, ADR 0058). A future CLI or MCP read stays read-only through
 > `query_only`. The replication outbox named in the same clause was removed by
 > ADR 0084; Work threads were never in it. The decision is otherwise unchanged.
+>
+> Amended 2026-12-06 (plan 151): the CLI and the MCP server now read candidate
+> Work threads, read-only, through the Work context
+> ([ADR 0108](0108-harness-sessions-see-candidate-work-threads-through-branch-evidence.md));
+> the web remains the only reader of the Work thread view.
 
 ## Context
 

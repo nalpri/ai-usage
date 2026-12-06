@@ -339,6 +339,12 @@
   } as const;
   const available = $derived(response?.status === 'available' ? response : null);
   const unavailable = $derived(response?.status === 'unavailable' ? response : null);
+  // States only what the store recorded: it holds for every cause of `not-found` (plan 155).
+  const unavailableMessage = $derived(
+    unavailable?.reason === 'not-found' && unavailable.lastReadFromLocalHistoryAt
+      ? `${unavailable.message} Its usage was last read from local history on ${fmtDateTime(unavailable.lastReadFromLocalHistoryAt)}; the stored usage is kept.`
+      : unavailable?.message,
+  );
   const liveAnnouncementFor = (): string => {
     if (analysisError) {
       return '';
@@ -347,7 +353,7 @@
       return 'Loading session analysis';
     }
     if (unavailable) {
-      return `${unavailableTitles[unavailable.reason]}. ${unavailable.message}`;
+      return `${unavailableTitles[unavailable.reason]}. ${unavailableMessage}`;
     }
     return available ? 'Session analysis loaded' : '';
   };
@@ -436,7 +442,7 @@
   };
   const stateTitle = $derived(stateTitleFor());
   const stateMessage = $derived(
-    analysisError?.message ?? unavailable?.message ?? 'Select a locally recorded session to inspect its timeline.',
+    analysisError?.message ?? unavailableMessage ?? 'Select a locally recorded session to inspect its timeline.',
   );
   const canRetry = $derived(
     Boolean(onRetry && (analysisError?.kind === 'transient' || unavailable?.reason === 'history-unavailable')),

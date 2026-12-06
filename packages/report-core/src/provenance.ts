@@ -17,6 +17,7 @@ export type UsageMetricKey =
 export type UsageProvenanceKind =
   | OriginProvenanceKind
   | 'title-derived'
+  | 'title-desktop'
   | 'usage-unavailable'
   | 'reconciliation-ambiguous'
   | 'partial-session'
@@ -240,7 +241,15 @@ export const provenanceForUsageRow = (row: UsageProvenanceInput): UsageRowProven
     provenance.push(originProvenanceFor(row.originProvenance));
   }
 
-  if (row.titleSource !== 'ai') {
+  if (row.titleSource === 'desktop') {
+    provenance.push({
+      kind: 'title-desktop',
+      appliesTo: ['title'],
+      severity: 'info',
+      label: 'Claude Desktop title',
+      description: 'This title comes from the Claude Desktop session list, not from the transcript.',
+    });
+  } else if (row.titleSource !== 'ai') {
     provenance.push({
       kind: 'title-derived',
       appliesTo: ['title'],

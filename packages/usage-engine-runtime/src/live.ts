@@ -435,6 +435,8 @@ const mergeConfirmTrace = (
 export interface DurableReportPublisher {
   readonly publish: () => Promise<{
     readonly changed: boolean;
+    /** Claude Desktop rows this publication's capture refused; present only above zero. */
+    readonly claudeDesktopTitlesSkipped?: number;
     /** The previous complete revision's counts, when there was one. */
     readonly previousRowCount?: number;
     readonly previousRowsBytes?: number;
@@ -953,6 +955,9 @@ export const createLiveUsageEngineRuntime = (options: LiveUsageEngineRuntimeOpti
               }),
             ),
           { phase: 'publication' },
+          // The index rebuild reads the Desktop titles again; a row it refuses is written here too.
+          ({ desktopTitlesSkipped }) =>
+            desktopTitlesSkipped > 0 ? { claudeDesktopTitlesSkipped: desktopTitlesSkipped } : {},
         );
       },
       retainRevisions: async (input) =>
@@ -1257,6 +1262,8 @@ export const createDurableReportPublisher = (options: DurableReportPublisherOpti
     const publishFingerprint = await Effect.runPromise(
       readStoredReportSourceFingerprint({ config: publishConfig, dbPath: options.dbPath }),
     );
+    // Set only when this publication assembled a capture; a renewal reads no Desktop row.
+    let claudeDesktopTitlesSkipped = 0;
     const assemble = async ({ generations }: { readonly generations: UsageStoreGenerations }) => {
       const beforeConfig = await runWithStorage(readMergedAiUsageConfigFrom(options.configCwd));
       const before = await Effect.runPromise(
@@ -1290,6 +1297,7 @@ export const createDurableReportPublisher = (options: DurableReportPublisherOpti
       if (!(sameGenerations(after, generations) && before.configFingerprint === after.configFingerprint)) {
         throw new Error('Stored report sources changed during publication assembly.');
       }
+      claudeDesktopTitlesSkipped = capture.claudeDesktopTitlesSkipped;
       return toStoredReportPublicationCapture(capture, after.configFingerprint);
     };
     // The revision span contains the assemble span; their difference is the store-side work
@@ -1338,6 +1346,7 @@ export const createDurableReportPublisher = (options: DurableReportPublisherOpti
     }
     return {
       changed: result.changed,
+      ...(claudeDesktopTitlesSkipped > 0 ? { claudeDesktopTitlesSkipped } : {}),
       ...(result.previous === null
         ? {}
         : { previousRowCount: result.previous.rowCount, previousRowsBytes: result.previous.rowsBytes }),

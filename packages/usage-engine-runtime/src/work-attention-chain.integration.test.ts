@@ -120,6 +120,7 @@ describe('work attention chain', () => {
     expect(imported).toEqual({
       inserted: fixture.claudeDesktop.rootCount + fixture.claudeDesktop.childCount,
       skipped: 0,
+      titleIdentityChanged: true,
       unchanged: 0,
       updated: 0,
     });
@@ -376,6 +377,12 @@ describe('work attention chain', () => {
         observations: collection.observations,
       }),
     );
-    expect(again).toEqual({ inserted: 0, skipped: 0, unchanged: imported.inserted, updated: 0 });
+    expect(again).toEqual({
+      inserted: 0,
+      skipped: 0,
+      titleIdentityChanged: false,
+      unchanged: imported.inserted,
+      updated: 0,
+    });
   });
 });

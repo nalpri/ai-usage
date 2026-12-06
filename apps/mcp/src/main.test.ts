@@ -1,5 +1,6 @@
 import { Database } from 'bun:sqlite';
 import { afterEach, describe, expect, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -36,9 +37,12 @@ import {
   DELEGATION_TASK_CATEGORIES,
   DELEGATION_VERIFICATION_VERDICTS,
 } from '@ai-usage/report-core/delegation-vocabulary';
+import type { FocusedReportSupport } from '@ai-usage/report-core/focused-report-query';
+import type { SerializedRow } from '@ai-usage/report-core/report-data';
 import { claudeDesktopFixtureRegistry } from '@ai-usage/report-core/test-fixtures/claude-desktop-sessions';
 import type { ClaudeDesktopSessionObservation } from '@ai-usage/report-core/work-attention';
 import { parseClaudeDesktopSessionFile } from '@ai-usage/report-core/work-attention-native';
+import { branchLinkKey } from '@ai-usage/report-core/work-thread';
 import { DELEGATION_READ_BOUNDS } from '@ai-usage/report-data/delegation-read';
 import {
   type ConnectDelegationEngineOptions,
@@ -46,11 +50,15 @@ import {
 } from '@ai-usage/usage-engine-control/delegation-operations';
 import { USAGE_STORE_SCHEMA_VERSION } from '@ai-usage/usage-store/reader';
 import {
+  applyWorkThreadCommand,
   importClaudeDesktopSessions,
   initializeUsageStore,
   type NewDelegationJob,
+  publishServedReportRevision,
+  reconcileWorkBranches,
   requestDelegationJob,
   transitionDelegationJob,
+  updateUsageMachineLabel,
 } from '@ai-usage/usage-store/testing';
 import { Effect } from 'effect';
 import {
@@ -225,6 +233,182 @@ describe('MCP process composition', () => {
       }),
     ).toEqual({ kind: 'error', code: 'invalid-input' });
     expect(await readdir(root)).toEqual([]);
+  });
+
+  test('answers scope-too-large, not invalid-input, for a scope whose own encoding cannot fit the answer', async () => {
+    const root = await temporaryRoot();
+    const dbPath = path.join(root, 'usage-store.sqlite');
+    await Effect.runPromise(initializeUsageStore({ dbPath }));
+    // A quote encodes as two JSON bytes: ten such paths at the path bound cannot fit the answer.
+    const checkoutPaths = Array.from(
+      { length: 10 },
+      (_value, index) => `/fixture/${String(index)}${'"'.repeat(4096 - 12)}`,
+    );
+    expect(
+      await createLocalWorkContextMcpReadService(dbPath).readWorkContext(
+        { checkoutPaths, kind: 'checkouts' },
+        new AbortController().signal,
+      ),
+    ).toEqual({ code: 'scope-too-large', kind: 'error' });
+  });
+
+  test('lists the candidate Work thread holding the branch a session recorded in the checkout', async () => {
+    const root = await temporaryRoot();
+    const dbPath = path.join(root, 'usage-store.sqlite');
+    const machineId = 'machine-mcp-work-threads';
+    const checkout = path.join(root, 'work', 'repo');
+    const at = (hours: number) => new Date(Date.parse(NOW) + hours * 3_600_000).toISOString();
+    const key = branchLinkKey({ host: 'git.fixture.test', ref: 'feat/mcp', repository: 'owner/repo' });
+    await Effect.runPromise(initializeUsageStore({ dbPath }));
+    await Effect.runPromise(updateUsageMachineLabel({ dbPath, machine: { id: machineId, label: 'MCP fixture' } }));
+    const created = await Effect.runPromise(
+      applyWorkThreadCommand({
+        command: {
+          commandId: randomUUID(),
+          intent: 'change',
+          links: [{ key, kind: 'branch' }],
+          objective: 'Expose the threads to agents',
+          op: 'create',
+          projectLabel: 'repo',
+          title: 'MCP threads',
+        },
+        dbPath,
+        machineId,
+        now: at(-48),
+      }),
+    );
+    if (!created.ok) {
+      throw new Error(created.failure);
+    }
+    const row: SerializedRow = {
+      activeDate: at(-1),
+      calls: 1,
+      costActual: null,
+      costApprox: 0,
+      costKnown: true,
+      date: at(-2),
+      durationMs: 1,
+      endDate: at(-1),
+      freshTokens: 0,
+      harness: 'claude',
+      lineDelta: null,
+      linesAdded: null,
+      linesDeleted: null,
+      model: 'fixture',
+      name: 'mcp-session',
+      origin: 'human',
+      project: 'repo',
+      provider: 'fixture',
+      sessionLabel: 'mcp-session',
+      source: {
+        harnessKey: 'claude',
+        machineId,
+        machineLabel: 'MCP fixture',
+        rootSourceSessionId: 'mcp-session',
+        sourcePath: checkout,
+        sourceSessionId: 'mcp-session',
+        vcs: {
+          branches: [
+            {
+              firstObservedAt: at(-2),
+              lastObservedAt: at(-2),
+              name: 'feat/mcp',
+              provenance: 'harness-recorded',
+              webUrl: null,
+            },
+          ],
+          headCommit: null,
+          partial: false,
+          pullRequests: [],
+          repository: {
+            host: 'git.fixture.test',
+            ownerPath: 'owner/repo',
+            provenance: 'harness-recorded',
+            webUrl: null,
+          },
+        },
+      },
+      tokCr: 0,
+      tokCw: 0,
+      tokIn: 0,
+      tokOut: 0,
+      tokenTotal: 0,
+      tools: 0,
+      turns: 1,
+    };
+    const support: FocusedReportSupport = {
+      analytics: {
+        averageDurationMs: null,
+        byHarness: [],
+        byModel: [],
+        byProvider: [],
+        costPer100Lines: null,
+        durationMs: 0,
+        durationRows: 0,
+        lineCount: 0,
+        linesA: 0,
+        linesD: 0,
+        meanCost: 0,
+        medianCost: 0,
+        pricedCount: 0,
+        recentSessions: 0,
+        sessionCount: 1,
+        tools: 0,
+        totalCost: 0,
+        turns: 0,
+        unpricedCount: 0,
+      },
+      filters: { limit: null, minTokens: 0, project: null, since: null, sort: 'date' },
+      generatedAt: at(0),
+      machineFreshness: {
+        kind: 'available',
+        machines: [{ id: machineId, label: 'MCP fixture', lastSeenAt: at(0) }],
+        observedAt: at(0),
+        omittedMachines: 0,
+        skippedRows: 0,
+      },
+      omittedRows: 0,
+      timeZone: 'UTC',
+    };
+    await Effect.runPromise(
+      publishServedReportRevision({
+        assemble: () => ({
+          configFingerprint: 'c'.repeat(64),
+          generatedAt: at(0),
+          projectAliases: [],
+          projectGroupConfigs: [],
+          rows: [row],
+          sourceAuthorities: ['local-observed'],
+          support,
+        }),
+        dbPath,
+        now: Date.parse(NOW),
+        revision: 'mcp-work-threads',
+        ttlMs: 300_000,
+      }),
+    );
+    await Effect.runPromise(reconcileWorkBranches({ dbPath, machineId, now: at(0) }));
+
+    const work = createLocalWorkContextMcpReadService(dbPath);
+    const signal = new AbortController().signal;
+    const result = await work.readWorkContext({ checkoutPath: checkout, kind: 'checkout' }, signal);
+    expect(result).toMatchObject({
+      kind: 'success',
+      value: {
+        schemaVersion: 2,
+        threads: {
+          applicability: 'checkout-scope',
+          items: [{ followState: 'following', objective: 'Expose the threads to agents', threadId: created.threadId }],
+          resolutions: [{ outcome: 'one-candidate', scopeIndex: 0, threadIds: [created.threadId] }],
+        },
+      },
+    });
+    expect(
+      await work.readWorkContext(
+        { branches: ['feat/mcp'], checkoutPaths: [checkout, path.join(root, 'other')], kind: 'checkouts' },
+        signal,
+      ),
+    ).toEqual({ code: 'invalid-input', kind: 'error' });
   });
 
   test('answers store-not-upgraded on a store the engine has not reopened since the declaration history', async () => {

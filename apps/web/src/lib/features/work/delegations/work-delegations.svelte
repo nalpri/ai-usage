@@ -15,6 +15,7 @@
     type DelegationClient,
     type DelegationClientResult,
   } from '../../../rpc/delegation-client';
+  import { sessionRoutePathname } from '../../sessions/detail/session-route';
   import { formatExactInstant, formatRelativeAge } from '../work-attention-model';
   import {
     workButton,
@@ -22,6 +23,7 @@
     workFactList,
     workHeading,
     workInput,
+    workLink,
     workMuted,
     workPanel,
     workRow,
@@ -55,6 +57,7 @@
     usageLine,
     verifiedLabel,
     WORK_DELEGATIONS_LIMIT,
+    WORKER_SESSION_NOT_IN_REPORT_TEXT,
   } from './work-delegations-model';
 
   let {
@@ -113,6 +116,7 @@
   });
   const pending = $derived(jobs === undefined && mode !== 'demo' && query.isPending);
   const referenceTime = $derived(reference ?? (resolved === null ? '' : new Date().toISOString()));
+  const detailHref = (rowId: string) => `${sessionRoutePathname({ kind: 'session', rowId })}?tab=sessions&range=all`;
   const when = (instant: string): string =>
     `${formatRelativeAge(instant, referenceTime)} (${formatExactInstant(instant)})`;
 
@@ -291,6 +295,19 @@
 
               <h3 class={workSubsectionTitle}>Usage</h3>
               <p class={workMuted}>{usageLine(job.usage)}</p>
+              {#if job.nativeSessionRowId}
+                <p class={workMuted}>
+                  <a
+                    aria-label="Open session detail of delegation {shortJobId(job.jobId)}"
+                    class={workLink}
+                    data-work-delegation-session
+                    href={detailHref(job.nativeSessionRowId)}
+                    >Open session detail</a
+                  >
+                </p>
+              {:else if job.nativeSessionId}
+                <p class={workMuted} data-work-delegation-session-pending>{WORKER_SESSION_NOT_IN_REPORT_TEXT}</p>
+              {/if}
 
               <h3 class={workSubsectionTitle}>Verifications and acceptances</h3>
               {#if job.evaluations.automatedChecks.length +

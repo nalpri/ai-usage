@@ -428,6 +428,31 @@ describe('session detail contract', () => {
     });
   });
 
+  test('accepts the last-read date only on a not-found answer, as a canonical instant', () => {
+    const notFound = {
+      message: 'The local Claude history for this session is no longer available.',
+      reason: 'not-found',
+      status: 'unavailable',
+    } as const;
+    expect(parseSessionDetailResponse(notFound)).toEqual(notFound);
+    expect(parseSessionDetailResponse({ ...notFound, lastReadFromLocalHistoryAt: '2026-07-29T11:00:00.000Z' })).toEqual(
+      { ...notFound, lastReadFromLocalHistoryAt: '2026-07-29T11:00:00.000Z' },
+    );
+    expect(() =>
+      parseSessionDetailResponse({
+        lastReadFromLocalHistoryAt: '2026-07-29T11:00:00.000Z',
+        message: 'Detailed history is only available on the source machine.',
+        reason: 'not-local',
+        status: 'unavailable',
+      }),
+    ).toThrow(SessionDetailValidationError);
+    for (const invalid of ['2026-07-29', 'yesterday', '', 1_785_000_000_000, null]) {
+      expect(() => parseSessionDetailResponse({ ...notFound, lastReadFromLocalHistoryAt: invalid })).toThrow(
+        SessionDetailValidationError,
+      );
+    }
+  });
+
   test('rejects inconsistent tokens, invalid durations, and unknown response keys', () => {
     expect(() =>
       parseSessionDetailResponse({

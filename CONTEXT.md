@@ -275,6 +275,8 @@ _Avoid_: backlog task, inbox, auto-followed ticket
 The repository and branch a Session's harness recorded, equal to a branch a Work thread holds:
 the Session reads as part of that thread, and recent interactive work on a branch no thread holds
 creates one. A folder, a title or a time window is never branch evidence (ADR 0081).
+The Work context lists the Work threads holding branches recorded in a checkout as candidate
+Work threads, never as a link (ADR 0108).
 _Avoid_: checkout match, inferred branch, guessed association
 
 **Combined task**:

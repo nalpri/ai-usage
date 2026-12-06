@@ -18,6 +18,17 @@ export {
 export type { CodexWorkQueryResult, QueryCodexWorkObservationsInput } from './codex-work-store';
 export { queryCodexWorkObservations } from './codex-work-store';
 export type {
+  DelegationCatalogObservation,
+  DelegationCatalogTallyEntry,
+  DelegationModelTally,
+  DelegationModelTallyRow,
+} from './delegation-job-tally';
+export {
+  DELEGATION_TALLY_BOUNDS,
+  queryDelegationCatalogTally,
+  queryDelegationModelTally,
+} from './delegation-job-tally';
+export type {
   DelegationJobRead,
   DelegationJobsRead,
   DelegationStoreReadFailure,
@@ -84,6 +95,7 @@ export {
 } from './provider-quota-store';
 export type {
   QueryLocalMergeBundleInput,
+  QueryLocalRowLastSeenInput,
   QueryReportRowsInput,
   QueryRowsResult,
   QueryStoredReportCaptureInput,
@@ -93,6 +105,7 @@ export type {
 } from './report-rows';
 export {
   queryLocalMergeBundle,
+  queryLocalRowLastSeen,
   queryReportRows,
   queryStoredReportCapture,
   queryUsageStoreGeneration,
@@ -214,14 +227,17 @@ export { MAX_WORK_SCOPE_CHECKOUTS, type WorkSessionReadScope } from './work-sess
 export { queryJiraIntake } from './work-thread-jira-intake';
 export type {
   QueryWorkThreadByIdInput,
+  QueryWorkThreadCheckoutCandidatesInput,
   QueryWorkThreadLinksInput,
   QueryWorkThreadsPageInput,
   QueryWorkThreadsPageResult,
+  WorkThreadCheckoutCandidates,
   WorkThreadPageRow,
 } from './work-thread-reads';
 export {
   countWorkThreads,
   queryWorkThreadById,
+  queryWorkThreadCheckoutCandidates,
   queryWorkThreadCombinations,
   queryWorkThreadCombineSuggestions,
   queryWorkThreadEvents,

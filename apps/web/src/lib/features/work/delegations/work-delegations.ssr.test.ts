@@ -5,6 +5,7 @@ import { svelte } from '@sveltejs/vite-plugin-svelte';
 import type { Component } from 'svelte';
 import { createServer } from 'vite';
 import type { DelegationClientResult } from '../../../rpc/delegation-client';
+import { WORKER_SESSION_NOT_IN_REPORT_TEXT } from './work-delegations-model';
 
 interface SvelteServerModule {
   readonly render: (component: Component, options?: { props?: Record<string, unknown> }) => { body: string };
@@ -108,6 +109,8 @@ const job = (overrides: Partial<DelegationJobViewWire>): DelegationJobViewWire =
   jobId: FINISHED_ID,
   live: false,
   machineId: 'm',
+  nativeSessionId: null,
+  nativeSessionRowId: null,
   notes: ['A finished execution is not a verification.', 'A verification is not an acceptance.'],
   qualification: {
     admissibleRoutes: 1,
@@ -325,6 +328,32 @@ describe('Work delegations Svelte rendering', () => {
     );
     expect(body).toContain('Automated check: confirmed — by an automated check (engine), 34m ago');
     expect(body).toContain('A finished execution is not a verification.');
+  });
+
+  test("links a job to its worker's session row, says when that session is not in the report yet, and says nothing without one", () => {
+    const linked = html({
+      jobs: listed([job({ nativeSessionId: 'worker-session-1', nativeSessionRowId: 'row/worker 1' })]),
+      mode: 'live',
+      reference: REFERENCE,
+    });
+    expect(linked).toContain('data-work-delegation-session=""');
+    expect(linked).toContain('href="/sessions/row%2Fworker%201?tab=sessions&amp;range=all"');
+    expect(linked).toContain('aria-label="Open session detail of delegation 11111111"');
+    expect(linked).toContain('>Open session detail</a>');
+    expect(linked).not.toContain(WORKER_SESSION_NOT_IN_REPORT_TEXT);
+
+    const pending = html({
+      jobs: listed([job({ nativeSessionId: 'worker-session-1', nativeSessionRowId: null })]),
+      mode: 'live',
+      reference: REFERENCE,
+    });
+    expect(pending).toContain(WORKER_SESSION_NOT_IN_REPORT_TEXT);
+    expect(pending).not.toContain('data-work-delegation-session=""');
+
+    const none = html({ jobs: listed([job({})]), mode: 'live', reference: REFERENCE });
+    expect(none).not.toContain('data-work-delegation-session=""');
+    expect(none).not.toContain(WORKER_SESSION_NOT_IN_REPORT_TEXT);
+    expect(none).not.toContain('Open session detail');
   });
 
   test('offers acceptance controls on ended jobs only and a cancel on live jobs only', () => {

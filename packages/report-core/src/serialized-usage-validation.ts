@@ -249,7 +249,12 @@ const isOptionalUsageModelSegments = (value: unknown): boolean =>
     value.every(isUsageModelSegment));
 
 const isTitleSource = (value: unknown): boolean =>
-  value === undefined || value === 'ai' || value === 'first-prompt' || value === 'agent-role' || value === 'id';
+  value === undefined ||
+  value === 'ai' ||
+  value === 'first-prompt' ||
+  value === 'agent-role' ||
+  value === 'id' ||
+  value === 'desktop';
 
 const hasValidSerializedUsageFields = (
   value: Record<string, unknown>,
