@@ -23,11 +23,12 @@ import {
   usageContentHash,
 } from '@ai-usage/report-core/merge-bundle';
 import type { ProviderQuotaObservation } from '@ai-usage/report-core/provider-quota';
+import { MAX_SOURCE_TURNS_PER_ROW } from '@ai-usage/report-core/report-budgets';
 import type { UsageMachine } from '@ai-usage/report-core/snapshot';
-import type { UsageRowWithOptionalSource } from '@ai-usage/report-core/types';
+import type { SourceTurn, UsageRowWithOptionalSource } from '@ai-usage/report-core/types';
 import { actualCost, normalizeUsageRow } from '@ai-usage/report-core/usage-row';
 import { Effect } from 'effect';
-import { initializeUsageStore } from './connections';
+import { initializeUsageStore, setUsageStoreConnectionsForTesting } from './connections';
 import { queryEnrichableUsageRows, upsertRtkSavingsContributions } from './enrichment';
 import { UsageStoreError } from './errors';
 import {
@@ -59,6 +60,8 @@ import {
   queryUsageStoreGeneration,
   queryUsageStoreGenerations,
 } from './report-rows';
+import { type SupersedeHeldSourceTurnRowsResult, supersedeHeldSourceTurnRows } from './source-turn-records';
+import { createTrackedSqliteDatabase, type RawSqliteDatabase, type SqliteDatabase } from './sqlite-database';
 
 const machineA: UsageMachine = { id: 'machine-a', label: 'Machine A' };
 const machineB: UsageMachine = { id: 'machine-b', label: 'Machine B' };
@@ -3670,5 +3673,1545 @@ describe('sessionless row supersession', () => {
         rmSync(peerHome, { force: true, recursive: true });
       }
     });
+  });
+});
+
+describe('held source turn supersession', () => {
+  const at = (minute: number, ms = 0) => Date.UTC(2026, 6, 30, 10, minute, 0, ms);
+  const PASS_AT = new Date('2026-07-30T12:00:00.000Z');
+
+  /** A Cursor export turn of `tokens` (two thirds input, one third output); its key hashes a fixed label. */
+  const sourceTurn = (
+    minute: number,
+    tokens: number,
+    model = 'gpt-5',
+    options: { readonly label?: string; readonly ms?: number; readonly tokIn?: number; readonly tokOut?: number } = {},
+  ): SourceTurn => ({
+    atMs: at(minute, options.ms),
+    costActual: tokens / 1000,
+    costQuota: tokens / 500,
+    key: createHash('sha256')
+      .update(options.label ?? `turn ${minute} ${tokens} ${model}`)
+      .digest('hex')
+      .slice(0, 32),
+    model,
+    tokCr: 0,
+    tokCw: 0,
+    tokIn: options.tokIn ?? (tokens * 2) / 3,
+    tokOut: options.tokOut ?? tokens / 3,
+  });
+
+  /** The row a Cursor pass builds from `turns`: a sessionless export row, or a composer session row. */
+  const rowOf = (
+    turns: readonly SourceTurn[],
+    options: { readonly artifactPath?: string | null; readonly date?: number; readonly sessionId?: string } = {},
+  ): UsageRowWithOptionalSource => {
+    const sorted = [...turns].sort((left, right) => left.atMs - right.atMs);
+    const first = sorted[0];
+    const last = sorted.at(-1);
+    if (!(first && last)) {
+      throw new Error('a row needs turns');
+    }
+    const segments = new Map<string, { model: string; tokCr: number; tokCw: number; tokIn: number; tokOut: number }>();
+    for (const turn of sorted) {
+      const segment = segments.get(turn.model) ?? { model: turn.model, tokCr: 0, tokCw: 0, tokIn: 0, tokOut: 0 };
+      segment.tokIn += turn.tokIn;
+      segment.tokOut += turn.tokOut;
+      segment.tokCr += turn.tokCr;
+      segment.tokCw += turn.tokCw;
+      segments.set(turn.model, segment);
+    }
+    const models = [...segments.keys()];
+    const date = new Date(options.date ?? first.atMs);
+    return {
+      ...normalizeUsageRow({
+        calls: sorted.length,
+        cost: actualCost(sorted.reduce((sum, turn) => sum + turn.costActual, 0)),
+        costQuota: sorted.reduce((sum, turn) => sum + turn.costQuota, 0),
+        date,
+        endDate: new Date(last.atMs),
+        harness: 'Cursor',
+        model: models[0] ?? 'gpt-5',
+        modelSegments: [...segments.values()].map((segment) => ({ ...segment, costApprox: 0, costKnown: true })),
+        ...(models.length > 1 ? { models } : {}),
+        name: options.sessionId ? `Composer ${options.sessionId}` : `Cursor export ${date.toISOString()}`,
+        provider: 'Cursor sub',
+        tokens: { cr: 0, cw: 0, in: 0, out: 0 },
+        turns: sorted.length,
+      }),
+      source: {
+        harnessKey: 'cursor',
+        sourceSessionId: options.sessionId ?? null,
+        ...(options.artifactPath === null ? {} : { artifactPath: options.artifactPath ?? '/fixture/a.csv' }),
+      },
+    };
+  };
+
+  const keyOf = (row: UsageRowWithOptionalSource, machine: UsageMachine = machineA) =>
+    toSerializedMergeRow(row, machine).rowKey;
+  const contentHashOf = (row: UsageRowWithOptionalSource) => toSerializedMergeRow(row, machineA).contentHash;
+  const keysOf = (...turns: SourceTurn[]) => turns.map((turn) => turn.key).sort();
+
+  const t1 = sourceTurn(0, 15);
+  const t2 = sourceTurn(2, 15);
+  const t3 = sourceTurn(4, 15);
+  const t4 = sourceTurn(6, 15);
+  const t9 = sourceTurn(50, 15);
+  const exportE = rowOf([t1, t2]);
+  const exportE3 = rowOf([t1, t2, t3]);
+  const session = (turns: readonly SourceTurn[], sessionId = 'composer-1') => rowOf(turns, { date: at(0), sessionId });
+
+  interface Holder {
+    readonly row: UsageRowWithOptionalSource;
+    readonly turns: readonly SourceTurn[];
+  }
+
+  const generations = (dbPath: string) => Effect.runPromise(queryUsageStoreGenerations({ dbPath }));
+
+  /**
+   * One declared pass: the holders' rows and `alsoEmitted` are imported first, so the result and the
+   * generation deltas returned describe the decision alone; the declared pass then finds those rows unchanged.
+   */
+  const pass = async (
+    dbPath: string,
+    holders: readonly Holder[],
+    options: {
+      readonly alsoEmitted?: readonly UsageRowWithOptionalSource[];
+      readonly keyVersion?: number;
+      readonly machine?: UsageMachine;
+      readonly supersededAt?: Date;
+    } = {},
+  ) => {
+    const machine = options.machine ?? machineA;
+    const emittedRows = [...holders.map((holder) => holder.row), ...(options.alsoEmitted ?? [])];
+    const supersededAt = options.supersededAt ?? PASS_AT;
+    await Effect.runPromise(importLocalRows({ dbPath, importedAt: supersededAt, machine, rows: emittedRows }));
+    const before = await generations(dbPath);
+    const { imported, ...result } = await Effect.runPromise(
+      supersedeHeldSourceTurnRows({
+        dbPath,
+        emittedRows,
+        harnessKey: 'cursor',
+        heldTurns: { holders, keyVersion: options.keyVersion ?? 1, sessionLeadMs: 180_000 },
+        machine,
+        rows: emittedRows,
+        supersededAt,
+      }),
+    );
+    if (imported.inserted + imported.updated > 0) {
+      throw new Error('the declared pass imported rows the helper had already imported');
+    }
+    const after = await generations(dbPath);
+    return {
+      fleetDelta: after.machineFleetGeneration - before.machineFleetGeneration,
+      generationDelta: after.usageStoreGeneration - before.usageStoreGeneration,
+      result,
+    };
+  };
+
+  type DecisionCounts = Omit<SupersedeHeldSourceTurnRowsResult, 'imported'>;
+  const counts = (overrides: Partial<DecisionCounts>): DecisionCounts => ({
+    partiallyHeld: 0,
+    reactivated: 0,
+    recordsWritten: 0,
+    skipped: 0,
+    superseded: 0,
+    supersededLegacy: 0,
+    unmatched: 0,
+    unverifiedHolders: 0,
+    ...overrides,
+  });
+
+  const withRaw = async <Value>(dbPath: string, use: (db: import('bun:sqlite').Database) => Value) => {
+    const { Database } = await import('bun:sqlite');
+    const db = new Database(dbPath);
+    try {
+      return use(db);
+    } finally {
+      db.close();
+    }
+  };
+
+  const readRaw = (dbPath: string, row: UsageRowWithOptionalSource, machine: UsageMachine = machineA) =>
+    withRaw(
+      dbPath,
+      (db) =>
+        db
+          .query('SELECT content_hash, status, superseded_by, fleet_metadata_valid FROM usage_rows WHERE row_key = ?')
+          .get(keyOf(row, machine)) as {
+          content_hash: string;
+          fleet_metadata_valid: number;
+          status: string;
+          superseded_by: string | null;
+        } | null,
+    );
+
+  const readRecord = (dbPath: string, row: UsageRowWithOptionalSource) =>
+    withRaw(
+      dbPath,
+      (db) =>
+        db
+          .query(
+            'SELECT turn_key_version, row_content_hash, turn_count, turn_keys, recorded_at FROM usage_row_source_turns WHERE row_key = ?',
+          )
+          .get(keyOf(row)) as {
+          recorded_at: string;
+          row_content_hash: string;
+          turn_count: number;
+          turn_key_version: number;
+          turn_keys: string;
+        } | null,
+    );
+
+  const rowKeys = async (dbPath: string, statuses: ('active' | 'superseded')[] = ['active']) => {
+    const result = await Effect.runPromise(queryReportRows({ dbPath, statuses }));
+    if (result.skipped !== 0) {
+      throw new Error(`expected every stored row to validate, ${result.skipped} skipped`);
+    }
+    return result.rows
+      .map((row) => keyOf(row, { id: row.source.machineId ?? '', label: row.source.machineLabel ?? '' }))
+      .sort();
+  };
+
+  const withStore = async (run: (dbPath: string) => Promise<void>) => {
+    const home = mkdtempSync(path.join(tmpdir(), 'ai-usage-store-held-turns-'));
+    try {
+      await run(usageStorePath(home));
+    } finally {
+      rmSync(home, { force: true, recursive: true });
+    }
+  };
+
+  test('a recorded export row whose turns a session row now holds is superseded by it', async () => {
+    await withStore(async (dbPath) => {
+      const first = await pass(dbPath, [{ row: exportE, turns: [t1, t2] }]);
+      const S = session([t1, t2]);
+      const second = await pass(dbPath, [{ row: S, turns: [t1, t2] }]);
+
+      expect(first.result).toEqual(counts({ recordsWritten: 1 }));
+      expect(second.result).toEqual(counts({ recordsWritten: 1, superseded: 1 }));
+      expect((await readRaw(dbPath, exportE))?.superseded_by).toBe(keyOf(S));
+      expect(await rowKeys(dbPath)).toEqual([keyOf(S)]);
+      expect(await rowKeys(dbPath, ['superseded'])).toEqual([keyOf(exportE)]);
+      expect(second.generationDelta).toBe(1);
+      expect(second.fleetDelta).toBe(1);
+    });
+  });
+
+  test('a recorded row only partly held stays active and moves no generation', async () => {
+    await withStore(async (dbPath) => {
+      await pass(dbPath, [{ row: exportE, turns: [t1, t2] }]);
+      const second = await pass(dbPath, [{ row: session([t1]), turns: [t1] }]);
+
+      expect(second.result).toEqual(counts({ partiallyHeld: 1, recordsWritten: 1 }));
+      expect((await readRaw(dbPath, exportE))?.status).toBe('active');
+      expect(second.generationDelta).toBe(0);
+    });
+  });
+
+  test('a row held by several holders names the holder of most of its turns, ties to the smallest key', async () => {
+    await withStore(async (dbPath) => {
+      await pass(dbPath, [{ row: exportE3, turns: [t1, t2, t3] }]);
+      const S = session([t1, t2]);
+      const E2 = rowOf([t3, t4]);
+      const result = await pass(dbPath, [
+        { row: S, turns: [t1, t2] },
+        { row: E2, turns: [t3, t4] },
+      ]);
+
+      expect(result.result).toMatchObject({ superseded: 1 });
+      expect((await readRaw(dbPath, exportE3))?.superseded_by).toBe(keyOf(S));
+    });
+    await withStore(async (dbPath) => {
+      await pass(dbPath, [{ row: exportE, turns: [t1, t2] }]);
+      const S = session([t1]);
+      const E2 = rowOf([t2]);
+      await pass(dbPath, [
+        { row: S, turns: [t1] },
+        { row: E2, turns: [t2] },
+      ]);
+
+      expect((await readRaw(dbPath, exportE))?.superseded_by).toBe([keyOf(S), keyOf(E2)].sort()[0]);
+    });
+  });
+
+  test('a record whose row content changed is stale: the legacy rule decides, and other totals stay active', async () => {
+    await withStore(async (dbPath) => {
+      await pass(dbPath, [{ row: exportE, turns: [t1, t2] }]);
+      const rebuilt = rowOf([sourceTurn(0, 30), sourceTurn(2, 30)]);
+      expect(keyOf(rebuilt)).toBe(keyOf(exportE));
+      await Effect.runPromise(importLocalRows({ dbPath, machine: machineA, rows: [rebuilt] }));
+
+      const second = await pass(dbPath, [{ row: session([t1, t2]), turns: [t1, t2] }]);
+
+      expect(second.result).toEqual(counts({ recordsWritten: 1, unmatched: 1 }));
+      expect((await readRaw(dbPath, exportE))?.status).toBe('active');
+    });
+  });
+
+  test('a record of another key version is treated as absent: the legacy rule decides', async () => {
+    await withStore(async (dbPath) => {
+      await pass(dbPath, [{ row: exportE, turns: [t1, t2] }]);
+
+      const second = await pass(dbPath, [{ row: session([t1, t2]), turns: [t1, t2] }], { keyVersion: 2 });
+
+      expect(second.result).toEqual(counts({ recordsWritten: 2, superseded: 1, supersededLegacy: 1 }));
+      expect((await readRecord(dbPath, exportE))?.turn_key_version).toBe(2);
+    });
+  });
+
+  test('a legacy export row whose interval turns reproduce it exactly is superseded and recorded', async () => {
+    await withStore(async (dbPath) => {
+      await Effect.runPromise(importLocalRows({ dbPath, machine: machineA, rows: [exportE] }));
+      const activeHash = (await readRaw(dbPath, exportE))?.content_hash;
+      const S = session([t1, t2]);
+
+      const second = await pass(dbPath, [{ row: S, turns: [t1, t2] }]);
+      const record = await readRecord(dbPath, exportE);
+
+      expect(second.result).toEqual(counts({ recordsWritten: 2, superseded: 1, supersededLegacy: 1 }));
+      expect((await readRaw(dbPath, exportE))?.superseded_by).toBe(keyOf(S));
+      expect(record).toMatchObject({
+        row_content_hash: activeHash,
+        turn_count: 2,
+        turn_key_version: 1,
+        turn_keys: keysOf(t1, t2).join('\n'),
+      });
+      expect(activeHash).toBe(contentHashOf(exportE));
+    });
+  });
+
+  const swappedA = sourceTurn(0, 15, 'gpt-5', { label: 'swap a', tokIn: 10, tokOut: 5 });
+  const swappedB = sourceTurn(2, 15, 'claude-4', { label: 'swap b', tokIn: 12, tokOut: 3 });
+
+  test.each([
+    { name: 'one token count off by one', row: rowOf([{ ...t1, tokIn: t1.tokIn + 1 }, t2]) },
+    { name: 'a call count off by one', row: { ...exportE, calls: 3 } },
+    { name: 'costActual off by 1e-6', row: { ...exportE, costActual: (exportE.costActual ?? 0) + 1e-6 } },
+    {
+      name: 'a model swapped between two turns with equal totals',
+      row: rowOf([
+        { ...swappedA, model: 'claude-4' },
+        { ...swappedB, model: 'gpt-5' },
+      ]),
+      held: [swappedA, swappedB],
+    },
+    { name: 'its first held turn 1 ms later', row: exportE, held: [sourceTurn(0, 15, 'gpt-5', { ms: 1 }), t2] },
+  ])('a legacy export row with $name stays active', async ({ row, held }) => {
+    await withStore(async (dbPath) => {
+      await Effect.runPromise(importLocalRows({ dbPath, machine: machineA, rows: [row] }));
+      const turns = held ?? [t1, t2];
+
+      const second = await pass(dbPath, [{ row: session(turns), turns }]);
+
+      expect(second.result).toEqual(counts({ recordsWritten: 1, unmatched: 1 }));
+      expect((await readRaw(dbPath, row))?.status).toBe('active');
+    });
+  });
+
+  test('a legacy export row whose costActual differs by 1e-12 is superseded', async () => {
+    await withStore(async (dbPath) => {
+      const row = { ...exportE, costActual: (exportE.costActual ?? 0) + 1e-12 };
+      await Effect.runPromise(importLocalRows({ dbPath, machine: machineA, rows: [row] }));
+
+      const second = await pass(dbPath, [{ row: session([t1, t2]), turns: [t1, t2] }]);
+
+      expect(second.result).toMatchObject({ superseded: 1, supersededLegacy: 1 });
+    });
+  });
+
+  test('a legacy export row is proved by the export-held turns of its interval when a session holds another', async () => {
+    await withStore(async (dbPath) => {
+      const legacy = rowOf([t1, t3]);
+      await Effect.runPromise(importLocalRows({ dbPath, machine: machineA, rows: [legacy] }));
+      const E3 = rowOf([t1, t3], { artifactPath: '/fixture/b.csv' });
+
+      const second = await pass(dbPath, [
+        { row: E3, turns: [t1, t3] },
+        { row: session([t2]), turns: [t2] },
+      ]);
+
+      expect(second.result).toMatchObject({ superseded: 1, supersededLegacy: 1 });
+      expect((await readRaw(dbPath, legacy))?.superseded_by).toBe(keyOf(E3));
+    });
+  });
+
+  test('a legacy session row built from export turns is superseded; one with database tokens never is', async () => {
+    const early = sourceTurn(-2, 15);
+    for (const artifactPath of ['/fixture/a.csv', null]) {
+      await withStore(async (dbPath) => {
+        const S0 = rowOf([early, t2], { artifactPath, date: at(0), sessionId: 'composer-0' });
+        await Effect.runPromise(importLocalRows({ dbPath, machine: machineA, rows: [S0] }));
+
+        const second = await pass(dbPath, [{ row: rowOf([early, t2]), turns: [early, t2] }]);
+
+        expect(second.result).toMatchObject(
+          artifactPath === null ? { superseded: 0, unmatched: 1 } : { superseded: 1, supersededLegacy: 1 },
+        );
+        expect((await readRaw(dbPath, S0))?.status).toBe(artifactPath === null ? 'active' : 'superseded');
+      });
+    }
+  });
+
+  test('the turns of a holder the store does not hold as declared are not held', async () => {
+    await withStore(async (dbPath) => {
+      await pass(dbPath, [{ row: exportE, turns: [t1, t2] }]);
+      const S = session([t1, t2]);
+
+      const { imported: _imported, ...result } = await Effect.runPromise(
+        supersedeHeldSourceTurnRows({
+          dbPath,
+          emittedRows: [S],
+          harnessKey: 'cursor',
+          heldTurns: { holders: [{ row: S, turns: [t1, t2] }], keyVersion: 1, sessionLeadMs: 180_000 },
+          machine: machineA,
+          rows: [],
+          supersededAt: PASS_AT,
+        }),
+      );
+
+      expect(result).toEqual(counts({ unmatched: 1, unverifiedHolders: 1 }));
+      expect((await readRaw(dbPath, exportE))?.status).toBe('active');
+    });
+  });
+
+  test('a declaration with a turn under two holders, or a holder above the bound, is refused and writes nothing', async () => {
+    await withStore(async (dbPath) => {
+      await pass(dbPath, [{ row: exportE, turns: [t1, t2] }]);
+      const S = session([t1, t2]);
+      await Effect.runPromise(importLocalRows({ dbPath, machine: machineA, rows: [S] }));
+      const snapshot = () =>
+        withRaw(dbPath, (db) =>
+          JSON.stringify([
+            db.query('SELECT row_key, content_hash, status FROM usage_rows ORDER BY row_key').all(),
+            db.query('SELECT * FROM usage_row_source_turns ORDER BY row_key').all(),
+          ]),
+        );
+      const before = await snapshot();
+      const oversized = Array.from({ length: MAX_SOURCE_TURNS_PER_ROW + 1 }, (_, index) =>
+        sourceTurn(0, 15, 'gpt-5', { label: `oversized ${index}` }),
+      );
+      const refuse = (holders: readonly Holder[]) =>
+        Effect.runPromise(
+          supersedeHeldSourceTurnRows({
+            dbPath,
+            emittedRows: holders.map((holder) => holder.row),
+            harnessKey: 'cursor',
+            heldTurns: { holders, keyVersion: 1, sessionLeadMs: 180_000 },
+            machine: machineA,
+            rows: holders.map((holder) => holder.row),
+          }).pipe(Effect.flip),
+        );
+
+      const duplicated = await refuse([
+        { row: S, turns: [t1, t2] },
+        { row: rowOf([t2]), turns: [t2] },
+      ]);
+      const tooLarge = await refuse([{ row: S, turns: oversized }]);
+
+      expect(duplicated.reason).toBe('invalid-input');
+      expect(tooLarge.reason).toBe('invalid-input');
+      expect(await snapshot()).toBe(before);
+    });
+  });
+
+  test('portable, other-harness, emitted, retired and superseded rows are never candidates', async () => {
+    await withStore(async (dbPath) => {
+      const X = rowOf([t1, t2], { artifactPath: '/fixture/x.csv' });
+      const Y = rowOf([t1, t2], { artifactPath: '/fixture/y.csv' });
+      const retired = rowOf([t1, t2], { artifactPath: '/fixture/retired.csv' });
+      const codex = { ...exportE, harness: 'Codex', source: { harnessKey: 'codex', sourceSessionId: null } };
+      await pass(dbPath, [{ row: X, turns: [t1, t2] }]);
+      await pass(dbPath, [{ row: Y, turns: [t1, t2] }]);
+      expect((await readRaw(dbPath, X))?.status).toBe('superseded');
+      await Effect.runPromise(importLocalRows({ dbPath, machine: machineA, rows: [codex, retired] }));
+      await withRaw(dbPath, (db) =>
+        db.query("UPDATE usage_rows SET status = 'deleted' WHERE row_key = ?").run(keyOf(retired)),
+      );
+      await Effect.runPromise(
+        importPeerMergeBundle({ bundle: makeBundle(machineB, [exportE]), dbPath, localMachineId: machineA.id }),
+      );
+
+      const final = await pass(dbPath, [{ row: session([t1, t2]), turns: [t1, t2] }], { alsoEmitted: [exportE, Y] });
+
+      expect(final.result).toEqual(counts({ recordsWritten: 1 }));
+      expect((await readRaw(dbPath, exportE, machineB))?.status).toBe('active');
+      expect((await readRaw(dbPath, codex))?.status).toBe('active');
+      expect((await readRaw(dbPath, exportE))?.status).toBe('active');
+      expect((await readRaw(dbPath, retired))?.status).toBe('deleted');
+      expect((await readRaw(dbPath, X))?.status).toBe('superseded');
+      expect(final.generationDelta).toBe(0);
+    });
+  });
+
+  test('an identical pass writes no record, supersedes nothing and moves no generation', async () => {
+    await withStore(async (dbPath) => {
+      await pass(dbPath, [{ row: exportE, turns: [t1, t2] }]);
+      await pass(dbPath, [{ row: session([t1, t2]), turns: [t1, t2] }]);
+      const recordedAt = (await readRecord(dbPath, session([t1, t2])))?.recorded_at;
+
+      const again = await pass(dbPath, [{ row: session([t1, t2]), turns: [t1, t2] }], {
+        supersededAt: new Date('2026-07-30T13:00:00.000Z'),
+      });
+
+      expect(again.result).toEqual(counts({}));
+      expect((await readRecord(dbPath, session([t1, t2])))?.recorded_at).toBe(recordedAt);
+      expect(again.generationDelta).toBe(0);
+      expect(again.fleetDelta).toBe(0);
+    });
+  });
+
+  test('a corrupt record is skipped: its row stays active and the legacy rule is not tried', async () => {
+    await withStore(async (dbPath) => {
+      await pass(dbPath, [{ row: exportE, turns: [t1, t2] }]);
+      await withRaw(dbPath, (db) =>
+        db.query("UPDATE usage_row_source_turns SET turn_keys = 'xyz' WHERE row_key = ?").run(keyOf(exportE)),
+      );
+
+      const second = await pass(dbPath, [{ row: session([t1, t2]), turns: [t1, t2] }]);
+
+      expect(second.result).toEqual(counts({ recordsWritten: 1, skipped: 1 }));
+      expect((await readRaw(dbPath, exportE))?.status).toBe('active');
+    });
+  });
+
+  test('a supersession and a reactivation travel in merge bundles; the peer keeps no pointer', async () => {
+    await withStore(async (dbPath) => {
+      const peerHome = mkdtempSync(path.join(tmpdir(), 'ai-usage-store-held-turns-peer-'));
+      try {
+        const peerDbPath = usageStorePath(peerHome);
+        const importOnPeer = async () => {
+          const bundle = await Effect.runPromise(exportLocalMergeBundle({ dbPath, machine: machineA }));
+          const preview = await Effect.runPromise(
+            previewPeerMergeBundle({ bundle, dbPath: peerDbPath, localMachineId: machineB.id }),
+          );
+          const imported = await Effect.runPromise(
+            confirmPeerMergeBundle({
+              bundle,
+              confirmationToken: preview.confirmationToken,
+              dbPath: peerDbPath,
+              localMachineId: machineB.id,
+            }),
+          );
+          return { imported, preview };
+        };
+        await pass(dbPath, [{ row: exportE3, turns: [t1, t2, t3] }]);
+        await importOnPeer();
+        await pass(dbPath, [{ row: session([t1, t2, t3]), turns: [t1, t2, t3] }]);
+
+        const superseded = await importOnPeer();
+
+        expect(superseded.preview).toMatchObject({ superseded: 1 });
+        expect(superseded.imported).toMatchObject({ superseded: 1 });
+        expect(await rowKeys(peerDbPath)).toEqual([keyOf(session([t1, t2, t3]))]);
+        expect((await readRaw(peerDbPath, exportE3))?.superseded_by).toBeNull();
+
+        await pass(dbPath, [{ row: session([t1, t3]), turns: [t1, t3] }]);
+        await importOnPeer();
+
+        expect(await rowKeys(peerDbPath)).toEqual([keyOf(exportE3), keyOf(session([t1, t3]))].sort());
+      } finally {
+        rmSync(peerHome, { force: true, recursive: true });
+      }
+    });
+  });
+
+  test('ADR 0098 leaves a row with a record of the declared version to its record', async () => {
+    const E2 = rowOf([t1, t2, t3], { artifactPath: '/fixture/b.csv' });
+    const reproduce = (dbPath: string, sourceTurnKeyVersion?: number) =>
+      Effect.runPromise(
+        supersedeReproducedLocalRows({
+          dbPath,
+          harnessKey: 'cursor',
+          machine: machineA,
+          pairs: [{ row: exportE, supersededBy: E2 }],
+          ...(sourceTurnKeyVersion === undefined ? {} : { sourceTurnKeyVersion }),
+          supersededAt: PASS_AT,
+        }),
+      );
+    const cases = [
+      { recorded: true, version: 1, expected: { superseded: 0, unmatched: 1 } },
+      { recorded: false, version: 1, expected: { superseded: 1, unmatched: 0 } },
+      { recorded: true, version: 2, expected: { superseded: 1, unmatched: 0 } },
+      { recorded: true, version: undefined, expected: { superseded: 1, unmatched: 0 } },
+    ];
+    for (const { recorded, version, expected } of cases) {
+      await withStore(async (dbPath) => {
+        if (recorded) {
+          await pass(dbPath, [{ row: exportE, turns: [t1, t2] }]);
+        } else {
+          await Effect.runPromise(importLocalRows({ dbPath, machine: machineA, rows: [exportE] }));
+        }
+        await Effect.runPromise(importLocalRows({ dbPath, machine: machineA, rows: [E2] }));
+
+        expect(await reproduce(dbPath, version)).toEqual({ skipped: 0, ...expected });
+        expect((await readRaw(dbPath, exportE))?.status).toBe(expected.superseded ? 'superseded' : 'active');
+      });
+    }
+  });
+
+  test('a superseded row is reactivated when a narrower pass leaves one of its turns counted nowhere', async () => {
+    for (const recorded of [true, false]) {
+      await withStore(async (dbPath) => {
+        if (recorded) {
+          await pass(dbPath, [{ row: exportE3, turns: [t1, t2, t3] }]);
+        } else {
+          await Effect.runPromise(importLocalRows({ dbPath, machine: machineA, rows: [exportE3] }));
+        }
+        const activeHash = (await readRaw(dbPath, exportE3))?.content_hash;
+        const second = await pass(dbPath, [{ row: session([t1, t2, t3]), turns: [t1, t2, t3] }]);
+        expect(second.result).toMatchObject({ superseded: 1, supersededLegacy: recorded ? 0 : 1 });
+
+        const third = await pass(dbPath, [{ row: session([t1, t3]), turns: [t1, t3] }]);
+        const fourth = await pass(dbPath, [{ row: session([t1, t3]), turns: [t1, t3] }]);
+
+        expect(third.result).toEqual(counts({ reactivated: 1, recordsWritten: 1 }));
+        expect(third.generationDelta).toBe(1);
+        expect(await readRaw(dbPath, exportE3)).toEqual({
+          content_hash: activeHash ?? '',
+          fleet_metadata_valid: 1,
+          status: 'active',
+          superseded_by: null,
+        });
+        expect(fourth.result).toEqual(counts({ partiallyHeld: 1 }));
+        expect(fourth.generationDelta).toBe(0);
+      });
+    }
+  });
+
+  test('of two superseded rows that recorded the same lost turn, only the smaller key is reactivated', async () => {
+    await withStore(async (dbPath) => {
+      const E3b = rowOf([t1, t2, t3], { artifactPath: '/fixture/b.csv' });
+      await pass(dbPath, [{ row: exportE3, turns: [t1, t2, t3] }]);
+      await pass(dbPath, [{ row: E3b, turns: [t1, t2, t3] }]);
+      await pass(dbPath, [{ row: session([t1, t2, t3]), turns: [t1, t2, t3] }]);
+      expect(await rowKeys(dbPath, ['superseded'])).toEqual([keyOf(exportE3), keyOf(E3b)].sort());
+
+      const third = await pass(dbPath, [{ row: session([t1, t3]), turns: [t1, t3] }]);
+
+      expect(third.result).toMatchObject({ reactivated: 1 });
+      const smaller = [keyOf(exportE3), keyOf(E3b)].sort()[0] ?? '';
+      expect((await rowKeys(dbPath)).filter((key) => key !== keyOf(session([t1, t3])))).toEqual([smaller]);
+    });
+  });
+
+  test('a superseded composer that comes back without usage is reactivated when its turns count nowhere', async () => {
+    await withStore(async (dbPath) => {
+      const A = session([t1], 'composer-a');
+      const holderE = rowOf([t1]);
+      await pass(dbPath, [{ row: A, turns: [t1] }]);
+      await pass(dbPath, [{ row: holderE, turns: [t1] }]);
+      expect((await readRaw(dbPath, A))?.status).toBe('superseded');
+      const rebuiltE = rowOf([sourceTurn(0, 30)]);
+      expect(keyOf(rebuiltE)).toBe(keyOf(holderE));
+      await Effect.runPromise(importLocalRows({ dbPath, machine: machineA, rows: [rebuiltE] }));
+      const unavailableA: UsageRowWithOptionalSource = {
+        ...normalizeUsageRow({
+          calls: 0,
+          cost: actualCost(null),
+          date: new Date(at(0)),
+          endDate: new Date(at(1)),
+          harness: 'Cursor',
+          model: 'usage unavailable',
+          name: 'Composer composer-a',
+          provider: 'Cursor sub',
+          tokens: { cr: 0, cw: 0, in: 0, out: 0 },
+          turns: 1,
+          usageUnavailable: true,
+        }),
+        source: { harnessKey: 'cursor', sourceSessionId: 'composer-a' },
+      };
+      expect(keyOf(unavailableA)).toBe(keyOf(A));
+
+      const third = await pass(dbPath, [], { alsoEmitted: [unavailableA] });
+
+      expect(third.result).toEqual(counts({ reactivated: 1, unmatched: 1 }));
+      expect(await readRaw(dbPath, A)).toMatchObject({ content_hash: contentHashOf(A), status: 'active' });
+    });
+  });
+
+  test('a superseded row is reactivated after the machine was renamed', async () => {
+    await withStore(async (dbPath) => {
+      const renamed = { id: machineA.id, label: `${machineA.label} renamed` };
+      await pass(dbPath, [{ row: exportE3, turns: [t1, t2, t3] }]);
+      await pass(dbPath, [{ row: session([t1, t2, t3]), turns: [t1, t2, t3] }]);
+      expect((await readRaw(dbPath, exportE3))?.status).toBe('superseded');
+      await Effect.runPromise(updateUsageMachineLabel({ dbPath, machine: renamed }));
+
+      const third = await pass(dbPath, [{ row: session([t1, t3]), turns: [t1, t3] }], { machine: renamed });
+
+      expect(third.result).toEqual(counts({ reactivated: 1, recordsWritten: 1 }));
+      expect((await readRaw(dbPath, exportE3))?.status).toBe('active');
+    });
+  });
+
+  test('renaming the machine leaves a stale record stale: the legacy rule still decides its row', async () => {
+    await withStore(async (dbPath) => {
+      const renamed = { id: machineA.id, label: `${machineA.label} renamed` };
+      await pass(dbPath, [{ row: exportE, turns: [t1, t2] }]);
+      const rebuilt = rowOf([sourceTurn(0, 30), sourceTurn(2, 30)]);
+      expect(keyOf(rebuilt)).toBe(keyOf(exportE));
+      await Effect.runPromise(importLocalRows({ dbPath, machine: machineA, rows: [rebuilt] }));
+      await Effect.runPromise(updateUsageMachineLabel({ dbPath, machine: renamed }));
+
+      const record = await readRecord(dbPath, exportE);
+      expect(record?.row_content_hash).toBe(contentHashOf(exportE));
+      expect(record?.row_content_hash).not.toBe((await readRaw(dbPath, exportE))?.content_hash);
+
+      const second = await pass(dbPath, [{ row: session([t1, t2]), turns: [t1, t2] }], { machine: renamed });
+
+      expect(second.result).toEqual(counts({ recordsWritten: 1, unmatched: 1 }));
+      expect((await readRaw(dbPath, exportE))?.status).toBe('active');
+    });
+  });
+
+  test('a superseded row stays superseded while its turns are still counted in an active row', async () => {
+    await withStore(async (dbPath) => {
+      await pass(dbPath, [{ row: exportE, turns: [t1, t2] }]);
+      await pass(dbPath, [{ row: session([t1, t2]), turns: [t1, t2] }]);
+
+      const third = await pass(dbPath, [{ row: rowOf([t9]), turns: [t9] }]);
+
+      expect(third.result).toEqual(counts({ recordsWritten: 1, unmatched: 1 }));
+      expect((await readRaw(dbPath, exportE))?.status).toBe('superseded');
+    });
+    await withStore(async (dbPath) => {
+      await pass(dbPath, [{ row: exportE, turns: [t1, t2] }]);
+      await pass(dbPath, [{ row: session([t1, t2]), turns: [t1, t2] }]);
+      const databaseTokens = rowOf([sourceTurn(0, 99)], { artifactPath: null, date: at(0), sessionId: 'composer-1' });
+      expect(keyOf(databaseTokens)).toBe(keyOf(session([t1, t2])));
+
+      const third = await pass(dbPath, [], { alsoEmitted: [databaseTokens] });
+      // The composer leaves the database; Cursor never retires its row, so its measure still counts.
+      const fourth = await pass(dbPath, []);
+
+      expect((await readRaw(dbPath, exportE))?.status).toBe('superseded');
+      expect((await readRaw(dbPath, databaseTokens))?.status).toBe('active');
+      expect(fourth.result).toEqual(counts({ unmatched: 1 }));
+      expect(fourth.generationDelta).toBe(0);
+      // The import that rewrote the composer already moved its record, in its own transaction.
+      expect(third.result).toEqual(counts({}));
+      expect((await readRecord(dbPath, databaseTokens))?.row_content_hash).toBe(contentHashOf(databaseTokens));
+    });
+  });
+
+  const activeTokens = (dbPath: string) =>
+    withRaw(
+      dbPath,
+      (db) =>
+        (
+          db.query("SELECT COALESCE(SUM(token_total), 0) AS total FROM usage_rows WHERE status = 'active'").get() as {
+            total: number;
+          }
+        ).total,
+    );
+
+  /** One declared pass as the engine runs it: the import of the emitted rows and the decision, one store operation. */
+  const declaredPass = (
+    dbPath: string,
+    holders: readonly Holder[],
+    alsoEmitted: readonly UsageRowWithOptionalSource[] = [],
+  ) => {
+    const rows = [...holders.map((holder) => holder.row), ...alsoEmitted];
+    return supersedeHeldSourceTurnRows({
+      dbPath,
+      emittedRows: rows,
+      harnessKey: 'cursor',
+      heldTurns: { holders, keyVersion: 1, sessionLeadMs: 180_000 },
+      machine: machineA,
+      rows,
+      supersededAt: PASS_AT,
+    });
+  };
+
+  /** Every row, status and record the store holds, `recorded_at` left out. */
+  const storeState = (dbPath: string) =>
+    withRaw(dbPath, (db) =>
+      JSON.stringify([
+        db
+          .query('SELECT row_key, content_hash, status, superseded_by, row_json FROM usage_rows ORDER BY row_key')
+          .all(),
+        db
+          .query(
+            'SELECT row_key, turn_key_version, row_content_hash, turn_keys, coverage_only FROM usage_row_source_turns ORDER BY row_key',
+          )
+          .all(),
+      ]),
+    );
+
+  /** C's database measure: no export artifact, `tokens` tokens. */
+  const databaseMeasure = (tokens: number) =>
+    rowOf([sourceTurn(0, tokens, 'gpt-5', { label: 'database measure' })], {
+      artifactPath: null,
+      date: at(0),
+      sessionId: 'composer-1',
+    });
+
+  for (const { first, name, rebuilt } of [
+    { first: [t1, t2], name: 'the export narrows to one of its two turns', rebuilt: [t2] },
+    { first: [t1], name: 'the export is replaced by another turn', rebuilt: [sourceTurn(2, 30)] },
+  ]) {
+    test(`a declared pass that fails inside its transaction leaves the store as it was (${name})`, async () => {
+      await withStore(async (dbPath) => {
+        const firstTokens = first.length * 15;
+        await Effect.runPromise(declaredPass(dbPath, [{ row: rowOf(first), turns: first }]));
+        await Effect.runPromise(declaredPass(dbPath, [{ row: session(first), turns: first }]));
+        expect((await readRaw(dbPath, rowOf(first)))?.status).toBe('superseded');
+        const before = await storeState(dbPath);
+        // The pass that rebuilds C from other turns fails once its rows are written: the store refuses the record.
+        await withRaw(dbPath, (db) =>
+          db.exec(`
+            CREATE TRIGGER refuse_source_turn_records BEFORE INSERT ON usage_row_source_turns
+            BEGIN
+              SELECT RAISE(ABORT, 'source turn record refused');
+            END;
+          `),
+        );
+
+        const failure = await Effect.runPromise(
+          declaredPass(dbPath, [{ row: session(rebuilt), turns: rebuilt }]).pipe(Effect.flip),
+        );
+        await withRaw(dbPath, (db) => db.exec('DROP TRIGGER refuse_source_turn_records'));
+
+        expect(failure.reason).toBe('storage-failure');
+        expect(await storeState(dbPath)).toBe(before);
+        expect(await activeTokens(dbPath)).toBe(firstTokens);
+
+        // The next pass cannot read the export: C falls back to its database measure, which keeps the turns
+        // its replaced content held counted, and the superseded export row stays superseded.
+        await Effect.runPromise(
+          importLocalRows({ dbPath, importedAt: PASS_AT, machine: machineA, rows: [databaseMeasure(99)] }),
+        );
+
+        expect((await readRaw(dbPath, rowOf(first)))?.status).toBe('superseded');
+        expect(await readRecord(dbPath, databaseMeasure(99))).toMatchObject({
+          row_content_hash: contentHashOf(databaseMeasure(99)),
+          turn_keys: keysOf(...first).join('\n'),
+        });
+        expect(await activeTokens(dbPath)).toBe(99);
+      });
+    });
+  }
+
+  /**
+   * C goes over the holder bound and the collector leaves it out of the declaration (expressed here as a row
+   * emitted without being declared): its stored record names the content it had, so it is stale and proves
+   * nothing, and the superseded export row whose turns it recorded is reactivated next to it.
+   */
+  const leaveComposerUndeclared = async (dbPath: string) => {
+    const exportE12 = rowOf([t1, t2]);
+    await Effect.runPromise(declaredPass(dbPath, [{ row: exportE12, turns: [t1, t2] }]));
+    await Effect.runPromise(declaredPass(dbPath, [{ row: session([t1, t2]), turns: [t1, t2] }]));
+    const supersededBefore = (await readRaw(dbPath, exportE12))?.status === 'superseded';
+    const undeclared = session([t1, t2, t3]);
+    const third = await Effect.runPromise(declaredPass(dbPath, [], [undeclared]));
+    return { exportE12, supersededBefore, third, undeclared };
+  };
+
+  test('a composer left out of the declaration brings back the export row of its recorded turns: a duplicate, never a loss', async () => {
+    await withStore(async (dbPath) => {
+      const { exportE12, supersededBefore, third, undeclared } = await leaveComposerUndeclared(dbPath);
+
+      expect(supersededBefore).toBe(true);
+
+      expect(third).toMatchObject({ reactivated: 1, superseded: 0 });
+      // 75 = C's 45 (three turns) and the reactivated export row's 30 (two of them): nothing counts nowhere.
+      expect(await activeTokens(dbPath)).toBe(75);
+
+      const fourth = await Effect.runPromise(declaredPass(dbPath, [], [undeclared]));
+
+      expect(fourth).toMatchObject({ reactivated: 0, superseded: 0, unmatched: 1 });
+      expect((await readRaw(dbPath, exportE12))?.status).toBe('active');
+      expect(await activeTokens(dbPath)).toBe(75);
+    });
+  });
+
+  test("a stale record does not move to a composer's database measure", async () => {
+    await withStore(async (dbPath) => {
+      expect((await leaveComposerUndeclared(dbPath)).supersededBefore).toBe(true);
+
+      // The export cannot be read: C falls back to its database measure. Its record named content the import
+      // did not replace (C held two turns, then three), so it stays as it was and keeps nothing counted.
+      await Effect.runPromise(
+        importLocalRows({ dbPath, importedAt: PASS_AT, machine: machineA, rows: [databaseMeasure(99)] }),
+      );
+
+      expect(await readRecord(dbPath, databaseMeasure(99))).toMatchObject({
+        row_content_hash: contentHashOf(session([t1, t2])),
+      });
+      const next = await Effect.runPromise(declaredPass(dbPath, [], [databaseMeasure(99)]));
+      expect(next).toMatchObject({ reactivated: 0, superseded: 0, unmatched: 1 });
+      expect(await activeTokens(dbPath)).toBe(129);
+    });
+  });
+
+  /**
+   * One import may hold several rows for one key. What it does to that key's source turn record is what
+   * importing the same rows one at a time, in the same order, does: every sequence of one to three rewrites of
+   * C, each a database measure or an export-backed row, from C stored with a valid record that decides on its
+   * export-backed content, a valid record that decides on a database measure, or a valid coverage-only record.
+   */
+  describe('several rewrites of one composer in one import', () => {
+    const rewrites = {
+      'database measure 77': databaseMeasure(77),
+      'database measure 99': databaseMeasure(99),
+      'export-backed T1': session([t1]),
+      'export-backed T2': session([t2]),
+    } as const;
+    type RewriteName = keyof typeof rewrites;
+    const names = Object.keys(rewrites) as RewriteName[];
+    const sequences: RewriteName[][] = [];
+    const extend = (prefix: RewriteName[]) => {
+      if (prefix.length > 0) {
+        sequences.push(prefix);
+      }
+      if (prefix.length < 3) {
+        for (const name of names) {
+          extend([...prefix, name]);
+        }
+      }
+    };
+    extend([]);
+
+    /** C's row and record, `recorded_at` left out. */
+    const composerState = (dbPath: string) =>
+      withRaw(dbPath, (db) => ({
+        record: db
+          .query(
+            'SELECT row_key, turn_key_version, row_content_hash, turn_count, turn_keys, coverage_only FROM usage_row_source_turns WHERE row_key = ?',
+          )
+          .get(keyOf(session([t1, t2]))),
+        row: db
+          .query('SELECT row_key, content_hash, status, superseded_by, row_json FROM usage_rows WHERE row_key = ?')
+          .get(keyOf(session([t1, t2]))),
+      }));
+
+    const measuredTurn = sourceTurn(0, 77, 'gpt-5', { label: 'database measure' });
+    const storeDecidingExportRecord = (dbPath: string) =>
+      Effect.runPromise(declaredPass(dbPath, [{ row: session([t1, t2]), turns: [t1, t2] }]));
+    /** The valid records C may be stored with: `prepare` stores C with it, `expected` is the record it leaves. */
+    const starts = {
+      'a coverage-only record on a database measure': {
+        expected: {
+          coverage_only: 1,
+          row_content_hash: contentHashOf(databaseMeasure(77)),
+          turn_keys: keysOf(t1, t2).join('\n'),
+        },
+        prepare: async (dbPath: string) => {
+          await storeDecidingExportRecord(dbPath);
+          await Effect.runPromise(
+            importLocalRows({ dbPath, importedAt: PASS_AT, machine: machineA, rows: [databaseMeasure(77)] }),
+          );
+        },
+      },
+      'a deciding record on a database measure': {
+        expected: {
+          coverage_only: 0,
+          row_content_hash: contentHashOf(databaseMeasure(77)),
+          turn_keys: keysOf(measuredTurn).join('\n'),
+        },
+        prepare: async (dbPath: string) => {
+          await Effect.runPromise(declaredPass(dbPath, [{ row: databaseMeasure(77), turns: [measuredTurn] }]));
+        },
+      },
+      'a deciding record on export-backed content': {
+        expected: {
+          coverage_only: 0,
+          row_content_hash: contentHashOf(session([t1, t2])),
+          turn_keys: keysOf(t1, t2).join('\n'),
+        },
+        prepare: storeDecidingExportRecord,
+      },
+    } as const;
+    type StartName = keyof typeof starts;
+    const startNames = Object.keys(starts) as StartName[];
+
+    test('every rewrite is a row of C', () => {
+      for (const rewrite of Object.values(rewrites)) {
+        expect(keyOf(rewrite)).toBe(keyOf(session([t1, t2])));
+      }
+    });
+
+    test.each(
+      startNames.flatMap((startName) =>
+        sequences.map((sequence) => [startName, sequence.join(', '), sequence] as const),
+      ),
+    )('from %s, one import of %s equals one import per row', async (startName, _label, sequence) => {
+      const start = starts[startName];
+      const rows = sequence.map((name) => rewrites[name]);
+      const startRecords: unknown[] = [];
+      let together: Awaited<ReturnType<typeof composerState>> | undefined;
+      await withStore(async (dbPath) => {
+        await start.prepare(dbPath);
+        startRecords.push((await composerState(dbPath)).record);
+        await Effect.runPromise(importLocalRows({ dbPath, importedAt: PASS_AT, machine: machineA, rows }));
+        together = await composerState(dbPath);
+      });
+      let oneAtATime: Awaited<ReturnType<typeof composerState>> | undefined;
+      await withStore(async (dbPath) => {
+        await start.prepare(dbPath);
+        startRecords.push((await composerState(dbPath)).record);
+        for (const row of rows) {
+          await Effect.runPromise(importLocalRows({ dbPath, importedAt: PASS_AT, machine: machineA, rows: [row] }));
+        }
+        oneAtATime = await composerState(dbPath);
+      });
+
+      for (const record of startRecords) {
+        expect(record).toMatchObject(start.expected);
+      }
+      expect(oneAtATime?.record).not.toBeNull();
+      expect(together).toEqual(oneAtATime);
+    });
+  });
+
+  test('a composer whose turn moved to another composer is superseded although its import kept it', async () => {
+    await withStore(async (dbPath) => {
+      const first = session([t1], 'composer-a');
+      const closer = session([t1], 'composer-b');
+      await pass(dbPath, [{ row: first, turns: [t1] }]);
+      const unavailableFirst: UsageRowWithOptionalSource = {
+        ...normalizeUsageRow({
+          calls: 0,
+          cost: actualCost(null),
+          date: new Date(at(0)),
+          endDate: new Date(at(1)),
+          harness: 'Cursor',
+          model: 'usage unavailable',
+          name: 'Composer composer-a',
+          provider: 'Cursor sub',
+          tokens: { cr: 0, cw: 0, in: 0, out: 0 },
+          turns: 1,
+          usageUnavailable: true,
+        }),
+        source: { harnessKey: 'cursor', sourceSessionId: 'composer-a' },
+      };
+      expect(keyOf(unavailableFirst)).toBe(keyOf(first));
+
+      // A closer composer takes the turn; the first comes back without usage, and the import keeps its stored form.
+      const second = await pass(dbPath, [{ row: closer, turns: [t1] }], { alsoEmitted: [unavailableFirst] });
+
+      expect(second.result).toEqual(counts({ recordsWritten: 1, superseded: 1 }));
+      expect(await readRaw(dbPath, first)).toMatchObject({ status: 'superseded', superseded_by: keyOf(closer) });
+      expect(await activeTokens(dbPath)).toBe(15);
+
+      const third = await pass(dbPath, [{ row: closer, turns: [t1] }], { alsoEmitted: [unavailableFirst] });
+      expect(third.result).toEqual(counts({}));
+      expect(await activeTokens(dbPath)).toBe(15);
+
+      // The closer composer leaves the database; Cursor never retires its row, so the turn stays counted there.
+      const fourth = await pass(dbPath, [], { alsoEmitted: [unavailableFirst] });
+      expect(fourth.result).toEqual(counts({ unmatched: 1 }));
+      expect((await readRaw(dbPath, first))?.status).toBe('superseded');
+      expect(await activeTokens(dbPath)).toBe(15);
+    });
+  });
+
+  /**
+   * Every pass sequence over one composer C and two of its export turns, T1 then T2 (ADR 0100). Each distinct
+   * store state is expanded once with every step until no new state appears, so every sequence of any length
+   * is a path of the explored graph, and every invariant is checked after every step. A pass reads an export
+   * that holds both turns, only T2 (the export narrowed), neither, fails to read, or is not configured; C is
+   * in the Cursor database, gone, or there with its usage unavailable. C's database measure counts T1 and T2
+   * and, in one world, one request U that no export holds. A pass with a declaration is one store operation,
+   * as the engine runs it, and may fail inside that operation's transaction (its commit is refused): the store
+   * must then be exactly as it was. The machine is renamed at most once.
+   *
+   * Where the model departs from "every request ever collected": a request counts while the latest content
+   * stored under some key measures it. When the export narrows to T2 while C is in the database, the
+   * collector itself rebuilds C from T2 alone, so T1 leaves C's row by the export's authority; T1 still
+   * counts when an export row holding it was ever stored. Likewise U counts while C's latest stored content is
+   * its database measure. A database measure is never decided (the store cannot split it), so a turn it
+   * counts may also count in an export row: that is ADR 0100's residual, and it covers the world where the
+   * measure is exactly T1 and T2. The model's database measure always counts C's turns: a world where
+   * Cursor's database tokens miss one is the risk ADR 0100 accepts, and it is not pinned here.
+   */
+  describe('every pass sequence of one composer and two export turns', () => {
+    type ExportState = 'both' | 'fails' | 'lacks' | 'none' | 'second';
+    type ComposerState = 'gone' | 'in' | 'unavailable';
+    interface PassStep {
+      readonly composer: ComposerState;
+      readonly export: ExportState;
+      readonly failing?: true;
+      readonly kind: 'pass';
+    }
+    type Step = PassStep | { readonly kind: 'rename' };
+    /** What the import last stored under C's key: the content the collector built, not its status. */
+    type Content = 'both' | 'database' | 'second' | 'unavailable';
+    type RowName = 'composer' | 'exportBoth' | 'exportSecond';
+    type Request = 'T1' | 'T2' | 'U';
+    type Status = 'active' | 'superseded';
+    interface Model {
+      readonly composer?: Content;
+      /** Whether each export row was ever stored; its content never changes. */
+      readonly exportBoth?: true;
+      readonly exportSecond?: true;
+      readonly renamed: boolean;
+    }
+    interface Observed {
+      /** Each stored row's `source_fingerprint`: its content, whatever its status or machine label. */
+      readonly fingerprints: Partial<Record<RowName, string>>;
+      readonly key: string;
+      readonly statuses: Partial<Record<RowName, Status>>;
+    }
+    interface Node {
+      readonly model: Model;
+      readonly observed: Observed;
+      readonly path: readonly string[];
+      readonly snapshot: Uint8Array;
+    }
+
+    const ROWS: readonly RowName[] = ['composer', 'exportBoth', 'exportSecond'];
+    const T1 = sourceTurn(1, 15);
+    const T2 = sourceTurn(3, 15);
+    const BOTH_TURNS = [T1, T2];
+    const SECOND_TURN = [T2];
+    const U_TOKENS = 30;
+    const composerBoth = session(BOTH_TURNS);
+    const composerSecond = session(SECOND_TURN);
+    const exportBoth = rowOf(BOTH_TURNS);
+    const exportSecond = rowOf(SECOND_TURN);
+    const databaseC = (tokens: number) =>
+      rowOf([sourceTurn(1, tokens, 'gpt-5', { label: 'database measure' })], {
+        artifactPath: null,
+        date: at(0),
+        sessionId: 'composer-1',
+      });
+    const unavailableC: UsageRowWithOptionalSource = {
+      ...normalizeUsageRow({
+        calls: 0,
+        cost: actualCost(null),
+        date: new Date(at(0)),
+        endDate: new Date(at(1)),
+        harness: 'Cursor',
+        model: 'usage unavailable',
+        name: 'Composer composer-1',
+        provider: 'Cursor sub',
+        tokens: { cr: 0, cw: 0, in: 0, out: 0 },
+        turns: 1,
+        usageUnavailable: true,
+      }),
+      source: { harnessKey: 'cursor', sourceSessionId: 'composer-1' },
+    };
+    const ROW_KEYS: Record<RowName, string> = {
+      composer: keyOf(composerBoth),
+      exportBoth: keyOf(exportBoth),
+      exportSecond: keyOf(exportSecond),
+    };
+    const renamedMachine: UsageMachine = { id: machineA.id, label: `${machineA.label} renamed` };
+    const SEQUENCE_DB_PATH = '/fixture/held-source-turn-sequences.sqlite';
+
+    const isDeclared = (exportState: ExportState) =>
+      exportState === 'both' || exportState === 'second' || exportState === 'lacks';
+
+    // A failed export read and an unconfigured export give the store the same input: database rows only, no
+    // declaration. Both stay in the steps so the sequences read as the operator would see them. An export that
+    // holds turns merges them into C whatever C's database usage is, so an export holding turns with C's usage
+    // unavailable is the same pass as with C in the database and is left out.
+    const passSteps: readonly PassStep[] = (['both', 'second', 'lacks', 'fails', 'none'] as const).flatMap(
+      (exportState) =>
+        (['in', 'gone', 'unavailable'] as const)
+          .filter((composer) => !(composer === 'unavailable' && (exportState === 'both' || exportState === 'second')))
+          .flatMap((composer) => {
+            const step = { composer, export: exportState, kind: 'pass' as const };
+            // Only a pass with a declaration runs a store transaction that can fail without its import.
+            return isDeclared(exportState) ? [step, { ...step, failing: true as const }] : [step];
+          }),
+    );
+    const labelOf = (step: Step) =>
+      step.kind === 'rename'
+        ? 'rename'
+        : `export ${step.export}, C ${step.composer}${step.failing ? ', its transaction fails' : ''}`;
+
+    /** What the collector builds for C in one pass: nothing when C left the database. */
+    const composerContentOf = (step: PassStep): Content | undefined => {
+      if (step.composer === 'gone') {
+        return;
+      }
+      if (step.export === 'both' || step.export === 'second') {
+        return step.export;
+      }
+      return step.composer === 'in' ? 'database' : 'unavailable';
+    };
+    /** The export row the collector builds: only when no composer window claims the turns. */
+    const exportRowOf = (step: PassStep): 'exportBoth' | 'exportSecond' | undefined => {
+      if (step.composer !== 'gone') {
+        return;
+      }
+      if (step.export === 'both') {
+        return 'exportBoth';
+      }
+      return step.export === 'second' ? 'exportSecond' : undefined;
+    };
+    const heldOf = (step: PassStep): readonly Request[] => {
+      if (step.export === 'both') {
+        return ['T1', 'T2'];
+      }
+      return step.export === 'second' ? ['T2'] : [];
+    };
+
+    /** The rows the collector emits for one pass, and its declaration. */
+    const passInput = (step: PassStep, databaseTokens: number) => {
+      const holders: Holder[] = [];
+      const rows: UsageRowWithOptionalSource[] = [];
+      const exportRow = exportRowOf(step);
+      if (exportRow !== undefined) {
+        const row = exportRow === 'exportBoth' ? exportBoth : exportSecond;
+        rows.push(row);
+        holders.push({ row, turns: exportRow === 'exportBoth' ? BOTH_TURNS : SECOND_TURN });
+      }
+      const composerContent = composerContentOf(step);
+      if (composerContent === 'both' || composerContent === 'second') {
+        const row = composerContent === 'both' ? composerBoth : composerSecond;
+        rows.push(row);
+        holders.push({ row, turns: composerContent === 'both' ? BOTH_TURNS : SECOND_TURN });
+      } else if (composerContent !== undefined) {
+        rows.push(composerContent === 'database' ? databaseC(databaseTokens) : unavailableC);
+      }
+      return { declared: isDeclared(step.export), holders, rows };
+    };
+
+    const NOTHING_WRITTEN: Record<RowName, boolean> = { composer: false, exportBoth: false, exportSecond: false };
+
+    /** The import's half of the reference model: what each key stores, and which rows the import made active. */
+    const importModel = (model: Model, step: PassStep): { model: Model; written: Record<RowName, boolean> } => {
+      if (step.failing) {
+        return { model, written: NOTHING_WRITTEN };
+      }
+      const incoming = composerContentOf(step);
+      // An incoming usage-unavailable row never replaces stored usage (ADR 0089).
+      const kept = incoming === 'unavailable' && model.composer !== undefined && model.composer !== 'unavailable';
+      const exportRow = exportRowOf(step);
+      return {
+        model: {
+          ...model,
+          ...(incoming === undefined || kept ? {} : { composer: incoming }),
+          ...(exportRow === 'exportBoth' ? { exportBoth: true as const } : {}),
+          ...(exportRow === 'exportSecond' ? { exportSecond: true as const } : {}),
+        },
+        written: {
+          composer: incoming !== undefined && !kept,
+          exportBoth: exportRow === 'exportBoth',
+          exportSecond: exportRow === 'exportSecond',
+        },
+      };
+    };
+
+    let current: import('bun:sqlite').Database | null = null;
+    /** Refuses the commit of the store operation under way: its transaction fails after every statement ran. */
+    let refuseCommit = false;
+    const route = <A>(_dbPath: string, use: (db: SqliteDatabase) => Effect.Effect<A, UsageStoreError>) => {
+      if (current === null) {
+        throw new Error('no sequence store is open');
+      }
+      const tracked = createTrackedSqliteDatabase(current as unknown as RawSqliteDatabase);
+      const db: SqliteDatabase = {
+        clearStatements: () => tracked.clearStatements(),
+        close: (throwOnError) => tracked.close(throwOnError),
+        exec: (sql) => {
+          if (refuseCommit && sql === 'COMMIT') {
+            throw new Error('the commit was refused');
+          }
+          return tracked.exec(sql);
+        },
+        get inTransaction() {
+          return tracked.inTransaction;
+        },
+        query: (sql) => tracked.query(sql),
+      };
+      return use(db).pipe(Effect.ensuring(Effect.sync(() => tracked.clearStatements())));
+    };
+
+    const observe = (db: import('bun:sqlite').Database): Observed => {
+      const rows = db
+        .query(
+          'SELECT row_key, status, content_hash, source_fingerprint, superseded_by, token_total FROM usage_rows ORDER BY row_key',
+        )
+        .all() as { row_key: string; source_fingerprint: string; status: Status }[];
+      const records = (
+        db.query('SELECT * FROM usage_row_source_turns ORDER BY row_key').all() as Record<string, unknown>[]
+      ).map(({ recorded_at: _recordedAt, ...record }) => record);
+      const fingerprints: Partial<Record<RowName, string>> = {};
+      const statuses: Partial<Record<RowName, Status>> = {};
+      for (const name of ROWS) {
+        const stored = rows.find((row) => row.row_key === ROW_KEYS[name]);
+        if (stored !== undefined) {
+          fingerprints[name] = stored.source_fingerprint;
+          statuses[name] = stored.status;
+        }
+      }
+      return { fingerprints, key: JSON.stringify([rows, records]), statuses };
+    };
+
+    /** One declared pass, as the engine runs it; `refuse` makes its store transaction fail at the commit. */
+    const runDeclaredPass = async (
+      input: { readonly holders: readonly Holder[]; readonly rows: readonly UsageRowWithOptionalSource[] },
+      machine: UsageMachine,
+      refuse: boolean,
+    ) => {
+      refuseCommit = refuse;
+      try {
+        const exit = await Effect.runPromiseExit(
+          supersedeHeldSourceTurnRows({
+            dbPath: SEQUENCE_DB_PATH,
+            emittedRows: input.rows,
+            harnessKey: 'cursor',
+            heldTurns: { holders: input.holders, keyVersion: 1, sessionLeadMs: 180_000 },
+            machine,
+            rows: input.rows,
+            supersededAt: PASS_AT,
+          }),
+        );
+        if ((exit._tag === 'Failure') !== refuse) {
+          throw new Error(`the declared pass ended with ${exit._tag}`);
+        }
+      } finally {
+        refuseCommit = false;
+      }
+    };
+
+    const applyStep = async (step: Step, model: Model, databaseTokens: number) => {
+      const machine = model.renamed ? renamedMachine : machineA;
+      if (step.kind === 'rename') {
+        await Effect.runPromise(updateUsageMachineLabel({ dbPath: SEQUENCE_DB_PATH, machine: renamedMachine }));
+        return;
+      }
+      const { declared, holders, rows } = passInput(step, databaseTokens);
+      if (declared) {
+        await runDeclaredPass({ holders, rows }, machine, step.failing === true);
+      } else if (rows.length > 0) {
+        await Effect.runPromise(importLocalRows({ dbPath: SEQUENCE_DB_PATH, machine, rows }));
+      }
+    };
+
+    /** The content the model expects under each key, as a `source_fingerprint`; `undefined` when none is stored. */
+    const expectedFingerprint = (row: RowName, model: Model, databaseTokens: number): string | undefined => {
+      const fingerprintOf = (stored: UsageRowWithOptionalSource) =>
+        toSerializedMergeRow(stored, machineA).sourceFingerprint;
+      if (row === 'exportBoth') {
+        return model.exportBoth ? fingerprintOf(exportBoth) : undefined;
+      }
+      if (row === 'exportSecond') {
+        return model.exportSecond ? fingerprintOf(exportSecond) : undefined;
+      }
+      const contents: Record<Content, UsageRowWithOptionalSource> = {
+        both: composerBoth,
+        database: databaseC(databaseTokens),
+        second: composerSecond,
+        unavailable: unavailableC,
+      };
+      return model.composer === undefined ? undefined : fingerprintOf(contents[model.composer]);
+    };
+
+    /**
+     * The invariants, checked after one step from `before`. Requests: C holding both turns counts T1 and T2, C
+     * holding T2 counts T2, C's database measure counts T1 and T2 (and U in the first world), each export row
+     * counts the turns it holds, an unavailable row counts nothing. The requests are read from the model, so
+     * every row's stored content is first checked against the content the model expects.
+     */
+    const violationsOf = (
+      step: Step,
+      before: Observed,
+      after: Observed,
+      model: Model,
+      written: Record<RowName, boolean>,
+      databaseTokens: number,
+    ) => {
+      const composerMeasures: Record<Content, readonly Request[]> = {
+        both: ['T1', 'T2'],
+        database: databaseTokens > 30 ? ['T1', 'T2', 'U'] : ['T1', 'T2'],
+        second: ['T2'],
+        unavailable: [],
+      };
+      const measured = (row: RowName): readonly Request[] => {
+        if (row === 'exportBoth') {
+          return model.exportBoth ? ['T1', 'T2'] : [];
+        }
+        if (row === 'exportSecond') {
+          return model.exportSecond ? ['T2'] : [];
+        }
+        return model.composer === undefined ? [] : composerMeasures[model.composer];
+      };
+      const active = ROWS.filter((row) => after.statuses[row] === 'active');
+      const collected = [...new Set(ROWS.flatMap(measured))];
+      const measurersOf = (request: Request) => active.filter((row) => measured(row).includes(request));
+      const isDatabase = (row: RowName) => row === 'composer' && model.composer === 'database';
+      // A row the store keeps by rule: a database measure, or the only active row that counts one of its requests.
+      const pinned = (row: RowName) =>
+        isDatabase(row) || measured(row).some((request) => measurersOf(request).length === 1);
+      const violations: string[] = [];
+      if (step.kind === 'pass' && step.failing && after.key !== before.key) {
+        violations.push('a failed pass changed the store');
+      }
+      for (const row of ROWS) {
+        if (after.fingerprints[row] !== expectedFingerprint(row, model, databaseTokens)) {
+          violations.push(`stored content: ${row} does not hold what the model expects`);
+        }
+      }
+      for (const request of collected) {
+        const measurers = measurersOf(request);
+        if (measurers.length === 0) {
+          violations.push(`no loss: ${request} counts in no active row`);
+        }
+        if (measurers.length > 1 && !measurers.some(pinned)) {
+          violations.push(`no provable duplicate: ${request} counts in ${measurers.join(' and ')}`);
+        }
+      }
+      if (isDatabase('composer') && after.statuses.composer === 'superseded') {
+        violations.push('a database measure was superseded');
+      }
+      for (const row of ROWS) {
+        const others = active.filter((other) => other !== row);
+        const countedElsewhere = measured(row).every((request) =>
+          others.some((other) => measured(other).includes(request)),
+        );
+        if (
+          before.statuses[row] === 'superseded' &&
+          after.statuses[row] === 'active' &&
+          !written[row] &&
+          countedElsewhere
+        ) {
+          violations.push(`a superseded row was reactivated while other active rows count its requests: ${row}`);
+        }
+      }
+      const undeclared = step.kind === 'rename' || !isDeclared(step.export);
+      const decided = ROWS.some((row) => after.statuses[row] !== (written[row] ? 'active' : before.statuses[row]));
+      if (undeclared && decided) {
+        violations.push('a step without a declaration superseded or reactivated a row');
+      }
+      if (step.kind === 'pass' && !step.failing && !undeclared) {
+        const held = heldOf(step);
+        const provedHeld = active.filter(
+          (row) =>
+            !(written[row] || isDatabase(row)) &&
+            measured(row).length > 0 &&
+            measured(row).every((request) => held.includes(request)),
+        );
+        if (provedHeld.length > 0) {
+          violations.push(`a row whose turns this pass holds elsewhere stayed active: ${provedHeld.join(', ')}`);
+        }
+      }
+      const duplicated = collected.filter((request) => measurersOf(request).length > 1);
+      return {
+        databaseResidual: duplicated.some((request) => measurersOf(request).some(isDatabase)),
+        partialResidual: duplicated.some((request) =>
+          measurersOf(request).some((row) => !isDatabase(row) && pinned(row)),
+        ),
+        violations,
+      };
+    };
+
+    const explore = async (databaseTokens: number) => {
+      const home = mkdtempSync(path.join(tmpdir(), 'ai-usage-store-held-turn-sequences-'));
+      const { Database } = await import('bun:sqlite');
+      const dispose = setUsageStoreConnectionsForTesting(SEQUENCE_DB_PATH, {
+        withUsageStoreReader: route,
+        withUsageStoreWriter: route,
+      });
+      try {
+        const realPath = usageStorePath(home);
+        await Effect.runPromise(initializeUsageStore({ dbPath: realPath }));
+        // A WAL image cannot be written in memory: the disposable copy goes back to a rollback journal first.
+        const initial = new Database(realPath);
+        initial.exec('PRAGMA journal_mode = DELETE');
+        const snapshot = initial.serialize();
+        const start: Node = { model: { renamed: false }, observed: observe(initial), path: [], snapshot };
+        initial.close();
+        const queue: Node[] = [start];
+        const seen = new Set<string>();
+        const firstViolations = new Map<string, readonly string[]>();
+        let databaseResidualStates = 0;
+        let partialResidualStates = 0;
+        let transitions = 0;
+        // The queue grows while it is walked: every state found is expanded in turn.
+        for (const node of queue) {
+          const steps: readonly Step[] =
+            node.model.renamed || node.path.length === 0 ? passSteps : [...passSteps, { kind: 'rename' }];
+          for (const step of steps) {
+            transitions++;
+            current = Database.deserialize(node.snapshot);
+            current.exec('PRAGMA foreign_keys = ON');
+            const { model, written } =
+              step.kind === 'rename'
+                ? { model: { ...node.model, renamed: true }, written: NOTHING_WRITTEN }
+                : importModel(node.model, step);
+            await applyStep(step, node.model, databaseTokens);
+            const observed = observe(current);
+            const stepPath = [...node.path, labelOf(step)];
+            const { databaseResidual, partialResidual, violations } = violationsOf(
+              step,
+              node.observed,
+              observed,
+              model,
+              written,
+              databaseTokens,
+            );
+            for (const violation of violations) {
+              const invariant = violation.split(':')[0] ?? violation;
+              if (!firstViolations.has(invariant)) {
+                firstViolations.set(invariant, [violation, ...stepPath]);
+              }
+            }
+            const stateKey = JSON.stringify([model, observed.key]);
+            if (!seen.has(stateKey)) {
+              seen.add(stateKey);
+              databaseResidualStates += databaseResidual ? 1 : 0;
+              partialResidualStates += partialResidual ? 1 : 0;
+              queue.push({ model, observed, path: stepPath, snapshot: current.serialize() });
+            }
+            current.close();
+            current = null;
+          }
+        }
+        return {
+          databaseResidualStates,
+          depth: Math.max(...queue.map((node) => node.path.length)),
+          partialResidualStates,
+          states: queue.length,
+          transitions,
+          violations: [...firstViolations.values()],
+        };
+      } finally {
+        dispose();
+        rmSync(home, { force: true, recursive: true });
+      }
+    };
+
+    test("the invariant check reads each row's content from the store, not from the model", () => {
+      // C is stored holding T2 only, while the model expects C holding both turns after a pass that emitted them.
+      // Read from the model alone, T1 would still count in C.
+      const step: PassStep = { composer: 'in', export: 'both', kind: 'pass' };
+      const stale: Observed = {
+        fingerprints: { composer: toSerializedMergeRow(composerSecond, machineA).sourceFingerprint },
+        key: 'stale',
+        statuses: { composer: 'active' },
+      };
+      const model: Model = { composer: 'both', renamed: false };
+
+      const written = { ...NOTHING_WRITTEN, composer: true };
+
+      const { violations } = violationsOf(step, stale, stale, model, written, 30 + U_TOKENS);
+
+      expect(violations).toContain('stored content: composer does not hold what the model expects');
+    });
+
+    test.each([
+      { databaseTokens: 30 + U_TOKENS, world: 'C measures T1, T2 and U' },
+      { databaseTokens: 30, world: 'C measures exactly T1 and T2' },
+    ])(
+      'no sequence loses a request or counts one twice outside the residuals ($world)',
+      async ({ databaseTokens }) => {
+        expect(new Set(Object.values(ROW_KEYS)).size).toBe(ROWS.length);
+        const explored = await explore(databaseTokens);
+        expect(explored.violations).toEqual([]);
+        // Both residuals ADR 0100 states are reached: a database measure next to an export row holding its
+        // turns, and a row kept for a turn only it counts next to the row that holds its other turn.
+        expect(explored.databaseResidualStates).toBeGreaterThan(0);
+        expect(explored.partialResidualStates).toBeGreaterThan(0);
+        // The narrowing findings need four passes to show; the graph is deeper than that.
+        expect(explored.depth).toBeGreaterThanOrEqual(4);
+      },
+      120_000,
+    );
   });
 });

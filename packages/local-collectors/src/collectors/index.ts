@@ -18,7 +18,7 @@ import {
   type SkillObservationCollectionCompleteness,
   skillObservabilityFor,
 } from '@ai-usage/report-core/skill-observation';
-import type { Row } from '@ai-usage/report-core/types';
+import type { HeldSourceTurns, Row } from '@ai-usage/report-core/types';
 import { Effect } from 'effect';
 import { withPerfSpan } from '../perf';
 import {
@@ -58,6 +58,13 @@ export interface HarnessAdapterCollection {
    */
   retiredSourceSessionIds?: readonly string[];
   rows: CollectorRow[];
+  /**
+   * Every source turn this pass read, grouped by the emitted row that holds it (ADR 0100): each turn
+   * appears in exactly one holder, and a holder holds at least one turn. Set only when the source turns
+   * were read and reconciled in full (Cursor: the export read succeeded and the database was absent or
+   * read without failure). Absent means "record nothing, supersede nothing".
+   */
+  sourceTurns?: HeldSourceTurns<CollectorRow>;
   /**
    * Sessionless rows an earlier pass may have stored, rebuilt exactly from turns read in THIS pass,
    * each paired with the emitted row that now holds those turns. The store supersedes a stored row
