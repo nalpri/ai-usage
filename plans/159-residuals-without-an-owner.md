@@ -92,7 +92,7 @@ roster never labelled.
 
 | Packet | What | Kind | Shares files with | Status |
 |---|---|---|---|---|
-| A | Remove the cause of three unstable browser checks | CODE | none | IN PROGRESS (started 2026-12-06, branch `fix-unstable-browser-tests`) |
+| A | Remove the cause of three unstable browser checks | CODE | none | Executed on 2026-12-06, merged into `web-security-plans-135-136-138`: Chrome 156 reports a large `no-store` export fetch as aborted, so the test allows that one abort and parses the file; a view transition let the hover-preload timer fetch the destination twice, so links to the destination hold their preload during the transition; the freeze helper queued engine commands faster than the engine applied them until it refused them as `engine-busy`, so it sends one command at a time and waits for their publications |
 | B | Source warnings say what they mean across the control plane | CODE | D (`local-collectors/src/metric-validation.ts`) | TODO |
 | C | Detail and quota reads past the history file budget | CODE | none | TODO (after 146 A, E) |
 | D | Codex loss warnings first; Codex and OpenCode format-drift counters | CODE | E (the Codex and OpenCode cache versions); B (`local-collectors/src/metric-validation.ts`) | TODO (after 146 C1) |
