@@ -6,14 +6,32 @@ import {
   sessionLinkKey,
   pullRequestLinkKey as workThreadPullRequestKey,
 } from '@ai-usage/report-core/work-thread';
-import { MAX_CLAUDE_DESKTOP_SESSION_READ } from '@ai-usage/usage-store/writer';
+import { MAX_CLAUDE_DESKTOP_SESSION_READ, queryClaudeDesktopSessions } from '@ai-usage/usage-store/writer';
 import { Effect } from 'effect';
+import type { SanitizableSourceWarning } from './source-warnings';
 
 // The Claude Desktop targets the fact producers read, and which producers a changed Desktop registry wakes.
 // Split out of source-adapters.ts, whose size is legacy debt (plan 127), so it does not grow.
 
 /** Desktop sessions active within this window name the checkouts and pull requests to observe. */
 export const DESKTOP_WORK_FACT_WINDOW_MS = 14 * 86_400_000;
+
+/**
+ * The Desktop sessions the fact producers read: this machine's, active within the window, the
+ * `MAX_CLAUDE_DESKTOP_SESSION_READ` most recent in the store's order. The wake decision reads the same
+ * selection after an import, so it sees exactly what the producers will read.
+ */
+export const queryDesktopWorkFactSessions = (input: {
+  readonly dbPath: string;
+  readonly machineId: string;
+  readonly now: Date;
+}) =>
+  queryClaudeDesktopSessions({
+    dbPath: input.dbPath,
+    limit: MAX_CLAUDE_DESKTOP_SESSION_READ,
+    machineId: input.machineId,
+    sinceLastActivityAt: new Date(input.now.getTime() - DESKTOP_WORK_FACT_WINDOW_MS).toISOString(),
+  });
 
 export const pullRequestLinkKey = (link: PullRequestLink): string =>
   JSON.stringify([link.host, link.repository, link.number]);
@@ -117,30 +135,45 @@ export interface DesktopWakeLedger {
   readonly read: (producer: DesktopWakeTarget, targets: DesktopWorkFactTargets) => void;
   /**
    * The producers a changed registry wakes: each that never consumed the Desktop targets, or for which
-   * the swept sessions now name a target it has not consumed. The sessions are taken as the producers
-   * read them: active within the window, the `MAX_CLAUDE_DESKTOP_SESSION_READ` most recent, plus every
-   * session tied in activity time with the last of them.
+   * the given sessions name a target it has not consumed. The sessions are the ones the producers read
+   * (`queryDesktopWorkFactSessions`), not the sweep: a sweep can hold a candidate the store refused, two
+   * files of one session, or miss a stored session whose file is gone, and it does not carry the store's
+   * tie order at the read bound.
    */
-  readonly wake: (observations: readonly ClaudeDesktopSessionObservation[], now: Date) => readonly DesktopWakeTarget[];
+  readonly wake: (observations: readonly ClaudeDesktopSessionObservation[]) => readonly DesktopWakeTarget[];
 }
 
-const asReadByProducers = (
-  observations: readonly ClaudeDesktopSessionObservation[],
-  now: Date,
-): ClaudeDesktopSessionObservation[] => {
-  const since = now.getTime() - DESKTOP_WORK_FACT_WINDOW_MS;
-  const recent = observations
-    .map((observation) => ({ activity: Date.parse(observation.lastActivityAt), observation }))
-    .filter(({ activity }) => activity >= since)
-    .sort((left, right) => right.activity - left.activity);
-  // The store breaks ties of equal activity time by its own row id, which a sweep does not see. Every
-  // session tied with the last one read is kept, so the set covers what the producers read whatever
-  // that tie order is: a tie can cost an extra wake, never a lost one.
-  const cutoff = recent[MAX_CLAUDE_DESKTOP_SESSION_READ - 1]?.activity;
-  return (cutoff === undefined ? recent : recent.filter(({ activity }) => activity >= cutoff)).map(
-    ({ observation }) => observation,
-  );
-};
+export interface DesktopWakeDecision {
+  readonly wake: readonly DesktopWakeTarget[];
+  readonly warnings: readonly SanitizableSourceWarning[];
+}
+
+/**
+ * The producers to wake after an import, decided on the sessions the producers will read. An import that
+ * changed no row wakes none and reads nothing. A failed read cannot tell which targets are new, so it
+ * wakes every producer, each of which then reads the sessions itself, and says so in a warning rather
+ * than lose a wake.
+ */
+export const decideDesktopWake = (input: {
+  readonly changedRows: number;
+  readonly dbPath: string;
+  readonly desktopWake: DesktopWakeLedger;
+  readonly machine: { readonly id: string };
+  readonly now: Date;
+}): Effect.Effect<DesktopWakeDecision> =>
+  input.changedRows === 0
+    ? Effect.succeed({ wake: [], warnings: [] })
+    : queryDesktopWorkFactSessions({ dbPath: input.dbPath, machineId: input.machine.id, now: input.now }).pipe(
+        Effect.map(
+          ({ observations }): DesktopWakeDecision => ({ wake: input.desktopWake.wake(observations), warnings: [] }),
+        ),
+        Effect.catch(() =>
+          Effect.succeed<DesktopWakeDecision>({
+            wake: DESKTOP_WAKE_TARGETS,
+            warnings: [{ operation: 'claudeDesktopSessions.wakeReadFailed' }],
+          }),
+        ),
+      );
 
 export const createDesktopWakeLedger = (): DesktopWakeLedger => {
   const consumed = new Map<DesktopWakeTarget, ReadonlySet<string>>();
@@ -164,8 +197,8 @@ export const createDesktopWakeLedger = (): DesktopWakeLedger => {
     read: (producer, targets) => {
       pending.set(producer, desktopWakeTargetKeys(targets)[producer]);
     },
-    wake: (observations, now) => {
-      const current = desktopWakeTargetKeys(desktopWorkFactTargets(asReadByProducers(observations, now)));
+    wake: (observations) => {
+      const current = desktopWakeTargetKeys(desktopWorkFactTargets(observations));
       return DESKTOP_WAKE_TARGETS.filter((producer) => {
         const seen = consumed.get(producer);
         return seen === undefined || [...current[producer]].some((key) => !seen.has(key));

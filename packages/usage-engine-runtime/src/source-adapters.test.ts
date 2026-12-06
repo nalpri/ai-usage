@@ -47,6 +47,7 @@ import {
   updateUsageMachineLabel,
 } from '@ai-usage/usage-store/writer';
 import { Console, Duration, Effect, Exit } from 'effect';
+import { createDesktopWakeLedger, decideDesktopWake } from './desktop-work-fact-wake';
 import { stageCursorUsageExport } from './input-file';
 import {
   createScheduledSourceRegistry,
@@ -3606,5 +3607,101 @@ describe('Claude Desktop registry wakes', () => {
       });
       expect(wakeOf(await desktop())).toEqual(['checkouts.status']);
     });
+  });
+
+  test('a tied session the producers never read does not wake them on every changed run', async () => {
+    await withDesktopSource('read-bound-tie-unread', async ({ desktop, home, producers }) => {
+      // local_z names its own checkout and is stored before 500 sessions sharing its activity time. The
+      // store breaks the tie by its row id, so the producers read the 500 later ones and never local_z.
+      writeDesktopSession(home, 'local_desktop-a');
+      writeDesktopSession(home, 'local_z', { worktreePath: '/home/fixture/work/project/.worktrees/unread' });
+      await desktop();
+      for (let index = 0; index < 500; index += 1) {
+        writeDesktopSession(home, `local_desktop-tie-${String(index).padStart(3, '0')}`);
+      }
+      await desktop();
+      await producers();
+      writeDesktopSession(home, 'local_desktop-tie-000', { completedTurns: 2 });
+      expect(wakeOf(await desktop())).toBeUndefined();
+    });
+  });
+
+  test('two registry files of one Desktop session do not hide a session the producers read', async () => {
+    await withDesktopSource('read-bound-duplicate', async ({ desktop, home, producers }) => {
+      // 500 recent files hold 499 sessions: two files share one session id, and the store keeps one row
+      // for them. The producers therefore also read the older local_desktop-a.
+      writeDesktopSession(home, 'local_desktop-a', { lastActivityAt: Date.UTC(2026, 9, 19, 10) });
+      writeDesktopSession(home, 'local_desktop-dup-x', { sessionId: 'local_desktop-dup' });
+      writeDesktopSession(home, 'local_desktop-dup-y', { sessionId: 'local_desktop-dup' });
+      for (let index = 0; index < 498; index += 1) {
+        writeDesktopSession(home, `local_desktop-recent-${String(index).padStart(3, '0')}`);
+      }
+      await desktop();
+      await producers();
+      writeDesktopSession(home, 'local_desktop-a', {
+        lastActivityAt: Date.UTC(2026, 9, 19, 10),
+        worktreePath: '/home/fixture/work/project/.worktrees/feature',
+      });
+      expect(wakeOf(await desktop())).toEqual(['checkouts.status']);
+    });
+  });
+
+  test('a target only the file the store overwrote named does not wake the producers on every changed run', async () => {
+    await withDesktopSource('duplicate-unread', async ({ desktop, home, producers }) => {
+      // Two files share one session id and name different checkouts: the store keeps one row, so the
+      // producers read only one of the two checkouts.
+      writeDesktopSession(home, 'local_desktop-a');
+      writeDesktopSession(home, 'local_desktop-dup-x', {
+        sessionId: 'local_desktop-dup',
+        worktreePath: '/home/fixture/work/project/.worktrees/x',
+      });
+      writeDesktopSession(home, 'local_desktop-dup-y', {
+        sessionId: 'local_desktop-dup',
+        worktreePath: '/home/fixture/work/project/.worktrees/y',
+      });
+      await desktop();
+      await producers();
+      writeDesktopSession(home, 'local_desktop-a', { completedTurns: 2 });
+      expect(wakeOf(await desktop())).toBeUndefined();
+    });
+  });
+
+  test('a stored session whose registry file is gone wakes the producers when they come to read it', async () => {
+    await withDesktopSource('read-bound-stale', async ({ desktop, home, producers }) => {
+      // local_desktop-q is older than 500 others, so the producers do not read it. Its file goes away, but
+      // its row stays; a newer session then moves behind it, which brings it into what the producers read.
+      writeDesktopSession(home, 'local_desktop-q', {
+        lastActivityAt: Date.UTC(2026, 9, 19, 10),
+        worktreePath: '/home/fixture/work/project/.worktrees/q',
+      });
+      writeDesktopSession(home, 'local_desktop-a');
+      for (let index = 0; index < 499; index += 1) {
+        writeDesktopSession(home, `local_desktop-recent-${String(index).padStart(3, '0')}`);
+      }
+      await desktop();
+      await producers();
+      rmSync(path.join(desktopDirectory(home), 'local_desktop-q.json'));
+      writeDesktopSession(home, 'local_desktop-recent-000', { lastActivityAt: Date.UTC(2026, 9, 19, 9) });
+      expect(wakeOf(await desktop())).toEqual(['checkouts.status']);
+    });
+  });
+
+  test('a changed registry whose sessions cannot be read back wakes every producer and says so', async () => {
+    const directory = mkdtempSync(path.join(tmpdir(), 'plan143-desktop-wake-unreadable-'));
+    try {
+      const dbPath = path.join(directory, 'usage.sqlite');
+      writeFileSync(dbPath, 'not a database');
+      const decide = (changedRows: number) =>
+        Effect.runPromise(
+          decideDesktopWake({ changedRows, dbPath, desktopWake: createDesktopWakeLedger(), machine, now: DESKTOP_NOW }),
+        );
+      expect(await decide(0)).toEqual({ wake: [], warnings: [] });
+      expect(await decide(1)).toEqual({
+        wake: ['checkouts.status', 'github.pull-requests', 'jira.issues'],
+        warnings: [{ operation: 'claudeDesktopSessions.wakeReadFailed' }],
+      });
+    } finally {
+      rmSync(directory, { force: true, recursive: true });
+    }
   });
 });

@@ -82,11 +82,9 @@ import {
   importPullRequestObservations,
   importSkillObservations,
   type LocalRowsWatermark,
-  MAX_CLAUDE_DESKTOP_SESSION_READ,
   MAX_CODEX_WORK_BATCH,
   MAX_WORK_FACT_QUERY_LIMIT,
   queryActiveWorkThreadLinks,
-  queryClaudeDesktopSessions,
   queryCurrentServedLocalProjectSources,
   queryEnrichableUsageRowChanges,
   queryLatestPullRequestObservations,
@@ -110,11 +108,12 @@ import {
 import { Data, Duration, Effect, Exit } from 'effect';
 import {
   createDesktopWakeLedger,
-  DESKTOP_WORK_FACT_WINDOW_MS,
   type DesktopWakeLedger,
   type DesktopWakeTarget,
+  decideDesktopWake,
   desktopWorkFactTargets,
   pullRequestLinkKey,
+  queryDesktopWorkFactSessions,
 } from './desktop-work-fact-wake';
 import { listManagedCursorUsageExportPaths } from './input-file';
 import { prepareJiraSync } from './jira-sync';
@@ -1085,18 +1084,24 @@ const createClaudeDesktopSessionSource = (input: {
         imported.skipped > 0
           ? [{ operation: 'claudeDesktopSessions.storeRefused', rejectedRecords: imported.skipped }]
           : [];
-      // New or changed registry rows can name checkouts, pull requests, declarations or Jira keys a
-      // fact producer has not consumed yet: wake that producer rather than leave the Work view without
-      // facts until its cadence. A change that names nothing a producer has not consumed (turn count,
-      // activity time, turn summary) wakes none. No producer wakes anything, so this never chains.
-      const changedRows = imported.inserted + imported.updated;
-      const wake = changedRows > 0 ? input.desktopWake.wake(collection.observations, collectedAt) : [];
+      // Changed rows can name a checkout, pull request, declaration or Jira key a fact producer has not
+      // consumed: wake that producer rather than wait for its cadence. A change naming nothing new (turn
+      // count, activity time, turn summary) wakes none; no producer wakes anything, so this never chains.
+      const { wake, warnings } = yield* decideDesktopWake({
+        ...input,
+        changedRows: imported.inserted + imported.updated,
+        now: collectedAt,
+      });
       return {
         changed: false,
         inputCount: collection.completeness.filesSeen,
         outputCount: imported.inserted + imported.updated + imported.unchanged,
         ...(wake.length > 0 ? { wake } : {}),
-        warnings: sanitizeSourceWarnings('Claude Desktop sessions', [...collection.warnings, ...storeWarnings]),
+        warnings: sanitizeSourceWarnings('Claude Desktop sessions', [
+          ...collection.warnings,
+          ...storeWarnings,
+          ...warnings,
+        ]),
       };
     }),
 });
@@ -1393,12 +1398,7 @@ const desktopWorkFactInputs = (input: {
   readonly now: () => Date;
   readonly producer: DesktopWakeTarget;
 }): Effect.Effect<DesktopWorkFactInputs> =>
-  queryClaudeDesktopSessions({
-    dbPath: input.dbPath,
-    limit: MAX_CLAUDE_DESKTOP_SESSION_READ,
-    machineId: input.machineId,
-    sinceLastActivityAt: new Date(input.now().getTime() - DESKTOP_WORK_FACT_WINDOW_MS).toISOString(),
-  }).pipe(
+  queryDesktopWorkFactSessions({ dbPath: input.dbPath, machineId: input.machineId, now: input.now() }).pipe(
     Effect.flatMap(({ observations, skipped, truncated }) => {
       const targets = desktopWorkFactTargets(observations);
       input.desktopWake.read(input.producer, targets);
