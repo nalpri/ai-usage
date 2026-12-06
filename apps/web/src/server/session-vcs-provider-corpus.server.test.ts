@@ -172,6 +172,11 @@ describe('gh pr list --json number,url (session VCS resolver)', () => {
         }),
       ],
       ['number as text', one({ number: '27' })],
+      // Its URL names the pull request `undefined`, so only the required number can refuse it.
+      [
+        'number absent, url names undefined',
+        one({ number: undefined, url: 'https://github.com/fixture/project/pull/undefined' }),
+      ],
       ['url not a URL', one({ url: 'github.com/fixture/project/pull/27' })],
       ['url plain http', one({ url: 'http://github.com/fixture/project/pull/27' })],
       ['url other host', one({ url: 'https://example.invalid/fixture/project/pull/27' })],
@@ -208,6 +213,7 @@ describe('gh pr list --json number,url (session VCS resolver)', () => {
         "duplicate entries": "threw Error",
         "empty output": "unavailable: resolver-unavailable",
         "not JSON": "unavailable: resolver-unavailable",
+        "number absent, url names undefined": "unavailable: resolver-unavailable",
         "number as text": "unavailable: resolver-unavailable",
         "number fractional": "unavailable: resolver-unavailable",
         "number largest safe integer": "available https://github.com/fixture/project 9007199254740991=https://github.com/fixture/project/pull/9007199254740991",
