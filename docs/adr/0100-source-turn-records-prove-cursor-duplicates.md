@@ -297,10 +297,13 @@ Given at `fe3dfec1` for plan 158's three operator decisions:
   state appears. After every step it checks that a failed pass changed
   nothing, that no collected request counts in no active row, that a request
   counts twice only where a row the store must keep counts it, that a
-  database measure is never superseded, that no superseded row comes back
-  while other active rows count all its requests, that a pass without a
-  declaration decides nothing, and that a completed declared pass leaves no
-  row active whose turns it holds elsewhere. A turn taken by a closer
+  database measure is never superseded, that no superseded row the step did
+  not write comes back while other active rows count all its requests, that
+  a pass without a declaration decides nothing, and that a completed declared
+  pass leaves no row active, other than a row it wrote or a database measure,
+  whose turns it holds elsewhere. A row the pass writes active next to a
+  database measure that counts the same turns is the database-measure
+  residual of decision 3. A turn taken by a closer
   composer while the import keeps the first one's stored form is pinned by a
   separate store regression.
 
