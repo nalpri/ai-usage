@@ -80,6 +80,9 @@ export const keepSourceTurnCoverage = (db: SqliteDatabase, rows: readonly Rewrit
         continue;
       }
       let named = record.row_content_hash;
+      // A rewrite moves the record even when a later one brings it back to the content it named first: it is
+      // then coverage-only, as it would be after importing the rows one at a time.
+      let movedByRewrite = false;
       for (const { replacedContentHash, row } of rewritesByKey.get(record.row_key) ?? []) {
         if (
           keepsCoverage(row) &&
@@ -88,9 +91,10 @@ export const keepSourceTurnCoverage = (db: SqliteDatabase, rows: readonly Rewrit
           named !== row.contentHash
         ) {
           named = row.contentHash;
+          movedByRewrite = true;
         }
       }
-      if (named !== record.row_content_hash) {
+      if (movedByRewrite) {
         move.run(named, now, record.row_key);
         moved++;
       }

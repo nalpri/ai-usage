@@ -4548,7 +4548,8 @@ describe('held source turn supersession', () => {
   /**
    * One import may hold several rows for one key. What it does to that key's source turn record is what
    * importing the same rows one at a time, in the same order, does: every sequence of one to three rewrites of
-   * C, each a database measure or an export-backed row, from C stored with a valid record.
+   * C, each a database measure or an export-backed row, from C stored with a valid record that decides on its
+   * export-backed content, a valid record that decides on a database measure, or a valid coverage-only record.
    */
   describe('several rewrites of one composer in one import', () => {
     const rewrites = {
@@ -4585,15 +4586,45 @@ describe('held source turn supersession', () => {
           .get(keyOf(session([t1, t2]))),
       }));
 
-    /** C stored with a valid record of T1 and T2; returns that record. */
-    const storedWithRecord = async (dbPath: string) => {
-      await Effect.runPromise(declaredPass(dbPath, [{ row: session([t1, t2]), turns: [t1, t2] }]));
-      return readRecord(dbPath, session([t1, t2]));
-    };
-    const validRecord = {
-      row_content_hash: contentHashOf(session([t1, t2])),
-      turn_keys: keysOf(t1, t2).join('\n'),
-    };
+    const measuredTurn = sourceTurn(0, 77, 'gpt-5', { label: 'database measure' });
+    const storeDecidingExportRecord = (dbPath: string) =>
+      Effect.runPromise(declaredPass(dbPath, [{ row: session([t1, t2]), turns: [t1, t2] }]));
+    /** The valid records C may be stored with: `prepare` stores C with it, `expected` is the record it leaves. */
+    const starts = {
+      'a coverage-only record on a database measure': {
+        expected: {
+          coverage_only: 1,
+          row_content_hash: contentHashOf(databaseMeasure(77)),
+          turn_keys: keysOf(t1, t2).join('\n'),
+        },
+        prepare: async (dbPath: string) => {
+          await storeDecidingExportRecord(dbPath);
+          await Effect.runPromise(
+            importLocalRows({ dbPath, importedAt: PASS_AT, machine: machineA, rows: [databaseMeasure(77)] }),
+          );
+        },
+      },
+      'a deciding record on a database measure': {
+        expected: {
+          coverage_only: 0,
+          row_content_hash: contentHashOf(databaseMeasure(77)),
+          turn_keys: keysOf(measuredTurn).join('\n'),
+        },
+        prepare: async (dbPath: string) => {
+          await Effect.runPromise(declaredPass(dbPath, [{ row: databaseMeasure(77), turns: [measuredTurn] }]));
+        },
+      },
+      'a deciding record on export-backed content': {
+        expected: {
+          coverage_only: 0,
+          row_content_hash: contentHashOf(session([t1, t2])),
+          turn_keys: keysOf(t1, t2).join('\n'),
+        },
+        prepare: storeDecidingExportRecord,
+      },
+    } as const;
+    type StartName = keyof typeof starts;
+    const startNames = Object.keys(starts) as StartName[];
 
     test('every rewrite is a row of C', () => {
       for (const rewrite of Object.values(rewrites)) {
@@ -4601,33 +4632,37 @@ describe('held source turn supersession', () => {
       }
     });
 
-    test.each(sequences.map((sequence) => [sequence.join(', '), sequence] as const))(
-      'one import of %s equals one import per row',
-      async (_label, sequence) => {
-        const rows = sequence.map((name) => rewrites[name]);
-        let together: Awaited<ReturnType<typeof composerState>> | undefined;
-        const starts: unknown[] = [];
-        await withStore(async (dbPath) => {
-          starts.push(await storedWithRecord(dbPath));
-          await Effect.runPromise(importLocalRows({ dbPath, importedAt: PASS_AT, machine: machineA, rows }));
-          together = await composerState(dbPath);
-        });
-        let oneAtATime: Awaited<ReturnType<typeof composerState>> | undefined;
-        await withStore(async (dbPath) => {
-          starts.push(await storedWithRecord(dbPath));
-          for (const row of rows) {
-            await Effect.runPromise(importLocalRows({ dbPath, importedAt: PASS_AT, machine: machineA, rows: [row] }));
-          }
-          oneAtATime = await composerState(dbPath);
-        });
-
-        for (const start of starts) {
-          expect(start).toMatchObject(validRecord);
+    test.each(
+      startNames.flatMap((startName) =>
+        sequences.map((sequence) => [startName, sequence.join(', '), sequence] as const),
+      ),
+    )('from %s, one import of %s equals one import per row', async (startName, _label, sequence) => {
+      const start = starts[startName];
+      const rows = sequence.map((name) => rewrites[name]);
+      const startRecords: unknown[] = [];
+      let together: Awaited<ReturnType<typeof composerState>> | undefined;
+      await withStore(async (dbPath) => {
+        await start.prepare(dbPath);
+        startRecords.push((await composerState(dbPath)).record);
+        await Effect.runPromise(importLocalRows({ dbPath, importedAt: PASS_AT, machine: machineA, rows }));
+        together = await composerState(dbPath);
+      });
+      let oneAtATime: Awaited<ReturnType<typeof composerState>> | undefined;
+      await withStore(async (dbPath) => {
+        await start.prepare(dbPath);
+        startRecords.push((await composerState(dbPath)).record);
+        for (const row of rows) {
+          await Effect.runPromise(importLocalRows({ dbPath, importedAt: PASS_AT, machine: machineA, rows: [row] }));
         }
-        expect(oneAtATime?.record).not.toBeNull();
-        expect(together).toEqual(oneAtATime);
-      },
-    );
+        oneAtATime = await composerState(dbPath);
+      });
+
+      for (const record of startRecords) {
+        expect(record).toMatchObject(start.expected);
+      }
+      expect(oneAtATime?.record).not.toBeNull();
+      expect(together).toEqual(oneAtATime);
+    });
   });
 
   test('a composer whose turn moved to another composer is superseded although its import kept it', async () => {
