@@ -18,7 +18,7 @@ server needs no Memory service.
 
 | Tool | Input | Output |
 | --- | --- | --- |
-| `work.context` | exactly one scope: an absolute `checkoutPath`, `checkoutPaths` (1–10 explicitly known worktrees) or a `projectLabel` (directory name); optional `sinceDays` 1–3650, default 30 | the bounded Work context of that scope (waits, decisions, linked pull request, checkout and Jira facts, session references, coverage) from the read-only usage store (ADR 0058) |
+| `work.context` | exactly one scope: an absolute `checkoutPath`, `checkoutPaths` (1–10 explicitly known worktrees) or a `projectLabel` (directory name); optional `branches` (your current branch, one per checkout path, in order) with a checkout scope; optional `sinceDays` 1–3650, default 30 | the bounded Work context of that scope, `schemaVersion` 2 (waits, decisions, linked pull request, checkout and Jira facts, session references, candidate Work threads by branch evidence for a checkout scope, coverage) from the read-only usage store (ADR 0058, ADR 0108) |
 | `delegation.qualify`, `delegation.start`, `delegation.status`, `delegation.list`, `delegation.cancel`, `delegation.evaluate` | see [Delegation](delegation.md#4-the-operations) | see [Delegation](delegation.md#4-the-operations) (ADR 0077) |
 
 `work.context` is annotated read-only, idempotent and closed-world. It opens
