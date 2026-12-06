@@ -27,6 +27,10 @@ References to ADRs 0049–0059 in this table and in the records mean those that
 were on `feat/work-resume-cockpit` and landed on `main` with PR #67
 (`4088634a`, 2026-10-25).
 
+ADR 0096 is unused: plan 131 recorded its decision as a dated amendment to 0014
+instead of a new record. ADR 0099 is reserved for plan 157 (counting each Claude
+call once), which names it in its body; its file lands with that plan.
+
 On 2026-10-24 the set was reviewed critically for plan 120. A record is
 **Superseded** when a newer ADR replaces it, **Retired** when its rule no
 longer earns a place and nothing replaces it (the file's header says why), and
