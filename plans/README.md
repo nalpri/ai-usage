@@ -564,12 +564,12 @@ the audit (156 parked, 157, 158). Of the 137 audit labels:
 
 The points of plans 147, 149 and 155 carry no audit label; none of them is treated.
 
-**Partly treated points.** "None" means no plan owns the rest; plan 159 takes these.
+**Partly treated points.** "None" means no plan owns the rest; plan 159 takes these, confirming or dropping each one. "By design" means a later plan keeps the case on purpose; it is not open work.
 
 | Label | What is missing | Owner |
 | --- | --- | --- |
 | NUM-02 | Cursor export rows against composer rows are still double counted | plan 158 |
-| NUM-02 | An export row whose input is no longer read or has changed; more than 64 inputs; modification-time order; rows from another machine | none |
+| NUM-02 | An export row whose input is no longer read or has changed stays active | by design: plan 158 keeps a row whose turns are no longer read active (`unmatched`) |\n| NUM-02 | Rows from another machine stay double counted until that machine runs the fix | by design: plan 158 point 8, the origin supersedes its own rows and its merge bundle carries the status |\n| NUM-02 | More than 64 inputs; inputs whose modification times do not follow staging order; rows built while the composer windows were different | none (candidates plan 159 confirms or drops) |
 | NUM-15 | Item 1, Claude replayed calls | plan 157 |
 | NUM-15 | Item 3, session URL identity | plan 138 packet K |
 | K10, first half | The format-drift counter exists for Claude only | none for Codex, OpenCode and Cursor |
@@ -600,7 +600,7 @@ below was checked against the code at `fe3dfec1`.
 | 149 | zod also stays in the lockfile through `mutation-server-protocol` (Stryker, #113); the list of reasons should name it. OD3 is reversed: the executor runs the client checks |
 | 150 | Steps 2–7 still wait for plan 137 (`packages/report-data/src/work-thread-assembly.ts` does not exist). New fact for Step 0: since plan 130, Codex sessions that are withheld or whose usage ownership is undecided are not emitted (`packages/local-collectors/src/codex-history.ts:1575-1582`) |
 | 151 | `queryWorkThreadEvents` now returns `{ events, skipped }` (the plan does not reuse it). Step 1 says the executor does not run the count; under the operator counts rule the executor runs it on a store copy, and OD-3 is decided from it |
-| 152 | No sentence is false; citations moved. Packet B is not built; A and C are built (2026-12-06 answer) |
+| 152 | Step 0b (and the done criterion that records "the operator's step 0b counts") hands the store-copy count to the operator; under the operator counts rule the executor runs it on a `VACUUM INTO` copy. Its query 2, the join-fidelity check, still gates packet A (STOP condition). Packet B is not built, so D1–D3 lapse; A and C are built (2026-12-06 answer) |
 | 153 | The packet A done criterion greps `collectors/claude.ts` for `CLAUDE_CACHE_VERSION`; the constant is now in `collectors/claude-cache.ts:105`, at 26. Step A2's example comment "26: …" collides with plan 130's 26. Plan 157 asks 153 A to read `entrypoint` from the session's own records |
 | 154 | Step 4.2 assumes migration steps follow `CODEX_WORK_TABLES` in a list; `MIGRATION_STEPS` is now a named record (`packages/usage-store/src/migration.ts:824`), and the key names the step (ADR 0094). `collectors/claude.ts` is 978 lines, which leaves 21 under the cap, not 30. The plan omits plan 157's ordering rule: 157 lands no later than step 4, or in the same operator start. The cache bump is shared with 153 and 157 (2026-12-06 answer) |
 | 155 | Packet C's premise changed: retired and superseded rows are now read by the merge bundle export (`MERGE_BUNDLE_STATUSES` in `packages/usage-store/src/report-rows.ts`); C is still not built. Packet B's prerequisite (142 packet A) is met |
