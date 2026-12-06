@@ -232,3 +232,35 @@ export const claudeLaunchEvidenceFromDetail = (
     parentSourceSessionId: sourceSessionId,
   };
 };
+
+/**
+ * One parent's evidence from several captures of the same session (for example two copies of one
+ * transcript): the union of their edges, each launch key once, the first capture's edge first and a
+ * null child filled from a later capture. A null capture stands for a copy whose launches are unknown.
+ * Complete only when every capture is complete, so a complete result never holds fewer edges than any
+ * capture.
+ */
+export const mergeSessionLaunchEvidence = (
+  first: SessionLaunchEvidence,
+  others: readonly (SessionLaunchEvidence | null)[],
+): SessionLaunchEvidence => {
+  const edges = new Map(first.edges.map((edge) => [edge.launchKey, edge]));
+  let complete = first.complete;
+  for (const capture of others) {
+    complete &&= capture?.complete === true;
+    for (const edge of capture?.edges ?? []) {
+      const known = edges.get(edge.launchKey);
+      if (known === undefined || known.childSourceSessionId === null) {
+        edges.set(
+          edge.launchKey,
+          known === undefined ? edge : { ...known, childSourceSessionId: edge.childSourceSessionId },
+        );
+      }
+    }
+  }
+  return {
+    complete: complete && edges.size <= MAX_SESSION_LAUNCH_EDGES,
+    edges: [...edges.values()].slice(0, MAX_SESSION_LAUNCH_EDGES),
+    parentSourceSessionId: first.parentSourceSessionId,
+  };
+};

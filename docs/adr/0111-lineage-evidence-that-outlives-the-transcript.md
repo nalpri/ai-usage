@@ -72,7 +72,12 @@ Evidence inventory at decision time:
    launch or message call without a call id. Each import overwrites it, so a transcript that
    gains an unresolved launch turns partial again while its earlier edges stay.
    A parent with no coverage row reads "launch evidence not captured", never
-   "launched nothing" (ADR 0017).
+   "launched nothing" (ADR 0017). When one session has several transcript
+   copies (a sub-agent copied under two parents), its evidence does not follow
+   the copy that wins for usage rows: it is the union of every copy's edges,
+   each launch key once (`mergeSessionLaunchEvidence`), and complete only when
+   every copy's capture is complete. A copy parsed without usage holds no call;
+   any other copy without a capture makes the evidence partial.
 7. **One evidence value per producer.** Claude rows carry
    `evidence = 'claude-tool-call'`. `kind` and `evidence` have no CHECK: they
    are validated on read by `parseSessionLaunchEdge` and widen only (ADR 0075

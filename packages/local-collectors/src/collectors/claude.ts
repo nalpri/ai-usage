@@ -15,7 +15,7 @@ import { readLocalGitRepository } from '@ai-usage/local-machine/local-git';
 import { LocalHistoryStorage, readRegularFileText, walkNewestFiles } from '@ai-usage/local-machine/local-history';
 import { type HarnessPaths, resolvePaths } from '@ai-usage/local-machine/platform-paths';
 import { base, safeJSON, usablePrompt } from '@ai-usage/local-machine/text';
-import { claudeLaunchEvidenceFromDetail } from '@ai-usage/report-core/session-lineage';
+import { claudeLaunchEvidenceFromDetail, mergeSessionLaunchEvidence } from '@ai-usage/report-core/session-lineage';
 import type { SessionVcsRepository } from '@ai-usage/report-core/session-vcs';
 import {
   MAX_SKILL_OBSERVATIONS_PER_SESSION,
@@ -629,11 +629,21 @@ const selectClaudeTranscripts = (
   const retiredSourceSessionIds: string[] = [];
   let duplicates = 0;
   for (const [sourceSessionId, copies] of copiesBySession) {
-    const winner = [...copies].sort(compareClaudeCopies)[0];
+    const [winner, ...others] = [...copies].sort(compareClaudeCopies);
     if (!winner) {
       continue;
     }
-    retained.push(winner);
+    // Launch evidence ignores the usage winner: another copy may hold a launch it lacks. A copy
+    // parsed without usage made no call; any other copy without evidence leaves the capture partial.
+    const evidence = winner.result.launchEvidence;
+    const launchEvidence =
+      evidence && others.length > 0
+        ? mergeSessionLaunchEvidence(
+            evidence,
+            others.flatMap(({ result }) => (result.parsedWithoutUsage ? [] : [result.launchEvidence])),
+          )
+        : evidence;
+    retained.push(launchEvidence === evidence ? winner : { ...winner, result: { ...winner.result, launchEvidence } });
     duplicates += copies.length - 1;
     if (winner.result.rows.length === 0 && copies.every((copy) => copy.result.parsedWithoutUsage)) {
       retiredSourceSessionIds.push(sourceSessionId);

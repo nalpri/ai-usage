@@ -813,6 +813,60 @@ describe('Claude per-file collector cache', () => {
       expect(evidence?.complete).toBe(false);
       expect(evidence?.edges.map(({ launchKey }) => launchKey)).toEqual(['launch-alpha-child']);
     });
+
+    test('a copy that wins for usage never hides an edge another copy of the session holds', async () => {
+      const { directory, run } = await fixture();
+      // Both copies tie on tokens and end time (the extra record streams the same message id at the
+      // same instant), so the shorter copy wins the usage rows by its path alone.
+      const shorter = path.join(directory, 'first-parent', 'subagents', 'agent-shared.jsonl');
+      const longer = path.join(directory, 'second-parent', 'subagents', 'agent-shared.jsonl');
+      const call = assistant('shared-call');
+      const message = {
+        ...call,
+        message: {
+          ...call.message,
+          content: [{ type: 'tool_use', id: 'message-shared', name: 'SendMessage', input: { to: 'peer' } }],
+        },
+      };
+      for (const [copy, records] of [
+        [shorter, [call]],
+        [longer, [call, message]],
+      ] as const) {
+        await mkdir(path.dirname(copy), { recursive: true });
+        await writeFile(copy, jsonl(...records));
+      }
+      const result = await run();
+      expect(result.rows.filter((row) => row.source?.sourceSessionId === 'agent-shared')).toMatchObject([
+        { tokIn: 10, tokOut: 5, tokCr: 2, tokCw: 1 },
+      ]);
+      expect(launchEvidenceOf(result, 'agent-shared')).toEqual({
+        complete: true,
+        edges: [
+          {
+            childSourceSessionId: 'agent-peer',
+            evidence: 'claude-tool-call',
+            kind: 'message',
+            launchKey: 'message-shared',
+            occurredAt: '2026-04-25T08:00:00.000Z',
+            parentSourceSessionId: 'agent-shared',
+          },
+        ],
+        parentSourceSessionId: 'agent-shared',
+      });
+    });
+
+    test('evidence of a session stays partial when any of its copies is partial', async () => {
+      const { directory, run } = await fixture();
+      const fuller = path.join(directory, 'first-parent', 'subagents', 'agent-shared.jsonl');
+      const shorter = path.join(directory, 'second-parent', 'subagents', 'agent-shared.jsonl');
+      await mkdir(path.dirname(fuller), { recursive: true });
+      await mkdir(path.dirname(shorter), { recursive: true });
+      await writeFile(fuller, jsonl(...launch('agent-shared', 'child'), assistant('later', 1000)));
+      await writeFile(shorter, `${jsonl(...launch('agent-shared', 'child'))}{incomplete\n`);
+      const evidence = launchEvidenceOf(await run(), 'agent-shared');
+      expect(evidence?.complete).toBe(false);
+      expect(evidence?.edges.map(({ launchKey }) => launchKey)).toEqual(['launch-agent-shared-child']);
+    });
   });
 
   test('caches observations even when their transcript has no usage row', async () => {

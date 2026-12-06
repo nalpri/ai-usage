@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { completeCoverage, type SessionDetail, type SessionDetailInteraction } from './session-detail';
 import {
   claudeLaunchEvidenceFromDetail,
+  mergeSessionLaunchEvidence,
   normalizeSessionLineage,
   parseSessionLaunchEdge,
   parseSessionLaunchEvidence,
@@ -308,5 +309,47 @@ describe('parseSessionLaunchEvidence', () => {
     ['too many edges', { complete: true, edges: tooMany }],
   ])('rejects %s', (_name, value) => {
     expect(parseSessionLaunchEvidence({ ...value, parentSourceSessionId: 'parent' })).toBeNull();
+  });
+});
+
+describe('mergeSessionLaunchEvidence', () => {
+  const capture = (complete: boolean, ...edges: Record<string, unknown>[]) => {
+    const evidence = parseSessionLaunchEvidence({ complete, edges, parentSourceSessionId: 'parent' });
+    if (evidence === null) {
+      throw new Error('Expected valid evidence');
+    }
+    return evidence;
+  };
+
+  test('unions the edges of every capture, each launch key once, the first capture first', () => {
+    const merged = mergeSessionLaunchEvidence(capture(true, edge()), [
+      capture(true, edge({ launchKey: 'toolu-2', kind: 'message' }), edge({ childSourceSessionId: 'agent-other' })),
+    ]);
+
+    expect(merged).toEqual(capture(true, edge(), edge({ launchKey: 'toolu-2', kind: 'message' })));
+  });
+
+  test('fills a child the first capture left unknown and never forgets a known one', () => {
+    expect(
+      mergeSessionLaunchEvidence(capture(true, edge({ childSourceSessionId: null })), [capture(true, edge())]),
+    ).toEqual(capture(true, edge()));
+    expect(
+      mergeSessionLaunchEvidence(capture(true, edge()), [capture(true, edge({ childSourceSessionId: null }))]),
+    ).toEqual(capture(true, edge()));
+  });
+
+  test('is complete only when every capture is complete; an unknown capture makes it partial', () => {
+    expect(mergeSessionLaunchEvidence(capture(true), [capture(false, edge())]).complete).toBe(false);
+    expect(mergeSessionLaunchEvidence(capture(false, edge()), [capture(true)]).complete).toBe(false);
+    expect(mergeSessionLaunchEvidence(capture(true, edge()), [null])).toEqual(capture(false, edge()));
+  });
+
+  test('a union past the edge bound is cut to the bound and partial', () => {
+    const half = (offset: number) =>
+      Array.from({ length: 1025 }, (_, index) => edge({ launchKey: `toolu-${offset + index}` }));
+    const merged = mergeSessionLaunchEvidence(capture(true, ...half(0)), [capture(true, ...half(1025))]);
+
+    expect(merged.edges).toHaveLength(2048);
+    expect(merged.complete).toBe(false);
   });
 });
