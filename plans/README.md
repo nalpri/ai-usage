@@ -569,7 +569,9 @@ The points of plans 147, 149 and 155 carry no audit label; none of them is treat
 | Label | What is missing | Owner |
 | --- | --- | --- |
 | NUM-02 | Cursor export rows against composer rows are still double counted | plan 158 |
-| NUM-02 | An export row whose input is no longer read or has changed stays active | by design: plan 158 keeps a row whose turns are no longer read active (`unmatched`) |\n| NUM-02 | Rows from another machine stay double counted until that machine runs the fix | by design: plan 158 point 8, the origin supersedes its own rows and its merge bundle carries the status |\n| NUM-02 | More than 64 inputs; inputs whose modification times do not follow staging order; rows built while the composer windows were different | none (candidates plan 159 confirms or drops) |
+| NUM-02 | An export row whose input is no longer read or has changed stays active | by design: plan 158 keeps a row whose turns are no longer read active (`unmatched`) |
+| NUM-02 | Rows from another machine stay double counted until that machine runs the fix | by design: plan 158 point 8, the origin supersedes its own rows and its merge bundle carries the status |
+| NUM-02 | More than 64 inputs; inputs whose modification times do not follow staging order; rows built while the composer windows were different | none (candidates plan 159 confirms or drops) |
 | NUM-15 | Item 1, Claude replayed calls | plan 157 |
 | NUM-15 | Item 3, session URL identity | plan 138 packet K |
 | K10, first half | The format-drift counter exists for Claude only | none for Codex, OpenCode and Cursor |
