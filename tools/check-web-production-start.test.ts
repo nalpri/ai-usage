@@ -89,6 +89,25 @@ test('rejects a document that breaks one rule of the security header contract', 
       },
       "'strict-dynamic'",
     ],
+    [
+      // Browsers enforce the first occurrence and ignore later ones, so a repeat would hide it.
+      'repeated script-src directive',
+      {
+        ...SECURE_DOCUMENT_HEADERS,
+        'content-security-policy':
+          "script-src 'unsafe-eval'; script-src 'self' 'nonce-a'; object-src 'none'; frame-ancestors 'none'",
+      },
+      'repeats the script-src directive',
+    ],
+    [
+      'repeated directive under another case',
+      {
+        ...SECURE_DOCUMENT_HEADERS,
+        'content-security-policy':
+          "frame-ancestors *; script-src 'self' 'nonce-a'; object-src 'none'; FRAME-ANCESTORS 'none'",
+      },
+      'repeats the frame-ancestors directive',
+    ],
     ['sniffing allowed', { ...SECURE_DOCUMENT_HEADERS, 'x-content-type-options': undefined }, 'x-content-type-options'],
     ['full referrer', { ...SECURE_DOCUMENT_HEADERS, 'referrer-policy': 'unsafe-url' }, 'referrer-policy'],
     [

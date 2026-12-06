@@ -67,9 +67,15 @@ const parseContentSecurityPolicy = (policy: string): Map<string, Set<string>> =>
   const directives = new Map<string, Set<string>>();
   for (const directive of policy.split(';')) {
     const [name, ...tokens] = directive.trim().split(CSP_TOKEN_SEPARATOR);
-    if (name !== undefined && name !== '') {
-      directives.set(name.toLowerCase(), new Set(tokens));
+    if (name === undefined || name === '') {
+      continue;
     }
+    const directiveName = name.toLowerCase();
+    // A browser enforces the first occurrence and ignores the rest, so a repeat could hide it.
+    if (directives.has(directiveName)) {
+      throw new Error(`The CSP repeats the ${directiveName} directive.`);
+    }
+    directives.set(directiveName, new Set(tokens));
   }
   return directives;
 };
