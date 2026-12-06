@@ -519,28 +519,63 @@ non-active: back up the usage store first (see [Backup](#backup)). Plan 129's
 packet D gives an upper bound beforehand (check D3, interval containment).
 These changes were validated on disposable stores only.
 
-## Claude replayed calls (2026-12-06, plan 157)
+## Claude replayed calls, launch mode and launch evidence (2026-12-06, plans 157, 153, 154)
 
-No schema change under usage version 5, no row key change and no merge bundle
-version change. The Claude collector cache version rises to 27, so the first
-Claude pass re-reads every transcript once. That pass rewrites, as `updated`,
-the rows of sessions that replay another session's calls after a fork or a
-resume ([ADR 0099](adr/0099-replayed-claude-calls-belong-to-their-origin.md)):
-their tokens, calls, rounds and tools drop, and their start dates move to their
-first own record. On the operator's store at planning that was 73 rows and
-1,496,170,653 tokens. A transcript holding only replayed records, possibly
-followed by undated housekeeping, is retired; on 2026-12-05 the one such
-transcript had no stored row.
+Plans 157, 153 and 154 land together and share one first start. Usage stays at
+version 5: no row key change and no merge bundle version change. That first
+start does four things:
+
+1. **One re-read of every Claude transcript.** The Claude collector cache
+   version rises to 27 once for the three plans, so the first Claude pass
+   parses every transcript still on disk once.
+2. **Two new empty tables, so a pre-migration snapshot is taken.** The start
+   creates `session_launch_edges` and `session_launch_edge_sessions` empty (see
+   [Pre-migration snapshot](#pre-migration-snapshot)).
+3. **Stored usage of replaying sessions is lowered.** The pass rewrites those
+   rows as `updated`.
+4. **Claude root rows gain a launch mode.** It is written by the same pass.
+
+The rest of this section gives each change in detail.
+
+**Replayed calls** (plan 157,
+[ADR 0099](adr/0099-replayed-claude-calls-belong-to-their-origin.md)). The
+re-read rewrites, as `updated`, the rows of sessions that replay another
+session's calls after a fork or a resume. Their tokens, calls, rounds and tools
+drop, and their start dates move to their first own record. On the operator's
+store on 2026-12-06 that was 73 rows and 1,496,170,653 tokens. A transcript
+holding only replayed records, possibly followed by undated housekeeping, is
+retired; on 2026-12-05 the one such transcript had no stored row, and on
+2026-12-06 none was left.
 
 Skill observations are not rewritten: a declared observation already stored
 for a replayed `Skill` call under the fork's session id stays stored (ADR 0099,
 residuals). On 2026-12-06 the operator's store held none.
 
-Rollback: an older binary ignores the newer cache version, re-reads every
-transcript and stores the old totals again. That is the double count again, not
-a loss, and running the newer code fixes it again. Back up the usage store
-first (see [Backup](#backup)). These changes were validated on disposable
-stores only; packet C of plan 157 gives the expected counts on a copy.
+**Launch mode** (plan 153,
+[ADR 0110](adr/0110-launch-mode-is-each-harness-declaration.md)). A root
+Claude row whose own first `entrypoint` is `sdk-cli` gains the launch mode
+`exec`: it shows "Non-interactive" in the Sessions table and no longer creates
+a Work task from its branch. A root row whose own first `entrypoint` is `cli`
+gains `interactive`, which changes nothing visible. Every other value, and
+every sub-agent transcript, keeps no launch mode. Codex rows are not rewritten;
+their stored `exec` value now shows "Non-interactive" as well.
+
+**Launch evidence** (plan 154,
+[ADR 0111](adr/0111-lineage-evidence-that-outlives-the-transcript.md)).
+`session_launch_edges` holds the dated launches and messages a Claude session
+declared, text-free. `session_launch_edge_sessions` records whether the latest
+capture of a parent session was complete. The re-read stores the edges of every
+transcript still on disk. Edges of transcripts Claude Code already deleted are
+gone, and their parents have no coverage row. Edges are never deleted
+afterwards, even when Claude Code prunes the transcript. The edges are not
+report data: no row, total or store generation changes because of them.
+
+Rollback: an older binary ignores the newer cache version and re-reads every
+transcript. It stores the old totals again, which brings back the double
+count but loses no data; running the newer code fixes it again. At usage
+version 5 it ignores both tables and keeps them. Back up the usage store first
+(see [Backup](#backup)). These changes were validated on disposable stores
+only. Packet C of plan 157 gives the expected counts on a copy.
 
 ## Backup
 

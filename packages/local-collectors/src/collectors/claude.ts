@@ -15,6 +15,7 @@ import { readLocalGitRepository } from '@ai-usage/local-machine/local-git';
 import { LocalHistoryStorage, readRegularFileText, walkNewestFiles } from '@ai-usage/local-machine/local-history';
 import { type HarnessPaths, resolvePaths } from '@ai-usage/local-machine/platform-paths';
 import { base, safeJSON, usablePrompt } from '@ai-usage/local-machine/text';
+import { claudeLaunchEvidenceFromDetail } from '@ai-usage/report-core/session-lineage';
 import type { SessionVcsRepository } from '@ai-usage/report-core/session-vcs';
 import {
   MAX_SKILL_OBSERVATIONS_PER_SESSION,
@@ -350,6 +351,7 @@ const parseClaudeFile = (
     const parsed = parseClaudeTranscript({ isAgentFile, records, repository: null, sourceSessionId });
     const result: ClaudeFileResult = {
       declaredChildSourceSessionIds: [],
+      launchEvidence: null,
       lineageIncomplete: false,
       observations: extraction.observations,
       observationsTruncated: extraction.truncated,
@@ -405,6 +407,9 @@ const parseClaudeFile = (
     result.lineageIncomplete =
       facts.detailFacts.coverage.childDiscovery.status !== 'complete' ||
       facts.detailFacts.coverage.interactionAttribution.reasons.includes('interaction-budget');
+    const unread = rejectedLines + transcriptRead.oversizedLines + report.omittedRecords + report.unreadableRecords;
+    const launchUnread = unread + report.unkeyedLaunchCalls;
+    result.launchEvidence = claudeLaunchEvidenceFromDetail(sourceSessionId, facts.detailFacts, launchUnread);
     result.rejectedMetricRecords = report.rejectedMetricRecords;
     const session: CollectedSession = {
       source: {
@@ -640,6 +645,7 @@ const selectClaudeTranscripts = (
 /** A history file whose read failed: no row, and never observed empty, so it can neither retire its session nor win selection. */
 const unreadClaudeFileResult = (): ClaudeFileResult => ({
   declaredChildSourceSessionIds: [],
+  launchEvidence: null,
   lineageIncomplete: false,
   observations: [],
   observationsTruncated: false,
@@ -960,6 +966,10 @@ export const collectClaudeResultWith = (options: { maxFiles?: number }) =>
       observationCompleteness: claudeObservationCompleteness(
         totals.rejectedObservations + pass.readFailures.length + omittedFiles,
         totals.observationsTruncated,
+      ),
+      // A file result with launch evidence holds exactly one row: each retained file's evidence, once.
+      launchEvidence: [...declaredChildren.values()].flatMap((result) =>
+        result.launchEvidence ? [result.launchEvidence] : [],
       ),
       observations,
       retiredSourceSessionIds,

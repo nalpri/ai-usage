@@ -17,6 +17,7 @@ import {
   rtkSavingsFromRow,
 } from './rtk-savings';
 import { servedReportSchemaSql } from './served-revision';
+import { SESSION_LAUNCH_EDGE_TABLES, sessionLaunchEdgeSchemaSql } from './session-launch-edge-schema';
 import type { SqliteDatabase } from './sqlite-database';
 import type { StoredUsageRowStatus } from './stored-usage-row';
 import {
@@ -97,6 +98,8 @@ const additiveFamiliesMissing = (db: SqliteDatabase): boolean =>
     // current user_version, so presence is the only signal.
     CLAUDE_DESKTOP_SESSION_TABLES,
     CODEX_WORK_TABLES,
+    // Session launch edges (ADR 0111) follow the same additive rule under user_version 5.
+    SESSION_LAUNCH_EDGE_TABLES,
     // Review attempts (ADR 0053) follow the same additive rule: presence of the table is the signal.
     REVIEW_ATTEMPT_TABLES,
     // Delegation jobs, evaluations and qualifications (design 2026-10-25) follow the same additive
@@ -539,6 +542,13 @@ const createCodexWorkTables: MigrationStep = (db) => {
   return false;
 };
 
+// Additive under user_version 5 (ADR 0111). Like the other table families, the probe reports their
+// absence (`additiveFamiliesMissing`), so the step itself reports no extra work.
+const createSessionLaunchEdgeTables: MigrationStep = (db) => {
+  db.exec(sessionLaunchEdgeSchemaSql);
+  return false;
+};
+
 // Additive under the same user_version (ADR 0056): a claude_desktop_sessions table created before
 // the harness's message time was recorded gains the nullable column; older rows read as "none".
 const addClaudeDesktopMessageTime: MigrationStep = (db) => {
@@ -830,6 +840,7 @@ const MIGRATION_STEPS = {
   migrateDelegation,
   createClaudeDesktopSessionTables,
   createCodexWorkTables,
+  createSessionLaunchEdgeTables,
   addClaudeDesktopMessageTime,
   dropReplicationOutbox,
   createServedReportTables,

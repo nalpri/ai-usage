@@ -180,6 +180,13 @@ export interface ClaudeReportFacts {
   tokens: { cr: number; cw: number; in: number; out: number };
   tools: number;
   turns: number;
+  /**
+   * Launch (`Task`/`Agent`) or message (`SendMessage`) tool uses without a call id: the call happened but
+   * cannot be named, so the session's launch list is not complete (ADR 0111).
+   */
+  unkeyedLaunchCalls: number;
+  /** Records within the budget the parser could not place (`ClaudeParsedEvents.unreadableRecords`). */
+  unreadableRecords: number;
   unrecognizedRecords: number;
   unrecognizedTypes: readonly string[];
 }
@@ -350,6 +357,7 @@ interface ClaudeLinkFacts {
   codexLaunchesTruncated: boolean;
   coverage: Pick<SessionDetailCoverage, 'childDiscovery' | 'interactionAttribution'>;
   interactions: SessionDetailInteraction[];
+  unkeyedLaunchCalls: number;
 }
 
 interface ClaudeMetadataFacts extends ClaudeSourceFacts {
@@ -1564,8 +1572,9 @@ const collectClaudeToolCalls = (
   assistantTurnKey: ReadonlyMap<string, string>,
   resolveTurnKey: (event: ClaudeEvent) => string | null,
   // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
-): ClaudeToolCall[] => {
+): { calls: ClaudeToolCall[]; unkeyedLaunchCalls: number } => {
   const calls: ClaudeToolCall[] = [];
+  let unkeyedLaunchCalls = 0;
   const seenToolUses = new Set<string>();
   for (const current of events) {
     if (current.record.type !== 'assistant') {
@@ -1593,6 +1602,9 @@ const collectClaudeToolCalls = (
         continue;
       }
       const toolUseId = typeof block.id === 'string' && block.id.length > 0 ? block.id : null;
+      if (!toolUseId && block.name !== 'Bash') {
+        unkeyedLaunchCalls += 1;
+      }
       // A streamed message repeats its blocks across records; one tool use is one call.
       if (!toolUseId || seenToolUses.has(toolUseId)) {
         continue;
@@ -1607,7 +1619,7 @@ const collectClaudeToolCalls = (
       });
     }
   }
-  return calls;
+  return { calls, unkeyedLaunchCalls };
 };
 
 interface ClaudeSpawnResults {
@@ -1724,7 +1736,12 @@ const collectClaudeLinks = (
   input: ClaudeSessionInput,
   // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
 ): ClaudeLinkFacts => {
-  const calls = collectClaudeToolCalls(events, graph, assistantFacts.assistantTurnKey, assistantFacts.resolveTurnKey);
+  const { calls, unkeyedLaunchCalls } = collectClaudeToolCalls(
+    events,
+    graph,
+    assistantFacts.assistantTurnKey,
+    assistantFacts.resolveTurnKey,
+  );
   const spawnResults = collectClaudeSpawnResults(events, calls);
   const uniqueCodexLaunches = new Map<string, ClaudeCodexLaunch>();
   for (const launch of spawnResults.codexLaunches.sort((left, right) => left.at.localeCompare(right.at))) {
@@ -1894,6 +1911,7 @@ const collectClaudeLinks = (
     codexLaunchesTruncated: codexLaunchesOmitted > 0,
     coverage: { childDiscovery, interactionAttribution },
     interactions,
+    unkeyedLaunchCalls,
   };
 };
 
@@ -2507,6 +2525,8 @@ const parseClaudeRecords = (input: ClaudeSessionInput, omittedRecords: number): 
       },
       tools,
       turns: prompts.length,
+      unkeyedLaunchCalls: links.unkeyedLaunchCalls,
+      unreadableRecords,
       ...unrecognized,
     },
     source: {

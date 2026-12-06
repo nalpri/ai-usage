@@ -382,36 +382,39 @@ describe('Claude replayed calls', () => {
     expect(result.retiredSourceSessionIds).toEqual([]);
   });
 
+  /** The origin's records, then one `Task` launch of sub-agent `c1` and its result. */
+  const spawningOriginRecords = (): Record<string, unknown>[] => [
+    ...originRecords(),
+    withSession(
+      {
+        ...assistant(3, '/clone', 1),
+        parentUuid: 'assistant-2',
+        message: {
+          id: 'message-3',
+          model: 'claude-sonnet-4-6',
+          content: [{ type: 'tool_use', id: 'toolu-spawn', name: 'Task', input: { description: 'Child work' } }],
+          usage: { input_tokens: 1, output_tokens: 1 },
+        },
+      },
+      ORIGIN,
+    ),
+    withSession(
+      {
+        type: 'user',
+        timestamp: at(4),
+        uuid: 'result-3',
+        parentUuid: 'assistant-3',
+        cwd: '/clone',
+        toolUseResult: { agentId: 'c1' },
+        message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu-spawn', content: 'done' }] },
+      },
+      ORIGIN,
+    ),
+  ];
+
   test('a spawn the fork replays does not give the child a second parent', async () => {
     const { run, rowFor, transcript } = await fixture();
-    const spawning = [
-      ...originRecords(),
-      withSession(
-        {
-          ...assistant(3, '/clone', 1),
-          parentUuid: 'assistant-2',
-          message: {
-            id: 'message-3',
-            model: 'claude-sonnet-4-6',
-            content: [{ type: 'tool_use', id: 'toolu-spawn', name: 'Task', input: { description: 'Child work' } }],
-            usage: { input_tokens: 1, output_tokens: 1 },
-          },
-        },
-        ORIGIN,
-      ),
-      withSession(
-        {
-          type: 'user',
-          timestamp: at(4),
-          uuid: 'result-3',
-          parentUuid: 'assistant-3',
-          cwd: '/clone',
-          toolUseResult: { agentId: 'c1' },
-          message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu-spawn', content: 'done' }] },
-        },
-        ORIGIN,
-      ),
-    ];
+    const spawning = spawningOriginRecords();
     await transcript(`${ORIGIN}.jsonl`, ...spawning);
     await transcript(
       `${ORIGIN}/subagents/agent-c1.jsonl`,
@@ -430,6 +433,35 @@ describe('Claude replayed calls', () => {
     const result = await run();
     expect(rowFor(result.rows, 'agent-c1')[0]?.source?.parentSourceSessionId).toBe(ORIGIN);
     expect(result.warnings.map(({ operation }) => operation)).not.toContain('claude.lineage-conflict');
+  });
+
+  // The launch edge store never deletes (ADR 0111), so a replayed spawn stored under the fork would stay
+  // there for good: the fork's launch evidence must come from its own records only.
+  test.each([
+    {
+      name: 'forkedFrom',
+      fork: () => [
+        ...forkedFromCopy(spawningOriginRecords()),
+        { type: 'atis-latch', sessionId: FORK },
+        ...ownRecords(),
+      ],
+    },
+    {
+      name: 'a kept origin session id',
+      fork: () => [
+        ...spawningOriginRecords(),
+        { type: 'custom-title', sessionId: FORK, customTitle: 'Fixture title' },
+        ...ownRecords(),
+      ],
+    },
+  ])('a fork that replays its origin spawn with $name declares no launch edge for it', async ({ fork }) => {
+    const { run, transcript } = await fixture();
+    await transcript(`${ORIGIN}.jsonl`, ...spawningOriginRecords());
+    await transcript(`${FORK}.jsonl`, ...fork());
+    const result = await run();
+    const evidenceOf = (id: string) => result.launchEvidence?.find((evidence) => evidence.parentSourceSessionId === id);
+    expect(evidenceOf(ORIGIN)?.edges.map((edge) => edge.launchKey)).toEqual(['toolu-spawn']);
+    expect(evidenceOf(FORK)).toEqual({ complete: true, edges: [], parentSourceSessionId: FORK });
   });
 
   test("keeps every call of a sub-agent transcript that carries its parent's session id", async () => {
