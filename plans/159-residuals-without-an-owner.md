@@ -96,8 +96,8 @@ roster never labelled.
 | C | Detail and quota reads past the history file budget | CODE | none | TODO (after 146 A, E) |
 | D | Codex loss warnings first; Codex and OpenCode format-drift counters | CODE | E (the Codex and OpenCode cache versions) | TODO (after 146 C1) |
 | E | Price the Codex models the catalogue misses | DATA | D | TODO (after D, OD-1) |
-| F | An older merge bundle cannot silently undo a retirement | CODE (OD-2 option B) | L (`sync/manual-transfer-model.ts`, `sync/manual-transfer.svelte` and their tests) | TODO (OD-2) |
-| G | Machine config: lock owner check, typed read, startup cleanup | CODE | none | TODO |
+| F | An older merge bundle cannot silently undo a retirement | CODE (OD-2 option B) | L (`sync/manual-transfer-model.ts`, `sync/manual-transfer.svelte` and their tests); G (`usage-engine-runtime/src/live.ts`, `live.test.ts`) | TODO (OD-2) |
+| G | Machine config: lock owner check, typed read, startup cleanup | CODE | F (`usage-engine-runtime/src/live.ts`, `live.test.ts`) | TODO |
 | H | Unreadable delegation and review rows release their reservation | DATA (writes delegation and review rows) | none | TODO (operator merge) |
 | I | A failure during `once` is not called a startup failure | CODE | O (doc line) | TODO |
 | J | Sync the directory after the Skills write and the store directory creation | CODE | none | TODO |
@@ -110,7 +110,9 @@ roster never labelled.
 B, C, D, G, H, I, J, K, M and N touch disjoint files and may run in
 parallel. F or L may join them, but not both at once: F and L both edit
 `sync/manual-transfer-model.ts`, `sync/manual-transfer.svelte` and their
-tests, so L runs after F (or alone when F is not executed). E follows D (the
+tests, so L runs after F (or alone when F is not executed). F also edits
+`usage-engine-runtime/src/live.ts` and `live.test.ts`, which G edits, so F
+and G run one after the other, in either order. E follows D (the
 Codex and OpenCode cache constants). O follows I (it documents I's new value).
 **DATA** means
 the packet changes stored rows or merge rules: per the operator answers of
@@ -864,20 +866,67 @@ Under OD-2 (A) or (C) this packet is not executed (see OD-2).
 - `packages/usage-store/src/index.test.ts:3400-3411`: "known limit: importing
   the older bundle after the retirement reactivates the row" expects preview
   and result `{ deleted: 0, unchanged: 1, updated: 1 }`.
-- The counts cross the control plane in the merge preview and import results
-  (`packages/usage-engine-control/src/contracts.ts:1160-1170`, parsed at
-  `:1472`) and reach the `/sync` preview through the web contract.
+- The counts come from `summarizeClassifications` (`local-rows.ts:406-415`),
+  shared by local collection (`importLocalRows`, `:494`) and the peer merge
+  (`peer-merge.ts:224,291`), as `ImportResult` (`local-rows.ts:30-38`). The
+  peer merge returns it from `importPeerMergeBundle`, `previewPeerMergeBundle`
+  (`PreviewPeerMergeBundleResult`, `peer-merge.ts:35`) and
+  `confirmPeerMergeBundle` (`:56,255`); the merge service wraps it
+  (`packages/usage-merge/src/index.ts:17,31`).
+- The control plane carries one merge count type,
+  `UsageEngineMergeImportResult` (`packages/usage-engine-control/src/contracts.ts:1163-1171`),
+  inside the merge preview output (`:1181`). Its parser accepts exact keys
+  (`:1458-1477`), and `assertMergeResultRows` (`:1479-1484`) requires the five
+  classifications to sum to `rows`. The engine builds that result field by
+  field in the `preview-merge` mapper
+  (`packages/usage-engine-runtime/src/live.ts:775-783`), so a new count
+  reaches the contract only if that mapper copies it. A confirmed merge
+  returns no count type over the control plane: it returns the diagnostic
+  `UsageEngineMergeConfirmTrace` (`usage-engine-runtime/src/runtime.ts:114-124`),
+  built field by field by `mergeConfirmTrace` (`live.ts:419-433`) and recorded on
+  the `engine.command` wide event. The `/sync` import summary is built from
+  the preview output (`apps/web/src/lib/features/sync/manual-transfer-model.ts:62-65`).
+  There is no separate web contract schema for these counts: the web uses
+  the control contract's type.
+- Merge result literals that a required count would break, at `fe3dfec1`
+  (`rg -l "fleetChanged" apps packages tools`): `usage-engine-runtime/src/live.test.ts`
+  (`:1148-1172`, `:1108-1125`), `runtime.test.ts` (`:170-198`),
+  `usage-engine-control/src/contracts.test.ts`, `apps/web/src/server/e2e/sync-fixture.server.ts`
+  (`mergeResultFor`, `:51`), `apps/web/src/server/manual-merge-upload.server.test.ts`,
+  `apps/web/src/lib/features/sync/manual-transfer-client.test.ts`,
+  `manual-transfer-model.test.ts`, `apps/web/e2e/dashboard.spec.ts`
+  (`:1153-1160`, `:1264`) and `apps/web/e2e/atelier-management.spec.ts:179`.
+  `source-adapters.ts:267-275` (`emptyLocalImport`) is a local-collection
+  `ImportResult` and stays untouched.
+- The protocol version is pinned as the literal 4 in two tests:
+  `packages/usage-engine-control/src/contracts.test.ts:454` and
+  `tools/usage-engine-public-exports.test.ts:27`.
 
 ### Scope
 
-- `packages/usage-store/src/local-rows.ts` (count only), the store's preview
-  and import result types, `index.test.ts`
-- `packages/usage-engine-control/src/contracts.ts` (the two results and the
-  protocol version) and its test; `apps/usage-engine/src/control-server.test.ts`
-  (the previous-version refusal)
-- the web contract schema for the merge preview and import, the `/sync`
-  preview component and its SSR or unit test
-  (`rg -ln "superseded" packages/web-contract/src apps/web/src/lib/features/sync`)
+- `packages/usage-store/src/local-rows.ts` (a per-row flag and the count
+  only), `peer-merge.ts` (the three merge result types), `writer.ts` (export
+  the new type), `index.test.ts`
+- `packages/usage-merge/src/index.ts` (`ManualMergePreviewResult` and
+  `ManualMergeConfirmResult` take the new type) and `index.test.ts` if a
+  literal there breaks
+- `packages/usage-engine-control/src/contracts.ts` (the merge result, its
+  parser and the protocol version) and `contracts.test.ts`;
+  `tools/usage-engine-public-exports.test.ts` (the literal version pin only);
+  `apps/usage-engine/src/control-server.test.ts` (the previous-version refusal)
+- `packages/usage-engine-runtime/src/live.ts` (the `preview-merge` mapper,
+  `:775-783`, and `mergeConfirmTrace`, `:419-433`, only), `runtime.ts` (the
+  `UsageEngineMergeConfirmTrace` type only), `live.test.ts` and
+  `runtime.test.ts`. Packet G also edits `live.ts` (`quiesceStore`) and
+  `live.test.ts`: F and G do not run at the same time
+- the `/sync` preview component and its SSR or unit test, and every other
+  merge result literal listed under "Current state" (add `reactivated`
+  only): `apps/web/src/server/e2e/sync-fixture.server.ts`,
+  `manual-merge-upload.server.test.ts`, `manual-transfer-client.test.ts`,
+  `manual-transfer-model.test.ts`, `apps/web/e2e/dashboard.spec.ts`,
+  `apps/web/e2e/atelier-management.spec.ts`. Re-run
+  `rg -l "fleetChanged" apps packages tools` after the drift check; a new
+  literal it finds is in scope for the same one-key change
 - `docs/adr/0089-collector-declared-row-retirement.md` (one dated amendment line under "Known limit")
 
 ### Steps
@@ -886,27 +935,71 @@ Under OD-2 (A) or (C) this packet is not executed (see OD-2).
    also report `reactivated: 1`. Add: an ordinary update of an active row
    reports `reactivated: 0`; a superseded row brought back reports 1. Count,
    among rows classified `updated`, those whose stored status is `deleted` or
-   `superseded` and whose incoming status is `active`. The classification and
-   the rows written do not change. **Verify**:
-   `cd packages/usage-store && bun test src/index.test.ts` → pass.
-2. **Contract.** Add `reactivated` (a required count, parsed like the others)
-   to both results; contract test for a missing or negative value. The result
-   parsers accept exact keys only, so an engine and a client of different
-   builds would both negotiate the same version and every merge preview and
-   import would fail on "unknown or missing fields". Raise
+   `superseded` and whose incoming status is `active` (a boolean on
+   `ClassifiedMergeRow`, set beside the classification at `local-rows.ts:343-358`).
+   The classification and the rows written do not change. The count belongs
+   to the merge only: add `export interface MergeImportResult extends ImportResult { reactivated: number }`
+   in `local-rows.ts`, returned by the three peer-merge functions
+   (`peer-merge.ts:35,56,255`) and exported from `writer.ts`; `ImportResult`
+   and local collection keep their keys. Switch
+   `packages/usage-merge/src/index.ts:9,17,31` to the new type. **Verify**:
+   `cd packages/usage-store && bun test src/index.test.ts` and
+   `cd packages/usage-merge && bun test` → pass.
+2. **Contract (test first).** Add `reactivated` (a required count, parsed
+   like the others) to `UsageEngineMergeImportResult` and to
+   `parseMergeImportResult` (`contracts.ts:1458-1477`), and refuse a value
+   above `updated` (it is a part of `updated`). `assertMergeResultRows`
+   (`:1479-1484`) keeps summing the five classifications only; adding
+   `reactivated` to that sum would reject every valid preview. Contract tests
+   in `contracts.test.ts`: a missing, negative or above-`updated` value fails.
+   The parser accepts exact keys only, so an engine and a client of different
+   builds would both negotiate the same version and every merge preview would
+   fail on "unknown or missing fields". Raise
    `USAGE_ENGINE_PROTOCOL_VERSION` by one (`contracts.ts:82`; 4 at this
    tree, so 5 unless another plan raised it first) and extend the comment
    above it (`:79-81`) with one sentence: this version adds `reactivated` to
-   the merge preview and import results. That follows the rule the comment
+   the merge preview result. That follows the rule the comment
    states (a version is never reused, a long-running engine of the previous
    version fails closed) and turns a mixed pair into the existing typed
    version refusal at the handshake (`contracts.ts:300`,
-   `apps/usage-engine/src/control-server.ts:268`). Test first: a request
-   carrying the previous version (`USAGE_ENGINE_PROTOCOL_VERSION - 1`) is
-   refused with status 426 (extend the protocol-mismatch case of
-   `apps/usage-engine/src/control-server.test.ts:370-393`).
-   **Verify**: `cd packages/usage-engine-control && bun test` and
-   `cd apps/usage-engine && bun test` → pass.
+   `apps/usage-engine/src/control-server.ts:268`). The tests that pin the
+   version must fail without the raise, so they use literals, not the
+   constant:
+   - `contracts.test.ts:454`: change `toBe(4)` to the new literal (5), and add
+     beside the protocol-3 case (`:456-457`) that
+     `parseUsageEngineProtocolVersion(4)` throws `protocol`, with a comment
+     that protocol 4 lacks `reactivated`;
+   - `tools/usage-engine-public-exports.test.ts:27`: change `toBe(4)` to the
+     same literal;
+   - `apps/usage-engine/src/control-server.test.ts:370-393`: in the
+     protocol-mismatch case, a request carrying the literal header `'4'`
+     (the version every build before this packet sends) is refused with
+     status 426. Keep the existing `'999'` case; a relative case
+     (`USAGE_ENGINE_PROTOCOL_VERSION - 1`) may stay as an extra check, but it
+     passes with or without the raise and so does not count as the test.
+   Run the three before raising the constant and see each fail. **Verify**:
+   `cd packages/usage-engine-control && bun test`,
+   `cd apps/usage-engine && bun test` and
+   `bun test tools/usage-engine-public-exports.test.ts` → pass.
+2b. **Engine (test first).** In `live.test.ts`, with the fake merge service
+   pattern of `:1148-1172` returning `reactivated: 1` (and `updated: 1`,
+   `rows: 1`), the `preview-merge` output passed through
+   `parseUsageEngineMergePreviewOutput` (`contracts.ts:1524`) reports
+   `result.reactivated: 1`; it fails before the mapper copies the count (the
+   parser reports missing fields). Then copy `reactivated` in the mapper
+   (`live.ts:775-783`). Add `mergeReactivated` to
+   `UsageEngineMergeConfirmTrace` (`runtime.ts:114-124`) and to
+   `mergeConfirmTrace` (`live.ts:419-433`), and assert it in the
+   `engine.command` confirmation test (`live.test.ts:1108-1125`, value 0 for
+   those fresh peers). Add the key to the merge literals of `live.test.ts`
+   and `runtime.test.ts`. **Verify**:
+   `cd packages/usage-engine-runtime && bun test src/live.test.ts src/runtime.test.ts` → pass.
+2c. **Fixtures.** Add `reactivated` (0 unless the case is about it) to every
+   other merge result literal in scope, so the web unit tests, the e2e sync
+   fixture and the two mocked browser specs still parse. **Verify**:
+   `rg -l "fleetChanged" apps packages tools` lists no file whose merge
+   result literal lacks `reactivated` (`source-adapters.ts` and `local-rows.ts`
+   build local `ImportResult`s and are expected to).
 3. **`/sync`.** When `reactivated > 0`, the preview states, before the confirm
    button: "`{n}` of the updated rows were retired or superseded here and
    become active again. If this bundle is older than one you already merged,
@@ -919,6 +1012,7 @@ Under OD-2 (A) or (C) this packet is not executed (see OD-2).
 ### Done criteria
 
 - [ ] The known-limit test still passes with the same `updated` count and now asserts `reactivated: 1`.
+- [ ] The step 2 version tests fail on the unraised constant and pass after the raise; the step 2b test shows `reactivated` in the parsed preview output.
 - [ ] `bun run verify` → exit 0; screenshots of the `/sync` preview before and after in the pull request.
 
 ---
@@ -954,7 +1048,9 @@ Under OD-2 (A) or (C) this packet is not executed (see OD-2).
 ### Scope
 
 - `packages/local-machine/src/machine-config.ts`, `machine-config.test.ts`
-- `packages/usage-engine-runtime/src/live.ts`, `live.test.ts`
+- `packages/usage-engine-runtime/src/live.ts`, `live.test.ts` (`quiesceStore`
+  and the config-validation case only). Packet F also edits these two files
+  (the merge mappers and their tests): G and F do not run at the same time
 - the three `local-machine` callers above only if their tests need the new
   error type
 
@@ -1522,7 +1618,7 @@ Documentation only: reference and diff checks, no `verify`.
 | C | `claude-session-analysis.test.ts`; `codex-quota-history.test.ts` if needed | `local-history.test.ts` budget cases |
 | D | `codex-collector-warnings.test.ts`, `codex-history.test.ts`, `codex-incremental-collection.test.ts`, OpenCode collector test | `claude-collector-cache.test.ts:890` |
 | E | `pricing.test.ts`, one Codex collector case | existing `pricing.test.ts` |
-| F | `index.test.ts` known-limit case, contract test, `/sync` preview test | `index.test.ts:3265-3411` |
+| F | `index.test.ts` known-limit case, `contracts.test.ts`, `usage-engine-public-exports.test.ts`, `control-server.test.ts`, `live.test.ts` preview case, merge fixtures, `/sync` preview test | `index.test.ts:3265-3411` |
 | G | `machine-config.test.ts`, `live.test.ts:1876` | "config lock hard age" describe |
 | H | `delegation-store.test.ts`, `review-attempt-store.test.ts`, `delegation.test.ts`, `review-attempts.test.ts` | `delegation.test.ts:888-938` |
 | I | `main.test.ts`, `process.test.ts`, `process-crash-recovery.test.ts` | `process-child-stores.test.ts:35-40` |
