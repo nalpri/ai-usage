@@ -1800,6 +1800,85 @@ describe('control-plane acceptance corpus', () => {
       ...byReference,
       projectGroups: [{ id: 'group-1', name: 'Group 1', sources: [source] }],
     });
+    const hex = (digits: number): string => 'c'.repeat(digits);
+    const token = (digits: number): string => `v1.${hex(digits)}`;
+    const revision = (characters: number): string => 'r'.repeat(characters);
+    const publishOutput = outputs.publish?.output as Payload;
+    expect({
+      'confirm-merge confirmationToken': scalarOutcomes(parseUsageEngineCommand, {
+        'v1. + 64 hex digits': { ...commands['confirm-merge'], confirmationToken: token(64) },
+        'v1. + 65 hex digits': { ...commands['confirm-merge'], confirmationToken: token(65) },
+      }),
+      'confirm-merge documentDigest': scalarOutcomes(parseUsageEngineCommand, {
+        '64 hex digits': { ...commands['confirm-merge'], documentDigest: hex(64) },
+        '65 hex digits': { ...commands['confirm-merge'], documentDigest: hex(65) },
+      }),
+      'merge-preview output confirmationToken': scalarOutcomes(parseUsageEngineMergePreviewOutput, {
+        'v1. + 64 hex digits': { ...mergePreview, confirmationToken: token(64) },
+        'v1. + 65 hex digits': { ...mergePreview, confirmationToken: token(65) },
+      }),
+      'merge-preview output documentDigest': scalarOutcomes(parseUsageEngineMergePreviewOutput, {
+        '64 hex digits': { ...mergePreview, documentDigest: hex(64) },
+        '65 hex digits': { ...mergePreview, documentDigest: hex(65) },
+      }),
+      'publication revision, parser': scalarOutcomes(parseUsageEnginePublicationRevision, {
+        '160 characters': revision(160),
+        '161 characters': revision(161),
+      }),
+      'publish output revision': scalarOutcomes(parseUsageEnginePublicationOutput, {
+        '160 characters': {
+          ...publishOutput,
+          publication: { publishedAt: fixtureGeneratedAt, revision: revision(160) },
+        },
+        '161 characters': {
+          ...publishOutput,
+          publication: { publishedAt: fixtureGeneratedAt, revision: revision(161) },
+        },
+      }),
+      'replace-project-groups-by-reference revision': scalarOutcomes(parseUsageEngineCommand, {
+        '160 characters': { ...byReference, revision: revision(160) },
+        '161 characters': { ...byReference, revision: revision(161) },
+      }),
+      'rendezvous targetId, parser': scalarOutcomes(parseUsageEngineTargetId, {
+        '64 hex digits': hex(64),
+        '65 hex digits': hex(65),
+      }),
+    }).toMatchInlineSnapshot(`
+      {
+        "confirm-merge confirmationToken": {
+          "v1. + 64 hex digits": "accepted",
+          "v1. + 65 hex digits": "UsageEngineContractError invalid-contract",
+        },
+        "confirm-merge documentDigest": {
+          "64 hex digits": "accepted",
+          "65 hex digits": "UsageEngineContractError invalid-contract",
+        },
+        "merge-preview output confirmationToken": {
+          "v1. + 64 hex digits": "accepted",
+          "v1. + 65 hex digits": "UsageEngineContractError invalid-contract",
+        },
+        "merge-preview output documentDigest": {
+          "64 hex digits": "accepted",
+          "65 hex digits": "UsageEngineContractError invalid-contract",
+        },
+        "publication revision, parser": {
+          "160 characters": "accepted",
+          "161 characters": "UsageEngineContractError invalid-contract",
+        },
+        "publish output revision": {
+          "160 characters": "accepted",
+          "161 characters": "UsageEngineContractError invalid-contract",
+        },
+        "rendezvous targetId, parser": {
+          "64 hex digits": "accepted",
+          "65 hex digits": "Error",
+        },
+        "replace-project-groups-by-reference revision": {
+          "160 characters": "accepted",
+          "161 characters": "UsageEngineContractError invalid-contract",
+        },
+      }
+    `);
     expect({
       'project source reference, parser': scalarOutcomes(parseUsageEngineProjectSourceReference, {
         '64 hex digits': hexReference(64),
