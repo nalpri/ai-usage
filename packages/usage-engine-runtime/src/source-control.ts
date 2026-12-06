@@ -17,7 +17,6 @@ import {
   type CollectionSourceId,
   type SourceControlView,
   type SourcePolicyOverrides,
-  sanitizeSourceWarningCodes,
   sourceControlBounds,
 } from '@ai-usage/report-core/source-control';
 import {
@@ -40,6 +39,7 @@ import {
 } from 'effect';
 import { ENGINE_ERROR_POLICY, projectEngineFailureCause } from './runtime-errors';
 import type { ScheduledSource } from './source-adapters';
+import { boundedQueueDelayMs, classifySourceRunOutcome, sourceRunAnnotations } from './source-control-observation';
 import {
   awaitRun,
   awaitRuns,
@@ -57,6 +57,7 @@ import {
 } from './source-control-requests';
 import {
   admitPublicationJob,
+  admitPublicationRetry,
   admitSourceJob,
   applyDetectionTransition,
   cancelQueuedSourceJobTransition,
@@ -64,10 +65,10 @@ import {
   finishSourceJobTransition,
   type InternalControlState,
   initialSourceControlState,
-  outcomeAfterRun,
   type PublicationFinishDecision,
   type PublicationJob,
   type PublicationRetryPolicy,
+  publicationBackoffOpen,
   publicationSettleDecision,
   requestPublicationTransition,
   type SourceExecutionCompletion,
@@ -194,14 +195,7 @@ const PUBLICATION_MAX_DEFERRALS = 2;
 const PUBLICATION_SETTLE_MIN_WAIT_MS = 250;
 // A failed publication retries after 1, 2, 4, 8, 16 and 32 s, then only on new
 // demand (ADR 0097). The wait runs on a timer fiber, never on the worker.
-const PUBLICATION_RETRY_BASE_MS = 1000;
-const PUBLICATION_RETRY_MAX_DELAY_MS = 60_000;
-const PUBLICATION_MAX_AUTOMATIC_RETRIES = 6;
-const PUBLICATION_RETRY_POLICY: PublicationRetryPolicy = {
-  baseMs: PUBLICATION_RETRY_BASE_MS,
-  maxAutomaticRetries: PUBLICATION_MAX_AUTOMATIC_RETRIES,
-  maxDelayMs: PUBLICATION_RETRY_MAX_DELAY_MS,
-};
+const PUBLICATION_RETRY_POLICY: PublicationRetryPolicy = { baseMs: 1000, maxAutomaticRetries: 6, maxDelayMs: 60_000 };
 const yieldToHost = Effect.promise(() => hostScheduler.yield());
 
 interface ValidatedSourceControlOptions {
@@ -329,7 +323,7 @@ const createSourceControlScheduler = (runtime: SourceControlRuntime) => {
   const enqueueSource = (sourceId: CollectionSourceId, trigger: SourceJobTrigger): Effect.Effect<void> =>
     Effect.asVoid(admitOrJoin(sourceId, trigger, { admit: true, attach: false }));
 
-  const ensurePublicationQueued = (reason: PublicationJob['reason']): Effect.Effect<boolean> =>
+  const ensurePublicationQueued = (reason: Exclude<PublicationJob['reason'], 'retry'>): Effect.Effect<boolean> =>
     Effect.gen(function* () {
       const job = yield* modifyControlState(runtime, (state, queuedAt) => admitPublicationJob(state, queuedAt, reason));
       if (!job) {
@@ -337,6 +331,20 @@ const createSourceControlScheduler = (runtime: SourceControlRuntime) => {
       }
       yield* Queue.offer(runtime.queue, job);
       return true;
+    });
+
+  /** Sleeps, then admits the retry of backoff `generation`, or sleeps on for the backoff open then. */
+  const retryPublicationAfter = (delayMs: number, generation: number): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      yield* Effect.sleep(Duration.millis(delayMs));
+      const admission = yield* modifyControlState(runtime, (state, queuedAt) =>
+        admitPublicationRetry(state, queuedAt, generation, PUBLICATION_RETRY_POLICY),
+      );
+      if (admission._tag === 'admitted') {
+        yield* Queue.offer(runtime.queue, admission.job);
+      } else if (admission._tag === 'rearm') {
+        yield* retryPublicationAfter(admission.delayMs, admission.generation);
+      }
     });
 
   const requestPublication: Effect.Effect<PublicationWaiter> = Effect.gen(function* () {
@@ -426,55 +434,10 @@ const createSourceControlScheduler = (runtime: SourceControlRuntime) => {
     enqueueSource,
     ensurePublicationQueued,
     requestPublication,
+    retryPublicationAfter,
     scheduleCadence,
     scheduleCadenceAt,
   };
-};
-
-const sourceRunAnnotations = (
-  completion: SourceExecutionCompletion,
-  changed: boolean,
-  servedProjectionChanged: boolean,
-): Readonly<Record<string, LogValue>> => {
-  const result = completion._tag === 'success' ? completion.result : undefined;
-  const domainOutcome = outcomeAfterRun(completion, result?.unavailable, result?.warnings.length ?? 0);
-  const warningCodes = sanitizeSourceWarningCodes(result?.warnings ?? []);
-  return {
-    changed,
-    domainOutcome,
-    servedProjectionChanged,
-    ...(completion._tag === 'success' && completion.result.unavailable
-      ? { unavailableCode: completion.result.unavailable.code }
-      : {}),
-    ...(completion._tag === 'success'
-      ? {
-          inputCount: completion.result.inputCount,
-          outputCount: completion.result.outputCount,
-          warningsCount: completion.result.warnings.length,
-          ...(warningCodes.length === 0 ? {} : { warningCodes }),
-        }
-      : { failureKind: completion.failureKind }),
-  };
-};
-
-const boundedQueueDelayMs = (queuedAt: number, startedAt: number): number => {
-  const elapsed = startedAt - queuedAt;
-  return Number.isSafeInteger(elapsed) && elapsed >= 0 ? Math.min(elapsed, sourceControlBounds.maxQueueDelayMs) : 0;
-};
-
-const classifySourceRunOutcome = (exit: Exit.Exit<SourceExecutionCompletion, never>): BoundaryClassification => {
-  if (Exit.isFailure(exit)) {
-    return classifyExit(exit, ENGINE_ERROR_POLICY);
-  }
-  const completion = exit.value;
-  if (completion._tag === 'timed-out') {
-    return { outcome: 'timed-out', annotations: { failureKind: completion.failureKind } };
-  }
-  if (completion._tag === 'failed') {
-    return { outcome: 'failure', error: completion.cause, annotations: { failureKind: completion.failureKind } };
-  }
-  const { unavailable, warnings } = completion.result;
-  return { outcome: unavailable || warnings.length > 0 ? 'degraded' : 'success' };
 };
 
 const runSourceJobBody = (
@@ -709,9 +672,12 @@ const runPublicationJobBody = (
   });
 
 /**
- * Schedules what follows a finished attempt. It runs after the protected
- * body, on the worker, and never waits there: a retry sleeps on its own
- * interruptible timer fiber and only re-offers the job (ADR 0097).
+ * Schedules what follows a finished attempt. It runs after the protected body, on the worker, and
+ * never waits there: a retry sleeps on its own interruptible timer fiber and only re-offers the job
+ * (ADR 0097), armed only while its backoff is the open one. With several workers a failure can open
+ * another backoff between that check and the arming: the timer then sleeps on for it by the wall
+ * clock, so the retry comes late by at most this timer's delay plus a backward step of the wall clock
+ * (the re-armed sleep is capped at the policy's `maxDelayMs`), and early only by a forward step.
  */
 const followPublicationAttempt = (
   runtime: SourceControlRuntime,
@@ -722,17 +688,13 @@ const followPublicationAttempt = (
     if (attempt._tag === 'published' || finish.requeue === 'now') {
       yield* FiberHandle.clear(runtime.publicationRetry);
     }
+    const state = yield* SubscriptionRef.get(runtime.stateRef);
     if (finish.requeue === 'now') {
       yield* scheduler.ensurePublicationQueued('request');
-    } else if (finish.requeue === 'after') {
+    } else if (finish.requeue === 'after' && publicationBackoffOpen(state, finish.generation)) {
       yield* FiberHandle.run(
         runtime.publicationRetry,
-        Effect.interruptible(
-          Effect.sleep(Duration.millis(finish.delayMs)).pipe(
-            Effect.andThen(scheduler.ensurePublicationQueued('retry')),
-            Effect.asVoid,
-          ),
-        ),
+        Effect.interruptible(scheduler.retryPublicationAfter(finish.delayMs, finish.generation)),
       );
     }
   });

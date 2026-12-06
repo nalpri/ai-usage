@@ -37,3 +37,9 @@ export const MAX_SESSION_QUERY_RESULT_BYTES = 2 * 1024 * 1024;
 
 /** Largest number of rows accepted in one Session page or campaign-child result. */
 export const MAX_SESSION_QUERY_PAGE_SIZE = 200;
+
+/**
+ * Largest number of source turns one usage row may declare and record (ADR 0100). The largest row
+ * measured on 2026-12-05 held 351 Cursor export turns; a holder above the bound is a collector bug.
+ */
+export const MAX_SOURCE_TURNS_PER_ROW = 65_536;

@@ -70,6 +70,10 @@ _Avoid_: chat, transcript, thread
 One prompt-led unit of activity inside a session: the user prompt that opened it, the calls and tool activity attributable to it until the next prompt, and the child sessions it launched or messaged. A round is derived once from the harness's native units (Claude turns, Codex tasks, OpenCode message groups), which stay in the evidence. Activity that no prompt owns remains a round of its own rather than disappearing.
 _Avoid_: turn (as the reading unit), task, exchange, step
 
+**Source turn**:
+One native usage record a usage row aggregates, such as a line of a Cursor usage-events export. A stored row records the source turns it holds, so a stale copy of them can be proved and superseded.
+_Avoid_: round (a source turn is a billing record, not a reading unit)
+
 **Child session**:
 A session launched from another session, such as a Claude sub-agent, a Codex spawned thread, or an OpenCode child session. The link carries its evidence kind; a message sent to an existing child continues that same child session instead of creating a new one.
 _Avoid_: subagent run, agent instance, worker

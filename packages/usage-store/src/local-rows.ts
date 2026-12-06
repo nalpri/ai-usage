@@ -20,6 +20,7 @@ import {
   stripRtkSavings,
   upsertRtkContribution,
 } from './rtk-savings';
+import { keepSourceTurnCoverage } from './source-turn-coverage';
 import type { SqliteDatabase, SqliteStatement } from './sqlite-database';
 import { anyJsonValue, decodeStoredJson } from './stored-json';
 import type { StoredSourceAuthority, StoredUsageRowStatus } from './stored-usage-row';
@@ -84,6 +85,11 @@ export interface SupersedeReproducedLocalRowsInput {
   readonly machine: UsageMachine;
   /** Rows the collector rebuilt from turns read this pass, each with the emitted row holding those turns. */
   readonly pairs: readonly ReproducedRowPair[];
+  /**
+   * The source turn key version the same collection declared (ADR 0100). When set, a stored row with a
+   * record of this version for its exact content is left to the record: the pair counts as `unmatched`.
+   */
+  readonly sourceTurnKeyVersion?: number;
   readonly supersededAt?: Date;
 }
 
@@ -130,6 +136,8 @@ interface ClassifiedMergeRow {
   /** The stored row is kept as is: nothing is written for this incoming row. */
   kept: boolean;
   repairFleetMetadata: boolean;
+  /** The content hash stored under the key before this row; null when the key was new. */
+  replacedContentHash: string | null;
   reportProjectionChanged: boolean;
   row: SerializedMergeRow;
 }
@@ -336,6 +344,7 @@ export const classifyMergeRows = (
         classification: 'unchanged',
         fleetProjectionChanged: false,
         kept: true,
+        replacedContentHash: existing?.content_hash ?? null,
         repairFleetMetadata: false,
         reportProjectionChanged: false,
         row,
@@ -399,7 +408,15 @@ export const classifyMergeRows = (
       status: row.status,
       usage_unavailable: row.usageUnavailable === true ? 1 : null,
     });
-    return { classification, fleetProjectionChanged, kept: false, repairFleetMetadata, reportProjectionChanged, row };
+    return {
+      classification,
+      fleetProjectionChanged,
+      kept: false,
+      replacedContentHash: existing?.content_hash ?? null,
+      repairFleetMetadata,
+      reportProjectionChanged,
+      row,
+    };
   });
 };
 
@@ -471,6 +488,32 @@ export const writeClassifiedMergeRows = (
   return result;
 };
 
+/**
+ * The import's body, inside a transaction its caller opened: classifies and writes the rows, and for locally
+ * observed rows keeps the turns of the session rows it rewrote counted (ADR 0100, decision 3).
+ */
+export const writeMergeRowsInTransaction = (
+  db: SqliteDatabase,
+  preparedRows: PreparedMergeRow[],
+  now: string,
+  authority: StoredSourceAuthority,
+): ImportResult => {
+  const classifiedRows = classifyMergeRows(
+    db,
+    preparedRows.map(({ row }) => row),
+    authority,
+    now,
+  );
+  const result = writeClassifiedMergeRows(db, preparedRows, classifiedRows, now, authority);
+  if (authority === 'local-observed') {
+    const rewritten = classifiedRows.flatMap(({ classification, kept, replacedContentHash, row }) =>
+      classification === 'updated' && !kept && replacedContentHash !== null ? [{ replacedContentHash, row }] : [],
+    );
+    keepSourceTurnCoverage(db, rewritten, now);
+  }
+  return result;
+};
+
 export const importMergeRows = (
   dbPath: string,
   rows: SerializedMergeRow[],
@@ -485,13 +528,7 @@ export const importMergeRows = (
 
         db.exec('BEGIN IMMEDIATE');
         try {
-          const classifiedRows = classifyMergeRows(
-            db,
-            preparedRows.map(({ row }) => row),
-            authority,
-            now,
-          );
-          const result = writeClassifiedMergeRows(db, preparedRows, classifiedRows, now, authority);
+          const result = writeMergeRowsInTransaction(db, preparedRows, now, authority);
           db.exec('COMMIT');
           return result;
         } catch (error) {
@@ -528,6 +565,9 @@ export const updateUsageMachineLabel = (
           UPDATE usage_rows
           SET content_hash = ?, row_json = ?, updated_at = ?
           WHERE row_key = ? AND origin_machine_id = ? AND source_authority = 'local-observed'
+        `);
+        const rehashSourceTurnRecord = db.query(`
+          UPDATE usage_row_source_turns SET row_content_hash = ? WHERE row_key = ? AND row_content_hash = ?
         `);
         const validateFleetMetadata = db.query(`
           UPDATE usage_rows
@@ -597,6 +637,12 @@ export const updateUsageMachineLabel = (
               throw new Error('Relabeled usage row failed strict validation.');
             }
             update.run(relabeled.contentHash, JSON.stringify(relabeled), updatedAt, record.row_key, input.machine.id);
+            // A source turn record names the active form's hash (ADR 0100): follow it unless already stale.
+            rehashSourceTurnRecord.run(
+              usageContentHash({ ...content, status: 'active' }),
+              record.row_key,
+              usageContentHash({ ...storedContent, status: 'active' }),
+            );
             validateFleetMetadata.run(input.machine.label, record.row_key);
             updatedRows++;
           }
@@ -755,31 +801,24 @@ export const retireLocalRows = (input: RetireLocalRowsInput): Effect.Effect<Reti
   );
 };
 
-interface SupersessionStatements {
-  readonly candidate: SqliteStatement;
+/** The statements of a forward status rewrite (`rewriteActiveRowAsSuperseded`). */
+export interface SupersedeStatements {
   readonly supersede: SqliteStatement;
-  readonly target: SqliteStatement;
   readonly validateFleetMetadata: SqliteStatement;
 }
 
-const prepareSupersessionStatements = (db: SqliteDatabase): SupersessionStatements => ({
-  // Only an active, local-observed, sessionless row of this machine and harness can be superseded.
-  candidate: db.query(`
-    SELECT content_hash, row_json
-    FROM usage_rows
-    WHERE row_key = ? AND origin_machine_id = ? AND harness_key = ? AND source_authority = 'local-observed'
-      AND status = 'active' AND source_session_id IS NULL
-  `),
+interface SupersessionStatements extends SupersedeStatements {
+  readonly candidate: SqliteStatement;
+  readonly recorded: SqliteStatement;
+  readonly target: SqliteStatement;
+}
+
+/** The forward status rewrite and its fleet re-validation, shared by ADR 0098 and ADR 0100. */
+export const prepareSupersedeStatements = (db: SqliteDatabase): SupersedeStatements => ({
   supersede: db.query(`
     UPDATE usage_rows
     SET content_hash = ?, row_json = ?, status = 'superseded', superseded_by = ?, updated_at = ?
     WHERE row_key = ? AND status = 'active' AND source_authority = 'local-observed'
-  `),
-  target: db.query(`
-    SELECT 1 AS present
-    FROM usage_rows
-    WHERE row_key = ? AND origin_machine_id = ? AND harness_key = ? AND source_authority = 'local-observed'
-      AND status = 'active'
   `),
   // The update trigger clears fleet metadata on every row rewrite; re-validate it like the import does.
   validateFleetMetadata: db.query(`
@@ -789,12 +828,74 @@ const prepareSupersessionStatements = (db: SqliteDatabase): SupersessionStatemen
   `),
 });
 
+const prepareSupersessionStatements = (db: SqliteDatabase): SupersessionStatements => ({
+  ...prepareSupersedeStatements(db),
+  // Only an active, local-observed, sessionless row of this machine and harness can be superseded.
+  candidate: db.query(`
+    SELECT content_hash, row_json
+    FROM usage_rows
+    WHERE row_key = ? AND origin_machine_id = ? AND harness_key = ? AND source_authority = 'local-observed'
+      AND status = 'active' AND source_session_id IS NULL
+  `),
+  // A source turn record of the declared version for this exact active content (ADR 0100, decision 4).
+  recorded: db.query(`
+    SELECT 1 AS present
+    FROM usage_row_source_turns
+    WHERE row_key = ? AND turn_key_version = ? AND row_content_hash = ?
+  `),
+  target: db.query(`
+    SELECT 1 AS present
+    FROM usage_rows
+    WHERE row_key = ? AND origin_machine_id = ? AND harness_key = ? AND source_authority = 'local-observed'
+      AND status = 'active'
+  `),
+});
+
 const isSessionlessRowOf = (row: UsageRowWithOptionalSource, harnessKey: string): boolean =>
   row.source?.harnessKey === harnessKey && row.source.sourceSessionId == null;
 
 /** The serialized row an import of `row` would store: same key and content hash. */
-const storedFormOf = (row: UsageRowWithOptionalSource, machine: UsageMachine): SerializedMergeRow =>
+export const storedFormOf = (row: UsageRowWithOptionalSource, machine: UsageMachine): SerializedMergeRow =>
   prepareMergeRow(toSerializedMergeRow(row, machine)).row;
+
+/**
+ * Rewrites one stored active row as `superseded` (ADR 0098, ADR 0100): its JSON gets `status: 'superseded'`
+ * and a recomputed content hash, `superseded_by` names the holding row, `last_seen_at` is left alone and the
+ * fleet metadata the update trigger cleared is re-validated. `skipped` when the stored JSON is not a valid
+ * active merge row of this machine and harness, or, with `requireSessionless`, not a sessionless row.
+ */
+export const rewriteActiveRowAsSuperseded = (
+  statements: SupersedeStatements,
+  rowKey: string,
+  storedJson: unknown,
+  supersededByKey: string,
+  supersededAt: string,
+  scope: readonly [machineId: string, harnessKey: string],
+  options: { readonly requireSessionless: boolean },
+): 'superseded' | 'skipped' => {
+  const decoded = decodeStoredJson('usage_rows.row_json', storedJson, anyJsonValue);
+  const parsed = decoded.ok ? decoded.value : null;
+  if (
+    !(
+      isSerializedMergeRow(parsed) &&
+      parsed.status === 'active' &&
+      parsed.source.machineId === scope[0] &&
+      parsed.source.harnessKey === scope[1] &&
+      (!options.requireSessionless || parsed.source.sourceSessionId === null)
+    )
+  ) {
+    return 'skipped';
+  }
+  const { contentHash: _contentHash, ...content } = parsed;
+  const supersededContent = { ...content, status: 'superseded' as const };
+  const superseded = { ...supersededContent, contentHash: usageContentHash(supersededContent) };
+  if (!isSerializedMergeRow(superseded)) {
+    throw new Error('Superseded usage row failed strict validation.');
+  }
+  statements.supersede.run(superseded.contentHash, JSON.stringify(superseded), supersededByKey, supersededAt, rowKey);
+  statements.validateFleetMetadata.run(superseded.source.machineLabel || superseded.source.machineId, rowKey);
+  return 'superseded';
+};
 
 const supersedeOnePair = (
   statements: SupersessionStatements,
@@ -818,37 +919,22 @@ const supersedeOnePair = (
   if (candidate?.content_hash !== reproduced.contentHash || !statements.target.get(supersededBy.rowKey, ...scope)) {
     return 'unmatched';
   }
-  const decoded = decodeStoredJson('usage_rows.row_json', candidate.row_json, anyJsonValue);
-  const parsed = decoded.ok ? decoded.value : null;
+  // A row with a source turn record of the declared version is decided by its record alone (ADR 0100).
   if (
-    !(
-      isSerializedMergeRow(parsed) &&
-      parsed.status === 'active' &&
-      parsed.source.machineId === input.machine.id &&
-      parsed.source.harnessKey === input.harnessKey &&
-      parsed.source.sourceSessionId === null
-    )
+    input.sourceTurnKeyVersion !== undefined &&
+    statements.recorded.get(reproduced.rowKey, input.sourceTurnKeyVersion, candidate.content_hash)
   ) {
-    return 'skipped';
+    return 'unmatched';
   }
-  const { contentHash: _contentHash, ...content } = parsed;
-  const supersededContent = { ...content, status: 'superseded' as const };
-  const superseded = { ...supersededContent, contentHash: usageContentHash(supersededContent) };
-  if (!isSerializedMergeRow(superseded)) {
-    throw new Error('Superseded usage row failed strict validation.');
-  }
-  statements.supersede.run(
-    superseded.contentHash,
-    JSON.stringify(superseded),
+  return rewriteActiveRowAsSuperseded(
+    statements,
+    reproduced.rowKey,
+    candidate.row_json,
     supersededBy.rowKey,
     supersededAt,
-    reproduced.rowKey,
+    scope,
+    { requireSessionless: true },
   );
-  statements.validateFleetMetadata.run(
-    superseded.source.machineLabel || superseded.source.machineId,
-    reproduced.rowKey,
-  );
-  return 'superseded';
 };
 
 /**
