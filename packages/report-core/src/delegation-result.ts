@@ -380,7 +380,7 @@ export interface DelegationPromptInput {
   readonly subject: string | null;
 }
 
-/** Bytes of file listing the prompt carries at most; beside the bounded patch the prompt stays one argv element. */
+/** Bytes of file listing the prompt carries at most; beside the bounded patch the prompt stays small. */
 const PROMPT_FILE_LIST_BYTES = 16 * 1024;
 /** Characters of one prompt line taken from a free-text field (subject, criterion, constraint). */
 const PROMPT_LINE_CHARACTERS = 500;

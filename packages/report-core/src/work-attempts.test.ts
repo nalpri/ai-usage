@@ -526,7 +526,7 @@ describe('prompt and stream-json reading', () => {
     expect(root).toContain('Target session: unavailable');
     const merge = buildReviewPrompt({ patch, scope: { ...scope, parentCount: 2 }, sessionTitle: null });
     expect(merge).toContain('a merge commit, compared with its first parent only');
-    // The largest prompt the bounds allow still fits one Linux argv element (128 KiB).
+    // The largest prompt the bounds allow stays under 128 KiB (it travels on stdin; the bounds keep it small).
     const widest = buildReviewPrompt({
       patch: 'x'.repeat(REVIEW_ATTEMPT_BOUNDS.maxPatchPromptBytes - 1).concat('\n'),
       scope: {

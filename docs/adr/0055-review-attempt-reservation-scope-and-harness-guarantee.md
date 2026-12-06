@@ -3,7 +3,7 @@
 - **Status**: Accepted
 - **Date**: 2026-10-22
 - **Amends**: 0053 (loss of contact, prompt and flags, the hooks limit)
-- **Amended by**: [0062](0062-owned-codex-review-through-app-server.md), for Codex execution identity and owned stop requests.
+- **Amended by**: [0062](0062-owned-codex-review-through-app-server.md), for Codex execution identity and owned stop requests; 2026-12-06 (plan 136), the prompt travels on stdin.
 
 ## Context
 
@@ -82,3 +82,15 @@ command from the product exists yet.
 and `review-attempts-process.ts`, `packages/local-collectors/src/claude-review-launcher.ts`,
 `claude-review-scope.ts` and `claude-review-cli.ts`, each with its tests;
 `apps/web/e2e/work-attempt-production.spec.ts`; plan 118, lot K.
+
+## Amendment 2026-12-06 (plan 136): the prompt travels on stdin
+
+The Claude review prompt (the patch, the file names, the commit subject and the session title)
+no longer travels in the argument vector, where any local process could read it in
+`/proc/<pid>/cmdline` for the whole run. The launcher and the Claude delegation worker run
+`claude -p` with no positional prompt, write the prompt to the child's stdin and close it. The
+argument vector carries no reviewed text. `--session-id <uuid>` stays the process marker the
+engine looks for after a restart, and `-p` stays the first argument. The prompt bounds
+(`REVIEW_ATTEMPT_BOUNDS`, the 16 KiB file listing) are unchanged: they keep the prompt small, not
+under an argv ceiling. Checked against Claude Code 2.1.337 with one real review run from a
+scratch repository (plan 136, check V1).

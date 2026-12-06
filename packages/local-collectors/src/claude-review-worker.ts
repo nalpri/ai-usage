@@ -24,7 +24,7 @@ import { spawnBoundedJsonlProcess, spawnFailureDetail } from './review-worker-pr
 /**
  * The Claude Code delegation worker: the review launcher's argument vector (`claudeReviewArguments`,
  * ADR 0053/0055) and CLI qualification (`qualifyClaudeCli`), with the launch marker as
- * `--session-id`, the engine-built prompt, and `AI_USAGE_DELEGATION_DEPTH=1` in the allow-listed
+ * `--session-id`, the engine-built prompt on stdin, and `AI_USAGE_DELEGATION_DEPTH=1` in the allow-listed
  * environment. The `stream-json` output is read with the shared parser, extended here to keep the
  * `model` the `system/init` message names and the `usage` counters the `result` message carries.
  */
@@ -104,10 +104,12 @@ export const launchClaudeReviewWorker = async (
     }
     throw error;
   }
-  const args = claudeReviewArguments(
-    { effort: spec.effort, launchSessionId: spec.launchMarker, maxTurns: spec.maxTurns, model: spec.model },
-    spec.prompt,
-  );
+  const args = claudeReviewArguments({
+    effort: spec.effort,
+    launchSessionId: spec.launchMarker,
+    maxTurns: spec.maxTurns,
+    model: spec.model,
+  });
   const guarantee: DelegationHarnessGuarantee = {
     cliVersion,
     controls: [...DELEGATION_HARNESS_CONTROLS[HARNESS].controls],
@@ -159,7 +161,8 @@ export const launchClaudeReviewWorker = async (
         executable,
         heartbeatMs: spec.heartbeatMs,
         maxOutputBytes: spec.maxOutputBytes,
-        stdin: null,
+        // The prompt travels on stdin, as in the review launcher; argv shows no reviewed text.
+        stdin: spec.prompt,
         timeoutMs: spec.timeoutMs,
       },
       { onHeartbeat: events.onHeartbeat, onLine: consumeLine },
