@@ -840,24 +840,22 @@ delegation.start: arguments contain more than the maximum of 64 elements`.
   - the tool handler then counts elements (`server/mcp.js:165, 206-209`)
     before it runs the tool schema (`:218`).
 
-  In both SDKs the tool handler receives a parsed copy. Because the first
-  parse differs, any refusal by the request-params parse comes back with a
-  different error. That covers a non-record `arguments` (for example
-  `arguments: []`), a missing or non-string `name`, a `params` that is not an
-  object, or a malformed `task` or `_meta`. In v1 `parseWithCompat` throws
-  the raw zod error (`server/zod-json-schema-compat.js:44-49`). That error
-  has no numeric `code`, so the response is `-32603` InternalError, and its
-  message is the zod error's own message (`shared/protocol.js:426-427`). In
-  v2 the `Server` parse runs first and throws `-32602` InvalidParams, with
-  the message `Invalid tools/call request: ` followed by the validator's
-  message (`mcp-oHn3ureC.mjs:989-990`).
+  In both SDKs the tool handler receives a parsed copy. Both resolve zod
+  4.6.7, and its `v4/core/schemas.js` is byte-identical in the two installs,
+  so the `__proto__` exception applies to v1 too. The migration changes
+  nothing about what parses `arguments` before the bound.
 
-  Both SDKs resolve zod 4.6.7, and its `v4/core/schemas.js` is byte-identical
-  in the two installs, so the `__proto__` exception applies to v1 too. The
-  migration therefore changes nothing about what parses the arguments before
-  the bound. On that path it changes only the error code and the error message
-  of a refusal by the request-params parse: `-32603` with the raw zod message
-  in v1, `-32602` with the `Invalid tools/call request: ` prefix in v2.
+  What changes on that path is how a refusal by the request-params parse is
+  reported, on the 2025-era protocol versions the spike negotiated
+  (2025-06-18 and 2025-11-25, see 0e). A non-record `arguments` (for example
+  `arguments: []`) or a missing or non-string `name` (`types.js:1328-1337`;
+  `src-DdvbAHrR.mjs:1216-1219`) comes back as `-32603` InternalError with the
+  raw zod message in v1 (`server/zod-json-schema-compat.js:44-49`,
+  `shared/protocol.js:426-427`), and as `-32602` InvalidParams with the
+  `Invalid tools/call request: ` prefix in v2 (`mcp-oHn3ureC.mjs:989-990`).
+  Other malformed requests, and the 2026-07-28 era of v2, whose `tools/call`
+  params schema is a different one (`src-DdvbAHrR.mjs:3117-3131`), were not
+  compared.
 
   Orchestrator's reading of the STOP condition (Outcome paragraph of step 0
   and the STOP conditions): the condition is about the SDK validating the
@@ -1000,15 +998,19 @@ these parts was compared:
 - Tool titles, descriptions and annotations are the spike's own and were not
   compared.
 
-Comparing the real tools against the golden is left to Step 4's
-advertised-schema assertions. As written, those assertions cover only the
-parts of `delegation.start`, `work.context` and `delegation.list` that they
-name. Every other construct of the golden, including all of
-`delegation.qualify`, `delegation.status`, `delegation.cancel` and
-`delegation.evaluate`, is compared neither by 0d nor by those assertions
-(Step 4's other cases test calls, not advertised schemas). A complete
-comparison would diff each real tool's advertised schema against
-`golden-v1.json`.
+No complete comparison of each real tool's advertised schema against
+`golden-v1.json` exists yet. What exists: 0d compared the constructs the spike
+declares (the lists above); the adapter's existing registration tests assert
+the top-level property names of `delegation.start`
+(`packages/mcp-adapter/src/delegation.test.ts:209-213`) and `work.context`
+(`packages/mcp-adapter/src/index.test.ts:72-77`) and the tool annotations
+(`delegation.test.ts:181-200`, `index.test.ts:71`); Step 4's advertised-schema
+assertions add the parts of `delegation.start`, `work.context` and
+`delegation.list` that they name. Everything else in the golden, including
+all of `delegation.qualify`, `delegation.status`, `delegation.cancel` and
+`delegation.evaluate`, is compared by none of these. Recommended for Step 4:
+assert each real tool's whole advertised schema against the golden, with the
+expected differences listed above as the only allowed ones.
 
 **0e. Real clients** (spike server over stdio; the v1 fallback was never
 needed):
