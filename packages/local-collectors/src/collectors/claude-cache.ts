@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import { MAX_CLAUDE_SOURCE_PATHS, MAX_UNRECOGNIZED_CLAUDE_TYPES } from '@ai-usage/local-machine/claude-session-facts';
 import type { LocalHistoryStorage } from '@ai-usage/local-machine/local-history';
 import { isRecord } from '@ai-usage/report-core/datasets';
+import { parseSessionLaunchEvidence, type SessionLaunchEvidence } from '@ai-usage/report-core/session-lineage';
 import type { SkillObservation } from '@ai-usage/report-core/skill-observation';
 import { collectorCachePath, reviveCollectorRowsResult, reviveSkillObservationsResult } from '../collector-cache';
 import { COLLECTOR_CACHE_MAX_BYTES } from '../history-budgets';
@@ -23,6 +24,11 @@ export type ClaudeProvider = 'Claude sub' | 'Claude API';
 export interface ClaudeFileResult {
   /** Explicit launches only: a SendMessage recipient does not establish parentage. */
   declaredChildSourceSessionIds: string[];
+  /**
+   * The dated launches and messages of a transcript the parser read (ADR 0111); null when it yielded no
+   * session. Edges of a forked session come from its own records only, never from the prefix it replays.
+   */
+  launchEvidence: SessionLaunchEvidence | null;
   lineageIncomplete: boolean;
   observations: SkillObservation[];
   observationsTruncated: boolean;
@@ -103,7 +109,8 @@ interface ClaudeCache {
 // with `recordBudgetTruncated` cached; version 25 entries hold no row for such a transcript. The
 // same bump adds `unrecognizedRecords` and `unrecognizedTypes` (one bump for both, plan 130).
 // 27: a forked or resumed session's rows exclude the prefix it replays from its origin session
-// (plan 157); version 26 entries count those calls twice. Plans 153 and 154 share this bump.
+// (plan 157); version 26 entries count those calls twice. Plans 153 and 154 share this bump: entries
+// without `launchEvidence` (plan 154) are not revived, so every transcript is parsed once more.
 const CLAUDE_CACHE_VERSION = 27;
 const MAX_DECLARED_CLAUDE_CHILDREN = 512;
 const UNRECOGNIZED_TYPE_NAME = /^[a-zA-Z0-9._-]{1,64}$/;
@@ -141,6 +148,7 @@ export const reviveClaudeCacheEntry = (value: unknown, provider: ClaudeProvider)
   }
   const revived = reviveCollectorRowsResult(value.rows);
   const observations = reviveSkillObservationsResult(value.observations);
+  const launchEvidence = value.launchEvidence === null ? null : parseSessionLaunchEvidence(value.launchEvidence);
   const size = parseNonNegativeSafeInteger(value.size);
   const oversizedLines = parseNonNegativeSafeInteger(value.oversizedLines);
   const rejectedMetricRecords = parseNonNegativeSafeInteger(value.rejectedMetricRecords);
@@ -173,6 +181,7 @@ export const reviveClaudeCacheEntry = (value: unknown, provider: ClaudeProvider)
       value.declaredChildSourceSessionIds.length <= MAX_DECLARED_CLAUDE_CHILDREN &&
       value.declaredChildSourceSessionIds.every((id: unknown) => typeof id === 'string' && id.length > 0) &&
       typeof value.lineageIncomplete === 'boolean' &&
+      (value.launchEvidence === null || launchEvidence !== null) &&
       observations.valid &&
       typeof value.observationsTruncated === 'boolean' &&
       (repositoryKey === null || typeof repositoryKey === 'string') &&
@@ -185,6 +194,7 @@ export const reviveClaudeCacheEntry = (value: unknown, provider: ClaudeProvider)
     mtimeMs: value.mtimeMs,
     size: size.value,
     declaredChildSourceSessionIds: value.declaredChildSourceSessionIds,
+    launchEvidence,
     lineageIncomplete: value.lineageIncomplete,
     observations: observations.observations,
     observationsTruncated: value.observationsTruncated,

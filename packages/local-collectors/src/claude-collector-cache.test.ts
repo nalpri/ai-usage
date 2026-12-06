@@ -5,7 +5,7 @@ import path from 'node:path';
 import { MAX_CLAUDE_RECORDS, parseClaudeSessionFacts } from '@ai-usage/local-machine/claude-session-facts';
 import { createLocalHistoryStorage, LocalHistoryStorage } from '@ai-usage/local-machine/local-history';
 import { serializeUsageRow } from '@ai-usage/report-core/report-data';
-import { normalizeSessionLineage } from '@ai-usage/report-core/session-lineage';
+import { normalizeSessionLineage, type SessionLaunchEvidence } from '@ai-usage/report-core/session-lineage';
 import { projectSessionPage } from '@ai-usage/report-core/session-query';
 import { MAX_SKILL_OBSERVATIONS_PER_SESSION } from '@ai-usage/report-core/skill-observation';
 import { Effect } from 'effect';
@@ -710,6 +710,8 @@ describe('Claude per-file collector cache', () => {
     { field: 'unrecognizedTypes', value: ['not a code'] },
     { field: 'declaredChildSourceSessionIds', value: [null] },
     { field: 'lineageIncomplete', value: null },
+    { field: 'launchEvidence', value: { complete: true, edges: [{}], parentSourceSessionId: 'alpha' } },
+    { field: 'launchEvidence', value: undefined },
     { field: 'size', value: -1 },
     { field: 'mtimeMs', value: 'invalid' },
   ])('re-parses only the entry with invalid $field', async ({ field, value }) => {
@@ -721,6 +723,55 @@ describe('Claude per-file collector cache', () => {
     reads.clear();
     expect(await run()).toEqual(cold);
     expect(reads).toEqual(new Map([[alpha, 1]]));
+  });
+
+  describe('launch evidence', () => {
+    const launchEvidenceOf = (result: { launchEvidence?: readonly SessionLaunchEvidence[] }, id: string) =>
+      result.launchEvidence?.find((evidence) => evidence.parentSourceSessionId === id);
+
+    test('keeps the dated launch of a parsed transcript, the same on cold and warm scans', async () => {
+      const { alpha, directory, reads, run } = await fixture();
+      await writeFile(alpha, jsonl(...launch('alpha', 'child')));
+      await writeFile(path.join(directory, 'agent-child.jsonl'), jsonl(assistant('child-call')));
+      const cold = await run();
+      expect(launchEvidenceOf(cold, 'alpha')).toEqual({
+        complete: true,
+        edges: [
+          {
+            childSourceSessionId: 'agent-child',
+            evidence: 'claude-tool-call',
+            kind: 'spawn',
+            launchKey: 'launch-alpha-child',
+            occurredAt: '2026-04-25T08:00:00.000Z',
+            parentSourceSessionId: 'alpha',
+          },
+        ],
+        parentSourceSessionId: 'alpha',
+      });
+      expect(launchEvidenceOf(cold, 'beta')).toEqual({ complete: true, edges: [], parentSourceSessionId: 'beta' });
+      reads.clear();
+      expect(await run()).toEqual(cold);
+      expect(reads.size).toBe(0);
+    });
+
+    test('a malformed line makes the capture partial', async () => {
+      const { alpha, run } = await fixture();
+      await writeFile(alpha, `${jsonl(...launch('alpha', 'child'))}{incomplete\n`);
+      const evidence = launchEvidenceOf(await run(), 'alpha');
+      expect(evidence?.complete).toBe(false);
+      expect(evidence?.edges).toHaveLength(1);
+    });
+
+    test('an oversized line makes the capture partial', async () => {
+      const { alpha, run, storage } = await fixture();
+      await writeFile(alpha, `${jsonl(...launch('alpha', 'child'))}${'x'.repeat(1025)}\n`);
+      const boundedStorage: LocalHistoryStorage = {
+        ...storage,
+        readLines: (filePath, visit, limits) =>
+          storage.readLines(filePath, visit, filePath === alpha ? { ...limits, maxLineBytes: 1024 } : limits),
+      };
+      expect(launchEvidenceOf(await run(boundedStorage), 'alpha')?.complete).toBe(false);
+    });
   });
 
   test('caches observations even when their transcript has no usage row', async () => {
