@@ -504,7 +504,9 @@ export const publicationBackoffOpen = ({ publication }: InternalControlState, ge
  * a publication is queued or running or no demand is pending. Another timer
  * admits nothing; while a backoff is open and no attempt is running (whose end
  * arms the next timer; a queued job may be held back for RTK) it sleeps on
- * until that deadline by the wall clock (at most `maxDelayMs`).
+ * until that deadline by the wall clock (at most `maxDelayMs`): a backward step
+ * of the wall clock makes that retry later, a forward step earlier, by at most
+ * the step.
  */
 export const admitPublicationRetry = (
   state: InternalControlState,

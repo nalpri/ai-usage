@@ -1160,13 +1160,17 @@ describe('publication retry ownership', () => {
       if (backoff.admitted > 1) {
         simulation.broken.push(`${label}: a second retry was admitted for one backoff`);
       }
-      // The wall clock only shapes a rearm: a step moves the retry by at most its size.
+      // The wall clock only shapes a rearm: a forward step brings the retry earlier by at most the
+      // step; a backward step and an obsolete timer armed over it make it later by at most the step
+      // plus that timer's delay.
       const dueAt = backoff.openedAt + backoff.delayMs;
       if (timer.firesAt < dueAt - backoff.forwardMs) {
         simulation.broken.push(`${label}: a retry was admitted before its delay`);
       }
       if (timer.firesAt > dueAt + backoff.backwardMs + backoff.lateMs) {
-        simulation.broken.push(`${label}: a retry was admitted later than an obsolete timer's delay allows`);
+        simulation.broken.push(
+          `${label}: a retry was admitted later than a backward step plus an obsolete timer's delay allows`,
+        );
       }
     } else if (owner && idle && demand) {
       simulation.broken.push(`${label}: the open backoff's timer admitted nothing`);
