@@ -698,29 +698,28 @@ describe('usage engine real process store lifecycle', () => {
         expectedRefusal('startup-failure', 'store-initialization', 'schema-too-new'),
       );
 
-      // The refused migration also refuses the shutdown quiesce, so the lifecycle keeps the usage
-      // lease on disk for stale-owner recovery instead of releasing it; nothing else is left behind.
+      // Cleanup skips the shutdown quiesce of a store whose initialization failed, so it does not reopen
+      // the refused store and releases the usage lease: nothing is left behind.
       // The writer switches the file to WAL before it reads the version, so only the 100-byte header
       // (journal mode, change counter) differs: every page, the schema, and every row are untouched.
-      await expect(residualRuntimeFiles(fixture)).resolves.toEqual(['usage-lease']);
-      await expect(readLockOwner(fixture.usageLockPath)).resolves.toMatchObject({ pid: refused.pid });
+      await expect(residualRuntimeFiles(fixture)).resolves.toEqual([]);
       expect(await sha256AfterHeader(fixture.databasePath)).toBe(usagePagesBefore);
       expect(usageStoreSnapshot(fixture.databasePath)).toEqual(usageBefore);
 
-      // `check` is the operator's read-only verification: it names the dead lease and the unavailable
-      // store without mutating either. Effect 4's `runPromise` rejects with the `UsageStoreError` itself,
+      // `check` is the operator's read-only verification: it finds no lease and names the unavailable
+      // store without mutating it. Effect 4's `runPromise` rejects with the `UsageStoreError` itself,
       // so `inspectStore` reports its typed reason rather than a generic storage failure.
       const check = await checkEngine(fixture);
       expect(check.exitCode).toBe(1);
       expect(check.report).toMatchObject({
-        lock: { pid: refused.pid, state: 'stale' },
+        lock: { state: 'absent' },
         ok: false,
         store: { reason: 'schema-too-new', state: 'unavailable' },
       });
       expect(await sha256AfterHeader(fixture.databasePath)).toBe(usagePagesBefore);
       expect(usageStoreSnapshot(fixture.databasePath)).toEqual(usageBefore);
 
-      // Rollback is "restore a compatible store": the next compatible start recovers the dead lease itself.
+      // Rollback is "restore a compatible store": the next compatible start needs no lease recovery.
       mutateDatabase(fixture.databasePath, [`PRAGMA user_version = ${USAGE_STORE_SCHEMA_VERSION}`]);
       const { engine, rendezvous } = await serveUntilReady(fixture);
       expect((await statusRequest(rendezvous)).status).toBe(200);
