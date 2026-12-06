@@ -63,7 +63,7 @@ The files or databases written by a harness on this machine. It is the live coll
 _Avoid_: remote usage, cloud billing data
 
 **Session**:
-A single conversation or agent run found in local history. A session can include child sessions, such as Codex subagent threads.
+A single conversation or agent run found in local history. A session can include child sessions, such as Codex subagent threads. A forked or resumed session is its own session: the activity it replays from the session it continues remains that session's.
 _Avoid_: chat, transcript, thread
 
 **Round**:
@@ -93,6 +93,10 @@ _Avoid_: work thread, inferred task, active agent fleet
 The declared way a session was started, with three values: human, delegated, or automated review. It is absent when the harness did not declare one. An absent attribute is expressed by provenance, never by a sentinel value in its own domain.
 An automated review with a declared parent contributes to that parent's campaign. A review shape that declares no parent remains a standalone one-session review campaign; a declared but unresolved parent remains an integrity error.
 _Avoid_: unknown origin, origin unknown, undeclared as a category
+
+**Launch mode**:
+How the harness says a session was started: interactive (a terminal, editor or desktop session) or non-interactive (`codex exec`, `claude -p`). It says nothing about who started it: a non-interactive run may be started by a person or by a program. It is absent when the harness did not say, or said something this product cannot map without guessing; absence is a gap, never a value. The Sessions table marks a declared non-interactive session "Non-interactive".
+_Avoid_: driven by, headless as a category, automated (for a non-interactive run), unknown launch
 
 **Native outcome**:
 What a Session declared about itself at its last turn end, as its harness

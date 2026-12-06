@@ -255,6 +255,62 @@ describe('store opens validate or migrate once per schema state', () => {
     }
   });
 
+  // A store written before the session launch edge tables (ADR 0111) has the same user_version as a current
+  // one; only its tables, and so its schema cookie, differ.
+  const DROP_LAUNCH_EDGE_TABLES = 'DROP TABLE session_launch_edges; DROP TABLE session_launch_edge_sessions;';
+
+  const launchEdgeTablesState = (dbPath: string): { schemaVersion: number; tables: number; userVersion: number } => {
+    const db = new Database(dbPath, { readonly: true });
+    try {
+      const { tables } = db
+        .query(
+          "SELECT count(*) AS tables FROM sqlite_schema WHERE type = 'table' AND name IN ('session_launch_edge_sessions', 'session_launch_edges')",
+        )
+        .get() as { tables: number };
+      const { schema_version: schemaVersion } = db.query('PRAGMA schema_version').get() as { schema_version: number };
+      const { user_version: userVersion } = db.query('PRAGMA user_version').get() as { user_version: number };
+      return { schemaVersion, tables, userVersion };
+    } finally {
+      db.close();
+    }
+  };
+
+  test('a store without the launch edge tables replaces a validated current store and is still migrated', async () => {
+    const dbPath = await createStore();
+    expect(await readerOutcome(dbPath)).toBe('opened');
+    await Effect.runPromise(withUsageStoreWriter(dbPath, () => Effect.void));
+    const replacementPath = await createStore();
+    editStore(replacementPath, DROP_LAUNCH_EDGE_TABLES);
+    expect(launchEdgeTablesState(replacementPath)).toMatchObject({
+      tables: 0,
+      userVersion: USAGE_STORE_SCHEMA_VERSION,
+    });
+    await rename(replacementPath, dbPath);
+
+    // Readers validate the machine and served report tables only, never the additive families.
+    expect(await readerOutcome(dbPath)).toBe('opened');
+    await Effect.runPromise(withUsageStoreWriter(dbPath, () => Effect.void));
+    expect(launchEdgeTablesState(dbPath)).toMatchObject({ tables: 2, userVersion: USAGE_STORE_SCHEMA_VERSION });
+    expect(await readerOutcome(dbPath)).toBe('opened');
+  });
+
+  test('a current store that loses its launch edge tables in place is migrated again', async () => {
+    const dbPath = await createStore();
+    expect(await readerOutcome(dbPath)).toBe('opened');
+    await Effect.runPromise(withUsageStoreWriter(dbPath, () => Effect.void));
+    const current = launchEdgeTablesState(dbPath);
+    editStore(dbPath, DROP_LAUNCH_EDGE_TABLES);
+    // Same file and user_version: the schema cookie is what tells the two states apart.
+    const preLaunch = launchEdgeTablesState(dbPath);
+    expect(preLaunch).toMatchObject({ tables: 0, userVersion: current.userVersion });
+    expect(preLaunch.schemaVersion).not.toBe(current.schemaVersion);
+
+    expect(await readerOutcome(dbPath)).toBe('opened');
+    await Effect.runPromise(withUsageStoreWriter(dbPath, () => Effect.void));
+    expect(launchEdgeTablesState(dbPath)).toMatchObject({ tables: 2, userVersion: USAGE_STORE_SCHEMA_VERSION });
+    expect(await readerOutcome(dbPath)).toBe('opened');
+  });
+
   const writerFailureReason = async (dbPath: string): Promise<string> => {
     const outcome = await Effect.runPromise(Effect.result(withUsageStoreWriter(dbPath, () => Effect.void)));
     return outcome._tag === 'Failure' ? outcome.failure.reason : 'opened';

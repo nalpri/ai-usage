@@ -154,7 +154,7 @@ describe('readClaudeSessionAnalysis', () => {
     // for these unchanged files.
     await Bun.write(cachePath, JSON.stringify(withLegacyRows(cache, legacyRows, 12)));
     expect(await run(collectClaude, home)).toEqual(freshRows);
-    expect((await Bun.file(cachePath).json()).version).toBe(26);
+    expect((await Bun.file(cachePath).json()).version).toBe(27);
     expect(await run(collectClaude, home)).toEqual(freshRows);
   });
 
@@ -191,7 +191,7 @@ describe('readClaudeSessionAnalysis', () => {
     // these unchanged files.
     await Bun.write(cachePath, JSON.stringify(withLegacyRows(cache, legacyRows, 13)));
     expect(await run(collectClaude, home)).toEqual(freshRows);
-    expect((await Bun.file(cachePath).json()).version).toBe(26);
+    expect((await Bun.file(cachePath).json()).version).toBe(27);
   });
 
   test('surfaces a typed failure for a no-follow unsafe transcript', async () => {
@@ -257,5 +257,94 @@ describe('readClaudeSessionAnalysis', () => {
     const { projectPath: _updatedProjectPath, source: _updatedSource, ...updatedRowWithoutSource } = updatedRow;
     const updatedProjection = sessionProjectionFactsForSerializedRow(serializeUsageRow(updatedRowWithoutSource));
     expect(compareSessionProjectionFacts(updatedProjection, changedAnalysis!.projection).status).toBe('matches-report');
+  });
+
+  describe('a forked session', () => {
+    const ORIGIN = 'origin-1';
+    const FORK = 'fork-1';
+    const record = (index: number, sessionId: string, fields: Record<string, unknown>) => ({
+      timestamp: `2026-07-02T09:0${index}:00.000Z`,
+      uuid: `origin-record-${index}`,
+      parentUuid: index === 0 ? null : `origin-record-${index - 1}`,
+      sessionId,
+      ...fields,
+    });
+    const call = (index: number, sessionId: string, inputTokens: number) =>
+      record(index, sessionId, {
+        type: 'assistant',
+        requestId: `request-${index}`,
+        message: {
+          id: `message-${index}`,
+          model: 'claude-sonnet-4-6',
+          usage: { input_tokens: inputTokens, output_tokens: 5 },
+        },
+      });
+    const prompt = (index: number, sessionId: string, content: string) =>
+      record(index, sessionId, { type: 'user', message: { role: 'user', content } });
+    const originRecords = () => [
+      prompt(0, ORIGIN, 'Review the fixture module'),
+      call(1, ORIGIN, 100),
+      call(2, ORIGIN, 200),
+    ];
+    /** The origin's records copied into the fork with the fork's ids; `marked` adds the `forkedFrom` mark. */
+    const copies = (marked: boolean) =>
+      originRecords().map((entry, index) => ({
+        ...entry,
+        uuid: `fork-copy-${index}`,
+        sessionId: FORK,
+        ...(marked ? { forkedFrom: { sessionId: ORIGIN, messageUuid: entry.uuid } } : {}),
+      }));
+    const ownRecords = () => [
+      { ...prompt(5, FORK, 'Continue with the next step'), uuid: 'fork-user-5', parentUuid: 'fork-copy-2' },
+      { ...call(6, FORK, 30), uuid: 'fork-assistant-6', parentUuid: 'fork-user-5' },
+    ];
+    const forkRecords = (marked: boolean) => [
+      ...copies(marked),
+      { type: 'atis-latch', sessionId: FORK },
+      ...ownRecords(),
+    ];
+    const stage = async (home: string, id: string, records: readonly unknown[]) =>
+      Bun.write(
+        path.join(home, '.claude', 'projects', 'fixture', `${id}.jsonl`),
+        `${records.map((entry) => JSON.stringify(entry)).join('\n')}\n`,
+      );
+    const forkRow = (rows: Awaited<ReturnType<typeof collectOnce>>) =>
+      rows.find(({ source }) => source?.sourceSessionId === FORK);
+    const collectOnce = (home: string) => run(collectClaude, home);
+
+    test('reparses version 26 caches that counted the replayed calls in the fork', async () => {
+      const home = await makeHome();
+      await stage(home, ORIGIN, originRecords());
+      await stage(home, FORK, forkRecords(false));
+      const legacyRows = await collectOnce(home);
+      expect(forkRow(legacyRows)).toMatchObject({ calls: 3 });
+
+      await stage(home, FORK, forkRecords(true));
+      const freshRows = await collectOnce(home);
+      expect(forkRow(freshRows)).toMatchObject({ calls: 1, tokIn: 30 });
+
+      const cachePath = path.join(home, '.config', 'ai-usage', 'claude-cache.json');
+      const cache = await Bun.file(cachePath).json();
+      // Current fingerprints, inflated rows: what a version 26 cache holds for the unchanged files.
+      await Bun.write(cachePath, JSON.stringify(withLegacyRows(cache, legacyRows, 26)));
+      expect(await collectOnce(home)).toEqual(freshRows);
+      expect((await Bun.file(cachePath).json()).version).toBe(27);
+    });
+
+    test("matches the fork's report row and reads only its own round", async () => {
+      const home = await makeHome();
+      await stage(home, ORIGIN, originRecords());
+      await stage(home, FORK, forkRecords(true));
+      const row = forkRow(await collectOnce(home));
+      const analysis = await run(readClaudeSessionAnalysis(FORK), home);
+      if (!(row && analysis)) {
+        throw new Error('Expected the fork row and its analysis');
+      }
+      const { projectPath: _projectPath, source: _source, ...rowWithoutSource } = row;
+      const projection = sessionProjectionFactsForSerializedRow(serializeUsageRow(rowWithoutSource));
+      expect(compareSessionProjectionFacts(projection, analysis.projection).status).toBe('matches-report');
+      expect(analysis.projection).toMatchObject({ calls: 1, turns: 1 });
+      expect(analysis.detail.prompts).toHaveLength(1);
+    });
   });
 });

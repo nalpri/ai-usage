@@ -50,6 +50,9 @@ This package imports no other `@ai-usage/*` package.
 - `./report-capture-fingerprint`: semantic capture fingerprinting, and the one
   definition of what a fingerprint leaves out (the publication clocks).
 - `./report-data`: serialized report payloads and preparation.
+- `./schema-boundary`: the one boundary decoding policy (ADR 0106): owned and
+  foreign parse options, issue paths, the Standard Schema adapter, the
+  stored-fact guard, the UTF-8 byte bound and the exact empty object.
 - `./session-detail-request`: lightweight canonical detail request parsing,
   fingerprint, and shared validation error, without loading response validation.
   These exports remain available through `./session-detail`.
@@ -74,7 +77,8 @@ This package imports no other `@ai-usage/*` package.
 - `./usage-row`: usage-row derivations.
 
 `report-core` is pure: no filesystem, SQLite, Effect runtime, browser, or app
-state.
+state; it may use the validation modules `effect/Schema`, `effect/SchemaIssue`,
+`effect/SchemaAST`, `effect/Exit` and `effect/Result` (ADR 0106).
 
 ## `@ai-usage/local-machine`
 

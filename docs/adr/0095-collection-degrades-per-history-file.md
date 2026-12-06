@@ -150,8 +150,9 @@ the names in the local message) last, after lineage.
 ## Evidence
 
 - `packages/local-collectors/src/collectors/claude.ts`
-  (`readClaudeFileOrFailure`, `withholdClaudeSessions`,
-  `claudeRecordBudgetTruncated`, `collectClaudeResultWith`),
+  (`readClaudeFileOrFailure`, `claudeRecordBudgetTruncated`,
+  `collectClaudeResultWith`), `packages/local-collectors/src/collectors/claude-copies.ts`
+  (`withholdClaudeSessions`),
   `packages/local-machine/src/history-walk.ts` (`walkNewestFiles`),
   `packages/local-machine/src/claude-session-facts.ts`
   (`parseClaudeTranscript`, `extractClaudeSkillObservations`)
