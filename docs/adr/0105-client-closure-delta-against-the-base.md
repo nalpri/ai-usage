@@ -67,9 +67,9 @@ Schema work of plan 148.
   legitimate single-commit growth on record (+8,739 B) and below a route node
   or one of the larger lazy chunks going eager. The number never follows the
   measurement; it changes only through an amendment of this record.
-- **No silent fallback.** This is the complete rule for when the job fails;
-  every other sentence of this record that mentions a failure of the job
-  points here. An unmeasured build is never read as zero. An accepting line
+- **No silent fallback.** This is the rule for what the job decides, as the
+  job is written in `.github/workflows/pr-checks.yml`; every other sentence
+  of this record that mentions a failure of the job points here. An unmeasured build is never read as zero. An accepting line
   is a line of a commit message in `<base>..HEAD` that starts with
   `Bundle-Growth:`, then exactly one space, then a reason that is not empty.
   A bare `Bundle-Growth:`, one followed only by whitespace, or one whose
@@ -91,15 +91,10 @@ Schema work of plan 148.
     manifests, for example).
   - The tripwire is crossed: the summary says "tripped" and the job fails
     unless an accepting line is present, in which case it says "accepted".
-  - `closure-delta.ts` is invoked wrongly (a missing or empty `--head` or
-    `--base`, an unknown flag, a chooser boolean other than `true` or
-    `false`): it exits 2 without a summary and the job fails at that step.
-    The Compare step fails the same way when `git log` cannot list
-    `<base>..HEAD`, or when the commit messages cannot be read or the
-    summary cannot be written. No line accepts any of these. The workflow
-    as written passes valid arguments, so this guards a future edit of it.
-  - In every case not listed above, the job passes and the summary reports
-    the delta, a shrinking one included.
+  - Any other error in a step of the job (a tool, git or file error) fails
+    the job as it fails any CI step. No line accepts it.
+  - Otherwise the job passes and the summary reports the delta, a shrinking
+    one included.
 - **No first-load size remains in the tests.** The gzip ceiling and the
   recorded measurement are deleted. `apps/web/bundle/client-bundle.test.ts`
   keeps its structural assertions (resolved Panda tokens, breakpoints, the
@@ -107,7 +102,9 @@ Schema work of plan 148.
   a coarse 720,000 B raw limit, applied separately to each report layout
   entry and to the report page entry.
   `bun run --cwd apps/web bundle:closure` prints the first load of a local
-  build.
+  build: it runs `closure-delta.ts` without `--base`, and in that mode the
+  tool only measures the head, prints it and exits 0. The job always passes
+  `--base`.
 
 ## Consequences
 
