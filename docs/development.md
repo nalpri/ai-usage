@@ -62,8 +62,8 @@ Operator settings:
 | `PORT` | Port of the web listener, always bound to `127.0.0.1` | `3000` (`5173` for `bun run dev`) |
 | `AI_USAGE_HOME` | Home directory whose harness histories are read and under which the store and engine state live | `HOME` |
 | `AI_USAGE_DATABASE_PATH` | The usage store file | `.config/ai-usage/usage-store.sqlite` under the usage home |
-| `AI_USAGE_ENGINE_STATE_DIR` | Engine state directory: rendezvous file and upload inbox | `.config/ai-usage/engine` under the usage home |
-| `AI_USAGE_ROOT_DIR` | Config root: where `ai-usage.config.ts` is read and the root the engine identifies itself with | `bun run start`: the installation; the CLI: its working directory; the MCP server: the installation |
+| `AI_USAGE_ENGINE_STATE_DIR` | Engine state directory: rendezvous file, upload inbox and the working directory of the quota helpers | `.config/ai-usage/engine` under the usage home |
+| `AI_USAGE_ROOT_DIR` | Config root: where `ai-usage.config.ts` is read and the root the engine identifies itself with | the installation (`bun run start`, the CLI and the MCP server) |
 | `AI_USAGE_LOG_DIR` | Directory of the wide-event logs | `logs/` in the installation |
 | `AI_USAGE_TEMP_ROOT` | Temporary root of the engine and its workers | `TMPDIR`, else the system temporary directory |
 | `AI_USAGE_ENGINE_PORT` | Port of the engine control plane under `bun run start` | a free port chosen at start |
