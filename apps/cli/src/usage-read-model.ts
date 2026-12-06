@@ -4,7 +4,6 @@ import { type HarnessKey, isHarnessKey } from '@ai-usage/report-core/harness-met
 import {
   downsampleProviderQuotaHistoryPoints,
   type ProviderQuotaHistoryPoint,
-  projectLatestProviderQuotaObservation,
 } from '@ai-usage/report-core/provider-quota';
 import {
   createUsageReportPayload,
@@ -25,9 +24,12 @@ import {
   usageRowPricedCost,
   usageRowTokenTotal,
 } from '@ai-usage/report-core/usage-row';
+import {
+  flattenProviderQuotaHistoryPoints,
+  queryCurrentProviderQuotaHeads,
+} from '@ai-usage/report-data/provider-quota-history';
 import { usageEngineReportSourceIdsFor } from '@ai-usage/usage-engine-control';
 import {
-  queryLatestLocalProviderQuotaObservations,
   queryProviderQuotaObservations,
   queryServedReportRevisionLocalSnapshot,
   queryServedReportRevisionPortableConfig,
@@ -288,11 +290,11 @@ export const readUsageMachine = async (dbPath: string): Promise<UsageMachine> =>
 export const readLatestProviderQuotas = async (dbPath: string) => {
   // Result-then-throw keeps the typed UsageStoreError explicit at the Promise boundary, so
   // `quota --stored` can tell a never-collected machine (store-missing) from a real read failure.
-  const result = await Effect.runPromise(Effect.result(queryLatestLocalProviderQuotaObservations({ dbPath })));
+  const result = await Effect.runPromise(Effect.result(queryCurrentProviderQuotaHeads({ dbPath, machine: 'local' })));
   if (result._tag === 'Failure') {
     throw result.failure;
   }
-  return result.success.observations.map(projectLatestProviderQuotaObservation);
+  return result.success.heads;
 };
 
 /** The web history read bounds itself by observation count rather than by point count; match it. */
@@ -341,25 +343,7 @@ export const readProviderQuotaHistory = async (input: {
     throw result.failure;
   }
   const stored = result.success;
-  const points = stored.observations.flatMap(({ firstObservedAt, lastObservedAt, observation }) =>
-    observation.windows.map((window) => ({
-      accountScope: observation.accountScope,
-      blocked: window.blocked,
-      firstObservedAt,
-      group: window.group,
-      lastObservedAt,
-      limitSeconds: window.limitSeconds,
-      machineId: observation.machineId,
-      machineLabel: observation.machineLabel,
-      providerKey: observation.providerKey,
-      providerLabel: observation.providerLabel,
-      resetAt: window.resetsAt,
-      source: observation.source,
-      usedPercent: window.usedPercent,
-      windowId: window.id,
-      windowLabel: window.label,
-    })),
-  );
+  const points = flattenProviderQuotaHistoryPoints(stored.observations);
   const reduced = downsampleProviderQuotaHistoryPoints(
     withoutPreRangePoints(points, input.from),
     QUOTA_HISTORY_MAXIMUM_POINTS,
