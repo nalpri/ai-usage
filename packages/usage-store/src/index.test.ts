@@ -4336,6 +4336,26 @@ describe('held source turn supersession', () => {
     });
   });
 
+  test('renaming the machine leaves a stale record stale: the legacy rule still decides its row', async () => {
+    await withStore(async (dbPath) => {
+      const renamed = { id: machineA.id, label: `${machineA.label} renamed` };
+      await pass(dbPath, [{ row: exportE, turns: [t1, t2] }]);
+      const rebuilt = rowOf([sourceTurn(0, 30), sourceTurn(2, 30)]);
+      expect(keyOf(rebuilt)).toBe(keyOf(exportE));
+      await Effect.runPromise(importLocalRows({ dbPath, machine: machineA, rows: [rebuilt] }));
+      await Effect.runPromise(updateUsageMachineLabel({ dbPath, machine: renamed }));
+
+      const record = await readRecord(dbPath, exportE);
+      expect(record?.row_content_hash).toBe(contentHashOf(exportE));
+      expect(record?.row_content_hash).not.toBe((await readRaw(dbPath, exportE))?.content_hash);
+
+      const second = await pass(dbPath, [{ row: session([t1, t2]), turns: [t1, t2] }], { machine: renamed });
+
+      expect(second.result).toEqual(counts({ recordsWritten: 1, unmatched: 1 }));
+      expect((await readRaw(dbPath, exportE))?.status).toBe('active');
+    });
+  });
+
   test('a superseded row stays superseded while its turns are still counted in an active row', async () => {
     await withStore(async (dbPath) => {
       await pass(dbPath, [{ row: exportE, turns: [t1, t2] }]);
