@@ -80,8 +80,28 @@ const operationMessages: Readonly<Record<string, WarningSentence | EngineAddedSe
     (label) =>
       `${label} history may be deleted by Claude Code's transcript retention; check cleanupPeriodDays in its settings.`,
   ),
+  'claudeDesktopSessions.clamped': withRejected(
+    (label, n) => `${label} kept ${n} session file(s) with fields cut to the Work attention bounds.`,
+  ),
+  'claudeDesktopSessions.invalidJson': withRejected(
+    (label, n) => `${label} rejected ${n} session file(s) that are not valid JSON.`,
+  ),
+  'claudeDesktopSessions.notRegularFile': withRejected(
+    (label, n) => `${label} did not read ${n} registry item(s) that are not regular files.`,
+  ),
+  'claudeDesktopSessions.oversized': withRejected(
+    (label, n) => `${label} did not read ${n} session file(s) larger than the file size bound.`,
+  ),
+  'claudeDesktopSessions.rejectedFormat': withRejected(
+    (label, n) => `${label} rejected ${n} session file(s) without the required identity fields.`,
+  ),
   'claudeDesktopSessions.storeRefused': engineAdded(
     withRejected((label, n) => `The usage store refused ${n} ${label} record(s); they are missing from this pass.`),
+  ),
+  'claudeDesktopSessions.truncated': (label) =>
+    `${label} read only part of the session registry; later files were not read this pass.`,
+  'claudeDesktopSessions.unreadable': withRejected(
+    (label, n) => `${label} could not read ${n} session file(s) this pass.`,
   ),
   'claudeDesktopSessions.wakeReadFailed': engineAdded(
     () =>

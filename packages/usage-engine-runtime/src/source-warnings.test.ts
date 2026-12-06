@@ -205,6 +205,34 @@ describe('source warning publication boundary', () => {
         expected: 'Codex sessions skipped replacing export rows this pass; the older rows stay active.',
         warning: uncounted('cursorCsv.supersessionSkipped'),
       },
+      {
+        expected: 'Codex sessions kept 3 session file(s) with fields cut to the Work attention bounds.',
+        warning: counted('claudeDesktopSessions.clamped'),
+      },
+      {
+        expected: 'Codex sessions did not read 3 session file(s) larger than the file size bound.',
+        warning: counted('claudeDesktopSessions.oversized'),
+      },
+      {
+        expected: 'Codex sessions did not read 3 registry item(s) that are not regular files.',
+        warning: counted('claudeDesktopSessions.notRegularFile'),
+      },
+      {
+        expected: 'Codex sessions rejected 3 session file(s) that are not valid JSON.',
+        warning: counted('claudeDesktopSessions.invalidJson'),
+      },
+      {
+        expected: 'Codex sessions could not read 3 session file(s) this pass.',
+        warning: counted('claudeDesktopSessions.unreadable'),
+      },
+      {
+        expected: 'Codex sessions rejected 3 session file(s) without the required identity fields.',
+        warning: counted('claudeDesktopSessions.rejectedFormat'),
+      },
+      {
+        expected: 'Codex sessions read only part of the session registry; later files were not read this pass.',
+        warning: uncounted('claudeDesktopSessions.truncated'),
+      },
     ];
 
     for (const { expected, warning } of cases) {
