@@ -238,6 +238,10 @@ const resolveDatabaseLockTarget = (
     : inspectDatabaseLockTarget(absoluteDatabasePath);
 };
 
+/**
+ * An existing database's own name is resolved because a filesystem may answer to several spellings of it, and the
+ * lock path must be the same for all of them.
+ */
 const inspectDatabaseLockTarget = async (
   absoluteDatabasePath: string,
 ): Promise<ValidatedDatabaseLockTarget | undefined> => {
@@ -256,15 +260,16 @@ const inspectDatabaseLockTarget = async (
   if (!directory) {
     return;
   }
-  // One resolution of the path: the database and its lock are taken under the directory validated above.
-  const databasePath = path.join(directory.path, path.basename(absoluteDatabasePath));
-  const databaseStats = await lstat(databasePath).catch((error: unknown): Stats | undefined => {
+  const databaseStats = await lstat(absoluteDatabasePath).catch((error: unknown): Stats | undefined => {
     if (errorHasCode(error, 'ENOENT')) {
       return;
     }
     throw error;
   });
   validateDatabaseCandidate(absoluteDatabasePath, databaseStats);
+  const databasePath = databaseStats
+    ? await realpath(absoluteDatabasePath)
+    : path.join(directory.path, path.basename(absoluteDatabasePath));
   return {
     databasePath,
     directory,
