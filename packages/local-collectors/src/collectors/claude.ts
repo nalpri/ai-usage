@@ -411,6 +411,7 @@ const parseClaudeFile = (
         harnessKey: 'claude',
         sourceSessionId,
         ...(source.delegatedSessions ? { delegatedSessions: source.delegatedSessions } : {}),
+        ...(source.launchMode === undefined ? {} : { launchMode: source.launchMode }),
         ...(source.parentSourceSessionId === null ? {} : { parentSourceSessionId: source.parentSourceSessionId }),
         sourcePath: source.sourcePath,
         ...(source.vcs ? { vcs: source.vcs } : {}),

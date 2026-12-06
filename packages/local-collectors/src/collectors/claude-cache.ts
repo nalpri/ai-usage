@@ -103,7 +103,9 @@ interface ClaudeCache {
 // with `recordBudgetTruncated` cached; version 25 entries hold no row for such a transcript. The
 // same bump adds `unrecognizedRecords` and `unrecognizedTypes` (one bump for both, plan 130).
 // 27: a forked or resumed session's rows exclude the prefix it replays from its origin session
-// (plan 157); version 26 entries count those calls twice. Plans 153 and 154 share this bump.
+// (plan 157); version 26 entries count those calls twice. Plans 153 and 154 share this bump. Plan
+// 153: a root session's row records the launch mode its own first `entrypoint` declares (ADR
+// 0110); version 26 entries hold no Claude `launchMode`.
 const CLAUDE_CACHE_VERSION = 27;
 const MAX_DECLARED_CLAUDE_CHILDREN = 512;
 const UNRECOGNIZED_TYPE_NAME = /^[a-zA-Z0-9._-]{1,64}$/;

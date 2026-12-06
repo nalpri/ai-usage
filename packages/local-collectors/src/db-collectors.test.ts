@@ -408,6 +408,48 @@ describe('DB-backed Harness collectors', () => {
     expect(child?.subagent).toBe(true);
   });
 
+  test('collects the launch mode a root Claude transcript declares, and none for its sidechain', async () => {
+    const storage = new TestMemoryStorage();
+    const assistant = (requestId: string, extra: Record<string, unknown>) => ({
+      type: 'assistant',
+      timestamp: '2026-04-25T08:00:00.000Z',
+      cwd: '/work/ai-usage',
+      entrypoint: 'sdk-cli',
+      requestId,
+      message: {
+        id: `message-${requestId}`,
+        model: 'claude-sonnet-4-6',
+        usage: { input_tokens: 10, output_tokens: 5 },
+      },
+      ...extra,
+    });
+    storage.writeText(
+      '.claude/projects/-work-ai-usage/print-session.jsonl',
+      jsonl(assistant('request-1', { sessionId: 'print-session' })),
+    );
+    storage.writeText(
+      '.claude/projects/-work-ai-usage/agent-print-child.jsonl',
+      jsonl(assistant('request-2', { isSidechain: true, sessionId: 'print-session' })),
+    );
+    storage.writeText(
+      '.claude/projects/-work-ai-usage/sdk-session.jsonl',
+      jsonl(assistant('request-3', { entrypoint: 'sdk-ts', sessionId: 'sdk-session' })),
+    );
+    const collect = () => Effect.runPromise(collectClaude.pipe(Effect.provideService(LocalHistoryStorage, storage)));
+
+    for (const rows of [await collect(), await collect()]) {
+      const root = rows.find((row) => row.source?.sourceSessionId === 'print-session');
+      const child = rows.find((row) => row.source?.sourceSessionId === 'agent-print-child');
+      const sdk = rows.find((row) => row.source?.sourceSessionId === 'sdk-session');
+      expect(root?.origin).toBe('human');
+      expect(root?.source?.launchMode).toBe('exec');
+      expect(child?.origin).toBe('subagent');
+      expect(child?.source && 'launchMode' in child.source).toBe(false);
+      expect(sdk?.origin).toBe('human');
+      expect(sdk?.source && 'launchMode' in sdk.source).toBe(false);
+    }
+  });
+
   test('keeps an untimed Claude report duration unavailable', () => {
     const storage = new TestMemoryStorage();
     storage.writeText(
