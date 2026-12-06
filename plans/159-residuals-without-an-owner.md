@@ -269,7 +269,7 @@ are committed, under the 2026-12-05 answer for plan 142 (OD-1 (a)).
    row fail its own re-read (`optionalText` with `isRenderableMultilineText`,
    `report-core/src/work-attempts.ts:611-615`, `:180`), so the launch errors
    instead of being refused. **Rule: no raw value of an unreadable row leaves
-   the store read.** It is applied once, where the store builds the tuple of
+   the store read that builds its tuple.** It is applied once, where the store builds the tuple of
    a skipped row, by one function per family exported beside its parser
    (packet H step 1), so every consumer receives values that already satisfy
    the parser's contract. Each field is either accepted by the check the
@@ -298,19 +298,45 @@ are committed, under the 2026-12-05 answer for plan 142 (OD-1 (a)).
      fails.
    A timestamp that passes is carried as the parser carries it, normalized to
    its canonical instant. Leaving out a row whose state or release instant
-   fails costs no reservation: by the store's own reserving predicate
+   fails changes no reservation compared with today: by the store's own reserving predicate
    (`RESERVING_SQL`, `review-attempt-schema.ts:8-9`, `delegation-schema.ts:23`)
    a state outside the list reserves nothing (and the `state` column's CHECK
    forbids it), and neither does a `lost` row with a non-null `released_at`.
-   A live row with a non-null `released_at` still reserves by SQL, but its
-   only engine consumer of the tuple is startup recovery, which then marks it lost without a
-   scan (`markDelegationJobsLost` and `markReviewAttemptsLost` leave
-   `released_at` as stored, `delegation-store.ts:868-870`,
-   `review-attempt-store.ts:579-581`), after which it reserves nothing. A
+   A live row with a non-null `released_at` (valid or not; the parsers refuse
+   any live row with a release instant, `report-core/src/work-attempts.ts:922-923`)
+   still reserves by SQL, but startup marks it lost by SQL, without a scan and
+   whatever H does (`markDelegationJobsLost` and `markReviewAttemptsLost` select
+   live rows by state and leave `released_at` as stored,
+   `delegation-store.ts:862-870`, `review-attempt-store.ts:573-581`), after
+   which it reserves nothing. That frees its target without release evidence
+   while its worker may still run, for a Codex attempt too: a defect of
+   today's startup marking that H neither causes nor closes, named as a
+   residual of the packet (keeping the reservation would mean changing how
+   startup marks a live row, which H does not). A
    row whose id fails is left out because the id is the key every consumer
    names it by (the refusal text, the release command, the list) and a
    value the parser's id check refuses cannot be carried safely; it stays
-   reserved and is a residual of the packet. A scan key
+   reserved and is a residual of the packet. The rule covers the tuple read
+   only. One other store read names reserving rows by raw columns and is
+   outside H: the shared reservation admission. `readReviewReservationHolders`
+   (`packages/usage-store/src/review-reservations.ts:185`) selects every
+   reserving row of both families by SQL and copies `attempt_id` / `job_id`
+   into `holder.id` as stored (`:203`, `:223`); `holderLabel` (`:233-234`),
+   `describeReviewReservation` (`:256`) and the `pool-busy` text (`:284`,
+   `:329`) print it (and a legacy row's `checkout_path` and a job's
+   `pool_id`); the review launch writes that text into its refusal row's
+   `failure_reason` (`review-attempts.ts:596-597`, `refuse` at `:509`). So a
+   reserving row with a control character in its id makes every launch it
+   reserves against (same target, or same pool while the pool is full) fail
+   with "does not satisfy its own contract after insert"
+   (`review-attempt-store.ts:517-521`) instead of being refused. This is true
+   today, for readable and unreadable rows alike (a readable row's id passes
+   the check, so in practice only an unreadable one), and H does not change
+   it: the admission is shared by both families and its holder type reaches
+   the delegation start result (`delegation-store.ts:739`) and the
+   qualification (`delegation.ts:659`, `:675`), so cleaning it is a change of
+   its own, not part of releasing unreadable rows. It is named as a residual
+   of the packet, with the row whose id fails. A scan key
    that fails is `null`, so the row is never scanned and stays reserved:
    the process scanner matches the key as a substring of
    each command line (`review-attempts-process.ts:149-170`), so a damaged key
@@ -1466,14 +1492,27 @@ for the operator's merge (operator answers of 2026-12-06).
    SQL, and the loss reason they write says no marker could be looked for
    (`delegation.ts:1559-1562`, `review-attempts.ts:707-710`). It stays
    reserved exactly as it does today; freeing it needs a store repair this
-   packet does not write.
+   packet does not write. And, as today, a launch it reserves against is
+   not refused but fails: the shared reservation admission prints its raw
+   id into the refusal text, and the refusal row then fails its own
+   re-read (design decision 8, `review-reservations.ts:203`, `:233-234`,
+   `review-attempt-store.ts:517-521`). Cleaning that admission text is a
+   change of its own, outside this packet.
+   A fourth residual the pull request names: a live row (requested,
+   starting or running) with a non-null `released_at` is unreadable (the
+   parser refuses a release instant on a live row) and is left out of the
+   tuple, but that is not what frees it: startup marks it `lost` by SQL
+   and keeps its `released_at`, so it stops reserving, without release
+   evidence, while its worker may still run, a Codex attempt included
+   (`review-attempt-store.ts:573-581`, `delegation-store.ts:862-870`). This
+   is today's behaviour, and H does not change it.
 
 ### Done criteria
 
-- [ ] No raw value of an unreadable row leaves the store read: each field of the delegation and review tuples is accepted by the parser's own check, `null`, or its row is left out, exactly as design decision 8 lists (the step 1 table-driven tests, one per family).
+- [ ] No raw value of an unreadable row leaves the store read that builds its tuple: each field of the delegation and review tuples is accepted by the parser's own check, `null`, or its row is left out, exactly as design decision 8 lists (the step 1 table-driven tests, one per family).
 - [ ] An unreadable lost Codex attempt with a control character in `ended_at` still yields an `attempt-unresolved` refusal on the next launch, and the refusal row parses (the step 2 regression).
-- [ ] An unreadable live row can no longer hold a reservation once its process is gone, an unreadable Codex review attempt stays reserved until the operator's release frees it, and a row with a malformed scan key is never scanned (the step 1 and 2 tests).
-- [ ] The Work attempts list renders an unreadable held attempt with a state-dependent line and the "Declare the review ended" button, with the same `data-work-attempt-release` attribute as a parsed attempt (the step 3 SSR test; the component reuses the existing `release` handler, which the diff shows and no test presses); the server lists the cleaned rows step 1 returns without checking them again, a row whose id the release command would refuse (by its byte bound) is not listed, and an unreadable terminal row is listed as not holding a reservation (the step 3 server test); the engine releases an unreadable attempt from its id (the step 2 `releaseReservation` test). The pull request quotes the SSR-rendered held-row HTML and names three residuals: the deferred browser and axe check of that row, a held attempt pushed out of the list by its limit, and a reserving row whose id fails its check, which nothing releases.
+- [ ] An unreadable live row can no longer hold a reservation once its process is gone, an unreadable Codex review attempt whose `released_at` is SQL `NULL` stays reserved until the operator's release frees it (a live row with a non-null `released_at` is the fourth residual below), and a row with a malformed scan key is never scanned (the step 1 and 2 tests).
+- [ ] The Work attempts list renders an unreadable held attempt with a state-dependent line and the "Declare the review ended" button, with the same `data-work-attempt-release` attribute as a parsed attempt (the step 3 SSR test; the component reuses the existing `release` handler, which the diff shows and no test presses); the server lists the cleaned rows step 1 returns without checking them again, a row whose id the release command would refuse (by its byte bound) is not listed, and an unreadable terminal row is listed as not holding a reservation (the step 3 server test); the engine releases an unreadable attempt from its id (the step 2 `releaseReservation` test). The pull request quotes the SSR-rendered held-row HTML and names four residuals: the deferred browser and axe check of that row, a held attempt pushed out of the list by its limit, a reserving row whose id fails its check, which nothing releases and which makes a launch it reserves against fail instead of being refused, and a live row with a non-null `released_at`, which startup frees without release evidence.
 - [ ] The pull request says DATA and waits for the operator's merge.
 - [ ] `bun run check && bun run lint && bun run typecheck && bun run test` → exit 0.
 
