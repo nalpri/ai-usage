@@ -328,7 +328,19 @@ export const existingRegularFileMode = async (filePath: string, defaultMode: num
   }
 };
 
-export const writeExclusiveFile = async (filePath: string, content: string | Buffer, mode: number): Promise<void> => {
+/** The part of a file handle the write needs to make its content durable; a test seam records the sync through it. */
+export interface SyncableFile {
+  readonly sync: () => Promise<void>;
+}
+
+const syncFileHandle = (file: SyncableFile): Promise<void> => file.sync();
+
+export const writeExclusiveFile = async (
+  filePath: string,
+  content: string | Buffer,
+  mode: number,
+  syncFile: (file: SyncableFile) => Promise<void> = syncFileHandle,
+): Promise<void> => {
   let temporaryFile: Awaited<ReturnType<typeof open>> | undefined;
   let created = false;
   try {
@@ -336,7 +348,7 @@ export const writeExclusiveFile = async (filePath: string, content: string | Buf
     created = true;
     await temporaryFile.chmod(mode);
     await temporaryFile.writeFile(content);
-    await temporaryFile.sync();
+    await syncFile(temporaryFile);
     await temporaryFile.close();
     temporaryFile = undefined;
   } catch (error) {
@@ -352,9 +364,10 @@ export const writeTemporarySibling = async (
   filePath: string,
   content: string | Buffer,
   mode: number,
+  syncFile: (file: SyncableFile) => Promise<void> = syncFileHandle,
 ): Promise<string> => {
   const temporaryPath = path.join(path.dirname(filePath), `.${path.basename(filePath)}.${randomUUID()}.tmp`);
-  await writeExclusiveFile(temporaryPath, content, mode);
+  await writeExclusiveFile(temporaryPath, content, mode, syncFile);
   return temporaryPath;
 };
 
@@ -375,9 +388,11 @@ export const syncDirectory = async (directory: string, platform: NodeJS.Platform
 export interface AtomicWritePort {
   readonly rename: (from: string, to: string) => Promise<void>;
   readonly syncDirectory: (directory: string) => Promise<void>;
+  readonly syncFile: (file: SyncableFile) => Promise<void>;
 }
 
-const nodeAtomicWritePort: AtomicWritePort = {
+export const nodeAtomicWritePort: AtomicWritePort = {
+  syncFile: syncFileHandle,
   rename,
   syncDirectory: (directory) => syncDirectory(directory),
 };
@@ -392,7 +407,7 @@ export const atomicWriteFile = async (
   port: AtomicWritePort = nodeAtomicWritePort,
 ): Promise<void> => {
   const mode = await existingRegularFileMode(filePath, defaultMode);
-  const temporaryPath = await writeTemporarySibling(filePath, content, mode);
+  const temporaryPath = await writeTemporarySibling(filePath, content, mode, port.syncFile);
   try {
     await port.rename(temporaryPath, filePath);
   } catch (error) {

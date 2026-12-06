@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { type AtomicWritePort, atomicWriteFile, syncDirectory } from './filesystem';
+import { type AtomicWritePort, atomicWriteFile, nodeAtomicWritePort, syncDirectory } from './filesystem';
 
 const withTemporaryDirectory = async (run: (directory: string) => Promise<void>): Promise<void> => {
   const directory = await mkdtemp(path.join(tmpdir(), 'ai-usage-skills-filesystem-'));
@@ -14,8 +14,11 @@ const withTemporaryDirectory = async (run: (directory: string) => Promise<void>)
 };
 
 const recordingPort = (calls: string[], options: { failSync?: Error } = {}): AtomicWritePort => ({
+  syncFile: async (file) => {
+    calls.push('sync temporary');
+    await file.sync();
+  },
   rename: async (from, to) => {
-    // The temporary file is complete (written and synced by `writeExclusiveFile`) before it takes the name.
     calls.push(`rename ${path.basename(from).endsWith('.tmp') ? 'temporary' : from} ${to}`);
     calls.push(`temporary holds ${await readFile(from, 'utf8')}`);
     await rename(from, to);
@@ -30,7 +33,7 @@ const recordingPort = (calls: string[], options: { failSync?: Error } = {}): Ato
 });
 
 describe('atomicWriteFile', () => {
-  test('renames the synced temporary file onto the name, then syncs the directory', async () => {
+  test('syncs the temporary file, renames it onto the name, then syncs the directory', async () => {
     await withTemporaryDirectory(async (directory) => {
       const target = path.join(directory, 'state.json');
       await writeFile(target, 'old\n', { mode: 0o600 });
@@ -38,7 +41,12 @@ describe('atomicWriteFile', () => {
 
       await atomicWriteFile(target, 'new\n', 0o600, recordingPort(calls));
 
-      expect(calls).toEqual([`rename temporary ${target}`, 'temporary holds new\n', `sync ${directory}`]);
+      expect(calls).toEqual([
+        'sync temporary',
+        `rename temporary ${target}`,
+        'temporary holds new\n',
+        `sync ${directory}`,
+      ]);
       await expect(readFile(target, 'utf8')).resolves.toBe('new\n');
       expect(await readdir(directory)).toEqual(['state.json']);
     });
@@ -68,6 +76,30 @@ describe('atomicWriteFile', () => {
 
       await expect(readFile(target, 'utf8')).resolves.toBe('new\n');
       expect(await readdir(directory)).toEqual(['state.json']);
+    });
+  });
+
+  test('the default port syncs the file handle it is given', async () => {
+    let synced = false;
+
+    await nodeAtomicWritePort.syncFile({
+      sync: () => {
+        synced = true;
+        return Promise.resolve();
+      },
+    });
+
+    expect(synced).toBe(true);
+  });
+
+  test('the default port syncs the real directory', async () => {
+    await withTemporaryDirectory(async (directory) => {
+      const missing = nodeAtomicWritePort.syncDirectory(path.join(directory, 'missing'));
+      if (process.platform === 'win32') {
+        await expect(missing).resolves.toBeUndefined();
+      } else {
+        await expect(missing).rejects.toMatchObject({ code: 'ENOENT' });
+      }
     });
   });
 });
