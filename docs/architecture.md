@@ -158,8 +158,9 @@ ownership, file type, link count, PID liveness, and process start time and fail
 closed when evidence is suspicious. A writer start that creates store
 directories (a directory is the start's only when its own `mkdir` created it)
 resolves only once it synced the parent of every directory it created, or could
-not open that parent, as on Windows; a refused start removes what it created,
-and says so in the refusal when it could not. This holds for crashes, refused
+not open that parent, as on Windows; a start refused before its store directory
+is validated and synced removes what it created, and says so in the refusal when
+it could not. This holds for crashes, refused
 starts and two honest starts at once, not for a process of the same user that
 replaces path components during the start (the full rule is the doc comment of
 `apps/usage-engine/src/created-store-directories.ts`).
