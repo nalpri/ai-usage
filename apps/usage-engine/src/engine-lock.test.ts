@@ -529,11 +529,17 @@ describe('usage engine writer lock', () => {
     });
 
     // A later component's own `mkdir` fails after this start created the directory above it: the creation's error
-    // refuses the start and the created directory is removed, or kept with the removal failure as the cause.
-    test.each([
-      ['its parent turned read-only', 'read-only'],
-      ['a file in its place', 'obstructed'],
-    ] as const)(
+    // refuses the start and the created directory is removed, or kept with the removal failure as the cause. Root
+    // ignores the read-only mode, so that row runs only for another user.
+    const mkdirFailureRunsAsRoot = typeof process.getuid === 'function' && process.getuid() === 0;
+    test.each(
+      (
+        [
+          ['its parent turned read-only', 'read-only'],
+          ['a file in its place', 'obstructed'],
+        ] as const
+      ).filter(([, cause]) => !(mkdirFailureRunsAsRoot && cause === 'read-only')),
+    )(
       'a start whose mkdir fails below a directory it created, because of %s, refuses with the mkdir error',
       async (_cause, cause) => {
         const fixture = await realpath(await createFixture());
