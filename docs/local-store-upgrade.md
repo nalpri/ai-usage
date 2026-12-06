@@ -532,6 +532,10 @@ first own record. On the operator's store at planning that was 73 rows and
 followed by undated housekeeping, is retired; on 2026-12-05 the one such
 transcript had no stored row.
 
+Skill observations are not rewritten: a declared observation already stored
+for a replayed `Skill` call under the fork's session id stays stored (ADR 0099,
+residuals). On 2026-12-06 the operator's store held none.
+
 Rollback: an older binary ignores the newer cache version, re-reads every
 transcript and stores the old totals again. That is the double count again, not
 a loss, and running the newer code fixes it again. Back up the usage store

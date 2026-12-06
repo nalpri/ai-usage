@@ -104,6 +104,17 @@ parent link is derived from them here; fork lineage is separate work (plans
     marked call's origin was present.
   - **Rows from other machines** change only when their machine exports a
     bundle from this code.
+  - **Skill observations stored before the upgrade.** The skill extraction
+    stamps a call with its record's `sessionId`. A kept-origin copy carries the
+    origin's id and the same `tool_use` id, so it always shared the origin's
+    observation. A `forkedFrom` copy carries the fork's id, so a cache 26 pass
+    stored a replayed `Skill` call as a declared observation of the fork. The
+    upgraded extraction no longer emits it, but the skill store only upserts
+    declared observations and never deletes them, so such a row would survive
+    and count that invocation twice. On 2026-12-06 no replayed `Skill` call
+    carried the fork's id (2 carried the origin's) and the store held 0 such
+    rows. Removing stale observations would be a store change, outside this
+    decision; the count is repeated after the first start.
   - **Format drift.** A third replay encoding would count twice again. A future
     top-level record carrying a foreign `sessionId` without being a replay
     would have its calls dropped. The metadata census of plan 157 packet C is
