@@ -796,6 +796,7 @@ describe('acli jira workitem view --json (parseJiraIssueView)', () => {
       ['comments total negative', json(comments([comment(1)], -1))],
       ['comments total fractional', json(comments([comment(1)], 1.5))],
       ['comments total string', json(comments([comment(1)], '3'))],
+      ['comments total zero below entries', json(comments([comment(1)], 0))],
       ['comment id empty', json(comments([comment(1, { id: '' })]))],
       ['comment id missing', json(comments([comment(1, { id: undefined })]))],
       [
@@ -818,6 +819,37 @@ describe('acli jira workitem view --json (parseJiraIssueView)', () => {
       ['comment ADF 20 wrappers (text at depth 40)', json(comments([comment(1, { body: deepAdf(20) })]))],
       ['comment ADF text at visit 2000', json(comments([comment(1, { body: adfTextAtVisit(2000) })]))],
       ['comment ADF text at visit 2001', json(comments([comment(1, { body: adfTextAtVisit(2001) })]))],
+      // The walk stops once the text read reaches the excerpt bound (each text counts one separator).
+      [
+        'comment ADF text reaching 279 characters, then one more',
+        json(
+          comments([
+            comment(1, {
+              body: {
+                content: [
+                  { text: padded('w', 278), type: 'text' },
+                  { text: 'z', type: 'text' },
+                ],
+              },
+            }),
+          ]),
+        ),
+      ],
+      [
+        'comment ADF text reaching 280 characters, then one more',
+        json(
+          comments([
+            comment(1, {
+              body: {
+                content: [
+                  { text: padded('w', 279), type: 'text' },
+                  { text: 'z', type: 'text' },
+                ],
+              },
+            }),
+          ]),
+        ),
+      ],
       [
         'comment ADF 3000 text nodes',
         json(
@@ -882,6 +914,8 @@ describe('acli jira workitem view --json (parseJiraIssueView)', () => {
         "comment ADF text at depth 21": "commentCount=1 comments=[{"authorLabel":"Author 1","createdAt":"2026-10-11T08:00:00.000Z","excerpt":"","id":"1"}]",
         "comment ADF text at visit 2000": "commentCount=1 comments=[{"authorLabel":"Author 1","createdAt":"2026-10-11T08:00:00.000Z","excerpt":"last","id":"1"}]",
         "comment ADF text at visit 2001": "commentCount=1 comments=[{"authorLabel":"Author 1","createdAt":"2026-10-11T08:00:00.000Z","excerpt":"","id":"1"}]",
+        "comment ADF text reaching 279 characters, then one more": "commentCount=1 comments=[{"authorLabel":"Author 1","createdAt":"2026-10-11T08:00:00.000Z","excerpt":"wxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx z","id":"1"}]",
+        "comment ADF text reaching 280 characters, then one more": "commentCount=1 comments=[{"authorLabel":"Author 1","createdAt":"2026-10-11T08:00:00.000Z","excerpt":"wxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx","id":"1"}]",
         "comment author address": "commentCount=1 comments=[{"authorLabel":"someone","createdAt":"2026-10-11T08:00:00.000Z","excerpt":"Note 1","id":"1"}]",
         "comment author at 65": "commentCount=1 comments=[{"authorLabel":"axxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx","createdAt":"2026-10-11T08:00:00.000Z","excerpt":"Note 1","id":"1"}]",
         "comment author missing": "commentCount=1 comments=[{"authorLabel":"someone","createdAt":"2026-10-11T08:00:00.000Z","excerpt":"Note 1","id":"1"}]",
@@ -902,6 +936,7 @@ describe('acli jira workitem view --json (parseJiraIssueView)', () => {
         "comments total fractional": "commentCount=1 comments=[{"authorLabel":"Author 1","createdAt":"2026-10-11T08:00:00.000Z","excerpt":"Note 1","id":"1"}]",
         "comments total negative": "commentCount=1 comments=[{"authorLabel":"Author 1","createdAt":"2026-10-11T08:00:00.000Z","excerpt":"Note 1","id":"1"}]",
         "comments total string": "commentCount=1 comments=[{"authorLabel":"Author 1","createdAt":"2026-10-11T08:00:00.000Z","excerpt":"Note 1","id":"1"}]",
+        "comments total zero below entries": "commentCount=0 comments=[{"authorLabel":"Author 1","createdAt":"2026-10-11T08:00:00.000Z","excerpt":"Note 1","id":"1"}]",
         "empty output": "invalid: acli returned an unexpected issue shape",
         "fields not an object, flat summary": "assigneeLabel=null commentCount=null comments=[] parentKey=null sprint=null status=null statusCategory=null summary="Top summary" updatedAt=null url=absent",
         "key lowercase with spaces": "same as baseline",
@@ -961,6 +996,8 @@ describe('acli error bodies (httpStatusOf)', () => {
       ['status "4044"', '{"status":"4044"}'],
       // In range once read as a number, so only the three-digit text check can refuse it.
       ['status "0404"', '{"status":"0404"}'],
+      // In range once read as a number, so only the digits of the text check can refuse it.
+      ['status "1e2"', '{"status":"1e2"}'],
       ['status 99', '{"status":99}'],
       ['status 100', '{"status":100}'],
       ['status 599', '{"status":599}'],
@@ -969,6 +1006,7 @@ describe('acli error bodies (httpStatusOf)', () => {
       ['status null', '{"status":null}'],
       ['statusCode 404', '{"statusCode":404}'],
       ['httpStatus 404', '{"httpStatus":404}'],
+      ['status_code 404', '{"status_code":404}'],
       ['code 401', '{"code":401}'],
       ['code text, statusCode 404', '{"code":"NOT_FOUND","statusCode":404}'],
       ['status 99 then statusCode 404', '{"status":99,"statusCode":404}'],
@@ -1006,6 +1044,7 @@ describe('acli error bodies (httpStatusOf)', () => {
         "not JSON": "view invalid: acli exited 1 with an unreadable body | search network: acli discovery network (exit 1)",
         "response.statusCode 401": "view unauthenticated: Jira rejected the credentials (HTTP 401); sign in to Jira (acli jira auth login) | search unauthenticated: acli discovery unauthenticated (exit 1)",
         "status \\"0404\\"": "view network: acli exited 1 with an error body without an HTTP status | search network: acli discovery network (exit 1)",
+        "status \\"1e2\\"": "view network: acli exited 1 with an error body without an HTTP status | search network: acli discovery network (exit 1)",
         "status \\"404\\"": "view not-found: Jira returned HTTP 404 (not found or not visible to this account) | search not-found: acli discovery not-found (exit 1)",
         "status \\"4044\\"": "view network: acli exited 1 with an error body without an HTTP status | search network: acli discovery network (exit 1)",
         "status 100": "view network: Jira returned HTTP 100 | search network: acli discovery network (exit 1)",
@@ -1021,6 +1060,7 @@ describe('acli error bodies (httpStatusOf)', () => {
         "status null": "view network: acli exited 1 with an error body without an HTTP status | search network: acli discovery network (exit 1)",
         "status with unknown keys": "view not-found: Jira returned HTTP 404 (not found or not visible to this account) | search not-found: acli discovery not-found (exit 1)",
         "statusCode 404": "view not-found: Jira returned HTTP 404 (not found or not visible to this account) | search not-found: acli discovery not-found (exit 1)",
+        "status_code 404": "view network: acli exited 1 with an error body without an HTTP status | search network: acli discovery network (exit 1)",
         "top-level wins over error": "view unauthenticated: Jira rejected the credentials (HTTP 401); sign in to Jira (acli jira auth login) | search unauthenticated: acli discovery unauthenticated (exit 1)",
         "truncated JSON": "view invalid: acli exited 1 with an unreadable body | search network: acli discovery network (exit 1)",
         "whitespace only": "view network: acli exited 1 without output (network failure or not signed in) | search network: acli discovery network (exit 1)",
@@ -1194,12 +1234,21 @@ describe('acli jira workitem search --json (parseJiraIssueSearch)', () => {
       ['key zero', json([{ key: 'ABC-0' }])],
       ['key lowercase', json([{ key: 'abc-1' }])],
       ['key with spaces', json([{ key: ' ABC-1' }])],
+      // Each part of the issue key pattern, at its edges.
+      ['key with a trailing space', json([{ key: 'ABC-1 ' }])],
+      ['key fractional number', json([{ key: 'ABC-1.5' }])],
+      ['key project of one letter', json([{ key: 'A-1' }])],
+      ['key project of two letters', json([{ key: 'AB-1' }])],
+      ['key project with a digit', json([{ key: 'A1-1' }])],
+      ['key project starting with a digit', json([{ key: '1AB-1' }])],
+      ['key project with an underscore', json([{ key: 'A_B-1' }])],
       ['key at 256', json([{ key: `A${'B'.repeat(253)}-1` }])],
       ['key at 257', json([{ key: `A${'B'.repeat(254)}-1` }])],
       ['duplicate keys', json([{ key: 'ABC-1' }, { key: 'ABC-1' }])],
       ['envelope total below rows', json({ issues: keys(2), total: 1 })],
       ['envelope total above rows', json({ issues: keys(2), total: 5 })],
       ['envelope total fractional', json({ issues: keys(2), total: 2.5 })],
+      ['envelope total as text', json({ issues: keys(2), total: '2' })],
       ['envelope total largest safe integer', json({ issues: keys(2), total: Number.MAX_SAFE_INTEGER })],
       ['envelope total unsafe', json({ issues: keys(2), total: 2 ** 53 })],
       // No rows, so only the number check can refuse a null total (null >= 0 holds in JavaScript).
@@ -1227,6 +1276,7 @@ describe('acli jira workitem search --json (parseJiraIssueSearch)', () => {
         "empty output": "invalid: acli returned an unexpected issue search shape keys=[] truncated=false",
         "envelope issues not an array": "invalid: acli returned an unexpected issue search shape keys=[] truncated=false",
         "envelope total above rows": "observed keys=[ABC-1,ABC-2] truncated=true",
+        "envelope total as text": "invalid: acli returned an unexpected issue search shape keys=[] truncated=false",
         "envelope total below rows": "invalid: acli returned an unexpected issue search shape keys=[] truncated=false",
         "envelope total fractional": "invalid: acli returned an unexpected issue search shape keys=[] truncated=false",
         "envelope total largest safe integer": "observed keys=[ABC-1,ABC-2] truncated=true",
@@ -1235,7 +1285,14 @@ describe('acli jira workitem search --json (parseJiraIssueSearch)', () => {
         "envelope without issues": "invalid: acli returned an unexpected issue search shape keys=[] truncated=false",
         "key at 256": "observed keys=[ABBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB-1] truncated=false",
         "key at 257": "invalid: acli returned an unexpected issue search shape keys=[] truncated=false",
+        "key fractional number": "invalid: acli returned an unexpected issue search shape keys=[] truncated=false",
         "key lowercase": "invalid: acli returned an unexpected issue search shape keys=[] truncated=false",
+        "key project of one letter": "invalid: acli returned an unexpected issue search shape keys=[] truncated=false",
+        "key project of two letters": "observed keys=[AB-1] truncated=false",
+        "key project starting with a digit": "invalid: acli returned an unexpected issue search shape keys=[] truncated=false",
+        "key project with a digit": "observed keys=[A1-1] truncated=false",
+        "key project with an underscore": "invalid: acli returned an unexpected issue search shape keys=[] truncated=false",
+        "key with a trailing space": "invalid: acli returned an unexpected issue search shape keys=[] truncated=false",
         "key with spaces": "invalid: acli returned an unexpected issue search shape keys=[] truncated=false",
         "key zero": "invalid: acli returned an unexpected issue search shape keys=[] truncated=false",
         "limit 2, one row": "observed keys=[ABC-1] truncated=false",
