@@ -12,6 +12,8 @@
   [ADR 0007](0007-server-render-report-bootstrap.md),
   [ADR 0009](0009-sole-writer-usage-engine-and-direct-sqlite-readers.md),
   [ADR 0020](0020-bundle-ceiling-and-drift-guard.md)
+- **Amended by**: [ADR 0106](0106-effect-schema-one-validation-library.md)
+  (runtime schemas, 2026-12-06)
 
 ## Context
 
@@ -203,3 +205,10 @@ procedure, and it would keep the multi-place registration problem.
 - `node_modules/@sveltejs/kit/types/index.d.ts` (`experimental.remoteFunctions`,
   `RemoteQuery`) and `node_modules/@orpc/contract/dist/index.d.mts`
   (`inferRPCMethodFromContractRouter`, `minifyContractRouter`)
+
+## Amendment 2026-12-06: runtime schemas through Effect Schema (ADR 0106)
+
+Runtime schemas are Effect Schema values exposed through
+`Schema.toStandardSchemaV1` with strict parse options (ADR 0106); browser code
+may import the validation subpaths of `effect` through the contract and
+report-core.
