@@ -48,11 +48,24 @@ const withheldPart = ({ withheld }: WarningCounts): string =>
 const threadMetadataSentence: WarningSentence = (label) =>
   `${label} could not read its thread metadata; parent, model, origin and title are missing this pass.`;
 
+/**
+ * A warning the engine adds after collection (a store refusal, a retirement conflict, the Claude retention
+ * check, a failed Desktop read-back). It goes ahead of the collector's warnings before the cap, so a
+ * collector that fills the cap cannot push it out.
+ */
+interface EngineAddedSentence {
+  readonly engineAdded: true;
+  readonly sentence: WarningSentence;
+}
+
+const engineAdded = (sentence: WarningSentence): EngineAddedSentence => ({ engineAdded: true, sentence });
+
 // The one place that decides what a warning code says on the control plane. A collector's own message
 // may hold a path, a SQL text or a record type name, so it never crosses; each sentence is built from
 // the source label and validated integers. A fixed code missing here publishes the generic fallback.
 // `metricValidation` is dated separately below; `<harness>.threadMetadata` matches by its suffix.
-const operationMessages: Readonly<Record<string, WarningSentence>> = {
+// An entry wrapped in `engineAdded` is published ahead of the collector's warnings.
+const operationMessages: Readonly<Record<string, WarningSentence | EngineAddedSentence>> = {
   'claude.lineage-conflict': withAffected(
     (label, a) => `${label}: ${a} session(s) have conflicting lineage evidence; no ambiguous parent is added.`,
   ),
@@ -63,13 +76,17 @@ const operationMessages: Readonly<Record<string, WarningSentence>> = {
     (label, a) =>
       `${label}: ${a} session link(s) name a session absent from collected history; related work may be missing.`,
   ),
-  'claude.settings': (label) =>
-    `${label} history may be deleted by Claude Code's transcript retention; check cleanupPeriodDays in its settings.`,
-  'claudeDesktopSessions.storeRefused': withRejected(
-    (label, n) => `The usage store refused ${n} ${label} record(s); they are missing from this pass.`,
+  'claude.settings': engineAdded(
+    (label) =>
+      `${label} history may be deleted by Claude Code's transcript retention; check cleanupPeriodDays in its settings.`,
   ),
-  'claudeDesktopSessions.wakeReadFailed': () =>
-    'Claude Desktop sessions could not be read back after the import; every work fact producer was asked to read them itself.',
+  'claudeDesktopSessions.storeRefused': engineAdded(
+    withRejected((label, n) => `The usage store refused ${n} ${label} record(s); they are missing from this pass.`),
+  ),
+  'claudeDesktopSessions.wakeReadFailed': engineAdded(
+    () =>
+      'Claude Desktop sessions could not be read back after the import; every work fact producer was asked to read them itself.',
+  ),
   'cursor.workspaceStorage': (label) =>
     `${label} read only part of the workspace storage; some sessions carry no project.`,
   'cursorCsv.deferred': (label) =>
@@ -93,14 +110,14 @@ const operationMessages: Readonly<Record<string, WarningSentence>> = {
   oversizedHistoryLine: withRejected(
     (label, n) => `${label} dropped ${n} oversized history record(s); the affected sessions are lower bounds.`,
   ),
-  'rowRetirement.emittedAndRetired': withRejected(
-    (label, n) => `${label} both collected and retired ${n} session(s) in one pass; they stay active.`,
+  'rowRetirement.emittedAndRetired': engineAdded(
+    withRejected((label, n) => `${label} both collected and retired ${n} session(s) in one pass; they stay active.`),
   ),
-  'rowRetirement.storeRefused': withRejected(
-    (label, n) => `The usage store refused to retire ${n} ${label} session(s); they stay active.`,
+  'rowRetirement.storeRefused': engineAdded(
+    withRejected((label, n) => `The usage store refused to retire ${n} ${label} session(s); they stay active.`),
   ),
-  'rowSupersession.storeRefused': withRejected(
-    (label, n) => `The usage store refused ${n} ${label} row replacement(s); the older rows stay active.`,
+  'rowSupersession.storeRefused': engineAdded(
+    withRejected((label, n) => `The usage store refused ${n} ${label} row replacement(s); the older rows stay active.`),
   ),
   skillObservationTruncated: (label) =>
     `${label} read only part of the skill observations; their count is a lower bound.`,
@@ -119,7 +136,7 @@ const operationMessages: Readonly<Record<string, WarningSentence>> = {
   ),
 };
 
-const operationSentence = (operation: string | undefined): WarningSentence | undefined => {
+const operationEntry = (operation: string | undefined): WarningSentence | EngineAddedSentence | undefined => {
   if (operation === undefined) {
     return;
   }
@@ -130,6 +147,14 @@ const operationSentence = (operation: string | undefined): WarningSentence | und
     ? threadMetadataSentence
     : undefined;
 };
+
+const operationSentence = (operation: string | undefined): WarningSentence | undefined => {
+  const entry = operationEntry(operation);
+  return typeof entry === 'object' ? entry.sentence : entry;
+};
+
+const isEngineAdded = (warning: SanitizableSourceWarning): boolean =>
+  typeof operationEntry(warning.operation) === 'object';
 
 const rejectedRecordDescription = (rejectedRecords: number): string =>
   `${rejectedRecords} local ${rejectedRecords === 1 ? 'record' : 'records'}`;
@@ -180,15 +205,19 @@ const datedMetricWarning = (warning: SanitizableSourceWarning, now: Date): Sourc
 
 // Collector messages, paths, SQL, and causes stay below this boundary. Only a bounded operation code
 // and a sentence built from validated aggregate counts/dates may enter the source-control projection.
+// Engine-added warnings go first (a stable partition: both groups keep their order), then the cap keeps
+// the first ones; the collector's own order decides what it drops among the rest.
 export const sanitizeSourceWarnings = (
   label: string,
   warnings: readonly SanitizableSourceWarning[],
   now = new Date(),
 ): readonly SourceWarning[] =>
-  warnings.slice(0, sourceControlBounds.maxWarningsPerSource).map(
-    (warning) =>
-      datedMetricWarning(warning, now) ?? {
-        code: warningCode(warning.operation),
-        message: warningMessage(label, warning),
-      },
-  );
+  [...warnings.filter(isEngineAdded), ...warnings.filter((warning) => !isEngineAdded(warning))]
+    .slice(0, sourceControlBounds.maxWarningsPerSource)
+    .map(
+      (warning) =>
+        datedMetricWarning(warning, now) ?? {
+          code: warningCode(warning.operation),
+          message: warningMessage(label, warning),
+        },
+    );

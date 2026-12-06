@@ -234,15 +234,17 @@ describe('source warning publication boundary', () => {
     });
 
     test('keeps the generic fallback for a code outside the table or a sentence without its valid count', () => {
-      const published = sanitizeSourceWarnings('Codex sessions', [
-        { operation: 'readFileMetadata', rejectedRecords: 2 },
-        { operation: 'readFileMetadata' },
-        { operation: 'historyFileBudget', rejectedRecords: 0, withheldSessions: 3 },
-        { operation: 'rowRetirement.storeRefused', rejectedRecords: 1_000_001 },
-        { operation: 'claude.lineage-partial', affectedSessions: 1.5 },
-        { operation: 'claude.lineage-conflict', rejectedRecords: 2 },
-        { operation: 'threadMetadata' },
-      ]).map(({ message }) => message);
+      const published = (
+        [
+          { operation: 'readFileMetadata', rejectedRecords: 2 },
+          { operation: 'readFileMetadata' },
+          { operation: 'historyFileBudget', rejectedRecords: 0, withheldSessions: 3 },
+          { operation: 'rowRetirement.storeRefused', rejectedRecords: 1_000_001 },
+          { operation: 'claude.lineage-partial', affectedSessions: 1.5 },
+          { operation: 'claude.lineage-conflict', rejectedRecords: 2 },
+          { operation: 'threadMetadata' },
+        ] satisfies SanitizableSourceWarning[]
+      ).map((warning) => sanitizeSourceWarnings('Codex sessions', [warning])[0]?.message);
 
       expect(published).toEqual([
         'Codex sessions rejected 2 local records as incomplete or malformed.',
@@ -274,6 +276,65 @@ describe('source warning publication boundary', () => {
           sourceControlBounds.maxMessageLength,
         );
       }
+    });
+  });
+
+  describe('engine-added warnings before the cap', () => {
+    const collectorWarnings = Array.from({ length: sourceControlBounds.maxWarningsPerSource }, (_, index) => ({
+      operation: index % 2 === 0 ? 'malformedHistoryLine' : 'oversizedHistoryLine',
+      rejectedRecords: index + 1,
+    }));
+
+    test('publishes a store refusal that follows a full set of collector warnings', () => {
+      const published = sanitizeSourceWarnings('Codex sessions', [
+        ...collectorWarnings,
+        { operation: 'rowRetirement.storeRefused', rejectedRecords: 5 },
+      ]);
+
+      expect(published).toHaveLength(sourceControlBounds.maxWarningsPerSource);
+      expect(published[0]).toEqual({
+        code: 'rowRetirement.storeRefused',
+        message: 'The usage store refused to retire 5 Codex sessions session(s); they stay active.',
+      });
+      expect(published.slice(1).map(({ message }) => message)).toEqual(
+        collectorWarnings
+          .slice(0, -1)
+          .map((warning) => sanitizeSourceWarnings('Codex sessions', [warning])[0]?.message),
+      );
+    });
+
+    test('publishes the retention warning that follows a full set of collector warnings', () => {
+      const published = sanitizeSourceWarnings('Claude sessions', [
+        ...collectorWarnings,
+        { operation: 'claude.settings' },
+      ]);
+
+      expect(published.map(({ code }) => code)).toContain('claude.settings');
+    });
+
+    test('keeps the order of the engine warnings among themselves and of the collector warnings among theirs', () => {
+      const published = sanitizeSourceWarnings('Claude Desktop sessions', [
+        { operation: 'malformedHistoryLine', rejectedRecords: 1 },
+        { operation: 'claudeDesktopSessions.wakeReadFailed' },
+        { operation: 'oversizedHistoryLine', rejectedRecords: 1 },
+        { operation: 'claude.settings' },
+        { operation: 'rowRetirement.emittedAndRetired', rejectedRecords: 1 },
+        { operation: 'unreadableHistoryFile', rejectedRecords: 1 },
+        { operation: 'rowSupersession.storeRefused', rejectedRecords: 1 },
+        { operation: 'claudeDesktopSessions.storeRefused', rejectedRecords: 1 },
+        { operation: 'rowRetirement.storeRefused', rejectedRecords: 1 },
+      ]);
+
+      expect(published.map(({ code }) => code)).toEqual([
+        'claudeDesktopSessions.wakeReadFailed',
+        'claude.settings',
+        'rowRetirement.emittedAndRetired',
+        'rowSupersession.storeRefused',
+        'claudeDesktopSessions.storeRefused',
+        'rowRetirement.storeRefused',
+        'malformedHistoryLine',
+        'oversizedHistoryLine',
+      ]);
     });
   });
 
