@@ -57,7 +57,7 @@ describe('Quota Query options', () => {
 
     await expect(queryClient.fetchQuery(options)).resolves.toEqual(quotaResult);
 
-    expect(quotaRailKey()).toEqual(['web', 'finite-swr', 'quota', 'rail']);
+    expect(quotaRailKey()).toEqual(['web', 'collection-swr', 'quota', 'rail']);
     expect(options).toMatchObject({
       gcTime: DEFAULT_BOUNDED_GC_TIME_MS,
       queryKey: quotaRailKey(),
