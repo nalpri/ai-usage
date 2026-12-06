@@ -1,5 +1,5 @@
 import { isRecord } from '@ai-usage/report-core/datasets';
-import { type ApiPriceMeasurement, combineApiPriceMeasurements } from '@ai-usage/report-core/provenance';
+import type { ApiPriceMeasurement } from '@ai-usage/report-core/provenance';
 import {
   parseSessionDetailRequest,
   type SessionDetailAnchorResult,
@@ -10,7 +10,6 @@ import {
 } from '@ai-usage/report-core/session-detail';
 import type {
   CampaignChronology,
-  CampaignChronologyAccumulator,
   SessionCampaignChildrenRequest,
   SessionCampaignChildrenResult,
   SessionNeighborRequest,
@@ -23,7 +22,6 @@ import type {
   SessionSortField,
 } from '@ai-usage/report-core/session-query';
 import {
-  createCampaignChronologyAccumulator,
   parseSessionCampaignChildrenRequest,
   parseSessionLookupRequest,
   parseSessionNeighborRequest,
@@ -37,8 +35,8 @@ import {
   sessionQueryFingerprint,
 } from '@ai-usage/report-core/session-query';
 import { parseSessionVcsContext, type SessionVcsContext } from '@ai-usage/report-core/session-vcs';
-import { usageRowApiPriceMeasurement } from '@ai-usage/report-core/usage-row';
 import { SERVED_REPORT_PROJECTION_SCHEMA_VERSION, type SqliteQueryBinding } from './served-revision';
+import { hydrateCampaignSummaries } from './session-campaign-summaries-sqlite';
 import { createSessionQueryExactRevisionCache } from './session-query-exact-revision-cache';
 import { measureSessionQueryPerfPhase, recordSessionQueryPerfCounter } from './session-query-perf';
 
@@ -63,11 +61,6 @@ export type SessionQuerySqliteTrace = (query: { params: readonly SqliteQueryBind
 
 const CURSOR_PATTERN = /^sq1\.([0-9a-f]{16})\.([0-9a-z]+)$/;
 const CAMPAIGN_EXACT_COST_SORT_FIELDS = new Set<SessionSortField>(['actual', 'cost', 'quota']);
-const EMPTY_API_PRICE_MEASUREMENT = {
-  knownCost: 0,
-  state: 'zero',
-  unpricedFreshTokens: 0,
-} as const satisfies ApiPriceMeasurement;
 const withoutSource = (row: Record<string, unknown>): Record<string, unknown> => {
   const { source: _source, ...projectionRow } = row;
   return projectionRow;
@@ -105,7 +98,7 @@ interface CountRecord {
   session_count: number;
 }
 
-interface ItemRecord {
+export interface ItemRecord {
   actual_unknown_count?: number;
   ambiguous: number | null;
   calls: number | null;
@@ -157,30 +150,6 @@ interface SessionDetailAnchorRecord {
   source_authority: string;
   source_row_json: string;
 }
-
-interface CampaignCostRecord {
-  campaign_key: string;
-  contributes_to_totals: number | null;
-  cost_actual: number | null;
-  cost_approx: number;
-  cost_known: number;
-  cost_quota: number | null;
-  row_json: string;
-}
-
-interface CampaignSummaryTotals {
-  actual: number | null;
-  actualUnknownCount: number;
-  priceMeasurement: ApiPriceMeasurement;
-  quota: number | null;
-  quotaDeclared: boolean;
-  quotaUnknownCount: number;
-  timing: CampaignChronologyAccumulator;
-}
-
-/** `sumNullable` of the pure engine, one member at a time: unknown until a member has a value. */
-const addNullableMember = (total: number | null, value: number | null): number | null =>
-  value === null ? total : (total ?? 0) + value;
 
 interface CampaignRootRecord {
   ordinal: number;
@@ -665,70 +634,6 @@ const hydrateCampaignRoots = (
       throw new Error('Session query database omitted a paged campaign root');
     }
     record.row_json = rowJson;
-  }
-};
-
-const hydrateCampaignSummaries = (
-  database: SessionQuerySqliteDatabase,
-  records: ItemRecord[],
-  filter: { params: SqliteQueryBinding[]; where: string },
-  trace?: SessionQuerySqliteTrace,
-): void => {
-  const campaignRecords = records.filter(
-    (record): record is ItemRecord & { campaign_key: string } => record.campaign_key !== null,
-  );
-  const campaignKeys = [...new Set(campaignRecords.map((record) => record.campaign_key))];
-  if (campaignKeys.length === 0) {
-    return;
-  }
-  const sql = `SELECT campaign_key, cost_actual, cost_approx, cost_known, cost_quota, row_json,
-      ((${filter.where}) OR origin = 'classifier') AS contributes_to_totals
-    FROM session_rows
-    WHERE campaign_key IN (${campaignKeys.map(() => '?').join(', ')})
-    ORDER BY campaign_key, campaign_root DESC, ordinal`;
-  const params = [...filter.params, ...campaignKeys];
-  trace?.({ params, sql });
-  const totals = new Map<string, CampaignSummaryTotals>();
-  for (const value of database.query(sql).iterate(...params)) {
-    const row = value as CampaignCostRecord;
-    const total: CampaignSummaryTotals = totals.get(row.campaign_key) ?? {
-      actual: null,
-      actualUnknownCount: 0,
-      priceMeasurement: EMPTY_API_PRICE_MEASUREMENT,
-      quota: null,
-      quotaDeclared: false,
-      quotaUnknownCount: 0,
-      timing: createCampaignChronologyAccumulator(),
-    };
-    const member = parsePresentationRow(row.row_json);
-    total.timing.add(member);
-    if (row.contributes_to_totals === 1) {
-      total.actual = addNullableMember(total.actual, row.cost_actual);
-      total.actualUnknownCount += row.cost_actual === null ? 1 : 0;
-      total.priceMeasurement = combineApiPriceMeasurements([
-        total.priceMeasurement,
-        usageRowApiPriceMeasurement(member),
-      ]);
-      total.quota = addNullableMember(total.quota, row.cost_quota);
-      total.quotaDeclared ||= Object.hasOwn(member, 'costQuota');
-      total.quotaUnknownCount += row.cost_quota === null ? 1 : 0;
-    }
-    totals.set(row.campaign_key, total);
-  }
-  for (const record of campaignRecords) {
-    const total = totals.get(record.campaign_key);
-    if (!total) {
-      throw new Error('Session query database omitted a paged campaign aggregate');
-    }
-    record.cost_actual = total.actual;
-    record.cost_approx = total.priceMeasurement.knownCost;
-    record.cost_known = total.priceMeasurement.state === 'partially measured' ? 0 : 1;
-    record.cost_quota = total.quota;
-    record.actual_unknown_count = total.actualUnknownCount;
-    record.quota_declared = total.quotaDeclared;
-    record.quota_unknown_count = total.quotaUnknownCount;
-    record.price_measurement = total.priceMeasurement;
-    record.chronology = total.timing.finish();
   }
 };
 
