@@ -20,6 +20,7 @@ import { isRoutingConfigShape } from '@ai-usage/report-core/work-executors';
 import { parseSkillConfigInput, type SkillManagementConfig } from '@ai-usage/skills';
 import { Effect } from 'effect';
 import { LocalHistoryError } from './errors';
+import { runConfigLockReclaimHook } from './internal/config-lock-reclaim-hook';
 import { LocalHistoryStorage, type LocalHistoryStorage as LocalHistoryStorageService } from './local-history';
 import { assertPrivateAuthoritativeFile, ensurePrivateDirectory } from './private-storage';
 
@@ -169,24 +170,6 @@ const localProcessIsAlive = (pid: number): boolean => {
   }
 };
 
-let configLockReclaimHook: ((lockPath: string) => void) | undefined;
-
-/**
- * Tests only: runs `hook` after a writer judged a lock stale and before it removes it, the gap in which
- * another writer can reclaim the same lock. Returns the function that removes the hook.
- */
-export const setConfigLockReclaimHookForTesting = (hook: (lockPath: string) => void): (() => void) => {
-  if (configLockReclaimHook) {
-    throw new Error('A config lock reclaim hook is already active');
-  }
-  configLockReclaimHook = hook;
-  return () => {
-    if (configLockReclaimHook === hook) {
-      configLockReclaimHook = undefined;
-    }
-  };
-};
-
 const removeStaleConfigLock = async (lockPath: string): Promise<boolean> => {
   let lockFile: Awaited<ReturnType<typeof open>>;
   try {
@@ -206,7 +189,7 @@ const removeStaleConfigLock = async (lockPath: string): Promise<boolean> => {
     if (!(ownerExited || lockExpired)) {
       return false;
     }
-    configLockReclaimHook?.(lockPath);
+    runConfigLockReclaimHook(lockPath);
     return removeConfigLockIfUnchanged(lockPath, configLockJudgementOf(lockStat, metadata?.ownerId));
   } finally {
     await lockFile.close().catch(() => undefined);

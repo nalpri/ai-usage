@@ -30,7 +30,8 @@ import {
 } from '@ai-usage/local-machine/machine-config';
 import { type CollectionSourceId, updateSourcePolicyOverrides } from '@ai-usage/report-core/source-control';
 import { Effect } from 'effect';
-import { setConfigLockReclaimHookForTesting, writeJsonAtomically } from './machine-config';
+import { setConfigLockReclaimHookForTesting } from './internal/config-lock-reclaim-hook';
+import { writeJsonAtomically } from './machine-config';
 
 const setSourcePolicyOverride = (sourceId: CollectionSourceId, enabled: boolean | undefined) =>
   updateAiUsageConfig((config) => {
@@ -188,6 +189,12 @@ describe('machine config', () => {
   });
 
   describe('config lock hard age', () => {
+    test('keeps the reclaim hook for tests off the public machine-config subpath', async () => {
+      const publicModule: Record<string, unknown> = await import('@ai-usage/local-machine/machine-config');
+
+      expect(Object.keys(publicModule)).not.toContain('setConfigLockReclaimHookForTesting');
+    });
+
     const lockMetadata = (ownerId: string, host = hostname()) =>
       `${JSON.stringify({ createdAt: new Date().toISOString(), hostname: host, ownerId, pid: process.pid, version: 1 })}\n`;
     const ageLock = (lockPath: string, ageMs: number) => {
