@@ -13,7 +13,7 @@ import {
   CONTINUITY_ROOT_TITLE,
 } from './campaign-continuity-fixture';
 import { decodeRpcResponseBody, encodeRpcResponseBody } from './rpc-test-transport';
-import { freezeSessionScrollCollectionSources } from './session-scroll-source-control';
+import { enableOnlyCollectionSource, freezeSessionScrollCollectionSources } from './session-scroll-source-control';
 
 const LIST_ROUTE = '/campaigns?range=all&q=Continuity';
 const PAGE_PATH = '/rpc/session/page';
@@ -292,16 +292,12 @@ const publishContinuityRevision = async (request: APIRequestContext, baseURL: st
     throw new Error('Invalid isolated continuity home record');
   }
   await addCampaignContinuityRevision(record.home, batch);
-  for (const command of [
-    { command: 'set-enabled', enabled: true, sourceId: 'codex.sessions' },
-    { command: 'run-now', sourceId: 'codex.sessions' },
-  ]) {
-    const response = await request.post('/api/source-control/command', {
-      data: command,
-      headers: { origin: baseURL },
-    });
-    expect(parseSourceControlCommandResponse(await response.json()).ok).toBe(true);
-  }
+  await enableOnlyCollectionSource(request, baseURL, 'codex.sessions');
+  const response = await request.post('/api/source-control/command', {
+    data: { command: 'run-now', sourceId: 'codex.sessions' },
+    headers: { origin: baseURL },
+  });
+  expect(parseSourceControlCommandResponse(await response.json()).ok).toBe(true);
 };
 
 test.beforeEach(async ({ request, baseURL }) => {

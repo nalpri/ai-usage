@@ -20,7 +20,7 @@ import {
 } from './campaign-continuity-fixture';
 import { decodeRpcResponseBody, rpcStringFieldValues } from './rpc-test-transport';
 import { afterAnimationFrame, sessionSurface } from './session-scroll-driver';
-import { freezeSessionScrollCollectionSources } from './session-scroll-source-control';
+import { enableOnlyCollectionSource, freezeSessionScrollCollectionSources } from './session-scroll-source-control';
 
 const SESSIONS = '/?tab=sessions&range=all&origin=%5B%5D';
 const DEEP_SESSIONS = `${SESSIONS}&q=${encodeURIComponent(DETAIL_EXPLORATION_TITLE)}`;
@@ -200,13 +200,12 @@ const publishRevision = async (request: APIRequestContext, origin: string, batch
     throw new Error('Invalid continuity fixture HOME record');
   }
   await addCampaignContinuityRevision(record.home, batch);
-  for (const command of [
-    { command: 'set-enabled', enabled: true, sourceId: 'codex.sessions' },
-    { command: 'run-now', sourceId: 'codex.sessions' },
-  ]) {
-    const response = await request.post('/api/source-control/command', { data: command, headers: { origin } });
-    expect(parseSourceControlCommandResponse(await response.json()).ok).toBe(true);
-  }
+  await enableOnlyCollectionSource(request, origin, 'codex.sessions');
+  const response = await request.post('/api/source-control/command', {
+    data: { command: 'run-now', sourceId: 'codex.sessions' },
+    headers: { origin },
+  });
+  expect(parseSourceControlCommandResponse(await response.json()).ok).toBe(true);
 };
 
 test.beforeEach(async ({ request, baseURL }) => {

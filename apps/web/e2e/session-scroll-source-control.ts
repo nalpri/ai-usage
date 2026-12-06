@@ -146,8 +146,11 @@ const pollSnapshot = async (
  * the policy does not show that publication. Each command requests exactly one publication. A
  * source run that changes the served data raises the requested generation too, but it raises the
  * dirty generation with it, so the helper counts the requests that raise only the former: once that
- * count has grown by the commands sent and the engine rests, every command sent has published,
- * unless another client sent commands meanwhile.
+ * count has grown by the commands sent and the engine rests, every command sent has published.
+ *
+ * A snapshot cannot show a command that has changed a policy but not yet requested its
+ * publication, so this holds only if no policy command is still being applied when it is called
+ * and nobody else sends one meanwhile.
  */
 export const settleCollectionSourcePolicies = async (
   engine: SourceControlPort,
@@ -196,6 +199,15 @@ export const freezeSessionScrollCollectionSources = async (
     throw new Error('The settled scale fixture must expose its publication revision');
   }
   return revision;
+};
+
+/** Enables one collection source, disables every other one, and returns once that has published. */
+export const enableOnlyCollectionSource = async (
+  request: APIRequestContext,
+  requestOrigin: string,
+  sourceId: CollectionSourceId,
+): Promise<void> => {
+  await settleCollectionSourcePolicies(httpSourceControl(request, requestOrigin), (id) => id === sourceId, false);
 };
 
 /** Gives every collection source back its default policy, as the production fixture starts. */
