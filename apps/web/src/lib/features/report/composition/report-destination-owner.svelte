@@ -41,6 +41,7 @@
 
   let {
     liveError = null,
+    liveFetching = false,
     liveResult,
     mode,
     model,
@@ -48,6 +49,8 @@
   }: {
     /** The last bootstrap refresh failure. A report already shown stays mounted beside it. */
     liveError?: Error | null;
+    /** Whether the bootstrap is being fetched now, whoever asked it. */
+    liveFetching?: boolean;
     liveResult: AvailableReportBootstrap | undefined;
     mode: RuntimeMode;
     model: ReportShellModel;
@@ -56,16 +59,23 @@
 
   // A kept report has one refusal region. It names the failure of the first failing read, the bootstrap
   // and then the destination's own, and its Retry asks that read again. It stays the same element while
-  // the failure it names changes, so focus and what is announced follow it.
+  // the failure it names changes, so focus, the busy Retry and what is announced follow it.
   let destinationRead = $state.raw<SurfaceRead | null>(null);
   const shownFailure = $derived(
     currentSurfaceFailure([
-      ['bootstrap', { failure: liveError, retry: onRetryBootstrap }],
+      ['bootstrap', { failure: liveError, fetching: liveFetching, retry: onRetryBootstrap }],
       ['destination', destinationRead],
     ]),
   );
+  // Retry stays busy while the read it asked is being fetched.
+  let retriedSource = $state<'bootstrap' | 'destination'>('bootstrap');
+  const retriedFetching = $derived(retriedSource === 'bootstrap' ? liveFetching : (destinationRead?.fetching ?? false));
   const retryShownFailure = async (): Promise<void> => {
-    await shownFailure?.read.retry();
+    if (shownFailure === null) {
+      return;
+    }
+    retriedSource = shownFailure.source;
+    await shownFailure.read.retry();
   };
   // A recovered report takes back the focus its Retry held, as a recovered region does.
   const reportResults = (): HTMLElement | null => document.querySelector<HTMLElement>('[data-dashboard-panel]');
@@ -238,6 +248,7 @@
 
 {#if mode === 'live' && liveResult && runtime}
   <ReportStatus
+    fetching={retriedFetching}
     onRetry={retryShownFailure}
     pending={false}
     recoveredFocus={reportResults}

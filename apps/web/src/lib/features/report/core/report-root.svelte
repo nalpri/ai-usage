@@ -53,13 +53,16 @@
     />
     <ReportDestinationOwner
       liveError={liveFailure.current}
+      liveFetching={liveQuery.fetchStatus !== 'idle'}
       {liveResult}
       mode={data.mode}
       {model}
       onRetryBootstrap={async () => {
         // Retry only asks the server again: the retained failure stays visible, and ReportStatus keeps
-        // its Retry busy, until the answer settles. A bootstrap request already in flight (a tab's
-        // hover prefetch asks the same bootstrap) is joined, not cancelled and sent again.
+        // its Retry busy while the bootstrap is being fetched. A bootstrap request already in flight (a
+        // tab's hover prefetch asks the same bootstrap) is joined, not cancelled and sent again; if a
+        // publication then cancels it and asks again, the joined promise settles early, and the busy
+        // Retry follows the fetch instead of the promise.
         await liveQuery.refetch({ cancelRefetch: false });
       }}
     />

@@ -3,11 +3,14 @@
   import { ghostButton } from '@ai-usage/design-system/report';
 
   let {
+    fetching = false,
     onRetry = () => Promise.resolve(),
     pending,
     recoveredFocus,
     refreshError,
   }: {
+    /** Whether the read the last Retry asked is being fetched now, whoever started that fetch. */
+    fetching?: boolean;
     onRetry?: () => Promise<void>;
     pending: boolean;
     /** Where focus goes when the failure clears while its Retry held focus. */
@@ -26,9 +29,18 @@
   const unavailableContent = css({ alignItems: 'start', display: 'grid', gap: '12px', justifyItems: 'start' });
   const retryButton = css({ minH: '44px' });
   let retrying = $state(false);
+  // The Retry's own request settled, but the read it asked may still be fetched: a request it joined
+  // can be cancelled and asked again by someone else, which settles the joined promise early.
+  let settling = $state(false);
+  const busy = $derived(retrying || (settling && fetching));
+  $effect(() => {
+    if (settling && !fetching) {
+      settling = false;
+    }
+  });
   // One retry at a time: a second activation would restart the request already in flight.
   const retry = async (): Promise<void> => {
-    if (retrying) {
+    if (busy) {
       return;
     }
     retrying = true;
@@ -36,6 +48,7 @@
       await onRetry();
     } finally {
       retrying = false;
+      settling = true;
     }
   };
 
@@ -83,13 +96,7 @@
     <div class={unavailableContent}>
       <div class={unavailableText}>{refreshError}</div>
       <!-- aria-disabled keeps keyboard focus on the busy control; the handler drops repeated activations. -->
-      <button
-        aria-busy={retrying}
-        aria-disabled={retrying}
-        class={cx(ghostButton, retryButton)}
-        onclick={retry}
-        type="button"
-      >
+      <button aria-busy={busy} aria-disabled={busy} class={cx(ghostButton, retryButton)} onclick={retry} type="button">
         Retry
       </button>
     </div>

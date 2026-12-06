@@ -1,14 +1,21 @@
+import { readFile } from 'node:fs/promises';
+import { isRecord } from '@ai-usage/report-core/datasets';
+import { parseSourceControlCommandResponse } from '@ai-usage/report-core/source-control';
 import type { ReportRevisionBootstrapResult, ReportUnavailableReason } from '@ai-usage/web-contract/report';
-import type { Locator, Page, Request } from '@playwright/test';
+import type { APIRequestContext, Locator, Page, Request } from '@playwright/test';
 import { expect, test, waitForHydratedNavigation } from './browser-test';
-import { CONTINUITY_ROOT_TITLE } from './campaign-continuity-fixture';
+import {
+  addUnrelatedRevisionSession,
+  CONTINUITY_HOME_RECORD_ENV,
+  CONTINUITY_ROOT_TITLE,
+} from './campaign-continuity-fixture';
 import {
   campaignLabelsFailureFulfillment,
   decodeRpcResponseBody,
   encodeRpcResponseBody,
   rpcStringFieldValues,
 } from './rpc-test-transport';
-import { freezeSessionScrollCollectionSources } from './session-scroll-source-control';
+import { enableOnlyCollectionSource, freezeSessionScrollCollectionSources } from './session-scroll-source-control';
 
 const CAMPAIGN_LABELS_GLOB = '**/rpc/campaign/labelOverrides**';
 const CAMPAIGN_LABELS_UNAVAILABLE = 'Saved campaign labels are unavailable. Showing derived titles.';
@@ -530,6 +537,29 @@ const installSteppedDestinationReads = async (page: Page) => {
   };
 };
 
+/**
+ * Has the engine publish a new revision from one session outside every Continuity scope, so the
+ * Continuity journeys of this configuration are unchanged. The page learns of it from its
+ * source-control stream and invalidates its current report queries.
+ */
+const publishUnrelatedRevision = async (request: APIRequestContext, baseURL: string, id: string): Promise<void> => {
+  const recordPath = process.env[CONTINUITY_HOME_RECORD_ENV];
+  if (!recordPath) {
+    throw new Error('The continuity configuration must identify its isolated home');
+  }
+  const record: unknown = JSON.parse(await readFile(recordPath, 'utf8'));
+  if (!(isRecord(record) && typeof record.home === 'string')) {
+    throw new Error('Invalid isolated continuity home record');
+  }
+  await addUnrelatedRevisionSession(record.home, id);
+  await enableOnlyCollectionSource(request, baseURL, 'codex.sessions');
+  const response = await request.post('/api/source-control/command', {
+    data: { command: 'run-now', sourceId: 'codex.sessions' },
+    headers: { origin: baseURL },
+  });
+  expect(parseSourceControlCommandResponse(await response.json()).ok).toBe(true);
+};
+
 const FIRST_RETRY_MARK = 'data-test-first-retry';
 
 /** Marks the Retry element now in the page, so later steps can tell it from a newly mounted one. */
@@ -551,9 +581,11 @@ const expectMarkedRetryFocused = async (page: Page, refusals: Locator): Promise<
 };
 
 test('shows one refusal of a kept report, keeps it through a held Retry and clears it when the Retry succeeds', async ({
+  baseURL,
   browserFailureGate,
   page,
-}) => {
+  request,
+}, testInfo) => {
   const bootstrap = await installSteppedBootstrap(page);
   const destination = await installSteppedDestinationReads(page);
   const startedAt = Date.now();
@@ -753,6 +785,49 @@ test('shows one refusal of a kept report, keeps it through a held Retry and clea
     await expect(retries).toHaveCount(0);
     await expect(breakdownPanels.first()).toBeVisible();
     await expect(page.getByRole('region', { name: 'Report results', exact: true })).toBeFocused();
+
+    // e. A refusal is shown and a hover prefetch of the bootstrap is held in flight; Retry joins it. A
+    // publication then cancels that request and asks again: Retry stays busy until that second request
+    // answers.
+    bootstrap.refuse('store-busy');
+    await refreshStaleBootstrap();
+    await expect(refusals).toContainText(INITIAL_FAILURE);
+    bootstrap.refuse('no-publication');
+    bootstrap.hold();
+    const requestsBeforePrefetch = bootstrap.started();
+    const abortedBeforePublication = bootstrap.aborted().length;
+    await overviewTab.hover();
+    await expect.poll(bootstrap.started).toBe(requestsBeforePrefetch + 1);
+    await retries.focus();
+    await page.keyboard.press('Enter');
+    // A bounded quiescence interval lets any request of this activation start.
+    await page.waitForTimeout(350);
+    expect(bootstrap.started()).toBe(requestsBeforePrefetch + 1);
+    await expect(retries).toHaveAttribute('aria-busy', 'true');
+    const releaseCancelledRequest = browserFailureGate.allowRequestAbortOnce({
+      pathname: BOOTSTRAP_PATH,
+      resourceType: 'fetch',
+    });
+    try {
+      await publishUnrelatedRevision(
+        request,
+        baseURL!,
+        `recovery-publication-${testInfo.repeatEachIndex}-${testInfo.retry}`,
+      );
+      await expect.poll(bootstrap.started).toBe(requestsBeforePrefetch + 2);
+      await expect.poll(() => bootstrap.aborted().length).toBeGreaterThan(abortedBeforePublication);
+      // The same interval lets the settled join reach the page.
+      await page.waitForTimeout(350);
+      await expect(retries).toHaveAttribute('aria-busy', 'true');
+      await expect(retries).toHaveAttribute('aria-disabled', 'true');
+      await expect(retries).toBeFocused();
+      bootstrap.release();
+      await expect(refusals).toContainText(REPEATED_FAILURE);
+      await expect(retries).toHaveAttribute('aria-busy', 'false');
+      await expect(retries).toHaveAttribute('aria-disabled', 'false');
+    } finally {
+      releaseCancelledRequest();
+    }
   } finally {
     bootstrap.release();
     destination.release();

@@ -36,7 +36,7 @@ describe('current surface failure', () => {
   const retry = () => Promise.resolve();
   const bootstrapRefused = new Error('bootstrap refused');
   const destinationFailed = new Error('destination failed');
-  const read = (failure: Error | null) => ({ failure, retry });
+  const read = (failure: Error | null) => ({ failure, fetching: false, retry });
 
   test('names the first failing read, so a refused bootstrap comes before the destination it serves', () => {
     const bootstrap = read(bootstrapRefused);

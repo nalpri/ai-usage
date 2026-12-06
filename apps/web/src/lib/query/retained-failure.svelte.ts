@@ -49,9 +49,10 @@ export const createRetainedQueryFailure = (
   };
 };
 
-/** One read of a surface: its failure as the surface keeps it, and its Retry. */
+/** One read of a surface: its failure as the surface keeps it, whether it is being fetched, and its Retry. */
 export interface SurfaceRead {
   readonly failure: Error | null;
+  readonly fetching: boolean;
   readonly retry: () => Promise<void>;
 }
 
@@ -80,10 +81,10 @@ export const currentSurfaceFailure = <Source extends string>(
 };
 
 /**
- * Hands the read of a component's query to the surface that shows its failure: its retained failure and
- * its Retry; `null` once the component is gone. A failure the owner of the surface already shows as its
- * own read's (`ownedByOwner`) is left to it, and the query is asked again once that owner's read
- * answers. It must be created during component initialisation.
+ * Hands the read of a component's query to the surface that shows its failure: its retained failure,
+ * whether it is being fetched, and its Retry; `null` once the component is gone. A failure the owner of
+ * the surface already shows as its own read's (`ownedByOwner`) is left to it, and the query is asked
+ * again once that owner's read answers. It must be created during component initialisation.
  */
 export const reportSurfaceRead = (options: {
   readonly ownedByOwner: (failure: Error) => boolean;
@@ -103,6 +104,7 @@ export const reportSurfaceRead = (options: {
     const failure = retained.current;
     options.report({
       failure: failure === null || options.ownedByOwner(failure) ? null : failure,
+      fetching: options.query().fetchStatus !== 'idle',
       retry: options.retry,
     });
   });
