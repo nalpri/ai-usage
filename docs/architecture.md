@@ -170,8 +170,9 @@ config store that preserves unrelated configuration.
 
 A failed Source publication keeps its demand and is retried after 1 s,
 doubling to at most 60 s, for at most six automatic retries in a row; after
-that only new demand (a source wake or an explicit request) starts an attempt,
-and an explicit request is never delayed (ADR 0097).
+that only new demand (a source wake or an explicit request) starts an attempt.
+An explicit request does not wait for the backoff, unless it is first held back
+for RTK savings: it then waits for the scheduled retry (ADR 0097).
 
 A review or delegation worker the engine stops (a cancel, a shutdown, a
 timeout or its deadline) receives SIGTERM, then SIGKILL after 5 s. Once it has
@@ -479,7 +480,8 @@ holds the lock; otherwise the write fails (`ConfigLockLostError`)
 Local executables run for reads (`git`, `gh`) go through `bounded-process.ts`:
 a deadline and an output ceiling enforced with SIGKILL and, once the process
 has exited, at most 1 s without output and 5 s in all for its pipes to close;
-past that the call fails as `stdio-held`.
+past that the call fails as `stdio-held`, unless it had already been aborted,
+timed out or passed its output ceiling, which is reported instead.
 
 ### `@ai-usage/local-collectors`
 
@@ -496,7 +498,7 @@ recorded turn activity remains distinct from the full Session span, and effort
 remains unavailable. OpenCode report/detail attribution, parent kinds, turns,
 tools, costs, and intervals come from the same facts implementation.
 
-A Claude or Codex history file that cannot be read costs itself, not the
+A Claude transcript or Codex rollout that cannot be read costs itself, not the
 source: the pass reports it in one counted warning, withholds the Sessions
 that file may hold, and reads it again on the next pass (ADR 0095, ADR 0047).
 
