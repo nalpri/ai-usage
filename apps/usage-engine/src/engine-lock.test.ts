@@ -144,6 +144,38 @@ describe('usage engine writer lock', () => {
     await first.release();
   });
 
+  test.each([
+    ['absent', false],
+    ['present', true],
+  ] as const)(
+    'takes the lock and database paths under the validated directory when the database is %s',
+    async (_database, present) => {
+      const fixture = await realpath(await createFixture());
+      const databaseDirectory = path.join(fixture, 'canonical-store');
+      const aliasDirectory = path.join(fixture, 'store-alias');
+      await mkdir(databaseDirectory, { mode: 0o700 });
+      await symlink(databaseDirectory, aliasDirectory, 'dir');
+      if (present) {
+        await writeFile(path.join(databaseDirectory, 'usage.sqlite'), '', { mode: 0o600 });
+      }
+      const databasePath = path.join(databaseDirectory, 'usage.sqlite');
+
+      const lock = await acquireUsageEngineLock({
+        databasePath: path.join(aliasDirectory, 'usage.sqlite'),
+        instanceId: INSTANCE_ID,
+        stateDirectory: path.join(fixture, 'state'),
+      });
+
+      expect(lock.path).toBe(usageEngineLockPath(databasePath));
+      expect(JSON.parse(await readFile(lock.path, 'utf8'))).toMatchObject({ databasePath });
+      expect(await inspectUsageEngineLock(path.join(aliasDirectory, 'usage.sqlite'))).toMatchObject({
+        path: usageEngineLockPath(databasePath),
+        state: 'live',
+      });
+      await lock.release();
+    },
+  );
+
   test('rejects a shared database parent without changing its mode', async () => {
     const fixture = await createFixture();
     const sharedDirectory = path.join(fixture, 'shared-store');

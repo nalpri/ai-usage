@@ -256,16 +256,15 @@ const inspectDatabaseLockTarget = async (
   if (!directory) {
     return;
   }
-  const databaseStats = await lstat(absoluteDatabasePath).catch((error: unknown): Stats | undefined => {
+  // One resolution of the path: the database and its lock are taken under the directory validated above.
+  const databasePath = path.join(directory.path, path.basename(absoluteDatabasePath));
+  const databaseStats = await lstat(databasePath).catch((error: unknown): Stats | undefined => {
     if (errorHasCode(error, 'ENOENT')) {
       return;
     }
     throw error;
   });
   validateDatabaseCandidate(absoluteDatabasePath, databaseStats);
-  const databasePath = databaseStats
-    ? await realpath(absoluteDatabasePath)
-    : path.join(directory.path, path.basename(absoluteDatabasePath));
   return {
     databasePath,
     directory,
