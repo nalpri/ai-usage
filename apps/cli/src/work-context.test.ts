@@ -124,8 +124,8 @@ test(
           index: { builtAt: null, state: 'not-built' },
           items: [],
           resolutions: [
-            { outcome: 'no-candidate', reason: 'no-branch-evidence', scopeIndex: 0, suppliedBranch: 'feat/a' },
-            { outcome: 'no-candidate', reason: 'no-branch-evidence', scopeIndex: 1, suppliedBranch: 'feat/b' },
+            { outcome: 'no-candidate', reason: 'local-machine-unknown', scopeIndex: 0, suppliedBranch: 'feat/a' },
+            { outcome: 'no-candidate', reason: 'local-machine-unknown', scopeIndex: 1, suppliedBranch: 'feat/b' },
           ],
         },
         coverage: { scopeAppliedBeforeBounds: true, attention: { window: { sinceDays: 180 } } },
@@ -271,7 +271,7 @@ test(
       expect(renderWorkContext(base, false)).toContain(
         `Work threads (candidates by branch evidence) (0)
   the engine has not built its branch index yet
-  checkout ${repository}: none (no-branch-evidence), branch not observed`,
+  checkout ${repository}: none (local-machine-unknown), branch not observed`,
       );
 
       const observedAt = parseCanonicalInstant('2026-11-20T10:00:00.000Z');
