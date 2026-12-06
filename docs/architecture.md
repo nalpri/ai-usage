@@ -179,8 +179,9 @@ config store that preserves unrelated configuration.
 A failed Source publication keeps its demand and is retried after 1 s,
 doubling to at most 60 s, for at most six automatic retries in a row; after
 that only new demand (a source wake or an explicit request) starts an attempt.
-An explicit request does not wait for the backoff; one held back for RTK
-savings is attempted as soon as RTK finishes (ADR 0097).
+An explicit request does not wait for the backoff (ADR 0097). One held back
+for RTK savings is attempted once an RTK run has caught up with the change
+that held it, whatever that run's outcome, or when RTK is disabled.
 
 A review or delegation worker the engine stops (a cancel, a shutdown, a
 timeout or its deadline) receives SIGTERM, then SIGKILL after 5 s. Once it has
