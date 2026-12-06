@@ -48,22 +48,19 @@ describe('initial closure measurement', () => {
     expect(measurement.assetCount).toBe(6);
     expect(measurement.gzipBytes).toBe(expectedGzip);
     expect(measurement.rawBytes).toBe(Object.values(SYNTHETIC_ASSETS).reduce((total, body) => total + body.length, 0));
-    expect(measurement.assets.map(({ file, group, gzipBytes }) => ({ file, group, gzipBytes }))).toEqual(
-      Object.entries(SYNTHETIC_ASSETS)
-        .sort(([left], [right]) => left.localeCompare(right))
-        .map(([file, body]) => ({
-          file,
-          group: {
-            '_app/immutable/assets/0.AbCd1234.css': '_app/immutable/assets/0.css',
-            '_app/immutable/chunks/Qw3rTy_9.js': 'chunk navigation',
-            '_app/immutable/entry/app.ZyXw9876.js': APP_ENTRY_KEY,
-            '_app/immutable/entry/start.Mn0pQr12.js': KIT_ENTRY_KEY,
-            '_app/immutable/nodes/0.Gh5jKl67.js': nodeKey(0),
-            '_app/immutable/nodes/2.St8uVw90.js': nodeKey(2),
-          }[file],
-          gzipBytes: gzipLevel9(body),
-        })),
-    );
+    const expectedAsset = (file: string, group: string) => ({
+      file,
+      group,
+      gzipBytes: gzipLevel9(SYNTHETIC_ASSETS[file] ?? ''),
+    });
+    expect(measurement.assets.map(({ file, group, gzipBytes }) => ({ file, group, gzipBytes }))).toEqual([
+      expectedAsset('_app/immutable/assets/0.AbCd1234.css', '_app/immutable/assets/0.css'),
+      expectedAsset('_app/immutable/chunks/Qw3rTy_9.js', 'chunk navigation'),
+      expectedAsset('_app/immutable/entry/app.ZyXw9876.js', APP_ENTRY_KEY),
+      expectedAsset('_app/immutable/entry/start.Mn0pQr12.js', KIT_ENTRY_KEY),
+      expectedAsset('_app/immutable/nodes/0.Gh5jKl67.js', nodeKey(0)),
+      expectedAsset('_app/immutable/nodes/2.St8uVw90.js', nodeKey(2)),
+    ]);
     expect(measureInitialStaticClosureBytes(appDir)).toEqual({
       assetCount: measurement.assetCount,
       brotliBytes: measurement.brotliBytes,
