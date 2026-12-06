@@ -9,9 +9,10 @@ import type { ReportRevisionBootstrapResult, ReportUnavailableReason } from '@ai
 import { StandardRPCJsonSerializer, StandardRPCSerializer } from '@orpc/client/standard';
 import { InfiniteQueryObserver, keepPreviousData, QueryObserver } from '@tanstack/svelte-query';
 import { demoReportPayload } from '../../foundation/report-data';
-import { createHydratedWebQueryClient } from '../../query/client';
+import { createHydratedWebQueryClient, createWebQueryClient } from '../../query/client';
 import { createWebQueryRuntime } from '../../query/composition';
 import { retainedCampaignOptions } from '../../query/options/campaigns';
+import { reportBootstrapQueryOptions } from '../../query/options/report';
 import { sessionCampaignInfiniteOptions } from '../../query/options/session-window';
 import { WORK_PAGE_SIZE, workRequest, workSessionsOptions } from '../../query/options/work';
 import {
@@ -20,6 +21,7 @@ import {
   workAttentionRequest,
   workAttentionRequestFromSearch,
 } from '../../query/options/work-attention';
+import { retainedQueryFailure } from '../../query/retained-failure.svelte';
 import { prefetchWorkQueries, workSessionsFailure } from '../../query/work-prefetch';
 import { createWebRpcClient } from '../../rpc/client';
 import type { SessionClientAdapter } from '../../rpc/session-client';
@@ -494,7 +496,7 @@ describe('whether the Work sessions list is unavailable, and the reason it names
     kind: 'revision-expired',
     message: 'The stored session revision expired before it could be read.',
   } as const;
-  const notRead = { bootstrapData: undefined, bootstrapError: null, sessionsError: null, sessionsLoaded: false };
+  const notRead = { bootstrapData: undefined, bootstrapFailure: null, sessionsError: null, sessionsLoaded: false };
 
   test('keeps the server refusal until the browser has read the bootstrap', () => {
     expect(workSessionsFailure(busy, notRead)).toEqual({ message: reportUnavailableCopy('store-busy') });
@@ -504,13 +506,13 @@ describe('whether the Work sessions list is unavailable, and the reason it names
     expect(
       workSessionsFailure(busy, {
         ...notRead,
-        bootstrapError: new ReportBootstrapUnavailableError('store-corrupt'),
+        bootstrapFailure: new ReportBootstrapUnavailableError('store-corrupt'),
       }),
     ).toEqual({ message: reportUnavailableCopy('store-corrupt') });
   });
 
   test('names no refusal after a browser read failed without a reason', () => {
-    expect(workSessionsFailure(busy, { ...notRead, bootstrapError: new Error('offline') })).toEqual({
+    expect(workSessionsFailure(busy, { ...notRead, bootstrapFailure: new Error('offline') })).toEqual({
       message: null,
     });
   });
@@ -534,5 +536,83 @@ describe('whether the Work sessions list is unavailable, and the reason it names
 
   test('is available when nothing failed', () => {
     expect(workSessionsFailure(null, notRead)).toBeNull();
+  });
+});
+
+describe('the Work sessions refusal through a bootstrap Retry', () => {
+  const refusal = (reason: ReportUnavailableReason): ReportRevisionBootstrapResult => ({
+    error: { message: 'transported message', reason, tag: 'RevisionUnavailable' },
+    ok: false,
+    requestFingerprint: 'report-bootstrap:v1:{}',
+  });
+
+  test('names the latest browser refusal while a Retry is pending, and none once it succeeds', async () => {
+    const mounted = Promise.withResolvers<ReportRevisionBootstrapResult>();
+    const answers: Promise<ReportRevisionBootstrapResult>[] = [mounted.promise];
+    const queryClient = createWebQueryClient();
+    const observer = new QueryObserver(
+      queryClient,
+      reportBootstrapQueryOptions(
+        {
+          getFocusedReportBreakdown: () => Promise.reject(new Error('unused')),
+          getFocusedReportOverview: () => Promise.reject(new Error('unused')),
+          getFocusedReportSupport: () => Promise.reject(new Error('unused')),
+          getReportRevisionBootstrap: () => answers.shift() ?? Promise.reject(new Error('No answer queued')),
+          getReportRevisionManifest: () => Promise.reject(new Error('unused')),
+        },
+        { browser: true },
+      ),
+    );
+    // The page keeps the bootstrap failure as `createRetainedQueryFailure` does: recorded on every
+    // change, read as `.current`.
+    let retained: Error | null = null;
+    const unsubscribe = observer.subscribe((result) => {
+      retained = retainedQueryFailure(retained, result);
+    });
+    const sentence = () => {
+      const result = observer.getCurrentResult();
+      return workSessionsFailure(
+        { kind: 'bootstrap-unavailable', message: reportUnavailableCopy('store-busy') },
+        {
+          bootstrapData: result.data,
+          bootstrapFailure: retainedQueryFailure(retained, result),
+          sessionsError: null,
+          sessionsLoaded: false,
+        },
+      );
+    };
+    try {
+      // The server's refusal, while the browser's first read of the bootstrap is pending.
+      await Bun.sleep(0);
+      expect(observer.getCurrentResult().fetchStatus).toBe('fetching');
+      expect(sentence()).toEqual({ message: reportUnavailableCopy('store-busy') });
+
+      // The browser read is refused with another reason.
+      mounted.resolve(refusal('store-corrupt'));
+      await Bun.sleep(0);
+      expect(observer.getCurrentResult().fetchStatus).toBe('idle');
+      expect(sentence()).toEqual({ message: reportUnavailableCopy('store-corrupt') });
+
+      // Retry pending: the latest browser refusal stays.
+      const held = Promise.withResolvers<ReportRevisionBootstrapResult>();
+      answers.push(held.promise);
+      const retry = observer.refetch();
+      await Bun.sleep(0);
+      expect(observer.getCurrentResult().fetchStatus).toBe('fetching');
+      expect(sentence()).toEqual({ message: reportUnavailableCopy('store-corrupt') });
+
+      // Retry refused: the newer refusal is named.
+      held.resolve(refusal('store-newer'));
+      await retry;
+      expect(sentence()).toEqual({ message: reportUnavailableCopy('store-newer') });
+
+      // Retry succeeded: the list is available while the sessions load.
+      answers.push(Promise.resolve(bootstrap));
+      await observer.refetch();
+      expect(sentence()).toBeNull();
+    } finally {
+      unsubscribe();
+      queryClient.clear();
+    }
   });
 });

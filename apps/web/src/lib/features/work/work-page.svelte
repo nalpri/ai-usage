@@ -25,6 +25,7 @@
     workAttentionRequest,
     workAttentionRequestFromSearch,
   } from '../../query/options/work-attention';
+  import { createRetainedQueryFailure } from '../../query/retained-failure.svelte';
   import { useOptionalWebQueryRpcContext } from '../../query/rpc-context.svelte';
   import { workSessionsFailure } from '../../query/work-prefetch';
   import { createReportClient } from '../../rpc/report-client';
@@ -198,6 +199,8 @@
     reportBootstrapQueryOptions(clients.report, { browser: browser && data.mode === 'live' }),
   );
   const bootstrap = $derived(bootstrapQuery.data ?? null);
+  // A Retry clears the error of a refused bootstrap while it asks again; the latest refusal stays named.
+  const bootstrapFailure = createRetainedQueryFailure(() => bootstrapQuery);
   const revision = $derived(
     data.mode === 'live' ? (bootstrap?.manifest.revision ?? 'work-unavailable') : WORK_DEMO_REVISION,
   );
@@ -236,7 +239,7 @@
   const sessionsFailure = $derived(
     workSessionsFailure(data.initialFailure, {
       bootstrapData: bootstrapQuery.data,
-      bootstrapError: bootstrapQuery.error,
+      bootstrapFailure: bootstrapFailure.current,
       sessionsError: sessions.error,
       sessionsLoaded: sessions.data !== undefined,
     }),

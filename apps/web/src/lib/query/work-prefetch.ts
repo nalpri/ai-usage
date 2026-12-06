@@ -32,16 +32,17 @@ export const workSessionsFailure = (
   initialFailure: WorkLoadFailure | null,
   browserRead: {
     readonly bootstrapData: unknown;
-    readonly bootstrapError: unknown;
+    /** The browser bootstrap failure as `createRetainedQueryFailure` keeps it: through a pending Retry. */
+    readonly bootstrapFailure: unknown;
     readonly sessionsError: unknown;
     readonly sessionsLoaded: boolean;
   },
 ): WorkSessionsFailure | null => {
-  if (browserRead.bootstrapError) {
+  if (browserRead.bootstrapFailure) {
     return {
       message:
-        browserRead.bootstrapError instanceof ReportBootstrapUnavailableError
-          ? reportUnavailableCopy(browserRead.bootstrapError.reason)
+        browserRead.bootstrapFailure instanceof ReportBootstrapUnavailableError
+          ? reportUnavailableCopy(browserRead.bootstrapFailure.reason)
           : null,
     };
   }
