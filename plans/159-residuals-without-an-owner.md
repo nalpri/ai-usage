@@ -1215,7 +1215,8 @@ for the operator's merge (operator answers of 2026-12-06).
   the store reuses them instead of copying them; no other change there
 - user-visible, the operator release of an unreadable attempt (step 3):
   `packages/web-contract/src/work-attempts.ts` and its test (a new
-  `unreadable` list in `workAttemptsListDataSchema`);
+  `unreadable` list in `workAttemptsListDataSchema`, and the id bound and
+  canonical timestamp checks it already has, exported as predicates);
   `apps/web/src/server/work-attempts.server.ts` (map the store's unreadable
   rows, `EMPTY_READ` gains `unreadable: []`) and its test;
   `apps/web/src/lib/features/work/attempts/work-attempts.svelte` and
@@ -1282,17 +1283,41 @@ for the operator's merge (operator answers of 2026-12-06).
    `unreadable: [{ attemptId, state, endedAt, reservationHeld }]` (id and
    state with the schemas the attempt row uses, `endedAt` a nullable
    timestamp, at most `REVIEW_ATTEMPT_BOUNDS.maxListLimit` entries) and
-   rejects an extra key or a missing list. In the server test: a read whose
-   store returns one unreadable lost attempt with `releasedAt: null` lists it
-   with `reservationHeld: true` and still counts it in `skipped`. In
-   `work-attempts.ssr.test.ts`: an unreadable lost attempt whose reservation
-   is held renders one line ("Attempt `<id>` could not be read; contact lost
-   at `<endedAt>`.") and the same "Declare the review ended" button and
-   caution text as a parsed held attempt, with the same
-   `data-work-attempt-release` attribute; an unreadable attempt whose
-   reservation is released, or whose state is not `lost`, renders the line
-   without the button. Then implement: the schema field, the server mapping
-   from the store's `unreadable` review rows (`reservationHeld` is
+   rejects an extra key or a missing list. The store's `state` column is
+   constrained to the parser's states (`review-attempt-schema.ts:29`); its
+   `attempt_id` and `ended_at` are not, so a raw value may fail the strict
+   id bound (`idSchema`, `work-attempts.ts:60`) or the canonical timestamp
+   check (`:51-59`), and one failing entry would make
+   `parseWorkAttemptsListOutput` throw inside the list read, whose catch
+   answers `Unavailable` for the whole list (`work-attempts.server.ts:304`,
+   `:322-334`). So the contract module also exports the two checks it
+   already has, as predicates built on those same schemas (not copies), and
+   the server maps an unreadable row only through them: a row whose
+   `attemptId` fails the id bound is left out of `unreadable` (the release
+   input uses the same bound, `:266`, so it could not be released from the
+   view either) and still counted in `skipped`; an `endedAt` that is not a
+   canonical timestamp is mapped to `null`. In the server test: beside one
+   parsed attempt, the store returns three unreadable rows: a lost Codex
+   attempt with `releasedAt: null` and a canonical `endedAt`, which is
+   listed with `reservationHeld: true`; a lost Codex attempt with
+   `releasedAt: null` and `ended_at = 'yesterday'`, which is listed with
+   `endedAt: null` and `reservationHeld: true`; and an attempt whose id is
+   longer than `REVIEW_ATTEMPT_BOUNDS.maxId`, which is not listed. The
+   output is `ok: true`, the parsed attempt is unchanged, and `skipped`
+   counts all three (without the two checks the test fails as
+   `Unavailable`). In `work-attempts.ssr.test.ts`, the line of an
+   unreadable attempt depends on its state, and each variant is pinned:
+   a `lost` attempt with an `endedAt` renders "Attempt `<id>` could not be
+   read; contact lost at `<endedAt>`."; a `lost` attempt with
+   `endedAt: null` renders "Attempt `<id>` could not be read; contact lost
+   at an unknown time."; any other state renders "Attempt `<id>` could not
+   be read; its state is `<state>`.". A `lost` attempt whose reservation is
+   held also renders the same "Declare the review ended" button and caution
+   text as a parsed held attempt, with the same `data-work-attempt-release`
+   attribute; an unreadable attempt whose reservation is released, or whose
+   state is not `lost`, renders its line without the button. Then
+   implement: the schema field and the two exported checks, the server
+   mapping from the store's `unreadable` review rows (`reservationHeld` is
    `releasedAt === null`), and the component, which reuses the existing
    `release` handler and its pending and result messages. The server
    release path (`work-attempts.server.ts:425-460`) needs no change: it
@@ -1300,13 +1325,18 @@ for the operator's merge (operator answers of 2026-12-06).
    row. **Verify**:
    `cd packages/web-contract && bun test src/work-attempts.test.ts` and the
    web unit tests of the files in scope (the "One web unit test" command)
-   → pass; the dev browser spec that covers the Work attempts list passes
-   with axe clean.
+   → pass. No browser spec is named: the dev e2e runtime lists no attempts
+   and refuses every release (`work-attempts.server.ts:257-259`, `:433-435`),
+   and the production attempt fixture (`e2e/work-attempt-fixture.ts`) seeds
+   a checkout, not stored rows, so drawing an unreadable row in a browser
+   would need a new fixture that writes the store, which this packet does
+   not add. The button is the existing markup and handler; the pull request
+   names that browser gap (an axe pass over the button) as a residual.
 
 ### Done criteria
 
 - [ ] An unreadable live row can no longer hold a reservation once its process is gone, an unreadable Codex review attempt stays reserved until the operator's release frees it, and a row with a malformed scan key is never scanned (the step 1 and 2 tests).
-- [ ] The Work attempts list shows an unreadable held attempt with the "Declare the review ended" button, and pressing it releases the reservation through the existing release command (the step 3 tests); screenshots of the list with such a row in the pull request.
+- [ ] The Work attempts list renders an unreadable held attempt with a state-dependent line and the "Declare the review ended" button, with the same `data-work-attempt-release` attribute and handler as a parsed attempt (the step 3 SSR test); a malformed id or end time in an unreadable row never makes the list fail (the step 3 server test); the engine releases an unreadable attempt from its id (the step 2 `releaseReservation` test). The pull request quotes the SSR-rendered held-row HTML and names the missing browser check of that row as a residual.
 - [ ] The pull request says DATA and waits for the operator's merge.
 - [ ] `bun run check && bun run lint && bun run typecheck && bun run test` → exit 0.
 
