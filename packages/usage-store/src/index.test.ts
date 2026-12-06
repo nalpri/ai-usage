@@ -4353,9 +4353,14 @@ describe('held source turn supersession', () => {
       expect(keyOf(databaseTokens)).toBe(keyOf(session([t1, t2])));
 
       const third = await pass(dbPath, [], { alsoEmitted: [databaseTokens] });
+      // The composer leaves the database; Cursor never retires its row, so its measure still counts.
+      const fourth = await pass(dbPath, []);
 
-      expect(third.result).toEqual(counts({}));
       expect((await readRaw(dbPath, exportE))?.status).toBe('superseded');
+      expect((await readRaw(dbPath, databaseTokens))?.status).toBe('active');
+      expect(fourth.result).toEqual(counts({ unmatched: 1 }));
+      expect(fourth.generationDelta).toBe(0);
+      expect(third.result).toEqual(counts({ recordsWritten: 1 }));
     });
   });
 });

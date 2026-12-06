@@ -546,6 +546,16 @@ describe('overlapping Cursor exports count each turn once', () => {
         expect(await cursorRows(fixture.dbPath, ['superseded'])).toHaveLength(1);
         // 22 = the composer's database measure (7) and the 14:00 export row (15).
         expect(await activeTotal(fixture.dbPath)).toBe(22);
+
+        // The composer leaves the database. Cursor never retires its row, so its measure still stands for
+        // the export turns it held, and the superseded export row stays superseded.
+        await writeCursorDb(fixture.home, []);
+        await fixture.run();
+        const sixth = await fixture.run();
+
+        expect(sixth).toMatchObject({ changed: false });
+        expect(await cursorRows(fixture.dbPath, ['superseded'])).toHaveLength(1);
+        expect(await activeTotal(fixture.dbPath)).toBe(22);
       }, "export default { cursor: { usageExportPaths: ['export.csv'] } };\n");
     });
   });

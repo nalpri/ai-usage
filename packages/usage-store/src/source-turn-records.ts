@@ -36,7 +36,10 @@ export interface SupersedeHeldSourceTurnRowsResult {
   readonly partiallyHeld: number;
   /** Superseded rows made active again because one of their recorded turns is counted in no active row. */
   readonly reactivated: number;
-  /** Records written for verified holders and for rows the legacy rule superseded. */
+  /**
+   * Records written for verified holders and for rows the legacy rule superseded, and records of emitted
+   * turnless rows moved to the row's current content.
+   */
   readonly recordsWritten: number;
   /** Rows whose record is corrupt or whose stored JSON failed strict validation; status unchanged. */
   readonly skipped: number;
@@ -571,10 +574,40 @@ const loadReactivationCandidates = (context: PassContext): readonly Reactivation
     .all(...context.scope, context.input.heldTurns.keyVersion) as ReactivationRow[];
 
 /**
- * Keys counted elsewhere: held by a verified holder, recorded validly by a row active after this pass's
- * supersessions, or recorded (even stale) by an emitted row stored active that holds no turn, whose
- * database measure stands for the same requests.
+ * The record of an emitted row stored active that holds no turn this pass (a composer fallen back to its
+ * database tokens, which stand for the same requests) moves to the row's current content hash. Its turns then
+ * stay counted after the collector stops emitting the row, which Cursor never retires. A corrupt record or
+ * one of another key version is left as it is.
  */
+const repointTurnlessRecords = (context: PassContext): void => {
+  const turnless = [...context.emittedKeys].filter((key) => !context.holderKeys.has(key));
+  const repoint = context.db.query(`
+    UPDATE usage_row_source_turns SET row_content_hash = ?, recorded_at = ? WHERE row_key = ?
+  `);
+  for (const batch of chunkRows(turnless, IMPORT_EXISTING_ROW_LOOKUP_BATCH_SIZE)) {
+    const placeholders = batch.map(() => '?').join(', ');
+    const records = context.db
+      .query(`
+        SELECT t.row_key, u.content_hash,
+          t.turn_key_version, t.row_content_hash, t.turn_count, t.turn_digest, t.turn_keys
+        FROM usage_row_source_turns t
+        JOIN usage_rows u ON u.row_key = t.row_key
+        WHERE t.row_key IN (${placeholders}) AND u.status = 'active' AND t.turn_key_version = ?
+      `)
+      .all(...batch, context.input.heldTurns.keyVersion) as (StoredRecord & {
+      content_hash: string;
+      row_key: string;
+    })[];
+    for (const record of records) {
+      if (record.row_content_hash !== record.content_hash && parseRecordKeys(record) !== null) {
+        repoint.run(record.content_hash, context.now, record.row_key);
+        context.result.recordsWritten++;
+      }
+    }
+  }
+};
+
+/** Keys counted elsewhere: held by a verified holder, or recorded validly by a row active after this pass. */
 const countedKeys = (context: PassContext): Set<string> => {
   const counted = new Set(context.held.byKey.keys());
   const activeRecords = context.db
@@ -589,21 +622,6 @@ const countedKeys = (context: PassContext): Set<string> => {
   for (const record of activeRecords) {
     const decoded = decodeRecord(record, record.content_hash, context.input.heldTurns.keyVersion);
     for (const key of decoded.kind === 'valid' ? decoded.keys : []) {
-      counted.add(key);
-    }
-  }
-  const turnless = [...context.emittedKeys].filter((key) => !context.holderKeys.has(key));
-  for (const batch of chunkRows(turnless, IMPORT_EXISTING_ROW_LOOKUP_BATCH_SIZE)) {
-    const placeholders = batch.map(() => '?').join(', ');
-    const records = context.db
-      .query(`
-        SELECT t.turn_key_version, t.row_content_hash, t.turn_count, t.turn_digest, t.turn_keys
-        FROM usage_row_source_turns t
-        JOIN usage_rows u ON u.row_key = t.row_key
-        WHERE t.row_key IN (${placeholders}) AND u.status = 'active'
-      `)
-      .all(...batch) as StoredRecord[];
-    for (const key of records.flatMap((record) => parseRecordKeys(record) ?? [])) {
       counted.add(key);
     }
   }
@@ -700,6 +718,7 @@ const runPass = (db: SqliteDatabase, input: SupersedeHeldSourceTurnRowsInput, ho
     };
     result.recordsWritten += writeRecord(context.records, input, write, now) ? 1 : 0;
   }
+  repointTurnlessRecords(context);
   supersedeCandidates(context);
   reactivateUncountedRows(context);
   if (result.superseded + result.reactivated > 0) {

@@ -90,14 +90,17 @@ contributions (CONTEXT "Enrichment contribution"), which a turn set is not.
    reactivated when one of its recorded keys is counted nowhere. This
    includes a row this pass emitted but the import kept superseded (an
    incoming usage-unavailable row never replaces stored usage). A key is
-   counted in three cases:
+   counted in two cases:
    - a verified holder holds it;
    - the valid record of another active row of this machine and harness
-     records it;
-   - the record, even a stale one, of a row this pass emitted without any
-     turn, and that is stored active, records it. A composer whose turns
-     left the input falls back to its database tokens, which stand for the
-     same requests.
+     records it.
+
+   Before deciding, the pass moves the record of a row it emitted without any
+   turn, and that is stored active, to the row's current content hash. A
+   composer whose turns left the input falls back to its database tokens,
+   which stand for the same requests, and Cursor never retires its row: the
+   moved record keeps those turns counted after the composer is no longer
+   emitted.
 
    Candidates are decided in row-key order, and a reactivated row's keys count
    for the next one. The reactivated row then counts its held turns twice
