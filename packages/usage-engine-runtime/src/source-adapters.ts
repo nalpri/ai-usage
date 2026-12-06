@@ -1874,6 +1874,30 @@ const pullRequestRunMessage = (
     .filter(Boolean)
     .join(' ') || null;
 
+/**
+ * The warnings of a pull-request run, in the order source control keeps them (the first
+ * `maxWarningsPerSource`). Every category but discovery carries a bounded number of warnings, so
+ * they come first; discovery carries one warning per failing account and comes last. The cap can
+ * then drop only discovery warnings, and keeps one whenever the bounded categories leave a slot.
+ */
+export const pullRequestRunWarnings = (categories: {
+  readonly branches: readonly SourceWarning[];
+  readonly declaration: readonly SourceWarning[];
+  readonly desktop: readonly SourceWarning[];
+  readonly discovery: readonly SourceWarning[];
+  readonly identity: readonly SourceWarning[];
+  readonly truncation: string | null;
+  readonly wait: readonly SourceWarning[];
+}): SourceWarning[] => [
+  ...categories.desktop,
+  ...categories.branches,
+  ...categories.wait,
+  ...categories.declaration,
+  ...categories.identity,
+  ...(categories.truncation === null ? [] : [{ code: 'pull-requests-truncated', message: categories.truncation }]),
+  ...categories.discovery,
+];
+
 const runPullRequestSource = (
   input: WorkFactSourceInput,
   context: SourceRunContext,
@@ -2027,18 +2051,15 @@ const runPullRequestSource = (
       changed: false,
       inputCount: links.length,
       outputCount: observations.length,
-      // Source control keeps the first `maxWarningsPerSource` warnings. The desktop (at most one) and
-      // branch (at most two) warnings lead because the run message leaves them out; the run message
-      // carries every warning after them, including one discovery warning per failing account.
-      warnings: [
-        ...desktop.warnings,
-        ...branches,
-        ...discoveryWarnings,
-        ...waitWarnings,
-        ...declarationWarnings,
-        ...identityWarnings,
-        ...(truncation === null ? [] : [{ code: 'pull-requests-truncated', message: truncation }]),
-      ],
+      warnings: pullRequestRunWarnings({
+        branches,
+        declaration: declarationWarnings,
+        desktop: desktop.warnings,
+        discovery: discoveryWarnings,
+        identity: identityWarnings,
+        truncation,
+        wait: waitWarnings,
+      }),
     };
   });
 

@@ -99,8 +99,11 @@ The title, and only the title, now enters the served revision:
   `publication` event (capture) and, for an index rebuild, its
   `work.branches` event or the `work-branches-desktop-titles-skipped`
   warning of the pull-request source run that rebuilt it, when it is above
-  zero. That warning comes before the run's per-account discovery warnings,
-  so the source-control cap of eight warnings per source keeps it.
+  zero. Source control keeps the first eight warnings of a source, so a
+  pull-request run lists the categories that carry a bounded number of
+  warnings first and the only one that grows with the configuration (one
+  discovery warning per failing account) last: the cap can drop only
+  discovery warnings, and keeps one whenever a slot is left.
 - `queryStoredReportCapture` reads that map in its existing reader
   transaction, and `createStoredReportCapture` applies the pure overlay
   `withClaudeDesktopTitles` (`report-core/usage-row.ts`) before the

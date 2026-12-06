@@ -52,6 +52,7 @@ import {
   createScheduledSourceRegistry,
   createSessionSource,
   prepareSkillObservationImport,
+  pullRequestRunWarnings,
   type SourceRunContext,
 } from './source-adapters';
 import { sanitizeWarnings } from './source-control-state';
@@ -2007,7 +2008,7 @@ test('Desktop PR declarations join same-cycle discovered threads once and respec
 test('a PR run that rebuilds the branch index warns with the count of Desktop rows the title read refused', async () => {
   const home = mkdtempSync(path.join(tmpdir(), 'engine-branch-desktop-refused-'));
   try {
-    // Eight accounts whose discovery fails put eight warnings ahead of any later one.
+    // Eight accounts whose discovery fails carry enough warnings to fill the cap on their own.
     writeHomeConfig(home, {
       github: {
         accounts: Array.from({ length: 8 }, (_, index) => ({
@@ -2123,6 +2124,71 @@ test('a PR run that rebuilds the branch index warns with the count of Desktop ro
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
+});
+
+describe('pull-request run warnings under the source-control cap', () => {
+  const warning = (code: string) => ({ code, message: `Fixture ${code}.` });
+  const failingAccounts = (count: number) =>
+    Array.from({ length: count }, () => warning('pull-request-discovery-invalid'));
+  const keptCodes = (warnings: readonly { code: string; message: string }[]) => ({
+    snapshot: sanitizeWarnings(warnings).map(({ code }) => code),
+    logged: sanitizeSourceWarningCodes(warnings),
+  });
+
+  test('keep every bounded category when the reviewer sequence meets five failing accounts', () => {
+    const warnings = pullRequestRunWarnings({
+      branches: [warning('work-branches-desktop-titles-skipped')],
+      declaration: [warning('declared-sessions-truncated')],
+      desktop: [],
+      discovery: failingAccounts(5),
+      identity: [warning('work-thread-identity-uncertain')],
+      truncation: null,
+      wait: [warning('pull-request-wait-unproven')],
+    });
+    const bounded = [
+      'work-branches-desktop-titles-skipped',
+      'declared-sessions-truncated',
+      'work-thread-identity-uncertain',
+      'pull-request-wait-unproven',
+    ];
+    const { snapshot, logged } = keptCodes(warnings);
+    for (const code of [...bounded, 'pull-request-discovery-invalid']) {
+      expect(snapshot).toContain(code);
+      expect(logged).toContain(code);
+    }
+    expect(snapshot.filter((code) => code === 'pull-request-discovery-invalid')).toHaveLength(4);
+  });
+
+  test('keep every bounded category at its largest and drop only discovery warnings', () => {
+    const bounded = {
+      branches: [warning('work-branches-truncated'), warning('work-branches-desktop-titles-skipped')],
+      declaration: [warning('declared-sessions-truncated')],
+      desktop: [warning('merged-links-unread')],
+      identity: [warning('work-thread-identity-uncertain')],
+      truncation: 'Observed 40 of 46 candidate pull requests; additional search results may be omitted.',
+      wait: [warning('work-thread-waits-truncated'), warning('pull-request-wait-unproven')],
+    };
+    const boundedCodes = [
+      'work-branches-truncated',
+      'work-branches-desktop-titles-skipped',
+      'declared-sessions-truncated',
+      'merged-links-unread',
+      'work-thread-identity-uncertain',
+      'pull-requests-truncated',
+      'work-thread-waits-truncated',
+      'pull-request-wait-unproven',
+    ];
+    const { snapshot, logged } = keptCodes(pullRequestRunWarnings({ ...bounded, discovery: failingAccounts(8) }));
+    expect(snapshot.toSorted()).toEqual(boundedCodes.toSorted());
+    expect(logged).toEqual(boundedCodes.toSorted());
+    // One bounded warning fewer leaves a slot, and a discovery warning takes it.
+    const withSlot = keptCodes(pullRequestRunWarnings({ ...bounded, desktop: [], discovery: failingAccounts(8) }));
+    expect(withSlot.snapshot).toContain('pull-request-discovery-invalid');
+    expect(withSlot.logged).toContain('pull-request-discovery-invalid');
+    for (const code of boundedCodes.filter((kept) => kept !== 'merged-links-unread')) {
+      expect(withSlot.snapshot).toContain(code);
+    }
+  });
 });
 
 describe('discovered work fact sources', () => {
