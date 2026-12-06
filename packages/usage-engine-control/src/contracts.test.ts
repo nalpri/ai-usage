@@ -9,6 +9,7 @@ import {
   parseUsageEngineCommandCancellationResult,
   parseUsageEngineCommandCompletion,
   parseUsageEngineCommandId,
+  parseUsageEngineCommandRequest,
   parseUsageEngineCommandResult,
   parseUsageEngineDelegationConfigOutput,
   parseUsageEngineDelegationStartOutput,
@@ -30,6 +31,19 @@ import {
   usageEngineMaxReviewMessageBytes,
 } from './contracts';
 import { fixtureGeneratedAt, fixtureInstanceId, fixtureStatus } from './test-fixtures';
+
+/** What a contract failure exposes besides its message: its reason and the first issue path. */
+const contractFailure = (parse: () => unknown): { readonly path: string | null; readonly reason: string } => {
+  try {
+    parse();
+  } catch (error) {
+    if (error instanceof UsageEngineContractError) {
+      return { path: error.issues[0]?.path ?? null, reason: error.reason };
+    }
+    throw error;
+  }
+  throw new Error('Expected a contract failure.');
+};
 
 const WORK_THREAD_ID = '11111111-1111-4111-8111-111111111111';
 const WORK_THREAD_COMMAND_ID = '22222222-2222-4222-8222-222222222222';
@@ -101,6 +115,61 @@ describe('narrow project group reference command parser', () => {
       expect(() => parseUsageEngineProjectGroupReferenceCommand(unrelated)).toThrow('command kind is invalid');
     },
   );
+
+  test.each([
+    [{ ...command, extra: true }, 'Usage engine replace-project-groups-by-reference command contains unknown fields.'],
+    [
+      { command: command.command, projectGroups: [] },
+      'Usage engine replace-project-groups-by-reference command contains unknown fields.',
+    ],
+    [{ ...command, projectGroups: null }, 'Usage engine project group references are invalid or exceed their limit.'],
+    [
+      { ...command, projectGroups: Array.from({ length: usageEngineControlBounds.maxProjectGroups + 1 }, () => group) },
+      'Usage engine project group references are invalid or exceed their limit.',
+    ],
+    [{ ...command, projectGroups: [group, group] }, 'Usage engine project group reference IDs must be unique.'],
+    [
+      { ...command, projectGroups: [{ ...group, extra: true }] },
+      'Usage engine project group reference contains unknown or missing fields.',
+    ],
+    [
+      { ...command, projectGroups: [{ id: group.id, name: group.name }] },
+      'Usage engine project group reference contains unknown or missing fields.',
+    ],
+    [
+      { ...command, projectGroups: ['group'] },
+      'Usage engine project group reference contains unknown or missing fields.',
+    ],
+    [{ ...command, projectGroups: [{ ...group, id: '' }] }, 'Project group ID is invalid or exceeds its byte limit.'],
+    [
+      { ...command, projectGroups: [{ ...group, name: '' }] },
+      'Project group name is invalid or exceeds its byte limit.',
+    ],
+    [
+      { ...command, projectGroups: [{ ...group, sources: [] }] },
+      'Usage engine project group source references are invalid.',
+    ],
+    [
+      { ...command, projectGroups: [{ ...group, sources: [reference, reference] }] },
+      'Usage engine project group source references must be unique.',
+    ],
+    [
+      { ...command, projectGroups: [{ ...group, sources: ['/private/worktree'] }] },
+      'Usage engine project source reference is invalid.',
+    ],
+    [{ ...command, revision: '' }, 'Usage engine publication revision is invalid.'],
+    [null, 'Usage engine command must be an object.'],
+    [{ command: 7 }, 'Usage engine command must be an object.'],
+  ])('keeps the text the project group editor shows for %j', (input, message) => {
+    let thrown: unknown;
+    try {
+      parseUsageEngineProjectGroupReferenceCommand(input);
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(UsageEngineContractError);
+    expect(thrown instanceof Error ? thrown.message : null).toBe(message);
+  });
 
   test('rejects cyclic and oversized envelopes before reading their fields', () => {
     const cyclic: Record<string, unknown> = { ...command };
@@ -228,6 +297,27 @@ describe('work-thread control contracts', () => {
   });
 });
 
+describe('version before structure (ADR 0106)', () => {
+  const next = USAGE_ENGINE_PROTOCOL_VERSION + 1;
+  const request = { command: { command: 'publish' }, commandId: 'command-1', protocolVersion: next, zzExtra: 1 };
+  const result = { commandId: 'command-1', instanceId: fixtureInstanceId, ok: 'yes', protocolVersion: next };
+  const cancellation = { commandId: 'command-1', disposition: 'deleted', protocolVersion: next };
+
+  test.each([
+    ['command request', () => parseUsageEngineCommandRequest(request)],
+    ['command result', () => parseUsageEngineCommandResult(result)],
+    ['cancellation result', () => parseUsageEngineCommandCancellationResult(cancellation)],
+  ])('a %s with another version and an invalid structure is a protocol mismatch', (_name, parse) => {
+    expect(contractFailure(parse)).toEqual({ path: null, reason: 'protocol-mismatch' });
+  });
+
+  test('a missing version or a non-object keeps its structural failure', () => {
+    const { protocolVersion: _version, ...withoutVersion } = request;
+    expect(contractFailure(() => parseUsageEngineCommandRequest(withoutVersion)).reason).toBe('invalid-contract');
+    expect(contractFailure(() => parseUsageEngineCommandRequest([])).reason).toBe('invalid-contract');
+  });
+});
+
 describe('usage engine control contracts', () => {
   test('parses replay identity and sequence as one cursor', () => {
     expect(parseUsageEngineReplayCursor('engine:42')).toMatchObject({
@@ -343,24 +433,38 @@ describe('usage engine control contracts', () => {
   });
 
   test('rejects unknown fields, source IDs, data payloads, and over-budget UTF-8', () => {
-    expect(() => parseUsageEngineCommand({ command: 'publish', unexpected: true })).toThrow('unknown');
-    expect(() => parseUsageEngineCommand({ command: 'run-source', sourceId: 'other.sessions' })).toThrow('source');
-    expect(() =>
-      parseUsageEngineCommand({ command: 'collect-fresh-report', harness: 'other', includeCursor: true }),
-    ).toThrow('harness');
-    expect(() => parseUsageEngineCommand({ command: 'publish', rows: [] })).toThrow('unknown');
-    expect(() =>
-      parseUsageEngineCommand({
-        command: 'set-machine-label',
-        label: 'é'.repeat(usageEngineControlBounds.maxMessageBytes),
-      }),
-    ).toThrow('label');
-    expect(() =>
-      parseUsageEngineCommand({
-        command: 'import-cursor',
-        input: { handoffId: 'handoff', kind: 'inbox-handoff', path: '/private' },
-      }),
-    ).toThrow('unknown');
+    const invalid = (path: string) => ({ path, reason: 'invalid-contract' });
+    expect(contractFailure(() => parseUsageEngineCommand({ command: 'publish', unexpected: true }))).toEqual(
+      invalid('unexpected'),
+    );
+    expect(
+      contractFailure(() => parseUsageEngineCommand({ command: 'run-source', sourceId: 'other.sessions' })),
+    ).toEqual(invalid('sourceId'));
+    expect(
+      contractFailure(() =>
+        parseUsageEngineCommand({ command: 'collect-fresh-report', harness: 'other', includeCursor: true }),
+      ),
+    ).toEqual(invalid('harness'));
+    expect(contractFailure(() => parseUsageEngineCommand({ command: 'publish', rows: [] }))).toEqual(invalid('rows'));
+    expect(
+      contractFailure(() =>
+        parseUsageEngineCommand({
+          command: 'set-machine-label',
+          label: 'é'.repeat(usageEngineControlBounds.maxMessageBytes),
+        }),
+      ),
+    ).toEqual(invalid('label'));
+    expect(
+      contractFailure(() =>
+        parseUsageEngineCommand({
+          command: 'import-cursor',
+          input: { handoffId: 'handoff', kind: 'inbox-handoff', path: '/private' },
+        }),
+      ),
+    ).toEqual(invalid('input.path'));
+    expect(() => parseUsageEngineCommand({ command: 'publish', unexpected: true })).toThrow(
+      'Usage engine publish command is invalid: unexpected',
+    );
   });
 
   test('gives web commands a path-free parser', () => {
@@ -474,7 +578,10 @@ describe('usage engine control contracts', () => {
       protocolVersion: USAGE_ENGINE_PROTOCOL_VERSION,
     };
     expect(parseUsageEngineCommandResult(accepted) as unknown).toEqual(accepted);
-    expect(() => parseUsageEngineCommandResult({ ...accepted, payload: { rows: [] } })).toThrow('unknown');
+    expect(contractFailure(() => parseUsageEngineCommandResult({ ...accepted, payload: { rows: [] } }))).toEqual({
+      path: 'payload',
+      reason: 'invalid-contract',
+    });
     const cancellation = {
       commandId: 'command-1',
       disposition: 'cancelled',
@@ -482,10 +589,13 @@ describe('usage engine control contracts', () => {
       protocolVersion: USAGE_ENGINE_PROTOCOL_VERSION,
     };
     expect(parseUsageEngineCommandCancellationResult(cancellation) as unknown).toEqual(cancellation);
-    expect(() => parseUsageEngineCommandCancellationResult({ ...cancellation, disposition: 'deleted' })).toThrow(
-      'disposition',
-    );
-    expect(() => parseUsageEngineCommandCancellationResult({ ...cancellation, rows: [] })).toThrow('unknown');
+    expect(
+      contractFailure(() => parseUsageEngineCommandCancellationResult({ ...cancellation, disposition: 'deleted' })),
+    ).toEqual({ path: 'disposition', reason: 'invalid-contract' });
+    expect(contractFailure(() => parseUsageEngineCommandCancellationResult({ ...cancellation, rows: [] }))).toEqual({
+      path: 'rows',
+      reason: 'invalid-contract',
+    });
 
     const event = {
       event: 'report-published',
@@ -897,22 +1007,25 @@ describe('usage engine control contracts', () => {
     expect(() => parseWebUsageEngineCommand(start)).toThrow('start a delegation');
 
     // The nested payloads are objects the engine parses; the control plane refuses only non-objects.
-    expect(() => parseUsageEngineCommand({ ...qualify, request: 'review HEAD' })).toThrow('object');
-    expect(() => parseUsageEngineCommand({ ...qualify, purpose: 'dry-run' })).toThrow('purpose');
-    expect(() => parseUsageEngineCommand({ ...qualify, extra: true })).toThrow('unknown');
-    expect(() => parseUsageEngineCommand({ ...start, idempotencyKey: 'short' })).toThrow('idempotency');
-    expect(() => parseUsageEngineCommand({ ...start, idempotencyKey: 'has space in it' })).toThrow('idempotency');
-    expect(() => parseUsageEngineCommand({ ...start, selection: [] })).toThrow('object');
-    expect(() => parseUsageEngineCommand({ command: 'cancel-delegation' })).toThrow('unknown or missing');
+    const firstPath = (input: unknown) => contractFailure(() => parseUsageEngineCommand(input));
+    const invalid = (path: string | null) => ({ path, reason: 'invalid-contract' });
+    expect(firstPath({ ...qualify, request: 'review HEAD' })).toEqual(invalid('request'));
+    expect(firstPath({ ...qualify, purpose: 'dry-run' })).toEqual(invalid('purpose'));
+    expect(firstPath({ ...qualify, extra: true })).toEqual(invalid('extra'));
+    expect(firstPath({ ...start, idempotencyKey: 'short' })).toEqual(invalid('idempotencyKey'));
+    expect(firstPath({ ...start, idempotencyKey: 'has space in it' })).toEqual(invalid('idempotencyKey'));
+    expect(firstPath({ ...start, selection: [] })).toEqual(invalid('selection'));
+    expect(firstPath({ command: 'cancel-delegation' })).toEqual(invalid('jobId'));
     // The engine's own author is never accepted from a caller.
-    expect(() => parseUsageEngineCommand({ ...evaluate, author: 'automated-check' })).toThrow('author');
-    expect(() => parseUsageEngineCommand({ ...evaluate, evaluation: null })).toThrow('object');
+    expect(firstPath({ ...evaluate, author: 'automated-check' })).toEqual(invalid('author'));
+    expect(firstPath({ ...evaluate, evaluation: null })).toEqual(invalid('evaluation'));
+    expect(firstPath({ command: 'update-delegation-config', expectedRevision: 'abc' })).toEqual(invalid(null));
     expect(() => parseUsageEngineCommand({ command: 'update-delegation-config', expectedRevision: 'abc' })).toThrow(
       'no section',
     );
-    expect(() => parseUsageEngineCommand({ ...configure, executors: 'all' })).toThrow('array');
-    expect(() => parseUsageEngineCommand({ ...configure, delegation: [] })).toThrow('object');
-    expect(() => parseUsageEngineCommand({ ...configure, expectedRevision: 'x'.repeat(65) })).toThrow('revision');
+    expect(firstPath({ ...configure, executors: 'all' })).toEqual(invalid('executors'));
+    expect(firstPath({ ...configure, delegation: [] })).toEqual(invalid('delegation'));
+    expect(firstPath({ ...configure, expectedRevision: 'x'.repeat(65) })).toEqual(invalid('expectedRevision'));
   });
 
   test('carries the delegation answers and refuses outputs that do not conform (ADR 0077)', () => {
