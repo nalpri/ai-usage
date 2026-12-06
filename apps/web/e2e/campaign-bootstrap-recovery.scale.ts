@@ -373,6 +373,8 @@ test('starts no further request when the Retry of a kept report is activated aga
 });
 
 const STORE_CORRUPT = 'The usage store could not be read safely.';
+// The Work page's link to its sessions list; its name ends with a non-breaking space and an arrow.
+const SESSION_INTAKE = /^Session intake/;
 
 const revisionOfServedBootstrap = (body: string): string | null => {
   const served = decodeRpcResponseBody(body);
@@ -505,18 +507,99 @@ test('shows one refusal of a kept report, keeps it through a held Retry and clea
     await expect(retries).toBeFocused();
     await expect(overview).toBeVisible();
 
-    // 5. The Retry succeeds: no refusal is left anywhere and the report is the one just served.
+    // 4b. The reader opens another report destination while refused: it cannot be read, so no
+    // breakdown appears and the same single refusal stays. Only the destination's follow-up of the
+    // owner's recovery can read it in step 5.
+    const analysisTab = page
+      .locator('[data-app-navigation="desktop"]')
+      .getByRole('link', { name: 'Analysis', exact: true });
+    const breakdownPanels = page.locator('[data-breakdown-panel]');
+    await analysisTab.click();
+    await expect.poll(() => new URL(page.url()).searchParams.get('tab')).toBe('models');
+    // A bounded quiescence interval lets the destination's refused read settle.
+    await page.waitForTimeout(350);
+    await expect(refusals).toHaveCount(1);
+    await expect(refusals).toContainText(STORE_CORRUPT);
+    await expect(retries).toHaveCount(1);
+    await expect(breakdownPanels).toHaveCount(0);
+
+    // 5. The Retry succeeds with nothing else asking: it sends exactly one bootstrap request, then no
+    // refusal is left anywhere and the destination the reader opened is read at the revision just served.
+    await refusals.hover();
     bootstrap.pass();
+    bootstrap.hold();
+    const requestsBeforeSuccess = bootstrap.started();
     await retries.click();
+    // The same interval lets any further request of this activation start.
+    await page.waitForTimeout(350);
+    expect(bootstrap.started()).toBe(requestsBeforeSuccess + 1);
+    await expect(refusals).toHaveCount(1);
+    await expect(retries).toHaveAttribute('aria-busy', 'true');
+    bootstrap.release();
     await expect(refusals).toHaveCount(0);
     await expect(retries).toHaveCount(0);
-    await expect(overview).toBeVisible();
+    await expect(breakdownPanels.first()).toBeVisible();
     expect(bootstrap.servedRevision()).not.toBeNull();
-    await expect(page.locator('[data-report-overview]')).toHaveAttribute(
-      'data-report-revision',
+    await expect(page.getByRole('region', { name: 'Report freshness' })).toHaveAttribute(
+      'data-freshness-revision',
       bootstrap.servedRevision() ?? '',
     );
+    // The destination follows the answered bootstrap without asking it again.
+    expect(bootstrap.started()).toBe(requestsBeforeSuccess + 1);
     expect(bootstrap.aborted()).toEqual([]);
+  } finally {
+    bootstrap.release();
+  }
+});
+
+test('keeps the latest bootstrap refusal of the Work sessions list through a held Retry and clears it when a Retry succeeds', async ({
+  page,
+}) => {
+  const bootstrap = await installSteppedBootstrap(page);
+  try {
+    // Entered by client navigation, so the browser's own bootstrap read is the first one: no server
+    // render has read it, and the list has nothing to keep while it is refused.
+    bootstrap.refuse('store-busy');
+    await page.goto('/sources?range=all&q=Continuity');
+    await waitForHydratedNavigation(page);
+    await expect(page.getByRole('button', { name: 'Detect all', exact: true })).toBeEnabled();
+    await page.locator('[data-app-navigation="desktop"]').getByRole('link', { name: 'Work', exact: true }).click();
+    await page.getByRole('link', { name: SESSION_INTAKE }).first().click();
+    const main = page.locator('main[data-route-shell="work"]');
+    await expect(main).toBeVisible();
+    const served = main.locator('details[data-work-served-roots]');
+    await served.locator('> summary').click();
+    const alerts = served.getByRole('alert');
+    const retry = served.getByRole('button', { name: 'Retry stored observations', exact: true });
+
+    // 1. The bootstrap is refused: the list names the reason beside its Retry.
+    await expect(alerts).toHaveCount(1);
+    await expect(alerts).toContainText(INITIAL_FAILURE);
+
+    // 2. A held Retry keeps that refusal and its focused Retry while it asks again.
+    bootstrap.refuse('store-corrupt');
+    bootstrap.hold();
+    const requestsBeforeRetry = bootstrap.started();
+    await retry.click();
+    await expect.poll(bootstrap.started).toBeGreaterThan(requestsBeforeRetry);
+    // A bounded quiescence interval lets the pending Retry settle into the page.
+    await page.waitForTimeout(350);
+    await expect(alerts).toHaveCount(1);
+    await expect(alerts).toContainText(INITIAL_FAILURE);
+    await expect(retry).toBeFocused();
+
+    // 3. The Retry is refused with another reason: the one alert names it, and Retry keeps focus.
+    bootstrap.release();
+    await expect(alerts).toContainText(STORE_CORRUPT);
+    await expect(alerts).toHaveCount(1);
+    await expect(retry).toBeFocused();
+
+    // 4. A Retry succeeds: no alert is left, and the served session roots are listed.
+    bootstrap.pass();
+    await retry.click();
+    await expect(alerts).toHaveCount(0);
+    await expect(retry).toHaveCount(0);
+    await expect(served.locator('> summary')).not.toContainText('of unknown loaded');
   } finally {
     bootstrap.release();
   }
