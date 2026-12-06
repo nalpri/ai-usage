@@ -26,6 +26,7 @@
     workAttentionRequestFromSearch,
   } from '../../query/options/work-attention';
   import { useOptionalWebQueryRpcContext } from '../../query/rpc-context.svelte';
+  import { workSessionsFailureMessage } from '../../query/work-prefetch';
   import { createReportClient } from '../../rpc/report-client';
   import { createSessionClientAdapter } from '../../rpc/session-client';
   import { ssrUnavailableClient } from '../../rpc/ssr-placeholder';
@@ -235,6 +236,13 @@
   const sessionsUnavailable = $derived(
     Boolean(bootstrapQuery.error || sessions.error || (data.initialFailure && !sessions.data)),
   );
+  const sessionsFailureMessage = $derived(
+    workSessionsFailureMessage(data.initialFailure, {
+      bootstrapData: bootstrapQuery.data,
+      bootstrapError: bootstrapQuery.error,
+      sessionsLoaded: sessions.data !== undefined,
+    }),
+  );
   const retryAll = (): void => {
     if (contextRead.ok) {
       attentionQuery.refetch();
@@ -425,8 +433,8 @@
           {#if sessionsUnavailable}
             <section class={workPanel} role="alert">
               <p class={workHeading}>Session observations are unavailable</p>
-              {#if data.initialFailure && !sessions.data}
-                <p class={workMuted}>{data.initialFailure.message}</p>
+              {#if sessionsFailureMessage}
+                <p class={workMuted}>{sessionsFailureMessage}</p>
               {/if}
               <p class={workMuted}>
                 The stored revision could not be read. This does not establish that there is nothing to do.

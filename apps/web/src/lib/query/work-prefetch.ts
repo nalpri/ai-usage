@@ -18,6 +18,28 @@ export interface WorkLoadFailure {
   readonly message: string;
 }
 
+/**
+ * The reason the Work sessions list names: the refusal of the latest browser bootstrap read, else
+ * the server's failure while nothing read in the browser has superseded it.
+ */
+export const workSessionsFailureMessage = (
+  initialFailure: WorkLoadFailure | null,
+  browserRead: { readonly bootstrapData: unknown; readonly bootstrapError: unknown; readonly sessionsLoaded: boolean },
+): string | null => {
+  if (browserRead.bootstrapError) {
+    return browserRead.bootstrapError instanceof ReportBootstrapUnavailableError
+      ? reportUnavailableCopy(browserRead.bootstrapError.reason)
+      : null;
+  }
+  if (
+    browserRead.sessionsLoaded ||
+    (initialFailure?.kind === 'bootstrap-unavailable' && browserRead.bootstrapData !== undefined)
+  ) {
+    return null;
+  }
+  return initialFailure?.message ?? null;
+};
+
 /** Each Work surface fails on its own: a missing dataset never hides the served session roots, nor the reverse. */
 export interface WorkPrefetchFailures {
   readonly attention: WorkLoadFailure | null;

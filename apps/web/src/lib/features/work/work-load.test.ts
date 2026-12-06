@@ -20,11 +20,11 @@ import {
   workAttentionRequest,
   workAttentionRequestFromSearch,
 } from '../../query/options/work-attention';
-import { prefetchWorkQueries } from '../../query/work-prefetch';
+import { prefetchWorkQueries, workSessionsFailureMessage } from '../../query/work-prefetch';
 import { createWebRpcClient } from '../../rpc/client';
 import type { SessionClientAdapter } from '../../rpc/session-client';
 import type { WorkAttentionClient } from '../../rpc/work-attention-client';
-import { reportUnavailableCopy } from '../report/core/report-errors';
+import { ReportBootstrapUnavailableError, reportUnavailableCopy } from '../report/core/report-errors';
 import { syntheticWorkAttentionDataset } from './attention/work-attention-synthetic';
 import { loadWorkPageData, workPrefetchSourcesFor } from './work-load';
 import { createSyntheticWorkClient, WORK_DEMO_REVISION } from './work-synthetic';
@@ -485,5 +485,42 @@ describe('Work bounded stored metadata and Query hydration', () => {
     expect(page.itemCount).toBe(70);
     expect(page.items).toHaveLength(25);
     expect(new Set(page.items.map((item) => item.row.rowId)).size).toBe(25);
+  });
+});
+
+describe('the reason the Work sessions list names', () => {
+  const busy = { kind: 'bootstrap-unavailable', message: reportUnavailableCopy('store-busy') } as const;
+  const expired = {
+    kind: 'revision-expired',
+    message: 'The stored session revision expired before it could be read.',
+  } as const;
+  const notRead = { bootstrapData: undefined, bootstrapError: null, sessionsLoaded: false };
+
+  test('keeps the server refusal until the browser has read the bootstrap', () => {
+    expect(workSessionsFailureMessage(busy, notRead)).toBe(reportUnavailableCopy('store-busy'));
+  });
+
+  test('names the newer refusal of the browser read, not the server one', () => {
+    expect(
+      workSessionsFailureMessage(busy, {
+        ...notRead,
+        bootstrapError: new ReportBootstrapUnavailableError('store-corrupt'),
+      }),
+    ).toBe(reportUnavailableCopy('store-corrupt'));
+  });
+
+  test('names no refusal after a browser read failed without a reason', () => {
+    expect(workSessionsFailureMessage(busy, { ...notRead, bootstrapError: new Error('offline') })).toBeNull();
+  });
+
+  test('drops the server bootstrap refusal once the browser read the bootstrap', () => {
+    expect(workSessionsFailureMessage(busy, { ...notRead, bootstrapData: bootstrap })).toBeNull();
+  });
+
+  test('keeps a server failure of the sessions read until the sessions load', () => {
+    expect(workSessionsFailureMessage(expired, { ...notRead, bootstrapData: bootstrap })).toBe(expired.message);
+    expect(
+      workSessionsFailureMessage(expired, { ...notRead, bootstrapData: bootstrap, sessionsLoaded: true }),
+    ).toBeNull();
   });
 });
