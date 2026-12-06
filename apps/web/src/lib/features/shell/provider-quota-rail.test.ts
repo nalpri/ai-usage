@@ -1,6 +1,11 @@
 import { describe, expect, test } from 'bun:test';
 import type { ProviderStatus, ProviderStatusDataset } from '@ai-usage/report-core/provider-status';
-import { buildProviderQuotaRail, providerQuotaRailIsMeasured, providerQuotaRailQueryView } from './provider-quota-rail';
+import {
+  buildProviderQuotaRail,
+  providerQuotaRailIsMeasured,
+  providerQuotaRailMeasuredAt,
+  providerQuotaRailQueryView,
+} from './provider-quota-rail';
 
 const NOW = '2026-08-07T12:00:00.000Z';
 
@@ -233,5 +238,25 @@ describe('provider quota rail query view', () => {
     expect(providerQuotaRailQueryView({ failed: true, hasReadings: false })).toBe('unavailable');
     expect(providerQuotaRailQueryView({ failed: false, hasReadings: false })).toBe('readings');
     expect(providerQuotaRailQueryView({ failed: false, hasReadings: true })).toBe('readings');
+  });
+});
+
+describe('provider quota rail clock', () => {
+  test('measures ages at the last answer while polls succeed', () => {
+    expect(providerQuotaRailMeasuredAt(NOW, 0).toISOString()).toBe(NOW);
+    expect(providerQuotaRailMeasuredAt(NOW, Date.parse('2026-08-07T11:59:00.000Z')).toISOString()).toBe(NOW);
+  });
+
+  test('keeps kept readings aging through failed polls, so they turn stale', () => {
+    const failedPollAt = Date.parse('2026-08-07T12:16:00.000Z');
+    const measuredAt = providerQuotaRailMeasuredAt(NOW, failedPollAt);
+    const codex = buildProviderQuotaRail(dataset([status({ key: 'codex', windows: [window()] })]), measuredAt).find(
+      (entry) => entry.key === 'codex',
+    );
+
+    expect(measuredAt.toISOString()).toBe('2026-08-07T12:16:00.000Z');
+    expect(codex?.ageMs).toBe(16 * 60_000);
+    expect(codex?.stale).toBe(true);
+    expect(codex?.reason).toBe('Last reading is out of date');
   });
 });

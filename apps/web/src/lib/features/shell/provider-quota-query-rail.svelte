@@ -7,7 +7,11 @@
   import { type QuotaQueryClient, quotaRailQueryOptions } from '../../query/options/quota';
   import { useOptionalWebQueryRpcContext } from '../../query/rpc-context.svelte';
   import { createReportClient } from '../../rpc/report-client';
-  import { buildProviderQuotaRail, providerQuotaRailQueryView } from './provider-quota-rail';
+  import {
+    buildProviderQuotaRail,
+    providerQuotaRailMeasuredAt,
+    providerQuotaRailQueryView,
+  } from './provider-quota-rail';
   import ProviderQuotaRail from './provider-quota-rail.svelte';
   import UnavailableRegion from './unavailable-region.svelte';
 
@@ -36,7 +40,7 @@
   const entries = $derived(
     buildProviderQuotaRail(
       query.data ? { generatedAt: query.data.generatedAt, providers: query.data.latest, schemaVersion: 1 } : null,
-      query.data?.generatedAt ?? new Date(),
+      query.data ? providerQuotaRailMeasuredAt(query.data.generatedAt, query.errorUpdatedAt) : new Date(),
     ),
   );
   const view = $derived(

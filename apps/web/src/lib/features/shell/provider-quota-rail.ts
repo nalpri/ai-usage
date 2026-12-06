@@ -201,6 +201,14 @@ export const buildProviderQuotaRail = (
   });
 };
 
+/**
+ * The instant the rail measures reading ages at. A successful poll answers with its own time; a
+ * failed poll answers nothing, so readings kept after it are aged at that attempt instead: otherwise
+ * they would keep reading as fresh for as long as the polls keep failing.
+ */
+export const providerQuotaRailMeasuredAt = (lastAnswerAt: string, lastFailedPollAt: number): Date =>
+  new Date(Math.max(new Date(lastAnswerAt).getTime(), lastFailedPollAt));
+
 /** True when at least one provider reports a real percentage — the rail is worth its slot. */
 export const providerQuotaRailIsMeasured = (entries: readonly ProviderQuotaRailEntry[]): boolean =>
   entries.some((entry) => entry.measured);
