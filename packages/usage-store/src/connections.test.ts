@@ -1,6 +1,6 @@
 import { Database } from 'bun:sqlite';
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rename, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Effect } from 'effect';
@@ -12,6 +12,7 @@ import {
   withUsageStoreWriter,
 } from './connections';
 import { UsageStoreError } from './errors';
+import { USAGE_STORE_SCHEMA_VERSION } from './migration';
 import { createTrackedSqliteDatabase, type RawSqliteDatabase } from './sqlite-database';
 
 const temporaryRoots: string[] = [];
@@ -148,5 +149,131 @@ describe('the connection test seam', () => {
       Effect.result(withUsageStoreReader('/fixture/seam-shared.sqlite', () => Effect.succeed('fixture'))),
     );
     expect(reopened._tag === 'Failure' ? reopened.failure.reason : reopened).toBe('store-missing');
+  });
+});
+
+// A store open validates (reader) or migrates (writer) once per schema state: the result is reused only for
+// the same file and the same `user_version` and `schema_version` cookie. Each test below changes one of them
+// through another connection and expects the next open to notice.
+describe('store opens validate or migrate once per schema state', () => {
+  const editStore = (dbPath: string, sql: string): void => {
+    const db = new Database(dbPath, { create: false, readwrite: true });
+    try {
+      db.exec(sql);
+    } finally {
+      db.close();
+    }
+  };
+
+  const readerOutcome = async (dbPath: string): Promise<string> => {
+    const outcome = await Effect.runPromise(
+      Effect.result(withUsageStoreReader(dbPath, () => Effect.succeed('opened'))),
+    );
+    return outcome._tag === 'Failure' ? outcome.failure.reason : outcome.success;
+  };
+
+  const indexExists = (dbPath: string, name: string): boolean => {
+    const db = new Database(dbPath, { readonly: true });
+    try {
+      return db.query("SELECT 1 FROM sqlite_schema WHERE type = 'index' AND name = ?").get(name) !== null;
+    } finally {
+      db.close();
+    }
+  };
+
+  test('two reader opens of an unchanged valid store both succeed', async () => {
+    const dbPath = await createStore();
+    expect(await readerOutcome(dbPath)).toBe('opened');
+    expect(await readerOutcome(dbPath)).toBe('opened');
+  });
+
+  test('a schema change after a valid reader open is validated again and reported corrupt', async () => {
+    const dbPath = await createStore();
+    expect(await readerOutcome(dbPath)).toBe('opened');
+    editStore(dbPath, 'DROP INDEX idx_served_report_rows_facets');
+    expect(await readerOutcome(dbPath)).toBe('corrupt');
+  });
+
+  test('a schema change after a writer open is migrated again', async () => {
+    const dbPath = await createStore();
+    await Effect.runPromise(withUsageStoreWriter(dbPath, () => Effect.void));
+    editStore(dbPath, 'DROP INDEX idx_usage_rows_fleet');
+    expect(indexExists(dbPath, 'idx_usage_rows_fleet')).toBe(false);
+    await Effect.runPromise(withUsageStoreWriter(dbPath, () => Effect.void));
+    expect(indexExists(dbPath, 'idx_usage_rows_fleet')).toBe(true);
+  });
+
+  test('a store replaced at the same path by a schema-4 store is refused by readers and migrated by the writer', async () => {
+    const dbPath = await createStore();
+    expect(await readerOutcome(dbPath)).toBe('opened');
+    await Effect.runPromise(withUsageStoreWriter(dbPath, () => Effect.void));
+    const replacementPath = await createStore();
+    editStore(replacementPath, 'PRAGMA user_version = 4');
+    await rename(replacementPath, dbPath);
+
+    expect(await readerOutcome(dbPath)).toBe('schema-too-old');
+    await Effect.runPromise(withUsageStoreWriter(dbPath, () => Effect.void));
+    const db = new Database(dbPath, { readonly: true });
+    try {
+      expect(db.query('PRAGMA user_version').get()).toEqual({ user_version: USAGE_STORE_SCHEMA_VERSION });
+    } finally {
+      db.close();
+    }
+    expect(await readerOutcome(dbPath)).toBe('opened');
+  });
+
+  test('a migration marker reset after a writer open is migrated again', async () => {
+    const dbPath = await createStore();
+    await Effect.runPromise(withUsageStoreWriter(dbPath, () => Effect.void));
+    // A data-only change the schema cookie does not show: the marker step must run again and set it back.
+    editStore(dbPath, "UPDATE usage_store_metadata SET value = 0 WHERE key = 'migration.rtk-contributions-v1'");
+    await Effect.runPromise(withUsageStoreWriter(dbPath, () => Effect.void));
+    const db = new Database(dbPath, { readonly: true });
+    try {
+      expect(
+        db.query("SELECT value FROM usage_store_metadata WHERE key = 'migration.rtk-contributions-v1'").get(),
+      ).toEqual({ value: 1 });
+    } finally {
+      db.close();
+    }
+  });
+
+  test('a writer open of an already migrated store does not take the write lock', async () => {
+    const dbPath = await createStore();
+    await Effect.runPromise(withUsageStoreWriter(dbPath, () => Effect.void));
+    // Another connection holds the write lock. A migration would wait for it on BEGIN IMMEDIATE (5 s busy
+    // timeout) and then fail; an open that reuses the recorded migration never asks for it.
+    const holder = new Database(dbPath, { create: false, readwrite: true });
+    try {
+      holder.exec('BEGIN IMMEDIATE');
+      const startedAt = performance.now();
+      expect(await Effect.runPromise(withUsageStoreWriter(dbPath, () => Effect.succeed('opened')))).toBe('opened');
+      expect(performance.now() - startedAt).toBeLessThan(4000);
+      holder.exec('ROLLBACK');
+    } finally {
+      holder.close();
+    }
+  });
+
+  const writerFailureReason = async (dbPath: string): Promise<string> => {
+    const outcome = await Effect.runPromise(Effect.result(withUsageStoreWriter(dbPath, () => Effect.void)));
+    return outcome._tag === 'Failure' ? outcome.failure.reason : 'opened';
+  };
+
+  test('a newer store whose metadata table has another shape is refused as schema-too-new', async () => {
+    const dbPath = await createStore();
+    editStore(
+      dbPath,
+      `DROP TABLE usage_store_metadata;
+       CREATE TABLE usage_store_metadata (name TEXT PRIMARY KEY);
+       PRAGMA user_version = ${USAGE_STORE_SCHEMA_VERSION + 1};`,
+    );
+    expect(await writerFailureReason(dbPath)).toBe('schema-too-new');
+  });
+
+  test('a current store whose metadata table has another shape fails as a migration failure', async () => {
+    const dbPath = await createStore();
+    editStore(dbPath, 'DROP TABLE usage_store_metadata; CREATE TABLE usage_store_metadata (name TEXT PRIMARY KEY);');
+    expect(await writerFailureReason(dbPath)).toBe('migration-failure');
   });
 });

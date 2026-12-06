@@ -18,7 +18,6 @@ import { Effect } from 'effect';
 import { withUsageStoreReader, withUsageStoreWriter } from './connections';
 import { type UsageStoreError, usageStoreError, usageStoreReadError } from './errors';
 import { anyJsonValue, decodeNullableStoredJson, decodeStoredJson } from './stored-json';
-import { migrateWorkFactSchema } from './work-fact-schema';
 
 export interface ImportPullRequestObservationsInput {
   readonly dbPath: string;
@@ -668,7 +667,6 @@ export const importPullRequestObservations = (
         const touched = new Map<string, Pick<PullRequestObservation, 'host' | 'machineId' | 'number' | 'repository'>>();
         db.exec('BEGIN IMMEDIATE');
         try {
-          migrateWorkFactSchema(db);
           const insert = db.query(`
               INSERT OR IGNORE INTO pull_request_observations (
                 machine_id, host, repository, number, observed_at, outcome, outcome_message, account_label,
@@ -760,7 +758,6 @@ export const importCheckoutStatusObservations = (
         >();
         db.exec('BEGIN IMMEDIATE');
         try {
-          migrateWorkFactSchema(db);
           const insert = db.query(`
               INSERT OR IGNORE INTO checkout_status_observations (
                 machine_id, checkout_path, observed_at, outcome, branch, head_sha, upstream, ahead, behind,
@@ -916,7 +913,6 @@ export const recordWorkFactRun = (
   return withUsageStoreWriter(input.dbPath, (db) =>
     Effect.try({
       try: () => {
-        migrateWorkFactSchema(db);
         const existing = db
           .query('SELECT * FROM work_fact_run_state WHERE source_id = ?')
           .get(input.sourceId) as RunStateRecord | null;

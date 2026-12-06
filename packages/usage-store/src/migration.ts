@@ -454,8 +454,8 @@ const createBaseSchema: MigrationStep = (db) => {
 };
 
 // The additive columns first, so a run state table without `outcome_code` has it before the rebuild that
-// gives the column its CHECK. The rebuild runs here only, inside the migration transaction; the importers'
-// own calls to `migrateWorkFactSchema` run after the writer open has migrated, so they never need it.
+// gives the column its CHECK. The rebuild runs here only, inside the migration transaction; the Work fact
+// importers open through the migrated writer and no longer re-run `migrateWorkFactSchema` themselves.
 const migrateWorkFactFamily: MigrationStep = (db) => {
   db.exec(workFactSchemaSql);
   const columnsAdded = migrateWorkFactSchema(db);

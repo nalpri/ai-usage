@@ -9,6 +9,7 @@
   "scripts": {
     "benchmark:session-scroll": "bun --bun playwright test --config playwright.session-scroll.config.ts e2e/session-scroll-benchmark.scale.ts",
     "build": "bun --no-env-file sveltekit-production-build.ts",
+    "bundle:closure": "bun bundle/closure-delta.ts --head .",
     "check": "bun --filter @ai-usage/design-system build && bun run dev:prepare && bun run typecheck && bun ../../tools/check-theme-token-references.ts",
     "check:svelte": "AI_USAGE_SVELTEKIT_PHASE=check bun --no-env-file svelte-kit sync && AI_USAGE_SVELTEKIT_PHASE=check bun --no-env-file svelte-check --tsconfig ./tsconfig.json",
     "dev": "AI_USAGE_SVELTEKIT_PHASE=dev bun --no-env-file --bun vite --host 127.0.0.1",
@@ -18,7 +19,7 @@
     "lint": "biome check .",
     "preview": "AI_USAGE_SVELTEKIT_PHASE=build bun --no-env-file --bun vite preview --host 127.0.0.1",
     "start:web-only": "bun --no-env-file start.mjs",
-    "test": "bun --filter @ai-usage/design-system build && bun run dev:prepare && bun test src ./*.test.ts",
+    "test": "bun --filter @ai-usage/design-system build && bun run dev:prepare && bun test src ./*.test.ts bundle/initial-closure.test.ts bundle/closure-delta.test.ts",
     "test:bundle": "bun test bundle",
     "test:e2e": "bun --filter @ai-usage/design-system build && bun run dev:prepare && bun --bun playwright test && bun --bun playwright test --config playwright.work-pagination.config.ts",
     "test:e2e-demo": "bun --no-env-file ../../tools/run-web-demo.ts --prepare-only && bun --bun playwright test --config playwright.demo.config.ts",

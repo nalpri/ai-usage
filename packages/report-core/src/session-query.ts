@@ -2,6 +2,7 @@
 import { buildCampaignChronology, type CampaignChronology } from './campaign-chronology';
 import { rtkSavingsPct } from './csv';
 import { isRecord } from './datasets';
+import { fnv1a64 } from './fnv1a64';
 import { modelGroupKey } from './model-identity';
 import { normalizeProjectIdentity } from './project-group';
 import { type ApiPriceMeasurement, combineApiPriceMeasurements, parseApiPriceMeasurement } from './provenance';
@@ -605,17 +606,6 @@ export const parseSessionLookupRequest = (value: unknown): SessionLookupRequest 
     revision: requireTrimmedString(record.revision, 'revision', MAX_CURSOR_LENGTH),
     rowId: requireTrimmedString(record.rowId, 'rowId', MAX_CURSOR_LENGTH),
   };
-};
-
-const fnv1a64 = (value: string): string => {
-  let hash = 0xcbf29ce484222325n;
-  for (const character of value) {
-    // FNV-1a is deliberately defined in terms of an XOR step.
-    // biome-ignore lint/suspicious/noBitwiseOperators: The bitwise operation is intrinsic to this hash.
-    hash ^= BigInt(character.codePointAt(0) ?? 0);
-    hash = BigInt.asUintN(64, hash * 0x100000001b3n);
-  }
-  return hash.toString(16).padStart(16, '0');
 };
 
 const canonicalQueryScope = (request: SessionQueryRequest): string =>
