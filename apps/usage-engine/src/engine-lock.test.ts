@@ -160,6 +160,83 @@ describe('usage engine writer lock', () => {
     expect((await lstat(sharedDirectory)).mode % 0o1000).toBe(modeBefore);
   });
 
+  describe('store directory durability', () => {
+    const nestedDatabasePathFor = (stateDirectory: string): string =>
+      path.join(stateDirectory, 'config', 'store', 'usage.sqlite');
+    const acquireRecordingSyncs = (stateDirectory: string, syncDirectory: (directory: string) => void) =>
+      acquireUsageEngineLock({
+        databasePath: nestedDatabasePathFor(stateDirectory),
+        instanceId: INSTANCE_ID,
+        stateDirectory,
+        syncDirectory,
+      });
+    const failingSync = (directory: string): void => {
+      throw new Error(`fsync failed: ${directory}`);
+    };
+
+    test('syncs the parent of every store directory a first acquisition creates', async () => {
+      const stateDirectory = await createFixture();
+      const synced: string[] = [];
+
+      const lock = await acquireRecordingSyncs(stateDirectory, (directory) => synced.push(directory));
+
+      expect(synced).toEqual([path.join(stateDirectory, 'config'), stateDirectory]);
+      await lock.release();
+    });
+
+    test('syncs the parent of an existing store directory on every acquisition', async () => {
+      const stateDirectory = await createFixture();
+      await mkdir(path.dirname(nestedDatabasePathFor(stateDirectory)), { mode: 0o700, recursive: true });
+      const synced: string[] = [];
+
+      const lock = await acquireRecordingSyncs(stateDirectory, (directory) => synced.push(directory));
+
+      expect(synced).toEqual([path.join(stateDirectory, 'config')]);
+      await lock.release();
+    });
+
+    test('rejects a failed store directory sync by name and holds no lock', async () => {
+      const stateDirectory = await createFixture();
+      const databasePath = nestedDatabasePathFor(stateDirectory);
+
+      const failure = await acquireRecordingSyncs(stateDirectory, failingSync).catch((error: unknown) => error);
+
+      expect(failure).toBeInstanceOf(Error);
+      expect(failure).toMatchObject({ name: 'UsageEngineStoreDirectorySyncError' });
+      expect(await inspectUsageEngineLock(databasePath)).toEqual({
+        path: usageEngineLockPath(databasePath),
+        state: 'absent',
+      });
+      expect(await readdir(path.dirname(databasePath))).toEqual([]);
+    });
+
+    test('syncs the store directory parent again on the start after a failed sync', async () => {
+      const stateDirectory = await createFixture();
+      await acquireRecordingSyncs(stateDirectory, failingSync).catch(() => undefined);
+      const synced: string[] = [];
+
+      const lock = await acquireRecordingSyncs(stateDirectory, (directory) => synced.push(directory));
+
+      expect(synced).toEqual([path.join(stateDirectory, 'config')]);
+      await lock.release();
+    });
+
+    test('keeps the safety rejection of an unsafe store directory ahead of a failing sync', async () => {
+      const fixture = await createFixture();
+      const sharedDirectory = path.join(fixture, 'shared-store');
+      await mkdir(sharedDirectory, { mode: 0o755 });
+
+      await expect(
+        acquireUsageEngineLock({
+          databasePath: path.join(sharedDirectory, 'usage.sqlite'),
+          instanceId: INSTANCE_ID,
+          stateDirectory: path.join(fixture, 'private-state'),
+          syncDirectory: failingSync,
+        }),
+      ).rejects.toThrow('must be an owned directory');
+    });
+  });
+
   test('recovers a validated dead owner and a reused live PID without weakening permissions', async () => {
     const deadDirectory = await createFixture();
     const deadPath = await writeLock(deadDirectory, await lockMetadata(deadDirectory, 2_147_483_647));

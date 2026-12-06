@@ -478,7 +478,9 @@ source adapter, artifact runner, or filesystem lease.
 
 Owns the durable SQLite schema and explicitly separate exports:
 
-- `./reader`: existing-store compatibility and bounded query-only reads;
+- `./reader`: existing-store compatibility and bounded query-only reads, plus
+  the parent-directory sync the engine lock runs on the store directory it
+  creates (an fsync of existing directories, no store write);
 - `./performance-testing`: benchmark-only, server-only Session query
   instrumentation. It is inert unless `AI_USAGE_PERF=1`, may be imported only
   by the Web server hook (plus repository benchmark tooling), and is never a

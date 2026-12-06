@@ -65,6 +65,9 @@ export {
   usageStorePath,
 } from './machine-fleet';
 export { USAGE_STORE_SCHEMA_VERSION } from './migration';
+// The engine lock creates the store directory before any writer opens the store: it syncs that creation with the
+// store's own helper. The helper only fsyncs existing directories; it creates and writes nothing.
+export { syncParentsOfCreatedDirectories } from './private-storage';
 export type {
   ProviderQuotaSourceState,
   QueryLatestLocalProviderQuotaObservationsInput,

@@ -17,6 +17,7 @@ import {
   readOpenedFileBounded,
   sameFileIdentity as sameIdentity,
 } from '@ai-usage/usage-engine-control/node';
+import { syncParentsOfCreatedDirectories } from '@ai-usage/usage-store/reader';
 
 const LOCK_FILE_SUFFIX = '.engine.lock';
 const RENDEZVOUS_FILE_NAME = 'rendezvous.json';
@@ -82,6 +83,11 @@ export class UsageEngineWriterLockContendedError extends Error {
   override readonly name = 'UsageEngineWriterLockContendedError';
 }
 
+/** The store directory's entry could not be synced to disk; the start fails before any lock file is written. */
+class UsageEngineStoreDirectorySyncError extends Error {
+  override readonly name = 'UsageEngineStoreDirectorySyncError';
+}
+
 export interface UsageEngineLock {
   readonly path: string;
   readonly release: () => Promise<void>;
@@ -99,6 +105,8 @@ export interface AcquireUsageEngineLockOptions {
   readonly databasePath: string;
   readonly instanceId: string;
   readonly stateDirectory: string;
+  /** @internal Replaces the directory fsync that makes the store directory's entry durable. */
+  readonly syncDirectory?: (directory: string) => void;
 }
 
 export type UsageEngineLockInspection =
@@ -187,15 +195,34 @@ const validateDatabaseCandidate = (databasePath: string, stats: Stats | undefine
   }
 };
 
+// The writer start creates the store directory, so it syncs the parent of every directory it created. It also
+// syncs the store directory's parent on every start (one fsync): a start whose sync failed left the directory in
+// place, and the next start would otherwise never make its entry durable.
+const syncStoreDirectoryParents = (
+  firstCreated: string | undefined,
+  directoryPath: string,
+  sync: ((directory: string) => void) | undefined,
+): void => {
+  try {
+    syncParentsOfCreatedDirectories(firstCreated ?? directoryPath, directoryPath, sync);
+  } catch (error) {
+    throw new UsageEngineStoreDirectorySyncError('Usage engine store directory could not be synced to disk.', {
+      cause: error,
+    });
+  }
+};
+
+interface StoreDirectoryCreation {
+  readonly syncDirectory: ((directory: string) => void) | undefined;
+}
+
 const resolveDatabaseLockTarget = async (
   databasePathValue: string,
-  createDirectory: boolean,
+  creation: StoreDirectoryCreation | undefined,
 ): Promise<ValidatedDatabaseLockTarget | undefined> => {
   const absoluteDatabasePath = path.resolve(databasePathValue);
   const directoryPath = path.dirname(absoluteDatabasePath);
-  if (createDirectory) {
-    await mkdir(directoryPath, { mode: 0o700, recursive: true });
-  }
+  const firstCreated = creation ? await mkdir(directoryPath, { mode: 0o700, recursive: true }) : undefined;
   const directoryStats = await lstat(directoryPath).catch((error: unknown): Stats | undefined => {
     if (errorHasCode(error, 'ENOENT')) {
       return;
@@ -209,6 +236,9 @@ const resolveDatabaseLockTarget = async (
   const directory = await inspectPrivateStateDirectory(canonicalDirectoryPath);
   if (!directory) {
     return;
+  }
+  if (creation) {
+    syncStoreDirectoryParents(firstCreated, directoryPath, creation.syncDirectory);
   }
   const databaseStats = await lstat(absoluteDatabasePath).catch((error: unknown): Stats | undefined => {
     if (errorHasCode(error, 'ENOENT')) {
@@ -1355,7 +1385,7 @@ export const usageEngineLockPath = (databasePath: string): string => `${path.res
 export const inspectUsageEngineLock = async (databasePathValue: string): Promise<UsageEngineLockInspection> => {
   let lockPath = usageEngineLockPath(databasePathValue);
   try {
-    const target = await resolveDatabaseLockTarget(databasePathValue, false);
+    const target = await resolveDatabaseLockTarget(databasePathValue, undefined);
     if (!target) {
       return { path: lockPath, state: 'absent' };
     }
@@ -1409,9 +1439,10 @@ export const acquireUsageEngineLock = async ({
   databasePath: databasePathValue,
   instanceId: instanceIdValue,
   stateDirectory: stateDirectoryValue,
+  syncDirectory,
 }: AcquireUsageEngineLockOptions): Promise<UsageEngineLock> => {
   const instanceId = parseUsageEngineInstanceId(instanceIdValue);
-  const target = await resolveDatabaseLockTarget(databasePathValue, true);
+  const target = await resolveDatabaseLockTarget(databasePathValue, { syncDirectory });
   if (!target) {
     throw new Error('Usage engine database directory could not be prepared for writer exclusion.');
   }
