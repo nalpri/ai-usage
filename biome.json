@@ -108,6 +108,13 @@
             "noRestrictedImports": {
               "level": "error",
               "options": {
+                "paths": {
+                  "effect": "Import Effect only through its validation modules (effect/Schema, SchemaIssue, SchemaAST, SchemaGetter, SchemaTransformation, Exit, Result; ADR 0106).",
+                  "effect/Effect": "Import Effect only through its validation modules (effect/Schema, SchemaIssue, SchemaAST, SchemaGetter, SchemaTransformation, Exit, Result; ADR 0106).",
+                  "effect/Layer": "Import Effect only through its validation modules (effect/Schema, SchemaIssue, SchemaAST, SchemaGetter, SchemaTransformation, Exit, Result; ADR 0106).",
+                  "effect/Context": "Import Effect only through its validation modules (effect/Schema, SchemaIssue, SchemaAST, SchemaGetter, SchemaTransformation, Exit, Result; ADR 0106).",
+                  "effect/ManagedRuntime": "Import Effect only through its validation modules (effect/Schema, SchemaIssue, SchemaAST, SchemaGetter, SchemaTransformation, Exit, Result; ADR 0106)."
+                },
                 "patterns": [
                   {
                     "group": [
@@ -126,6 +133,9 @@
                 ]
               }
             }
+          },
+          "performance": {
+            "noNamespaceImport": "off"
           }
         }
       }
@@ -138,6 +148,13 @@
             "noRestrictedImports": {
               "level": "error",
               "options": {
+                "paths": {
+                  "effect": "Import Effect only through its validation modules (effect/Schema, SchemaIssue, SchemaAST, SchemaGetter, SchemaTransformation, Exit, Result; ADR 0106).",
+                  "effect/Effect": "Import Effect only through its validation modules (effect/Schema, SchemaIssue, SchemaAST, SchemaGetter, SchemaTransformation, Exit, Result; ADR 0106).",
+                  "effect/Layer": "Import Effect only through its validation modules (effect/Schema, SchemaIssue, SchemaAST, SchemaGetter, SchemaTransformation, Exit, Result; ADR 0106).",
+                  "effect/Context": "Import Effect only through its validation modules (effect/Schema, SchemaIssue, SchemaAST, SchemaGetter, SchemaTransformation, Exit, Result; ADR 0106).",
+                  "effect/ManagedRuntime": "Import Effect only through its validation modules (effect/Schema, SchemaIssue, SchemaAST, SchemaGetter, SchemaTransformation, Exit, Result; ADR 0106)."
+                },
                 "patterns": [
                   {
                     "group": [
@@ -152,6 +169,59 @@
                       "@ai-usage/*/src/**"
                     ],
                     "message": "packages/skills is a self-contained local control plane and cannot import workspace runtime packages."
+                  }
+                ]
+              }
+            }
+          },
+          "performance": {
+            "noNamespaceImport": "off"
+          }
+        }
+      }
+    },
+    {
+      "includes": [
+        "packages/usage-engine-control/src/**/*.ts",
+        "packages/web-contract/src/**/*.ts"
+      ],
+      "linter": {
+        "rules": {
+          "performance": {
+            "noNamespaceImport": "off"
+          },
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "paths": {
+                  "effect": "Import Effect only through its validation modules (effect/Schema, SchemaIssue, SchemaAST, SchemaGetter, SchemaTransformation, Exit, Result; ADR 0106).",
+                  "effect/Effect": "Import Effect only through its validation modules (effect/Schema, SchemaIssue, SchemaAST, SchemaGetter, SchemaTransformation, Exit, Result; ADR 0106).",
+                  "effect/Layer": "Import Effect only through its validation modules (effect/Schema, SchemaIssue, SchemaAST, SchemaGetter, SchemaTransformation, Exit, Result; ADR 0106).",
+                  "effect/Context": "Import Effect only through its validation modules (effect/Schema, SchemaIssue, SchemaAST, SchemaGetter, SchemaTransformation, Exit, Result; ADR 0106).",
+                  "effect/ManagedRuntime": "Import Effect only through its validation modules (effect/Schema, SchemaIssue, SchemaAST, SchemaGetter, SchemaTransformation, Exit, Result; ADR 0106)."
+                },
+                "patterns": [
+                  {
+                    "group": [
+                      "../packages/**",
+                      "../../packages/**",
+                      "../../../packages/**",
+                      "../apps/**",
+                      "../../apps/**",
+                      "../../../apps/**",
+                      "@ai-usage/*/src",
+                      "@ai-usage/*/src/**"
+                    ],
+                    "message": "Use workspace package imports and public package exports instead of relative workspace paths or private src paths."
+                  },
+                  {
+                    "group": [
+                      "@ai-usage/design-system/tokens",
+                      "**/styled-system/tokens",
+                      "**/styled-system/tokens/**"
+                    ],
+                    "message": "Read theme tokens through extracted styles, never through the generated token() helper: Panda prunes the variables no extracted style reaches."
                   }
                 ]
               }

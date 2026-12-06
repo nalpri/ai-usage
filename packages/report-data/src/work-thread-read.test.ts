@@ -1860,6 +1860,9 @@ describe('work-thread reader', () => {
         queries.mockRestore();
       }
     };
+    // A first read validates the store's schema once for this process (the reader open memo); after it,
+    // both reads below open the same validated store and count only their own queries.
+    await readQueries(1);
     const single = await readQueries(1);
     const page = await readQueries(9);
     expect(page.queries.length).toBe(single.queries.length);

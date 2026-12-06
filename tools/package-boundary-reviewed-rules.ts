@@ -179,7 +179,18 @@ const guardedSources = async (
 // extension, so a fixture or `.mts` module reached from production is checked too; a test source may not be reached.
 const webContractPackage = '@ai-usage/web-contract';
 const webContractAllowedExternalPackages = ['@ai-usage/report-core', '@orpc/contract', 'valibot'] as const;
-const webContractAllowedExactSpecifiers = new Set(['@ai-usage/skills/config', '@ai-usage/skills/shared']);
+// The validation modules of Effect (ADR 0106): never the `effect` barrel or a runtime module.
+const webContractAllowedExactSpecifiers = new Set([
+  '@ai-usage/skills/config',
+  '@ai-usage/skills/shared',
+  'effect/Exit',
+  'effect/Result',
+  'effect/Schema',
+  'effect/SchemaAST',
+  'effect/SchemaGetter',
+  'effect/SchemaIssue',
+  'effect/SchemaTransformation',
+]);
 const webContractModulePattern =
   /\b(?:import|export)\s+(?:type\s+)?(?:[^'";]+?\s+from\s*)?['"]([^'"]+)['"]|\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)|\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)/gu;
 

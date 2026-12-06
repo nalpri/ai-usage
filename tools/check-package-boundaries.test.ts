@@ -1319,6 +1319,31 @@ describe('web contract production closure', () => {
       ].toSorted(),
     );
   });
+
+  test('permits the Effect validation modules and rejects the barrel and runtime modules', async () => {
+    const root = await createFixture();
+    const validationModules = [
+      'effect/Exit',
+      'effect/Result',
+      'effect/Schema',
+      'effect/SchemaAST',
+      'effect/SchemaGetter',
+      'effect/SchemaIssue',
+      'effect/SchemaTransformation',
+    ];
+    const runtimeModules = ['effect', 'effect/Effect', 'effect/Layer', 'effect/Context', 'effect/ManagedRuntime'];
+    await writePackage(
+      root,
+      'packages',
+      'web-contract',
+      webContractPackage,
+      [...validationModules, ...runtimeModules].map((specifier) => `import '${specifier}';\n`).join(''),
+    );
+
+    expect(await violationLocations(root)).toEqual(
+      runtimeModules.map((specifier) => `packages/web-contract/src/index.ts ${specifier}`).toSorted(),
+    );
+  });
 });
 
 describe('zstd decoder ownership', () => {

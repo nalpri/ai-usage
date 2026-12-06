@@ -48,11 +48,13 @@ import {
   updateUsageMachineLabel,
 } from '@ai-usage/usage-store/writer';
 import { Console, Duration, Effect, Exit } from 'effect';
+import { createDesktopWakeLedger, decideDesktopWake } from './desktop-work-fact-wake';
 import { stageCursorUsageExport } from './input-file';
 import {
   createScheduledSourceRegistry,
   createSessionSource,
   prepareSkillObservationImport,
+  type ScheduledSource,
   type SourceRunContext,
 } from './source-adapters';
 import {
@@ -61,6 +63,7 @@ import {
   reviewThreadsFixtureArgs,
   reviewThreadsFixtureResponse,
 } from './source-test-fixtures';
+import { sanitizeSourceWarnings } from './source-warnings';
 
 const machine = { id: 'machine-a', label: 'Machine A' };
 const SECRET_LIKE_VARIABLE = /TOKEN|SECRET/i;
@@ -3496,6 +3499,310 @@ describe('source run branches (plan 127 characterization)', () => {
       );
     } finally {
       rmSync(home, { force: true, recursive: true });
+    }
+  });
+});
+
+describe('Claude Desktop registry wakes', () => {
+  const DESKTOP_NOW = new Date('2026-10-20T12:00:00.000Z');
+  const desktopDirectory = (home: string): string =>
+    path.join(home, '.config', 'Claude', 'claude-code-sessions', 'account-a', 'org-a');
+
+  const writeDesktopSession = (home: string, sessionId: string, fields: Record<string, unknown> = {}): void => {
+    mkdirSync(desktopDirectory(home), { recursive: true });
+    writeFileSync(
+      path.join(desktopDirectory(home), `${sessionId}.json`),
+      JSON.stringify({
+        cliSessionId: `cli-${sessionId}`,
+        completedTurns: 1,
+        createdAt: Date.UTC(2026, 9, 20, 9),
+        cwd: '/home/fixture/work/project',
+        isArchived: false,
+        lastActivityAt: Date.UTC(2026, 9, 20, 10),
+        sessionId,
+        title: `Fixture: ${sessionId}`,
+        titleSource: 'auto',
+        ...fields,
+      }),
+    );
+  };
+
+  const declaredPullRequest = (prNumber: number, fields: Record<string, unknown> = {}) => ({
+    host: 'github.com',
+    own: true,
+    prNumber,
+    repo: 'fixture-org/fixture-repo',
+    state: 'open',
+    ...fields,
+  });
+
+  const runSource = async (source: ScheduledSource | undefined): Promise<unknown> =>
+    (await Effect.runPromise(source?.run(progressContext([])) ?? Effect.die('missing source'))) as unknown;
+
+  const wakeOf = (result: unknown): unknown => (result as { wake?: unknown }).wake;
+
+  interface DesktopWakeFixture {
+    /** One Claude Desktop sessions run; resolves to its result. */
+    readonly desktop: () => Promise<unknown>;
+    readonly home: string;
+    /** One run of each fact producer, as the wakes would start them; each must succeed. */
+    readonly producers: () => Promise<void>;
+  }
+
+  const withDesktopSource = async (
+    label: string,
+    use: (fixture: DesktopWakeFixture) => Promise<void>,
+  ): Promise<void> => {
+    const home = mkdtempSync(path.join(tmpdir(), `plan143-desktop-wake-${label}-`));
+    try {
+      writeDesktopSession(home, 'local_desktop-a', { prs: [declaredPullRequest(7)] });
+      const registry = await createRegistry(home, {
+        acliAvailable: () => true,
+        codexLiveAvailable: () => false,
+        ghAvailable: () => true,
+        gitAvailable: () => true,
+        now: () => DESKTOP_NOW,
+        workFactProcessRunner: fakeWorkFactRunner([]),
+      });
+      await use({
+        desktop: () => runSource(registry.get('claude.desktop-sessions')),
+        home,
+        producers: async () => {
+          for (const producer of ['checkouts.status', 'github.pull-requests', 'jira.issues'] as const) {
+            await runSource(registry.get(producer));
+          }
+        },
+      });
+    } finally {
+      rmSync(home, { force: true, recursive: true });
+    }
+  };
+
+  test('the first changed run of the process wakes the three fact producers', async () => {
+    await withDesktopSource('first', async ({ desktop }) => {
+      expect(wakeOf(await desktop())).toEqual(['checkouts.status', 'github.pull-requests', 'jira.issues']);
+    });
+  });
+
+  test('a turn-only change names no target a producer has not consumed and wakes nothing', async () => {
+    await withDesktopSource('turn-only', async ({ desktop, home, producers }) => {
+      await desktop();
+      await producers();
+      writeDesktopSession(home, 'local_desktop-a', {
+        completedTurns: 2,
+        lastActivityAt: Date.UTC(2026, 9, 20, 11),
+        prs: [declaredPullRequest(7)],
+      });
+      const second = await desktop();
+      expect(second).toMatchObject({ changed: false, outputCount: 1 });
+      expect(wakeOf(second)).toBeUndefined();
+    });
+  });
+
+  test('a new worktree path wakes only the checkout producer', async () => {
+    await withDesktopSource('worktree', async ({ desktop, home, producers }) => {
+      await desktop();
+      await producers();
+      writeDesktopSession(home, 'local_desktop-a', {
+        prs: [declaredPullRequest(7)],
+        worktreePath: '/home/fixture/work/project/.worktrees/feature',
+      });
+      expect(wakeOf(await desktop())).toEqual(['checkouts.status']);
+    });
+  });
+
+  test('a new declared pull request whose branch names a Jira key wakes the pull request and Jira producers', async () => {
+    await withDesktopSource('pull-request', async ({ desktop, home, producers }) => {
+      await desktop();
+      await producers();
+      writeDesktopSession(home, 'local_desktop-a', {
+        prs: [declaredPullRequest(7), declaredPullRequest(8, { branch: 'feat/FIX-123/wake' })],
+      });
+      expect(wakeOf(await desktop())).toEqual(['github.pull-requests', 'jira.issues']);
+    });
+  });
+
+  test('a second session declaring an already declared pull request as its own wakes the pull request producer', async () => {
+    await withDesktopSource('declaration', async ({ desktop, home, producers }) => {
+      await desktop();
+      await producers();
+      writeDesktopSession(home, 'local_desktop-b', { prs: [declaredPullRequest(7)] });
+      expect(wakeOf(await desktop())).toEqual(['github.pull-requests']);
+    });
+  });
+
+  test('a wake no producer run followed is asked again by the next changed run', async () => {
+    await withDesktopSource('unfollowed', async ({ desktop, home, producers }) => {
+      await desktop();
+      await producers();
+      writeDesktopSession(home, 'local_desktop-a', { prs: [declaredPullRequest(7), declaredPullRequest(8)] });
+      expect(wakeOf(await desktop())).toEqual(['github.pull-requests']);
+      // The scheduler did not start the pull request producer (it was already running on older inputs, or
+      // the run was a foreground collection): a later turn-only change still names an unconsumed target.
+      writeDesktopSession(home, 'local_desktop-a', {
+        completedTurns: 2,
+        lastActivityAt: Date.UTC(2026, 9, 20, 11),
+        prs: [declaredPullRequest(7), declaredPullRequest(8)],
+      });
+      expect(wakeOf(await desktop())).toEqual(['github.pull-requests']);
+      await producers();
+      writeDesktopSession(home, 'local_desktop-a', {
+        completedTurns: 3,
+        lastActivityAt: Date.UTC(2026, 9, 20, 11, 30),
+        prs: [declaredPullRequest(7), declaredPullRequest(8)],
+      });
+      expect(wakeOf(await desktop())).toBeUndefined();
+    });
+  });
+
+  test('a session beyond the sessions the producers read wakes them when it becomes one of them', async () => {
+    await withDesktopSource('read-bound', async ({ desktop, home, producers }) => {
+      // The producers read the 500 most recently active sessions. The oldest of 501 declares its own
+      // pull request; the 500 others name the same checkout and pull request 7.
+      writeDesktopSession(home, 'local_desktop-old', {
+        lastActivityAt: Date.UTC(2026, 9, 19, 10),
+        prs: [declaredPullRequest(9)],
+      });
+      for (let index = 0; index < 499; index += 1) {
+        writeDesktopSession(home, `local_desktop-recent-${String(index)}`, { prs: [declaredPullRequest(7)] });
+      }
+      await desktop();
+      await producers();
+      writeDesktopSession(home, 'local_desktop-a', {
+        completedTurns: 2,
+        lastActivityAt: Date.UTC(2026, 9, 20, 11),
+        prs: [declaredPullRequest(7)],
+      });
+      expect(wakeOf(await desktop())).toBeUndefined();
+      writeDesktopSession(home, 'local_desktop-old', {
+        completedTurns: 2,
+        lastActivityAt: Date.UTC(2026, 9, 20, 11, 30),
+        prs: [declaredPullRequest(9)],
+      });
+      expect(wakeOf(await desktop())).toEqual(['github.pull-requests']);
+    });
+  });
+
+  test('a new target on a session tied with the last one the producers read wakes them', async () => {
+    await withDesktopSource('read-bound-tie', async ({ desktop, home, producers }) => {
+      // 501 sessions share one activity time and one checkout, so which 500 the producers read depends
+      // on the store's tie order, not the sweep's. The last swept session moves to a new worktree:
+      // whichever session the store leaves out, the wake decision must not lose this one.
+      writeDesktopSession(home, 'local_desktop-a');
+      for (let index = 0; index < 500; index += 1) {
+        writeDesktopSession(home, `local_desktop-tie-${String(index).padStart(3, '0')}`);
+      }
+      await desktop();
+      await producers();
+      writeDesktopSession(home, 'local_desktop-tie-499', {
+        worktreePath: '/home/fixture/work/project/.worktrees/feature',
+      });
+      expect(wakeOf(await desktop())).toEqual(['checkouts.status']);
+    });
+  });
+
+  test('a tied session the producers never read does not wake them on every changed run', async () => {
+    await withDesktopSource('read-bound-tie-unread', async ({ desktop, home, producers }) => {
+      // local_z names its own checkout and is stored before 500 sessions sharing its activity time. The
+      // store breaks the tie by its row id, so the producers read the 500 later ones and never local_z.
+      writeDesktopSession(home, 'local_desktop-a');
+      writeDesktopSession(home, 'local_z', { worktreePath: '/home/fixture/work/project/.worktrees/unread' });
+      await desktop();
+      for (let index = 0; index < 500; index += 1) {
+        writeDesktopSession(home, `local_desktop-tie-${String(index).padStart(3, '0')}`);
+      }
+      await desktop();
+      await producers();
+      writeDesktopSession(home, 'local_desktop-tie-000', { completedTurns: 2 });
+      expect(wakeOf(await desktop())).toBeUndefined();
+    });
+  });
+
+  test('two registry files of one Desktop session do not hide a session the producers read', async () => {
+    await withDesktopSource('read-bound-duplicate', async ({ desktop, home, producers }) => {
+      // 500 recent files hold 499 sessions: two files share one session id, and the store keeps one row
+      // for them. The producers therefore also read the older local_desktop-a.
+      writeDesktopSession(home, 'local_desktop-a', { lastActivityAt: Date.UTC(2026, 9, 19, 10) });
+      writeDesktopSession(home, 'local_desktop-dup-x', { sessionId: 'local_desktop-dup' });
+      writeDesktopSession(home, 'local_desktop-dup-y', { sessionId: 'local_desktop-dup' });
+      for (let index = 0; index < 498; index += 1) {
+        writeDesktopSession(home, `local_desktop-recent-${String(index).padStart(3, '0')}`);
+      }
+      await desktop();
+      await producers();
+      writeDesktopSession(home, 'local_desktop-a', {
+        lastActivityAt: Date.UTC(2026, 9, 19, 10),
+        worktreePath: '/home/fixture/work/project/.worktrees/feature',
+      });
+      expect(wakeOf(await desktop())).toEqual(['checkouts.status']);
+    });
+  });
+
+  test('a target only the file the store overwrote named does not wake the producers on every changed run', async () => {
+    await withDesktopSource('duplicate-unread', async ({ desktop, home, producers }) => {
+      // Two files share one session id and name different checkouts: the store keeps one row, so the
+      // producers read only one of the two checkouts.
+      writeDesktopSession(home, 'local_desktop-a');
+      writeDesktopSession(home, 'local_desktop-dup-x', {
+        sessionId: 'local_desktop-dup',
+        worktreePath: '/home/fixture/work/project/.worktrees/x',
+      });
+      writeDesktopSession(home, 'local_desktop-dup-y', {
+        sessionId: 'local_desktop-dup',
+        worktreePath: '/home/fixture/work/project/.worktrees/y',
+      });
+      await desktop();
+      await producers();
+      writeDesktopSession(home, 'local_desktop-a', { completedTurns: 2 });
+      expect(wakeOf(await desktop())).toBeUndefined();
+    });
+  });
+
+  test('a stored session whose registry file is gone wakes the producers when they come to read it', async () => {
+    await withDesktopSource('read-bound-stale', async ({ desktop, home, producers }) => {
+      // local_desktop-q is older than 500 others, so the producers do not read it. Its file goes away, but
+      // its row stays; a newer session then moves behind it, which brings it into what the producers read.
+      writeDesktopSession(home, 'local_desktop-q', {
+        lastActivityAt: Date.UTC(2026, 9, 19, 10),
+        worktreePath: '/home/fixture/work/project/.worktrees/q',
+      });
+      writeDesktopSession(home, 'local_desktop-a');
+      for (let index = 0; index < 499; index += 1) {
+        writeDesktopSession(home, `local_desktop-recent-${String(index).padStart(3, '0')}`);
+      }
+      await desktop();
+      await producers();
+      rmSync(path.join(desktopDirectory(home), 'local_desktop-q.json'));
+      writeDesktopSession(home, 'local_desktop-recent-000', { lastActivityAt: Date.UTC(2026, 9, 19, 9) });
+      expect(wakeOf(await desktop())).toEqual(['checkouts.status']);
+    });
+  });
+
+  test('a changed registry whose sessions cannot be read back asks every producer to wake and says so', async () => {
+    const directory = mkdtempSync(path.join(tmpdir(), 'plan143-desktop-wake-unreadable-'));
+    try {
+      const dbPath = path.join(directory, 'usage.sqlite');
+      writeFileSync(dbPath, 'not a database');
+      const decide = (changedRows: number) =>
+        Effect.runPromise(
+          decideDesktopWake({ changedRows, dbPath, desktopWake: createDesktopWakeLedger(), machine, now: DESKTOP_NOW }),
+        );
+      expect(await decide(0)).toEqual({ wake: [], warnings: [] });
+      const failed = await decide(1);
+      expect(failed).toEqual({
+        wake: ['checkouts.status', 'github.pull-requests', 'jira.issues'],
+        warnings: [{ operation: 'claudeDesktopSessions.wakeReadFailed' }],
+      });
+      // What the operator reads: the failed read, never a rejected local record.
+      expect(sanitizeSourceWarnings('Claude Desktop sessions', failed.warnings)).toEqual([
+        {
+          code: 'claudeDesktopSessions.wakeReadFailed',
+          message:
+            'Claude Desktop sessions could not be read back after the import; every work fact producer was asked to read them itself.',
+        },
+      ]);
+    } finally {
+      rmSync(directory, { force: true, recursive: true });
     }
   });
 });

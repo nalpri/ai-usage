@@ -162,6 +162,9 @@
     "packages/report-core": {
       "name": "@ai-usage/report-core",
       "version": "0.1.0",
+      "dependencies": {
+        "effect": "^4.0.5",
+      },
     },
     "packages/report-data": {
       "name": "@ai-usage/report-data",
@@ -181,6 +184,7 @@
       "version": "0.1.0",
       "dependencies": {
         "@ai-usage/report-core": "workspace:*",
+        "effect": "^4.0.5",
       },
     },
     "packages/usage-engine-runtime": {

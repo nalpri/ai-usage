@@ -70,10 +70,9 @@ import {
 } from '@ai-usage/report-core/source-control';
 import type { UsageRowWithOptionalSource } from '@ai-usage/report-core/types';
 import type { PullRequestObservation } from '@ai-usage/report-core/work-attention';
-import { explicitJiraKeys, jiraKeysInBranch } from '@ai-usage/report-core/work-attention-facts';
+import { jiraKeysInBranch } from '@ai-usage/report-core/work-attention-facts';
 import {
   parseWorkThreadLinkKey,
-  sessionLinkKey,
   pullRequestLinkKey as workThreadPullRequestKey,
 } from '@ai-usage/report-core/work-thread';
 import { workThreadSeedsFromPullRequests } from '@ai-usage/report-core/work-thread-seeds';
@@ -89,11 +88,9 @@ import {
   importPullRequestObservations,
   importSkillObservations,
   type LocalRowsWatermark,
-  MAX_CLAUDE_DESKTOP_SESSION_READ,
   MAX_CODEX_WORK_BATCH,
   MAX_WORK_FACT_QUERY_LIMIT,
   queryActiveWorkThreadLinks,
-  queryClaudeDesktopSessions,
   queryCurrentServedLocalProjectSources,
   queryEnrichableUsageRowChanges,
   queryLatestPullRequestObservations,
@@ -115,6 +112,15 @@ import {
   type WorkFactSourceId,
 } from '@ai-usage/usage-store/writer';
 import { Data, Duration, Effect, Exit } from 'effect';
+import {
+  createDesktopWakeLedger,
+  type DesktopWakeLedger,
+  type DesktopWakeTarget,
+  decideDesktopWake,
+  desktopWorkFactTargets,
+  pullRequestLinkKey,
+  queryDesktopWorkFactSessions,
+} from './desktop-work-fact-wake';
 import { listManagedCursorUsageExportPaths } from './input-file';
 import { prepareJiraSync } from './jira-sync';
 import type { ProviderQuotaRuntimeOptions } from './provider-quota';
@@ -1063,6 +1069,7 @@ const createRtkSource = (input: {
  */
 const createClaudeDesktopSessionSource = (input: {
   dbPath: string;
+  desktopWake: DesktopWakeLedger;
   detect: Effect.Effect<SourceDetectionResult>;
   machine: UsageMachine;
   now: () => Date;
@@ -1119,16 +1126,24 @@ const createClaudeDesktopSessionSource = (input: {
         imported.skipped > 0
           ? [{ operation: 'claudeDesktopSessions.storeRefused', rejectedRecords: imported.skipped }]
           : [];
-      // New or changed registry rows name checkouts and pull requests the two fact producers have
-      // not observed yet: wake them once rather than leave the Work view without facts until
-      // their cadence. Neither producer wakes anything, so this never chains.
-      const changedRows = imported.inserted + imported.updated;
+      // Changed rows can name a checkout, pull request, declaration or Jira key a fact producer has not
+      // consumed: ask that producer to wake rather than wait for its cadence. A change naming nothing new (turn
+      // count, activity time, turn summary) wakes none; no producer wakes anything, so this never chains.
+      const { wake, warnings } = yield* decideDesktopWake({
+        ...input,
+        changedRows: imported.inserted + imported.updated,
+        now: collectedAt,
+      });
       return {
         changed: false,
         inputCount: collection.completeness.filesSeen,
         outputCount: imported.inserted + imported.updated + imported.unchanged,
-        ...(changedRows > 0 ? { wake: ['checkouts.status', 'github.pull-requests', 'jira.issues'] as const } : {}),
-        warnings: sanitizeSourceWarnings('Claude Desktop sessions', [...collection.warnings, ...storeWarnings]),
+        ...(wake.length > 0 ? { wake } : {}),
+        warnings: sanitizeSourceWarnings('Claude Desktop sessions', [
+          ...warnings,
+          ...collection.warnings,
+          ...storeWarnings,
+        ]),
       };
     }),
 });
@@ -1299,11 +1314,6 @@ const servedInputsOrEmpty = <Value>(
     ),
   );
 
-const pullRequestLinkKey = (link: PullRequestLink): string => JSON.stringify([link.host, link.repository, link.number]);
-
-/** Desktop sessions active within this window name the checkouts and pull requests to observe. */
-const DESKTOP_WORK_FACT_WINDOW_MS = 14 * 86_400_000;
-
 interface DesktopWorkFactInputs {
   readonly declarations: readonly { readonly pullRequestKey: string; readonly sessionKey: string }[];
   readonly declarationsTruncated: boolean;
@@ -1420,83 +1430,28 @@ const withoutMergedLinks = (
  * The Work read attaches facts only to these families, so they lead the served inputs under the
  * per-run bounds. A store that does not exist yet means no candidates; a read that fails for any
  * other reason also yields none and is said in a warning, so the run goes on with the served and
- * injected inputs instead of failing because of a table it does not own.
+ * injected inputs instead of failing because of a table it does not own. The targets read are
+ * handed to the wake ledger for the reading producer.
  */
 const desktopWorkFactInputs = (input: {
   readonly dbPath: string;
+  readonly desktopWake: DesktopWakeLedger;
   readonly machineId: string;
   readonly now: () => Date;
+  readonly producer: DesktopWakeTarget;
 }): Effect.Effect<DesktopWorkFactInputs> =>
-  queryClaudeDesktopSessions({
-    dbPath: input.dbPath,
-    limit: MAX_CLAUDE_DESKTOP_SESSION_READ,
-    machineId: input.machineId,
-    sinceLastActivityAt: new Date(input.now().getTime() - DESKTOP_WORK_FACT_WINDOW_MS).toISOString(),
-  }).pipe(
-    // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
+  queryDesktopWorkFactSessions({ dbPath: input.dbPath, machineId: input.machineId, now: input.now() }).pipe(
     Effect.flatMap(({ observations, skipped, truncated }) => {
-      const paths: string[] = [];
-      const declarations = new Map<string, { pullRequestKey: string; sessionKey: string }>();
-      let declarationsTruncated = truncated || skipped > 0;
-      const links: PullRequestLink[] = [];
-      const jiraKeys: string[] = [];
-      const seenLinks = new Set<string>();
-      for (const observation of observations) {
-        const checkoutPath = observation.worktreePath ?? observation.cwd;
-        if (!paths.includes(checkoutPath)) {
-          paths.push(checkoutPath);
-        }
-        for (const key of explicitJiraKeys(observation)) {
-          if (!jiraKeys.includes(key)) {
-            jiraKeys.push(key);
-          }
-        }
-        for (const pullRequest of observation.declaredPullRequests) {
-          const link: PullRequestLink = {
-            host: pullRequest.host,
-            number: pullRequest.number,
-            repository: pullRequest.repository,
-          };
-          const key = pullRequestLinkKey(link);
-          const declaration = {
-            pullRequestKey: workThreadPullRequestKey(link),
-            sessionKey: sessionLinkKey({
-              machineId: observation.machineId,
-              harness: 'claude',
-              sessionId: observation.cliSessionId,
-            }),
-          };
-          // Desktop also lists PRs observed in a shared checkout. Only its own PR is
-          // evidence of continuity; observing a PR still makes it eligible for facts.
-          if (pullRequest.own !== true) {
-            if (!seenLinks.has(key)) {
-              seenLinks.add(key);
-              links.push(link);
-            }
-            continue;
-          }
-          if (
-            parseWorkThreadLinkKey('pull-request', declaration.pullRequestKey) &&
-            parseWorkThreadLinkKey('session', declaration.sessionKey)
-          ) {
-            declarations.set(JSON.stringify(declaration), declaration);
-          } else {
-            declarationsTruncated = true;
-          }
-          if (!seenLinks.has(key)) {
-            seenLinks.add(key);
-            links.push(link);
-          }
-        }
-      }
-      return withoutMergedLinks(input.dbPath, input.machineId, links).pipe(
+      const targets = desktopWorkFactTargets(observations);
+      input.desktopWake.read(input.producer, targets);
+      return withoutMergedLinks(input.dbPath, input.machineId, targets.links).pipe(
         Effect.map(
           (open): DesktopWorkFactInputs => ({
-            declarations: [...declarations.values()],
-            declarationsTruncated,
-            jiraKeys,
+            declarations: targets.declarations,
+            declarationsTruncated: truncated || skipped > 0 || targets.invalidDeclarations,
+            jiraKeys: targets.jiraKeys,
             links: open.links,
-            paths,
+            paths: targets.paths,
             warnings: open.warnings,
           }),
         ),
@@ -1542,6 +1497,7 @@ const ghEnvironment = (): Record<string, string> => {
 
 const createCheckoutStatusSource = (input: {
   dbPath: string;
+  desktopWake: DesktopWakeLedger;
   detect: Effect.Effect<SourceDetectionResult>;
   machine: UsageMachine;
   now: () => Date;
@@ -1565,8 +1521,10 @@ const createCheckoutStatusSource = (input: {
       );
       const desktop = yield* desktopWorkFactInputs({
         dbPath: input.dbPath,
+        desktopWake: input.desktopWake,
         machineId: input.machine.id,
         now: input.now,
+        producer: 'checkouts.status',
       });
       const injected = input.options.workFactInputs?.candidateCheckoutPaths
         ? yield* input.options.workFactInputs.candidateCheckoutPaths()
@@ -1668,6 +1626,7 @@ const createCheckoutStatusSource = (input: {
 /** The inputs of the process-backed work-fact sources (pull requests, Jira issues). */
 interface WorkFactSourceInput {
   dbPath: string;
+  desktopWake: DesktopWakeLedger;
   detect: Effect.Effect<SourceDetectionResult>;
   machine: UsageMachine;
   now: () => Date;
@@ -1939,8 +1898,10 @@ const runPullRequestSource = (
     );
     const desktop = yield* desktopWorkFactInputs({
       dbPath: input.dbPath,
+      desktopWake: input.desktopWake,
       machineId: input.machine.id,
       now: input.now,
+      producer: 'github.pull-requests',
     });
     const injected = input.options.workFactInputs?.linkedPullRequests
       ? yield* input.options.workFactInputs.linkedPullRequests()
@@ -2271,8 +2232,10 @@ const runJiraIssueSource = (
     }
     const desktop = yield* desktopWorkFactInputs({
       dbPath: input.dbPath,
+      desktopWake: input.desktopWake,
       machineId: input.machine.id,
       now: input.now,
+      producer: 'jira.issues',
     });
     yield* abortIfRequested(context.signal);
     const discovery = yield* discoverJiraIssues({
@@ -2452,6 +2415,16 @@ const harnessAdapter = (
   return adapter ? Effect.succeed(adapter) : Effect.fail(sourceFailure(sourceId, new Error('Missing harness adapter')));
 };
 
+/** A fact producer whose successful runs record the Desktop targets they read as consumed. */
+const consumingDesktopTargets = (
+  desktopWake: DesktopWakeLedger,
+  producer: DesktopWakeTarget,
+  source: ScheduledSource,
+): ScheduledSource => ({
+  ...source,
+  run: (context) => desktopWake.consuming(producer, source.run(context)),
+});
+
 export const createScheduledSourceRegistry = (
   options: SourceAdapterOptions = {},
 ): Effect.Effect<ReadonlyMap<CollectionSourceId, ScheduledSource>, LocalHistoryError, LocalHistoryStorageService> =>
@@ -2525,6 +2498,7 @@ export const createScheduledSourceRegistry = (
       );
       return Exit.isFailure(config) ? misconfigured() : detected();
     });
+    const desktopWake = createDesktopWakeLedger();
     const sources: ScheduledSource[] = [
       createSessionSource({
         adapter: () => harnessAdapter('claude.sessions'),
@@ -2623,6 +2597,7 @@ export const createScheduledSourceRegistry = (
       // Before the fact producers it feeds; the registry map keeps this order for the startup runs.
       createClaudeDesktopSessionSource({
         dbPath,
+        desktopWake,
         detect: detections.claudeDesktop,
         machine,
         now: options.now ?? (() => new Date()),
@@ -2635,29 +2610,44 @@ export const createScheduledSourceRegistry = (
         now: options.now ?? (() => new Date()),
         observation: options.executorObservation,
       }),
-      createCheckoutStatusSource({
-        dbPath,
-        detect: checkoutStatusDetection,
-        machine,
-        now: options.now ?? (() => new Date()),
-        options,
-      }),
-      createPullRequestSource({
-        dbPath,
-        detect: pullRequestDetection,
-        machine,
-        now: options.now ?? (() => new Date()),
-        options,
-        storage,
-      }),
-      createJiraIssueSource({
-        dbPath,
-        detect: jiraIssueDetection,
-        machine,
-        now: options.now ?? (() => new Date()),
-        options,
-        storage,
-      }),
+      consumingDesktopTargets(
+        desktopWake,
+        'checkouts.status',
+        createCheckoutStatusSource({
+          dbPath,
+          desktopWake,
+          detect: checkoutStatusDetection,
+          machine,
+          now: options.now ?? (() => new Date()),
+          options,
+        }),
+      ),
+      consumingDesktopTargets(
+        desktopWake,
+        'github.pull-requests',
+        createPullRequestSource({
+          dbPath,
+          desktopWake,
+          detect: pullRequestDetection,
+          machine,
+          now: options.now ?? (() => new Date()),
+          options,
+          storage,
+        }),
+      ),
+      consumingDesktopTargets(
+        desktopWake,
+        'jira.issues',
+        createJiraIssueSource({
+          dbPath,
+          desktopWake,
+          detect: jiraIssueDetection,
+          machine,
+          now: options.now ?? (() => new Date()),
+          options,
+          storage,
+        }),
+      ),
     ];
     const registry = new Map(sources.map((source) => [source.id, source] as const));
     if (
