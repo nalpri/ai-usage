@@ -160,7 +160,7 @@ const verdictLine = (delta: ClosureDelta): string => {
     case 'base-not-measured': {
       const outcome = delta.acceptance === undefined ? ' Nothing accepts it, so the check fails.' : reason;
       const why = isBaseNotMeasured(delta.base) ? delta.base.reason : '';
-      return `**Base not measured**: ${why}. No delta is reported.${outcome}`;
+      return `**Base not measured**: no delta is reported.${outcome} Reason: ${why.replace(LINE_BREAK_PATTERN, ' ')}`;
     }
     default:
       return delta.verdict satisfies never;
