@@ -340,7 +340,7 @@ describe('skills page model', () => {
   });
 
   test('parses route paths for skill selections', () => {
-    const projectPath = '/Users/nathan/projects/github/Meridian';
+    const projectPath = '/Users/you/projects/github/Meridian';
     const knownProjects = [{ label: 'Meridian', path: projectPath }];
 
     expect(skillSelectionFromPath('/skills', knownProjects)).toBeUndefined();
@@ -404,14 +404,14 @@ describe('skills page model', () => {
   });
 
   test('uses the project name as the route key when it is unambiguous', () => {
-    const projectPath = '/Users/nathan/projects/github/Meridian';
+    const projectPath = '/Users/you/projects/github/Meridian';
 
     expect(projectRouteKey(projectPath)).toBe('Meridian');
     expect(projectRouteKey(projectPath, [{ label: 'Meridian', path: projectPath }])).toBe('Meridian');
   });
 
   test('falls back to the full path when project names collide', () => {
-    const firstProjectPath = '/Users/nathan/projects/github/Meridian';
+    const firstProjectPath = '/Users/you/projects/github/Meridian';
     const secondProjectPath = '/private/tmp/Meridian';
     const knownProjects = [
       { label: 'Meridian', path: firstProjectPath },
