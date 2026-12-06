@@ -867,6 +867,24 @@ describe('Claude per-file collector cache', () => {
       expect(evidence?.complete).toBe(false);
       expect(evidence?.edges.map(({ launchKey }) => launchKey)).toEqual(['launch-agent-shared-child']);
     });
+
+    test('a session withheld for an unreadable copy keeps the launches of its readable copies, partial', async () => {
+      const { directory, run } = await fixture();
+      const unreadable = path.join(directory, 'first-parent', 'subagents', 'agent-shared.jsonl');
+      const readable = path.join(directory, 'second-parent', 'subagents', 'agent-shared.jsonl');
+      await mkdir(path.dirname(unreadable), { recursive: true });
+      await mkdir(path.dirname(readable), { recursive: true });
+      await writeFile(unreadable, damaged(...launch('agent-shared', 'child')));
+      await writeFile(readable, jsonl(...launch('agent-shared', 'child'), ...launch('agent-shared', 'other')));
+      const result = await run();
+      expect(result.rows.filter((row) => row.source?.sourceSessionId === 'agent-shared')).toEqual([]);
+      const evidence = launchEvidenceOf(result, 'agent-shared');
+      expect(evidence?.complete).toBe(false);
+      expect(evidence?.edges.map(({ launchKey }) => launchKey)).toEqual([
+        'launch-agent-shared-child',
+        'launch-agent-shared-other',
+      ]);
+    });
   });
 
   test('caches observations even when their transcript has no usage row', async () => {
@@ -1126,6 +1144,27 @@ describe('Claude per-file collector cache', () => {
       expect(cut.retiredSourceSessionIds).toEqual([]);
       expect(cut.warnings[0]).toMatchObject({ operation: 'historyFileBudget', rejectedRecords: 1 });
       expect(cut.warnings[0]?.message).toContain('1 session(s) with a copy among them were held back');
+    });
+
+    test('a session withheld for a copy left out keeps the launches of its read copies, partial', async () => {
+      const { alpha, beta, directory, storage } = await fixture();
+      const omitted = path.join(directory, 'first-parent', 'subagents', 'agent-shared.jsonl');
+      const kept = path.join(directory, 'second-parent', 'subagents', 'agent-shared.jsonl');
+      await mkdir(path.dirname(omitted), { recursive: true });
+      await mkdir(path.dirname(kept), { recursive: true });
+      await writeFile(omitted, jsonl(...launch('agent-shared', 'child')));
+      await writeFile(kept, jsonl(...launch('agent-shared', 'child'), ...launch('agent-shared', 'other')));
+      await ageInOrder(omitted, alpha, beta, kept);
+      const cut = await runWith(storage, 3);
+      expect(sessionIds(cut.rows)).toEqual(['alpha', 'beta']);
+      const evidence = cut.launchEvidence?.find(
+        ({ parentSourceSessionId }) => parentSourceSessionId === 'agent-shared',
+      );
+      expect(evidence?.complete).toBe(false);
+      expect(evidence?.edges.map(({ launchKey }) => launchKey)).toEqual([
+        'launch-agent-shared-child',
+        'launch-agent-shared-other',
+      ]);
     });
   });
 });

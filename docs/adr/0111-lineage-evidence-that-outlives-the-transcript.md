@@ -77,7 +77,10 @@ Evidence inventory at decision time:
    the copy that wins for usage rows: it is the union of every copy's edges,
    each launch key once (`mergeSessionLaunchEvidence`), and complete only when
    every copy's capture is complete. A copy parsed without usage holds no call;
-   any other copy without a capture makes the evidence partial.
+   any other copy without a capture makes the evidence partial. A session
+   whose rows a pass withholds because one of its copies failed to read or
+   was left out past the file budget (ADR 0095) still emits the evidence of
+   the copies it read, partial, so a launch only those copies hold is stored.
 7. **One evidence value per producer.** Claude rows carry
    `evidence = 'claude-tool-call'`. `kind` and `evidence` have no CHECK: they
    are validated on read by `parseSessionLaunchEdge` and widen only (ADR 0075
