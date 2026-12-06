@@ -348,9 +348,10 @@ are committed, under the 2026-12-05 answer for plan 142 (OD-1 (a)).
    qualification (`delegation.ts:659`, `:675`), so cleaning it is a change of
    its own, not part of releasing unreadable rows. It is named as a residual
    of the packet, with the row whose id fails. Separately, and unchanged by
-   H, a later launch whose idempotency key matches an unreadable reserving
-   row fails in `requestReviewAttempt` before that admission runs
-   (`review-attempt-store.ts:450-460`). A scan key
+   H, a launch that passes the runtime admission and reaches the insert of
+   its requested row fails in `requestReviewAttempt` when its idempotency
+   key matches an unreadable reserving row: that lookup runs before the
+   store's holder check (`review-attempt-store.ts:450-460`). A scan key
    that fails is `null`, so the row is never scanned and stays reserved:
    the process scanner matches the key as a substring of
    each command line (`review-attempts-process.ts:149-170`), so a damaged key
