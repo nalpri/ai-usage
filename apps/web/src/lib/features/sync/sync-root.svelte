@@ -5,6 +5,7 @@
   import { browser } from '$app/env';
   import type { SourceControlConnectionState } from '../../foundation/source-control-client';
   import { invalidateSyncFleet } from '../../query/options/sync';
+  import { createRetainedQueryFailure } from '../../query/retained-failure.svelte';
   import UnavailableRegion from '../shell/unavailable-region.svelte';
   import WorkspaceHeader from '../shell/workspace-header.svelte';
   import MachineFleet from './machine-fleet.svelte';
@@ -20,6 +21,8 @@
   const fleetQuery = createHydratedSyncFleetQuery(browser, () => data.compatibleGeneration);
   const renameMachine = createSyncMachineRenamer(browser);
   const fleet = $derived(fleetQuery.data);
+  // A retry of a failed read keeps the unavailable region and its focused Retry until it is answered.
+  const fleetFailure = createRetainedQueryFailure(() => fleetQuery);
   const machines = $derived(
     fleet ? buildSyncFleetMachineViews(fleet.currentMachine, fleet.machines, data.renderedAt) : [],
   );
@@ -86,7 +89,7 @@
           shares={fleetShares}
           skipped={fleet.skipped}
         />
-      {:else if fleetQuery.isPending}
+      {:else if fleetQuery.isPending && fleetFailure.current === null}
         <section aria-live="polite" class={unavailablePanel}>
           <div class={unavailableText}>Loading machine fleet…</div>
         </section>

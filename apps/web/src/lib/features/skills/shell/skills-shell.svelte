@@ -21,6 +21,7 @@
     skillsProjectInventoriesQueryOptions,
     skillsSnapshotQueryOptions,
   } from '../../../query/options/skills';
+  import { createRetainedQueryFailure } from '../../../query/retained-failure.svelte';
   import { useWebQueryRpcContext } from '../../../query/rpc-context.svelte';
   import { createSkillsClient } from '../../../rpc/skills-client';
   import UnavailableRegion from '../../shell/unavailable-region.svelte';
@@ -254,7 +255,14 @@
   ]);
   const queryContractReady = $derived(queryContractFlags.every(Boolean));
   const hydrated = $derived(hydrationApplied && queryContractReady);
-  const loading = $derived(snapshotQuery.isPending || knownPathsQuery.isPending);
+  // A retry of a failed read keeps the unavailable region, its focused Retry and its failure message
+  // mounted until it is answered, instead of falling back to loading.
+  const snapshotFailure = createRetainedQueryFailure(() => snapshotQuery);
+  const knownPathsFailure = createRetainedQueryFailure(() => knownPathsQuery);
+  const loading = $derived(
+    (snapshotQuery.isPending && snapshotFailure.current === null) ||
+      (knownPathsQuery.isPending && knownPathsFailure.current === null),
+  );
   // Retry asks the server again for each read the view still lacks, the project inventories of a
   // configured source included; a second failure stays visible. It tests `data`, which `view` already
   // reads: a TanStack result property first read here, such as `error`, could still hold a stale value.
