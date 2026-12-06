@@ -979,5 +979,6 @@ before and after interleaved, under machine load.
   each member's JSON for the extracted fields. Operator decision 1 was raised
   for the record; the operator's answer is the default, so no column was added.
 - **Packet C: not started.** It waits for plan 137 packet A.
-- Packets E, F and D met their thresholds; their numbers are in the commit
-  bodies.
+- Packets E and F met their thresholds; their measurements are in their commit
+  bodies. Packet D met its D0 threshold, which is a reproduction test, not a
+  number.
