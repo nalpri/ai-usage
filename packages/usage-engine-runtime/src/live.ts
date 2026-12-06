@@ -1151,9 +1151,12 @@ export const createLiveUsageEngineRuntime = (options: LiveUsageEngineRuntimeOpti
     quiesceStore: async () => {
       try {
         // Running reviews and delegation workers are terminated and recorded before the store is
-        // quiesced, so no background write can reopen the writer afterwards.
-        await reviewAttempts.shutdown();
-        await delegation.shutdown();
+        // quiesced, so no background write can reopen the writer afterwards. Workers start only once
+        // config validation set the machine, so a start that failed before has none to stop.
+        if (machine) {
+          await reviewAttempts.shutdown();
+          await delegation.shutdown();
+        }
         await writerGate.run(async () => {
           await Effect.runPromise(quiesceUsageStoreForShutdown({ dbPath: options.dbPath }));
         });

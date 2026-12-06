@@ -12,6 +12,7 @@ import {
   WideEventResourceService,
   WideEventSink,
 } from '@ai-usage/effect-runtime';
+import { formatLocalHistoryError, LocalHistoryError } from '@ai-usage/local-machine/errors';
 import { createLocalHistoryStorage, LocalHistoryStorage } from '@ai-usage/local-machine/local-history';
 import { ensureMachineConfig, readAiUsageConfig, writeMachineConfig } from '@ai-usage/local-machine/machine-config';
 import { createUsageMergeBundle, serializeUsageMergeBundle } from '@ai-usage/report-core/merge-bundle';
@@ -1874,13 +1875,15 @@ describe('live usage engine publication', () => {
     const failure = await runtime.start().catch((error: unknown) => error);
     await runtime.dispose().catch(() => undefined);
 
-    // Startup cleanup can fail too (shutdown reads the machine that config validation never set);
-    // the lifecycle then rejects with an AggregateError whose first error is the startup failure.
-    const startupFailure = failure instanceof AggregateError ? failure.errors[0] : failure;
-    expect(startupFailure).toBeInstanceOf(UsageEngineStartupError);
-    expect(startupFailure).toMatchObject({ phase: 'config-validation' });
-    expect((startupFailure as UsageEngineStartupError).cause).toBeInstanceOf(SyntaxError);
-    expect((startupFailure as Error).message).not.toContain(root);
+    // The machine was never set, so cleanup has no worker to stop: the start rejects with the startup
+    // failure itself, whose cause is the typed config read failure.
+    expect(failure).toBeInstanceOf(UsageEngineStartupError);
+    expect(failure).toMatchObject({ phase: 'config-validation' });
+    const cause = (failure as UsageEngineStartupError).cause;
+    expect(cause).toBeInstanceOf(LocalHistoryError);
+    expect(cause).toMatchObject({ operation: 'readAiUsageConfig' });
+    expect((failure as Error).message).not.toContain(root);
+    expect(formatLocalHistoryError(cause as LocalHistoryError)).not.toContain('sourcePolicies');
     const events = capture.events();
     expect(events.find((event) => event.boundary === 'migration')).toMatchObject({ outcome: 'success' });
     expect(JSON.stringify(events)).not.toContain(root);
