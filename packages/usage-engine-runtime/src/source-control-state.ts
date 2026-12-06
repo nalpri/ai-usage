@@ -46,9 +46,11 @@ export interface InternalPublicationState {
   readonly consecutiveFailures: number;
   readonly dirtyGeneration: number;
   /**
-   * An explicit publication request arrived while a job was already queued or
-   * running. The queued job object cannot be re-tagged, so the settle decision
-   * reads this instead: explicit demand is never deferred behind a burst.
+   * An explicit publication request arrived that no started attempt has
+   * captured yet: every request sets it, an attempt's start clears it. A queued
+   * job cannot be re-tagged, so the settle decision reads this: explicit demand
+   * is never deferred behind a burst. Admission reads it too: while it is set,
+   * the retry backoff does not refuse a source wake (ADR 0097).
    */
   readonly explicitRequestPending: boolean;
   readonly lastDurationMs?: number;
@@ -438,9 +440,11 @@ const publicationDemandPending = (publication: InternalPublicationState): boolea
   publication.requestedGeneration > publication.acknowledgedRequestGeneration;
 
 /**
- * A source wake waits for a scheduled retry, which covers its data; a retry
- * whose backoff was ended (by a success or an explicit attempt) or that finds
- * no demand admits nothing. An explicit request is never refused here.
+ * A source wake waits for a scheduled retry, which covers its data, unless an
+ * explicit request is pending: one that RTK held back is attempted on RTK's
+ * wake. A retry whose backoff was ended (by a success or an explicit attempt)
+ * or that finds no demand admits nothing. An explicit request is never refused
+ * here.
  */
 const publicationAdmissionRefused = (
   publication: InternalPublicationState,
@@ -451,7 +455,9 @@ const publicationAdmissionRefused = (
     return true;
   }
   if (reason === 'source-wake') {
-    return publication.retryDueAt !== undefined && queuedAt < publication.retryDueAt;
+    return (
+      !publication.explicitRequestPending && publication.retryDueAt !== undefined && queuedAt < publication.retryDueAt
+    );
   }
   if (reason === 'retry') {
     return publication.retryDueAt === undefined || !publicationDemandPending(publication);
@@ -523,9 +529,10 @@ export const requestPublicationTransition = (
       ...state,
       publication: {
         ...state.publication,
-        // A request that joins an already queued or running job rides it; the
-        // marker keeps that job from settling behind other sources.
-        explicitRequestPending: state.publication.explicitRequestPending || !shouldQueue,
+        // The marker stays until an attempt starts: a request that joins a queued
+        // or running job rides it, and one whose own job RTK held back is
+        // attempted on RTK's wake; neither settles nor waits for a retry.
+        explicitRequestPending: true,
         requestedGeneration: requestGeneration,
       },
     },

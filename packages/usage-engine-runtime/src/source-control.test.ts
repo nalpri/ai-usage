@@ -1903,6 +1903,81 @@ describe('source control plane', () => {
     await Effect.runPromise(program.pipe(Effect.provide(capture.layer)));
   });
 
+  test('attempts an explicit request that RTK held back during a backoff as soon as RTK completes', async () => {
+    const capture = withCaptureSink();
+    const program = Effect.scoped(
+      Effect.gen(function* () {
+        const { store } = yield* makePolicyStore();
+        const port = yield* makeFailingPublication({ succeedFrom: 2 });
+        const claudeRuns = yield* Ref.make(0);
+        const claudeStarted = yield* Deferred.make<void>();
+        const releaseClaude = yield* Deferred.make<void>();
+        const control = yield* createSourceControl({
+          initialDetection: 'deferred',
+          initialPublicationOrder: 'externally-published',
+          policyStore: store,
+          publication: port.port,
+          sources: new Map<CollectionSourceId, ScheduledSource>([
+            [
+              'claude.sessions',
+              fakeSource(
+                'claude.sessions',
+                () =>
+                  Effect.gen(function* () {
+                    if ((yield* Ref.updateAndGet(claudeRuns, (count) => count + 1)) === 2) {
+                      yield* Deferred.succeed(claudeStarted, undefined);
+                      yield* Deferred.await(releaseClaude);
+                    }
+                    return successResult(true);
+                  }),
+                Effect.succeed(detected),
+                Duration.hours(1),
+              ),
+            ],
+            [
+              'rtk.savings',
+              fakeSource(
+                'rtk.savings',
+                () => Effect.succeed(successResult()),
+                Effect.succeed(detected),
+                Duration.hours(1),
+              ),
+            ],
+          ]),
+        });
+        expect(yield* control.detectSource('rtk.savings')).toMatchObject({ publication: null });
+        // Claude's change needs RTK; the publication RTK's run releases fails and arms the 1 s retry.
+        const firstRun = yield* forkCommand(control.detectSource('claude.sessions'));
+        yield* waitForCount(port.calls, 1);
+        const retryDueAt = (yield* Clock.currentTimeMillis) + 1000;
+        yield* waitForSleeps(capture.pendingSleeps, retryDueAt, 1);
+        expect(yield* Fiber.join(firstRun).pipe(Effect.flip)).toMatchObject({ reason: 'attempt-failed' });
+
+        // The request's own job is queued while Claude runs, so it starts before the RTK run
+        // Claude's change queues behind it, and RTK holds it back.
+        const secondRun = yield* forkCommand(control.runSource('claude.sessions'));
+        yield* Deferred.await(claudeStarted);
+        const request = yield* forkCommand(control.publish);
+        yield* Deferred.succeed(releaseClaude, undefined);
+
+        // The clock does not move: the attempt starts on RTK's wake, not at the retry.
+        yield* waitForCount(port.calls, 2);
+        expect(yield* Fiber.join(request)).toEqual({ changed: true, revision: 'revision-2' });
+        expect(yield* Clock.currentTimeMillis).toBeLessThan(retryDueAt);
+        expect(yield* Fiber.join(secondRun)).toEqual({
+          kind: 'completed',
+          lastOutcome: 'success',
+          publication: { changed: true, revision: 'revision-2' },
+        });
+        yield* TestClock.adjust(Duration.seconds(2));
+        yield* yieldToHost(20);
+        expect(yield* Ref.get(port.calls)).toBe(2);
+      }),
+    );
+
+    await Effect.runPromise(program.pipe(Effect.provide(capture.layer)));
+  });
+
   test('records a bounded publication failure kind without the port cause', async () => {
     const capture = withCaptureSink();
     const program = Effect.scoped(

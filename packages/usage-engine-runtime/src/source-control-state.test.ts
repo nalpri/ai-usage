@@ -665,6 +665,243 @@ describe('publication retry backoff', () => {
   });
 });
 
+/**
+ * Orderings of the events around an explicit request while a failed attempt's retry is pending,
+ * driven through the transitions the way the runtime calls them. Each row lists its events and
+ * the events on which a publication attempt started after the first one.
+ */
+describe('publication orderings around a backoff and the RTK wait', () => {
+  type Event =
+    | 'attempt-fails'
+    | 'explicit'
+    | 'other-wake'
+    | 'producer-change'
+    | 'retry-timer'
+    | 'rtk-disabled'
+    | 'rtk-failure'
+    | 'rtk-success'
+    | 'rtk-undetected';
+
+  interface Simulation {
+    explicitGeneration: number;
+    job: PublicationJob | undefined;
+    now: number;
+    retryDueAt: number | undefined;
+    running: { readonly dataTarget: number; readonly requestTarget: number; readonly startedAt: number } | undefined;
+    readonly started: { readonly coversExplicit: boolean; readonly event: Event }[];
+    state: ReturnType<typeof initialSourceControlState>;
+  }
+
+  const admit = (simulation: Simulation, reason: PublicationJob['reason']): void => {
+    const admitted = admitPublicationJob(simulation.state, simulation.now, reason);
+    simulation.state = admitted.state;
+    simulation.job = admitted.decision ?? simulation.job;
+  };
+
+  /** Starts the queued job unless the settle window defers it (a codex source is due within it). */
+  const drain = (simulation: Simulation, event: Event): void => {
+    const job = simulation.job;
+    if (job === undefined || publicationSettleDecision(simulation.state, job, simulation.now, 5000, 2).defer) {
+      return;
+    }
+    simulation.job = undefined;
+    const started = startPublicationJobTransition(simulation.state, simulation.now);
+    simulation.state = started.state;
+    if (started.decision.ready) {
+      simulation.running = started.decision;
+      simulation.started.push({
+        coversExplicit: started.decision.requestTarget >= simulation.explicitGeneration,
+        event,
+      });
+    }
+  };
+
+  const runSource = (
+    simulation: Simulation,
+    sourceId: 'checkouts.status' | 'claude.sessions' | 'rtk.savings',
+    completion: Parameters<typeof finishSourceJobTransition>[4],
+  ): void => {
+    const admitted = admitSourceJob(simulation.state, sourceId, true, simulation.now, 'manual');
+    if (admitted.decision === undefined) {
+      throw new Error(`Expected ${sourceId} to be admitted`);
+    }
+    const started = startSourceJobTransition(admitted.state, admitted.decision, simulation.now);
+    const finished = finishSourceJobTransition(
+      started.state,
+      admitted.decision,
+      simulation.now,
+      started.decision.rtkTargetGeneration,
+      completion,
+      simulation.now,
+    );
+    simulation.state = finished.state;
+    if (finished.decision.needsPublicationWake) {
+      admit(simulation, 'source-wake');
+    }
+  };
+
+  const changed = { _tag: 'success', result: { changed: true, inputCount: 1, outputCount: 1, warnings: [] } } as const;
+
+  const failAttempt = (simulation: Simulation): void => {
+    const running = simulation.running;
+    if (running === undefined) {
+      throw new Error('attempt-fails needs a running attempt');
+    }
+    simulation.running = undefined;
+    const finished = finishPublicationJobTransition(
+      simulation.state,
+      running.startedAt,
+      running.requestTarget,
+      running.dataTarget,
+      undefined,
+      simulation.now,
+      retryPolicy,
+    );
+    simulation.state = finished.state;
+    // As followPublicationAttempt does: `now` queues at once, `after` arms the retry timer.
+    if (finished.decision.requeue === 'now') {
+      admit(simulation, 'request');
+    } else if (finished.decision.requeue === 'after') {
+      simulation.retryDueAt = simulation.now + finished.decision.delayMs;
+    }
+  };
+
+  const requestExplicitly = (simulation: Simulation): void => {
+    const requested = requestPublicationTransition(simulation.state, simulation.now);
+    simulation.state = requested.state;
+    simulation.explicitGeneration = requested.decision.requestGeneration;
+    if (requested.decision.shouldQueue) {
+      admit(simulation, 'request');
+    }
+  };
+
+  const apply: Record<Event, (simulation: Simulation) => void> = {
+    'attempt-fails': failAttempt,
+    explicit: requestExplicitly,
+    'other-wake': (simulation) => runSource(simulation, 'checkouts.status', changed),
+    'producer-change': (simulation) => runSource(simulation, 'claude.sessions', changed),
+    'retry-timer': (simulation) => {
+      simulation.now = Math.max(simulation.now, simulation.retryDueAt ?? simulation.now);
+      simulation.retryDueAt = undefined;
+      admit(simulation, 'retry');
+    },
+    // The policy command records the change, then requests a publication explicitly.
+    'rtk-disabled': (simulation) => {
+      simulation.state = setSourcePolicyTransition(simulation.state, 'rtk.savings', false, simulation.now).state;
+      requestExplicitly(simulation);
+    },
+    'rtk-failure': (simulation) =>
+      runSource(simulation, 'rtk.savings', {
+        _tag: 'failed',
+        cause: { tag: 'Error' },
+        failureKind: 'source-run-error',
+      }),
+    'rtk-success': (simulation) =>
+      runSource(simulation, 'rtk.savings', {
+        _tag: 'success',
+        result: { changed: false, inputCount: 1, outputCount: 1, warnings: [] },
+      }),
+    'rtk-undetected': (simulation) => {
+      simulation.state = applyDetectionTransition(
+        simulation.state,
+        'rtk.savings',
+        { availability: 'not-detected', reason: { code: 'input-missing' } },
+        simulation.now,
+      ).state;
+    },
+  };
+
+  /** Runs `events` after a first attempt captured one request; returns the attempts started after it. */
+  const simulate = (events: readonly Event[]): Simulation['started'] => {
+    const initial = detectedState('claude.sessions', 'codex.sessions', 'checkouts.status', 'rtk.savings');
+    const simulation: Simulation = {
+      explicitGeneration: Number.POSITIVE_INFINITY,
+      job: undefined,
+      now: 10,
+      retryDueAt: undefined,
+      running: undefined,
+      started: [],
+      // A source due within the settle window defers a source-woken job that may settle.
+      state: scheduleSourceTransition(requestPublicationTransition(initial, 10).state, 'codex.sessions', 3000, 10)
+        .state,
+    };
+    admit(simulation, 'request');
+    drain(simulation, 'explicit');
+    simulation.started.length = 0;
+    for (const event of events) {
+      simulation.now += 10;
+      apply[event](simulation);
+      drain(simulation, event);
+    }
+    return simulation.started;
+  };
+
+  test.each<[string, readonly Event[], Simulation['started']]>([
+    [
+      'an explicit request held for RTK starts when RTK completes, not at the retry',
+      ['attempt-fails', 'producer-change', 'explicit', 'rtk-success'],
+      [{ coversExplicit: true, event: 'rtk-success' }],
+    ],
+    [
+      'an explicit request held for RTK starts when RTK fails',
+      ['attempt-fails', 'producer-change', 'explicit', 'rtk-failure'],
+      [{ coversExplicit: true, event: 'rtk-failure' }],
+    ],
+    [
+      'a retry due while RTK still runs is held too, and the attempt starts when RTK completes',
+      ['attempt-fails', 'producer-change', 'explicit', 'retry-timer', 'rtk-success'],
+      [{ coversExplicit: true, event: 'rtk-success' }],
+    ],
+    [
+      'another source waking during the RTK wait is held, and the attempt starts when RTK completes',
+      ['attempt-fails', 'producer-change', 'explicit', 'other-wake', 'rtk-success'],
+      [{ coversExplicit: true, event: 'rtk-success' }],
+    ],
+    [
+      'an explicit request with no RTK wait starts at once during a backoff',
+      ['attempt-fails', 'explicit'],
+      [{ coversExplicit: true, event: 'explicit' }],
+    ],
+    [
+      'an explicit request after RTK completed starts at once during a backoff',
+      ['attempt-fails', 'producer-change', 'rtk-success', 'explicit'],
+      [{ coversExplicit: true, event: 'explicit' }],
+    ],
+    [
+      'a request that joined the failing attempt, then held for RTK, starts when RTK completes',
+      ['producer-change', 'explicit', 'attempt-fails', 'rtk-success'],
+      [{ coversExplicit: true, event: 'rtk-success' }],
+    ],
+    [
+      'disabling RTK while the request waits starts the attempt with the policy command',
+      ['attempt-fails', 'producer-change', 'explicit', 'rtk-disabled'],
+      [{ coversExplicit: true, event: 'rtk-disabled' }],
+    ],
+    [
+      'RTK becoming undetected wakes nothing: the next wake starts the attempt',
+      ['attempt-fails', 'producer-change', 'explicit', 'rtk-undetected', 'other-wake'],
+      [{ coversExplicit: true, event: 'other-wake' }],
+    ],
+    [
+      'RTK becoming undetected wakes nothing: without another wake the retry starts the attempt',
+      ['attempt-fails', 'producer-change', 'explicit', 'rtk-undetected', 'retry-timer'],
+      [{ coversExplicit: true, event: 'retry-timer' }],
+    ],
+    [
+      'without an explicit request an RTK release waits for the retry',
+      ['attempt-fails', 'producer-change', 'rtk-success', 'retry-timer'],
+      [{ coversExplicit: false, event: 'retry-timer' }],
+    ],
+    [
+      'without an explicit request another source waking waits for the retry',
+      ['attempt-fails', 'other-wake', 'retry-timer'],
+      [{ coversExplicit: false, event: 'retry-timer' }],
+    ],
+  ])('%s', (_name, events, expected) => {
+    expect(simulate(events)).toEqual(expected);
+  });
+});
+
 describe('publication settling', () => {
   const job: PublicationJob = { _tag: 'publication', deferrals: 0, queuedAt: 1000, reason: 'source-wake' };
 
@@ -684,8 +921,27 @@ describe('publication settling', () => {
   });
 
   test('yields immediately to a queued source without mutating pending publication demand', () => {
-    const requested = requestPublicationTransition(detectedState('claude.sessions', 'codex.sessions'), 1000).state;
-    const admitted = admitPublicationJob(requested, 1000, 'source-wake');
+    const source = admitSourceJob(
+      detectedState('claude.sessions', 'codex.sessions'),
+      'claude.sessions',
+      true,
+      990,
+      'cadence',
+    );
+    if (source.decision === undefined) {
+      throw new Error('Expected the source job to be admitted');
+    }
+    const sourceStart = startSourceJobTransition(source.state, source.decision, 991);
+    const changed = finishSourceJobTransition(
+      sourceStart.state,
+      source.decision,
+      991,
+      sourceStart.decision.rtkTargetGeneration,
+      { _tag: 'success', result: { changed: true, inputCount: 1, outputCount: 1, warnings: [] } },
+      992,
+    );
+    expect(changed.decision.needsPublicationWake).toBe(true);
+    const admitted = admitPublicationJob(changed.state, 1000, 'source-wake');
     const queued = admitSourceJob(admitted.state, 'codex.sessions', true, 1000, 'cadence').state;
 
     expect(publicationSettleDecision(queued, job, 1000, 5000, 2)).toEqual({ defer: true, waitMs: 0 });
@@ -767,10 +1023,47 @@ describe('publication settling', () => {
     expect(started.state.publication).toMatchObject({ explicitRequestPending: false, queued: false, running: true });
   });
 
-  test('leaves the explicit marker clear when a request is admitted as its own job', () => {
+  test('keeps the explicit marker of a request admitted as its own job until an attempt starts', () => {
     const requested = requestPublicationTransition(detectedState('claude.sessions'), 1000);
     expect(requested.decision).toEqual({ requestGeneration: 1, shouldQueue: true });
-    expect(requested.state.publication.explicitRequestPending).toBe(false);
+    expect(requested.state.publication.explicitRequestPending).toBe(true);
+    const started = startPublicationJobTransition(admitPublicationJob(requested.state, 1000, 'request').state, 1001);
+    expect(started.decision.ready).toBe(true);
+    expect(started.state.publication.explicitRequestPending).toBe(false);
+  });
+
+  test('keeps the explicit marker while RTK holds back the request job, so the wake that follows never settles', () => {
+    const producer = admitSourceJob(
+      detectedState('claude.sessions', 'codex.sessions', 'rtk.savings'),
+      'claude.sessions',
+      true,
+      990,
+      'cadence',
+    );
+    if (producer.decision === undefined) {
+      throw new Error('Expected the producer job to be admitted');
+    }
+    const producerStart = startSourceJobTransition(producer.state, producer.decision, 991);
+    const producerFinish = finishSourceJobTransition(
+      producerStart.state,
+      producer.decision,
+      991,
+      producerStart.decision.rtkTargetGeneration,
+      { _tag: 'success', result: { changed: true, inputCount: 1, outputCount: 1, warnings: [] } },
+      992,
+    );
+    expect(producerFinish.decision.needsRtk).toBe(true);
+    const requested = requestPublicationTransition(producerFinish.state, 1000).state;
+    const held = startPublicationJobTransition(admitPublicationJob(requested, 1000, 'request').state, 1001);
+    expect(held.decision.ready).toBe(false);
+    expect(held.state.publication).toMatchObject({ explicitRequestPending: true, queued: false, running: false });
+
+    const dueSoon = scheduleSourceTransition(held.state, 'codex.sessions', 2000, 1002).state;
+    const woken = admitPublicationJob(dueSoon, 1003, 'source-wake');
+    if (woken.decision === undefined) {
+      throw new Error('Expected the source wake to be admitted');
+    }
+    expect(publicationSettleDecision(woken.state, woken.decision, 1003, 5000, 2)).toEqual({ defer: false });
   });
 
   test('ignores disabled and unavailable sources even when queued or due soon', () => {
