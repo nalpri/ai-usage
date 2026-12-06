@@ -1,7 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { gzipSync } from 'node:zlib';
 import {
   FOCUSED_REPORT_E2E_CONTROL_KEY,
   FOCUSED_REPORT_E2E_ENABLED_KEY,
@@ -18,33 +17,11 @@ import {
  * first — CI does, in the step directly above this one, so the guard costs no second build.
  */
 const APP_DIRECTORY = path.resolve(import.meta.dir, '..');
-/**
- * A product decision, not an accounting of history: the report's first load stays under 315 KB
- * gzipped. Raising it is a deliberate choice about what the app costs to open, and the reason
- * belongs in the commit that raises it.
- */
-const INITIAL_GZIP_CLOSURE_CEILING_BYTES = 315_000;
 
 /**
- * The last reviewed production measurement, and the tolerance around it. The ceiling alone cannot catch
- * the regression that actually matters — a dynamic import going eager, which lands in kilobytes —
- * because it can happen with headroom to spare. Two percent sits well above the few bytes that
- * differ between two builds of the same tree, and well below any real change of shape.
- *
- * When a change legitimately grows the closure, re-measure and move this number in the same commit.
+ * The report page entry, uncompressed. The first-load size itself is not asserted here: CI reports
+ * it against the base of each change with closure-delta.ts (ADR 0105).
  */
-// Navigation-intent prefetch, independent report-region recovery and view transitions join the
-// report closure at 312,862 B gzip; see the ADR 0020 amendment. With the Overview's period-over-period
-// comparison the closure measured 315,717 B. The synthetic report destination, its in-memory
-// projections and e2e fixtures are now compiled out of production builds (SvelteKit's `dev`; demo and
-// e2e run on the development server), and the comparison explanation opens as a popover. The demo
-// payload itself (`src/lib/foundation/report-data.ts`, ~1.3 KB gzip) still ships: the layout's bootstrap and the
-// Work and Observatory synthetic paths import it, and its module has load-time effects. A fresh
-// production build measures 309,001 B gzip.
-const RECORDED_GZIP_CLOSURE_BYTES = 309_001;
-const GZIP_CLOSURE_DRIFT_TOLERANCE = 0.02;
-
-/** The report page entry, uncompressed. A coarse companion to the closure guard above. */
 const REPORT_ENTRY_MAXIMUM_BYTES = 720_000;
 
 const TRAILING_MEDIA_QUERY_PATTERN = /@media screen and \(width>=[\d.]+rem\)(?![\s\S]*@media)/;
@@ -100,34 +77,6 @@ const matchedNames = (text: string, pattern: RegExp): Set<string> =>
  */
 const readThemeStylesheet = (): string =>
   readFileSync(Bun.resolveSync('@ai-usage/design-system/styles.css', APP_DIRECTORY), 'utf8');
-
-/**
- * Gzipped per asset and summed, not over the concatenation: that is what the browser actually
- * fetches, and it keeps the cost of chunk splitting visible. Identical bytes carved into separate
- * chunks compress worse than merged, so the closure can grow without a line of new code shipping.
- */
-const gzipClosureBytes = (assetPaths: readonly string[]): number =>
-  assetPaths.reduce((total, assetPath) => total + gzipSync(readInitialAsset(assetPath), { level: 9 }).byteLength, 0);
-
-const budgetFailures = (totalBytes: number): string[] => {
-  const failures: string[] = [];
-  const driftCeiling = Math.round(RECORDED_GZIP_CLOSURE_BYTES * (1 + GZIP_CLOSURE_DRIFT_TOLERANCE));
-  if (totalBytes > INITIAL_GZIP_CLOSURE_CEILING_BYTES) {
-    failures.push(
-      `initial gzip closure is ${totalBytes} B, over the ${INITIAL_GZIP_CLOSURE_CEILING_BYTES} B ceiling — ` +
-        'the report first load has outgrown what the app is meant to cost to open',
-    );
-  }
-  if (totalBytes > driftCeiling) {
-    failures.push(
-      `initial gzip closure jumped to ${totalBytes} B, over ${driftCeiling} B ` +
-        `(recorded ${RECORDED_GZIP_CLOSURE_BYTES} B + ${GZIP_CLOSURE_DRIFT_TOLERANCE * 100}%) — ` +
-        'a jump this size usually means a dynamic import became eager; if it is intended, ' +
-        'update RECORDED_GZIP_CLOSURE_BYTES in this file',
-    );
-  }
-  return failures;
-};
 
 describe('report app client bundle', () => {
   test('serves generated Panda CSS with resolved tokens', () => {
@@ -239,11 +188,5 @@ describe('report app client bundle', () => {
     const fixtureKeys = [FOCUSED_REPORT_E2E_CONTROL_KEY, FOCUSED_REPORT_E2E_ENABLED_KEY];
 
     expect(fixtureKeys.filter((key) => scripts.some((script) => script.includes(key)))).toEqual([]);
-  });
-
-  test('keeps the report first load within its gzip budget', () => {
-    const totalBytes = gzipClosureBytes(initialAssetPaths());
-
-    expect(budgetFailures(totalBytes)).toEqual([]);
   });
 });
