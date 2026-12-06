@@ -23,6 +23,8 @@ import { syncDirectory } from './filesystem';
 import {
   parseSkillMarkdownWriteInput,
   readSkillMarkdown,
+  recoverSkillMarkdownWrite,
+  recoveryPathsForMarkdown,
   writeSkillMarkdown,
   writeSkillMarkdownWithHooks,
 } from './skill-markdown-io';
@@ -908,6 +910,43 @@ describe('skill markdown IO', () => {
 
       const recovered = await readSkillMarkdown({ skillName: 'example-skill', sourceRepoPath });
       expect(recovered.content).toBe('# Edited\n');
+      expect(await readdir(skillPath)).toEqual(['SKILL.md']);
+    } finally {
+      await rm(sourceRepoPath, { recursive: true, force: true });
+    }
+  });
+
+  test('recovery syncs the skill directory before it clears an unsynced publication, and keeps the evidence when that sync fails', async () => {
+    const sourceRepoPath = await mkdtemp(path.join(tmpdir(), 'ai-usage-skill-md-recovery-sync-'));
+    try {
+      await writeSourceSkill(sourceRepoPath, 'example-skill', '# Original\n');
+      const skillPath = await realpath(path.join(sourceRepoPath, 'skills', 'example-skill'));
+      const markdownPath = path.join(skillPath, 'SKILL.md');
+      const document = await readSkillMarkdown({ skillName: 'example-skill', sourceRepoPath });
+      const failure = Object.assign(new Error('directory sync failed'), { code: 'EIO' });
+      await expect(
+        writeSkillMarkdownWithHooks(
+          { baseSha256: document.sha256, content: '# Edited\n', skillName: 'example-skill', sourceRepoPath },
+          { publish: { link, syncDirectory: () => Promise.reject(failure) } },
+        ),
+      ).rejects.toBe(failure);
+      const artifacts = (await readdir(skillPath)).sort();
+      expect(artifacts.length).toBeGreaterThan(1);
+
+      await expect(
+        recoverSkillMarkdownWrite(recoveryPathsForMarkdown(markdownPath), () => Promise.reject(failure)),
+      ).rejects.toBe(failure);
+      expect((await readdir(skillPath)).sort()).toEqual(artifacts);
+
+      const synced: string[] = [];
+      await expect(
+        recoverSkillMarkdownWrite(recoveryPathsForMarkdown(markdownPath), async (directory) => {
+          synced.push(directory);
+          await syncDirectory(directory);
+        }),
+      ).resolves.toBe('ready');
+      expect(synced).toEqual([skillPath]);
+      await expect(readFile(markdownPath, 'utf8')).resolves.toBe('# Edited\n');
       expect(await readdir(skillPath)).toEqual(['SKILL.md']);
     } finally {
       await rm(sourceRepoPath, { recursive: true, force: true });

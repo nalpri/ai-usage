@@ -305,8 +305,14 @@ const journalReadIsUnchanged = async (
   );
 };
 
+/** Recovery syncs the SKILL.md directory through `sync` before it clears a publication. */
+type SkillMarkdownRecovery = (
+  paths: SkillMarkdownRecoveryPaths,
+  sync?: (directory: string) => Promise<void>,
+) => Promise<'blocked' | 'ready'>;
+
 // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
-export const recoverSkillMarkdownWrite = async (paths: SkillMarkdownRecoveryPaths): Promise<'blocked' | 'ready'> => {
+export const recoverSkillMarkdownWrite: SkillMarkdownRecovery = async (paths, sync = syncDirectory) => {
   const journalRead = await readSkillMarkdownWriteJournal(paths.journalPath);
   if (journalRead.kind === 'invalid') {
     return 'blocked';
@@ -404,6 +410,9 @@ export const recoverSkillMarkdownWrite = async (paths: SkillMarkdownRecoveryPath
     }
     return (await removeArtifactWithIdentity(paths.claimPath, claimValidation.identity)) ? 'ready' : 'blocked';
   }
+  // The publishing write may have failed at its directory sync: sync the published name before the evidence goes.
+  // A failing sync rejects and leaves the recovery artifacts in place for the next attempt.
+  await sync(path.dirname(paths.markdownPath));
   if (!(await removeArtifactWithIdentity(paths.claimPath, claimValidation.identity))) {
     return 'blocked';
   }
@@ -488,9 +497,10 @@ export const writeSkillMarkdownWithHooks = async (
     return { ok: false, reason: 'not-found' };
   }
   const recoveryPaths = recoveryPathsForMarkdown(location.markdownPath);
+  const publish = hooks.publish ?? nodeSkillMarkdownPublishPort;
   // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
   return await withSerializedFileMutation(location.markdownPath, async () => {
-    if ((await recoverSkillMarkdownWrite(recoveryPaths)) === 'blocked') {
+    if ((await recoverSkillMarkdownWrite(recoveryPaths, publish.syncDirectory)) === 'blocked') {
       return { ok: false, reason: 'conflict' };
     }
     const currentRead = await readBoundedRegularFile(location.markdownPath, maxSkillMarkdownBytes);
@@ -539,7 +549,6 @@ export const writeSkillMarkdownWithHooks = async (
       await restoreClaimAndCleanupJournal(recoveryPaths, journal, 'conflict');
       throw error;
     }
-    const publish = hooks.publish ?? nodeSkillMarkdownPublishPort;
     try {
       await publish.link(temporaryPath, location.markdownPath);
     } catch (error) {
@@ -551,7 +560,8 @@ export const writeSkillMarkdownWithHooks = async (
       throw error;
     }
     // The new name is durable only once its directory is synced. A failing sync rejects with the journal still
-    // `claimed`; the next read or write finds the publication complete and finishes its cleanup.
+    // `claimed`; the next read, write or scan finds the publication complete, syncs the directory again and only
+    // then finishes its cleanup.
     await publish.syncDirectory(path.dirname(location.markdownPath));
     journal = { ...journal, phase: 'published' };
     await writeSkillMarkdownJournal(recoveryPaths.journalPath, journal);
