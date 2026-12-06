@@ -14,6 +14,7 @@ import {
   storedFormOf,
 } from './local-rows';
 import { rebuildUsageMachineFleetOrder, usageMachineFleetOrderChanged } from './machine-fleet-order';
+import { keepSourceTurnCoverage, parseRecordKeys, SOURCE_TURN_KEY, type StoredRecord } from './source-turn-coverage';
 import type { SqliteDatabase, SqliteStatement } from './sqlite-database';
 import { anyJsonValue, decodeStoredJson } from './stored-json';
 
@@ -67,8 +68,6 @@ const emptyResult = (): MutableResult => ({
 });
 
 const OPERATION = 'supersedeHeldSourceTurnRows';
-const COVERAGE_OPERATION = 'keepSourceTurnCoverage';
-const SOURCE_TURN_KEY = /^[0-9a-f]{32}$/;
 const COST_TOLERANCE = 1e-9;
 
 // ---------------------------------------------------------------------------------------------------------
@@ -84,32 +83,6 @@ const encodeTurnKeys = (keys: Iterable<string>): EncodedTurnKeys => {
   const sorted = [...new Set(keys)].sort();
   const text = sorted.join('\n');
   return { count: sorted.length, digest: createHash('sha256').update(text).digest('hex'), text };
-};
-
-interface StoredRecord {
-  readonly coverage_only: number | null;
-  readonly row_content_hash: string | null;
-  readonly turn_count: number | null;
-  readonly turn_digest: string | null;
-  readonly turn_key_version: number | null;
-  readonly turn_keys: string | null;
-}
-
-/** The keys of a record whose text parses and matches its count and digest; `null` when it is corrupt. */
-const parseRecordKeys = (record: StoredRecord): readonly string[] | null => {
-  if (typeof record.turn_keys !== 'string') {
-    return null;
-  }
-  const keys = record.turn_keys.split('\n');
-  if (keys.length !== record.turn_count) {
-    return null;
-  }
-  for (const [index, key] of keys.entries()) {
-    if (!SOURCE_TURN_KEY.test(key) || (index > 0 && (keys[index - 1] ?? '') >= key)) {
-      return null;
-    }
-  }
-  return createHash('sha256').update(record.turn_keys).digest('hex') === record.turn_digest ? keys : null;
 };
 
 type DecodedRecord =
@@ -582,40 +555,6 @@ const loadReactivationCandidates = (context: PassContext): readonly Reactivation
     `)
     .all(...context.scope, context.input.heldTurns.keyVersion) as ReactivationRow[];
 
-/**
- * Keeps the turns of rows the collector rebuilt without them counted (ADR 0100, decision 3). The record of
- * each given row that is stored active with other content than the record names moves to the row's current
- * content and becomes coverage-only: Cursor never retires a composer row, and a composer whose turns left the
- * input still counts them in its database measure. A corrupt record is left as it is. Returns the records
- * moved; decides no row.
- */
-const keepCoverage = (db: SqliteDatabase, rowKeys: readonly string[], harnessKey: string, now: string): number => {
-  const move = db.query(`
-    UPDATE usage_row_source_turns SET row_content_hash = ?, coverage_only = 1, recorded_at = ? WHERE row_key = ?
-  `);
-  let moved = 0;
-  for (const batch of chunkRows([...rowKeys], IMPORT_EXISTING_ROW_LOOKUP_BATCH_SIZE)) {
-    const placeholders = batch.map(() => '?').join(', ');
-    const records = db
-      .query(`
-        SELECT t.row_key, u.content_hash,
-          t.turn_key_version, t.row_content_hash, t.turn_count, t.turn_digest, t.turn_keys, t.coverage_only
-        FROM usage_row_source_turns t
-        JOIN usage_rows u ON u.row_key = t.row_key
-        WHERE t.row_key IN (${placeholders}) AND t.harness_key = ? AND u.status = 'active'
-          AND u.source_authority = 'local-observed'
-      `)
-      .all(...batch, harnessKey) as (StoredRecord & { content_hash: string; row_key: string })[];
-    for (const record of records) {
-      if (record.row_content_hash !== record.content_hash && parseRecordKeys(record) !== null) {
-        move.run(record.content_hash, now, record.row_key);
-        moved++;
-      }
-    }
-  }
-  return moved;
-};
-
 /** Keys counted elsewhere: held by a verified holder, or recorded validly by a row active after this pass. */
 const countedKeys = (context: PassContext): Set<string> => {
   const counted = new Set(context.held.byKey.keys());
@@ -747,10 +686,9 @@ const runPass = (db: SqliteDatabase, input: SupersedeHeldSourceTurnRowsInput, ho
     };
     result.recordsWritten += writeRecord(context.records, input, write, now) ? 1 : 0;
   }
-  result.recordsWritten += keepCoverage(
+  result.recordsWritten += keepSourceTurnCoverage(
     db,
     [...emittedKeys].filter((key) => !context.holderKeys.has(key)),
-    input.harnessKey,
     now,
   );
   supersedeCandidates(context);
@@ -790,36 +728,4 @@ export const supersedeHeldSourceTurnRows = (
     return Effect.fail(usageStoreError(OPERATION, input.dbPath, invalid, 'invalid-input'));
   }
   return inImmediateTransaction(input.dbPath, OPERATION, (db) => runPass(db, input, holders));
-};
-
-export interface KeepSourceTurnCoverageInput {
-  readonly dbPath: string;
-  /** Every row a pass without a declaration emitted (and imported). */
-  readonly emittedRows: readonly UsageRowWithOptionalSource[];
-  readonly harnessKey: string;
-  readonly machine: UsageMachine;
-  readonly recordedAt?: Date;
-}
-
-/**
- * For a pass that read no source turns (no declaration): the records of the emitted rows the import rebuilt
- * become coverage-only on their new content, as in a declared pass (ADR 0100, decision 3). Nothing is
- * superseded or reactivated, and no generation moves. Returns the number of records moved.
- */
-export const keepSourceTurnCoverage = (input: KeepSourceTurnCoverageInput): Effect.Effect<number, UsageStoreError> => {
-  if (input.machine.id.length === 0 || input.harnessKey.length === 0) {
-    return Effect.fail(
-      usageStoreError(
-        COVERAGE_OPERATION,
-        input.dbPath,
-        'Machine identity and harness key must be non-empty.',
-        'invalid-input',
-      ),
-    );
-  }
-  const rowKeys = input.emittedRows.map((row) => storedFormOf(row, input.machine).rowKey);
-  const now = (input.recordedAt ?? new Date()).toISOString();
-  return inImmediateTransaction(input.dbPath, COVERAGE_OPERATION, (db) =>
-    keepCoverage(db, rowKeys, input.harnessKey, now),
-  );
 };

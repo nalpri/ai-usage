@@ -60,11 +60,7 @@ import {
   queryUsageStoreGeneration,
   queryUsageStoreGenerations,
 } from './report-rows';
-import {
-  keepSourceTurnCoverage,
-  type SupersedeHeldSourceTurnRowsResult,
-  supersedeHeldSourceTurnRows,
-} from './source-turn-records';
+import { type SupersedeHeldSourceTurnRowsResult, supersedeHeldSourceTurnRows } from './source-turn-records';
 import { createTrackedSqliteDatabase, type RawSqliteDatabase, type SqliteDatabase } from './sqlite-database';
 
 const machineA: UsageMachine = { id: 'machine-a', label: 'Machine A' };
@@ -4385,7 +4381,9 @@ describe('held source turn supersession', () => {
       expect((await readRaw(dbPath, databaseTokens))?.status).toBe('active');
       expect(fourth.result).toEqual(counts({ unmatched: 1 }));
       expect(fourth.generationDelta).toBe(0);
-      expect(third.result).toEqual(counts({ recordsWritten: 1 }));
+      // The import that rewrote the composer already moved its record, in its own transaction.
+      expect(third.result).toEqual(counts({}));
+      expect((await readRecord(dbPath, databaseTokens))?.row_content_hash).toBe(contentHashOf(databaseTokens));
     });
   });
 
@@ -4395,13 +4393,28 @@ describe('held source turn supersession', () => {
    * length is a path of the explored graph and is checked after each step. C's database measure counts T
    * and, in one world, one request U that no export holds. The machine is renamed at most once; C's
    * usage-unavailable row may arrive in any pass. Each pass runs as the engine runs it: the import, then
-   * the declaration, or `keepSourceTurnCoverage` when the pass has none.
+   * the declaration when the pass has one. A pass with a declaration may also stop after the import (the
+   * engine was stopped, or the process died, before the supersession ran), so no step relies on a later
+   * transaction of the same pass.
+   *
+   * Where the model departs from "every request ever collected": U counts while C's latest stored content
+   * is its database measure. When the export later holds T and C is still in the database, the collector
+   * itself rebuilds C from the turns, so U leaves C's row by the export's authority before the store decides
+   * anything; that is collector behaviour, not a store loss. The residual is any active database measure of
+   * C next to an active export row holding T, so it also covers the world where the measure is exactly T
+   * (the store cannot split a database measure). The model's database measure always counts T: a world where
+   * Cursor's database tokens miss a recorded turn is the risk ADR 0100 accepts, and it is not pinned here.
    */
   describe('every pass sequence of one composer and one export turn', () => {
     type ExportState = 'fails' | 'holds' | 'lacks' | 'none';
     type ComposerState = 'gone' | 'in' | 'unavailable';
     type Step =
-      | { readonly composer: ComposerState; readonly export: ExportState; readonly kind: 'pass' }
+      | {
+          readonly composer: ComposerState;
+          readonly export: ExportState;
+          readonly interrupted?: true;
+          readonly kind: 'pass';
+        }
       | { readonly kind: 'rename' };
     /** What the import last stored under a key: the content the collector built, not its status. */
     type Content = 'database' | 'holds' | 'unavailable';
@@ -4409,6 +4422,8 @@ describe('held source turn supersession', () => {
     interface Model {
       readonly composer?: Content;
       readonly exported?: 'holds';
+      /** A pass whose export held T stopped after its import: nothing has decided the rows it imported yet. */
+      readonly pending?: true;
       readonly renamed: boolean;
     }
     interface Observed {
@@ -4461,9 +4476,20 @@ describe('held source turn supersession', () => {
     const passSteps: readonly Step[] = (['holds', 'lacks', 'fails', 'none'] as const).flatMap((exportState) =>
       (['in', 'gone', 'unavailable'] as const)
         .filter((composer) => !(exportState === 'holds' && composer === 'unavailable'))
-        .map((composer) => ({ composer, export: exportState, kind: 'pass' as const })),
+        .flatMap((composer) => {
+          const step = { composer, export: exportState, kind: 'pass' as const };
+          // Only a pass with a declaration has a second transaction to lose.
+          return exportState === 'holds' || exportState === 'lacks'
+            ? [step, { ...step, interrupted: true as const }]
+            : [step];
+        }),
     );
-    const labelOf = (step: Step) => (step.kind === 'rename' ? 'rename' : `export ${step.export}, C ${step.composer}`);
+    const labelOf = (step: Step) => {
+      if (step.kind === 'rename') {
+        return 'rename';
+      }
+      return `export ${step.export}, C ${step.composer}${step.interrupted ? ', interrupted after the import' : ''}`;
+    };
 
     type PassStep = Extract<Step, { kind: 'pass' }>;
 
@@ -4502,12 +4528,19 @@ describe('held source turn supersession', () => {
       const composerKept =
         composerIncoming === 'unavailable' && (model.composer === 'holds' || model.composer === 'database');
       const exportEmitted = exportEmittedBy(step);
+      const { pending: _pending, ...settled } = model;
+      // Only a completed pass that holds T decides what an interrupted one imported.
+      let pending = model.pending;
+      if (step.export === 'holds') {
+        pending = step.interrupted;
+      }
       return {
         activated: { composer: composerIncoming !== undefined && !composerKept, exported: exportEmitted },
         model: {
-          ...model,
+          ...settled,
           ...(composerIncoming === undefined || composerKept ? {} : { composer: composerIncoming }),
           ...(exportEmitted ? { exported: 'holds' as const } : {}),
+          ...(pending ? { pending } : {}),
         },
       };
     };
@@ -4546,7 +4579,7 @@ describe('held source turn supersession', () => {
       if (rows.length > 0) {
         await Effect.runPromise(importLocalRows({ dbPath: SEQUENCE_DB_PATH, machine, rows }));
       }
-      if (declared) {
+      if (declared && !step.interrupted) {
         await Effect.runPromise(
           supersedeHeldSourceTurnRows({
             dbPath: SEQUENCE_DB_PATH,
@@ -4555,16 +4588,6 @@ describe('held source turn supersession', () => {
             heldTurns: { holders, keyVersion: 1, sessionLeadMs: 180_000 },
             machine,
             supersededAt: PASS_AT,
-          }),
-        );
-      } else {
-        await Effect.runPromise(
-          keepSourceTurnCoverage({
-            dbPath: SEQUENCE_DB_PATH,
-            emittedRows: rows,
-            harnessKey: 'cursor',
-            machine,
-            recordedAt: PASS_AT,
           }),
         );
       }
@@ -4581,18 +4604,21 @@ describe('held source turn supersession', () => {
       model: Model,
       activated: { readonly composer: boolean; readonly exported: boolean },
       databaseTokens: number,
-    ): { readonly residual: boolean; readonly violations: readonly string[] } => {
+    ): { readonly pendingResidual: boolean; readonly residual: boolean; readonly violations: readonly string[] } => {
       const countsT = (content: Content | undefined) => content === 'holds' || content === 'database';
       const collectedT = countsT(model.composer) || model.exported === 'holds';
       const collectedU = model.composer === 'database' && databaseTokens > T_TOKENS;
       const collected = (collectedT ? T_TOKENS : 0) + (collectedU ? U_TOKENS : 0);
       // The one allowed residual: C's database measure, active next to an active export row holding T.
       const residual = model.composer === 'database' && after.composer === 'active' && after.exported === 'active';
+      // The second, named residual: an interrupted pass imported a row holding T next to the row that records
+      // T, and the supersession that would decide them did not run. It lasts until a completed pass holds T.
+      const pendingResidual = model.pending === true && after.composer === 'active' && after.exported === 'active';
       const violations: string[] = [];
       if (after.activeTotal < collected) {
         violations.push(`no loss: ${after.activeTotal} active, ${collected} collected`);
       }
-      if (after.activeTotal > collected + (residual ? T_TOKENS : 0)) {
+      if (after.activeTotal > collected + (residual || pendingResidual ? T_TOKENS : 0)) {
         violations.push(`no provable duplicate: ${after.activeTotal} active, ${collected} collected`);
       }
       if (collectedU && after.composer === 'superseded') {
@@ -4606,13 +4632,14 @@ describe('held source turn supersession', () => {
       ) {
         violations.push('a superseded row was reactivated while another active row counts T');
       }
-      const undeclared = step.kind === 'rename' || step.export === 'fails' || step.export === 'none';
+      const undeclared =
+        step.kind === 'rename' || step.interrupted === true || step.export === 'fails' || step.export === 'none';
       const decided = (status: 'composer' | 'exported') =>
         after[status] !== (activated[status] ? 'active' : before[status]);
       if (undeclared && (decided('composer') || decided('exported'))) {
         violations.push('a step without a declaration superseded or reactivated a row');
       }
-      return { residual, violations };
+      return { pendingResidual, residual, violations };
     };
 
     const explore = async (databaseTokens: number) => {
@@ -4640,6 +4667,7 @@ describe('held source turn supersession', () => {
         const seen = new Set<string>();
         const firstViolations = new Map<string, readonly string[]>();
         let residualStates = 0;
+        let pendingResidualStates = 0;
         // The queue grows while it is walked: every state found is expanded in turn.
         for (const node of queue) {
           const steps =
@@ -4654,7 +4682,7 @@ describe('held source turn supersession', () => {
             await applyStep(step, node.model, databaseTokens);
             const observed = observe(current);
             const stepPath = [...node.path, labelOf(step)];
-            const { residual, violations } = violationsOf(
+            const { pendingResidual, residual, violations } = violationsOf(
               step,
               node.observed,
               observed,
@@ -4672,6 +4700,7 @@ describe('held source turn supersession', () => {
             if (!seen.has(stateKey)) {
               seen.add(stateKey);
               residualStates += residual ? 1 : 0;
+              pendingResidualStates += pendingResidual ? 1 : 0;
               queue.push({ model, observed, path: stepPath, snapshot: current.serialize() });
             }
             current.close();
@@ -4680,6 +4709,7 @@ describe('held source turn supersession', () => {
         }
         return {
           depth: Math.max(...queue.map((node) => node.path.length)),
+          pendingResidualStates,
           residualStates,
           violations: [...firstViolations.values()],
         };
@@ -4698,6 +4728,7 @@ describe('held source turn supersession', () => {
         const explored = await explore(databaseTokens);
         expect(explored.violations).toEqual([]);
         expect(explored.residualStates).toBeGreaterThan(0);
+        expect(explored.pendingResidualStates).toBeGreaterThan(0);
         // The findings this test was written for need four passes to show; the graph is deeper than that.
         expect(explored.depth).toBeGreaterThanOrEqual(4);
       },

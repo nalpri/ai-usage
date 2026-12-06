@@ -20,6 +20,7 @@ import {
   stripRtkSavings,
   upsertRtkContribution,
 } from './rtk-savings';
+import { keepSourceTurnCoverage } from './source-turn-coverage';
 import type { SqliteDatabase, SqliteStatement } from './sqlite-database';
 import { anyJsonValue, decodeStoredJson } from './stored-json';
 import type { StoredSourceAuthority, StoredUsageRowStatus } from './stored-usage-row';
@@ -497,6 +498,17 @@ export const importMergeRows = (
             now,
           );
           const result = writeClassifiedMergeRows(db, preparedRows, classifiedRows, now, authority);
+          if (authority === 'local-observed') {
+            // In the import's transaction: no later step of the pass has to run for recorded turns to stay counted.
+            const rewritten = classifiedRows.filter(
+              ({ classification, kept }) => classification === 'updated' && !kept,
+            );
+            keepSourceTurnCoverage(
+              db,
+              rewritten.map(({ row }) => row.rowKey),
+              now,
+            );
+          }
           db.exec('COMMIT');
           return result;
         } catch (error) {
