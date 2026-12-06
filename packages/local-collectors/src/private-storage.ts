@@ -6,8 +6,6 @@ import { assertPrivateAuthoritativeFile, ensurePrivateDirectory } from '@ai-usag
 export { assertPrivateAuthoritativeFile, ensurePrivateDirectory } from '@ai-usage/local-machine/private-storage';
 
 const privateFileMode = 0o600;
-// biome-ignore lint/suspicious/noBitwiseOperators: Node file-open flags are a documented bitmask API.
-const createNewFileFlags = fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY;
 
 /**
  * Makes `filePath` an owner-only file SQLite can open, in an owner-only directory, before any
@@ -19,7 +17,7 @@ export const preparePrivateSqliteFile = (filePath: string): void => {
   ensurePrivateDirectory(path.dirname(filePath));
   assertPrivateAuthoritativeFile(filePath);
   if (fs.lstatSync(filePath, { throwIfNoEntry: false }) === undefined) {
-    fs.closeSync(fs.openSync(filePath, createNewFileFlags, privateFileMode));
+    fs.closeSync(fs.openSync(filePath, 'wx', privateFileMode));
     return;
   }
   // Windows cannot chmod to owner-only.
