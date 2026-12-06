@@ -87,8 +87,8 @@ contributions (CONTEXT "Enrichment contribution"), which a turn set is not.
    another composer may now hold.
 3. **Recorded rule.** The rows of a declared pass and the records that prove
    their turns are written together: one IMMEDIATE transaction imports the
-   pass's rows and decides its source turns, so a pass that fails writes
-   neither.
+   pass's rows and decides its source turns, so a failure of that
+   transaction writes neither.
 
    A valid record proves which turns its row holds. A row with a valid record
    is superseded when every recorded turn is held by a verified holder. Its
@@ -143,8 +143,8 @@ contributions (CONTEXT "Enrichment contribution"), which a turn set is not.
      ("every pass sequence of one composer and two export turns") reaches it,
      and the engine regression "a composer fallen back to a database measure
      above its turns is not superseded when they return" pins it.
-   - A holder the store could not record (left out of the declaration, as a
-     composer over the holder bound is, or not verified) keeps a stale record,
+   - A holder the store could not record (a composer over the holder bound,
+     which the collector leaves out of the declaration) keeps a stale record,
      so a superseded row that recorded its turns is reactivated next to it. The
      store regression "a composer left out of the declaration brings back the
      export row of its recorded turns: a duplicate, never a loss" pins it.
