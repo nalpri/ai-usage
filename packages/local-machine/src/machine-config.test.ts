@@ -23,8 +23,10 @@ import { createLocalHistoryStorage, LocalHistoryStorage } from '@ai-usage/local-
 import './machine-config.campaign-label.test';
 import {
   aiUsageConfigPath,
+  ensureMachineConfig,
   machineConfigPath,
   readAiUsageConfig,
+  readMachineConfigIfPresent,
   readMergedAiUsageConfigFrom,
   updateAiUsageConfig,
 } from '@ai-usage/local-machine/machine-config';
@@ -433,6 +435,48 @@ describe('machine config', () => {
       } finally {
         rmSync(home, { recursive: true, force: true });
       }
+    });
+
+    const malformedFileFailure = async (
+      filePathOf: (storage: ReturnType<typeof createLocalHistoryStorage>) => string,
+      read: Effect.Effect<unknown, LocalHistoryError, LocalHistoryStorage>,
+    ): Promise<LocalHistoryError> => {
+      const home = await mkdtemp('ai-usage-machine-config-malformed-file-');
+      try {
+        const storage = createLocalHistoryStorage(home);
+        mkdirSync(path.dirname(filePathOf(storage)), { recursive: true });
+        writeFileSync(filePathOf(storage), '{"id": fixturetoken}', { mode: 0o600 });
+        return await Effect.runPromise(read.pipe(Effect.flip, Effect.provideService(LocalHistoryStorage, storage)));
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+      }
+    };
+
+    test('a malformed machine config read fails typed without quoting its content', async () => {
+      const failure = await malformedFileFailure(machineConfigPath, readMachineConfigIfPresent);
+
+      expect(failure.operation).toBe('readMachineConfig');
+      expect(formatLocalHistoryError(failure)).not.toContain('fixturetoken');
+      expect(JSON.stringify(failure)).not.toContain('fixturetoken');
+    });
+
+    test('a malformed machine config met by the engine fails typed without quoting its content', async () => {
+      const failure = await malformedFileFailure(machineConfigPath, ensureMachineConfig);
+
+      expect(failure.operation).toBe('writeMachineConfig');
+      expect(formatLocalHistoryError(failure)).not.toContain('fixturetoken');
+      expect(JSON.stringify(failure)).not.toContain('fixturetoken');
+    });
+
+    test('a malformed config met by an update fails typed without quoting its content', async () => {
+      const failure = await malformedFileFailure(
+        aiUsageConfigPath,
+        updateAiUsageConfig((config) => config),
+      );
+
+      expect(failure.operation).toBe('updateAiUsageConfig');
+      expect(formatLocalHistoryError(failure)).not.toContain('fixturetoken');
+      expect(JSON.stringify(failure)).not.toContain('fixturetoken');
     });
   });
 

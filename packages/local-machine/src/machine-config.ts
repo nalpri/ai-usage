@@ -27,6 +27,19 @@ import { assertPrivateAuthoritativeFile, ensurePrivateDirectory } from './privat
 const machineConfigError = (operation: string, filePath: string) => (cause: unknown) =>
   new LocalHistoryError({ operation, path: filePath, cause });
 
+/**
+ * Parses the text of a config file (`config.json` or `machine.json`). The engine's `SyntaxError` quotes
+ * the offending token, which can be any part of the file, and `formatLocalHistoryError` prints a cause's
+ * message, so a parse failure is replaced by a message that holds none of it.
+ */
+const parseConfigJson = (text: string, file: 'ai-usage config' | 'machine config'): unknown => {
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    throw new Error(`${file} is not valid JSON`);
+  }
+};
+
 const aiUsageConfigUpdateTails = new Map<string, Promise<void>>();
 const configLockAcquireTimeoutMs = 15_000;
 // A holder keeps the lock for one parse and one atomic rename (milliseconds): a minute-old lock has no
@@ -488,7 +501,7 @@ export const ensureMachineConfig: Effect.Effect<UsageMachine, LocalHistoryError,
         await enqueueAiUsageConfigUpdate(filePath, (assertLockHeld) => {
           if (fs.existsSync(filePath)) {
             assertPrivateAuthoritativeFile(filePath);
-            const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as unknown;
+            const parsed = parseConfigJson(fs.readFileSync(filePath, 'utf8'), 'machine config');
             if (!isUsageMachine(parsed)) {
               throw new Error(`Invalid machine config: ${filePath}`);
             }
@@ -521,7 +534,7 @@ export const readMachineConfigIfPresent: Effect.Effect<
   return yield* Effect.try({
     try: () => {
       assertPrivateAuthoritativeFile(filePath);
-      const parsed = JSON.parse(text) as unknown;
+      const parsed = parseConfigJson(text, 'machine config');
       if (!isUsageMachine(parsed)) {
         throw new Error(`Invalid machine config: ${filePath}`);
       }
@@ -725,18 +738,6 @@ const mergeAiUsageConfig = (base: AiUsageConfig, override: AiUsageConfig): AiUsa
   return merged;
 };
 
-/**
- * Parses config text. The engine's `SyntaxError` quotes the offending token, which can be any part of
- * the file, so a parse failure is replaced by a message that holds none of it.
- */
-const parseConfigJson = (text: string): unknown => {
-  try {
-    return JSON.parse(text) as unknown;
-  } catch {
-    throw new Error('ai-usage config is not valid JSON');
-  }
-};
-
 export const readAiUsageConfig: Effect.Effect<AiUsageConfig, LocalHistoryError, LocalHistoryStorageService> =
   Effect.gen(function* () {
     const storage = yield* LocalHistoryStorage;
@@ -747,7 +748,7 @@ export const readAiUsageConfig: Effect.Effect<AiUsageConfig, LocalHistoryError, 
     const readFailure = machineConfigError('readAiUsageConfig', filePath);
     yield* Effect.try({ try: () => assertPrivateAuthoritativeFile(filePath), catch: readFailure });
     const text = yield* storage.readText(filePath);
-    const parsed = yield* Effect.try({ try: () => parseConfigJson(text), catch: readFailure });
+    const parsed = yield* Effect.try({ try: () => parseConfigJson(text, 'ai-usage config'), catch: readFailure });
     return parseAiUsageConfig(parsed, filePath);
   });
 
@@ -805,7 +806,7 @@ export const updateAiUsageConfig = (
         enqueueAiUsageConfigUpdate(filePath, async (assertLockHeld) => {
           assertPrivateAuthoritativeFile(filePath);
           const current = fs.existsSync(filePath)
-            ? parseAiUsageConfig(JSON.parse(fs.readFileSync(filePath, 'utf8')) as unknown, filePath)
+            ? parseAiUsageConfig(parseConfigJson(fs.readFileSync(filePath, 'utf8'), 'ai-usage config'), filePath)
             : {};
           const next = parseAiUsageConfig(await update(current), filePath);
           assertLockHeld();
