@@ -7,6 +7,7 @@ import { createWebQueryClient, dehydrateWebQueryClient } from './client';
 import { createPublicationQueryInvalidator, createWebQueryRuntime, webQueryOwnership } from './composition';
 import { skillObservationsKey } from './identities/skills';
 import { controlPlaneKey, currentAliasKey, finiteSwrKey, immutableRevisionKey } from './keys';
+import { quotaHistoryQueryOptions, quotaRailQueryOptions } from './options/quota';
 import { reportBootstrapKey, reportManifestKey } from './options/report';
 import { queryPolicy } from './policies';
 import { currentReportAliasKeys, publicationInvalidatedKeys } from './publication';
@@ -169,7 +170,8 @@ describe('Web Query composition', () => {
       'report-current',
       'report-exact',
       'session',
-      'quota',
+      'quota-rail',
+      'quota-history',
       'skills',
       'skill-observations',
       'work-attention',
@@ -217,6 +219,44 @@ describe('Web Query composition', () => {
     expect(queryClient.getQueryCache().getAll()).toHaveLength(1000);
     await Bun.sleep(BULK_GC_SETTLE_MS);
     expect(queryClient.getQueryCache().getAll()).toEqual([]);
+  });
+
+  test('QUERY-CONVERGENCE-OWNERSHIP: declares the policy each quota read actually runs', () => {
+    const declaredPolicy = (family: string) => {
+      const row = webQueryOwnership.find((entry) => entry.family === family);
+      if (row === undefined) {
+        throw new Error(`No ownership row for ${family}.`);
+      }
+      return queryPolicy(row.policy);
+    };
+    const quotaClient = { getProviderQuotaHistory: () => Promise.reject(new Error('Not called.')) };
+    const execution = { browser: false, enabled: false };
+    const runtimeFields = ({
+      refetchInterval,
+      refetchOnMount,
+      refetchOnWindowFocus,
+      staleTime,
+    }: {
+      readonly refetchInterval?: unknown;
+      readonly refetchOnMount?: unknown;
+      readonly refetchOnWindowFocus?: unknown;
+      readonly staleTime?: unknown;
+    }) => ({
+      refetchInterval,
+      refetchOnMount,
+      refetchOnWindowFocus,
+      staleTime,
+    });
+    const rail = quotaRailQueryOptions(quotaClient, execution);
+    const history = quotaHistoryQueryOptions(
+      quotaClient,
+      { from: '2026-08-01T00:00:00.000Z', maximumPoints: 2, to: '2026-08-07T00:00:00.000Z' },
+      { range: '7d' },
+      execution,
+    );
+
+    expect(runtimeFields(declaredPolicy('quota-rail'))).toEqual(runtimeFields(rail));
+    expect(runtimeFields(declaredPolicy('quota-history'))).toEqual(runtimeFields(history));
   });
 
   test('QUERY-ORPC-IDENTITY: derives stable keys, deduplicates calls, and forwards cancellation', async () => {

@@ -34,7 +34,8 @@ export interface WebQueryOwnership {
   readonly family:
     | 'delegation-jobs'
     | 'delegation-settings'
-    | 'quota'
+    | 'quota-history'
+    | 'quota-rail'
     | 'report-current'
     | 'report-exact'
     | 'session'
@@ -92,7 +93,15 @@ export const webQueryOwnership = [
     rendering: 'ssr-awaited',
   },
   {
-    family: 'quota',
+    // The rail is a current readout of the collection-written quota heads, polled on the collection
+    // cadence; the history drawer is opened on demand. One family each, so each declares its own policy.
+    family: 'quota-rail',
+    policy: 'collection-facts-swr',
+    publication: 'none',
+    rendering: 'ssr-awaited',
+  },
+  {
+    family: 'quota-history',
     policy: 'finite-swr',
     publication: 'none',
     rendering: 'ssr-awaited',
