@@ -126,7 +126,8 @@ const desktopWakeTargetKeys = (targets: DesktopWorkFactTargets): Readonly<Record
  * A producer's targets count as consumed only when a run of it read them and then succeeded, so a wake the
  * scheduler did not follow (a foreground collection, a producer already running on older inputs, a failed
  * run) is asked again by the next changed registry. Kept in memory for one source registry, that is one
- * engine process: after a restart, the first changed run asks every producer to wake.
+ * engine process: after a restart the ledger is empty, so the first changed run asks every producer that
+ * has not had a successful run since the restart to wake.
  */
 export interface DesktopWakeLedger {
   /** Runs one producer run: the targets it read count as consumed only if it succeeds. */
