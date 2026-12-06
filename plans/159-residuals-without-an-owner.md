@@ -1627,7 +1627,7 @@ to delete: `threadAge` at `work/threads/work-thread-compact-row.svelte:140`;
    - `Model`: kept only when the price catalogue knows it (the existing
      model rule), otherwise `s<n>`;
    - `Kind`: kept only when it is `On-Demand` or `Included` (the values the
-     reader compares, `:264-266`), otherwise `s<n>`;
+     reader compares, `:266-267`), otherwise `s<n>`;
    - the four token columns and `Cost`: kept as numbers (the reader checks
      and sums them); a cell that is not a number prints as `s<n>`.
    Tests use synthetic inputs only, and before any real run: the tool test
@@ -1714,7 +1714,7 @@ Documentation only: reference and diff checks, no `verify`.
      `<stem>.<key>.partial`. It is not a snapshot. The next snapshot of the
      same store removes it together with its `.partial`
      (`removeAbandonedCopies`, `:468-487`); one left without any `.partial`
-     (the kill came before `:270` created it) is never removed automatically
+     (the kill came before `:273` created it) is never removed automatically
      and may be deleted by hand;
    - a **non-empty** `.sqlite` with no `.partial` of the same stem: the copy
      that was verified with `quick_check` and then renamed (`:276-281`), killed
