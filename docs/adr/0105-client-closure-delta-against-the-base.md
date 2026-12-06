@@ -98,9 +98,9 @@ Schema work of plan 148.
   group would not close this, because it applies the same pending rule.
 - No number has to be moved by hand when the closure grows legitimately.
 - Plan 148's browser-side phases report their cost like any other change;
-  the delta job gates them only when one change grows the closure by more
+  by size, the delta job gates them when one change grows the closure by more
   than 10,000 B, and then a `Bundle-Growth:` line with the measured cost
-  accepts it. The raw limit on each report layout and page entry can also
+  accepts it (the other failures are in "No silent fallback"). The raw limit on each report layout and page entry can also
   fail them, in `verify`, and no line accepts that.
 - The delta needs a base build, so it stays a CI job. `bun run verify` runs
   `test:web-bundle`, which no longer holds the aggregate gzip ceiling or the
