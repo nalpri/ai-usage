@@ -403,12 +403,15 @@ describe('a replayed Claude call counts once', () => {
   test('a pruned origin keeps its stored usage and the fork row does not grow back', async () => {
     await withHome(async (home, dbPath) => {
       const origin = writeSession(home, ORIGIN_ID, originRecords());
-      writeSession(home, FORK_ID, forkRecords(true));
+      const fork = writeSession(home, FORK_ID, forkRecords(true));
       const source = await runSource(home, dbPath, 'claude.sessions');
       await source.run();
       const forkBefore = await storedClaudeRow(dbPath, FORK_ID);
 
       rmSync(origin);
+      // A new mtime misses the collector cache, so the fork is parsed again without its origin.
+      const later = new Date('2026-07-30T11:00:00.000Z');
+      utimesSync(fork, later, later);
       const second = await source.run();
 
       expect(second).toMatchObject({ changed: false });

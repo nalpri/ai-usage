@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createLocalHistoryStorage, LocalHistoryStorage } from '@ai-usage/local-machine/local-history';
@@ -369,9 +369,12 @@ describe('Claude replayed calls', () => {
   test('keeps the fork to its own calls once its origin is pruned, and retires nothing', async () => {
     const { run, rowFor, transcript } = await fixture();
     const originPath = await transcript(`${ORIGIN}.jsonl`, ...originRecords());
-    await transcript(`${FORK}.jsonl`, ...forkedFromFork());
+    const forkPath = await transcript(`${FORK}.jsonl`, ...forkedFromFork());
     const [before] = rowFor((await run()).rows, FORK);
     await rm(originPath);
+    // A new mtime misses the collector cache, so the fork is parsed again without its origin.
+    const later = new Date('2026-04-25T09:00:00.000Z');
+    await utimes(forkPath, later, later);
     const result = await run();
     expect(rowFor(result.rows, FORK)).toEqual([before as CollectorRow]);
     expect(rowFor(result.rows, FORK)[0]).toMatchObject({ calls: 1, tokIn: 30 });
