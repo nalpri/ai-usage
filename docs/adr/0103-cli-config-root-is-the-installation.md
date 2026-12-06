@@ -26,7 +26,10 @@ CLI never executes a repository config from the caller's working directory.
 - The installed `ai-usage` bin (`apps/cli/src/main.ts`) starts Bun with `--no-env-file` and
   `--config=/dev/null` in its shebang, so a `.env` in the caller's directory cannot set
   `AI_USAGE_ROOT_DIR` back to that directory and a `bunfig.toml` there cannot `preload` its code.
-  A root the parent process passes in the environment is still honoured.
+  A root the parent process passes in the environment is still honoured. The foreground engine
+  the CLI spawns (`apps/cli/src/usage-engine.ts`) also starts in the caller's directory, so it
+  gets the same two flags: no `.env` and no `bunfig.toml` preload from there reaches the store's
+  writer.
 - The shared default in `packages/usage-engine-control/src/runtime-paths.ts` is unchanged: the
   engine and web processes are always started with `AI_USAGE_ROOT_DIR` (by the CLI, by
   `tools/start-production.ts` or by `bun run dev`), so their target identity does not move.
