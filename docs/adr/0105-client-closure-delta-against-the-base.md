@@ -75,7 +75,8 @@ Schema work of plan 148.
   recorded measurement are deleted. `apps/web/bundle/client-bundle.test.ts`
   keeps its structural assertions (resolved Panda tokens, breakpoints, the
   token and keyframe set, compiled-out e2e fixtures) and one absolute size:
-  the coarse 720,000 B limit on the uncompressed report page entry.
+  a coarse 720,000 B raw limit, applied separately to each report layout
+  entry and to the report page entry.
   `bun run --cwd apps/web bundle:closure` prints the first load of a local
   build.
 
@@ -83,7 +84,8 @@ Schema work of plan 148.
 
 - Creep is visible in the summary of every change that reaches the browser
   scope, and no failing check bounds the first load any more (only the coarse
-  raw limit on the report page entry, one asset of it, remains). Slow accumulation, which is
+  raw limit on each report layout and page entry, a few assets of it,
+  remains). Slow accumulation, which is
   what both historical reductions undid, and small lazy chunks (4–5 KB) going
   eager are no longer caught by a check; someone has to read the summary.
 - A push to `main` is measured against that push's own previous tip, not
@@ -96,12 +98,14 @@ Schema work of plan 148.
   group would not close this, because it applies the same pending rule.
 - No number has to be moved by hand when the closure grows legitimately.
 - Plan 148's browser-side phases report their cost like any other change;
-  nothing gates them unless one change grows the closure by more than
-  10,000 B, and then a `Bundle-Growth:` line with the measured cost accepts it.
+  the delta job gates them only when one change grows the closure by more
+  than 10,000 B, and then a `Bundle-Growth:` line with the measured cost
+  accepts it. The raw limit on each report layout and page entry can also
+  fail them, in `verify`, and no line accepts that.
 - The delta needs a base build, so it stays a CI job. `bun run verify` runs
   `test:web-bundle`, which no longer holds the aggregate gzip ceiling or the
-  recorded measurement, but keeps the coarse 720,000 B raw limit on the report
-  page entry: that limit can still fail `verify`.
+  recorded measurement, but keeps the coarse 720,000 B raw limit on each
+  report layout and page entry: that limit can still fail `verify`.
 
 ## Evidence
 
