@@ -87,19 +87,33 @@ contributions (CONTEXT "Enrichment contribution"), which a turn set is not.
    stays active and is counted (`partiallyHeld`). Its other turns are in no
    input any more, so superseding it would hide them.
 
-   A coverage-only record proves less: only that its row still counts the
-   recorded turns. A record becomes coverage-only when the pass emitted its
-   row without any turn and the row, stored active, now has other content
-   than the record names: a composer whose turns left the input falls back to
-   its database measure, and Cursor never retires its row. The store then moves the record to the
-   row's new content hash and marks it (`coverage_only`). A declared pass does
-   this before deciding. A pass without a declaration (the export read
-   failed, or no export is configured) does it in a separate store call
-   (`keepSourceTurnCoverage`) that supersedes and reactivates nothing. A
-   coverage-only record never decides its row: the row is decided as a row
-   without a valid record (decision 4), so a database measure that counts
-   more requests than the recorded turns is never superseded by them. A
-   record written for a verified holder or by the legacy rule decides again.
+   A coverage-only record proves less: only that its row is taken to still
+   count the recorded turns. A record becomes coverage-only when the import
+   rewrites a session row, stored active, to other content than the record
+   names: a composer whose turns left the input falls back to its database
+   measure, and Cursor never retires its row. The import moves the record to
+   the row's new content hash and marks it (`coverage_only`) in its own
+   transaction, whatever kind of pass ran it, so a pass that stops after its
+   import leaves no record naming content its row no longer has. A declared
+   pass then writes a fresh record for each verified holder. A pass without a
+   declaration (the export read failed, or no export is configured) does
+   nothing more: it supersedes and reactivates nothing. A sessionless row's
+   record is never moved, because an export row holds only what its export
+   holds. A coverage-only record never decides its row: the row is decided as
+   a row without a valid record (decision 4), so a database measure that
+   counts more requests than the recorded turns is never superseded by them.
+   A record written for a verified holder or by the legacy rule decides again.
+
+   That a fallen-back composer still counts its recorded turns is an
+   assumption the store cannot check. The collector assigns an export turn
+   to a composer by its time window, and the composer's database tokens are
+   a separate aggregate, marked partial, that may leave the turn out. In
+   that case the coverage-only record keeps a superseded export row hidden
+   while the turn counts nowhere. This loss risk is accepted: reactivating
+   the export row instead would count the turn twice whenever the measure
+   does include it, and the store cannot tell the two cases apart. The
+   sequence test's database measure always includes the turn, so it does not
+   pin this case.
 
    A supersession lasts only while it holds. In the same transaction, after
    the supersessions, a superseded row with a valid record is reactivated when
@@ -115,11 +129,15 @@ contributions (CONTEXT "Enrichment contribution"), which a turn set is not.
    (`partiallyHeld`), and no turn counts nowhere. This covers inputs that
    shrank, such as a configured export replaced by a narrower one.
 
-   One residual follows. A database measure that counts a turn, and possibly
+   Two residuals follow. A database measure that counts a turn, and possibly
    more, stays active next to an export row that holds the turn, so the turn
    counts twice. The store cannot split a database measure, and a row built
    from database tokens carries no export artifact, so decision 4 never
-   supersedes it either.
+   supersedes it either. And a declared pass that stops after its import (the
+   engine is stopped, or the process dies, before the supersession runs)
+   leaves a row it imported holding the turn active next to the row that
+   records it, so the turn counts twice until a completed pass holds it
+   again.
 4. **Legacy interval rule.** A row without a valid record (stored before this
    decision, or since rewritten), or whose record is coverage-only, is
    superseded when the held turns in its interval add up exactly to its
@@ -256,22 +274,25 @@ Given at `fe3dfec1` for plan 158's three operator decisions:
 - Renaming the machine rewrites the content hash of every local row, so the
   same transaction moves each record that described the row's active form
   to the new active-form hash. A record that was already stale stays stale.
-- The engine calls `keepSourceTurnCoverage` after a pass without a
-  declaration only when its import updated a stored row: an unchanged row
-  leaves its record as it was.
+- Coverage is kept by the import itself (`importLocalRows`, in its
+  transaction, for the rows it updated); the engine makes no separate call
+  for it.
 - The rule is checked by an exhaustive sequence test at the store seam: one
   composer and one export turn, every pass (export holds the turn, lacks it,
   fails, or is not configured; composer in the database, gone, or with usage
-  unavailable) and one machine rename, explored until no new store state
+  unavailable; a declared pass may stop after its import) and one machine
+  rename, explored until no new store state
   appears. After every step it checks that no collected request is lost, that
-  the turn counts twice only in the residual of decision 3, that no
+  the turn counts twice only in the residuals of decision 3, that no
   superseded row is reactivated while another active row counts the turn, and
   that a pass without a declaration decides nothing.
 
 ## Evidence
 
 - [Store module](../../packages/usage-store/src/source-turn-records.ts) (`supersedeHeldSourceTurnRows`) and
-  [table](../../packages/usage-store/src/source-turn-schema.ts); the shared status rewrite and the ADR 0098
+  [table](../../packages/usage-store/src/source-turn-schema.ts); coverage kept by the import in
+  [`source-turn-coverage.ts`](../../packages/usage-store/src/source-turn-coverage.ts) (`keepSourceTurnCoverage`);
+  the shared status rewrite and the ADR 0098
   restriction in [`local-rows.ts`](../../packages/usage-store/src/local-rows.ts) (`rewriteActiveRowAsSuperseded`)
 - [Cursor declaration](../../packages/local-collectors/src/collectors/cursor-csv.ts) (`cursorSourceTurn`,
   `declareCursorSourceTurns`) and [reconciliation](../../packages/local-collectors/src/collectors/cursor-reconcile.ts)
