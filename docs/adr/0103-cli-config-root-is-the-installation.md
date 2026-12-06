@@ -23,6 +23,10 @@ CLI never executes a repository config from the caller's working directory.
 
 - File arguments (for example the file `cursor import` reads) still resolve against the caller's
   working directory (`operatorCwd`); only the config root moves.
+- The installed `ai-usage` bin (`apps/cli/src/main.ts`) starts Bun with `--no-env-file` and
+  `--config=/dev/null` in its shebang, so a `.env` in the caller's directory cannot set
+  `AI_USAGE_ROOT_DIR` back to that directory and a `bunfig.toml` there cannot `preload` its code.
+  A root the parent process passes in the environment is still honoured.
 - The shared default in `packages/usage-engine-control/src/runtime-paths.ts` is unchanged: the
   engine and web processes are always started with `AI_USAGE_ROOT_DIR` (by the CLI, by
   `tools/start-production.ts` or by `bun run dev`), so their target identity does not move.
@@ -43,5 +47,5 @@ CLI never executes a repository config from the caller's working directory.
 
 ## Evidence
 
-`apps/cli/src/usage-paths.ts` and `usage-paths.test.ts`; `apps/mcp/src/main.ts`
-(`delegationConfigCwd`); plan 136, packet E (operator decision 1, option A).
+`apps/cli/src/usage-paths.ts`, `apps/cli/src/main.ts` (shebang) and `usage-paths.test.ts`;
+`apps/mcp/src/main.ts` (`delegationConfigCwd`); plan 136, packet E (operator decision 1, option A).
