@@ -27,6 +27,10 @@ References to ADRs 0049–0059 in this table and in the records mean those that
 were on `feat/work-resume-cockpit` and landed on `main` with PR #67
 (`4088634a`, 2026-10-25).
 
+ADR 0096 is unused: plan 131 recorded its decision as a dated amendment to 0014
+instead of a new record. ADR 0099 is reserved for plan 157 (counting each Claude
+call once), which names it in its body; its file lands with that plan.
+
 On 2026-10-24 the set was reviewed critically for plan 120. A record is
 **Superseded** when a newer ADR replaces it, **Retired** when its rule no
 longer earns a place and nothing replaces it (the file's header says why), and
@@ -106,7 +110,7 @@ was deleted.
 | [0073](0073-ultracite-8-rule-policy.md) | Ultracite 8 rule policy: rules that churn style, misread the code or change behaviour stay off | 2026-10-22 | Accepted, amended 2026-10-24 (platform-only text removed; nursery promise and Svelte rules on) and 2026-12-05 (complexity and file-length limits; two unlisted off rules) |
 | [0074](0074-local-only-single-operator-product.md) | Local-only, single-operator product; manual transfer bundles are the only cross-machine path | 2026-10-24 | Accepted; supersedes 0023, 0030, 0031, 0033–0036; amends 0024, 0026–0029, 0038; phase B executed by 0084 |
 | [0075](0075-local-store-schema-evolution.md) | Local store schema evolution: forward-only, additive where possible, widen-only reads | 2026-10-24 | Accepted; extends 0009; amended 2026-10-25 (nullable columns); rule 4 applied by 0084 |
-| [0076](0076-browser-boundary-orpc-contract-and-tanstack-query.md) | Browser boundary: oRPC contract + TanStack Query, derived once | 2026-10-24 | Accepted; supersedes 0010 and 0012; "Derive once" implemented 2026-10-27 |
+| [0076](0076-browser-boundary-orpc-contract-and-tanstack-query.md) | Browser boundary: oRPC contract + TanStack Query, derived once | 2026-10-24 | Accepted; supersedes 0010 and 0012; "Derive once" implemented 2026-10-27; amended by 0106 |
 | [0077](0077-delegation-independent-of-the-calling-harness.md) | Delegation owned by AI Usage, independent of the calling harness (read-only reviews, Claude Code and Codex executors) | 2026-10-25 | Accepted; extends 0009, 0052, 0053, 0055, 0057, 0058, 0074, 0075; amends 0051 (stderr classification) |
 | [0078](0078-work-association-evidence-and-activity.md) | Work association evidence and source activity | 2026-10-26 | Accepted; amends 0063 |
 | [0079](0079-ticket-routing-and-jira-intake.md) | One delivery task per ticket, and a Jira intake instead of automatic tasks | 2026-10-26 | Accepted; amends 0063, 0078 |
@@ -129,6 +133,7 @@ was deleted.
 | [0097](0097-bounded-publication-retry.md) | A failed Source publication retries with bounded exponential backoff; explicit requests are never delayed | 2026-12-05 | Accepted; extends 0048 |
 | [0098](0098-reproduced-export-rows-are-superseded.md) | A sessionless export row a newer read reproduces exactly is superseded, never re-keyed; a failed Cursor database read defers the export | 2026-12-05 | Accepted; extends 0075, 0089; amended 2026-12-06 (0100) |
 | [0100](0100-source-turn-records-prove-cursor-duplicates.md) | A Cursor row records the export turns it holds, so a stale copy of them is superseded | 2026-12-05 | Accepted 2026-12-06 (plan 158; operator answers 2026-12-06: legacy interval rule, stale session rows superseded, fixed on the collecting machine); extends 0075, 0089, 0094, 0098 |
+| [0106](0106-effect-schema-one-validation-library.md) | Effect Schema is the one validation library; owned formats are strict, stored rows are guarded and only widen | 2026-12-06 | Accepted (plan 148 phases A–E implement it); amends 0076 |
 
 ADRs 0015–0021 were recorded on 2026-08-25 by extracting standing decisions
 from executed plans (048/049, 053, 064, 088, 089), merged PRs (#41), and the
