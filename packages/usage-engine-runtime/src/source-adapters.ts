@@ -1817,16 +1817,20 @@ const reconcilePullRequestBranches = (input: WorkFactSourceInput, config: AiUsag
     machineId: input.machine.id,
     now: input.now(),
   }).pipe(
-    Effect.map((result) =>
-      result.truncated
+    Effect.map((result): SourceWarning[] => [
+      ...(result.truncated
+        ? [{ code: 'work-branches-truncated', message: 'Some branches exceeded the bounded branch reconciliation.' }]
+        : []),
+      // A rebuild here can be the only one for its revision, so its refused rows are not dropped.
+      ...(result.desktopTitlesSkipped > 0
         ? [
             {
-              code: 'work-branches-truncated',
-              message: 'Some branches exceeded the bounded branch reconciliation.',
+              code: 'work-branches-desktop-titles-skipped',
+              message: `Branch reconciliation left out ${String(result.desktopTitlesSkipped)} Claude Desktop rows the title read refused.`,
             },
           ]
-        : [],
-    ),
+        : []),
+    ]),
     Effect.catch((cause) =>
       Effect.succeed([{ code: 'work-branches-failed', message: `Branch reconciliation failed: ${cause.message}` }]),
     ),

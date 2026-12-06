@@ -96,8 +96,10 @@ The title, and only the title, now enters the served revision:
   most recently active one wins (`last_activity_at DESC, id DESC`). Work's
   branch index and the report capture both call it. A Desktop row the read
   refuses is left out whole and counted; the engine writes the count on its
-  `publication` event (capture) and its `work.branches` event (index
-  rebuild) when it is above zero.
+  `publication` event (capture) and, for an index rebuild, its
+  `work.branches` event or the `work-branches-desktop-titles-skipped`
+  warning of the pull-request source run that rebuilt it, when it is above
+  zero.
 - `queryStoredReportCapture` reads that map in its existing reader
   transaction, and `createStoredReportCapture` applies the pure overlay
   `withClaudeDesktopTitles` (`report-core/usage-row.ts`) before the

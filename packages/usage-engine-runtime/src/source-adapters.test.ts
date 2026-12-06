@@ -2003,6 +2003,110 @@ test('Desktop PR declarations join same-cycle discovered threads once and respec
   }
 });
 
+test('a PR run that rebuilds the branch index warns with the count of Desktop rows the title read refused', async () => {
+  const home = mkdtempSync(path.join(tmpdir(), 'engine-branch-desktop-refused-'));
+  try {
+    const now = new Date('2026-10-21T21:00:00.000Z');
+    const timestamp = canonicalInstantFromDate(now);
+    const directory = path.join(home, '.config', 'Claude', 'claude-code-sessions', 'account-a', 'org-a');
+    mkdirSync(directory, { recursive: true });
+    writeFileSync(
+      path.join(directory, 'local_refused.json'),
+      JSON.stringify({
+        cliSessionId: 'cli-refused',
+        sessionId: 'local_refused',
+        createdAt: now.getTime() - 7_200_000,
+        lastActivityAt: now.getTime() - 3_600_000,
+        cwd: '/fixture/checkout',
+        isArchived: false,
+        title: 'Fixture: refused title',
+        titleSource: 'auto',
+      }),
+    );
+    const registry = await createRegistry(home, {
+      ghAvailable: () => true,
+      now: () => now,
+      workFactProcessRunner: (options) =>
+        options.args[0] === 'search'
+          ? Effect.succeed({ durationMs: 1, exitCode: 0, stdout: '[]' })
+          : fakeWorkFactRunner([])(options),
+    });
+    await Effect.runPromise(registry.get('claude.desktop-sessions')!.run(progressContext([])));
+    const dbPath = usageStorePath(home);
+    const { Database } = await import('bun:sqlite');
+    const writable = new Database(dbPath);
+    try {
+      writable
+        .query('UPDATE claude_desktop_sessions SET prior_cli_session_ids_json = ? WHERE desktop_session_id = ?')
+        .run('not json', 'local_refused');
+    } finally {
+      writable.close(true);
+    }
+    await Effect.runPromise(updateUsageMachineLabel({ dbPath, machine }));
+    await Effect.runPromise(
+      publishServedReportRevision({
+        dbPath,
+        now: now.getTime(),
+        ttlMs: 300_000,
+        revision: 'branch-desktop-refused',
+        assemble: () => ({
+          configFingerprint: 'c'.repeat(64),
+          generatedAt: timestamp,
+          projectAliases: [],
+          projectGroupConfigs: [],
+          rows: [],
+          sourceAuthorities: [],
+          support: {
+            analytics: {
+              averageDurationMs: null,
+              byHarness: [],
+              byModel: [],
+              byProvider: [],
+              costPer100Lines: null,
+              durationMs: 0,
+              durationRows: 0,
+              lineCount: 0,
+              linesA: 0,
+              linesD: 0,
+              meanCost: 0,
+              medianCost: 0,
+              pricedCount: 0,
+              recentSessions: 0,
+              sessionCount: 0,
+              tools: 0,
+              totalCost: 0,
+              turns: 0,
+              unpricedCount: 0,
+            },
+            filters: { limit: null, minTokens: 0, project: null, since: null, sort: 'date' },
+            generatedAt: timestamp,
+            machineFreshness: {
+              kind: 'available',
+              machines: [{ id: machine.id, label: machine.label, lastSeenAt: timestamp }],
+              observedAt: timestamp,
+              omittedMachines: 0,
+              skippedRows: 0,
+            },
+            omittedRows: 0,
+            timeZone: 'UTC',
+          },
+        }),
+      }),
+    );
+    const source = registry.get('github.pull-requests')!;
+    const rebuilt = await Effect.runPromise(source.run(progressContext([])));
+    expect(rebuilt.warnings).toContainEqual({
+      code: 'work-branches-desktop-titles-skipped',
+      message: 'Branch reconciliation left out 1 Claude Desktop rows the title read refused.',
+    });
+    // The index is already built for this revision, so the next run reads no Desktop row.
+    const repeated = await Effect.runPromise(source.run(progressContext([])));
+    expect(repeated.warnings.map(({ code }) => code)).not.toContain('work-branches-desktop-titles-skipped');
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 describe('discovered work fact sources', () => {
   test('discovers author and review requests without sessions, deduplicates, and preserves roles on repeated runs', async () => {
     const home = mkdtempSync(path.join(tmpdir(), 'engine-discovered-prs-'));
