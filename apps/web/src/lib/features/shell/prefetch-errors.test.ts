@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { CancelledError } from '@tanstack/svelte-query';
 import { SkillsQueryError } from '../../query/identities/skills';
 import { isExpectedPrefetchFailure } from './prefetch-errors';
 
@@ -8,6 +9,10 @@ describe('navigation prefetch failure classification', () => {
     expect(isExpectedPrefetchFailure(new SkillsQueryError({ message: 'Unavailable.', tag: 'ForbiddenDemo' }))).toBe(
       true,
     );
+  });
+
+  test('a query the client cancelled is an expected prefetch failure', () => {
+    expect(isExpectedPrefetchFailure(new CancelledError())).toBe(true);
   });
 
   test('a Skills read that failed for any other reason stays a reported defect', () => {

@@ -72,7 +72,7 @@ const prefetchAttention = async (
     return { kind: 'attention-unavailable', message: context.error.message };
   }
   try {
-    await runtime.queryClient.fetchQuery(workAttentionQueryOptions(client, context.input, serverContext));
+    await runtime.queryClient.query(workAttentionQueryOptions(client, context.input, serverContext));
     return null;
   } catch (cause) {
     if (isAbort(cause)) {
@@ -87,16 +87,16 @@ const prefetchSessions = async (
   synthetic: WorkPrefetchSources['sessions'],
 ): Promise<WorkLoadFailure | null> => {
   if (synthetic) {
-    await runtime.queryClient.fetchInfiniteQuery(workSessionsOptions(synthetic.client, synthetic.revision));
+    await runtime.queryClient.infiniteQuery(workSessionsOptions(synthetic.client, synthetic.revision));
     return null;
   }
   let stage: 'bootstrap' | 'sessions' = 'bootstrap';
   try {
-    const bootstrap = await runtime.queryClient.fetchQuery(
+    const bootstrap = await runtime.queryClient.query(
       reportBootstrapQueryOptions(createReportClient(runtime.rpc), { browser: false }),
     );
     stage = 'sessions';
-    await runtime.queryClient.fetchInfiniteQuery(
+    await runtime.queryClient.infiniteQuery(
       workSessionsOptions(createSessionClientAdapter(runtime.rpc.session), bootstrap.manifest.revision),
     );
     return null;
