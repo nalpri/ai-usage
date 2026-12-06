@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
-import { chmod, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { WideEventSnapshot } from '@ai-usage/effect-runtime';
 import { isProviderStatusDataset, type ProviderStatusDataset } from '@ai-usage/report-core/provider-status';
@@ -114,8 +115,14 @@ const hostCommandPath = (command: string): string => {
  * inside an active `collect-fresh-quota` command, after taking its writer lease, so the marker
  * appearing is the moment the CLI is held mid-command.
  */
-const unansweredCodexAppServer = (markerPath: string): string =>
-  `#!/bin/sh\nprintf '%s %s\\n' "$PPID" "$$" > "${markerPath}.tmp"\n${hostCommandPath('mv')} "${markerPath}.tmp" "${markerPath}"\nexec ${hostCommandPath('sleep')} 30\n`;
+const unansweredCodexAppServer = (
+  markerPath: string,
+  commands: { readonly mv: string; readonly sleep: string } = {
+    mv: hostCommandPath('mv'),
+    sleep: hostCommandPath('sleep'),
+  },
+): string =>
+  `#!/bin/sh\nprintf '%s %s\\n' "$PPID" "$$" > "${markerPath}.tmp"\n"${commands.mv}" "${markerPath}.tmp" "${markerPath}"\nexec "${commands.sleep}" 30\n`;
 
 interface HeldProvider {
   readonly enginePid: number;
@@ -205,6 +212,37 @@ const readWideEvents = async (directory: string): Promise<StoredWideEvent[]> => 
   const bodies = await Promise.all(files.map((name) => readFile(path.join(directory, name), 'utf8')));
   return bodies.flatMap(parseWideEventLines);
 };
+
+test('the unanswered app-server fake still writes its marker when its host commands sit under a path with a space', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'ai-usage-cli-fake-'));
+  try {
+    const toolDirectory = path.join(root, 'host tools');
+    await mkdir(toolDirectory);
+    const commands = { mv: path.join(toolDirectory, 'mv'), sleep: path.join(toolDirectory, 'sleep') };
+    await symlink(hostCommandPath('mv'), commands.mv);
+    await symlink(hostCommandPath('sleep'), commands.sleep);
+    const markerPath = path.join(root, 'held');
+    const scriptPath = path.join(root, 'codex');
+    await writeFile(scriptPath, unansweredCodexAppServer(markerPath, commands));
+    await chmod(scriptPath, 0o700);
+    const fake = Bun.spawn([scriptPath], { stderr: 'ignore', stdout: 'ignore' });
+    try {
+      const deadline = Date.now() + 5000;
+      while (!(await Bun.file(markerPath).exists()) && fake.exitCode === null && Date.now() < deadline) {
+        await Bun.sleep(10);
+      }
+      expect({ exited: fake.exitCode, marker: await Bun.file(markerPath).exists() }).toEqual({
+        exited: null,
+        marker: true,
+      });
+    } finally {
+      fake.kill('SIGKILL');
+      await fake.exited;
+    }
+  } finally {
+    await rm(root, { force: true, recursive: true });
+  }
+});
 
 test('wide-event analysis helper accepts historical schema v1 and current schema v2', () => {
   const common = {
