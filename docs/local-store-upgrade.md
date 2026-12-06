@@ -519,6 +519,25 @@ non-active: back up the usage store first (see [Backup](#backup)). Plan 129's
 packet D gives an upper bound beforehand (check D3, interval containment).
 These changes were validated on disposable stores only.
 
+## Claude replayed calls (2026-12-06, plan 157)
+
+No schema change under usage version 5, no row key change and no merge bundle
+version change. The Claude collector cache version rises to 27, so the first
+Claude pass re-reads every transcript once. That pass rewrites, as `updated`,
+the rows of sessions that replay another session's calls after a fork or a
+resume ([ADR 0099](adr/0099-replayed-claude-calls-belong-to-their-origin.md)):
+their tokens, calls, rounds and tools drop, and their start dates move to their
+first own record. On the operator's store at planning that was 73 rows and
+1,496,170,653 tokens. A transcript holding only replayed records, possibly
+followed by undated housekeeping, is retired; on 2026-12-05 the one such
+transcript had no stored row.
+
+Rollback: an older binary ignores the newer cache version, re-reads every
+transcript and stores the old totals again. That is the double count again, not
+a loss, and running the newer code fixes it again. Back up the usage store
+first (see [Backup](#backup)). These changes were validated on disposable
+stores only; packet C of plan 157 gives the expected counts on a copy.
+
 ## Backup
 
 1. Back up before updating the checkout, with the revision that last wrote the

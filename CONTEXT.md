@@ -63,7 +63,7 @@ The files or databases written by a harness on this machine. It is the live coll
 _Avoid_: remote usage, cloud billing data
 
 **Session**:
-A single conversation or agent run found in local history. A session can include child sessions, such as Codex subagent threads.
+A single conversation or agent run found in local history. A session can include child sessions, such as Codex subagent threads. A forked or resumed session is its own session: the activity it replays from the session it continues remains that session's.
 _Avoid_: chat, transcript, thread
 
 **Round**:
