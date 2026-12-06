@@ -1,8 +1,12 @@
+import { Database } from 'bun:sqlite';
 import { afterEach, describe, expect, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { canonicalInstantFromDate } from '@ai-usage/report-core/canonical-instant';
+import type { FocusedReportSupport } from '@ai-usage/report-core/focused-report-query';
+import type { SerializedRow } from '@ai-usage/report-core/report-data';
 import {
   CLAUDE_DESKTOP_FIXTURE_PROMPT_SENTINEL,
   type ClaudeDesktopFixtureDocument,
@@ -15,12 +19,17 @@ import {
   WORK_ATTENTION_BOUNDS,
 } from '@ai-usage/report-core/work-attention';
 import { parseClaudeDesktopSessionFile } from '@ai-usage/report-core/work-attention-native';
+import { branchLinkKey } from '@ai-usage/report-core/work-thread';
 import {
+  applyWorkThreadCommand,
   importCheckoutStatusObservations,
   importClaudeDesktopSessions,
   importPullRequestObservations,
   initializeUsageStore,
+  publishServedReportRevision,
+  reconcileWorkBranches,
   recordWorkFactRun,
+  updateUsageMachineLabel,
 } from '@ai-usage/usage-store/testing';
 import { Effect } from 'effect';
 import { assembleWorkAttention, NO_EXTERNAL_FACTS, NO_SERVED_REVISION } from './work-attention-read';
@@ -32,6 +41,7 @@ import {
   WORK_CONTEXT_COVERAGE_NOTES,
   WORK_CONTEXT_DECISION_KINDS,
   type WorkContextDataset,
+  type WorkContextThreadRead,
 } from './work-context-read';
 
 const temporaryRoots: string[] = [];
@@ -180,7 +190,7 @@ describe('queryWorkContext', () => {
     const dbPath = await createStore();
     const context = await read(dbPath, { checkoutPath: REPOSITORY, kind: 'checkout' });
 
-    expect(context.schemaVersion).toBe(1);
+    expect(context.schemaVersion).toBe(2);
     expect(context.generatedAt).toBe(canonicalInstantFromDate(EPOCH));
     expect(context.scope).toEqual({ checkoutPath: REPOSITORY, kind: 'checkout', match: 'same-or-inside' });
     // The other project is filtered before the read budget; the stale request is kept at any age.
@@ -250,6 +260,7 @@ describe('queryWorkContext', () => {
         decisions: 0,
         jiraIssues: 0,
         pullRequests: 0,
+        threads: 0,
         waits: 0,
         sessions: context.coverage.roots.inScope - WORK_CONTEXT_BOUNDS.maxSessions,
       },
@@ -743,5 +754,421 @@ describe('explicit historical and multi-checkout context', () => {
       });
       expect(result).toMatchObject({ kind: 'error', failure: { code: 'invalid-input' } });
     }
+  });
+});
+
+describe('candidate Work threads (plan 151)', () => {
+  const THREAD_REPO = '/fixture/threads/repo';
+  const branchKey = (ref: string) => branchLinkKey({ host: 'git.fixture.test', repository: 'owner/repo', ref });
+
+  const threadStore = async (): Promise<string> => {
+    const root = await mkdtemp(path.join(tmpdir(), 'work-context-threads-'));
+    temporaryRoots.push(root);
+    const dbPath = path.join(root, 'usage-store.sqlite');
+    await Effect.runPromise(initializeUsageStore({ dbPath }));
+    await Effect.runPromise(updateUsageMachineLabel({ dbPath, machine: { id: MACHINE, label: 'Thread fixture' } }));
+    return dbPath;
+  };
+
+  const createThread = async (dbPath: string, title: string, refs: readonly string[], note: string | null = null) => {
+    const created = await Effect.runPromise(
+      applyWorkThreadCommand({
+        command: {
+          commandId: randomUUID(),
+          intent: 'change',
+          links: refs.map((ref) => ({ key: branchKey(ref), kind: 'branch' as const })),
+          objective: `Objective of ${title}`,
+          op: 'create',
+          projectLabel: 'repo',
+          title,
+        },
+        dbPath,
+        machineId: MACHINE,
+        now: hoursBefore(48),
+      }),
+    );
+    if (!created.ok) {
+      throw new Error(created.failure);
+    }
+    if (note !== null) {
+      await Effect.runPromise(
+        applyWorkThreadCommand({
+          command: { commandId: randomUUID(), note, op: 'set-note', threadId: created.threadId },
+          dbPath,
+          machineId: MACHINE,
+          now: hoursBefore(47),
+        }),
+      );
+    }
+    return created.threadId;
+  };
+
+  /** Served Codex rows that recorded `owner/repo` and one branch each, then the engine's branch index. */
+  const publishSessions = async (
+    dbPath: string,
+    sessions: readonly { readonly id: string; readonly ref: string; readonly sourcePath: string }[],
+  ) => {
+    const rows: SerializedRow[] = sessions.map(({ id, ref, sourcePath }) => ({
+      activeDate: hoursBefore(1),
+      calls: 1,
+      costActual: null,
+      costApprox: 0,
+      costKnown: true,
+      date: hoursBefore(2),
+      durationMs: 1,
+      endDate: hoursBefore(1),
+      freshTokens: 0,
+      harness: 'codex',
+      lineDelta: null,
+      linesAdded: null,
+      linesDeleted: null,
+      model: 'fixture',
+      name: id,
+      origin: 'human',
+      project: 'repo',
+      provider: 'fixture',
+      sessionLabel: id,
+      source: {
+        harnessKey: 'codex',
+        launchMode: 'interactive',
+        machineId: MACHINE,
+        machineLabel: 'Thread fixture',
+        rootSourceSessionId: id,
+        sourcePath,
+        sourceSessionId: id,
+        vcs: {
+          branches: [
+            {
+              firstObservedAt: hoursBefore(2),
+              lastObservedAt: hoursBefore(2),
+              name: ref,
+              provenance: 'harness-recorded',
+              webUrl: null,
+            },
+          ],
+          headCommit: null,
+          partial: false,
+          pullRequests: [],
+          repository: {
+            host: 'git.fixture.test',
+            ownerPath: 'owner/repo',
+            provenance: 'harness-recorded',
+            webUrl: null,
+          },
+        },
+      },
+      tokCr: 0,
+      tokCw: 0,
+      tokIn: 0,
+      tokOut: 0,
+      tokenTotal: 0,
+      tools: 0,
+      turns: 1,
+    }));
+    const support: FocusedReportSupport = {
+      analytics: {
+        averageDurationMs: null,
+        byHarness: [],
+        byModel: [],
+        byProvider: [],
+        costPer100Lines: null,
+        durationMs: 0,
+        durationRows: 0,
+        lineCount: 0,
+        linesA: 0,
+        linesD: 0,
+        meanCost: 0,
+        medianCost: 0,
+        pricedCount: 0,
+        recentSessions: 0,
+        sessionCount: rows.length,
+        tools: 0,
+        totalCost: 0,
+        turns: 0,
+        unpricedCount: 0,
+      },
+      filters: { limit: null, minTokens: 0, project: null, since: null, sort: 'date' },
+      generatedAt: hoursBefore(0),
+      machineFreshness: {
+        kind: 'available',
+        machines: [{ id: MACHINE, label: 'Thread fixture', lastSeenAt: hoursBefore(0) }],
+        observedAt: hoursBefore(0),
+        omittedMachines: 0,
+        skippedRows: 0,
+      },
+      omittedRows: 0,
+      timeZone: 'UTC',
+    };
+    await Effect.runPromise(
+      publishServedReportRevision({
+        assemble: () => ({
+          configFingerprint: 'c'.repeat(64),
+          generatedAt: hoursBefore(0),
+          projectAliases: [],
+          projectGroupConfigs: [],
+          rows,
+          sourceAuthorities: rows.map(() => 'local-observed'),
+          support,
+        }),
+        dbPath,
+        now: EPOCH.getTime(),
+        revision: `threads-${randomUUID()}`,
+        ttlMs: 300_000,
+      }),
+    );
+    await Effect.runPromise(reconcileWorkBranches({ dbPath, machineId: MACHINE, now: hoursBefore(0) }));
+  };
+
+  const tableCounts = (dbPath: string) => {
+    const db = new Database(dbPath, { readonly: true });
+    try {
+      return ['work_threads', 'work_thread_links', 'work_thread_events', 'work_session_branches'].map(
+        (table) => (db.query(`SELECT COUNT(*) AS count FROM ${table}`).get() as { count: number }).count,
+      );
+    } finally {
+      db.close();
+    }
+  };
+
+  test('a checkout scope lists its candidate thread with schemaVersion 2, the note and no write', async () => {
+    const dbPath = await threadStore();
+    const threadId = await createThread(dbPath, 'Parser', ['feat/parser'], 'Continue with the error paths.');
+    await publishSessions(dbPath, [{ id: 'parser-session', ref: 'feat/parser', sourcePath: `${THREAD_REPO}/pkg` }]);
+    const before = tableCounts(dbPath);
+    const context = await read(dbPath, { checkoutPath: THREAD_REPO, kind: 'checkout' });
+    expect(tableCounts(dbPath)).toEqual(before);
+
+    expect(context.schemaVersion).toBe(2);
+    expect(context.coverage.notes.map(({ code }) => code)).toContain('threads-by-branch-evidence');
+    expect(context.threads).toMatchObject({
+      applicability: 'checkout-scope',
+      index: { state: 'built' },
+      resolutions: [
+        {
+          checkoutBranch: null,
+          narrowedByCheckoutBranch: false,
+          omitted: 0,
+          outcome: 'one-candidate',
+          reason: null,
+          scopeIndex: 0,
+          suppliedBranch: null,
+          threadIds: [threadId],
+        },
+      ],
+    });
+    expect(context.threads.items).toEqual([
+      {
+        doneAt: null,
+        evidence: [
+          {
+            branchKey: branchKey('feat/parser'),
+            latestSessionStartedAt: hoursBefore(2),
+            scopeIndex: 0,
+            sessionCount: 1,
+          },
+        ],
+        evidenceOmitted: 0,
+        followState: 'following',
+        intent: 'change',
+        links: [{ key: branchKey('feat/parser'), kind: 'branch', provenance: 'user' }],
+        linksOmitted: 0,
+        note: 'Continue with the error paths.',
+        objective: 'Objective of Parser',
+        projectLabel: 'repo',
+        threadId,
+        title: 'Parser',
+        updatedAt: hoursBefore(47),
+        waitingFor: null,
+        waitingOn: null,
+      },
+    ]);
+    expect(context.truncation.omitted.threads).toBe(0);
+    // Resolutions and evidence name the scope path by index; the path itself appears in the scope only.
+    expect(JSON.stringify(context.threads)).not.toContain(THREAD_REPO);
+
+    // A supplied branch no session recorded never falls back to the recorded one.
+    const supplied = await read(dbPath, { branch: 'feat/other', checkoutPath: THREAD_REPO, kind: 'checkout' });
+    expect(supplied.scope).toMatchObject({ branch: 'feat/other' });
+    expect(supplied.threads.resolutions[0]).toMatchObject({
+      outcome: 'no-candidate',
+      reason: 'supplied-branch-not-recorded',
+      suppliedBranch: 'feat/other',
+    });
+    expect(supplied.threads.items).toEqual([]);
+  });
+
+  test('a project label resolves no thread and never reads the Work thread tables', async () => {
+    const dbPath = await threadStore();
+    await createThread(dbPath, 'Parser', ['feat/parser']);
+    await publishSessions(dbPath, [{ id: 'parser-session', ref: 'feat/parser', sourcePath: THREAD_REPO }]);
+    const db = new Database(dbPath);
+    try {
+      db.exec('DROP TABLE work_session_branch_builds');
+    } finally {
+      db.close();
+    }
+    const context = await read(dbPath, { kind: 'project-label', projectLabel: 'repo' });
+    expect(context.threads).toEqual({
+      applicability: 'not-applicable-for-project-label',
+      index: null,
+      items: [],
+      resolutions: [],
+    });
+    // A checkout scope does read them: the missing table is a typed failure, never an empty section.
+    const checkout = await readWorkContext({
+      dbPath,
+      now: EPOCH,
+      scope: { checkoutPath: THREAD_REPO, kind: 'checkout' },
+    });
+    expect(checkout).toMatchObject({ failure: { code: 'store-not-upgraded' }, kind: 'error' });
+  });
+
+  test('refuses branches that are not one valid branch per checkout path', async () => {
+    const dbPath = await threadStore();
+    for (const scope of [
+      { branch: 'bad..ref', checkoutPath: THREAD_REPO, kind: 'checkout' as const },
+      { branches: ['feat/a'], checkoutPaths: [THREAD_REPO, '/fixture/other'], kind: 'checkouts' as const },
+      { branches: ['feat/a', 'feat/b'], checkoutPaths: [THREAD_REPO, `${THREAD_REPO}/`], kind: 'checkouts' as const },
+    ]) {
+      expect(await readWorkContext({ dbPath, scope })).toMatchObject({
+        failure: { code: 'invalid-input' },
+        kind: 'error',
+      });
+    }
+  });
+
+  test('ten checkout paths at the path bound fit the answer and are named by index only', async () => {
+    const dbPath = await threadStore();
+    const paths = Array.from(
+      { length: 10 },
+      (_value, index) => `/fixture/${String(index)}${'p'.repeat(WORK_ATTENTION_BOUNDS.maxPath - 12)}`,
+    );
+    const threadId = await createThread(dbPath, 'Long', ['feat/long'], 'n'.repeat(2000));
+    await publishSessions(dbPath, [{ id: 'long-session', ref: 'feat/long', sourcePath: paths[3] ?? '' }]);
+    const context = await read(dbPath, {
+      branches: paths.map(() => 'feat/long'),
+      checkoutPaths: paths,
+      kind: 'checkouts',
+    });
+    const encoded = JSON.stringify(context);
+    expect(new TextEncoder().encode(encoded).byteLength).toBeLessThanOrEqual(WORK_CONTEXT_BOUNDS.maxOutputBytes);
+    expect(context.threads.resolutions.map(({ scopeIndex }) => scopeIndex)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    expect(context.threads.resolutions[3]?.threadIds).toEqual([threadId]);
+    expect(context.threads.items[0]?.evidence.map(({ scopeIndex }) => scopeIndex)).toEqual([3]);
+    expect(JSON.stringify(context.threads)).not.toContain('pppp');
+  });
+
+  test('cuts sessions before threads and threads before waits, keeping cut thread ids in the resolutions', () => {
+    const registry = registryOf(REPOSITORY, 'minimal');
+    const template = parse(registry.documents[0] as ClaudeDesktopFixtureDocument, MACHINE);
+    if (template === null) {
+      throw new Error('the minimal blocked root must parse');
+    }
+    const observations: ClaudeDesktopSessionObservation[] = Array.from({ length: 30 }, (_value, index) => ({
+      ...template,
+      cliSessionId: `cli-cut-${String(index)}`,
+      desktopSessionId: `local_cut-${String(index)}`,
+      lastActivityAt: hoursBefore(1 + index),
+      latestUserFrameAt: null,
+      sideSessionNotes: [],
+      spawnedFrom: null,
+      title: `Fixture: cut ${String(index)}`,
+      turnSummary: {
+        detail: 'd'.repeat(WORK_ATTENTION_BOUNDS.maxDetailText),
+        needsAction: `${String(index)} ${'q'.repeat(WORK_ATTENTION_BOUNDS.maxDetailText - 4)}`,
+        status: 'blocked',
+        summarizesUuid: null,
+      },
+    }));
+    const dataset = assembleWorkAttention({
+      collectionStates: [],
+      externalFacts: NO_EXTERNAL_FACTS,
+      limit: 200,
+      now: EPOCH,
+      observations,
+      sessions: NO_SERVED_REVISION,
+    });
+    const ids = Array.from({ length: 5 }, (_value, index) => `00000000-0000-4000-8000-00000000000${String(index)}`);
+    const threadRead: WorkContextThreadRead = {
+      omitted: 2,
+      threads: {
+        applicability: 'checkout-scope',
+        index: { builtAt: hoursBefore(0), state: 'built' },
+        items: ids.map((threadId) => ({
+          doneAt: null,
+          evidence: [],
+          evidenceOmitted: 0,
+          followState: 'following',
+          intent: 'change',
+          links: [],
+          linksOmitted: 0,
+          note: 'n'.repeat(2000),
+          objective: 'o'.repeat(512),
+          projectLabel: 'fixture',
+          threadId,
+          title: 'A long-running task',
+          updatedAt: hoursBefore(1),
+          waitingFor: null,
+          waitingOn: null,
+        })),
+        resolutions: [
+          {
+            checkoutBranch: null,
+            narrowedByCheckoutBranch: false,
+            omitted: 2,
+            outcome: 'several-candidates',
+            reason: null,
+            scopeIndex: 0,
+            suppliedBranch: null,
+            threadIds: ids,
+          },
+        ],
+      },
+    };
+    const scope = { checkoutPath: REPOSITORY, kind: 'checkout' as const };
+    // Inflated readings: twenty waits no longer fit, so sessions go first, then every thread, then waits.
+    const inflated = {
+      ...dataset,
+      roots: dataset.roots.map((root) => ({
+        ...root,
+        interpretations: root.interpretations.map((interpretation) => ({
+          ...interpretation,
+          text: `${interpretation.text} ${'x'.repeat(2000)}`,
+        })),
+      })),
+    };
+    const crowded = projectWorkContext(inflated, scope, 'project-dataset', threadRead);
+    expect(crowded.truncation.bytes).toBe(true);
+    expect(crowded.waiting.length).toBeLessThan(WORK_CONTEXT_BOUNDS.maxWaits);
+    expect(crowded.sessions).toEqual([]);
+    expect(crowded.threads.items).toEqual([]);
+    expect(crowded.truncation.omitted.threads).toBe(7);
+    expect(crowded.threads.resolutions[0]?.threadIds).toEqual(ids);
+    expect(crowded.waiting.length + crowded.truncation.omitted.waits).toBe(30);
+
+    // Without the inflation the waits fit: sessions are cut, and threads only as far as needed.
+    const full = projectWorkContext(dataset, scope, 'project-dataset', threadRead);
+    expect(full.sessions).toEqual([]);
+    expect(full.waiting).toHaveLength(WORK_CONTEXT_BOUNDS.maxWaits);
+    expect(full.threads.items.length + full.truncation.omitted.threads).toBe(7);
+
+    // With fewer waits, the threads survive once the sessions are gone.
+    const quiet = projectWorkContext(
+      { ...dataset, roots: dataset.roots.slice(0, 3) },
+      scope,
+      'project-dataset',
+      threadRead,
+    );
+    expect(quiet.threads.items.map(({ threadId }) => threadId)).toEqual(ids);
+    expect(quiet.truncation.omitted.threads).toBe(2);
+    expect(quiet.truncated).toBe(true);
+
+    // A supplied dataset projected without a thread read says so; it never asserts "no candidate".
+    expect(projectWorkContext(dataset, scope).threads).toEqual({
+      applicability: 'not-read',
+      index: null,
+      items: [],
+      resolutions: [],
+    });
   });
 });

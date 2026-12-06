@@ -30,7 +30,7 @@ const workContextValue = {
   coverage: { notes: [{ code: 'claude-desktop-only', text: 'Only Claude Desktop sessions are represented.' }] },
   decisions: [],
   linked: { checkouts: [], jiraIssues: [], pullRequests: [] },
-  schemaVersion: 1,
+  schemaVersion: 2,
   scope: { checkoutPath: '/fixture/checkout', kind: 'checkout', match: 'same-or-inside' },
   truncated: false,
   waiting: [
@@ -69,7 +69,9 @@ describe('Work context MCP tool', () => {
       expect(tools.tools.map(({ name }) => name)).toEqual([...workMcpToolNames]);
       const work = tools.tools.find(({ name }) => name === 'work.context');
       expect(work?.annotations).toMatchObject({ destructiveHint: false, openWorldHint: false, readOnlyHint: true });
+      expect(work?.description).toContain('candidate Work threads');
       expect(Object.keys(work?.inputSchema.properties ?? {}).sort()).toEqual([
+        'branches',
         'checkoutPath',
         'checkoutPaths',
         'projectLabel',
@@ -144,6 +146,51 @@ describe('Work context MCP tool', () => {
         expect(invalid.isError).toBe(true);
       }
       expect(calls).toHaveLength(1);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  test('passes one supplied branch per checkout path and refuses any other count before reading', async () => {
+    const scopes: unknown[] = [];
+    const fixture = await connectedWithWork(
+      workService((scope) => {
+        scopes.push(scope);
+        return Promise.resolve({ kind: 'success', value: workContextValue });
+      }),
+    );
+    try {
+      const paths = Array.from({ length: workContextMcpBounds.maxCheckouts }, (_value, index) => `/fixture/${index}`);
+      const branches = paths.map((_value, index) => `feat/${index}`);
+      for (const arguments_ of [
+        { branches: ['feat/a'], checkoutPath: '/fixture/checkout' },
+        // The largest valid input stays under the SDK's element bound.
+        { branches, checkoutPaths: paths, sinceDays: 30 },
+      ]) {
+        const result = await fixture.client.callTool(
+          { arguments: arguments_, name: 'work.context' },
+          CallToolResultSchema,
+        );
+        expect(result.isError).not.toBe(true);
+      }
+      expect(scopes).toEqual([
+        { branch: 'feat/a', checkoutPath: '/fixture/checkout', kind: 'checkout' },
+        { branches, checkoutPaths: paths, kind: 'checkouts' },
+      ]);
+      for (const arguments_ of [
+        { branches: ['feat/a', 'feat/b'], checkoutPath: '/fixture/checkout' },
+        { branches: ['feat/a'], checkoutPaths: ['/fixture/a', '/fixture/b'] },
+        { branches: ['feat/a'], projectLabel: 'fixture' },
+        { branches: [], checkoutPath: '/fixture/checkout' },
+        { branches: ['b'.repeat(workContextMcpBounds.maxBranchCharacters + 1)], checkoutPath: '/fixture/checkout' },
+      ]) {
+        const refused = await fixture.client.callTool(
+          { arguments: arguments_, name: 'work.context' },
+          CallToolResultSchema,
+        );
+        expect(refused.isError).toBe(true);
+      }
+      expect(scopes).toHaveLength(2);
     } finally {
       await fixture.close();
     }
