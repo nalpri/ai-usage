@@ -63,8 +63,11 @@ outputs, and stored facts. The MCP tools keep zod until plan 149 moves them.
    only whether it succeeded; the caller keeps and hashes the original object.
    `Schema.is` is not a guard here: it runs with the default options and
    ignores excess keys. A stored-fact schema accepts exactly what the hand
-   guard accepts today, or more. Failure policy per table (skip and count,
-   null, typed `corrupt`) stays with the stored-JSON decoder seam (ADR 0075).
+   guard accepts today, or more. The failure policy of each column stays with
+   the stored-JSON decoder seam of plan 133
+   ([`packages/usage-store/src/stored-json.ts`](../../packages/usage-store/src/stored-json.ts)),
+   which names the policies: skip and count, refuse the record, degrade a
+   field, and fail the read as typed `corrupt`.
 7. **Packages that must stay runtime-free import validation modules only.**
    report-core, web-contract, skills and usage-engine-control import Effect
    only through `effect/Schema`, `effect/SchemaIssue`, `effect/SchemaAST`,
@@ -106,12 +109,13 @@ valibot `parse` calls of its server router, and then the envelope of
   with nested fields as `Schema.Unknown` keeps the hand parser's exact-key
   check.
 - Biome's `lint/performance/noNamespaceImport` rejects
-  `import * as Schema from 'effect/Schema'`, and the rest of the repository
-  imports `{ Schema } from 'effect'`, which rule 7 forbids in these packages.
-  Packet A1 must settle the import form before the first conversion: named
-  imports from the subpaths, or `noNamespaceImport` turned off in the overrides
-  of the four packages (a subpath module is a leaf, not the barrel the rule
-  guards against).
+  `import * as Schema from 'effect/Schema'`. No code imports Effect Schema yet;
+  the existing Effect imports use named imports from the `effect` barrel
+  (`Effect`, `Exit`, `Console` and the like), a form rule 7 forbids in these
+  packages. Packet A1 must settle the import form before the first conversion:
+  named imports from the subpaths, or `noNamespaceImport` turned off in the
+  overrides of the four packages (a subpath module is a leaf, not the barrel
+  the rule guards against).
 - `toStandardSchemaV1` runs its decode through an Effect fiber
   (`Effect.runFork` on a synchronous scheduler), so a contract module pulls
   Effect's fiber runtime into its browser chunk transitively. Rule 7 governs
@@ -129,9 +133,14 @@ Browser cost, measured with gzip level 9 on production builds of `fe3dfec1`
 | Report route initial closure (N0 → N1, `apps/web/bundle/client-bundle.test.ts` method) | 312,012 B | 312,012 B | 0 |
 | `/work/sessions` page closure beyond the initial closure | 101,365 B | 126,867 B | +25,502 B |
 | `/delegation` page closure beyond the initial closure | 50,958 B | 76,459 B | +25,501 B |
-| Sync page closure beyond the initial closure (`manual-transfer-client`), after the merge preview conversion | 14,376 B | 39,517 B | +25,141 B |
-| Lazy chunk the project-group save imports (`project-group-control`), with its static imports beyond the initial closure, after the merge preview conversion | 2,660 B | 27,801 B | +25,141 B |
-| That chunk alone | 2,419 B | 2,492 B | +73 B |
+| Sync page node alone (the chunk that contains `manual-transfer-client`), after the merge preview conversion | 11,716 B | 11,716 B | 0 |
+| Sync page closure beyond the initial closure, after the merge preview conversion | 14,376 B | 39,517 B | +25,141 B |
+| Control parser chunk that the project-group save loads lazily, with its static imports beyond the initial closure, after the merge preview conversion | 2,660 B | 27,801 B | +25,141 B |
+| That control parser chunk alone | 2,419 B | 2,492 B | +73 B |
+
+`project-group-control` itself sits in the report page node, inside the
+initial closure (N1 equals N0); its save path loads the control parser chunk
+lazily, so that chunk is what measures it.
 
 - The report route's first load does not reach the work-routing family:
   N1 equals N0. Each other page that adopts Effect Schema pays about 25 KB gzip
