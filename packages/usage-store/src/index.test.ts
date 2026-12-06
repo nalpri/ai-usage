@@ -4629,6 +4629,8 @@ describe('held source turn supersession', () => {
       readonly renamed: boolean;
     }
     interface Observed {
+      /** Each stored row's `source_fingerprint`: its content, whatever its status or machine label. */
+      readonly fingerprints: Partial<Record<RowName, string>>;
       readonly key: string;
       readonly statuses: Partial<Record<RowName, Status>>;
     }
@@ -4802,19 +4804,23 @@ describe('held source turn supersession', () => {
 
     const observe = (db: import('bun:sqlite').Database): Observed => {
       const rows = db
-        .query('SELECT row_key, status, content_hash, superseded_by, token_total FROM usage_rows ORDER BY row_key')
-        .all() as { row_key: string; status: Status }[];
+        .query(
+          'SELECT row_key, status, content_hash, source_fingerprint, superseded_by, token_total FROM usage_rows ORDER BY row_key',
+        )
+        .all() as { row_key: string; source_fingerprint: string; status: Status }[];
       const records = (
         db.query('SELECT * FROM usage_row_source_turns ORDER BY row_key').all() as Record<string, unknown>[]
       ).map(({ recorded_at: _recordedAt, ...record }) => record);
+      const fingerprints: Partial<Record<RowName, string>> = {};
       const statuses: Partial<Record<RowName, Status>> = {};
       for (const name of ROWS) {
-        const status = rows.find((row) => row.row_key === ROW_KEYS[name])?.status;
-        if (status !== undefined) {
-          statuses[name] = status;
+        const stored = rows.find((row) => row.row_key === ROW_KEYS[name]);
+        if (stored !== undefined) {
+          fingerprints[name] = stored.source_fingerprint;
+          statuses[name] = stored.status;
         }
       }
-      return { key: JSON.stringify([rows, records]), statuses };
+      return { fingerprints, key: JSON.stringify([rows, records]), statuses };
     };
 
     /** One declared pass, as the engine runs it; `refuse` makes its store transaction fail at the commit. */
@@ -4858,10 +4864,30 @@ describe('held source turn supersession', () => {
       }
     };
 
+    /** The content the model expects under each key, as a `source_fingerprint`; `undefined` when none is stored. */
+    const expectedFingerprint = (row: RowName, model: Model, databaseTokens: number): string | undefined => {
+      const fingerprintOf = (stored: UsageRowWithOptionalSource) =>
+        toSerializedMergeRow(stored, machineA).sourceFingerprint;
+      if (row === 'exportBoth') {
+        return model.exportBoth ? fingerprintOf(exportBoth) : undefined;
+      }
+      if (row === 'exportSecond') {
+        return model.exportSecond ? fingerprintOf(exportSecond) : undefined;
+      }
+      const contents: Record<Content, UsageRowWithOptionalSource> = {
+        both: composerBoth,
+        database: databaseC(databaseTokens),
+        second: composerSecond,
+        unavailable: unavailableC,
+      };
+      return model.composer === undefined ? undefined : fingerprintOf(contents[model.composer]);
+    };
+
     /**
      * The invariants, checked after one step from `before`. Requests: C holding both turns counts T1 and T2, C
      * holding T2 counts T2, C's database measure counts T1 and T2 (and U in the first world), each export row
-     * counts the turns it holds, an unavailable row counts nothing.
+     * counts the turns it holds, an unavailable row counts nothing. The requests are read from the model, so
+     * every row's stored content is first checked against the content the model expects.
      */
     const violationsOf = (
       step: Step,
@@ -4896,6 +4922,11 @@ describe('held source turn supersession', () => {
       const violations: string[] = [];
       if (step.kind === 'pass' && step.failing && after.key !== before.key) {
         violations.push('a failed pass changed the store');
+      }
+      for (const row of ROWS) {
+        if (after.fingerprints[row] !== expectedFingerprint(row, model, databaseTokens)) {
+          violations.push(`stored content: ${row} does not hold what the model expects`);
+        }
       }
       for (const request of collected) {
         const measurers = measurersOf(request);
@@ -5025,6 +5056,24 @@ describe('held source turn supersession', () => {
         rmSync(home, { force: true, recursive: true });
       }
     };
+
+    test("the invariant check reads each row's content from the store, not from the model", () => {
+      // C is stored holding T2 only, while the model expects C holding both turns after a pass that emitted them.
+      // Read from the model alone, T1 would still count in C.
+      const step: PassStep = { composer: 'in', export: 'both', kind: 'pass' };
+      const stale: Observed = {
+        fingerprints: { composer: toSerializedMergeRow(composerSecond, machineA).sourceFingerprint },
+        key: 'stale',
+        statuses: { composer: 'active' },
+      };
+      const model: Model = { composer: 'both', renamed: false };
+
+      const written = { ...NOTHING_WRITTEN, composer: true };
+
+      const { violations } = violationsOf(step, stale, stale, model, written, 30 + U_TOKENS);
+
+      expect(violations).toContain('stored content: composer does not hold what the model expects');
+    });
 
     test.each([
       { databaseTokens: 30 + U_TOKENS, world: 'C measures T1, T2 and U' },
