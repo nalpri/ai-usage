@@ -845,6 +845,7 @@ describe('Claude per-file collector cache', () => {
     const result = await run();
     expect(result.retiredSourceSessionIds).toEqual([]);
     expect(result.warnings[0]).toMatchObject({ operation: 'unreadableHistoryFile', rejectedRecords: 1 });
+    expect(result.warnings[0]).not.toHaveProperty('withheldSessions');
   });
 
   test('withholds a session whose fuller copy could not be read rather than emit its shorter copy', async () => {
@@ -863,7 +864,11 @@ describe('Claude per-file collector cache', () => {
     expect(shared(result.rows)).toEqual([]);
     expect(result.retiredSourceSessionIds).toEqual([]);
     expect(result.rows.map((row) => row.source?.sourceSessionId).sort()).toEqual(['alpha', 'beta']);
-    expect(result.warnings[0]).toMatchObject({ operation: 'unreadableHistoryFile', rejectedRecords: 1 });
+    expect(result.warnings[0]).toMatchObject({
+      operation: 'unreadableHistoryFile',
+      rejectedRecords: 1,
+      withheldSessions: 1,
+    });
     expect(result.warnings[0]?.message).toContain('1 session(s) with a copy among them were held back');
   });
 
@@ -960,6 +965,7 @@ describe('Claude per-file collector cache', () => {
       const result = await runWith(storage, 3);
       expect(result.retiredSourceSessionIds).toEqual([]);
       expect(result.warnings[0]).toMatchObject({ operation: 'historyFileBudget', rejectedRecords: 1 });
+      expect(result.warnings[0]).not.toHaveProperty('withheldSessions');
     });
 
     test('withholds a session whose fuller copy was left out rather than emit its shorter copy', async () => {
@@ -978,7 +984,11 @@ describe('Claude per-file collector cache', () => {
       expect(shared(cut.rows)).toEqual([]);
       expect(sessionIds(cut.rows)).toEqual(['alpha', 'beta']);
       expect(cut.retiredSourceSessionIds).toEqual([]);
-      expect(cut.warnings[0]).toMatchObject({ operation: 'historyFileBudget', rejectedRecords: 1 });
+      expect(cut.warnings[0]).toMatchObject({
+        operation: 'historyFileBudget',
+        rejectedRecords: 1,
+        withheldSessions: 1,
+      });
       expect(cut.warnings[0]?.message).toContain('1 session(s) with a copy among them were held back');
     });
   });

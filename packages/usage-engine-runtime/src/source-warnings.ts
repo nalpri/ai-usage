@@ -1,35 +1,153 @@
 import type { SourceWarning } from '@ai-usage/report-core/source-control';
 import { sourceControlBounds } from '@ai-usage/report-core/source-control';
 
-const MAX_REPORTED_REJECTED_RECORDS = 1_000_000;
+const MAX_REPORTED_COUNT = 1_000_000;
 const MAX_WARNING_CODE_CHARACTERS = 64;
 // A fixed collection-wide window, independent of the report's selected period.
 const RECENT_METRIC_WINDOW_MS = 7 * 86_400_000;
 const warningCodeCharacters = /[^a-zA-Z0-9._-]/g;
-// A warning that reports no rejected record gets its own wording, keyed on its operation code.
-const operationMessages: Readonly<Record<string, string>> = {
-  'claudeDesktopSessions.wakeReadFailed':
-    'Claude Desktop sessions could not be read back after the import; every work fact producer was asked to read them itself.',
-};
+const THREAD_METADATA_SUFFIX = '.threadMetadata';
 
 export interface SanitizableSourceWarning {
   readonly affectedSessions?: number;
   readonly lastObservedAt?: string;
   readonly operation?: string;
   readonly rejectedRecords?: number;
+  readonly withheldSessions?: number;
 }
 
-const rejectedRecordDescription = (rejectedRecords: number | undefined): string | null =>
-  rejectedRecords !== undefined &&
-  Number.isSafeInteger(rejectedRecords) &&
-  rejectedRecords > 0 &&
-  rejectedRecords <= MAX_REPORTED_REJECTED_RECORDS
-    ? `${rejectedRecords} local ${rejectedRecords === 1 ? 'record' : 'records'}`
-    : null;
+/** A count is published only as a safe integer in (0, 1,000,000]; anything else is absent. */
+const validCount = (value: number | undefined): number | null =>
+  value !== undefined && Number.isSafeInteger(value) && value > 0 && value <= MAX_REPORTED_COUNT ? value : null;
 
-const unrejectedWarningMessage = (label: string, operation: string | undefined): string =>
-  (operation !== undefined && Object.hasOwn(operationMessages, operation) ? operationMessages[operation] : undefined) ??
-  `${label} completed with an incomplete or rejected local record.`;
+interface WarningCounts {
+  /** Validated `affectedSessions`. */
+  readonly affected: number | null;
+  /** Validated `rejectedRecords`. */
+  readonly rejected: number | null;
+  /** Validated `withheldSessions`. */
+  readonly withheld: number | null;
+}
+
+/** Builds a published sentence from the source label and validated counts only; `null` asks for the fallback. */
+type WarningSentence = (label: string, counts: WarningCounts) => string | null;
+
+const withRejected =
+  (sentence: (label: string, rejected: number, counts: WarningCounts) => string): WarningSentence =>
+  (label, counts) =>
+    counts.rejected === null ? null : sentence(label, counts.rejected, counts);
+
+const withAffected =
+  (sentence: (label: string, affected: number) => string): WarningSentence =>
+  (label, counts) =>
+    counts.affected === null ? null : sentence(label, counts.affected);
+
+const withheldPart = ({ withheld }: WarningCounts): string =>
+  withheld === null ? '' : ` ${withheld} session(s) were held back and keep their stored rows.`;
+
+const threadMetadataSentence: WarningSentence = (label) =>
+  `${label} could not read its thread metadata; parent, model, origin and title are missing this pass.`;
+
+// The one place that decides what a warning code says on the control plane. A collector's own message
+// may hold a path, a SQL text or a record type name, so it never crosses; each sentence is built from
+// the source label and validated integers. A fixed code missing here publishes the generic fallback.
+// `metricValidation` is dated separately below; `<harness>.threadMetadata` matches by its suffix.
+const operationMessages: Readonly<Record<string, WarningSentence>> = {
+  'claude.lineage-conflict': withAffected(
+    (label, a) => `${label}: ${a} session(s) have conflicting lineage evidence; no ambiguous parent is added.`,
+  ),
+  'claude.lineage-partial': withAffected(
+    (label, a) => `${label}: ${a} session(s) have incomplete launch evidence; related sessions may be unlinked.`,
+  ),
+  'claude.lineage-unresolved': withAffected(
+    (label, a) =>
+      `${label}: ${a} session link(s) name a session absent from collected history; related work may be missing.`,
+  ),
+  'claude.settings': (label) =>
+    `${label} history may be deleted by Claude Code's transcript retention; check cleanupPeriodDays in its settings.`,
+  'claudeDesktopSessions.storeRefused': withRejected(
+    (label, n) => `The usage store refused ${n} ${label} record(s); they are missing from this pass.`,
+  ),
+  'claudeDesktopSessions.wakeReadFailed': () =>
+    'Claude Desktop sessions could not be read back after the import; every work fact producer was asked to read them itself.',
+  'cursor.workspaceStorage': (label) =>
+    `${label} read only part of the workspace storage; some sessions carry no project.`,
+  'cursorCsv.deferred': (label) =>
+    `${label} did not reconcile the usage export because the Cursor database could not be read.`,
+  'cursorCsv.input': (label) => `${label}: a configured usage export path does not exist.`,
+  'cursorCsv.supersessionSkipped': (label) =>
+    `${label} skipped replacing export rows this pass; the older rows stay active.`,
+  deferredUsageOwnership: withRejected(
+    (label, n) => `${label} held back ${n} child session(s) until their parent history can be read.`,
+  ),
+  historyFileBudget: withRejected(
+    (label, n, counts) =>
+      `${label} read its most recently changed history files; ${n} older file(s) were left out this pass and their sessions keep their stored rows.${withheldPart(counts)}`,
+  ),
+  historyRecordBudget: withRejected(
+    (label, n) => `${label}: ${n} history file(s) exceed the record budget; their sessions are lower bounds.`,
+  ),
+  malformedHistoryLine: withRejected(
+    (label, n) => `${label} dropped ${n} unreadable history record(s); the affected sessions are lower bounds.`,
+  ),
+  oversizedHistoryLine: withRejected(
+    (label, n) => `${label} dropped ${n} oversized history record(s); the affected sessions are lower bounds.`,
+  ),
+  'rowRetirement.emittedAndRetired': withRejected(
+    (label, n) => `${label} both collected and retired ${n} session(s) in one pass; they stay active.`,
+  ),
+  'rowRetirement.storeRefused': withRejected(
+    (label, n) => `The usage store refused to retire ${n} ${label} session(s); they stay active.`,
+  ),
+  'rowSupersession.storeRefused': withRejected(
+    (label, n) => `The usage store refused ${n} ${label} row replacement(s); the older rows stay active.`,
+  ),
+  skillObservationTruncated: (label) =>
+    `${label} read only part of the skill observations; their count is a lower bound.`,
+  skillObservationValidation: withRejected(
+    (label, n) => `${label} rejected ${n} malformed skill observation record(s); usage is unaffected.`,
+  ),
+  unlistedHistoryDirectory: (label) =>
+    `${label} could not list one history directory; the sessions there are missing from this pass.`,
+  unreadableHistoryFile: withRejected(
+    (label, n, counts) =>
+      `${label} could not read ${n} history file(s); their sessions are missing from this pass.${withheldPart(counts)}`,
+  ),
+  unrecognizedRecordType: withRejected(
+    (label, n) =>
+      `${label} ignored ${n} history record(s) of a type or layout it does not recognize; nothing collected depends on them.`,
+  ),
+};
+
+const operationSentence = (operation: string | undefined): WarningSentence | undefined => {
+  if (operation === undefined) {
+    return;
+  }
+  if (Object.hasOwn(operationMessages, operation)) {
+    return operationMessages[operation];
+  }
+  return operation.length > THREAD_METADATA_SUFFIX.length && operation.endsWith(THREAD_METADATA_SUFFIX)
+    ? threadMetadataSentence
+    : undefined;
+};
+
+const rejectedRecordDescription = (rejectedRecords: number): string =>
+  `${rejectedRecords} local ${rejectedRecords === 1 ? 'record' : 'records'}`;
+
+// Every code without a sentence, and every sentence without its valid count, reads as a failed read.
+const fallbackMessage = (label: string, rejected: number | null): string =>
+  rejected === null
+    ? `${label} completed with an incomplete or rejected local record.`
+    : `${label} rejected ${rejectedRecordDescription(rejected)} as incomplete or malformed.`;
+
+const warningMessage = (label: string, warning: SanitizableSourceWarning): string => {
+  const counts: WarningCounts = {
+    affected: validCount(warning.affectedSessions),
+    rejected: validCount(warning.rejectedRecords),
+    withheld: validCount(warning.withheldSessions),
+  };
+  return operationSentence(warning.operation)?.(label, counts) ?? fallbackMessage(label, counts.rejected);
+};
 
 const warningCode = (operation: string | undefined): string => {
   const code = (operation ?? 'collector-warning')
@@ -38,37 +156,39 @@ const warningCode = (operation: string | undefined): string => {
   return code || 'collector-warning';
 };
 
+const datedMetricWarning = (warning: SanitizableSourceWarning, now: Date): SourceWarning | null => {
+  const rejected = validCount(warning.rejectedRecords);
+  const observedAt = warning.lastObservedAt === undefined ? Number.NaN : Date.parse(warning.lastObservedAt);
+  if (
+    warning.operation !== 'metricValidation' ||
+    rejected === null ||
+    warning.affectedSessions === undefined ||
+    !Number.isSafeInteger(warning.affectedSessions) ||
+    warning.affectedSessions <= 0 ||
+    warning.affectedSessions > rejected ||
+    !Number.isFinite(observedAt) ||
+    observedAt > now.getTime()
+  ) {
+    return null;
+  }
+  const historical = observedAt < now.getTime() - RECENT_METRIC_WINDOW_MS;
+  return {
+    code: historical ? 'historicalMetricValidation' : 'metricValidation',
+    message: `${warning.affectedSessions} ${historical ? 'historical ' : ''}${warning.affectedSessions === 1 ? 'session has' : 'sessions have'} uncertain metrics (${rejectedRecordDescription(rejected)}; latest occurrence: ${new Date(observedAt).toISOString().slice(0, 10)}).${historical ? ' No metric anomalies in the last 7 days.' : ''}`,
+  };
+};
+
 // Collector messages, paths, SQL, and causes stay below this boundary. Only a bounded operation code
-// and validated aggregate counts/dates may enter the source-control projection.
+// and a sentence built from validated aggregate counts/dates may enter the source-control projection.
 export const sanitizeSourceWarnings = (
   label: string,
   warnings: readonly SanitizableSourceWarning[],
   now = new Date(),
 ): readonly SourceWarning[] =>
-  warnings.slice(0, sourceControlBounds.maxWarningsPerSource).map((warning) => {
-    const rejected = rejectedRecordDescription(warning.rejectedRecords);
-    const observedAt = warning.lastObservedAt === undefined ? Number.NaN : Date.parse(warning.lastObservedAt);
-    if (
-      warning.operation === 'metricValidation' &&
-      rejected &&
-      warning.affectedSessions !== undefined &&
-      warning.rejectedRecords !== undefined &&
-      Number.isSafeInteger(warning.affectedSessions) &&
-      warning.affectedSessions > 0 &&
-      warning.affectedSessions <= warning.rejectedRecords &&
-      Number.isFinite(observedAt) &&
-      observedAt <= now.getTime()
-    ) {
-      const historical = observedAt < now.getTime() - RECENT_METRIC_WINDOW_MS;
-      return {
-        code: historical ? 'historicalMetricValidation' : 'metricValidation',
-        message: `${warning.affectedSessions} ${historical ? 'historical ' : ''}${warning.affectedSessions === 1 ? 'session has' : 'sessions have'} uncertain metrics (${rejected}; latest occurrence: ${new Date(observedAt).toISOString().slice(0, 10)}).${historical ? ' No metric anomalies in the last 7 days.' : ''}`,
-      };
-    }
-    return {
-      code: warningCode(warning.operation),
-      message: rejected
-        ? `${label} rejected ${rejected} as incomplete or malformed.`
-        : unrejectedWarningMessage(label, warning.operation),
-    };
-  });
+  warnings.slice(0, sourceControlBounds.maxWarningsPerSource).map(
+    (warning) =>
+      datedMetricWarning(warning, now) ?? {
+        code: warningCode(warning.operation),
+        message: warningMessage(label, warning),
+      },
+  );

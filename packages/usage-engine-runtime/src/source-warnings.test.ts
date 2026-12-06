@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
-import { sourceControlBounds } from '@ai-usage/report-core/source-control';
-import { sanitizeSourceWarnings } from './source-warnings';
+import { collectionSourceDefinitions, sourceControlBounds } from '@ai-usage/report-core/source-control';
+import { type SanitizableSourceWarning, sanitizeSourceWarnings } from './source-warnings';
 
 describe('source warning publication boundary', () => {
   test('dates historical metric uncertainty without promoting recent, unknown or future dates to history', () => {
@@ -83,6 +83,198 @@ describe('source warning publication boundary', () => {
     expect(sanitizeSourceWarnings('Codex sessions', [{ operation: 'constructor' }])[0]?.message).toBe(
       'Codex sessions completed with an incomplete or rejected local record.',
     );
+  });
+
+  describe('code-owned sentences', () => {
+    const privatePath = '/private/x.jsonl';
+    const privateSql = 'SELECT secret_column FROM private_table';
+    const privateMessage = `Local detail ${privatePath} ${privateSql}`;
+    const local = { message: privateMessage, path: privatePath, sql: privateSql };
+    const counted = (operation: string) => ({ ...local, operation, rejectedRecords: 3 });
+    const lineage = (operation: string) => ({ ...local, affectedSessions: 3, operation });
+    const uncounted = (operation: string) => ({ ...local, operation });
+    const cases: readonly {
+      readonly expected: string;
+      readonly warning: SanitizableSourceWarning & {
+        readonly message: string;
+        readonly operation: string;
+        readonly path: string;
+        readonly sql: string;
+      };
+    }[] = [
+      {
+        expected:
+          'Codex sessions could not read 3 history file(s); their sessions are missing from this pass. 2 session(s) were held back and keep their stored rows.',
+        warning: { ...counted('unreadableHistoryFile'), withheldSessions: 2 },
+      },
+      {
+        expected:
+          'Codex sessions read its most recently changed history files; 3 older file(s) were left out this pass and their sessions keep their stored rows. 2 session(s) were held back and keep their stored rows.',
+        warning: { ...counted('historyFileBudget'), withheldSessions: 2 },
+      },
+      {
+        expected: 'Codex sessions: 3 history file(s) exceed the record budget; their sessions are lower bounds.',
+        warning: counted('historyRecordBudget'),
+      },
+      {
+        expected: 'Codex sessions dropped 3 oversized history record(s); the affected sessions are lower bounds.',
+        warning: counted('oversizedHistoryLine'),
+      },
+      {
+        expected: 'Codex sessions dropped 3 unreadable history record(s); the affected sessions are lower bounds.',
+        warning: counted('malformedHistoryLine'),
+      },
+      {
+        expected: 'Codex sessions held back 3 child session(s) until their parent history can be read.',
+        warning: counted('deferredUsageOwnership'),
+      },
+      {
+        expected:
+          'Codex sessions ignored 3 history record(s) of a type or layout it does not recognize; nothing collected depends on them.',
+        warning: counted('unrecognizedRecordType'),
+      },
+      {
+        expected: 'Codex sessions rejected 3 malformed skill observation record(s); usage is unaffected.',
+        warning: counted('skillObservationValidation'),
+      },
+      {
+        expected: 'Codex sessions read only part of the skill observations; their count is a lower bound.',
+        warning: uncounted('skillObservationTruncated'),
+      },
+      {
+        expected: 'Codex sessions could not list one history directory; the sessions there are missing from this pass.',
+        warning: uncounted('unlistedHistoryDirectory'),
+      },
+      {
+        expected:
+          'Codex sessions could not read its thread metadata; parent, model, origin and title are missing this pass.',
+        warning: uncounted('codex.threadMetadata'),
+      },
+      {
+        expected:
+          'Codex sessions could not read its thread metadata; parent, model, origin and title are missing this pass.',
+        warning: uncounted('opencode.threadMetadata'),
+      },
+      {
+        expected: 'Codex sessions both collected and retired 3 session(s) in one pass; they stay active.',
+        warning: counted('rowRetirement.emittedAndRetired'),
+      },
+      {
+        expected: 'The usage store refused to retire 3 Codex sessions session(s); they stay active.',
+        warning: counted('rowRetirement.storeRefused'),
+      },
+      {
+        expected: 'The usage store refused 3 Codex sessions row replacement(s); the older rows stay active.',
+        warning: counted('rowSupersession.storeRefused'),
+      },
+      {
+        expected: 'The usage store refused 3 Codex sessions record(s); they are missing from this pass.',
+        warning: counted('claudeDesktopSessions.storeRefused'),
+      },
+      {
+        expected: 'Codex sessions: 3 session(s) have incomplete launch evidence; related sessions may be unlinked.',
+        warning: lineage('claude.lineage-partial'),
+      },
+      {
+        expected:
+          'Codex sessions: 3 session link(s) name a session absent from collected history; related work may be missing.',
+        warning: lineage('claude.lineage-unresolved'),
+      },
+      {
+        expected: 'Codex sessions: 3 session(s) have conflicting lineage evidence; no ambiguous parent is added.',
+        warning: lineage('claude.lineage-conflict'),
+      },
+      {
+        expected:
+          "Codex sessions history may be deleted by Claude Code's transcript retention; check cleanupPeriodDays in its settings.",
+        warning: uncounted('claude.settings'),
+      },
+      {
+        expected: 'Codex sessions read only part of the workspace storage; some sessions carry no project.',
+        warning: uncounted('cursor.workspaceStorage'),
+      },
+      {
+        expected: 'Codex sessions: a configured usage export path does not exist.',
+        warning: uncounted('cursorCsv.input'),
+      },
+      {
+        expected: 'Codex sessions did not reconcile the usage export because the Cursor database could not be read.',
+        warning: uncounted('cursorCsv.deferred'),
+      },
+      {
+        expected: 'Codex sessions skipped replacing export rows this pass; the older rows stay active.',
+        warning: uncounted('cursorCsv.supersessionSkipped'),
+      },
+    ];
+
+    for (const { expected, warning } of cases) {
+      test(`publishes the ${warning.operation} sentence without path, SQL or local message text`, () => {
+        const [published] = sanitizeSourceWarnings('Codex sessions', [warning]);
+
+        expect(published).toEqual({ code: warning.operation, message: expected });
+        const serialized = JSON.stringify(published);
+        for (const detail of [privatePath, privateSql, privateMessage, 'secret_column']) {
+          expect(serialized).not.toContain(detail);
+        }
+      });
+    }
+
+    test('publishes the withheld part only for a validated session count', () => {
+      for (const withheldSessions of [-1, 1.5, 0, 1_000_001, Number.NaN]) {
+        const published = sanitizeSourceWarnings('Claude sessions', [
+          { operation: 'unreadableHistoryFile', rejectedRecords: 1, withheldSessions },
+          { operation: 'historyFileBudget', rejectedRecords: 4, withheldSessions },
+        ]).map(({ message }) => message);
+
+        expect(published).toEqual([
+          'Claude sessions could not read 1 history file(s); their sessions are missing from this pass.',
+          'Claude sessions read its most recently changed history files; 4 older file(s) were left out this pass and their sessions keep their stored rows.',
+        ]);
+      }
+    });
+
+    test('keeps the generic fallback for a code outside the table or a sentence without its valid count', () => {
+      const published = sanitizeSourceWarnings('Codex sessions', [
+        { operation: 'readFileMetadata', rejectedRecords: 2 },
+        { operation: 'readFileMetadata' },
+        { operation: 'historyFileBudget', rejectedRecords: 0, withheldSessions: 3 },
+        { operation: 'rowRetirement.storeRefused', rejectedRecords: 1_000_001 },
+        { operation: 'claude.lineage-partial', affectedSessions: 1.5 },
+        { operation: 'claude.lineage-conflict', rejectedRecords: 2 },
+        { operation: 'threadMetadata' },
+      ]).map(({ message }) => message);
+
+      expect(published).toEqual([
+        'Codex sessions rejected 2 local records as incomplete or malformed.',
+        'Codex sessions completed with an incomplete or rejected local record.',
+        'Codex sessions completed with an incomplete or rejected local record.',
+        'Codex sessions completed with an incomplete or rejected local record.',
+        'Codex sessions completed with an incomplete or rejected local record.',
+        'Codex sessions rejected 2 local records as incomplete or malformed.',
+        'Codex sessions completed with an incomplete or rejected local record.',
+      ]);
+    });
+
+    test('fits every sentence in the published message bound with the longest label and seven-digit counts', () => {
+      const longestLabel = collectionSourceDefinitions
+        .map(({ label }) => label)
+        .reduce((longest, label) => (label.length > longest.length ? label : longest));
+      for (const { warning } of cases) {
+        const [published] = sanitizeSourceWarnings(longestLabel, [
+          {
+            ...warning,
+            ...('rejectedRecords' in warning ? { rejectedRecords: 1_000_000 } : {}),
+            ...('affectedSessions' in warning ? { affectedSessions: 1_000_000 } : {}),
+            ...('withheldSessions' in warning ? { withheldSessions: 1_000_000 } : {}),
+          },
+        ]);
+
+        expect(published?.message).toContain(longestLabel);
+        expect(published?.message?.length ?? Number.POSITIVE_INFINITY).toBeLessThanOrEqual(
+          sourceControlBounds.maxMessageLength,
+        );
+      }
+    });
   });
 
   test('caps warning count and code length at the source-control boundary', () => {
