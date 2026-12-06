@@ -55,14 +55,21 @@ const claudeSamples = [
   { calls: 3, file: 'claude-2026-11.jsonl', tokens: { cr: 196_592, cw: 35_637, in: 6, out: 3021 } },
 ];
 
+/** The replaced session id every Claude sample's records carry. */
+const CLAUDE_SAMPLE_SESSION_ID = 's3';
+
 describe('Claude shape samples', () => {
   test.each(claudeSamples)(
     '$file parses without rejection to its hand-counted totals',
     async ({ calls, file, tokens }) => {
+      // The collector names a top-level transcript by its file, which is the session id its records
+      // carry. The shape tool replaced that id (`s3` in every sample) and the file was renamed, so
+      // the id the records carry is the name the collector would pass. A foreign name would read
+      // every record as a copy replayed from another session (ADR 0099).
       const facts = parseClaudeSessionFacts({
         records: (await sampleLines(file)).map((line) => JSON.parse(line)),
         repository: null,
-        sourceSessionId: file,
+        sourceSessionId: CLAUDE_SAMPLE_SESSION_ID,
       });
 
       // A usage session: the transcript becomes one usage row.
