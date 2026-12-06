@@ -1085,7 +1085,7 @@ const createClaudeDesktopSessionSource = (input: {
           ? [{ operation: 'claudeDesktopSessions.storeRefused', rejectedRecords: imported.skipped }]
           : [];
       // Changed rows can name a checkout, pull request, declaration or Jira key a fact producer has not
-      // consumed: wake that producer rather than wait for its cadence. A change naming nothing new (turn
+      // consumed: ask that producer to wake rather than wait for its cadence. A change naming nothing new (turn
       // count, activity time, turn summary) wakes none; no producer wakes anything, so this never chains.
       const { wake, warnings } = yield* decideDesktopWake({
         ...input,

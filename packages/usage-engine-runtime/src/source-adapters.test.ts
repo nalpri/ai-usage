@@ -3687,7 +3687,7 @@ describe('Claude Desktop registry wakes', () => {
     });
   });
 
-  test('a changed registry whose sessions cannot be read back wakes every producer and says so', async () => {
+  test('a changed registry whose sessions cannot be read back asks every producer to wake and says so', async () => {
     const directory = mkdtempSync(path.join(tmpdir(), 'plan143-desktop-wake-unreadable-'));
     try {
       const dbPath = path.join(directory, 'usage.sqlite');
