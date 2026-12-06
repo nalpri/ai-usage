@@ -528,6 +528,99 @@ describe('usage engine writer lock', () => {
       expect((await lstat(path.join(parked, 'store'))).isDirectory()).toBe(true);
     });
 
+    // A later component's own `mkdir` fails after this start created the directory above it: the creation's error
+    // refuses the start and the created directory is removed, or kept with the removal failure as the cause.
+    test.each([
+      ['its parent turned read-only', 'read-only'],
+      ['a file in its place', 'obstructed'],
+    ] as const)(
+      'a start whose mkdir fails below a directory it created, because of %s, refuses with the mkdir error',
+      async (_cause, cause) => {
+        const fixture = await realpath(await createFixture());
+        const base = path.join(fixture, 'base');
+        const parent = path.join(base, 'config');
+        const store = path.join(parent, 'store');
+        await mkdir(base, { mode: 0o700 });
+        await writeFile(path.join(base, 'existing'), '');
+
+        const failure = await acquireUsageEngineLock({
+          beforeCreatedDirectoriesRecorded: async (directory) => {
+            if (directory !== parent) {
+              return;
+            }
+            if (cause === 'read-only') {
+              await chmod(parent, 0o500);
+            } else {
+              await writeFile(store, '');
+            }
+          },
+          databasePath: path.join(store, 'usage.sqlite'),
+          instanceId: INSTANCE_ID,
+          stateDirectory: path.join(fixture, 'state'),
+        }).catch((error: unknown) => error);
+
+        expect(failure).toBeInstanceOf(Error);
+        if (cause === 'read-only') {
+          expect(failure).toMatchObject({ code: 'EACCES', syscall: 'mkdir' });
+          expect((failure as Error).cause).toBeUndefined();
+          expect(await readdir(base)).toEqual(['existing']);
+        } else {
+          expect(failure).toMatchObject({ code: 'EEXIST', syscall: 'mkdir' });
+          expect((failure as Error).cause).toMatchObject({ code: 'ENOTEMPTY', path: parent });
+          expect((await readdir(base)).sort()).toEqual(['config', 'existing']);
+          expect(await readdir(parent)).toEqual(['store']);
+        }
+      },
+    );
+
+    // An existing entry on the store path that is not a directory: the start creates nothing and removes nothing,
+    // and the lock target's own checks refuse it.
+    test.each([
+      ['a regular file at the store path', 'file'],
+      ['a symlink to a file at the store path', 'file-symlink'],
+      ['a dangling symlink at the store path', 'dangling-symlink'],
+      ['a regular file in place of an ancestor', 'file-ancestor'],
+    ] as const)('refuses %s and creates nothing', async (_obstruction, obstruction) => {
+      const fixture = await realpath(await createFixture());
+      const base = path.join(fixture, 'base');
+      const parent = path.join(base, 'config');
+      const store = path.join(parent, 'store');
+      const target = path.join(fixture, 'target');
+      await mkdir(parent, { mode: 0o700, recursive: true });
+      if (obstruction === 'file') {
+        await writeFile(store, '');
+      } else if (obstruction === 'file-symlink') {
+        await writeFile(target, '');
+        await symlink(target, store);
+      } else if (obstruction === 'dangling-symlink') {
+        await symlink(target, store);
+      } else {
+        await rm(parent, { recursive: true });
+        await writeFile(parent, '');
+      }
+      const synced: string[] = [];
+
+      const failure = await acquireUsageEngineLock({
+        databasePath: path.join(store, 'usage.sqlite'),
+        instanceId: INSTANCE_ID,
+        stateDirectory: path.join(fixture, 'state'),
+        syncDirectory: (directory) => synced.push(directory),
+      }).catch((error: unknown) => error);
+
+      expect(failure).toBeInstanceOf(Error);
+      if (obstruction === 'file' || obstruction === 'file-symlink') {
+        expect((failure as Error).message).toBe(
+          `Usage engine state directory must be an owned directory: ${obstruction === 'file' ? store : target}`,
+        );
+      } else {
+        expect(failure).toMatchObject({ code: obstruction === 'dangling-symlink' ? 'ENOENT' : 'ENOTDIR' });
+      }
+      expect(synced).toEqual([]);
+      expect((await lstat(obstruction === 'file-ancestor' ? parent : store)).isDirectory()).toBe(false);
+      expect(await readdir(base)).toEqual(['config']);
+      expect((await readdir(fixture)).includes('target')).toBe(obstruction === 'file-symlink');
+    });
+
     describe('the creation rule', () => {
       // One acquisition that creates directories either resolves with the parent of every directory it created
       // synced (or not permitted to be opened), or rejects with its first error and removes what it created.
