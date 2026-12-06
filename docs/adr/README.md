@@ -60,7 +60,7 @@ was deleted.
 | [0017](0017-absence-is-a-gap-not-a-category.md) | Absence is a gap, not a category; defaults never hide it | 2026-08-25 | Accepted |
 | [0018](0018-one-canonical-number-per-concept.md) | One canonical number per concept | 2026-08-25 | Accepted |
 | [0019](0019-inclusive-period-semantics-and-readable-range-urls.md) | Inclusive period semantics and readable range URLs | 2026-08-25 | Accepted |
-| [0020](0020-bundle-ceiling-and-drift-guard.md) | Bundle ceiling and drift guard, no per-feature ledger | 2026-08-25 | Accepted, amended 2026-11-08 (315,000 B ceiling) |
+| [0020](0020-bundle-ceiling-and-drift-guard.md) | Bundle ceiling and drift guard, no per-feature ledger | 2026-08-25 | Accepted; guard clauses superseded by 0105 |
 | [0021](0021-design-system-promotion-policy.md) | Design-system promotion requires a second consumer | 2026-08-25 | Retired 2026-10-24 |
 | [0022](0022-skill-observation-tiers-and-observability.md) | Skill observations carry a tier; an unobservable harness is never a zero | 2026-08-28 | Accepted; amended by 0037 |
 | [0023](0023-one-product-local-and-shared-compositions.md) | One product with local and shared compositions | 2026-08-29 | Superseded by 0074 |
@@ -133,6 +133,7 @@ was deleted.
 | [0097](0097-bounded-publication-retry.md) | A failed Source publication retries with bounded exponential backoff; explicit requests are never delayed | 2026-12-05 | Accepted; extends 0048 |
 | [0098](0098-reproduced-export-rows-are-superseded.md) | A sessionless export row a newer read reproduces exactly is superseded, never re-keyed; a failed Cursor database read defers the export | 2026-12-05 | Accepted; extends 0075, 0089 |
 | [0100](0100-source-turn-records-prove-cursor-duplicates.md) | A Cursor row records the export turns it holds, so a stale copy of them is superseded | 2026-12-05 | Proposed (plan 158); extends 0075, 0089, 0094, 0098 |
+| [0105](0105-client-closure-delta-against-the-base.md) | The client first load is reported against each change's base, with a 10,000 B gzip tripwire; when the job fails is stated in the ADR ("No silent fallback") | 2026-12-06 | Accepted; supersedes the guard clauses of 0020 |
 | [0106](0106-effect-schema-one-validation-library.md) | Effect Schema is the one validation library; owned formats are strict, stored rows are guarded and only widen | 2026-12-06 | Accepted (plan 148 phases A–E implement it); amends 0076 |
 
 ADRs 0015–0021 were recorded on 2026-08-25 by extracting standing decisions
