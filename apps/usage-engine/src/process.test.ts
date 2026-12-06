@@ -810,7 +810,10 @@ describe('foreground command failures after runtime startup', () => {
     protocolVersion: USAGE_ENGINE_PROTOCOL_VERSION,
   });
 
-  const runOnceWith = async (overrides: Partial<UsageEngineRuntimeHost>): Promise<unknown> => {
+  const runOnceWith = async (
+    overrides: Partial<UsageEngineRuntimeHost>,
+    termination: Promise<UsageEngineTerminationSignal> = new Promise(() => undefined),
+  ): Promise<unknown> => {
     const trace: string[] = [];
     const runtime = createRuntime(trace, overrides);
     try {
@@ -818,7 +821,7 @@ describe('foreground command failures after runtime startup', () => {
         exitCode: await createUsageEngineProcess(createDependencies(trace, [], { createRuntime: () => runtime })).run({
           mode: { mode: 'once', request },
           paths,
-          termination: new Promise(() => undefined),
+          termination,
         }),
       };
     } catch (error) {
@@ -868,6 +871,33 @@ describe('foreground command failures after runtime startup', () => {
     });
     expect(failure).not.toBeInstanceOf(UsageEngineCommandError);
     expect((failure as AggregateError).errors[0]).toBe(cause);
+  });
+
+  /** A run whose SIGTERM arrives while it waits for its command, after `start()` resolved. */
+  const terminatedWhileWaiting = (overrides: Partial<UsageEngineRuntimeHost>): Promise<unknown> => {
+    const termination = deferred<UsageEngineTerminationSignal>();
+    return runOnceWith(
+      {
+        ...overrides,
+        waitForCommand: () => {
+          termination.resolve('SIGTERM');
+          return new Promise(() => undefined);
+        },
+      },
+      termination.promise,
+    );
+  };
+
+  test('a run terminated after start whose cleanup fails is a command failure carrying the cleanup error', async () => {
+    const cleanup = new Error('private cleanup failure');
+    const failure = await terminatedWhileWaiting({ dispose: () => Promise.reject(cleanup) });
+
+    expect(failure).toBeInstanceOf(UsageEngineCommandError);
+    expect((failure as UsageEngineCommandError).cause).toBe(cleanup);
+  });
+
+  test('a run terminated after start whose cleanup succeeds exits 143 without a throw', async () => {
+    expect(await terminatedWhileWaiting({})).toEqual({ exitCode: 143 });
   });
 
   test('a completed command whose state is failed still exits 1 without a throw', async () => {
