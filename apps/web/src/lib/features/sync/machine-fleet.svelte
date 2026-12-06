@@ -3,11 +3,12 @@
   import { panelSub, panelTitle } from '@ai-usage/design-system/svelte';
   import MachineLabelEditor from './machine-label-editor.svelte';
   import {
+    collectionGuidanceFor,
     formatFleetAge,
     INVALID_STORED_ROWS_EXPLANATION,
     invalidStoredRowsSummary,
-    STALE_MACHINE_COLLECTION_GUIDANCE,
     type SyncFleetMachineView,
+    syncMachineFreshnessLabel,
   } from './manual-transfer-model';
   import { actionRow, panelHeader, statusPill, statusPillInfo, statusPillOk, statusPillWarn } from './styles';
 
@@ -69,26 +70,7 @@
     gridColumn: '1 / -1',
     '& > summary': { cursor: 'pointer', _hover: { color: 'accent' } },
   });
-  const snapshotCommand = css({
-    bg: 'surfaceMuted',
-    border: '1px solid token(colors.line)',
-    borderRadius: 'sm',
-    color: 'ink',
-    display: 'block',
-    fontFamily: 'mono',
-    fontSize: '11px',
-    maxW: '100%',
-    overflowWrap: 'anywhere',
-    p: '6px 8px',
-    width: 'fit-content',
-  });
-
-  const freshnessLabel = (machine: Pick<SyncFleetMachineView, 'current' | 'stale'>): string => {
-    if (!machine.stale) {
-      return 'Fresh';
-    }
-    return machine.current ? 'Needs collection' : 'Stale';
-  };
+  const guidanceSteps = css({ listStyle: 'decimal', m: 0, pl: '20px' });
 </script>
 
 <section aria-labelledby="machine-fleet-title">
@@ -109,7 +91,9 @@
             {#if machine.current}
               <span class={cx(statusPill, statusPillInfo)}>Current machine</span>
             {/if}
-            <span class={cx(statusPill, machine.stale ? statusPillWarn : statusPillOk)}>{freshnessLabel(machine)}</span>
+            <span class={cx(statusPill, machine.stale ? statusPillWarn : statusPillOk)}
+              >{syncMachineFreshnessLabel(machine)}</span
+            >
           </div>
         </div>
         <div class={machineFacts}>
@@ -132,14 +116,19 @@
           </div>
         </div>
         {#if machine.stale}
+          {@const guidance = collectionGuidanceFor(machine)}
           <details
             aria-label={`Collection guidance for ${machine.label}`}
             class={disclosure}
             data-stale-machine-guidance
           >
-            <summary>Collect a fresh snapshot</summary>
-            <p>{STALE_MACHINE_COLLECTION_GUIDANCE.description}</p>
-            <code class={snapshotCommand}>{STALE_MACHINE_COLLECTION_GUIDANCE.command}</code>
+            <summary>{guidance.summary}</summary>
+            <p>{guidance.description}</p>
+            <ol class={guidanceSteps}>
+              {#each guidance.steps as step (step)}
+                <li>{step}</li>
+              {/each}
+            </ol>
           </details>
         {/if}
       </article>

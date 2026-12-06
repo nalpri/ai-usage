@@ -2,7 +2,10 @@ import { type MergePreviewProof, parseMergePreviewProof } from '@ai-usage/report
 import { MAX_PORTABLE_USAGE_BYTES } from '@ai-usage/report-core/portable-usage';
 import type { UsageEngineCommandCompletion, UsageEngineErrorCode } from '@ai-usage/usage-engine-control';
 import type { StagedUsageEngineHandoff } from '@ai-usage/usage-engine-control/handoff';
-import type { ManualOperationResult } from '../lib/features/sync/manual-transfer-contract';
+import {
+  MANUAL_TRANSFER_EXPORT_ACTION,
+  type ManualOperationResult,
+} from '../lib/features/sync/manual-transfer-contract';
 import { readAbortableRequestBodyChunk } from './abortable-request-body.server';
 import { validateTrustedLocalRequest } from './local-request-trust.server';
 import { UsageEngineCommandCompletionError } from './usage-engine-command.server';
@@ -184,7 +187,14 @@ const engineFailurePresentation = {
     message: (words) => `The usage engine returned an invalid ${words.operation} response.`,
     status: 502,
   },
-  'merge-invalid-input': { message: (words) => `The ${words.document} is invalid.`, status: 422 },
+  // The engine sends this code for any document it cannot read as a merge bundle: a CLI usage snapshot,
+  // a bundle version this build does not support, or a malformed bundle. The message therefore states
+  // what can be imported instead of diagnosing one cause.
+  'merge-invalid-input': {
+    message: (words) =>
+      `The ${words.document} is invalid or from an unsupported ai-usage version. Only files from ${MANUAL_TRANSFER_EXPORT_ACTION} on another machine's Sync page can be imported; CLI usage snapshots are not merge files.`,
+    status: 422,
+  },
   'merge-invalid-json': { message: () => 'The merge file does not contain valid JSON.', status: 400 },
   'merge-self-merge': { message: () => 'The merge file belongs to this machine.', status: 409 },
   'merge-store-failed': { message: (words) => `The usage store could not apply the ${words.document}.`, status: 500 },

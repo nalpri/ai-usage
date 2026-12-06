@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { parseMergePreviewProof } from '@ai-usage/report-core/merge-proof';
+import { createUsageSnapshot, serializeUsageSnapshot } from '@ai-usage/report-core/snapshot';
 import {
   parseUsageEngineCommandCompletion,
   parseUsageEngineHandoffId,
@@ -7,6 +8,7 @@ import {
   type UsageEngineCommandCompletion,
 } from '@ai-usage/usage-engine-control';
 import type { StagedUsageEngineHandoff } from '@ai-usage/usage-engine-control/handoff';
+import { MANUAL_TRANSFER_EXPORT_ACTION } from '../lib/features/sync/manual-transfer-contract';
 import { handleManualMergeUpload } from './manual-merge-upload.server';
 import { UsageEngineCommandCompletionError } from './usage-engine-command.server';
 
@@ -377,6 +379,49 @@ describe('manual merge upload boundary', () => {
         ok: false,
       });
     }
+  });
+
+  test('presents an engine-refused usage snapshot as an invalid merge file and names the action that writes one', async () => {
+    // The engine refuses a usage snapshot as `merge-invalid-input` (pinned by the usage-engine-runtime
+    // live test); the user needs to learn which action writes a file `/sync` can import.
+    const snapshotText = serializeUsageSnapshot(
+      createUsageSnapshot({
+        generatedAt: new Date('2026-07-30T12:00:00.000Z'),
+        machine: { id: 'machine-b', label: 'Peer MacBook' },
+        rows: [],
+      }),
+    );
+    const stagedBytes: Uint8Array[] = [];
+    let cleanups = 0;
+    const response = await handleManualMergeUpload(jsonRequest(snapshotText), {
+      executeCommand: () =>
+        Promise.reject(new UsageEngineCommandCompletionError('merge-invalid-input', 'private engine detail')),
+      stageHandoff: (bytes) => {
+        stagedBytes.push(bytes);
+        return Promise.resolve(stagedFixture('snapshot-handoff', () => (cleanups += 1)));
+      },
+    });
+
+    expect(response.status).toBe(422);
+    expect(new TextDecoder().decode(stagedBytes[0])).toBe(snapshotText);
+    expect(cleanups).toBe(1);
+    const body: unknown = await response.json();
+    // Serialized first: Bun's `toMatchObject` writes asymmetric matchers back into the received object.
+    const text = JSON.stringify(body);
+    expect(body).toMatchObject({
+      error: {
+        message: expect.stringContaining(MANUAL_TRANSFER_EXPORT_ACTION),
+        reason: 'merge-invalid-input',
+        tag: 'UsageEngineCommandError',
+      },
+      ok: false,
+    });
+    expect(text).toContain('usage merge file');
+    // The same code covers a bundle version this build cannot read, so the text states what can be
+    // imported rather than diagnosing one cause.
+    expect(text).toContain('unsupported ai-usage version');
+    expect(text).toContain('snapshots are not merge files');
+    expect(text).not.toContain('private engine detail');
   });
 
   test('rejects mismatched completion output and reports cleanup failure without leaking paths', async () => {

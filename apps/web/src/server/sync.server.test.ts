@@ -1,16 +1,35 @@
 import { expect, test } from 'bun:test';
-import { USAGE_MERGE_BUNDLE_VERSION, type UsageMergeBundle } from '@ai-usage/report-core/merge-bundle';
+import {
+  createUsageMergeBundle,
+  parseUsageMergeBundle,
+  type UsageMergeBundle,
+} from '@ai-usage/report-core/merge-bundle';
+import { actualCost, normalizeUsageRow } from '@ai-usage/report-core/usage-row';
 import { UsageStoreError } from '@ai-usage/usage-store/reader';
 import { exportManualMergeBundleForServer, getSyncFleetForServer } from './sync-data.server';
 import type { UsageReadModel } from './usage-read-model.server';
 
-const bundle: UsageMergeBundle = {
-  generatedAt: '2026-07-30T12:34:56.789Z',
+const generatedAt = new Date('2026-07-30T12:34:56.789Z');
+
+// One stored row, so the export exercises row identity and content hashes, not only the envelope.
+const bundle: UsageMergeBundle = createUsageMergeBundle({
+  generatedAt,
   machine: { id: 'studio-id', label: 'Studio Mac' },
-  rows: [],
-  version: USAGE_MERGE_BUNDLE_VERSION,
-  warnings: [],
-};
+  rows: [
+    normalizeUsageRow({
+      calls: 1,
+      cost: actualCost(null),
+      date: generatedAt,
+      endDate: generatedAt,
+      harness: 'Codex',
+      model: 'gpt-5',
+      name: 'Studio session',
+      project: 'ai-usage',
+      provider: 'OpenAI',
+      tokens: { cr: 0, cw: 0, in: 10, out: 5 },
+    }),
+  ],
+});
 
 const readModel = (overrides: Partial<UsageReadModel>): UsageReadModel => ({
   queryRevision: () => Promise.reject(new Error('Unexpected revision query')),
@@ -51,10 +70,12 @@ test('exports the canonical exact merge text and preserves the filename conventi
     bytes: new TextEncoder().encode(result.data.text).byteLength,
     filename: 'ai-usage-studio-mac-2026-07-30T12-34-56-789Z.json',
     machine: bundle.machine,
-    rows: 0,
+    rows: 1,
   });
   expect(result.data.text.endsWith('\n')).toBe(true);
   expect(JSON.parse(result.data.text)).toEqual(bundle);
+  // This export is the only producer of what `/sync` imports, so its text must pass the import parser.
+  expect(parseUsageMergeBundle(result.data.text)).toEqual(bundle);
 });
 
 test('sanitizes reader failures without exposing the SQLite path', async () => {
