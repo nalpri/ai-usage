@@ -835,6 +835,11 @@ describe('gh api graphql pull request detail (parsePullRequestDetail)', () => {
         detailCase(withPullRequest({ reviews: { ...pullRequest.reviews, totalCount: 1.5 } })),
       ],
       ['reviews total as text', detailCase(withPullRequest({ reviews: { ...pullRequest.reviews, totalCount: '1' } }))],
+      // Its length cannot become a number, so only the array check refuses it before the count is compared.
+      [
+        'reviews nodes an object with an unreadable length',
+        detailCase(withPullRequest({ reviews: { nodes: { length: { toString: 0 } }, totalCount: 0 } })),
+      ],
       [
         'review commented',
         detailCase(
@@ -938,6 +943,7 @@ describe('gh api graphql pull request detail (parsePullRequestDetail)', () => {
         "review commented": "history=absent outcomeMessage="Status history unavailable: invalid review connection"",
         "review submittedAt invalid": "history=absent outcomeMessage="Status history unavailable: invalid review connection"",
         "reviews 0 of 0": "history={"complete":true,"items":[{"actor":"author-a","at":"2026-10-21T09:00:00.000Z","kind":"ready-for-review"}]}",
+        "reviews nodes an object with an unreadable length": "history=absent outcomeMessage="Status history unavailable: invalid review connection"",
         "reviews nodes over total": "history=absent outcomeMessage="Status history unavailable: invalid review connection"",
         "reviews total as text": "history=absent outcomeMessage="Status history unavailable: invalid review connection"",
         "reviews total fractional": "history=absent outcomeMessage="Status history unavailable: invalid review connection"",
@@ -1294,6 +1300,8 @@ describe('gh search prs --json (parsePullRequestSearch)', () => {
       ['updatedAt invalid', json([{ ...row(12), updatedAt: 'later' }])],
       ['updatedAt not stringable, url invalid', json([{ ...row(12), updatedAt: { toString: 1 }, url: 'x' }])],
       ['updatedAt not stringable, title invalid', json([{ ...row(12), title: 7, updatedAt: { toString: 1 } }])],
+      // No url: only an optional url lets the timestamp be read first, as the hand parser read it.
+      ['updatedAt not stringable, url absent', json([{ ...row(12), updatedAt: { toString: 1 }, url: undefined }])],
       [
         'first row invalid, second not stringable',
         json([
@@ -1378,6 +1386,7 @@ describe('gh search prs --json (parsePullRequestSearch)', () => {
         "updatedAt epoch milliseconds": "observed links=[fixture/project#12] truncated=false",
         "updatedAt invalid": "invalid: gh returned an unexpected pull request search shape links=[] truncated=false",
         "updatedAt not stringable, title invalid": "invalid: gh returned an unexpected pull request search shape links=[] truncated=false",
+        "updatedAt not stringable, url absent": "died: TypeError",
         "updatedAt not stringable, url invalid": "died: TypeError",
         "url other host": "invalid: gh returned an unexpected pull request search shape links=[] truncated=false",
         "url other number": "invalid: gh returned an unexpected pull request search shape links=[] truncated=false",

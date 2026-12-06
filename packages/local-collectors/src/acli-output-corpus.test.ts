@@ -1254,6 +1254,8 @@ describe('acli jira workitem search --json (parseJiraIssueSearch)', () => {
       // No rows, so only the number check can refuse a null total (null >= 0 holds in JavaScript).
       ['envelope total null', json({ issues: [], total: null })],
       ['envelope issues not an array', json({ issues: {}, total: 0 })],
+      // Its length cannot become a number, so only the array check refuses it before the total is compared.
+      ['envelope issues an object with an unreadable length', json({ issues: { length: { toString: 0 } }, total: 0 })],
       ['envelope without issues', json({ total: 0 })],
       ['limit 2, one row', json(keys(1)), 2],
       ['limit 2, two rows', json(keys(2)), 2],
@@ -1274,6 +1276,7 @@ describe('acli jira workitem search --json (parseJiraIssueSearch)', () => {
         "JSON string": "invalid: acli returned an unexpected issue search shape keys=[] truncated=false",
         "duplicate keys": "observed keys=[ABC-1] truncated=false",
         "empty output": "invalid: acli returned an unexpected issue search shape keys=[] truncated=false",
+        "envelope issues an object with an unreadable length": "invalid: acli returned an unexpected issue search shape keys=[] truncated=false",
         "envelope issues not an array": "invalid: acli returned an unexpected issue search shape keys=[] truncated=false",
         "envelope total above rows": "observed keys=[ABC-1,ABC-2] truncated=true",
         "envelope total as text": "invalid: acli returned an unexpected issue search shape keys=[] truncated=false",
