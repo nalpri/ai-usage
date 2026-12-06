@@ -13,6 +13,7 @@ import {
   answeringRunner,
   type CliResponse,
   differences,
+  hostileSweep,
   MALFORMED_BODIES,
   settle,
   singleMutations,
@@ -251,7 +252,7 @@ describe('gh pr view --json (parsePullRequestView)', () => {
         "mergedAt = []": "invalid: gh returned an unexpected pull request shape",
         "mergedAt = null": "same as baseline",
         "mergedAt = true": "invalid: gh returned an unexpected pull request shape",
-        "mergedAt = {toString:1}": "died: TypeError",
+        "mergedAt = {toString:1}": "invalid: gh returned an unexpected pull request shape",
         "mergedAt = {}": "invalid: gh returned an unexpected pull request shape",
         "mergedAt removed": "same as baseline",
         "reviewDecision = \\"\\"": "reviewDecision=null",
@@ -377,7 +378,7 @@ describe('gh pr view --json (parsePullRequestView)', () => {
         "updatedAt = []": "invalid: gh returned an unexpected pull request shape",
         "updatedAt = null": "invalid: gh returned an unexpected pull request shape",
         "updatedAt = true": "invalid: gh returned an unexpected pull request shape",
-        "updatedAt = {toString:1}": "died: TypeError",
+        "updatedAt = {toString:1}": "invalid: gh returned an unexpected pull request shape",
         "updatedAt = {}": "invalid: gh returned an unexpected pull request shape",
         "updatedAt removed": "invalid: gh returned an unexpected pull request shape",
         "url = \\"\\"": "invalid: gh returned an unexpected pull request shape",
@@ -478,7 +479,7 @@ describe('gh pr view --json (parsePullRequestView)', () => {
         "mergeable UNKNOWN": "mergeable="UNKNOWN"",
         "mergeable mergeable": "invalid: gh returned an unexpected pull request shape",
         "mergedAt invalid": "invalid: gh returned an unexpected pull request shape",
-        "mergedAt not stringable and state invalid": "died: TypeError",
+        "mergedAt not stringable and state invalid": "invalid: gh returned an unexpected pull request shape",
         "mergedAt valid": "mergedAt="2026-10-21T19:00:00.000Z"",
         "not JSON": "invalid: gh returned an unexpected pull request shape",
         "reviewDecision at 257": "reviewDecision=<256 characters starting "rxxxxxxxxxxxxxxxxxxxxxxx">",
@@ -492,7 +493,7 @@ describe('gh pr view --json (parsePullRequestView)', () => {
         "truncated JSON": "invalid: gh returned an unexpected pull request shape",
         "updatedAt epoch milliseconds": "updatedAt="2026-10-14T17:46:40.000Z"",
         "updatedAt invalid": "invalid: gh returned an unexpected pull request shape",
-        "updatedAt not stringable and url invalid": "died: TypeError",
+        "updatedAt not stringable and url invalid": "invalid: gh returned an unexpected pull request shape",
         "updatedAt one-element array": "same as baseline",
         "url at 4096": "url=<4096 characters starting "https://github.com/fixtu">",
         "url at 4097": "invalid: gh returned an unexpected pull request shape",
@@ -508,6 +509,15 @@ describe('gh pr view --json (parsePullRequestView)', () => {
         "whitespace only": "invalid: gh returned an unexpected pull request shape",
       }
     `);
+  });
+
+  test('no JSON value at any position of the view makes the parser die', async () => {
+    const sweep = await hostileSweep(viewBase, async (body) => {
+      const result = await observeOne(viewCase(body));
+      return typeof result === 'string' ? result : null;
+    });
+    expect(sweep.failures).toEqual([]);
+    expect(sweep.substitutions).toBe(167);
   });
 });
 
@@ -969,6 +979,20 @@ describe('gh api graphql pull request detail (parsePullRequestDetail)', () => {
     `);
   });
 
+  // The detail read turns a defect into "gh runner failed", so that message counts as a failure here.
+  test('no JSON value at any position of the detail makes the parser die', async () => {
+    const sweep = await hostileSweep(detailBase, async (body) => {
+      const result = await observeOne(detailCase(body));
+      if (typeof result === 'string') {
+        return result;
+      }
+      const message = String(result.outcomeMessage);
+      return message.includes('gh runner failed') ? message : null;
+    });
+    expect(sweep.failures).toEqual([]);
+    expect(sweep.substitutions).toBe(171);
+  });
+
   test('a closed pull request records no thread count, whatever the detail says', async () => {
     const closed = { stdout: JSON.stringify({ ...viewBase, state: 'CLOSED' }) };
     const outcomes: Record<string, string> = {};
@@ -1039,6 +1063,16 @@ describe('gh api REST error body after a silent pr view failure (classifyRestErr
         "whitespace only": "network: gh exited 1 without output (network failure or not found)",
       }
     `);
+  });
+
+  test('no JSON value at any position of an error body makes the classification die', async () => {
+    const sweep = await hostileSweep({ message: 'Not Found', status: '404' }, async (body) => {
+      const rest = { exitCode: 1, stdout: JSON.stringify(body) };
+      const result = await observeOne({ rest, view: { exitCode: 1, stdout: '' } });
+      return typeof result === 'string' ? result : null;
+    });
+    expect(sweep.failures).toEqual([]);
+    expect(sweep.substitutions).toBe(20);
   });
 });
 
@@ -1145,7 +1179,7 @@ describe('gh search prs --json (parsePullRequestSearch)', () => {
         "0.updatedAt = []": "invalid: gh returned an unexpected pull request search shape links=[] truncated=false",
         "0.updatedAt = null": "invalid: gh returned an unexpected pull request search shape links=[] truncated=false",
         "0.updatedAt = true": "invalid: gh returned an unexpected pull request search shape links=[] truncated=false",
-        "0.updatedAt = {toString:1}": "died: TypeError",
+        "0.updatedAt = {toString:1}": "invalid: gh returned an unexpected pull request search shape links=[] truncated=false",
         "0.updatedAt = {}": "invalid: gh returned an unexpected pull request search shape links=[] truncated=false",
         "0.updatedAt removed": "invalid: gh returned an unexpected pull request search shape links=[] truncated=false",
         "0.url = \\"\\"": "invalid: gh returned an unexpected pull request search shape links=[] truncated=false",
@@ -1227,7 +1261,7 @@ describe('gh search prs --json (parsePullRequestSearch)', () => {
         "1.updatedAt = []": "invalid: gh returned an unexpected pull request search shape links=[] truncated=false",
         "1.updatedAt = null": "invalid: gh returned an unexpected pull request search shape links=[] truncated=false",
         "1.updatedAt = true": "invalid: gh returned an unexpected pull request search shape links=[] truncated=false",
-        "1.updatedAt = {toString:1}": "died: TypeError",
+        "1.updatedAt = {toString:1}": "invalid: gh returned an unexpected pull request search shape links=[] truncated=false",
         "1.updatedAt = {}": "invalid: gh returned an unexpected pull request search shape links=[] truncated=false",
         "1.updatedAt removed": "invalid: gh returned an unexpected pull request search shape links=[] truncated=false",
         "1.url = \\"\\"": "invalid: gh returned an unexpected pull request search shape links=[] truncated=false",
@@ -1386,14 +1420,23 @@ describe('gh search prs --json (parsePullRequestSearch)', () => {
         "updatedAt epoch milliseconds": "observed links=[fixture/project#12] truncated=false",
         "updatedAt invalid": "invalid: gh returned an unexpected pull request search shape links=[] truncated=false",
         "updatedAt not stringable, title invalid": "invalid: gh returned an unexpected pull request search shape links=[] truncated=false",
-        "updatedAt not stringable, url absent": "died: TypeError",
-        "updatedAt not stringable, url invalid": "died: TypeError",
+        "updatedAt not stringable, url absent": "invalid: gh returned an unexpected pull request search shape links=[] truncated=false",
+        "updatedAt not stringable, url invalid": "invalid: gh returned an unexpected pull request search shape links=[] truncated=false",
         "url other host": "invalid: gh returned an unexpected pull request search shape links=[] truncated=false",
         "url other number": "invalid: gh returned an unexpected pull request search shape links=[] truncated=false",
         "url repository case differs": "invalid: gh returned an unexpected pull request search shape links=[] truncated=false",
         "whitespace only": "invalid: gh returned an unexpected pull request search shape links=[] truncated=false",
       }
     `);
+  });
+
+  test('no JSON value at any position of the search result makes the parser die', async () => {
+    const sweep = await hostileSweep(searchBase, async (body) => {
+      const result = await discover({ stdout: JSON.stringify(body) });
+      return result.startsWith('died:') ? result : null;
+    });
+    expect(sweep.failures).toEqual([]);
+    expect(sweep.substitutions).toBe(126);
   });
 
   test('an unexpected search shape yields one invalid batch and no further search', async () => {

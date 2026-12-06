@@ -12,6 +12,7 @@ import {
   answeringRunner,
   type CliResponse,
   differences,
+  hostileSweep,
   MALFORMED_BODIES,
   settle,
   singleMutations,
@@ -982,6 +983,17 @@ describe('acli jira workitem view --json (parseJiraIssueView)', () => {
       }
     `);
   });
+
+  test('no JSON value at any position of the REST-style or flat view makes the parser die', async () => {
+    const failureOf = async (body: unknown): Promise<string | null> => {
+      const result = await observeOne(json(body));
+      return typeof result === 'string' ? result : null;
+    };
+    const rest = await hostileSweep(restBase, failureOf);
+    const flat = await hostileSweep(flatBase, failureOf);
+    expect([...rest.failures, ...flat.failures]).toEqual([]);
+    expect({ flat: flat.substitutions, rest: rest.substitutions }).toEqual({ flat: 102, rest: 295 });
+  });
 });
 
 describe('acli error bodies (httpStatusOf)', () => {
@@ -1066,6 +1078,19 @@ describe('acli error bodies (httpStatusOf)', () => {
         "whitespace only": "view network: acli exited 1 without output (network failure or not signed in) | search network: acli discovery network (exit 1)",
       }
     `);
+  });
+
+  test('no JSON value at any position of an error body makes the classification die', async () => {
+    const base = { error: { status: 404 }, response: { statusCode: 401 }, status: 403 };
+    const sweep = await hostileSweep(base, async (body) => {
+      const stdout = JSON.stringify(body);
+      const view = await observeOne({ exitCode: 1, stdout });
+      const search = await settle(discoverJiraIssues({ run: answeringRunner(() => ({ exitCode: 1, stdout })) }));
+      const died = [view, search].filter((result) => typeof result === 'string');
+      return died.length === 0 ? null : died.join(' | ');
+    });
+    expect(sweep.failures).toEqual([]);
+    expect(sweep.substitutions).toBe(39);
   });
 });
 
@@ -1308,6 +1333,17 @@ describe('acli jira workitem search --json (parseJiraIssueSearch)', () => {
         "whitespace only": "invalid: acli returned an unexpected issue search shape keys=[] truncated=false",
       }
     `);
+  });
+
+  test('no JSON value at any position of the array or envelope search result makes the parser die', async () => {
+    const failureOf = async (body: unknown): Promise<string | null> => {
+      const result = await search(json(body));
+      return result.startsWith('died:') ? result : null;
+    };
+    const array = await hostileSweep(arrayBase, failureOf);
+    const envelope = await hostileSweep(envelopeBase, failureOf);
+    expect([...array.failures, ...envelope.failures]).toEqual([]);
+    expect({ array: array.substitutions, envelope: envelope.substitutions }).toEqual({ array: 45, envelope: 52 });
   });
 
   test('the change search refuses keys it did not ask for', async () => {

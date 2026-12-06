@@ -226,21 +226,29 @@ interface ParsedPullRequest {
   readonly url: string;
 }
 
+/**
+ * A timestamp as `gh` prints it, typed before `normalizeIsoTimestamp` converts it: ISO text, epoch
+ * milliseconds, or a list of them read as their comma-joined text (the hand parser read a
+ * one-element list as its element). No other JSON value reaches the conversion, so none can make it
+ * throw: an object whose `toString` is not callable, or an array nested too deep to join.
+ */
+export const GhTimestamp = Schema.Union([
+  Schema.String,
+  Schema.Number,
+  Schema.Array(Schema.Union([Schema.String, Schema.Number])),
+]);
+const decodeTimestamp = decodeForeign(GhTimestamp);
+
+/**
+ * An optional instant: absent, null or empty is `null`; a value of another type, or one that names
+ * no date, is `undefined`. Malformed lifecycle dates degrade to a message instead of refusing the read.
+ */
 const optionalInstant = (value: unknown): CanonicalInstant | null | undefined => {
   if (value === null || value === undefined || value === '') {
     return null;
   }
-  return normalizeIsoTimestamp(value) ?? undefined;
-};
-
-/** Malformed optional lifecycle dates must not discard the rest of a successful PR read. */
-const lifecycleInstant = (value: unknown): CanonicalInstant | null | undefined => {
-  try {
-    return optionalInstant(value);
-  } catch {
-    // JSON objects can also fail the normalizer's string conversion.
-    return undefined;
-  }
+  const decoded = decodeTimestamp(value);
+  return Result.isSuccess(decoded) ? (normalizeIsoTimestamp(decoded.success) ?? undefined) : undefined;
 };
 
 /** The JSON document `gh` printed, or `undefined` when stdout is not JSON (refused like any other bad shape). */
@@ -254,8 +262,8 @@ const parseJson = (text: string): unknown => {
 
 /**
  * `gh pr view --json` with the fields this collector requests. `gh` owns the format, so unknown keys
- * are ignored. Timestamps stay `Unknown` here: `normalizeIsoTimestamp` reads numbers and anything
- * whose string form is a date, and the lifecycle dates degrade to a message instead of refusing.
+ * are ignored. `mergedAt` and `updatedAt` are typed here; the lifecycle dates stay `Unknown` and
+ * are typed one by one, so a malformed one degrades to a message instead of refusing the read.
  */
 const PullRequestViewSchema = Schema.Struct({
   baseRefName: Schema.String,
@@ -265,13 +273,13 @@ const PullRequestViewSchema = Schema.Struct({
   isCrossRepository: Schema.optional(Schema.Unknown),
   isDraft: Schema.Boolean,
   mergeable: Schema.optional(Schema.NullOr(Schema.Literals(['MERGEABLE', 'CONFLICTING', 'UNKNOWN']))),
-  mergedAt: Schema.optional(Schema.Unknown),
+  mergedAt: Schema.optional(Schema.NullOr(GhTimestamp)),
   mergeStateStatus: Schema.optional(Schema.NullOr(Schema.String)),
   reviewDecision: Schema.optional(Schema.NullOr(Schema.String)),
   state: Schema.Literals(PULL_REQUEST_STATES),
   statusCheckRollup: Schema.optional(Schema.NullOr(Schema.Array(Schema.Unknown))),
   title: Schema.String,
-  updatedAt: Schema.optional(Schema.Unknown),
+  updatedAt: GhTimestamp,
   url: Schema.String.check(Schema.isMaxLength(maxPath)),
 });
 const decodePullRequestView = decodeForeign(PullRequestViewSchema);
@@ -296,24 +304,18 @@ const urlMatchesLink = (url: string, link: PullRequestLink): boolean => {
 
 /** Strict read of `gh pr view --json`: expected keys with expected types, unknown keys ignored. */
 export const parsePullRequestView = (stdout: string, link: PullRequestLink): ParsedPullRequest | null => {
-  const value = parseJson(stdout);
-  if (!isRecord(value)) {
-    return null;
-  }
-  // Read before the structural verdict, as the hand parser did: a value whose string conversion
-  // throws (an object with a non-callable `toString`) still throws here, whatever else is wrong.
-  const mergedAt = optionalInstant(value.mergedAt);
-  const updatedAt = normalizeIsoTimestamp(value.updatedAt);
-  const decoded = decodePullRequestView(value);
-  if (Result.isFailure(decoded) || mergedAt === undefined || updatedAt === null) {
+  const decoded = decodePullRequestView(parseJson(stdout));
+  if (Result.isFailure(decoded)) {
     return null;
   }
   const view = decoded.success;
-  if (!urlMatchesLink(view.url, link)) {
+  const mergedAt = optionalInstant(view.mergedAt);
+  const updatedAt = normalizeIsoTimestamp(view.updatedAt);
+  if (mergedAt === undefined || updatedAt === null || !urlMatchesLink(view.url, link)) {
     return null;
   }
-  const createdAt = lifecycleInstant(view.createdAt);
-  const closedAt = lifecycleInstant(view.closedAt);
+  const createdAt = optionalInstant(view.createdAt);
+  const closedAt = optionalInstant(view.closedAt);
   const invalidDates = [
     createdAt === undefined ? 'createdAt' : null,
     closedAt === undefined ? 'closedAt' : null,
@@ -539,7 +541,7 @@ const milestonesOf = (
 ): PullRequestMilestone[] | null => {
   const items: PullRequestMilestone[] = [];
   for (const node of nodes) {
-    const at = lifecycleInstant(node.at);
+    const at = optionalInstant(node.at);
     if (at === undefined || at === null) {
       return null;
     }

@@ -76,6 +76,85 @@ export const singleMutations = (base: unknown): readonly (readonly [string, unkn
   return cases;
 };
 
+/**
+ * A JSON array nested 5000 levels deep around a timestamp: a recursive string conversion of it
+ * overflows the stack (at 1000 levels it still converts to the timestamp).
+ */
+const deeplyNestedArray = (): unknown => {
+  let value: unknown = '2026-10-21T18:30:00Z';
+  for (let level = 0; level < 5000; level += 1) {
+    value = [value];
+  }
+  return value;
+};
+
+/**
+ * JSON values that break a parser which coerces before it checks the type. Each object comes from
+ * `JSON.parse`, so `__proto__` is an own key as in a tool's output, not the object's prototype.
+ */
+const HOSTILE_VALUES: readonly (readonly [string, unknown])[] = [
+  ['{"toString":0}', JSON.parse('{"toString":0}')],
+  ['{"valueOf":0,"toString":0}', JSON.parse('{"valueOf":0,"toString":0}')],
+  ['{"length":{"toString":0}}', JSON.parse('{"length":{"toString":0}}')],
+  ['null', null],
+  ['array nested 5000 deep', deeplyNestedArray()],
+  [
+    'object keyed __proto__, constructor, hasOwnProperty, length',
+    JSON.parse('{"__proto__":{"toString":0},"constructor":0,"hasOwnProperty":0,"length":{"toString":0}}'),
+  ],
+];
+
+/** A number where the value is text, and the text of a number where it is a number. */
+const swappedType = (value: unknown): readonly (readonly [string, unknown])[] => {
+  if (typeof value === 'string') {
+    return [['number instead of text', 7]];
+  }
+  return typeof value === 'number' ? [['text instead of a number', String(value)]] : [];
+};
+
+/**
+ * Every position of `base` (the root, every container and every leaf), replaced in turn by each
+ * hostile value and by the value of the other scalar type.
+ */
+export const hostileSubstitutions = (base: unknown): readonly (readonly [string, unknown])[] => {
+  const cases: (readonly [string, unknown])[] = [];
+  const walk = (value: unknown, path: readonly (string | number)[]): void => {
+    for (const [name, replacement] of [...HOSTILE_VALUES, ...swappedType(value)]) {
+      cases.push([`${label(path)} = ${name}`, mutate(base, path, { kind: 'set', value: replacement })]);
+    }
+    if (isObject(value)) {
+      for (const key of Object.keys(value)) {
+        walk(value[key], [...path, key]);
+      }
+    } else if (Array.isArray(value)) {
+      for (const [index, entry] of value.entries()) {
+        walk(entry, [...path, index]);
+      }
+    }
+  };
+  walk(base, []);
+  return cases;
+};
+
+/**
+ * Runs `failureOf` on every hostile substitution of `base`: it names what went wrong (a defect, a
+ * throw) or returns null when the parser gave one of its typed outcomes.
+ */
+export const hostileSweep = async (
+  base: unknown,
+  failureOf: (body: unknown) => Promise<string | null>,
+): Promise<{ readonly failures: readonly string[]; readonly substitutions: number }> => {
+  const cases = hostileSubstitutions(base);
+  const failures: string[] = [];
+  for (const [name, body] of cases) {
+    const failure = await failureOf(body);
+    if (failure !== null) {
+      failures.push(`${name}: ${failure}`);
+    }
+  }
+  return { failures, substitutions: cases.length };
+};
+
 /** Bodies that are not a JSON document of the expected kind. */
 export const MALFORMED_BODIES: readonly (readonly [string, string])[] = [
   ['empty output', ''],
