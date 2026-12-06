@@ -57,6 +57,7 @@ import {
 } from './source-control-requests';
 import {
   admitPublicationJob,
+  admitPublicationRetry,
   admitSourceJob,
   applyDetectionTransition,
   cancelQueuedSourceJobTransition,
@@ -194,14 +195,7 @@ const PUBLICATION_MAX_DEFERRALS = 2;
 const PUBLICATION_SETTLE_MIN_WAIT_MS = 250;
 // A failed publication retries after 1, 2, 4, 8, 16 and 32 s, then only on new
 // demand (ADR 0097). The wait runs on a timer fiber, never on the worker.
-const PUBLICATION_RETRY_BASE_MS = 1000;
-const PUBLICATION_RETRY_MAX_DELAY_MS = 60_000;
-const PUBLICATION_MAX_AUTOMATIC_RETRIES = 6;
-const PUBLICATION_RETRY_POLICY: PublicationRetryPolicy = {
-  baseMs: PUBLICATION_RETRY_BASE_MS,
-  maxAutomaticRetries: PUBLICATION_MAX_AUTOMATIC_RETRIES,
-  maxDelayMs: PUBLICATION_RETRY_MAX_DELAY_MS,
-};
+const PUBLICATION_RETRY_POLICY: PublicationRetryPolicy = { baseMs: 1000, maxAutomaticRetries: 6, maxDelayMs: 60_000 };
 const yieldToHost = Effect.promise(() => hostScheduler.yield());
 
 interface ValidatedSourceControlOptions {
@@ -329,7 +323,7 @@ const createSourceControlScheduler = (runtime: SourceControlRuntime) => {
   const enqueueSource = (sourceId: CollectionSourceId, trigger: SourceJobTrigger): Effect.Effect<void> =>
     Effect.asVoid(admitOrJoin(sourceId, trigger, { admit: true, attach: false }));
 
-  const ensurePublicationQueued = (reason: PublicationJob['reason']): Effect.Effect<boolean> =>
+  const ensurePublicationQueued = (reason: Exclude<PublicationJob['reason'], 'retry'>): Effect.Effect<boolean> =>
     Effect.gen(function* () {
       const job = yield* modifyControlState(runtime, (state, queuedAt) => admitPublicationJob(state, queuedAt, reason));
       if (!job) {
@@ -337,6 +331,20 @@ const createSourceControlScheduler = (runtime: SourceControlRuntime) => {
       }
       yield* Queue.offer(runtime.queue, job);
       return true;
+    });
+
+  /** Sleeps, then admits the retry armed for `dueAt`; sleeps again while a later failure replaced that deadline. */
+  const retryPublicationAfter = (delayMs: number, dueAt: number): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      yield* Effect.sleep(Duration.millis(delayMs));
+      const admission = yield* modifyControlState(runtime, (state, queuedAt) =>
+        admitPublicationRetry(state, queuedAt, dueAt, PUBLICATION_RETRY_POLICY),
+      );
+      if (admission._tag === 'admitted') {
+        yield* Queue.offer(runtime.queue, admission.job);
+      } else if (admission._tag === 'rearm') {
+        yield* retryPublicationAfter(admission.delayMs, admission.dueAt);
+      }
     });
 
   const requestPublication: Effect.Effect<PublicationWaiter> = Effect.gen(function* () {
@@ -426,6 +434,7 @@ const createSourceControlScheduler = (runtime: SourceControlRuntime) => {
     enqueueSource,
     ensurePublicationQueued,
     requestPublication,
+    retryPublicationAfter,
     scheduleCadence,
     scheduleCadenceAt,
   };
@@ -727,12 +736,7 @@ const followPublicationAttempt = (
     } else if (finish.requeue === 'after') {
       yield* FiberHandle.run(
         runtime.publicationRetry,
-        Effect.interruptible(
-          Effect.sleep(Duration.millis(finish.delayMs)).pipe(
-            Effect.andThen(scheduler.ensurePublicationQueued('retry')),
-            Effect.asVoid,
-          ),
-        ),
+        Effect.interruptible(scheduler.retryPublicationAfter(finish.delayMs, finish.dueAt)),
       );
     }
   });

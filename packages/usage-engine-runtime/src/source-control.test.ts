@@ -4,6 +4,7 @@ import {
   makeCaptureWideEventSink,
   makeTestWideEventSinkLayer,
   noopWideEventSink,
+  type WideEventSinkShape,
   type WideEventSnapshot,
 } from '@ai-usage/effect-runtime';
 import { LocalHistoryError } from '@ai-usage/local-machine/errors';
@@ -50,15 +51,21 @@ const testEnvLayer = Layer.merge(TestClock.layer(), makeTestWideEventSinkLayer(n
  * The test clock plus a record of its pending sleeps, keyed by their deadline in
  * test time. The clock itself no longer exposes them; tests use the record to
  * wait until a timer under test is actually registered before advancing time.
+ * `stepWallClock` moves the wall-clock reading (`currentTimeMillis`) without
+ * moving sleeps, as a clock correction moves Date.now but not setTimeout.
  */
 const makeRecordingTestClockLayer = () => {
   const pending = new Set<{ readonly deadline: number }>();
+  let wallClockOffsetMs = 0;
   const layer = Layer.effectContext(
     Effect.gen(function* () {
       const clock = yield* TestClock.testClockWith(Effect.succeed);
       const scheduler = yield* Scheduler.Scheduler;
+      const wallClockMillis = () => clock.currentTimeMillisUnsafe() + wallClockOffsetMs;
       const recording: TestClock.TestClock = {
         ...clock,
+        currentTimeMillis: Effect.sync(wallClockMillis),
+        currentTimeMillisUnsafe: wallClockMillis,
         sleep: (duration) =>
           Effect.suspend(() => {
             const entry = { deadline: clock.currentTimeMillisUnsafe() + Duration.toMillis(duration) };
@@ -69,7 +76,13 @@ const makeRecordingTestClockLayer = () => {
       return Context.make(Clock.Clock, recording).pipe(Context.add(Scheduler.Scheduler, scheduler));
     }),
   ).pipe(Layer.provide(TestClock.layer()));
-  return { layer, pendingSleeps: (): readonly number[] => [...pending].map(({ deadline }) => deadline) };
+  return {
+    layer,
+    pendingSleeps: (): readonly number[] => [...pending].map(({ deadline }) => deadline),
+    stepWallClock: (deltaMs: number): void => {
+      wallClockOffsetMs += deltaMs;
+    },
+  };
 };
 
 const withCaptureSink = () => {
@@ -79,6 +92,35 @@ const withCaptureSink = () => {
     events: sink.events,
     layer: Layer.merge(clock.layer, makeTestWideEventSinkLayer(sink)),
     pendingSleeps: clock.pendingSleeps,
+    stepWallClock: clock.stepWallClock,
+  };
+};
+
+/**
+ * A wide-event sink that holds the first `publication` boundary event until
+ * `release`: the finalizer of that attempt, and so its follow-up, waits.
+ */
+const withFirstPublicationEventHeld = () => {
+  const clock = makeRecordingTestClockLayer();
+  const released = Promise.withResolvers<void>();
+  const reached = Promise.withResolvers<void>();
+  let held = false;
+  const sink: WideEventSinkShape = {
+    ...noopWideEventSink,
+    submit: (event) => {
+      if (held || event.boundary !== 'publication') {
+        return Effect.void;
+      }
+      held = true;
+      reached.resolve();
+      return Effect.promise(() => released.promise);
+    },
+  };
+  return {
+    layer: Layer.merge(clock.layer, makeTestWideEventSinkLayer(sink)),
+    pendingSleeps: clock.pendingSleeps,
+    reached: Effect.promise(() => reached.promise),
+    release: Effect.sync(() => released.resolve()),
   };
 };
 
@@ -1897,6 +1939,61 @@ describe('source control plane', () => {
         yield* TestClock.adjust(Duration.seconds(2));
         yield* yieldToHost(20);
         expect(yield* Ref.get(port.calls)).toBe(2);
+      }),
+    );
+
+    await Effect.runPromise(program.pipe(Effect.provide(capture.layer)));
+  });
+
+  test('admits the armed retry when the wall clock stepped back during its wait', async () => {
+    const capture = withCaptureSink();
+    const program = Effect.scoped(
+      Effect.gen(function* () {
+        const { store } = yield* makePolicyStore();
+        const port = yield* makeFailingPublication({ succeedFrom: 2 });
+        const control = yield* createSourceControl({ policyStore: store, publication: port.port, sources: new Map() });
+        yield* waitForSleeps(capture.pendingSleeps, 1000, 1);
+        capture.stepWallClock(-500);
+        yield* TestClock.adjust(Duration.seconds(1));
+        yield* waitForCount(port.calls, 2);
+        const settled = yield* waitFor(control, (view) => view.publication.lastOutcome === 'success');
+        expect(settled.publication).toMatchObject({ pendingDemand: false, revision: 'revision-2' });
+      }),
+    );
+
+    await Effect.runPromise(program.pipe(Effect.provide(capture.layer)));
+  });
+
+  test('keeps the later retry when an earlier attempt re-arms its timer last on another worker', async () => {
+    const capture = withFirstPublicationEventHeld();
+    const program = Effect.scoped(
+      Effect.gen(function* () {
+        const { store } = yield* makePolicyStore();
+        const port = yield* makeFailingPublication({ succeedFrom: 3 });
+        const control = yield* createSourceControl({
+          policyStore: store,
+          publication: port.port,
+          sources: new Map(),
+          workerCount: 2,
+        });
+        // The first attempt failed (retry due at 1 s); its follow-up waits on its event.
+        yield* capture.reached;
+        expect(yield* Ref.get(port.calls)).toBe(1);
+        // A request runs on the other worker, fails (retry due at 2 s) and arms its timer.
+        const request = yield* forkCommand(control.publish);
+        expect(yield* Fiber.join(request).pipe(Effect.flip)).toMatchObject({ reason: 'attempt-failed' });
+        yield* waitForSleeps(capture.pendingSleeps, 2000, 1);
+        // The first attempt's follow-up then replaces that timer with its own, due at 1 s.
+        yield* capture.release;
+        yield* waitForSleeps(capture.pendingSleeps, 1000, 1);
+
+        yield* TestClock.adjust(Duration.seconds(1));
+        yield* yieldToHost(20);
+        expect(yield* Ref.get(port.calls)).toBe(2);
+        yield* TestClock.adjust(Duration.seconds(1));
+        yield* waitForCount(port.calls, 3);
+        const settled = yield* waitFor(control, (view) => view.publication.lastOutcome === 'success');
+        expect(settled.publication).toMatchObject({ pendingDemand: false, revision: 'revision-3' });
       }),
     );
 

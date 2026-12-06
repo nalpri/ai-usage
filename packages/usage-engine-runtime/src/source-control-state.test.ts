@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { parseSourceControlSnapshot } from '@ai-usage/report-core/source-control';
 import {
   admitPublicationJob,
+  admitPublicationRetry,
   admitSourceJob,
   applyDetectionTransition,
   finishPublicationJobTransition,
@@ -493,7 +494,7 @@ describe('source control state transitions', () => {
       4,
       retryPolicy,
     );
-    expect(failed.decision).toEqual({ delayMs: 1000, requeue: 'after' });
+    expect(failed.decision).toEqual({ delayMs: 1000, dueAt: 1004, requeue: 'after' });
     expect(failed.state.publication).toMatchObject({
       acknowledgedRequestGeneration: 0,
       lastOutcome: 'failed',
@@ -558,12 +559,12 @@ describe('publication retry backoff', () => {
   test('backs off after a failure with pending demand and resets after a success', () => {
     const first = runningAttempt(requested(), 2);
     const firstFailure = finish(first, first.state, undefined, 10);
-    expect(firstFailure.decision).toEqual({ delayMs: 1000, requeue: 'after' });
+    expect(firstFailure.decision).toEqual({ delayMs: 1000, dueAt: 1010, requeue: 'after' });
     expect(firstFailure.state.publication).toMatchObject({ consecutiveFailures: 1, retryDueAt: 1010 });
 
     const second = runningAttempt(firstFailure.state, 1010);
     const secondFailure = finish(second, second.state, undefined, 1020);
-    expect(secondFailure.decision).toEqual({ delayMs: 2000, requeue: 'after' });
+    expect(secondFailure.decision).toEqual({ delayMs: 2000, dueAt: 3020, requeue: 'after' });
     expect(secondFailure.state.publication).toMatchObject({ consecutiveFailures: 2, retryDueAt: 3020 });
 
     const third = runningAttempt(secondFailure.state, 3020);
@@ -639,38 +640,57 @@ describe('publication retry backoff', () => {
     expect(sourceFinish.state.publication.explicitRequestPending).toBe(false);
 
     const failed = finish(attempt, sourceFinish.state, undefined, 20);
-    expect(failed.decision).toEqual({ delayMs: 1000, requeue: 'after' });
+    expect(failed.decision).toEqual({ delayMs: 1000, dueAt: 1020, requeue: 'after' });
   });
 
-  test('refuses a retry admission after a success ended the backoff or when no demand is pending', () => {
+  test('stops a retry timer after a success ended the backoff, while a job is queued, or when no demand is pending', () => {
     const attempt = runningAttempt(requested(), 2);
     const failed = finish(attempt, attempt.state, undefined, 10).state;
-    expect(admitPublicationJob(failed, 1010, 'retry').decision).toMatchObject({ reason: 'retry' });
+    expect(admitPublicationRetry(failed, 1010, 1010, retryPolicy).decision).toMatchObject({
+      _tag: 'admitted',
+      job: { reason: 'retry' },
+    });
+
+    const queued = admitPublicationJob(failed, 20, 'request').state;
+    expect(admitPublicationRetry(queued, 1010, 1010, retryPolicy).decision).toEqual({ _tag: 'refused' });
 
     const explicit = runningAttempt(requestPublicationTransition(failed, 20).state, 20);
     const succeeded = finish(explicit, explicit.state, { revision: 'b'.repeat(64) }, 30).state;
     expect(succeeded.publication.retryDueAt).toBeUndefined();
-    const obsolete = admitPublicationJob(succeeded, 1010, 'retry');
-    expect(obsolete.decision).toBeUndefined();
+    const obsolete = admitPublicationRetry(succeeded, 1010, 1010, retryPolicy);
+    expect(obsolete.decision).toEqual({ _tag: 'refused' });
     expect(obsolete.state).toBe(succeeded);
 
     const withoutDemand = { ...succeeded, publication: { ...succeeded.publication, retryDueAt: 1010 } };
-    expect(admitPublicationJob(withoutDemand, 1010, 'retry').decision).toBeUndefined();
+    expect(admitPublicationRetry(withoutDemand, 1010, 1010, retryPolicy).decision).toEqual({ _tag: 'refused' });
   });
 
-  test('refuses a retry admission before the due time a later failure set', () => {
+  test('admits the retry armed for the current deadline whatever the wall clock reads', () => {
+    const attempt = runningAttempt(requested(), 2);
+    const failed = finish(attempt, attempt.state, undefined, 10).state;
+    expect(failed.publication.retryDueAt).toBe(1010);
+    // The wall clock stepped back 500 ms while the timer slept its 1000 ms.
+    expect(admitPublicationRetry(failed, 510, 1010, retryPolicy).decision).toMatchObject({ _tag: 'admitted' });
+  });
+
+  test('sends a timer whose deadline a later failure replaced to sleep until the current deadline', () => {
     const attempt = runningAttempt(requested(), 2);
     const failed = finish(attempt, attempt.state, undefined, 10).state;
     const staleDueAt = failed.publication.retryDueAt ?? 0;
     const early = runningAttempt(requestPublicationTransition(failed, 20).state, 20);
     const failedAgain = finish(early, early.state, undefined, 30).state;
-    const dueAt = failedAgain.publication.retryDueAt ?? 0;
-    expect(dueAt).toBeGreaterThan(staleDueAt);
+    expect(failedAgain.publication.retryDueAt).toBe(2030);
 
-    const stale = admitPublicationJob(failedAgain, staleDueAt, 'retry');
-    expect(stale.decision).toBeUndefined();
+    const stale = admitPublicationRetry(failedAgain, staleDueAt, staleDueAt, retryPolicy);
+    expect(stale.decision).toEqual({ _tag: 'rearm', delayMs: 1020, dueAt: 2030 });
     expect(stale.state).toBe(failedAgain);
-    expect(admitPublicationJob(failedAgain, dueAt, 'retry').decision).toMatchObject({ reason: 'retry' });
+    expect(admitPublicationRetry(failedAgain, 2030, 2030, retryPolicy).decision).toMatchObject({ _tag: 'admitted' });
+    // A wall clock far behind the deadline sleeps at most the longest retry delay.
+    expect(admitPublicationRetry(failedAgain, -100_000, staleDueAt, retryPolicy).decision).toEqual({
+      _tag: 'rearm',
+      delayMs: 60_000,
+      dueAt: 2030,
+    });
   });
 
   test('never settles a retry behind a queued source', () => {
@@ -707,7 +727,7 @@ describe('publication orderings around a backoff and the RTK wait', () => {
     state: ReturnType<typeof initialSourceControlState>;
   }
 
-  const admit = (simulation: Simulation, reason: PublicationJob['reason']): void => {
+  const admit = (simulation: Simulation, reason: Exclude<PublicationJob['reason'], 'retry'>): void => {
     const admitted = admitPublicationJob(simulation.state, simulation.now, reason);
     simulation.state = admitted.state;
     simulation.job = admitted.decision ?? simulation.job;
@@ -777,7 +797,7 @@ describe('publication orderings around a backoff and the RTK wait', () => {
     if (finished.decision.requeue === 'now') {
       admit(simulation, 'request');
     } else if (finished.decision.requeue === 'after') {
-      simulation.retryDueAt = simulation.now + finished.decision.delayMs;
+      simulation.retryDueAt = finished.decision.dueAt;
     }
   };
 
@@ -796,9 +816,17 @@ describe('publication orderings around a backoff and the RTK wait', () => {
     'other-wake': (simulation) => runSource(simulation, 'checkouts.status', changed),
     'producer-change': (simulation) => runSource(simulation, 'claude.sessions', changed),
     'retry-timer': (simulation) => {
-      simulation.now = Math.max(simulation.now, simulation.retryDueAt ?? simulation.now);
+      const armedFor = simulation.retryDueAt;
+      if (armedFor === undefined) {
+        return;
+      }
+      simulation.now = Math.max(simulation.now, armedFor);
       simulation.retryDueAt = undefined;
-      admit(simulation, 'retry');
+      const admitted = admitPublicationRetry(simulation.state, simulation.now, armedFor, retryPolicy);
+      simulation.state = admitted.state;
+      if (admitted.decision._tag === 'admitted') {
+        simulation.job = admitted.decision.job;
+      }
     },
     // The policy command records the change, then requests a publication explicitly.
     'rtk-disabled': (simulation) => {

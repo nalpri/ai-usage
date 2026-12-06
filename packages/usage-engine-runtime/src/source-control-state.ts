@@ -113,7 +113,16 @@ export interface PublicationRetryPolicy {
 export type PublicationFinishDecision =
   | { readonly requeue: 'none' }
   | { readonly requeue: 'now' }
-  | { readonly delayMs: number; readonly requeue: 'after' };
+  | { readonly delayMs: number; readonly dueAt: number; readonly requeue: 'after' };
+
+/**
+ * What a retry timer armed for `dueAt` does when it fires: queue the retry,
+ * sleep again for the deadline a later failure set, or stop.
+ */
+export type PublicationRetryAdmission =
+  | { readonly _tag: 'admitted'; readonly job: PublicationJob }
+  | { readonly _tag: 'rearm'; readonly delayMs: number; readonly dueAt: number }
+  | { readonly _tag: 'refused' };
 
 export interface SourceStartDecision {
   readonly rtkTargetGeneration: number;
@@ -442,42 +451,30 @@ const publicationDemandPending = (publication: InternalPublicationState): boolea
 /**
  * A source wake waits for a scheduled retry, which covers its data, unless an
  * explicit request is pending: one that RTK held back is attempted on RTK's
- * wake. A retry whose backoff was ended (by a success or an explicit attempt),
- * that comes before the due time a later failure set, or that finds no demand
- * admits nothing. An explicit request is never refused here.
+ * wake. An explicit request is never refused here.
  */
 const publicationAdmissionRefused = (
   publication: InternalPublicationState,
   queuedAt: number,
-  reason: PublicationJob['reason'],
+  reason: Exclude<PublicationJob['reason'], 'retry'>,
 ): boolean => {
   if (publication.queued || publication.running) {
     return true;
   }
-  if (reason === 'source-wake') {
-    return (
-      !publication.explicitRequestPending && publication.retryDueAt !== undefined && queuedAt < publication.retryDueAt
-    );
-  }
-  if (reason === 'retry') {
-    return (
-      publication.retryDueAt === undefined ||
-      queuedAt < publication.retryDueAt ||
-      !publicationDemandPending(publication)
-    );
-  }
-  return false;
+  return (
+    reason === 'source-wake' &&
+    !publication.explicitRequestPending &&
+    publication.retryDueAt !== undefined &&
+    queuedAt < publication.retryDueAt
+  );
 };
 
-export const admitPublicationJob = (
+const queuePublicationJob = (
   state: InternalControlState,
   queuedAt: number,
   reason: PublicationJob['reason'],
-): StateTransition<PublicationJob | undefined> => {
-  if (publicationAdmissionRefused(state.publication, queuedAt, reason)) {
-    return transition(state, state, undefined, queuedAt);
-  }
-  return transition(
+): StateTransition<PublicationJob> =>
+  transition(
     state,
     {
       ...state,
@@ -487,6 +484,45 @@ export const admitPublicationJob = (
     { _tag: 'publication', deferrals: 0, queuedAt, reason },
     queuedAt,
   );
+
+export const admitPublicationJob = (
+  state: InternalControlState,
+  queuedAt: number,
+  reason: Exclude<PublicationJob['reason'], 'retry'>,
+): StateTransition<PublicationJob | undefined> =>
+  publicationAdmissionRefused(state.publication, queuedAt, reason)
+    ? transition(state, state, undefined, queuedAt)
+    : queuePublicationJob(state, queuedAt, reason);
+
+/**
+ * Admits the retry of the timer armed for `armedFor`. The timer owns the retry
+ * when that deadline is still the current one, whatever the wall clock reads.
+ * A timer whose deadline a later failure replaced sleeps until the current
+ * deadline instead (at most `maxDelayMs`): it may be the only timer left. A
+ * backoff that was ended (by a success or an explicit attempt), a queued or
+ * running publication, or no pending demand stops the timer.
+ */
+export const admitPublicationRetry = (
+  state: InternalControlState,
+  queuedAt: number,
+  armedFor: number,
+  policy: PublicationRetryPolicy,
+): StateTransition<PublicationRetryAdmission> => {
+  const { publication } = state;
+  if (
+    publication.queued ||
+    publication.running ||
+    publication.retryDueAt === undefined ||
+    !publicationDemandPending(publication)
+  ) {
+    return transition(state, state, { _tag: 'refused' }, queuedAt);
+  }
+  if (publication.retryDueAt !== armedFor) {
+    const delayMs = Math.min(Math.max(publication.retryDueAt - queuedAt, 0), policy.maxDelayMs);
+    return transition(state, state, { _tag: 'rearm', delayMs, dueAt: publication.retryDueAt }, queuedAt);
+  }
+  const queued = queuePublicationJob(state, queuedAt, 'retry');
+  return { decision: { _tag: 'admitted', job: queued.decision }, state: queued.state };
 };
 
 export const publicationSettleDecision = (
@@ -841,7 +877,7 @@ const failedPublicationFollowUp = (
   }
   const delayMs = publicationRetryDelayMs(publication.consecutiveFailures + 1, policy);
   return pending && delayMs !== undefined
-    ? { decision: { delayMs, requeue: 'after' }, retryDueAt: finishedAt + delayMs }
+    ? { decision: { delayMs, dueAt: finishedAt + delayMs, requeue: 'after' }, retryDueAt: finishedAt + delayMs }
     : { decision: { requeue: 'none' } };
 };
 
