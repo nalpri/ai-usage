@@ -155,7 +155,11 @@ The writer lock is keyed to the canonical durable database path, not the state
 directory. Two engines targeting one database therefore contend even if their
 rendezvous directories differ. Lock and rendezvous recovery validate identity,
 ownership, file type, link count, PID liveness, and process start time and fail
-closed when evidence is suspicious.
+closed when evidence is suspicious. A writer start that creates the store
+directory resolves only once the parent of every directory it created is synced
+(a parent the engine may not open for reading is skipped, as on Windows, where a
+directory cannot be opened); a start refused before then removes the
+directories it created, so the next start creates and syncs them again.
 
 The engine owns all usage-domain mutations, including source policies, machine
 identity/label, project groups, Cursor imports, merge preview/confirmation,
@@ -522,7 +526,8 @@ Owns the durable SQLite schema and explicitly separate exports:
 
 - `./reader`: existing-store compatibility and bounded query-only reads, plus
   the parent-directory sync the engine lock runs on the store directory it
-  creates (an fsync of existing directories, no store write);
+  creates (`syncParentsOfCreatedDirectories`, an fsync of existing directories,
+  no store write);
 - `./performance-testing`: benchmark-only, server-only Session query
   instrumentation. It is inert unless `AI_USAGE_PERF=1`, may be imported only
   by the Web server hook (plus repository benchmark tooling), and is never a
