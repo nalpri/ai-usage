@@ -105,7 +105,7 @@ describe('Cursor CSV reconciliation', () => {
       clusterGapMs: 5 * 60_000,
       maxSessionSpanMs: 60 * 60_000,
       reconcileWindowMs: 3 * 60_000,
-    });
+    }).sessions;
 
     expect(session?.source.sourceSessionId).toBe('2026-06-03T09:00:00.000Z');
     expect(session?.source.artifactPath).toBe(exportPath);
@@ -163,7 +163,7 @@ describe('Cursor CSV reconciliation', () => {
       [localCursorSession('2026-06-03T09:00:00.000Z'), localCursorSession('2026-06-03T09:00:20.000Z')],
       turns,
       { clusterGapMs: 5 * 60_000, maxSessionSpanMs: 60 * 60_000, reconcileWindowMs: 3 * 60_000 },
-    );
+    ).sessions;
 
     expect(sessions.some((session) => session.ambiguous)).toBe(true);
   });
@@ -186,12 +186,43 @@ describe('Cursor CSV reconciliation', () => {
       clusterGapMs: 5 * 60_000,
       maxSessionSpanMs: 60 * 60_000,
       reconcileWindowMs: 3 * 60_000,
-    });
+    }).sessions;
 
     expect(sessions).toHaveLength(2);
     expect(sessions.some((session) => session.name.startsWith('Cursor export'))).toBe(true);
     const orphan = sessions.find((session) => session.name.startsWith('Cursor export'));
     expect(orphan?.source.artifactPath).toBe(exportPath);
     expect(orphan?.source.sourcePath).toBeUndefined();
+  });
+
+  test('returns, parallel to the sessions, the export turns each one holds, every turn once', () => {
+    const storage = new TestMemoryStorage();
+    const exportPath = `${storage.home}/cursor.csv`;
+    storage.writeText(
+      'cursor.csv',
+      csv([
+        '"2026-06-03T09:01:00.000Z","alex@example.com","","","Included","composer-2.5-fast","No","0","10","20","3","33","0.10"',
+        '"2026-06-03T09:02:00.000Z","alex@example.com","","","Included","composer-2.5-fast","No","0","11","20","3","34","0.10"',
+        '"2026-06-03T12:00:00.000Z","alex@example.com","","","Included","composer-2.5-fast","No","0","12","20","3","35","0.10"',
+      ]),
+    );
+    const turns = runWithStorage(
+      collectCursorCsvTurns({ usageExportPaths: [exportPath], clusterGapMs: 5 * 60_000, user: 'alex@example.com' }),
+      storage,
+    );
+
+    const { heldTurns, sessions } = reconcileCursorSessions(
+      [localCursorSession('2026-06-03T09:00:00.000Z'), localCursorSession('2026-06-03T20:00:00.000Z')],
+      turns,
+      { clusterGapMs: 5 * 60_000, maxSessionSpanMs: 60 * 60_000, reconcileWindowMs: 3 * 60_000 },
+    );
+
+    expect(heldTurns).toHaveLength(sessions.length);
+    expect(heldTurns.map((held) => held.map((turn) => turn.date.toISOString().slice(11, 16)))).toEqual([
+      ['09:01', '09:02'],
+      [],
+      ['12:00'],
+    ]);
+    expect(new Set(heldTurns.flat()).size).toBe(turns.length);
   });
 });

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { LocalHistoryError, type LocalHistoryWarning } from '@ai-usage/local-machine/errors';
 import {
@@ -5,7 +6,8 @@ import {
   type LocalHistoryStorage as LocalHistoryStorageService,
 } from '@ai-usage/local-machine/local-history';
 import { approxCost, priceFor } from '@ai-usage/report-core/pricing';
-import type { UsageModelSegment } from '@ai-usage/report-core/types';
+import { MAX_SOURCE_TURNS_PER_ROW } from '@ai-usage/report-core/report-budgets';
+import type { HeldSourceTurns, SourceTurn, UsageModelSegment } from '@ai-usage/report-core/types';
 import type { TokenCounts } from '@ai-usage/report-core/usage-row';
 import { Effect } from 'effect';
 import { CURSOR_CSV_MAX_BYTES } from '../history-budgets';
@@ -343,22 +345,80 @@ export const clusterFromTurns = (turns: CursorCsvTurn[]): CursorCsvCluster => {
   };
 };
 
-export const clusterTurns = (turns: CursorCsvTurn[], clusterGapMs: number): CursorCsvCluster[] => {
+/** Turns sorted by date and split wherever two neighbours lie more than `clusterGapMs` apart. */
+export const groupCursorCsvTurns = (turns: readonly CursorCsvTurn[], clusterGapMs: number): CursorCsvTurn[][] => {
   const sorted = [...turns].sort((a, b) => a.date.getTime() - b.date.getTime());
-  const clusters: CursorCsvCluster[] = [];
+  const groups: CursorCsvTurn[][] = [];
   let current: CursorCsvTurn[] = [];
   for (const turn of sorted) {
     const previous = current.at(-1);
     if (previous && turn.date.getTime() - previous.date.getTime() > clusterGapMs) {
-      clusters.push(clusterFromTurns(current));
+      groups.push(current);
       current = [];
     }
     current.push(turn);
   }
   if (current.length) {
-    clusters.push(clusterFromTurns(current));
+    groups.push(current);
   }
-  return clusters;
+  return groups;
+};
+
+export const clusterTurns = (turns: CursorCsvTurn[], clusterGapMs: number): CursorCsvCluster[] =>
+  groupCursorCsvTurns(turns, clusterGapMs).map(clusterFromTurns);
+
+/**
+ * Version of the source turn key below (ADR 0100). Changing `cursorCsvTurnKey` changes every key, so it
+ * must raise this version: a record of another version is treated as absent, never matched.
+ */
+export const CURSOR_SOURCE_TURN_KEY_VERSION = 1;
+const CURSOR_SOURCE_TURNS_SKIPPED_OPERATION = 'cursorCsv.sourceTurnsSkipped';
+
+/** One export turn as the store records it: its key is the first 128 bits of the SHA-256 of `cursorCsvTurnKey`. */
+export const cursorSourceTurn = (turn: CursorCsvTurn): SourceTurn => ({
+  atMs: turn.date.getTime(),
+  costActual: turn.costActual,
+  costQuota: turn.costQuota,
+  key: createHash('sha256').update(cursorCsvTurnKey(turn)).digest('hex').slice(0, 32),
+  model: turn.model,
+  tokCr: turn.tokens.cr,
+  tokCw: turn.tokens.cw,
+  tokIn: turn.tokens.in,
+  tokOut: turn.tokens.out,
+});
+
+/**
+ * Which emitted row holds each export turn this pass read (ADR 0100): `heldTurns` runs parallel to `rows`.
+ * A row no turn reached is no holder; a holder above `maxTurnsPerRow` is left out with a warning, so its
+ * turns are held by nobody this pass and no row is superseded on their account.
+ */
+export const declareCursorSourceTurns = <Row>(
+  rows: readonly Row[],
+  heldTurns: readonly (readonly CursorCsvTurn[])[],
+  sessionLeadMs: number,
+  maxTurnsPerRow: number = MAX_SOURCE_TURNS_PER_ROW,
+): { readonly sourceTurns: HeldSourceTurns<Row>; readonly warnings: LocalHistoryWarning[] } => {
+  const holders: { row: Row; turns: SourceTurn[] }[] = [];
+  let skipped = 0;
+  for (const [index, row] of rows.entries()) {
+    const turns = heldTurns[index] ?? [];
+    if (turns.length > maxTurnsPerRow) {
+      skipped++;
+    } else if (turns.length > 0) {
+      holders.push({ row, turns: turns.map(cursorSourceTurn) });
+    }
+  }
+  const warnings: LocalHistoryWarning[] =
+    skipped > 0
+      ? [
+          {
+            harness: 'cursor',
+            message: `Cursor source turns not declared for ${skipped} row(s) above ${maxTurnsPerRow} turns`,
+            operation: CURSOR_SOURCE_TURNS_SKIPPED_OPERATION,
+          },
+        ]
+      : [];
+  return { sourceTurns: { holders, keyVersion: CURSOR_SOURCE_TURN_KEY_VERSION, sessionLeadMs }, warnings };
 };
 
 export const collectCursorCsvTurnsResult = (

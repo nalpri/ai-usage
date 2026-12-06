@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { createHash } from 'node:crypto';
 import { LocalHistoryStorage } from '@ai-usage/local-machine/local-history';
 import { OPENCODE_SCHEMA_SQL } from '@ai-usage/local-machine/opencode-schema';
 import { TestMemoryStorage } from '@ai-usage/local-machine/testing/memory-storage';
@@ -6,6 +7,7 @@ import { Effect } from 'effect';
 import { collectSelectedHarnessResults, collectSelectedHarnessRows } from './collectors';
 import { collectClaude, collectClaudeRetentionWarnings } from './collectors/claude';
 import { collectCursor, collectCursorResult } from './collectors/cursor';
+import { collectCursorCsvTurnsResult, cursorCsvTurnKey, declareCursorSourceTurns } from './collectors/cursor-csv';
 import {
   classifyOpenCodeTitle,
   collectOpenCode,
@@ -122,6 +124,7 @@ const assistantRow = (
   columns: Omit<OpenCodeMessageFixture, 'id' | 'session_id'>,
 ): OpenCodeMessageFixture => ({ id, role: 'assistant', session_id: sessionId, tokens_type: 'object', ...columns });
 
+const SOURCE_TURN_KEY = /^[0-9a-f]{32}$/;
 const CURSOR_DB = '.config/Cursor/User/globalStorage/state.vscdb';
 const CURSOR_COMPOSER_SQL = "SELECT key, value FROM cursorDiskKV WHERE key LIKE 'composerData:%'";
 const CURSOR_TOKEN_SQL =
@@ -1682,6 +1685,163 @@ describe('Cursor export supersession', () => {
     expect(result.supersededSessionlessRows).toBeUndefined();
     expect(result.warnings).toEqual([
       expect.objectContaining({ harness: 'cursor', operation: 'cursorCsv.supersessionSkipped' }),
+    ]);
+  });
+});
+
+describe('Cursor declares held source turns', () => {
+  const EXPORTS = 'exports';
+  const turn = (time: string, tokens = 15) =>
+    `"2026-07-30T${time}:00.000Z","alex@example.com","","","On-Demand","gpt-5","No","0","${tokens - 5}","0","5","${tokens}","0.01"`;
+  const writeExport = (storage: TestMemoryStorage, name: string, times: readonly string[]) =>
+    storage.writeText(`${EXPORTS}/${name}`, cursorCsv(times.map((time) => turn(time))));
+  /** Composers with a user bubble each, so the collector maps every one to a session row. */
+  const writeComposers = (storage: TestMemoryStorage, composers: readonly { id: string; createdAt: string }[]) => {
+    storage.writeDatabaseRows(
+      CURSOR_DB,
+      CURSOR_COMPOSER_SQL,
+      composers.map(({ id, createdAt }) => ({
+        key: `composerData:${id}`,
+        value: JSON.stringify({
+          name: `Composer ${id}`,
+          createdAt: Date.parse(createdAt),
+          totalLinesAdded: 0,
+          totalLinesRemoved: 0,
+        }),
+      })),
+    );
+    storage.writeDatabaseRows(CURSOR_DB, CURSOR_TOKEN_SQL, []);
+    storage.writeDatabaseRows(
+      CURSOR_DB,
+      CURSOR_USER_SQL,
+      composers.map(({ id }) => ({ key: `bubbleId:${id}:user-1`, value: JSON.stringify({ type: 1, text: 'Hello' }) })),
+    );
+  };
+  const csvOptions = (storage: TestMemoryStorage) => ({
+    clusterGapMs: 5 * 60_000,
+    usageExportDir: `${storage.home}/${EXPORTS}`,
+  });
+  const collect = (storage: TestMemoryStorage) => runWithStorage(collectCursorResult(csvOptions(storage)), storage);
+  const minutesOf = (turns: readonly { atMs: number }[]) =>
+    turns.map((held) => new Date(held.atMs).toISOString().slice(11, 16));
+
+  test('names the session row and the export row holding each turn, every turn once', () => {
+    const storage = new TestMemoryStorage();
+    writeComposers(storage, [{ id: 'composer-1', createdAt: '2026-07-30T10:00:00.000Z' }]);
+    writeExport(storage, 'a.csv', ['10:01', '10:30', '12:00']);
+
+    const result = collect(storage);
+    const holders = result.sourceTurns?.holders ?? [];
+
+    expect(result.sourceTurns).toMatchObject({ keyVersion: 1, sessionLeadMs: 180_000 });
+    expect(holders.map((holder) => [holder.row.source?.sourceSessionId ?? null, minutesOf(holder.turns)])).toEqual([
+      ['composer-1', ['10:01', '10:30']],
+      [null, ['12:00']],
+    ]);
+    for (const holder of holders) {
+      expect(result.rows).toContain(holder.row);
+    }
+    const keys = holders.flatMap((holder) => holder.turns.map((held) => held.key));
+    expect(new Set(keys).size).toBe(3);
+  });
+
+  test('keys each turn by the first 128 bits of the SHA-256 of its export key, stable across files and passes', () => {
+    const storage = new TestMemoryStorage();
+    writeExport(storage, 'a.csv', ['10:00', '10:02']);
+    writeExport(storage, 'b.csv', ['10:02', '10:04']);
+    const turns = runWithStorage(collectCursorCsvTurnsResult(csvOptions(storage)), storage).turns;
+    const expected = turns
+      .map((parsed) => createHash('sha256').update(cursorCsvTurnKey(parsed)).digest('hex').slice(0, 32))
+      .sort();
+
+    const first = collect(storage);
+    const second = collect(storage);
+    const keysOf = (result: typeof first) =>
+      (result.sourceTurns?.holders ?? []).flatMap((holder) => holder.turns.map((held) => held.key)).sort();
+
+    expect(expected).toHaveLength(3);
+    expect(keysOf(first)).toEqual(expected);
+    expect(keysOf(second)).toEqual(expected);
+    expect(first.sourceTurns?.holders[0]?.turns[0]).toEqual({
+      atMs: Date.parse('2026-07-30T10:00:00.000Z'),
+      costActual: 0.01,
+      costQuota: 0,
+      key: expect.stringMatching(SOURCE_TURN_KEY),
+      model: 'gpt-5',
+      tokCr: 0,
+      tokCw: 0,
+      tokIn: 10,
+      tokOut: 5,
+    });
+  });
+
+  test('without a Cursor database every turn is held by an export row', () => {
+    const storage = new TestMemoryStorage();
+    writeExport(storage, 'a.csv', ['10:00', '10:02', '12:00']);
+
+    const result = collect(storage);
+
+    expect(result.sourceTurns?.holders.map((holder) => holder.row.source?.sourceSessionId ?? null)).toEqual([
+      null,
+      null,
+    ]);
+    expect(result.sourceTurns?.holders.flatMap((holder) => minutesOf(holder.turns))).toEqual([
+      '10:00',
+      '10:02',
+      '12:00',
+    ]);
+  });
+
+  test('declares nothing while the Cursor database cannot be read', () => {
+    const storage = new TestMemoryStorage();
+    storage.writeText(CURSOR_DB, '');
+    writeExport(storage, 'a.csv', ['10:00']);
+
+    const result = collect(storage);
+
+    expect(result.sourceTurns).toBeUndefined();
+    expect(result.warnings.map((warning) => warning.operation)).toContain('cursorCsv.deferred');
+  });
+
+  test('declares nothing when the export cannot be read', () => {
+    const storage = new TestMemoryStorage();
+    storage.writeText(`${EXPORTS}/broken.csv`, 'Not,A,Cursor,Export\n1,2,3,4');
+
+    const result = collect(storage);
+
+    expect(result.sourceTurns).toBeUndefined();
+    expect(result.warnings).toEqual([
+      expect.objectContaining({ message: expect.stringContaining('Failed to import Cursor CSV usage export') }),
+    ]);
+  });
+
+  test('a composer no turn reached is not a holder', () => {
+    const storage = new TestMemoryStorage();
+    writeComposers(storage, [
+      { id: 'composer-1', createdAt: '2026-07-30T10:00:00.000Z' },
+      { id: 'composer-2', createdAt: '2026-07-30T15:00:00.000Z' },
+    ]);
+    writeExport(storage, 'a.csv', ['10:01']);
+
+    const result = collect(storage);
+
+    expect(result.rows.map((row) => row.source?.sourceSessionId).sort()).toEqual(['composer-1', 'composer-2']);
+    expect(result.sourceTurns?.holders.map((holder) => holder.row.source?.sourceSessionId)).toEqual(['composer-1']);
+  });
+
+  test('leaves out a holder above the bound with a warning and declares the others', () => {
+    const storage = new TestMemoryStorage();
+    writeExport(storage, 'a.csv', ['10:00', '10:02', '12:00']);
+    const turns = runWithStorage(collectCursorCsvTurnsResult(csvOptions(storage)), storage).turns;
+    const rows = collect(storage).rows;
+    const heldTurns = [turns.slice(0, 2), turns.slice(2)];
+
+    const declaration = declareCursorSourceTurns(rows, heldTurns, 180_000, 1);
+
+    expect(rows).toHaveLength(2);
+    expect(declaration.sourceTurns.holders.map((holder) => holder.row)).toEqual(rows.slice(1));
+    expect(declaration.warnings).toEqual([
+      expect.objectContaining({ harness: 'cursor', operation: 'cursorCsv.sourceTurnsSkipped' }),
     ]);
   });
 });
