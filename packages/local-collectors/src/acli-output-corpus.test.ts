@@ -114,6 +114,13 @@ const deepAdf = (depth: number): unknown => {
   }
   return node;
 };
+/**
+ * A body whose one text node is the `visit`-th node `adfText` visits: the root object is visit 1,
+ * its content array visit 2, and each textless empty-array pad before the text node costs one.
+ */
+const adfTextAtVisit = (visit: number): unknown => ({
+  content: [...Array.from({ length: visit - 3 }, () => []), { text: 'last', type: 'text' }],
+});
 
 describe('acli jira workitem view --json (parseJiraIssueView)', () => {
   test('the well-formed REST-style and flat views are observed with every field', async () => {
@@ -804,8 +811,13 @@ describe('acli jira workitem view --json (parseJiraIssueView)', () => {
         'comment ADF mention',
         json(comments([comment(1, { body: { content: [{ attrs: { text: '@Someone' }, type: 'mention' }] } })])),
       ],
-      ['comment ADF depth 19', json(comments([comment(1, { body: deepAdf(19) })]))],
-      ['comment ADF depth 20', json(comments([comment(1, { body: deepAdf(20) })]))],
+      // Each deepAdf wrapper adds two traversal levels: the object and its content array.
+      ['comment ADF text at depth 20', json(comments([comment(1, { body: deepAdf(10) })]))],
+      ['comment ADF text at depth 21', json(comments([comment(1, { body: [deepAdf(10)] })]))],
+      ['comment ADF 19 wrappers (text at depth 38)', json(comments([comment(1, { body: deepAdf(19) })]))],
+      ['comment ADF 20 wrappers (text at depth 40)', json(comments([comment(1, { body: deepAdf(20) })]))],
+      ['comment ADF text at visit 2000', json(comments([comment(1, { body: adfTextAtVisit(2000) })]))],
+      ['comment ADF text at visit 2001', json(comments([comment(1, { body: adfTextAtVisit(2001) })]))],
       [
         'comment ADF 3000 text nodes',
         json(
@@ -862,10 +874,14 @@ describe('acli jira workitem view --json (parseJiraIssueView)', () => {
         "assignee empty object": "assigneeLabel="someone"",
         "assignee label at 65": "assigneeLabel="axxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"",
         "assignee name field": "assigneeLabel="Login Name"",
+        "comment ADF 19 wrappers (text at depth 38)": "commentCount=1 comments=[{"authorLabel":"Author 1","createdAt":"2026-10-11T08:00:00.000Z","excerpt":"","id":"1"}]",
+        "comment ADF 20 wrappers (text at depth 40)": "commentCount=1 comments=[{"authorLabel":"Author 1","createdAt":"2026-10-11T08:00:00.000Z","excerpt":"","id":"1"}]",
         "comment ADF 3000 text nodes": "commentCount=1 comments=[{"authorLabel":"Author 1","createdAt":"2026-10-11T08:00:00.000Z","excerpt":"w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w w","id":"1"}]",
-        "comment ADF depth 19": "commentCount=1 comments=[{"authorLabel":"Author 1","createdAt":"2026-10-11T08:00:00.000Z","excerpt":"","id":"1"}]",
-        "comment ADF depth 20": "commentCount=1 comments=[{"authorLabel":"Author 1","createdAt":"2026-10-11T08:00:00.000Z","excerpt":"","id":"1"}]",
         "comment ADF mention": "commentCount=1 comments=[{"authorLabel":"Author 1","createdAt":"2026-10-11T08:00:00.000Z","excerpt":"@Someone","id":"1"}]",
+        "comment ADF text at depth 20": "commentCount=1 comments=[{"authorLabel":"Author 1","createdAt":"2026-10-11T08:00:00.000Z","excerpt":"deep","id":"1"}]",
+        "comment ADF text at depth 21": "commentCount=1 comments=[{"authorLabel":"Author 1","createdAt":"2026-10-11T08:00:00.000Z","excerpt":"","id":"1"}]",
+        "comment ADF text at visit 2000": "commentCount=1 comments=[{"authorLabel":"Author 1","createdAt":"2026-10-11T08:00:00.000Z","excerpt":"last","id":"1"}]",
+        "comment ADF text at visit 2001": "commentCount=1 comments=[{"authorLabel":"Author 1","createdAt":"2026-10-11T08:00:00.000Z","excerpt":"","id":"1"}]",
         "comment author address": "commentCount=1 comments=[{"authorLabel":"someone","createdAt":"2026-10-11T08:00:00.000Z","excerpt":"Note 1","id":"1"}]",
         "comment author at 65": "commentCount=1 comments=[{"authorLabel":"axxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx","createdAt":"2026-10-11T08:00:00.000Z","excerpt":"Note 1","id":"1"}]",
         "comment author missing": "commentCount=1 comments=[{"authorLabel":"someone","createdAt":"2026-10-11T08:00:00.000Z","excerpt":"Note 1","id":"1"}]",

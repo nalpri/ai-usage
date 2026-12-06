@@ -1223,9 +1223,11 @@ describe('gh search prs --json (parsePullRequestSearch)', () => {
     const cases: (readonly [string, CliResponse, number?])[] = [
       ...MALFORMED_BODIES.map(([name, stdout]) => [name, { stdout }] as const),
       ['number zero', json([{ ...row(12), number: 0, url: 'https://github.com/fixture/project/pull/0' }])],
-      ['number negative', json([{ ...row(12), number: -1 }])],
-      ['number fractional', json([{ ...row(12), number: 1.5 }])],
-      ['number unsafe', json([{ ...row(12), number: 2 ** 53 }])],
+      // Each number case carries its own canonical URL, so only the number check can refuse it.
+      ['number negative', json([row(-1)])],
+      ['number fractional', json([row(1.5)])],
+      ['number largest safe integer', json([row(Number.MAX_SAFE_INTEGER)])],
+      ['number unsafe', json([row(2 ** 53)])],
       ['nameWithOwner at 256', json([row(12, `fixture/${'p'.repeat(248)}`)])],
       ['nameWithOwner at 257', json([row(12, `fixture/${'p'.repeat(249)}`)])],
       ['nameWithOwner dotted owner', json([row(12, 'fix.ture/project')])],
@@ -1282,6 +1284,7 @@ describe('gh search prs --json (parsePullRequestSearch)', () => {
         "nameWithOwner without owner": "invalid: gh returned an unexpected pull request search shape links=[] truncated=false",
         "not JSON": "invalid: gh returned an unexpected pull request search shape links=[] truncated=false",
         "number fractional": "invalid: gh returned an unexpected pull request search shape links=[] truncated=false",
+        "number largest safe integer": "observed links=[fixture/project#9007199254740991] truncated=false",
         "number negative": "invalid: gh returned an unexpected pull request search shape links=[] truncated=false",
         "number unsafe": "invalid: gh returned an unexpected pull request search shape links=[] truncated=false",
         "number zero": "invalid: gh returned an unexpected pull request search shape links=[] truncated=false",
