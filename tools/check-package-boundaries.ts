@@ -159,6 +159,7 @@ const localMachineTestingHarnessHome = `${localMachinePackage}/testing/harness-h
 const reportDataPackage = '@ai-usage/report-data';
 const reportDataPortableReport = `${reportDataPackage}/portable-report`;
 const reportDataWorkContextRead = `${reportDataPackage}/work-context-read`;
+const reportDataProviderQuotaHistory = `${reportDataPackage}/provider-quota-history`;
 
 const engineRuntimeAllowedWorkspaceDependencies = new Set([
   '@ai-usage/effect-runtime',
@@ -283,9 +284,10 @@ const targetImportReason = (
     packageName === '@ai-usage/cli' &&
     isPackageOrSubpath(specifier, reportDataPackage) &&
     specifier !== reportDataPortableReport &&
-    specifier !== reportDataWorkContextRead
+    specifier !== reportDataWorkContextRead &&
+    specifier !== reportDataProviderQuotaHistory
   ) {
-    return 'CLI may import only the collector-free report-data portable-report and work-context-read facades.';
+    return 'CLI may import only the collector-free report-data portable-report, work-context-read and provider-quota-history facades.';
   }
   if (isPackageOrSubpath(specifier, usageStoreTesting) || isPackageOrSubpath(specifier, engineControlTesting)) {
     return 'Testing adapters may be imported only by test or fixture source.';

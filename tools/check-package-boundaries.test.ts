@@ -646,7 +646,7 @@ describe('package boundary guard', () => {
     ]);
   });
 
-  test('allows CLI only the collector-free report-data portable and Work context facades', async () => {
+  test('allows CLI only the collector-free report-data portable, Work context and quota history facades', async () => {
     const root = await createFixture();
     await writePackage(
       root,
@@ -658,6 +658,7 @@ describe('package boundary guard', () => {
         `import '${reportDataPackage}/served-revision-query';`,
         `import '${reportDataPortableReport}';`,
         `import '${reportDataPackage}/work-context-read';`,
+        `import '${reportDataPackage}/provider-quota-history';`,
       ].join('\n'),
     );
 
