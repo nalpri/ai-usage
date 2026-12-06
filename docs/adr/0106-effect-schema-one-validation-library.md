@@ -140,9 +140,10 @@ Browser cost, measured with gzip level 9 on production builds of `fe3dfec1`
 | Control parser chunk that the project-group save loads lazily, with its static imports beyond the initial closure, after the merge preview conversion | 2,660 B | 27,801 B | +25,141 B |
 | That control parser chunk alone | 2,419 B | 2,492 B | +73 B |
 
-Every size in the table is Node `zlib.gzipSync` at level 9, summed per asset,
-the method of `apps/web/bundle/client-bundle.test.ts`. The `gzip -9` command
-gives slightly different numbers for the same files.
+Every size in the table is `gzipSync` from `node:zlib` at level 9, run under
+Bun 1.4.4 and summed per asset, the method `apps/web/bundle/client-bundle.test.ts`
+uses under `bun test`. Node's own `zlib` and the `gzip -9` command give
+slightly different numbers for the same files.
 
 `project-group-control` itself sits in the report page node, inside the
 initial closure; its save path loads the control parser chunk lazily. After
