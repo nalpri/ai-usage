@@ -282,7 +282,9 @@ are committed, under the 2026-12-05 answer for plan 142 (OD-1 (a)).
      `REVIEW_ATTEMPT_STATES` (`:957`), else the row is left out;
      `releasedAt` goes through the canonical timestamp check `optionalInstant`
      (`:909`, `:617-623`, built on `normalizeIsoTimestamp`), SQL `NULL` stays
-     `null`, and a non-null value that fails leaves the row out;
+     `null`, and a non-null value that fails leaves the row out; a non-null
+     `releasedAt` that passes still leaves the row out when `state` is not
+     `lost`, the parser's own row check (`:922-923`);
      `executorHarness` must be one of `EXECUTOR_HARNESSES` (`:956`), else
      `null`; `launchSessionId` must pass the UUID test (`:913-914`) and is
      `null` when it fails or when `executorHarness` is `null`; `endedAt` goes
@@ -293,6 +295,8 @@ are committed, under the 2026-12-05 answer for plan 142 (OD-1 (a)).
      `DELEGATION_JOB_STATES` (`:549`), else the row is left out; `releasedAt`
      goes through the parser's `optionalInstant` (`:565`, `:129-135`), SQL
      `NULL` stays `null`, and a non-null value that fails leaves the row out;
+     a non-null `releasedAt` that passes still leaves the row out when
+     `state` is not `lost`, the parser's own row check (`:630-631`);
      `launchMarker` goes through `optionalLine` with
      `DELEGATION_JOB_BOUNDS.maxIdCharacters` (`:576`) and is `null` when it
      fails.
@@ -301,9 +305,10 @@ are committed, under the 2026-12-05 answer for plan 142 (OD-1 (a)).
    fails changes no reservation compared with today: by the store's own reserving predicate
    (`RESERVING_SQL`, `review-attempt-schema.ts:8-9`, `delegation-schema.ts:23`)
    a state outside the list reserves nothing (and the `state` column's CHECK
-   forbids it), and neither does a `lost` row with a non-null `released_at`.
-   A live row with a non-null `released_at` (valid or not; the parsers refuse
-   any live row with a release instant, `report-core/src/work-attempts.ts:922-923`)
+   forbids it), and neither does a `lost` row with a non-null `released_at`,
+   nor a terminal row other than `lost`.
+   A live row with a non-null `released_at` (valid or not; a valid one is
+   left out by the row check above, an invalid one by the field check)
    still reserves by SQL, but startup marks it lost by SQL, without a scan and
    whatever H does (`markDelegationJobsLost` and `markReviewAttemptsLost` select
    live rows by state and leave `released_at` as stored,
@@ -326,10 +331,16 @@ are committed, under the 2026-12-05 answer for plan 142 (OD-1 (a)).
    `:329`) print it (and a legacy row's `checkout_path` and a job's
    `pool_id`); the review launch writes that text into its refusal row's
    `failure_reason` (`review-attempts.ts:596-597`, `refuse` at `:509`). So a
-   reserving row with a control character in its id makes every launch it
-   reserves against (same target, or same pool while the pool is full) fail
-   with "does not satisfy its own contract after insert"
-   (`review-attempt-store.ts:517-521`) instead of being refused. This is true
+   reserving row whose id holds a C0 or C1 control other than TAB, LF or CR,
+   inside the first 512 characters of that text (the store cuts the reason
+   there before the insert, `review-attempt-store.ts:513`, `:358-359`), makes
+   every launch it reserves against (same target, or same pool while the
+   pool is full) fail with "does not satisfy its own contract after insert"
+   (`review-attempt-store.ts:517-521`) instead of being refused: the re-read
+   allows TAB, LF and CR in a reason (`isRenderableMultilineText`,
+   `report-core/src/work-attempts.ts:180`) and refuses every other control.
+   An id that fails its check otherwise (a TAB or line break, blank, over
+   its bound) still yields a refusal row that parses. This is true
    today, for readable and unreadable rows alike (a readable row's id passes
    the check, so in practice only an unreadable one), and H does not change
    it: the admission is shared by both families and its holder type reaches
@@ -1350,12 +1361,16 @@ for the operator's merge (operator answers of 2026-12-06).
    | `executor_harness = 'unknown'` (CHECK ignored), valid UUID session id | listed, `executorHarness: null`, `launchSessionId: null` | (no such field) |
    | `state = 'unknown'` (CHECK ignored) | left out, counted in `skipped` | left out, counted in `skipped` |
    | `released_at = 'not a time'` on a `lost` row | left out, counted in `skipped` | left out, counted in `skipped` |
+   | `released_at = '2026-12-06T09:00:00.000Z'` (valid) on a `running` row | left out, counted in `skipped` | left out, counted in `skipped` |
+   | `released_at = '2026-12-06T09:00:00.000Z'` (valid) on a `lost` row | listed, `releasedAt: '2026-12-06T09:00:00.000Z'` | listed, `releasedAt: '2026-12-06T09:00:00.000Z'` |
 
    A row with only the JSON damage is listed with its valid plain values
-   unchanged (`releasedAt: null` for SQL `NULL`). Implement: the store reads
+   unchanged (`releasedAt: null` for SQL `NULL`). The one combination check
+   the tuple applies is the parser's own: a non-null `releasedAt` on a state
+   other than `lost` leaves the row out (design decision 8). Implement: the store reads
    those columns from each skipped record and passes them to the new
    report-core function of its family (scope), which applies the parser's
-   checks field by field.
+   checks field by field, then that row check.
    **Verify**:
    `cd packages/usage-store && bun test src/delegation-store.test.ts src/review-attempt-store.test.ts` → fails, then passes.
 2. **Engine (test first).** In `delegation.test.ts`: an unreadable live job
@@ -1414,11 +1429,16 @@ for the operator's merge (operator answers of 2026-12-06).
    output of `normalizeIsoTimestamp` (`report-core/src/provider-status.ts:138`,
    `toISOString` form), which the contract's canonical timestamp check
    accepts; and a cleaned state is one of `REVIEW_ATTEMPT_STATES`. If a
-   regression in step 1 ever let a bad value through,
+   regression in step 1 ever let through a value the contract itself
+   rejects (a non-canonical `endedAt`, an id empty or over
+   `REVIEW_ATTEMPT_BOUNDS.maxId` characters, a state outside the list),
    `parseWorkAttemptsListOutput` would throw inside the list read and its
    catch would answer `Unavailable` for the whole list
-   (`work-attempts.server.ts:304`, `:322-334`): visible, not silent, and
-   pinned against by step 1's test. One check stays here because it belongs
+   (`work-attempts.server.ts:304`, `:322-334`): visible, not silent. The
+   contract's `idSchema` has no control-character check, so a control
+   character in the id, the very case design decision 8 targets, would
+   pass it and be rendered; only step 1's store-seam test catches that
+   regression. One check stays here because it belongs
    to this consumer only: the release path checks the id against the engine
    command's bound, which counts UTF-8 bytes
    (`parseWebUsageEngineCommand` at `work-attempts.server.ts:436`, outside
@@ -1492,16 +1512,19 @@ for the operator's merge (operator answers of 2026-12-06).
    SQL, and the loss reason they write says no marker could be looked for
    (`delegation.ts:1559-1562`, `review-attempts.ts:707-710`). It stays
    reserved exactly as it does today; freeing it needs a store repair this
-   packet does not write. And, as today, a launch it reserves against is
-   not refused but fails: the shared reservation admission prints its raw
-   id into the refusal text, and the refusal row then fails its own
-   re-read (design decision 8, `review-reservations.ts:203`, `:233-234`,
-   `review-attempt-store.ts:517-521`). Cleaning that admission text is a
+   packet does not write. And, as today, when that id holds a C0 or C1
+   control other than TAB, LF or CR, a launch it reserves against is not
+   refused but fails: the shared reservation admission prints its raw id
+   into the refusal text, and the refusal row then fails its own re-read
+   (design decision 8, `review-reservations.ts:203`, `:233-234`,
+   `review-attempt-store.ts:517-521`); an id that fails its check
+   otherwise still lets the launch be refused. Cleaning that admission text is a
    change of its own, outside this packet.
    A fourth residual the pull request names: a live row (requested,
    starting or running) with a non-null `released_at` is unreadable (the
    parser refuses a release instant on a live row) and is left out of the
-   tuple, but that is not what frees it: startup marks it `lost` by SQL
+   tuple, whether the instant is valid (step 1's row check) or not (its
+   field check), but that is not what frees it: startup marks it `lost` by SQL
    and keeps its `released_at`, so it stops reserving, without release
    evidence, while its worker may still run, a Codex attempt included
    (`review-attempt-store.ts:573-581`, `delegation-store.ts:862-870`). This
@@ -1512,7 +1535,7 @@ for the operator's merge (operator answers of 2026-12-06).
 - [ ] No raw value of an unreadable row leaves the store read that builds its tuple: each field of the delegation and review tuples is accepted by the parser's own check, `null`, or its row is left out, exactly as design decision 8 lists (the step 1 table-driven tests, one per family).
 - [ ] An unreadable lost Codex attempt with a control character in `ended_at` still yields an `attempt-unresolved` refusal on the next launch, and the refusal row parses (the step 2 regression).
 - [ ] An unreadable live row can no longer hold a reservation once its process is gone, an unreadable Codex review attempt whose `released_at` is SQL `NULL` stays reserved until the operator's release frees it (a live row with a non-null `released_at` is the fourth residual below), and a row with a malformed scan key is never scanned (the step 1 and 2 tests).
-- [ ] The Work attempts list renders an unreadable held attempt with a state-dependent line and the "Declare the review ended" button, with the same `data-work-attempt-release` attribute as a parsed attempt (the step 3 SSR test; the component reuses the existing `release` handler, which the diff shows and no test presses); the server lists the cleaned rows step 1 returns without checking them again, a row whose id the release command would refuse (by its byte bound) is not listed, and an unreadable terminal row is listed as not holding a reservation (the step 3 server test); the engine releases an unreadable attempt from its id (the step 2 `releaseReservation` test). The pull request quotes the SSR-rendered held-row HTML and names four residuals: the deferred browser and axe check of that row, a held attempt pushed out of the list by its limit, a reserving row whose id fails its check, which nothing releases and which makes a launch it reserves against fail instead of being refused, and a live row with a non-null `released_at`, which startup frees without release evidence.
+- [ ] The Work attempts list renders an unreadable held attempt with a state-dependent line and the "Declare the review ended" button, with the same `data-work-attempt-release` attribute as a parsed attempt (the step 3 SSR test; the component reuses the existing `release` handler, which the diff shows and no test presses); the server lists the cleaned rows step 1 returns without checking them again, a row whose id the release command would refuse (by its byte bound) is not listed, and an unreadable terminal row is listed as not holding a reservation (the step 3 server test); the engine releases an unreadable attempt from its id (the step 2 `releaseReservation` test). The pull request quotes the SSR-rendered held-row HTML and names four residuals: the deferred browser and axe check of that row, a held attempt pushed out of the list by its limit, a reserving row whose id fails its check, which nothing releases and which, when the id holds a C0 or C1 control other than TAB, LF or CR, makes a launch it reserves against fail instead of being refused, and a live row with a non-null `released_at`, which startup frees without release evidence.
 - [ ] The pull request says DATA and waits for the operator's merge.
 - [ ] `bun run check && bun run lint && bun run typecheck && bun run test` → exit 0.
 
