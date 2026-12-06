@@ -40,6 +40,60 @@ export const transitionDirection = (from: URL, to: URL, historyDelta?: number): 
     ? 'backwards'
     : 'forwards';
 
+const PRELOAD_DATA_ATTRIBUTE = 'data-sveltekit-preload-data';
+const HELD_PRELOAD_DATA = 'false';
+
+export interface PreloadDataHost {
+  readonly getAttribute: (name: string) => string | null;
+  readonly removeAttribute: (name: string) => void;
+  readonly setAttribute: (name: string, value: string) => void;
+}
+
+/**
+ * SvelteKit's hover preload is a 20 ms timer armed when the pointer enters a link. A click inside
+ * those 20 ms preloads on mousedown and navigates; SvelteKit then forgets which link it preloaded
+ * before it awaits `onNavigate`, and records the new page only afterwards. A timer that fires in
+ * that gap preloads the destination again: a second route-data request for one click. A view
+ * transition opens the gap, because its update runs only once the browser has captured the old
+ * view. SvelteKit reads the preload option when a preload starts, so holding it off on the
+ * document for as long as a transition defers a navigation closes the gap.
+ */
+export const createPreloadHold = (host: PreloadDataHost): ((settled: Promise<unknown>) => void) => {
+  let holds = 0;
+  let original: string | null = null;
+  const release = (): void => {
+    holds -= 1;
+    if (holds > 0) {
+      return;
+    }
+    if (original === null) {
+      host.removeAttribute(PRELOAD_DATA_ATTRIBUTE);
+    } else {
+      host.setAttribute(PRELOAD_DATA_ATTRIBUTE, original);
+    }
+  };
+  return (settled) => {
+    if (holds === 0) {
+      original = host.getAttribute(PRELOAD_DATA_ATTRIBUTE);
+      host.setAttribute(PRELOAD_DATA_ATTRIBUTE, HELD_PRELOAD_DATA);
+    }
+    holds += 1;
+    settled.then(release, release);
+  };
+};
+
+/** One hold per document, so overlapping navigations share its count. */
+const documentPreloadHolds = new WeakMap<PreloadDataHost, (settled: Promise<unknown>) => void>();
+
+const holdDocumentPreloads = (settled: Promise<unknown>): void => {
+  let hold = documentPreloadHolds.get(document.body);
+  if (!hold) {
+    hold = createPreloadHold(document.body);
+    documentPreloadHolds.set(document.body, hold);
+  }
+  hold(settled);
+};
+
 /** Navigation remains authoritative: animation failure must never strand an update. */
 export const transitionNavigation = (navigation: {
   complete: Promise<void>;
@@ -65,6 +119,7 @@ export const transitionNavigation = (navigation: {
     navigation.to.url,
     navigation.type === 'popstate' ? navigation.delta : undefined,
   );
+  holdDocumentPreloads(navigation.complete);
   return new Promise<void>((resolve) => {
     let transition: ViewTransition | undefined;
     // Observe immediately, even if the browser defers invoking update (e.g. supersession).
