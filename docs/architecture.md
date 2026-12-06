@@ -159,7 +159,10 @@ closed when evidence is suspicious. A writer start that creates the store
 directory resolves only once the parent of every directory it created is synced
 (a parent the engine may not open for reading is skipped, as on Windows, where a
 directory cannot be opened); a start refused before then removes the
-directories it created, so the next start creates and syncs them again.
+directories it created, so the next start creates and syncs them again. A
+created directory that something else has already written into, or whose path
+changed during the start, stays: the refusal carries that failure as its cause,
+and later starts do not sync it.
 
 The engine owns all usage-domain mutations, including source policies, machine
 identity/label, project groups, Cursor imports, merge preview/confirmation,

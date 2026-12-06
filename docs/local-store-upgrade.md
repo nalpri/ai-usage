@@ -643,8 +643,10 @@ where `<kind>` is `startup-failure | writer-lock-contended | command-failure`.
 `startupPhase=` names the startup step that failed; `startupReason=`, when
 present, is a closed reason such as the usage store's `schema-too-new` or
 `storage-failure`. A `once` run whose command was rejected at admission or did
-not succeed prints no such line: it writes its JSON outcome on stdout and exits
-with code 1, so a missing stderr line does not mean success.
+not succeed prints no such line as long as releasing the store afterwards
+succeeds: it writes its JSON outcome on stdout and exits with code 1, so a
+missing stderr line does not mean success. If that release fails, the run
+writes the JSON outcome and then prints the `command-failure` line below.
 
 - `startupFailureKind=writer-lock-contended`: another engine is alive on the
   usage store. Stop it; do not delete a lock whose PID is alive.
