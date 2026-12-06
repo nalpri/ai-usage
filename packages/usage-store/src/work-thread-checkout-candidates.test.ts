@@ -428,13 +428,15 @@ describe('queryWorkThreadCheckoutCandidates', () => {
     expect(result.resolutions[0]?.threadIds).toEqual([kept]);
     expect(result.threads.map(({ thread }) => thread.threadId)).toEqual([kept]);
     const links = result.threads[0]?.links ?? [];
+    // The shared ticket is listed once, the kept task's own copy winning, as the Work view merges it.
     expect(links.map((link) => [link.threadId, link.kind]).toSorted()).toEqual(
       [
         [kept, 'jira-issue'],
         [member, 'branch'],
-        [member, 'jira-issue'],
       ].toSorted(),
     );
+    // A duplicate never counts against the link bound: both distinct links fit a bound of two.
+    expect((await candidates(dbPath, { maxThreadLinks: 2 })).threads[0]).toMatchObject({ linksOmitted: 0 });
 
     // The operator's veto on the kept task holds for the evidence its member's branch brings.
     await command(

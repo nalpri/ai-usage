@@ -800,12 +800,23 @@ const candidateThread = (
       .query(`SELECT t.*, ${threadProjectSql('t')} AS effective_project FROM work_threads t WHERE t.thread_id = ?`)
       .get(candidate.threadId),
   );
-  // A kept task lists its combined members' active links too (ADR 0080), as the Work view reads them.
+  // A kept task lists its combined members' active links too (ADR 0080), as the Work view merges them:
+  // one link per kind and key (pull-request keys case-insensitive), the kept task's own copy first.
+  const seen = new Set<string>();
   const links = db
     .query(`SELECT l.* FROM work_threads t JOIN work_thread_links l ON l.thread_id IN ${taskThreadsSql('t')}
-      WHERE t.thread_id = ? AND l.detached_at IS NULL ORDER BY l.created_at, l.link_id`)
+      WHERE t.thread_id = ? AND l.detached_at IS NULL
+      ORDER BY l.thread_id = t.thread_id DESC, l.created_at, l.link_id`)
     .all(candidate.threadId)
-    .map(linkFromRecord);
+    .map(linkFromRecord)
+    .filter((link) => {
+      const identity = `${link.kind} ${link.kind === 'pull-request' ? link.key.toLowerCase() : link.key}`;
+      if (seen.has(identity)) {
+        return false;
+      }
+      seen.add(identity);
+      return true;
+    });
   const evidence = [...candidate.evidence].sort(
     (left, right) =>
       (right.latestSessionStartedAt ?? '').localeCompare(left.latestSessionStartedAt ?? '') ||
