@@ -148,9 +148,11 @@ const pollSnapshot = async (
  * dirty generation with it, so the helper counts the requests that raise only the former: once that
  * count has grown by the commands sent and the engine rests, every command sent has published.
  *
- * A snapshot cannot show a command that has changed a policy but not yet requested its
- * publication, so this holds only if no policy command is still being applied when it is called
- * and nobody else sends one meanwhile.
+ * The count cannot tell the helper's requests from anyone else's, and a snapshot cannot show a
+ * command that has been admitted but has not yet requested its publication. So this holds only if
+ * no command that requests a publication (a policy command or any other) is outstanding when the
+ * helper is called, and nobody sends one while it runs; otherwise the helper can return before its
+ * own commands have published.
  */
 export const settleCollectionSourcePolicies = async (
   engine: SourceControlPort,
