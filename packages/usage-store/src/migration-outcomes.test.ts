@@ -12,7 +12,7 @@ import { actualCost, normalizeUsageRow } from '@ai-usage/report-core/usage-row';
 import { Effect } from 'effect';
 import { initializeUsageStore, migrateWriterDatabase, quiesceUsageStoreForShutdown } from './connections';
 import type { UsageStoreError } from './errors';
-import { USAGE_STORE_SCHEMA_VERSION, UsageStoreSchemaTooNewError } from './migration';
+import { migrate, USAGE_STORE_SCHEMA_VERSION, UsageStoreSchemaTooNewError } from './migration';
 import { MAX_PROVIDER_QUOTA_STREAMS } from './provider-quota-store';
 import { queryReportRows } from './report-rows';
 import { enrichmentContentHash, RTK_SAVINGS_SCHEMA_VERSION, RTK_SAVINGS_SOURCE_ID } from './rtk-savings';
@@ -1668,6 +1668,56 @@ describe('families added under the same version', () => {
 
     await Effect.runPromise(initializeUsageStore({ dbPath }));
     expect(await manifests()).toHaveLength(1);
+  });
+
+  // The store this lands on was already opened by the code before plan 158: every step of that code ran, so
+  // the only work left is plan 158's own step. The shape is the merged store minus what that step creates.
+  test('a store the previous code already migrated changes by the source turn step alone, once', async () => {
+    const cursorRow: UsageRowWithOptionalSource = {
+      ...normalizeUsageRow({
+        calls: 2,
+        cost: actualCost(0.02),
+        date: new Date('2026-10-21T08:00:00.000Z'),
+        endDate: new Date('2026-10-21T08:05:00.000Z'),
+        harness: 'Cursor',
+        model: 'gpt-5',
+        name: 'Composer',
+        provider: 'Cursor sub',
+        tokens: { cr: 0, cw: 0, in: 20, out: 10 },
+      }),
+      source: { artifactPath: '/fixture/a.csv', harnessKey: 'cursor', sourceSessionId: 'composer-1' },
+    };
+    const dbPath = await populatedShape(async (storePath) => {
+      await Effect.runPromise(
+        importLocalRows({ dbPath: storePath, machine: MACHINE, rows: [codexRow('codex-1'), cursorRow] }),
+      );
+      execOn('DROP TABLE usage_row_source_turns;')(storePath);
+    });
+    expect(rowsOf(dbPath, "SELECT harness_key FROM usage_rows WHERE status = 'active' ORDER BY harness_key")).toEqual([
+      { harness_key: 'claude' },
+      { harness_key: 'codex' },
+      { harness_key: 'cursor' },
+    ]);
+    const before = tableRowsOf(dbPath);
+    const migrateOnce = () => {
+      const changes: (readonly string[])[] = [];
+      const db = createTrackedSqliteDatabase(new Database(dbPath) as unknown as RawSqliteDatabase);
+      try {
+        const changed = migrate(db, { beforeChange: (change) => changes.push(change.steps) });
+        return { changed, changes };
+      } finally {
+        db.close(true);
+      }
+    };
+
+    expect(migrateOnce()).toEqual({ changed: true, changes: [['migrateSourceTurnRecords']] });
+    const after = tableRowsOf(dbPath);
+    expect(after.usage_row_source_turns).toEqual([]);
+    expect(withoutTables(after, ['usage_row_source_turns'])).toEqual(before);
+    expect(schemaDifferences(schemaOf(dbPath), await freshSchema())).toEqual([]);
+
+    expect(migrateOnce()).toEqual({ changed: false, changes: [] });
+    expect(tableRowsOf(dbPath)).toEqual(after);
   });
 
   test('a Claude Desktop family before the declaration history and the message time gains both; the session reads no message time', async () => {
