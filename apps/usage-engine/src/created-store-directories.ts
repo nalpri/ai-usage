@@ -3,13 +3,15 @@
  *
  * A start creates the missing directories one non-recursive `mkdir` at a time; a directory is this start's only
  * when its own `mkdir` created it (`EEXIST` means another start did). The rule: a start that resolves has synced
- * the parent of every directory it created, or could not open that parent (skipped, as on Windows), so a crash
- * after it resolved does not drop the directory that holds the store; a start refused before its store directory
+ * the parent of every directory it created, or could not open that parent (skipped, as on Windows); a directory
+ * another start created is durable only once that start synced its parent, so with two starts at once a crash
+ * can still drop a store directory the resolved start did not create. A start refused before its store directory
  * is validated and synced (before the lock target is returned) removes what it created, deepest first, and when
  * it cannot (something else already wrote into the directory, its path changed, or it could not be recorded) the
  * refusal carries that failure as its cause; a refusal after that point is not this rule's. Later starts sync only
  * the parents of what they create themselves. An existing entry on the store path that is not a directory is not
- * created over: the lock target's checks refuse it. The rule holds for crashes, refused starts and two honest
+ * created over and the start creates nothing: at the store path the lock target's checks refuse it; in place of
+ * an ancestor the lookup of the path fails (`ENOTDIR`). The rule holds for crashes, refused starts and two honest
  * starts at once. It does not cover a process of the same user replacing path components during the start: such
  * a process can already read and write the store.
  */

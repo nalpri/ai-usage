@@ -573,8 +573,9 @@ describe('usage engine writer lock', () => {
       },
     );
 
-    // An existing entry on the store path that is not a directory: the start creates nothing and removes nothing,
-    // and the lock target's own checks refuse it.
+    // An existing entry on the store path that is not a directory: the start creates nothing and removes nothing;
+    // the lock target's own checks refuse an entry at the store path, the lookup of the path refuses a file in
+    // place of an ancestor (ENOTDIR).
     test.each([
       ['a regular file at the store path', 'file'],
       ['a symlink to a file at the store path', 'file-symlink'],
@@ -612,8 +613,10 @@ describe('usage engine writer lock', () => {
         expect((failure as Error).message).toBe(
           `Usage engine state directory must be an owned directory: ${obstruction === 'file' ? store : target}`,
         );
+      } else if (obstruction === 'dangling-symlink') {
+        expect(failure).toMatchObject({ code: 'ENOENT' });
       } else {
-        expect(failure).toMatchObject({ code: obstruction === 'dangling-symlink' ? 'ENOENT' : 'ENOTDIR' });
+        expect(failure).toMatchObject({ code: 'ENOTDIR', path: store, syscall: 'lstat' });
       }
       expect(synced).toEqual([]);
       expect((await lstat(obstruction === 'file-ancestor' ? parent : store)).isDirectory()).toBe(false);
