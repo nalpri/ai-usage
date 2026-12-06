@@ -2038,6 +2038,34 @@ test('a PR run that rebuilds the branch index warns with the count of Desktop ro
         titleSource: 'auto',
       }),
     );
+    // A declaration from a session id the reader cannot use is a bounded declaration warning.
+    writeFileSync(
+      path.join(directory, 'local_unsupported.json'),
+      JSON.stringify({
+        cliSessionId: '/unsupported',
+        sessionId: 'local_unsupported',
+        createdAt: now.getTime() - 7_200_000,
+        lastActivityAt: now.getTime() - 3_600_000,
+        cwd: '/fixture/checkout',
+        isArchived: false,
+        title: 'Fixture: unsupported session',
+        titleSource: 'auto',
+        prs: [
+          {
+            autoFix: false,
+            baseRef: 'main',
+            branch: 'feature',
+            host: 'github.com',
+            own: true,
+            prNumber: 12,
+            provider: 'github',
+            repo: 'fixture/project',
+            state: 'OPEN',
+            url: 'https://github.com/fixture/project/pull/12',
+          },
+        ],
+      }),
+    );
     const registry = await createRegistry(home, {
       ghAvailable: () => true,
       now: () => now,
@@ -2112,15 +2140,31 @@ test('a PR run that rebuilds the branch index warns with the count of Desktop ro
         }),
       }),
     );
+    // More thread PRs than one run observes is a bounded truncation warning.
+    await createLinkedThread(
+      home,
+      Array.from({ length: 41 }, (_, index) => ({
+        kind: 'pull-request' as const,
+        key: `github.com/fixture/project#${String(index + 100)}`,
+      })),
+    );
     const source = registry.get('github.pull-requests')!;
     const rebuilt = await Effect.runPromise(source.run(progressContext([])));
-    expect(rebuilt.warnings.filter(({ code }) => code.startsWith('pull-request-discovery-'))).toHaveLength(8);
-    // The source-control snapshot and the logged codes keep only the first warnings of a run.
-    expect(sanitizeWarnings(rebuilt.warnings)).toContainEqual({
+    const discovery = rebuilt.warnings.filter(({ code }) => code.startsWith('pull-request-discovery-'));
+    expect(discovery).toHaveLength(8);
+    // The source-control snapshot and the logged codes keep only the first warnings of a run:
+    // every bounded category, then discovery warnings in the slots left.
+    const bounded = ['work-branches-desktop-titles-skipped', 'declared-sessions-truncated', 'pull-requests-truncated'];
+    const snapshot = sanitizeWarnings(rebuilt.warnings);
+    const logged = sanitizeSourceWarningCodes(rebuilt.warnings);
+    expect(snapshot).toContainEqual({
       code: 'work-branches-desktop-titles-skipped',
       message: 'Branch reconciliation left out 1 Claude Desktop rows the title read refused.',
     });
-    expect(sanitizeSourceWarningCodes(rebuilt.warnings)).toContain('work-branches-desktop-titles-skipped');
+    for (const code of [...bounded, 'pull-request-discovery-network']) {
+      expect(snapshot.map((warning) => warning.code)).toContain(code);
+      expect(logged).toContain(code);
+    }
     // The index is already built for this revision, so the next run reads no Desktop row.
     const repeated = await Effect.runPromise(source.run(progressContext([])));
     expect(repeated.warnings.map(({ code }) => code)).not.toContain('work-branches-desktop-titles-skipped');
