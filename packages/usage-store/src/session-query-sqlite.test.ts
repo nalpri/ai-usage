@@ -1329,3 +1329,158 @@ describe('durable session query SQLite projections', () => {
     expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThan(2 * 1024 * 1024);
   });
 });
+
+// Campaign totals and chronology are read from served columns and two extracted JSON fields per member
+// instead of each member's whole presentation row; the pure projection stays the oracle.
+describe('campaign summaries without member presentation rows', () => {
+  const campaign = (root: string, index: number) => (index === 0 ? { root } : { parent: root, root });
+
+  const unpricedMember = (member: SerializedRow): SerializedRow => ({ ...member, costApprox: 0, costKnown: false });
+
+  const tokenFreeUnpricedMember = (member: SerializedRow): SerializedRow => ({
+    ...member,
+    costApprox: 0,
+    costKnown: false,
+    freshTokens: 0,
+    tokCr: 0,
+    tokCw: 0,
+    tokenTotal: 0,
+    tokIn: 0,
+    tokOut: 0,
+  });
+
+  // Two segments; the second carries tokens but no price, so the member is partially measured.
+  const segmentedMember = (member: SerializedRow): SerializedRow => ({
+    ...member,
+    costApprox: 0.25,
+    costKnown: false,
+    model: 'gpt-5.4',
+    modelSegments: [
+      { costApprox: 0.25, costKnown: true, model: 'gpt-5.4', tokCr: 1, tokCw: 1, tokIn: 1, tokOut: 1 },
+      {
+        costApprox: 0,
+        costKnown: false,
+        model: 'unpriced-model',
+        tokCr: member.tokCr - 1,
+        tokCw: member.tokCw - 1,
+        tokIn: member.tokIn - 1,
+        tokOut: member.tokOut - 1,
+      },
+    ],
+  });
+
+  const withoutQuota = (member: SerializedRow): SerializedRow => {
+    const copy = { ...member };
+    Reflect.deleteProperty(copy, 'costQuota');
+    return copy;
+  };
+
+  test('a 200-member campaign keeps filtered price coverage, quota declaration and full chronology', async () => {
+    const members = Array.from({ length: 200 }, (_, index): SerializedRow => {
+      const base = row(`wide-${String(index).padStart(3, '0')}`, (index % 17) + 2, campaign('wide-000', index));
+      const harnessed = { ...base, harness: index % 3 === 0 ? 'Claude Code' : 'Codex' };
+      const variants = [
+        (member: SerializedRow) => member,
+        unpricedMember,
+        segmentedMember,
+        withoutQuota,
+        (member: SerializedRow) => ({ ...member, costActual: null, costQuota: null }),
+        (member: SerializedRow): SerializedRow => ({ ...member, origin: 'classifier' }),
+      ];
+      return (variants[index % variants.length] ?? ((member: SerializedRow) => member))(harnessed);
+    });
+    const fixtureRows = [...members, row('standalone-wide', 3)];
+    const { database } = await openRowsDatabase(fixtureRows);
+    try {
+      for (const harness of [[], ['Codex'], ['Claude Code']]) {
+        const request = queryRequest({
+          filters: { fields: {}, harness, machine: [], origin: [], query: '' },
+          pageSize: 50,
+          sort: [{ desc: true, id: 'cost' }],
+        });
+        const actual = executeMaterializedSessionQuery(database, 'sessions', request);
+        expect(actual).toEqual(projectSessionPage(fixtureRows, request));
+        const campaignItem = actual.items.find((item) => 'chronology' in item);
+        expect(campaignItem && 'chronology' in campaignItem ? campaignItem.chronology.sessionCount : null).toBe(200);
+      }
+    } finally {
+      database.close();
+    }
+  });
+
+  test('a member with zero tokens counts as priced whatever its raw flag', async () => {
+    const fixtureRows = [
+      row('zero-root', 4, { root: 'zero-root' }),
+      // No segments, no tokens, raw costKnown false.
+      tokenFreeUnpricedMember(row('zero-flat', 4, { parent: 'zero-root', root: 'zero-root' })),
+      // A segment with no tokens and a false raw flag beside a priced one.
+      {
+        ...row('zero-segment', 4, { parent: 'zero-root', root: 'zero-root' }),
+        costApprox: 0.4,
+        costKnown: true,
+        model: 'gpt-5.4',
+        modelSegments: [
+          { costApprox: 0.4, costKnown: true, model: 'gpt-5.4', tokCr: 4, tokCw: 4, tokIn: 4, tokOut: 4 },
+          { costApprox: 0, costKnown: false, model: 'idle-model', tokCr: 0, tokCw: 0, tokIn: 0, tokOut: 0 },
+        ],
+      },
+    ];
+    const { database } = await openRowsDatabase(fixtureRows);
+    try {
+      const request = queryRequest({ pageSize: 10 });
+      const actual = executeMaterializedSessionQuery(database, 'sessions', request);
+      expect(actual).toEqual(projectSessionPage(fixtureRows, request));
+      const campaignItem = actual.items.find((item) => 'chronology' in item);
+      expect(campaignItem?.row.priceMeasurement?.state).toBe('measured');
+    } finally {
+      database.close();
+    }
+  });
+
+  test('filtered member costs add left to right in ordinal order', async () => {
+    const fixtureRows = [
+      campaignCostRow('order-root', 0.1, { root: 'order-root' }),
+      campaignCostRow('order-child-a', 0.2, { parent: 'order-root', root: 'order-root' }),
+      campaignCostRow('order-child-b', 0.3, { parent: 'order-root', root: 'order-root' }),
+      { ...campaignCostRow('order-other', 5, { parent: 'order-root', root: 'order-root' }), harness: 'Claude Code' },
+    ];
+    const { database } = await openRowsDatabase(fixtureRows);
+    try {
+      const request = queryRequest({
+        filters: { fields: {}, harness: ['Codex'], machine: [], origin: [], query: '' },
+        pageSize: 10,
+      });
+      const actual = executeMaterializedSessionQuery(database, 'sessions', request);
+      const expected = projectSessionPage(fixtureRows, request);
+      expect(actual).toEqual(expected);
+      expect(actual.items[0]?.row.costApprox).toBe(expected.items[0]?.row.costApprox as number);
+      expect(actual.items[0]?.row.costApprox).toBe(0.1 + 0.2 + 0.3);
+    } finally {
+      database.close();
+    }
+  });
+
+  test('members with missing, end-only or reversed timestamps keep the pure chronology', async () => {
+    const timed = (id: string, date: string | null, endDate: string | null, index: number): SerializedRow => ({
+      ...row(id, 3, campaign('loose-root', index)),
+      activeDate: endDate ?? date,
+      date,
+      endDate,
+    });
+    const fixtureRows = [
+      timed('loose-root', '2026-07-01T10:00:00.000Z', '2026-07-01T10:05:00.000Z', 0),
+      timed('loose-missing', null, null, 1),
+      timed('loose-end-only', null, '2026-07-01T09:00:00.000Z', 2),
+      timed('loose-reversed', '2026-07-01T12:00:00.000Z', '2026-07-01T11:00:00.000Z', 3),
+    ];
+    const { database } = await openRowsDatabase(fixtureRows);
+    try {
+      const request = queryRequest({ pageSize: 10 });
+      expect(executeMaterializedSessionQuery(database, 'sessions', request)).toEqual(
+        projectSessionPage(fixtureRows, request),
+      );
+    } finally {
+      database.close();
+    }
+  });
+});

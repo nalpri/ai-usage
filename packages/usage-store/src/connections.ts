@@ -92,10 +92,113 @@ export const migrateWriterDatabase = (db: SqliteDatabase, dbPath: string): boole
   }
 };
 
+// A store open validates (reader) or migrates (writer) once per schema state and process. A result is reused
+// only for the same canonical path, device, inode, `user_version` and `schema_version` (the cookie SQLite
+// moves on every schema change); anything else validates or migrates again. The writer key also carries the
+// migration's own data state, the metadata rows it seeds and the `migration.*` marker values its row steps
+// read, so a reset or missing marker is migrated again.
+const MAX_SCHEMA_STATE_MEMO_ENTRIES = 64;
+
+interface StoreFileIdentity {
+  readonly canonicalPath: string;
+  readonly device: number;
+  readonly inode: number;
+}
+
+class SchemaStateMemo {
+  readonly #keys = new Set<string>();
+
+  has(key: string): boolean {
+    return this.#keys.has(key);
+  }
+
+  record(key: string): void {
+    this.#keys.delete(key);
+    this.#keys.add(key);
+    if (this.#keys.size > MAX_SCHEMA_STATE_MEMO_ENTRIES) {
+      const oldest = this.#keys.values().next();
+      if (!oldest.done) {
+        this.#keys.delete(oldest.value);
+      }
+    }
+  }
+}
+
+const validatedReaderSchemaStates = new SchemaStateMemo();
+const migratedWriterSchemaStates = new SchemaStateMemo();
+
+// The parent is canonicalized and the leaf kept, as the read-only open does, so one store has one key.
+const canonicalStorePath = (dbPath: string): string =>
+  path.join(fs.realpathSync.native(path.dirname(dbPath)), path.basename(dbPath));
+
+const storeFileIdentity = (dbPath: string): StoreFileIdentity => {
+  const stat = fs.lstatSync(dbPath);
+  return { canonicalPath: canonicalStorePath(dbPath), device: stat.dev, inode: stat.ino };
+};
+
+const sameStoreFile = (left: StoreFileIdentity, right: StoreFileIdentity): boolean =>
+  left.canonicalPath === right.canonicalPath && left.device === right.device && left.inode === right.inode;
+
+const schemaStateKey = (db: SqliteDatabase, file: StoreFileIdentity): string => {
+  const { user_version: userVersion } = db.query('PRAGMA user_version').get() as { user_version: number };
+  const { schema_version: schemaVersion } = db.query('PRAGMA schema_version').get() as { schema_version: number };
+  return `${file.canonicalPath}\0${file.device}\0${file.inode}\0${userVersion}\0${schemaVersion}`;
+};
+
+// Which metadata rows exist, with the value of the `migration.*` markers only: the generation counters
+// move with every import and are not migration state.
+const migrationDataState = (db: SqliteDatabase): string => {
+  const metadataTable = db
+    .query("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'usage_store_metadata'")
+    .get();
+  if (metadataTable === null) {
+    return 'no-metadata';
+  }
+  const rows = db
+    .query(
+      "SELECT key, CASE WHEN key LIKE 'migration.%' THEN value END AS marker FROM usage_store_metadata ORDER BY key",
+    )
+    .all() as Array<{ key: string; marker: unknown }>;
+  return JSON.stringify(rows.map(({ key, marker }) => [key, marker]));
+};
+
+// The writer opens by path, so the file is identified before the open (`before`) and again after the key
+// is read; a file swapped in between gets no key and is migrated. A store whose key cannot be read (a newer
+// or damaged metadata table) gets no key either: `migrate()` then runs and its typed failure is the one
+// reported (`schema-too-new`, `migration-failure`), not the key read's.
+const writerSchemaStateKey = (db: SqliteDatabase, dbPath: string, before: StoreFileIdentity): string | null => {
+  let key: string;
+  try {
+    key = `${schemaStateKey(db, before)}\0${migrationDataState(db)}`;
+  } catch {
+    return null;
+  }
+  return sameStoreFile(before, storeFileIdentity(dbPath)) ? key : null;
+};
+
+const migrateWriterDatabaseOncePerSchemaState = (
+  db: SqliteDatabase,
+  dbPath: string,
+  file: StoreFileIdentity,
+): boolean => {
+  const key = writerSchemaStateKey(db, dbPath, file);
+  if (key !== null && migratedWriterSchemaStates.has(key)) {
+    return false;
+  }
+  const schemaChanged = migrateWriterDatabase(db, dbPath);
+  // Read after the commit: a migration that changed the schema moved the cookie.
+  const migratedKey = writerSchemaStateKey(db, dbPath, file);
+  if (migratedKey !== null) {
+    migratedWriterSchemaStates.record(migratedKey);
+  }
+  return schemaChanged;
+};
+
 const openUsageStoreWriterDatabase = (dbPath: string): Effect.Effect<SqliteDatabase, UsageStoreError> =>
   Effect.tryPromise({
     try: async () => {
       preparePrivateStoreFile(dbPath);
+      const file = storeFileIdentity(dbPath);
       const { Database } = await import('bun:sqlite');
       const db = createTrackedSqliteDatabase(new Database(dbPath) as unknown as RawSqliteDatabase);
       try {
@@ -109,7 +212,7 @@ const openUsageStoreWriterDatabase = (dbPath: string): Effect.Effect<SqliteDatab
         db.exec('PRAGMA synchronous = NORMAL');
         applySortCapacityPragmas(db);
         db.exec('PRAGMA foreign_keys = ON');
-        const schemaChanged = migrateWriterDatabase(db, dbPath);
+        const schemaChanged = migrateWriterDatabaseOncePerSchemaState(db, dbPath, file);
         if (schemaChanged) {
           db.exec('PRAGMA wal_checkpoint(PASSIVE)');
         }
@@ -167,12 +270,17 @@ interface OpenReadOnlyUsageStoreFileOptions {
   readonly queryOnly: boolean;
 }
 
+interface ReadOnlyUsageStoreFile {
+  readonly db: SqliteDatabase;
+  readonly file: StoreFileIdentity;
+}
+
 // Opens the store file read-only, bound to the private file identity inspected before the open; no schema
 // validation.
 const openReadOnlyUsageStoreFile = async (
   dbPath: string,
   options: OpenReadOnlyUsageStoreFileOptions,
-): Promise<SqliteDatabase> => {
+): Promise<ReadOnlyUsageStoreFile> => {
   const identity = inspectPrivateStoreForConfirmation(dbPath);
   const { constants, Database } = await import('bun:sqlite');
   // Bun's options object does not expose SQLITE_OPEN_URI or NOFOLLOW, so pass the documented SQLite flags
@@ -185,8 +293,8 @@ const openReadOnlyUsageStoreFile = async (
   // file before opening it. Keeping the leaf name out of realpath means NOFOLLOW
   // still rejects a leaf swapped to a symlink. The identity revalidation below
   // binds the original path to the exact device/inode inspected above.
-  const canonicalParent = fs.realpathSync.native(path.dirname(dbPath));
-  const fileUrl = pathToFileURL(path.join(canonicalParent, path.basename(dbPath)));
+  const canonicalPath = canonicalStorePath(dbPath);
+  const fileUrl = pathToFileURL(canonicalPath);
   fileUrl.searchParams.set('mode', 'ro');
   if (options.immutable) {
     // With no committed WAL frames, immutable mode prevents a preview from creating WAL/SHM sidecars.
@@ -202,7 +310,7 @@ const openReadOnlyUsageStoreFile = async (
     }
     db.exec('PRAGMA foreign_keys = ON');
     revalidatePrivateStoreForConfirmation(dbPath, identity);
-    return db;
+    return { db, file: { canonicalPath, device: identity.database.device, inode: identity.database.inode } };
   } catch (cause) {
     try {
       db.close(true);
@@ -222,7 +330,10 @@ const openValidatedReadOnlyUsageStore = async (
   dbPath: string,
   options: OpenReadOnlyUsageStoreOptions,
 ): Promise<SqliteDatabase> => {
-  const db = await openReadOnlyUsageStoreFile(dbPath, { immutable: options.immutable, queryOnly: true });
+  const { db, file } = await openReadOnlyUsageStoreFile(dbPath, {
+    immutable: options.immutable,
+    queryOnly: true,
+  });
   try {
     const schemaVersion = db.query('PRAGMA user_version').get() as { user_version: number };
     if (schemaVersion.user_version < USAGE_STORE_SCHEMA_VERSION) {
@@ -241,8 +352,12 @@ const openValidatedReadOnlyUsageStore = async (
         'schema-too-new',
       );
     }
-    assertUsageLocalMachineSchema(db, dbPath, options.operation);
-    assertServedReportSchema(db);
+    const key = schemaStateKey(db, file);
+    if (!validatedReaderSchemaStates.has(key)) {
+      assertUsageLocalMachineSchema(db, dbPath, options.operation);
+      assertServedReportSchema(db);
+      validatedReaderSchemaStates.record(key);
+    }
     db.clearStatements();
     return db;
   } catch (cause) {
@@ -293,7 +408,7 @@ const openUsageStorePreviewDatabase = (dbPath: string): Effect.Effect<SqliteData
 
 const openUsageStoreBackupSourceDatabase = (dbPath: string): Effect.Effect<SqliteDatabase, UsageStoreError> =>
   Effect.tryPromise({
-    try: async () => await openReadOnlyUsageStoreFile(dbPath, { immutable: false, queryOnly: false }),
+    try: async () => (await openReadOnlyUsageStoreFile(dbPath, { immutable: false, queryOnly: false })).db,
     catch: (cause) => usageStoreReadError('backupUsageStore', dbPath, cause),
   });
 
