@@ -38,12 +38,17 @@ const SearchKey = Schema.String.check(
     (key: string) => Number(key.slice(key.lastIndexOf('-') + 1)) > 0 || 'Expected a positive issue number',
   ),
 );
-const SearchRows = Schema.Array(Schema.Struct({ key: SearchKey }));
-/** The assumed bare array, or the REST envelope whose `total` (when present) counts at least its rows. */
+/**
+ * The assumed bare array, or the REST envelope whose `total` (when present) counts at least its rows.
+ * The rows are bounded by `total` before any row is read, as the hand parser did.
+ */
 const decodeIssueSearch = decodeForeign(
   Schema.Union([
-    SearchRows,
-    Schema.Struct({ issues: SearchRows, total: Schema.optional(Schema.Number.check(Schema.isInt())) }).check(
+    Schema.Array(Schema.Unknown),
+    Schema.Struct({
+      issues: Schema.Array(Schema.Unknown),
+      total: Schema.optional(Schema.Number.check(Schema.isInt())),
+    }).check(
       Schema.makeFilter(
         (envelope) =>
           envelope.total === undefined ||
@@ -53,6 +58,7 @@ const decodeIssueSearch = decodeForeign(
     ),
   ]),
 );
+const decodeSearchRows = decodeForeign(Schema.Array(Schema.Struct({ key: SearchKey })));
 
 const parseJson = (text: string): unknown => {
   try {
@@ -71,8 +77,11 @@ export const parseJiraIssueSearch = (
     return null;
   }
   const search = decoded.success;
-  const rows = 'issues' in search ? search.issues : search;
-  return { keys: rows.map((row) => row.key), total: 'issues' in search ? (search.total ?? null) : null };
+  const rows = decodeSearchRows('issues' in search ? search.issues : search);
+  if (Result.isFailure(rows)) {
+    return null;
+  }
+  return { keys: rows.success.map((row) => row.key), total: 'issues' in search ? (search.total ?? null) : null };
 };
 
 /** One bounded personal search. A missing CLI is unavailable, never a successful empty result. */

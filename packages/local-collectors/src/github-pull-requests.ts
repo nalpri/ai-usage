@@ -501,29 +501,27 @@ const atMostTotalCount = Schema.makeFilter(
   (connection: { readonly nodes: readonly unknown[]; readonly totalCount: number }) =>
     connection.nodes.length <= connection.totalCount || 'Expected at most totalCount nodes',
 );
-const decodeReviewConnection = decodeForeign(
-  Schema.Struct({
-    nodes: Schema.Array(
-      Schema.Struct({
-        author: Actor,
-        state: Schema.Literals(['APPROVED', 'CHANGES_REQUESTED']),
-        submittedAt: Schema.optional(Schema.Unknown),
-      }),
-    ),
-    totalCount: Count,
-  }).check(atMostTotalCount),
+/** The connection is bounded by `totalCount` before any node is read, as the hand parser did. */
+const decodeHistoryConnection = decodeForeign(
+  Schema.Struct({ nodes: Schema.Array(Schema.Unknown), totalCount: Count }).check(atMostTotalCount),
 );
-const decodeTimelineConnection = decodeForeign(
-  Schema.Struct({
-    nodes: Schema.Array(
-      Schema.Struct({
-        __typename: Schema.Literals(['ReadyForReviewEvent', 'ConvertToDraftEvent', 'ClosedEvent', 'ReopenedEvent']),
-        actor: Actor,
-        createdAt: Schema.optional(Schema.Unknown),
-      }),
-    ),
-    totalCount: Count,
-  }).check(atMostTotalCount),
+const decodeReviewNodes = decodeForeign(
+  Schema.Array(
+    Schema.Struct({
+      author: Actor,
+      state: Schema.Literals(['APPROVED', 'CHANGES_REQUESTED']),
+      submittedAt: Schema.optional(Schema.Unknown),
+    }),
+  ),
+);
+const decodeTimelineNodes = decodeForeign(
+  Schema.Array(
+    Schema.Struct({
+      __typename: Schema.Literals(['ReadyForReviewEvent', 'ConvertToDraftEvent', 'ClosedEvent', 'ReopenedEvent']),
+      actor: Actor,
+      createdAt: Schema.optional(Schema.Unknown),
+    }),
+  ),
 );
 
 interface HistoryConnection {
@@ -552,27 +550,37 @@ const milestonesOf = (
 
 /** `null` when the connection is malformed; `complete` is false when it held more than it returned. */
 const reviewHistory = (value: unknown): HistoryConnection | null => {
-  const decoded = decodeReviewConnection(value);
-  if (Result.isFailure(decoded)) {
+  const connection = decodeHistoryConnection(value);
+  if (Result.isFailure(connection)) {
     return null;
   }
-  const { nodes, totalCount } = decoded.success;
+  const nodes = decodeReviewNodes(connection.success.nodes);
+  if (Result.isFailure(nodes)) {
+    return null;
+  }
   const items = milestonesOf(
-    nodes.map((node) => ({ actor: node.author, at: node.submittedAt, kind: REVIEW_MILESTONES[node.state] })),
+    nodes.success.map((node) => ({ actor: node.author, at: node.submittedAt, kind: REVIEW_MILESTONES[node.state] })),
   );
-  return items === null ? null : { complete: nodes.length === totalCount, items };
+  return items === null ? null : { complete: nodes.success.length === connection.success.totalCount, items };
 };
 
 const timelineHistory = (value: unknown): HistoryConnection | null => {
-  const decoded = decodeTimelineConnection(value);
-  if (Result.isFailure(decoded)) {
+  const connection = decodeHistoryConnection(value);
+  if (Result.isFailure(connection)) {
     return null;
   }
-  const { nodes, totalCount } = decoded.success;
+  const nodes = decodeTimelineNodes(connection.success.nodes);
+  if (Result.isFailure(nodes)) {
+    return null;
+  }
   const items = milestonesOf(
-    nodes.map((node) => ({ actor: node.actor, at: node.createdAt, kind: TIMELINE_MILESTONES[node.__typename] })),
+    nodes.success.map((node) => ({
+      actor: node.actor,
+      at: node.createdAt,
+      kind: TIMELINE_MILESTONES[node.__typename],
+    })),
   );
-  return items === null ? null : { complete: nodes.length === totalCount, items };
+  return items === null ? null : { complete: nodes.success.length === connection.success.totalCount, items };
 };
 
 const parseHistory = (pullRequest: PullRequestNode): HistoryRead => {
