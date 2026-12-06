@@ -160,6 +160,22 @@ describe('compareInitialClosures', () => {
     expect(renderClosureDeltaSummary(accepted)).toContain('SvelteKit 4 moves the route manifest');
   });
 
+  test('closes every summary with the tripwire and the record of when the check fails, not a partial rule', () => {
+    const base: BaseNotMeasured = { _tag: 'BaseNotMeasured', reason: 'Expected the route manifest' };
+    const summaries = [
+      compareInitialClosures(BASE, grownBy(10), undefined),
+      compareInitialClosures(BASE, grownBy(CLOSURE_JUMP_TRIPWIRE_GZIP_BYTES + 1), undefined),
+      compareInitialClosures(base, BASE, undefined),
+    ].map(renderClosureDeltaSummary);
+
+    for (const summary of summaries) {
+      const footer = summary.trimEnd().split('\n').at(-1);
+      expect(footer).toBe(
+        'Tripwire: 10,000 B gzip against the base. When the check fails: ADR 0105, "No silent fallback".',
+      );
+    }
+  });
+
   test('renders the comparison base note under the verdict', () => {
     const delta = compareInitialClosures(BASE, grownBy(10), undefined, 'the parent commit, because of a force push.');
 

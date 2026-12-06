@@ -217,8 +217,7 @@ export const renderClosureDeltaSummary = (delta: ClosureDelta): string =>
     '',
     ...groupsTable(delta),
     '',
-    `The check fails when one change grows the first load by more than ${tripwire} gzip against its base, ` +
-      'unless a commit message in the change carries a line `Bundle-Growth: <reason>`.',
+    `Tripwire: ${tripwire} gzip against the base. When the check fails: ADR 0105, "No silent fallback".`,
     '',
   ].join('\n');
 
