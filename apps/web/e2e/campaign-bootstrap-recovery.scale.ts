@@ -1,5 +1,5 @@
 import type { ReportRevisionBootstrapResult, ReportUnavailableReason } from '@ai-usage/web-contract/report';
-import type { Page } from '@playwright/test';
+import type { Page, Request } from '@playwright/test';
 import { expect, test, waitForHydratedNavigation } from './browser-test';
 import { CONTINUITY_ROOT_TITLE } from './campaign-continuity-fixture';
 import { campaignLabelsFailureFulfillment, decodeRpcResponseBody, encodeRpcResponseBody } from './rpc-test-transport';
@@ -390,9 +390,16 @@ const revisionOfServedBootstrap = (body: string): string | null => {
     : null;
 };
 
-/** Bootstrap answers the test sets step by step; a held request waits for `release` before it answers. */
+/**
+ * Bootstrap answers the test sets step by step; a held request waits for `release` before it answers.
+ * A transport failure ends the request without a response, as a network failure does; the browser
+ * failure gate must allow it.
+ */
 const installSteppedBootstrap = async (page: Page) => {
-  let answer: { readonly kind: 'pass' } | { readonly kind: 'refuse'; readonly reason: ReportUnavailableReason } = {
+  let answer:
+    | { readonly kind: 'pass' }
+    | { readonly kind: 'refuse'; readonly reason: ReportUnavailableReason }
+    | { readonly kind: 'transport' } = {
     kind: 'pass',
   };
   let gate: PromiseWithResolvers<void> | null = null;
@@ -400,8 +407,9 @@ const installSteppedBootstrap = async (page: Page) => {
   let servedRevision: string | null = null;
   const aborted: string[] = [];
   const unanswered: string[] = [];
+  const failedByTest = new WeakSet<Request>();
   page.on('requestfailed', (request) => {
-    if (new URL(request.url()).pathname === BOOTSTRAP_PATH) {
+    if (new URL(request.url()).pathname === BOOTSTRAP_PATH && !failedByTest.has(request)) {
       aborted.push(request.failure()?.errorText ?? 'failed');
     }
   });
@@ -410,6 +418,11 @@ const installSteppedBootstrap = async (page: Page) => {
     await gate?.promise;
     const current = answer;
     try {
+      if (current.kind === 'transport') {
+        failedByTest.add(route.request());
+        await route.abort('aborted');
+        return;
+      }
       if (current.kind === 'refuse') {
         const result: ReportRevisionBootstrapResult = {
           error: { message: FIXTURE_MESSAGE, reason: current.reason, tag: 'RevisionUnavailable' },
@@ -430,6 +443,9 @@ const installSteppedBootstrap = async (page: Page) => {
   });
   return {
     aborted: () => [...aborted, ...unanswered],
+    failTransport: () => {
+      answer = { kind: 'transport' };
+    },
     hold: () => {
       gate = Promise.withResolvers<void>();
     },
@@ -449,6 +465,7 @@ const installSteppedBootstrap = async (page: Page) => {
 };
 
 test('shows one refusal of a kept report, keeps it through a held Retry and clears it when the Retry succeeds', async ({
+  browserFailureGate,
   page,
 }) => {
   const bootstrap = await installSteppedBootstrap(page);
@@ -507,19 +524,37 @@ test('shows one refusal of a kept report, keeps it through a held Retry and clea
     await expect(retries).toBeFocused();
     await expect(overview).toBeVisible();
 
-    // 4b. The reader opens another report destination while refused: it cannot be read, so no
-    // breakdown appears and the same single refusal stays. Only the destination's follow-up of the
-    // owner's recovery can read it in step 5.
+    // 4b. The reader opens another report destination, and the bootstrap it asks fails in transport,
+    // not as a typed refusal: the destination cannot be read, so no breakdown appears, and the one
+    // region now shows that failure. Only the destination's follow-up of the owner's recovery can
+    // read it in step 5.
     const analysisTab = page
       .locator('[data-app-navigation="desktop"]')
       .getByRole('link', { name: 'Analysis', exact: true });
     const breakdownPanels = page.locator('[data-breakdown-panel]');
+    bootstrap.failTransport();
+    bootstrap.hold();
+    const requestsBeforeAnalysis = bootstrap.started();
     await analysisTab.click();
     await expect.poll(() => new URL(page.url()).searchParams.get('tab')).toBe('models');
-    // A bounded quiescence interval lets the destination's refused read settle.
+    await expect.poll(bootstrap.started).toBe(requestsBeforeAnalysis + 1);
+    // A bounded quiescence interval lets every reader of this navigation join that one request.
     await page.waitForTimeout(350);
+    expect(bootstrap.started()).toBe(requestsBeforeAnalysis + 1);
+    const releaseTransportAbort = browserFailureGate.allowRequestAbortOnce({
+      pathname: BOOTSTRAP_PATH,
+      resourceType: 'fetch',
+    });
+    try {
+      bootstrap.release();
+      await expect(refusals).not.toContainText(STORE_CORRUPT);
+      // The same interval lets the destination's failed read settle into the page.
+      await page.waitForTimeout(350);
+    } finally {
+      releaseTransportAbort();
+    }
     await expect(refusals).toHaveCount(1);
-    await expect(refusals).toContainText(STORE_CORRUPT);
+    await expect(refusals).not.toContainText(STORE_CORRUPT);
     await expect(retries).toHaveCount(1);
     await expect(breakdownPanels).toHaveCount(0);
 

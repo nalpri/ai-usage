@@ -66,6 +66,18 @@ export const reportDestinationExactKey = (
   destination.kind === 'sessions' ? sessionWindowIntentFingerprint(intent) : 'no-session-window',
 ];
 
+// The failures of the shared bootstrap Query met while reading a destination, kept as the same
+// objects so every classification of their type still applies.
+const bootstrapReadFailures = new WeakSet<object>();
+
+/**
+ * Whether a destination read failed because it could not read the bootstrap, whatever the type of
+ * that failure (a typed refusal, a transport or server failure). The bootstrap Query owns such a
+ * failure, and the surface that observes it shows it and its Retry.
+ */
+export const isReportBootstrapReadFailure = (cause: unknown): boolean =>
+  typeof cause === 'object' && cause !== null && bootstrapReadFailures.has(cause);
+
 const descriptorFor = async (
   dependencies: ReportDestinationQueryDependencies,
   force: boolean,
@@ -78,7 +90,13 @@ const descriptorFor = async (
       refetchType: 'none',
     });
   }
-  return initialFocusedReportDescriptor(await dependencies.queryClient.query(bootstrapOptions));
+  const bootstrap = await dependencies.queryClient.query(bootstrapOptions).catch((cause: unknown) => {
+    if (typeof cause === 'object' && cause !== null) {
+      bootstrapReadFailures.add(cause);
+    }
+    throw cause;
+  });
+  return initialFocusedReportDescriptor(bootstrap);
 };
 
 const loadDestination = async (

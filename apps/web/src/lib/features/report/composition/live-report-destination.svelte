@@ -66,7 +66,11 @@
     saveProjectGroupsMutationOptions,
     setCampaignLabelOverrideMutationOptions,
   } from '../../../query/options/report';
-  import { refreshReportDestination, reportDestinationQueryOptions } from '../../../query/options/report-destination';
+  import {
+    isReportBootstrapReadFailure,
+    refreshReportDestination,
+    reportDestinationQueryOptions,
+  } from '../../../query/options/report-destination';
   import { optionalSessionLookupQueryOptions, optionalSessionPageQueryOptions } from '../../../query/options/session';
   import {
     increaseSessionWindowDepth,
@@ -97,7 +101,6 @@
   import { reportMutationsEnabled } from '../actions/report-mutation-availability';
   import ActiveFilters from '../breakdown/active-filters.svelte';
   import { createBreakdownNavigation } from '../breakdown/navigation';
-  import { ReportBootstrapUnavailableError } from '../core/report-errors';
   import ReportFreshness from '../core/report-freshness.svelte';
   import { installReportIntentResolver } from '../core/report-intent';
   import ReportWarnings from '../core/report-warnings.svelte';
@@ -279,9 +282,9 @@
     ),
   );
   const commit = $derived(destinationQuery.data);
-  // A refresh refused by the bootstrap is the owner's to show, with its one Retry; the destination
-  // follows once the owner's bootstrap answers again.
-  const refusedByBootstrap = $derived(destinationQuery.error instanceof ReportBootstrapUnavailableError);
+  // A refresh that could not read the bootstrap, refused or failed in any other way, is the owner's to
+  // show, with its one Retry; the destination follows once the owner's bootstrap answers again.
+  const refusedByBootstrap = $derived(isReportBootstrapReadFailure(destinationQuery.error));
   $effect(() => {
     if (refusedByBootstrap && bootstrapFailure === null) {
       untrack(() => destinationQuery.refetch());
