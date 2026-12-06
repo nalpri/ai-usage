@@ -773,21 +773,26 @@ delegation.start: arguments contain more than the maximum of 64 elements`.
   - `fromJsonSchema(document, validator)` exists (`src-DdvbAHrR.mjs:7695-7710`)
     but is not needed.
 - **Q2.** The server requests `draft-2020-12` and nothing else
-  (`JSON_SCHEMA_CONVERSION_TARGET`, `:5372`). It stamps `type: 'object'` on the
-  root and throws on a non-object root (`:5401-5405`). With the prototype,
+  (`JSON_SCHEMA_CONVERSION_TARGET`, `:5372`). For an input schema it throws
+  when an explicit root `type` is not `'object'`, and otherwise stamps
+  `type: 'object'` on the root (`:5406-5410`). With the prototype,
   `tools/list` emits:
   - no `$schema` and no `$ref`/`$defs`;
   - `additionalProperties: false` on the root and on every closed object,
     including the `commit`/`range` union members;
   - `required` listing exactly the non-optional keys;
-  - `minLength`/`maxLength`/`pattern`/`minimum`/`maximum`/`minItems`/`maxItems`
-    all preserved;
+  - `maxLength`/`pattern`/`minimum`/`maximum`/`minItems`/`maxItems`
+    preserved; a string `minLength` above 1 is emitted halved (design
+    decision 5; `idempotencyKey` 8 → 4, see 0d);
   - `Int` rendered as `type: 'integer'`, unions as `anyOf`;
   - the open `working-tree` member as
     `{ type: 'object', properties: { kind }, required: ['kind'], allOf: [{ type: 'object', additionalProperties: {} }] }`,
     with no `additionalProperties: false` on it, so it stays open;
   - no `execution` field.
-- **Q3.** Only `~standard.validate`. The order is: the element count
+- **Q3.** Only `~standard.validate`. After the SDK's shallow protocol-level
+  parse of the request, which only checks that `arguments` is a record
+  (`CallToolRequestParamsSchema`, `src-DdvbAHrR.mjs:1216-1219`), the order is:
+  the element count
   (`McpServer.validateToolInput`, `mcp-oHn3ureC.mjs:1638-1644`), then
   `validateStandardSchema` (`src-DdvbAHrR.mjs:5439-5449`), which calls
   `schema['~standard'].validate(data)` and formats each issue as
@@ -799,7 +804,8 @@ delegation.start: arguments contain more than the maximum of 64 elements`.
   `mcp-oHn3ureC.mjs:1469-1473, 1522`, and checked before the schema
   (`:1639`). The message is unchanged:
   `Invalid arguments for tool <name>: arguments contain more than the maximum of 64 elements`.
-  Measured: 65 elements are refused before any schema runs; a 64-element
+  Measured: 65 elements are refused before the tool's input schema runs
+  (after the shallow protocol-level parse of Q3); a 64-element
   invalid payload reaches the schema. Design decision 7 therefore keeps passing
   the SDK option; `tool-input.ts` does not need its own counter, and the
   "adapter owns the bound" tests of Step 2 do not apply.
@@ -815,8 +821,12 @@ delegation.start: arguments contain more than the maximum of 64 elements`.
   `criteria: Expected array`, and
   `retryOf: Expected a string matching the RegExp ^[0-9a-f]…$`, which echoes
   the server's own pattern, not the client value. No client value appeared:
-  the marker string the probe put in every invalid value matched none of the
-  17 results, for either client. An unknown tool is a JSON-RPC error `-32602`
+  six rejected cases carried a `private-value-*` marker (an unknown key at the
+  top level, nested, in the `commit` scope and in `spike.list`; the bad
+  pattern; the bad type), and none of the 17 results echoed it, for either
+  client. The other rejected cases used values without the marker (a short
+  key, an empty array, `1.5`, `51`, element-count arrays, an unknown tool).
+  An unknown tool is a JSON-RPC error `-32602`
   (`Tool <name> not found`, `:1605`).
 - **Q6.** The abort signal is at `ctx.mcpReq.signal` (`BaseContext`,
   `mcp-BCJHyo7l.d.mts:2111-2190`); it was an `AbortSignal` in every run. The
@@ -892,11 +902,14 @@ needed):
 |---|---|---|---|---|---|---|
 | Claude Code | 2.1.337 | `--mcp-config <json> --strict-mcp-config`, per-server `env` | 2025-11-25 | yes | yes (both tools; `{}` got the defaults) | yes, by the server, for both tools (`extra: Expected no excess property`) |
 | Codex | 0.174.0 (`codex exec`) | `--ignore-user-config --ephemeral`, `-c mcp_servers.<name>.command/args/env` | 2025-06-18 | yes | yes | yes, by the server, for both tools |
-| OpenCode | 2.4.1 (`opencode run --standalone`) | scratch `opencode.json`, `mcp.servers.<name>` with `type: local`, `command`, `environment` | 2025-11-25 | yes (`mcp connected … tools=2`) | yes | the client validates arguments against the advertised schema itself: `limit: 51` was refused client-side ("Expected a value less than or equal to 50") and never reached the server; an unknown key was dropped client-side (the server received the call without it) |
+| OpenCode | 2.4.1 (`opencode run --standalone`) | scratch `opencode.json`, `mcp.servers.<name>` with `type: local`, `command`, `environment` | 2025-11-25 | yes (`mcp connected … tools=2`) | yes | not observed: the client dropped the unknown key before sending (the server received the call without it). Substitute check: the client validates arguments against the advertised schema itself, and `limit: 51` was refused client-side ("Expected a value less than or equal to 50") and never reached the server |
 
-All three pass, so OD2 does not apply. OpenCode never sends an unknown key, so
-the new top-level strictness cannot be observed through it, and no OpenCode
-workflow can break because of it. Two further OpenCode runs with another model
+OD2 is triggered by a client that fails to list the tools or to call one. All
+three clients listed and called both tools, so OD2 does not apply. The
+unknown-key refusal was observed through Claude Code and Codex only: OpenCode
+dropped the unknown key in these runs, so the server's top-level strictness
+cannot be observed through it, and these captures do not show how it behaves
+with an argument it does not drop. Two further OpenCode runs with another model
 provider failed before any model turn, for a reason unrelated to MCP (the
 server had already connected with 2 tools); they were not counted.
 
