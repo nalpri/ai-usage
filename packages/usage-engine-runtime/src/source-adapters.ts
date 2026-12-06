@@ -2027,13 +2027,16 @@ const runPullRequestSource = (
       changed: false,
       inputCount: links.length,
       outputCount: observations.length,
+      // Source control keeps the first `maxWarningsPerSource` warnings. The desktop (at most one) and
+      // branch (at most two) warnings lead because the run message leaves them out; the run message
+      // carries every warning after them, including one discovery warning per failing account.
       warnings: [
         ...desktop.warnings,
+        ...branches,
         ...discoveryWarnings,
         ...waitWarnings,
         ...declarationWarnings,
         ...identityWarnings,
-        ...branches,
         ...(truncation === null ? [] : [{ code: 'pull-requests-truncated', message: truncation }]),
       ],
     };

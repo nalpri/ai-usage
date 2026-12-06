@@ -19,7 +19,7 @@ import type { FocusedReportSupport } from '@ai-usage/report-core/focused-report-
 import { HARNESS_METADATA } from '@ai-usage/report-core/harness-metadata';
 import type { SerializedRow } from '@ai-usage/report-core/report-data';
 import { completeSkillObservationCollection, type SkillObservation } from '@ai-usage/report-core/skill-observation';
-import { collectionSourceIds } from '@ai-usage/report-core/source-control';
+import { collectionSourceIds, sanitizeSourceWarningCodes } from '@ai-usage/report-core/source-control';
 import { actualCost, normalizeUsageRow } from '@ai-usage/report-core/usage-row';
 import type { WorkThreadLinkInput } from '@ai-usage/report-core/work-thread';
 import { querySkillObservationDataset } from '@ai-usage/report-data/skill-observation-read';
@@ -54,6 +54,7 @@ import {
   prepareSkillObservationImport,
   type SourceRunContext,
 } from './source-adapters';
+import { sanitizeWarnings } from './source-control-state';
 import {
   isolatedSourceOptions,
   isReviewThreadsFixtureRead,
@@ -2006,6 +2007,16 @@ test('Desktop PR declarations join same-cycle discovered threads once and respec
 test('a PR run that rebuilds the branch index warns with the count of Desktop rows the title read refused', async () => {
   const home = mkdtempSync(path.join(tmpdir(), 'engine-branch-desktop-refused-'));
   try {
+    // Eight accounts whose discovery fails put eight warnings ahead of any later one.
+    writeHomeConfig(home, {
+      github: {
+        accounts: Array.from({ length: 8 }, (_, index) => ({
+          ghUser: `fixture-user-${String(index)}`,
+          host: 'github.com',
+          owner: `fixture-owner-${String(index)}`,
+        })),
+      },
+    });
     const now = new Date('2026-10-21T21:00:00.000Z');
     const timestamp = canonicalInstantFromDate(now);
     const directory = path.join(home, '.config', 'Claude', 'claude-code-sessions', 'account-a', 'org-a');
@@ -2026,10 +2037,14 @@ test('a PR run that rebuilds the branch index warns with the count of Desktop ro
     const registry = await createRegistry(home, {
       ghAvailable: () => true,
       now: () => now,
-      workFactProcessRunner: (options) =>
-        options.args[0] === 'search'
-          ? Effect.succeed({ durationMs: 1, exitCode: 0, stdout: '[]' })
-          : fakeWorkFactRunner([])(options),
+      workFactProcessRunner: (options) => {
+        if (options.args[0] === 'auth') {
+          return Effect.succeed({ durationMs: 1, exitCode: 0, stdout: 'SYNTHETIC_ACCOUNT_TOKEN' });
+        }
+        return options.args[0] === 'search'
+          ? Effect.succeed({ durationMs: 1, exitCode: 1, stdout: '' })
+          : fakeWorkFactRunner([])(options);
+      },
     });
     await Effect.runPromise(registry.get('claude.desktop-sessions')!.run(progressContext([])));
     const dbPath = usageStorePath(home);
@@ -2095,10 +2110,13 @@ test('a PR run that rebuilds the branch index warns with the count of Desktop ro
     );
     const source = registry.get('github.pull-requests')!;
     const rebuilt = await Effect.runPromise(source.run(progressContext([])));
-    expect(rebuilt.warnings).toContainEqual({
+    expect(rebuilt.warnings.filter(({ code }) => code.startsWith('pull-request-discovery-'))).toHaveLength(8);
+    // The source-control snapshot and the logged codes keep only the first warnings of a run.
+    expect(sanitizeWarnings(rebuilt.warnings)).toContainEqual({
       code: 'work-branches-desktop-titles-skipped',
       message: 'Branch reconciliation left out 1 Claude Desktop rows the title read refused.',
     });
+    expect(sanitizeSourceWarningCodes(rebuilt.warnings)).toContain('work-branches-desktop-titles-skipped');
     // The index is already built for this revision, so the next run reads no Desktop row.
     const repeated = await Effect.runPromise(source.run(progressContext([])));
     expect(repeated.warnings.map(({ code }) => code)).not.toContain('work-branches-desktop-titles-skipped');
