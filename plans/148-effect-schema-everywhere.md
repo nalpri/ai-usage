@@ -76,7 +76,7 @@ validated more strictly than today.
 | D | D1 | Server-side structure of the four session query outputs | TODO |
 | D | D2 | Served-revision JSON (`row_json`, `support_json`) | TODO |
 | D | D3 | Environment values that are parsed but not validated | TODO |
-| D | D4 | Foreign tool outputs (`gh`, `acli`) with foreign parse options | DONE on 2026-12-06 on `refactor/effect-schema-foreign-tool-outputs`, commits `e9918dcd..f55de6d5`: corpus recorded first and unedited; `gh` and `acli` parsers with `decodeForeign`; the session VCS `gh pr list --json number,url` parser with `decodeOwned`, since the resolver requests exactly these two fields and the hand parser refused any other key |
+| D | D4 | Foreign tool outputs (`gh`, `acli`) with foreign parse options | Executed on 2026-12-06 on `refactor/effect-schema-foreign-tool-outputs` (wave pull request not yet opened), on top of `e9918dcd`: commits `fb896ede`, `22b9a7d4`, `eca06c3f`, `5d085248`, `3d442ca1`, `6e22be09` and `79769747`, with main merged in by `f55de6d5`: corpus recorded first and unedited; `gh` and `acli` parsers with `decodeForeign`; the session VCS `gh pr list --json number,url` parser with `decodeOwned`, since the resolver requests exactly these two fields and the hand parser refused any other key |
 | E | E1 | Stored usage rows (merge-row guard) on the plan 133 seam | TODO |
 | E | E2 | Other stored facts, one table family per commit | TODO |
 | E | E3 | Merge bundles, snapshots, machine config | TODO |
