@@ -1129,7 +1129,7 @@ describe('candidate Work threads (plan 151)', () => {
     expect(context.threads.items).toEqual([]);
   });
 
-  test('a scope whose own encoding cannot fit the answer is a typed invalid input that says the scope is too large', async () => {
+  test('a scope whose own encoding cannot fit the answer is a typed scope-too-large failure that says so', async () => {
     const dbPath = await threadStore();
     // A quote encodes as two bytes: ten such paths at the path bound alone exceed the 64 KiB answer.
     const paths = Array.from(
@@ -1139,7 +1139,7 @@ describe('candidate Work threads (plan 151)', () => {
     expect(await readWorkContext({ dbPath, now: EPOCH, scope: { checkoutPaths: paths, kind: 'checkouts' } })).toEqual({
       // Names no path and no stored value; the cause can be stored data, so it is not "bounds are invalid".
       failure: {
-        code: 'invalid-input',
+        code: 'scope-too-large',
         message:
           'The Work context scope is too large to answer within its output bound; pass fewer or shorter checkout paths, or no branches.',
       },

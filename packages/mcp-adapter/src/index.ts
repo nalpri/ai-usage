@@ -66,6 +66,7 @@ export type WorkContextMcpFailureCode =
   | 'cancelled'
   | 'incompatible-store'
   | 'invalid-input'
+  | 'scope-too-large'
   | 'store-missing'
   | 'store-not-upgraded'
   | 'unavailable';

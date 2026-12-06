@@ -299,6 +299,7 @@ export const WORK_CONTEXT_FAILURE_CODES = [
   'cancelled',
   'incompatible-store',
   'invalid-input',
+  'scope-too-large',
   'store-missing',
   'store-not-upgraded',
   'unavailable',
@@ -883,7 +884,7 @@ export const workContextFailureOf = (error: UsageStoreError): WorkContextFailure
   const reason = usageStoreErrorReasonFrom(error);
   if (reason === 'invalid-input' && error.cause instanceof WorkContextOverBoundError) {
     return {
-      code: 'invalid-input',
+      code: 'scope-too-large',
       message:
         'The Work context scope is too large to answer within its output bound; pass fewer or shorter checkout paths, or no branches.',
     };

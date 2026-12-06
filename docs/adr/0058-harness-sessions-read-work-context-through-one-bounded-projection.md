@@ -79,7 +79,8 @@ candidates and never chosen or linked, narrowed by the checkout's observed
 branch or a branch the caller supplies, with their resolution per scope path.
 The answer moves to `schemaVersion` 2, threads are cut for bytes after
 decisions and before waits, and the `claude-desktop-only` note now speaks of
-waits and sessions only. See
+waits and sessions only. A scope too large for the answer bound fails with
+its own code, `scope-too-large`, beside the codes listed above. See
 [ADR 0108](0108-harness-sessions-see-candidate-work-threads-through-branch-evidence.md).
 
 - A harness gets declarations dated by the session, never presented as a

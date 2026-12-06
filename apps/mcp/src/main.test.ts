@@ -235,6 +235,23 @@ describe('MCP process composition', () => {
     expect(await readdir(root)).toEqual([]);
   });
 
+  test('answers scope-too-large, not invalid-input, for a scope whose own encoding cannot fit the answer', async () => {
+    const root = await temporaryRoot();
+    const dbPath = path.join(root, 'usage-store.sqlite');
+    await Effect.runPromise(initializeUsageStore({ dbPath }));
+    // A quote encodes as two JSON bytes: ten such paths at the path bound cannot fit the answer.
+    const checkoutPaths = Array.from(
+      { length: 10 },
+      (_value, index) => `/fixture/${String(index)}${'"'.repeat(4096 - 12)}`,
+    );
+    expect(
+      await createLocalWorkContextMcpReadService(dbPath).readWorkContext(
+        { checkoutPaths, kind: 'checkouts' },
+        new AbortController().signal,
+      ),
+    ).toEqual({ code: 'scope-too-large', kind: 'error' });
+  });
+
   test('lists the candidate Work thread holding the branch a session recorded in the checkout', async () => {
     const root = await temporaryRoot();
     const dbPath = path.join(root, 'usage-store.sqlite');

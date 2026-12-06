@@ -164,6 +164,7 @@ operator can delete the hidden `.<file name>.<id>.tmp` file by hand.
 - Tool inputs are bounded before validation: the SDK refuses a call carrying
   more than 64 array elements and object members before any schema runs.
 - `work.context` failures map to closed codes (`invalid-input`,
+  `scope-too-large` for a scope whose own encoding cannot fit the answer bound,
   `store-missing`, `store-not-upgraded`, `incompatible-store`, `cancelled`,
   `unavailable`). Only the code crosses the MCP edge; a reader message that
   could name a store path does not. A missing or not-yet-upgraded store is an

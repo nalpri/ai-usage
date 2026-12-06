@@ -73,11 +73,12 @@ index held one revision and no row without a source path.
    and a supplied branch appears once, in the scope (a resolution only says
    `branchSupplied`), so ten paths at the path bound still fit the 64 KiB
    answer. A scope whose own encoding leaves no room under the ceiling for the
-   parts that are never cut is refused as invalid input, never answered past
-   the bound. Its message says the scope is too large to answer within the
-   bound and to pass fewer or shorter checkout paths, or no branches; it names
-   no path, because stored data (observed branches, kept thread ids) can cause
-   it too.
+   parts that are never cut is refused with the typed code `scope-too-large`,
+   never answered past the bound. The CLI prints its message, which says the
+   scope is too large to answer within the bound and to pass fewer or shorter
+   checkout paths, or no branches; `work.context` carries the code only, like
+   its other failures. Neither names a path, because stored data (observed
+   branches, kept thread ids) can cause it too.
 9. **`schemaVersion` 2.** Before, the absence of threads meant "not read"; now
    an empty candidate list for a checkout scope is an assertion. A consumer
    pinned to version 1 can tell.

@@ -202,6 +202,7 @@ describe('Work context MCP tool', () => {
     let calls = 0;
     const failures: WorkContextMcpResult[] = [
       { code: 'store-missing', kind: 'error' },
+      { code: 'scope-too-large', kind: 'error' },
       { code: 'unavailable', kind: 'error' },
     ];
     const fixture = await connectedWithWork(
@@ -233,6 +234,12 @@ describe('Work context MCP tool', () => {
       );
       expect(missing.isError).toBe(true);
       expect(firstText(missing.content)).toBe('Work context retrieval failed (store-missing).');
+      const tooLarge = await fixture.client.callTool(
+        { arguments: { checkoutPath: '/fixture/checkout' }, name: 'work.context' },
+        CallToolResultSchema,
+      );
+      expect(tooLarge.isError).toBe(true);
+      expect(firstText(tooLarge.content)).toBe('Work context retrieval failed (scope-too-large).');
       await fixture.client.callTool({ arguments: { checkoutPath: '/fixture/checkout' }, name: 'work.context' });
       const thrown = await fixture.client.callTool(
         { arguments: { checkoutPath: '/fixture/checkout' }, name: 'work.context' },
@@ -241,7 +248,7 @@ describe('Work context MCP tool', () => {
       expect(thrown.isError).toBe(true);
       expect(firstText(thrown.content)).toBe('Work context retrieval failed (unavailable).');
       expect(JSON.stringify(thrown)).not.toContain('/private/home');
-      expect(calls).toBe(3);
+      expect(calls).toBe(4);
     } finally {
       await fixture.close();
     }
