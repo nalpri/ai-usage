@@ -192,6 +192,18 @@ SQLite bytes, or arbitrary files. Bounded web uploads use an owner-only,
 no-follow inbox file plus an opaque server-generated handoff ID; the engine
 revalidates identity, containment, ownership, and size before consuming it.
 
+### Web listener
+
+The web listener authenticates no local caller
+([ADR 0102](adr/0102-web-listener-trusts-every-local-process.md)). It binds
+`127.0.0.1` only and checks a loopback `Host`, Fetch Metadata and `Origin`
+when present, and the CSRF rule on mutations: these stop browsers on other
+sites, not local processes. Every process on this machine that can reach the
+port, including other OS users and sandboxed agents allowed loopback TCP, can
+read every report and perform every UI mutation, worker launches included.
+The engine token protects the control plane only from processes that cannot
+reach the web listener.
+
 ### Read path
 
 `@ai-usage/usage-store/reader` opens only an existing compatible database with

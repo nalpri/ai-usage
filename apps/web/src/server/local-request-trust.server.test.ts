@@ -71,7 +71,7 @@ describe('trusted local request boundary', () => {
     expect(await sameSite?.json()).toMatchObject({ error: { tag: 'CrossOriginRequest' }, ok: false });
   });
 
-  test('accepts a loopback request that carries no Origin and no fetch metadata', () => {
+  test('accepts unauthenticated local requests by design until ADR 0102 is revisited: no Origin, no fetch metadata', () => {
     expect(validateTrustedLocalRequest(localRequest({ host: '127.0.0.1:3000' }))).toBeNull();
   });
 });

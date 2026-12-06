@@ -130,6 +130,7 @@ was deleted.
 | [0098](0098-reproduced-export-rows-are-superseded.md) | A sessionless export row a newer read reproduces exactly is superseded, never re-keyed; a failed Cursor database read defers the export | 2026-12-05 | Accepted; extends 0075, 0089 |
 | [0100](0100-source-turn-records-prove-cursor-duplicates.md) | A Cursor row records the export turns it holds, so a stale copy of them is superseded | 2026-12-05 | Proposed (plan 158); extends 0075, 0089, 0094, 0098 |
 | [0101](0101-web-responses-nonce-csp-and-baseline-headers.md) | Web pages carry a nonce CSP; every response that passes through `handle` carries `nosniff` and `referrer-policy: same-origin` | 2026-12-06 | Accepted |
+| [0102](0102-web-listener-trusts-every-local-process.md) | The web listener authenticates no local caller: every process that can reach its loopback port is trusted | 2026-12-06 | Accepted |
 
 ADRs 0015–0021 were recorded on 2026-08-25 by extracting standing decisions
 from executed plans (048/049, 053, 064, 088, 089), merged PRs (#41), and the
