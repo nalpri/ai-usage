@@ -118,7 +118,8 @@ export interface DesktopWakeLedger {
   /**
    * The producers a changed registry wakes: each that never consumed the Desktop targets, or for which
    * the swept sessions now name a target it has not consumed. The sessions are taken as the producers
-   * read them: active within the window, most recent first, at most `MAX_CLAUDE_DESKTOP_SESSION_READ`.
+   * read them: active within the window, the `MAX_CLAUDE_DESKTOP_SESSION_READ` most recent, plus every
+   * session tied in activity time with the last of them.
    */
   readonly wake: (observations: readonly ClaudeDesktopSessionObservation[], now: Date) => readonly DesktopWakeTarget[];
 }
@@ -128,12 +129,17 @@ const asReadByProducers = (
   now: Date,
 ): ClaudeDesktopSessionObservation[] => {
   const since = now.getTime() - DESKTOP_WORK_FACT_WINDOW_MS;
-  return observations
+  const recent = observations
     .map((observation) => ({ activity: Date.parse(observation.lastActivityAt), observation }))
     .filter(({ activity }) => activity >= since)
-    .sort((left, right) => right.activity - left.activity)
-    .slice(0, MAX_CLAUDE_DESKTOP_SESSION_READ)
-    .map(({ observation }) => observation);
+    .sort((left, right) => right.activity - left.activity);
+  // The store breaks ties of equal activity time by its own row id, which a sweep does not see. Every
+  // session tied with the last one read is kept, so the set covers what the producers read whatever
+  // that tie order is: a tie can cost an extra wake, never a lost one.
+  const cutoff = recent[MAX_CLAUDE_DESKTOP_SESSION_READ - 1]?.activity;
+  return (cutoff === undefined ? recent : recent.filter(({ activity }) => activity >= cutoff)).map(
+    ({ observation }) => observation,
+  );
 };
 
 export const createDesktopWakeLedger = (): DesktopWakeLedger => {

@@ -3589,4 +3589,22 @@ describe('Claude Desktop registry wakes', () => {
       expect(wakeOf(await desktop())).toEqual(['github.pull-requests']);
     });
   });
+
+  test('a new target on a session tied with the last one the producers read wakes them', async () => {
+    await withDesktopSource('read-bound-tie', async ({ desktop, home, producers }) => {
+      // 501 sessions share one activity time and one checkout, so which 500 the producers read depends
+      // on the store's tie order, not the sweep's. The last swept session moves to a new worktree:
+      // whichever session the store leaves out, the wake decision must not lose this one.
+      writeDesktopSession(home, 'local_desktop-a');
+      for (let index = 0; index < 500; index += 1) {
+        writeDesktopSession(home, `local_desktop-tie-${String(index).padStart(3, '0')}`);
+      }
+      await desktop();
+      await producers();
+      writeDesktopSession(home, 'local_desktop-tie-499', {
+        worktreePath: '/home/fixture/work/project/.worktrees/feature',
+      });
+      expect(wakeOf(await desktop())).toEqual(['checkouts.status']);
+    });
+  });
 });
