@@ -4,7 +4,7 @@ import {
   MAX_CAMPAIGN_KEY_BYTES,
   parseCampaignLabelOverrideMutation,
 } from '@ai-usage/report-core/campaign-label';
-import { parseCanonicalInstant } from '@ai-usage/report-core/canonical-instant';
+import { isCanonicalInstant } from '@ai-usage/report-core/canonical-instant';
 import { isRecord } from '@ai-usage/report-core/datasets';
 // The delegation vocabulary is import-free; the answer shapes are types only. The delegation parsers
 // (request, policy, qualification) stay out of this module: the edges run them, the control plane
@@ -20,17 +20,14 @@ import {
   DELEGATION_QUALIFICATION_PURPOSES,
   DELEGATION_REFUSAL_REASONS,
   type DelegationConfigWriteResult,
-  type DelegationJobState,
   type DelegationQualificationOutcome,
   type DelegationQualificationPurpose,
-  type DelegationRefusalReason,
 } from '@ai-usage/report-core/delegation-vocabulary';
 import { type HarnessKey, isHarnessKey } from '@ai-usage/report-core/harness-metadata';
 import {
   isMergeConfirmationToken,
   isMergeDocumentDigest,
   type MergePreviewProof,
-  parseMergePreviewProof,
 } from '@ai-usage/report-core/merge-proof';
 import { MAX_PORTABLE_USAGE_BYTES, MAX_PORTABLE_USAGE_ROWS } from '@ai-usage/report-core/portable-usage';
 import type { ProjectAliasEntry } from '@ai-usage/report-core/project-alias';
@@ -180,20 +177,6 @@ const assertProtocolVersionFirst = (value: unknown): void => {
   }
 };
 
-const hasExactKeys = (record: Record<string, unknown>, expected: readonly string[]): boolean => {
-  const actual = Object.keys(record).sort();
-  const sortedExpected = [...expected].sort();
-  return actual.length === sortedExpected.length && actual.every((key, index) => key === sortedExpected[index]);
-};
-
-const hasOnlyKeys = (record: Record<string, unknown>, allowed: readonly string[]): boolean => {
-  const allowedKeys = new Set(allowed);
-  return Object.keys(record).every((key) => allowedKeys.has(key));
-};
-
-const isOneOf = <const Values extends readonly string[]>(values: Values, value: unknown): value is Values[number] =>
-  typeof value === 'string' && (values as readonly string[]).includes(value);
-
 const serializedByteLength = (value: unknown, label: string): number => {
   try {
     const serialized = JSON.stringify(value);
@@ -214,16 +197,6 @@ const assertSerializedBound = (value: unknown, maximum: number, label: string): 
   if (serializedByteLength(value, label) > maximum) {
     fail(`${label} exceeds its byte limit.`);
   }
-};
-
-const isBoundedString = (value: unknown, maximumBytes: number, allowEmpty = false): value is string =>
-  typeof value === 'string' && (allowEmpty || value.length > 0) && encoder.encode(value).byteLength <= maximumBytes;
-
-const parseBoundedString = (value: unknown, maximumBytes: number, label: string, allowEmpty = false): string => {
-  if (!isBoundedString(value, maximumBytes, allowEmpty)) {
-    return fail(`${label} is invalid or exceeds its byte limit.`);
-  }
-  return value;
 };
 
 const TRUNCATION_MARKER = '…';
@@ -317,6 +290,9 @@ const BoundedString = (maximumBytes: number, allowEmpty = false) =>
 const OpaqueId = Schema.String.check(Schema.isPattern(opaqueIdPattern), utf8MaxBytes(maxOpaqueIdBytes));
 const NonNegativeSafeInteger = (maximum: number) =>
   Schema.Number.check(Schema.isInt(), Schema.isBetween({ maximum, minimum: 0 }));
+const IsoTimestamp = Schema.declare(isCanonicalInstant, { expected: 'a canonical ISO timestamp' });
+const MergeConfirmationToken = Schema.declare(isMergeConfirmationToken, { expected: 'a merge confirmation token' });
+const MergeDocumentDigest = Schema.declare(isMergeDocumentDigest, { expected: 'a merge document digest' });
 const PublicationRevision = Schema.declare(isServedRevision, { expected: 'a canonical opaque identifier' });
 /** A nested delegation payload: an object the engine parses; its size is bounded by the command bound. */
 const DelegationPayload = Schema.declare(isRecord, { expected: 'an object' });
@@ -394,21 +370,6 @@ export const parseUsageEnginePublicationRevision = (value: unknown): UsageEngine
 
 export const parseUsageEngineProjectSourceReference = (value: unknown): UsageEngineProjectSourceReference =>
   decodeProjectSourceReference(value);
-
-const parseNonNegativeSafeInteger = (value: unknown, maximum: number, label: string): number => {
-  if (!(typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= maximum)) {
-    return fail(`${label} is invalid.`);
-  }
-  return value;
-};
-
-const parseIsoTimestamp = (value: unknown, label: string): string => {
-  try {
-    return parseCanonicalInstant(value, label);
-  } catch {
-    return fail(`${label} is invalid.`);
-  }
-};
 
 export interface UsageEngineProjectGroupReferenceConfig {
   readonly id: string;
@@ -688,11 +649,6 @@ const reviewAttemptTarget = (target: typeof ReviewAttemptTarget.Type): UsageEngi
 
 const DelegationJobId = BoundedString(maxReviewIdentityBytes);
 const DelegationRevision = BoundedString(maxDelegationRevisionBytes);
-const parseDelegationJobId = (value: unknown): string =>
-  parseBoundedString(value, maxReviewIdentityBytes, 'Usage engine delegation job id');
-const parseDelegationRevision = (value: unknown, label: string): string =>
-  parseBoundedString(value, maxDelegationRevisionBytes, label);
-
 const commandOnly = <const Name extends string>(name: Name) => Schema.Struct({ command: Schema.Literal(name) });
 
 /** The command shapes that decode to exactly the command they carry. */
@@ -736,8 +692,8 @@ const plainCommandSchemas = [
   }),
   Schema.Struct({
     command: Schema.Literal('confirm-merge'),
-    confirmationToken: Schema.declare(isMergeConfirmationToken, { expected: 'a merge confirmation token' }),
-    documentDigest: Schema.declare(isMergeDocumentDigest, { expected: 'a merge document digest' }),
+    confirmationToken: MergeConfirmationToken,
+    documentDigest: MergeDocumentDigest,
     input: FileInput,
   }),
 ] as const;
@@ -1097,8 +1053,6 @@ export const parseUsageEngineCommandCancellationResult = (value: unknown): Usage
   return { ...result, protocolVersion: parseUsageEngineProtocolVersion(result.protocolVersion) };
 };
 
-const parseErrorPayload = decoderOf(ErrorPayload, 'Usage engine error payload is invalid');
-
 export type UsageEngineCommandName = UsageEngineCommand['command'];
 
 export interface UsageEngineMergeImportResult {
@@ -1355,7 +1309,7 @@ export type UsageEngineCommandCompletion =
       readonly state: 'failed';
     });
 
-const usageEngineCommandNames = new Set<UsageEngineCommandName>([
+const CommandName = Schema.Literals([
   'cancel-delegation',
   'collect-fresh-report',
   'collect-fresh-quota',
@@ -1381,48 +1335,20 @@ const usageEngineCommandNames = new Set<UsageEngineCommandName>([
   'update-delegation-config',
   'stop-review-attempt',
   'work-thread',
-]);
+] satisfies readonly UsageEngineCommandName[]);
 
-const parseUsageEngineCommandName = (value: unknown): UsageEngineCommandName => {
-  if (!(typeof value === 'string' && usageEngineCommandNames.has(value as UsageEngineCommandName))) {
-    return fail('Usage engine completion command kind is unknown.');
-  }
-  return value as UsageEngineCommandName;
-};
+const MergeCount = NonNegativeSafeInteger(MAX_PORTABLE_USAGE_ROWS);
+const MergeWarningCount = NonNegativeSafeInteger(Number.MAX_SAFE_INTEGER);
 
-const parseMergeCount = (value: unknown, label: string): number =>
-  parseNonNegativeSafeInteger(value, MAX_PORTABLE_USAGE_ROWS, label);
-
-const parseMergeWarningCount = (value: unknown, label: string): number =>
-  parseNonNegativeSafeInteger(value, Number.MAX_SAFE_INTEGER, label);
-
-const parseMergeImportResult = (value: unknown): UsageEngineMergeImportResult => {
-  if (
-    !(
-      isRecord(value) &&
-      hasExactKeys(value, ['deleted', 'fleetChanged', 'inserted', 'superseded', 'unchanged', 'updated', 'warnings']) &&
-      typeof value.fleetChanged === 'boolean'
-    )
-  ) {
-    return fail('Usage engine merge result contains unknown or missing fields.');
-  }
-  return {
-    deleted: parseMergeCount(value.deleted, 'Usage engine merge deleted count'),
-    fleetChanged: value.fleetChanged,
-    inserted: parseMergeCount(value.inserted, 'Usage engine merge inserted count'),
-    superseded: parseMergeCount(value.superseded, 'Usage engine merge superseded count'),
-    unchanged: parseMergeCount(value.unchanged, 'Usage engine merge unchanged count'),
-    updated: parseMergeCount(value.updated, 'Usage engine merge updated count'),
-    warnings: parseMergeWarningCount(value.warnings, 'Usage engine merge warning count'),
-  };
-};
-
-const assertMergeResultRows = (result: UsageEngineMergeImportResult, rows: number): void => {
-  const classifiedRows = result.deleted + result.inserted + result.superseded + result.unchanged + result.updated;
-  if (classifiedRows !== rows) {
-    fail('Usage engine merge result counts do not match its row count.');
-  }
-};
+const MergeImportResult = Schema.Struct({
+  deleted: MergeCount,
+  fleetChanged: Schema.Boolean,
+  inserted: MergeCount,
+  superseded: MergeCount,
+  unchanged: MergeCount,
+  updated: MergeCount,
+  warnings: MergeWarningCount,
+});
 
 // The merge service truncates preview warnings before they cross this boundary
 // (MAX_MANUAL_MERGE_PREVIEW_WARNINGS / MAX_PREVIEW_WARNING_CHARACTERS in @ai-usage/usage-merge).
@@ -1431,219 +1357,126 @@ const assertMergeResultRows = (result: UsageEngineMergeImportResult, rows: numbe
 const MAX_MERGE_PREVIEW_WARNING_ITEMS = 20;
 const MAX_MERGE_PREVIEW_WARNING_ITEM_CHARACTERS = 512;
 
-const parseMergePreviewBundle = (value: unknown): UsageEngineMergePreviewOutput['bundle'] => {
-  if (!(isRecord(value) && hasExactKeys(value, ['generatedAt', 'machineId', 'machineLabel']))) {
-    return fail('Usage engine merge preview bundle contains unknown or missing fields.');
-  }
-  return {
-    generatedAt: parseIsoTimestamp(value.generatedAt, 'Usage engine merge preview bundle timestamp'),
-    machineId: parseBoundedString(value.machineId, maxOpaqueIdBytes, 'Usage engine merge preview bundle machine ID'),
+const MergePreviewOutput = Schema.Struct({
+  bundle: Schema.Struct({
+    generatedAt: IsoTimestamp,
+    machineId: BoundedString(maxOpaqueIdBytes),
     // Machine labels are one domain value across rename, export, and preview. Use the same UTF-8 byte
     // bound as the engine command instead of a second character-based cap that rejects valid exports.
-    machineLabel: parseBoundedString(
-      value.machineLabel,
-      usageEngineControlBounds.maxMessageBytes,
-      'Usage engine merge preview bundle machine label',
-    ),
-  };
-};
-
-const parseMergePreviewWarningItems = (value: unknown): readonly string[] => {
-  if (!(Array.isArray(value) && value.length <= MAX_MERGE_PREVIEW_WARNING_ITEMS)) {
-    return fail('Usage engine merge preview warning items are invalid.');
-  }
-  return Object.freeze(
-    value.map((item) => {
-      if (!(typeof item === 'string' && item.length <= MAX_MERGE_PREVIEW_WARNING_ITEM_CHARACTERS)) {
-        return fail('Usage engine merge preview warning item is invalid or exceeds its length limit.');
-      }
-      return item;
-    }),
-  );
-};
+    machineLabel: BoundedString(maxMessageBytes),
+  }),
+  bytes: NonNegativeSafeInteger(MAX_PORTABLE_USAGE_BYTES),
+  confirmationToken: MergeConfirmationToken,
+  documentDigest: MergeDocumentDigest,
+  kind: Schema.Literal('merge-preview'),
+  result: MergeImportResult,
+  rows: MergeCount,
+  warningCount: MergeWarningCount,
+  warningItems: Schema.Array(Schema.String.check(Schema.isMaxLength(MAX_MERGE_PREVIEW_WARNING_ITEM_CHARACTERS))).check(
+    Schema.isMaxLength(MAX_MERGE_PREVIEW_WARNING_ITEMS),
+  ),
+}).check(
+  Schema.makeFilter(({ result, rows, warningCount, warningItems }) => [
+    ...(result.deleted + result.inserted + result.superseded + result.unchanged + result.updated === rows
+      ? []
+      : [{ issue: 'Expected the classified counts to add up to the row count', path: ['rows'] }]),
+    // The items are an excerpt of the counted warnings, so more excerpts than warnings is incoherent:
+    // the panel would list rows its own summary denies exist.
+    ...(warningItems.length <= warningCount
+      ? []
+      : [{ issue: 'Expected no more warning items than warnings', path: ['warningItems'] }]),
+  ]),
+);
+const decodeMergePreviewOutput = decoderOf(MergePreviewOutput, 'Usage engine merge preview output is invalid');
 
 export const parseUsageEngineMergePreviewOutput = (value: unknown): UsageEngineMergePreviewOutput => {
-  if (
-    !(
-      isRecord(value) &&
-      hasExactKeys(value, [
-        'bundle',
-        'bytes',
-        'confirmationToken',
-        'documentDigest',
-        'kind',
-        'result',
-        'rows',
-        'warningCount',
-        'warningItems',
-      ]) &&
-      value.kind === 'merge-preview'
-    )
-  ) {
-    return fail('Usage engine merge preview output contains unknown or missing fields.');
-  }
-  let proof: MergePreviewProof;
-  try {
-    proof = parseMergePreviewProof({
-      confirmationToken: value.confirmationToken,
-      documentDigest: value.documentDigest,
-    });
-  } catch {
-    return fail('Usage engine merge document digest is invalid.');
-  }
-  const result = parseMergeImportResult(value.result);
-  const rows = parseMergeCount(value.rows, 'Usage engine merge row count');
-  assertMergeResultRows(result, rows);
-  const warningCount = parseMergeWarningCount(value.warningCount, 'Usage engine merge preview warning count');
-  const warningItems = parseMergePreviewWarningItems(value.warningItems);
-  // The items are an excerpt of the counted warnings, so more excerpts than warnings is incoherent:
-  // the panel would list rows its own summary denies exist.
-  if (warningItems.length > warningCount) {
-    fail('Usage engine merge preview warning items exceed its warning count.');
-  }
-  return {
-    ...proof,
-    bundle: parseMergePreviewBundle(value.bundle),
-    bytes: parseNonNegativeSafeInteger(value.bytes, MAX_PORTABLE_USAGE_BYTES, 'Usage engine merge byte count'),
-    kind: 'merge-preview',
-    result,
-    rows,
-    warningCount,
-    warningItems,
-  };
+  const output = decodeMergePreviewOutput(value);
+  return { ...output, warningItems: Object.freeze([...output.warningItems]) };
 };
 
-export const parseUsageEngineCursorImportOutput = (value: unknown): UsageEngineCursorImportOutput => {
-  if (
-    !(
-      isRecord(value) &&
-      hasExactKeys(value, ['alreadyImported', 'artifactName', 'kind']) &&
-      value.kind === 'cursor-import' &&
-      typeof value.alreadyImported === 'boolean'
-    )
-  ) {
-    return fail('Usage engine Cursor import output is invalid.');
-  }
-  const artifactName = parseBoundedString(
-    value.artifactName,
-    usageEngineControlBounds.maxFilePathBytes,
-    'Usage engine Cursor artifact name',
-  );
-  if (artifactName === '.' || artifactName === '..' || artifactName.includes('/') || artifactName.includes('\\')) {
-    return fail('Usage engine Cursor artifact name is invalid.');
-  }
-  return { alreadyImported: value.alreadyImported, artifactName, kind: 'cursor-import' };
-};
+const decodeCursorImportOutput = decoderOf(
+  Schema.Struct({
+    alreadyImported: Schema.Boolean,
+    artifactName: BoundedString(maxFilePathBytes).check(
+      Schema.makeFilter(
+        (name: string) =>
+          !(name === '.' || name === '..' || name.includes('/') || name.includes('\\')) || 'Expected a file name',
+      ),
+    ),
+    kind: Schema.Literal('cursor-import'),
+  }),
+  'Usage engine Cursor import output is invalid',
+);
 
-const parseRequiredPublication = (value: unknown): UsageEngineCurrentPublication => {
-  if (!(isRecord(value) && hasExactKeys(value, ['publishedAt', 'revision']))) {
-    return fail('Usage engine publication contains unknown or missing fields.');
-  }
-  return {
-    publishedAt: parseIsoTimestamp(value.publishedAt, 'Usage engine publication timestamp'),
-    revision: parseUsageEnginePublicationRevision(value.revision),
-  };
-};
+export const parseUsageEngineCursorImportOutput = (value: unknown): UsageEngineCursorImportOutput =>
+  decodeCursorImportOutput(value);
+
+const RequiredPublication = Schema.Struct({ publishedAt: IsoTimestamp, revision: PublicationRevision });
+
+const decodeCollectionOutput = decoderOf(
+  Schema.Struct({
+    kind: Schema.Literal('collection'),
+    publication: RequiredPublication,
+    sources: Schema.Array(Schema.Unknown).check(Schema.isMaxLength(collectionSourceIds.length)),
+  }),
+  'Usage engine collection output is invalid',
+);
 
 export const parseUsageEngineCollectionOutput = (value: unknown): UsageEngineCollectionOutput => {
-  if (
-    !(
-      isRecord(value) &&
-      hasExactKeys(value, ['kind', 'publication', 'sources']) &&
-      value.kind === 'collection' &&
-      Array.isArray(value.sources)
-    ) ||
-    value.sources.length > collectionSourceIds.length
-  ) {
-    return fail('Usage engine collection output is invalid.');
-  }
-  const sources = value.sources.map(parseSourceControlEntryView);
+  const output = decodeCollectionOutput(value);
+  const sources = output.sources.map(parseSourceControlEntryView);
   if (new Set(sources.map(({ id }) => id)).size !== sources.length) {
     return fail('Usage engine collection output contains duplicate sources.');
   }
-  return { kind: 'collection', publication: parseRequiredPublication(value.publication), sources };
+  return { kind: 'collection', publication: output.publication, sources };
 };
 
-export const parseUsageEngineMachineOutput = (value: unknown): UsageEngineMachineOutput => {
-  if (
-    !(
-      isRecord(value) &&
-      hasExactKeys(value, ['kind', 'machine']) &&
-      value.kind === 'machine' &&
-      isRecord(value.machine) &&
-      hasExactKeys(value.machine, ['id', 'label'])
-    )
-  ) {
-    return fail('Usage engine machine output is invalid.');
-  }
-  return {
-    kind: 'machine',
-    machine: {
-      id: parseBoundedString(value.machine.id, maxOpaqueIdBytes, 'Usage engine machine ID'),
-      label: parseBoundedString(
-        value.machine.label,
-        usageEngineControlBounds.maxMessageBytes,
-        'Usage engine machine label',
-      ),
-    },
-  };
-};
+const decodeMachineOutput = decoderOf(
+  Schema.Struct({
+    kind: Schema.Literal('machine'),
+    machine: Schema.Struct({ id: BoundedString(maxOpaqueIdBytes), label: BoundedString(maxMessageBytes) }),
+  }),
+  'Usage engine machine output is invalid',
+);
 
-export const parseUsageEnginePublicationOutput = (value: unknown): UsageEnginePublicationOutput => {
-  if (!(isRecord(value) && hasExactKeys(value, ['kind', 'publication']) && value.kind === 'publication')) {
-    return fail('Usage engine publication output is invalid.');
-  }
-  return { kind: 'publication', publication: parseRequiredPublication(value.publication) };
-};
+export const parseUsageEngineMachineOutput = (value: unknown): UsageEngineMachineOutput => decodeMachineOutput(value);
 
-export const parseUsageEngineReviewAttemptOutput = (value: unknown): UsageEngineReviewAttemptOutput => {
-  if (
-    !(
-      isRecord(value) &&
-      hasExactKeys(value, ['attempt', 'kind', 'refusal']) &&
-      value.kind === 'review-attempt' &&
-      isRecord(value.attempt) &&
-      hasExactKeys(value.attempt, ['attemptId', 'reused', 'state']) &&
-      typeof value.attempt.reused === 'boolean' &&
-      typeof value.attempt.state === 'string' &&
-      (REVIEW_ATTEMPT_STATES as readonly string[]).includes(value.attempt.state)
-    )
-  ) {
-    return fail('Usage engine review attempt output is invalid.');
-  }
-  let refusal: UsageEngineReviewAttemptOutput['refusal'] = null;
-  if (value.refusal !== null) {
-    if (
-      !(
-        isRecord(value.refusal) &&
-        hasExactKeys(value.refusal, ['message', 'reason']) &&
-        typeof value.refusal.reason === 'string' &&
-        (REVIEW_LAUNCH_REFUSAL_REASONS as readonly string[]).includes(value.refusal.reason)
-      )
-    ) {
-      return fail('Usage engine review attempt refusal is invalid.');
-    }
-    refusal = {
-      message: parseBoundedString(value.refusal.message, maxReviewMessageBytes, 'Usage engine review refusal message'),
-      reason: value.refusal.reason as ReviewLaunchRefusalReason,
-    };
-  }
-  return {
-    attempt: {
-      attemptId: parseBoundedString(value.attempt.attemptId, maxReviewIdentityBytes, 'Usage engine review attempt id'),
-      reused: value.attempt.reused,
-      state: value.attempt.state as ReviewAttemptState,
-    },
-    kind: 'review-attempt',
-    refusal,
-  };
-};
+const decodePublicationOutput = decoderOf(
+  Schema.Struct({ kind: Schema.Literal('publication'), publication: RequiredPublication }),
+  'Usage engine publication output is invalid',
+);
+
+export const parseUsageEnginePublicationOutput = (value: unknown): UsageEnginePublicationOutput =>
+  decodePublicationOutput(value);
+
+const decodeReviewAttemptOutput = decoderOf(
+  Schema.Struct({
+    attempt: Schema.Struct({
+      attemptId: BoundedString(maxReviewIdentityBytes),
+      reused: Schema.Boolean,
+      state: Schema.Literals(REVIEW_ATTEMPT_STATES),
+    }),
+    kind: Schema.Literal('review-attempt'),
+    refusal: Schema.NullOr(
+      Schema.Struct({
+        message: BoundedString(maxReviewMessageBytes),
+        reason: Schema.Literals(REVIEW_LAUNCH_REFUSAL_REASONS),
+      }),
+    ),
+  }),
+  'Usage engine review attempt output is invalid',
+);
+
+export const parseUsageEngineReviewAttemptOutput = (value: unknown): UsageEngineReviewAttemptOutput =>
+  decodeReviewAttemptOutput(value);
+
+const decodeRoutingQualificationOutput = decoderOf(
+  Schema.Struct({ kind: Schema.Literal('routing-qualification'), qualification: Schema.Unknown }),
+  'Usage engine routing qualification output is invalid',
+);
 
 export const parseUsageEngineRoutingQualificationOutput = (value: unknown): UsageEngineRoutingQualificationOutput => {
-  if (!(isRecord(value) && hasExactKeys(value, ['kind', 'qualification']) && value.kind === 'routing-qualification')) {
-    return fail('Usage engine routing qualification output is invalid.');
-  }
-  const qualification = parseRoutingQualification(value.qualification);
+  const qualification = parseRoutingQualification(decodeRoutingQualificationOutput(value).qualification);
   if (qualification === null) {
     return fail('Usage engine routing qualification is invalid or exceeds its bounds.');
   }
@@ -1654,373 +1487,246 @@ const RESERVATION_RELEASE_RESULTS = ['not-held', 'process-found', 'released'] as
 const RESERVATION_RELEASE_EVIDENCE = ['operator-declared-ended', 'process-absent'] as const;
 const MAX_RELEASE_PIDS = 16;
 
-export const parseUsageEngineReviewAttemptStopOutput = (value: unknown): UsageEngineReviewAttemptStopOutput => {
-  if (
-    !(isRecord(value) && hasExactKeys(value, ['attemptId', 'kind', 'result'])) ||
-    value.kind !== 'review-attempt-stop' ||
-    !(value.result === 'requested' || value.result === 'not-owned' || value.result === 'already-ended')
-  ) {
-    return fail('Usage engine review stop output is invalid.');
-  }
-  return {
-    attemptId: parseBoundedString(value.attemptId, maxReviewIdentityBytes, 'Usage engine review attempt id'),
-    kind: 'review-attempt-stop',
-    result: value.result,
-  };
-};
+const decodeReviewAttemptStopOutput = decoderOf(
+  Schema.Struct({
+    attemptId: BoundedString(maxReviewIdentityBytes),
+    kind: Schema.Literal('review-attempt-stop'),
+    result: Schema.Literals(['requested', 'not-owned', 'already-ended']),
+  }),
+  'Usage engine review stop output is invalid',
+);
+
+export const parseUsageEngineReviewAttemptStopOutput = (value: unknown): UsageEngineReviewAttemptStopOutput =>
+  decodeReviewAttemptStopOutput(value);
+
+const decodeReviewReservationReleaseOutput = decoderOf(
+  Schema.Struct({
+    attemptId: BoundedString(maxReviewIdentityBytes),
+    evidence: Schema.NullOr(Schema.Literals(RESERVATION_RELEASE_EVIDENCE)),
+    kind: Schema.Literal('review-reservation-release'),
+    pids: Schema.Array(Schema.Number.check(Schema.isInt(), Schema.isGreaterThan(0))).check(
+      Schema.isMaxLength(MAX_RELEASE_PIDS),
+    ),
+    releasedAt: Schema.NullOr(IsoTimestamp),
+    result: Schema.Literals(RESERVATION_RELEASE_RESULTS),
+  }),
+  'Usage engine review reservation release output is invalid',
+);
 
 export const parseUsageEngineReviewReservationReleaseOutput = (
   value: unknown,
-): UsageEngineReviewReservationReleaseOutput => {
-  if (
-    !(
-      isRecord(value) &&
-      hasExactKeys(value, ['attemptId', 'evidence', 'kind', 'pids', 'releasedAt', 'result']) &&
-      value.kind === 'review-reservation-release' &&
-      typeof value.result === 'string' &&
-      (RESERVATION_RELEASE_RESULTS as readonly string[]).includes(value.result) &&
-      (value.evidence === null ||
-        (typeof value.evidence === 'string' &&
-          (RESERVATION_RELEASE_EVIDENCE as readonly string[]).includes(value.evidence))) &&
-      Array.isArray(value.pids) &&
-      value.pids.length <= MAX_RELEASE_PIDS &&
-      value.pids.every((pid) => Number.isSafeInteger(pid) && (pid as number) > 0) &&
-      (value.releasedAt === null || typeof value.releasedAt === 'string')
-    )
-  ) {
-    return fail('Usage engine review reservation release output is invalid.');
-  }
-  return {
-    attemptId: parseBoundedString(value.attemptId, maxReviewIdentityBytes, 'Usage engine review attempt id'),
-    evidence: value.evidence as UsageEngineReviewReservationReleaseOutput['evidence'],
-    kind: 'review-reservation-release',
-    pids: value.pids as number[],
-    releasedAt: value.releasedAt === null ? null : parseIsoTimestamp(value.releasedAt, 'Usage engine release time'),
-    result: value.result as UsageEngineReviewReservationReleaseOutput['result'],
-  };
-};
+): UsageEngineReviewReservationReleaseOutput => decodeReviewReservationReleaseOutput(value);
+
+/**
+ * The qualification envelope: version, id and outcome are checked; every other field travels as the
+ * engine produced it (an edge runs `parseDelegationQualification` before trusting it).
+ */
+const decodeDelegationQualificationOutput = decoderOf(
+  Schema.Struct({
+    kind: Schema.Literal('delegation-qualification'),
+    qualification: Schema.StructWithRest(
+      Schema.Struct({
+        outcome: Schema.Literals(DELEGATION_QUALIFICATION_OUTCOMES),
+        qualificationId: BoundedString(maxReviewIdentityBytes),
+        schemaVersion: Schema.Literal(1),
+      }),
+      [Schema.Record(Schema.String, Schema.Unknown)],
+    ),
+  }),
+  'Usage engine delegation qualification output is invalid',
+);
 
 export const parseUsageEngineDelegationQualificationOutput = (
   value: unknown,
 ): UsageEngineDelegationQualificationOutput => {
-  if (
-    !(isRecord(value) && hasExactKeys(value, ['kind', 'qualification']) && value.kind === 'delegation-qualification')
-  ) {
-    return fail('Usage engine delegation qualification output is invalid.');
-  }
-  const qualification = value.qualification;
-  if (
-    !(
-      isRecord(qualification) &&
-      qualification.schemaVersion === 1 &&
-      isBoundedString(qualification.qualificationId, maxReviewIdentityBytes) &&
-      isOneOf(DELEGATION_QUALIFICATION_OUTCOMES, qualification.outcome)
-    )
-  ) {
-    return fail('Usage engine delegation qualification is invalid.');
-  }
+  const { qualification } = decodeDelegationQualificationOutput(value);
   assertSerializedBound(
     qualification,
     DELEGATION_BOUNDS.maxQualificationBytes,
     'Usage engine delegation qualification',
   );
-  return {
-    kind: 'delegation-qualification',
-    qualification: {
-      ...qualification,
-      outcome: qualification.outcome,
-      qualificationId: qualification.qualificationId,
-      schemaVersion: 1,
-    },
-  };
+  return { kind: 'delegation-qualification', qualification };
 };
 
-const parseDelegationRefusal = (
-  value: unknown,
-): { readonly message: string; readonly reason: DelegationRefusalReason } | null => {
-  if (value === null) {
-    return null;
-  }
-  if (
-    !(
-      isRecord(value) &&
-      hasExactKeys(value, ['message', 'reason']) &&
-      isOneOf(DELEGATION_REFUSAL_REASONS, value.reason)
-    )
-  ) {
-    return fail('Usage engine delegation refusal is invalid.');
-  }
-  return {
-    message: parseBoundedString(value.message, maxReviewMessageBytes, 'Usage engine delegation refusal message'),
-    reason: value.reason,
-  };
-};
+const DelegationRefusal = Schema.NullOr(
+  Schema.Struct({
+    message: BoundedString(maxReviewMessageBytes),
+    reason: Schema.Literals(DELEGATION_REFUSAL_REASONS),
+  }),
+);
 
-export const parseUsageEngineDelegationStartOutput = (value: unknown): UsageEngineDelegationStartOutput => {
-  if (!(isRecord(value) && hasExactKeys(value, ['job', 'kind', 'refusal']) && value.kind === 'delegation-start')) {
-    return fail('Usage engine delegation start output is invalid.');
-  }
-  let job: UsageEngineDelegationStartOutput['job'] = null;
-  if (value.job !== null) {
-    if (
-      !(
-        isRecord(value.job) &&
-        hasExactKeys(value.job, ['jobId', 'reused', 'state']) &&
-        typeof value.job.reused === 'boolean' &&
-        isOneOf(DELEGATION_JOB_STATES, value.job.state)
-      )
-    ) {
-      return fail('Usage engine delegation job is invalid.');
-    }
-    job = { jobId: parseDelegationJobId(value.job.jobId), reused: value.job.reused, state: value.job.state };
-  }
-  const refusal = parseDelegationRefusal(value.refusal);
-  if (job === null && refusal === null) {
-    return fail('Usage engine delegation start output names neither a job nor a refusal.');
-  }
-  return { job, kind: 'delegation-start', refusal };
-};
+const decodeDelegationStartOutput = decoderOf(
+  Schema.Struct({
+    job: Schema.NullOr(
+      Schema.Struct({ jobId: DelegationJobId, reused: Schema.Boolean, state: Schema.Literals(DELEGATION_JOB_STATES) }),
+    ),
+    kind: Schema.Literal('delegation-start'),
+    refusal: DelegationRefusal,
+  }).check(
+    Schema.makeFilter(
+      ({ job, refusal }) => job !== null || refusal !== null || { issue: 'Expected a job or a refusal', path: ['job'] },
+    ),
+  ),
+  'Usage engine delegation start output is invalid',
+);
 
-export const parseUsageEngineDelegationCancelOutput = (value: unknown): UsageEngineDelegationCancelOutput => {
-  if (
-    !(
-      isRecord(value) &&
-      hasExactKeys(value, ['jobId', 'kind', 'result', 'state']) &&
-      value.kind === 'delegation-cancel' &&
-      isOneOf(DELEGATION_CANCEL_RESULTS, value.result) &&
-      (value.state === null || isOneOf(DELEGATION_JOB_STATES, value.state))
-    )
-  ) {
-    return fail('Usage engine delegation cancel output is invalid.');
-  }
-  const state: DelegationJobState | null = value.state;
-  return { jobId: parseDelegationJobId(value.jobId), kind: 'delegation-cancel', result: value.result, state };
-};
+export const parseUsageEngineDelegationStartOutput = (value: unknown): UsageEngineDelegationStartOutput =>
+  decodeDelegationStartOutput(value);
 
-export const parseUsageEngineDelegationEvaluationOutput = (value: unknown): UsageEngineDelegationEvaluationOutput => {
-  if (
-    !(
-      isRecord(value) &&
-      hasExactKeys(value, ['evaluationId', 'kind', 'refusal']) &&
-      value.kind === 'delegation-evaluation' &&
-      (value.evaluationId === null) !== (value.refusal === null)
-    )
-  ) {
-    return fail('Usage engine delegation evaluation output is invalid.');
-  }
-  if (value.refusal === null) {
-    return { evaluationId: parseDelegationJobId(value.evaluationId), kind: 'delegation-evaluation', refusal: null };
-  }
-  if (
-    !(
-      isRecord(value.refusal) &&
-      hasExactKeys(value.refusal, ['message', 'reason']) &&
-      isOneOf(DELEGATION_EVALUATION_REFUSAL_REASONS, value.refusal.reason)
-    )
-  ) {
-    return fail('Usage engine delegation evaluation refusal is invalid.');
-  }
-  return {
-    evaluationId: null,
-    kind: 'delegation-evaluation',
-    refusal: {
-      message: parseBoundedString(
-        value.refusal.message,
-        maxReviewMessageBytes,
-        'Usage engine delegation evaluation refusal message',
-      ),
-      reason: value.refusal.reason,
-    },
-  };
-};
+const decodeDelegationCancelOutput = decoderOf(
+  Schema.Struct({
+    jobId: DelegationJobId,
+    kind: Schema.Literal('delegation-cancel'),
+    result: Schema.Literals(DELEGATION_CANCEL_RESULTS),
+    state: Schema.NullOr(Schema.Literals(DELEGATION_JOB_STATES)),
+  }),
+  'Usage engine delegation cancel output is invalid',
+);
 
-export const parseUsageEngineDelegationConfigOutput = (value: unknown): UsageEngineDelegationConfigOutput => {
-  if (
-    !(
-      isRecord(value) &&
-      hasExactKeys(value, ['issues', 'kind', 'result', 'revision']) &&
-      value.kind === 'delegation-config' &&
-      isOneOf(DELEGATION_CONFIG_WRITE_RESULTS, value.result) &&
-      Array.isArray(value.issues) &&
-      value.issues.length <= maxDelegationConfigIssues &&
-      (value.result === 'invalid') === value.issues.length > 0
-    )
-  ) {
-    return fail('Usage engine delegation config output is invalid.');
-  }
-  const issues = value.issues.map((issue: unknown) => {
-    if (!(isRecord(issue) && hasExactKeys(issue, ['path', 'reason']))) {
-      return fail('Usage engine delegation config issue is invalid.');
-    }
-    return {
-      path: parseBoundedString(issue.path, maxReviewMessageBytes, 'Usage engine delegation config issue path'),
-      reason: parseBoundedString(issue.reason, maxReviewMessageBytes, 'Usage engine delegation config issue reason'),
-    };
-  });
-  return {
-    issues,
-    kind: 'delegation-config',
-    result: value.result,
-    revision: parseDelegationRevision(value.revision, 'Usage engine delegation policy revision'),
-  };
-};
+export const parseUsageEngineDelegationCancelOutput = (value: unknown): UsageEngineDelegationCancelOutput =>
+  decodeDelegationCancelOutput(value);
 
-const isWorkThreadRevision = (value: unknown): value is number =>
-  typeof value === 'number' && Number.isSafeInteger(value) && value >= 1;
+const decodeDelegationEvaluationOutput = decoderOf(
+  Schema.Struct({
+    evaluationId: Schema.NullOr(DelegationJobId),
+    kind: Schema.Literal('delegation-evaluation'),
+    refusal: Schema.NullOr(
+      Schema.Struct({
+        message: BoundedString(maxReviewMessageBytes),
+        reason: Schema.Literals(DELEGATION_EVALUATION_REFUSAL_REASONS),
+      }),
+    ),
+  }).check(
+    Schema.makeFilter(
+      ({ evaluationId, refusal }) =>
+        (evaluationId === null) !== (refusal === null) || {
+          issue: 'Expected an evaluation id or a refusal, not both',
+          path: ['evaluationId'],
+        },
+    ),
+  ),
+  'Usage engine delegation evaluation output is invalid',
+);
 
-export const parseUsageEngineWorkThreadOutput = (value: unknown): UsageEngineWorkThreadOutput => {
-  if (!(isRecord(value) && hasExactKeys(value, ['kind', 'result']) && value.kind === 'work-thread')) {
-    return fail('Usage engine work-thread output is invalid.');
-  }
-  const result = value.result;
-  if (!isRecord(result)) {
-    return fail('Usage engine work-thread result is invalid.');
-  }
-  if (result.ok === true) {
-    if (
-      !(
-        hasExactKeys(result, ['applied', 'followRevision', 'ok', 'threadId']) &&
-        typeof result.applied === 'boolean' &&
-        isWorkThreadRevision(result.followRevision) &&
-        (result.threadId === null || isWorkThreadId(result.threadId))
-      )
-    ) {
-      return fail('Usage engine work-thread success is invalid.');
-    }
-    return {
-      kind: 'work-thread',
-      result: isWorkThreadId(result.threadId)
-        ? { applied: result.applied, followRevision: result.followRevision, ok: true, threadId: result.threadId }
-        : { applied: result.applied, followRevision: result.followRevision, ok: true, threadId: null },
-    };
-  }
-  const failure = WORK_THREAD_COMMAND_FAILURES.find((candidate) => candidate === result.failure);
-  if (
-    !(
-      result.ok === false &&
-      hasExactKeys(result, ['currentRevision', 'failure', 'message', 'ok']) &&
-      failure !== undefined &&
-      (result.currentRevision === null || isWorkThreadRevision(result.currentRevision))
-    )
-  ) {
-    return fail('Usage engine work-thread failure is invalid.');
-  }
-  return {
-    kind: 'work-thread',
-    result: {
-      currentRevision: result.currentRevision,
-      failure,
-      message: parseBoundedString(
-        result.message,
-        usageEngineControlBounds.maxMessageBytes,
-        'Work thread failure message',
-      ),
-      ok: false,
-    },
-  };
-};
+export const parseUsageEngineDelegationEvaluationOutput = (value: unknown): UsageEngineDelegationEvaluationOutput =>
+  decodeDelegationEvaluationOutput(value);
 
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
+const decodeDelegationConfigOutput = decoderOf(
+  Schema.Struct({
+    issues: Schema.Array(
+      Schema.Struct({ path: BoundedString(maxReviewMessageBytes), reason: BoundedString(maxReviewMessageBytes) }),
+    ).check(Schema.isMaxLength(maxDelegationConfigIssues)),
+    kind: Schema.Literal('delegation-config'),
+    result: Schema.Literals(DELEGATION_CONFIG_WRITE_RESULTS),
+    revision: DelegationRevision,
+  }).check(
+    Schema.makeFilter(
+      ({ issues, result }) =>
+        (result === 'invalid') === issues.length > 0 || {
+          issue: 'Expected issues exactly when the configuration is invalid',
+          path: ['issues'],
+        },
+    ),
+  ),
+  'Usage engine delegation config output is invalid',
+);
+
+export const parseUsageEngineDelegationConfigOutput = (value: unknown): UsageEngineDelegationConfigOutput =>
+  decodeDelegationConfigOutput(value);
+
+const WorkThreadRevision = Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1));
+
+const decodeWorkThreadOutput = decoderOf(
+  Schema.Struct({
+    kind: Schema.Literal('work-thread'),
+    result: Schema.Union([
+      Schema.Struct({
+        applied: Schema.Boolean,
+        followRevision: WorkThreadRevision,
+        ok: Schema.Literal(true),
+        threadId: Schema.NullOr(Schema.declare(isWorkThreadId, { expected: 'a work thread id' })),
+      }),
+      Schema.Struct({
+        currentRevision: Schema.NullOr(WorkThreadRevision),
+        failure: Schema.Literals(WORK_THREAD_COMMAND_FAILURES),
+        message: BoundedString(maxMessageBytes),
+        ok: Schema.Literal(false),
+      }),
+    ]),
+  }),
+  'Usage engine work-thread output is invalid',
+);
+
+export const parseUsageEngineWorkThreadOutput = (value: unknown): UsageEngineWorkThreadOutput =>
+  decodeWorkThreadOutput(value);
+
+const NoneOutput = Schema.Struct({ kind: Schema.Literal('none') });
+const decodeNoneOutput = decoderOf(NoneOutput, 'Only a preview command may carry merge preview output');
+
+/** The output parser of each command that answers one; every other command answers `{ kind: 'none' }`. */
+const completionOutputParsers = new Map<UsageEngineCommandName, (value: unknown) => unknown>([
+  ['cancel-delegation', parseUsageEngineDelegationCancelOutput],
+  ['collect-fresh-quota', parseUsageEngineCollectionOutput],
+  ['collect-fresh-report', parseUsageEngineCollectionOutput],
+  ['import-cursor', parseUsageEngineCursorImportOutput],
+  ['preview-merge', parseUsageEngineMergePreviewOutput],
+  ['publish', parseUsageEnginePublicationOutput],
+  ['qualify-delegation', parseUsageEngineDelegationQualificationOutput],
+  ['qualify-review-routing', parseUsageEngineRoutingQualificationOutput],
+  ['record-delegation-evaluation', parseUsageEngineDelegationEvaluationOutput],
+  ['release-review-reservation', parseUsageEngineReviewReservationReleaseOutput],
+  ['set-machine-label', parseUsageEngineMachineOutput],
+  ['start-delegation', parseUsageEngineDelegationStartOutput],
+  ['start-review-attempt', parseUsageEngineReviewAttemptOutput],
+  ['stop-review-attempt', parseUsageEngineReviewAttemptStopOutput],
+  ['update-delegation-config', parseUsageEngineDelegationConfigOutput],
+  ['work-thread', parseUsageEngineWorkThreadOutput],
+]);
+
+const decodeCompletionState = decodeForeign(Schema.Struct({ state: Schema.String }));
+const decodeFailedCompletion = decoderOf(
+  Schema.Struct({
+    command: CommandName,
+    commandId: CommandId,
+    completedAt: IsoTimestamp,
+    error: ErrorPayload,
+    state: Schema.Literal('failed'),
+  }),
+  'Usage engine failed command completion is invalid',
+);
+const decodeSucceededCompletion = decoderOf(
+  Schema.Struct({
+    command: CommandName,
+    commandId: CommandId,
+    completedAt: IsoTimestamp,
+    output: Schema.Unknown,
+    state: Schema.Literal('succeeded'),
+  }),
+  'Usage engine successful command completion is invalid',
+);
+
 export const parseUsageEngineCommandCompletion = (value: unknown): UsageEngineCommandCompletion => {
   assertSerializedBound(
     value,
     usageEngineControlBounds.maxCommandCompletionEventBytes,
     'Usage engine command completion',
   );
-  if (!(isRecord(value) && typeof value.state === 'string')) {
-    return fail('Usage engine command completion is invalid.');
+  const envelope = decodeCompletionState(value);
+  if (Result.isFailure(envelope)) {
+    return fail('Usage engine command completion is invalid', envelope.failure);
   }
-  const command = parseUsageEngineCommandName(value.command);
-  const base = {
-    commandId: parseUsageEngineCommandId(value.commandId),
-    completedAt: parseIsoTimestamp(value.completedAt, 'Usage engine command completion timestamp'),
-  };
-  if (value.state === 'failed') {
-    if (!hasExactKeys(value, ['command', 'commandId', 'completedAt', 'error', 'state'])) {
-      return fail('Usage engine failed command completion contains unknown or missing fields.');
-    }
-    return { ...base, command, error: parseErrorPayload(value.error), state: 'failed' };
+  if (envelope.success.state === 'failed') {
+    return decodeFailedCompletion(value);
   }
-  if (value.state !== 'succeeded') {
-    return fail('Usage engine command completion state is invalid.');
+  if (envelope.success.state !== 'succeeded') {
+    return fail('Usage engine command completion state is invalid', [
+      { message: 'Expected "failed" or "succeeded"', path: 'state' },
+    ]);
   }
-  if (!hasExactKeys(value, ['command', 'commandId', 'completedAt', 'output', 'state'])) {
-    return fail('Usage engine successful command completion contains unknown or missing fields.');
-  }
-  if (command === 'work-thread') {
-    return { ...base, command, output: parseUsageEngineWorkThreadOutput(value.output), state: 'succeeded' };
-  }
-  if (command === 'preview-merge') {
-    return { ...base, command, output: parseUsageEngineMergePreviewOutput(value.output), state: 'succeeded' };
-  }
-  if (command === 'import-cursor') {
-    return { ...base, command, output: parseUsageEngineCursorImportOutput(value.output), state: 'succeeded' };
-  }
-  if (command === 'collect-fresh-report' || command === 'collect-fresh-quota') {
-    return { ...base, command, output: parseUsageEngineCollectionOutput(value.output), state: 'succeeded' };
-  }
-  if (command === 'set-machine-label') {
-    return { ...base, command, output: parseUsageEngineMachineOutput(value.output), state: 'succeeded' };
-  }
-  if (command === 'start-review-attempt') {
-    return { ...base, command, output: parseUsageEngineReviewAttemptOutput(value.output), state: 'succeeded' };
-  }
-  if (command === 'qualify-review-routing') {
-    return {
-      ...base,
-      command,
-      output: parseUsageEngineRoutingQualificationOutput(value.output),
-      state: 'succeeded',
-    };
-  }
-  if (command === 'release-review-reservation') {
-    return {
-      ...base,
-      command,
-      output: parseUsageEngineReviewReservationReleaseOutput(value.output),
-      state: 'succeeded',
-    };
-  }
-  if (command === 'qualify-delegation') {
-    return {
-      ...base,
-      command,
-      output: parseUsageEngineDelegationQualificationOutput(value.output),
-      state: 'succeeded',
-    };
-  }
-  if (command === 'start-delegation') {
-    return { ...base, command, output: parseUsageEngineDelegationStartOutput(value.output), state: 'succeeded' };
-  }
-  if (command === 'cancel-delegation') {
-    return { ...base, command, output: parseUsageEngineDelegationCancelOutput(value.output), state: 'succeeded' };
-  }
-  if (command === 'record-delegation-evaluation') {
-    return {
-      ...base,
-      command,
-      output: parseUsageEngineDelegationEvaluationOutput(value.output),
-      state: 'succeeded',
-    };
-  }
-  if (command === 'update-delegation-config') {
-    return { ...base, command, output: parseUsageEngineDelegationConfigOutput(value.output), state: 'succeeded' };
-  }
-  if (command === 'stop-review-attempt') {
-    return {
-      ...base,
-      command,
-      output: parseUsageEngineReviewAttemptStopOutput(value.output),
-      state: 'succeeded',
-    };
-  }
-  if (command === 'publish') {
-    return { ...base, command, output: parseUsageEnginePublicationOutput(value.output), state: 'succeeded' };
-  }
-  if (!(isRecord(value.output) && hasExactKeys(value.output, ['kind']) && value.output.kind === 'none')) {
-    return fail('Only a preview command may carry merge preview output.');
-  }
-  return { ...base, command, output: { kind: 'none' }, state: 'succeeded' };
+  const completion = decodeSucceededCompletion(value);
+  const parseOutput = completionOutputParsers.get(completion.command) ?? decodeNoneOutput;
+  // The map pairs each command with its own output parser, which the completion union cannot express.
+  return { ...completion, output: parseOutput(completion.output) } as UsageEngineCommandCompletion;
 };
 
 export type UsageEngineForegroundOutcome =
@@ -2036,33 +1742,45 @@ export type UsageEngineForegroundOutcome =
       readonly result: Extract<UsageEngineCommandResult, { readonly ok: false }>;
     };
 
+const decodeOutcomeKind = decodeForeign(Schema.Struct({ kind: Schema.String }));
+const decodeCompletedOutcome = decoderOf(
+  Schema.Struct({
+    completion: Schema.Unknown,
+    instanceId: InstanceId,
+    kind: Schema.Literal('command-completed'),
+    protocolVersion: Schema.Unknown,
+    status: Schema.Unknown,
+  }),
+  'Usage engine completed foreground outcome is invalid',
+);
+const decodeRejectedOutcome = decoderOf(
+  Schema.Struct({ kind: Schema.Literal('admission-rejected'), result: Schema.Unknown }),
+  'Usage engine rejected foreground outcome is invalid',
+);
+
 export const parseUsageEngineForegroundOutcome = (value: unknown): UsageEngineForegroundOutcome => {
   assertSerializedBound(value, usageEngineControlBounds.maxForegroundOutcomeBytes, 'Usage engine foreground outcome');
-  if (!(isRecord(value) && typeof value.kind === 'string')) {
-    return fail('Usage engine foreground outcome is invalid.');
+  assertProtocolVersionFirst(value);
+  const envelope = decodeOutcomeKind(value);
+  if (Result.isFailure(envelope)) {
+    return fail('Usage engine foreground outcome is invalid', envelope.failure);
   }
-  if (value.kind === 'command-completed') {
-    if (!hasExactKeys(value, ['completion', 'instanceId', 'kind', 'protocolVersion', 'status'])) {
-      return fail('Usage engine completed foreground outcome contains unknown or missing fields.');
-    }
-    const instanceId = parseUsageEngineInstanceId(value.instanceId);
-    const status = parseUsageEngineStatus(value.status);
-    if (status.instanceId !== instanceId) {
+  if (envelope.success.kind === 'command-completed') {
+    const outcome = decodeCompletedOutcome(value);
+    const status = parseUsageEngineStatus(outcome.status);
+    if (status.instanceId !== outcome.instanceId) {
       return fail('Usage engine foreground outcome has inconsistent instance identities.');
     }
     return {
-      completion: parseUsageEngineCommandCompletion(value.completion),
-      instanceId,
+      completion: parseUsageEngineCommandCompletion(outcome.completion),
+      instanceId: outcome.instanceId,
       kind: 'command-completed',
-      protocolVersion: parseUsageEngineProtocolVersion(value.protocolVersion),
+      protocolVersion: parseUsageEngineProtocolVersion(outcome.protocolVersion),
       status,
     };
   }
-  if (value.kind === 'admission-rejected') {
-    if (!hasExactKeys(value, ['kind', 'result'])) {
-      return fail('Usage engine rejected foreground outcome contains unknown or missing fields.');
-    }
-    const result = parseUsageEngineCommandResult(value.result);
+  if (envelope.success.kind === 'admission-rejected') {
+    const result = parseUsageEngineCommandResult(decodeRejectedOutcome(value).result);
     if (result.ok) {
       return fail('Usage engine rejected foreground outcome must contain a rejected admission.');
     }
@@ -2095,105 +1813,81 @@ export interface UsageEngineStatus {
   readonly storeSchemaVersion: number | null;
 }
 
-const readinessValues = new Set<UsageEngineReadiness>(['starting', 'ready', 'degraded', 'stopping']);
+const UsageEngineStatusFields = Schema.Struct({
+  currentPublication: Schema.NullOr(RequiredPublication),
+  degradedReason: Schema.NullOr(
+    Schema.Struct({
+      code: Schema.String.check(Schema.isPattern(boundedCodePattern)),
+      message: Schema.optional(BoundedString(maxMessageBytes)),
+    }),
+  ),
+  generatedAt: IsoTimestamp,
+  generation: NonNegativeSafeInteger(sourceControlBounds.maxGeneration),
+  instanceId: InstanceId,
+  protocolVersion: Schema.Unknown,
+  readiness: Schema.Literals(['starting', 'ready', 'degraded', 'stopping']),
+  sourceControl: Schema.Unknown,
+  storeSchemaVersion: Schema.NullOr(NonNegativeSafeInteger(Number.MAX_SAFE_INTEGER)),
+}).check(
+  Schema.makeFilter(({ degradedReason, readiness, storeSchemaVersion }) => [
+    ...((readiness === 'degraded') === (degradedReason !== null)
+      ? []
+      : [{ issue: 'Expected a degraded reason exactly when the engine is degraded', path: ['degradedReason'] }]),
+    ...(readiness === 'ready' && (storeSchemaVersion === null || storeSchemaVersion === 0)
+      ? [{ issue: 'Expected a compatible store schema when the engine is ready', path: ['storeSchemaVersion'] }]
+      : []),
+  ]),
+);
+const decodeStatus = decoderOf(UsageEngineStatusFields, 'Usage engine status is invalid');
 
-const parseDegradedReason = (value: unknown): UsageEngineDegradedReason | null => {
-  if (value === null) {
-    return null;
-  }
-  if (!(isRecord(value) && hasOnlyKeys(value, ['code', 'message']) && Object.hasOwn(value, 'code'))) {
-    return fail('Usage engine degraded reason contains unknown or missing fields.');
-  }
-  if (!(typeof value.code === 'string' && boundedCodePattern.test(value.code))) {
-    return fail('Usage engine degraded reason code is invalid.');
-  }
-  return {
-    code: value.code,
-    ...(value.message === undefined
-      ? {}
-      : {
-          message: parseBoundedString(
-            value.message,
-            usageEngineControlBounds.maxMessageBytes,
-            'Usage engine degraded reason message',
-          ),
-        }),
-  };
-};
-
-const parseCurrentPublication = (value: unknown): UsageEngineCurrentPublication | null => {
-  if (value === null) {
-    return null;
-  }
-  return parseRequiredPublication(value);
-};
+/** The rules that compare the status with its parsed source-control snapshot, each with its path. */
+const statusSnapshotIssues = (
+  status: typeof UsageEngineStatusFields.Type,
+  sourceControl: SourceControlView,
+): BoundaryIssue[] => [
+  ...(sourceControl.instanceId === status.instanceId
+    ? []
+    : [{ message: 'Expected the source-control snapshot of this instance', path: 'sourceControl.instanceId' }]),
+  ...((status.currentPublication?.revision ?? undefined) === sourceControl.publication.revision
+    ? []
+    : [{ message: 'Expected the published revision of the source-control snapshot', path: 'currentPublication' }]),
+  ...(status.currentPublication === null ||
+  status.currentPublication.publishedAt === sourceControl.publication.lastPublishedAt
+    ? []
+    : [
+        {
+          message: 'Expected the publication time of the source-control snapshot',
+          path: 'currentPublication.publishedAt',
+        },
+      ]),
+];
 
 export const parseUsageEngineStatus = (value: unknown): UsageEngineStatus => {
   assertSerializedBound(value, usageEngineControlBounds.maxStatusBytes, 'Usage engine status');
-  if (
-    !(
-      isRecord(value) &&
-      hasExactKeys(value, [
-        'currentPublication',
-        'degradedReason',
-        'generatedAt',
-        'generation',
-        'instanceId',
-        'protocolVersion',
-        'readiness',
-        'sourceControl',
-        'storeSchemaVersion',
-      ])
-    )
-  ) {
-    return fail('Usage engine status contains unknown or missing fields.');
+  assertProtocolVersionFirst(value);
+  const status = decodeStatus(value);
+  const sourceControl = parseSourceControlSnapshot(status.sourceControl);
+  const inconsistencies = statusSnapshotIssues(status, sourceControl);
+  if (inconsistencies.length > 0) {
+    return fail('Usage engine status is inconsistent', inconsistencies);
   }
-  if (!readinessValues.has(value.readiness as UsageEngineReadiness)) {
-    return fail('Usage engine readiness is invalid.');
-  }
-  const instanceId = parseUsageEngineInstanceId(value.instanceId);
-  const sourceControl = parseSourceControlSnapshot(value.sourceControl);
-  if (sourceControl.instanceId !== instanceId) {
-    return fail('Usage engine status has inconsistent instance identities.');
-  }
-  const readiness = value.readiness as UsageEngineReadiness;
-  const degradedReason = parseDegradedReason(value.degradedReason);
-  if ((readiness === 'degraded') !== (degradedReason !== null)) {
-    return fail('Usage engine degraded readiness and reason are inconsistent.');
-  }
-  const storeSchemaVersion =
-    value.storeSchemaVersion === null
-      ? null
-      : parseNonNegativeSafeInteger(
-          value.storeSchemaVersion,
-          Number.MAX_SAFE_INTEGER,
-          'Usage engine store schema version',
-        );
-  if (readiness === 'ready' && (storeSchemaVersion === null || storeSchemaVersion === 0)) {
-    return fail('A ready usage engine requires a compatible store schema.');
-  }
-  const currentPublication = parseCurrentPublication(value.currentPublication);
-  const sourceRevision = sourceControl.publication.revision;
-  if ((currentPublication?.revision ?? undefined) !== sourceRevision) {
-    return fail('Usage engine status has inconsistent publication revisions.');
-  }
-  if (currentPublication !== null && currentPublication.publishedAt !== sourceControl.publication.lastPublishedAt) {
-    return fail('Usage engine status has inconsistent publication timestamps.');
-  }
+  const { degradedReason } = status;
   return {
-    currentPublication,
-    degradedReason,
-    generatedAt: parseIsoTimestamp(value.generatedAt, 'Usage engine status timestamp'),
-    generation: parseNonNegativeSafeInteger(
-      value.generation,
-      sourceControlBounds.maxGeneration,
-      'Usage engine status generation',
-    ),
-    instanceId,
-    protocolVersion: parseUsageEngineProtocolVersion(value.protocolVersion),
-    readiness,
+    currentPublication: status.currentPublication,
+    degradedReason:
+      degradedReason === null
+        ? null
+        : {
+            code: degradedReason.code,
+            ...(degradedReason.message === undefined ? {} : { message: degradedReason.message }),
+          },
+    generatedAt: status.generatedAt,
+    generation: status.generation,
+    instanceId: status.instanceId,
+    protocolVersion: parseUsageEngineProtocolVersion(status.protocolVersion),
+    readiness: status.readiness,
     sourceControl,
-    storeSchemaVersion,
+    storeSchemaVersion: status.storeSchemaVersion,
   };
 };
 
@@ -2227,68 +1921,68 @@ export type UsageEngineEvent =
       readonly sequence: UsageEngineEventSequence;
     };
 
-const maximumEventBytes = (event: string): number => {
-  if (event === 'command-completed') {
-    return usageEngineControlBounds.maxCommandCompletionEventBytes;
+const eventBounds = new Map<string, number>([
+  ['command-completed', usageEngineControlBounds.maxCommandCompletionEventBytes],
+  ['report-published', usageEngineControlBounds.maxEventBytes],
+  ['status', usageEngineControlBounds.maxStatusEventBytes],
+]);
+
+const eventDecoder = <const Kind extends string, const Payload extends string>(kind: Kind, payload: Payload) =>
+  decoderOf(
+    Schema.Struct({
+      event: Schema.Literal(kind),
+      eventId: EventId,
+      instanceId: InstanceId,
+      sequence: EventSequence,
+      ...({ [payload]: Schema.Unknown } as Record<Payload, typeof Schema.Unknown>),
+    }),
+    `Usage engine ${kind} event is invalid`,
+  );
+
+const decodeEventKind = decodeForeign(Schema.Struct({ event: Schema.String }));
+const decodeCompletionEvent = eventDecoder('command-completed', 'completion');
+const decodeStatusEvent = eventDecoder('status', 'status');
+const decodeSourceControlEvent = eventDecoder('source-control', 'snapshot');
+const decodePublicationEvent = eventDecoder('report-published', 'publication');
+/** Every event names its instance; a payload of another instance is incoherent. */
+const sameInstance = (event: string, payloadInstanceId: string, instanceId: string): void => {
+  if (payloadInstanceId !== instanceId) {
+    fail(`Usage engine ${event} event has inconsistent instance identities.`);
   }
-  if (event === 'report-published') {
-    return usageEngineControlBounds.maxEventBytes;
-  }
-  if (event === 'status') {
-    return usageEngineControlBounds.maxStatusEventBytes;
-  }
-  return usageEngineControlBounds.maxSnapshotEventBytes;
 };
 
 export const parseUsageEngineEvent = (value: unknown): UsageEngineEvent => {
-  if (!(isRecord(value) && typeof value.event === 'string')) {
-    return fail('Usage engine event is invalid.');
+  const kind = decodeEventKind(value);
+  if (Result.isFailure(kind)) {
+    return fail('Usage engine event is invalid', kind.failure);
   }
-  assertSerializedBound(value, maximumEventBytes(value.event), 'Usage engine event');
-  const instanceId = parseUsageEngineInstanceId(value.instanceId);
-  const eventId = parseUsageEngineEventId(value.eventId);
-  const sequence = parseUsageEngineEventSequence(value.sequence);
-  if (value.event === 'command-completed') {
-    if (!hasExactKeys(value, ['completion', 'event', 'eventId', 'instanceId', 'sequence'])) {
-      return fail('Usage engine command completion event contains unknown or missing fields.');
-    }
-    return {
-      completion: parseUsageEngineCommandCompletion(value.completion),
-      event: 'command-completed',
-      eventId,
-      instanceId,
-      sequence,
-    };
+  const event = kind.success.event;
+  assertSerializedBound(
+    value,
+    eventBounds.get(event) ?? usageEngineControlBounds.maxSnapshotEventBytes,
+    'Usage engine event',
+  );
+  if (event === 'command-completed') {
+    const decoded = decodeCompletionEvent(value);
+    return { ...decoded, completion: parseUsageEngineCommandCompletion(decoded.completion) };
   }
-  if (value.event === 'status') {
-    if (!hasExactKeys(value, ['event', 'eventId', 'instanceId', 'sequence', 'status'])) {
-      return fail('Usage engine status event contains unknown or missing fields.');
-    }
-    const status = parseUsageEngineStatus(value.status);
-    if (status.instanceId !== instanceId) {
-      return fail('Usage engine status event has inconsistent instance identities.');
-    }
-    return { event: 'status', eventId, instanceId, sequence, status };
+  if (event === 'status') {
+    const decoded = decodeStatusEvent(value);
+    const status = parseUsageEngineStatus(decoded.status);
+    sameInstance(event, status.instanceId, decoded.instanceId);
+    return { ...decoded, status };
   }
-  if (value.event === 'source-control') {
-    if (!hasExactKeys(value, ['event', 'eventId', 'instanceId', 'sequence', 'snapshot'])) {
-      return fail('Usage engine source-control event contains unknown or missing fields.');
-    }
-    const snapshot = parseSourceControlSnapshot(value.snapshot);
-    if (snapshot.instanceId !== instanceId) {
-      return fail('Usage engine source-control event has inconsistent instance identities.');
-    }
-    return { event: 'source-control', eventId, instanceId, sequence, snapshot };
+  if (event === 'source-control') {
+    const decoded = decodeSourceControlEvent(value);
+    const snapshot = parseSourceControlSnapshot(decoded.snapshot);
+    sameInstance(event, snapshot.instanceId, decoded.instanceId);
+    return { ...decoded, snapshot };
   }
-  if (value.event === 'report-published') {
-    if (!hasExactKeys(value, ['event', 'eventId', 'instanceId', 'publication', 'sequence'])) {
-      return fail('Usage engine publication event contains unknown or missing fields.');
-    }
-    const publication = parseReportPublishedEvent(value.publication);
-    if (publication.instanceId !== instanceId) {
-      return fail('Usage engine publication event has inconsistent instance identities.');
-    }
-    return { event: 'report-published', eventId, instanceId, publication, sequence };
+  if (event === 'report-published') {
+    const decoded = decodePublicationEvent(value);
+    const publication = parseReportPublishedEvent(decoded.publication);
+    sameInstance(event, publication.instanceId, decoded.instanceId);
+    return { ...decoded, publication };
   }
   return fail('Usage engine event kind is unknown.');
 };
@@ -2300,28 +1994,25 @@ export interface UsageEngineErrorResponse {
   readonly protocolVersion: UsageEngineProtocolVersion;
 }
 
+const decodeErrorResponse = decoderOf(
+  Schema.Struct({
+    error: ErrorPayload,
+    instanceId: Schema.optionalKey(InstanceId),
+    ok: Schema.Literal(false),
+    protocolVersion: Schema.Unknown,
+  }),
+  'Usage engine error response is invalid',
+);
+
 export const parseUsageEngineErrorResponse = (value: unknown): UsageEngineErrorResponse => {
   assertSerializedBound(value, usageEngineControlBounds.maxErrorResponseBytes, 'Usage engine error response');
-  if (
-    !(
-      isRecord(value) &&
-      hasOnlyKeys(value, ['error', 'instanceId', 'ok', 'protocolVersion']) &&
-      hasExactKeys(
-        value,
-        value.instanceId === undefined
-          ? ['error', 'ok', 'protocolVersion']
-          : ['error', 'instanceId', 'ok', 'protocolVersion'],
-      ) &&
-      value.ok === false
-    )
-  ) {
-    return fail('Usage engine error response contains unknown or missing fields.');
-  }
+  assertProtocolVersionFirst(value);
+  const { error, instanceId, protocolVersion } = decodeErrorResponse(value);
   return {
-    error: parseErrorPayload(value.error),
-    ...(value.instanceId === undefined ? {} : { instanceId: parseUsageEngineInstanceId(value.instanceId) }),
+    error,
+    ...(instanceId === undefined ? {} : { instanceId }),
     ok: false,
-    protocolVersion: parseUsageEngineProtocolVersion(value.protocolVersion),
+    protocolVersion: parseUsageEngineProtocolVersion(protocolVersion),
   };
 };
 
