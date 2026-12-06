@@ -81,6 +81,14 @@ Schema work of plan 148.
   scope, and no failing check bounds it any more. Slow accumulation, which is
   what both historical reductions undid, and small lazy chunks (4–5 KB) going
   eager are no longer caught by a check; someone has to read the summary.
+- A push to `main` is measured against that push's own previous tip, not
+  against the last tip a run checked. GitHub keeps at most one pending run per
+  concurrency group and cancels an older pending run when a newer one queues,
+  so when several pushes land while a run is in progress, the range of a
+  replaced push is never measured and its `Bundle-Growth:` lines are never
+  read. A change that went through a pull request was still measured there; a
+  local fast-forward pushed in such a burst is not. A job-level concurrency
+  group would not close this, because it applies the same pending rule.
 - No number has to be moved by hand when the closure grows legitimately.
 - Plan 148's browser-side phases report their cost like any other change;
   nothing gates them unless one change grows the closure by more than
