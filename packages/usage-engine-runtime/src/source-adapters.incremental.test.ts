@@ -13,6 +13,7 @@ import {
   type SkillObservation,
 } from '@ai-usage/report-core/skill-observation';
 import { actualCost, normalizeUsageRow } from '@ai-usage/report-core/usage-row';
+import { queryReportRows } from '@ai-usage/usage-store/reader';
 import { usageStorePath } from '@ai-usage/usage-store/testing';
 import { importLocalRows, retireLocalRows, updateUsageMachineLabel } from '@ai-usage/usage-store/writer';
 import { Console, Effect } from 'effect';
@@ -773,6 +774,205 @@ describe('the Codex collector behind a session source', () => {
       '2026-01-01T00:05:01.000Z',
     );
   });
+});
+
+/**
+ * Session analysis dates a `not-found` answer with the row's `last_seen_at` (plan 155). That date is
+ * only true if every collector re-confirms a session still in local history at least once per clock
+ * hour, and leaves the row of a session its harness removed untouched.
+ */
+describe('last_seen_at after local history removes a session', () => {
+  let homes: string[] = [];
+  const makeHome = () => {
+    const home = mkdtempSync(path.join(tmpdir(), 'engine-source-last-seen-'));
+    homes.push(home);
+    return home;
+  };
+
+  afterEach(() => {
+    for (const home of homes) {
+      rmSync(home, { force: true, recursive: true });
+    }
+    homes = [];
+  });
+
+  const t0 = '2026-07-16T10:00:00.000Z';
+  const later = '2026-07-16T12:00:00.000Z';
+
+  const claudeTranscript = (home: string, id: string) =>
+    path.join(home, '.claude', 'projects', '-work-fixture', `${id}.jsonl`);
+  const writeClaude = (home: string, id: string) => {
+    const filePath = claudeTranscript(home, id);
+    mkdirSync(path.dirname(filePath), { recursive: true });
+    writeFileSync(
+      filePath,
+      `${JSON.stringify({
+        cwd: '/work/fixture',
+        message: {
+          content: [],
+          id: `message-${id}`,
+          model: 'claude-sonnet-4-6',
+          usage: { cache_creation_input_tokens: 0, cache_read_input_tokens: 0, input_tokens: 10, output_tokens: 5 },
+        },
+        requestId: `request-${id}`,
+        sessionId: id,
+        timestamp: '2026-07-16T09:00:00.000Z',
+        type: 'assistant',
+      })}\n`,
+    );
+  };
+
+  const codexRollout = (home: string, id: string) =>
+    path.join(home, '.codex', 'sessions', '2026', `rollout-${id}.jsonl`);
+  const writeCodex = (home: string, id: string) => {
+    const filePath = codexRollout(home, id);
+    mkdirSync(path.dirname(filePath), { recursive: true });
+    writeFileSync(
+      filePath,
+      [
+        { timestamp: '2026-07-16T09:00:00.000Z', type: 'session_meta', payload: { id, cwd: '/work/fixture' } },
+        { timestamp: '2026-07-16T09:00:01.000Z', type: 'turn_context', payload: { model: 'gpt-5.2' } },
+        {
+          timestamp: '2026-07-16T09:00:02.000Z',
+          type: 'event_msg',
+          payload: {
+            type: 'token_count',
+            info: {
+              total_token_usage: { total_tokens: 60, input_tokens: 50, cached_input_tokens: 0, output_tokens: 10 },
+            },
+          },
+        },
+      ]
+        .map((event) => `${JSON.stringify(event)}\n`)
+        .join(''),
+    );
+  };
+
+  const openCodeDatabase = (home: string) => path.join(home, '.local', 'share', 'opencode', 'opencode.db');
+  const withOpenCode = (home: string, apply: (db: Database) => void) => {
+    mkdirSync(path.dirname(openCodeDatabase(home)), { recursive: true });
+    const db = new Database(openCodeDatabase(home), { create: true });
+    try {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS session (id TEXT PRIMARY KEY, parent_id TEXT, title TEXT, directory TEXT,
+          summary_additions INTEGER, summary_deletions INTEGER, time_created INTEGER, time_updated INTEGER);
+        CREATE TABLE IF NOT EXISTS message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT);
+        CREATE TABLE IF NOT EXISTS part (id TEXT PRIMARY KEY, message_id TEXT, session_id TEXT, time_created INTEGER,
+          data TEXT);
+      `);
+      apply(db);
+    } finally {
+      db.close();
+    }
+  };
+  const writeOpenCode = (home: string, id: string) =>
+    withOpenCode(home, (db) => {
+      const created = Date.parse('2026-07-16T09:00:00.000Z');
+      db.query('INSERT INTO session VALUES (?, NULL, ?, ?, 0, 0, ?, ?)').run(
+        id,
+        `Session ${id}`,
+        '/work/fixture',
+        created,
+        created,
+      );
+      db.query('INSERT INTO message VALUES (?, ?, ?, ?)').run(
+        `user-${id}`,
+        id,
+        created,
+        JSON.stringify({ role: 'user', time: { created: '2026-07-16T09:00:00.000Z' } }),
+      );
+      db.query('INSERT INTO message VALUES (?, ?, ?, ?)').run(
+        `assistant-${id}`,
+        id,
+        created + 1000,
+        JSON.stringify({
+          role: 'assistant',
+          parentID: `user-${id}`,
+          providerID: 'openai',
+          modelID: 'gpt-5',
+          cost: 0,
+          tokens: { input: 50, output: 10, reasoning: 0, cache: { read: 0, write: 0 } },
+          time: { created: '2026-07-16T09:00:01.000Z', completed: '2026-07-16T09:00:05.000Z' },
+        }),
+      );
+    });
+  const removeOpenCode = (home: string, id: string) =>
+    withOpenCode(home, (db) => {
+      db.query('DELETE FROM part WHERE session_id = ?').run(id);
+      db.query('DELETE FROM message WHERE session_id = ?').run(id);
+      db.query('DELETE FROM session WHERE id = ?').run(id);
+    });
+
+  const harnesses = [
+    {
+      harnessKey: 'claude',
+      id: 'claude.sessions',
+      label: 'Claude sessions',
+      remove: (home: string, id: string) => rmSync(claudeTranscript(home, id)),
+      write: writeClaude,
+    },
+    {
+      harnessKey: 'codex',
+      id: 'codex.sessions',
+      label: 'Codex sessions',
+      remove: (home: string, id: string) => rmSync(codexRollout(home, id)),
+      write: writeCodex,
+    },
+    {
+      harnessKey: 'opencode',
+      id: 'opencode.sessions',
+      label: 'OpenCode sessions',
+      remove: removeOpenCode,
+      write: writeOpenCode,
+    },
+  ] as const;
+
+  const storedRows = (dbPath: string) => {
+    const db = new Database(dbPath, { readonly: true });
+    try {
+      return db
+        .query('SELECT source_session_id, status, last_seen_at FROM usage_rows ORDER BY source_session_id')
+        .all() as { last_seen_at: string; source_session_id: string; status: string }[];
+    } finally {
+      db.close();
+    }
+  };
+
+  for (const harness of harnesses) {
+    test(`${harness.harnessKey}: re-confirms a kept session every hour and freezes a removed one`, async () => {
+      const home = makeHome();
+      const dbPath = usageStorePath(home);
+      let now = new Date(t0);
+      const source = createSessionSource({
+        adapter: () => Effect.succeed(HARNESS_ADAPTERS[harness.harnessKey]),
+        dbPath,
+        detect: Effect.succeed({ availability: 'detected', reason: { code: 'none' } }),
+        id: harness.id,
+        label: harness.label,
+        machine,
+        now: () => now,
+        storage: createLocalHistoryStorage(home),
+      });
+      harness.write(home, 'kept-session');
+      harness.write(home, 'removed-session');
+      await Effect.runPromise(source.run(context));
+      expect(storedRows(dbPath)).toEqual([
+        { last_seen_at: t0, source_session_id: 'kept-session', status: 'active' },
+        { last_seen_at: t0, source_session_id: 'removed-session', status: 'active' },
+      ]);
+
+      harness.remove(home, 'removed-session');
+      now = new Date(later);
+      await Effect.runPromise(source.run(context));
+
+      expect(storedRows(dbPath)).toEqual([
+        { last_seen_at: later, source_session_id: 'kept-session', status: 'active' },
+        { last_seen_at: t0, source_session_id: 'removed-session', status: 'active' },
+      ]);
+      const report = await Effect.runPromise(queryReportRows({ dbPath }));
+      expect(report.rows.map((row) => row.source?.sourceSessionId).sort()).toEqual(['kept-session', 'removed-session']);
+    });
+  }
 });
 
 describe('rtk.savings reads what changed', () => {

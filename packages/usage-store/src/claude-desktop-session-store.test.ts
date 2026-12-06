@@ -248,6 +248,44 @@ describe('claude desktop session store', () => {
     expect(columns.map(({ name }) => name)).toContain('needs_action');
   });
 
+  test('keeps the current and prior CLI session ids beside the title, the join keys to usage rows', async () => {
+    const dbPath = await createStore('desktop-join-keys');
+    await importBatch(dbPath, [
+      observation({ cliSessionId: 'cli-first', desktopSessionId: 'local_first', title: 'Fixture: first title' }),
+      observation({
+        cliSessionId: 'cli-second',
+        desktopSessionId: 'local_second',
+        filePath: '.config/Claude/claude-code-sessions/account-a/org-a/local_second.json',
+        priorCliSessionIds: ['cli-first'],
+        title: 'Fixture: second title',
+      }),
+    ]);
+    const db = new Database(dbPath, { readonly: true });
+    const rows = db
+      .query(`
+        SELECT machine_id, desktop_session_id, cli_session_id, prior_cli_session_ids_json, title
+        FROM claude_desktop_sessions ORDER BY desktop_session_id
+      `)
+      .all();
+    db.close(true);
+    expect(rows).toEqual([
+      {
+        cli_session_id: 'cli-first',
+        desktop_session_id: 'local_first',
+        machine_id: MACHINE,
+        prior_cli_session_ids_json: '[]',
+        title: 'Fixture: first title',
+      },
+      {
+        cli_session_id: 'cli-second',
+        desktop_session_id: 'local_second',
+        machine_id: MACHINE,
+        prior_cli_session_ids_json: '["cli-first"]',
+        title: 'Fixture: second title',
+      },
+    ]);
+  });
+
   test('stays outside the served revision and the merge bundle', async () => {
     const dbPath = await createStore('desktop-isolation');
     const machine = { id: MACHINE, label: 'Desktop Machine' };
