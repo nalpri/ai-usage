@@ -6,6 +6,7 @@
  * well-formed baseline. Any change to a recorded line is a behaviour change on a format `acli` owns.
  */
 import { describe, expect, test } from 'bun:test';
+import { JIRA_STATUS_CATEGORIES } from '@ai-usage/report-core/work-attention';
 import { discoverChangedJiraIssues, discoverJiraIssues } from './jira-issue-discovery';
 import { observeJiraIssues } from './jira-issues';
 import {
@@ -993,6 +994,30 @@ describe('acli jira workitem view --json (parseJiraIssueView)', () => {
     const flat = await hostileSweep(flatBase, failureOf);
     expect([...rest.failures, ...flat.failures]).toEqual([]);
     expect({ flat: flat.substitutions, rest: rest.substitutions }).toEqual({ flat: 102, rest: 295 });
+  });
+
+  test('a status category named by an Object.prototype property is unknown', async () => {
+    const names = [...new Set([...Object.getOwnPropertyNames(Object.prototype), '__proto__'])];
+    const notUnknown: string[] = [];
+    let cases = 0;
+    for (const name of names) {
+      for (const [shape, statusCategory] of [
+        ['key', { key: name }],
+        ['name', { name }],
+        ['key and name', { key: name, name }],
+      ] as const) {
+        cases += 1;
+        const result = await observeOne(
+          json({ ...restBase, fields: { ...restBase.fields, status: { name: 'In Review', statusCategory } } }),
+        );
+        const category = typeof result === 'string' ? result : result.statusCategory;
+        if (category !== 'unknown' || !JIRA_STATUS_CATEGORIES.includes(category)) {
+          notUnknown.push(`${shape} ${name}: ${typeof category === 'string' ? category : typeof category}`);
+        }
+      }
+    }
+    expect(notUnknown).toEqual([]);
+    expect(cases).toBe(36);
   });
 });
 
