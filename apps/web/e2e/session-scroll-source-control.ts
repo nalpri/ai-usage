@@ -105,6 +105,10 @@ const isSettled = (snapshot: SourceControlView, enabledFor: DesiredPolicy, dorma
   );
 };
 
+/** Publication requests that came from commands: a source run raises both generations together. */
+const commandPublicationRequests = ({ publication }: SourceControlView): number =>
+  publication.requestedGeneration - publication.dirtyGeneration;
+
 const pollSnapshot = async (
   engine: SourceControlPort,
   settled: (snapshot: SourceControlView) => boolean,
@@ -139,10 +143,11 @@ const pollSnapshot = async (
  * command at a time, and reads progress from the event stream instead.
  *
  * A policy command changes the policy before it requests its publication, so a snapshot that shows
- * the policy does not show that publication. Each command requests exactly one publication, so the
- * helper counts them: once the engine acknowledges the request generation of the first snapshot plus
- * the commands sent, every command sent has published, unless another client requested publications
- * meanwhile.
+ * the policy does not show that publication. Each command requests exactly one publication. A
+ * source run that changes the served data raises the requested generation too, but it raises the
+ * dirty generation with it, so the helper counts the requests that raise only the former: once that
+ * count has grown by the commands sent and the engine rests, every command sent has published,
+ * unless another client sent commands meanwhile.
  */
 export const settleCollectionSourcePolicies = async (
   engine: SourceControlPort,
@@ -150,7 +155,7 @@ export const settleCollectionSourcePolicies = async (
   dormant: boolean,
 ): Promise<SourceControlView> => {
   let snapshot = await engine.read();
-  const publicationFence = snapshot.publication.requestedGeneration;
+  const publicationFence = commandPublicationRequests(snapshot);
   let commandsSent = 0;
   for (const { id } of collectionSourceDefinitions) {
     const enabled = enabledFor(id);
@@ -170,8 +175,7 @@ export const settleCollectionSourcePolicies = async (
   return await pollSnapshot(
     engine,
     (current) =>
-      isSettled(current, enabledFor, dormant) &&
-      current.publication.acknowledgedRequestGeneration >= publicationFence + commandsSent,
+      isSettled(current, enabledFor, dormant) && commandPublicationRequests(current) >= publicationFence + commandsSent,
     'Every policy command must have published',
   );
 };
