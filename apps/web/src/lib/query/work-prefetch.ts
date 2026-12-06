@@ -18,26 +18,41 @@ export interface WorkLoadFailure {
   readonly message: string;
 }
 
+/** The Work sessions list is unavailable; `message` is the reason it names, when one is known. */
+export interface WorkSessionsFailure {
+  readonly message: string | null;
+}
+
 /**
- * The reason the Work sessions list names: the refusal of the latest browser bootstrap read, else
- * the server's failure while nothing read in the browser has superseded it.
+ * Whether the Work sessions list is unavailable (`null` when it is not): a failed browser bootstrap
+ * read, with its refusal's sentence; else the server's failure while nothing read in the browser has
+ * superseded it; else a failed browser sessions read.
  */
-export const workSessionsFailureMessage = (
+export const workSessionsFailure = (
   initialFailure: WorkLoadFailure | null,
-  browserRead: { readonly bootstrapData: unknown; readonly bootstrapError: unknown; readonly sessionsLoaded: boolean },
-): string | null => {
+  browserRead: {
+    readonly bootstrapData: unknown;
+    readonly bootstrapError: unknown;
+    readonly sessionsError: unknown;
+    readonly sessionsLoaded: boolean;
+  },
+): WorkSessionsFailure | null => {
   if (browserRead.bootstrapError) {
-    return browserRead.bootstrapError instanceof ReportBootstrapUnavailableError
-      ? reportUnavailableCopy(browserRead.bootstrapError.reason)
-      : null;
+    return {
+      message:
+        browserRead.bootstrapError instanceof ReportBootstrapUnavailableError
+          ? reportUnavailableCopy(browserRead.bootstrapError.reason)
+          : null,
+    };
   }
-  if (
-    browserRead.sessionsLoaded ||
-    (initialFailure?.kind === 'bootstrap-unavailable' && browserRead.bootstrapData !== undefined)
-  ) {
-    return null;
+  const serverFailureStands =
+    initialFailure !== null &&
+    !browserRead.sessionsLoaded &&
+    !(initialFailure.kind === 'bootstrap-unavailable' && browserRead.bootstrapData !== undefined);
+  if (serverFailureStands) {
+    return { message: initialFailure.message };
   }
-  return initialFailure?.message ?? null;
+  return browserRead.sessionsError ? { message: null } : null;
 };
 
 /** Each Work surface fails on its own: a missing dataset never hides the served session roots, nor the reverse. */

@@ -26,7 +26,7 @@
     workAttentionRequestFromSearch,
   } from '../../query/options/work-attention';
   import { useOptionalWebQueryRpcContext } from '../../query/rpc-context.svelte';
-  import { workSessionsFailureMessage } from '../../query/work-prefetch';
+  import { workSessionsFailure } from '../../query/work-prefetch';
   import { createReportClient } from '../../rpc/report-client';
   import { createSessionClientAdapter } from '../../rpc/session-client';
   import { ssrUnavailableClient } from '../../rpc/ssr-placeholder';
@@ -233,13 +233,11 @@
   const ordinary = $derived(items.filter((item) => item.row.origin !== 'classifier'));
   const reviews = $derived(items.filter((item) => item.row.origin === 'classifier'));
   let reviewsOpen = $state(false);
-  const sessionsUnavailable = $derived(
-    Boolean(bootstrapQuery.error || sessions.error || (data.initialFailure && !sessions.data)),
-  );
-  const sessionsFailureMessage = $derived(
-    workSessionsFailureMessage(data.initialFailure, {
+  const sessionsFailure = $derived(
+    workSessionsFailure(data.initialFailure, {
       bootstrapData: bootstrapQuery.data,
       bootstrapError: bootstrapQuery.error,
+      sessionsError: sessions.error,
       sessionsLoaded: sessions.data !== undefined,
     }),
   );
@@ -430,11 +428,11 @@
               {sessions.error ? 'unavailable' : 'loading'}. Related sessions use that same retained revision.
             </p>
           {/if}
-          {#if sessionsUnavailable}
+          {#if sessionsFailure}
             <section class={workPanel} role="alert">
               <p class={workHeading}>Session observations are unavailable</p>
-              {#if sessionsFailureMessage}
-                <p class={workMuted}>{sessionsFailureMessage}</p>
+              {#if sessionsFailure.message}
+                <p class={workMuted}>{sessionsFailure.message}</p>
               {/if}
               <p class={workMuted}>
                 The stored revision could not be read. This does not establish that there is nothing to do.
