@@ -54,8 +54,9 @@ contributions (CONTEXT "Enrichment contribution"), which a turn set is not.
    one export turn gets a source turn record in a new local table,
    `usage_row_source_turns`, one row per usage row key. The record holds the
    sorted turn keys, their count and SHA-256 digest, the harness, the key
-   version, and the content hash of the active form of the stored row it
-   describes (for a superseded row, the hash it had while active). A turn key
+   version, the content hash of the active form of the stored row it
+   describes (for a superseded row, the hash it had while active), and
+   whether it is coverage-only (decision 3). A turn key
    is the first 32 hexadecimal characters of the SHA-256 of the collector's
    native turn key (`cursorCsvTurnKey`), under key version 1. The digest only
    detects change; membership is proved from the keys. A record is valid only
@@ -79,37 +80,51 @@ contributions (CONTEXT "Enrichment contribution"), which a turn set is not.
    active with exactly this pass's content (verified holders). It writes their
    records when they changed, then decides the stored rows this pass did not
    emit: active, local-observed rows of this machine and harness.
-3. **Recorded rule.** A row with a valid record is superseded when every
-   recorded turn is held by a verified holder. Its `superseded_by` names the
-   holder of most of them, ties broken by the smallest row key. When only some
-   of its turns are held, the row stays active and is counted
-   (`partiallyHeld`). Its other turns are in no input any more, so superseding
-   it would hide them. A row with a valid record is decided by its record
-   alone. A supersession lasts only while it holds. In the same transaction,
-   after the supersessions, a superseded row with a valid record is
-   reactivated when one of its recorded keys is counted nowhere. This
-   includes a row this pass emitted but the import kept superseded (an
-   incoming usage-unavailable row never replaces stored usage). A key is
-   counted in two cases:
+3. **Recorded rule.** A record proves which turns its row holds. A row with
+   a valid record is superseded when every recorded turn is held by a verified
+   holder. Its `superseded_by` names the holder of most of them, ties broken
+   by the smallest row key. When only some of its turns are held, the row
+   stays active and is counted (`partiallyHeld`). Its other turns are in no
+   input any more, so superseding it would hide them.
+
+   A coverage-only record proves less: only that its row still counts the
+   recorded turns. A record becomes coverage-only when the pass emitted its
+   row without any turn and the row, stored active, now has other content
+   than the record names: a composer whose turns left the input falls back to
+   its database measure, and Cursor never retires its row. The store then moves the record to the
+   row's new content hash and marks it (`coverage_only`). A declared pass does
+   this before deciding. A pass without a declaration (the export read
+   failed, or no export is configured) does it in a separate store call
+   (`keepSourceTurnCoverage`) that supersedes and reactivates nothing. A
+   coverage-only record never decides its row: the row is decided as a row
+   without a valid record (decision 4), so a database measure that counts
+   more requests than the recorded turns is never superseded by them. A
+   record written for a verified holder or by the legacy rule decides again.
+
+   A supersession lasts only while it holds. In the same transaction, after
+   the supersessions, a superseded row with a valid record is reactivated when
+   one of its recorded keys is counted nowhere. This includes a row this pass
+   emitted but the import kept superseded (an incoming usage-unavailable row
+   never replaces stored usage). A key is counted in two cases:
    - a verified holder holds it;
    - the valid record of another active row of this machine and harness
-     records it.
-
-   Before deciding, the pass moves the record of a row it emitted without any
-   turn, and that is stored active, to the row's current content hash. A
-   composer whose turns left the input falls back to its database tokens,
-   which stand for the same requests, and Cursor never retires its row: the
-   moved record keeps those turns counted after the composer is no longer
-   emitted.
+     records it, coverage-only or not.
 
    Candidates are decided in row-key order, and a reactivated row's keys count
    for the next one. The reactivated row then counts its held turns twice
    (`partiallyHeld`), and no turn counts nowhere. This covers inputs that
    shrank, such as a configured export replaced by a narrower one.
+
+   One residual follows. A database measure that counts a turn, and possibly
+   more, stays active next to an export row that holds the turn, so the turn
+   counts twice. The store cannot split a database measure, and a row built
+   from database tokens carries no export artifact, so decision 4 never
+   supersedes it either.
 4. **Legacy interval rule.** A row without a valid record (stored before this
-   decision, or since rewritten) is superseded when the held turns in its
-   interval add up exactly to its observed fields. It must be a sessionless row,
-   or a session row whose source carries an export artifact. The fields are the
+   decision, or since rewritten), or whose record is coverage-only, is
+   superseded when the held turns in its interval add up exactly to its
+   observed fields. It must be a sessionless row, or a session row whose
+   source carries an export artifact. The fields are the
    call count, the four token counts, the actual and quota costs (within 1e-9
    relative), the per-model token segments (or the model set for rows without
    segments), and the last turn instant. A sessionless row is also compared on
@@ -241,6 +256,17 @@ Given at `fe3dfec1` for plan 158's three operator decisions:
 - Renaming the machine rewrites the content hash of every local row, so the
   same transaction moves each record that described the row's active form
   to the new active-form hash. A record that was already stale stays stale.
+- The engine calls `keepSourceTurnCoverage` after a pass without a
+  declaration only when its import updated a stored row: an unchanged row
+  leaves its record as it was.
+- The rule is checked by an exhaustive sequence test at the store seam: one
+  composer and one export turn, every pass (export holds the turn, lacks it,
+  fails, or is not configured; composer in the database, gone, or with usage
+  unavailable) and one machine rename, explored until no new store state
+  appears. After every step it checks that no collected request is lost, that
+  the turn counts twice only in the residual of decision 3, that no
+  superseded row is reactivated while another active row counts the turn, and
+  that a pass without a declaration decides nothing.
 
 ## Evidence
 
@@ -250,7 +276,8 @@ Given at `fe3dfec1` for plan 158's three operator decisions:
 - [Cursor declaration](../../packages/local-collectors/src/collectors/cursor-csv.ts) (`cursorSourceTurn`,
   `declareCursorSourceTurns`) and [reconciliation](../../packages/local-collectors/src/collectors/cursor-reconcile.ts)
 - [Engine session pass](../../packages/usage-engine-runtime/src/source-adapters.ts) (`supersedeHeldSourceTurnSessionRows`)
-- [Store regressions](../../packages/usage-store/src/index.test.ts) ("held source turn supersession") and
+- [Store regressions](../../packages/usage-store/src/index.test.ts) ("held source turn supersession", with
+  "every pass sequence of one composer and one export turn") and
   [migration](../../packages/usage-store/src/migration-outcomes.test.ts) ("families added under the same version")
 - [Collector regressions](../../packages/local-collectors/src/db-collectors.test.ts) ("Cursor declares held source turns")
 - [Engine regressions](../../packages/usage-engine-runtime/src/collected-usage-preservation.integration.test.ts)
