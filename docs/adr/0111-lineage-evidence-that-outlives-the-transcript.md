@@ -40,10 +40,14 @@ Evidence inventory at decision time:
    `occurred_at`, `first_observed_at`) and `session_launch_edge_sessions` (one
    coverage row per parent: `complete`, `first_observed_at`). The schema module
    is `session-launch-edge-schema.ts`; the migration step's key in
-   `MIGRATION_STEPS` is `createSessionLaunchEdgeTables`, its identity in the
-   pre-migration snapshot digest (ADR 0094). Like the other table families it
-   reports no work itself: the probe's `additiveFamiliesMissing` detects the
-   missing tables.
+   `MIGRATION_STEPS` is `createSessionLaunchEdgeTables`. Like the other table
+   families it reports no work itself: the probe's `additiveFamiliesMissing`
+   detects the missing tables. So the key never enters the pre-migration
+   snapshot digest (ADR 0094, decision 7), which lists only the steps that
+   report work. The digest names this migration only by the store's state (its
+   schema lacks the two tables): failed starts of an earlier code version from
+   the same state count against the same snapshot limit, as they do for every
+   additive table family.
 2. **Text-free.** Identities, kind, instant and the native call id only. No
    label, agent type, prompt or tool input column, ever. `agentType` may come
    later as a nullable column under ADR 0075 if plan 116 needs it.
