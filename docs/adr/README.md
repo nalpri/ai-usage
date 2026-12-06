@@ -130,6 +130,7 @@ was deleted.
 | [0098](0098-reproduced-export-rows-are-superseded.md) | A sessionless export row a newer read reproduces exactly is superseded, never re-keyed; a failed Cursor database read defers the export | 2026-12-05 | Accepted; extends 0075, 0089 |
 | [0099](0099-replayed-claude-calls-belong-to-their-origin.md) | A model call a Claude session replays from the session it forked or resumed counts only in the session it was replayed from; the proof is the mark on the copy | 2026-12-06 | Accepted; extends 0089, 0090 |
 | [0100](0100-source-turn-records-prove-cursor-duplicates.md) | A Cursor row records the export turns it holds, so a stale copy of them is superseded | 2026-12-05 | Proposed (plan 158); extends 0075, 0089, 0094, 0098 |
+| [0111](0111-lineage-evidence-that-outlives-the-transcript.md) | Claude launch instants are stored at collection and outlive the transcript; declared cross-session lineage is a relation between campaigns, not membership | 2026-12-06 | Accepted; extends 0040, 0050, 0075, 0089 |
 
 ADRs 0015–0021 were recorded on 2026-08-25 by extracting standing decisions
 from executed plans (048/049, 053, 064, 088, 089), merged PRs (#41), and the
