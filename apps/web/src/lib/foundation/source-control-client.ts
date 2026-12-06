@@ -36,12 +36,23 @@ export interface SourceControlEventSource {
   close: () => void;
   onerror: ((event: Event) => void) | null;
   onopen: ((event: Event) => void) | null;
+  /** A native EventSource reports 2 (CLOSED) once it has given up reconnecting by itself. */
+  readonly readyState?: number;
 }
 
 export interface SourceControlClientOptions {
   readonly createEventSource?: () => SourceControlEventSource;
+  /** Calls back each time the document becomes visible; returns its removal. */
+  readonly onVisible?: (callback: () => void) => () => void;
+  /** Schedules a reopen of a closed stream; returns its cancellation. */
+  readonly schedule?: (callback: () => void, delayMs: number) => () => void;
   readonly sendCommand?: (command: SourceControlCommand, signal?: AbortSignal) => Promise<SourceControlCommandResponse>;
 }
+
+/** A closed stream reopens after 5 s, doubling up to 60 s; the first snapshot resets the delay. */
+export const SOURCE_CONTROL_REOPEN_INITIAL_MS = 5000;
+export const SOURCE_CONTROL_REOPEN_MAXIMUM_MS = 60_000;
+const EVENT_SOURCE_CLOSED = 2;
 
 export interface SourceControlClient extends StateSubscription<SourceControlClientState> {
   readonly execute: (command: SourceControlCommand) => Promise<boolean>;
@@ -67,6 +78,24 @@ const defaultSendCommand = (
   signal?: AbortSignal,
 ): Promise<SourceControlCommandResponse> => controlBrowserAdapter.sendCommand(command, signal);
 
+const defaultSchedule = (callback: () => void, delayMs: number): (() => void) => {
+  const timer = setTimeout(callback, delayMs);
+  return () => clearTimeout(timer);
+};
+
+const defaultOnVisible = (callback: () => void): (() => void) => {
+  if (typeof document === 'undefined') {
+    return () => undefined;
+  }
+  const listener = (): void => {
+    if (document.visibilityState === 'visible') {
+      callback();
+    }
+  };
+  document.addEventListener('visibilitychange', listener);
+  return () => document.removeEventListener('visibilitychange', listener);
+};
+
 const parseControlState = (value: unknown): Exclude<SourceControlConnectionState, 'connecting' | 'stopped'> => {
   if (!(typeof value === 'object' && value !== null && !Array.isArray(value))) {
     throw new Error('Source control connection state is invalid.');
@@ -85,7 +114,12 @@ export const createSourceControlClient = (options: SourceControlClientOptions = 
   const listeners = new Set<(state: SourceControlClientState) => void>();
   const createEventSource = options.createEventSource ?? defaultEventSource;
   const sendCommand = options.sendCommand ?? defaultSendCommand;
+  const schedule = options.schedule ?? defaultSchedule;
+  const onVisible = options.onVisible ?? defaultOnVisible;
   let eventSource: SourceControlEventSource | null = null;
+  let cancelReopen: (() => void) | null = null;
+  let removeVisibilityListener: (() => void) | null = null;
+  let reopenDelayMs = SOURCE_CONTROL_REOPEN_INITIAL_MS;
   let state = initialState;
   let pendingCommandController: AbortController | null = null;
 
@@ -97,6 +131,7 @@ export const createSourceControlClient = (options: SourceControlClientOptions = 
   };
 
   const acceptSnapshot = (snapshot: SourceControlView): void => {
+    reopenDelayMs = SOURCE_CONTROL_REOPEN_INITIAL_MS;
     const newest = chooseNewestSourceControlSnapshot(state.snapshot, snapshot);
     const revision = newest.publication.revision;
     const publishedAt = newest.publication.lastPublishedAt;
@@ -129,18 +164,54 @@ export const createSourceControlClient = (options: SourceControlClientOptions = 
     update({ commandError: null, connection: 'live', publication });
   };
 
+  const reopenNow = (): void => {
+    if (cancelReopen === null) {
+      return;
+    }
+    cancelReopen();
+    cancelReopen = null;
+    start();
+  };
+
+  // A closed stream is never reopened by the browser. While the reopen waits, the connection keeps
+  // saying why (incompatible or unreachable), so the UI does not claim it is connecting.
+  const closeAndScheduleReopen = (source: SourceControlEventSource): void => {
+    source.close();
+    // Only the current stream schedules: a late event from a replaced or stopped one must not.
+    if (eventSource !== source) {
+      return;
+    }
+    eventSource = null;
+    cancelReopen?.();
+    const delayMs = reopenDelayMs;
+    reopenDelayMs = Math.min(reopenDelayMs * 2, SOURCE_CONTROL_REOPEN_MAXIMUM_MS);
+    cancelReopen = schedule(() => {
+      cancelReopen = null;
+      start();
+    }, delayMs);
+  };
+
   const start = (): void => {
     if (eventSource) {
       return;
     }
-    update({ connection: 'connecting' });
+    removeVisibilityListener ??= onVisible(reopenNow);
+    // A reopen keeps the reason the previous stream closed until the engine answers again.
+    if (state.connection !== 'protocol-mismatch' && state.connection !== 'disconnected') {
+      update({ connection: 'connecting' });
+    }
     const source = createEventSource();
     eventSource = source;
     source.onopen = () => {
-      update({ connection: state.snapshot ? 'disconnected' : 'connecting' });
+      if (state.connection !== 'protocol-mismatch') {
+        update({ connection: state.snapshot ? 'disconnected' : 'connecting' });
+      }
     };
     source.onerror = () => {
       update({ connection: 'disconnected' });
+      if (source.readyState === EVENT_SOURCE_CLOSED) {
+        closeAndScheduleReopen(source);
+      }
     };
     source.addEventListener('snapshot', (event) => {
       try {
@@ -161,7 +232,7 @@ export const createSourceControlClient = (options: SourceControlClientOptions = 
         const connection = parseControlState(JSON.parse(event.data) as unknown);
         update({ connection });
         if (connection === 'protocol-mismatch') {
-          source.close();
+          closeAndScheduleReopen(source);
         }
       } catch {
         update({ connection: 'disconnected' });
@@ -172,6 +243,11 @@ export const createSourceControlClient = (options: SourceControlClientOptions = 
   const stop = (): void => {
     eventSource?.close();
     eventSource = null;
+    cancelReopen?.();
+    cancelReopen = null;
+    removeVisibilityListener?.();
+    removeVisibilityListener = null;
+    reopenDelayMs = SOURCE_CONTROL_REOPEN_INITIAL_MS;
     pendingCommandController?.abort();
     pendingCommandController = null;
     update({ connection: 'stopped', pendingCommand: null });
