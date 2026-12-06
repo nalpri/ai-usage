@@ -33,6 +33,7 @@ export {
   setServedReportReadFaultInjectorForTesting,
 } from './served-report-store';
 export { createServedRevisionQueryDatabase } from './served-revision';
+export { querySessionLaunchEdges } from './session-launch-edge-store';
 export {
   assertSessionQueryDatabase,
   executeMaterializedSessionQuery,

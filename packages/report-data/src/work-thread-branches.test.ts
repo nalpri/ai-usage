@@ -287,6 +287,24 @@ describe('branch evidence (ADR 0081)', () => {
     expect(await openTitles(dbPath)).toEqual([]);
   });
 
+  test('a Claude session declared non-interactive creates no task, one without a launch mode still does (ADR 0110)', async () => {
+    const claude = (id: string) => ({
+      harness: 'Claude',
+      source: { harnessKey: 'claude', machineId: MACHINE, rootSourceSessionId: id, sourceSessionId: id },
+    });
+    const dbPath = await fixture();
+    await publish(dbPath, [
+      onBranch('claude-print', ['feat/claude-print'], { ...claude('claude-print'), launchMode: 'exec' }),
+      onBranch('claude-terminal', ['feat/claude-terminal'], {
+        ...claude('claude-terminal'),
+        launchMode: 'unrecorded',
+        sessionLabel: 'Claude terminal work',
+      }),
+    ]);
+    expect(await reconcile(dbPath)).toMatchObject({ created: 1 });
+    expect(await openTitles(dbPath)).toEqual(['Claude terminal work']);
+  });
+
   test("a followed PR holds its head branch, and that branch's sessions join it until detached", async () => {
     const dbPath = await fixture();
     const pr = await observePr(dbPath, 7, 'feat/payments');

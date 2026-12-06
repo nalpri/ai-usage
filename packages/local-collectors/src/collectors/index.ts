@@ -11,6 +11,7 @@ import {
   type HarnessMetadata,
   harnessKeys,
 } from '@ai-usage/report-core/harness-metadata';
+import type { SessionLaunchEvidence } from '@ai-usage/report-core/session-lineage';
 import {
   type SkillObservability,
   type SkillObservation,
@@ -35,6 +36,12 @@ import { collectOpenCode, collectOpenCodeResult } from './opencode';
 export { collectClaudeRetentionWarnings } from './claude';
 
 export interface HarnessAdapterCollection {
+  /**
+   * The dated launches and messages each parsed parent session declared, one entry per session the pass
+   * read (ADR 0111). Only Claude produces it today. Not report data: the engine stores it beside the rows,
+   * never deletes an edge a later pass no longer shows, and never counts it as a change. Absent means none.
+   */
+  launchEvidence?: SessionLaunchEvidence[];
   observationCompleteness?: SkillObservationCollectionCompleteness;
   /**
    * Only an incremental collector sets this, and only on a pass that was not asked to be complete:

@@ -45,6 +45,7 @@
     "./session-detail": "./src/session-detail.ts",
     "./session-detail-request": "./src/session-detail-request.ts",
     "./session-lineage": "./src/session-lineage.ts",
+    "./schema-boundary": "./src/schema-boundary.ts",
     "./served-revision": "./src/served-revision.ts",
     "./snapshot": "./src/snapshot.ts",
     "./source-control": "./src/source-control.ts",
@@ -72,5 +73,8 @@
     "format": "biome format --write .",
     "lint": "biome check .",
     "test": "bun test"
+  },
+  "dependencies": {
+    "effect": "^4.0.5"
   }
 }

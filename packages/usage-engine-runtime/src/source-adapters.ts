@@ -43,6 +43,7 @@ import { firstExisting, resolvePathCandidates } from '@ai-usage/local-machine/pl
 import type { CodexWorkObservation } from '@ai-usage/report-core/codex-work-observation';
 import type { AiUsageConfig, AiUsageGitHubConfig } from '@ai-usage/report-core/project-alias';
 import { projectSourcePathFromId } from '@ai-usage/report-core/project-group';
+import type { SessionLaunchEvidence } from '@ai-usage/report-core/session-lineage';
 import {
   MAX_SKILL_OBSERVATION_BATCH,
   parseSkillObservation,
@@ -121,6 +122,7 @@ import { prepareJiraSync } from './jira-sync';
 import type { ProviderQuotaRuntimeOptions } from './provider-quota';
 import { refreshLocalProviderQuotas } from './provider-quota';
 import { CLAUDE_QUOTA_SOURCE_IDENTITY, OPENCODE_QUOTA_SOURCE_IDENTITY } from './provider-quota-refresh';
+import { importCollectedSessionLaunchEvidence } from './session-launch-evidence-import';
 import { type SanitizableSourceWarning, sanitizeSourceWarnings } from './source-warnings';
 import { reconcileWorkBranchesFromHome } from './work-branches';
 
@@ -352,6 +354,8 @@ const cursorOptions = (
 
 /** What one session-source pass collected from its harness. */
 interface SessionPassCollection {
+  /** Dated launches per parsed parent session (ADR 0111); stored beside the rows, never a change. */
+  launchEvidence?: readonly SessionLaunchEvidence[];
   // Optional, and deliberately so: a harness that cannot observe skills
   // (Cursor) omits this rather than reporting an empty list, which would be
   // indistinguishable from having observed nothing (ADR 0022).
@@ -933,12 +937,24 @@ const runSessionSource = (input: SessionSourceInput, memory: SessionSourceMemory
     );
     const importedObservations = yield* importSessionSkillObservations(input, context, harnessKey, collection);
     const importedWork = yield* importSessionWorkObservations(input, context, collection, codexCollectionId);
+    yield* abortIfRequested(context.signal);
+    // Not report data: the outcome never reaches `changed` below, so it never publishes a revision.
+    const launches = yield* importCollectedSessionLaunchEvidence({
+      dbPath: input.dbPath,
+      harnessKey,
+      launchEvidence: collection.launchEvidence,
+      machineId: input.machine.id,
+      observedAt: input.now().toISOString(),
+      sourceId: input.id,
+      ...(context.signal === undefined ? {} : { signal: context.signal }),
+    }).pipe(Effect.mapError((cause) => sourceFailure(input.id, cause)));
     const warnings = sanitizeSourceWarnings(input.label, [
       ...collection.warnings,
       ...retentionWarnings,
       ...retirementWarnings,
       ...heldTurnWarnings,
       ...supersessionWarnings,
+      ...launches.warnings,
     ]);
     // Everything this pass collected is recorded: the next pass may build on it.
     memory.watermark = yield* queryLocalRowsWatermark({

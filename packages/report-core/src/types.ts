@@ -26,8 +26,9 @@ export interface UsageRowSource {
   delegatedSessions?: readonly { harness: 'codex'; sourceSessionId: string }[];
   harnessKey: string;
   /**
-   * How the harness says the session was started: `exec` for a non-interactive run (`codex exec`),
-   * `interactive` for a terminal or editor session. Absent when the harness did not say.
+   * How the harness says the session was started: `exec` for a non-interactive run (`codex exec`,
+   * `claude -p`), `interactive` for a terminal, editor or desktop session. Absent when the harness did
+   * not say, or said something that cannot be mapped without guessing (ADR 0110).
    */
   launchMode?: 'exec' | 'interactive';
   machineId?: string;

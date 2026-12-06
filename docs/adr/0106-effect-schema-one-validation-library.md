@@ -152,6 +152,14 @@ shrink by one byte (the node names the renamed lazy chunk); on that path Effect
 reaches only the lazily loaded control parser chunk. The "after" columns of the merge preview rows come
 from the spike commit `95ba0bf5`.
 
+2026-12-06, import form: the namespace form (`import * as Schema from 'effect/Schema'`)
+stays, allowed by turning `noNamespaceImport` off in the four packages' Biome overrides. On the
+phase A control plane conversion (plan 148, A4), the namespace form and a scratch named-import
+form of `contracts.ts` and `schema-boundary.ts` build to the same bytes: Sync page closure beyond
+the initial closure 46,107 B and 46,107 B, control parser chunk with its static imports beyond the
+initial closure 34,388 B and 34,388 B (the same method as the table; before phase A 14,376 B and
+2,660 B).
+
 - The report route's first load does not reach the work-routing family:
   N1 equals N0. Each other page that adopts Effect Schema pays about 25 KB gzip
   once, shared with every later conversion on that page. A conversion that

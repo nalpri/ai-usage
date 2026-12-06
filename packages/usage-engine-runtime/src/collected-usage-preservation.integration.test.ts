@@ -1,3 +1,4 @@
+import { Database } from 'bun:sqlite';
 import { describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
@@ -318,8 +319,7 @@ describe('overlapping Cursor exports count each turn once', () => {
   });
 
   /** Deletes every source turn record: the store as a binary from before ADR 0100 left it. */
-  const withoutRecords = async (dbPath: string) => {
-    const { Database } = await import('bun:sqlite');
+  const withoutRecords = (dbPath: string) => {
     const db = new Database(dbPath);
     try {
       db.run('DELETE FROM usage_row_source_turns');
@@ -342,7 +342,7 @@ describe('overlapping Cursor exports count each turn once', () => {
       throw new Error('expected the first pass to store one Cursor row');
     }
     if (legacy) {
-      await withoutRecords(dbPath);
+      withoutRecords(dbPath);
     }
     const movedTurn = '2026-07-30T10:01:30.000Z,user,On-Demand,gpt-5,0,10,0,5,0.01';
     writeFileSync(configured, exportText([turn('10:00'), movedTurn, turn('10:02')]));
@@ -389,11 +389,10 @@ describe('overlapping Cursor exports count each turn once', () => {
      * bubble with a token count (0 unless given), the shapes the collector maps to a session row. A
      * fresh modification time makes the collector cache see a new database.
      */
-    const writeCursorDb = async (
+    const writeCursorDb = (
       home: string,
       composers: readonly { readonly createdAtMs: number; readonly id: string; readonly tokens?: number }[],
     ) => {
-      const { Database } = await import('bun:sqlite');
       const databasePath = path.join(home, '.config', 'Cursor', 'User', 'globalStorage', 'state.vscdb');
       mkdirSync(path.dirname(databasePath), { recursive: true });
       rmSync(databasePath, { force: true });
@@ -434,9 +433,9 @@ describe('overlapping Cursor exports count each turn once', () => {
           await stage('a.csv', exportA, stagedAt(10));
           await run();
           if (legacy) {
-            await withoutRecords(dbPath);
+            withoutRecords(dbPath);
           }
-          await writeCursorDb(home, [composer]);
+          writeCursorDb(home, [composer]);
           const second = await run();
           const third = await run();
 
@@ -450,14 +449,14 @@ describe('overlapping Cursor exports count each turn once', () => {
 
       test(`a stale session row whose turns an export row now holds is superseded (${legacy ? 'stored before records' : 'recorded'})`, async () => {
         await withCursorFixture(async ({ dbPath, home, run, stage }) => {
-          await writeCursorDb(home, [composer]);
+          writeCursorDb(home, [composer]);
           await stage('a.csv', exportA, stagedAt(10));
           await run();
           expect(await sessionRowCount(dbPath, 'active')).toBe(1);
           if (legacy) {
-            await withoutRecords(dbPath);
+            withoutRecords(dbPath);
           }
-          await writeCursorDb(home, [otherComposer]);
+          writeCursorDb(home, [otherComposer]);
           const second = await run();
           const third = await run();
 
@@ -471,14 +470,14 @@ describe('overlapping Cursor exports count each turn once', () => {
 
     test('a superseded session row becomes active again when its composer comes back unchanged', async () => {
       await withCursorFixture(async ({ dbPath, home, run, stage }) => {
-        await writeCursorDb(home, [composer]);
+        writeCursorDb(home, [composer]);
         await stage('a.csv', exportA, stagedAt(10));
         await run();
-        await writeCursorDb(home, [otherComposer]);
+        writeCursorDb(home, [otherComposer]);
         await run();
         expect(await sessionRowCount(dbPath, 'superseded')).toBe(1);
 
-        await writeCursorDb(home, [composer]);
+        writeCursorDb(home, [composer]);
         const third = await run();
         const fourth = await run();
 
@@ -497,7 +496,7 @@ describe('overlapping Cursor exports count each turn once', () => {
         const staged = await stage('a.csv', exportA, stagedAt(10));
         await run();
         rmSync(staged);
-        await writeCursorDb(home, [composer]);
+        writeCursorDb(home, [composer]);
         const second = await run();
         const third = await run();
 
@@ -531,7 +530,7 @@ describe('overlapping Cursor exports count each turn once', () => {
       writeFileSync(path.join(root, 'export.csv'), exportText([turn('10:00'), turn('10:01'), turn('10:02')]));
       await run();
       const afterFirst = await activeTotal(dbPath);
-      await writeCursorDb(home, [{ ...composer, tokens: composerTokens }]);
+      writeCursorDb(home, [{ ...composer, tokens: composerTokens }]);
       await run();
       return {
         afterFirst,
@@ -557,8 +556,7 @@ describe('overlapping Cursor exports count each turn once', () => {
     });
 
     /** Every Cursor row, status and source turn record the store holds, `recorded_at` left out. */
-    const storeState = async (dbPath: string) => {
-      const { Database } = await import('bun:sqlite');
+    const storeState = (dbPath: string) => {
       const db = new Database(dbPath, { readonly: true });
       try {
         return JSON.stringify([
@@ -578,8 +576,7 @@ describe('overlapping Cursor exports count each turn once', () => {
       await withCursorFixture(async (fixture) => {
         const passes = await supersedeByComposer(fixture);
         expect(passes).toEqual({ afterFirst: 45, afterSecond: 45, supersededAfterSecond: 1 });
-        const before = await storeState(fixture.dbPath);
-        const { Database } = await import('bun:sqlite');
+        const before = storeState(fixture.dbPath);
         const refuse = (sql: string) => {
           const db = new Database(fixture.dbPath);
           try {
@@ -601,7 +598,7 @@ describe('overlapping Cursor exports count each turn once', () => {
         refuse('DROP TRIGGER refuse_source_turn_records');
 
         // Neither the narrowed composer nor anything else was written: the 10:01 turn still counts.
-        expect(await storeState(fixture.dbPath)).toBe(before);
+        expect(storeState(fixture.dbPath)).toBe(before);
         expect(await activeTotal(fixture.dbPath)).toBe(45);
 
         const next = await fixture.run();
@@ -617,7 +614,7 @@ describe('overlapping Cursor exports count each turn once', () => {
         await supersedeByComposer(fixture);
         const rowsBefore = await cursorRows(fixture.dbPath, ['active', 'superseded']);
         // The store as a binary from before ADR 0100 left it: rows, no records.
-        await withoutRecords(fixture.dbPath);
+        withoutRecords(fixture.dbPath);
 
         const lines = await fixture.runLogged();
         const span = lines.find((line) => line.includes('.supersedeHeldSourceTurnRows ')) ?? '';
@@ -648,7 +645,7 @@ describe('overlapping Cursor exports count each turn once', () => {
 
         // The composer leaves the database. Cursor never retires its row, so its measure still stands for
         // the export turns it held, and the superseded export row stays superseded.
-        await writeCursorDb(fixture.home, []);
+        writeCursorDb(fixture.home, []);
         await fixture.run();
         const sixth = await fixture.run();
 
@@ -663,7 +660,7 @@ describe('overlapping Cursor exports count each turn once', () => {
         const configured = path.join(root, 'export.csv');
         writeFileSync(configured, exportText([turn('10:00')]));
         await run();
-        await writeCursorDb(home, [{ ...composer, tokens: 40 }]);
+        writeCursorDb(home, [{ ...composer, tokens: 40 }]);
         await run();
         expect(await cursorRows(dbPath, ['superseded'])).toHaveLength(1);
         expect(await activeTotal(dbPath)).toBe(15);
@@ -673,7 +670,7 @@ describe('overlapping Cursor exports count each turn once', () => {
         await run();
         expect(await activeTotal(dbPath)).toBe(40);
         // The composer leaves the database and the export is readable again, without the turn.
-        await writeCursorDb(home, []);
+        writeCursorDb(home, []);
         writeFileSync(configured, exportText([]));
         await run();
         const last = await run();
@@ -688,7 +685,7 @@ describe('overlapping Cursor exports count each turn once', () => {
     test('a composer fallen back to a database measure above its turns is not superseded when they return', async () => {
       await withCursorFixture(async ({ dbPath, home, root, run }) => {
         const configured = path.join(root, 'export.csv');
-        await writeCursorDb(home, [{ ...composer, tokens: 40 }]);
+        writeCursorDb(home, [{ ...composer, tokens: 40 }]);
         writeFileSync(configured, exportText([turn('10:00')]));
         await run();
         expect(await activeTotal(dbPath)).toBe(15);
@@ -697,7 +694,7 @@ describe('overlapping Cursor exports count each turn once', () => {
         expect(await activeTotal(dbPath)).toBe(40);
 
         // The composer leaves the database and the export holding the 10:00 turn comes back.
-        await writeCursorDb(home, []);
+        writeCursorDb(home, []);
         writeFileSync(configured, exportText([turn('10:00')]));
         await run();
         const last = await run();
@@ -708,6 +705,131 @@ describe('overlapping Cursor exports count each turn once', () => {
         // export row holding the 10:00 turn (15): the turn counts twice, and no token is lost (ADR 0100 residual).
         expect(await activeTotal(dbPath)).toBe(55);
       }, "export default { cursor: { usageExportPaths: ['export.csv'] } };\n");
+    });
+  });
+});
+
+describe('a replayed Claude call counts once', () => {
+  const ORIGIN_ID = '1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f';
+  const FORK_ID = '7e8f9a0b-1c2d-4e3f-9a4b-5c6d7e8f9a0b';
+  const call = (index: number, sessionId: string, inputTokens: number) => ({
+    cwd: CWD,
+    message: {
+      content: [{ text: 'Done.', type: 'text' }],
+      id: `message-${index}`,
+      model: 'claude-sonnet-4-6',
+      role: 'assistant',
+      usage: { input_tokens: inputTokens, output_tokens: 100 },
+    },
+    parentUuid: `record-${index - 1}`,
+    requestId: `request-${index}`,
+    sessionId,
+    timestamp: `2026-07-30T10:0${index}:00.000Z`,
+    type: 'assistant',
+    uuid: `record-${index}`,
+  });
+  const prompt = (index: number, sessionId: string, text: string) => ({
+    cwd: CWD,
+    message: { content: [{ text, type: 'text' }], role: 'user' },
+    parentUuid: index === 0 ? null : `record-${index - 1}`,
+    sessionId,
+    timestamp: `2026-07-30T10:0${index}:00.000Z`,
+    type: 'user',
+    uuid: `record-${index}`,
+  });
+  /** The origin: one prompt and two calls, (1,000 + 100) + (2,000 + 100) = 3,200 tokens. */
+  const originRecords = () => [
+    prompt(0, ORIGIN_ID, 'Build the usage report'),
+    call(1, ORIGIN_ID, 1000),
+    call(2, ORIGIN_ID, 2000),
+  ];
+  /** The fork: the origin copied with the fork's ids, then its own prompt and one 400-token call. */
+  const forkRecords = (marked: boolean) => [
+    ...originRecords().map((record, index) => ({
+      ...record,
+      sessionId: FORK_ID,
+      uuid: `fork-copy-${index}`,
+      ...(marked ? { forkedFrom: { messageUuid: record.uuid, sessionId: ORIGIN_ID } } : {}),
+    })),
+    { sessionId: FORK_ID, type: 'atis-latch' },
+    { ...prompt(5, FORK_ID, 'Now add the summary'), parentUuid: 'fork-copy-2', uuid: 'fork-user-5' },
+    { ...call(6, FORK_ID, 300), parentUuid: 'fork-user-5', uuid: 'fork-assistant-6' },
+  ];
+  const writeSession = (home: string, sessionId: string, records: readonly unknown[]): string => {
+    const directory = path.join(home, '.claude', 'projects', '-work-fixture');
+    mkdirSync(directory, { recursive: true });
+    const transcript = path.join(directory, `${sessionId}.jsonl`);
+    writeFileSync(transcript, `${records.map((record) => JSON.stringify(record)).join('\n')}\n`);
+    return transcript;
+  };
+  const storedForkKeys = (dbPath: string) => {
+    const db = new Database(dbPath, { readonly: true });
+    try {
+      return db
+        .query<{ row_key: string; status: string }, [string]>(
+          'SELECT row_key, status FROM usage_rows WHERE source_session_id = ?',
+        )
+        .all(FORK_ID);
+    } finally {
+      db.close();
+    }
+  };
+
+  test('stores each call once: the fork row holds only its own call', async () => {
+    await withHome(async (home, dbPath) => {
+      writeSession(home, ORIGIN_ID, originRecords());
+      writeSession(home, FORK_ID, forkRecords(true));
+      const first = await (await runSource(home, dbPath, 'claude.sessions')).run();
+
+      expect(first).toMatchObject({ changed: true });
+      expect(tokenTotal(await storedClaudeRow(dbPath, ORIGIN_ID))).toBe(3200);
+      expect(tokenTotal(await storedClaudeRow(dbPath, FORK_ID))).toBe(400);
+      expect((await storedClaudeRow(dbPath, FORK_ID))?.calls).toBe(1);
+    });
+  });
+
+  test('a pruned origin keeps its stored usage and the fork row does not grow back', async () => {
+    await withHome(async (home, dbPath) => {
+      const origin = writeSession(home, ORIGIN_ID, originRecords());
+      const fork = writeSession(home, FORK_ID, forkRecords(true));
+      const source = await runSource(home, dbPath, 'claude.sessions');
+      await source.run();
+      const forkBefore = await storedClaudeRow(dbPath, FORK_ID);
+
+      rmSync(origin);
+      // A new mtime misses the collector cache, so the fork is parsed again without its origin.
+      const later = new Date('2026-07-30T11:00:00.000Z');
+      utimesSync(fork, later, later);
+      const second = await source.run();
+
+      expect(second).toMatchObject({ changed: false });
+      expect(tokenTotal(await storedClaudeRow(dbPath, ORIGIN_ID))).toBe(3200);
+      expect(await storedClaudeRow(dbPath, FORK_ID)).toEqual(forkBefore);
+    });
+  });
+
+  test('an inflated stored fork row is updated in place to its own call', async () => {
+    await withHome(async (home, dbPath) => {
+      writeSession(home, ORIGIN_ID, originRecords());
+      const fork = writeSession(home, FORK_ID, forkRecords(false));
+      await (await runSource(home, dbPath, 'claude.sessions')).run();
+      // Unmarked copies are indistinguishable from own records: the fork counts the replayed calls.
+      expect(tokenTotal(await storedClaudeRow(dbPath, FORK_ID))).toBe(3600);
+      const [keyBefore, ...otherKeys] = storedForkKeys(dbPath);
+
+      writeFileSync(
+        fork,
+        `${forkRecords(true)
+          .map((record) => JSON.stringify(record))
+          .join('\n')}\n`,
+      );
+      const upgraded = await (await runSource(home, dbPath, 'claude.sessions')).run();
+
+      expect(otherKeys).toEqual([]);
+      expect(upgraded).toMatchObject({ changed: true });
+      expect(tokenTotal(await storedClaudeRow(dbPath, FORK_ID))).toBe(400);
+      expect(tokenTotal(await storedClaudeRow(dbPath, ORIGIN_ID))).toBe(3200);
+      expect(storedForkKeys(dbPath)).toEqual([{ row_key: keyBefore?.row_key ?? '', status: 'active' }]);
     });
   });
 });
