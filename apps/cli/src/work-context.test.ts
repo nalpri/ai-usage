@@ -169,6 +169,29 @@ test(
 );
 
 test(
+  'work context prints the scope-too-large refusal unchanged, naming no path',
+  async () => {
+    await withCliSandbox(async ({ environment, root, runCli }) => {
+      const dbPath = environment.AI_USAGE_DATABASE_PATH ?? '';
+      await seedStore(dbPath, path.join(root, 'work', 'fixture'));
+      // A quote encodes as two JSON bytes: ten such paths at the path bound cannot fit the answer.
+      const checkouts = Array.from({ length: 10 }, (_value, index) => [
+        '--checkout',
+        `/fixture/${String(index)}${'"'.repeat(4096 - 12)}`,
+      ]).flat();
+      const result = await runCli(['work', 'context', ...checkouts, '--json']);
+      expect(result).toMatchObject({
+        exitCode: 1,
+        stderr:
+          'Error: The Work context scope is too large to answer within its output bound; pass fewer or shorter checkout paths, or no branches.\n',
+        stdout: '',
+      });
+    });
+  },
+  TEST_TIMEOUT_MS,
+);
+
+test(
   'work context answers store-not-upgraded on a store the engine has not reopened since the declaration history',
   async () => {
     await withCliSandbox(async ({ environment, root, runCli }) => {

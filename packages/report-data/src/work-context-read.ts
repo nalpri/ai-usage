@@ -610,7 +610,9 @@ export interface WorkContextThreadRead {
 /**
  * The scope, coverage and resolutions are never cut. A scope whose own encoding leaves them no room
  * under the ceiling (long paths full of characters JSON escapes, with long branches) cannot be
- * answered within the bound; `queryWorkContext` reports it as invalid input.
+ * answered within the bound. `queryWorkContext` reports it as invalid input carrying this error as
+ * its cause, and `workContextFailureOf` gives it its own message: the cause can be stored data
+ * (observed branches, thread ids that are always kept), not only a malformed bound.
  */
 export class WorkContextOverBoundError extends RangeError {
   constructor() {
@@ -855,7 +857,14 @@ export const queryWorkContext = (input: QueryWorkContextInput): Effect.Effect<Wo
         return Effect.succeed(projectWorkContext(dataset, applied, 'already-scoped', threadRead));
       } catch (error) {
         if (error instanceof WorkContextOverBoundError) {
-          return Effect.fail(invalidInput('the scope does not fit the output bound'));
+          return Effect.fail(
+            new UsageStoreError({
+              cause: error,
+              message: 'queryWorkContext: the scope does not fit the output bound',
+              operation: 'queryWorkContext',
+              reason: 'invalid-input',
+            }),
+          );
         }
         throw error;
       }
@@ -872,6 +881,13 @@ const INCOMPATIBLE_REASONS = new Set(['corrupt', 'schema-too-new']);
 /** Maps a store failure to its typed, path-free failure. */
 export const workContextFailureOf = (error: UsageStoreError): WorkContextFailure => {
   const reason = usageStoreErrorReasonFrom(error);
+  if (reason === 'invalid-input' && error.cause instanceof WorkContextOverBoundError) {
+    return {
+      code: 'invalid-input',
+      message:
+        'The Work context scope is too large to answer within its output bound; pass fewer or shorter checkout paths, or no branches.',
+    };
+  }
   if (reason === 'invalid-input') {
     return { code: 'invalid-input', message: 'The Work context query bounds are invalid.' };
   }
