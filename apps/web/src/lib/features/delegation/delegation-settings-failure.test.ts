@@ -137,6 +137,19 @@ describe('the settings failure over the sequence of browser reads', () => {
     page.dispose();
   });
 
+  test('drops the served failure for good once the browser read fails, so it never comes back when that read is pending again', () => {
+    const page = mountDelegationSettingsFailure(served, firstRead);
+    expect(page.shown).toBe(served.message);
+
+    page.notify(failedWithoutData);
+    expect(page.shown).toBe(BROWSER_MESSAGE);
+
+    // The read goes back to pending, settled and without an error: nothing is shown, the served failure included.
+    page.notify(unreadIdle);
+    expect(page.shown).toBeNull();
+    page.dispose();
+  });
+
   test('a re-read that fails above the workbench is cleared by a later read that answers, without a Retry', () => {
     const page = mountDelegationSettingsFailure(null, answered);
     expect(page.shown).toBeNull();
