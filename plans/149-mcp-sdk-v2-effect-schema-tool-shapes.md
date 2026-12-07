@@ -1042,3 +1042,44 @@ server had already connected with 2 tools); they were not counted.
   did not list (`const` rendered as `enum`, the open member rendered through
   `allOf`): pin them in the advertised-schema assertions, or normalise them in
   `toolInput` and assert the normalised form.
+
+### Steps 1 to 8 (2026-12-07, base 7df7484b)
+
+OD1's repository half was answered yes by the operator on 2026-12-07. The v1
+golden was captured again from this base before any change (the Step 0a copy
+predates `branches`); it stays outside the repository.
+
+- **Step 1.** `packages/mcp-adapter` depends on `@modelcontextprotocol/server`
+  and `client` `^2.4.0` (both resolve 2.4.0, with `core` 2.4.0) and on `effect`
+  `^4.0.5`. `bun.lock` holds one `effect`; `bun install --frozen-lockfile` passes.
+- **Step 2.** `tool-input.ts` builds every tool input (design decisions 2 and
+  3). It imports Effect only from `effect/Schema`, `effect/JsonSchema` and
+  `effect/StandardSchema` (types), so it does not depend on the SDK. A Biome
+  override for `packages/mcp-adapter/src` turns `noNamespaceImport` off and
+  forbids the `effect` barrel, `Layer`, `Context` and `ManagedRuntime`, like
+  the other Effect overrides, but allows `effect/Effect`, which the decoding
+  defaults need. The element-bound cases do not apply (Q4).
+- **Step 3.** The server, the stdio transport and the `./testing` seam run on
+  v2; every input is `toolInput({...})`; handlers read `ctx.mcpReq.signal`;
+  the evaluation label reads the request envelope first, then
+  `getClientVersion()`. `maxToolInputElements` is still passed (Q4). The
+  `./testing` interface did not change shape, so `apps/mcp` tests and
+  `docs/public-package-interfaces.md` did not change.
+- **Step 4.** The adapter tests use the v2 client. Each tool's whole advertised
+  schema is pinned. Against the recaptured golden, every difference is one of
+  the listed ones (`$schema` and `execution` gone, root
+  `additionalProperties: false`, `oneOf` to `anyOf`, a string minimum above 1
+  halved, `const` to a one-value `enum`, the open member through `allOf`);
+  titles, descriptions and annotations are identical.
+- **Step 5.** `apps/mcp` type-checks and passes unchanged; `main.ts` needed no change.
+- **Step 6.** `zod` and `@modelcontextprotocol/sdk` left the adapter. The
+  boundary rule keeps `server`, `client` and `core` to the adapter and refuses
+  `@modelcontextprotocol/sdk` everywhere, the adapter included.
+- **Step 7.** `docs/mcp.md` keeps the bound sentence (the SDK still enforces it,
+  Q4) and states the strict, draft 2020-12 inputs. ADR 0107 records the decision.
+- **Step 8.** Client check against this branch's `apps/mcp/src/main.ts`, store
+  paths in a disposable directory: Claude Code 2.1.337 and OpenCode 2.4.1 listed
+  the 7 tools and called `delegation.list {}` and `work.context` (both
+  answered `store-missing`). Codex 0.174.0 was not observed: both turns were
+  refused for the account's usage limit before any model turn. The whole gate
+  result is in the campaign report.

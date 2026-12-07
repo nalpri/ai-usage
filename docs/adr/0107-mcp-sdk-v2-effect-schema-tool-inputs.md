@@ -66,9 +66,10 @@ objects refused unknown keys.
 
 ## Verified clients
 
-Each client listed the tools of the server and called them over stdio, with
-every store path pointed at a disposable directory (the store answers
-`store-missing`, which proves the call passed validation).
+Over stdio, with every store path pointed at a disposable directory (the store
+answers `store-missing`, which proves the call passed validation). A row counts
+as observed only when the client listed the tools and called one against that
+server.
 
 | Client | Version | Protocol | Plan step | Result |
 |---|---|---|---|---|
@@ -76,7 +77,7 @@ every store path pointed at a disposable directory (the store answers
 | Codex (`codex exec`) | 0.174.0 | 2025-06-18 | 149 Step 0e (spike server) | listed and called; an unknown key refused by the server |
 | OpenCode (`opencode run`) | 2.4.1 | 2025-11-25 | 149 Step 0e (spike server) | listed and called; the unknown key dropped by the client before sending |
 | Claude Code | 2.1.337 | — | 149 Step 8 (this server) | listed 7 tools; `delegation.list` and `work.context` answered `store-missing` |
-| Codex (`codex exec`) | 0.174.0 | — | 149 Step 8 (this server) | CODEX_STEP_8 |
+| Codex (`codex exec`) | 0.174.0 | — | 149 Step 8 (this server) | not observed: both turns (2026-12-07) were refused before any model turn with "You’ve hit your usage limit. … try again at Dec 13th, 2026 10:01 PM." |
 | OpenCode (`opencode run`) | 2.4.1 | — | 149 Step 8 (this server) | connected with 7 tools; `delegation.list` and `work.context` answered `store-missing` |
 
 ## Rejected alternative
