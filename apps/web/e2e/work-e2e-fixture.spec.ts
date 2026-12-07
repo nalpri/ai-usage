@@ -34,7 +34,8 @@ const ROOTS_SHOWN = DESKTOP_ROOTS_SHOWN + CODEX_ROOTS;
 const HIDDEN_ROOTS = 1;
 const MINIMUM_ROOTS = 20;
 /**
- * Four current blocks and eight older declarations to reconsider: a dated message, two later
+ * Three current blocks, the review-ready root kept by a Jira reply (it asks nothing, so its
+ * request reads `none`), and eight older declarations to reconsider: a dated message, two later
  * pull requests, two linked continuations, and three dormant requests. None establishes an answer.
  * The orphan child's `review_ready` declaration names no action: a report, not a request (plan 137
  * decision 1 (a), ADR 0082). The review-ready root stays for the Jira reply that arrived after it.
