@@ -16,6 +16,7 @@ import {
   parseWorkThreadsListOutput,
 } from '@ai-usage/web-contract/work-threads';
 import { threadSituationCopy } from '../lib/features/work/work-thread-model';
+import { WorkThreadServiceUnavailableError } from '../lib/server/rpc/work-threads';
 import {
   bindLiveWorkThreadPorts,
   executeWorkThreadCommandForServer,
@@ -23,7 +24,6 @@ import {
   readWorkThreadDetailForServer,
   readWorkThreadListForServer,
   type WorkThreadServerPorts,
-  WorkThreadServiceUnavailableError,
 } from './work-threads.server';
 import {
   createSyntheticWorkThreadStore,
@@ -67,9 +67,9 @@ describe('injected work thread service', () => {
   test('reads and commands use only injected ports and preserve typed command results', async () => {
     const ports = createSyntheticWorkThreadStore();
     const list = await readWorkThreadListForServer(query, { mode: 'live', ports });
-    expect(list.ok).toBe(true);
+    expect(parseWorkThreadsListOutput(list)).not.toBeNull();
     const detail = await readWorkThreadDetailForServer({ threadId: WORK_THREADS_FIXTURE_IDS.analysis }, { ports });
-    expect(detail.ok && detail.data.row.thread.title).toBe('Understand a declined payment');
+    expect(detail?.row.thread.title).toBe('Understand a declined payment');
     expect(await executeWorkThreadCommandFromRequestForServer(trustedRequest(), close(), { ports })).toMatchObject({
       applied: true,
       followRevision: 2,
@@ -83,10 +83,14 @@ describe('injected work thread service', () => {
       const ports = bindLiveWorkThreadPorts(join(directory, 'absent.sqlite'), () =>
         Promise.reject(new Error('no rendezvous')),
       );
-      expect(await readWorkThreadListForServer(query, { mode: 'live', ports })).toEqual({
-        error: { message: 'Tasks could not be read from the usage store.', tag: 'Unavailable' },
-        ok: false,
-      });
+      const failure = await readWorkThreadListForServer(query, { mode: 'live', ports }).catch(
+        (error: unknown) => error,
+      );
+      expect(failure).toBeInstanceOf(WorkThreadServiceUnavailableError);
+      expect(failure instanceof Error && failure.message).toBe('Tasks could not be read from the usage store.');
+      // The store's own failure stays the cause, for the server's wide event; the message names no path.
+      expect(failure instanceof Error && failure.cause).toBeDefined();
+      expect(failure instanceof Error && failure.message).not.toContain(directory);
       await expect(executeWorkThreadCommandForServer(close(), { mode: 'live', ports })).rejects.toThrow(
         new WorkThreadServiceUnavailableError('The usage engine is not running; the task was not changed.'),
       );
@@ -95,19 +99,18 @@ describe('injected work thread service', () => {
     }
   });
 
-  test('distinguishes not found from sanitized read failure', async () => {
+  test('an unknown task answers null; any other failure is sanitized and keeps its cause', async () => {
     const ports = createSyntheticWorkThreadStore({ seed: false });
-    expect(
-      await readWorkThreadDetailForServer({ threadId: WORK_THREADS_FIXTURE_IDS.analysis }, { ports }),
-    ).toMatchObject({ error: { tag: 'NotFound' }, ok: false });
+    expect(await readWorkThreadDetailForServer({ threadId: WORK_THREADS_FIXTURE_IDS.analysis }, { ports })).toBeNull();
+    const private_ = new Error('private/path/token');
     const failing: WorkThreadServerPorts = {
       ...ports,
-      readList: () => Promise.reject(new Error('private/path/token')),
+      readList: () => Promise.reject(private_),
     };
-    expect(await readWorkThreadListForServer(query, { ports: failing })).toEqual({
-      error: { message: 'Tasks could not be read. Try again.', tag: 'Unavailable' },
-      ok: false,
-    });
+    const failure = await readWorkThreadListForServer(query, { ports: failing }).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(WorkThreadServiceUnavailableError);
+    expect(failure instanceof Error && failure.message).toBe('Tasks could not be read. Try again.');
+    expect(failure instanceof Error && failure.cause).toBe(private_);
   });
 
   test('rejects cross-origin commands before mutation and preserves aborts', async () => {
@@ -223,7 +226,7 @@ describe('synthetic task dataset', () => {
     expect(detail?.events.map((event) => event.kind)).toEqual(['created', 'link-added']);
     expect(detail?.row.links[0]?.provenance).toBe('origin');
     expect(detail?.row.marks.every((mark) => mark.at !== WORK_THREADS_SYNTHETIC_NOW)).toBe(true);
-    expect(parseWorkThreadsDetailOutput({ ok: true, data: detail }).ok).toBe(true);
+    expect(parseWorkThreadsDetailOutput(detail)).not.toBeNull();
   });
 
   test('a merged PR with a status history places each milestone, dated by GitHub, on the lane', async () => {
@@ -236,7 +239,7 @@ describe('synthetic task dataset', () => {
       'PR #1479 approved by synthetic-reviewer',
       'PR #1479 merged',
     ]);
-    expect(parseWorkThreadsDetailOutput({ ok: true, data: detail }).ok).toBe(true);
+    expect(parseWorkThreadsDetailOutput(detail)).not.toBeNull();
   });
 
   test('source fact events follow active PR links without duplicating or becoming stored operator events', async () => {
@@ -282,7 +285,7 @@ describe('synthetic task dataset', () => {
       'link-detached',
       'link-added',
     ]);
-    expect(parseWorkThreadsDetailOutput({ ok: true, data: restored }).ok).toBe(true);
+    expect(parseWorkThreadsDetailOutput(restored)).not.toBeNull();
   });
 
   test('density scenarios include a long title, automatic session links, a draft and an honest disabled source', async () => {
@@ -304,7 +307,7 @@ describe('synthetic task dataset', () => {
       lastRunAt: parseCanonicalInstant('2026-10-23T09:00:00.000Z'),
     });
     expect(data.sources.find((source) => source.source === 'sessions')?.state).toBe('ok');
-    expect(parseWorkThreadsListOutput({ ok: true, data }).ok).toBe(true);
+    expect(parseWorkThreadsListOutput(data)).not.toBeNull();
   });
 
   test('relinking an automatic source shows the new operator mark without reviving its automatic predecessor', async () => {
@@ -426,8 +429,8 @@ describe('synthetic task dataset', () => {
     const restored = await ports.readDetail(threadId);
     expect(restored?.row).toMatchObject({ sessionCount: 1, delegatedSessionCount: 1 });
     expect(restored?.episodes[0]?.children.map((episode) => episode.linkKey)).toEqual([child.linkKey]);
-    expect(parseWorkThreadsDetailOutput({ ok: true, data: restored }).ok).toBe(true);
-    expect(parseWorkThreadsListOutput({ ok: true, data: await ports.readList(query) }).ok).toBe(true);
+    expect(parseWorkThreadsDetailOutput(restored)).not.toBeNull();
+    expect(parseWorkThreadsListOutput(await ports.readList(query))).not.toBeNull();
   });
 
   test.each(['ok', 'failed', 'unavailable'] as const)(
@@ -746,8 +749,8 @@ describe('synthetic work thread commands', () => {
     };
     expect(await ports.executeCommand(input)).toMatchObject({ applied: true, followRevision: 1, ok: true });
     const linked = await ports.readDetail(input.threadId);
-    expect(parseWorkThreadsDetailOutput({ data: linked, ok: true }).ok).toBe(true);
-    expect(parseWorkThreadsListOutput({ data: await ports.readList(query), ok: true }).ok).toBe(true);
+    expect(parseWorkThreadsDetailOutput(linked)).not.toBeNull();
+    expect(parseWorkThreadsListOutput(await ports.readList(query))).not.toBeNull();
     expect(linked?.row.sessionCount).toBe(2);
     expect(linked?.episodes.map((episode) => episode.title)).toContain('Build report UI');
     expect(await ports.executeCommand({ ...input, commandId: crypto.randomUUID() })).toMatchObject({
@@ -765,15 +768,15 @@ describe('synthetic work thread commands', () => {
       threadId: input.threadId,
     });
     const detached = await ports.readDetail(input.threadId);
-    expect(parseWorkThreadsDetailOutput({ data: detached, ok: true }).ok).toBe(true);
-    expect(parseWorkThreadsListOutput({ data: await ports.readList(query), ok: true }).ok).toBe(true);
+    expect(parseWorkThreadsDetailOutput(detached)).not.toBeNull();
+    expect(parseWorkThreadsListOutput(await ports.readList(query))).not.toBeNull();
     expect(detached?.row.sessionCount).toBe(1);
     expect(detached?.episodes.map((episode) => episode.title)).not.toContain('Build report UI');
     expect(detached?.detachedLinks).toEqual([{ ...link, detachedAt: WORK_THREADS_SYNTHETIC_NOW }]);
     await ports.executeCommand({ ...input, commandId: crypto.randomUUID() });
     const reattached = await ports.readDetail(input.threadId);
-    expect(parseWorkThreadsDetailOutput({ data: reattached, ok: true }).ok).toBe(true);
-    expect(parseWorkThreadsListOutput({ data: await ports.readList(query), ok: true }).ok).toBe(true);
+    expect(parseWorkThreadsDetailOutput(reattached)).not.toBeNull();
+    expect(parseWorkThreadsListOutput(await ports.readList(query))).not.toBeNull();
     expect(reattached?.row.sessionCount).toBe(2);
     expect(reattached?.detachedLinks).toHaveLength(1);
     expect(reattached?.row.links.find((item) => item.key === input.key)?.linkId).not.toBe(link.linkId);
@@ -820,8 +823,8 @@ describe('synthetic work thread commands', () => {
     const data = await ports.readDetail(threadId);
     expect(data?.detachedLinks).toHaveLength(64);
     expect(data?.events.filter((event) => event.kind === 'link-detached')).toHaveLength(65);
-    expect(parseWorkThreadsDetailOutput({ data, ok: true }).ok).toBe(true);
-    expect(parseWorkThreadsListOutput({ data: await ports.readList(query), ok: true }).ok).toBe(true);
+    expect(parseWorkThreadsDetailOutput(data)).not.toBeNull();
+    expect(parseWorkThreadsListOutput(await ports.readList(query))).not.toBeNull();
   });
 
   test('not-found, invalid-link, same-state transitions and invalid commands remain visible', async () => {

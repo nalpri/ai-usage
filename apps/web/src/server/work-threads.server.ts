@@ -14,6 +14,7 @@ import { queryWorkThreadDetail, queryWorkThreadList } from '@ai-usage/report-dat
 import { usageStoreErrorReasonFrom } from '@ai-usage/usage-store/reader';
 import { Effect } from 'effect';
 import type { RuntimeMode } from '../lib/foundation/runtime-mode';
+import { WorkThreadServiceUnavailableError } from '../lib/server/rpc/work-threads';
 import { validateTrustedLocalRequest } from './local-request-trust.server';
 import { getServerRuntimeMode } from './runtime-mode.server';
 import { executeUsageEngineCommandToCompletion } from './usage-engine-command.server';
@@ -37,14 +38,6 @@ export interface WorkThreadServerOptions {
   readonly signal?: AbortSignal;
 }
 
-export type WorkThreadReadResult<Data> =
-  | { readonly data: Data; readonly ok: true }
-  | { readonly error: { readonly message: string; readonly tag: 'Unavailable' | 'NotFound' }; readonly ok: false };
-
-export class WorkThreadServiceUnavailableError extends Error {
-  readonly tag = 'Unavailable';
-}
-
 const STORE_NOT_UPGRADED_MESSAGE =
   'The usage store has not been upgraded for this version yet; the engine upgrades it when it next starts.';
 
@@ -57,6 +50,7 @@ const readFromStore = async <Data>(operation: Effect.Effect<Data, unknown>): Pro
     usageStoreErrorReasonFrom(result.failure) === 'schema-too-old'
       ? STORE_NOT_UPGRADED_MESSAGE
       : 'Tasks could not be read from the usage store.',
+    { cause: result.failure },
   );
 };
 
@@ -74,8 +68,10 @@ export const bindLiveWorkThreadPorts = (
   async function executeCommand(
     command: WorkThreadCommand,
   ): Promise<WorkThreadCommandResult | WorkIntakeCommandResult> {
-    const control = await resolveControl().catch(() => {
-      throw new WorkThreadServiceUnavailableError('The usage engine is not running; the task was not changed.');
+    const control = await resolveControl().catch((error: unknown) => {
+      throw new WorkThreadServiceUnavailableError('The usage engine is not running; the task was not changed.', {
+        cause: error,
+      });
     });
     const completion = await executeUsageEngineCommandToCompletion(control, { command: 'work-thread', input: command });
     if (completion.state === 'succeeded' && completion.command === 'work-thread') {
@@ -104,44 +100,44 @@ const portsFor = async (options: WorkThreadServerOptions): Promise<WorkThreadSer
   return fixture.getSyntheticWorkThreadPorts(mode);
 };
 
+/**
+ * A read answers its data; an unknown task answers `null`. Every failure throws a
+ * `WorkThreadServiceUnavailableError` whose message the page shows: the store's own, or a generic
+ * one for anything else, with the original kept as its cause. Aborts still propagate.
+ */
 const read = async <Data>(
-  operation: (ports: WorkThreadServerPorts) => Promise<Data | null>,
+  operation: (ports: WorkThreadServerPorts) => Promise<Data>,
   options: WorkThreadServerOptions,
-): Promise<WorkThreadReadResult<Data>> => {
+): Promise<Data> => {
   options.signal?.throwIfAborted();
   try {
     const ports = await portsFor(options);
     options.signal?.throwIfAborted();
     const data = await operation(ports);
     options.signal?.throwIfAborted();
-    return data === null
-      ? { error: { message: 'This task could not be found.', tag: 'NotFound' }, ok: false }
-      : { data, ok: true };
+    return data;
   } catch (error) {
     options.signal?.throwIfAborted();
-    if (error instanceof DOMException && error.name === 'AbortError') {
+    if (
+      (error instanceof DOMException && error.name === 'AbortError') ||
+      error instanceof WorkThreadServiceUnavailableError
+    ) {
       throw error;
     }
-    return {
-      error: {
-        message:
-          error instanceof WorkThreadServiceUnavailableError ? error.message : 'Tasks could not be read. Try again.',
-        tag: 'Unavailable',
-      },
-      ok: false,
-    };
+    throw new WorkThreadServiceUnavailableError('Tasks could not be read. Try again.', { cause: error });
   }
 };
 
 export const readWorkThreadListForServer = (
   input: WorkThreadListQuery,
   options: WorkThreadServerOptions = {},
-): Promise<WorkThreadReadResult<WorkThreadListDataset>> => read((ports) => ports.readList(input), options);
+): Promise<WorkThreadListDataset> => read((ports) => ports.readList(input), options);
 
+/** `null` when no such task exists: the page says so, it is not a failure. */
 export const readWorkThreadDetailForServer = (
   input: { readonly threadId: string },
   options: WorkThreadServerOptions = {},
-): Promise<WorkThreadReadResult<WorkThreadDetailDataset>> => read((ports) => ports.readDetail(input.threadId), options);
+): Promise<WorkThreadDetailDataset | null> => read((ports) => ports.readDetail(input.threadId), options);
 
 export const executeWorkThreadCommandForServer = async (
   input: WorkThreadCommand,

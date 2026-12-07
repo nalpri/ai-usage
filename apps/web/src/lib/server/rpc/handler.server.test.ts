@@ -641,9 +641,10 @@ describe('Work thread command client and cache identity', () => {
     const rpc = createWebRpcClient({ fetch: trustedHandlerFetch(handler), url: 'http://127.0.0.1:3000/rpc' });
     const client = createWorkThreadsClient(rpc.workThreads);
     await withLoggedErrors(async (logged) => {
+      // Over the real handler, the failure arrives as the procedure's defined error, never as a value.
       await expect(
         client.list({ cursor: null, limit: 50, project: null, search: null, tab: 'open' }),
-      ).resolves.toMatchObject({ ok: false, error: { tag: 'Unavailable' } });
+      ).rejects.toMatchObject({ code: 'Unavailable', defined: true });
       expect(logged.mock.calls.map(([message]) => message)).toEqual(['Work threads read failed']);
     });
     const controller = new AbortController();

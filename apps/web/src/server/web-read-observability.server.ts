@@ -36,7 +36,6 @@ const BUILTIN_ERROR_NAMES = [
  *
  * `ORPCError` keeps the default `name` `'Error'`, so its row is reached only through the
  * `{ _tag: 'ORPCError', code }` stand-in that procedure observation builds.
- * `WorkThreadServiceUnavailableError` has no row: it keeps the default `name` and projects as `Error`.
  */
 export const webFailureCauseRules: FailureCauseRules = new Map([
   ['UsageStoreError', { operationField: 'operation', reasonField: 'reason' }],
@@ -49,6 +48,8 @@ export const webFailureCauseRules: FailureCauseRules = new Map([
   ['ReportRpcServiceError', { reasonField: 'reason' }],
   ['BoundedStdoutProcessError', { reasonField: 'kind' }],
   ['ORPCError', { reasonField: 'code' }],
+  ['WorkThreadServiceUnavailableError', {}],
+  ['WorkAttentionReadError', { reasonField: 'tag' }],
   ...BUILTIN_ERROR_NAMES.map((name) => [name, {}] as const),
 ]);
 

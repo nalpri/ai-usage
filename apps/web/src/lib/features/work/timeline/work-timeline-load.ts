@@ -32,20 +32,17 @@ export interface WorkTimelineDataset {
    */
   readonly sources: readonly WorkThreadSourceStatus[];
 }
-export type WorkTimelineResult =
-  | { readonly ok: true; readonly data: WorkTimelineDataset }
-  | { readonly ok: false; readonly error: { readonly message: string } };
-
 /**
  * Follows `nextCursor` through the existing list read for the `open` then the `done` tab. Any
- * failed page fails the whole read (a partial timeline would read as "nothing happened").
+ * failed page fails the whole read with that page's error (a partial timeline would read as "nothing
+ * happened").
  */
 export const readWorkTimeline = async (
   client: Pick<WorkThreadsClient, 'list'>,
   filter: { readonly project: string | null; readonly search: string | null },
   options: { readonly signal?: AbortSignal } = {},
   // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
-): Promise<WorkTimelineResult> => {
+): Promise<WorkTimelineDataset> => {
   const rows = new Map<string, WorkThreadRow>();
   const rowSources = new Map<string, readonly WorkThreadSourceStatus[]>();
   const sources = new Map<WorkThreadSourceStatus['source'], WorkThreadSourceStatus>();
@@ -57,14 +54,10 @@ export const readWorkTimeline = async (
     for (let page = 0; page < TIMELINE_MAX_PAGES; page++) {
       // An abandoned read stops following cursors instead of finishing twenty requests for nobody.
       options.signal?.throwIfAborted();
-      const result = await client.list(
+      const data = await client.list(
         { cursor, limit: WORK_THREAD_VIEW_BOUNDS.maxPageSize, project: filter.project, search: filter.search, tab },
         options,
       );
-      if (!result.ok) {
-        return { ok: false, error: { message: result.error.message } };
-      }
-      const { data } = result;
       first ??= { counts: data.counts, generatedAt: data.generatedAt, projects: data.projects };
       for (const row of data.rows) {
         if (!rows.has(row.thread.threadId)) {
@@ -91,8 +84,5 @@ export const readWorkTimeline = async (
   if (first === null) {
     throw new RangeError('The task timeline read no page.');
   }
-  return {
-    ok: true,
-    data: { ...first, complete, loaded, rows: [...rows.values()], rowSources, sources: [...sources.values()] },
-  };
+  return { ...first, complete, loaded, rows: [...rows.values()], rowSources, sources: [...sources.values()] };
 };

@@ -6,8 +6,10 @@ import {
   workThreadRowSchema,
   workThreadsCommandInputSchema,
   workThreadsCommandOutputSchema,
+  workThreadsContract,
   workThreadsDetailDataSchema,
   workThreadsDetailInputSchema,
+  workThreadsDetailOutputSchema,
   workThreadsListInputSchema,
   workThreadsListOutputSchema,
 } from './work-threads';
@@ -186,38 +188,36 @@ describe('Work thread wire contract', () => {
       skippedEvents: 0,
       sources: [{ lastRunAt: at, message: 'Synthetic', source: 'github', state: 'unauthenticated' }],
     };
-    expect(parse(workThreadsListOutputSchema, { ok: true, data })).toMatchObject({
-      ok: true,
-      data: { rows: [], sources: [{ state: 'unauthenticated' }] },
+    expect(parse(workThreadsListOutputSchema, data)).toMatchObject({
+      rows: [],
+      sources: [{ state: 'unauthenticated' }],
     });
+    // An unavailable read is the procedure's declared error, never a value the output admits.
     expect(
-      parse(workThreadsListOutputSchema, { ok: false, error: { tag: 'Unavailable', message: 'No reader binding.' } }),
-    ).toMatchObject({ ok: false });
-    expect(
-      safeParse(workThreadsListOutputSchema, { ok: true, data: { ...data, sources: [{ state: 'ignored' }] } }).success,
+      safeParse(workThreadsListOutputSchema, {
+        ok: false,
+        error: { tag: 'Unavailable', message: 'No reader binding.' },
+      }).success,
     ).toBe(false);
-    expect(
-      safeParse(workThreadsListOutputSchema, { ok: true, data: { ...data, generatedAt: new Date(at) } }).success,
-    ).toBe(false);
+    expect(safeParse(workThreadsListOutputSchema, { ok: true, data }).success).toBe(false);
+    expect(Object.keys(workThreadsContract.list['~orpc'].errorMap)).toEqual(['Unavailable']);
+    expect(safeParse(workThreadsListOutputSchema, { ...data, sources: [{ state: 'ignored' }] }).success).toBe(false);
+    expect(safeParse(workThreadsListOutputSchema, { ...data, generatedAt: new Date(at) }).success).toBe(false);
     // Unreadable history entries are a required, non-negative count on both datasets.
     const { skippedEvents: _skipped, ...withoutSkipped } = data;
     for (const invalid of [withoutSkipped, { ...data, skippedEvents: -1 }, { ...data, skippedEvents: 1.5 }]) {
-      expect(safeParse(workThreadsListOutputSchema, { ok: true, data: invalid }).success).toBe(false);
+      expect(safeParse(workThreadsListOutputSchema, invalid).success).toBe(false);
     }
-    expect(parse(workThreadsListOutputSchema, { ok: true, data: { ...data, skippedEvents: 2 } })).toMatchObject({
-      data: { skippedEvents: 2 },
-    });
+    expect(parse(workThreadsListOutputSchema, { ...data, skippedEvents: 2 })).toMatchObject({ skippedEvents: 2 });
     const intakeItem = { firstSeenAt: at, issue: null, key: 'jira:default/SHOP-1' };
     expect(
-      safeParse(workThreadsListOutputSchema, {
-        ok: true,
-        data: { ...data, jiraIntake: { items: [intakeItem], truncated: false } },
-      }).success,
+      safeParse(workThreadsListOutputSchema, { ...data, jiraIntake: { items: [intakeItem], truncated: false } })
+        .success,
     ).toBe(true);
     expect(
       safeParse(workThreadsListOutputSchema, {
-        ok: true,
-        data: { ...data, jiraIntake: { items: [{ ...intakeItem, extra: true }], truncated: false } },
+        ...data,
+        jiraIntake: { items: [{ ...intakeItem, extra: true }], truncated: false },
       }).success,
     ).toBe(false);
   });
@@ -231,22 +231,19 @@ describe('Work thread wire contract', () => {
       via: 'session-checkout',
     };
     const listOf = (local: unknown) => ({
-      ok: true,
-      data: {
-        counts: { done: 0, open: 1 },
-        generatedAt: at,
-        combineSuggestions: { items: [], truncated: false },
-        jiraIntake: { items: [], truncated: false },
-        machineId: 'test',
-        nextCursor: null,
-        projects: [],
-        rows: [{ ...row, markers: { ...row.markers, local: [local] } }],
-        skippedEvents: 0,
-        sources: [],
-      },
+      counts: { done: 0, open: 1 },
+      generatedAt: at,
+      combineSuggestions: { items: [], truncated: false },
+      jiraIntake: { items: [], truncated: false },
+      machineId: 'test',
+      nextCursor: null,
+      projects: [],
+      rows: [{ ...row, markers: { ...row.markers, local: [local] } }],
+      skippedEvents: 0,
+      sources: [],
     });
     expect(parse(workThreadsListOutputSchema, listOf(marker))).toMatchObject({
-      data: { rows: [{ markers: { local: [{ checkoutPath: '/fixture/project', lastSessionActivityAt: at }] } }] },
+      rows: [{ markers: { local: [{ checkoutPath: '/fixture/project', lastSessionActivityAt: at }] } }],
     });
     // A branch nobody holds has no path, and a checkout no linked session ran in has no activity.
     expect(
@@ -345,6 +342,18 @@ describe('Work thread wire contract — dated facts and labels', () => {
       ],
       row: { firstActivityAt: at, marks: [{ label: 'PR #12 opened' }, { fact: 'pull-request-approved' }] },
     });
+  });
+  test('the detail output is the dataset, or null for a task that does not exist; never an envelope', () => {
+    expect(parse(workThreadsDetailOutputSchema, detail)).toMatchObject({ skippedEvents: 0 });
+    expect(parse(workThreadsDetailOutputSchema, null)).toBeNull();
+    expect(
+      safeParse(workThreadsDetailOutputSchema, {
+        ok: false,
+        error: { tag: 'NotFound', message: 'This task could not be found.' },
+      }).success,
+    ).toBe(false);
+    expect(safeParse(workThreadsDetailOutputSchema, { ok: true, data: detail }).success).toBe(false);
+    expect(Object.keys(workThreadsContract.detail['~orpc'].errorMap)).toEqual(['Unavailable']);
   });
   test('the detail carries its unreadable history count and rejects a missing or negative one', () => {
     expect(parse(workThreadsDetailDataSchema, { ...detail, skippedEvents: 1 })).toMatchObject({ skippedEvents: 1 });

@@ -47,6 +47,7 @@
     writeWorkAttentionSearch,
   } from './work-attention-model';
   import type { WorkPageData } from './work-load';
+  import WorkReadFailure from './work-read-failure.svelte';
   import WorkSources from './work-sources.svelte';
   import {
     workAside,
@@ -91,14 +92,18 @@
     }),
   );
   const dataset = $derived(contextRead.ok ? (attentionQuery.data ?? null) : null);
+  // A Retry clears the error of a read without data while it asks again; the failure, its region and
+  // its focused Retry stay until the read answers.
+  const attentionFailure = createRetainedQueryFailure(() => attentionQuery);
   const attentionError = $derived.by(() => {
     if (!contextRead.ok) {
       return contextRead.error.message;
     }
-    if (attentionQuery.error instanceof WorkAttentionQueryError) {
-      return attentionQuery.error.message;
+    const failure = attentionFailure.current;
+    if (failure instanceof WorkAttentionQueryError) {
+      return failure.message;
     }
-    if (attentionQuery.error) {
+    if (failure) {
       return 'Declared outcomes could not be read.';
     }
     return dataset ? null : (data.attentionFailure?.message ?? null);
@@ -401,18 +406,20 @@
           </Drawer>
         {/if}
       {:else if attentionError}
-        <section class={workPanel} role="alert">
+        <section class={workPanel}>
           <p class={workHeading}>Declared outcomes are unavailable</p>
-          <p class={workMuted}>{attentionError}</p>
-          <p class={workMuted}>This does not establish that there is nothing to do.</p>
-          <button
-            class={workButton}
-            disabled={attentionQuery.isFetching}
-            onclick={() => attentionQuery.refetch()}
-            type="button"
-          >
-            Retry declared outcomes
-          </button>
+          {#if contextRead.ok}
+            <WorkReadFailure
+              caveat="This does not establish that there is nothing to do."
+              class={workMuted}
+              label="Declared outcomes"
+              message={attentionError}
+              onRetry={async () => (await attentionQuery.refetch()).error === null}
+            />
+          {:else}
+            <!-- No read was asked: nothing to retry until the context is corrected (announced above). -->
+            <p class={workMuted}>{attentionError} This does not establish that there is nothing to do.</p>
+          {/if}
         </section>
       {:else}
         <p class={workMuted} role="status">Reading declared outcomes…</p>

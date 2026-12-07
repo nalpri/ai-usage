@@ -122,16 +122,13 @@ test('reads the seeded registry through work.attention and renders its roots, fa
   });
   expect(response.status()).toBe(200);
   const output = parseWorkAttentionOutput(decodeRpcResponseBody(await response.text()));
-  if (!output.ok) {
-    throw new Error(`work.attention answered ${output.error.tag}: ${output.error.message}`);
-  }
-  expect(output.data.roots.length).toBe(ROOTS_SHOWN);
-  expect(output.data.roots.length).toBeGreaterThanOrEqual(MINIMUM_ROOTS);
-  expect(output.data.coverage.desktopSessions).toMatchObject({ filesParsed: 49, filesSeen: 50, unsupported: 1 });
-  expect(output.data.coverage.pullRequests).toMatchObject({ disabled: false, failed: 1, observed: 4 });
-  expect(output.data.coverage.checkouts).toMatchObject({ failed: 0, observed: 1 });
-  expect(output.data.coverage.jira).toMatchObject({ disabled: false, failed: 1, observed: 2 });
-  expect(output.data.coverage.window).toEqual({ excludedRoots: HIDDEN_ROOTS, sinceDays: 30 });
+  expect(output.roots.length).toBe(ROOTS_SHOWN);
+  expect(output.roots.length).toBeGreaterThanOrEqual(MINIMUM_ROOTS);
+  expect(output.coverage.desktopSessions).toMatchObject({ filesParsed: 49, filesSeen: 50, unsupported: 1 });
+  expect(output.coverage.pullRequests).toMatchObject({ disabled: false, failed: 1, observed: 4 });
+  expect(output.coverage.checkouts).toMatchObject({ failed: 0, observed: 1 });
+  expect(output.coverage.jira).toMatchObject({ disabled: false, failed: 1, observed: 2 });
+  expect(output.coverage.window).toEqual({ excludedRoots: HIDDEN_ROOTS, sinceDays: 30 });
 
   const main = page.getByRole('main');
   await expect(main.getByRole('heading', { level: 1, name: 'Work', exact: true })).toBeVisible();
@@ -532,4 +529,57 @@ test('a search covers the ranking and says what it did not search; earlier quest
     'reconsider',
   );
   await capture(page, 'work-e2e-1440-detail-reconsider.png');
+});
+
+test('a failed declared-outcomes read names its cause, and its Retry keeps focus until the read answers', async ({
+  page,
+}) => {
+  await page.goto('/work/sessions');
+  await waitForHydratedWork(page);
+  let failing = true;
+  let releaseRetry: (() => void) | undefined;
+  const retryHeld = new Promise<void>((resolve) => {
+    releaseRetry = resolve;
+  });
+  await page.route(`**${WORK_ATTENTION_PATH}`, async (route) => {
+    if (failing) {
+      failing = false;
+      // The procedure's declared error, as the server answers a store this version cannot read.
+      await route.fulfill({
+        body: encodeRpcResponseBody({
+          code: 'IncompatibleStore',
+          data: {},
+          defined: true,
+          message: 'The usage store is not compatible with this version of the application.',
+          status: 500,
+        }),
+        contentType: 'application/json',
+        headers: { 'x-ai-usage-expected-error': 'shell-route' },
+        status: 500,
+      });
+      return;
+    }
+    await retryHeld;
+    await route.continue();
+  });
+  // A new history window is a read the browser asks for itself.
+  const main = page.getByRole('main');
+  await main.locator('[data-work-project-context] > summary').click();
+  await main.getByRole('combobox', { name: 'History window' }).selectOption('180');
+  await main.getByRole('button', { name: 'Read project context', exact: true }).click();
+  await expect(main.getByText('Declared outcomes are unavailable', { exact: true })).toBeVisible();
+  const failure = main.locator('[data-work-read-failure]');
+  await expect(failure.getByRole('alert')).toContainText(
+    'The usage store is not compatible with this version of the application.',
+  );
+  const retry = failure.getByRole('region', { name: 'Declared outcomes' }).getByRole('button', { name: 'Retry' });
+  await retry.focus();
+  await page.keyboard.press('Enter');
+  await expect(retry).toHaveAttribute('aria-disabled', 'true');
+  await expect(retry).toBeFocused();
+  await expect(failure.getByRole('alert')).toContainText('not compatible with this version');
+  await expectAxeClean(page);
+  releaseRetry?.();
+  await expect(main.getByText('Declared outcomes are unavailable', { exact: true })).toHaveCount(0);
+  await expect(rowNamed(page, BLOCKED_TITLE)).toHaveCount(1);
 });

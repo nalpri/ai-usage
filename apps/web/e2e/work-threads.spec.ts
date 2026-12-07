@@ -46,10 +46,10 @@ const detail = async (request: APIRequestContext, threadId: string) => {
   });
   expect(response.status()).toBe(200);
   const output = parseWorkThreadsDetailOutput(decodeRpcResponseBody(await response.text()));
-  if (!output.ok) {
-    throw new Error(`${output.error.tag}: ${output.error.message}`);
+  if (output === null) {
+    throw new Error(`Task ${threadId} was not found.`);
   }
-  return output.data;
+  return output;
 };
 const createTask = async (
   request: APIRequestContext,
@@ -309,6 +309,61 @@ test('a task exists for a PR with zero sessions and keeps a dated GitHub marker'
   await expect(
     page.getByText('No linked sessions. A task can exist without a local session.', { exact: true }),
   ).toBeVisible();
+});
+
+test('a task that does not exist says so instead of reading forever', async ({ page }) => {
+  // A well-formed identifier no task carries: the server answers it, with nothing.
+  await open(page, '12000000-0000-4000-8000-0000000000ff');
+  await expect(page.getByRole('heading', { level: 1, name: 'Task not found', exact: true })).toBeVisible();
+  await expect(page.getByText('This task could not be found.', { exact: true })).toBeVisible();
+  await expect(page.getByText('Reading this task…')).toHaveCount(0);
+  await expect(page.getByRole('link', { name: '← My work', exact: true })).toBeVisible();
+  await assertAxe(page);
+});
+
+test('a failed task read names its cause, and its Retry keeps focus until the task answers', async ({ page }) => {
+  await open(page);
+  let failing = true;
+  let releaseRetry: (() => void) | undefined;
+  const retryHeld = new Promise<void>((resolve) => {
+    releaseRetry = resolve;
+  });
+  await page.route('**/rpc/workThreads/detail', async (route) => {
+    if (failing) {
+      failing = false;
+      // The procedure's defined error, as the server answers a store it cannot read.
+      await route.fulfill({
+        body: encodeRpcResponseBody({
+          code: 'Unavailable',
+          data: {},
+          defined: true,
+          message: 'Tasks could not be read from the usage store.',
+          status: 500,
+        }),
+        contentType: 'application/json',
+        headers: { 'x-ai-usage-expected-error': 'shell-route' },
+        status: 500,
+      });
+      return;
+    }
+    await retryHeld;
+    await route.continue();
+  });
+  await row(page, ids.analysis).locator(':is(.wt-task-title, .wt-row-title)').first().click();
+  const detailPane = pane(page);
+  await expect(detailPane.getByRole('heading', { level: 2, name: 'Task unavailable', exact: true })).toBeVisible();
+  await expect(detailPane.getByRole('alert')).toContainText('Tasks could not be read from the usage store.');
+  // Not exact: the same button reads "Retrying…" while the read is asked again.
+  const retry = detailPane.getByRole('region', { name: 'This task' }).getByRole('button', { name: 'Retry' });
+  await retry.focus();
+  await page.keyboard.press('Enter');
+  // While the read is asked again, the failure, its region and the focused Retry stay.
+  await expect(retry).toHaveAttribute('aria-disabled', 'true');
+  await expect(retry).toBeFocused();
+  await expect(detailPane.getByRole('alert')).toContainText('Tasks could not be read from the usage store.');
+  releaseRetry?.();
+  await expect(detailPane.getByRole('heading', { name: 'Understand a declined payment' })).toBeVisible();
+  await expect(detailPane.getByRole('alert')).toHaveCount(0);
 });
 
 test('source availability stays on one quiet line until its details are opened with the keyboard', async ({ page }) => {

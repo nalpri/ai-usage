@@ -25,7 +25,7 @@ import { retainedQueryFailure } from '../../query/retained-failure.svelte';
 import { prefetchWorkQueries, workSessionsFailure } from '../../query/work-prefetch';
 import { createWebRpcClient } from '../../rpc/client';
 import type { SessionClientAdapter } from '../../rpc/session-client';
-import type { WorkAttentionClient } from '../../rpc/work-attention-client';
+import { type WorkAttentionClient, WorkAttentionQueryError } from '../../rpc/work-attention-client';
 import { ReportBootstrapUnavailableError, reportUnavailableCopy } from '../report/core/report-errors';
 import { syntheticWorkAttentionDataset } from './attention/work-attention-synthetic';
 import { loadWorkPageData, workPrefetchSourcesFor } from './work-load';
@@ -279,7 +279,7 @@ describe('Work bounded stored metadata and Query hydration', () => {
               return Response.json(serializer.serialize(bootstrap));
             }
             if (pathname === '/rpc/work/attention') {
-              return Response.json({ data: JSON.parse(JSON.stringify(syntheticWorkAttentionDataset())), ok: true });
+              return Response.json(serializer.serialize(JSON.parse(JSON.stringify(syntheticWorkAttentionDataset()))));
             }
             if (pathname !== '/rpc/session/page') {
               throw new Error(`Unexpected acquisition: ${pathname}`);
@@ -426,10 +426,9 @@ describe('Work bounded stored metadata and Query hydration', () => {
     });
     const incompatible: WorkAttentionClient = {
       attention: () =>
-        Promise.resolve({
-          error: { message: 'schema 3 at /home/private/store.sqlite', tag: 'IncompatibleStore' },
-          ok: false,
-        }),
+        Promise.reject(
+          new WorkAttentionQueryError({ message: 'schema 3 at /home/private/store.sqlite', tag: 'IncompatibleStore' }),
+        ),
     };
     try {
       const failures = await prefetchWorkQueries(runtime, {
@@ -456,7 +455,7 @@ describe('Work bounded stored metadata and Query hydration', () => {
       attention: {
         attention: (input: unknown) => {
           seen.push(input);
-          return Promise.resolve({ ok: true as const, data: syntheticWorkAttentionDataset() });
+          return Promise.resolve(syntheticWorkAttentionDataset());
         },
       },
       sessions: { client: createSyntheticWorkClient(), revision: WORK_DEMO_REVISION },

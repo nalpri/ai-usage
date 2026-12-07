@@ -31,13 +31,7 @@ const { ids } = claudeDesktopFixtureRegistry({
   variant: 'representative',
 });
 
-const readFixture = async () => {
-  const result = await readE2EWorkAttention({ machineId: WORK_ATTENTION_E2E_MACHINE_ID });
-  if (!result.ok) {
-    throw new Error(result.error.message);
-  }
-  return result;
-};
+const readFixture = async () => ({ data: await readE2EWorkAttention({ machineId: WORK_ATTENTION_E2E_MACHINE_ID }) });
 
 const kindsOf = (root: WorkRoot | undefined): string[] | undefined => root?.interpretations.map(({ kind }) => kind);
 
@@ -45,7 +39,7 @@ describe('work attention e2e fixture', () => {
   test('confronts the representative registry with synthetic external facts', async () => {
     const result = await readFixture();
     // The fixture must cross the wire contract exactly as a live dataset would.
-    expect(parseWorkAttentionOutput(result)).toEqual(JSON.parse(JSON.stringify(result)));
+    expect(parseWorkAttentionOutput(result.data)).toEqual(JSON.parse(JSON.stringify(result.data)));
     const byId = new Map(result.data.roots.map((root) => [root.desktopSessionId, root]));
 
     // An open pull request awaiting review, observed two hours ago: an external wait.
@@ -291,6 +285,6 @@ describe('work attention e2e fixture against what Claude Desktop recorded after 
     expect(byId.get(ids.continuedRoot)?.reconsidered).toBe(true);
     expect(kindsOf(byId.get(ids.continuedRoot))).toEqual(['request-open', 'request-continued-elsewhere']);
     // The new interpretation kinds cross the wire contract.
-    expect(parseWorkAttentionOutput(result)).toEqual(JSON.parse(JSON.stringify(result)));
+    expect(parseWorkAttentionOutput(result.data)).toEqual(JSON.parse(JSON.stringify(result.data)));
   });
 });

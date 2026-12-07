@@ -16,13 +16,14 @@ import { UsageStoreError } from '@ai-usage/usage-store/reader';
 import { ORPCError } from '@orpc/server';
 import { Effect, Exit, Layer } from 'effect';
 import { ReportRpcServiceError } from '../lib/server/rpc/report';
+import { WorkAttentionReadError } from '../lib/server/rpc/work';
+import { WorkThreadServiceUnavailableError } from '../lib/server/rpc/work-threads';
 import { BoundedStdoutProcessError } from './bounded-stdout-process.server';
 import {
   createWebReadObservabilityRuntime,
   WEB_ERROR_POLICY,
   webFailureCauseRules,
 } from './web-read-observability.server';
-import { WorkThreadServiceUnavailableError } from './work-threads.server';
 
 test('acquires one web event sink for all reads and releases it once at shutdown', async () => {
   let acquisitions = 0;
@@ -107,6 +108,14 @@ test('projects each web failure class through its own closed field, never its me
     tag: 'BoundedStdoutProcessError',
   });
   expect(project({ _tag: 'ORPCError', code: 'Unavailable' })).toEqual({ code: 'Unavailable', tag: 'ORPCError' });
+  // The Work read failures are named: their messages and causes stay out of the event.
+  expect(
+    project(new WorkThreadServiceUnavailableError(`Store ${PRIVATE_DB}`, { cause: new Error(PRIVATE_DB) })),
+  ).toEqual({ tag: 'WorkThreadServiceUnavailableError' });
+  expect(project(new WorkAttentionReadError('IncompatibleStore', `Store ${PRIVATE_DB}`))).toEqual({
+    code: 'IncompatibleStore',
+    tag: 'WorkAttentionReadError',
+  });
   const serialized = JSON.stringify(store);
   expect(serialized).not.toContain('/private');
   expect(serialized).not.toContain('Bearer');
@@ -115,8 +124,6 @@ test('projects each web failure class through its own closed field, never its me
 test('projects builtins by name and anything unlisted as unclassified', () => {
   expect(project(new TypeError(`Cannot read ${PRIVATE_DB}`))).toEqual({ tag: 'TypeError' });
   expect(project(new DOMException('aborted', 'AbortError'))).toEqual({ tag: 'AbortError' });
-  // It keeps the default `name`, so it projects as the builtin it extends.
-  expect(project(new WorkThreadServiceUnavailableError(`Store ${PRIVATE_DB}`))).toEqual({ tag: 'Error' });
   // An ORPCError keeps the default `name` too: only its `_tag` stand-in reaches the ORPCError row.
   expect(project(new ORPCError('Unavailable', { message: PRIVATE_DB }))).toEqual({ tag: 'Error' });
   expect(project(`failed at ${PRIVATE_DB}`)).toEqual({ tag: 'unclassified' });
