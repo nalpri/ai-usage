@@ -41,6 +41,7 @@ import {
   querySessionLaunchEdges,
   querySkillObservations,
   queryWorkThreadLinks,
+  setUsageStoreConnectionsForTesting,
   usageStorePath,
 } from '@ai-usage/usage-store/testing';
 import {
@@ -1422,6 +1423,106 @@ describe('work fact sources', () => {
           ranAt: canonicalInstantFromDate(now),
           sourceId: 'github.pull-requests',
         },
+      ]);
+    } finally {
+      rmSync(home, { force: true, recursive: true });
+    }
+  });
+
+  test('a pull-request run opens the usage store writer once for all its writes', async () => {
+    const home = mkdtempSync(path.join(tmpdir(), 'engine-work-fact-one-writer-'));
+    const dbPath = usageStorePath(home);
+    try {
+      await Effect.runPromise(initializeUsageStore({ dbPath }));
+      // A task waiting on the pull request's review, so the run also applies wait observations.
+      const created = await Effect.runPromise(
+        applyWorkThreadCommand({
+          command: {
+            commandId: randomUUID(),
+            intent: null,
+            links: [{ key: 'github.com/fixture/project#66', kind: 'pull-request' }],
+            objective: null,
+            op: 'create',
+            projectLabel: null,
+            title: 'Waiting for a review',
+          },
+          dbPath,
+          machineId: machine.id,
+          now: '2026-10-21T20:00:00.000Z',
+        }),
+      );
+      if (!created.ok) {
+        throw new Error('Failed to create the waiting task fixture');
+      }
+      const waiting = await Effect.runPromise(
+        applyWorkThreadCommand({
+          command: {
+            acknowledgedRemainders: [],
+            commandId: randomUUID(),
+            expectedRevision: 1,
+            op: 'set-follow-state',
+            reason: null,
+            threadId: created.threadId,
+            to: 'waiting',
+            waitingFor: 'A review',
+            waitingOn: {
+              kind: 'pull-request-review',
+              linkKey: 'github.com/fixture/project#66',
+              since: canonicalInstantFromDate(new Date('2026-10-21T20:00:00.000Z')),
+            },
+          },
+          dbPath,
+          machineId: machine.id,
+          now: '2026-10-21T20:00:00.000Z',
+        }),
+      );
+      expect(waiting.ok).toBe(true);
+      const registry = await createRegistry(home, {
+        ghAvailable: () => true,
+        now: () => new Date('2026-10-21T21:00:00.000Z'),
+        workFactInputs: {
+          linkedPullRequests: () => Effect.succeed([{ host: 'github.com', number: 66, repository: 'fixture/project' }]),
+        },
+        workFactProcessRunner: fakeWorkFactRunner([]),
+      });
+      const { Database } = await import('bun:sqlite');
+      let writerOpens = 0;
+      let writerCloses = 0;
+      // Every writer the run asks for opens a real connection to the store, counted.
+      const dispose = setUsageStoreConnectionsForTesting(dbPath, {
+        withUsageStoreWriter: (openedPath, use) =>
+          Effect.acquireUseRelease(
+            Effect.sync(() => {
+              writerOpens += 1;
+              const db = new Database(openedPath, { create: false, readwrite: true });
+              db.exec('PRAGMA busy_timeout = 5000');
+              db.exec('PRAGMA foreign_keys = ON');
+              return db;
+            }),
+            (db) => use(db as unknown as Parameters<typeof use>[0]),
+            (db) =>
+              Effect.sync(() => {
+                writerCloses += 1;
+                db.close(true);
+              }),
+          ),
+      });
+      try {
+        const result = await Effect.runPromise(registry.get('github.pull-requests')!.run(progressContext([])));
+        expect(result).toEqual({ changed: false, inputCount: 1, outputCount: 1, warnings: [] });
+      } finally {
+        dispose();
+      }
+      expect({ writerCloses, writerOpens }).toEqual({ writerCloses: 1, writerOpens: 1 });
+      // The writes of the run all landed: the observation, the task it joined and the run record.
+      const stored = await Effect.runPromise(queryLatestPullRequestObservations({ dbPath }));
+      expect(stored.items.map(({ latest }) => [latest.number, latest.outcome])).toEqual([[66, 'observed']]);
+      const threads = await Effect.runPromise(
+        queryWorkThreadsPage({ dbPath, query: { cursor: null, limit: 50, project: null, search: null, tab: 'open' } }),
+      );
+      expect(threads.rows).toHaveLength(1);
+      expect((await Effect.runPromise(queryWorkFactRunStates({ dbPath }))).runs).toMatchObject([
+        { observed: 1, sourceId: 'github.pull-requests' },
       ]);
     } finally {
       rmSync(home, { force: true, recursive: true });
