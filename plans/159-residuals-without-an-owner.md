@@ -2081,6 +2081,31 @@ Documentation only: reference and diff checks, no `verify`.
 - Step 3: done by plan 146 packet E (no `walkFiles(` left in
   `codex-quota-history.ts`).
 
+### Packet E (2026-12-07)
+
+- OD-1 answered (A). `gpt-6.2-sol` is priced at the Standard short-context
+  rates read on 2026-12-07 at https://developers.openai.com/api/docs/pricing:
+  $2.00 input, $0.10 cached input, $2.50 cache write (the 30-minute write; the
+  page also lists a 12-hour write, as it does for `gpt-6.1-sol`), $10.00 output
+  per million tokens. `codex-auto-review` is not on that page and stays unpriced,
+  with a comment in the catalogue.
+- Raised: `OPENCODE_DB_CACHE_VERSION` 18 to 19, `CURSOR_DB_CACHE_VERSION` 9 to 10.
+  `CODEX_SESSION_CACHE_VERSION` stays at 30: the Codex session cache holds token
+  counts, not costs (`codexModelSegments` prices every row again on each pass),
+  so a cached session is priced by the current catalogue without a re-read. The
+  "Current state" sentence that Codex reaches stored rows only when parsed again
+  was not true at this tree.
+- Tests: `pricing.test.ts` (the three spellings known at the read rates);
+  `codex-history.test.ts` (a cold pass prices a rollout; a session served from
+  the cache is priced at the current rates); `db-collectors.test.ts` (an OpenCode
+  and a Cursor cache entry written under the previous version with the model
+  unpriced are not served). Each raise reverted alone fails its test.
+- Step 0 counts were taken on this machine (harness metadata and read-only
+  copies, deleted after use); Claude counts neither name. The numbers are in the
+  untracked campaign report, not here.
+- Step 3 (the operator's before-and-after comparison on store copies after the
+  merge) is still to do.
+
 ### Follow-up res3-config-state: a run that cannot use the config (2026-12-07)
 
 Not a plan packet: the follow-up recorded when the typed config failures

@@ -49,7 +49,8 @@
   const shellNavigation = createShellNavigationOwner({
     currentUrl: () => pageUrl,
     goto,
-    navigatingUrl: () => navigating.to?.url ?? null,
+    // The owner reads the router's target object itself: the heading tells navigations apart by it.
+    navigating,
     sent: {
       get current() {
         return sentNavigation;

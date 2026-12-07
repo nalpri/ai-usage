@@ -1094,3 +1094,43 @@ The 2026-12-05 operator answer replaced the B1 approval gate: the executor decid
 **Packet A's maintenance note** ("a source run that writes rows and then fails reports no change") is no longer true: packet A's review round 1 closed it with the carried "before" of a failed run. No plan 132 follow-up is left for it.
 
 **Left for the documentation phase (plan 141).** These accepted ADR reference lines point at `source-adapters.ts`, which now only registers or re-exports the code they name: `docs/adr/0037` line 107, `0051` line 104 (checkout and pull request sources, now `work-fact-sources.ts` and `pull-request-source.ts`), `0052` line 101 (executor capabilities, `executor-capabilities-source.ts`), `0054` line 111 (`jira.issues`, `jira-issue-source.ts`), `0089` line 70 (`createSessionSource`, `session-sources.ts`), `0098` line 141 (`supersedeReproducedSessionRows`) and `0100` line 320 (`importDeclaredSessionRows`), both in `session-sources.ts`. Links to `source-adapters.test.ts` still resolve.
+
+## Execution note (2026-12-07, packet D)
+
+The 2026-12-05 operator answer replaced the D1 approval gate: the executor decided the interface with an independent second reader (a fresh Claude Sonnet session with read-only tools, no edits).
+
+**Decided interface.** `packages/usage-engine-runtime/src/tracked-worker-runs.ts` (internal, no `package.json` export), Promise-hosted (DD-6), no queue or single-flight helper (DD-5):
+
+```ts
+createTrackedWorkerRuns<Outcome, Launch extends { readonly outcome: Promise<Outcome> }>({ terminate: (launch) => void })
+  → { isStopping, holdStart(start: Promise<Value>), track(id, launch, { onEnd(outcome, { stopping }), onError(error), afterRemove? }),
+      live, get(id), settle, stopAll(): Promise<number> }
+```
+
+- `onEnd` receives the outcome and `stopping` read in the same synchronous step as the resolution of `launch.outcome`, as both `track` bodies did; each family keeps its own "stopped at shutdown" condition inside its `onEnd`.
+- `onError` is required: it receives a rejected outcome or a throwing `onEnd`, and each family writes its own `write-failed` line there. The run is removed in `finally` either way.
+- `afterRemove` runs after the id left `live()` and before the run's end settles. Delegation uses it to remove the private directory; review attempts pass none.
+- `stopAll` sets stopping, awaits held starts with `allSettled`, terminates every tracked run through the family's `terminate`, awaits their ends and returns the count. Each service's `shutdown` keeps the read of leftover rows, the loss and its log lines, and uses the count where it used `tracked.length`.
+- `get(id)` replaces every per-run use (`runs.has`, the pid in reservation settling and release, cancel and stop terminating one run).
+
+**Second reader's verdict**: "accept, with three small changes"; no behaviour difference found in log text, log order or write order (it checked the `stopping` sampling, `runs.set` against the async body, a throwing `onError` or `afterRemove`, and `holdStart` taking a promise). Points and what was done: (1) keep `onError` required: kept; (2) say in `afterRemove`'s comment that its failure rejects the end and does not reach `onError`: done; (3) the unexported launch interface used in an exported generic: the interface is now exported as `WorkerLaunch<Outcome>`, and the module takes `Outcome` as an explicit type parameter so `onEnd` is typed without an assertion. It also asked that the two `legacy, plan 127` complexity suppressions on the old `track` bodies go if Biome no longer needs them: both went (below).
+
+**Differences kept per family, and where they live now.**
+
+| Difference | Delegation (`delegation.ts`) | Review attempts (`review-attempts.ts`) |
+|---|---|---|
+| Stopped at shutdown | `onEnd`: `stopping && failed && resultKind !== 'cancelled'` | `onEnd`: `stopping && failed` |
+| Terminate at shutdown | `terminate: (launch) => launch.terminate('shutdown')` | `terminate: (launch) => launch.terminate()` |
+| Cleanup after the run left `live()` | `afterRemove`: remove the private directory | none |
+| A start while stopping | `start` answers the `engine-stopping` refusal; the launch step throws `DelegationLaunchFailure` | `start` throws; the launch step throws `Error` |
+| Heartbeat and init while stopping | `runs.isStopping()` | `runs.isStopping()` |
+| Leftover rows at shutdown | `liveJobs`, `markDelegationJobsLost`, its own reason and lines | `queryReviewAttempts`, `markReviewAttemptsLost`, its own reason and lines |
+| One run | cancel: `runs.get(id)?.terminate('cancel')`; lost settling skips `runs.get(id) !== undefined` | stop and release, lost settling: `runs.get(id)` (`terminate()`, `pid`) |
+
+**Why a new module**: two consumers carry the same lifecycle and no existing module owns process bookkeeping (the launchers in `local-collectors` own one process each; `runtime-lifecycle.ts` owns engine startup and shutdown order). Deleting the module would put the copy back in both services.
+
+**Commits**: `d7c6dad5` the module and its test; `08268780` review attempts switch; `e15d3f5f` delegation switch (shas before any rebase).
+
+**Tests**: `tracked-worker-runs.test.ts` (9 tests, fake launches with a deferred outcome and a recorded `terminate`): `settle` waits for every run and `live()` is empty after it; `stopAll` waits for a held start that resolves after it was called and terminates the run that start tracked; a held start that fails stops nothing; `isStopping()` is true at `stopAll` before any terminate; `onEnd` sees `stopping: false` before and `true` after `stopAll`; a throwing `onEnd` and a rejected outcome reach `onError`, the run is removed and its end settles; `afterRemove` runs once the id left `live()`, `settle` waits for it, and it also runs after a failed end. No existing test changed.
+
+**Suppressions**: the two `noExcessiveCognitiveComplexity: legacy, plan 127` suppressions on the old `track` bodies (`delegation.ts`, `review-attempts.ts`) are removed: the `onEnd` bodies are under the limit without them. None was added. The file-size suppression of `delegation.ts` stays (1,656 → 1,636 lines); `review-attempts.ts` is 888 → 867 lines.
