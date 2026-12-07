@@ -316,6 +316,17 @@ export const codexProjectConfigPresent = async (checkoutPath: string): Promise<b
   }
 };
 
+/** A trusted project's own config would load beneath the overrides; its presence is a refusal, its content is never read. */
+const refuseProjectConfig = async (checkoutPath: string): Promise<void> => {
+  if (await codexProjectConfigPresent(checkoutPath)) {
+    throw new ReviewWorkerLaunchError(
+      HARNESS,
+      'project-config-present',
+      `the checkout carries ${CODEX_PROJECT_CONFIG_PATH}, which Codex would load beneath the read-only overrides; remove or rename it before delegating to Codex`,
+    );
+  }
+};
+
 interface CodexWorkerState {
   failure: string | null;
   finalText: string | null;
@@ -356,14 +367,8 @@ export const launchCodexReviewWorker = async (
       `${codex.command} was not found on the allow-listed PATH`,
     );
   }
-  // A trusted project's own config would load beneath the overrides; its presence is a refusal, its content is never read.
-  if (await codexProjectConfigPresent(spec.checkoutPath)) {
-    throw new ReviewWorkerLaunchError(
-      HARNESS,
-      'project-config-present',
-      `the checkout carries ${CODEX_PROJECT_CONFIG_PATH}, which Codex would load beneath the read-only overrides; remove or rename it before delegating to Codex`,
-    );
-  }
+  // Checked before the CLI is qualified, so no Codex process runs first.
+  await refuseProjectConfig(spec.checkoutPath);
   const { version: cliVersion } = await qualifyCodexCli(executable, {
     environment: codex.environment,
     extraFlags: [
@@ -371,6 +376,8 @@ export const launchCodexReviewWorker = async (
       ...(spec.outputSchema === null ? [] : ['--output-schema']),
     ],
   });
+  // Checked again: qualifying the CLI takes time, and a file written meanwhile would load too.
+  await refuseProjectConfig(spec.checkoutPath);
   const token = delegationLaunchMarkerToken(spec.launchMarker);
   const outputPath = path.join(spec.privateDirectory, `${token}.last-message.txt`);
   const schemaPath = spec.outputSchema === null ? null : path.join(spec.privateDirectory, `${token}.schema.json`);
