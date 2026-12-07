@@ -26,7 +26,7 @@ import {
   withUsageStoreReadSnapshot,
 } from '@ai-usage/usage-store/reader';
 import { Effect, Result } from 'effect';
-import { readWorkAttention, workAttentionBoundsProblem } from './work-attention-read';
+import { type CheckedWorkAttentionBounds, checkWorkAttentionBounds, readWorkAttention } from './work-attention-read';
 import { type WorkContextThreads, workContextThreadsNotRead, workContextThreadsOf } from './work-context-threads';
 
 export type {
@@ -830,24 +830,29 @@ const readCandidateThreads = (
  * The scope is applied by the store before the bounded Work read. A matching family retains its
  * native root even when another member provided the scope match; no lineage is inferred.
  */
-export const queryWorkContext = (input: QueryWorkContextInput): Effect.Effect<WorkContextDataset, UsageStoreError> => {
-  const applied = normalizeWorkContextScope(input.scope);
-  if (typeof applied === 'string') {
-    return Effect.fail(invalidInput(applied));
-  }
-  // The attention bounds are checked here, once, so an invalid input never opens the store; the attention read
-  // below runs without checking them again.
-  const boundsProblem = workAttentionBoundsProblem({ ...input, limit: WORK_ATTENTION_BOUNDS.maxRoots });
-  if (boundsProblem !== null) {
-    return Effect.fail(invalidInput(boundsProblem));
-  }
-  // One snapshot for the attention read and the candidate thread read, so the two sections agree.
-  return withUsageStoreReadSnapshot(input.dbPath, readScopedWorkContext(input, applied));
-};
+export const queryWorkContext = (input: QueryWorkContextInput): Effect.Effect<WorkContextDataset, UsageStoreError> =>
+  // Every input is checked when the read runs, before the store opens; the reads below take the checked values.
+  Effect.suspend(() => {
+    const applied = normalizeWorkContextScope(input.scope);
+    if (typeof applied === 'string') {
+      return Effect.fail(invalidInput(applied));
+    }
+    const bounds = checkWorkAttentionBounds({
+      limit: WORK_ATTENTION_BOUNDS.maxRoots,
+      ...(input.now === undefined ? {} : { now: input.now }),
+      ...(input.sinceDays === undefined ? {} : { sinceDays: input.sinceDays }),
+    });
+    if (typeof bounds === 'string') {
+      return Effect.fail(invalidInput(bounds));
+    }
+    // One snapshot for the attention read and the candidate thread read, so the two sections agree.
+    return withUsageStoreReadSnapshot(input.dbPath, readScopedWorkContext(input, applied, bounds));
+  });
 
 const readScopedWorkContext = (
   input: QueryWorkContextInput,
   applied: WorkContextAppliedScope,
+  bounds: CheckedWorkAttentionBounds,
 ): Effect.Effect<WorkContextDataset, UsageStoreError> =>
   Effect.gen(function* () {
     const scope: WorkSessionReadScope =
@@ -857,14 +862,14 @@ const readScopedWorkContext = (
             checkoutPaths: applied.kind === 'checkout' ? [applied.checkoutPath] : applied.checkoutPaths,
             kind: 'checkouts',
           };
-    const dataset = yield* readWorkAttention({
-      scope,
-      ...(input.sinceDays === undefined ? {} : { sinceDays: input.sinceDays }),
-      dbPath: input.dbPath,
-      limit: WORK_ATTENTION_BOUNDS.maxRoots,
-      ...(input.machineId === undefined ? {} : { machineId: input.machineId }),
-      ...(input.now === undefined ? {} : { now: input.now }),
-    });
+    const dataset = yield* readWorkAttention(
+      {
+        scope,
+        dbPath: input.dbPath,
+        ...(input.machineId === undefined ? {} : { machineId: input.machineId }),
+      },
+      bounds,
+    );
     const threadRead = applied.kind === 'project-label' ? undefined : yield* readCandidateThreads(input, applied);
     return yield* Effect.suspend(() => {
       try {

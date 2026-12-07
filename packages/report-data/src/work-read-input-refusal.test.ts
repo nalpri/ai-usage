@@ -8,7 +8,7 @@ import type { WorkThreadListQuery } from '@ai-usage/report-core/work-thread-view
 import { UsageStoreError, usageStoreErrorReasonFrom } from '@ai-usage/usage-store/reader';
 import { initializeUsageStore, setUsageStoreConnectionsForTesting } from '@ai-usage/usage-store/testing';
 import { Effect } from 'effect';
-import { queryWorkAttention } from './work-attention-read';
+import { queryWorkAttention, readWorkAttention } from './work-attention-read';
 import { queryWorkContext } from './work-context-read';
 import { queryWorkThreadDetail, queryWorkThreadList } from './work-thread-read';
 
@@ -67,6 +67,11 @@ const rows: readonly Row[] = [
     run: (dbPath) => queryWorkAttention({ dbPath, now: INVALID_NOW }),
   },
   {
+    input: 'staleAfterMs 0',
+    read: 'queryWorkAttention',
+    run: (dbPath) => queryWorkAttention({ dbPath, staleAfterMs: 0 }),
+  },
+  {
     input: 'an empty project label',
     read: 'queryWorkContext',
     run: (dbPath) => queryWorkContext({ dbPath, scope: { kind: 'project-label', projectLabel: '' } }),
@@ -97,6 +102,23 @@ const rows: readonly Row[] = [
     read: 'queryWorkContext',
     run: (dbPath) =>
       queryWorkContext({ dbPath, now: INVALID_NOW, scope: { checkoutPath: CHECKOUT, kind: 'checkout' } }),
+  },
+];
+
+/** Each read built with a valid instant that the caller then invalidates before running it. */
+const lateInvalidNowRows: readonly {
+  readonly read: string;
+  readonly run: (dbPath: string, now: Date) => Effect.Effect<unknown, UsageStoreError>;
+}[] = [
+  { read: 'queryWorkThreadList', run: (dbPath, now) => queryWorkThreadList({ dbPath, now, query: QUERY }) },
+  {
+    read: 'queryWorkThreadDetail',
+    run: (dbPath, now) => queryWorkThreadDetail({ dbPath, now, threadId: randomUUID() }),
+  },
+  { read: 'queryWorkAttention', run: (dbPath, now) => queryWorkAttention({ dbPath, now }) },
+  {
+    read: 'queryWorkContext',
+    run: (dbPath, now) => queryWorkContext({ dbPath, now, scope: { checkoutPath: CHECKOUT, kind: 'checkout' } }),
   },
 ];
 
@@ -163,4 +185,31 @@ describe('a Work read refuses an invalid input before it opens the store', () =>
       }
     });
   }
+});
+
+describe('a Work read checks its inputs when it runs, not when it is built', () => {
+  for (const row of lateInvalidNowRows) {
+    test(`${row.read} refuses an instant invalidated after the read was built`, async () => {
+      const dbPath = path.join(await temporaryRoot(), 'never-created', 'usage-store.sqlite');
+      const { counter, dispose } = countReaderOpens(dbPath, false);
+      try {
+        const now = new Date('2026-01-01T00:00:00.000Z');
+        const effect = row.run(dbPath, now);
+        now.setTime(Number.NaN);
+        expect(await failureReason(effect)).toBe('invalid-input');
+        expect(counter.opens).toBe(0);
+      } finally {
+        dispose();
+      }
+    });
+  }
+});
+
+describe('the attention read without its wrapper', () => {
+  test('takes only bounds the attention bounds check produced', () => {
+    const unchecked = () =>
+      // @ts-expect-error a plain object is not a checked bounds value
+      readWorkAttention({ dbPath: 'unused' }, { limit: 0, now: new Date(Number.NaN), sinceDays: -5 });
+    expect(typeof unchecked).toBe('function');
+  });
 });
