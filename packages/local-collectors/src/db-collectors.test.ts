@@ -4,13 +4,12 @@ import { LocalHistoryStorage } from '@ai-usage/local-machine/local-history';
 import { OPENCODE_SCHEMA_SQL } from '@ai-usage/local-machine/opencode-schema';
 import { TestMemoryStorage } from '@ai-usage/local-machine/testing/memory-storage';
 import { Effect } from 'effect';
-import { collectSelectedHarnessResults, collectSelectedHarnessRows } from './collectors';
-import { collectClaude, collectClaudeRetentionWarnings } from './collectors/claude';
-import { collectCursor, collectCursorResult } from './collectors/cursor';
+import { HARNESS_ADAPTERS, type HarnessSelection, selectedHarnessAdapters } from './collectors';
+import { collectClaudeResult } from './collectors/claude';
+import { collectCursorResult } from './collectors/cursor';
 import { collectCursorCsvTurnsResult, cursorCsvTurnKey, declareCursorSourceTurns } from './collectors/cursor-csv';
 import {
   classifyOpenCodeTitle,
-  collectOpenCode,
   collectOpenCodeResult,
   MAX_OPENCODE_SKILL_PARTS,
   OPENCODE_LEGACY_MALFORMED_MESSAGE_SQL,
@@ -31,6 +30,23 @@ const runWithStorage = <A, E>(effect: Effect.Effect<A, E, LocalHistoryStorage>, 
   Effect.runSync(effect.pipe(Effect.provideService(LocalHistoryStorage, storage)));
 const runAsyncWithStorage = <A, E>(effect: Effect.Effect<A, E, LocalHistoryStorage>, storage: TestMemoryStorage) =>
   Effect.runPromise(effect.pipe(Effect.provideService(LocalHistoryStorage, storage)));
+
+/** The rows of one collection pass of each harness. */
+const collectClaudeRows = collectClaudeResult.pipe(Effect.map((result) => result.rows));
+const collectCursorRows = collectCursorResult().pipe(Effect.map((result) => result.rows));
+const collectOpenCodeRows = collectOpenCodeResult.pipe(Effect.map((result) => result.rows));
+/** The retention notice a Claude collection pass appends to its warnings. */
+const claudeRetentionWarnings = collectClaudeResult.pipe(
+  Effect.map((result) => result.warnings.filter((warning) => warning.operation === 'claude.settings')),
+);
+/** The one pass of the single harness a selection names, as the engine's session source runs it. */
+const collectSelected = (selection: HarnessSelection & { harness: NonNullable<HarnessSelection['harness']> }) => {
+  const [adapter] = selectedHarnessAdapters(selection);
+  if (!adapter) {
+    throw new Error(`No adapter for ${selection.harness}`);
+  }
+  return adapter.collectResult;
+};
 
 const OPENCODE_DB = '.local/share/opencode/opencode.db';
 const OPENCODE_STABLE_DB = '.local/share/opencode/opencode-stable.db';
@@ -168,10 +184,7 @@ describe('DB-backed Harness collectors', () => {
         },
       ),
     );
-    const claude = runWithStorage(
-      collectSelectedHarnessResults({ harness: 'claude', includeCursor: false }),
-      claudeStorage,
-    );
+    const claude = runWithStorage(HARNESS_ADAPTERS.claude.collectResult, claudeStorage);
 
     const cursorStorage = new TestMemoryStorage();
     cursorStorage.writeDatabaseRows(CURSOR_DB, CURSOR_COMPOSER_SQL, [
@@ -188,10 +201,7 @@ describe('DB-backed Harness collectors', () => {
       },
     ]);
     cursorStorage.writeDatabaseRows(CURSOR_DB, CURSOR_USER_SQL, []);
-    const cursor = runWithStorage(
-      collectSelectedHarnessResults({ harness: 'cursor', includeCursor: true }),
-      cursorStorage,
-    );
+    const cursor = runWithStorage(HARNESS_ADAPTERS.cursor.collectResult, cursorStorage);
 
     const openCodeStorage = new TestMemoryStorage();
     writeOpenCodeLegacyDatabase(openCodeStorage, OPENCODE_DB, {
@@ -203,10 +213,7 @@ describe('DB-backed Harness collectors', () => {
         assistantRow('valid-message', 'open-session', { token_input: 10, token_output: 5 }),
       ],
     });
-    const opencode = runWithStorage(
-      collectSelectedHarnessResults({ harness: 'opencode', includeCursor: false }),
-      openCodeStorage,
-    );
+    const opencode = runWithStorage(HARNESS_ADAPTERS.opencode.collectResult, openCodeStorage);
 
     for (const result of [claude, cursor, opencode]) {
       const warnings = result.warnings.filter((warning) => warning.operation === 'metricValidation');
@@ -259,21 +266,21 @@ describe('DB-backed Harness collectors', () => {
       },
     ]);
 
-    const selection = { harness: null, includeCursor: false, keepSource: true } as const;
     // The Codex scan can sleep between slices of work, which `runSync` cannot run.
-    const result = await runAsyncWithStorage(collectSelectedHarnessResults(selection), storage);
-    const flatRows = await runAsyncWithStorage(collectSelectedHarnessRows(selection), storage);
-    const opencode = result.harnesses.find((harness) => harness.harness === 'opencode');
+    const [claude, codex, opencode] = await runAsyncWithStorage(
+      Effect.forEach(['claude', 'codex', 'opencode'] as const, (harness) => HARNESS_ADAPTERS[harness].collectResult),
+      storage,
+    );
 
-    expect(result.rows).toHaveLength(1);
-    expect(result.rows[0]?.harness).toBe('Codex');
-    expect(flatRows).toHaveLength(1);
-    expect(opencode?.status).toBe('warning');
+    // A failed database read is a warning of its own harness, never a failure of the pass.
+    expect(codex?.rows.map((row) => row.harness)).toEqual(['Codex']);
+    expect(claude?.rows).toEqual([]);
+    expect(opencode?.rows).toEqual([]);
+    expect(opencode?.warnings[0]?.harness).toBe('opencode');
     expect(opencode?.warnings[0]?.message).toContain('Failed to read OpenCode live database');
-    expect(result.warnings.some((warning) => warning.harness === 'opencode')).toBe(true);
-    // No shipped collector declares retirements yet: successful and failed harnesses alike carry an
-    // empty list, never an absent field (ADR 0089).
-    expect(result.harnesses.map((harness) => harness.retiredSourceSessionIds)).toEqual([[], [], []]);
+    expect(codex?.warnings.some((warning) => warning.harness === 'opencode')).toBe(false);
+    // None of these passes retires a session: each carries an empty list, never an absent field (ADR 0089).
+    expect([claude, codex, opencode].map((result) => result?.retiredSourceSessionIds)).toEqual([[], [], []]);
   });
 
   test('collects Claude prompt-history fallbacks when detailed usage files are missing', () => {
@@ -327,7 +334,7 @@ describe('DB-backed Harness collectors', () => {
       ),
     );
 
-    const rows = runWithStorage(collectClaude, storage);
+    const rows = runWithStorage(collectClaudeRows, storage);
     const unavailable = rows.find((row) => row.usageUnavailable);
 
     expect(rows).toHaveLength(2);
@@ -398,7 +405,7 @@ describe('DB-backed Harness collectors', () => {
       }),
     );
 
-    const rows = await Effect.runPromise(collectClaude.pipe(Effect.provideService(LocalHistoryStorage, storage)));
+    const rows = await Effect.runPromise(collectClaudeRows.pipe(Effect.provideService(LocalHistoryStorage, storage)));
     const parent = rows.find((row) => row.source?.sourceSessionId === 'parent-session');
     const child = rows.find((row) => row.source?.sourceSessionId === 'agent-child');
 
@@ -438,7 +445,8 @@ describe('DB-backed Harness collectors', () => {
       '.claude/projects/-work-ai-usage/sdk-session.jsonl',
       jsonl(assistant('request-3', { entrypoint: 'sdk-ts', sessionId: 'sdk-session' })),
     );
-    const collect = () => Effect.runPromise(collectClaude.pipe(Effect.provideService(LocalHistoryStorage, storage)));
+    const collect = () =>
+      Effect.runPromise(collectClaudeRows.pipe(Effect.provideService(LocalHistoryStorage, storage)));
 
     for (const rows of [await collect(), await collect()]) {
       const root = rows.find((row) => row.source?.sourceSessionId === 'print-session');
@@ -480,7 +488,7 @@ describe('DB-backed Harness collectors', () => {
       ),
     );
 
-    const [row] = runWithStorage(collectClaude, storage);
+    const [row] = runWithStorage(collectClaudeRows, storage);
 
     expect(row?.durationMs).toBeNull();
   });
@@ -523,7 +531,7 @@ describe('DB-backed Harness collectors', () => {
       ),
     );
 
-    const [row] = runWithStorage(collectClaude, storage);
+    const [row] = runWithStorage(collectClaudeRows, storage);
 
     expect(row?.models).toEqual(['claude-sonnet-4-6', 'claude-opus-4-6', 'private-unpriced-model']);
     expect(row?.modelSegments).toEqual([
@@ -563,7 +571,7 @@ describe('DB-backed Harness collectors', () => {
     const storage = new TestMemoryStorage();
 
     // No settings.json at all -> the 30-day default applies, so we warn.
-    const missing = runWithStorage(collectClaudeRetentionWarnings, storage);
+    const missing = runWithStorage(claudeRetentionWarnings, storage);
     expect(missing).toHaveLength(1);
     expect(missing[0]?.harness).toBe('claude');
     expect(missing[0]?.operation).toBe('claude.settings');
@@ -572,14 +580,31 @@ describe('DB-backed Harness collectors', () => {
 
     // Explicit value at or below the default still prunes history -> warn with the value.
     storage.writeText('.claude/settings.json', JSON.stringify({ cleanupPeriodDays: 7 }));
-    const low = runWithStorage(collectClaudeRetentionWarnings, storage);
+    const low = runWithStorage(claudeRetentionWarnings, storage);
     expect(low).toHaveLength(1);
     expect(low[0]?.message).toContain('7 days');
     expect(low[0]?.message).toContain('set to 7');
 
     // Raising the value beyond the default keeps history -> stay quiet.
     storage.writeText('.claude/settings.json', JSON.stringify({ cleanupPeriodDays: 3650 }));
-    expect(runWithStorage(collectClaudeRetentionWarnings, storage)).toHaveLength(0);
+    expect(runWithStorage(claudeRetentionWarnings, storage)).toHaveLength(0);
+  });
+
+  test('puts the retention notice after every warning of the Claude pass itself', () => {
+    const storage = new TestMemoryStorage();
+    storage.writeText(
+      '.claude/projects/-work-ai-usage/metrics.jsonl',
+      jsonl({
+        type: 'assistant',
+        timestamp: '2026-04-25T08:00:00.000Z',
+        requestId: 'invalid',
+        message: { id: 'invalid', usage: { input_tokens: 'not-a-count' } },
+      }),
+    );
+
+    const result = runWithStorage(collectClaudeResult, storage);
+
+    expect(result.warnings.map(({ operation }) => operation)).toEqual(['metricValidation', 'claude.settings']);
   });
 
   test('reports unverifiable retention instead of claiming the default when settings cannot be read', () => {
@@ -587,7 +612,7 @@ describe('DB-backed Harness collectors', () => {
     // "unset -> 30-day default" here would be a false positive.
     const unparsable = new TestMemoryStorage();
     unparsable.writeText('.claude/settings.json', 'not-json');
-    const parseFailure = runWithStorage(collectClaudeRetentionWarnings, unparsable);
+    const parseFailure = runWithStorage(claudeRetentionWarnings, unparsable);
     expect(parseFailure).toHaveLength(1);
     expect(parseFailure[0]?.message).toContain('could not be verified');
     expect(parseFailure[0]?.message).not.toContain('is unset, so');
@@ -598,7 +623,7 @@ describe('DB-backed Harness collectors', () => {
       '.claude/settings.json',
       JSON.stringify({ cleanupPeriodDays: 3650, padding: 'x'.repeat(2 * 1024 * 1024) }),
     );
-    const readFailure = runWithStorage(collectClaudeRetentionWarnings, unreadable);
+    const readFailure = runWithStorage(claudeRetentionWarnings, unreadable);
     expect(readFailure).toHaveLength(1);
     expect(readFailure[0]?.message).toContain('could not be verified');
   });
@@ -634,7 +659,7 @@ describe('DB-backed Harness collectors', () => {
       ],
     });
 
-    const rows = runWithStorage(collectOpenCode, storage);
+    const rows = runWithStorage(collectOpenCodeRows, storage);
 
     expect(rows).toHaveLength(1);
     expect(rows[0]?.harness).toBe('OpenCode');
@@ -720,7 +745,7 @@ describe('DB-backed Harness collectors', () => {
       ],
     });
 
-    const [row] = runWithStorage(collectOpenCode, storage);
+    const [row] = runWithStorage(collectOpenCodeRows, storage);
 
     expect(row?.origin).toBeUndefined();
     expect(row?.originProvenance).toBe('origin-absent');
@@ -852,7 +877,7 @@ describe('DB-backed Harness collectors', () => {
       ],
     });
 
-    const rows = runWithStorage(collectOpenCode, storage);
+    const rows = runWithStorage(collectOpenCodeRows, storage);
 
     expect(rows).toHaveLength(2);
     const liveRow = rows.find((r) => r.name === 'Live session');
@@ -1193,7 +1218,7 @@ describe('DB-backed Harness collectors', () => {
       ],
     });
 
-    const rows = runWithStorage(collectOpenCode, storage);
+    const rows = runWithStorage(collectOpenCodeRows, storage);
     const byId = new Map(rows.map((row) => [row.source?.sourceSessionId, row]));
 
     expect([...byId.keys()].sort()).toEqual(['legacy-only', 'shared', 'v2-only']);
@@ -1222,10 +1247,6 @@ describe('DB-backed Harness collectors', () => {
     writeOpenCodeSchema(storage, OPENCODE_DB, ['kv', 'project']);
 
     const result = runWithStorage(collectOpenCodeResult, storage);
-    const selected = runWithStorage(
-      collectSelectedHarnessResults({ harness: 'opencode', includeCursor: false }),
-      storage,
-    );
 
     expect(result.rows).toEqual([]);
     expect(result.warnings).toHaveLength(1);
@@ -1234,7 +1255,6 @@ describe('DB-backed Harness collectors', () => {
     expect(result.warnings[0]?.message).toContain('Failed to read OpenCode live database');
     expect(result.warnings[0]?.message).toContain('session_v2');
     expect(result.observationCompleteness.invocation.truncated).toBe(true);
-    expect(selected.harnesses.find((harness) => harness.harness === 'opencode')?.status).toBe('warning');
   });
 
   test('collects Cursor partial Usage rows through SQLite fixture storage', () => {
@@ -1262,7 +1282,7 @@ describe('DB-backed Harness collectors', () => {
       { key: 'bubbleId:composer-1:user-1', value: JSON.stringify({ type: 1, text: 'Fix the UI' }) },
     ]);
 
-    const rows = runWithStorage(collectCursor, storage);
+    const rows = runWithStorage(collectCursorRows, storage);
 
     expect(rows).toHaveLength(1);
     expect(rows[0]?.harness).toBe('Cursor');
@@ -1304,7 +1324,7 @@ describe('DB-backed Harness collectors', () => {
       { key: 'bubbleId:tokenless:user-2', value: JSON.stringify({ type: 1, text: 'And add a test' }) },
     ]);
 
-    const rows = runWithStorage(collectCursor, storage);
+    const rows = runWithStorage(collectCursorRows, storage);
 
     expect(rows).toHaveLength(1);
     expect(rows[0]?.harness).toBe('Cursor');
@@ -1360,7 +1380,7 @@ describe('DB-backed Harness collectors', () => {
     // An empty-window workspace has no description and maps nothing.
     storage.writeDatabaseRows(`${CURSOR_WORKSPACES}/hash-empty/state.vscdb`, CURSOR_WORKSPACE_SQL, []);
 
-    const rows = runWithStorage(collectCursor, storage);
+    const rows = runWithStorage(collectCursorRows, storage);
     const billed = rows.find((row) => row.source?.sourceSessionId === 'billed');
     const selectedOnly = rows.find((row) => row.source?.sourceSessionId === 'selected-only');
 
@@ -1402,17 +1422,13 @@ describe('DB-backed Harness collectors', () => {
     ]);
     storage.writeDatabaseRows(CURSOR_DB, CURSOR_USER_SQL, []);
 
-    const result = runWithStorage(
-      collectSelectedHarnessResults({ harness: 'cursor', includeCursor: true, keepSource: true }),
-      storage,
-    );
-    const cursor = result.harnesses.find((harness) => harness.harness === 'cursor');
+    const result = runWithStorage(HARNESS_ADAPTERS.cursor.collectResult, storage);
 
     expect(result.rows).toHaveLength(1);
     expect(result.rows[0]?.model).toBe('gpt-5.3');
     expect(result.rows[0]?.costQuota).toBeUndefined();
-    expect(cursor?.warnings).toEqual([expect.objectContaining({ operation: 'metricValidation', rejectedRecords: 1 })]);
-    expect(JSON.stringify(cursor?.warnings)).not.toContain('twelve');
+    expect(result.warnings).toEqual([expect.objectContaining({ operation: 'metricValidation', rejectedRecords: 1 })]);
+    expect(JSON.stringify(result.warnings)).not.toContain('twelve');
   });
 
   test('warns when a Cursor workspace database cannot be read and keeps the other projects', () => {
@@ -1471,19 +1487,17 @@ describe('DB-backed Harness collectors', () => {
     storage.writeText('exports/README.txt', 'drop Cursor usage exports here');
 
     const missing = runWithStorage(
-      collectSelectedHarnessResults({
+      collectSelected({
         harness: 'cursor',
         includeCursor: true,
-        keepSource: true,
         cursorCsv: { usageExportDir: missingDir, usageExportPaths: [`${storage.home}/gone.csv`] },
       }),
       storage,
     );
     const empty = runWithStorage(
-      collectSelectedHarnessResults({
+      collectSelected({
         harness: 'cursor',
         includeCursor: true,
-        keepSource: true,
         cursorCsv: { usageExportDir: emptyDir },
       }),
       storage,
@@ -1492,14 +1506,12 @@ describe('DB-backed Harness collectors', () => {
     expect(missing.rows).toHaveLength(1);
     expect(missing.rows[0]?.model).toBe('gpt-5.3');
     expect(missing.rows[0]?.tokIn).toBe(10);
-    const missingCursor = missing.harnesses.find((harness) => harness.harness === 'cursor');
-    expect(missingCursor?.status).toBe('warning');
-    expect(missingCursor?.warnings).toEqual([
+    expect(missing.warnings).toEqual([
       expect.objectContaining({ harness: 'cursor', operation: 'cursorCsv.input', path: missingDir }),
       expect.objectContaining({ harness: 'cursor', operation: 'cursorCsv.input', path: `${storage.home}/gone.csv` }),
     ]);
     expect(empty.rows).toEqual(missing.rows);
-    expect(empty.harnesses.find((harness) => harness.harness === 'cursor')?.warnings).toEqual([]);
+    expect(empty.warnings).toEqual([]);
   });
 
   test('ingests Cursor CSV through the Cursor harness before publishing rows', () => {
@@ -1535,10 +1547,9 @@ describe('DB-backed Harness collectors', () => {
     );
 
     const result = runWithStorage(
-      collectSelectedHarnessResults({
+      collectSelected({
         harness: 'cursor',
         includeCursor: true,
-        keepSource: true,
         cursorCsv: { usageExportPaths: [exportPath], clusterGapMs: 5 * 60_000, user: 'alex@example.com' },
       }),
       storage,
@@ -1577,7 +1588,7 @@ describe('DB-backed Harness collectors', () => {
     expect(orphan?.source?.artifactPath).toBe(exportPath);
     expect(orphan?.source?.sourcePath).toBeUndefined();
     expect(orphan?.costActual).toBe(0.4);
-    expect(result.harnesses.find((harness) => harness.harness === 'cursor')?.rows).toHaveLength(2);
+    expect(result.warnings).toEqual([]);
   });
 
   test('defers Cursor CSV import while the Cursor database cannot be read', () => {
@@ -1592,21 +1603,18 @@ describe('DB-backed Harness collectors', () => {
     );
 
     const result = runWithStorage(
-      collectSelectedHarnessResults({
+      collectSelected({
         harness: 'cursor',
         includeCursor: true,
-        keepSource: true,
         cursorCsv: { usageExportPaths: [exportPath], clusterGapMs: 5 * 60_000, user: 'alex@example.com' },
       }),
       storage,
     );
-    const cursor = result.harnesses.find((harness) => harness.harness === 'cursor');
 
     // Every turn would become an orphan row beside the stored session row holding it: nothing is
     // emitted, and the export waits on disk for a pass with a readable database.
     expect(result.rows).toEqual([]);
-    expect(cursor?.status).toBe('warning');
-    expect(cursor?.warnings).toEqual([
+    expect(result.warnings).toEqual([
       expect.objectContaining({
         harness: 'cursor',
         message: expect.stringContaining('Failed to read Cursor database'),
@@ -1883,7 +1891,7 @@ describe('Cursor declares held source turns', () => {
     expect(rows).toHaveLength(2);
     expect(declaration.sourceTurns.holders.map((holder) => holder.row)).toEqual(rows.slice(1));
     expect(declaration.warnings).toEqual([
-      expect.objectContaining({ harness: 'cursor', operation: 'cursorCsv.sourceTurnsSkipped' }),
+      expect.objectContaining({ harness: 'cursor', operation: 'cursorCsv.sourceTurnsSkipped', rejectedRecords: 1 }),
     ]);
   });
 });

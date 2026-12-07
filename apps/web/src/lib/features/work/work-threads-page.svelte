@@ -21,6 +21,7 @@
     workThreadDetailQueryOptions,
     workThreadListQueryOptions,
   } from '../../query/options/work-threads';
+  import { createRetainedQueryFailure } from '../../query/retained-failure.svelte';
   import { useOptionalWebQueryRpcContext } from '../../query/rpc-context.svelte';
   import { createReportClient } from '../../rpc/report-client';
   import { createSessionClientAdapter } from '../../rpc/session-client';
@@ -34,6 +35,8 @@
   import WorkThreadPilot from './threads/work-thread-pilot.svelte';
   import { threadListShell, threadSurface } from './threads/work-thread-styles';
   import WorkTimelineView from './timeline/work-timeline-view.svelte';
+  import { combinedReadObservation } from './work-read-failure';
+  import WorkReadFailure from './work-read-failure.svelte';
   import { createSyntheticWorkClient, WORK_DEMO_REVISION } from './work-synthetic';
   import type { ThreadPageData } from './work-thread-load';
   import {
@@ -122,12 +125,13 @@
   const cursors = $derived(threadPageCursors(currentUrl.searchParams));
   // Timeline and Disk read their own pages; there the list only serves an open task's neighbours.
   const listNeeded = $derived(threadListNeeded(currentUrl.searchParams));
-  const listQueries = createQueries(() => ({
-    queries: cursors.map((cursor) =>
+  const listOptions = $derived(
+    cursors.map((cursor) =>
       workThreadListQueryOptions(clients.threads, { ...query, cursor }, { browser, enabled: listNeeded }),
     ),
-  }));
-  const answered = $derived(listQueries.flatMap((result) => (result.data?.ok ? [result.data.data] : [])));
+  );
+  const listQueries = createQueries(() => ({ queries: listOptions }));
+  const answered = $derived(listQueries.flatMap((result) => (result.data ? [result.data] : [])));
   // A tab, search or project change starts new queries with no data yet; the previous pages stay on
   // screen until they answer, so the toolbar (and the focused tab) is never unmounted for a spinner.
   let lastAnswered = $state<typeof answered>([]);
@@ -142,11 +146,14 @@
     ...new Map(datasets.flatMap((value) => value.rows).map((row) => [row.thread.threadId, row])).values(),
   ]);
   const skippedEvents = $derived(datasets.reduce((total, value) => total + value.skippedEvents, 0));
-  const listError = $derived(
-    listQueries
-      .map((result) => (result.data && !result.data.ok ? result.data.error.message : result.error?.message))
-      .find(Boolean) ?? null,
+  // A Retry clears the error of a page without data while it asks again; the failure, its region and
+  // its focused Retry stay until the pages answer. Keyed by tab, project and search: the failure of
+  // one list is never shown while another is read (its pages are one read).
+  const listFailure = createRetainedQueryFailure(
+    () => combinedReadObservation(listQueries),
+    () => JSON.stringify([query.tab, query.project, query.search, query.limit]),
   );
+  const listError = $derived(listFailure.current?.message ?? null);
   let loadingMore = $state(false);
   const listFetching = $derived(listQueries.some((result) => result.isFetching));
   const moreUnavailable = $derived(listError !== null || answered.length !== cursors.length);
@@ -162,21 +169,24 @@
       loadingMore = false;
     }
   };
-  const detailQuery = createQuery(() =>
+  const detailOptions = $derived(
     workThreadDetailQueryOptions(clients.threads, taskId ?? '', { browser, enabled: isWorkThreadId(taskId) }),
   );
-  const detail = $derived(taskId && detailQuery.data?.ok ? detailQuery.data.data : null);
+  const detailQuery = createQuery(() => detailOptions);
+  const detail = $derived(taskId && detailQuery.data ? detailQuery.data : null);
+  // Keyed by task: the failure of one task is never shown while another task is read.
+  const detailFailure = createRetainedQueryFailure(
+    () => detailQuery,
+    () => taskId,
+  );
+  // An unknown task is an answer (`null`), not a failure: the page says so instead of reading forever.
+  const detailNotFound = $derived(
+    isWorkThreadId(taskId) && detailQuery.isSuccess && detailQuery.data === null && detailFailure.current === null,
+  );
   const selectedIndex = $derived(rows.findIndex((row) => row.thread.threadId === taskId));
   const previous = $derived(selectedIndex > 0 ? (rows[selectedIndex - 1]?.thread.threadId ?? null) : null);
   const next = $derived(selectedIndex >= 0 ? (rows[selectedIndex + 1]?.thread.threadId ?? null) : null);
-  const detailError = $derived.by(() => {
-    if (taskId && !isWorkThreadId(taskId)) {
-      return 'Invalid task identifier.';
-    }
-    return detailQuery.data && !detailQuery.data.ok
-      ? detailQuery.data.error.message
-      : (detailQuery.error?.message ?? null);
-  });
+  const invalidTask = $derived(taskId !== null && !isWorkThreadId(taskId));
   const navigate = (url: string | URL, replaceState = false): Promise<void> =>
     navigation.goto(url, { replace: replaceState, reset: false });
   // A row links to the task's full page, so a modified click opens that; a plain click opens the pane.
@@ -478,6 +488,14 @@
   </nav>
 {/snippet}
 
+{#snippet leaveTask(
+  presentation: 'page' | 'side',
+)}
+  <a class="wt-link" href={threadUrl(currentUrl, null)} onclick={presentation === 'side' ? onCloseSide : undefined}
+    >{presentation === 'side' ? 'Close' : '← My work'}</a
+  >
+{/snippet}
+
 <svelte:head><title>{detail?.row.thread.title ?? 'My work'} · ai-usage</title></svelte:head>
 {#snippet task(
   presentation: 'page' | 'side',
@@ -486,6 +504,15 @@
     <p class="wt-meta">Synthetic demo</p>
   {/if}
   {#if detail}
+    {#if detailFailure.current}
+      <!-- Query keeps the last answer next to a failed refresh: shown, and said to be the last one read. -->
+      <WorkReadFailure
+        caveat="The task below is the last answer read and may be out of date."
+        label="This task"
+        message={detailFailure.current.message}
+        reads={() => [detailOptions]}
+      />
+    {/if}
     {#key detail.row.thread.threadId}
       <WorkThreadDetail
         backHref={threadUrl(currentUrl, null)}
@@ -509,13 +536,28 @@
         {timeZone}
       />
     {/key}
-  {:else if detailError}
+  {:else if invalidTask}
     <div class="wt-empty" role="alert">
       <svelte:element this={presentation === 'side' ? 'h2' : 'h1'}>Task unavailable</svelte:element>
-      <p>{detailError}</p>
-      <a class="wt-link" href={threadUrl(currentUrl, null)} onclick={presentation === 'side' ? onCloseSide : undefined}
-        >{presentation === 'side' ? 'Close' : '← My work'}</a
-      ><button class="wt-button" onclick={() => detailQuery.refetch()} type="button">Retry task</button>
+      <p>Invalid task identifier.</p>
+      {@render leaveTask(presentation)}
+    </div>
+  {:else if detailFailure.current}
+    <div class="wt-empty">
+      <svelte:element this={presentation === 'side' ? 'h2' : 'h1'}>Task unavailable</svelte:element>
+      <WorkReadFailure
+        caveat="This does not establish that the task is gone."
+        label="This task"
+        message={detailFailure.current.message}
+        reads={() => [detailOptions]}
+      />
+      {@render leaveTask(presentation)}
+    </div>
+  {:else if detailNotFound}
+    <div class="wt-empty" role="status">
+      <svelte:element this={presentation === 'side' ? 'h2' : 'h1'}>Task not found</svelte:element>
+      <p>This task could not be found.</p>
+      {@render leaveTask(presentation)}
     </div>
   {:else}
     <p class="wt-empty" role="status">Reading this task…</p>
@@ -574,21 +616,12 @@
         </header>
       {/if}
       {#if listError && view !== 'timeline'}
-        <div class="wt-alert" role="alert">
-          <strong>Tasks unavailable</strong>
-          <p>{listError} This does not establish that there are no tasks.</p>
-          <button
-            class="wt-button"
-            onclick={() => {
-              for (const result of listQueries) {
-                result.refetch();
-              }
-            }}
-            type="button"
-          >
-            Retry tasks
-          </button>
-        </div>
+        <WorkReadFailure
+          caveat="This does not establish that there are no tasks."
+          label="The task list"
+          message={listError}
+          reads={() => listOptions}
+        />
       {/if}
       {#if dataset && view !== 'timeline' && skippedEvents > 0}
         <p>

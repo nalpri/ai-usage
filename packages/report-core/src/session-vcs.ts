@@ -128,6 +128,10 @@ const safeHttpsUrl = (value: unknown): string | null => {
     ) {
       return null;
     }
+    // The canonical spelling: `https://host/path?` and `https://host/path#` have an empty `search`
+    // and `hash` but keep the delimiter in `toString()`. Clearing both drops it, so one URL has one text.
+    parsed.search = '';
+    parsed.hash = '';
     return parsed.toString();
   } catch {
     return null;

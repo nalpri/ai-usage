@@ -124,16 +124,13 @@ test('reads the seeded registry through work.attention and renders its roots, fa
   });
   expect(response.status()).toBe(200);
   const output = parseWorkAttentionOutput(decodeRpcResponseBody(await response.text()));
-  if (!output.ok) {
-    throw new Error(`work.attention answered ${output.error.tag}: ${output.error.message}`);
-  }
-  expect(output.data.roots.length).toBe(ROOTS_SHOWN);
-  expect(output.data.roots.length).toBeGreaterThanOrEqual(MINIMUM_ROOTS);
-  expect(output.data.coverage.desktopSessions).toMatchObject({ filesParsed: 49, filesSeen: 50, unsupported: 1 });
-  expect(output.data.coverage.pullRequests).toMatchObject({ disabled: false, failed: 1, observed: 4 });
-  expect(output.data.coverage.checkouts).toMatchObject({ failed: 0, observed: 1 });
-  expect(output.data.coverage.jira).toMatchObject({ disabled: false, failed: 1, observed: 2 });
-  expect(output.data.coverage.window).toEqual({ excludedRoots: HIDDEN_ROOTS, sinceDays: 30 });
+  expect(output.roots.length).toBe(ROOTS_SHOWN);
+  expect(output.roots.length).toBeGreaterThanOrEqual(MINIMUM_ROOTS);
+  expect(output.coverage.desktopSessions).toMatchObject({ filesParsed: 49, filesSeen: 50, unsupported: 1 });
+  expect(output.coverage.pullRequests).toMatchObject({ disabled: false, failed: 1, observed: 4 });
+  expect(output.coverage.checkouts).toMatchObject({ failed: 0, observed: 1 });
+  expect(output.coverage.jira).toMatchObject({ disabled: false, failed: 1, observed: 2 });
+  expect(output.coverage.window).toEqual({ excludedRoots: HIDDEN_ROOTS, sinceDays: 30 });
 
   const main = page.getByRole('main');
   await expect(main.getByRole('heading', { level: 1, name: 'Work', exact: true })).toBeVisible();
@@ -534,4 +531,218 @@ test('a search covers the ranking and says what it did not search; earlier quest
     'reconsider',
   );
   await capture(page, 'work-e2e-1440-detail-reconsider.png');
+});
+
+test('a failed declared-outcomes read names its cause, and its Retry keeps focus until the read answers', async ({
+  page,
+}) => {
+  await page.goto('/work/sessions');
+  await waitForHydratedWork(page);
+  let failing = true;
+  let releaseRetry: (() => void) | undefined;
+  const retryHeld = new Promise<void>((resolve) => {
+    releaseRetry = resolve;
+  });
+  await page.route(`**${WORK_ATTENTION_PATH}`, async (route) => {
+    if (failing) {
+      failing = false;
+      // The procedure's declared error, as the server answers a store this version cannot read.
+      await route.fulfill({
+        body: encodeRpcResponseBody({
+          code: 'IncompatibleStore',
+          data: {},
+          defined: true,
+          message: 'The usage store is not compatible with this version of the application.',
+          status: 500,
+        }),
+        contentType: 'application/json',
+        headers: { 'x-ai-usage-expected-error': 'shell-route' },
+        status: 500,
+      });
+      return;
+    }
+    await retryHeld;
+    await route.continue();
+  });
+  // A new history window is a read the browser asks for itself.
+  const main = page.getByRole('main');
+  await main.locator('[data-work-project-context] > summary').click();
+  await main.getByRole('combobox', { name: 'History window' }).selectOption('180');
+  await main.getByRole('button', { name: 'Read project context', exact: true }).click();
+  await expect(main.getByText('Declared outcomes are unavailable', { exact: true })).toBeVisible();
+  const failure = main.locator('[data-work-read-failure]');
+  await expect(failure.getByRole('alert')).toContainText(
+    'The usage store is not compatible with this version of the application.',
+  );
+  const retry = failure.getByRole('region', { name: 'Declared outcomes' }).getByRole('button', { name: 'Retry' });
+  await retry.focus();
+  await page.keyboard.press('Enter');
+  await expect(retry).toHaveAttribute('aria-disabled', 'true');
+  await expect(retry).toBeFocused();
+  await expect(failure.getByRole('alert')).toContainText('not compatible with this version');
+  await expectAxeClean(page);
+  releaseRetry?.();
+  await expect(main.getByText('Declared outcomes are unavailable', { exact: true })).toHaveCount(0);
+  await expect(rowNamed(page, BLOCKED_TITLE)).toHaveCount(1);
+});
+
+test('declared outcomes whose refresh fails keep the last ranking and say it may be out of date, with a Retry', async ({
+  page,
+}) => {
+  await page.clock.install();
+  await page.goto('/work/sessions');
+  await waitForHydratedWork(page);
+  await expect(rowNamed(page, BLOCKED_TITLE)).toHaveCount(1);
+  let failing = true;
+  await page.route(`**${WORK_ATTENTION_PATH}`, async (route) => {
+    if (failing) {
+      await route.fulfill({
+        body: encodeRpcResponseBody({
+          code: 'Unavailable',
+          data: {},
+          defined: true,
+          message: 'Work attention is unavailable.',
+          status: 500,
+        }),
+        contentType: 'application/json',
+        headers: { 'x-ai-usage-expected-error': 'shell-route' },
+        status: 500,
+      });
+      return;
+    }
+    await route.continue();
+  });
+  // The collection-facts policy asks declared outcomes again once a minute.
+  await page.clock.fastForward('01:05');
+  const main = page.getByRole('main');
+  const failure = main.locator('[data-work-read-failure]');
+  await expect(failure.getByRole('alert')).toContainText('Work attention is unavailable.');
+  await expect(failure.getByRole('alert')).toContainText('may be out of date');
+  await expect(rowNamed(page, BLOCKED_TITLE)).toHaveCount(1);
+  await expectAxeClean(page);
+  failing = false;
+  await failure.getByRole('region', { name: 'Declared outcomes' }).getByRole('button', { name: 'Retry' }).click();
+  await expect(main.locator('[data-work-read-failure]')).toHaveCount(0);
+  await expect(rowNamed(page, BLOCKED_TITLE)).toHaveCount(1);
+});
+
+test("one history window's failed declared outcomes are not shown while another window is read", async ({ page }) => {
+  await page.goto('/work/sessions');
+  await waitForHydratedWork(page);
+  await expect(rowNamed(page, BLOCKED_TITLE)).toHaveCount(1);
+  let failing = true;
+  let releaseNext: (() => void) | undefined;
+  const nextHeld = new Promise<void>((resolve) => {
+    releaseNext = resolve;
+  });
+  await page.route(`**${WORK_ATTENTION_PATH}`, async (route) => {
+    if (failing) {
+      failing = false;
+      await route.fulfill({
+        body: encodeRpcResponseBody({
+          code: 'Unavailable',
+          data: {},
+          defined: true,
+          message: 'Work attention is unavailable.',
+          status: 500,
+        }),
+        contentType: 'application/json',
+        headers: { 'x-ai-usage-expected-error': 'shell-route' },
+        status: 500,
+      });
+      return;
+    }
+    await nextHeld;
+    await route.continue();
+  });
+  const main = page.getByRole('main');
+  await main.locator('[data-work-project-context] > summary').click();
+  const windowSelect = main.getByRole('combobox', { name: 'History window' });
+  const readContext = main.getByRole('button', { name: 'Read project context', exact: true });
+  await windowSelect.selectOption('180');
+  await readContext.click();
+  const failure = main.locator('[data-work-read-failure]');
+  await expect(failure.getByRole('alert')).toContainText('Work attention is unavailable.');
+  await windowSelect.selectOption('365');
+  await readContext.click();
+  // The 365-day window is being read: the 180-day failure and its Retry are not its own.
+  await expect(main.getByText('Reading declared outcomes…', { exact: true })).toBeVisible();
+  await expect(failure).toHaveCount(0);
+  releaseNext?.();
+  await expect(rowNamed(page, BLOCKED_TITLE)).toHaveCount(1);
+  await expect(failure).toHaveCount(0);
+});
+
+test("the server's declared-outcomes failure is not shown while the browser reads another window", async ({ page }) => {
+  // A document load whose history window is out of bounds: the server load hands the page its failure.
+  await page.goto('/work/sessions?context-days=0');
+  await waitForHydratedWork(page);
+  const main = page.getByRole('main');
+  const serverMessage = 'Choose a history window from 1 to 3650 days.';
+  await expect(main.getByText('Declared outcomes are unavailable', { exact: true })).toBeVisible();
+  let releaseNext: (() => void) | undefined;
+  const nextHeld = new Promise<void>((resolve) => {
+    releaseNext = resolve;
+  });
+  await page.route(`**${WORK_ATTENTION_PATH}`, async (route) => {
+    await nextHeld;
+    await route.continue();
+  });
+  await main.locator('[data-work-project-context] > summary').click();
+  await main.getByRole('combobox', { name: 'History window' }).selectOption('180');
+  await main.getByRole('button', { name: 'Read project context', exact: true }).click();
+  // The 180-day window is being read in the browser: the server's failure named another request.
+  await expect(main.getByText('Reading declared outcomes…', { exact: true })).toBeVisible();
+  await expect(main.getByText('Declared outcomes are unavailable', { exact: true })).toHaveCount(0);
+  await expect(main.getByText(serverMessage)).toHaveCount(0);
+  releaseNext?.();
+  await expect(rowNamed(page, BLOCKED_TITLE)).toHaveCount(1);
+  await expect(main.getByText(serverMessage)).toHaveCount(0);
+});
+
+test('a declared-outcomes refresh that fails while the root drawer is open is said in the drawer, with its Retry', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 900, height: 900 });
+  await page.clock.install();
+  await page.goto('/work/sessions');
+  await waitForHydratedWork(page);
+  await rowNamed(page, BLOCKED_TITLE).click();
+  const dialog = page.getByRole('dialog', { name: 'Selected root', exact: true });
+  await expect(dialog).toBeVisible();
+  let failing = true;
+  await page.route(`**${WORK_ATTENTION_PATH}`, async (route) => {
+    if (failing) {
+      await route.fulfill({
+        body: encodeRpcResponseBody({
+          code: 'Unavailable',
+          data: {},
+          defined: true,
+          message: 'Work attention is unavailable.',
+          status: 500,
+        }),
+        contentType: 'application/json',
+        headers: { 'x-ai-usage-expected-error': 'shell-route' },
+        status: 500,
+      });
+      return;
+    }
+    await route.continue();
+  });
+  // The collection-facts policy asks declared outcomes again once a minute.
+  await page.clock.fastForward('01:05');
+  const failure = dialog.locator('[data-work-read-failure]');
+  await expect(failure.getByRole('alert')).toContainText('Work attention is unavailable.');
+  await expect(failure.getByRole('alert')).toContainText('may be out of date');
+  // One region only: the modal drawer hides the page behind it.
+  await expect(page.locator('[data-work-read-failure]')).toHaveCount(1);
+  await expect(dialog.locator('[data-work-question]')).toContainText(BLOCKED_QUESTION);
+  await expectAxeClean(page);
+  failing = false;
+  const retry = failure.getByRole('region', { name: 'Declared outcomes' }).getByRole('button', { name: 'Retry' });
+  await retry.focus();
+  await expect(retry).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('[data-work-read-failure]')).toHaveCount(0);
+  await expect(dialog).toBeVisible();
 });

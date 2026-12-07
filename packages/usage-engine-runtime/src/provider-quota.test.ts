@@ -97,6 +97,28 @@ const fakePersistence = (
   recordAttempt: () => Effect.void,
 });
 
+// A joiner suspends in its wait by registering one abort listener on the signal it was given, and
+// nothing earlier in a joiner touches that listener list. `waiting` completes on that registration,
+// so a test that awaits it before aborting knows from the joiner itself, not from a clock, that the
+// abort lands inside the wait.
+const joinerAbortController = () => {
+  const controller = new AbortController();
+  const waiting = Deferred.makeUnsafe<void>();
+  const { signal } = controller;
+  const register = signal.addEventListener.bind(signal);
+  signal.addEventListener = (
+    type: string,
+    listener: EventListenerOrEventListenerObject,
+    options?: AddEventListenerOptions | boolean,
+  ): void => {
+    register(type, listener, options);
+    if (type === 'abort') {
+      Deferred.doneUnsafe(waiting, Effect.void);
+    }
+  };
+  return { controller, waiting };
+};
+
 describe('provider quota orchestration', () => {
   test('resumes rollout history beyond 1000 checkpoints and revisits appended files', async () => {
     const home = mkdtempSync(path.join(tmpdir(), 'quota-lifetime-checkpoints-'));
@@ -308,6 +330,26 @@ describe('provider quota orchestration', () => {
     expect(result.committed).toBe(false);
   });
 
+  test('warns when the backfill listing left history files out', async () => {
+    const refresh = createProviderQuotaRefresh(
+      fakePersistence(() => Effect.succeed({ coalesced: 0, inserted: 0, unchanged: 0 })),
+    );
+    const collect = (unlistedFiles: number) =>
+      Effect.runPromise(
+        refresh(
+          refreshInput({
+            backfillSource: { collect: () => Effect.succeed({ ...emptyBatch, unlistedFiles }) },
+          }),
+        ),
+      );
+    const truncated = await collect(3);
+    expect(truncated.backfill).toBe('complete');
+    expect(truncated.warnings).toEqual([
+      'Codex backfill read only the most recently changed history files; 3 older file(s) it would have read were past the file budget.',
+    ]);
+    expect((await collect(0)).warnings).toEqual([]);
+  });
+
   test('interrupts a backfill checkpoint import before its atomic commit', async () => {
     const result = await Effect.runPromise(
       Effect.gen(function* () {
@@ -392,9 +434,9 @@ describe('provider quota orchestration', () => {
         });
         const owner = yield* Effect.forkChild(refresh(input));
         yield* Deferred.await(entered);
-        const joinerController = new AbortController();
+        const { controller: joinerController, waiting } = joinerAbortController();
         const joiner = yield* Effect.forkChild(refresh({ ...input, signal: joinerController.signal }));
-        yield* Effect.yieldNow;
+        yield* Deferred.await(waiting);
         joinerController.abort();
         const joinerExit = yield* Fiber.await(joiner);
         yield* Deferred.succeed(release, undefined);
@@ -652,7 +694,7 @@ describe('provider quota orchestration', () => {
         ),
       ),
     );
-    const joinerController = new AbortController();
+    const { controller: joinerController, waiting } = joinerAbortController();
 
     await Effect.runPromise(
       Effect.gen(function* () {
@@ -669,7 +711,7 @@ describe('provider quota orchestration', () => {
             refresh(refreshInput({ signal: joinerController.signal })),
           ),
         );
-        yield* Effect.sleep('5 millis');
+        yield* Deferred.await(waiting);
         joinerController.abort();
         yield* Fiber.await(joiner);
         yield* Deferred.succeed(release, undefined);
@@ -682,6 +724,57 @@ describe('provider quota orchestration', () => {
       services: [{ name: 'quota.refresh.wait', outcome: 'interrupted' }],
     });
     expect(sink.events().find(({ boundary }) => boundary === 'test.owner-shared')).toMatchObject({
+      outcome: 'success',
+      services: [{ name: 'quota.refresh', outcome: 'success' }],
+    });
+  });
+
+  test('ends a joiner aborted before it waits as interrupted with no wait recorded and the owner untouched', async () => {
+    const sink = makeCaptureWideEventSink();
+    const entered = await Effect.runPromise(Deferred.make<void>());
+    const release = await Effect.runPromise(Deferred.make<void>());
+    const refresh = createProviderQuotaRefresh(
+      fakePersistence(() =>
+        Deferred.succeed(entered, undefined).pipe(
+          Effect.andThen(Deferred.await(release)),
+          Effect.as({ coalesced: 0, inserted: 0, unchanged: 0 }),
+        ),
+      ),
+    );
+    const { controller: joinerController, waiting } = joinerAbortController();
+
+    const joinerExit = await Effect.runPromise(
+      Effect.gen(function* () {
+        const owner = yield* Effect.forkChild(
+          runBoundaryEffect({ boundary: 'test.owner-shared-early' }, refresh(refreshInput())),
+        );
+        yield* Deferred.await(entered);
+        joinerController.abort();
+        const joiner = yield* Effect.forkChild(
+          runBoundaryEffect(
+            {
+              boundary: 'test.joiner-aborted-early',
+              classify: (exit) => classifyExit(exit, providerQuotaTestErrorPolicy),
+            },
+            refresh(refreshInput({ signal: joinerController.signal })),
+          ),
+        );
+        const earlyJoinerExit = yield* Fiber.await(joiner);
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.await(owner);
+        return earlyJoinerExit;
+      }).pipe(Effect.provide(makeTestWideEventSinkLayer(sink))),
+    );
+
+    expect(Deferred.isDoneUnsafe(waiting)).toBe(false);
+    expect(
+      Exit.isFailure(joinerExit) ? Option.getOrUndefined(Cause.findErrorOption(joinerExit.cause)) : null,
+    ).toMatchObject({ _tag: 'ProviderQuotaRefreshAborted' });
+    expect(sink.events().find(({ boundary }) => boundary === 'test.joiner-aborted-early')).toMatchObject({
+      outcome: 'interrupted',
+      services: [],
+    });
+    expect(sink.events().find(({ boundary }) => boundary === 'test.owner-shared-early')).toMatchObject({
       outcome: 'success',
       services: [{ name: 'quota.refresh', outcome: 'success' }],
     });

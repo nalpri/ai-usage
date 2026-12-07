@@ -71,18 +71,15 @@
   } from '../range/report-range-model';
   import { reportEmptyStateFor } from '../report-empty-state';
   import { activeTimelineSeriesKeys } from './active-timeline-series';
+  import { createDestinationModules, createSyntheticDestinationRead } from './destination-modules.svelte';
   import { createFocusedReportE2EFixture } from './focused-report-e2e-fixture';
   import { importReportLazyModule } from './lazy-module-e2e-fixture';
-  import { createLazyModuleLoader } from './lazy-module-loader';
   import { E2E_PROVIDER_QUOTA_FIXTURE_POINT_COUNT } from './provider-quota-e2e-fixture';
   import ReportDestinationPresentation from './report-destination-presentation.svelte';
   import { reportRegionStaleness } from './report-region-staleness';
   import { reportDestinationForSearch } from './report-search';
 
   import SessionIdentityPublisher from './session-identity-publisher.svelte';
-
-  type DashboardBreakdownModule = typeof import('../breakdown/dashboard-breakdown.svelte');
-  type SessionTableModule = typeof import('../../sessions/table/session-table.svelte');
 
   let {
     detailRoute,
@@ -112,54 +109,32 @@
     runtimeMode === 'e2e' && providerHistoryAvailable(E2E_PROVIDER_QUOTA_FIXTURE_POINT_COUNT, true);
   let renderedSearch = $state<DashboardSearch>(untrack(() => search));
   let renderedSearchKey = JSON.stringify(untrack(() => search));
-  let pending = $state(false);
-  let refreshError = $state<string | null>(null);
-  let dashboardBreakdownModule = $state<DashboardBreakdownModule>();
-  let dashboardBreakdownLoadFailed = $state(false);
-  let sessionTableModule = $state<SessionTableModule>();
-  let sessionTableLoadFailed = $state(false);
-  const dashboardBreakdownLoader = createLazyModuleLoader({
-    importModule: () =>
+  // One rule with the live destination: the view the URL asks for loads its module at once, and a module
+  // that failed to load has its own region and Retry, beside the failure of the read.
+  const modules = createDestinationModules({
+    breakdown: () =>
       importReportLazyModule({
         enabled: runtimeMode === 'e2e',
         importModule: () => import('../breakdown/dashboard-breakdown.svelte'),
         target: 'breakdown',
       }),
-    onFailureChange: (failed) => (dashboardBreakdownLoadFailed = failed),
-    onLoaded: (module) => (dashboardBreakdownModule = module),
-  });
-  const sessionTableLoader = createLazyModuleLoader({
-    importModule: () =>
+    requested: () => primaryDashboardTabFor(search.tab),
+    sessions: () =>
       importReportLazyModule({
         enabled: runtimeMode === 'e2e',
         importModule: () => import('../../sessions/table/session-table.svelte'),
         target: 'sessions',
       }),
-    onFailureChange: (failed) => (sessionTableLoadFailed = failed),
-    onLoaded: (module) => (sessionTableModule = module),
+    shown: () => primary,
   });
-  let responseGeneration = 0;
-  const acquireSearch = async (requestedSearch: DashboardSearch, requestedKey: string): Promise<void> => {
-    const generation = ++responseGeneration;
-    pending = true;
-    refreshError = null;
-    try {
-      await responseFixture?.waitForResponse();
-      if (generation !== responseGeneration) {
-        return;
-      }
-      renderedSearch = requestedSearch;
-      renderedSearchKey = requestedKey;
-    } catch (cause) {
-      if (generation === responseGeneration) {
-        refreshError = cause instanceof Error ? cause.message : 'The report request failed.';
-      }
-      reportUnexpectedPrefetchFailure(cause);
-    } finally {
-      if (generation === responseGeneration) {
-        pending = false;
-      }
-    }
+  // The read of the response fixture; without one every search renders at once.
+  const read = createSyntheticDestinationRead({
+    reportFailure: reportUnexpectedPrefetchFailure,
+    wait: async () => await responseFixture?.waitForResponse(),
+  });
+  const renderSearch = (requestedSearch: DashboardSearch, requestedKey: string) => () => {
+    renderedSearch = requestedSearch;
+    renderedSearchKey = requestedKey;
   };
   $effect(() => {
     const requestedSearch = search;
@@ -172,7 +147,7 @@
     if (requestedKey === renderedSearchKey) {
       return;
     }
-    acquireSearch(requestedSearch, requestedKey).catch(reportUnexpectedPrefetchFailure);
+    read.acquire(renderSearch(requestedSearch, requestedKey)).catch(reportUnexpectedPrefetchFailure);
   });
   // Once the rendered payload describes the committed range, the local preview has nothing left to
   // add, so it retires here rather than on pointerup — the same contract as the live destination.
@@ -186,7 +161,7 @@
     draggedWindowPreview = null;
   });
   onDestroy(() => {
-    responseGeneration += 1;
+    read.stop();
   });
   const { rows: demoSerializedRows, tableRows: _tableRows, ...reportSupport } = demoReportPayload;
   const serializedRows = responseFixture?.overviewRows ?? demoSerializedRows;
@@ -300,29 +275,12 @@
     reportEmptyStateFor({ matchingSessionCount: overview.summary.sessionCount, totalSessionCount }),
   );
   const primary = $derived(primaryDashboardTabFor(renderedSearch.tab));
-  $effect(() => {
-    if (primary === 'breakdown' && !dashboardBreakdownModule) {
-      dashboardBreakdownLoader.start();
-    } else if (primary === 'sessions' && !sessionTableModule) {
-      sessionTableLoader.start();
-    }
-  });
+  // The data Retry asks the read again; a view module that failed to load has its own Retry.
   const retryReportDestination = async (): Promise<void> => {
-    if (refreshError && responseFixture) {
-      await acquireSearch(search, JSON.stringify(search));
-      return;
-    }
-    if (primary === 'breakdown' && dashboardBreakdownLoadFailed) {
-      await dashboardBreakdownLoader.retry();
-      return;
-    }
-    if (primary === 'sessions' && sessionTableLoadFailed) {
-      await sessionTableLoader.retry();
+    if (responseFixture) {
+      await read.retry(renderSearch(search, JSON.stringify(search)));
     }
   };
-  const activeDestinationLoadFailed = $derived(
-    (primary === 'breakdown' && dashboardBreakdownLoadFailed) || (primary === 'sessions' && sessionTableLoadFailed),
-  );
   const visibleRows = $derived(
     allRows.filter((row) => matchesFocusedReportQuery(row, focusedQuery, reportSupport.timeZone)),
   );
@@ -509,7 +467,7 @@
   <ActiveFilters
     hidden={Math.max(0, totalSessionCount - overview.summary.sessionCount)}
     {navigation}
-    pending={_filterPending && pending}
+    pending={_filterPending && read.pending}
     {presentMachineLabel}
     {search}
     stale={_filterPending}
@@ -522,8 +480,8 @@
   {@render activeFilterSummary(regionStaleness.overview)}
 {/snippet}
 {#snippet sessions()}
-  {#if sessionTableModule}
-    {@const SessionTable = sessionTableModule.default}
+  {#if modules.sessions}
+    {@const SessionTable = modules.sessions.default}
     <SessionIdentityPublisher
       requestFingerprint={sessionQueryFingerprint(syntheticSessionQuery)}
       revision={syntheticSessionQuery.revision}
@@ -560,8 +518,8 @@
   {/if}
 {/snippet}
 {#snippet breakdownDestination()}
-  {#if dashboardBreakdownModule}
-    {@const DashboardBreakdown = dashboardBreakdownModule.default}
+  {#if modules.breakdown}
+    {@const DashboardBreakdown = modules.breakdown.default}
     <DashboardBreakdown
       data={{
         generatedAt: reportSupport.generatedAt,
@@ -596,7 +554,7 @@
 <ReportDestinationPresentation
   activeView={primary}
   breakdown={breakdownDestination}
-  breakdownReady={dashboardBreakdownModule !== undefined}
+  breakdownReady={modules.breakdown !== undefined}
   filters={{
     freshnessStatus: displayedFreshnessStatus,
     freshnessUnavailable: displayedFreshnessUnavailable,
@@ -611,8 +569,9 @@
     search,
   }}
   hasOutput={true}
-  loadFailed={activeDestinationLoadFailed}
+  moduleFailed={modules.failure !== null}
   onRetry={retryReportDestination}
+  onRetryModule={modules.retry}
   overview={primary === 'overview'
     ? {
         activity: {
@@ -665,7 +624,7 @@
         totalSessionCount,
       }
     : null}
-  {pending}
+  pending={read.pending}
   range={{
     hidden: false,
     props: {
@@ -676,9 +635,9 @@
       range: renderedSearch.range,
     },
   }}
-  {refreshError}
+  refreshError={read.failure}
   {sessions}
-  sessionsReady={sessionTableModule !== undefined}
+  sessionsReady={modules.sessions !== undefined}
   staleRegions={regionStaleness}
   {summary}
 />

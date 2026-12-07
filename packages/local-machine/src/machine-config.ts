@@ -713,11 +713,30 @@ const mergeSkillsConfig = (base: unknown, override: unknown): SkillManagementCon
   return merged;
 };
 
+const invalidAiUsageConfigMessage = (filePath: string) => `Invalid ai-usage config: ${filePath}`;
+
 const parseAiUsageConfig = (value: unknown, filePath: string): AiUsageConfig => {
   if (!isAiUsageConfig(value)) {
-    throw new Error(`Invalid ai-usage config: ${filePath}`);
+    throw new Error(invalidAiUsageConfigMessage(filePath));
   }
   return value;
+};
+
+/**
+ * The typed failure of a read whose config parsed but cannot be used: a value of the wrong shape, a
+ * field of the wrong type, a repository module without the expected export, or an export that throws
+ * while it is inspected or merged. Its message is the sentence this check used to die with, so a caller
+ * that shows `error.message` shows the same text as before; what was thrown stays the cause.
+ */
+const invalidAiUsageConfigError = (operation: string, filePath: string) => (cause: unknown) => {
+  // `LocalHistoryError` declares no message field; the Effect error base hands `message` to `Error`.
+  const fields: ConstructorParameters<typeof LocalHistoryError>[0] & { readonly message: string } = {
+    operation,
+    path: filePath,
+    cause,
+    message: invalidAiUsageConfigMessage(filePath),
+  };
+  return new LocalHistoryError(fields);
 };
 
 const mergeAiUsageConfig = (base: AiUsageConfig, override: AiUsageConfig): AiUsageConfig => {
@@ -749,7 +768,10 @@ export const readAiUsageConfig: Effect.Effect<AiUsageConfig, LocalHistoryError, 
     yield* Effect.try({ try: () => assertPrivateAuthoritativeFile(filePath), catch: readFailure });
     const text = yield* storage.readText(filePath);
     const parsed = yield* Effect.try({ try: () => parseConfigJson(text, 'ai-usage config'), catch: readFailure });
-    return parseAiUsageConfig(parsed, filePath);
+    return yield* Effect.try({
+      try: () => parseAiUsageConfig(parsed, filePath),
+      catch: invalidAiUsageConfigError('readAiUsageConfig', filePath),
+    });
   });
 
 export const readRepoAiUsageConfig = (cwd = process.cwd()): Effect.Effect<AiUsageConfig, LocalHistoryError> =>
@@ -762,15 +784,25 @@ export const readRepoAiUsageConfig = (cwd = process.cwd()): Effect.Effect<AiUsag
       try: () => import(/* @vite-ignore */ `${pathToFileURL(filePath).href}?t=${Date.now()}`),
       catch: machineConfigError('importAiUsageConfig', filePath),
     });
-    const exportedConfig =
-      (module as { default?: unknown; config?: unknown }).default ??
-      (module as { default?: unknown; config?: unknown }).config;
-    const homeOnlyField =
-      typeof exportedConfig === 'object' && exportedConfig !== null
-        ? ['campaignLabelOverrides', 'delegation', 'github', 'jira', 'routing', 'sourcePolicies'].find((field) =>
-            Object.hasOwn(exportedConfig, field),
-          )
-        : undefined;
+    const invalidConfig = invalidAiUsageConfigError('importAiUsageConfig', filePath);
+    // The module is code: reading its export or its own keys can throw, and that is an unusable config.
+    const { exportedConfig, homeOnlyField } = yield* Effect.try({
+      try: () => {
+        const exported =
+          (module as { default?: unknown; config?: unknown }).default ??
+          (module as { default?: unknown; config?: unknown }).config;
+        return {
+          exportedConfig: exported,
+          homeOnlyField:
+            typeof exported === 'object' && exported !== null
+              ? ['campaignLabelOverrides', 'delegation', 'github', 'jira', 'routing', 'sourcePolicies'].find((field) =>
+                  Object.hasOwn(exported, field),
+                )
+              : undefined,
+        };
+      },
+      catch: invalidConfig,
+    });
     if (homeOnlyField) {
       return yield* Effect.fail(
         machineConfigError(
@@ -779,7 +811,7 @@ export const readRepoAiUsageConfig = (cwd = process.cwd()): Effect.Effect<AiUsag
         )(new Error(`${homeOnlyField} may only be configured in the user home config`)),
       );
     }
-    return parseAiUsageConfig(exportedConfig, filePath);
+    return yield* Effect.try({ try: () => parseAiUsageConfig(exportedConfig, filePath), catch: invalidConfig });
   });
 
 export const readMergedAiUsageConfigFrom = (
@@ -788,7 +820,12 @@ export const readMergedAiUsageConfigFrom = (
   Effect.gen(function* () {
     const homeConfig = yield* readAiUsageConfig;
     const repoConfig = yield* readRepoAiUsageConfig(cwd);
-    return mergeAiUsageConfig(homeConfig, repoConfig);
+    // The repository side is the module's export: the merge reads it again, so a throw there is the same
+    // unusable repository config as a throw while it was inspected. The home side is parsed JSON.
+    return yield* Effect.try({
+      try: () => mergeAiUsageConfig(homeConfig, repoConfig),
+      catch: invalidAiUsageConfigError('importAiUsageConfig', repoAiUsageConfigPath(cwd)),
+    });
   });
 
 export const readMergedAiUsageConfig = readMergedAiUsageConfigFrom();

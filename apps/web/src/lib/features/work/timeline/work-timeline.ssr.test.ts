@@ -346,7 +346,7 @@ describe('work timeline SSR presentation', () => {
     const body = html(
       Board,
       boardProps(value, {
-        detail: { failed: 1, read: 1, skipped: 3, targets: 15 },
+        detail: { failed: 1, kept: 0, read: 1, skipped: 3, targets: 15 },
         sessionBars: new Map([[task.row.thread.threadId, { bars, rows: 2 }]]),
       }),
     );
@@ -359,8 +359,14 @@ describe('work timeline SSR presentation', () => {
     );
     expect(body).toContain('class="wtl-session" data-harness="codex"');
     expect(body).toContain('class="wtl-session wtl-point" data-harness="claude"');
-    expect(html(Board, boardProps(value, { detail: { failed: 0, read: 1, skipped: 0, targets: 1 } }))).toContain(
-      'Sat, Oct 24, 2026 · session spans read for 1 of 1 task that may have sessions that day</p>',
+    expect(
+      html(Board, boardProps(value, { detail: { failed: 0, kept: 0, read: 1, skipped: 0, targets: 1 } })),
+    ).toContain('Sat, Oct 24, 2026 · session spans read for 1 of 1 task that may have sessions that day</p>');
+    // A task whose refresh failed after an answer is counted once, and its spans are said to be the last read.
+    expect(
+      html(Board, boardProps(value, { detail: { failed: 1, kept: 1, read: 1, skipped: 0, targets: 3 } })),
+    ).toContain(
+      'Sat, Oct 24, 2026 · session spans read for 1 of 3 tasks that may have sessions that day · 1 shows the last spans read, its refresh failed · 1 could not be read</p>',
     );
     expect(body).toContain('class="wtl-child" data-harness="claude"');
     expect(body).toContain('title="Claude · Review the diff · 09:30–09:40"');

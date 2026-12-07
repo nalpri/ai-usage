@@ -15,8 +15,8 @@ import { expect, test } from './browser-test';
 import { decodeRpcResponseBody, encodeRpcResponseBody } from './rpc-test-transport';
 import { P1_PR_KEY, P1_QUESTION, P1_SESSION_LABEL, P1_TASK_TITLE, p1FixtureFiles } from './work-threads-p1-fixture';
 
-type WorkThreadDetailDataset = Extract<WorkThreadsDetailOutput, { ok: true }>['data'];
-type WorkThreadListDataset = Extract<WorkThreadsListOutput, { ok: true }>['data'];
+type WorkThreadDetailDataset = NonNullable<WorkThreadsDetailOutput>;
+type WorkThreadListDataset = WorkThreadsListOutput;
 type WorkThreadRow = WorkThreadListDataset['rows'][number];
 
 /**
@@ -45,13 +45,17 @@ const OWNER_VARIABLE = /^owner=[\w.-]+$/;
 const NAME_VARIABLE = /^name=[\w.-]+$/;
 const NUMBER_VARIABLE = /^number=\d+$/;
 
-const listOutput = async (request: APIRequestContext, tab: 'open' | 'done' = 'open', cursor: string | null = null) => {
+/** The list page, or `null` when the read failed: a failure answers the procedure's declared error. */
+const listOutput = async (
+  request: APIRequestContext,
+  tab: 'open' | 'done' = 'open',
+  cursor: string | null = null,
+): Promise<WorkThreadListDataset | null> => {
   const response = await request.post('/rpc/workThreads/list', {
     data: encodeRpcResponseBody({ cursor, limit: 100, project: null, search: DISCOVERED_KEY, tab }),
     headers: { 'content-type': 'application/json' },
   });
-  expect(response.status()).toBe(200);
-  return parseWorkThreadsListOutput(decodeRpcResponseBody(await response.text()));
+  return response.ok() ? parseWorkThreadsListOutput(decodeRpcResponseBody(await response.text())) : null;
 };
 const readList = async (
   request: APIRequestContext,
@@ -59,10 +63,10 @@ const readList = async (
   cursor: string | null = null,
 ): Promise<WorkThreadListDataset> => {
   const output = await listOutput(request, tab, cursor);
-  if (!output.ok) {
-    throw new Error(`${output.error.tag}: ${output.error.message}`);
+  if (output === null) {
+    throw new Error('The task list read failed.');
   }
-  return output.data;
+  return output;
 };
 const readDetail = async (request: APIRequestContext, threadId: string): Promise<WorkThreadDetailDataset> => {
   const response = await request.post('/rpc/workThreads/detail', {
@@ -71,10 +75,10 @@ const readDetail = async (request: APIRequestContext, threadId: string): Promise
   });
   expect(response.status()).toBe(200);
   const output = parseWorkThreadsDetailOutput(decodeRpcResponseBody(await response.text()));
-  if (!output.ok) {
-    throw new Error(`${output.error.tag}: ${output.error.message}`);
+  if (output === null) {
+    throw new Error(`Task ${threadId} was not found.`);
   }
-  return output.data;
+  return output;
 };
 const discoveredRows = (data: WorkThreadListDataset): readonly WorkThreadRow[] =>
   data.rows.filter((row) =>
@@ -139,10 +143,10 @@ const collectedDiscoveredTask = async (request: APIRequestContext): Promise<Work
     .poll(
       async () => {
         const output = await listOutput(request);
-        if (!output.ok) {
+        if (output === null) {
           return false;
         }
-        const [row] = discoveredRows(output.data);
+        const [row] = discoveredRows(output);
         return (
           row?.markers.pullRequests.some(
             (marker) => marker.key === DISCOVERED_KEY && marker.latest?.outcome === 'observed',
@@ -637,12 +641,9 @@ test('production P1 continuity and native decisions survive collection, closure 
       data: encodeRpcResponseBody({ cursor: null, limit: 100, project: null, search: P1_PR_KEY, tab: 'open' }),
       headers: { 'content-type': 'application/json' },
     });
+    expect(response.status()).toBe(200);
     const listed = parseWorkThreadsListOutput(decodeRpcResponseBody(await response.text()));
-    expect(listed.ok).toBe(true);
-    if (!listed.ok) {
-      throw new Error(listed.error.message);
-    }
-    expect(listed.data.rows.map((row) => row.thread.threadId)).toEqual([threadId]);
+    expect(listed.rows.map((row) => row.thread.threadId)).toEqual([threadId]);
     await openTask(page, threadId);
     await expect(page.getByRole('heading', { name: P1_TASK_TITLE, exact: true })).toBeVisible();
     await expect(page.getByText('PR #78', { exact: false }).first()).toBeVisible();

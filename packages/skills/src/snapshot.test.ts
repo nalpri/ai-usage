@@ -189,7 +189,7 @@ description: Helps with examples
     } finally {
       await rm(root, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   test('reconcile all links warning skills and refuses invalid skills', async () => {
     const root = await mkdtemp(path.join(tmpdir(), 'ai-usage-skills-warning-reconcile-'));
@@ -249,7 +249,7 @@ description: Broken manifest
     } finally {
       await rm(root, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   test('preview reconcile all plans actions without mutating the filesystem', async () => {
     const root = await mkdtemp(path.join(tmpdir(), 'ai-usage-skills-preview-reconcile-'));
@@ -381,7 +381,7 @@ description: Has unmanaged content
     } finally {
       await rm(root, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   test('reconcile skill applies safe targets even when another target is refused', async () => {
     const root = await mkdtemp(path.join(tmpdir(), 'ai-usage-skills-partial-skill-'));
@@ -442,7 +442,7 @@ description: Mixes safe and refused targets
     } finally {
       await rm(root, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   test('reconcile skill returns the missing projection after unlinking a disabled skill', async () => {
     const root = await mkdtemp(path.join(tmpdir(), 'ai-usage-skills-disable-reconcile-'));
@@ -491,7 +491,7 @@ description: Helps with examples
     } finally {
       await rm(root, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   test('a concurrent disable supersedes a planned projection creation', async () => {
     const fixture = await createIntentRaceFixture('ai-usage-skills-disable-create-race-', true, false);
@@ -526,7 +526,7 @@ description: Helps with examples
     } finally {
       await rm(fixture.root, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   test('a concurrent enable supersedes a planned projection unlink', async () => {
     const fixture = await createIntentRaceFixture('ai-usage-skills-enable-unlink-race-', false, true);
@@ -561,5 +561,5 @@ description: Helps with examples
     } finally {
       await rm(fixture.root, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 });

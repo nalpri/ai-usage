@@ -183,6 +183,16 @@ describe('source warning publication boundary', () => {
         warning: counted('claudeDesktopSessions.storeRefused'),
       },
       {
+        expected:
+          'Codex sessions: the usage store refused the launch evidence of 3 session(s); it was not stored this pass and usage is unaffected.',
+        warning: counted('launchEvidence.storeRefused'),
+      },
+      {
+        expected:
+          'Codex sessions did not record the source turns of 3 row(s) above the per-row turn bound; an older export row holding those turns may count them a second time.',
+        warning: counted('cursorCsv.sourceTurnsSkipped'),
+      },
+      {
         expected: 'Codex sessions: 3 session(s) have incomplete launch evidence; related sessions may be unlinked.',
         warning: lineage('claude.lineage-partial'),
       },
@@ -315,6 +325,77 @@ describe('source warning publication boundary', () => {
         expect(published?.message?.length ?? Number.POSITIVE_INFINITY).toBeLessThanOrEqual(
           sourceControlBounds.maxMessageLength,
         );
+      }
+    });
+  });
+
+  describe('refused launch evidence and skipped source turns say what happened, with or without a count', () => {
+    const table: readonly {
+      readonly expected: string;
+      readonly label: string;
+      readonly warning: SanitizableSourceWarning;
+    }[] = [
+      {
+        expected:
+          'Claude sessions: the usage store refused the launch evidence of 1 session(s); it was not stored this pass and usage is unaffected.',
+        label: 'Claude sessions',
+        warning: { operation: 'launchEvidence.storeRefused', rejectedRecords: 1 },
+      },
+      {
+        expected:
+          'Claude sessions: the usage store refused the launch evidence of some session(s); it was not stored this pass and usage is unaffected.',
+        label: 'Claude sessions',
+        warning: { operation: 'launchEvidence.storeRefused' },
+      },
+      {
+        expected:
+          'Claude sessions: the usage store refused the launch evidence of some session(s); it was not stored this pass and usage is unaffected.',
+        label: 'Claude sessions',
+        warning: { operation: 'launchEvidence.storeRefused', rejectedRecords: 1_000_001 },
+      },
+      {
+        expected:
+          'Cursor sessions did not record the source turns of 2 row(s) above the per-row turn bound; an older export row holding those turns may count them a second time.',
+        label: 'Cursor sessions',
+        warning: { operation: 'cursorCsv.sourceTurnsSkipped', rejectedRecords: 2 },
+      },
+      {
+        expected:
+          'Cursor sessions did not record the source turns of some row(s) above the per-row turn bound; an older export row holding those turns may count them a second time.',
+        label: 'Cursor sessions',
+        warning: { operation: 'cursorCsv.sourceTurnsSkipped' },
+      },
+      {
+        expected:
+          'Cursor sessions did not record the source turns of some row(s) above the per-row turn bound; an older export row holding those turns may count them a second time.',
+        label: 'Cursor sessions',
+        warning: { operation: 'cursorCsv.sourceTurnsSkipped', rejectedRecords: 0 },
+      },
+    ];
+
+    for (const { expected, label, warning } of table) {
+      test(`publishes the ${warning.operation} sentence for rejectedRecords ${String(warning.rejectedRecords)}`, () => {
+        const [published] = sanitizeSourceWarnings(label, [warning]);
+        const [fallback] = sanitizeSourceWarnings(label, [{ ...warning, operation: 'codeOutsideTheTable' }]);
+
+        expect(published).toEqual({ code: warning.operation ?? '', message: expected });
+        expect(published?.message).not.toBe(fallback?.message);
+      });
+    }
+
+    test('publishes a launch evidence refusal that follows a full set of collector warnings', () => {
+      const collectorWarnings = Array.from({ length: sourceControlBounds.maxWarningsPerSource }, (_, index) => ({
+        operation: 'malformedHistoryLine',
+        rejectedRecords: index + 1,
+      }));
+      for (const refusal of [
+        { operation: 'launchEvidence.storeRefused', rejectedRecords: 4 },
+        { operation: 'launchEvidence.storeRefused' },
+      ]) {
+        const published = sanitizeSourceWarnings('Claude sessions', [...collectorWarnings, refusal]);
+
+        expect(published).toHaveLength(sourceControlBounds.maxWarningsPerSource);
+        expect(published[0]?.code).toBe('launchEvidence.storeRefused');
       }
     });
   });
@@ -474,10 +555,7 @@ describe('source warning publication boundary', () => {
     test('counts a file without a usable modification time with the files that could not be read', async () => {
       const home = await seedRegistry({ 'account-a/org-a/local_one.json': session('one') });
       const storage = createLocalHistoryStorage(home);
-      const readFileMetadata = storage.readFileMetadata?.bind(storage);
-      if (readFileMetadata === undefined) {
-        throw new Error('The local history storage must expose file metadata.');
-      }
+      const readFileMetadata = storage.readFileMetadata.bind(storage);
       const collection = await collect({
         ...storage,
         readFileMetadata: (filePath) =>

@@ -7,8 +7,9 @@ import { setClaudeSkillObservationCeilingForTesting } from '@ai-usage/local-mach
 import { setCodexSkillObservationCeilingForTesting } from '@ai-usage/local-machine/codex-skill-observation';
 import { createLocalHistoryStorage, LocalHistoryStorage } from '@ai-usage/local-machine/local-history';
 import { FIXTURE_SKILL_NAMES, seedHarnessHome } from '@ai-usage/local-machine/testing/harness-home';
+import type { HarnessKey } from '@ai-usage/report-core/harness-metadata';
 import { Effect } from 'effect';
-import { collectSelectedHarnessResults } from './collectors';
+import { HARNESS_ADAPTERS, type HarnessAdapterCollection } from './collectors';
 import { collectClaudeResult } from './collectors/claude';
 import { collectCodexResult } from './collectors/codex';
 import { collectOpenCodeResult, setOpenCodeSkillPartLimitForTesting } from './collectors/opencode';
@@ -307,12 +308,23 @@ const countingStorage = (home: string): CountingStorage => {
   };
 };
 
-const collectAtHome = (storage: LocalHistoryStorage) =>
-  Effect.runPromise(
-    collectSelectedHarnessResults({ harness: null, includeCursor: false }).pipe(
+const COLLECTED_HARNESSES = ['claude', 'codex', 'opencode'] as const satisfies readonly HarnessKey[];
+
+/** Each harness's own collection pass over the home, by harness, as the engine's session sources run them. */
+const collectAtHome = async (
+  storage: LocalHistoryStorage,
+  harnesses: readonly HarnessKey[] = COLLECTED_HARNESSES,
+): Promise<Map<HarnessKey, HarnessAdapterCollection>> => {
+  const results = await Effect.runPromise(
+    Effect.forEach(harnesses, (harness) => HARNESS_ADAPTERS[harness].collectResult).pipe(
       Effect.provideService(LocalHistoryStorage, storage),
     ),
   );
+  return new Map(harnesses.map((harness, index) => [harness, results[index] as HarnessAdapterCollection]));
+};
+
+const observationsOf = (collected: ReadonlyMap<HarnessKey, HarnessAdapterCollection>, harness: HarnessKey) =>
+  collected.get(harness)?.observations ?? [];
 
 describe('skill observation collection', () => {
   test('collects declared, inferred, and exposed observations from one synthetic home', async () => {
@@ -321,10 +333,9 @@ describe('skill observation collection', () => {
     await seedCodex(home);
     await seedOpenCode(home);
 
-    const result = await collectAtHome(createLocalHistoryStorage(home));
-    const byHarness = new Map(result.harnesses.map((harness) => [harness.harness, harness.observations]));
+    const collected = await collectAtHome(createLocalHistoryStorage(home));
 
-    const claude = byHarness.get('claude') ?? [];
+    const claude = observationsOf(collected, 'claude');
     expect(claude.map(({ skillName }) => skillName).sort()).toEqual(['artifact-design', 'improve']);
     expect(claude.every(({ tier }) => tier === 'declared')).toBe(true);
     // The bundled skill resolves to nothing. That is a state, not a drop.
@@ -336,90 +347,74 @@ describe('skill observation collection', () => {
     expect(JSON.stringify(claude)).not.toContain('pre-release');
     expect(claude.find(({ skillName }) => skillName === 'improve')?.argsPresent).toBe(true);
 
-    const opencode = byHarness.get('opencode') ?? [];
+    const opencode = observationsOf(collected, 'opencode');
     expect(opencode.map(({ skillName }) => skillName).sort()).toEqual(['deleted-skill', 'web-design-guidelines']);
     expect(opencode.every(({ tier }) => tier === 'declared')).toBe(true);
     expect(opencode.find(({ skillName }) => skillName === 'deleted-skill')?.resolvedPath).toBeNull();
 
-    const codex = byHarness.get('codex') ?? [];
+    const codex = observationsOf(collected, 'codex');
     const exposed = codex.filter(({ tier }) => tier === 'exposed');
     const inferred = codex.filter(({ tier }) => tier === 'inferred');
     expect(exposed.map(({ skillName }) => skillName).sort()).toEqual(['imagegen', 'pr-review']);
     expect(inferred.map(({ skillName }) => skillName)).toEqual(['pr-review']);
     // pr-review is both offered and read. The two facts stay separate.
     expect(codex.filter(({ skillName }) => skillName === 'pr-review')).toHaveLength(2);
-
-    expect(result.observations).toHaveLength(claude.length + opencode.length + codex.length);
   });
 
   test('a harness with no skill signal reports an empty observation list rather than failing', async () => {
     const home = await makeHome();
     await seedOpenCode(home);
 
-    const result = await collectAtHome(createLocalHistoryStorage(home));
-    const claude = result.harnesses.find((harness) => harness.harness === 'claude');
+    const collected = await collectAtHome(createLocalHistoryStorage(home));
 
-    expect(claude?.observations).toEqual([]);
-    expect(result.observations.length).toBeGreaterThan(0);
+    expect(collected.get('claude')?.observations).toEqual([]);
+    expect(observationsOf(collected, 'opencode').length).toBeGreaterThan(0);
   });
 
-  test('Cursor reports as not observable rather than as a harness that observed nothing', async () => {
+  test('Cursor reports no observation channel rather than an empty one', async () => {
     const home = await makeHome();
     await seedClaude(home);
     await seedOpenCode(home);
 
-    const result = await Effect.runPromise(
-      collectSelectedHarnessResults({ harness: null, includeCursor: true }).pipe(
-        Effect.provideService(LocalHistoryStorage, createLocalHistoryStorage(home)),
-      ),
-    );
-    const cursor = result.harnesses.find((harness) => harness.harness === 'cursor');
-    const codex = result.harnesses.find((harness) => harness.harness === 'codex');
+    const collected = await collectAtHome(createLocalHistoryStorage(home), ['codex', 'cursor']);
+    const cursor = collected.get('cursor');
+    const codex = collected.get('codex');
 
-    // Codex has a collector and this home has no Codex history, so it genuinely
-    // observed nothing. Cursor cannot observe at all. Both carry an empty list,
-    // and the marker is the only thing that tells them apart (ADR 0022).
-    expect(cursor?.observations).toEqual([]);
+    // Codex has a collector and this home has no Codex history, so it genuinely observed nothing:
+    // an empty list with its completeness. Cursor cannot observe at all, so its pass carries neither,
+    // and the engine imports nothing for it (ADR 0022). The store derives the observability marker
+    // from the harness (`skillObservabilityFor`, usage-store `skill-observation-store.ts`).
     expect(codex?.observations).toEqual([]);
-    expect(cursor?.observability).toBe('not-observable');
-    expect(codex?.observability).toBe('observable');
-    expect(cursor?.observability).not.toBe(codex?.observability);
+    expect(codex?.observationCompleteness).toBeDefined();
+    expect(cursor?.observations).toBeUndefined();
+    expect(cursor?.observationCompleteness).toBeUndefined();
   });
 
-  test('the shared synthetic home yields every tier, and Cursor stays not observable', async () => {
+  test('the shared synthetic home yields every tier, and Cursor reports no observation channel', async () => {
     const home = await makeHome();
     await seedHarnessHome(home, { harnesses: ['claude', 'codex', 'cursor', 'opencode'], skillSignals: true });
 
-    const result = await Effect.runPromise(
-      collectSelectedHarnessResults({ harness: null, includeCursor: true }).pipe(
-        Effect.provideService(LocalHistoryStorage, createLocalHistoryStorage(home)),
-      ),
-    );
-    const observability = new Map(result.harnesses.map((harness) => [harness.harness, harness.observability]));
-    const tiers = new Map<string, Set<string>>();
-    for (const harness of result.harnesses) {
-      tiers.set(harness.harness, new Set(harness.observations.map(({ tier }) => tier)));
-    }
-    const names = (harness: string) =>
-      new Set(result.harnesses.find((entry) => entry.harness === harness)?.observations.map((o) => o.skillName) ?? []);
+    const collected = await collectAtHome(createLocalHistoryStorage(home), [...COLLECTED_HARNESSES, 'cursor']);
+    const tiers = (harness: HarnessKey) => new Set(observationsOf(collected, harness).map(({ tier }) => tier));
+    const names = (harness: HarnessKey) => new Set(observationsOf(collected, harness).map((o) => o.skillName));
 
-    expect(tiers.get('claude')).toEqual(new Set(['declared']));
-    expect(tiers.get('opencode')).toEqual(new Set(['declared']));
-    expect(tiers.get('codex')).toEqual(new Set(['exposed', 'inferred']));
+    expect(tiers('claude')).toEqual(new Set(['declared']));
+    expect(tiers('opencode')).toEqual(new Set(['declared']));
+    expect(tiers('codex')).toEqual(new Set(['exposed', 'inferred']));
     expect(names('claude')).toEqual(
       new Set([FIXTURE_SKILL_NAMES.claudeDeclared, FIXTURE_SKILL_NAMES.claudeUnresolved]),
     );
     expect(names('opencode')).toEqual(new Set([FIXTURE_SKILL_NAMES.openCodeDeclared]));
     expect(names('codex')).toEqual(new Set([FIXTURE_SKILL_NAMES.codexExposed, FIXTURE_SKILL_NAMES.codexUnread]));
 
-    expect(observability.get('cursor')).toBe('not-observable');
-    expect(result.harnesses.find((harness) => harness.harness === 'cursor')?.observations).toEqual([]);
+    expect(collected.get('cursor')?.observations).toBeUndefined();
+    expect(collected.get('cursor')?.observationCompleteness).toBeUndefined();
 
     // The bundled Claude skill and the unread Codex skill are the two states the
     // surface exists to show: invoked-but-unmanaged, and offered-but-unused.
-    const claude = result.harnesses.find((harness) => harness.harness === 'claude')?.observations ?? [];
+    const claude = observationsOf(collected, 'claude');
     expect(claude.find(({ skillName }) => skillName === FIXTURE_SKILL_NAMES.claudeUnresolved)?.resolvedPath).toBeNull();
-    const codex = result.harnesses.find((harness) => harness.harness === 'codex')?.observations ?? [];
+    const codex = observationsOf(collected, 'codex');
     expect(codex.filter(({ skillName }) => skillName === FIXTURE_SKILL_NAMES.codexUnread).map((o) => o.tier)).toEqual([
       'exposed',
     ]);
@@ -618,7 +613,9 @@ describe('skill observation collection', () => {
     // entries: a warm re-scan must not re-read a single transcript.
     expect(second.counts.readLines).toBe(0);
     expect(second.counts.openDatabase).toBe(0);
-    expect(secondResult.observations).toEqual(firstResult.observations);
-    expect(secondResult.observations.length).toBeGreaterThan(0);
+    const observations = (collected: ReadonlyMap<HarnessKey, HarnessAdapterCollection>) =>
+      COLLECTED_HARNESSES.flatMap((harness) => observationsOf(collected, harness));
+    expect(observations(secondResult)).toEqual(observations(firstResult));
+    expect(observations(secondResult).length).toBeGreaterThan(0);
   });
 });

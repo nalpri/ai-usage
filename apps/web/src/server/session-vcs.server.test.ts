@@ -232,8 +232,8 @@ describe('session VCS server', () => {
       '9 and 10': ['10', '9'],
       '99, 100 and 101': ['100', '101', '99'],
       'sixteen entries': ['1', '10', '11', '12', '13', '14', '15', '16', '2', '3', '4', '5', '6', '7', '8', '9'],
-      // `gh` never prints the empty query; the parser keeps it, and the contract names a pull request by URL.
-      'the same number under two URLs': ['27', '27?'],
+      // `gh` never prints the empty query; it is not part of the URL, so both spellings name one pull request.
+      'the same number under two URLs': ['27'],
       'the same pull request twice': ['27'],
     });
 
@@ -254,6 +254,45 @@ describe('session VCS server', () => {
       distinct: await outputsOf([pullRequest(9), pullRequest(10), pullRequest(99), pullRequest(100)]),
       'with a duplicate': await outputsOf([pullRequest(9), pullRequest(10), pullRequest(10), pullRequest(100)]),
     }).toEqual({ distinct: ['10 100 9 99'], 'with a duplicate': ['10 100 9'] });
+  });
+
+  test('every spelling of one pull request resolves to one entry with the canonical URL', async () => {
+    const canonical = 'https://github.com/fixture/project/pull/27';
+    const spellings = [
+      canonical,
+      `${canonical}?`,
+      `${canonical}#`,
+      `${canonical}?#`,
+      'https://GITHUB.COM/fixture/project/pull/27',
+      'https://github.com:443/fixture/project/pull/27',
+      'https://GitHub.com/fixture/project/pull/27?',
+      'https://github.com:443/fixture/project/pull/27#',
+      'https://GITHUB.com:443/fixture/project/pull/27?#',
+    ];
+    const resolveSpellings = async (urls: readonly string[]) => {
+      const response = await resolveSessionVcsForServer(
+        request,
+        dependencies({
+          resolver: createGhSessionVcsProviderResolver({
+            findExecutable: () => Promise.resolve('/usr/bin/gh'),
+            run: () => Promise.resolve({ stdout: JSON.stringify(urls.map((url) => ({ number: 27, url }))) }),
+          }),
+        }),
+      );
+      return response.status === 'available' ? response.pullRequests.map(({ url }) => url) : response.reason;
+    };
+    const rotations = spellings.map((_, start) => [...spellings.slice(start), ...spellings.slice(0, start)]);
+    const outcomes: Record<string, unknown> = {};
+    for (const url of spellings) {
+      outcomes[url] = await resolveSpellings([url]);
+    }
+    for (const order of [...rotations, ...rotations.map((rotation) => [...rotation].reverse())]) {
+      outcomes[`all, from ${order.join(' ')}`] = await resolveSpellings(order);
+    }
+    expect(
+      Object.values(outcomes).filter((outcome) => JSON.stringify(outcome) !== JSON.stringify([canonical])),
+    ).toEqual([]);
+    expect(Object.keys(outcomes)).toHaveLength(spellings.length * 3);
   });
 
   test('a session whose branch has pull requests 9 and 10 resolves to both', async () => {

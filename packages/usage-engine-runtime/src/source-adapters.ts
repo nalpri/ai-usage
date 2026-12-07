@@ -13,7 +13,6 @@ import {
 import { CHECKOUT_STATUS_DEFAULTS, observeCheckoutStatus } from '@ai-usage/local-collectors/checkout-status';
 import { collectClaudeDesktopSessions } from '@ai-usage/local-collectors/claude-desktop-sessions';
 import {
-  collectClaudeRetentionWarnings,
   type HarnessAdapter,
   type IncrementalHarnessCollector,
   selectedHarnessAdapters,
@@ -39,7 +38,7 @@ import {
   stripProjectPath,
 } from '@ai-usage/local-collectors/rtk-enrichment';
 import type { BoundedProcessRunner } from '@ai-usage/local-machine/bounded-process';
-import type { LocalHistoryError } from '@ai-usage/local-machine/errors';
+import { LocalHistoryError } from '@ai-usage/local-machine/errors';
 import {
   LocalHistoryStorage,
   type LocalHistoryStorage as LocalHistoryStorageService,
@@ -391,7 +390,16 @@ const cursorOptions = (
   configCwd: string | undefined,
 ): Effect.Effect<Parameters<typeof selectedHarnessAdapters>[0]['cursorCsv'], SourceRunError> =>
   resolveCursorInputOptions(storage, configCwd).pipe(
-    Effect.mapError((cause) => sourceFailure('cursor.sessions', cause)),
+    Effect.mapError((cause) =>
+      // A config read fails as a `LocalHistoryError` naming the config file.
+      cause instanceof LocalHistoryError && cause.path !== undefined
+        ? new SourceRunError({
+            cause,
+            message: `The ai-usage config is invalid: ${cause.path}`,
+            sourceId: 'cursor.sessions',
+          })
+        : sourceFailure('cursor.sessions', cause),
+    ),
   );
 
 /** What one session-source pass collected from its harness. */
@@ -415,15 +423,6 @@ interface SessionPassCollection {
   warnings: readonly SanitizableSourceWarning[];
   workObservations?: readonly CodexWorkObservation[];
 }
-
-const collectHarness = (
-  adapter: HarnessAdapter,
-): Effect.Effect<SessionPassCollection, unknown, LocalHistoryStorageService> => {
-  if (adapter.collectResult) {
-    return adapter.collectResult;
-  }
-  return adapter.collect.pipe(Effect.map((rows) => ({ rows, warnings: [] })));
-};
 
 interface SkillObservationImportCandidate {
   readonly index: number;
@@ -522,7 +521,7 @@ const collectSessionSource = (
   }
   return withPerfSpan(
     `aiUsage.engine.${input.id}.collect`,
-    memory.collector === null ? collectHarness(adapter) : memory.collector({ complete }),
+    memory.collector === null ? adapter.collectResult : memory.collector({ complete }),
     (result) => ({
       complete,
       observations: result.observations?.length ?? 0,
@@ -908,6 +907,27 @@ const importSessionWorkObservations = (
     return importedWork;
   });
 
+// Only the Cursor detection reports `misconfigured`: its config, or a managed export it lists, cannot be used.
+// Building the adapter reads both again and fails with the cause, so the run fails instead of reading as a
+// missing input. When they read again, they were repaired since: detect again. When that detection finds them
+// broken again, the run fails with the cause of the next read, or as a source failure when that read succeeds.
+const detectSessionSourceForRun = (input: SessionSourceInput) =>
+  Effect.gen(function* () {
+    const availability = yield* input.detect;
+    if (availability.availability !== 'misconfigured') {
+      return availability;
+    }
+    yield* input.adapter();
+    const again = yield* input.detect;
+    if (again.availability !== 'misconfigured') {
+      return again;
+    }
+    yield* input.adapter();
+    return yield* Effect.fail(
+      sourceFailure(input.id, new Error('The source configuration changed while the run read it.')),
+    );
+  });
+
 const runSessionSource = (input: SessionSourceInput, memory: SessionSourceMemory, context: SourceRunContext) =>
   Effect.gen(function* () {
     // Nothing an earlier pass returned may be taken as recorded unless that pass ended cleanly.
@@ -924,17 +944,13 @@ const runSessionSource = (input: SessionSourceInput, memory: SessionSourceMemory
       }).pipe(Effect.mapError((cause) => sourceFailure(input.id, cause)));
     }
     yield* reportProgress(context, { phase: 'reading' });
-    const availability = yield* input.detect;
+    const availability = yield* detectSessionSourceForRun(input);
     if (availability.availability !== 'detected') {
       return sourceUnavailableResult();
     }
     const adapter = yield* input.adapter();
     const collection = yield* collectSessionSource(input, memory, adapter, complete);
     yield* abortIfRequested(context.signal);
-    const retentionWarnings =
-      input.id === 'claude.sessions'
-        ? yield* collectClaudeRetentionWarnings.pipe(Effect.provideService(LocalHistoryStorage, input.storage))
-        : [];
     yield* reportProgress(context, {
       completed: collection.rows.length,
       phase: 'normalizing',
@@ -992,7 +1008,6 @@ const runSessionSource = (input: SessionSourceInput, memory: SessionSourceMemory
     }).pipe(Effect.mapError((cause) => sourceFailure(input.id, cause)));
     const warnings = sanitizeSourceWarnings(input.label, [
       ...collection.warnings,
-      ...retentionWarnings,
       ...retirementWarnings,
       ...heldTurnWarnings,
       ...supersessionWarnings,

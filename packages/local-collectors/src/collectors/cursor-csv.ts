@@ -415,6 +415,8 @@ export const declareCursorSourceTurns = <Row>(
             harness: 'cursor',
             message: `Cursor source turns not declared for ${skipped} row(s) above ${maxTurnsPerRow} turns`,
             operation: CURSOR_SOURCE_TURNS_SKIPPED_OPERATION,
+            // The rows left out, the unit the published sentence counts.
+            rejectedRecords: skipped,
           },
         ]
       : [];

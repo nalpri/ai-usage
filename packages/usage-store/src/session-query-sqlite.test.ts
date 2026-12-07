@@ -901,6 +901,112 @@ describe('durable session query SQLite projections', () => {
     }
   });
 
+  test('falls back to the source identity of a session exactly as the pure projection does', async () => {
+    // A newer revision retitled `standalone-b` (its row identity moved) and holds `unknown-cost` twice.
+    const retitled = {
+      ...row('standalone-b', 40),
+      name: 'standalone-b, renamed',
+      sessionLabel: 'standalone-b, renamed',
+    };
+    // A stored source session id that ends with a space (a child of a campaign whose root key is
+    // trimmed: the overview records require a trimmed campaign key), renamed by the newer revision too.
+    const spacedCampaign = { parent: 'campaign-root', root: 'campaign-root' };
+    const spacedRetitled = {
+      ...row('spaced-session ', 3, spacedCampaign),
+      name: 'spaced, renamed',
+      sessionLabel: 'spaced, renamed',
+    };
+    const fixtureRows = [
+      ...rows.filter((candidate) => candidate.source?.sourceSessionId !== 'standalone-b'),
+      retitled,
+      { ...row('unknown-cost', 15), model: 'gpt-5.5' },
+      spacedRetitled,
+    ];
+    const { database } = await openRowsDatabase(fixtureRows);
+    const source = (sourceSessionId: string) => ({ harness: 'Codex', machineId: 'machine-a', sourceSessionId });
+    const staleRowId = sessionRowIdentity(row('standalone-b', 40));
+    const cases = {
+      'a row identity answers first': {
+        revision: 'revision-a',
+        rowId: sessionRowIdentity(rows[0]!),
+        source: source('standalone-b'),
+      },
+      'a moved row identity answers by its source session': {
+        revision: 'revision-a',
+        rowId: staleRowId,
+        source: source('standalone-b'),
+      },
+      'two rows of one source session answer missing': {
+        revision: 'revision-a',
+        rowId: staleRowId,
+        source: source('unknown-cost'),
+      },
+      'a campaign root answers as its own session, never as the campaign': {
+        revision: 'revision-a',
+        rowId: staleRowId,
+        source: source('campaign-root'),
+      },
+      'another harness answers missing': {
+        revision: 'revision-a',
+        rowId: staleRowId,
+        source: { ...source('standalone-b'), harness: 'Claude Code' },
+      },
+      'a source session id is asked byte for byte, its trailing space included': {
+        revision: 'revision-a',
+        rowId: sessionRowIdentity(row('spaced-session ', 3, spacedCampaign)),
+        source: source('spaced-session '),
+      },
+      'the trimmed source session id names no session': {
+        revision: 'revision-a',
+        rowId: sessionRowIdentity(row('spaced-session ', 3, spacedCampaign)),
+        source: source('spaced-session'),
+      },
+    };
+    const traces: { params: readonly SqliteQueryBinding[]; sql: string }[] = [];
+    try {
+      const answers = Object.fromEntries(
+        Object.entries(cases).map(([name, request]) => {
+          const actual = executeMaterializedSessionQuery(database, 'session-lookup', request, (query) =>
+            traces.push(query),
+          );
+          expect(actual).toEqual(projectSessionLookup(fixtureRows, request));
+          return [name, actual];
+        }),
+      );
+      expect(answers['a row identity answers first']).toMatchObject({ found: true });
+      expect(answers['a moved row identity answers by its source session']).toMatchObject({ found: true });
+      expect(
+        'row' in answers['a moved row identity answers by its source session']! &&
+          answers['a moved row identity answers by its source session'].row?.rowId,
+      ).toBe(sessionRowIdentity(retitled));
+      expect(answers['two rows of one source session answer missing']).toMatchObject({ found: false, row: null });
+      const root = answers['a campaign root answers as its own session, never as the campaign'];
+      expect(root).toMatchObject({ found: true, row: { rowId: sessionRowIdentity(rows[1]!) } });
+      expect(root && 'row' in root ? root.row?.campaignTotalCount : 'no row').toBeUndefined();
+      expect(answers['another harness answers missing']).toMatchObject({ found: false, row: null });
+      expect(answers['a source session id is asked byte for byte, its trailing space included']).toMatchObject({
+        found: true,
+        row: { rowId: sessionRowIdentity(spacedRetitled) },
+      });
+      expect(answers['the trimmed source session id names no session']).toMatchObject({ found: false, row: null });
+
+      // The fallback reads only the rows of that revision, machine and harness through an index.
+      const fallbackTrace = traces.find((trace) => trace.sql.includes('machine_id'));
+      if (!fallbackTrace) {
+        throw new Error('Expected the fallback SQL trace');
+      }
+      const details = database
+        .query(`EXPLAIN QUERY PLAN ${fallbackTrace.sql}`)
+        .all(...fallbackTrace.params)
+        .map((step) => (step as { detail: string }).detail);
+      expect(details.some((detail) => detail.includes('SEARCH served_report_rows USING INDEX'))).toBe(true);
+      expect(details.some((detail) => detail.includes('harness=? AND machine_id=?'))).toBe(true);
+      expect(details.some((detail) => detail.includes('SCAN served_report_rows'))).toBe(false);
+    } finally {
+      database.close();
+    }
+  });
+
   test('looks up canonical root and child sessions without acquiring their preceding campaign pages', async () => {
     const { database } = await openFixtureDatabase();
     const request = queryRequest({ pageSize: 1, sort: [{ desc: false, id: 'session' }] });

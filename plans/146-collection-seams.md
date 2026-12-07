@@ -1105,3 +1105,115 @@ cache code).
 ## Execution notes
 
 (Append dated notes here: interface proposals, approvals, observed row changes.)
+
+### 2026-12-07 — Packet D: interface decision and execution
+
+Executed on branch `plan-146-db-one-result-per-pass` from `7f0918ea` (main after #142). Packet
+status: D DONE (this note stands in for the status table, which stays as planned).
+
+**Drift check.** Every cited symbol still exists with the excerpt's meaning; only line numbers moved:
+`collect`/optional `collectResult` at `LC/collectors/index.ts:87-88`, the orchestrator at `:264` and
+`:326`, the engine fallback `collectHarness` at `ER/source-adapters.ts:419-426`, the retention call at
+`:934-937` and its list entry at `:995`. Plan 144 had deleted none of these symbols.
+
+**Decided interface** (executor, with an independent second opinion as the 2026-12-05 operator
+answer requires: a fresh read-only reader on another model reviewed the proposal against the code and
+answered "approve with changes"; its changes are folded in below):
+
+```ts
+// LC/collectors/index.ts
+export interface HarnessAdapter {
+  collectResult: Effect.Effect<HarnessAdapterCollection, LocalHistoryError, LocalHistoryStorageService>;
+  createIncrementalCollector?: () => IncrementalHarnessCollector;
+  metadata: HarnessMetadata;
+}
+export interface HarnessSelection { cursorCsv?: …; harness: HarnessKey | null; includeCursor: boolean }
+```
+
+- `HarnessAdapterCollection` stays the one pass result, every optional field unchanged.
+- `HarnessSelection.keepSource` is deleted: only the deleted orchestrator read it.
+- Kept exports: `HARNESS_ADAPTERS`, `selectedHarnessAdapters`, `HarnessSelection`, `HarnessAdapter`,
+  `IncrementalHarnessCollector`, `HarnessAdapterCollection`.
+- Deleted: `collectSelectedHarnessResults`, `collectSelectedHarnessRows`, `collectAdapter`,
+  `collectHarnessResult`, `HarnessCollectionResult`, `SelectedHarnessCollectionResult`,
+  `HarnessCollectionStatus`; `collectClaude`, `collectCodex`, `collectOpenCode`, `collectCursor`;
+  `enrichCollectorRowsWithRtkSavingsResult`, `enrichCollectorRowsWithRtkSavings`,
+  `CollectorRowsWithWarnings`, `stripCollectorMetadata`; the `collectClaudeRetentionWarnings`
+  re-export, and the function's own export: it is now private to `collectors/claude.ts` and its unit
+  tests assert through `collectClaudeResult(...).warnings`.
+- Claude retention: `collectClaudeResultWith` reads the settings on every pass, outside the transcript
+  cache, and appends the notice LAST in its warnings (after the unknown-record count). The engine
+  list it fed was `[...collection.warnings, ...retentionWarnings, ...retirementWarnings, …]`, so the
+  sequence `sanitizeSourceWarnings` partitions and caps is identical; `claude.settings` keeps its
+  engine-added priority in `source-warnings.ts` (not touched).
+- ER: `collectHarness` deleted, `collectSessionSource` calls `adapter.collectResult`; the separate
+  retention call and its list entry deleted; the import of `collectClaudeRetentionWarnings` is gone.
+
+**Deletion test.** No production caller of any deleted name (grep over `packages`, `apps`, `tools`);
+the engine already called `collectResult` on every adapter, so the `collect` fallback was dead.
+`HarnessAdapter` stays: removing it would push a four-way dispatch into the engine.
+
+**Behaviour.** No stored row, cache version or schema changes. Observable differences, all outside
+the store: a direct caller of `collectClaudeResult` now receives the retention notice; the settings
+read now runs inside the engine span `aiUsage.engine.claude.sessions.collect` (before, it ran right
+after it, after an abort check); the orchestrator span `aiUsage.collect.<harness>` no longer exists,
+so packet A's warm-pass measurement should read `aiUsage.engine.claude.sessions.collect` or time
+`collectClaudeResult` directly. The deleted `collectCursor` failed on a Cursor database read error;
+`collectCursorResult`, the only path production used, turns it into a warning — tests that used the
+rows-only variant now read `.rows` of the result.
+
+**Tests.** Entry points migrated to `HARNESS_ADAPTERS[key].collectResult`,
+`selectedHarnessAdapters(selection)[0].collectResult` (Cursor CSV) or a local `.rows` helper:
+`LC/db-collectors.test.ts`, `LC/skill-observation-collection.integration.test.ts`,
+`ER/skill-observation-chain.integration.test.ts`, `LC/claude-history.test.ts`,
+`LC/codex-history.test.ts`. Orchestrator-only assertions deleted: `status` (each harness's warnings
+are asserted instead) and `observability` (re-expressed on the adapter result: Cursor's pass carries
+neither `observations` nor `observationCompleteness`, Codex's carries both, which is what the engine
+reads; the marker itself is the store's, `usage-store/src/skill-observation-store.ts` and its tests).
+`LC/rtk-enrichment.test.ts` now covers `matchRtkSavingsWindows` + `rtkRowWindow` with the same two
+cases (narrowest window, missing history). New: `ER/source-adapters.test.ts` "a Claude session pass
+reports the retention notice of its collector exactly once" (and none once retention is raised);
+`LC/claude-collector-cache.test.ts` "re-reads the retention setting on a warm pass, outside the
+transcript cache" (its fixture now seeds `cleanupPeriodDays: 3650` so other cases carry no notice);
+`LC/db-collectors.test.ts` "puts the retention notice after every warning of the Claude pass itself".
+Engine test adapters lose their `collect` field; the two incremental-only fixtures get a
+`collectResult` that dies if ever called.
+
+### 2026-12-07 — Packet B: interface decision and execution
+
+Same branch, after packet D. Packet status: B DONE.
+
+**Drift check.** Both closures still exist with the excerpt's meaning (`LC/collectors/opencode.ts`
+`readOpenCodeDatabaseFacts`, `LM/opencode-session-analysis.ts` `readOpenCodeDetailRows`), and the
+analysis docstring still said "current schema first" against legacy-first code.
+
+**Decided interface** (the recommended one, unchanged; the same independent second-opinion reader
+answered "approve" after checking that no early `continue`/`return` in either schema loop makes the
+deferred fold differ from today's end-of-loop fold, and that both callers claim at the same points as
+before, the collector before decoding):
+
+```ts
+// LM/opencode-schema.ts, beside openCodeSchemaKinds
+export interface OpenCodeMessageClaims {
+  readonly beginSchema: () => (messageId: string | null) => boolean;
+}
+export const createOpenCodeMessageClaims: () => OpenCodeMessageClaims;
+```
+
+Invariants: one instance per database read, one `beginSchema` per schema in `openCodeSchemaKinds`
+order; a null id is always read; an id read by an earlier schema is skipped; any other id is read by
+every row of the current schema carrying it. `beginSchema` folds the previous schema's ids before it
+returns. No error mode. No new package export entry (`./opencode-schema` is already exported).
+Deletion test: both closures, their per-schema sets and the two hand-written folds are gone. The
+analysis docstring now says legacy tables first, a message in both schemas read from its legacy
+original. ADR 0090's ownership rule is untouched (the foreign-message filter stays where it was).
+
+**Tests.** New `LM/opencode-schema.test.ts`: cross-schema skip, repeated ids within one schema,
+null ids, an empty schema and fresh instances. Kept as the behaviour proof: the analysis test
+"reads a partially migrated session once per message across both schemas"
+(`LM/opencode-session-analysis.test.ts`) and the collection/analysis parity test "keeps report and
+detail projection facts identical across the session_v2 and legacy schemas"
+(`LC/opencode-session-facts.test.ts`), both green unchanged. The unit test went into a new file next
+to its module rather than into `opencode-session-analysis.test.ts`, which already holds the
+analysis-level proof. Both `legacy, plan 127` complexity suppressions on the two readers are still
+needed (checked by removing each: Biome reports the function again).

@@ -25,7 +25,7 @@
     workAttentionRequest,
     workAttentionRequestFromSearch,
   } from '../../query/options/work-attention';
-  import { createRetainedQueryFailure } from '../../query/retained-failure.svelte';
+  import { createRetainedQueryFailure, retainedServerFailureFor } from '../../query/retained-failure.svelte';
   import { useOptionalWebQueryRpcContext } from '../../query/rpc-context.svelte';
   import { workSessionsFailure } from '../../query/work-prefetch';
   import { createReportClient } from '../../rpc/report-client';
@@ -46,7 +46,8 @@
     workRootId,
     writeWorkAttentionSearch,
   } from './work-attention-model';
-  import type { WorkPageData } from './work-load';
+  import { type WorkPageData, workAttentionRequestKey } from './work-load';
+  import WorkReadFailure from './work-read-failure.svelte';
   import WorkSources from './work-sources.svelte';
   import {
     workAside,
@@ -84,24 +85,51 @@
 
   // --- Declared outcomes (the resume surface) ---------------------------------------------------
   const contextRead = $derived(workAttentionRequestFromSearch(new URL(page.url.href).searchParams));
-  const attentionQuery = createQuery(() =>
+  const attentionOptions = $derived(
     workAttentionQueryOptions(clients.attention, contextRead.ok ? contextRead.input : workAttentionRequest(), {
       browser,
       enabled: contextRead.ok,
     }),
   );
+  const attentionQuery = createQuery(() => attentionOptions);
   const dataset = $derived(contextRead.ok ? (attentionQuery.data ?? null) : null);
+  // A Retry clears the error of a read without data while it asks again; the failure, its region and
+  // its focused Retry stay until the read answers.
+  // Keyed by request: the failure of one history window or project is never shown while another is read.
+  const attentionRequest = $derived(workAttentionRequestKey(contextRead));
+  const attentionFailure = createRetainedQueryFailure(
+    () => attentionQuery,
+    () => attentionRequest,
+  );
+  // The server's failure names its request too: shown only while that request is observed and the
+  // browser has not read it yet, then dropped for good. Only a document load carries one (a client
+  // navigation's data has none), and a document load mounts a new page, so the first one is the only one.
+  let serverAttentionFailure = $state.raw(untrack(() => data.attentionFailure));
+  $effect.pre(() => {
+    const kept = retainedServerFailureFor(
+      untrack(() => serverAttentionFailure),
+      attentionRequest,
+      attentionQuery.status,
+    );
+    if (kept === null) {
+      serverAttentionFailure = null;
+    }
+  });
+  const shownServerAttentionFailure = $derived(
+    retainedServerFailureFor(serverAttentionFailure, attentionRequest, attentionQuery.status),
+  );
   const attentionError = $derived.by(() => {
     if (!contextRead.ok) {
       return contextRead.error.message;
     }
-    if (attentionQuery.error instanceof WorkAttentionQueryError) {
-      return attentionQuery.error.message;
+    const failure = attentionFailure.current;
+    if (failure instanceof WorkAttentionQueryError) {
+      return failure.message;
     }
-    if (attentionQuery.error) {
+    if (failure) {
       return 'Declared outcomes could not be read.';
     }
-    return dataset ? null : (data.attentionFailure?.message ?? null);
+    return shownServerAttentionFailure?.message ?? null;
   });
 
   // --- URL state: filters, selection -------------------------------------------------------------
@@ -282,6 +310,17 @@
   {/if}
 {/snippet}
 
+<!-- Query keeps the last ranking next to a failed refresh: shown, and said to be the last one read. -->
+{#snippet refreshFailure(
+  message: string,
+  caveat: string,
+)}
+  <section class={workPanel}>
+    <p class={workHeading}>Declared outcomes could not be refreshed</p>
+    <WorkReadFailure {caveat} class={workMuted} label="Declared outcomes" {message} reads={() => [attentionOptions]} />
+  </section>
+{/snippet}
+
 <svelte:head><title>Work · ai-usage</title></svelte:head>
 <div class={shell}>
   <main class={pageClass} data-route-shell="work" data-work-hydrated={hydrated}>
@@ -352,6 +391,10 @@
       <!-- Delegations are checkout-scoped, not session-scoped: Work-wide state, beside the sources. -->
       <WorkDelegations mode={data.mode} />
       {#if dataset}
+        <!-- The modal drawer hides the page: while it is open, the one region is in it. -->
+        {#if attentionError && !drawerOpen}
+          {@render refreshFailure(attentionError, 'The ranking below is the last answer read and may be out of date.')}
+        {/if}
         <div class={workLayout}>
           <WorkAttentionBoard
             {dataset}
@@ -394,6 +437,12 @@
             trapFocus
           >
             <div class={workDrawerBody}>
+              {#if attentionError && drawerOpen}
+                {@render refreshFailure(
+                  attentionError,
+                  'The root below is the last answer read and may be out of date.',
+                )}
+              {/if}
               {#if selectedRoot}
                 {@render detail()}
               {/if}
@@ -401,18 +450,20 @@
           </Drawer>
         {/if}
       {:else if attentionError}
-        <section class={workPanel} role="alert">
+        <section class={workPanel}>
           <p class={workHeading}>Declared outcomes are unavailable</p>
-          <p class={workMuted}>{attentionError}</p>
-          <p class={workMuted}>This does not establish that there is nothing to do.</p>
-          <button
-            class={workButton}
-            disabled={attentionQuery.isFetching}
-            onclick={() => attentionQuery.refetch()}
-            type="button"
-          >
-            Retry declared outcomes
-          </button>
+          {#if contextRead.ok}
+            <WorkReadFailure
+              caveat="This does not establish that there is nothing to do."
+              class={workMuted}
+              label="Declared outcomes"
+              message={attentionError}
+              reads={() => [attentionOptions]}
+            />
+          {:else}
+            <!-- No read was asked: nothing to retry until the context is corrected (announced above). -->
+            <p class={workMuted}>{attentionError} This does not establish that there is nothing to do.</p>
+          {/if}
         </section>
       {:else}
         <p class={workMuted} role="status">Reading declared outcomes…</p>

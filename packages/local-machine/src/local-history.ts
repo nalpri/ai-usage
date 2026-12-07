@@ -60,7 +60,8 @@ export interface LocalHistoryStorage {
    */
   readConfigText: (filePath: string, maxBytes?: number) => Effect.Effect<string, LocalHistoryError>;
   readDir: (dirPath: string) => Effect.Effect<LocalHistoryDirEntry[], LocalHistoryError>;
-  readFileMetadata?: (filePath: string) => Effect.Effect<LocalHistoryFileMetadata, LocalHistoryError>;
+  /** Size and modification time of a regular history file; a symlink or a non-file fails it. */
+  readFileMetadata: (filePath: string) => Effect.Effect<LocalHistoryFileMetadata, LocalHistoryError>;
   /**
    * `oversizedLines` counts records dropped for exceeding `maxLineBytes`. They
    * are reported rather than thrown so one unreadable record costs its own
@@ -81,7 +82,8 @@ export interface LocalHistoryStorage {
     limits?: { maxBytes?: number; maxLineBytes?: number },
   ) => Effect.Effect<LocalHistoryLinesRead, LocalHistoryError>;
   readText: (filePath: string, maxBytes?: number) => Effect.Effect<string, LocalHistoryError>;
-  readTextRange?: (
+  /** At most `maximumBytes` bytes of a regular file from `offset`, decoded as UTF-8; never decompresses. */
+  readTextRange: (
     filePath: string,
     offset: number,
     maximumBytes: number,

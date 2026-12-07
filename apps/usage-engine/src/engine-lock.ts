@@ -26,9 +26,9 @@ const MAX_LOCK_METADATA_BYTES = 4096;
 const LOCK_INITIALIZATION_DEADLINE_MS = 250;
 const LOCK_INITIALIZATION_POLL_MS = 10;
 const LOCK_ACQUISITION_ATTEMPTS = 8;
-const LOCK_TEMPORARY_GRACE_MS = 1000;
 const LOCK_RECOVERY_POLL_MS = 10;
 const LOCK_RECOVERY_SETTLE_DEADLINE_MS = 500;
+const LOCK_LINK_SNAPSHOT_ATTEMPTS = 3;
 const RENDEZVOUS_TEMPORARY_FILE_PATTERN =
   /^\.rendezvous-(\d+)-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.tmp$/;
 const LOCK_TEMPORARY_FILE_PATTERN =
@@ -88,13 +88,26 @@ export interface UsageEngineLock {
   readonly release: () => Promise<void>;
 }
 
+type RecoveryClaimStep = 'adopted' | 'created' | 'elected' | 'listed' | 'opened' | 'surveyed' | 'unlinked';
+type RecoveryClaimStepHook = ((step: RecoveryClaimStep, claimPath: string) => Promise<void>) | undefined;
+
 export interface AcquireUsageEngineLockOptions {
+  /** @internal Step seam after the lock temporary file scavenger listed a temporary file, before it inspects it. */
+  readonly afterLockTemporaryListed?: (temporaryPath: string) => Promise<void>;
   /** @internal Fault injection after a missing replacement final is proven. */
   readonly afterPublishedLockRollbackAbsent?: (lockPath: string) => Promise<void>;
   /** @internal Fault injection after the replacement final is linked. */
   readonly afterRecoveredLockLinked?: (lockPath: string) => Promise<void>;
   /** @internal Fault injection after this acquisition created a store path directory, before its checks. */
   readonly afterStoreDirectoryCreated?: (directory: string) => Promise<void>;
+  /**
+   * @internal Step seam of the recovery claims: after this start created (`created`) or adopted (`adopted`) its own
+   * claim, after a scan listed a claim and before it is inspected (`listed`), after a claim was opened and read,
+   * before it is checked again (`opened`), after stale-lock recovery listed the claims, before it acts on them
+   * (`surveyed`, with the lock path), and after this start's claim won the election or was adopted, before the other
+   * starts' intents are drained (`elected`).
+   */
+  readonly atRecoveryClaimStep?: (step: RecoveryClaimStep, claimPath: string) => Promise<void>;
   /** @internal Fault injection between each directory this acquisition's own `mkdir` created and its record. */
   readonly beforeCreatedDirectoriesRecorded?: (directory: string) => Promise<void>;
   /** @internal Fault injection before replacement-final rollback inspection. */
@@ -277,7 +290,7 @@ const inspectDatabaseLockTarget = async (
   };
 };
 
-const recoveryOwnerIsLive = async (owner: RecoveryOwner): Promise<boolean> => {
+const recoveryOwnerIsLive = async (owner: Pick<RecoveryOwner, 'pid' | 'processStartTimeTicks'>): Promise<boolean> => {
   if (!processIsAlive(owner.pid)) {
     return false;
   }
@@ -311,8 +324,15 @@ const recoveryOwnerFromMatch = (match: RegExpExecArray): RecoveryOwner | undefin
 const recoveryOwnerFileSegment = (owner: RecoveryOwner): string =>
   `${owner.pid}-${owner.processStartTimeTicks ?? 'none'}-${owner.createdAtMs}-${randomUUID()}`;
 
-const recoveryOwnerIsAbandoned = async (owner: RecoveryOwner): Promise<boolean> =>
-  Date.now() - owner.createdAtMs >= LOCK_TEMPORARY_GRACE_MS && !(await recoveryOwnerIsLive(owner));
+/**
+ * The one rule for every file a start names after itself (acquisition intent, recovery claim, lock temporary file):
+ * it is abandoned as soon as its owner is proven dead, whatever the file's age. Proof is a PID with no process, or a
+ * PID whose process started at another time than the owner recorded. An owner that cannot be proven dead (its PID is
+ * alive and no start time tells it apart) is live for as long as that lasts.
+ */
+const recoveryOwnerIsAbandoned = async (
+  owner: Pick<RecoveryOwner, 'pid' | 'processStartTimeTicks'>,
+): Promise<boolean> => !(await recoveryOwnerIsLive(owner));
 
 const hasExactKeys = (value: Record<string, unknown>, keys: readonly string[]): boolean => {
   const actual = Object.keys(value).sort();
@@ -455,8 +475,8 @@ const listAcquisitionIntents = async (
       throw new Error(`Usage engine lock acquisition intent name was invalid and preserved: ${entry.name}`);
     }
     const intentPath = path.join(directory.path, entry.name);
-    const stats = await lstat(intentPath).catch(() => undefined);
-    if (!stats) {
+    const stats = await lstatClaimPath(intentPath);
+    if (typeof stats === 'string') {
       // A losing acquirer may remove its own validated intent between readdir and lstat.
       continue;
     }
@@ -485,24 +505,63 @@ const scavengeAbandonedAcquisitionIntents = async (
     if (
       intent.path !== ownIntent.path &&
       (await recoveryOwnerIsAbandoned(intent.owner)) &&
-      !(await removePrivateFileIfUnchanged(intent.path, intent.identity))
+      !(await removeAbandonedFile(intent.path, intent.identity))
     ) {
       throw new Error(`Usage engine abandoned acquisition intent changed during scavenging: ${intent.path}`);
     }
   }
 };
 
+/**
+ * `absent` when the path names nothing, `unreadable` when it could not be inspected for another reason. An `lstat` that
+ * races the file's `unlink` can report the inode with no link left: that name is being removed, so it is absent too.
+ */
+const lstatClaimPath = (claimPath: string): Promise<Stats | 'absent' | 'unreadable'> =>
+  lstat(claimPath).then(
+    (stats) => (stats.nlink === 0 ? 'absent' : stats),
+    (error: unknown) => (errorHasCode(error, 'ENOENT') ? 'absent' : 'unreadable'),
+  );
+
+/** Removes an abandoned owner's file. One already gone was removed by a peer that found the same owner dead. */
+const removeAbandonedFile = async (filePath: string, identity: FileIdentity): Promise<boolean> =>
+  (await removePrivateFileIfUnchanged(filePath, identity)) || (await lstatClaimPath(filePath)) === 'absent';
+
+const openClaimUnlessAbsent = async (claimPath: string): Promise<LockFile | undefined> => {
+  try {
+    // biome-ignore lint/suspicious/noBitwiseOperators: Node file-open flags are a documented bitmask API.
+    return await open(claimPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch (error) {
+    if (errorHasCode(error, 'ENOENT')) {
+      return;
+    }
+    throw error;
+  }
+};
+
+/**
+ * Reads one recovery claim. Peers withdraw, adopt (rename) and remove claims while others scan, so a claim whose name
+ * is gone when it is inspected, or whose name stopped naming the file while it was read (the file itself unchanged),
+ * is a peer's step and reads as `undefined`. A claim that is there and wrong (not a regular owner-only file, outside
+ * the size bound, replaced by another file, changed in place, content that is not this database's lock metadata) is
+ * refused and preserved.
+ */
 const inspectRecoveryClaim = async (
   claimPath: string,
   owner: RecoveryOwner,
   databasePath: string,
-): Promise<RecoveryClaim> => {
-  const pathStats = await lstat(claimPath).catch(() => undefined);
-  if (!pathStats?.isFile() || pathStats.isSymbolicLink()) {
+  atStep: RecoveryClaimStepHook,
+): Promise<RecoveryClaim | undefined> => {
+  const pathStats = await lstatClaimPath(claimPath);
+  if (pathStats === 'absent') {
+    return;
+  }
+  if (pathStats === 'unreadable' || !pathStats.isFile() || pathStats.isSymbolicLink()) {
     throw new Error(`Usage engine lock recovery claim was suspicious and preserved: ${claimPath}`);
   }
-  // biome-ignore lint/suspicious/noBitwiseOperators: Node file-open flags are a documented bitmask API.
-  const claimFile = await open(claimPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  const claimFile = await openClaimUnlessAbsent(claimPath);
+  if (!claimFile) {
+    return;
+  }
   try {
     const opened = await claimFile.stat();
     if (
@@ -516,16 +575,23 @@ const inspectRecoveryClaim = async (
       throw new Error(`Usage engine lock recovery claim was suspicious and preserved: ${claimPath}`);
     }
     const bytes = await readOpenedFileBounded(claimFile, opened.size);
+    await atStep?.('opened', claimPath);
     const afterOpen = await claimFile.stat();
-    const current = await lstat(claimPath).catch(() => undefined);
+    const readUnchanged =
+      bytes.byteLength === opened.size &&
+      sameIdentity(opened, afterOpen) &&
+      afterOpen.size === opened.size &&
+      hasCurrentOwner(afterOpen.uid) &&
+      isOwnerOnly(afterOpen.mode);
+    const current = await lstatClaimPath(claimPath);
+    if (current === 'absent' && readUnchanged) {
+      return;
+    }
     if (
-      bytes.byteLength !== opened.size ||
-      !sameIdentity(opened, afterOpen) ||
-      afterOpen.size !== opened.size ||
+      !readUnchanged ||
       afterOpen.nlink < 1 ||
-      !hasCurrentOwner(afterOpen.uid) ||
-      !isOwnerOnly(afterOpen.mode) ||
-      !current?.isFile() ||
+      typeof current === 'string' ||
+      !current.isFile() ||
       current.isSymbolicLink() ||
       current.nlink < 1 ||
       current.size !== opened.size ||
@@ -543,11 +609,13 @@ const inspectRecoveryClaim = async (
   }
 };
 
-const listRecoveryClaims = async (
+/** One pass over the claims, or `changed` as soon as a listed claim turns out withdrawn or adopted by a peer. */
+const scanRecoveryClaims = async (
   lockPath: string,
   directory: ValidatedStateDirectory,
   databasePath: string,
-): Promise<RecoveryClaim[]> => {
+  atStep: RecoveryClaimStepHook,
+): Promise<RecoveryClaim[] | 'changed'> => {
   await assertStateDirectoryUnchanged(directory);
   const expectedScopeKey = lockScopeKey(lockPath);
   const claims: RecoveryClaim[] = [];
@@ -566,9 +634,82 @@ const listRecoveryClaims = async (
     if (!owner) {
       throw new Error(`Usage engine lock recovery claim name was invalid and preserved: ${entry.name}`);
     }
-    claims.push(await inspectRecoveryClaim(path.join(directory.path, entry.name), owner, databasePath));
+    const claimPath = path.join(directory.path, entry.name);
+    await atStep?.('listed', claimPath);
+    const claim = await inspectRecoveryClaim(claimPath, owner, databasePath, atStep);
+    if (!claim) {
+      return 'changed';
+    }
+    claims.push(claim);
   }
   return claims;
+};
+
+/**
+ * Lists the recovery claims of one lock. A peer's withdrawal or adoption during a pass may hide the claim's new name
+ * from that pass, so the pass is taken again rather than trusted without the claim, until one pass sees no such step
+ * or the settle deadline passes: claims that keep changing that long are peers in contention.
+ */
+const listRecoveryClaims = async (
+  lockPath: string,
+  directory: ValidatedStateDirectory,
+  databasePath: string,
+  atStep?: RecoveryClaimStepHook,
+): Promise<RecoveryClaim[]> => {
+  const deadline = Date.now() + LOCK_RECOVERY_SETTLE_DEADLINE_MS;
+  while (true) {
+    const claims = await scanRecoveryClaims(lockPath, directory, databasePath, atStep);
+    if (claims !== 'changed') {
+      return claims;
+    }
+    if (Date.now() >= deadline) {
+      throw new UsageEngineWriterLockContendedError(
+        `Usage engine lock recovery claims kept changing while they were read: ${lockPath}`,
+      );
+    }
+    await Bun.sleep(LOCK_RECOVERY_POLL_MS);
+  }
+};
+
+/** This start's own claim has no peer that may withdraw or adopt it, so its absence is suspicious. */
+const inspectOwnRecoveryClaim = async (
+  claimPath: string,
+  owner: RecoveryOwner,
+  databasePath: string,
+  atStep: RecoveryClaimStepHook,
+): Promise<RecoveryClaim> => {
+  const claim = await inspectRecoveryClaim(claimPath, owner, databasePath, atStep);
+  if (!claim) {
+    throw new Error(`Usage engine lock recovery claim was suspicious and preserved: ${claimPath}`);
+  }
+  return claim;
+};
+
+/**
+ * Withdraws this start's own claim after a failure and returns the failure to throw, or an aggregate that says why the
+ * claim could not be withdrawn.
+ */
+const withdrawFailedRecoveryClaim = async (
+  claim: Pick<RecoveryClaim, 'identity' | 'path'>,
+  error: unknown,
+): Promise<unknown> => {
+  if ((await lstatClaimPath(claim.path)) === 'absent') {
+    // Already withdrawn: the election withdraws before it reports a settle failure.
+    return error;
+  }
+  let withdrawalError: unknown;
+  try {
+    if (await removePrivateFileIfUnchanged(claim.path, claim.identity)) {
+      return error;
+    }
+    withdrawalError = new Error(`Usage engine lock recovery claim changed before withdrawal: ${claim.path}`);
+  } catch (removalError) {
+    withdrawalError = removalError;
+  }
+  return new AggregateError(
+    [error, withdrawalError],
+    'Usage engine lock recovery failed and its claim was not withdrawn.',
+  );
 };
 
 const recoveryClaimPath = (lockPath: string, directory: ValidatedStateDirectory, owner: RecoveryOwner): string =>
@@ -583,6 +724,7 @@ const createRecoveryClaim = async (
   databasePath: string,
   expectedIdentity: FileIdentity,
   owner: RecoveryOwner,
+  atStep: RecoveryClaimStepHook,
 ): Promise<RecoveryClaim | undefined> => {
   await assertStateDirectoryUnchanged(directory);
   const claimPath = recoveryClaimPath(lockPath, directory, owner);
@@ -595,18 +737,15 @@ const createRecoveryClaim = async (
     throw error;
   }
   try {
-    const claim = await inspectRecoveryClaim(claimPath, owner, databasePath);
+    const claim = await inspectOwnRecoveryClaim(claimPath, owner, databasePath, atStep);
     if (!sameIdentity(expectedIdentity, claim.identity)) {
       await removePrivateFileIfUnchanged(claim.path, claim.identity);
       return;
     }
     return claim;
   } catch (error) {
-    const claimStats = await lstat(claimPath).catch(() => undefined);
-    if (claimStats?.isFile() && !claimStats.isSymbolicLink()) {
-      await removePrivateFileIfUnchanged(claimPath, claimStats).catch(() => undefined);
-    }
-    throw error;
+    // Only the stale lock this start linked is its claim: a file that replaced it at the name is preserved.
+    throw await withdrawFailedRecoveryClaim({ identity: expectedIdentity, path: claimPath }, error);
   }
 };
 
@@ -615,10 +754,13 @@ const electRecoveryClaim = async (
   directory: ValidatedStateDirectory,
   databasePath: string,
   claim: RecoveryClaim,
+  atStep: RecoveryClaimStepHook,
 ): Promise<boolean> => {
   const deadline = Date.now() + LOCK_RECOVERY_SETTLE_DEADLINE_MS;
   while (true) {
-    const contenders = (await listRecoveryClaims(lockPath, directory, databasePath))
+    // Read before the sample, so that a refusal at the deadline rests on a sample taken wholly after it.
+    const expired = Date.now() >= deadline;
+    const contenders = (await listRecoveryClaims(lockPath, directory, databasePath, atStep))
       .filter((candidate) => sameIdentity(candidate.identity, claim.identity))
       .sort((left, right) => left.path.localeCompare(right.path));
     if (contenders[0]?.path !== claim.path) {
@@ -644,13 +786,151 @@ const electRecoveryClaim = async (
     ) {
       return true;
     }
-    if (Date.now() >= deadline) {
+    if (expired) {
       if (!(await removePrivateFileIfUnchanged(claim.path, claim.identity))) {
         throw new Error(`Usage engine lock recovery claim changed during contention: ${claim.path}`);
       }
-      throw new Error(`Usage engine lock recovery contention did not settle: ${lockPath}`);
+      throw await unsettledElectionRefusal(lockPath, directory, databasePath, claim, contenders, currentFinal, atStep);
     }
     await Bun.sleep(LOCK_RECOVERY_POLL_MS);
+  }
+};
+
+const lstatUnlessAbsent = (filePath: string): Promise<Stats | undefined> =>
+  lstat(filePath).catch((error: unknown): undefined => {
+    if (errorHasCode(error, 'ENOENT')) {
+      return;
+    }
+    throw error;
+  });
+
+/**
+ * Whether every link of the stale lock beyond the lock path is a claim of it, read from one listing taken between two
+ * `lstat`s that agree on the inode's link count and change time (a link, an unlink and a rename each move the change
+ * time), so the count and the listing describe the same moment. `moved` when the lock is gone or is another file, and
+ * `unsettled` when its links kept changing for every snapshot taken: both are what peers do.
+ */
+const staleLockLinksAreClaims = async (
+  lockPath: string,
+  directory: ValidatedStateDirectory,
+  databasePath: string,
+  identity: FileIdentity,
+  atStep: RecoveryClaimStepHook,
+): Promise<boolean | 'moved' | 'unsettled'> => {
+  for (let attempt = 0; attempt < LOCK_LINK_SNAPSHOT_ATTEMPTS; attempt += 1) {
+    const before = await lstatUnlessAbsent(lockPath);
+    if (!(before && sameIdentity(before, identity))) {
+      return 'moved';
+    }
+    const claims = (await listRecoveryClaims(lockPath, directory, databasePath, atStep)).filter((candidate) =>
+      sameIdentity(candidate.identity, identity),
+    );
+    const after = await lstatUnlessAbsent(lockPath);
+    if (!(after && sameIdentity(after, identity))) {
+      return 'moved';
+    }
+    if (after.nlink === before.nlink && after.ctimeMs === before.ctimeMs) {
+      return after.nlink <= claims.length + 1;
+    }
+    await Bun.sleep(LOCK_RECOVERY_POLL_MS);
+  }
+  return 'unsettled';
+};
+
+/**
+ * The refusal of an election that did not settle by its deadline, after this start withdrew its claim. It is contention
+ * when another start's validated claim stood beside this one and, in a consistent snapshot taken now, every link of the
+ * stale lock beyond the lock path is a claim (or the lock moved on, or its links kept changing: peers at work). A link
+ * that no claim explains is no peer's, and the refusal stays plain.
+ */
+const unsettledElectionRefusal = async (
+  lockPath: string,
+  directory: ValidatedStateDirectory,
+  databasePath: string,
+  claim: RecoveryClaim,
+  sampled: readonly RecoveryClaim[],
+  sampledFinal: Stats | undefined,
+  atStep: RecoveryClaimStepHook,
+): Promise<Error> => {
+  const message = `Usage engine lock recovery contention did not settle: ${lockPath}`;
+  if (!(sampledFinal?.isFile() && sameIdentity(sampledFinal, claim.identity) && sampled.length > 1)) {
+    return new Error(message);
+  }
+  const explained = await staleLockLinksAreClaims(lockPath, directory, databasePath, claim.identity, atStep);
+  return explained === false ? new Error(message) : new UsageEngineWriterLockContendedError(message);
+};
+
+/** Elects this start's new claim. Whatever fails, the claim is withdrawn before the failure leaves. */
+const electOrWithdrawRecoveryClaim = async (
+  lockPath: string,
+  directory: ValidatedStateDirectory,
+  databasePath: string,
+  claim: RecoveryClaim,
+  atStep: RecoveryClaimStepHook,
+): Promise<boolean> => {
+  try {
+    await atStep?.('created', claim.path);
+    return await electRecoveryClaim(lockPath, directory, databasePath, claim, atStep);
+  } catch (error) {
+    throw await withdrawFailedRecoveryClaim(claim, error);
+  }
+};
+
+/**
+ * Undoes an adoption that failed after the rename, the way a failed takeover is undone: the claim is linked back at the
+ * canonical lock path when that path is empty, then removed. What is at the adopted name but is not the adopted file
+ * stays preserved. So does the adopted file when it no longer reads as this database's claim: it must not reach the
+ * canonical lock path, and the failure says it was preserved. An adopted name that cannot be inspected at all is not
+ * withdrawn either, and the failure says so with the cause.
+ */
+const rollBackAdoptedRecoveryClaim = async (
+  lockPath: string,
+  databasePath: string,
+  adopted: RecoveryClaim,
+  error: unknown,
+): Promise<unknown> => {
+  let current: Stats | undefined;
+  try {
+    current = await lstatUnlessAbsent(adopted.path);
+  } catch (inspectionError) {
+    return new AggregateError(
+      [
+        error,
+        new Error(`Usage engine lock recovery claim could not be inspected: ${adopted.path}`, {
+          cause: inspectionError,
+        }),
+      ],
+      'Usage engine lock recovery claim adoption failed and its claim was not withdrawn.',
+    );
+  }
+  if (
+    current === undefined ||
+    !current.isFile() ||
+    current.isSymbolicLink() ||
+    !sameIdentity(current, adopted.identity)
+  ) {
+    return error;
+  }
+  const revalidation = await inspectRecoveryClaim(adopted.path, adopted.owner, databasePath, undefined).then(
+    (claim) => ({ claim, error: undefined }),
+    (revalidationError: unknown) => ({ claim: undefined, error: revalidationError }),
+  );
+  if (!(revalidation.claim && sameIdentity(revalidation.claim.identity, adopted.identity))) {
+    return new AggregateError(
+      [
+        error,
+        new Error(`Usage engine lock recovery claim was suspicious and preserved: ${adopted.path}`, {
+          cause: revalidation.error,
+        }),
+      ],
+      'Usage engine lock recovery claim adoption failed and its claim was preserved.',
+    );
+  }
+  try {
+    await rollBackRecoveryClaim(lockPath, adopted);
+    return error;
+  } catch (rollbackError) {
+    return new AggregateError([error, rollbackError], 'Usage engine lock recovery claim adoption rollback failed.');
   }
 };
 
@@ -660,6 +940,7 @@ const adoptAbandonedRecoveryClaim = async (
   databasePath: string,
   claims: readonly RecoveryClaim[],
   owner: RecoveryOwner,
+  atStep: RecoveryClaimStepHook,
 ): Promise<RecoveryClaim | undefined> => {
   if (claims.length === 0) {
     return;
@@ -670,6 +951,10 @@ const adoptAbandonedRecoveryClaim = async (
   }
   for (const claim of claims) {
     if (!(await recoveryOwnerIsAbandoned(claim.owner))) {
+      if ((await lstatClaimPath(claim.path)) === 'absent') {
+        // The live peer withdrew or moved its claim since the sample: take the attempt again from a new one.
+        return;
+      }
       throw new UsageEngineWriterLockContendedError(
         `Usage engine lock recovery is owned by live PID ${claim.owner.pid}: ${lockPath}`,
       );
@@ -688,35 +973,45 @@ const adoptAbandonedRecoveryClaim = async (
     }
     throw error;
   }
-  const adopted = await inspectRecoveryClaim(adoptedPath, owner, databasePath);
-  if (!sameIdentity(adopted.identity, selected.identity)) {
-    throw new Error(`Usage engine lock recovery claim changed during adoption: ${adoptedPath}`);
-  }
-  for (const claim of claims) {
-    if (claim.path === selected.path) {
-      continue;
+  try {
+    await atStep?.('adopted', adoptedPath);
+    const adopted = await inspectOwnRecoveryClaim(adoptedPath, owner, databasePath, atStep);
+    if (!sameIdentity(adopted.identity, selected.identity)) {
+      throw new Error(`Usage engine lock recovery claim changed during adoption: ${adoptedPath}`);
     }
-    if (!(await removePrivateFileIfUnchanged(claim.path, claim.identity))) {
-      throw new Error(`Usage engine lock recovery claim changed during adoption: ${claim.path}`);
+    for (const claim of claims) {
+      if (claim.path === selected.path) {
+        continue;
+      }
+      if (!(await removeAbandonedFile(claim.path, claim.identity))) {
+        throw new Error(`Usage engine lock recovery claim changed during adoption: ${claim.path}`);
+      }
     }
+    return adopted;
+  } catch (error) {
+    throw await rollBackAdoptedRecoveryClaim(lockPath, databasePath, { ...selected, owner, path: adoptedPath }, error);
   }
-  return adopted;
 };
 
+/** Waits until no other start's acquisition intent remains; resolves `false` as soon as `yields` says so. */
 const drainForeignAcquisitionIntents = async (
   lockPath: string,
   directory: ValidatedStateDirectory,
   ownIntent: AcquisitionIntent,
-): Promise<void> => {
+  yields: () => Promise<boolean>,
+): Promise<boolean> => {
   const deadline = Date.now() + LOCK_RECOVERY_SETTLE_DEADLINE_MS;
   while (true) {
+    if (await yields()) {
+      return false;
+    }
     const foreignIntents = (await listAcquisitionIntents(lockPath, directory)).filter(
       (intent) => intent.path !== ownIntent.path,
     );
     for (const intent of foreignIntents) {
       if (
         (await recoveryOwnerIsAbandoned(intent.owner)) &&
-        !(await removePrivateFileIfUnchanged(intent.path, intent.identity))
+        !(await removeAbandonedFile(intent.path, intent.identity))
       ) {
         throw new Error(`Usage engine lock acquisition intent changed during recovery: ${intent.path}`);
       }
@@ -725,7 +1020,7 @@ const drainForeignAcquisitionIntents = async (
       (intent) => intent.path !== ownIntent.path,
     );
     if (remaining.length === 0) {
-      return;
+      return true;
     }
     if (Date.now() >= deadline) {
       throw new UsageEngineWriterLockContendedError(
@@ -736,6 +1031,39 @@ const drainForeignAcquisitionIntents = async (
   }
 };
 
+/**
+ * Drains the other starts' acquisition intents before the claimed stale lock is touched. A start that read the stale
+ * lock before this start's claim existed may link its own claim after this start was elected; when that claim's name
+ * sorts first it wins, as in the election, so this start withdraws its claim (the stale lock still untouched) and
+ * resolves `false`. A claim moved off the stale lock (`staleLockLinked` false) cannot gain such a peer.
+ */
+const drainOrYieldRecoveryClaim = async (
+  lockPath: string,
+  directory: ValidatedStateDirectory,
+  databasePath: string,
+  ownIntent: AcquisitionIntent,
+  claim: RecoveryClaim,
+  staleLockLinked: boolean,
+  atStep: RecoveryClaimStepHook,
+): Promise<boolean> => {
+  const earlierClaimLinked = async (): Promise<boolean> =>
+    staleLockLinked &&
+    (await listRecoveryClaims(lockPath, directory, databasePath, atStep)).some(
+      (candidate) =>
+        candidate.path !== claim.path &&
+        sameIdentity(candidate.identity, claim.identity) &&
+        candidate.path.localeCompare(claim.path) < 0,
+    );
+  if (await drainForeignAcquisitionIntents(lockPath, directory, ownIntent, earlierClaimLinked)) {
+    return true;
+  }
+  if (!(await removePrivateFileIfUnchanged(claim.path, claim.identity))) {
+    throw new Error(`Usage engine lock recovery claim changed before withdrawal: ${claim.path}`);
+  }
+  return false;
+};
+
+/** Unlinks the canonical lock while it is still the claimed stale lock; the caller then validates what remains. */
 const removeClaimedStaleFinal = async (lockPath: string, claim: RecoveryClaim): Promise<void> => {
   const [currentFinal, currentClaim] = await Promise.all([
     lstat(lockPath).catch(() => undefined),
@@ -756,29 +1084,54 @@ const removeClaimedStaleFinal = async (lockPath: string, claim: RecoveryClaim): 
     throw new Error(`Usage engine stale lock changed after recovery claim: ${lockPath}`);
   }
   await unlink(lockPath);
-  const remainingClaim = await lstat(claim.path).catch(() => undefined);
-  if (
-    !remainingClaim?.isFile() ||
-    remainingClaim.isSymbolicLink() ||
-    remainingClaim.nlink !== 1 ||
-    !sameIdentity(remainingClaim, claim.identity)
-  ) {
-    throw new Error(`Usage engine stale lock removal could not be validated: ${lockPath}`);
-  }
 };
 
-const rollBackRecoveryClaim = async (
-  lockPath: string,
-  claim: RecoveryClaim,
-  finalWasRemoved: boolean,
-): Promise<void> => {
-  if (finalWasRemoved) {
-    try {
-      await link(claim.path, lockPath);
-    } catch (error) {
-      if (!errorHasCode(error, 'EEXIST')) {
-        throw error;
-      }
+/** Whether this start's claim is now the stale lock's only name, as a takeover requires. */
+const claimHoldsStaleLockAlone = async (claim: RecoveryClaim): Promise<boolean> => {
+  const currentClaim = await lstat(claim.path).catch(() => undefined);
+  return Boolean(
+    currentClaim?.isFile() &&
+      !currentClaim.isSymbolicLink() &&
+      currentClaim.nlink === 1 &&
+      sameIdentity(currentClaim, claim.identity),
+  );
+};
+
+/**
+ * Undoes a failed recovery from what is on disk now, never from what the survey saw. While the lock path still names
+ * the stale lock, withdrawing this claim leaves that name: the lock path loses it only to a start that unlinks it
+ * through its own claim, and that claim stays a name until its start publishes a lock or links the stale lock back.
+ * Otherwise this claim may be the stale lock's last name, so it is linked back at the lock path and removed only once
+ * that is proven, and kept when it cannot be. Returns the failure to throw.
+ */
+const undoFailedRecovery = async (lockPath: string, claim: RecoveryClaim, error: unknown): Promise<unknown> => {
+  let atLockPath: Stats | undefined;
+  try {
+    atLockPath = await lstatUnlessAbsent(lockPath);
+  } catch (inspectionError) {
+    return new AggregateError(
+      [error, new Error(`Usage engine lock could not be inspected: ${lockPath}`, { cause: inspectionError })],
+      'Usage engine lock recovery failed and its claim was not withdrawn.',
+    );
+  }
+  if (atLockPath?.isFile() && !atLockPath.isSymbolicLink() && sameIdentity(atLockPath, claim.identity)) {
+    return await withdrawFailedRecoveryClaim(claim, error);
+  }
+  try {
+    await rollBackRecoveryClaim(lockPath, claim);
+  } catch (rollbackError) {
+    return new AggregateError([error, rollbackError], 'Usage engine stale-lock recovery rollback failed.');
+  }
+  return error;
+};
+
+/** Links the claim back at the canonical lock path when that path is empty, proves it is there, then removes the claim. */
+const rollBackRecoveryClaim = async (lockPath: string, claim: RecoveryClaim): Promise<void> => {
+  try {
+    await link(claim.path, lockPath);
+  } catch (error) {
+    if (!errorHasCode(error, 'EEXIST')) {
+      throw error;
     }
   }
   const [currentFinal, currentClaim] = await Promise.all([
@@ -817,7 +1170,10 @@ const rollBackRecoveryClaim = async (
   }
 };
 
-const scavengeAbandonedLockTemporaryFiles = async (directory: ValidatedStateDirectory): Promise<void> => {
+const scavengeAbandonedLockTemporaryFiles = async (
+  directory: ValidatedStateDirectory,
+  afterListed: ((temporaryPath: string) => Promise<void>) | undefined,
+): Promise<void> => {
   await assertStateDirectoryUnchanged(directory);
   let entryCount = 0;
   const entries = await opendir(directory.path);
@@ -832,13 +1188,19 @@ const scavengeAbandonedLockTemporaryFiles = async (directory: ValidatedStateDire
       continue;
     }
     const candidatePath = path.join(directory.path, entry.name);
-    const stats = await lstat(candidatePath).catch(() => undefined);
-    if (stats?.isFile() && !stats.isSymbolicLink() && stats.nlink === 2) {
+    await afterListed?.(candidatePath);
+    const stats = await lstatClaimPath(candidatePath);
+    if (stats === 'absent') {
+      // A winner unlinks its temporary file once its lock is published: a gone file is a peer's step.
+      continue;
+    }
+    if (stats !== 'unreadable' && stats.isFile() && !stats.isSymbolicLink() && stats.nlink === 2) {
       // The final-path recovery below owns exact two-link publication repair.
       continue;
     }
     if (
-      !stats?.isFile() ||
+      stats === 'unreadable' ||
+      !stats.isFile() ||
       stats.isSymbolicLink() ||
       stats.nlink !== 1 ||
       !hasCurrentOwner(stats.uid) ||
@@ -846,7 +1208,8 @@ const scavengeAbandonedLockTemporaryFiles = async (directory: ValidatedStateDire
     ) {
       throw new Error(`Usage engine lock temporary file was suspicious and preserved: ${candidatePath}`);
     }
-    if (Date.now() - stats.mtimeMs < LOCK_TEMPORARY_GRACE_MS || processIsAlive(pid)) {
+    // A temporary file's name records no start time, so only a PID with no process proves its owner dead.
+    if (!(await recoveryOwnerIsAbandoned({ pid, processStartTimeTicks: null }))) {
       continue;
     }
     await removeLockIfUnchanged(candidatePath, stats);
@@ -1095,30 +1458,123 @@ const removeValidatedStaleRendezvous = async (
   }
 };
 
+/**
+ * Whether the stale lock that recovery surveyed without claims is no longer as surveyed: gone, another file, another
+ * link count, or a recovery claim appeared since. Each of these is a peer's recovery step.
+ */
+const surveyedStaleLockMoved = async (
+  lockPath: string,
+  directory: ValidatedStateDirectory,
+  databasePath: string,
+  surveyed: Stats,
+  atStep: RecoveryClaimStepHook,
+): Promise<boolean> => {
+  const current = await lstat(lockPath).catch((error: unknown) => {
+    if (errorHasCode(error, 'ENOENT')) {
+      return;
+    }
+    throw error;
+  });
+  if (!(current && sameIdentity(current, surveyed)) || current.nlink !== surveyed.nlink) {
+    return true;
+  }
+  return (await listRecoveryClaims(lockPath, directory, databasePath, atStep)).length > 0;
+};
+
+/**
+ * Repairs and reads the stale lock that recovery surveyed without claims. When that fails because a peer moved the
+ * lock since the survey, this start takes the attempt again from a new survey (`undefined`), where the peer's claim or
+ * lock refuses it as contended. A failure on a lock that is still as surveyed stands.
+ */
+const inspectSurveyedStaleLock = async (
+  lockPath: string,
+  directory: ValidatedStateDirectory,
+  databasePath: string,
+  surveyed: Stats,
+  atStep: RecoveryClaimStepHook,
+): Promise<Awaited<ReturnType<typeof inspectExistingLock>> | undefined> => {
+  try {
+    await repairInterruptedLockPublication(lockPath, directory);
+    return await inspectExistingLock(lockPath, directory, databasePath);
+  } catch (error) {
+    let moved: boolean;
+    try {
+      moved = await surveyedStaleLockMoved(lockPath, directory, databasePath, surveyed, atStep);
+    } catch (checkError) {
+      throw new AggregateError(
+        [error, checkError],
+        'Usage engine stale lock was refused and its change could not be checked.',
+      );
+    }
+    if (moved) {
+      return;
+    }
+    throw error;
+  }
+};
+
+/**
+ * Whether a detached claim whose owner may be alive is where a peer's own steps leave one: gone (completed, withdrawn
+ * or adopted since the scan), singly linked (the peer removed the stale lock and published its new one), or linked
+ * back at the canonical path (the peer's failed publication restored it). A detached claim linked anywhere else is
+ * no peer's.
+ */
+const detachedClaimIsPeerStep = async (lockPath: string, detached: RecoveryClaim): Promise<boolean> => {
+  const current = await lstatClaimPath(detached.path);
+  if (current === 'absent') {
+    return true;
+  }
+  if (current === 'unreadable' || !sameIdentity(current, detached.identity)) {
+    return false;
+  }
+  if (current.nlink === 1) {
+    return true;
+  }
+  const final = await lstatUnlessAbsent(lockPath);
+  return current.nlink === 2 && final !== undefined && sameIdentity(final, detached.identity);
+};
+
+/**
+ * Removes the abandoned claims that no longer name the lock at the canonical path and returns the claims that do. A
+ * detached claim whose owner may still be alive is a peer between publishing its new lock and removing its claim, so
+ * this start is refused as contended, unless the claim is linked where no peer's step leaves it: then it is preserved.
+ * An abandoned one that cannot be removed unchanged is preserved.
+ */
+const removeAbandonedDetachedClaims = async (
+  lockPath: string,
+  claims: readonly RecoveryClaim[],
+  finalStats: Stats,
+): Promise<RecoveryClaim[]> => {
+  for (const detached of claims.filter((listedClaim) => !sameIdentity(listedClaim.identity, finalStats))) {
+    if (!(await recoveryOwnerIsAbandoned(detached.owner))) {
+      if (!(await detachedClaimIsPeerStep(lockPath, detached))) {
+        throw new Error(`Usage engine detached recovery claim was preserved: ${detached.path}`);
+      }
+      throw new UsageEngineWriterLockContendedError(
+        `Usage engine lock recovery is owned by live PID ${detached.owner.pid}: ${lockPath}`,
+      );
+    }
+    if (!(await removeAbandonedFile(detached.path, detached.identity))) {
+      throw new Error(`Usage engine detached recovery claim was preserved: ${detached.path}`);
+    }
+  }
+  return claims.filter((listedClaim) => sameIdentity(listedClaim.identity, finalStats));
+};
+
 const recoverStaleLock = async (
   lockPath: string,
   directory: ValidatedStateDirectory,
   databasePath: string,
   owner: RecoveryOwner,
   ownIntent: AcquisitionIntent,
+  atStep: RecoveryClaimStepHook,
   // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
 ): Promise<RecoveryClaim | undefined> => {
-  let finalStats = await lstat(lockPath).catch(() => undefined);
-  let claims = await listRecoveryClaims(lockPath, directory, databasePath);
+  const finalStats = await lstat(lockPath).catch(() => undefined);
+  let claims = await listRecoveryClaims(lockPath, directory, databasePath, atStep);
+  await atStep?.('surveyed', lockPath);
   if (finalStats) {
-    const observedFinalStats = finalStats;
-    const detachedClaims = claims.filter((listedClaim) => !sameIdentity(listedClaim.identity, observedFinalStats));
-    for (const detached of detachedClaims) {
-      if (
-        !(
-          (await recoveryOwnerIsAbandoned(detached.owner)) &&
-          (await removePrivateFileIfUnchanged(detached.path, detached.identity))
-        )
-      ) {
-        throw new Error(`Usage engine detached recovery claim was preserved: ${detached.path}`);
-      }
-    }
-    claims = claims.filter((listedClaim) => sameIdentity(listedClaim.identity, observedFinalStats));
+    claims = await removeAbandonedDetachedClaims(lockPath, claims, finalStats);
   }
 
   let claim: RecoveryClaim | undefined;
@@ -1135,7 +1591,7 @@ const recoverStaleLock = async (
         `Usage engine lock ${lockPath} is owned by live PID ${firstClaim.metadata.pid}.`,
       );
     }
-    claim = await adoptAbandonedRecoveryClaim(lockPath, directory, databasePath, claims, owner);
+    claim = await adoptAbandonedRecoveryClaim(lockPath, directory, databasePath, claims, owner, atStep);
     if (!claim) {
       return;
     }
@@ -1143,48 +1599,47 @@ const recoverStaleLock = async (
     if (!finalStats) {
       return;
     }
-    await repairInterruptedLockPublication(lockPath, directory);
-    const inspected = await inspectExistingLock(lockPath, directory, databasePath);
+    const inspected = await inspectSurveyedStaleLock(lockPath, directory, databasePath, finalStats, atStep);
+    if (!inspected) {
+      return;
+    }
     if (await lockOwnerIsLive(inspected.metadata)) {
       throw new UsageEngineWriterLockContendedError(
         `Usage engine lock ${lockPath} is owned by live PID ${inspected.metadata.pid}.`,
       );
     }
-    claim = await createRecoveryClaim(lockPath, directory, databasePath, inspected.identity, owner);
-    if (!(claim && (await electRecoveryClaim(lockPath, directory, databasePath, claim)))) {
+    claim = await createRecoveryClaim(lockPath, directory, databasePath, inspected.identity, owner, atStep);
+    if (!(claim && (await electOrWithdrawRecoveryClaim(lockPath, directory, databasePath, claim, atStep)))) {
       return;
     }
-    finalStats = await lstat(lockPath).catch(() => undefined);
   }
 
-  let finalWasRemoved = !finalStats;
   try {
-    await drainForeignAcquisitionIntents(lockPath, directory, ownIntent);
-    if (finalStats) {
+    await atStep?.('elected', claim.path);
+    // Read again now that the claim is this start's: a start that died after it unlinked the lock path may have left
+    // the claim this start adopted as the stale lock's only name, whatever the survey saw.
+    const atLockPath = await lstatUnlessAbsent(lockPath);
+    const staleLockLinked = atLockPath !== undefined && sameIdentity(atLockPath, claim.identity);
+    if (
+      !(await drainOrYieldRecoveryClaim(lockPath, directory, databasePath, ownIntent, claim, staleLockLinked, atStep))
+    ) {
+      return;
+    }
+    if (staleLockLinked) {
       await removeClaimedStaleFinal(lockPath, claim);
-      finalWasRemoved = true;
-    } else {
-      const currentClaim = await lstat(claim.path).catch(() => undefined);
-      if (
-        !currentClaim?.isFile() ||
-        currentClaim.isSymbolicLink() ||
-        currentClaim.nlink !== 1 ||
-        !sameIdentity(currentClaim, claim.identity)
-      ) {
-        throw new Error(`Usage engine detached recovery claim changed before takeover: ${claim.path}`);
+      await atStep?.('unlinked', claim.path);
+      if (!(await claimHoldsStaleLockAlone(claim))) {
+        throw new Error(`Usage engine stale lock removal could not be validated: ${lockPath}`);
       }
+    } else if (!(await claimHoldsStaleLockAlone(claim))) {
+      throw new Error(`Usage engine detached recovery claim changed before takeover: ${claim.path}`);
     }
     const staleStateDirectory = await inspectPrivateStateDirectory(claim.metadata.stateDirectory);
     if (staleStateDirectory) {
       await removeValidatedStaleRendezvous(staleStateDirectory, claim.metadata.instanceId, claim.metadata.pid);
     }
   } catch (error) {
-    try {
-      await rollBackRecoveryClaim(lockPath, claim, finalWasRemoved);
-    } catch (rollbackError) {
-      throw new AggregateError([error, rollbackError], 'Usage engine stale-lock recovery rollback failed.');
-    }
-    throw error;
+    throw await undoFailedRecovery(lockPath, claim, error);
   }
   return claim;
 };
@@ -1198,8 +1653,10 @@ interface PreparedLock {
 }
 
 interface LockPublicationFaults {
+  readonly afterLockTemporaryListed?: ((temporaryPath: string) => Promise<void>) | undefined;
   readonly afterPublishedLockRollbackAbsent?: ((lockPath: string) => Promise<void>) | undefined;
   readonly afterRecoveredLockLinked?: ((lockPath: string) => Promise<void>) | undefined;
+  readonly atRecoveryClaimStep?: RecoveryClaimStepHook;
   readonly beforePublishedLockRollbackInspection?: ((lockPath: string) => Promise<void>) | undefined;
   readonly beforeRecoveredLockPublication?: (() => Promise<void>) | undefined;
 }
@@ -1295,15 +1752,17 @@ const hasRecoveryClaims = async (
   lockPath: string,
   directory: ValidatedStateDirectory,
   databasePath: string,
-): Promise<boolean> => (await listRecoveryClaims(lockPath, directory, databasePath)).length > 0;
+  atStep: RecoveryClaimStepHook,
+): Promise<boolean> => (await listRecoveryClaims(lockPath, directory, databasePath, atStep)).length > 0;
 
 const recoverLockClaim = async (
   lockPath: string,
   directory: ValidatedStateDirectory,
   databasePath: string,
   ownIntent: AcquisitionIntent,
+  atStep: RecoveryClaimStepHook,
 ): Promise<RecoveryClaim | undefined> =>
-  await recoverStaleLock(lockPath, directory, databasePath, ownIntent.owner, ownIntent);
+  await recoverStaleLock(lockPath, directory, databasePath, ownIntent.owner, ownIntent, atStep);
 
 const publishLock = async (
   lockPath: string,
@@ -1315,14 +1774,20 @@ const publishLock = async (
   // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
 ): Promise<{ readonly file: LockFile; readonly identity: FileIdentity }> => {
   const serializedMetadata = serializeLockMetadata(lockPath, metadata);
-  await scavengeAbandonedLockTemporaryFiles(directory);
+  await scavengeAbandonedLockTemporaryFiles(directory, faults.afterLockTemporaryListed);
   await scavengeAbandonedAcquisitionIntents(lockPath, directory, ownIntent);
   let recoveryClaim: RecoveryClaim | undefined;
   try {
     for (let attempt = 0; attempt < LOCK_ACQUISITION_ATTEMPTS; attempt += 1) {
       await assertStateDirectoryUnchanged(directory);
-      if (!recoveryClaim && (await hasRecoveryClaims(lockPath, directory, databasePath))) {
-        recoveryClaim = await recoverLockClaim(lockPath, directory, databasePath, ownIntent);
+      if (!recoveryClaim && (await hasRecoveryClaims(lockPath, directory, databasePath, faults.atRecoveryClaimStep))) {
+        recoveryClaim = await recoverLockClaim(
+          lockPath,
+          directory,
+          databasePath,
+          ownIntent,
+          faults.atRecoveryClaimStep,
+        );
         if (recoveryClaim) {
           await faults.beforeRecoveredLockPublication?.();
         }
@@ -1335,9 +1800,18 @@ const publishLock = async (
       let published = false;
       try {
         await assertStateDirectoryUnchanged(directory);
-        if (!recoveryClaim && (await hasRecoveryClaims(lockPath, directory, databasePath))) {
+        if (
+          !recoveryClaim &&
+          (await hasRecoveryClaims(lockPath, directory, databasePath, faults.atRecoveryClaimStep))
+        ) {
           await discardPreparedLock(prepared);
-          recoveryClaim = await recoverLockClaim(lockPath, directory, databasePath, ownIntent);
+          recoveryClaim = await recoverLockClaim(
+            lockPath,
+            directory,
+            databasePath,
+            ownIntent,
+            faults.atRecoveryClaimStep,
+          );
           if (recoveryClaim) {
             await faults.beforeRecoveredLockPublication?.();
           }
@@ -1377,7 +1851,13 @@ const publishLock = async (
           }
           recoveryClaim = undefined;
         }
-        recoveryClaim = await recoverLockClaim(lockPath, directory, databasePath, ownIntent);
+        recoveryClaim = await recoverLockClaim(
+          lockPath,
+          directory,
+          databasePath,
+          ownIntent,
+          faults.atRecoveryClaimStep,
+        );
         if (recoveryClaim) {
           await faults.beforeRecoveredLockPublication?.();
         }
@@ -1388,14 +1868,14 @@ const publishLock = async (
       throw error;
     }
     try {
-      await rollBackRecoveryClaim(lockPath, recoveryClaim, true);
+      await rollBackRecoveryClaim(lockPath, recoveryClaim);
     } catch (rollbackError) {
       throw new AggregateError([error, rollbackError], 'Usage engine recovered-lock publication rollback failed.');
     }
     throw error;
   }
   if (recoveryClaim) {
-    await rollBackRecoveryClaim(lockPath, recoveryClaim, true);
+    await rollBackRecoveryClaim(lockPath, recoveryClaim);
   }
   throw new Error(`Usage engine lock changed repeatedly during acquisition: ${lockPath}`);
 };
@@ -1452,7 +1932,9 @@ export const inspectUsageEngineLock = async (databasePathValue: string): Promise
 };
 
 export const acquireUsageEngineLock = async ({
+  afterLockTemporaryListed,
   afterRecoveredLockLinked,
+  atRecoveryClaimStep,
   afterStoreDirectoryCreated,
   afterPublishedLockRollbackAbsent,
   beforeCreatedDirectoriesRecorded,
@@ -1516,8 +1998,10 @@ export const acquireUsageEngineLock = async ({
       }
     }
     acquired = await publishLock(lockPath, target.directory, target.databasePath, metadata, ownIntent, {
+      afterLockTemporaryListed,
       afterPublishedLockRollbackAbsent,
       afterRecoveredLockLinked,
+      atRecoveryClaimStep,
       beforePublishedLockRollbackInspection,
       beforeRecoveredLockPublication,
     });

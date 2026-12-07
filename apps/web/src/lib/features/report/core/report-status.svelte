@@ -86,7 +86,9 @@
 </script>
 
 {#if refreshError}
+  <!-- Busy from the Retry's activation until it settles: the reader is given only the state it ends in. -->
   <section
+    aria-busy={busy}
     aria-live="polite"
     class={unavailablePanel}
     data-report-refresh-error

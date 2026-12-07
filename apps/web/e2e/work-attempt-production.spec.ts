@@ -69,12 +69,10 @@ const waitForEngineFacts = async (request: APIRequestContext): Promise<string> =
           return { status: response.status() };
         }
         const output = parseWorkAttentionOutput(decodeRpcResponseBody(await response.text()));
-        return output.ok
-          ? {
-              collected: output.data.coverage.desktopSessions.collectedAt !== null,
-              joined: output.data.coverage.sessions.revision !== null,
-            }
-          : { error: output.error.tag };
+        return {
+          collected: output.coverage.desktopSessions.collectedAt !== null,
+          joined: output.coverage.sessions.revision !== null,
+        };
       },
       {
         message: 'The engine must collect the Desktop registry and publish a served revision',

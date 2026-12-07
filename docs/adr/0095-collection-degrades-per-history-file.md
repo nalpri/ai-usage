@@ -134,6 +134,28 @@ retirements, and withholds every session whose id the file name of an omitted
 or unreadable rollout may carry, counting them in the `historyFileBudget` or
 `unreadableHistoryFile` warning.
 
+## Codex quota backfill listing (2026-12-07)
+
+The rollout quota backfill (`collectCodexRolloutQuotaBatch`, plan 146 packet
+E) lists `~/.codex/sessions` through `walkNewestFiles` instead of the strict
+walk, which failed every backfill past 50,000 rollout files. It keeps the most
+recently changed rollouts and still lists only the active directory (ADR 0047,
+amendment of 2026-12-05). The backfill only adds Quota observations, so an
+omitted rollout retires and withholds nothing; and it reads from its window
+start, so an omitted rollout, changed before every kept one, matters only when
+more than 50,000 rollouts changed inside the window. Such an omission is
+reported: the batch carries `unlistedFiles`, and the quota refresh turns a
+non-zero count into a warning on its result, so a truncated listing is never
+taken for the whole history. Each rollout is read from the copy ADR 0047 picks
+among all its copies on disk (the plain file over its archive): when the budget
+kept that copy it is read, whatever happened to the other one; when the budget
+cut it, the rollout is left out whole and counted once there, so a kept archive
+never stands in for a cut plain file. Two copies of one kind are ordered by
+their paths, which the listing does not keep for a cut copy, so a kept copy
+beside a cut copy of the same kind is not read either: that rollout is left out
+and counted rather than guessed. `unlistedFiles` counts the files the backfill
+would have read, one per rollout left out.
+
 ## Unrecognized record types (2026-12-05)
 
 A Claude Code format change used to pass silently: a record of a new type was

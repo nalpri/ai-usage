@@ -1,14 +1,20 @@
+import path from 'node:path';
 import { LocalHistoryError } from '@ai-usage/local-machine/errors';
 import { HISTORY_LINE_MAX_BYTES } from '@ai-usage/local-machine/history-budgets';
-import { isCodexRolloutFileName, resolveCodexRolloutFiles } from '@ai-usage/local-machine/internal/codex-history';
+import {
+  codexRolloutStem,
+  decodeCodexRateLimitLine,
+  isCodexRolloutFileName,
+  resolveCodexRolloutFiles,
+} from '@ai-usage/local-machine/internal/codex-history';
 import {
   historyPath,
   type LocalHistoryFileMetadata,
   LocalHistoryStorage,
   type LocalHistoryStorage as LocalHistoryStorageService,
-  walkFiles,
+  walkNewestFiles,
 } from '@ai-usage/local-machine/local-history';
-import type { ProviderQuotaObservation } from '@ai-usage/report-core/provider-quota';
+import { type ProviderQuotaObservation, parseProviderQuotaObservation } from '@ai-usage/report-core/provider-quota';
 import { normalizeCodexRateLimitStatus } from '@ai-usage/report-core/provider-status';
 import { Effect } from 'effect';
 import type { ProviderQuotaBatch, ProviderQuotaCollectRequest } from './provider-quota';
@@ -19,21 +25,6 @@ const DEFAULT_HISTORY_DAYS = 35;
 const CODEX_ARCHIVE_SUFFIX = '.zst';
 /** The store refuses a quota batch with more observations (`provider-quota-store.ts`). */
 const MAX_BATCH_OBSERVATIONS = 10_000;
-
-const readMetadata = (storage: LocalHistoryStorageService, filePath: string) =>
-  storage.readFileMetadata
-    ? storage.readFileMetadata(filePath)
-    : storage.readText(filePath).pipe(Effect.map((text) => ({ mtimeMs: 0, size: Buffer.byteLength(text) })));
-
-const readRange = (storage: LocalHistoryStorageService, filePath: string, offset: number, maximumBytes: number) =>
-  storage.readTextRange
-    ? storage.readTextRange(filePath, offset, maximumBytes)
-    : storage.readText(filePath).pipe(
-        Effect.map((text) => {
-          const buffer = Buffer.from(text).subarray(offset, offset + maximumBytes);
-          return { bytesRead: buffer.byteLength, text: buffer.toString('utf8') };
-        }),
-      );
 
 interface RolloutCursor {
   awaitingAppend?: boolean;
@@ -52,6 +43,8 @@ interface RolloutCursor {
 export interface CodexRolloutQuotaOptions {
   maximumBytes?: number;
   maximumFiles?: number;
+  /** Rollout files the listing keeps, the most recently changed first; `HISTORY_SCAN_MAX_FILES` by default. */
+  maximumListedFiles?: number;
 }
 
 const parseCursor = (value: unknown): RolloutCursor | null => {
@@ -70,27 +63,6 @@ const parseCursor = (value: unknown): RolloutCursor | null => {
       (Number.isSafeInteger(cursor.decodedBytes) && Number(cursor.decodedBytes) >= 0))
     ? (cursor as unknown as RolloutCursor)
     : null;
-};
-
-const eventRateLimits = (value: unknown): { rateLimits: unknown; timestamp: string } | null => {
-  if (!(typeof value === 'object' && value !== null)) {
-    return null;
-  }
-  const event = value as Record<string, unknown>;
-  if (typeof event.timestamp !== 'string' || !Number.isFinite(Date.parse(event.timestamp))) {
-    return null;
-  }
-  if (!(typeof event.payload === 'object' && event.payload !== null)) {
-    return null;
-  }
-  const payload = event.payload as Record<string, unknown>;
-  if (payload.type !== 'token_count') {
-    return null;
-  }
-  const info =
-    typeof payload.info === 'object' && payload.info !== null ? (payload.info as Record<string, unknown>) : null;
-  const rateLimits = payload.rate_limits ?? info?.rate_limits;
-  return rateLimits == null ? null : { rateLimits, timestamp: new Date(event.timestamp).toISOString() };
 };
 
 const isExpiredReplay = (observation: ProviderQuotaObservation): boolean => {
@@ -118,7 +90,7 @@ const normalizeRolloutObservation = (
   const observation: ProviderQuotaObservation = {
     accountScope: request.accountScope ?? null,
     machineId: request.machineId,
-    machineLabel: request.machineLabel ?? null,
+    machineLabel: status.machineLabel ?? null,
     observedAt: timestamp,
     plan: status.plan ?? null,
     providerGeneratedAt: null,
@@ -128,7 +100,9 @@ const normalizeRolloutObservation = (
     state: status.state,
     windows: status.windows,
   };
-  return isExpiredReplay(observation) ? null : observation;
+  // The store refuses a whole batch, its checkpoints included, for one observation its validator refuses;
+  // such a line is left out here instead, and the cursor passes it. The window budget is the normalizer's.
+  return isExpiredReplay(observation) ? null : parseProviderQuotaObservation(observation);
 };
 
 const completeText = (text: string, reachedEnd: boolean): string => {
@@ -184,15 +158,13 @@ const rolloutLineObservation = (
   from: Date,
   request: QuotaRequestIdentity,
 ): ProviderQuotaObservation | null => {
-  try {
-    const event = eventRateLimits(JSON.parse(line) as unknown);
-    return event && Date.parse(event.timestamp) >= from.getTime()
-      ? normalizeRolloutObservation(event.rateLimits, event.timestamp, request)
-      : null;
-  } catch {
-    // Malformed rollout lines are isolated from the rest of the bounded batch.
-    return null;
-  }
+  // A malformed rollout line, or one whose time has no four-digit year, decodes to nothing. The
+  // normalizer leaves out a field no valid value can be read from, and an observation the store would
+  // refuse is not emitted, so one line never makes the store refuse the batch or stop its cursor.
+  const record = decodeCodexRateLimitLine(line);
+  return record && record.observedAt.getTime() >= from.getTime()
+    ? normalizeRolloutObservation(record.rateLimits, record.observedAt.toISOString(), request)
+    : null;
 };
 
 /**
@@ -222,7 +194,7 @@ const readCompleteRolloutText = (
   state: QuotaBatchState,
 ) =>
   Effect.gen(function* () {
-    let range = yield* readRange(storage, filePath, offset, Math.min(state.bytesRemaining, size - offset));
+    let range = yield* storage.readTextRange(filePath, offset, Math.min(state.bytesRemaining, size - offset));
     state.bytesRemaining -= range.bytesRead;
     const completed = completeText(range.text, offset + range.bytesRead >= size);
     if (completed.length > 0 || offset + range.bytesRead >= size) {
@@ -230,7 +202,7 @@ const readCompleteRolloutText = (
     }
     // A normal 2 MiB chunk may end inside a prompt/image line. Read at most one
     // bounded history record so the next run does not replay that same prefix forever.
-    range = yield* readRange(storage, filePath, offset, Math.min(HISTORY_LINE_MAX_BYTES + 1, size - offset));
+    range = yield* storage.readTextRange(filePath, offset, Math.min(HISTORY_LINE_MAX_BYTES + 1, size - offset));
     state.bytesRemaining -= range.bytesRead;
     const newline = range.text.indexOf('\n');
     if (newline < 0 && range.bytesRead > HISTORY_LINE_MAX_BYTES) {
@@ -393,13 +365,31 @@ const collectRolloutFile = (
   state: QuotaBatchState,
 ): Effect.Effect<RolloutFileOutcome, LocalHistoryError> =>
   Effect.gen(function* () {
-    const metadata = yield* readMetadata(storage, filePath);
+    const metadata = yield* storage.readFileMetadata(filePath);
     if (metadata.mtimeMs > 0 && metadata.mtimeMs < from.getTime()) {
       return 'continue' as const;
     }
     const collectFile = filePath.endsWith(CODEX_ARCHIVE_SUFFIX) ? collectArchiveRolloutQuota : collectPlainRolloutQuota;
     return yield* collectFile({ cursor: parseCursor(cursor), filePath, from, metadata, request, state, storage });
   });
+
+/** The listing key of one rollout copy: its kind and its stem, so a cut copy's kind is known. */
+const rolloutCopyKey = (fileName: string): string =>
+  `${fileName.endsWith(CODEX_ARCHIVE_SUFFIX) ? 'archive' : 'plain'}:${codexRolloutStem(fileName)}`;
+
+const rolloutStemOfCopyKey = (key: string): string => key.slice(key.indexOf(':') + 1);
+
+/**
+ * Whether a copy the listing budget cut could be the one ADR 0047 picks over this kept copy: a cut
+ * plain file always could; a cut archive could only over a kept archive (two copies of one kind are
+ * ordered by a path the listing does not keep), never over a kept plain file.
+ */
+const cutCopyCouldWin = (omittedKeys: ReadonlySet<string>, fileName: string): boolean => {
+  const stem = codexRolloutStem(fileName);
+  return (
+    omittedKeys.has(`plain:${stem}`) || (fileName.endsWith(CODEX_ARCHIVE_SUFFIX) && omittedKeys.has(`archive:${stem}`))
+  );
+};
 
 export const collectCodexRolloutQuotaBatch = <CursorError = never>(
   request: ProviderQuotaCollectRequest<CursorError>,
@@ -410,11 +400,33 @@ export const collectCodexRolloutQuotaBatch = <CursorError = never>(
     const from = backfillWindowStart(request);
     const maximumFiles = options.maximumFiles ?? DEFAULT_MAXIMUM_FILES;
     const sessionsDirectory = historyPath(storage, '.codex', 'sessions');
-    // One file per rollout stem, the plain file winning over its archive (ADR 0047).
+    // The store holds an observation only with a machine id. A blank one is decided here, before any file is
+    // read, as a failure of the pass: no line is taken as left out and no cursor is committed.
+    if (request.machineId.trim() === '') {
+      return yield* Effect.fail(
+        new LocalHistoryError({
+          operation: 'quotaHistoryMachineId',
+          cause: new Error('The Codex quota backfill was asked for a blank machine id'),
+          path: sessionsDirectory,
+        }),
+      );
+    }
+    // Past the file budget, the most recently changed rollouts (ADR 0095): an omitted rollout changed
+    // before every kept one, so it is in the window only when more than the budget changed inside it.
+    // One file per rollout stem, the plain file winning over its archive (ADR 0047), picked among every
+    // copy on disk: a kept copy is read only when no cut copy could have won over it, so a rollout whose
+    // pick the budget cut is left out whole and a kept archive never stands in for a cut plain file.
+    const listed = yield* walkNewestFiles(storage, sessionsDirectory, isCodexRolloutFileName, rolloutCopyKey, {
+      ...(options.maximumListedFiles === undefined ? {} : { maxFiles: options.maximumListedFiles }),
+    });
     const files = resolveCodexRolloutFiles(
-      yield* walkFiles(storage, sessionsDirectory, isCodexRolloutFileName),
+      listed.files.filter((filePath) => !cutCopyCouldWin(listed.omittedKeys, path.basename(filePath))),
       sessionsDirectory,
     );
+    const readStems = new Set(files.map((filePath) => codexRolloutStem(path.basename(filePath))));
+    const unlistedFiles = [...new Set([...listed.omittedKeys].map(rolloutStemOfCopyKey))].filter(
+      (stem) => !readStems.has(stem),
+    ).length;
     const state: QuotaBatchState = {
       bytesRemaining: options.maximumBytes ?? DEFAULT_MAXIMUM_BYTES,
       checkpoints: [],
@@ -443,5 +455,5 @@ export const collectCodexRolloutQuotaBatch = <CursorError = never>(
     }
 
     const { checkpoints, hasMore, observations, sourceEvents } = state;
-    return { checkpoints, hasMore, observations, sourceEvents };
+    return { checkpoints, hasMore, observations, sourceEvents, unlistedFiles };
   });

@@ -136,7 +136,13 @@ const PROVIDER_LIMIT_WINDOW_SCOPES: Record<ProviderLimitWindowScope, true> = {
 };
 
 export const normalizeIsoTimestamp = (value: unknown): CanonicalInstant | null => {
-  if (value === null || value === undefined || value === '') {
+  // An object other than a Date carries no instant, and `String()` of one may throw.
+  if (
+    value === null ||
+    value === undefined ||
+    value === '' ||
+    (typeof value === 'object' && !(value instanceof Date))
+  ) {
     return null;
   }
   const numericValue = typeof value === 'number' ? value : Number.NaN;
@@ -154,7 +160,9 @@ export const clampPercent = (value: unknown): number | null => {
   // `Number(null)` and `Number('')` are both 0, so a bare finiteness check silently turns a missing
   // percentage into "nothing used". Absent must stay absent — a provider that stopped reporting a
   // window is not a provider at zero.
-  if (value === null || value === undefined || value === '' || typeof value === 'boolean') {
+  // Only a number or a numeric string is a percentage, and `Number()` of an object may throw. A blank
+  // string is no number either, though `Number('  ')` is 0.
+  if (!(typeof value === 'number' || (typeof value === 'string' && value.trim() !== ''))) {
     return null;
   }
   const numeric = Number(value);
@@ -227,6 +235,22 @@ const limitSecondsFromWindow = (record: Record<string, unknown>): QuotaWindowDur
   return quotaWindowDurationFromMinutes(record.window_minutes);
 };
 
+/**
+ * A window's reset instant, kept only when the window validator accepts it: an instant past year 9999
+ * is a date `normalizeUnixSecondsTimestamp` reads but writes with an extended year no consumer takes.
+ */
+const limitWindowResetInstant = (value: unknown): string | null => {
+  const instant = normalizeUnixSecondsTimestamp(value);
+  return instant !== null && isValidTimestamp(instant) ? instant : null;
+};
+
+/** A credit count: a finite, non-negative number or numeric string. A blank string is absent, never 0. */
+const creditCount = (value: unknown): number | null => {
+  const count =
+    typeof value === 'number' || (typeof value === 'string' && value.trim() !== '') ? Number(value) : Number.NaN;
+  return Number.isFinite(count) && count >= 0 ? count : null;
+};
+
 const blockedFromWindow = (record: Record<string, unknown>): boolean =>
   record.limit_reached === true || record.allowed === false || record.blocked === true;
 
@@ -243,8 +267,7 @@ export const normalizeProviderLimitWindow = (input: {
   }
   const limitSeconds = limitSecondsFromWindow(input.raw) ?? quotaWindowDurationFromSeconds(input.fallbackLimitSeconds);
   const usedPercent = clampPercent(input.raw.used_percent);
-  const resetsAt =
-    normalizeUnixSecondsTimestamp(input.raw.reset_at) ?? normalizeUnixSecondsTimestamp(input.raw.resets_at);
+  const resetsAt = limitWindowResetInstant(input.raw.reset_at) ?? limitWindowResetInstant(input.raw.resets_at);
   const explicitLabel = optionalString(input.raw.label) ?? optionalString(input.raw.title);
   const blocked = input.blocked === true || blockedFromWindow(input.raw) || usedPercent === 100;
   return {
@@ -278,12 +301,15 @@ const additionalRateLimits = (rateLimits: Record<string, unknown>): ProviderLimi
     if (!isRecord(item)) {
       continue;
     }
-    const group =
+    // In the form the store holds: it writes a lone UTF-16 surrogate as U+FFFD, so the window id built
+    // from this name is the id the store keeps, and two names the store would merge give one id here.
+    const group = (
       optionalString(item.limit_name) ??
       optionalString(item.model) ??
       optionalString(item.group) ??
       optionalString(item.name) ??
-      `additional-${index + 1}`;
+      `additional-${index + 1}`
+    ).toWellFormed();
     const rateLimit = isRecord(item.rate_limit) ? item.rate_limit : item;
     const blocked = blockedFromWindow(rateLimit);
     const primary = normalizeCodexWindow(
@@ -316,6 +342,24 @@ const rootRateLimitRecord = (payload: unknown): Record<string, unknown> | null =
   return isRecord(payload.rate_limit) ? payload.rate_limit : payload;
 };
 
+/** The windows the quota store keeps per observation (`provider-quota-store.ts`); past it a line is left out. */
+const MAX_CODEX_STATUS_WINDOWS = 256;
+
+/**
+ * The windows in reading order, each id once: the first window that claims an id is kept and later ones
+ * are left out, because the quota store keys a window by its observation and its id.
+ */
+const firstWindowPerId = (windows: ReadonlyArray<ProviderLimitWindow | null>): ProviderLimitWindow[] => {
+  const ids = new Set<string>();
+  return windows.filter((window): window is ProviderLimitWindow => {
+    if (window === null || ids.has(window.id)) {
+      return false;
+    }
+    ids.add(window.id);
+    return true;
+  });
+};
+
 const deriveState = (windows: ProviderLimitWindow[], warnings: string[] = []): ProviderStatusState => {
   if (warnings.length && !windows.length) {
     return 'partial';
@@ -326,6 +370,10 @@ const deriveState = (windows: ProviderLimitWindow[], warnings: string[] = []): P
   return windows.length ? 'ok' : 'partial';
 };
 
+/**
+ * The status one Codex rate-limit payload carries, for both Codex readers, or `null`. A field no valid
+ * value can be read from is absent, and a status the status validator would refuse is never returned.
+ */
 export const normalizeCodexRateLimitStatus = (input: CodexRateLimitStatusInput): ProviderStatus | null => {
   const payload = isRecord(input.rateLimits) ? input.rateLimits : null;
   const rateLimits = rootRateLimitRecord(input.rateLimits);
@@ -333,7 +381,11 @@ export const normalizeCodexRateLimitStatus = (input: CodexRateLimitStatusInput):
     return null;
   }
   const generatedAt = normalizeIsoTimestamp(input.generatedAt) ?? new Date().toISOString();
+  // Identity comes from the request, not the line: a blank value is carried as none, so it never makes the
+  // status one the validator refuses, and the line is never dropped for it.
   const accountId = optionalString(input.accountId);
+  const machineId = optionalString(input.machineId);
+  const machineLabel = optionalString(input.machineLabel);
   const blocked = blockedFromWindow(rateLimits);
   const primary = normalizeCodexWindow(
     'primary',
@@ -349,15 +401,19 @@ export const normalizeCodexRateLimitStatus = (input: CodexRateLimitStatusInput):
     'global',
     blocked,
   );
-  const windows = [
+  const windows = firstWindowPerId([
     primary,
     secondary,
     ...additionalRateLimits(rateLimits),
     ...(payload && payload !== rateLimits ? additionalRateLimits(payload) : []),
-  ].filter((window) => window !== null);
-  const creditsValue = rateLimits.credits == null ? null : Number(rateLimits.credits);
+  ]);
+  // One bound for both readers: a line with more windows than the store keeps per observation is left out.
+  if (windows.length > MAX_CODEX_STATUS_WINDOWS) {
+    return null;
+  }
+  const creditsValue = creditCount(rateLimits.credits);
   const warnings = windows.length ? [] : ['No quota windows were present in the latest Codex rate limit payload.'];
-  return {
+  const status: ProviderStatus = {
     key: accountId ? `codex:${accountId}` : 'codex',
     label: 'Codex',
     generatedAt,
@@ -365,14 +421,13 @@ export const normalizeCodexRateLimitStatus = (input: CodexRateLimitStatusInput):
     state: deriveState(windows, warnings),
     plan: optionalString(rateLimits.plan_type) ?? optionalString(payload?.plan_type) ?? null,
     ...(accountId ? { accountLabel: accountId } : {}),
-    ...(input.machineId === undefined ? {} : { machineId: input.machineId }),
-    ...(input.machineLabel === undefined ? {} : { machineLabel: input.machineLabel }),
-    ...(Number.isFinite(creditsValue)
-      ? { creditsBalance: String(creditsValue), resetCreditsAvailable: creditsValue }
-      : {}),
+    ...(machineId === null ? {} : { machineId }),
+    ...(machineLabel === null ? {} : { machineLabel }),
+    ...(creditsValue === null ? {} : { creditsBalance: String(creditsValue), resetCreditsAvailable: creditsValue }),
     ...(warnings.length ? { warnings } : {}),
     windows,
   };
+  return isProviderStatus(status) ? status : null;
 };
 
 export const daysLeftUntil = (expiresAt: string | null, now = new Date()): number | null => {
@@ -573,6 +628,31 @@ const isProviderLimitWindow = (value: unknown): value is ProviderLimitWindow => 
 export const parseProviderLimitWindow = (value: unknown): ProviderLimitWindow | null =>
   isProviderLimitWindow(value) ? value : null;
 
+const isProviderStatus = (provider: unknown): provider is ProviderStatus => {
+  if (!isRecord(provider)) {
+    return false;
+  }
+  return (
+    hasOnlyKeys(provider, PROVIDER_STATUS_KEYS) &&
+    isNonEmptyString(provider.key) &&
+    isNonEmptyString(provider.label) &&
+    isValidTimestamp(provider.generatedAt) &&
+    isProviderStatusSource(provider.source) &&
+    isProviderStatusState(provider.state) &&
+    isOptionalNullableString(provider.accountLabel) &&
+    isOptionalNullableString(provider.creditsBalance) &&
+    isOptionalNullableString(provider.plan) &&
+    isOptionalNonEmptyString(provider.machineId) &&
+    isOptionalNonEmptyString(provider.machineLabel) &&
+    isOptionalNonEmptyStringArray(provider.warnings) &&
+    (provider.resetCredits === undefined ||
+      (Array.isArray(provider.resetCredits) && provider.resetCredits.every(isProviderResetCredit))) &&
+    (provider.resetCreditsAvailable === undefined || isNullableNonNegativeNumber(provider.resetCreditsAvailable)) &&
+    Array.isArray(provider.windows) &&
+    provider.windows.every(isProviderLimitWindow)
+  );
+};
+
 export const isProviderStatusDataset = (value: unknown): value is ProviderStatusDataset => {
   if (!isRecord(value)) {
     return false;
@@ -582,30 +662,7 @@ export const isProviderStatusDataset = (value: unknown): value is ProviderStatus
     value.schemaVersion === PROVIDER_STATUS_SCHEMA_VERSION &&
     isValidTimestamp(value.generatedAt) &&
     Array.isArray(value.providers) &&
-    value.providers.every((provider) => {
-      if (!isRecord(provider)) {
-        return false;
-      }
-      return (
-        hasOnlyKeys(provider, PROVIDER_STATUS_KEYS) &&
-        isNonEmptyString(provider.key) &&
-        isNonEmptyString(provider.label) &&
-        isValidTimestamp(provider.generatedAt) &&
-        isProviderStatusSource(provider.source) &&
-        isProviderStatusState(provider.state) &&
-        isOptionalNullableString(provider.accountLabel) &&
-        isOptionalNullableString(provider.creditsBalance) &&
-        isOptionalNullableString(provider.plan) &&
-        isOptionalNonEmptyString(provider.machineId) &&
-        isOptionalNonEmptyString(provider.machineLabel) &&
-        isOptionalNonEmptyStringArray(provider.warnings) &&
-        (provider.resetCredits === undefined ||
-          (Array.isArray(provider.resetCredits) && provider.resetCredits.every(isProviderResetCredit))) &&
-        (provider.resetCreditsAvailable === undefined || isNullableNonNegativeNumber(provider.resetCreditsAvailable)) &&
-        Array.isArray(provider.windows) &&
-        provider.windows.every(isProviderLimitWindow)
-      );
-    })
+    value.providers.every(isProviderStatus)
   );
 };
 

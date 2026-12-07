@@ -5,8 +5,9 @@ import type { Row } from '@ai-usage/report-core/types';
 import { Effect } from 'effect';
 import {
   type CollectorRow,
-  enrichCollectorRowsWithRtkSavings,
+  matchRtkSavingsWindows,
   RTK_COMMANDS_SQL,
+  rtkRowWindow,
   withProjectPath,
 } from './rtk-enrichment';
 
@@ -42,8 +43,8 @@ const row = (name: string, start: string, end: string, projectPath = '/work/ai-u
     projectPath,
   );
 
-describe('RTK enrichment', () => {
-  test('matches saved tokens by project path and session window', () => {
+describe('RTK savings match', () => {
+  test('assigns each command to the narrowest window of its project and time', () => {
     const storage = new TestMemoryStorage();
     storage.writeDatabaseRows(RTK_DB, RTK_COMMANDS_SQL, [
       {
@@ -68,31 +69,25 @@ describe('RTK enrichment', () => {
         saved_tokens: 99,
       },
     ]);
+    const rows = [
+      row('wide', '2026-01-01T00:00:00.000Z', '2026-01-01T00:10:00.000Z'),
+      row('narrow', '2026-01-01T00:02:00.000Z', '2026-01-01T00:04:00.000Z'),
+    ];
 
-    const enriched = runWithStorage(
-      enrichCollectorRowsWithRtkSavings([
-        row('wide', '2026-01-01T00:00:00.000Z', '2026-01-01T00:10:00.000Z'),
-        row('narrow', '2026-01-01T00:02:00.000Z', '2026-01-01T00:04:00.000Z'),
-      ]),
-      storage,
-    );
+    const match = runWithStorage(matchRtkSavingsWindows(rows.map(rtkRowWindow)), storage);
 
-    expect(enriched[0]?.rtkSavedTokens).toBe(5);
-    expect(enriched[0]?.rtkInputTokens).toBe(50);
-    expect(enriched[0]?.rtkOutputTokens).toBe(20);
-    expect(enriched[0]?.rtkCommandCount).toBe(1);
-    expect(enriched[1]?.rtkSavedTokens).toBe(10);
-    expect(enriched[1]?.rtkInputTokens).toBe(100);
-    expect(enriched[1]?.rtkOutputTokens).toBe(40);
-    expect(enriched[1]?.rtkCommandCount).toBe(1);
+    expect(match.warnings).toEqual([]);
+    expect(match.totals.size).toBe(2);
+    expect(match.totals.get(0)).toEqual({ commands: 1, input: 50, output: 20, saved: 5 });
+    expect(match.totals.get(1)).toEqual({ commands: 1, input: 100, output: 40, saved: 10 });
   });
 
-  test('leaves rows unchanged when RTK history is unavailable', () => {
+  test('matches nothing and warns about nothing when RTK history is unavailable', () => {
     const storage = new TestMemoryStorage();
     const rows = [row('session', '2026-01-01T00:00:00.000Z', '2026-01-01T00:10:00.000Z')];
 
-    const enriched = runWithStorage(enrichCollectorRowsWithRtkSavings(rows), storage);
+    const match = runWithStorage(matchRtkSavingsWindows(rows.map(rtkRowWindow)), storage);
 
-    expect(enriched).toEqual(rows);
+    expect(match).toEqual({ totals: new Map(), warnings: [] });
   });
 });

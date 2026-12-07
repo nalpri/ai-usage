@@ -63,6 +63,45 @@ export const openCodeSchemaKinds = (tables: ReadonlySet<string>): OpenCodeSchema
   return kinds;
 };
 
+/**
+ * The message ids already read from an earlier schema of one database, read in the order of
+ * `openCodeSchemaKinds` (legacy first): a message present in both schemas is taken from its legacy
+ * original, and its migration copy in `session_message` is skipped. One instance per database read.
+ */
+export interface OpenCodeMessageClaims {
+  /**
+   * Starts reading the next schema and returns its claim function, which answers whether a row of
+   * that schema is read. A row without a message id is always read; a message id read by an earlier
+   * schema is not; any other id is read, by every row of this schema that carries it (a message's
+   * prompt, tool and skill parts share its id).
+   */
+  readonly beginSchema: () => (messageId: string | null) => boolean;
+}
+
+export const createOpenCodeMessageClaims = (): OpenCodeMessageClaims => {
+  const claimedByEarlierSchemas = new Set<string>();
+  let claimedBySchema = new Set<string>();
+  return {
+    beginSchema: () => {
+      for (const messageId of claimedBySchema) {
+        claimedByEarlierSchemas.add(messageId);
+      }
+      const schemaMessageIds = new Set<string>();
+      claimedBySchema = schemaMessageIds;
+      return (messageId) => {
+        if (messageId === null) {
+          return true;
+        }
+        if (claimedByEarlierSchemas.has(messageId)) {
+          return false;
+        }
+        schemaMessageIds.add(messageId);
+        return true;
+      };
+    },
+  };
+};
+
 export const openCodeSchemaError = (dbPath: string, tables: ReadonlySet<string>): LocalHistoryError =>
   new LocalHistoryError({
     operation: 'opencode.schema',
