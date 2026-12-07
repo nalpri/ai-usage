@@ -1514,11 +1514,15 @@ detail open; the engine checks no revision; the event-lag window).
 - The browser probe of packet H (`ReportGroupsRead`,
   `saveProjectGroupsAtRevision`, `reportDestinationReadSinceInvalidation`,
   `readRevision`) is deleted; `createProjectGroupSave` stays.
-- The editor never saves from a base it cannot name: after its own accepted
-  save, while the view still shows the revision that save was built on, a
-  later editor save is refused on the client with the same sentence and not
-  sent (`createEditorProjectGroupPersist`). Sent at that revision, it would be
-  accepted once another writer put the groups back, and undo that change.
+- The editor saves only from the groups of the revision it names. Its list
+  is read again whenever the revision on screen changes, even when the groups
+  array is the same one (`projectGroupEditorListAfterView`; the breakdown
+  passes the revision down to the editor). After its own accepted save, while
+  the view still shows the revision that save was built on, a later editor
+  save is refused on the client with the same sentence and not sent
+  (`createEditorProjectGroupPersist`). Sent at that revision, or sent from its
+  own write at a later revision whose groups equal the older ones, it would
+  be accepted and undo another writer's change.
 - Remaining limit: after one's own accepted save, a second save from the same
   view is refused until the view shows the first save's publication (with a
   detail open, until it closes). A view held on a superseded revision past its

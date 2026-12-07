@@ -73,16 +73,34 @@ with no new field and no stored-format change.
    the groups it loaded). `createProjectGroupSave` stays: one save at a time on
    a client, pending until the read it triggers has landed, which gives the
    immediate sentence for two senders in one tab.
-7. **The editor never saves from a base it cannot name.** After an accepted
-   save the editor shows the groups it wrote, which no revision the view has
-   read holds. While the view still shows the revision that save was built on
-   (a session detail keeps it, or the publication has not been read yet), a
-   later save from the editor is refused on the client with the same sentence
-   and sent nowhere (`createEditorProjectGroupPersist`). Sent at that
-   revision, it would pass the engine's comparison as soon as another writer
-   put the groups back to that revision's, and undo that writer's change. The
-   warning cleanup needs no such guard: it saves from the groups of the
-   revision it names.
+7. **The editor saves only from the groups of the revision it names.** Two
+   parts, both on the client:
+   - *The list follows the revision on screen.* The editor is told the
+     revision its groups were read at (the breakdown's, the one its save
+     names) and reads its list again from the view whenever that revision
+     changes, even when the view hands the same groups array: Query's
+     structural sharing keeps the reference of deep-equal groups across
+     revisions, so a change of array alone would miss a revision whose groups
+     equal the older ones while the editor still lists groups its own save
+     wrote (`projectGroupEditorListAfterView`). Only the list is read again;
+     the name being typed, the selected sources, the renames being typed and
+     the focus stay, as they did when the groups changed. A rename being typed
+     for a group the new revision no longer holds disappears with its row.
+   - *No save from the editor's own write while the view has not moved.*
+     After an accepted save the editor shows the groups it wrote, which no
+     revision the view has read holds. While the view still shows the
+     revision that save was built on (a session detail keeps it, or the
+     publication has not been read yet), a later save from the editor is
+     refused on the client with the same sentence and sent nowhere
+     (`createEditorProjectGroupPersist`). Sent at that revision, it would pass
+     the engine's comparison as soon as another writer put the groups back to
+     that revision's, and undo that writer's change.
+
+   Without the first part, the second would not be enough: once the view
+   moved to a later revision whose groups equal the older ones, the editor
+   would still list its own write and send it at the new revision, which the
+   engine would accept. The warning cleanup needs neither part: it saves from
+   the groups of the revision it names.
 
 ## Consequences
 
@@ -96,6 +114,9 @@ with no new field and no stored-format change.
   because the view's revision predates it: by the editor itself (decision 7),
   or by the engine for the warning cleanup. With a session detail open that
   means closing it; the report's freshness line already names that way out.
+  Once the view shows a later revision, the editor lists that revision's
+  groups (decision 7), so what it then saves cannot bring back a group that
+  another writer removed in between.
 - **Expiry window.** A view held on a superseded revision can save only while
   that revision has not expired (five minutes after the publication that
   superseded it). Past that, even with no group change, the save is refused as
@@ -126,5 +147,8 @@ exactly what the editor read.
 - `apps/web/src/server/report-payload.server.ts` (`saveProjectGroupsForServer`),
   `apps/web/src/lib/query/options/report.ts` (`saveProjectGroupsMutationOptions`),
   `apps/web/src/lib/features/report/actions/project-group-save.test.ts`.
+- `apps/web/src/lib/features/report/actions/project-group-editor-list.ts` and
+  its test; the browser rows on project group saves in
+  `apps/web/e2e/production-report.spec.ts`.
 - Plan 138 (`plans/138-web-states-tell-the-truth.md`), packet H and its
   execution note of 2026-12-07.
