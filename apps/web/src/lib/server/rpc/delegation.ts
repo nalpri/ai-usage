@@ -1,4 +1,4 @@
-import { decodeOwned } from '@ai-usage/report-core/schema-boundary';
+import { boundaryFailureMessage, decodeOwned } from '@ai-usage/report-core/schema-boundary';
 import {
   DELEGATION_JOB_NOT_FOUND_REASON,
   type DelegationCancelInput,
@@ -72,7 +72,11 @@ export interface DelegationRpcDependencies {
   ) => Promise<DelegationOutcome<unknown>>;
 }
 
-type ErrorConstructor<Data> = (options: { readonly data: Data; readonly message: string }) => Error;
+type ErrorConstructor<Data> = (options: {
+  readonly cause?: unknown;
+  readonly data: Data;
+  readonly message: string;
+}) => Error;
 interface ReasonData {
   readonly reason?: string;
 }
@@ -166,20 +170,24 @@ const relay = async <Schema extends ConstraintDecoder<unknown>>(
     if (isAbortError(error, signal)) {
       throw error;
     }
-    throw errors.Unavailable({ data: { reason: unavailable.reason }, message: unavailable.message });
+    throw errors.Unavailable({ cause: error, data: { reason: unavailable.reason }, message: unavailable.message });
   }
   if (outcome.kind !== 'ok') {
     throw delegationFailureError(errors, defined, outcome);
   }
+  let cause: unknown;
   try {
     const decoded = decodeOwned(schema)(outcome.data);
     if (isSuccess(decoded)) {
       return decoded.success;
     }
-  } catch {
+    cause = new Error(boundaryFailureMessage('Delegation answer', decoded.failure));
+  } catch (error) {
     // A decoder that throws (a throwing getter, a cyclic value) is refused like an issue: Unavailable.
+    cause = error;
   }
-  throw errors.Unavailable({ data: { reason: unavailable.reason }, message: unavailable.message });
+  // The issue or the throw travels as the server-only cause the wide event projects.
+  throw errors.Unavailable({ cause, data: { reason: unavailable.reason }, message: unavailable.message });
 };
 
 const SETTINGS_UNAVAILABLE: UnavailableText = {
