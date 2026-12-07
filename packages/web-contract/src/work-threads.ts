@@ -290,17 +290,15 @@ export const workThreadsDetailDataSchema = strictObject({
   skippedEvents: count,
   sources: pipe(array(source), maxLength(4)),
 });
-const readError = strictObject({
-  ok: literal(false),
-  error: strictObject({ tag: picklist(['Unavailable', 'NotFound']), message: publicMessageSchema }),
-});
+// A read answers its data only; a failure travels as the procedure's declared `Unavailable` error
+// (ADR 0076). An unknown task is an answer, not a failure: its detail is `null`.
 export const workThreadsListOutputSchema = pipe(
   custom<unknown>(isJsonWireValue, 'Expected a finite JSON value.'),
-  variant('ok', [strictObject({ ok: literal(true), data: workThreadsListDataSchema }), readError]),
+  workThreadsListDataSchema,
 );
 export const workThreadsDetailOutputSchema = pipe(
   custom<unknown>(isJsonWireValue, 'Expected a finite JSON value.'),
-  variant('ok', [strictObject({ ok: literal(true), data: workThreadsDetailDataSchema }), readError]),
+  nullable(workThreadsDetailDataSchema),
 );
 export const workThreadsCommandInputSchema = frozenSchema(parseWorkThreadCommand);
 export const workThreadsCommandOutputSchema = pipe(

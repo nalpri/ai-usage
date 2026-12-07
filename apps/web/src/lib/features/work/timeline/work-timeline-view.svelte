@@ -4,9 +4,11 @@
   import { tick } from 'svelte';
   import { browser } from '$app/env';
   import { workThreadDetailQueryOptions, workThreadTimelineQueryOptions } from '../../../query/options/work-threads';
+  import { createRetainedQueryFailure } from '../../../query/retained-failure.svelte';
   import type { WorkThreadsClient } from '../../../rpc/work-threads-client';
+  import WorkReadFailure from '../work-read-failure.svelte';
   import WorkTimelineBoard from './work-timeline-board.svelte';
-  import type { WorkTimelineDataset } from './work-timeline-load';
+  import { timelineDetailProgress, type WorkTimelineDataset } from './work-timeline-load';
   import {
     resolveTimelineWindow,
     type TimelineViewState,
@@ -40,8 +42,9 @@
   let { client, href, navigate, onFilter, onOpen, onReady, query, timeZone, url }: Props = $props();
 
   const filter = $derived({ project: query.project, search: query.search });
-  const timeline = createQuery(() => workThreadTimelineQueryOptions(client, filter, { browser, enabled: true }));
-  const answered = $derived(timeline.data?.ok ? timeline.data.data : null);
+  const timelineOptions = $derived(workThreadTimelineQueryOptions(client, filter, { browser, enabled: true }));
+  const timeline = createQuery(() => timelineOptions);
+  const answered = $derived(timeline.data ?? null);
   // A project or search change starts a new read with no answer yet; the last answered timeline
   // stays on screen until it answers, so the toolbar (and the focused search field) is never
   // unmounted for a spinner.
@@ -61,9 +64,13 @@
       tick().then(onReady);
     }
   });
-  const readError = $derived(
-    timeline.data && !timeline.data.ok ? timeline.data.error.message : (timeline.error?.message ?? null),
+  // Kept through a Retry, so the region and its focused Retry stay until the read answers.
+  // Keyed by filter: the failure of one project or search is never shown while another is read.
+  const timelineFailure = createRetainedQueryFailure(
+    () => timeline,
+    () => JSON.stringify([filter.project, filter.search]),
   );
+  const readError = $derived(timelineFailure.current?.message ?? null);
 
   // Expanding a lane rewrites the URL too: the window and the grouping are read as plain values so
   // that only a change of theirs rebuilds the scale and the lanes.
@@ -123,22 +130,13 @@
     }
     for (const [index, id] of targets.threadIds.entries()) {
       const result = details[index]?.data;
-      if (result?.ok) {
-        bars.set(id, timelineSessionBars(result.data.episodes, frame.scale, data.generatedAt));
+      if (result) {
+        bars.set(id, timelineSessionBars(result.episodes, frame.scale, data.generatedAt));
       }
     }
     return bars;
   });
-  const detail = $derived(
-    frame?.scale.resolution === 'hour'
-      ? {
-          failed: details.filter((result) => (result.data ? !result.data.ok : result.error !== null)).length,
-          read: sessionBars.size,
-          skipped: targets.skipped,
-          targets: targets.threadIds.length + targets.skipped,
-        }
-      : null,
-  );
+  const detail = $derived(frame?.scale.resolution === 'hour' ? timelineDetailProgress(details, targets.skipped) : null);
 
   // The tasks on screen answer an earlier filter while the current one is read, or after it failed.
   const loadedCopy = $derived.by(() => {
@@ -152,11 +150,12 @@
 </script>
 
 {#if readError}
-  <div class="wt-alert" role="alert">
-    <strong>Timeline unavailable</strong>
-    <p>{readError} This does not establish that nothing happened.</p>
-    <button class="wt-button" onclick={() => timeline.refetch()} type="button">Retry timeline</button>
-  </div>
+  <WorkReadFailure
+    caveat="This does not establish that nothing happened."
+    label="The task timeline"
+    message={readError}
+    reads={() => [timelineOptions]}
+  />
 {/if}
 {#if data && domain && frame}
   <WorkTimelineBoard

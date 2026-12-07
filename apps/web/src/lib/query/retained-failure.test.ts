@@ -1,7 +1,13 @@
 import { describe, expect, test } from 'bun:test';
 import { QueryClient, QueryObserver } from '@tanstack/svelte-query';
 import { queryPolicy } from './policies';
-import { askUntilReadEnds, currentSurfaceFailure, retainedQueryFailure } from './retained-failure.svelte';
+import {
+  askUntilReadEnds,
+  currentSurfaceFailure,
+  retainedQueryFailure,
+  retainedQueryFailureFor,
+  retainedServerFailureFor,
+} from './retained-failure.svelte';
 
 const refused = new Error('refused');
 const refusedAgain = new Error('refused again');
@@ -31,6 +37,73 @@ describe('retained query failure', () => {
   test('shows no failure for a first load or an attempt that settled without one', () => {
     expect(retainedQueryFailure(null, { error: null, fetchStatus: 'fetching', status: 'pending' })).toBeNull();
     expect(retainedQueryFailure(refused, { error: null, fetchStatus: 'idle', status: 'pending' })).toBeNull();
+  });
+});
+
+describe('retained query failure of a read whose key can change', () => {
+  const askingAgain = { error: null, fetchStatus: 'fetching', status: 'pending' } as const;
+
+  test('keeps the failure of a key while that key is asked again', () => {
+    const kept = retainedQueryFailureFor(null, 'task-a', { error: refused, fetchStatus: 'idle', status: 'error' });
+    expect(kept).toEqual({ error: refused, key: 'task-a' });
+    expect(retainedQueryFailureFor(kept, 'task-a', askingAgain)).toEqual({ error: refused, key: 'task-a' });
+  });
+
+  test("never shows one key's failure while another key is read", () => {
+    const kept = retainedQueryFailureFor(null, 'task-a', { error: refused, fetchStatus: 'idle', status: 'error' });
+    expect(retainedQueryFailureFor(kept, 'task-b', askingAgain)).toBeNull();
+    expect(
+      retainedQueryFailureFor(kept, 'task-b', { error: refusedAgain, fetchStatus: 'idle', status: 'error' }),
+    ).toEqual({ error: refusedAgain, key: 'task-b' });
+  });
+});
+
+/**
+ * Rule B, which failure a Work surface shows: a server failure names its request; it is shown only while
+ * that same request is observed and the browser has neither an answer nor a failure of its own for it.
+ * Otherwise the browser's own failure is shown, or its answer, or, while the read is only pending, that
+ * it is being read. One row per (server failure for request A) × (observed request) × (browser read).
+ */
+describe('the server failure of a request a Work surface observes (rule B)', () => {
+  const serverFailure = { message: 'Declared outcomes could not be read from the local store.', request: 'A' };
+  const rows = [
+    // Server render and hydration: the browser has not read A yet.
+    { browser: 'pending', observed: 'A', shown: serverFailure },
+    { browser: 'success', observed: 'A', shown: null },
+    // The browser's own failure for A is the one shown.
+    { browser: 'error', observed: 'A', shown: null },
+    // Another window is observed and only pending: it says it is being read, not A's failure.
+    { browser: 'pending', observed: 'B', shown: null },
+    { browser: 'success', observed: 'B', shown: null },
+    { browser: 'error', observed: 'B', shown: null },
+  ] as const;
+  for (const row of rows) {
+    test(`A failed on the server, ${row.observed} observed, browser ${row.browser}: ${row.shown ? 'shown' : 'not shown'}`, () => {
+      expect(retainedServerFailureFor(serverFailure, row.observed, row.browser)).toBe(row.shown);
+    });
+  }
+
+  test('a server failure dropped once the browser read its request does not come back', () => {
+    let kept: typeof serverFailure | null = serverFailure;
+    kept = retainedServerFailureFor(kept, 'A', 'pending');
+    expect(kept).toBe(serverFailure);
+    kept = retainedServerFailureFor(kept, 'A', 'success');
+    expect(kept).toBeNull();
+    // A is pending again (its answer was collected): the browser reads it, the server failure is gone.
+    expect(retainedServerFailureFor(kept, 'A', 'pending')).toBeNull();
+  });
+
+  test('a server failure dropped while another request was observed does not come back with its request', () => {
+    let kept: typeof serverFailure | null = serverFailure;
+    kept = retainedServerFailureFor(kept, 'B', 'pending');
+    expect(kept).toBeNull();
+    expect(retainedServerFailureFor(kept, 'A', 'pending')).toBeNull();
+  });
+
+  test('requests are compared as the browser failure compares its keys', () => {
+    const invalidContext = { message: 'Invalid project context.', request: null };
+    expect(retainedServerFailureFor(invalidContext, null, 'pending')).toBe(invalidContext);
+    expect(retainedServerFailureFor(invalidContext, undefined, 'pending')).toBeNull();
   });
 });
 
