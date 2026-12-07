@@ -3,8 +3,7 @@ import {
   readSessionQueryPerformanceCapture,
   resetSessionQueryPerformanceCapture,
 } from '@ai-usage/usage-store/performance-testing';
-import type { ServerInit } from '@sveltejs/kit';
-import { type Handle, type HandleServerError, sequence } from '@sveltejs/kit/hooks';
+import { type Handle, type HandleServerError, type ServerInit, sequence } from '@sveltejs/kit/hooks';
 import { demoRouteDecision } from '#lib/features/shell/demo-policy.server.ts';
 import { webReadObservabilityLifecycle } from '#lib/server/observability/web-read-lifecycle.server.ts';
 import {
