@@ -640,6 +640,9 @@
     timelineValue = options.value;
   };
   const currentRevision = (): string => commit?.descriptor.revision ?? initialDescriptor.revision;
+  // While a read of the destination waits for a network (one a save invalidated while the browser
+  // reports itself offline), its project groups may predate that save: give no revision to save at.
+  const readRevision = (): string | undefined => (destinationQuery.isPaused ? undefined : currentRevision());
   const persistProjectGroups = async (
     groups: readonly ProjectGroupConfig[],
     revision = currentRevision(),
@@ -647,15 +650,10 @@
     if (!mutationsEnabled) {
       throw new Error('Project groups can only be saved while source control is live.');
     }
-    await saveProjectGroupsAtRevision(
-      groups,
-      revision,
-      () => currentRevision(),
-      async (next, current) => {
-        const command = await buildProjectGroupReferenceCommand(next, current);
-        await projectGroupsMutation.mutateAsync(command);
-      },
-    );
+    await saveProjectGroupsAtRevision(groups, revision, readRevision, async (next, current) => {
+      const command = await buildProjectGroupReferenceCommand(next, current);
+      await projectGroupsMutation.mutateAsync(command);
+    });
   };
   const loadProjectGroupConfigs = async (): Promise<{
     readonly groups: readonly ProjectGroupConfig[];

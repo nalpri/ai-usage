@@ -123,5 +123,13 @@ describe('P8 report actions', () => {
         () => Promise.resolve(),
       ),
     ).rejects.toThrow('The report changed before project groups could be saved.');
+    await expect(
+      saveProjectGroupsAtRevision(
+        partial,
+        'revision-a',
+        () => undefined,
+        () => Promise.reject(new Error('a save from unread groups must not run')),
+      ),
+    ).rejects.toThrow('The report changed before project groups could be saved.');
   });
 });

@@ -3,10 +3,15 @@ import type { UsageReportWarning } from '@ai-usage/report-core/report-data';
 
 export type SaveProjectGroups = (groups: readonly ProjectGroupConfig[], revision: string) => Promise<void>;
 
+/**
+ * Saves `groups`, read at `revision`, unless the report has changed since. `currentRevision` gives
+ * no revision while the report's groups may predate a save the engine already accepted (a read of
+ * them waits), so a save from them is refused rather than replacing that save.
+ */
 export const saveProjectGroupsAtRevision = async (
   groups: readonly ProjectGroupConfig[],
   revision: string,
-  currentRevision: () => string,
+  currentRevision: () => string | undefined,
   save: SaveProjectGroups,
 ): Promise<void> => {
   if (currentRevision() !== revision) {
