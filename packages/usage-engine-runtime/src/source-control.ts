@@ -499,6 +499,7 @@ const runSourceJobBody = (
     if (completion._tag === 'timed-out') {
       controller.abort();
     }
+    // The finish admits the RTK dependency it needs in the same step; its job is offered at once.
     const completed: SourceFinishDecision = yield* modifyAndSettle(
       runtime.stateRef,
       (state, finishedAt) =>
@@ -507,6 +508,9 @@ const runSourceJobBody = (
         finish,
         runtime.requests.finishRun(job.sourceId, next.sources[job.sourceId].lastOutcome, finish),
       ],
+    ).pipe(
+      Effect.tap(({ rtkJob }) => (rtkJob ? Queue.offer(runtime.queue, rtkJob) : Effect.void)),
+      Effect.uninterruptible,
     );
     yield* annotateWideEvent({
       ...sourceRunAnnotations(completion, completed.changed, completed.servedProjectionChanged),
@@ -514,9 +518,6 @@ const runSourceJobBody = (
         ? {}
         : { publicationDataGeneration: completed.publicationDataGeneration }),
     });
-    if (completed.needsRtk || completed.needsRtkRerun) {
-      yield* scheduler.enqueueSource('rtk.savings', 'dependency');
-    }
     // A result may name the sources it produced inputs for; each is queued once as a dependency
     // run. Admission refuses a source already queued or running, so nothing is doubled, and a
     // source never wakes itself. Only the autonomous engine follows wakes: a foreground

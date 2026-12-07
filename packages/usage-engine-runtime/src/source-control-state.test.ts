@@ -66,8 +66,8 @@ const detectedState = (...sourceIds: Parameters<typeof initialSourceControlState
 
 /**
  * Runs one source to its finish as the runtime does: from `queuedJob` when one is queued (an RTK
- * dependency), else from a manual admission; then queues RTK when the finish asks for it, before
- * any publication wake. Returns the finish decision, the state and the RTK job queued, if any.
+ * dependency), else from a manual admission. Returns the finish decision, the state and the RTK
+ * job the finish queued in the same step, if any.
  */
 const runSourceToFinish = (
   state: InternalControlState,
@@ -89,11 +89,7 @@ const runSourceToFinish = (
     completion,
     at,
   );
-  if (!(finished.decision.needsRtk || finished.decision.needsRtkRerun)) {
-    return { decision: finished.decision, rtkJob: undefined, state: finished.state };
-  }
-  const rtk = admitSourceJob(finished.state, 'rtk.savings', true, at, 'dependency');
-  return { decision: finished.decision, rtkJob: rtk.decision, state: rtk.state };
+  return { decision: finished.decision, rtkJob: finished.decision.rtkJob, state: finished.state };
 };
 
 describe('source control state transitions', () => {
@@ -370,11 +366,13 @@ describe('source control state transitions', () => {
     expect(state.rtkRequiredGeneration).toBe(1);
     expect(producerFinish.decision.needsRtk).toBe(true);
 
-    const rtk = admitSourceJob(state, 'rtk.savings', true, 13, 'dependency');
-    const rtkStart = startSourceJobTransition(rtk.state, rtk.decision!, 14);
+    // The finish queued the RTK dependency in the same step.
+    const rtkJob = producerFinish.decision.rtkJob!;
+    expect(state.sources['rtk.savings'].queued).toBe(true);
+    const rtkStart = startSourceJobTransition(state, rtkJob, 14);
     const rtkFinish = finishSourceJobTransition(
       rtkStart.state,
-      rtk.decision!,
+      rtkJob,
       14,
       rtkStart.decision.rtkTargetGeneration,
       { _tag: 'success', result: { changed: false, inputCount: 1, outputCount: 1, warnings: [] } },
@@ -391,8 +389,11 @@ describe('source control state transitions', () => {
       sourceId: 'claude.sessions' | 'rtk.savings',
       changed: boolean,
       at: number,
+      queued?: SourceJob,
     ): ReturnType<typeof finishSourceJobTransition> => {
-      const admitted = admitSourceJob(current, sourceId, true, at, 'manual');
+      const admitted = queued
+        ? { decision: queued, state: current }
+        : admitSourceJob(current, sourceId, true, at, 'manual');
       const started = startSourceJobTransition(admitted.state, admitted.decision!, at + 1);
       return finishSourceJobTransition(
         started.state,
@@ -411,7 +412,8 @@ describe('source control state transitions', () => {
       publicationWaitGeneration: 1,
     });
 
-    const releasing = finish(producer.state, 'rtk.savings', false, 20);
+    // The producer finish queued the RTK dependency that releases it.
+    const releasing = finish(producer.state, 'rtk.savings', false, 20, producer.decision.rtkJob);
     expect(releasing.decision.needsPublicationWake).toBe(true);
     expect(releasing.decision.publicationDataGeneration).toBeUndefined();
     expect(releasing.decision.publicationWaitGeneration).toBe(producer.state.publication.dirtyGeneration);
@@ -957,6 +959,7 @@ describe('publication orderings around a backoff and the RTK wait', () => {
         simulation.now,
       );
       simulation.state = finished.state;
+      simulation.rtkJob = finished.decision.rtkJob ?? simulation.rtkJob;
       wakeIf(simulation, finished.decision.needsPublicationWake);
     },
     // Detection reports RTK missing, then found again, before a worker takes the woken job.
@@ -1682,6 +1685,87 @@ describe('the end of an RTK hold', () => {
     );
     expect(finished.decision).toMatchObject({ needsPublicationWake: false, needsRtkRerun: true });
   });
+
+  test('a producer finish queues RTK in its own step, so a publication another worker starts next is held', () => {
+    const requested = requestPublicationTransition(detectedState('claude.sessions', 'rtk.savings'), 10).state;
+    const queued = admitPublicationJob(requested, 10, 'request').state;
+    const producer = admitSourceJob(queued, 'claude.sessions', true, 11, 'manual');
+    if (producer.decision === undefined) {
+      throw new Error('Expected Claude to be admitted');
+    }
+    const started = startSourceJobTransition(producer.state, producer.decision, 11);
+    const finished = finishSourceJobTransition(
+      started.state,
+      producer.decision,
+      11,
+      started.decision.rtkTargetGeneration,
+      { _tag: 'success', result: { changed: true, inputCount: 1, outputCount: 1, warnings: [] } },
+      12,
+    );
+    // No step between the finish and the start: the publication job already queued is held.
+    expect(startPublicationJobTransition(finished.state, 13).decision.ready).toBe(false);
+    expect(finished.decision.rtkJob).toMatchObject({ sourceId: 'rtk.savings', trigger: 'dependency' });
+    expect(finished.state.sources['rtk.savings'].queued).toBe(true);
+  });
+
+  test('an RTK rerun is queued by the finish, so a detection dropping RTK right after it wakes the publication', () => {
+    const { rtkJob, state } = heldRequest();
+    const started = startSourceJobTransition(state, rtkJob, 13);
+    const claude = runSourceToFinish(
+      started.state,
+      'claude.sessions',
+      undefined,
+      { _tag: 'success', result: { changed: true, inputCount: 1, outputCount: 1, warnings: [] } },
+      14,
+    );
+    const reheld = startPublicationJobTransition(admitPublicationJob(claude.state, 14, 'source-wake').state, 14);
+    expect(reheld.decision.ready).toBe(false);
+    const finished = finishSourceJobTransition(
+      reheld.state,
+      rtkJob,
+      13,
+      started.decision.rtkTargetGeneration,
+      { _tag: 'success', result: { changed: false, inputCount: 1, outputCount: 1, warnings: [] } },
+      15,
+    );
+    // Detection reports RTK missing before the rerun starts: that ends the hold the rerun keeps.
+    const lost = applyDetectionTransition(finished.state, 'rtk.savings', undetected, 16);
+    expect(lost.decision.wakePublication).toBe(true);
+    expect(finished.decision).toMatchObject({ needsPublicationWake: false, rtkJob: { sourceId: 'rtk.savings' } });
+  });
+
+  test('an RTK rerun the finish cannot queue (RTK reported unavailable) ends the hold and wakes', () => {
+    const { rtkJob, state } = heldRequest();
+    const started = startSourceJobTransition(state, rtkJob, 13);
+    const claude = runSourceToFinish(
+      started.state,
+      'claude.sessions',
+      undefined,
+      { _tag: 'success', result: { changed: true, inputCount: 1, outputCount: 1, warnings: [] } },
+      14,
+    );
+    const reheld = startPublicationJobTransition(admitPublicationJob(claude.state, 14, 'source-wake').state, 14);
+    const finished = finishSourceJobTransition(
+      reheld.state,
+      rtkJob,
+      13,
+      started.decision.rtkTargetGeneration,
+      {
+        _tag: 'success',
+        result: {
+          changed: false,
+          inputCount: 0,
+          outputCount: 0,
+          unavailable: { code: 'input-missing', message: 'Missing.' },
+          warnings: [],
+        },
+      },
+      15,
+    );
+    expect(finished.decision.rtkJob).toBeUndefined();
+    expect(finished.state.sources['rtk.savings'].queued).toBe(false);
+    expect(finished.decision.needsPublicationWake).toBe(true);
+  });
 });
 
 describe('publication settling', () => {
@@ -1835,9 +1919,8 @@ describe('publication settling', () => {
       992,
     );
     expect(producerFinish.decision.needsRtk).toBe(true);
-    // As the runtime does after that finish: the RTK job is queued, and it holds the publication.
-    const rtkQueued = admitSourceJob(producerFinish.state, 'rtk.savings', true, 993, 'dependency').state;
-    const requested = requestPublicationTransition(rtkQueued, 1000).state;
+    // That finish queued the RTK job, and it holds the publication.
+    const requested = requestPublicationTransition(producerFinish.state, 1000).state;
     const held = startPublicationJobTransition(admitPublicationJob(requested, 1000, 'request').state, 1001);
     expect(held.decision.ready).toBe(false);
     expect(held.state.publication).toMatchObject({ explicitRequestPending: true, queued: false, running: false });

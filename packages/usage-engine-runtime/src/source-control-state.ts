@@ -155,6 +155,8 @@ export interface SourceFinishDecision {
    * dependency (the producer data that release lets through).
    */
   readonly publicationWaitGeneration?: number;
+  /** The RTK job `needsRtk` or `needsRtkRerun` admitted in the finish itself, for the runtime to offer to its queue. */
+  readonly rtkJob?: SourceJob;
   readonly servedProjectionChanged: boolean;
 }
 
@@ -448,25 +450,21 @@ const publicationDemandPending = (publication: InternalPublicationState): boolea
   publication.dirtyGeneration > publication.publishedGeneration ||
   publication.requestedGeneration > publication.acknowledgedRequestGeneration;
 
-/** RTK holds publications back: enabled, detected, behind, with a job (`rtkRequeued`: one being requeued) to catch up. */
-const rtkHoldsPublication = (state: InternalControlState, rtkRequeued = false): boolean => {
+/** RTK holds publications back: enabled, detected, behind, with a job queued or running to catch up. */
+const rtkHoldsPublication = (state: InternalControlState): boolean => {
   const rtk = state.sources['rtk.savings'];
   return (
     rtk.enabled &&
     rtk.availability === 'detected' &&
     state.rtkRequiredGeneration > state.rtkCompletedGeneration &&
-    (rtk.queued || rtk.running || rtkRequeued)
+    (rtk.queued || rtk.running)
   );
 };
 
 /** Whether `before` to `after` ended an RTK hold with an attempt owed and none queued or running: wake one (ADR 0097). */
-const rtkHoldEndedWithDemand = (
-  before: InternalControlState,
-  after: InternalControlState,
-  rtkRequeued = false,
-): boolean =>
+const rtkHoldEndedWithDemand = (before: InternalControlState, after: InternalControlState): boolean =>
   rtkHoldsPublication(before) &&
-  !rtkHoldsPublication(after, rtkRequeued) &&
+  !rtkHoldsPublication(after) &&
   !(after.publication.queued || after.publication.running) &&
   publicationDemandPending(after.publication);
 
@@ -832,13 +830,17 @@ export const finishSourceJobTransition = (
     () => nextSource,
   );
   const needsRtkRerun = job.sourceId === 'rtk.savings' && rtkRequiredGeneration > rtkCompletedGeneration;
+  // The RTK dependency is admitted in this step: no other worker sees the target raised without its job.
+  // RTK is enabled whenever it is needed, so it is a configured source.
+  const rtk =
+    needsRtk || needsRtkRerun
+      ? admitSourceJob(nextState, 'rtk.savings', true, finishedAt, 'dependency')
+      : { decision: undefined, state: nextState };
   const needsPublicationWake =
-    servedProjectionChanged ||
-    releasedRtkDependency ||
-    rtkHoldEndedWithDemand(state, nextState, needsRtk || needsRtkRerun);
+    servedProjectionChanged || releasedRtkDependency || rtkHoldEndedWithDemand(state, rtk.state);
   return transition(
     state,
-    nextState,
+    rtk.state,
     {
       changed,
       detected: availability === 'detected',
@@ -846,6 +848,7 @@ export const finishSourceJobTransition = (
       needsPublicationWake,
       needsRtk,
       needsRtkRerun,
+      ...(rtk.decision === undefined ? {} : { rtkJob: rtk.decision }),
       servedProjectionChanged,
       ...(servedProjectionChanged ? { publicationDataGeneration: dirtyGeneration } : {}),
       // Unchanged by an RTK-only release, `dirtyGeneration` is then the producer data it lets through.

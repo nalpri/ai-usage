@@ -34,8 +34,8 @@ import {
  * transitions with valid arguments, the way the runtime calls them: a job is started, cancelled or
  * finished only while the walk holds it, a publication is finished only while it runs. Jobs enter
  * the queue through `admitSourceJob` and `admitPublicationJob` whenever a transition's decision
- * says the runtime would queue one (a finish that needs RTK queues it before its publication wake;
- * the policy command requests a publication). After every step the invariants below must hold; a
+ * says the runtime would queue one (a finish that needs RTK admits that job itself, in the same
+ * step; the policy command requests a publication). After every step the invariants below must hold; a
  * failure names its walk, seed and step, so `walk(seed, sourceIds)` replays it exactly.
  */
 
@@ -108,6 +108,8 @@ interface RunningPublication {
 
 /** What the runtime holds besides the state: the queued jobs, the runs in flight and the retry timer. */
 interface WalkRuntime {
+  /** The targets of the last failed attempt: once the automatic retries are spent, only newer demand is owed one. */
+  lastFailedAttempt: { readonly dataTarget: number; readonly requestTarget: number } | undefined;
   now: number;
   publicationJob: PublicationJob | undefined;
   publicationRun: RunningPublication | undefined;
@@ -218,9 +220,9 @@ const sourceSteps = {
       runtime.now,
     );
     runtime.state = finished.state;
-    // As runSourceJobBody does: the RTK dependency is queued before the publication wake.
-    if (finished.decision.needsRtk || finished.decision.needsRtkRerun) {
-      admitSource(runtime, 'rtk.savings', 'dependency');
+    // As runSourceJobBody does: it offers the RTK job the finish admitted, then wakes the publication.
+    if (finished.decision.rtkJob) {
+      runtime.queuedSourceJobs.push(finished.decision.rtkJob);
     }
     if (finished.decision.needsPublicationWake) {
       admitPublication(runtime, 'source-wake');
@@ -283,6 +285,9 @@ const publicationSteps = {
       RETRY_POLICY,
     );
     runtime.state = finished.state;
+    runtime.lastFailedAttempt = succeeded
+      ? undefined
+      : { dataTarget: run.dataTarget, requestTarget: run.requestTarget };
     // As followPublicationAttempt does: a success or an immediate requeue ends the retry timer,
     // `now` queues at once and `after` (re)arms the timer.
     const follow = finished.decision;
@@ -412,8 +417,8 @@ const brokenInvariants = (
  * A publication attempt that is owed is never left with nothing that will start it: when demand is
  * pending and no publication is queued or running, RTK holds it (enabled, detected, behind, with a
  * job queued or running that can release it), or the demand is not explicit and either the open
- * backoff's timer will retry it or the automatic retries are spent (ADR 0097: then only new demand
- * starts an attempt). Returns the broken rule with the state fields that matter, or undefined.
+ * backoff's timer will retry it or the automatic retries are spent and the demand is no newer than
+ * the last failed attempt covered (ADR 0097: then only new demand starts an attempt). Returns the broken rule with the state fields that matter, or undefined.
  */
 const unownedPublicationDemand = (runtime: WalkRuntime): string | undefined => {
   const { publication, rtkCompletedGeneration, rtkRequiredGeneration, sources } = runtime.state;
@@ -424,10 +429,15 @@ const unownedPublicationDemand = (runtime: WalkRuntime): string | undefined => {
     return;
   }
   const rtk = sources['rtk.savings'];
+  const failed = runtime.lastFailedAttempt;
+  const retriesSpentOnThisDemand =
+    publication.consecutiveFailures > RETRY_POLICY.maxAutomaticRetries &&
+    failed !== undefined &&
+    publication.dirtyGeneration <= failed.dataTarget &&
+    publication.requestedGeneration <= failed.requestTarget;
   const retryOwns =
     !publication.explicitRequestPending &&
-    ((publication.retryDueAt !== undefined && runtime.retryTimer !== undefined) ||
-      publication.consecutiveFailures > RETRY_POLICY.maxAutomaticRetries);
+    ((publication.retryDueAt !== undefined && runtime.retryTimer !== undefined) || retriesSpentOnThisDemand);
   if (rtkHolds(runtime.state) || retryOwns) {
     return;
   }
@@ -442,6 +452,7 @@ const unownedPublicationDemand = (runtime: WalkRuntime): string | undefined => {
   );
 };
 const newRuntime = (seed: number, sourceIds: readonly CollectionSourceId[]): WalkRuntime => ({
+  lastFailedAttempt: undefined,
   now: 1000,
   publicationJob: undefined,
   publicationRun: undefined,
