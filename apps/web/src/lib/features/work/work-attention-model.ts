@@ -415,8 +415,8 @@ export const workUndeclaredSituation = (root: WorkRoot): string => {
  */
 export type WorkRootStanding = 'answered' | 'archived' | 'current' | 'handled' | 'none' | 'not-declared' | 'reconsider';
 
-// The settling kinds of the current request, keyed by the one list; its `earlier-*` kinds are
-// omitted: they settle a replaced declaration, not the root's current standing.
+// The settling kinds of the current request. The keys are written here; `satisfies` checks them, at
+// compile time only, against the list's kinds minus `earlier-*` (those settle a replaced declaration).
 const CLOSING_STANDINGS: Partial<Record<WorkInterpretationKind, WorkRootStanding>> = {
   'request-answered': 'answered',
   'request-archived': 'archived',
