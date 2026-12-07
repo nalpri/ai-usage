@@ -165,6 +165,7 @@ describe('Work routing Svelte rendering from a supplied context', () => {
           sourceSessionId: 'root-session',
         },
         truncated: false,
+        unreadable: [],
       },
       ok: true,
     };
@@ -232,6 +233,7 @@ describe('Work routing qualification path (ADR 0057)', () => {
         sourceSessionId: 'root-session',
       },
       truncated: false,
+      unreadable: [],
     },
     ok: true,
   };

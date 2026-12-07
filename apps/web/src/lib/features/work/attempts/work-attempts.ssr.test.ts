@@ -83,8 +83,17 @@ const attempt = (overrides: Partial<WorkAttemptWire>): WorkAttemptWire => ({
   ...overrides,
 });
 
-const list = (attempts: WorkAttemptWire[]): WorkAttemptsListOutput => ({
-  data: { attempts, generatedAt: '2026-10-22T10:05:00.000Z', skipped: 0, target: null, truncated: false },
+type UnreadableWire = Extract<WorkAttemptsListOutput, { ok: true }>['data']['unreadable'][number];
+
+const list = (attempts: WorkAttemptWire[], unreadable: UnreadableWire[] = []): WorkAttemptsListOutput => ({
+  data: {
+    attempts,
+    generatedAt: '2026-10-22T10:05:00.000Z',
+    skipped: unreadable.length,
+    target: null,
+    truncated: false,
+    unreadable,
+  },
   ok: true,
 });
 
@@ -259,6 +268,55 @@ describe('Work attempts Svelte rendering', () => {
     expect(body).toContain('data-work-attempt-release="held-attempt"');
     expect(body).toContain('Declare the review ended');
     expect(body).toContain('only if no such review still runs');
+  });
+
+  test('lists an attempt that could not be read by its state, and offers the release on a held lost one', () => {
+    const body = html({
+      attempts: list(
+        [],
+        [
+          { attemptId: 'unreadable-held', endedAt: '2026-10-22T10:01:00.000Z', reservationHeld: true, state: 'lost' },
+          { attemptId: 'unreadable-unknown-end', endedAt: null, reservationHeld: true, state: 'lost' },
+          {
+            attemptId: 'unreadable-released',
+            endedAt: '2026-10-22T10:01:00.000Z',
+            reservationHeld: false,
+            state: 'lost',
+          },
+          { attemptId: 'unreadable-refused', endedAt: null, reservationHeld: false, state: 'refused' },
+          { attemptId: 'unreadable-running', endedAt: null, reservationHeld: true, state: 'running' },
+        ],
+      ),
+      onRelease: () => Promise.resolve('released'),
+      pending: false,
+    });
+    expect(body).not.toContain('No review attempt for this session yet.');
+    expect(body).toContain('Attempt unreadable-held could not be read; contact lost at 2026-10-22T10:01:00.000Z.');
+    expect(body).toContain('Attempt unreadable-unknown-end could not be read; contact lost at an unknown time.');
+    expect(body).toContain('Attempt unreadable-released could not be read; contact lost at 2026-10-22T10:01:00.000Z.');
+    expect(body).toContain('Attempt unreadable-refused could not be read; its state is refused.');
+    expect(body).toContain('Attempt unreadable-running could not be read; its state is running.');
+    // A lost row says whether it still reserves, so a release shows once the list is read again.
+    expect(body.match(/data-work-attempt-reservation="[^"]*"[^>]*>[^<]*/gu)).toEqual([
+      'data-work-attempt-reservation="held">It still reserves this target.',
+      'data-work-attempt-reservation="held">It still reserves this target.',
+      'data-work-attempt-reservation="released">Reservation released.',
+    ]);
+    // The same control as a parsed held attempt, on the held lost rows only.
+    expect(body.match(/data-work-attempt-release="[^"]*"/gu)).toEqual([
+      'data-work-attempt-release="unreadable-held"',
+      'data-work-attempt-release="unreadable-unknown-end"',
+    ]);
+    expect(body.match(/Declare the review ended/gu)).toHaveLength(2);
+    expect(body.match(/only if no such review still runs/gu)).toHaveLength(2);
+    expect(body).toContain('Attempts partially read: 5 refused on re-validation.');
+    // Without an engine to answer, no release is offered.
+    expect(
+      html({
+        attempts: list([], [{ attemptId: 'unreadable-held', endedAt: null, reservationHeld: true, state: 'lost' }]),
+        pending: false,
+      }),
+    ).not.toContain('data-work-attempt-release');
   });
 
   test('states the empty, pending and unavailable cases', () => {

@@ -96,7 +96,7 @@ import {
   queryLatestPullRequestObservations,
   queryLocalRowsWatermark,
   queryServedSessionPullRequestLinks,
-  queryUsageStoreGeneration,
+  queryUsageStoreGenerations,
   queryWorkThreadWaitCandidates,
   recordJiraIntake,
   recordJiraSyncState,
@@ -108,6 +108,7 @@ import {
   supersedeReproducedLocalRows,
   USAGE_ROW_FRESHNESS_HEARTBEAT_MS,
   type UsageStoreError,
+  type UsageStoreGenerations,
   upsertRtkSavingsContributions,
   usageStorePath,
   type WorkFactSourceId,
@@ -238,8 +239,7 @@ const misconfigured = (): SourceDetectionResult => ({
   reason: { code: 'misconfigured', message: 'The source configuration is invalid.' },
 });
 
-const sourceUnavailableResult = (): SourceRunResult => ({
-  changed: false,
+const sourceUnavailableResult = (): SourceCollectionResult => ({
   inputCount: 0,
   outputCount: 0,
   unavailable: { code: 'run-unavailable', message: 'The supported local input is no longer available.' },
@@ -252,6 +252,76 @@ const sourceFailure = (sourceId: CollectionSourceId, cause: unknown): SourceRunE
     message: 'The source failed while reading or persisting local data.',
     sourceId,
   });
+
+/** What a Collection source's run supplies: everything but the change answer, which the store gives. */
+type SourceCollectionResult = Omit<SourceRunResult, 'changed' | 'servedProjectionChanged'>;
+
+interface CollectionSourceInput {
+  readonly dbPath: string;
+  readonly detect: Effect.Effect<SourceDetectionResult>;
+  readonly id: CollectionSourceId;
+  readonly run: (context: SourceRunContext) => Effect.Effect<SourceCollectionResult, SourceRunError>;
+  /**
+   * The Session family states `servedProjectionChanged` on every result, as its row import always
+   * did; the other families carry it only on a run whose store writes moved the machine fleet.
+   */
+  readonly servedProjection: 'always' | 'when-moved';
+}
+
+/** The generations of a store that does not exist yet: the zeros its first migration inserts. */
+const NO_STORE_GENERATIONS: UsageStoreGenerations = { machineFleetGeneration: 0, usageStoreGeneration: 0 };
+
+const readStoreGenerations = (
+  sourceId: CollectionSourceId,
+  dbPath: string,
+  missingStore: 'none-yet' | 'failure',
+): Effect.Effect<UsageStoreGenerations, SourceRunError> =>
+  queryUsageStoreGenerations({ dbPath }).pipe(
+    Effect.catch((error) =>
+      error.reason === 'store-missing' && missingStore === 'none-yet'
+        ? Effect.succeed(NO_STORE_GENERATIONS)
+        : Effect.fail(sourceFailure(sourceId, error)),
+    ),
+  );
+
+/**
+ * Builds every Collection source. Whether a run changed the report's inputs is the store's answer,
+ * not the source's: `changed` is the advance of the store `generation` and `servedProjectionChanged`
+ * the advance of `machine_fleet_generation` between the first step of the run and its end, the
+ * counters a Source publication compares before it assembles. A source job holds the writer permit
+ * for its whole run, so no other engine write moves them in between. A failed run reads no "after".
+ * A failed or interrupted run may still have committed writes that advanced a generation (a batch
+ * before the failing one): the source's next run then measures from that run's "before", so the
+ * advance reaches a publication. At worst it reports one change another source already published,
+ * a wake the publication skips. A store that does not exist yet has advanced nothing; it may be
+ * missing after the run only if it was missing before it (the run wrote nothing).
+ */
+const collectionSource = (input: CollectionSourceInput): ScheduledSource => {
+  // The "before" of the earliest run since the last one that ended cleanly; runs of one source never overlap.
+  let unreported: UsageStoreGenerations | undefined;
+  return {
+    cadence: Duration.millis(getCollectionSourceDefinition(input.id).cadenceMs),
+    detect: input.detect,
+    id: input.id,
+    run: (context) =>
+      Effect.gen(function* () {
+        const read = yield* readStoreGenerations(input.id, input.dbPath, 'none-yet');
+        // The constant is only ever the answer for a missing store; a store at zero reads a new object.
+        const storeExisted = read !== NO_STORE_GENERATIONS;
+        const before = unreported ?? read;
+        unreported = before;
+        const collected = yield* input.run(context);
+        const after = yield* readStoreGenerations(input.id, input.dbPath, storeExisted ? 'failure' : 'none-yet');
+        unreported = undefined;
+        const fleetMoved = after.machineFleetGeneration !== before.machineFleetGeneration;
+        return {
+          ...collected,
+          changed: after.usageStoreGeneration !== before.usageStoreGeneration,
+          ...(fleetMoved || input.servedProjection === 'always' ? { servedProjectionChanged: fleetMoved } : {}),
+        };
+      }),
+  };
+};
 
 const reportProgress = (context: SourceRunContext, progress: SourceProgress): Effect.Effect<void> =>
   context.reportProgress({
@@ -767,7 +837,7 @@ const retireDeclaredSessions = (
         : []),
       ...(retired.skipped > 0 ? [{ operation: 'rowRetirement.storeRefused', rejectedRecords: retired.skipped }] : []),
     ];
-    return { retired, retirementWarnings };
+    return { retirementWarnings };
   });
 
 /**
@@ -784,7 +854,7 @@ const supersedeReproducedSessionRows = (
 ) =>
   Effect.gen(function* () {
     if (!declared?.length) {
-      return { superseded: 0, supersessionWarnings: [] };
+      return { supersessionWarnings: [] };
     }
     const normalize = (row: CollectorRow) => stripProjectPath(stripRtkContribution(row));
     const emitted = new Set(rows.map(sessionRowFingerprint));
@@ -806,7 +876,7 @@ const supersedeReproducedSessionRows = (
     ).pipe(Effect.mapError((cause) => sourceFailure(input.id, cause)));
     const supersessionWarnings: SanitizableSourceWarning[] =
       result.skipped > 0 ? [{ operation: 'rowSupersession.storeRefused', rejectedRecords: result.skipped }] : [];
-    return { superseded: result.superseded, supersessionWarnings };
+    return { supersessionWarnings };
   });
 
 /**
@@ -865,7 +935,7 @@ const importSessionWorkObservations = (
   codexCollectionId: string | null,
 ) =>
   Effect.gen(function* () {
-    const importedWork = { changed: 0, rejected: 0 };
+    let rejected = 0;
     const workObservations = collection.workObservations ?? [];
     const observedAt = input.now().toISOString();
     // The store bound applies to each transaction, not to the user's history. Empty snapshots
@@ -886,12 +956,11 @@ const importSessionWorkObservations = (
         }),
         (result) => ({ changed: result.changed, observations: observations.length, rejected: result.rejected }),
       ).pipe(Effect.mapError((cause) => sourceFailure(input.id, cause)));
-      importedWork.changed += batch.changed;
-      importedWork.rejected += batch.rejected;
+      rejected += batch.rejected;
     }
-    if (importedWork.rejected > 0) {
+    if (rejected > 0) {
       return yield* Effect.fail(
-        sourceFailure(input.id, new Error(`Codex request import rejected ${importedWork.rejected} observations`)),
+        sourceFailure(input.id, new Error(`Codex request import rejected ${rejected} observations`)),
       );
     }
     if (codexCollectionId !== null && collection.workObservations !== undefined) {
@@ -904,7 +973,6 @@ const importSessionWorkObservations = (
         collection: { id: codexCollectionId, phase: 'complete' },
       }).pipe(Effect.mapError((cause) => sourceFailure(input.id, cause)));
     }
-    return importedWork;
   });
 
 // Only the Cursor detection reports `misconfigured`: its config, or a managed export it lists, cannot be used.
@@ -964,7 +1032,7 @@ const runSessionSource = (input: SessionSourceInput, memory: SessionSourceMemory
     });
     yield* abortIfRequested(context.signal);
     const harnessKey = adapter.metadata.key;
-    const { decided, imported } = yield* importSessionRows(
+    const { decided } = yield* importSessionRows(
       input,
       context,
       memory,
@@ -973,7 +1041,7 @@ const runSessionSource = (input: SessionSourceInput, memory: SessionSourceMemory
       complete,
       collection.sourceTurns,
     );
-    const { retired, retirementWarnings } = yield* retireDeclaredSessions(
+    const { retirementWarnings } = yield* retireDeclaredSessions(
       input,
       context,
       memory,
@@ -985,7 +1053,7 @@ const runSessionSource = (input: SessionSourceInput, memory: SessionSourceMemory
       decided !== undefined && decided.skipped > 0
         ? [{ operation: 'rowSupersession.storeRefused', rejectedRecords: decided.skipped }]
         : [];
-    const { superseded, supersessionWarnings } = yield* supersedeReproducedSessionRows(
+    const { supersessionWarnings } = yield* supersedeReproducedSessionRows(
       input,
       context,
       rows,
@@ -994,9 +1062,9 @@ const runSessionSource = (input: SessionSourceInput, memory: SessionSourceMemory
       collection.sourceTurns?.keyVersion,
     );
     const importedObservations = yield* importSessionSkillObservations(input, context, harnessKey, collection);
-    const importedWork = yield* importSessionWorkObservations(input, context, collection, codexCollectionId);
+    yield* importSessionWorkObservations(input, context, collection, codexCollectionId);
     yield* abortIfRequested(context.signal);
-    // Not report data: the outcome never reaches `changed` below, so it never publishes a revision.
+    // Not report data: the launch evidence store never advances a generation, so it never publishes a revision.
     const launches = yield* importCollectedSessionLaunchEvidence({
       dbPath: input.dbPath,
       harnessKey,
@@ -1025,19 +1093,8 @@ const runSessionSource = (input: SessionSourceInput, memory: SessionSourceMemory
     // accepts everything again.
     memory.settled = importedObservations.rejected === 0;
     return {
-      changed:
-        imported.inserted > 0 ||
-        imported.updated > 0 ||
-        retired.retired > 0 ||
-        superseded > 0 ||
-        (decided !== undefined && decided.superseded + decided.reactivated > 0) ||
-        importedObservations.inserted > 0 ||
-        importedObservations.updated > 0 ||
-        importedWork.changed > 0 ||
-        importedObservations.stateChanged,
       inputCount: collection.rows.length,
       outputCount: rows.length,
-      servedProjectionChanged: imported.fleetChanged,
       warnings,
     };
   });
@@ -1050,12 +1107,13 @@ const runSessionSource = (input: SessionSourceInput, memory: SessionSourceMemory
  */
 export const createSessionSource = (input: SessionSourceInput): ScheduledSource => {
   const memory = createSessionSourceMemory();
-  return {
-    cadence: Duration.millis(getCollectionSourceDefinition(input.id).cadenceMs),
+  return collectionSource({
+    dbPath: input.dbPath,
     detect: input.detect,
     id: input.id,
     run: (context) => runSessionSource(input, memory, context),
-  };
+    servedProjection: 'always',
+  });
 };
 
 /** What the RTK source keeps of a stored row: the window the match reads, under its content hash. */
@@ -1076,10 +1134,11 @@ const createRtkSource = (input: {
   // row. Keeping them by content hash means a run reads and validates the stored JSON of the rows
   // that changed since the previous run, not of the whole history.
   let known = new Map<string, RtkKnownRow>();
-  return {
-    cadence: Duration.millis(getCollectionSourceDefinition('rtk.savings').cadenceMs),
+  return collectionSource({
+    dbPath: input.dbPath,
     detect: input.detect,
     id: 'rtk.savings',
+    servedProjection: 'when-moved',
     run: (context) =>
       // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
       Effect.gen(function* () {
@@ -1174,24 +1233,22 @@ const createRtkSource = (input: {
           }),
         ).pipe(Effect.mapError((cause) => sourceFailure('rtk.savings', cause)));
         return {
-          changed: imported.inserted > 0 || imported.updated > 0,
           inputCount: rowKeys.length,
           outputCount: imported.inserted + imported.updated + imported.unchanged,
           warnings: sanitizeSourceWarnings('RTK savings', enriched.warnings),
         };
       }),
-  };
+  });
 };
 
 /**
  * Claude Desktop's session registry (ADR 0050). The rows land in their own tables, outside the
- * served revision, so `changed` is `false` for nearly every run: in `finishSourceJobTransition` a
- * changed run marks the served projection dirty and wakes a publication, and a publication per
- * Desktop turn would re-assemble the report for no reader. The one exception (ADR 0050, amended
- * 2026-12-06): the report names id-titled Claude Sessions with their Desktop title, so a run whose
- * import changed the title some CLI session resolves to (`titleIdentityChanged`, which also advanced
- * the store generation) reports `changed: true`. `servedProjectionChanged` is left unset. Consumers
- * of the rest of this family poll the table on their own cadence (the Work view's collection-SWR policy).
+ * served revision: this family's store never advances the generation for them, so nearly every run
+ * reports no change (a publication per Desktop turn would re-assemble the report for no reader). The
+ * one exception (ADR 0050, amended 2026-12-06): the report names id-titled Claude Sessions with their
+ * Desktop title, so an import that changed the title some CLI session resolves to advances the
+ * generation, and the run reports `changed: true`. Consumers of the rest of this family poll the
+ * table on their own cadence (the Work view's collection-SWR policy).
  */
 const createClaudeDesktopSessionSource = (input: {
   dbPath: string;
@@ -1200,79 +1257,80 @@ const createClaudeDesktopSessionSource = (input: {
   machine: UsageMachine;
   now: () => Date;
   storage: LocalHistoryStorageService;
-}): ScheduledSource => ({
-  cadence: Duration.millis(getCollectionSourceDefinition('claude.desktop-sessions').cadenceMs),
-  detect: input.detect,
-  id: 'claude.desktop-sessions',
-  run: (context) =>
-    Effect.gen(function* () {
-      // One sweep identity is shared by its observations and completeness record. A failed
-      // detection/read/cancel must not leave an older successful sweep looking current.
-      const collectedAt = input.now();
-      yield* importClaudeDesktopSessions({
-        collectedAt,
-        dbPath: input.dbPath,
-        machineId: input.machine.id,
-        observations: [],
-        completeness: { filesSeen: 0, filesParsed: 0, rejected: 0, unsupported: 0, truncated: true },
-      }).pipe(Effect.mapError((cause) => sourceFailure('claude.desktop-sessions', cause)));
-      yield* reportProgress(context, { phase: 'reading' });
-      const availability = yield* input.detect;
-      if (availability.availability !== 'detected') {
-        return sourceUnavailableResult();
-      }
-      const collection = yield* collectClaudeDesktopSessions({
-        machineId: input.machine.id,
-        now: () => collectedAt,
-      }).pipe(
-        Effect.provideService(LocalHistoryStorage, input.storage),
-        Effect.mapError((cause) => sourceFailure('claude.desktop-sessions', cause)),
-      );
-      yield* reportProgress(context, {
-        completed: collection.observations.length,
-        phase: 'normalizing',
-        total: collection.observations.length,
-      });
-      yield* abortIfRequested(context.signal);
-      yield* reportProgress(context, {
-        completed: 0,
-        phase: 'importing',
-        total: collection.observations.length,
-      });
-      const imported = yield* importClaudeDesktopSessions({
-        collectedAt,
-        completeness: collection.completeness,
-        dbPath: input.dbPath,
-        machineId: input.machine.id,
-        observations: collection.observations,
-      }).pipe(Effect.mapError((cause) => sourceFailure('claude.desktop-sessions', cause)));
-      // A candidate the store refused is a collector defect; it surfaces as a warning count rather
-      // than disappearing between the sweep and the table.
-      const storeWarnings: SanitizableSourceWarning[] =
-        imported.skipped > 0
-          ? [{ operation: 'claudeDesktopSessions.storeRefused', rejectedRecords: imported.skipped }]
-          : [];
-      // Changed rows can name a checkout, pull request, declaration or Jira key a fact producer has not
-      // consumed: ask that producer to wake rather than wait for its cadence. A change naming nothing new (turn
-      // count, activity time, turn summary) wakes none; no producer wakes anything, so this never chains.
-      const { wake, warnings } = yield* decideDesktopWake({
-        ...input,
-        changedRows: imported.inserted + imported.updated,
-        now: collectedAt,
-      });
-      return {
-        changed: imported.titleIdentityChanged,
-        inputCount: collection.completeness.filesSeen,
-        outputCount: imported.inserted + imported.updated + imported.unchanged,
-        ...(wake.length > 0 ? { wake } : {}),
-        warnings: sanitizeSourceWarnings('Claude Desktop sessions', [
-          ...warnings,
-          ...collection.warnings,
-          ...storeWarnings,
-        ]),
-      };
-    }),
-});
+}): ScheduledSource =>
+  collectionSource({
+    dbPath: input.dbPath,
+    detect: input.detect,
+    id: 'claude.desktop-sessions',
+    servedProjection: 'when-moved',
+    run: (context) =>
+      Effect.gen(function* () {
+        // One sweep identity is shared by its observations and completeness record. A failed
+        // detection/read/cancel must not leave an older successful sweep looking current.
+        const collectedAt = input.now();
+        yield* importClaudeDesktopSessions({
+          collectedAt,
+          dbPath: input.dbPath,
+          machineId: input.machine.id,
+          observations: [],
+          completeness: { filesSeen: 0, filesParsed: 0, rejected: 0, unsupported: 0, truncated: true },
+        }).pipe(Effect.mapError((cause) => sourceFailure('claude.desktop-sessions', cause)));
+        yield* reportProgress(context, { phase: 'reading' });
+        const availability = yield* input.detect;
+        if (availability.availability !== 'detected') {
+          return sourceUnavailableResult();
+        }
+        const collection = yield* collectClaudeDesktopSessions({
+          machineId: input.machine.id,
+          now: () => collectedAt,
+        }).pipe(
+          Effect.provideService(LocalHistoryStorage, input.storage),
+          Effect.mapError((cause) => sourceFailure('claude.desktop-sessions', cause)),
+        );
+        yield* reportProgress(context, {
+          completed: collection.observations.length,
+          phase: 'normalizing',
+          total: collection.observations.length,
+        });
+        yield* abortIfRequested(context.signal);
+        yield* reportProgress(context, {
+          completed: 0,
+          phase: 'importing',
+          total: collection.observations.length,
+        });
+        const imported = yield* importClaudeDesktopSessions({
+          collectedAt,
+          completeness: collection.completeness,
+          dbPath: input.dbPath,
+          machineId: input.machine.id,
+          observations: collection.observations,
+        }).pipe(Effect.mapError((cause) => sourceFailure('claude.desktop-sessions', cause)));
+        // A candidate the store refused is a collector defect; it surfaces as a warning count rather
+        // than disappearing between the sweep and the table.
+        const storeWarnings: SanitizableSourceWarning[] =
+          imported.skipped > 0
+            ? [{ operation: 'claudeDesktopSessions.storeRefused', rejectedRecords: imported.skipped }]
+            : [];
+        // Changed rows can name a checkout, pull request, declaration or Jira key a fact producer has not
+        // consumed: ask that producer to wake rather than wait for its cadence. A change naming nothing new (turn
+        // count, activity time, turn summary) wakes none; no producer wakes anything, so this never chains.
+        const { wake, warnings } = yield* decideDesktopWake({
+          ...input,
+          changedRows: imported.inserted + imported.updated,
+          now: collectedAt,
+        });
+        return {
+          inputCount: collection.completeness.filesSeen,
+          outputCount: imported.inserted + imported.updated + imported.unchanged,
+          ...(wake.length > 0 ? { wake } : {}),
+          warnings: sanitizeSourceWarnings('Claude Desktop sessions', [
+            ...warnings,
+            ...collection.warnings,
+            ...storeWarnings,
+          ]),
+        };
+      }),
+  });
 
 const createExecutorCapabilitiesSource = (input: {
   dbPath: string;
@@ -1280,51 +1338,53 @@ const createExecutorCapabilitiesSource = (input: {
   machine: UsageMachine;
   now: () => Date;
   observation: SourceAdapterOptions['executorObservation'];
-}): ScheduledSource => ({
-  cadence: Duration.millis(getCollectionSourceDefinition('executors.capabilities').cadenceMs),
-  detect: input.detect,
-  id: 'executors.capabilities',
-  run: (context) =>
-    Effect.gen(function* () {
-      yield* reportProgress(context, { phase: 'reading' });
-      const availability = yield* input.detect;
-      if (availability.availability !== 'detected') {
-        return sourceUnavailableResult();
-      }
-      const observations = yield* Effect.tryPromise({
-        catch: (cause) => sourceFailure('executors.capabilities', cause),
-        try: () =>
-          observeExecutors({
-            machineId: input.machine.id,
-            now: input.now,
-            ...(input.observation?.run === undefined ? {} : { run: input.observation.run }),
-            ...(input.observation?.which === undefined ? {} : { which: input.observation.which }),
-          }),
-      });
-      yield* abortIfRequested(context.signal);
-      yield* reportProgress(context, { completed: 0, phase: 'importing', total: observations.length });
-      const imported = yield* importExecutorObservations({ dbPath: input.dbPath, observations }).pipe(
-        Effect.mapError((cause) => sourceFailure('executors.capabilities', cause)),
-      );
-      // Observations qualify review routing; they are not report data, so a new row never asks
-      // for a served-revision publication. An absent binary is an observed fact, not a warning;
-      // only a probe that could not conclude (timeout, unreadable output) is worth surfacing.
-      return {
-        changed: false,
-        inputCount: observations.length,
-        outputCount: imported.inserted,
-        warnings: observations
-          .filter((observation) => observation.outcome === 'timeout' || observation.outcome === 'invalid')
-          .map((observation) => ({
-            code: `executor-${observation.harness}-${observation.outcome}`,
-            message: `${observation.harness}: ${observation.authEvidence}`.slice(
-              0,
-              sourceControlBounds.maxMessageLength,
-            ),
-          })),
-      };
-    }),
-});
+}): ScheduledSource =>
+  collectionSource({
+    dbPath: input.dbPath,
+    detect: input.detect,
+    id: 'executors.capabilities',
+    servedProjection: 'when-moved',
+    run: (context) =>
+      Effect.gen(function* () {
+        yield* reportProgress(context, { phase: 'reading' });
+        const availability = yield* input.detect;
+        if (availability.availability !== 'detected') {
+          return sourceUnavailableResult();
+        }
+        const observations = yield* Effect.tryPromise({
+          catch: (cause) => sourceFailure('executors.capabilities', cause),
+          try: () =>
+            observeExecutors({
+              machineId: input.machine.id,
+              now: input.now,
+              ...(input.observation?.run === undefined ? {} : { run: input.observation.run }),
+              ...(input.observation?.which === undefined ? {} : { which: input.observation.which }),
+            }),
+        });
+        yield* abortIfRequested(context.signal);
+        yield* reportProgress(context, { completed: 0, phase: 'importing', total: observations.length });
+        const imported = yield* importExecutorObservations({ dbPath: input.dbPath, observations }).pipe(
+          Effect.mapError((cause) => sourceFailure('executors.capabilities', cause)),
+        );
+        // Observations qualify review routing; they are not report data: this family's store never
+        // advances the generation, so a new row never asks for a served-revision publication. An absent
+        // binary is an observed fact, not a warning; only a probe that could not conclude (timeout,
+        // unreadable output) is worth surfacing.
+        return {
+          inputCount: observations.length,
+          outputCount: imported.inserted,
+          warnings: observations
+            .filter((observation) => observation.outcome === 'timeout' || observation.outcome === 'invalid')
+            .map((observation) => ({
+              code: `executor-${observation.harness}-${observation.outcome}`,
+              message: `${observation.harness}: ${observation.authEvidence}`.slice(
+                0,
+                sourceControlBounds.maxMessageLength,
+              ),
+            })),
+        };
+      }),
+  });
 
 const createProviderQuotaSource = (input: {
   dbPath: string;
@@ -1335,50 +1395,45 @@ const createProviderQuotaSource = (input: {
   machine: UsageMachine;
   options: SourceAdapterOptions;
   storage: LocalHistoryStorageService;
-}): ScheduledSource => ({
-  cadence: Duration.millis(getCollectionSourceDefinition(input.id).cadenceMs),
-  detect: input.detect,
-  id: input.id,
-  run: (context) =>
-    Effect.gen(function* () {
-      yield* reportProgress(context, { phase: 'reading' });
-      const availability = yield* input.detect;
-      if (availability.availability !== 'detected') {
-        return sourceUnavailableResult();
-      }
-      const generationBefore = yield* queryUsageStoreGeneration({ dbPath: input.dbPath }).pipe(
-        Effect.mapError((cause) => sourceFailure(input.id, cause)),
-      );
-      const result = yield* refreshLocalProviderQuotas({
-        dbPath: input.dbPath,
-        machine: input.machine,
-        options: {
-          // Per-source defaults first, caller injection second: a test that stubs a live source must
-          // still win, while the provider identity this source was built with survives untouched.
-          ...input.quotaOptions,
-          ...input.options.providerQuotaOptions,
-          liveCadenceMs: 0,
-          ...(input.options.now === undefined ? {} : { now: input.options.now }),
-        },
-        ...(context.signal === undefined ? {} : { signal: context.signal }),
-      }).pipe(
-        Effect.provideService(LocalHistoryStorage, input.storage),
-        Effect.mapError((cause) => sourceFailure(input.id, cause)),
-      );
-      const generationAfter = yield* queryUsageStoreGeneration({ dbPath: input.dbPath }).pipe(
-        Effect.mapError((cause) => sourceFailure(input.id, cause)),
-      );
-      const warnings = result.warnings
-        .slice(0, sourceControlBounds.maxWarningsPerSource)
-        .map((message) => ({ code: 'provider-warning', message }));
-      return {
-        changed: generationAfter !== generationBefore,
-        inputCount: result.latest.length,
-        outputCount: result.latest.length,
-        warnings,
-      };
-    }),
-});
+}): ScheduledSource =>
+  collectionSource({
+    dbPath: input.dbPath,
+    detect: input.detect,
+    id: input.id,
+    servedProjection: 'when-moved',
+    run: (context) =>
+      Effect.gen(function* () {
+        yield* reportProgress(context, { phase: 'reading' });
+        const availability = yield* input.detect;
+        if (availability.availability !== 'detected') {
+          return sourceUnavailableResult();
+        }
+        const result = yield* refreshLocalProviderQuotas({
+          dbPath: input.dbPath,
+          machine: input.machine,
+          options: {
+            // Per-source defaults first, caller injection second: a test that stubs a live source must
+            // still win, while the provider identity this source was built with survives untouched.
+            ...input.quotaOptions,
+            ...input.options.providerQuotaOptions,
+            liveCadenceMs: 0,
+            ...(input.options.now === undefined ? {} : { now: input.options.now }),
+          },
+          ...(context.signal === undefined ? {} : { signal: context.signal }),
+        }).pipe(
+          Effect.provideService(LocalHistoryStorage, input.storage),
+          Effect.mapError((cause) => sourceFailure(input.id, cause)),
+        );
+        const warnings = result.warnings
+          .slice(0, sourceControlBounds.maxWarningsPerSource)
+          .map((message) => ({ code: 'provider-warning', message }));
+        return {
+          inputCount: result.latest.length,
+          outputCount: result.latest.length,
+          warnings,
+        };
+      }),
+  });
 
 const usableLocalPath = (value: string): boolean => path.isAbsolute(value) && !value.includes('\0');
 
@@ -1628,126 +1683,127 @@ const createCheckoutStatusSource = (input: {
   machine: UsageMachine;
   now: () => Date;
   options: SourceAdapterOptions;
-}): ScheduledSource => ({
-  cadence: Duration.millis(getCollectionSourceDefinition('checkouts.status').cadenceMs),
-  detect: input.detect,
-  id: 'checkouts.status',
-  run: (context) =>
-    // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
-    Effect.gen(function* () {
-      yield* reportProgress(context, { phase: 'discovering' });
-      const availability = yield* input.detect;
-      if (availability.availability !== 'detected') {
-        return sourceUnavailableResult();
-      }
-      const served = yield* servedInputsOrEmpty(
-        'checkouts.status',
-        queryCurrentServedLocalProjectSources({ dbPath: input.dbPath }).pipe(Effect.map(({ sources }) => sources)),
-        [] as readonly ServedLocalProjectSource[],
-      );
-      const desktop = yield* desktopWorkFactInputs({
-        dbPath: input.dbPath,
-        desktopWake: input.desktopWake,
-        machineId: input.machine.id,
-        now: input.now,
-        producer: 'checkouts.status',
-      });
-      const injected = input.options.workFactInputs?.candidateCheckoutPaths
-        ? yield* input.options.workFactInputs.candidateCheckoutPaths()
-        : [];
-      // Desktop checkouts first, then the served plan and the injected candidates, each path once.
-      const candidates = [
-        ...new Set([
-          ...candidateCheckoutPaths([], input.machine.id, desktop.paths),
-          ...candidateCheckoutPaths(served, input.machine.id, injected),
-        ]),
-      ];
-      let paths = candidates;
-      if (candidates.length > CHECKOUT_STATUS_DEFAULTS.maxPaths) {
-        const probes = yield* Effect.forEach(
-          candidates,
-          (candidate) =>
-            abortIfRequested(context.signal).pipe(
-              Effect.andThen(
-                Effect.tryPromise({
-                  try: async () => {
-                    try {
-                      await stat(candidate);
-                      return { candidate, exists: true };
-                    } catch (cause) {
-                      if (
-                        cause !== null &&
-                        typeof cause === 'object' &&
-                        'code' in cause &&
-                        (cause.code === 'ENOENT' || cause.code === 'ENOTDIR')
-                      ) {
-                        return { candidate, exists: false };
+}): ScheduledSource =>
+  collectionSource({
+    dbPath: input.dbPath,
+    detect: input.detect,
+    id: 'checkouts.status',
+    servedProjection: 'when-moved',
+    run: (context) =>
+      // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
+      Effect.gen(function* () {
+        yield* reportProgress(context, { phase: 'discovering' });
+        const availability = yield* input.detect;
+        if (availability.availability !== 'detected') {
+          return sourceUnavailableResult();
+        }
+        const served = yield* servedInputsOrEmpty(
+          'checkouts.status',
+          queryCurrentServedLocalProjectSources({ dbPath: input.dbPath }).pipe(Effect.map(({ sources }) => sources)),
+          [] as readonly ServedLocalProjectSource[],
+        );
+        const desktop = yield* desktopWorkFactInputs({
+          dbPath: input.dbPath,
+          desktopWake: input.desktopWake,
+          machineId: input.machine.id,
+          now: input.now,
+          producer: 'checkouts.status',
+        });
+        const injected = input.options.workFactInputs?.candidateCheckoutPaths
+          ? yield* input.options.workFactInputs.candidateCheckoutPaths()
+          : [];
+        // Desktop checkouts first, then the served plan and the injected candidates, each path once.
+        const candidates = [
+          ...new Set([
+            ...candidateCheckoutPaths([], input.machine.id, desktop.paths),
+            ...candidateCheckoutPaths(served, input.machine.id, injected),
+          ]),
+        ];
+        let paths = candidates;
+        if (candidates.length > CHECKOUT_STATUS_DEFAULTS.maxPaths) {
+          const probes = yield* Effect.forEach(
+            candidates,
+            (candidate) =>
+              abortIfRequested(context.signal).pipe(
+                Effect.andThen(
+                  Effect.tryPromise({
+                    try: async () => {
+                      try {
+                        await stat(candidate);
+                        return { candidate, exists: true };
+                      } catch (cause) {
+                        if (
+                          cause !== null &&
+                          typeof cause === 'object' &&
+                          'code' in cause &&
+                          (cause.code === 'ENOENT' || cause.code === 'ENOTDIR')
+                        ) {
+                          return { candidate, exists: false };
+                        }
+                        throw cause;
                       }
-                      throw cause;
-                    }
-                  },
-                  catch: (cause) => sourceFailure('checkouts.status', cause),
-                }),
+                    },
+                    catch: (cause) => sourceFailure('checkouts.status', cause),
+                  }),
+                ),
               ),
-            ),
-          { concurrency: 8 },
+            { concurrency: 8 },
+          );
+          paths = [...probes.filter(({ exists }) => exists), ...probes.filter(({ exists }) => !exists)].map(
+            ({ candidate }) => candidate,
+          );
+        }
+        yield* reportProgress(context, { completed: 0, phase: 'reading', total: paths.length });
+        const batch = yield* observeCheckoutStatus({
+          machineId: input.machine.id,
+          now: input.now,
+          paths,
+          ...(input.options.workFactProcessRunner === undefined ? {} : { run: input.options.workFactProcessRunner }),
+          ...(context.signal === undefined ? {} : { signal: context.signal }),
+        });
+        yield* abortIfRequested(context.signal);
+        yield* reportProgress(context, { completed: 0, phase: 'importing', total: batch.observations.length });
+        yield* importCheckoutStatusObservations({ dbPath: input.dbPath, observations: batch.observations }).pipe(
+          Effect.mapError((cause) => sourceFailure('checkouts.status', cause)),
         );
-        paths = [...probes.filter(({ exists }) => exists), ...probes.filter(({ exists }) => !exists)].map(
-          ({ candidate }) => candidate,
-        );
-      }
-      yield* reportProgress(context, { completed: 0, phase: 'reading', total: paths.length });
-      const batch = yield* observeCheckoutStatus({
-        machineId: input.machine.id,
-        now: input.now,
-        paths,
-        ...(input.options.workFactProcessRunner === undefined ? {} : { run: input.options.workFactProcessRunner }),
-        ...(context.signal === undefined ? {} : { signal: context.signal }),
-      });
-      yield* abortIfRequested(context.signal);
-      yield* reportProgress(context, { completed: 0, phase: 'importing', total: batch.observations.length });
-      yield* importCheckoutStatusObservations({ dbPath: input.dbPath, observations: batch.observations }).pipe(
-        Effect.mapError((cause) => sourceFailure('checkouts.status', cause)),
-      );
-      const observed = batch.observations.filter(({ outcome }) => outcome === 'observed').length;
-      const missing = batch.observations.filter(({ outcome }) => outcome === 'missing').length;
-      const notRepositories = batch.observations.filter(({ outcome }) => outcome === 'not-a-repository').length;
-      const truncation = batch.truncated
-        ? `Observed the first ${String(batch.observations.length)} of ${String(paths.length)} candidate checkouts.`
-        : null;
-      const message =
-        [
-          truncation,
-          missing === 0
-            ? null
-            : `${String(missing)} known ${missing === 1 ? 'path no longer exists' : 'paths no longer exist'}.`,
-          notRepositories === 0
-            ? null
-            : `${String(notRepositories)} known ${notRepositories === 1 ? 'path is not a repository' : 'paths are not repositories'}.`,
-        ]
-          .filter(Boolean)
-          .join(' ') || null;
-      yield* recordWorkFactRun({
-        dbPath: input.dbPath,
-        disabled: false,
-        failed: batch.observations.length - observed - missing - notRepositories,
-        machineId: input.machine.id,
-        message,
-        observed,
-        ranAt: input.now(),
-        sourceId: 'checkouts.status',
-      }).pipe(Effect.mapError((cause) => sourceFailure('checkouts.status', cause)));
-      return {
-        changed: false,
-        inputCount: paths.length,
-        outputCount: batch.observations.length,
-        warnings: [
-          ...desktop.warnings,
-          ...(truncation === null ? [] : [{ code: 'checkouts-truncated', message: truncation }]),
-        ],
-      };
-    }),
-});
+        const observed = batch.observations.filter(({ outcome }) => outcome === 'observed').length;
+        const missing = batch.observations.filter(({ outcome }) => outcome === 'missing').length;
+        const notRepositories = batch.observations.filter(({ outcome }) => outcome === 'not-a-repository').length;
+        const truncation = batch.truncated
+          ? `Observed the first ${String(batch.observations.length)} of ${String(paths.length)} candidate checkouts.`
+          : null;
+        const message =
+          [
+            truncation,
+            missing === 0
+              ? null
+              : `${String(missing)} known ${missing === 1 ? 'path no longer exists' : 'paths no longer exist'}.`,
+            notRepositories === 0
+              ? null
+              : `${String(notRepositories)} known ${notRepositories === 1 ? 'path is not a repository' : 'paths are not repositories'}.`,
+          ]
+            .filter(Boolean)
+            .join(' ') || null;
+        yield* recordWorkFactRun({
+          dbPath: input.dbPath,
+          disabled: false,
+          failed: batch.observations.length - observed - missing - notRepositories,
+          machineId: input.machine.id,
+          message,
+          observed,
+          ranAt: input.now(),
+          sourceId: 'checkouts.status',
+        }).pipe(Effect.mapError((cause) => sourceFailure('checkouts.status', cause)));
+        return {
+          inputCount: paths.length,
+          outputCount: batch.observations.length,
+          warnings: [
+            ...desktop.warnings,
+            ...(truncation === null ? [] : [{ code: 'checkouts-truncated', message: truncation }]),
+          ],
+        };
+      }),
+  });
 
 /** The inputs of the process-backed work-fact sources (pull requests, Jira issues). */
 interface WorkFactSourceInput {
@@ -1777,7 +1833,9 @@ const pullRequestCandidateKey = (link: PullRequestLink): string =>
     repository: link.repository.trim().toLowerCase(),
   });
 
-const recordPullRequestsPolicyDisabled = (input: WorkFactSourceInput): Effect.Effect<SourceRunResult, SourceRunError> =>
+const recordPullRequestsPolicyDisabled = (
+  input: WorkFactSourceInput,
+): Effect.Effect<SourceCollectionResult, SourceRunError> =>
   Effect.gen(function* () {
     const message = 'github.enabled is false in the local config.';
     yield* recordWorkFactRun({
@@ -1791,7 +1849,6 @@ const recordPullRequestsPolicyDisabled = (input: WorkFactSourceInput): Effect.Ef
       sourceId: 'github.pull-requests',
     }).pipe(Effect.mapError((cause) => sourceFailure('github.pull-requests', cause)));
     return {
-      changed: false,
       inputCount: 0,
       outputCount: 0,
       unavailable: { code: 'policy-disabled', message },
@@ -2026,7 +2083,7 @@ export const pullRequestRunWarnings = (categories: {
 const runPullRequestSource = (
   input: WorkFactSourceInput,
   context: SourceRunContext,
-): Effect.Effect<SourceRunResult, SourceRunError> =>
+): Effect.Effect<SourceCollectionResult, SourceRunError> =>
   Effect.gen(function* () {
     yield* reportProgress(context, { phase: 'discovering' });
     const availability = yield* input.detect;
@@ -2175,7 +2232,6 @@ const runPullRequestSource = (
       sourceId: 'github.pull-requests',
     }).pipe(Effect.mapError((cause) => sourceFailure('github.pull-requests', cause)));
     return {
-      changed: false,
       inputCount: links.length,
       outputCount: observations.length,
       warnings: pullRequestRunWarnings({
@@ -2190,12 +2246,14 @@ const runPullRequestSource = (
     };
   });
 
-const createPullRequestSource = (input: WorkFactSourceInput): ScheduledSource => ({
-  cadence: Duration.millis(getCollectionSourceDefinition('github.pull-requests').cadenceMs),
-  detect: input.detect,
-  id: 'github.pull-requests',
-  run: (context) => runPullRequestSource(input, context),
-});
+const createPullRequestSource = (input: WorkFactSourceInput): ScheduledSource =>
+  collectionSource({
+    dbPath: input.dbPath,
+    detect: input.detect,
+    id: 'github.pull-requests',
+    run: (context) => runPullRequestSource(input, context),
+    servedProjection: 'when-moved',
+  });
 
 type JiraDiscovery = Effect.Success<ReturnType<typeof discoverJiraIssues>>;
 type JiraSync = Effect.Success<ReturnType<typeof prepareJiraSync>>;
@@ -2358,7 +2416,7 @@ const shouldContinueJiraSoon = (
 const runJiraIssueSource = (
   input: WorkFactSourceInput,
   context: SourceRunContext,
-): Effect.Effect<SourceRunResult, SourceRunError> =>
+): Effect.Effect<SourceCollectionResult, SourceRunError> =>
   Effect.gen(function* () {
     yield* reportProgress(context, { phase: 'discovering' });
     const availability = yield* input.detect;
@@ -2377,7 +2435,6 @@ const runJiraIssueSource = (
       const message = 'jira.enabled is false in the local config.';
       yield* recordJiraRunDisabled(input, message);
       return {
-        changed: false,
         inputCount: 0,
         outputCount: 0,
         unavailable: { code: 'policy-disabled', message },
@@ -2400,7 +2457,6 @@ const runJiraIssueSource = (
     if (discovery.outcome === 'unavailable') {
       yield* recordJiraRunDisabled(input, JIRA_NOT_INSTALLED_MESSAGE);
       return {
-        changed: false,
         inputCount: 0,
         outputCount: 0,
         unavailable: { code: 'input-missing', message: JIRA_NOT_INSTALLED_MESSAGE },
@@ -2459,7 +2515,7 @@ const observeJiraCandidates = (
   config: AiUsageConfig,
   desktop: DesktopWorkFactInputs,
   discovery: JiraDiscovery,
-): Effect.Effect<SourceRunResult, SourceRunError> =>
+): Effect.Effect<SourceCollectionResult, SourceRunError> =>
   Effect.gen(function* () {
     const discoveryWarnings = jiraDiscoveryWarnings(discovery);
     const { candidates, truncated } = yield* gatherJiraCandidates(input, desktop, discovery);
@@ -2528,7 +2584,6 @@ const observeJiraCandidates = (
       sourceId: 'jira.issues',
     }).pipe(Effect.mapError((cause) => sourceFailure('jira.issues', cause)));
     return {
-      changed: false,
       inputCount: keys.length,
       outputCount: batch.observations.length,
       ...(shouldContinueJiraSoon(pendingKeys, attempted, observed, discoveryWarnings, sync, observations)
@@ -2554,12 +2609,14 @@ const observeJiraCandidates = (
  * `disabled` when `jira.enabled` is false, and also when every read found no `acli` (the binary
  * left between detection and the run), so the Work view can name the reason.
  */
-const createJiraIssueSource = (input: WorkFactSourceInput): ScheduledSource => ({
-  cadence: Duration.millis(getCollectionSourceDefinition('jira.issues').cadenceMs),
-  detect: input.detect,
-  id: 'jira.issues',
-  run: (context) => runJiraIssueSource(input, context),
-});
+const createJiraIssueSource = (input: WorkFactSourceInput): ScheduledSource =>
+  collectionSource({
+    dbPath: input.dbPath,
+    detect: input.detect,
+    id: 'jira.issues',
+    run: (context) => runJiraIssueSource(input, context),
+    servedProjection: 'when-moved',
+  });
 
 const harnessAdapter = (
   sourceId: 'claude.sessions' | 'codex.sessions' | 'opencode.sessions',

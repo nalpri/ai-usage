@@ -7,18 +7,14 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { isCampaignLabelOverrides } from '@ai-usage/report-core/campaign-label';
 import { isDelegationConfigShape } from '@ai-usage/report-core/delegation-policy';
-import type {
-  AiUsageConfig,
-  AiUsageGitHubAccountConfig,
-  AiUsageGitHubConfig,
-  AiUsageJiraConfig,
-} from '@ai-usage/report-core/project-alias';
+import type { AiUsageConfig, AiUsageGitHubConfig, AiUsageJiraConfig } from '@ai-usage/report-core/project-alias';
 import { isProjectGroupConfigArray } from '@ai-usage/report-core/project-group';
+import { decodeForeign, decodeOwned } from '@ai-usage/report-core/schema-boundary';
 import type { UsageMachine } from '@ai-usage/report-core/snapshot';
 import { isSourcePolicyOverrides } from '@ai-usage/report-core/source-control';
 import { isRoutingConfigShape } from '@ai-usage/report-core/work-executors';
 import { parseSkillConfigInput, type SkillManagementConfig } from '@ai-usage/skills';
-import { Effect } from 'effect';
+import { Effect, Result, Schema, SchemaTransformation } from 'effect';
 import { LocalHistoryError } from './errors';
 import { runConfigLockReclaimHook } from './internal/config-lock-reclaim-hook';
 import { LocalHistoryStorage, type LocalHistoryStorage as LocalHistoryStorageService } from './local-history';
@@ -400,88 +396,75 @@ export const aiUsageConfigPath = (storage: LocalHistoryStorageService) =>
 
 export const repoAiUsageConfigPath = (cwd = process.cwd()) => path.join(cwd, 'ai-usage.config.ts');
 
-const isUsageMachine = (value: unknown): value is UsageMachine => {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return false;
-  }
-  const record = value as Record<string, unknown>;
-  return typeof record.id === 'string' && record.id.length > 0 && typeof record.label === 'string';
-};
+/**
+ * An array judged entry by entry as `Array.prototype.every` judges it: holes (a repository module can export
+ * `[ , ]`) are skipped, an explicit `undefined` entry is judged. `maxLength` bounds the array as written, holes
+ * counted. The entries are decoded by `Schema.Array(item)`, so the cast only names what that decode checks.
+ */
+const presentEntries = <S extends Schema.Top>(item: S, maxLength = Number.POSITIVE_INFINITY) =>
+  Schema.declare(
+    (value: unknown): value is readonly unknown[] => Array.isArray(value) && value.length <= maxLength,
+  ).pipe(
+    Schema.decodeTo(
+      Schema.Array(item),
+      SchemaTransformation.transform<readonly S['Encoded'][], readonly unknown[]>({
+        decode: (entries) => entries.filter(() => true) as readonly S['Encoded'][],
+        encode: (entries) => entries,
+      }),
+    ),
+  );
 
-const GITHUB_CONFIG_KEYS = new Set(['accounts', 'enabled', 'hostAliases', 'sharedBranches']);
+/** A string with a character that is not white space, at most `maximum` UTF-16 code units long. */
+const nonBlankString = (maximum: number) =>
+  Schema.String.check(
+    Schema.makeFilter((value: string) => value.trim().length > 0),
+    Schema.isMaxLength(maximum),
+  );
+
+/** Tolerant, as the file is the operator's: unknown keys are kept in the file and ignored here. */
+const UsageMachineSchema = Schema.Struct({ id: Schema.String.check(Schema.isMinLength(1)), label: Schema.String });
+
+const isUsageMachine = (value: unknown): value is UsageMachine =>
+  Result.isSuccess(decodeForeign(UsageMachineSchema)(value));
+
 const HOST_NAME_PATTERN = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$/i;
 const MAX_GITHUB_CONFIG_ENTRIES = 32;
-const GITHUB_ACCOUNT_KEYS = new Set(['ghUser', 'host', 'owner']);
 const GITHUB_OWNER_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/;
 
-const isGitHubAccountConfig = (value: unknown): value is AiUsageGitHubAccountConfig => {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return false;
-  }
-  const record = value as Record<string, unknown>;
-  return (
-    Object.keys(record).every((key) => GITHUB_ACCOUNT_KEYS.has(key)) &&
-    record.host === 'github.com' &&
-    typeof record.owner === 'string' &&
-    GITHUB_OWNER_PATTERN.test(record.owner) &&
-    typeof record.ghUser === 'string' &&
-    record.ghUser.trim().length > 0 &&
-    record.ghUser.length <= 256
-  );
-};
+const HostName = Schema.String.check(Schema.isPattern(HOST_NAME_PATTERN));
+
+const GitHubAccountSchema = Schema.Struct({
+  ghUser: nonBlankString(256),
+  host: Schema.Literal('github.com'),
+  owner: Schema.String.check(Schema.isPattern(GITHUB_OWNER_PATTERN)),
+});
 
 /** Strict: unknown keys, a non-boolean flag or a malformed account make the whole config invalid. */
-const isGitHubConfig = (value: unknown): value is AiUsageGitHubConfig => {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return false;
-  }
-  const record = value as Record<string, unknown>;
-  return (
-    Object.keys(record).every((key) => GITHUB_CONFIG_KEYS.has(key)) &&
-    (record.enabled === undefined || typeof record.enabled === 'boolean') &&
-    (record.accounts === undefined ||
-      (Array.isArray(record.accounts) && record.accounts.every(isGitHubAccountConfig))) &&
-    (record.hostAliases === undefined ||
-      (typeof record.hostAliases === 'object' &&
-        record.hostAliases !== null &&
-        !Array.isArray(record.hostAliases) &&
-        Object.entries(record.hostAliases).length <= MAX_GITHUB_CONFIG_ENTRIES &&
-        Object.entries(record.hostAliases).every(
-          ([alias, host]) => HOST_NAME_PATTERN.test(alias) && typeof host === 'string' && HOST_NAME_PATTERN.test(host),
-        ))) &&
-    (record.sharedBranches === undefined ||
-      (Array.isArray(record.sharedBranches) &&
-        record.sharedBranches.length <= MAX_GITHUB_CONFIG_ENTRIES &&
-        record.sharedBranches.every(
-          (branch) => typeof branch === 'string' && branch.trim().length > 0 && branch.length <= 255,
-        )))
-  );
-};
+const GitHubConfigSchema = Schema.Struct({
+  accounts: Schema.optional(presentEntries(GitHubAccountSchema)),
+  enabled: Schema.optional(Schema.Boolean),
+  hostAliases: Schema.optional(
+    Schema.Record(HostName, HostName).check(Schema.isMaxProperties(MAX_GITHUB_CONFIG_ENTRIES)),
+  ),
+  sharedBranches: Schema.optional(presentEntries(nonBlankString(255), MAX_GITHUB_CONFIG_ENTRIES)),
+});
 
-const JIRA_CONFIG_KEYS = new Set(['enabled', 'handedOffStatuses', 'site']);
+const isGitHubConfig = (value: unknown): value is AiUsageGitHubConfig =>
+  Result.isSuccess(decodeOwned(GitHubConfigSchema)(value));
+
 const MAX_JIRA_HANDED_OFF_STATUSES = 32;
 /** A host name such as `example.atlassian.net`: labels of letters, digits and dashes, at least one dot. */
 const JIRA_SITE_PATTERN = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/i;
 
 /** Strict (ADR 0054): unknown keys, a non-boolean flag or a site that is not a host name invalidate the config. */
-const isJiraConfig = (value: unknown): value is AiUsageJiraConfig => {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return false;
-  }
-  const record = value as Record<string, unknown>;
-  return (
-    Object.keys(record).every((key) => JIRA_CONFIG_KEYS.has(key)) &&
-    (record.enabled === undefined || typeof record.enabled === 'boolean') &&
-    (record.handedOffStatuses === undefined ||
-      (Array.isArray(record.handedOffStatuses) &&
-        record.handedOffStatuses.length <= MAX_JIRA_HANDED_OFF_STATUSES &&
-        record.handedOffStatuses.every(
-          (status) => typeof status === 'string' && status.trim().length > 0 && status.length <= 128,
-        ))) &&
-    (record.site === undefined ||
-      (typeof record.site === 'string' && record.site.length <= 256 && JIRA_SITE_PATTERN.test(record.site)))
-  );
-};
+const JiraConfigSchema = Schema.Struct({
+  enabled: Schema.optional(Schema.Boolean),
+  handedOffStatuses: Schema.optional(presentEntries(nonBlankString(128), MAX_JIRA_HANDED_OFF_STATUSES)),
+  site: Schema.optional(Schema.String.check(Schema.isMaxLength(256), Schema.isPattern(JIRA_SITE_PATTERN))),
+});
+
+const isJiraConfig = (value: unknown): value is AiUsageJiraConfig =>
+  Result.isSuccess(decodeOwned(JiraConfigSchema)(value));
 
 const isSkillManagementConfig = (value: unknown): value is SkillManagementConfig => {
   try {
@@ -560,119 +543,48 @@ export const writeMachineConfig = (
     });
   });
 
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
-const isAiUsageConfig = (value: unknown): value is AiUsageConfig => {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return false;
-  }
-  const config = value as Record<string, unknown>;
-  const campaignLabelOverrides = config.campaignLabelOverrides;
-  if (campaignLabelOverrides !== undefined && !isCampaignLabelOverrides(campaignLabelOverrides)) {
-    return false;
-  }
-  const aliases = config.projectAliases;
-  if (aliases !== undefined) {
-    if (!Array.isArray(aliases)) {
-      return false;
-    }
-    if (
-      !aliases.every((alias) => {
-        if (typeof alias !== 'object' || alias === null || Array.isArray(alias)) {
-          return false;
-        }
-        const record = alias as Record<string, unknown>;
-        return (
-          typeof record.name === 'string' &&
-          Array.isArray(record.match) &&
-          record.match.every((v) => typeof v === 'string')
-        );
-      })
-    ) {
-      return false;
-    }
-  }
+// `Number.isInteger`, not `Schema.isInt` (a safe-integer check): a duration past 2^53 is an integer and stays accepted.
+const PositiveInteger = Schema.Number.check(Schema.makeFilter((value: number) => Number.isInteger(value) && value > 0));
 
-  const projectGroups = config.projectGroups;
-  if (projectGroups !== undefined && !isProjectGroupConfigArray(projectGroups)) {
-    return false;
-  }
+/** Tolerant: unknown keys of an entry are kept in the file. */
+const ProjectAliasSchema = Schema.Struct({ match: presentEntries(Schema.String), name: Schema.String });
 
-  const cursor = config.cursor;
-  if (cursor !== undefined) {
-    if (typeof cursor !== 'object' || cursor === null || Array.isArray(cursor)) {
-      return false;
-    }
-    const cursorConfig = cursor as Record<string, unknown>;
-    const usageExportPaths = cursorConfig.usageExportPaths;
-    if (
-      usageExportPaths !== undefined &&
-      !(Array.isArray(usageExportPaths) && usageExportPaths.every((v) => typeof v === 'string'))
-    ) {
-      return false;
-    }
-    const usageExportDir = cursorConfig.usageExportDir;
-    if (usageExportDir !== undefined && typeof usageExportDir !== 'string') {
-      return false;
-    }
-    const reconcileWindowMs = cursorConfig.reconcileWindowMs;
-    if (
-      reconcileWindowMs !== undefined &&
-      (typeof reconcileWindowMs !== 'number' || !Number.isInteger(reconcileWindowMs) || reconcileWindowMs <= 0)
-    ) {
-      return false;
-    }
-    const clusterGapMs = cursorConfig.clusterGapMs;
-    if (
-      clusterGapMs !== undefined &&
-      (typeof clusterGapMs !== 'number' || !Number.isInteger(clusterGapMs) || clusterGapMs <= 0)
-    ) {
-      return false;
-    }
-    const maxSessionSpanMs = cursorConfig.maxSessionSpanMs;
-    if (
-      maxSessionSpanMs !== undefined &&
-      (typeof maxSessionSpanMs !== 'number' || !Number.isInteger(maxSessionSpanMs) || maxSessionSpanMs <= 0)
-    ) {
-      return false;
-    }
-    const user = cursorConfig.user;
-    if (user !== undefined && typeof user !== 'string') {
-      return false;
-    }
-  }
+/** Tolerant: unknown keys are kept in the file. */
+const CursorConfigSchema = Schema.Struct({
+  clusterGapMs: Schema.optional(PositiveInteger),
+  maxSessionSpanMs: Schema.optional(PositiveInteger),
+  reconcileWindowMs: Schema.optional(PositiveInteger),
+  usageExportDir: Schema.optional(Schema.String),
+  usageExportPaths: Schema.optional(presentEntries(Schema.String)),
+  user: Schema.optional(Schema.String),
+});
 
-  const skills = config.skills;
-  if (skills !== undefined && !isSkillManagementConfig(skills)) {
-    return false;
-  }
+/** An optional section another module owns, judged by that module's guard (absent and `undefined` alike). */
+const ownedSection = <T>(guard: (value: unknown) => value is T) => Schema.optional(Schema.declare(guard));
 
-  const sourcePolicies = config.sourcePolicies;
-  if (sourcePolicies !== undefined && !isSourcePolicyOverrides(sourcePolicies)) {
-    return false;
-  }
+/**
+ * The operator's config, read tolerantly (unknown keys at the top, in an alias entry and in `cursor` are kept
+ * and written back), with the strict `github` and `jira` sections judged by their own strict decode. Only
+ * the section shape of `routing` and `delegation` is checked here: each entry is validated later, by
+ * `parseExecutorDeclarations` and `parseDelegationConfig` (ADR 0077), which locate a bad entry without hiding
+ * its neighbours. The fields keep the order in which the guard this schema replaced read them.
+ */
+const AiUsageConfigSchema = Schema.Struct({
+  campaignLabelOverrides: ownedSection(isCampaignLabelOverrides),
+  projectAliases: Schema.optional(presentEntries(ProjectAliasSchema)),
+  projectGroups: ownedSection(isProjectGroupConfigArray),
+  cursor: Schema.optional(CursorConfigSchema),
+  skills: ownedSection(isSkillManagementConfig),
+  sourcePolicies: ownedSection(isSourcePolicyOverrides),
+  routing: ownedSection(isRoutingConfigShape),
+  delegation: ownedSection((value: unknown): value is unknown => isDelegationConfigShape(value)),
+  github: ownedSection(isGitHubConfig),
+  jira: ownedSection(isJiraConfig),
+});
 
-  // Only the section shape is checked here; each `routing.executors[]` entry is validated by
-  // `parseExecutorDeclarations`, which reports an invalid entry without hiding the others.
-  const routing = config.routing;
-  if (routing !== undefined && !isRoutingConfigShape(routing)) {
-    return false;
-  }
-  // Likewise for the home `delegation` section (ADR 0077): the shape here, each entry by
-  // `parseDelegationConfig`, which locates a bad entry without hiding its neighbours.
-  const delegation = config.delegation;
-  if (delegation !== undefined && !isDelegationConfigShape(delegation)) {
-    return false;
-  }
-  const github = config.github;
-  if (github !== undefined && !isGitHubConfig(github)) {
-    return false;
-  }
-  const jira = config.jira;
-  if (jira !== undefined && !isJiraConfig(jira)) {
-    return false;
-  }
-  return true;
-};
+/** A yes or no: the reader returns, and a writer writes back, the value it was given, unknown keys included. */
+const isAiUsageConfig = (value: unknown): value is AiUsageConfig =>
+  Result.isSuccess(decodeForeign(AiUsageConfigSchema)(value));
 
 // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
 const mergeSkillsConfig = (base: unknown, override: unknown): SkillManagementConfig | undefined => {

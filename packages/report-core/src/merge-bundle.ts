@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
 import { isRecord } from './datasets';
 import {
@@ -8,10 +9,9 @@ import {
   MAX_PORTABLE_USAGE_BYTES,
 } from './portable-usage';
 import { type SerializedUsageRow, serializeUsageRow, type UsageReportWarning } from './report-data';
-import { storedGuard } from './schema-boundary';
+import { type BoundaryIssue, decodeForeign, decodeOwned, storedGuard } from './schema-boundary';
 import { originProvenanceOnlyWithoutOrigin, serializedUsageRowFields } from './serialized-usage-row-schema';
 import {
-  hasOnlyKeys,
   hasValidSerializedUsageDerivedFields,
   isStrictIsoTimestamp,
   isUsageMachine,
@@ -269,67 +269,127 @@ export const parseSerializedMergeRow = (value: unknown): SerializedMergeRow => {
   return value;
 };
 
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
-export const parseUsageMergeBundleValue = (value: unknown): UsageMergeBundle => {
-  if (!isRecord(value)) {
+type MergeBundleVersion = 1 | 2 | typeof USAGE_MERGE_BUNDLE_VERSION;
+
+const MERGE_BUNDLE_VERSIONS: readonly MergeBundleVersion[] = [
+  LEGACY_USAGE_MERGE_BUNDLE_VERSION,
+  LEGACY_USAGE_MERGE_BUNDLE_VERSION_V2,
+  USAGE_MERGE_BUNDLE_VERSION,
+];
+
+const isMergeBundleVersion = (value: unknown): value is MergeBundleVersion =>
+  MERGE_BUNDLE_VERSIONS.some((version) => version === value);
+
+const unsupportedMergeBundleVersion = 'Unsupported usage merge bundle version';
+const unknownMergeBundleFields = 'Usage merge bundle contains unknown fields';
+const invalidMergeBundleRows = 'Usage merge bundle contains invalid rows';
+
+/** Reads the version alone (plan 148 decision 4), every other key ignored. */
+const MergeBundleVersionProbe = Schema.Struct({ version: Schema.Unknown });
+
+/**
+ * The fields checked before any row, in the order their faults are reported. The values that other modules
+ * share a guard for are that guard, embedded as is; `warnings` is judged after the rows, so it is read here
+ * only as present or absent.
+ */
+const MergeBundleHead = Schema.Struct({
+  version: Schema.Literals(MERGE_BUNDLE_VERSIONS),
+  machine: Schema.declare(isUsageMachine),
+  generatedAt: Schema.declare(isStrictIsoTimestamp),
+  rows: Schema.Array(Schema.Unknown),
+  warnings: Schema.optionalKey(Schema.Unknown),
+});
+
+const mergeBundleHeadFaults: readonly (readonly [field: string, message: string])[] = [
+  ['version', unsupportedMergeBundleVersion],
+  ['machine', 'Usage merge bundle missing machine'],
+  ['generatedAt', 'Usage merge bundle contains an invalid generatedAt'],
+  ['rows', invalidMergeBundleRows],
+];
+
+const MergeBundleWarnings = Schema.Struct({ warnings: Schema.declare(isUsageReportWarnings) });
+
+/**
+ * The message of a refused head: an unknown key first, then the first faulty field in the order above. Every
+ * issue sits at one top-level key, since each field is a literal, an opaque guard or an array of anything.
+ */
+const mergeBundleHeadFailure = (issues: readonly BoundaryIssue[]): string => {
+  const paths = new Set(issues.map((issue) => issue.path));
+  if ([...paths].some((path) => !BUNDLE_KEYS.has(path))) {
+    return unknownMergeBundleFields;
+  }
+  return mergeBundleHeadFaults.find(([field]) => paths.has(field))?.[1] ?? unknownMergeBundleFields;
+};
+
+/** The object and version checks that come before the structure: a present, unsupported version is reported alone. */
+const assertMergeBundleObjectAndVersion = (value: unknown): void => {
+  const probe = decodeForeign(MergeBundleVersionProbe)(value);
+  if (Result.isFailure(probe) && probe.failure.some((issue) => issue.path === '')) {
     throw new Error('Usage merge bundle must be an object');
   }
-  if (!hasOnlyKeys(value, BUNDLE_KEYS)) {
-    throw new Error('Usage merge bundle contains unknown fields');
+  if (Result.isSuccess(probe) && probe.success.version !== undefined && !isMergeBundleVersion(probe.success.version)) {
+    throw new Error(unsupportedMergeBundleVersion);
   }
+};
+
+/** Legacy bundles predate model segments (version 1) and VCS context (versions 1 and 2), checked before any row. */
+const assertLegacyRowsCarryNoNewerFields = (version: MergeBundleVersion, rows: readonly unknown[]): void => {
   if (
-    value.version !== LEGACY_USAGE_MERGE_BUNDLE_VERSION &&
-    value.version !== LEGACY_USAGE_MERGE_BUNDLE_VERSION_V2 &&
-    value.version !== USAGE_MERGE_BUNDLE_VERSION
-  ) {
-    throw new Error('Unsupported usage merge bundle version');
-  }
-  if (!isUsageMachine(value.machine)) {
-    throw new Error('Usage merge bundle missing machine');
-  }
-  if (!isStrictIsoTimestamp(value.generatedAt)) {
-    throw new Error('Usage merge bundle contains an invalid generatedAt');
-  }
-  if (!Array.isArray(value.rows)) {
-    throw new Error('Usage merge bundle contains invalid rows');
-  }
-  assertPortableUsageRowCount(value.rows, 'Usage merge bundle');
-  if (
-    value.version === LEGACY_USAGE_MERGE_BUNDLE_VERSION &&
-    value.rows.some((row) => isRecord(row) && row.modelSegments !== undefined)
+    version === LEGACY_USAGE_MERGE_BUNDLE_VERSION &&
+    rows.some((row) => isRecord(row) && row.modelSegments !== undefined)
   ) {
     throw new Error('Usage merge bundle legacy v1 rows cannot contain modelSegments');
   }
   if (
-    (value.version === LEGACY_USAGE_MERGE_BUNDLE_VERSION || value.version === LEGACY_USAGE_MERGE_BUNDLE_VERSION_V2) &&
-    value.rows.some((row) => isRecord(row) && isRecord(row.source) && row.source.vcs !== undefined)
+    version !== USAGE_MERGE_BUNDLE_VERSION &&
+    rows.some((row) => isRecord(row) && isRecord(row.source) && row.source.vcs !== undefined)
   ) {
-    throw new Error(`Usage merge bundle legacy v${value.version} rows cannot contain source.vcs`);
+    throw new Error(`Usage merge bundle legacy v${version} rows cannot contain source.vcs`);
   }
-  const rows: SerializedMergeRow[] = [];
-  for (const row of value.rows) {
-    if (!isSerializedMergeRowForVersion(row, value.version)) {
-      throw new Error('Usage merge bundle contains invalid rows');
-    }
-    rows.push(row);
-  }
-  if (!isUsageReportWarnings(value.warnings)) {
-    throw new Error('Usage merge bundle contains invalid warnings');
-  }
+};
+
+const assertRowsCarryBundleMachine = (rows: readonly SerializedMergeRow[], machine: UsageMachine): void => {
   for (const row of rows) {
-    if (row.source.machineId !== value.machine.id) {
+    if (row.source.machineId !== machine.id) {
       throw new Error('Usage merge bundle row machineId does not match bundle machine');
     }
-    if (row.source.machineLabel !== value.machine.label) {
+    if (row.source.machineLabel !== machine.label) {
       throw new Error('Usage merge bundle row machineLabel does not match bundle machine');
     }
   }
+};
+
+/**
+ * Version first, then the head (unknown keys, version, machine, generatedAt, rows), the row bound, the legacy
+ * rules, each row with its version's guard, the warnings and the row machine provenance. The schemas only
+ * decide: the bundle returned is built over the original machine, rows and warnings.
+ */
+export const parseUsageMergeBundleValue = (value: unknown): UsageMergeBundle => {
+  assertMergeBundleObjectAndVersion(value);
+  const head = decodeOwned(MergeBundleHead)(value);
+  if (Result.isFailure(head)) {
+    throw new Error(mergeBundleHeadFailure(head.failure));
+  }
+  const { version, machine, generatedAt, rows: candidateRows, ...sections } = head.success;
+  assertPortableUsageRowCount(candidateRows, 'Usage merge bundle');
+  assertLegacyRowsCarryNoNewerFields(version, candidateRows);
+  const rows = candidateRows.map((row) => {
+    if (!isSerializedMergeRowForVersion(row, version)) {
+      throw new Error(invalidMergeBundleRows);
+    }
+    return row;
+  });
+  const warnings = decodeOwned(MergeBundleWarnings)(sections);
+  if (Result.isFailure(warnings)) {
+    throw new Error('Usage merge bundle contains invalid warnings');
+  }
+  assertRowsCarryBundleMachine(rows, machine);
   return {
     version: USAGE_MERGE_BUNDLE_VERSION,
-    machine: value.machine,
-    generatedAt: value.generatedAt,
-    rows: value.version === USAGE_MERGE_BUNDLE_VERSION ? rows : rows.map((row) => migrateLegacyMergeRow(row)),
-    warnings: value.warnings,
+    machine,
+    generatedAt,
+    rows: version === USAGE_MERGE_BUNDLE_VERSION ? rows : rows.map((row) => migrateLegacyMergeRow(row)),
+    warnings: warnings.success.warnings,
   };
 };
 
