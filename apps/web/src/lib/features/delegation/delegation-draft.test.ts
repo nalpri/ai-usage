@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { fileURLToPath } from 'node:url';
 import { plugin } from 'bun';
 import { compileModule } from 'svelte/compiler';
+import { createWebQueryClient } from '../../query/client';
 import type { DelegationPageClient, DelegationSaveOutcome } from './delegation-contract';
 import type { WrittenSave } from './delegation-draft.svelte';
 import type { EntryIdentity } from './delegation-rebase';
@@ -404,6 +405,7 @@ describe('createSaveEpisode', () => {
         seen.push({ ...event, pendingMeanwhile: episode.pending });
         return Promise.resolve();
       },
+      queryClient: createWebQueryClient(),
     });
     const saved: Draft = { label: 'saved label', note: '' };
 
@@ -423,9 +425,103 @@ describe('createSaveEpisode', () => {
         writtenCalls += 1;
         return Promise.resolve();
       },
+      queryClient: createWebQueryClient(),
     });
     expect(await episode.run({ expectedRevision: 'r1' }, { label: 'x', note: '' })).toEqual(conflict);
     expect(writtenCalls).toBe(0);
     expect(episode.outcome).toEqual(conflict);
+  });
+
+  /** A client whose save answers only when the test releases it. */
+  const heldClient = () => {
+    let release: (outcome: DelegationSaveOutcome) => void = () => undefined;
+    let calls = 0;
+    const held: DelegationPageClient = {
+      saveSettings: () => {
+        calls += 1;
+        return new Promise((resolve) => {
+          release = resolve;
+        });
+      },
+      simulate: () => Promise.reject(new Error('not simulated here')),
+    };
+    return {
+      get calls(): number {
+        return calls;
+      },
+      held,
+      release: (outcome: DelegationSaveOutcome) => release(outcome),
+    };
+  };
+
+  test('a second run while the first is pending answers Busy without calling the server again', async () => {
+    const save = heldClient();
+    const episode = createSaveEpisode<Draft>({
+      client: () => save.held,
+      onWritten: () => Promise.resolve(),
+      queryClient: createWebQueryClient(),
+    });
+    const first = episode.run({ expectedRevision: 'r1' }, initial());
+    expect(episode.pending).toBe(true);
+
+    expect(await episode.run({ expectedRevision: 'r1' }, initial())).toEqual({
+      kind: 'unavailable',
+      message: 'A save is already in progress.',
+      tag: 'Busy',
+    });
+    expect(save.calls).toBe(1);
+
+    save.release(writtenOutcome);
+    expect(await first).toEqual(writtenOutcome);
+    expect(episode.pending).toBe(false);
+  });
+
+  test('a save is a Query mutation of the client it was given, pending until onWritten settles', async () => {
+    const queryClient = createWebQueryClient();
+    const save = heldClient();
+    let finishWritten: () => void = () => undefined;
+    const episode = createSaveEpisode<Draft>({
+      client: () => save.held,
+      onWritten: () =>
+        new Promise<void>((resolve) => {
+          finishWritten = resolve;
+        }),
+      queryClient,
+    });
+    const saveMutations = () =>
+      queryClient.getMutationCache().findAll({ mutationKey: ['web', 'mutation', 'delegation-settings-save'] });
+
+    const run = episode.run({ expectedRevision: 'r1' }, initial());
+    expect(queryClient.isMutating()).toBe(1);
+    expect(saveMutations().map((mutation) => mutation.state.status)).toEqual(['pending']);
+
+    await Bun.sleep(0);
+    expect(save.calls).toBe(1);
+    save.release(writtenOutcome);
+    await Bun.sleep(0);
+    expect(episode.pending).toBe(true);
+    expect(queryClient.isMutating()).toBe(1);
+
+    finishWritten();
+    expect(await run).toEqual(writtenOutcome);
+    expect(queryClient.isMutating()).toBe(0);
+    expect(saveMutations().map((mutation) => mutation.state.status)).toEqual(['success']);
+    expect(episode.pending).toBe(false);
+  });
+
+  test('a save that throws ends the episode and rejects with the same error', async () => {
+    const queryClient = createWebQueryClient();
+    const failure = new Error('transport closed');
+    const episode = createSaveEpisode<Draft>({
+      client: () => ({
+        saveSettings: () => Promise.reject(failure),
+        simulate: () => Promise.reject(new Error('not simulated here')),
+      }),
+      onWritten: () => Promise.resolve(),
+      queryClient,
+    });
+    await expect(episode.run({ expectedRevision: 'r1' }, initial())).rejects.toBe(failure);
+    expect(episode.pending).toBe(false);
+    expect(queryClient.isMutating()).toBe(0);
   });
 });

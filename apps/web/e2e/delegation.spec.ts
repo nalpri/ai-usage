@@ -122,6 +122,33 @@ const expectRefusedSaves = async (page: Page): Promise<void> => {
   );
 };
 
+/**
+ * Holds every request to `pathname` until `release()`, then lets them reach the server: the state a
+ * command shows while it is in flight stays on screen for as long as the test needs it.
+ */
+const holdRequests = (page: Page, pathname: string): { release: () => Promise<void> } => {
+  const held: Route[] = [];
+  let released = false;
+  const routed = page.route(
+    (url) => url.pathname === pathname,
+    async (route) => {
+      if (released) {
+        await route.continue();
+        return;
+      }
+      held.push(route);
+    },
+  );
+  return {
+    release: async () => {
+      await routed;
+      await expect.poll(() => held.length).toBeGreaterThan(0);
+      released = true;
+      await Promise.all(held.splice(0).map((route) => route.continue()));
+    },
+  };
+};
+
 const openModels = async (page: Page): Promise<Locator> => {
   await page.goto('/delegation?section=models');
   await waitForDelegation(page);
@@ -207,6 +234,22 @@ test.describe('settings writes', () => {
     await waitForDelegation(page);
     await expect(annotations.locator('[data-delegation-route-annotation]')).toHaveCount(2);
     await expect(annotations.locator('[data-delegation-route-declared="false"]')).toHaveCount(0);
+  });
+
+  test('a save in flight says Saving… and holds the form until the engine answers', async ({ page }) => {
+    const answer = holdRequests(page, SAVE_SETTINGS_RPC_PATH);
+    const models = await openModels(page);
+    const stamp = Date.now().toString(36);
+    await models.locator('[data-delegation-model="0"]').getByRole('textbox', { name: 'Note' }).fill(`Held ${stamp}`);
+    const save = models.getByRole('button', { name: 'Save models' });
+    await save.click();
+    await expect(models.getByRole('status')).toHaveText('Saving…');
+    await expect(save).toBeDisabled();
+    await expect(models.getByRole('button', { name: 'Discard edits' })).toBeDisabled();
+
+    await answer.release();
+    await expect(models.getByRole('status')).toContainText('Saved.');
+    await expect(save).toBeEnabled();
   });
 
   test('saves a route context with an announcement and keeps the draft on a revision conflict', async ({ page }) => {
