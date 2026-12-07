@@ -1,6 +1,8 @@
 // Source turn record table and its migration (ADR 0100). Imports no store module, so `migration.ts` can
 // import it.
 
+import { tableExists } from './sqlite-database';
+
 export const SOURCE_TURN_TABLES = ['usage_row_source_turns'] as const;
 
 /**
@@ -35,9 +37,7 @@ interface MigrationDatabase {
  * snapshot (ADR 0094); a second open changes nothing.
  */
 export const migrateSourceTurnRecords = (db: MigrationDatabase): boolean => {
-  const present =
-    db.query("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'usage_row_source_turns'").get() !== null;
-  if (present) {
+  if (tableExists(db, 'usage_row_source_turns')) {
     return false;
   }
   db.exec(sourceTurnSchemaSql);
