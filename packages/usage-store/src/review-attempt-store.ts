@@ -29,6 +29,7 @@ import {
   type ReviewReservationHolder,
   readReviewReservationHolders,
 } from './review-reservations';
+import { tableColumns } from './sqlite-database';
 import { anyJsonValue, decodeNullableStoredJson, storedJsonOrFail } from './stored-json';
 
 /**
@@ -295,9 +296,7 @@ const SELECTED_COLUMN_NAMES = SELECT_COLUMNS.split(',').map((name) => name.trim(
  * columns (ADR 0055) is reported as typed `schema-too-old`, never as a raw storage failure.
  */
 const missingReviewAttemptColumns = (db: { query: (sql: string) => { all: () => unknown[] } }): readonly string[] => {
-  const present = new Set(
-    (db.query('PRAGMA table_info(review_attempts)').all() as { name?: unknown }[]).map((column) => column.name),
-  );
+  const present = new Set(tableColumns(db, 'review_attempts'));
   return SELECTED_COLUMN_NAMES.filter((name) => !present.has(name));
 };
 

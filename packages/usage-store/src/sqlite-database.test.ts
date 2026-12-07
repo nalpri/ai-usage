@@ -1,6 +1,15 @@
 import { Database } from 'bun:sqlite';
 import { describe, expect, test } from 'bun:test';
-import { booleanColumn, booleanFromColumn, missingTables, tableColumns, tableExists } from './sqlite-database';
+import {
+  booleanColumn,
+  booleanFromColumn,
+  createTrackedSqliteDatabase,
+  missingTables,
+  type RawSqliteDatabase,
+  type SqliteDatabase,
+  tableColumns,
+  tableExists,
+} from './sqlite-database';
 
 describe('nullable boolean column codecs', () => {
   test('round-trip true, false and unknown through an INTEGER column', () => {
@@ -31,8 +40,9 @@ describe('nullable boolean column codecs', () => {
 });
 
 describe('table and column probes', () => {
-  const withDatabase = (run: (database: Database) => void): void => {
-    const database = new Database(':memory:');
+  // The store reads through its tracked connection, never a bare handle: the probes take the same shape.
+  const withDatabase = (run: (database: SqliteDatabase) => void): void => {
+    const database = createTrackedSqliteDatabase(new Database(':memory:') as unknown as RawSqliteDatabase);
     try {
       run(database);
     } finally {
