@@ -114,7 +114,12 @@
   import ReportDestinationPresentation from './report-destination-presentation.svelte';
   import { createReportDetailLookup } from './report-detail-lookup.svelte';
   import { reportRegionStaleness, reportVisibleRequestPending } from './report-region-staleness';
-  import { initialReportTimelineFor, queryForDescriptor, reportDestinationForSearch } from './report-search';
+  import {
+    initialReportTimelineFor,
+    queryForDescriptor,
+    rangeSearchForQuery,
+    reportDestinationForSearch,
+  } from './report-search';
   import {
     reportPreservesSessionRevision,
     reportSessionIntentFor,
@@ -519,9 +524,10 @@
     commit
       ? reportEmptyStateFor({
           matchingSessionCount: commit.overview.summary.sessionCount,
-          // The same period the period control states, so a filtered-zero view says which one it searched.
+          // The period this result read, so a filtered-zero view says which one it searched, even while
+          // a newer search for another period is loading or has failed.
           periodSummary: reportRangeProjection(
-            search.range,
+            rangeSearchForQuery(commit.destination.query.range),
             new Date(bootstrap.support.generatedAt),
             commit.overview.dateDomain,
           ).summary,

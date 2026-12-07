@@ -1,7 +1,8 @@
 import { describe, expect, test } from 'bun:test';
 import { dashboardSearchDefaultsFor } from '../../../foundation/dashboard/dashboard-search';
+import { reportRangeProjection } from '../range/report-range-model';
 import { INITIAL_REPORT_TIMELINE } from './report-destination';
-import { initialReportTimelineFor, reportDestinationForSearch } from './report-search';
+import { initialReportTimelineFor, rangeSearchForQuery, reportDestinationForSearch } from './report-search';
 
 describe('report destination URL projection', () => {
   test('keeps preset hydration on the seeded timeline and resolves long custom periods automatically', () => {
@@ -73,5 +74,35 @@ describe('report destination URL projection', () => {
       sessions: destination.sessions,
       timeline,
     });
+  });
+});
+
+describe('the period a committed destination read', () => {
+  test('states the same period as the search that produced the destination', () => {
+    const generatedAt = '2026-08-12T12:00:00.000Z';
+    const domain = { first: '2026-05-01', last: '2026-08-12' };
+    const ranges = [
+      { mode: '30d' as const },
+      { mode: '7d' as const },
+      { mode: 'today' as const },
+      { mode: 'all' as const },
+      { from: '2026-08-01', mode: 'custom' as const, to: '2026-08-02' },
+      { from: '2026-07-01', mode: 'custom' as const },
+      { mode: 'custom' as const, to: '2026-06-30' },
+    ];
+    for (const range of ranges) {
+      const destination = reportDestinationForSearch(
+        { ...dashboardSearchDefaultsFor('date'), range },
+        generatedAt,
+        INITIAL_REPORT_TIMELINE,
+      );
+      const read = destination.focused?.query.range;
+      if (read === undefined) {
+        throw new Error('A focused destination carries the range it reads');
+      }
+      expect(reportRangeProjection(rangeSearchForQuery(read), new Date(generatedAt), domain).summary).toBe(
+        reportRangeProjection(range, new Date(generatedAt), domain).summary,
+      );
+    }
   });
 });

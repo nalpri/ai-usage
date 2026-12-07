@@ -11,6 +11,7 @@ import {
   primaryDashboardTabFor,
   sortingStateFromSearch,
 } from '../../../foundation/dashboard/dashboard-search';
+import { toDateInputValue } from '../../../foundation/date-range';
 import { rangeBounds, reportRangeProjection, resolveTimelineGranularity } from '../range/report-range-model';
 import {
   type FocusedQuerySnapshot,
@@ -46,6 +47,22 @@ const canonicalDate = (value: Date | null): string | null => {
     throw new Error('Session query date bounds must be valid dates');
   }
   return new Date(time).toISOString();
+};
+
+/**
+ * The period a destination's query reads, as a range search: the inverse of the bounds the search
+ * projected into it. A committed result names its own period with it, not the one a newer, still
+ * unanswered search asks for.
+ */
+export const rangeSearchForQuery = (range: FocusedQuerySnapshot['range']): DashboardDateRangeSearch => {
+  if (range.from === null && range.to === null) {
+    return { mode: 'all' };
+  }
+  return {
+    mode: 'custom',
+    ...(range.from === null ? {} : { from: toDateInputValue(new Date(range.from)) }),
+    ...(range.to === null ? {} : { to: toDateInputValue(new Date(range.to)) }),
+  };
 };
 
 const scopesForSearch = (
