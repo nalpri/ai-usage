@@ -1,7 +1,12 @@
 <script lang="ts">
   import { css } from '@ai-usage/design-system/css';
   import Popover from './popover.svelte';
-  import { type ProvenanceMarkerFact, provenanceMarkerGlyph, provenanceMarkerName } from './provenance';
+  import {
+    type ProvenanceMarkerFact,
+    provenanceFactText,
+    provenanceMarkerGlyph,
+    provenanceMarkerName,
+  } from './provenance';
   import { provenanceMarkerStyle, provenanceMarkerWarningStyle } from './styles';
 
   interface Props {
@@ -28,6 +33,16 @@
     animation: 'fadeIn 0.12s ease-out',
   });
   const factClass = css({ m: 0 });
+  // The marker often sits inside an activatable container (a Sessions row opens its drawer on a
+  // click, Enter or Space). Opening the explanation must not also activate that container.
+  const keepClickInMarker = (event: MouseEvent): void => {
+    event.stopPropagation();
+  };
+  const keepActivationKeyInMarker = (event: KeyboardEvent): void => {
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.stopPropagation();
+    }
+  };
 </script>
 
 <!--
@@ -39,6 +54,8 @@
   <Popover
     contentAriaLabel={name}
     {contentClass}
+    onTriggerClick={keepClickInMarker}
+    onTriggerKeydown={keepActivationKeyInMarker}
     triggerAriaLabel={name}
     triggerClass={css(provenanceMarkerStyle, hasWarning && provenanceMarkerWarningStyle)}
   >
@@ -46,7 +63,8 @@
       <span aria-hidden="true">{provenanceMarkerGlyph(facts)}</span>
     {/snippet}
     {#each facts as fact, index (index)}
-      <p class={factClass} data-provenance-fact><strong>{fact.label}</strong>: {fact.description}</p>
+      {@const text = provenanceFactText(fact)}
+      <p class={factClass} data-provenance-fact><strong>{text.label}</strong>{text.rest}</p>
     {/each}
   </Popover>
 {/if}
