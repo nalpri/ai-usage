@@ -327,8 +327,14 @@ const withMissingTokenCounters = (rows: typeof demoReportPayload.rows): typeof d
     },
     // Its usage is in the root's counters: no model segments, a known zero cost (not counted).
     codexChild('root-owned-fork-fixture', '07'),
-    // A session-owned child without token usage carries empty model segments (counted).
-    { ...codexChild('session-owned-child-fixture', '06'), modelSegments: [] },
+    // A session-owned child without token usage keeps its one zero-token model segment, as the collector writes
+    // it (counted).
+    {
+      ...codexChild('session-owned-child-fixture', '06'),
+      modelSegments: [
+        { costApprox: 0, costKnown: true, model: template.model, tokCr: 0, tokCw: 0, tokIn: 0, tokOut: 0 },
+      ],
+    },
   ];
 };
 

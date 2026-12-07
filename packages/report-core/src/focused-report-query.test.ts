@@ -2182,6 +2182,18 @@ describe('sessions without token counters', () => {
     expect(result.view.records?.longest).toMatchObject({ sessionCount: 2, unmeasuredSessions: 2 });
   });
 
+  test('reads an empty model-segment list as segments, not as the absence a root-owned fork has', () => {
+    // Plan 150's test (`json_type(..., '$.modelSegments') IS NULL`) treats only an absent key as no segments.
+    // The store never holds an empty list (normalization drops it, publication refuses it); a pure input can.
+    const emptySegments: SerializedRow = { ...rootOwnedFork, modelSegments: [] };
+    const result = projectFocusedOverview([counterRoot, emptySegments], support, requestFor(allTime));
+    expect(result.summary).toMatchObject({ sessionCount: 2, unmeasuredSessions: 1 });
+    expect(projectFocusedOverview([counterRoot, rootOwnedFork], support, requestFor(allTime)).summary).toMatchObject({
+      sessionCount: 2,
+      unmeasuredSessions: 0,
+    });
+  });
+
   test('refuses an unmeasured count that is missing, fractional, negative or above the session count', () => {
     const request = requestFor(thirdOfJuly);
     const result = projectFocusedOverview(counterRows, support, request);
