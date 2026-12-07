@@ -1,13 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { isMissingHistoryFileError, type LocalHistoryWarning } from '@ai-usage/local-machine/errors';
-import type { LocalHistoryStorage } from '@ai-usage/local-machine/local-history';
+import type { LocalHistoryFileMetadata, LocalHistoryStorage } from '@ai-usage/local-machine/local-history';
 import { isRecord } from '@ai-usage/report-core/datasets';
 import { isSessionVcsContext } from '@ai-usage/report-core/session-vcs';
 import { parseSkillObservation, type SkillObservation } from '@ai-usage/report-core/skill-observation';
 import { isOriginProvenanceKind, isSessionOrigin } from '@ai-usage/report-core/types';
 import { MAX_USAGE_MODEL_SEGMENTS } from '@ai-usage/report-core/usage-row';
-import { Context, Effect, Result } from 'effect';
+import { Context, Effect } from 'effect';
 import { COLLECTOR_CACHE_MAX_BYTES } from './history-budgets';
 import {
   addNonNegativeSafeIntegers,
@@ -399,24 +399,27 @@ export const databaseFingerprint = (
   storage: LocalHistoryStorage,
   dbPath: string,
 ): Effect.Effect<string | null, never, never> =>
-  Effect.gen(function* () {
-    const main = yield* Effect.result(storage.readFileMetadata(dbPath));
-    const wal = yield* Effect.result(storage.readFileMetadata(`${dbPath}-wal`));
-    if (Result.isFailure(main) || (Result.isFailure(wal) && !isMissingHistoryFileError(wal.failure))) {
-      return null;
-    }
-    const walFile = Result.isSuccess(wal) ? wal.success : null;
-    return JSON.stringify([
-      main.success.dev,
-      main.success.ino,
-      main.success.mtimeMs,
-      main.success.size,
-      walFile?.dev ?? null,
-      walFile?.ino ?? null,
-      walFile?.mtimeMs ?? null,
-      walFile?.size ?? null,
-    ]);
-  });
+  storage.readFileMetadata(dbPath).pipe(
+    Effect.flatMap((main) =>
+      storage.readFileMetadata(`${dbPath}-wal`).pipe(
+        Effect.map((wal): LocalHistoryFileMetadata | null => wal),
+        Effect.catch((error) => (isMissingHistoryFileError(error) ? Effect.succeed(null) : Effect.fail(error))),
+        Effect.map((wal) =>
+          JSON.stringify([
+            main.dev,
+            main.ino,
+            main.mtimeMs,
+            main.size,
+            wal?.dev ?? null,
+            wal?.ino ?? null,
+            wal?.mtimeMs ?? null,
+            wal?.size ?? null,
+          ]),
+        ),
+      ),
+    ),
+    Effect.catch(() => Effect.succeed(null)),
+  );
 
 /** The fingerprint of a history file from its own `lstat` facts; `null` for anything but a regular file. */
 export const historyFileFingerprint = (file: { isRegularFile?: boolean; mtimeMs: number; size: number }) =>
@@ -612,16 +615,15 @@ export const openCollectionCache = <Reading>(
       resolve: (input, fingerprint, read) =>
         disabled
           ? Effect.map(read, ({ reading }) => reading)
-          : Effect.gen(function* () {
-              const before = yield* fingerprint;
+          : Effect.flatMap(fingerprint, (before) => {
               const hit = lookup(input, before);
               if (hit !== undefined) {
                 retain(input);
-                return hit;
+                return Effect.succeed(hit);
               }
-              const fresh = yield* read;
-              const after = yield* fingerprint;
-              return keep(input, before === after ? before : null, fresh);
+              return Effect.flatMap(read, (fresh) =>
+                Effect.map(fingerprint, (after) => keep(input, before === after ? before : null, fresh)),
+              );
             }),
       persist: Effect.sync((): CollectionCachePersistence => {
         if (disabled) {
