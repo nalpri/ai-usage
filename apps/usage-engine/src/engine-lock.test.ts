@@ -1478,6 +1478,55 @@ describe('usage engine writer lock', () => {
       expect(await otherArtifactsIn(storeDirectory)).toEqual([]);
     });
 
+    describe("a live peer's claim of a lock the canonical path no longer holds", () => {
+      const detachedStore = async () => {
+        const store = await staleStore();
+        const peerClaimPath = recoveryClaimPathFor(store.lockPath, LIVE_PEER_PID);
+        await link(store.lockPath, peerClaimPath);
+        await unlink(store.lockPath);
+        await writeLock(store.stateDirectory, await lockMetadata(store.stateDirectory, STALE_PID - 1));
+        return { ...store, peerClaimPath };
+      };
+
+      test('linked once more outside the claim names, is refused plainly and preserved', async () => {
+        const { lockPath, peerClaimPath, stateDirectory, storeDirectory } = await detachedStore();
+        const foreignLinkPath = `${lockPath}.foreign-link`;
+        await link(peerClaimPath, foreignLinkPath);
+
+        const failure = await failureOf(acquireWithSteps(stateDirectory, () => Promise.resolve()));
+
+        expect(failure).toBeInstanceOf(Error);
+        expect(failure).not.toBeInstanceOf(UsageEngineWriterLockContendedError);
+        expect(failure).toMatchObject({ message: expect.stringContaining('detached recovery claim was preserved') });
+        expect(await claimsIn(storeDirectory)).toEqual([peerClaimPath]);
+        expect((await lstat(peerClaimPath)).nlink).toBe(2);
+        await expect(lstat(foreignLinkPath)).resolves.toBeDefined();
+        expect(await otherArtifactsIn(storeDirectory)).toEqual([]);
+      });
+
+      test('linked back at the canonical path by its rollback after this start read that path, is contention', async () => {
+        const { lockPath, peerClaimPath, stateDirectory, storeDirectory } = await detachedStore();
+        let rolledBack = false;
+
+        const failure = await failureOf(
+          acquireWithSteps(stateDirectory, async (step, claimPath) => {
+            if (step === 'listed' && claimPath === peerClaimPath && !rolledBack) {
+              // The peer's publication failed: its new lock is gone and its claim is linked back at the lock path.
+              rolledBack = true;
+              await unlink(lockPath);
+              await link(peerClaimPath, lockPath);
+            }
+          }),
+        );
+
+        expect(rolledBack).toBe(true);
+        expect(failure).toBeInstanceOf(UsageEngineWriterLockContendedError);
+        expect(await claimsIn(storeDirectory)).toEqual([peerClaimPath]);
+        expect((await lstat(lockPath)).nlink).toBe(2);
+        expect(await otherArtifactsIn(storeDirectory)).toEqual([]);
+      });
+    });
+
     test('a live peer that withdraws its claim after this start sampled it does not refuse this start', async () => {
       const { lockPath, stateDirectory, storeDirectory } = await staleStore();
       // The peer was elected, timed out draining this start's intent, and withdraws its claim.

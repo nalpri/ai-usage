@@ -1463,9 +1463,31 @@ const inspectSurveyedStaleLock = async (
 };
 
 /**
+ * Whether a detached claim whose owner may be alive is where a peer's own steps leave one: gone (completed, withdrawn
+ * or adopted since the scan), singly linked (the peer removed the stale lock and published its new one), or linked
+ * back at the canonical path (the peer's failed publication restored it). A detached claim linked anywhere else is
+ * no peer's.
+ */
+const detachedClaimIsPeerStep = async (lockPath: string, detached: RecoveryClaim): Promise<boolean> => {
+  const current = await lstatClaimPath(detached.path);
+  if (current === 'absent') {
+    return true;
+  }
+  if (current === 'unreadable' || !sameIdentity(current, detached.identity)) {
+    return false;
+  }
+  if (current.nlink === 1) {
+    return true;
+  }
+  const final = await lstatUnlessAbsent(lockPath);
+  return current.nlink === 2 && final !== undefined && sameIdentity(final, detached.identity);
+};
+
+/**
  * Removes the abandoned claims that no longer name the lock at the canonical path and returns the claims that do. A
  * detached claim whose owner may still be alive is a peer between publishing its new lock and removing its claim, so
- * this start is refused as contended. An abandoned one that cannot be removed unchanged is preserved.
+ * this start is refused as contended, unless the claim is linked where no peer's step leaves it: then it is preserved.
+ * An abandoned one that cannot be removed unchanged is preserved.
  */
 const removeAbandonedDetachedClaims = async (
   lockPath: string,
@@ -1474,6 +1496,9 @@ const removeAbandonedDetachedClaims = async (
 ): Promise<RecoveryClaim[]> => {
   for (const detached of claims.filter((listedClaim) => !sameIdentity(listedClaim.identity, finalStats))) {
     if (!(await recoveryOwnerIsAbandoned(detached.owner))) {
+      if (!(await detachedClaimIsPeerStep(lockPath, detached))) {
+        throw new Error(`Usage engine detached recovery claim was preserved: ${detached.path}`);
+      }
       throw new UsageEngineWriterLockContendedError(
         `Usage engine lock recovery is owned by live PID ${detached.owner.pid}: ${lockPath}`,
       );
