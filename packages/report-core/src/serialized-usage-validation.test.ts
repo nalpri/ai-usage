@@ -1,11 +1,10 @@
 import { describe, expect, test } from 'bun:test';
 import { isSerializedMergeRow, toSerializedMergeRow, usageContentHash } from './merge-bundle';
+import { isSerializedUsageRowWithSource, UsageRowSchema } from './serialized-usage-row-schema';
 import {
   isSerializedUsageRowSource,
-  isSerializedUsageRowWithSource,
   SERIALIZED_USAGE_ROW_KEYS,
   serializedUsageRowSourceValidationReason,
-  UsageRowSchema,
 } from './serialized-usage-validation';
 import { actualCost, normalizeUsageRow } from './usage-row';
 

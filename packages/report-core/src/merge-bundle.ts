@@ -9,14 +9,13 @@ import {
 } from './portable-usage';
 import { type SerializedUsageRow, serializeUsageRow, type UsageReportWarning } from './report-data';
 import { storedGuard } from './schema-boundary';
+import { originProvenanceOnlyWithoutOrigin, serializedUsageRowFields } from './serialized-usage-row-schema';
 import {
   hasOnlyKeys,
   hasValidSerializedUsageDerivedFields,
   isStrictIsoTimestamp,
   isUsageMachine,
   isUsageReportWarnings,
-  originProvenanceOnlyWithoutOrigin,
-  serializedUsageRowFields,
 } from './serialized-usage-validation';
 import type { UsageMachine } from './snapshot';
 import type { CollectedUsageRow, UsageRowSource, UsageRowWithOptionalSource } from './types';

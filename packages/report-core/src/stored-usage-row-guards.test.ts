@@ -8,7 +8,7 @@ import {
   usageContentHash,
 } from './merge-bundle';
 import { GOLDEN_V2_BUNDLE_TEXT, GOLDEN_V3_BUNDLE_TEXT } from './merge-row-identity.test-fixture';
-import { isSerializedUsageRowWithSource } from './serialized-usage-validation';
+import { isSerializedUsageRowWithSource } from './serialized-usage-row-schema';
 import { STORED_USAGE_ROW_GUARD_OUTCOMES } from './stored-usage-row-guards.test-fixture';
 
 // Characterization of the stored usage-row guards (plan 148 packet E1). Every stored `usage_rows.row_json`
