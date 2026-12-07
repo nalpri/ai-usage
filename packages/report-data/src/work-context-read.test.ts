@@ -329,6 +329,22 @@ describe('queryWorkContext', () => {
       }
     }
   });
+
+  test('refuses out-of-range attention bounds as invalid input before it opens the store', async () => {
+    const dbPath = await createStore();
+    const missingPath = path.join(path.dirname(dbPath), 'never-created', 'usage-store.sqlite');
+    const scope = { checkoutPath: REPOSITORY, kind: 'checkout' as const };
+    for (const bounds of [{ sinceDays: 0 }, { now: new Date(Number.NaN) }]) {
+      const result = await Effect.runPromise(
+        Effect.result(queryWorkContext({ dbPath: missingPath, ...bounds, scope })),
+      );
+      expect(result._tag).toBe('Failure');
+      if (result._tag === 'Failure') {
+        expect(result.failure.reason).toBe('invalid-input');
+      }
+    }
+    expect(await Bun.file(missingPath).exists()).toBe(false);
+  });
 });
 
 describe('readWorkContext', () => {

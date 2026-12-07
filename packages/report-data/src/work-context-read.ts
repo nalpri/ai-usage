@@ -26,7 +26,7 @@ import {
   withUsageStoreReadSnapshot,
 } from '@ai-usage/usage-store/reader';
 import { Effect, Result } from 'effect';
-import { queryWorkAttention } from './work-attention-read';
+import { queryWorkAttention, workAttentionBoundsProblem } from './work-attention-read';
 import { type WorkContextThreads, workContextThreadsNotRead, workContextThreadsOf } from './work-context-threads';
 
 export type {
@@ -832,10 +832,16 @@ const readCandidateThreads = (
  */
 export const queryWorkContext = (input: QueryWorkContextInput): Effect.Effect<WorkContextDataset, UsageStoreError> => {
   const applied = normalizeWorkContextScope(input.scope);
+  if (typeof applied === 'string') {
+    return Effect.fail(invalidInput(applied));
+  }
+  // The attention bounds are checked here too, so an invalid input never opens the store.
+  const boundsProblem = workAttentionBoundsProblem({ ...input, limit: WORK_ATTENTION_BOUNDS.maxRoots });
+  if (boundsProblem !== null) {
+    return Effect.fail(invalidInput(boundsProblem));
+  }
   // One snapshot for the attention read and the candidate thread read, so the two sections agree.
-  return typeof applied === 'string'
-    ? Effect.fail(invalidInput(applied))
-    : withUsageStoreReadSnapshot(input.dbPath, readScopedWorkContext(input, applied));
+  return withUsageStoreReadSnapshot(input.dbPath, readScopedWorkContext(input, applied));
 };
 
 const readScopedWorkContext = (

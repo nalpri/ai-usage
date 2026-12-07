@@ -1185,7 +1185,10 @@ export interface AssembleWorkAttentionInput {
   readonly staleAfterMs?: number;
 }
 
-const boundsProblem = (input: Pick<AssembleWorkAttentionInput, 'limit' | 'now' | 'sinceDays'>): string | null => {
+/** The bounds a Work attention read accepts, or the sentence that refuses them; checked before any store open. */
+export const workAttentionBoundsProblem = (
+  input: Pick<AssembleWorkAttentionInput, 'limit' | 'now' | 'sinceDays'>,
+): string | null => {
   const limit = input.limit ?? WORK_ATTENTION_DEFAULT_LIMIT;
   const sinceDays = input.sinceDays ?? WORK_ATTENTION_DEFAULT_SINCE_DAYS;
   if (!(Number.isSafeInteger(limit) && limit > 0 && limit <= maxRoots)) {
@@ -1207,7 +1210,7 @@ const boundsProblem = (input: Pick<AssembleWorkAttentionInput, 'limit' | 'now' |
  * bounds outside the contract.
  */
 export const assembleWorkAttention = (input: AssembleWorkAttentionInput): WorkAttentionDataset => {
-  const problem = boundsProblem(input);
+  const problem = workAttentionBoundsProblem(input);
   if (problem !== null) {
     throw new RangeError(`assembleWorkAttention: ${problem}`);
   }
@@ -1503,7 +1506,7 @@ const readDeclarationHistory = (
 export const queryWorkAttention = (
   input: QueryWorkAttentionInput,
 ): Effect.Effect<WorkAttentionDataset, UsageStoreError> => {
-  const problem = boundsProblem(input);
+  const problem = workAttentionBoundsProblem(input);
   return problem === null
     ? withUsageStoreReadSnapshot(input.dbPath, readWorkAttention(input))
     : Effect.fail(invalidInput(input.dbPath, problem));
