@@ -65,7 +65,9 @@ export const createProjectGroupSave = <Input = readonly ProjectGroupConfig[]>(op
  * The report's project warning cleanup: a project group save sent through the one guard above, with the
  * state the report's warnings show. `cleaningGroupId` names the warning whose cleanup is pending, for
  * its "Cleaning…" label; `error` is the refusal or failure of the last cleanup asked, for its status.
- * Both are reactive inside a component.
+ * A busy refusal says a save is in flight, so it lasts only while one is: it clears once no project
+ * group save is pending any more, whoever sent the save it waited for. Both are reactive inside a
+ * component.
  */
 export const createProjectWarningCleanup = (options: {
   readonly onSave: (warning: UsageReportWarning) => Promise<void>;
@@ -74,6 +76,7 @@ export const createProjectWarningCleanup = (options: {
   const guard = createProjectGroupSave<UsageReportWarning>(options);
   let cleaning: UsageReportWarning | undefined;
   let error: string | undefined;
+  let asked = 0;
   let changed = (): void => undefined;
   const track = createSubscriber((update) => {
     changed = update;
@@ -81,6 +84,27 @@ export const createProjectWarningCleanup = (options: {
       changed = () => undefined;
     };
   });
+  /** Clears the busy refusal of cleanup `ask` once no save is pending, unless a later cleanup was asked. */
+  const clearWhenNoneInFlight = (ask: number): void => {
+    const clear = (): boolean => {
+      if (guard.saving) {
+        return false;
+      }
+      if (asked === ask) {
+        error = undefined;
+        changed();
+      }
+      return true;
+    };
+    if (clear()) {
+      return;
+    }
+    const unsubscribe = options.queryClient.getMutationCache().subscribe(() => {
+      if (asked !== ask || clear()) {
+        unsubscribe();
+      }
+    });
+  };
 
   return {
     get cleaningGroupId(): string | undefined {
@@ -101,12 +125,16 @@ export const createProjectWarningCleanup = (options: {
       if (labelled) {
         cleaning = warning;
       }
+      asked += 1;
+      const ask = asked;
       error = undefined;
       changed();
       try {
         const result = await guard.save(warning);
-        // The status says what settled last, so a refusal does not outlive the save it waited for.
         error = result.kind === 'saved' ? undefined : result.message;
+        if (result.kind === 'busy') {
+          clearWhenNoneInFlight(ask);
+        }
         return result;
       } finally {
         if (labelled) {

@@ -494,6 +494,30 @@ describe('createProjectGroupSave', () => {
     }
   });
 
+  test('a warning cleanup refused while an editor save is unanswered leaves the status empty once that save has landed', async () => {
+    const live = liveReport();
+    try {
+      live.holdCommands();
+      const a = live.editor().save(liveGroups('group-a'));
+      await until(() => live.sentGroupIds().length === 1);
+      expect(await live.cleanupWarning()).toEqual(alreadySaving);
+      expect(live.warningCleanup.error).toBe(alreadySaving.message);
+      live.releaseCommand(0);
+      requireSaved(await a);
+      // No save is in flight any more, so the status no longer says one is.
+      expect(live.warningCleanup.error).toBeUndefined();
+      // A later save from the editor does not bring the old refusal back.
+      live.holdCommands();
+      const c = live.editor().save(liveGroups('group-c'));
+      await until(() => live.sentGroupIds().length === 2);
+      expect(live.warningCleanup.error).toBeUndefined();
+      live.releaseCommand(1);
+      requireSaved(await c);
+    } finally {
+      live.dispose();
+    }
+  });
+
   test('while a warning cleanup is unanswered, an editor save is refused and the engine keeps its groups', async () => {
     const live = liveReport();
     try {
@@ -529,7 +553,7 @@ describe('createProjectGroupSave', () => {
       live.releaseCommand(0);
       requireSaved(await a);
       expect(live.warningCleanup.cleaningGroupId).toBeUndefined();
-      // The status says what settled last: once A has landed, no save is in flight any more.
+      // A busy refusal lasts only while a save is in flight: once A has landed, none is.
       expect(live.warningCleanup.error).toBeUndefined();
       expect(live.engineGroupIds).toEqual(['group-1']);
     } finally {
