@@ -2,12 +2,15 @@ import { describe, expect, test } from 'bun:test';
 import {
   activeReportTab,
   ensureHistoryEntryKey,
+  errorDocumentTitle,
   isActiveManagementDestination,
   isManagementPath,
   mobileNavigationFor,
   navigationTypeForScroll,
   reportDestinationHeading,
   reportDestinationUrl,
+  reportExtraDestinations,
+  shellLocationFor,
   shellManagementDestinations,
   shouldPreserveReportScroll,
   workDestination,
@@ -85,6 +88,22 @@ describe('Svelte application shell navigation', () => {
     expect(isManagementPath('/work')).toBe(false);
     expect(shouldPreserveReportScroll(new URL('http://localhost/work'), new URL('http://localhost/'))).toBe(false);
   });
+  test('names the report views on the address the report is heading to, and marks the current one', () => {
+    const current = new URL('http://localhost/?tab=sessions');
+    const heading = new URL('http://localhost/?tab=sessions&q=report&range=2026-01-20..2026-05-18');
+    const navigation = mobileNavigationFor(current, 'live', heading);
+    const views = navigation.primary.filter(({ label }) => label !== 'Work');
+    expect(views.map(({ href }) => new URL(href).searchParams.get('q'))).toEqual(['report', 'report', 'report']);
+    expect(views.map(({ href }) => new URL(href).searchParams.get('range'))).toEqual([
+      '2026-01-20..2026-05-18',
+      '2026-01-20..2026-05-18',
+      '2026-01-20..2026-05-18',
+    ]);
+    expect(views.find(({ active }) => active)?.label).toBe('Sessions');
+    // Pages that are not report views keep the current address: the page is leaving.
+    expect(navigation.overflow.every(({ href }) => !href.includes('q=report'))).toBe(true);
+  });
+
   test('reuses the frozen dashboard codec and preserves unrelated URL state', () => {
     const current = new URL('http://127.0.0.1/?tab=sessions&machine=%5B%22m1%22%5D&foreign=kept#anchor');
     const breakdown = reportDestinationUrl(current, 'breakdown');
@@ -144,5 +163,68 @@ describe('report destination headings', () => {
     expect(reportDestinationHeading('overview')).toBe('Usage overview');
     expect(reportDestinationHeading('sessions')).toBe('Sessions');
     expect(reportDestinationHeading('breakdown')).toBe('Analysis');
+  });
+});
+
+describe('shell location', () => {
+  const locationFor = (path: string) => shellLocationFor(new URL(path, 'http://localhost'));
+
+  test.each([
+    ['/', ['Overview'], 'Overview · ai-usage'],
+    ['/?tab=sessions', ['Sessions'], 'Sessions · ai-usage'],
+    ['/?tab=models', ['Analysis'], 'Analysis · ai-usage'],
+    ['/?tab=projects&range=all', ['Analysis'], 'Analysis · ai-usage'],
+    ['/sessions/abc?tab=sessions', ['Sessions', 'Session'], 'Session · ai-usage'],
+    ['/campaigns', ['Campaigns'], 'Campaigns · ai-usage'],
+    ['/campaigns/key', ['Campaigns', 'Campaign'], 'Campaign · ai-usage'],
+    ['/observatory', ['Observatory'], 'Observatory · ai-usage'],
+    ['/work', ['Work'], 'Work · ai-usage'],
+    ['/work/sessions', ['Work', 'Session intake'], 'Session intake · ai-usage'],
+    ['/skills', ['Skills'], 'Skills · ai-usage'],
+    ['/skills/global/x', ['Skills'], 'Skills · ai-usage'],
+    ['/skills/global', ['Skills'], 'Skills · ai-usage'],
+    ['/skills/matrix', ['Skills'], 'Skills · ai-usage'],
+    ['/skills/projects/key', ['Skills'], 'Skills · ai-usage'],
+    ['/skills/projects/key/x', ['Skills'], 'Skills · ai-usage'],
+    // Below Skills, only its route shapes take its name; anything else is a not-found page.
+    ['/skills/no-such-route', ['ai-usage'], 'ai-usage'],
+    ['/skills/global/x/y', ['ai-usage'], 'ai-usage'],
+    ['/skills/projects', ['ai-usage'], 'ai-usage'],
+    ['/skills/projects/key/x/y', ['ai-usage'], 'ai-usage'],
+    ['/sync', ['Sync'], 'Sync · ai-usage'],
+    ['/sources', ['Sources'], 'Sources · ai-usage'],
+    ['/delegation', ['Delegation'], 'Delegation · ai-usage'],
+    ['/unknown', ['ai-usage'], 'ai-usage'],
+    ['/campaigns-copy', ['ai-usage'], 'ai-usage'],
+    // A destination without child routes does not name an address below it (a not-found page).
+    ['/observatory/x', ['ai-usage'], 'ai-usage'],
+    ['/sync/x', ['ai-usage'], 'ai-usage'],
+    ['/sources/x', ['ai-usage'], 'ai-usage'],
+    ['/delegation/x', ['ai-usage'], 'ai-usage'],
+  ] as const)('names %s by its destination', (path, breadcrumb, documentTitle) => {
+    expect(locationFor(path)).toEqual({ breadcrumb, documentTitle });
+  });
+
+  test('never falls back to a generic workspace name', () => {
+    for (const path of ['/', '/work/other', '/unknown', '/sessions/a', '/campaigns/b', '/skills/matrix']) {
+      const location = locationFor(path);
+      expect(JSON.stringify(location)).not.toContain('Workspace');
+    }
+  });
+
+  test('names error documents by status', () => {
+    expect(errorDocumentTitle(404)).toBe('Not found · ai-usage');
+    expect(errorDocumentTitle(500)).toBe('Error · ai-usage');
+    expect(errorDocumentTitle(403)).toBe('Error · ai-usage');
+  });
+
+  test('gives Observatory its own icon, in the rail table and the mobile overflow', () => {
+    expect(reportExtraDestinations.map(({ label, icon }) => [label, icon])).toEqual([
+      ['Campaigns', 'campaigns'],
+      ['Observatory', 'observatory'],
+    ]);
+    const overflow = mobileNavigationFor(new URL('http://localhost/observatory?range=all'), 'live').overflow;
+    const observatory = overflow.find(({ label }) => label === 'Observatory');
+    expect(observatory).toMatchObject({ active: true, href: '/observatory?range=all', icon: 'observatory' });
   });
 });

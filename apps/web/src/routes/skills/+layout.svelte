@@ -2,6 +2,7 @@
   import { css } from '@ai-usage/design-system/css';
   import { meta } from '@ai-usage/design-system/svelte';
   import { untrack } from 'svelte';
+  import { shellLocationFor } from '#lib/features/shell/navigation.ts';
   import RouteFrame from '#lib/features/shell/route-frame.svelte';
   import SkillsEditorSlot from '#lib/features/skills/editor/skills-editor-slot.svelte';
   import SkillsHealthSlot from '#lib/features/skills/management/skills-health-slot.svelte';
@@ -44,6 +45,8 @@
     _hover: { bg: 'inkHover', color: 'canvas' },
   });
 </script>
+
+<svelte:head><title>{shellLocationFor(page.url).documentTitle}</title></svelte:head>
 
 {#snippet editorSlot(
   _context: SkillsShellSlotContext,

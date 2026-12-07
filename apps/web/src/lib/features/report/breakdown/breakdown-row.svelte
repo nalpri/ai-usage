@@ -10,6 +10,7 @@
     groupRowStyle,
     groupSub,
     groupValue,
+    ProvenanceMarker,
     right,
   } from '@ai-usage/design-system/svelte';
   import { fmtPct } from '../../../foundation/presentation/format';
@@ -43,6 +44,8 @@
     bg: 'surfaceMuted',
   });
   const identity = css({ display: 'flex', alignItems: 'center', gap: '8px', minW: 0 });
+  /** A non-exact value keeps its provenance marker on the same line. */
+  const valueWithMarker = css({ alignItems: 'center', display: 'inline-flex', gap: '4px' });
   const soleProviderNote = css({ color: 'muted', fontSize: '12px', whiteSpace: 'nowrap' });
   const expandedAria = (value: boolean): { readonly 'aria-expanded': 'false' | 'true' } => ({
     'aria-expanded': value ? 'true' : 'false',
@@ -118,7 +121,9 @@
     {/if}
   </div>
   <div class={right}>
-    <div class={groupValue}><span title={view.valueTitle}>{view.valueLabel}</span></div>
+    <div class={groupValue}>
+      <span class={valueWithMarker}>{view.valueLabel}<ProvenanceMarker facts={view.valueFacts} /></span>
+    </div>
     <div class={groupPct} title={pricedShareHint}>{fmtPct(view.group.costPercent)}</div>
   </div>
 </div>

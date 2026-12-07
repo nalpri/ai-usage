@@ -142,6 +142,7 @@ export const DELEGATION_HARNESS_CONTROLS: Readonly<Record<DelegationExecutorHarn
       'web search disabled',
       'hooks and multi-agent disabled',
       'refuses a checkout carrying .codex/config.toml',
+      'project instruction files (AGENTS.md) not loaded',
     ],
     limits: [
       '-c overrides are not validated by the CLI',

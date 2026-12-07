@@ -138,8 +138,11 @@ interface Invocation {
 }
 
 interface Fake {
+  /** The argument vector of every invocation, qualification steps included, in order. */
+  readonly calls: () => Promise<string[][]>;
   readonly checkout: string;
   readonly executable: string;
+  /** The run step only (the qualification steps answer before it is recorded). */
   readonly invocation: () => Promise<Invocation | null>;
   readonly privateDirectory: string;
 }
@@ -147,6 +150,8 @@ interface Fake {
 interface FakeOptions {
   readonly help?: string;
   readonly version?: string;
+  /** Script run by the fake while it answers `--version`, before the answer. */
+  readonly whileVersion?: string;
 }
 
 const GIT_ENV = {
@@ -176,6 +181,7 @@ const fakeHarness = async (harness: Harness, body: string, options: FakeOptions 
   const checkout = path.join(root, 'checkout');
   const privateDirectory = path.join(root, 'private');
   const record = path.join(root, 'invocation.json');
+  const callLog = path.join(root, 'calls.jsonl');
   await mkdir(bin, { recursive: true });
   await mkdir(checkout, { recursive: true });
   await mkdir(privateDirectory, { mode: 0o700, recursive: true });
@@ -191,9 +197,10 @@ const fakeHarness = async (harness: Harness, body: string, options: FakeOptions 
     executable,
     [
       `#!${process.execPath}`,
-      'import { writeFileSync } from "node:fs";',
+      'import { appendFileSync, writeFileSync } from "node:fs";',
       'const args = process.argv.slice(2);',
-      `if (args[0] === "--version") { process.stdout.write(${JSON.stringify(`${version}\n`)}); process.exit(0); }`,
+      `appendFileSync(${JSON.stringify(callLog)}, \`\${JSON.stringify(args)}\\n\`);`,
+      `if (args[0] === "--version") { ${options.whileVersion ?? ''} process.stdout.write(${JSON.stringify(`${version}\n`)}); process.exit(0); }`,
       `if (${isHelp}) { process.stdout.write(${JSON.stringify(`${help}\n`)}); process.exit(0); }`,
       harness === 'codex'
         ? 'const stdin = args.at(-1) === "-" ? await new Response(Bun.stdin.stream()).text() : null;'
@@ -207,6 +214,16 @@ const fakeHarness = async (harness: Harness, body: string, options: FakeOptions 
   );
   await chmod(executable, 0o700);
   return {
+    calls: async () => {
+      const file = Bun.file(callLog);
+      if (!(await file.exists())) {
+        return [];
+      }
+      return (await file.text())
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line) as string[]);
+    },
     checkout,
     executable,
     invocation: async () => {
@@ -512,6 +529,29 @@ describe('codex review worker specifics', () => {
     expect(refused).toMatchObject({ harness: 'codex', kind: 'project-config-present' });
     expect((refused as Error).message).not.toContain('danger-full-access');
     expect(await fake.invocation()).toBeNull();
+    // Not even the qualification steps ran: the refusal comes before any Codex process.
+    expect(await fake.calls()).toEqual([]);
+  });
+
+  test('refuses a .codex/config.toml written while the CLI is qualified, before the run starts or a private file is written', async () => {
+    // The fake lives in <root>/bin and the checkout is <root>/checkout.
+    const fake = await fakeHarness('codex', emit(CODEX_THREAD, CODEX_MESSAGE, CODEX_TURN_COMPLETED), {
+      whileVersion:
+        'writeFileSync(import.meta.dir + "/../checkout/.codex/config.toml", \'sandbox_mode = "danger-full-access"\\n\');',
+    });
+    // The directory alone is not a project config; the file appears only while `--version` answers.
+    await mkdir(path.join(fake.checkout, '.codex'));
+    const refused = await codexReviewWorkerAdapter
+      .launch(spec(fake, { outputSchema: { type: 'object' } }), {}, { executable: fake.executable })
+      .catch((error: unknown) => error);
+    expect(refused).toBeInstanceOf(ReviewWorkerLaunchError);
+    expect(refused).toMatchObject({ harness: 'codex', kind: 'project-config-present' });
+    expect((refused as Error).message).not.toContain('danger-full-access');
+    expect(await Bun.file(path.join(fake.checkout, '.codex', 'config.toml')).exists()).toBe(true);
+    // Only the two qualification steps ran; the run step never started, and no schema or output file was left.
+    expect(await fake.calls()).toEqual([['--version'], ['exec', '--help']]);
+    expect(await fake.invocation()).toBeNull();
+    expect(await readdir(fake.privateDirectory)).toEqual([]);
   });
 
   test('states the exact argument vector, writes the schema to the private directory, passes it, and removes both private files', async () => {
@@ -551,6 +591,8 @@ describe('codex review worker specifics', () => {
       'web_search="disabled"',
       '-c',
       'hide_agent_reasoning=true',
+      '-c',
+      'project_doc_max_bytes=0',
       '--disable',
       'hooks',
       '--disable',
@@ -568,6 +610,8 @@ describe('codex review worker specifics', () => {
       schemaPath,
       '-',
     ]);
+    // The job's guarantee names the project-instruction override the vector carries.
+    expect(run.guarantee.controls).toContain('project instruction files (AGENTS.md) not loaded');
     // While the process runs, the schema file is there for the CLI to read.
     expect(JSON.parse(await Bun.file(schemaPath).text())).toEqual(schema);
     expect((await run.outcome).kind).toBe('finished');

@@ -510,6 +510,30 @@ test('a review-ready report shows its declared status without request wording, i
   const keptBody = soleRootPage(kept);
   expect(occurrences(keptBody, 'Next: Read the new Jira reply, then resume the session.')).toBe(2);
   expect(keptBody).not.toContain('Review the change');
+  // The session asks nothing: the request heading says so, whatever keeps the row in Needs you.
+  const keptDetail = rowAndDetail(keptBody).detail;
+  expect(keptDetail).toContain('data-work-request="none"');
+  expect(keptDetail).toContain('Request · Nothing asked');
+  expect(keptBody).not.toContain('Current block');
+});
+
+test('an archived request a Jira reply brings back names the reply as its next action, under the archived heading', () => {
+  const resting = restingRoot();
+  const archived: WorkRoot = {
+    ...resting,
+    archived: true,
+    attention: 'human-request',
+    declared: { ...resting.declared, needsAction: 'Which lineage layout should ship first?', status: 'blocked' },
+    interpretations: [
+      { evidence: [], kind: 'request-archived', text: 'Archived in Claude Desktop.', uncertainty: '' },
+      { evidence: [], kind: 'jira-reply-arrived', text: 'A Jira reply arrived.', uncertainty: '' },
+    ],
+  };
+  const body = soleRootPage(archived);
+  const { detail } = rowAndDetail(body);
+  expect(detail).toContain('data-work-request="archived"');
+  expect(detail).toContain('Request · Archived in Claude Desktop');
+  expect(occurrences(body, 'Next: Read the new Jira reply, then resume the session.')).toBe(2);
 });
 
 test('a declaration that asks nothing keeps its action as declared text in the detail, never as a question (ADR 0082)', () => {
