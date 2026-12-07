@@ -184,7 +184,7 @@ describe('source warning publication boundary', () => {
       },
       {
         expected:
-          'The usage store refused the launch evidence of 3 Codex sessions session(s); it was not stored this pass and usage is unaffected.',
+          'Codex sessions: the usage store refused the launch evidence of 3 session(s); it was not stored this pass and usage is unaffected.',
         warning: counted('launchEvidence.storeRefused'),
       },
       {
@@ -337,19 +337,19 @@ describe('source warning publication boundary', () => {
     }[] = [
       {
         expected:
-          'The usage store refused the launch evidence of 1 Claude sessions session(s); it was not stored this pass and usage is unaffected.',
+          'Claude sessions: the usage store refused the launch evidence of 1 session(s); it was not stored this pass and usage is unaffected.',
         label: 'Claude sessions',
         warning: { operation: 'launchEvidence.storeRefused', rejectedRecords: 1 },
       },
       {
         expected:
-          'The usage store refused the launch evidence of some Claude sessions session(s); it was not stored this pass and usage is unaffected.',
+          'Claude sessions: the usage store refused the launch evidence of some session(s); it was not stored this pass and usage is unaffected.',
         label: 'Claude sessions',
         warning: { operation: 'launchEvidence.storeRefused' },
       },
       {
         expected:
-          'The usage store refused the launch evidence of some Claude sessions session(s); it was not stored this pass and usage is unaffected.',
+          'Claude sessions: the usage store refused the launch evidence of some session(s); it was not stored this pass and usage is unaffected.',
         label: 'Claude sessions',
         warning: { operation: 'launchEvidence.storeRefused', rejectedRecords: 1_000_001 },
       },

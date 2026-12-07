@@ -143,7 +143,7 @@ const operationMessages: Readonly<Record<string, WarningSentence | EngineAddedSe
   'launchEvidence.storeRefused': engineAdded(
     rejectedOrSome(
       (label, n) =>
-        `The usage store refused the launch evidence of ${n} ${label} session(s); it was not stored this pass and usage is unaffected.`,
+        `${label}: the usage store refused the launch evidence of ${n} session(s); it was not stored this pass and usage is unaffected.`,
     ),
   ),
   malformedHistoryLine: withRejected(
