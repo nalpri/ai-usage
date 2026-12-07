@@ -305,7 +305,16 @@ const codexCases = (): Case[] => [
   ['codex: answeredAt before askedAt', codex(withSyncQuestions([withField(syncQuestion1, 'answeredAt', T(0))]))],
   ['codex: answeredAt at lastEventAt', codex(withSyncQuestions([withField(syncQuestion1, 'answeredAt', T(10))]))],
   ['codex: answeredAt after lastEventAt', codex(withSyncQuestions([withField(syncQuestion1, 'answeredAt', T(11))]))],
-  ['codex: answered without a question id', codex(withAsyncQuestions([withField(asyncQuestion, 'answeredAt', T(5))]))],
+  [
+    'codex: answered without a question id, on a rejected request',
+    codex(withAsyncQuestions([withField(asyncQuestion, 'answeredAt', T(5))])),
+  ],
+  [
+    'codex: answered without a question id',
+    codex(
+      withAsyncRequest(withField(asyncRequestNumber(2), 'questions', [withField(asyncQuestion, 'answeredAt', T(5))])),
+    ),
+  ],
   // Question lists by tool.
   ['codex: sync without questions', codex(withSyncQuestions([]))],
   ['codex: async without questions', codex(withAsyncQuestions([]))],
@@ -1132,6 +1141,7 @@ const OUTCOMES: Record<string, string> = {
   'codex: answeredAt before askedAt': 'refused',
   'codex: answeredAt at lastEventAt': '57e46e4ad55bd4459dce98e11f85c023544dd6bb32a26fdd89fe76e5abce299d',
   'codex: answeredAt after lastEventAt': 'refused',
+  'codex: answered without a question id, on a rejected request': 'refused',
   'codex: answered without a question id': 'refused',
   'codex: sync without questions': 'refused',
   'codex: async without questions': 'refused',
