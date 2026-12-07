@@ -4,8 +4,15 @@ import { createHash } from 'node:crypto';
 import { chmodSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import type { FocusedReportSupport } from '@ai-usage/report-core/focused-report-query';
+import type { SerializedRow } from '@ai-usage/report-core/report-data';
 import { actualCost, normalizeUsageRow } from '@ai-usage/report-core/usage-row';
-import { importLocalRows, usageStorePath } from '@ai-usage/usage-store/testing';
+import {
+  importLocalRows,
+  publishServedReportRevision,
+  updateUsageMachineLabel,
+  usageStorePath,
+} from '@ai-usage/usage-store/testing';
 import { Effect } from 'effect';
 import { compareStoredGuards, writeParsedJson } from './compare-stored-guards';
 
@@ -281,5 +288,149 @@ describe('compare-stored-guards', () => {
     expect(result.exitCode).toBe(1);
     expect(result.stdout.toString()).toBe('');
     expect(result.stderr.toString()).toContain('Usage: bun tools/compare-stored-guards.ts --db');
+  });
+});
+
+const servedRow = (sourceSessionId: string, rootSourceSessionId: string, minute: number): SerializedRow => ({
+  activeDate: `2026-10-20T08:${String(minute).padStart(2, '0')}:00.000Z`,
+  calls: 1,
+  costActual: 0.1,
+  costApprox: 0.1,
+  costKnown: true,
+  costQuota: 0,
+  date: `2026-10-20T08:${String(minute).padStart(2, '0')}:00.000Z`,
+  durationMs: 1000,
+  endDate: `2026-10-20T08:${String(minute).padStart(2, '0')}:00.000Z`,
+  freshTokens: 30,
+  harness: 'Claude Code',
+  lineDelta: 0,
+  linesAdded: 0,
+  linesDeleted: 0,
+  model: 'synthetic-model',
+  name: `Served ${sourceSessionId}`,
+  project: 'synthetic-project',
+  provider: 'Anthropic',
+  sessionLabel: `Served ${sourceSessionId}`,
+  source: {
+    harnessKey: 'claude',
+    machineId: machine.id,
+    machineLabel: machine.label,
+    rootSourceSessionId,
+    sourceSessionId,
+  },
+  tokCr: 0,
+  tokCw: 0,
+  tokIn: 10,
+  tokOut: 20,
+  tokenTotal: 30,
+  tools: 0,
+  turns: 1,
+});
+
+const servedSupport: FocusedReportSupport = {
+  analytics: {
+    averageDurationMs: null,
+    byHarness: [],
+    byModel: [],
+    byProvider: [],
+    costPer100Lines: null,
+    durationMs: 0,
+    durationRows: 0,
+    lineCount: 0,
+    linesA: 0,
+    linesD: 0,
+    meanCost: 0,
+    medianCost: 0,
+    pricedCount: 0,
+    recentSessions: 0,
+    sessionCount: 3,
+    tools: 0,
+    totalCost: 0,
+    turns: 0,
+    unpricedCount: 0,
+  },
+  filters: { limit: null, minTokens: 0, project: null, since: null, sort: 'date' },
+  generatedAt: '2026-10-21T21:10:00.000Z',
+  omittedRows: 0,
+  timeZone: 'UTC',
+};
+
+/** A disposable store with a published served revision: one campaign of two sessions and one plain session. */
+const servedStore = async (tamper: (db: Database) => void = () => undefined): Promise<string> => {
+  const dbPath = await syntheticStore(() => undefined);
+  await Effect.runPromise(updateUsageMachineLabel({ dbPath, machine }));
+  await Effect.runPromise(
+    publishServedReportRevision({
+      assemble: () => ({
+        configFingerprint: 'c'.repeat(64),
+        generatedAt: servedSupport.generatedAt,
+        projectAliases: [],
+        projectGroupConfigs: [],
+        rows: [servedRow('root', 'root', 1), servedRow('child', 'root', 2), servedRow('alone', 'alone', 3)],
+        sourceAuthorities: ['local-observed', 'local-observed', 'local-observed'],
+        support: servedSupport,
+      }),
+      dbPath,
+      now: Date.now(),
+      revision: 'revision-served',
+      ttlMs: 300_000,
+    }),
+  );
+  const db = new Database(dbPath);
+  try {
+    tamper(db);
+  } finally {
+    db.close();
+  }
+  return dbPath;
+};
+
+const succeeded = (count: number) => ({ failed: {}, succeeded: count });
+
+describe('compare-stored-guards served revision family', () => {
+  test('reads every page, campaign, anchor and lookup of the current revision and digests the results', async () => {
+    const dbPath = await servedStore();
+    const first = (await compareStoredGuards(dbPath)).servedRevision;
+    const second = (await compareStoredGuards(dbPath)).servedRevision;
+
+    expect(first.current).toBe('present');
+    expect(first.sessions).toMatchObject(succeeded(1));
+    expect(first.campaignChildren).toMatchObject(succeeded(1));
+    // Three distinct rows: the campaign (its root's identity) and the plain session on the page, and the
+    // campaign's other member among its children.
+    expect(first.sessionDetailAnchor).toMatchObject(succeeded(3));
+    expect(first.sessionLookup).toMatchObject(succeeded(3));
+    for (const kind of ['bootstrap', 'breakdown', 'overview', 'support'] as const) {
+      expect([kind, first[kind]]).toMatchObject([kind, succeeded(1)]);
+    }
+    expect(second).toEqual(first);
+    const text = JSON.stringify(first);
+    for (const secret of ['root', 'child', 'alone', 'synthetic', 'session-row-v1', path.dirname(dbPath)]) {
+      expect([secret, text.includes(secret)]).toEqual([secret, false]);
+    }
+  });
+
+  test('counts a served read that a parser refuses by its error tag, reason and cause class', async () => {
+    const dbPath = await servedStore((db) => {
+      db.run(
+        "UPDATE served_report_rows SET row_json = json_set(row_json, '$.unknownField', 1) WHERE json_extract(row_json, '$.source.sourceSessionId') = 'alone'",
+      );
+    });
+    const comparison = (await compareStoredGuards(dbPath)).servedRevision;
+
+    expect(comparison.current).toBe('present');
+    expect(comparison.sessions.succeeded).toBe(0);
+    expect(Object.values(comparison.sessions.failed)).toEqual([1]);
+    expect(Object.keys(comparison.sessions.failed)[0]).toStartWith('UsageStoreError, ');
+    expect(Object.keys(comparison.sessions.failed)[0]).toEndWith(', SessionQueryValidationError');
+    expect(comparison.sessionLookup).toMatchObject(succeeded(0));
+  });
+
+  test('names a missing current revision and reads nothing else', async () => {
+    const dbPath = await syntheticStore(() => undefined);
+    const comparison = (await compareStoredGuards(dbPath)).servedRevision;
+
+    expect(comparison.current).toStartWith('UsageStoreError, ');
+    expect(comparison.sessions).toEqual({ failed: {}, resultsSha256: sha256(''), succeeded: 0 });
   });
 });
