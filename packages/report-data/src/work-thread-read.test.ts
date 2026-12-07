@@ -38,6 +38,7 @@ import {
   initializeUsageStore,
   publishServedReportRevision,
   recordWorkFactRun,
+  setUsageStoreConnectionsForTesting,
   updateUsageMachineLabel,
 } from '@ai-usage/usage-store/testing';
 import { Effect } from 'effect';
@@ -2955,5 +2956,59 @@ describe('combined tasks read as one (ADR 0080)', () => {
     expect(after.rows[0]?.combinedThreads).toEqual([{ threadId: member, title: 'Corrupt task' }]);
     expect(after.skippedEvents).toBe(2);
     expect((await run(queryWorkThreadDetail({ dbPath, threadId: kept, now: NOW })))?.skippedEvents).toBe(2);
+  });
+});
+
+describe('one read snapshot per Work read', () => {
+  // A real reader per call: a read-only `query_only` connection to the test store, closed after use.
+  const countReaderOpens = (dbPath: string) => {
+    const counter = { opens: 0 };
+    const dispose = setUsageStoreConnectionsForTesting(dbPath, {
+      withUsageStoreReader: (storePath, use) =>
+        Effect.acquireUseRelease(
+          Effect.sync(() => {
+            counter.opens += 1;
+            const db = new Database(storePath, { readonly: true });
+            db.exec('PRAGMA query_only = ON');
+            return db;
+          }),
+          (db) => use(db as unknown as Parameters<typeof use>[0]),
+          (db) => Effect.sync(() => db.close(true)),
+        ),
+    });
+    return { counter, dispose };
+  };
+
+  test('a list page, an empty page and a detail each open exactly one reader', async () => {
+    const dbPath = await fixture();
+    await publish(dbPath, [session('linked')]);
+    const threadId = await create(dbPath, [
+      sessionLink('linked'),
+      { kind: 'pull-request', key: 'github.com/fixture/repo#7' },
+      { kind: 'jira-issue', key: 'jira:default/SHOP-7' },
+    ]);
+    await run(importPullRequestObservations({ dbPath, observations: [pr(-2)] }));
+    const doneTab: WorkThreadListQuery = { ...QUERY, tab: 'done' };
+    const expected = {
+      detail: await run(queryWorkThreadDetail({ dbPath, threadId, now: NOW })),
+      empty: await run(queryWorkThreadList({ dbPath, query: doneTab, now: NOW })),
+      list: await run(queryWorkThreadList({ dbPath, query: QUERY, now: NOW })),
+    };
+    expect(expected.list.rows).toHaveLength(1);
+    expect(expected.empty.rows).toEqual([]);
+
+    const { counter, dispose } = countReaderOpens(dbPath);
+    try {
+      expect(await run(queryWorkThreadList({ dbPath, query: QUERY, now: NOW }))).toEqual(expected.list);
+      expect(counter.opens).toBe(1);
+      expect(await run(queryWorkThreadList({ dbPath, query: doneTab, now: NOW }))).toEqual(expected.empty);
+      expect(counter.opens).toBe(2);
+      expect(await run(queryWorkThreadDetail({ dbPath, threadId, now: NOW }))).toEqual(expected.detail);
+      expect(counter.opens).toBe(3);
+      expect(await run(queryWorkThreadDetail({ dbPath, threadId: randomUUID(), now: NOW }))).toBeNull();
+      expect(counter.opens).toBe(4);
+    } finally {
+      dispose();
+    }
   });
 });

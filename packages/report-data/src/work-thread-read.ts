@@ -54,6 +54,7 @@ import {
   UsageStoreError,
   type WorkFactRunState,
   type WorkThreadSessionEvidence,
+  withUsageStoreReadSnapshot,
 } from '@ai-usage/usage-store/reader';
 import { Effect } from 'effect';
 import { readWorkThreadNativeRequests, type WorkThreadNativeRequestsRead } from './work-thread-requests';
@@ -1060,13 +1061,30 @@ const readCombineSuggestions = (
     };
   });
 
-export const queryWorkThreadList = (input: {
+interface WorkThreadListInput {
   readonly dbPath: string;
-  readonly query: WorkThreadListQuery;
   readonly now?: Date;
-}): Effect.Effect<WorkThreadListDataset, UsageStoreError> =>
+  readonly query: WorkThreadListQuery;
+}
+
+/**
+ * One list page, read on one store snapshot: its rows, facts, counts and sources agree with each other. `now` is
+ * read and checked when the read runs, before the store opens.
+ */
+export const queryWorkThreadList = (
+  input: WorkThreadListInput,
+): Effect.Effect<WorkThreadListDataset, UsageStoreError> =>
+  Effect.suspend(() =>
+    Effect.flatMap(nowOf(input.now), (generatedAt) =>
+      withUsageStoreReadSnapshot(input.dbPath, readWorkThreadList(input, generatedAt)),
+    ),
+  );
+
+const readWorkThreadList = (
+  input: WorkThreadListInput,
+  generatedAt: CanonicalInstant,
+): Effect.Effect<WorkThreadListDataset, UsageStoreError> =>
   Effect.gen(function* () {
-    const generatedAt = yield* nowOf(input.now);
     const page = yield* queryWorkThreadsPage(input);
     const machine = yield* queryUsageLocalMachine(input);
     // An empty page still reports whether a served revision exists.
@@ -1171,13 +1189,30 @@ export const queryWorkThreadList = (input: {
     };
   });
 
-export const queryWorkThreadDetail = (input: {
+interface WorkThreadDetailInput {
   readonly dbPath: string;
-  readonly threadId: string;
   readonly now?: Date;
-}): Effect.Effect<WorkThreadDetailDataset | null, UsageStoreError> =>
+  readonly threadId: string;
+}
+
+/**
+ * One task's detail, read on one store snapshot; `null` when the store has no such task. `now` is read and checked
+ * when the read runs, before the store opens.
+ */
+export const queryWorkThreadDetail = (
+  input: WorkThreadDetailInput,
+): Effect.Effect<WorkThreadDetailDataset | null, UsageStoreError> =>
+  Effect.suspend(() =>
+    Effect.flatMap(nowOf(input.now), (generatedAt) =>
+      withUsageStoreReadSnapshot(input.dbPath, readWorkThreadDetail(input, generatedAt)),
+    ),
+  );
+
+const readWorkThreadDetail = (
+  input: WorkThreadDetailInput,
+  generatedAt: CanonicalInstant,
+): Effect.Effect<WorkThreadDetailDataset | null, UsageStoreError> =>
   Effect.gen(function* () {
-    const generatedAt = yield* nowOf(input.now);
     const thread = yield* queryWorkThreadById(input);
     if (thread === null) {
       return null;

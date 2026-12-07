@@ -23,9 +23,17 @@ import {
   UsageStoreError,
   usageStoreErrorReasonFrom,
   type WorkSessionReadScope,
+  withUsageStoreReadSnapshot,
 } from '@ai-usage/usage-store/reader';
 import { Effect, Result } from 'effect';
-import { queryWorkAttention } from './work-attention-read';
+import {
+  assembleWorkAttention,
+  type CheckedWorkAttentionBounds,
+  checkWorkAttentionBounds,
+  NO_EXTERNAL_FACTS,
+  NO_SERVED_REVISION,
+  readWorkAttention,
+} from './work-attention-read';
 import { type WorkContextThreads, workContextThreadsNotRead, workContextThreadsOf } from './work-context-threads';
 
 export type {
@@ -771,8 +779,9 @@ export const projectWorkContext = (
   return result;
 };
 
-const invalidInput = (problem: string): UsageStoreError =>
+const invalidInput = (problem: string, cause?: WorkContextOverBoundError): UsageStoreError =>
   new UsageStoreError({
+    ...(cause === undefined ? {} : { cause }),
     message: `queryWorkContext: ${problem}`,
     operation: 'queryWorkContext',
     reason: 'invalid-input',
@@ -830,11 +839,74 @@ const readCandidateThreads = (
  * native root even when another member provided the scope match; no lineage is inferred.
  */
 export const queryWorkContext = (input: QueryWorkContextInput): Effect.Effect<WorkContextDataset, UsageStoreError> =>
-  Effect.gen(function* () {
+  // Every input is checked when the read runs, before the store opens; the reads below take the checked values.
+  Effect.suspend(() => {
     const applied = normalizeWorkContextScope(input.scope);
     if (typeof applied === 'string') {
-      return yield* Effect.fail(invalidInput(applied));
+      return Effect.fail(invalidInput(applied));
     }
+    const bounds = checkWorkAttentionBounds({
+      limit: WORK_ATTENTION_BOUNDS.maxRoots,
+      ...(input.now === undefined ? {} : { now: input.now }),
+      ...(input.sinceDays === undefined ? {} : { sinceDays: input.sinceDays }),
+    });
+    if (typeof bounds === 'string') {
+      return Effect.fail(invalidInput(bounds));
+    }
+    // A scope whose smallest answer exceeds the bound cannot be answered whatever the store holds.
+    return withinBound(() => projectSmallestWorkContext(applied, bounds)).pipe(
+      // One snapshot for the attention read and the candidate thread read, so the two sections agree.
+      Effect.andThen(withUsageStoreReadSnapshot(input.dbPath, readScopedWorkContext(input, applied, bounds))),
+    );
+  });
+
+/** The candidate thread read of a checkout scope when the store holds no thread and resolves no path. */
+const NO_CANDIDATE_THREADS = workContextThreadsOf(
+  { index: { builtAt: null, state: 'built' }, resolutions: [], threads: [], threadsOmitted: 0 },
+  [],
+);
+
+/**
+ * The smallest answer a scope can get: no root, linked fact, candidate thread or resolution, every store count at
+ * zero. `projectWorkContext` builds and encodes it, as it does the real answer.
+ */
+const projectSmallestWorkContext = (
+  applied: WorkContextAppliedScope,
+  bounds: CheckedWorkAttentionBounds,
+): WorkContextDataset =>
+  projectWorkContext(
+    assembleWorkAttention({
+      collectionStates: [],
+      externalFacts: NO_EXTERNAL_FACTS,
+      now: new Date(bounds.nowMs),
+      observations: [],
+      sessions: NO_SERVED_REVISION,
+      sinceDays: bounds.sinceDays,
+    }),
+    applied,
+    'already-scoped',
+    applied.kind === 'project-label' ? undefined : NO_CANDIDATE_THREADS,
+  );
+
+/** Runs a projection; a scope that leaves the answer no room under its bound fails as invalid input. */
+const withinBound = (project: () => WorkContextDataset): Effect.Effect<WorkContextDataset, UsageStoreError> =>
+  Effect.suspend(() => {
+    try {
+      return Effect.succeed(project());
+    } catch (error) {
+      if (error instanceof WorkContextOverBoundError) {
+        return Effect.fail(invalidInput('the scope does not fit the output bound', error));
+      }
+      throw error;
+    }
+  });
+
+const readScopedWorkContext = (
+  input: QueryWorkContextInput,
+  applied: WorkContextAppliedScope,
+  bounds: CheckedWorkAttentionBounds,
+): Effect.Effect<WorkContextDataset, UsageStoreError> =>
+  Effect.gen(function* () {
     const scope: WorkSessionReadScope =
       applied.kind === 'project-label'
         ? applied
@@ -842,34 +914,16 @@ export const queryWorkContext = (input: QueryWorkContextInput): Effect.Effect<Wo
             checkoutPaths: applied.kind === 'checkout' ? [applied.checkoutPath] : applied.checkoutPaths,
             kind: 'checkouts',
           };
-    const dataset = yield* queryWorkAttention({
-      scope,
-      ...(input.sinceDays === undefined ? {} : { sinceDays: input.sinceDays }),
-      dbPath: input.dbPath,
-      limit: WORK_ATTENTION_BOUNDS.maxRoots,
-      ...(input.machineId === undefined ? {} : { machineId: input.machineId }),
-      ...(input.now === undefined ? {} : { now: input.now }),
-    });
-    // The thread read opens its own read-only connection after the attention read, so the two sections
-    // may come from different snapshots. They are independent; plan 137 owns a shared read snapshot.
+    const dataset = yield* readWorkAttention(
+      {
+        scope,
+        dbPath: input.dbPath,
+        ...(input.machineId === undefined ? {} : { machineId: input.machineId }),
+      },
+      bounds,
+    );
     const threadRead = applied.kind === 'project-label' ? undefined : yield* readCandidateThreads(input, applied);
-    return yield* Effect.suspend(() => {
-      try {
-        return Effect.succeed(projectWorkContext(dataset, applied, 'already-scoped', threadRead));
-      } catch (error) {
-        if (error instanceof WorkContextOverBoundError) {
-          return Effect.fail(
-            new UsageStoreError({
-              cause: error,
-              message: 'queryWorkContext: the scope does not fit the output bound',
-              operation: 'queryWorkContext',
-              reason: 'invalid-input',
-            }),
-          );
-        }
-        throw error;
-      }
-    });
+    return yield* withinBound(() => projectWorkContext(dataset, applied, 'already-scoped', threadRead));
   });
 
 const failure = (code: WorkContextFailureCode, message: string): WorkContextReadResult => ({

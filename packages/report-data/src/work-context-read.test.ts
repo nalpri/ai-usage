@@ -29,11 +29,13 @@ import {
   publishServedReportRevision,
   reconcileWorkBranches,
   recordWorkFactRun,
+  setUsageStoreConnectionsForTesting,
   updateUsageMachineLabel,
 } from '@ai-usage/usage-store/testing';
 import { Effect } from 'effect';
 import { assembleWorkAttention, NO_EXTERNAL_FACTS, NO_SERVED_REVISION } from './work-attention-read';
 import {
+  normalizeWorkContextScope,
   projectWorkContext,
   queryWorkContext,
   readWorkContext,
@@ -327,6 +329,22 @@ describe('queryWorkContext', () => {
         expect(result.failure.reason).toBe('invalid-input');
       }
     }
+  });
+
+  test('refuses out-of-range attention bounds as invalid input before it opens the store', async () => {
+    const dbPath = await createStore();
+    const missingPath = path.join(path.dirname(dbPath), 'never-created', 'usage-store.sqlite');
+    const scope = { checkoutPath: REPOSITORY, kind: 'checkout' as const };
+    for (const bounds of [{ sinceDays: 0 }, { now: new Date(Number.NaN) }]) {
+      const result = await Effect.runPromise(
+        Effect.result(queryWorkContext({ dbPath: missingPath, ...bounds, scope })),
+      );
+      expect(result._tag).toBe('Failure');
+      if (result._tag === 'Failure') {
+        expect(result.failure.reason).toBe('invalid-input');
+      }
+    }
+    expect(await Bun.file(missingPath).exists()).toBe(false);
   });
 });
 
@@ -997,6 +1015,36 @@ describe('candidate Work threads (plan 151)', () => {
     expect(supplied.threads.items).toEqual([]);
   });
 
+  test('the attention and the candidate threads come from one reader, so from one snapshot', async () => {
+    const dbPath = await threadStore();
+    await createThread(dbPath, 'Parser', ['feat/parser']);
+    await publishSessions(dbPath, [{ id: 'parser-session', ref: 'feat/parser', sourcePath: `${THREAD_REPO}/pkg` }]);
+    const scope = { checkoutPath: THREAD_REPO, kind: 'checkout' } as const;
+    const expected = await read(dbPath, scope);
+    expect(expected.threads.items).toHaveLength(1);
+    let opens = 0;
+    // A real reader per call: a read-only `query_only` connection to the test store, closed after use.
+    const dispose = setUsageStoreConnectionsForTesting(dbPath, {
+      withUsageStoreReader: (storePath, use) =>
+        Effect.acquireUseRelease(
+          Effect.sync(() => {
+            opens += 1;
+            const db = new Database(storePath, { readonly: true });
+            db.exec('PRAGMA query_only = ON');
+            return db;
+          }),
+          (db) => use(db as unknown as Parameters<typeof use>[0]),
+          (db) => Effect.sync(() => db.close(true)),
+        ),
+    });
+    try {
+      expect(await read(dbPath, scope)).toEqual(expected);
+      expect(opens).toBe(1);
+    } finally {
+      dispose();
+    }
+  });
+
   test('a project label resolves no thread and never reads the Work thread tables', async () => {
     const dbPath = await threadStore();
     await createThread(dbPath, 'Parser', ['feat/parser']);
@@ -1143,6 +1191,29 @@ describe('candidate Work threads (plan 151)', () => {
         message:
           'The Work context scope is too large to answer within its output bound; pass fewer or shorter checkout paths, or no branches.',
       },
+      kind: 'error',
+    });
+  });
+
+  test('a scope that fits the bound alone but not with its coverage fails the same way', async () => {
+    const dbPath = await threadStore();
+    // The longest quoted paths whose scope alone still fits: the coverage every answer carries pushes it over, so
+    // it is refused before the store opens (the refusal table covers the edge and the overflow after the read).
+    const pathsOf = (count: number) =>
+      Array.from({ length: 10 }, (_value, index) => `/fixture/${String(index)}${'"'.repeat(count)}`);
+    const scopeBytes = (count: number) =>
+      new TextEncoder().encode(
+        JSON.stringify(normalizeWorkContextScope({ checkoutPaths: pathsOf(count), kind: 'checkouts' })),
+      ).byteLength;
+    let quotes = WORK_ATTENTION_BOUNDS.maxPath - 12;
+    while (scopeBytes(quotes) > WORK_CONTEXT_BOUNDS.maxOutputBytes - 16) {
+      quotes -= 1;
+    }
+    expect(scopeBytes(quotes)).toBeLessThanOrEqual(WORK_CONTEXT_BOUNDS.maxOutputBytes);
+    expect(
+      await readWorkContext({ dbPath, now: EPOCH, scope: { checkoutPaths: pathsOf(quotes), kind: 'checkouts' } }),
+    ).toMatchObject({
+      failure: { code: 'scope-too-large' },
       kind: 'error',
     });
   });

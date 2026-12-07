@@ -4,7 +4,11 @@ export {
   queryClaudeDesktopTurnDeclarations,
 } from './claude-desktop-session-store';
 export { importCodexWorkObservations, queryCodexWorkObservations } from './codex-work-store';
-export { initializeUsageStore, quiesceUsageStoreForShutdown } from './connections';
+export {
+  initializeUsageStore,
+  quiesceUsageStoreForShutdown,
+  setUsageStoreConnectionsForTesting,
+} from './connections';
 export type { NewDelegationJob } from './delegation-store';
 export { recordDelegationEvaluation, requestDelegationJob, transitionDelegationJob } from './delegation-store';
 export { queryLatestExecutorObservations } from './executor-observation-store';

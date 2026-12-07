@@ -58,6 +58,7 @@ import {
   UsageStoreError,
   type WorkFactRunState,
   type WorkSessionReadScope,
+  withUsageStoreReadSnapshot,
 } from '@ai-usage/usage-store/reader';
 import { Effect } from 'effect';
 import {
@@ -1184,7 +1185,10 @@ export interface AssembleWorkAttentionInput {
   readonly staleAfterMs?: number;
 }
 
-const boundsProblem = (input: Pick<AssembleWorkAttentionInput, 'limit' | 'now' | 'sinceDays'>): string | null => {
+type WorkAttentionBoundsInput = Pick<AssembleWorkAttentionInput, 'limit' | 'now' | 'sinceDays' | 'staleAfterMs'>;
+
+/** The sentence that refuses Work attention bounds, or `null` when they are accepted. */
+const workAttentionBoundsProblem = (input: WorkAttentionBoundsInput): string | null => {
   const limit = input.limit ?? WORK_ATTENTION_DEFAULT_LIMIT;
   const sinceDays = input.sinceDays ?? WORK_ATTENTION_DEFAULT_SINCE_DAYS;
   if (!(Number.isSafeInteger(limit) && limit > 0 && limit <= maxRoots)) {
@@ -1196,7 +1200,50 @@ const boundsProblem = (input: Pick<AssembleWorkAttentionInput, 'limit' | 'now' |
   if (input.now !== undefined && normalizeIsoTimestamp(input.now.getTime()) === null) {
     return 'now must be a valid date';
   }
+  // The window start is the only instant the read derives from `now` (staleness and freshness are compared as
+  // millisecond differences, never made dates); an instant too early to start its window is refused here.
+  if (input.now !== undefined && normalizeIsoTimestamp(input.now.getTime() - sinceDays * DAY_MS) === null) {
+    return 'now must leave the start of the sinceDays window a valid date';
+  }
+  // The interpretation's own rule (`interpretWorkRoot`), checked here so it fails typed, before any open.
+  if (input.staleAfterMs !== undefined && !(Number.isSafeInteger(input.staleAfterMs) && input.staleAfterMs > 0)) {
+    return 'staleAfterMs must be a positive integer';
+  }
   return null;
+};
+
+declare const checkedWorkAttentionBounds: unique symbol;
+
+/**
+ * Work attention bounds `checkWorkAttentionBounds` accepted, with their defaults applied and the instant taken at
+ * the check as epoch milliseconds. The value is frozen, so it cannot change after the check. The brand exists in
+ * the type system only: it keeps a plain object out at compile time, but a cast or a spread that overrides a
+ * field is not detected at run time.
+ */
+export interface CheckedWorkAttentionBounds {
+  readonly limit: number;
+  readonly nowMs: number;
+  readonly sinceDays: number;
+  readonly staleAfterMs?: number;
+  readonly [checkedWorkAttentionBounds]: true;
+}
+
+/**
+ * Checks the bounds of a Work attention read; returns the checked bounds or the sentence that refuses them. A
+ * read calls it when it runs and before it opens the store.
+ */
+export const checkWorkAttentionBounds = (input: WorkAttentionBoundsInput): CheckedWorkAttentionBounds | string => {
+  const problem = workAttentionBoundsProblem(input);
+  if (problem !== null) {
+    return problem;
+  }
+  const checked = Object.freeze({
+    limit: input.limit ?? WORK_ATTENTION_DEFAULT_LIMIT,
+    nowMs: (input.now ?? new Date()).getTime(),
+    sinceDays: input.sinceDays ?? WORK_ATTENTION_DEFAULT_SINCE_DAYS,
+    ...(input.staleAfterMs === undefined ? {} : { staleAfterMs: input.staleAfterMs }),
+  });
+  return checked as CheckedWorkAttentionBounds;
 };
 
 /**
@@ -1206,7 +1253,7 @@ const boundsProblem = (input: Pick<AssembleWorkAttentionInput, 'limit' | 'now' |
  * bounds outside the contract.
  */
 export const assembleWorkAttention = (input: AssembleWorkAttentionInput): WorkAttentionDataset => {
-  const problem = boundsProblem(input);
+  const problem = workAttentionBoundsProblem(input);
   if (problem !== null) {
     throw new RangeError(`assembleWorkAttention: ${problem}`);
   }
@@ -1342,7 +1389,7 @@ const declaredJiraKeys = (observations: readonly ClaudeDesktopSessionObservation
 ];
 
 const readExternalFacts = (
-  input: QueryWorkAttentionInput,
+  input: WorkAttentionReadInput,
   observations: readonly ClaudeDesktopSessionObservation[],
   harnessFamilies: readonly ServedHarnessSessionFamily[],
 ): Effect.Effect<WorkAttentionExternalFacts, UsageStoreError> =>
@@ -1495,19 +1542,44 @@ const readDeclarationHistory = (
     return { declarations, skipped };
   });
 
+/**
+ * The Work attention board, read on one store snapshot so the Desktop sessions, their collection state, the
+ * served harness sessions and the external facts agree with each other. Bounds are checked when the read runs,
+ * before any open.
+ */
 export const queryWorkAttention = (
   input: QueryWorkAttentionInput,
 ): Effect.Effect<WorkAttentionDataset, UsageStoreError> =>
-  // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
+  Effect.suspend(() => {
+    const bounds = checkWorkAttentionBounds(input);
+    return typeof bounds === 'string'
+      ? Effect.fail(invalidInput(input.dbPath, bounds))
+      : readWorkAttention(input, bounds);
+  });
+
+/** What the attention read takes besides its checked bounds. */
+export type WorkAttentionReadInput = Omit<QueryWorkAttentionInput, 'limit' | 'now' | 'sinceDays' | 'staleAfterMs'>;
+
+/**
+ * The attention read on bounds `checkWorkAttentionBounds` accepted: for a read that checked them itself and
+ * composes the attention board into its own snapshot (the Work context). It runs on one store snapshot: the
+ * caller's, when one is held for the same store, or its own. Callers start from `queryWorkAttention`.
+ */
+export const readWorkAttention = (
+  input: WorkAttentionReadInput,
+  bounds: CheckedWorkAttentionBounds,
+): Effect.Effect<WorkAttentionDataset, UsageStoreError> =>
+  withUsageStoreReadSnapshot(input.dbPath, readWorkAttentionOnSnapshot(input, bounds));
+
+const readWorkAttentionOnSnapshot = (
+  input: WorkAttentionReadInput,
+  bounds: CheckedWorkAttentionBounds,
+): Effect.Effect<WorkAttentionDataset, UsageStoreError> =>
   Effect.gen(function* () {
-    const problem = boundsProblem(input);
-    if (problem !== null) {
-      return yield* Effect.fail(invalidInput(input.dbPath, problem));
-    }
     const machineFilter = input.machineId === undefined ? {} : { machineId: input.machineId };
     // One reference instant for the harness window and the assembly, so both read the same window.
-    const now = input.now ?? new Date();
-    const sinceDays = input.sinceDays ?? WORK_ATTENTION_DEFAULT_SINCE_DAYS;
+    const { limit, sinceDays } = bounds;
+    const now = new Date(bounds.nowMs);
     const read = yield* readDesktopSessions(input.dbPath, machineFilter, input.scope);
     const states = yield* queryClaudeDesktopCollectionState({ dbPath: input.dbPath, ...machineFilter });
     const sessions = yield* joinSessions(input.dbPath, read.observations);
@@ -1517,7 +1589,7 @@ export const queryWorkAttention = (
       harnessKey: WORK_UNDECLARED_HARNESS,
       ...(input.scope === undefined ? {} : { scope: input.scope }),
       // The Codex budget at most (ADR 0059): a family beyond it is counted, never shown.
-      limit: Math.min(input.limit ?? WORK_ATTENTION_DEFAULT_LIMIT, WORK_ATTENTION_BOUNDS.maxCodexRoots),
+      limit: Math.min(limit, WORK_ATTENTION_BOUNDS.maxCodexRoots),
       ...machineFilter,
     });
     const workIdentities = new Map<string, string[]>();
@@ -1549,7 +1621,7 @@ export const queryWorkAttention = (
       declarations: history.declarations,
       externalFacts,
       harnessSessions,
-      ...(input.limit === undefined ? {} : { limit: input.limit }),
+      limit,
       ...machineFilter,
       now,
       observations: read.observations,
@@ -1557,7 +1629,7 @@ export const queryWorkAttention = (
       refusedRows: read.skipped + history.skipped,
       sessions,
       sessionsStored,
-      ...(input.sinceDays === undefined ? {} : { sinceDays: input.sinceDays }),
-      ...(input.staleAfterMs === undefined ? {} : { staleAfterMs: input.staleAfterMs }),
+      sinceDays,
+      ...(bounds.staleAfterMs === undefined ? {} : { staleAfterMs: bounds.staleAfterMs }),
     });
   });

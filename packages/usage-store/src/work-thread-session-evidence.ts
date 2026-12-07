@@ -10,7 +10,7 @@ import {
 } from '@ai-usage/report-core/work-thread';
 import { WORK_THREAD_VIEW_BOUNDS } from '@ai-usage/report-core/work-thread-view';
 import { Effect } from 'effect';
-import { withUsageStoreReader } from './connections';
+import { withinReadTransaction, withUsageStoreReader } from './connections';
 import { type UsageStoreError, usageStoreReadError } from './errors';
 import { MAX_WORK_DELEGATIONS_JSON, readWorkSessionDelegations } from './work-session-join';
 import { MAX_BRANCH_SESSIONS_PER_TASK } from './work-thread-branches';
@@ -640,9 +640,8 @@ export function queryWorkThreadSessionEvidence(
 ): Effect.Effect<WorkThreadSessionEvidence | readonly WorkThreadSessionEvidenceBatchEntry[], UsageStoreError> {
   return withUsageStoreReader(input.dbPath, (db) =>
     Effect.try({
-      try: () => {
-        db.exec('BEGIN');
-        try {
+      try: () =>
+        withinReadTransaction(db, () => {
           if ('threads' in input) {
             if (
               input.threads.length > WORK_THREAD_VIEW_BOUNDS.maxPageSize ||
@@ -670,10 +669,7 @@ export function queryWorkThreadSessionEvidence(
               ? { ...input, branchLinks: [], branchTruncated: false }
               : withBranchSessions(db, input, threadId);
           return withBranchEvidence(readThreadSessionEvidence(readSessionEvidencePage(db, [scope]), scope), scope);
-        } finally {
-          db.exec('COMMIT');
-        }
-      },
+        }),
       catch: (cause) => usageStoreReadError('queryWorkThreadSessionEvidence', input.dbPath, cause),
     }),
   );
