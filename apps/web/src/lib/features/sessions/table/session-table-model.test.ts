@@ -16,7 +16,12 @@ import {
 } from './session-cell-projection';
 import { sessionTableColumns, visibleSessionTableColumns } from './session-columns';
 import { syntheticCampaignRow, syntheticSessionRow, syntheticSessionRows } from './session-table.fixtures';
-import { createSessionTableModel, isTextSelectionGesture, toggleSessionRowExpanded } from './session-table-model';
+import {
+  createSessionTableModel,
+  isTextSelectionGesture,
+  snapshotSelection,
+  toggleSessionRowExpanded,
+} from './session-table-model';
 import {
   isSessionPagePrefetchRequired,
   projectSessionVirtualRows,
@@ -450,35 +455,65 @@ describe('bounded session virtualization', () => {
 
 describe('session row text selection guard', () => {
   const row = { nodeName: 'TR' } as unknown as Node;
-  const selection = (
-    text: string,
-    options: { readonly collapsed?: boolean; readonly inRow?: boolean } = {},
-  ): Pick<Selection, 'containsNode' | 'isCollapsed' | 'toString'> => ({
+  const firstTitle = { nodeName: '#text' } as unknown as Node;
+  const otherTitle = { nodeName: '#text' } as unknown as Node;
+  interface SelectionShape {
+    readonly collapsed?: boolean;
+    readonly endOffset?: number;
+    readonly inRow?: boolean;
+    readonly node?: Node;
+  }
+  const selection = (text: string, options: SelectionShape = {}): Parameters<typeof isTextSelectionGesture>[0] => ({
+    anchorNode: options.node ?? firstTitle,
+    anchorOffset: 0,
     containsNode: (node) => node === row && (options.inRow ?? true),
+    focusNode: options.node ?? firstTitle,
+    focusOffset: options.endOffset ?? text.length,
     isCollapsed: options.collapsed ?? false,
     toString: () => text,
   });
 
   test('a click with no selection opens the row', () => {
-    expect(isTextSelectionGesture(null, row, '')).toBe(false);
-    expect(isTextSelectionGesture(selection('', { collapsed: true }), row, '')).toBe(false);
+    expect(isTextSelectionGesture(null, row, null)).toBe(false);
+    expect(isTextSelectionGesture(selection('', { collapsed: true }), row, null)).toBe(false);
   });
 
   test('a whitespace-only selection does not count as copying text', () => {
-    expect(isTextSelectionGesture(selection(' \n\t'), row, '')).toBe(false);
+    expect(isTextSelectionGesture(selection(' \n\t'), row, null)).toBe(false);
   });
 
   test('a selection outside the row does not hold the row back', () => {
-    expect(isTextSelectionGesture(selection('Other row title', { inRow: false }), row, '')).toBe(false);
+    expect(isTextSelectionGesture(selection('Other row title', { inRow: false }), row, null)).toBe(false);
   });
 
   test('a click on a selection that existed before the press is a plain click', () => {
     // Chrome keeps a selection under the pointer until the click, so the press snapshot decides.
-    expect(isTextSelectionGesture(selection('Session title'), row, 'Session title')).toBe(false);
-    expect(isTextSelectionGesture(selection('Session title, extended'), row, 'Session title')).toBe(true);
+    const atPress = snapshotSelection(selection('Session title'));
+    expect(isTextSelectionGesture(selection('Session title'), row, atPress)).toBe(false);
+    expect(isTextSelectionGesture(selection('Session title, extended'), row, atPress)).toBe(true);
+  });
+
+  test('the same text selected over another range is a copy gesture', () => {
+    // Two rows often share a title, model or project: equal text is not the same selection.
+    const atPress = snapshotSelection(selection('continue'));
+    expect(isTextSelectionGesture(selection('continue', { node: otherTitle }), row, atPress)).toBe(true);
+  });
+
+  test('the press snapshot copies the selection, which the browser keeps changing', () => {
+    let focusNode = firstTitle;
+    const live = {
+      ...selection('Session title'),
+      get focusNode() {
+        return focusNode;
+      },
+    };
+    const atPress = snapshotSelection(live);
+    focusNode = otherTitle;
+    expect(isTextSelectionGesture(live, row, atPress)).toBe(true);
   });
 
   test('text selected in the row is a copy gesture, not an open', () => {
-    expect(isTextSelectionGesture(selection('Session title'), row, '')).toBe(true);
+    expect(isTextSelectionGesture(selection('Session title'), row, null)).toBe(true);
+    expect(isTextSelectionGesture(selection('Session title'), row, snapshotSelection(null))).toBe(true);
   });
 });

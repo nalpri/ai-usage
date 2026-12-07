@@ -78,7 +78,13 @@
   } from './session-cell-projection';
   import { sessionTableColumns, visibleSessionTableColumns } from './session-columns';
   import { captureSessionTableAnchor, restoreSessionTableAnchor } from './session-table-anchor';
-  import { createSessionTableModel, isTextSelectionGesture, toggleSessionRowExpanded } from './session-table-model';
+  import {
+    createSessionTableModel,
+    isTextSelectionGesture,
+    type SelectionSnapshot,
+    snapshotSelection,
+    toggleSessionRowExpanded,
+  } from './session-table-model';
   import { mobileSessionSummaryHeader, popoverGrid, popoverHeader } from './session-table-styles';
   import {
     isSessionPagePrefetchRequired,
@@ -446,9 +452,9 @@
     }
   };
 
-  // The selection's text when a row press began: a click that only ends a drag selection copies
-  // text, it does not open the row (see isTextSelectionGesture).
-  let selectedAtRowPress = '';
+  // The selection when a row press began: a click that only ends a drag selection copies text, it
+  // does not open the row (see isTextSelectionGesture).
+  let selectedAtRowPress: SelectionSnapshot | null = null;
   const onRowClick = (event: MouseEvent & { currentTarget: HTMLElement }, row: SessionPresentationRow): void => {
     if (!isTextSelectionGesture(window.getSelection(), event.currentTarget, selectedAtRowPress)) {
       onSelect(row);
@@ -641,7 +647,7 @@
                 onclick={(event) => onRowClick(event, virtualRow.row.original)}
                 onkeydown={(event) => onRowKeydown(event, virtualRow.row.original, virtualRow.index)}
                 onpointerdown={() => {
-                  selectedAtRowPress = window.getSelection()?.toString() ?? '';
+                  selectedAtRowPress = snapshotSelection(window.getSelection());
                 }}
                 tabindex="0"
               >
