@@ -474,12 +474,15 @@ describe('provider quota orchestration', () => {
         const input = refreshInput({ signal: controller.signal });
         const owner = yield* Effect.forkChild(refresh(input));
         yield* Deferred.await(entered);
-        const joiner = yield* Effect.forkChild(refresh(refreshInput()));
-        yield* Effect.yieldNow;
+        const { controller: joinerController, waiting } = joinerAbortController();
+        const joiner = yield* Effect.forkChild(refresh(refreshInput({ signal: joinerController.signal })));
+        yield* Deferred.await(waiting);
         controller.abort();
         const ownerExit = yield* Fiber.await(owner);
-        const joinerExit = yield* Fiber.await(joiner);
+        // Released before the joiner is awaited: a joiner that wrongly started its own flight then
+        // completes and fails the assertions below instead of blocking the test on `release`.
         yield* Deferred.succeed(release, undefined);
+        const joinerExit = yield* Fiber.await(joiner);
         yield* Ref.set(blockWrite, false);
         const retry = yield* refresh(refreshInput());
         return { committed: yield* Ref.get(committed), joinerExit, ownerExit, retry };
@@ -502,6 +505,12 @@ describe('provider quota orchestration', () => {
     const runExit = <A, E>(effect: Effect.Effect<A, E, typeof LocalHistoryStorage.Service>) =>
       Effect.runPromiseExit(effect.pipe(Effect.provideService(LocalHistoryStorage, createLocalHistoryStorage(home))));
     let calls = 0;
+    let markListening: () => void = () => undefined;
+    // Resolves once the first collect has registered its abort listener, so the abort below lands
+    // inside the live collect, not before the refresh reaches it.
+    const firstCollectListening = new Promise<void>((resolve) => {
+      markListening = resolve;
+    });
     const liveSource: ProviderQuotaBatchSource = {
       collect: (request) =>
         Effect.tryPromise({
@@ -522,6 +531,7 @@ describe('provider quota orchestration', () => {
                 reject(new Error('aborted'));
               };
               request.signal?.addEventListener('abort', onAbort, { once: true });
+              markListening();
             }),
           catch: (error) => error,
         }),
@@ -539,7 +549,8 @@ describe('provider quota orchestration', () => {
       signal: controller.signal,
     } as const;
     const aborted = runExit(refreshLocalProviderQuotas(input));
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    const reachedCollect = await Promise.race([firstCollectListening.then(() => true), aborted.then(() => false)]);
+    expect(reachedCollect).toBe(true);
     controller.abort();
     const abortedExit = await aborted;
     expect(Exit.isFailure(abortedExit)).toBe(true);
@@ -631,8 +642,11 @@ describe('provider quota orchestration', () => {
       Effect.gen(function* () {
         const owner = yield* Effect.forkChild(runBoundaryEffect({ boundary: 'test.owner' }, refresh(input)));
         yield* Deferred.await(entered);
-        const joiner = yield* Effect.forkChild(runBoundaryEffect({ boundary: 'test.joiner' }, refresh(input)));
-        yield* Effect.yieldNow;
+        const { controller: joinerController, waiting } = joinerAbortController();
+        const joiner = yield* Effect.forkChild(
+          runBoundaryEffect({ boundary: 'test.joiner' }, refresh({ ...input, signal: joinerController.signal })),
+        );
+        yield* Deferred.await(waiting);
         yield* Deferred.succeed(release, undefined);
         yield* Fiber.await(owner);
         yield* Fiber.await(joiner);
@@ -885,10 +899,19 @@ describe('provider quota orchestration', () => {
       Effect.gen(function* () {
         const codex = yield* Effect.forkChild(refresh(refreshInput({ liveSource: blockingSource('codex') })));
         yield* Deferred.await(entered);
+        // Both the owner and the joiner path register an abort listener once they have selected their
+        // flight, so `waiting` means Claude chose while the Codex flight was still open.
+        const { controller: claudeController, waiting } = joinerAbortController();
         const claude = yield* Effect.forkChild(
-          refresh(refreshInput({ identity: claudeIdentity, liveSource: blockingSource('claude') })),
+          refresh(
+            refreshInput({
+              identity: claudeIdentity,
+              liveSource: blockingSource('claude'),
+              signal: claudeController.signal,
+            }),
+          ),
         );
-        yield* Effect.sleep('5 millis');
+        yield* Deferred.await(waiting);
         yield* Deferred.succeed(release, undefined);
         yield* Fiber.await(codex);
         yield* Fiber.await(claude);
