@@ -525,7 +525,7 @@ test('links a recent served session of the project, detaches it, and can undo th
   expect(linked.episodes.map((entry) => entry.sourceSessionId)).toContain('campaign-root');
   const episode = page.locator('[data-session-key="session:fixture-machine/codex/campaign-root"]');
   await episode.getByRole('button', { name: 'Build report UI' }).click();
-  await expect(episode.getByText('Resume unavailable: Synthetic demo')).toBeVisible();
+  await expect(episode.getByText("codex resume 'campaign-root'", { exact: true })).toBeVisible();
   await episode.getByRole('button', { name: 'Detach session', exact: true }).click();
   await expect(page.getByText('0 linked sessions · one task', { exact: true })).toBeVisible();
   const detachedEvent = page.locator('.wt-event').filter({ hasText: 'Source detached' });

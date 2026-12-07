@@ -13,6 +13,7 @@ import {
   rename,
   rm,
   symlink,
+  truncate,
   unlink,
   utimes,
   writeFile,
@@ -20,7 +21,11 @@ import {
 import os, { tmpdir } from 'node:os';
 import path from 'node:path';
 import { USAGE_ENGINE_PROTOCOL_VERSION } from '@ai-usage/usage-engine-control';
-import { createUsageEngineBearerToken, usageEngineTargetIdFor } from '@ai-usage/usage-engine-control/node';
+import {
+  createUsageEngineBearerToken,
+  readProcessStartTimeTicks,
+  usageEngineTargetIdFor,
+} from '@ai-usage/usage-engine-control/node';
 import {
   acquireUsageEngineLock,
   inspectUsageEngineLock,
@@ -32,6 +37,7 @@ import { publishUsageEngineRendezvous, usageEngineRendezvousPath } from './rende
 const fixtures: string[] = [];
 const INSTANCE_ID = '11111111-1111-4111-8111-111111111111';
 const OTHER_INSTANCE_ID = '33333333-3333-4333-8333-333333333333';
+const THIRD_INSTANCE_ID = '44444444-4444-4444-8444-444444444444';
 const TOKEN = createUsageEngineBearerToken('a'.repeat(43));
 const LOCK_ARTIFACT_PATTERN = /\.(claim|intent|tmp)$/;
 
@@ -98,11 +104,16 @@ const writeRendezvousDocument = async (stateDirectory: string, document: unknown
   return rendezvousPath;
 };
 
-const recoveryClaimPathFor = (lockPath: string, pid: number, processStartTimeTicks = 'none'): string => {
+const recoveryClaimPathFor = (
+  lockPath: string,
+  pid: number,
+  processStartTimeTicks = 'none',
+  claimId = '11111111-1111-4111-8111-111111111111',
+): string => {
   const scopeKey = createHash('sha256').update(lockPath, 'utf8').digest('hex').slice(0, 16);
   return path.join(
     path.dirname(lockPath),
-    `.ai-usage-engine-recovery-${scopeKey}-${pid}-${processStartTimeTicks}-${Date.now() - 60_000}-11111111-1111-4111-8111-111111111111.claim`,
+    `.ai-usage-engine-recovery-${scopeKey}-${pid}-${processStartTimeTicks}-${Date.now() - 60_000}-${claimId}.claim`,
   );
 };
 
@@ -1110,6 +1121,1292 @@ describe('usage engine writer lock', () => {
     expect(remainingArtifacts).toEqual([]);
   }, 10_000);
 
+  describe('stale-lock recovery claims', () => {
+    /** PID 1 is alive on every host and its claim name sorts before any other start's claim. */
+    const LIVE_PEER_PID = 1;
+    /** A claim name with this PID sorts after any real start's claim. */
+    const LATE_PEER_PID = 999_999_999_999;
+    type ClaimStep = 'adopted' | 'created' | 'elected' | 'listed' | 'opened' | 'surveyed' | 'unlinked';
+    type ClaimStepHook = (step: ClaimStep, claimPath: string) => Promise<void>;
+
+    const STALE_PID = 2_147_483_647;
+
+    const claimsIn = async (directory: string): Promise<string[]> =>
+      (await readdir(directory))
+        .filter((entry) => entry.endsWith('.claim'))
+        .map((entry) => path.join(directory, entry))
+        .sort();
+
+    const otherArtifactsIn = async (directory: string): Promise<string[]> =>
+      (await readdir(directory)).filter((entry) => entry.endsWith('.intent') || entry.endsWith('.tmp'));
+
+    const failureOf = (attempt: Promise<unknown>): Promise<unknown> =>
+      attempt.then(
+        () => new Error('the acquisition resolved'),
+        (error: unknown) => error,
+      );
+
+    const staleStore = async () => {
+      const stateDirectory = await createFixture();
+      const lockPath = await writeLock(stateDirectory, await lockMetadata(stateDirectory, STALE_PID));
+      return {
+        lockPath,
+        stateDirectory,
+        staleText: await readFile(lockPath, 'utf8'),
+        storeDirectory: path.dirname(lockPath),
+      };
+    };
+
+    const acquireWithSteps = (stateDirectory: string, atRecoveryClaimStep: ClaimStepHook) =>
+      acquireUsageEngineLock({
+        atRecoveryClaimStep,
+        databasePath: databasePathFor(stateDirectory),
+        instanceId: OTHER_INSTANCE_ID,
+        stateDirectory,
+      });
+
+    describe('a peer step during the scan is not suspicious, and a start that fails leaves no claim of its own', () => {
+      type PeerStep = 'adopts during the read' | 'withdraws after the listing' | 'withdraws during the read';
+      interface Peer {
+        acted: boolean;
+        readonly adoptedPath: string;
+        readonly claimPath: string;
+        readonly step: PeerStep;
+      }
+
+      const PEER_ACTIONS: Record<PeerStep, { readonly at: ClaimStep; readonly act: (peer: Peer) => Promise<void> }> = {
+        'adopts during the read': { act: (peer) => rename(peer.claimPath, peer.adoptedPath), at: 'opened' },
+        'withdraws after the listing': { act: (peer) => unlink(peer.claimPath), at: 'listed' },
+        'withdraws during the read': { act: (peer) => unlink(peer.claimPath), at: 'opened' },
+      };
+
+      const actAsPeer = async (peers: readonly Peer[], step: ClaimStep, claimPath: string): Promise<void> => {
+        const peer = peers.find((candidate) => candidate.claimPath === claimPath && !candidate.acted);
+        if (peer && PEER_ACTIONS[peer.step].at === step) {
+          peer.acted = true;
+          await PEER_ACTIONS[peer.step].act(peer);
+        }
+      };
+
+      const rows: readonly {
+        readonly fault?: 'created' | 'listed' | 'opened';
+        readonly name: string;
+        readonly outcome: 'acquired' | 'contended' | 'injected';
+        readonly peers: readonly PeerStep[];
+      }[] = [
+        {
+          name: 'a peer withdraws its claim after the listing',
+          outcome: 'acquired',
+          peers: ['withdraws after the listing'],
+        },
+        {
+          name: 'a peer withdraws its claim while it is read',
+          outcome: 'acquired',
+          peers: ['withdraws during the read'],
+        },
+        {
+          name: 'two peers withdraw in one scan',
+          outcome: 'acquired',
+          peers: ['withdraws after the listing', 'withdraws during the read'],
+        },
+        { name: 'a peer adopts its claim while it is read', outcome: 'contended', peers: ['adopts during the read'] },
+        {
+          name: 'one peer withdraws and another adopts in one scan',
+          outcome: 'contended',
+          peers: ['withdraws after the listing', 'adopts during the read'],
+        },
+        { fault: 'created', name: 'the start fails right after creating its claim', outcome: 'injected', peers: [] },
+        { fault: 'listed', name: 'the start fails while it scans with its claim', outcome: 'injected', peers: [] },
+        { fault: 'opened', name: 'the start fails while it reads its new claim', outcome: 'injected', peers: [] },
+      ];
+
+      test.each(rows)('$name', async (row) => {
+        const { lockPath, stateDirectory, staleText, storeDirectory } = await staleStore();
+        const peers: Peer[] = row.peers.map((step, index) => ({
+          acted: false,
+          adoptedPath: recoveryClaimPathFor(
+            lockPath,
+            LIVE_PEER_PID,
+            'none',
+            `bbbbbbbb-bbbb-4bbb-8bbb-00000000000${index}`,
+          ),
+          claimPath: recoveryClaimPathFor(
+            lockPath,
+            LIVE_PEER_PID,
+            'none',
+            `aaaaaaaa-aaaa-4aaa-8aaa-00000000000${index}`,
+          ),
+          step,
+        }));
+        let ownClaimPath: string | undefined;
+        const attempt = acquireWithSteps(stateDirectory, async (step, claimPath) => {
+          const readsOwnNewClaim =
+            step === 'opened' && ownClaimPath === undefined && path.basename(claimPath).includes(`-${process.pid}-`);
+          if (row.fault === 'opened' && readsOwnNewClaim) {
+            ownClaimPath = claimPath;
+            throw new Error('injected failure after the claim was created');
+          }
+          if (step === 'created' && ownClaimPath === undefined) {
+            ownClaimPath = claimPath;
+            await Promise.all(peers.map((peer) => link(lockPath, peer.claimPath)));
+            if (row.fault === 'created') {
+              throw new Error('injected failure after the claim was created');
+            }
+            return;
+          }
+          if (row.fault === 'listed' && step === 'listed' && claimPath === ownClaimPath) {
+            throw new Error('injected failure after the claim was created');
+          }
+          await actAsPeer(peers, step, claimPath);
+        });
+        const adoptedPaths = peers
+          .filter(({ step }) => step === 'adopts during the read')
+          .map((peer) => peer.adoptedPath);
+
+        if (row.outcome === 'acquired') {
+          const lease = await attempt;
+          expect(JSON.parse(await readFile(lockPath, 'utf8')).instanceId).toBe(OTHER_INSTANCE_ID);
+          await lease.release();
+        } else {
+          const failure = await failureOf(attempt);
+          if (row.outcome === 'contended') {
+            expect(failure).toBeInstanceOf(UsageEngineWriterLockContendedError);
+          } else {
+            expect(failure).toMatchObject({ message: 'injected failure after the claim was created' });
+          }
+          expect(await readFile(lockPath, 'utf8')).toBe(staleText);
+          expect((await lstat(lockPath)).nlink).toBe(1 + adoptedPaths.length);
+        }
+        expect(ownClaimPath).toBeDefined();
+        expect(peers.every(({ acted }) => acted)).toBe(true);
+        expect(await claimsIn(storeDirectory)).toEqual([...adoptedPaths].sort());
+        expect(await otherArtifactsIn(storeDirectory)).toEqual([]);
+      });
+
+      test.each([
+        { name: 'the start fails right after adopting an abandoned claim of the stale lock', staleLock: 'kept' },
+        {
+          name: 'the start fails right after adopting an abandoned claim the stale lock was moved into',
+          staleLock: 'moved',
+        },
+      ] as const)('$name', async ({ staleLock }) => {
+        const { lockPath, stateDirectory, staleText, storeDirectory } = await staleStore();
+        const abandonedClaimPath = recoveryClaimPathFor(lockPath, STALE_PID);
+        await link(lockPath, abandonedClaimPath);
+        if (staleLock === 'moved') {
+          await unlink(lockPath);
+        }
+        let adoptedPath: string | undefined;
+
+        const failure = await failureOf(
+          acquireWithSteps(stateDirectory, (step, claimPath) => {
+            if (step === 'adopted' && adoptedPath === undefined) {
+              adoptedPath = claimPath;
+              return Promise.reject(new Error('injected failure after the claim was adopted'));
+            }
+            return Promise.resolve();
+          }),
+        );
+
+        expect(failure).toMatchObject({ message: 'injected failure after the claim was adopted' });
+        expect(adoptedPath).toBeDefined();
+        expect(await readFile(lockPath, 'utf8')).toBe(staleText);
+        expect((await lstat(lockPath)).nlink).toBe(1);
+        expect(await claimsIn(storeDirectory)).toEqual([]);
+        expect(await otherArtifactsIn(storeDirectory)).toEqual([]);
+      });
+
+      test('a failed adoption whose claim can no longer be inspected says the claim was not withdrawn', async () => {
+        const { lockPath, stateDirectory, storeDirectory } = await staleStore();
+        await link(lockPath, recoveryClaimPathFor(lockPath, STALE_PID));
+        let adoptedPath: string | undefined;
+
+        const parkedStoreDirectory = `${storeDirectory}.parked`;
+
+        const failure = await failureOf(
+          acquireWithSteps(stateDirectory, async (step, claimPath) => {
+            if (step === 'adopted' && adoptedPath === undefined) {
+              adoptedPath = claimPath;
+              // A regular file takes the store directory's place: nothing under that path can be inspected any more,
+              // whatever the user the test runs as (a permission change would not stop root).
+              await rename(storeDirectory, parkedStoreDirectory);
+              await writeFile(storeDirectory, '', { mode: 0o600 });
+              throw new Error('injected failure after the claim was adopted');
+            }
+          }),
+        );
+        expect(adoptedPath).toBeDefined();
+        await unlink(storeDirectory);
+        await rename(parkedStoreDirectory, storeDirectory);
+
+        // The start's own intent cannot be removed either, so the whole failure is an aggregate of both.
+        expect(failure).toBeInstanceOf(AggregateError);
+        const [acquisitionFailure] = (failure as AggregateError).errors;
+        expect(acquisitionFailure).toBeInstanceOf(AggregateError);
+        expect(acquisitionFailure).toMatchObject({
+          message: expect.stringContaining('its claim was not withdrawn'),
+        });
+        expect((acquisitionFailure as AggregateError).errors).toEqual([
+          expect.objectContaining({ message: 'injected failure after the claim was adopted' }),
+          expect.objectContaining({
+            cause: expect.objectContaining({ code: 'ENOTDIR' }),
+            message: expect.stringContaining('could not be inspected'),
+          }),
+        ]);
+        expect(await claimsIn(storeDirectory)).toEqual([adoptedPath as string]);
+      });
+
+      test.each([
+        { name: 'an adopted claim of the stale lock rewritten in place is preserved where it was', staleLock: 'kept' },
+        {
+          name: 'an adopted claim the stale lock was moved into, rewritten in place, is preserved where it was',
+          staleLock: 'moved',
+        },
+      ] as const)('$name', async ({ staleLock }) => {
+        const { lockPath, stateDirectory, storeDirectory } = await staleStore();
+        const abandonedClaimPath = recoveryClaimPathFor(lockPath, STALE_PID);
+        await link(lockPath, abandonedClaimPath);
+        if (staleLock === 'moved') {
+          await unlink(lockPath);
+        }
+        const tampered = 'not lock metadata\n';
+        let adoptedPath: string | undefined;
+
+        const failure = await failureOf(
+          acquireWithSteps(stateDirectory, async (step, claimPath) => {
+            if (step === 'adopted' && adoptedPath === undefined) {
+              adoptedPath = claimPath;
+              await writeFile(claimPath, tampered, { flag: 'r+' });
+              await truncate(claimPath, Buffer.byteLength(tampered));
+            }
+          }),
+        );
+
+        expect(failure).toBeInstanceOf(AggregateError);
+        expect(failure).not.toBeInstanceOf(UsageEngineWriterLockContendedError);
+        expect((failure as AggregateError).errors.map(({ message }: Error) => message)).toEqual([
+          expect.stringContaining('recovery claim ownership was not validated'),
+          expect.stringContaining('recovery claim was suspicious and preserved'),
+        ]);
+        expect(adoptedPath).toBeDefined();
+        expect(await claimsIn(storeDirectory)).toEqual([adoptedPath as string]);
+        expect(await readFile(adoptedPath as string, 'utf8')).toBe(tampered);
+        if (staleLock === 'moved') {
+          await expect(Bun.file(lockPath).exists()).resolves.toBe(false);
+        } else {
+          expect((await lstat(lockPath)).nlink).toBe(2);
+        }
+        expect(await otherArtifactsIn(storeDirectory)).toEqual([]);
+      });
+    });
+
+    describe('a start that loses the recovery to a peer is refused as contended', () => {
+      const rows: readonly {
+        readonly at: ClaimStep;
+        readonly name: string;
+        /** Another live start's acquisition intent stands for the whole attempt, so this start's drain times out. */
+        readonly liveIntent?: true;
+        readonly peer: (lockPath: string, peerClaimPath: string) => Promise<void>;
+        readonly peerPid: number;
+        readonly staleLockLinks: number | 'absent';
+      }[] = [
+        {
+          at: 'surveyed',
+          name: 'a peer links its claim after this start listed the claims',
+          peer: (lockPath, peerClaimPath) => link(lockPath, peerClaimPath),
+          peerPid: LIVE_PEER_PID,
+          staleLockLinks: 2,
+        },
+        {
+          at: 'surveyed',
+          name: 'a peer claims and removes the stale lock after this start listed the claims',
+          peer: async (lockPath, peerClaimPath) => {
+            await link(lockPath, peerClaimPath);
+            await unlink(lockPath);
+          },
+          peerPid: LIVE_PEER_PID,
+          staleLockLinks: 'absent',
+        },
+        {
+          at: 'created',
+          name: "a peer's claim stays beside this start's leading claim past the settle deadline",
+          peer: (lockPath, peerClaimPath) => link(lockPath, peerClaimPath),
+          peerPid: LATE_PEER_PID,
+          staleLockLinks: 2,
+        },
+        {
+          at: 'elected',
+          name: 'a late peer links a claim that sorts first after this start was elected',
+          peer: (lockPath, peerClaimPath) => link(lockPath, peerClaimPath),
+          peerPid: LIVE_PEER_PID,
+          staleLockLinks: 2,
+        },
+        {
+          at: 'elected',
+          liveIntent: true,
+          name: "a late peer links a claim that sorts after this start's while this start drains a live start's intent",
+          peer: (lockPath, peerClaimPath) => link(lockPath, peerClaimPath),
+          peerPid: LATE_PEER_PID,
+          staleLockLinks: 2,
+        },
+      ];
+
+      test.each(rows)('$name', async (row) => {
+        const { lockPath, stateDirectory, staleText, storeDirectory } = await staleStore();
+        const peerClaimPath = recoveryClaimPathFor(lockPath, row.peerPid);
+        const liveIntents = row.liveIntent
+          ? [
+              path
+                .basename(recoveryClaimPathFor(lockPath, LIVE_PEER_PID))
+                .replace('-recovery-', '-acquire-')
+                .replace('.claim', '.intent'),
+            ]
+          : [];
+        for (const liveIntent of liveIntents) {
+          await writeFile(path.join(storeDirectory, liveIntent), '', { flag: 'wx', mode: 0o600 });
+        }
+        let peerActed = false;
+
+        const failure = await failureOf(
+          acquireWithSteps(stateDirectory, async (step) => {
+            if (step === row.at && !peerActed) {
+              peerActed = true;
+              await row.peer(lockPath, peerClaimPath);
+            }
+          }),
+        );
+
+        expect(failure).toBeInstanceOf(UsageEngineWriterLockContendedError);
+        expect(peerActed).toBe(true);
+        expect(await claimsIn(storeDirectory)).toEqual([peerClaimPath]);
+        expect(await readFile(peerClaimPath, 'utf8')).toBe(staleText);
+        if (row.staleLockLinks === 'absent') {
+          await expect(Bun.file(lockPath).exists()).resolves.toBe(false);
+        } else {
+          expect((await lstat(lockPath)).nlink).toBe(row.staleLockLinks);
+        }
+        expect(await otherArtifactsIn(storeDirectory)).toEqual(liveIntents);
+      });
+
+      test('a start that recovers after a peer published its lock, before the peer removed its claim, is refused as contended', async () => {
+        const { lockPath, stateDirectory, storeDirectory } = await staleStore();
+        let loserFailure: unknown;
+
+        const lease = await acquireUsageEngineLock({
+          afterRecoveredLockLinked: async () => {
+            loserFailure = await failureOf(acquireLock(stateDirectory));
+          },
+          databasePath: databasePathFor(stateDirectory),
+          instanceId: OTHER_INSTANCE_ID,
+          stateDirectory,
+        });
+
+        expect(loserFailure).toBeInstanceOf(UsageEngineWriterLockContendedError);
+        expect(JSON.parse(await readFile(lockPath, 'utf8')).instanceId).toBe(OTHER_INSTANCE_ID);
+        expect((await lstat(lockPath)).nlink).toBe(1);
+        expect(await claimsIn(storeDirectory)).toEqual([]);
+        expect(await otherArtifactsIn(storeDirectory)).toEqual([]);
+        await lease.release();
+      });
+    });
+
+    describe('a recovery that fails after it unlinked the stale lock links the stale lock back', () => {
+      test('a failure right after the unlink restores the stale lock and leaves no claim', async () => {
+        const { lockPath, stateDirectory, staleText, storeDirectory } = await staleStore();
+
+        const failure = await failureOf(
+          acquireWithSteps(stateDirectory, (step) => {
+            if (step === 'unlinked') {
+              return Promise.reject(new Error('injected failure after the stale lock was unlinked'));
+            }
+            return Promise.resolve();
+          }),
+        );
+
+        expect(failure).toMatchObject({ message: 'injected failure after the stale lock was unlinked' });
+        expect(await readFile(lockPath, 'utf8')).toBe(staleText);
+        expect((await lstat(lockPath)).nlink).toBe(1);
+        expect(await claimsIn(storeDirectory)).toEqual([]);
+        expect(await otherArtifactsIn(storeDirectory)).toEqual([]);
+      });
+
+      test("a peer's claim linked to the stale lock before the unlink keeps this start's claim and says the restore was not proven", async () => {
+        const { lockPath, stateDirectory, staleText, storeDirectory } = await staleStore();
+        const peerClaimPath = recoveryClaimPathFor(lockPath, LATE_PEER_PID);
+        let ownClaimPath: string | undefined;
+
+        const failure = await failureOf(
+          acquireWithSteps(stateDirectory, async (step, claimPath) => {
+            if (step === 'unlinked') {
+              // The peer linked the stale lock between this start's link-count check and its unlink.
+              ownClaimPath = claimPath;
+              await link(claimPath, peerClaimPath);
+            }
+          }),
+        );
+
+        expect(failure).toBeInstanceOf(AggregateError);
+        expect(failure).not.toBeInstanceOf(UsageEngineWriterLockContendedError);
+        expect((failure as AggregateError).errors).toEqual([
+          expect.objectContaining({ message: expect.stringContaining('stale lock removal could not be validated') }),
+          expect.objectContaining({ name: 'UnprovenPublishedLockRollbackError' }),
+        ]);
+        expect(ownClaimPath).toBeDefined();
+        expect(await readFile(lockPath, 'utf8')).toBe(staleText);
+        expect((await lstat(lockPath)).nlink).toBe(3);
+        expect(await claimsIn(storeDirectory)).toEqual([ownClaimPath as string, peerClaimPath].sort());
+        expect(await otherArtifactsIn(storeDirectory)).toEqual([]);
+      });
+    });
+
+    test('a scan that a peer keeps changing polls between its passes and is refused as contended at the deadline', async () => {
+      const { lockPath, stateDirectory, staleText, storeDirectory } = await staleStore();
+      const peerClaimAt = (pass: number): string =>
+        recoveryClaimPathFor(
+          lockPath,
+          LIVE_PEER_PID,
+          'none',
+          `cccccccc-cccc-4ccc-8ccc-${String(pass).padStart(12, '0')}`,
+        );
+      let peerClaimPath = peerClaimAt(0);
+      await link(lockPath, peerClaimPath);
+      let passes = 0;
+
+      const failure = await failureOf(
+        acquireWithSteps(stateDirectory, async (step, claimPath) => {
+          if (step === 'listed' && claimPath === peerClaimPath) {
+            // The peer renames its claim on every pass, so each pass sees it withdrawn.
+            passes += 1;
+            peerClaimPath = peerClaimAt(passes);
+            await rename(claimPath, peerClaimPath);
+          }
+        }),
+      );
+
+      expect(failure).toBeInstanceOf(UsageEngineWriterLockContendedError);
+      expect(failure).toMatchObject({ message: expect.stringContaining('claims kept changing while they were read') });
+      // The settle deadline is 500 ms and the poll 10 ms: about 50 passes, not one per filesystem round trip.
+      expect(passes).toBeGreaterThan(1);
+      expect(passes).toBeLessThanOrEqual(80);
+      expect(await claimsIn(storeDirectory)).toEqual([peerClaimPath]);
+      expect(await readFile(lockPath, 'utf8')).toBe(staleText);
+      expect(await otherArtifactsIn(storeDirectory)).toEqual([]);
+    });
+
+    describe("a live peer's claim of a lock the canonical path no longer holds", () => {
+      const detachedStore = async () => {
+        const store = await staleStore();
+        const peerClaimPath = recoveryClaimPathFor(store.lockPath, LIVE_PEER_PID);
+        await link(store.lockPath, peerClaimPath);
+        await unlink(store.lockPath);
+        await writeLock(store.stateDirectory, await lockMetadata(store.stateDirectory, STALE_PID - 1));
+        return { ...store, peerClaimPath };
+      };
+
+      test('linked once more outside the claim names, is refused plainly and preserved', async () => {
+        const { lockPath, peerClaimPath, stateDirectory, storeDirectory } = await detachedStore();
+        const foreignLinkPath = `${lockPath}.foreign-link`;
+        await link(peerClaimPath, foreignLinkPath);
+
+        const failure = await failureOf(acquireWithSteps(stateDirectory, () => Promise.resolve()));
+
+        expect(failure).toBeInstanceOf(Error);
+        expect(failure).not.toBeInstanceOf(UsageEngineWriterLockContendedError);
+        expect(failure).toMatchObject({ message: expect.stringContaining('detached recovery claim was preserved') });
+        expect(await claimsIn(storeDirectory)).toEqual([peerClaimPath]);
+        expect((await lstat(peerClaimPath)).nlink).toBe(2);
+        await expect(lstat(foreignLinkPath)).resolves.toBeDefined();
+        expect(await otherArtifactsIn(storeDirectory)).toEqual([]);
+      });
+
+      test('linked back at the canonical path by its rollback after this start read that path, is contention', async () => {
+        const { lockPath, peerClaimPath, stateDirectory, storeDirectory } = await detachedStore();
+        let rolledBack = false;
+
+        const failure = await failureOf(
+          acquireWithSteps(stateDirectory, async (step, claimPath) => {
+            if (step === 'listed' && claimPath === peerClaimPath && !rolledBack) {
+              // The peer's publication failed: its new lock is gone and its claim is linked back at the lock path.
+              rolledBack = true;
+              await unlink(lockPath);
+              await link(peerClaimPath, lockPath);
+            }
+          }),
+        );
+
+        expect(rolledBack).toBe(true);
+        expect(failure).toBeInstanceOf(UsageEngineWriterLockContendedError);
+        expect(await claimsIn(storeDirectory)).toEqual([peerClaimPath]);
+        expect((await lstat(lockPath)).nlink).toBe(2);
+        expect(await otherArtifactsIn(storeDirectory)).toEqual([]);
+      });
+    });
+
+    test("a file that replaced this start's new claim while it was read is preserved, and the failure says so", async () => {
+      const { lockPath, stateDirectory, staleText, storeDirectory } = await staleStore();
+      const replacementText = `${staleText.trimEnd()} \n`;
+      let ownClaimPath: string | undefined;
+
+      const failure = await failureOf(
+        acquireWithSteps(stateDirectory, async (step, claimPath) => {
+          if (
+            step === 'opened' &&
+            ownClaimPath === undefined &&
+            path.basename(claimPath).includes(`-${process.pid}-`)
+          ) {
+            ownClaimPath = claimPath;
+            const replacement = path.join(storeDirectory, 'replacement');
+            await writeFile(replacement, replacementText, { mode: 0o600 });
+            await rename(replacement, claimPath);
+          }
+        }),
+      );
+
+      expect(failure).toBeInstanceOf(AggregateError);
+      expect(failure).not.toBeInstanceOf(UsageEngineWriterLockContendedError);
+      expect(failure).toMatchObject({ message: expect.stringContaining('its claim was not withdrawn') });
+      expect((failure as AggregateError).errors.map(({ message }: Error) => message)).toEqual([
+        expect.stringContaining('recovery claim changed while it was read'),
+        expect.stringContaining('recovery claim changed before withdrawal'),
+      ]);
+      expect(await claimsIn(storeDirectory)).toEqual([ownClaimPath as string]);
+      expect(await readFile(ownClaimPath as string, 'utf8')).toBe(replacementText);
+      expect(await readFile(lockPath, 'utf8')).toBe(staleText);
+      expect((await lstat(lockPath)).nlink).toBe(1);
+      expect(await otherArtifactsIn(storeDirectory)).toEqual([]);
+    });
+
+    test('a live peer that withdraws its claim after this start sampled it does not refuse this start', async () => {
+      const { lockPath, stateDirectory, storeDirectory } = await staleStore();
+      // The peer was elected, timed out draining this start's intent, and withdraws its claim.
+      const peerClaimPath = recoveryClaimPathFor(lockPath, LIVE_PEER_PID);
+      await link(lockPath, peerClaimPath);
+      let withdrawn = false;
+
+      const lease = await acquireWithSteps(stateDirectory, async (step) => {
+        if (step === 'surveyed' && !withdrawn) {
+          withdrawn = true;
+          await unlink(peerClaimPath);
+        }
+      });
+
+      expect(withdrawn).toBe(true);
+      expect(JSON.parse(await readFile(lockPath, 'utf8')).instanceId).toBe(OTHER_INSTANCE_ID);
+      await lease.release();
+      expect(await claimsIn(storeDirectory)).toEqual([]);
+      expect(await otherArtifactsIn(storeDirectory)).toEqual([]);
+    });
+
+    describe("the election's settle deadline", () => {
+      /** Longer than the module's settle deadline (500 ms), measured from the end of the `created` step. */
+      const PAST_THE_SETTLE_DEADLINE_MS = 650;
+
+      test('a start whose leading claim settles after a sample that straddled its deadline wins the election', async () => {
+        const { lockPath, stateDirectory, storeDirectory } = await staleStore();
+        const peerClaimPath = recoveryClaimPathFor(lockPath, LATE_PEER_PID);
+        let electionStartedAt: number | undefined;
+        let listedSinceCreated = 0;
+
+        const lease = await acquireWithSteps(stateDirectory, async (step) => {
+          if (step === 'created' && electionStartedAt === undefined) {
+            await link(lockPath, peerClaimPath);
+            electionStartedAt = Date.now();
+            return;
+          }
+          if (step !== 'listed' || electionStartedAt === undefined) {
+            return;
+          }
+          listedSinceCreated += 1;
+          if (listedSinceCreated === 2) {
+            // The first election pass has listed both claims; it ends only after the deadline.
+            await Bun.sleep(electionStartedAt + PAST_THE_SETTLE_DEADLINE_MS - Date.now());
+          } else if (listedSinceCreated === 3) {
+            // The peer saw this start's earlier claim and yields its own.
+            await unlink(peerClaimPath);
+          }
+        });
+
+        expect(listedSinceCreated).toBeGreaterThanOrEqual(3);
+        expect(JSON.parse(await readFile(lockPath, 'utf8')).instanceId).toBe(OTHER_INSTANCE_ID);
+        await lease.release();
+        expect(await claimsIn(storeDirectory)).toEqual([]);
+        expect(await otherArtifactsIn(storeDirectory)).toEqual([]);
+      });
+
+      test('a link of the stale lock that no claim explains keeps the refusal plain, even beside a peer claim', async () => {
+        const { lockPath, stateDirectory, staleText, storeDirectory } = await staleStore();
+        const peerClaimPath = recoveryClaimPathFor(lockPath, LATE_PEER_PID);
+        const extraLinkPath = `${lockPath}.second-link`;
+        let linked = false;
+
+        const failure = await failureOf(
+          acquireWithSteps(stateDirectory, async (step) => {
+            if (step === 'created' && !linked) {
+              linked = true;
+              await link(lockPath, peerClaimPath);
+              await link(lockPath, extraLinkPath);
+            }
+          }),
+        );
+
+        expect(failure).toBeInstanceOf(Error);
+        expect(failure).not.toBeInstanceOf(UsageEngineWriterLockContendedError);
+        expect(failure).toMatchObject({ message: expect.stringContaining('recovery contention did not settle') });
+        expect(await claimsIn(storeDirectory)).toEqual([peerClaimPath]);
+        await expect(lstat(extraLinkPath)).resolves.toBeDefined();
+        expect(await readFile(lockPath, 'utf8')).toBe(staleText);
+        expect((await lstat(lockPath)).nlink).toBe(3);
+        expect(await otherArtifactsIn(storeDirectory)).toEqual([]);
+      });
+
+      test('a link no claim explains keeps the refusal plain when a peer renames its claim after the last sample', async () => {
+        const { lockPath, stateDirectory, staleText, storeDirectory } = await staleStore();
+        const peerClaimPath = recoveryClaimPathFor(lockPath, LATE_PEER_PID);
+        const renamedPeerClaimPath = recoveryClaimPathFor(
+          lockPath,
+          LATE_PEER_PID,
+          'none',
+          'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+        );
+        const extraLinkPath = `${lockPath}.second-link`;
+        let ownClaimPath: string | undefined;
+        let renamed = false;
+
+        const failure = await failureOf(
+          acquireWithSteps(stateDirectory, async (step, claimPath) => {
+            if (step === 'created' && ownClaimPath === undefined) {
+              ownClaimPath = claimPath;
+              await link(lockPath, peerClaimPath);
+              await link(lockPath, extraLinkPath);
+              return;
+            }
+            const ownClaimWithdrawn =
+              ownClaimPath !== undefined && !(await Bun.file(ownClaimPath).exists()) && step === 'listed';
+            if (ownClaimWithdrawn && claimPath === peerClaimPath && !renamed) {
+              // After this start's election gave up, a peer adopts the claim under a new name.
+              renamed = true;
+              await rename(peerClaimPath, renamedPeerClaimPath);
+            }
+          }),
+        );
+
+        expect(renamed).toBe(true);
+        expect(failure).toBeInstanceOf(Error);
+        expect(failure).not.toBeInstanceOf(UsageEngineWriterLockContendedError);
+        expect(failure).toMatchObject({ message: expect.stringContaining('recovery contention did not settle') });
+        expect(await claimsIn(storeDirectory)).toEqual([renamedPeerClaimPath]);
+        await expect(lstat(extraLinkPath)).resolves.toBeDefined();
+        expect(await readFile(lockPath, 'utf8')).toBe(staleText);
+        expect((await lstat(lockPath)).nlink).toBe(3);
+        expect(await otherArtifactsIn(storeDirectory)).toEqual([]);
+      });
+    });
+
+    describe('a claim that is there and wrong stays refused and preserved', () => {
+      const rows: readonly {
+        readonly message: string;
+        readonly name: string;
+        readonly tamper: (store: {
+          readonly lockPath: string;
+          readonly staleText: string;
+          readonly storeDirectory: string;
+        }) => Promise<{ readonly atStep?: ClaimStepHook; readonly preserved: string }>;
+      }[] = [
+        {
+          message: 'recovery claim was suspicious and preserved',
+          name: 'a symlink at a claim name',
+          tamper: async ({ lockPath }) => {
+            const preserved = recoveryClaimPathFor(lockPath, LIVE_PEER_PID);
+            await symlink(lockPath, preserved);
+            return { preserved };
+          },
+        },
+        {
+          message: 'recovery claim was suspicious and preserved',
+          name: 'a directory at a claim name',
+          tamper: async ({ lockPath }) => {
+            const preserved = recoveryClaimPathFor(lockPath, LIVE_PEER_PID);
+            await mkdir(preserved, { mode: 0o700 });
+            return { preserved };
+          },
+        },
+        {
+          message: 'recovery claim was suspicious and preserved',
+          name: 'an empty claim',
+          tamper: async ({ lockPath }) => {
+            const preserved = recoveryClaimPathFor(lockPath, LIVE_PEER_PID);
+            await writeFile(preserved, '', { mode: 0o600 });
+            return { preserved };
+          },
+        },
+        {
+          message: 'recovery claim was suspicious and preserved',
+          name: 'a claim over the metadata byte limit',
+          tamper: async ({ lockPath }) => {
+            const preserved = recoveryClaimPathFor(lockPath, LIVE_PEER_PID);
+            await writeFile(preserved, 'x'.repeat(5000), { mode: 0o600 });
+            return { preserved };
+          },
+        },
+        {
+          message: 'recovery claim was suspicious and preserved',
+          name: 'a claim others may read',
+          tamper: async ({ lockPath, staleText }) => {
+            const preserved = recoveryClaimPathFor(lockPath, LIVE_PEER_PID);
+            await writeFile(preserved, staleText, { mode: 0o600 });
+            await chmod(preserved, 0o644);
+            return { preserved };
+          },
+        },
+        {
+          message: 'recovery claim ownership was not validated',
+          name: 'a claim whose content does not parse',
+          tamper: async ({ lockPath }) => {
+            const preserved = recoveryClaimPathFor(lockPath, LIVE_PEER_PID);
+            await writeFile(preserved, 'not lock metadata\n', { mode: 0o600 });
+            return { preserved };
+          },
+        },
+        {
+          message: 'recovery claim ownership was not validated',
+          name: 'a claim for another database',
+          tamper: async ({ lockPath, staleText }) => {
+            const preserved = recoveryClaimPathFor(lockPath, LIVE_PEER_PID);
+            const metadata = { ...JSON.parse(staleText), databasePath: `${lockPath}.other.sqlite` };
+            await writeFile(preserved, `${JSON.stringify(metadata)}\n`, { mode: 0o600 });
+            return { preserved };
+          },
+        },
+        {
+          message: 'recovery claim name was invalid and preserved',
+          name: 'a claim whose name carries no valid PID',
+          tamper: async ({ lockPath }) => {
+            const preserved = recoveryClaimPathFor(lockPath, 0);
+            await link(lockPath, preserved);
+            return { preserved };
+          },
+        },
+        {
+          message: 'recovery claim changed while it was read',
+          name: 'a claim replaced by another file while it is read',
+          tamper: async ({ lockPath, staleText, storeDirectory }) => {
+            const preserved = recoveryClaimPathFor(lockPath, LIVE_PEER_PID);
+            await link(lockPath, preserved);
+            let replaced = false;
+            return {
+              atStep: async (step, claimPath) => {
+                if (step === 'opened' && claimPath === preserved && !replaced) {
+                  replaced = true;
+                  const replacement = path.join(storeDirectory, 'replacement');
+                  await writeFile(replacement, staleText, { mode: 0o600 });
+                  await rename(replacement, preserved);
+                }
+              },
+              preserved,
+            };
+          },
+        },
+        {
+          message: 'recovery claim ownership was not validated',
+          name: 'a wrong claim that appears after this start created its own',
+          tamper: ({ lockPath }) => {
+            const preserved = recoveryClaimPathFor(lockPath, LIVE_PEER_PID);
+            let written = false;
+            return Promise.resolve({
+              atStep: async (step) => {
+                if (step === 'created' && !written) {
+                  written = true;
+                  await writeFile(preserved, 'not lock metadata\n', { mode: 0o600 });
+                }
+              },
+              preserved,
+            });
+          },
+        },
+        {
+          message: 'lock must be owner-only and singly linked',
+          name: 'a second link of the stale lock outside the claim names',
+          tamper: async ({ lockPath }) => {
+            const preserved = `${lockPath}.second-link`;
+            await link(lockPath, preserved);
+            return { preserved };
+          },
+        },
+      ];
+
+      test.each(rows)('$name', async (row) => {
+        const store = await staleStore();
+        const { atStep, preserved } = await row.tamper(store);
+
+        const failure = await failureOf(acquireWithSteps(store.stateDirectory, atStep ?? (() => Promise.resolve())));
+
+        expect(failure).toBeInstanceOf(Error);
+        expect(failure).not.toBeInstanceOf(UsageEngineWriterLockContendedError);
+        expect(failure).toMatchObject({ message: expect.stringContaining(row.message) });
+        await expect(lstat(preserved)).resolves.toBeDefined();
+        expect(await readFile(store.lockPath, 'utf8')).toBe(store.staleText);
+        expect(await claimsIn(store.storeDirectory)).toEqual(preserved.endsWith('.claim') ? [preserved] : []);
+        expect(await otherArtifactsIn(store.storeDirectory)).toEqual([]);
+      });
+    });
+
+    describe('the files a start killed while it acquired or recovered the lock left behind', () => {
+      /** Beyond the PID range of every host: no process has it. */
+      const DEAD_PID = 2_147_483_646;
+      type OwnerState =
+        | 'alive'
+        | 'dead'
+        | 'dead, start time not recorded'
+        | 'alive, start time not recorded'
+        | 'reused';
+      interface Owner {
+        readonly pid: number;
+        readonly provenDead: boolean;
+        readonly startTimeTicks: string | null;
+      }
+
+      const ownerIn = async (state: OwnerState): Promise<Owner> => {
+        const ownStartTime = await readProcessStartTimeTicks(process.pid);
+        if (ownStartTime === null) {
+          throw new Error('This host records no process start time; the owner table needs one.');
+        }
+        const owners: Record<OwnerState, Owner> = {
+          alive: { pid: process.pid, provenDead: false, startTimeTicks: ownStartTime },
+          'alive, start time not recorded': { pid: process.pid, provenDead: false, startTimeTicks: null },
+          dead: { pid: DEAD_PID, provenDead: true, startTimeTicks: '4242' },
+          'dead, start time not recorded': { pid: DEAD_PID, provenDead: true, startTimeTicks: null },
+          // This PID now names a live process that started at another time than the owner recorded.
+          reused: { pid: process.pid, provenDead: true, startTimeTicks: `${ownStartTime}1` },
+        };
+        return owners[state];
+      };
+
+      /**
+       * A creation time ahead of the clock: the file reads as made within any grace a recovery may give a young file,
+       * however slow the run.
+       */
+      const youngCreatedAtMs = (): number => Date.now() + 60_000;
+
+      const ownerFilePath = (lockPath: string, kind: 'acquire' | 'recovery', owner: Owner, id: string): string => {
+        const scopeKey = createHash('sha256').update(lockPath, 'utf8').digest('hex').slice(0, 16);
+        const extension = kind === 'acquire' ? 'intent' : 'claim';
+        return path.join(
+          path.dirname(lockPath),
+          `.ai-usage-engine-${kind}-${scopeKey}-${owner.pid}-${owner.startTimeTicks ?? 'none'}-${youngCreatedAtMs()}-${id}.${extension}`,
+        );
+      };
+
+      interface Planted {
+        readonly lockPath: string;
+        readonly owner: Owner;
+        readonly stateDirectory: string;
+      }
+      type Artefact = (planted: Planted) => Promise<void>;
+
+      const intent: Artefact = async ({ lockPath, owner }) => {
+        await writeFile(ownerFilePath(lockPath, 'acquire', owner, 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'), '', {
+          flag: 'wx',
+          mode: 0o600,
+        });
+      };
+      const claim: Artefact = ({ lockPath, owner }) =>
+        link(lockPath, ownerFilePath(lockPath, 'recovery', owner, 'ffffffff-ffff-4fff-8fff-ffffffffffff'));
+      /** The killed start had removed the stale lock: its claim is the stale lock's only name. */
+      const detachedClaim: Artefact = ({ lockPath, owner }) =>
+        rename(lockPath, ownerFilePath(lockPath, 'recovery', owner, 'ffffffff-ffff-4fff-8fff-ffffffffffff'));
+      /** The killed start had published its own lock and not yet removed its claim. */
+      const detachedClaimBesideItsLock: Artefact = async (planted) => {
+        await detachedClaim(planted);
+        await writeLock(
+          planted.stateDirectory,
+          await lockMetadata(planted.stateDirectory, planted.owner.pid, planted.owner.startTimeTicks),
+        );
+      };
+      const temporaryLock: Artefact = async ({ lockPath, owner }) => {
+        const temporaryPath = path.join(
+          path.dirname(lockPath),
+          `.ai-usage-engine-lock-${owner.pid}-99999999-9999-4999-8999-999999999999.tmp`,
+        );
+        await writeFile(temporaryPath, await readFile(lockPath, 'utf8'), { flag: 'wx', mode: 0o600 });
+        const young = new Date(youngCreatedAtMs());
+        await utimes(temporaryPath, young, young);
+      };
+
+      const artefacts: readonly { readonly name: string; readonly plant: readonly Artefact[] }[] = [
+        { name: 'an intent beside the stale lock', plant: [intent] },
+        { name: 'a claim with the stale lock still there', plant: [claim] },
+        { name: 'a detached claim and no lock', plant: [detachedClaim] },
+        { name: 'a detached claim beside the lock it published', plant: [detachedClaimBesideItsLock] },
+        { name: 'a temporary lock file beside the stale lock', plant: [temporaryLock] },
+        { name: 'an intent and a claim with the stale lock still there', plant: [intent, claim] },
+        { name: 'an intent and a detached claim, no lock', plant: [intent, detachedClaim] },
+        { name: 'a temporary lock file and a detached claim, no lock', plant: [temporaryLock, detachedClaim] },
+        { name: 'an intent and a temporary lock file beside the stale lock', plant: [temporaryLock, intent] },
+      ];
+      const ownerStates: readonly OwnerState[] = [
+        'dead',
+        'reused',
+        'dead, start time not recorded',
+        'alive',
+        'alive, start time not recorded',
+      ];
+      const rows = artefacts.flatMap((artefact) => ownerStates.map((state) => ({ ...artefact, state })));
+
+      const lockArtefactsIn = async (directory: string): Promise<string[]> =>
+        (await readdir(directory)).filter((entry) => LOCK_ARTIFACT_PATTERN.test(entry)).sort();
+
+      /** A temporary file's name carries no start time: only a PID with no process proves its owner dead. */
+      const temporaryOwnerIsAlive = (entry: string): boolean =>
+        entry.endsWith('.tmp') && entry.includes(`-${process.pid}-`);
+
+      test.each(rows)('$name, owner $state', async (row) => {
+        const { lockPath, stateDirectory, storeDirectory } = await staleStore();
+        const owner = await ownerIn(row.state);
+        for (const plant of row.plant) {
+          await plant({ lockPath, owner, stateDirectory });
+        }
+        const planted = await lockArtefactsIn(storeDirectory);
+        const lockBefore = (await Bun.file(lockPath).exists()) ? await readFile(lockPath, 'utf8') : undefined;
+        const ownerFileStands = row.plant.some((plant) => plant !== temporaryLock);
+
+        const attempt = acquireLock(stateDirectory, OTHER_INSTANCE_ID);
+
+        if (ownerFileStands && !owner.provenDead) {
+          // A competitor that may be alive refuses this start, exactly as before; nothing of this start is left.
+          expect(await failureOf(attempt)).toBeInstanceOf(UsageEngineWriterLockContendedError);
+          expect(await lockArtefactsIn(storeDirectory)).toEqual(planted);
+          if (lockBefore === undefined) {
+            await expect(Bun.file(lockPath).exists()).resolves.toBe(false);
+          } else {
+            expect(await readFile(lockPath, 'utf8')).toBe(lockBefore);
+          }
+          return;
+        }
+        const lease = await attempt;
+        expect(JSON.parse(await readFile(lockPath, 'utf8')).instanceId).toBe(OTHER_INSTANCE_ID);
+        expect((await lstat(lockPath)).nlink).toBe(1);
+        await lease.release();
+        // A dead owner's files are gone; a temporary file whose PID is alive stays.
+        expect(await lockArtefactsIn(storeDirectory)).toEqual(planted.filter(temporaryOwnerIsAlive));
+      });
+
+      test.each([
+        {
+          at: 'surveyed',
+          name: 'its detached claim beside the lock it published',
+          plant: [detachedClaimBesideItsLock],
+        },
+        {
+          at: 'adopted',
+          name: 'its second claim of the stale lock, while this start adopts the first',
+          plant: [
+            claim,
+            ({ lockPath, owner }: Planted) =>
+              link(lockPath, ownerFilePath(lockPath, 'recovery', owner, 'ffffffff-ffff-4fff-8fff-fffffffffff2')),
+          ],
+        },
+      ] as const)('a peer that found the same owner dead removed $name first: this start goes on', async (row) => {
+        const { lockPath, stateDirectory, storeDirectory } = await staleStore();
+        const owner = await ownerIn('dead');
+        for (const plant of row.plant) {
+          await plant({ lockPath, owner, stateDirectory });
+        }
+        const removedByPeer = (await claimsIn(storeDirectory)).at(-1) as string;
+        let peerActed = false;
+
+        const lease = await acquireWithSteps(stateDirectory, async (step) => {
+          if (step === row.at && !peerActed) {
+            peerActed = true;
+            await unlink(removedByPeer);
+          }
+        });
+
+        expect(peerActed).toBe(true);
+        expect(JSON.parse(await readFile(lockPath, 'utf8')).instanceId).toBe(OTHER_INSTANCE_ID);
+        await lease.release();
+        expect(await lockArtefactsIn(storeDirectory)).toEqual([]);
+      });
+
+      /**
+       * The invariant these sequences test: until a new writer's lock is published, the stale lock keeps a name a later
+       * start recovers from (the lock path or a recovery claim). So after any one failure or death of a start, at any
+       * step of its recovery, the next start with no engine alive acquires, and never two writers at once.
+       *
+       * Start A is scripted: its files are named after a live child process, it takes the steps of a recovery on disk,
+       * and it dies (the child is killed) right after one of them. Start B is a real acquisition driven through its step
+       * seam: it may see A take its last step at one of B's points, or fail or die at any of its own points. Start C is
+       * the next real acquisition, once neither A nor B is alive.
+       */
+      describe('after a start failed or died at any step of a recovery, the next start acquires', () => {
+        const deadStart: Owner = { pid: DEAD_PID, provenDead: true, startTimeTicks: '4242' };
+        const A_FILE_ID = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+
+        interface SequenceStore {
+          readonly a: Owner;
+          readonly claimPath: string;
+          readonly intentPath: string;
+          readonly lockPath: string;
+          readonly rendezvousPath: string;
+          readonly stateDirectory: string;
+          readonly storeDirectory: string;
+          readonly temporaryPath: string;
+        }
+
+        /** The files a recovering start leaves, step by step, in the protocol's order. */
+        const RECOVERY_STEPS: readonly {
+          readonly name: string;
+          readonly take: (store: SequenceStore) => Promise<void>;
+        }[] = [
+          {
+            name: 'created its intent',
+            take: ({ intentPath }) => writeFile(intentPath, '', { flag: 'wx', mode: 0o600 }),
+          },
+          { name: 'linked its claim to the stale lock', take: ({ claimPath, lockPath }) => link(lockPath, claimPath) },
+          { name: 'unlinked the stale lock', take: ({ lockPath }) => unlink(lockPath) },
+          { name: 'removed the stale rendezvous', take: ({ rendezvousPath }) => unlink(rendezvousPath) },
+          {
+            name: 'wrote its new lock',
+            take: async ({ a, stateDirectory, temporaryPath }) =>
+              writeFile(
+                temporaryPath,
+                `${JSON.stringify(await lockMetadata(stateDirectory, a.pid, a.startTimeTicks))}\n`,
+                { flag: 'wx', mode: 0o600 },
+              ),
+          },
+          { name: 'linked its new lock', take: ({ lockPath, temporaryPath }) => link(temporaryPath, lockPath) },
+          { name: 'removed its temporary lock file', take: ({ temporaryPath }) => unlink(temporaryPath) },
+          { name: 'removed its claim', take: ({ claimPath }) => unlink(claimPath) },
+        ];
+        const NO_STEP = -1;
+        const aStates = [NO_STEP, ...RECOVERY_STEPS.keys()];
+        const aStateName = (diesAfter: number): string =>
+          diesAfter === NO_STEP ? 'no earlier start' : `A died after it ${RECOVERY_STEPS[diesAfter]?.name}`;
+
+        const sequenceStore = async (a: Owner): Promise<SequenceStore> => {
+          const { lockPath, stateDirectory, storeDirectory } = await staleStore();
+          const rendezvous = await publishUsageEngineRendezvous({
+            instanceId: INSTANCE_ID,
+            port: 41_052,
+            stateDirectory,
+            targetId: targetIdFor(stateDirectory),
+            token: TOKEN,
+          });
+          return {
+            a,
+            claimPath: ownerFilePath(lockPath, 'recovery', a, A_FILE_ID),
+            intentPath: ownerFilePath(lockPath, 'acquire', a, A_FILE_ID),
+            lockPath,
+            rendezvousPath: rendezvous.path,
+            stateDirectory,
+            storeDirectory,
+            temporaryPath: path.join(storeDirectory, `.ai-usage-engine-lock-${a.pid}-${A_FILE_ID}.tmp`),
+          };
+        };
+
+        /** A start's process ended: its files stay exactly as they are, named after a PID no process has. */
+        const endThisStartsProcess = async (storeDirectory: string): Promise<void> => {
+          const ownStartTime = (await ownerIn('alive')).startTimeTicks;
+          for (const entry of await readdir(storeDirectory)) {
+            const renamed = entry
+              .replace(`-${process.pid}-${ownStartTime}-`, `-${deadStart.pid}-${deadStart.startTimeTicks}-`)
+              .replace(`-lock-${process.pid}-`, `-lock-${deadStart.pid}-`);
+            if (renamed !== entry) {
+              await rename(path.join(storeDirectory, entry), path.join(storeDirectory, renamed));
+            }
+          }
+        };
+
+        type BPoint = string;
+        /** B's death after its lock is linked is a writer's death: the stale-lock rows of A cover it. */
+        const LINKED_POINT = 'after its lock was linked';
+
+        interface Sequence {
+          readonly aDiesAfter: number;
+          /** A takes its next step at this point of B (after B's survey, by default for the rows), then dies. */
+          readonly aStepsAt?: BPoint;
+          readonly bFault?: { readonly at: BPoint; readonly kind: 'dies' | 'fails' };
+        }
+
+        /** Runs A, B and C and returns B's trace of points and every way the sequence broke the invariant. */
+        interface SequenceRun {
+          /** Whether A's step at `aStepsAt` was taken, or could not be (its files no longer allow it). */
+          readonly aStep: 'impossible' | 'not reached' | 'taken' | undefined;
+          readonly trace: BPoint[];
+          readonly violations: string[];
+        }
+
+        const runSequence = async (sequence: Sequence): Promise<SequenceRun> => {
+          const aProcess = Bun.spawn(['sleep', '600'], { stderr: 'ignore', stdout: 'ignore' });
+          const killA = async (): Promise<void> => {
+            aProcess.kill('SIGKILL');
+            await aProcess.exited;
+          };
+          try {
+            return await runSequenceWithA(sequence, aProcess.pid, killA);
+          } finally {
+            await killA();
+          }
+        };
+
+        const runSequenceWithA = async (
+          sequence: Sequence,
+          aPid: number,
+          killA: () => Promise<void>,
+        ): Promise<SequenceRun> => {
+          const store = await sequenceStore({
+            pid: aPid,
+            provenDead: false,
+            startTimeTicks: await readProcessStartTimeTicks(aPid),
+          });
+          for (const step of RECOVERY_STEPS.slice(0, sequence.aDiesAfter + 1)) {
+            await step.take(store);
+          }
+          if (!sequence.aStepsAt) {
+            await killA();
+          }
+          const trace: BPoint[] = [];
+          const counts = new Map<string, number>();
+          const aNextStep = sequence.aStepsAt ? RECOVERY_STEPS[sequence.aDiesAfter + 1] : undefined;
+          let aStep: SequenceRun['aStep'] = aNextStep ? 'not reached' : undefined;
+          let announceDeath: (() => void) | undefined;
+          const death = new Promise<'died'>((resolve) => {
+            announceDeath = () => resolve('died');
+          });
+          let bury: ((reason: Error) => void) | undefined;
+          const at = async (point: string): Promise<void> => {
+            const occurrence = (counts.get(point) ?? 0) + 1;
+            counts.set(point, occurrence);
+            const label = `${point} #${occurrence}`;
+            trace.push(label);
+            if (label === sequence.aStepsAt && aNextStep) {
+              aStep = await aNextStep.take(store).then(
+                () => 'taken',
+                () => 'impossible',
+              );
+              await killA();
+            }
+            if (sequence.bFault?.at !== label) {
+              return;
+            }
+            if (sequence.bFault.kind === 'fails') {
+              throw new Error('injected failure of start B');
+            }
+            await endThisStartsProcess(store.storeDirectory);
+            announceDeath?.();
+            // A dead start takes no further step. Once its store is gone it is let go, so that it closes what it holds.
+            await new Promise<never>((_resolve, reject) => {
+              bury = reject;
+            });
+          };
+
+          const bAttempt = acquireUsageEngineLock({
+            afterRecoveredLockLinked: () => at(LINKED_POINT),
+            atRecoveryClaimStep: (step) => at(step),
+            beforeRecoveredLockPublication: () => at('before its lock is published'),
+            databasePath: databasePathFor(store.stateDirectory),
+            instanceId: OTHER_INSTANCE_ID,
+            stateDirectory: store.stateDirectory,
+          }).then(
+            (lease) => ({ lease }),
+            (error: unknown) => ({ error }),
+          );
+          try {
+            const b = await Promise.race([bAttempt, death]);
+            await killA();
+            return { aStep, trace, violations: await thenBAndC(store, trace, b) };
+          } finally {
+            await rm(store.stateDirectory, { force: true, recursive: true });
+            bury?.(new Error('start B is dead'));
+            await bAttempt;
+          }
+        };
+
+        /** B's outcome is checked, then C starts with no engine alive. */
+        const thenBAndC = async (
+          store: SequenceStore,
+          trace: BPoint[],
+          b: 'died' | { readonly error: unknown } | { readonly lease: Awaited<ReturnType<typeof acquireLock>> },
+        ): Promise<string[]> => {
+          const violations: string[] = [];
+          if (b !== 'died' && 'lease' in b) {
+            const whileBHolds = await failureOf(acquireLock(store.stateDirectory));
+            if (!(whileBHolds instanceof UsageEngineWriterLockContendedError)) {
+              violations.push(`a start while B held the lock was not refused as contended: ${String(whileBHolds)}`);
+            }
+            await b.lease.release();
+          } else if (b !== 'died') {
+            trace.push(`B failed: ${b.error instanceof Error ? b.error.message : String(b.error)}`);
+            await endThisStartsProcess(store.storeDirectory);
+          }
+
+          const c = await acquireLock(store.stateDirectory, THIRD_INSTANCE_ID).then(
+            (lease) => ({ lease }),
+            (error: unknown) => ({ error }),
+          );
+          if ('error' in c) {
+            violations.push(`C was refused: ${c.error instanceof Error ? c.error.message : String(c.error)}`);
+            return violations;
+          }
+          const lock = await lstat(store.lockPath);
+          if (lock.nlink !== 1 || JSON.parse(await readFile(store.lockPath, 'utf8')).instanceId !== THIRD_INSTANCE_ID) {
+            violations.push("the lock C acquired is not C's alone");
+          }
+          if (await Bun.file(store.rendezvousPath).exists()) {
+            violations.push('the stale rendezvous was left');
+          }
+          const leftover = await lockArtefactsIn(store.storeDirectory);
+          if (leftover.length > 0) {
+            violations.push(`files of a recovery were left: ${leftover.join(', ')}`);
+          }
+          await c.lease.release();
+          return violations;
+        };
+
+        test.each(aStates.map((aDiesAfter) => ({ aDiesAfter, name: aStateName(aDiesAfter) })))(
+          '$name, then B and C start: both acquire in turn',
+          async ({ aDiesAfter }) => {
+            const { trace, violations } = await runSequence({ aDiesAfter });
+            expect(violations).toEqual([]);
+            expect(trace.filter((point) => point.startsWith('B failed'))).toEqual([]);
+          },
+        );
+
+        test.each(RECOVERY_STEPS.map((step, index) => ({ aDiesAfter: index - 1, name: step.name })))(
+          'A $name after B surveyed, then died: B goes on, then C acquires',
+          async ({ aDiesAfter }) => {
+            const { aStep, violations } = await runSequence({ aDiesAfter, aStepsAt: 'surveyed #1' });
+            expect(aStep).toBe('taken');
+            expect(violations).toEqual([]);
+          },
+        );
+
+        test.each(
+          aStates.flatMap((aDiesAfter) =>
+            (['fails', 'dies'] as const).map((kind) => ({ aDiesAfter, kind, name: aStateName(aDiesAfter) })),
+          ),
+        )(
+          '$name, B $kind at each of its steps: C acquires',
+          async ({ aDiesAfter, kind }) => {
+            const { trace, violations: cleanRun } = await runSequence({ aDiesAfter });
+            expect(cleanRun).toEqual([]);
+            const points = trace.filter((point) => !(kind === 'dies' && point.startsWith(LINKED_POINT)));
+            expect(points.length).toBeGreaterThan(0);
+            const violations: string[] = [];
+            for (const at of points) {
+              const run = await runSequence({ aDiesAfter, bFault: { at, kind } });
+              if (!run.trace.includes(at)) {
+                violations.push(`${at}: B never reached it`);
+              }
+              violations.push(...run.violations.map((violation) => `${at}: ${violation}`));
+            }
+            expect(violations).toEqual([]);
+          },
+          60_000,
+        );
+      });
+    });
+  });
+
   test('rolls back a takeover when recovered-lock publication is denied', async () => {
     const stateDirectory = await createFixture();
     const lockPath = await writeLock(stateDirectory, await lockMetadata(stateDirectory, 2_147_483_647));
@@ -1459,6 +2756,67 @@ describe('usage engine writer lock', () => {
 
     await expect(Bun.file(temporaryPath).exists()).resolves.toBe(false);
     await lock.release();
+  });
+
+  describe('a lock temporary file that changes after the scavenger listed it', () => {
+    const listedTemporary = async () => {
+      const stateDirectory = await createFixture();
+      const databaseDirectory = path.dirname(databasePathFor(stateDirectory));
+      await mkdir(databaseDirectory, { mode: 0o700, recursive: true });
+      const temporaryPath = path.join(
+        databaseDirectory,
+        `.ai-usage-engine-lock-${process.pid}-22222222-2222-4222-8222-222222222222.tmp`,
+      );
+      await writeFile(temporaryPath, 'published by a peer\n', { mode: 0o600 });
+      return { stateDirectory, temporaryPath };
+    };
+
+    test('is a peer step when it is gone: a winner unlinks its temporary file after publication', async () => {
+      const { stateDirectory, temporaryPath } = await listedTemporary();
+      let removed = false;
+
+      const lock = await acquireUsageEngineLock({
+        afterLockTemporaryListed: async (listedPath) => {
+          if (listedPath === temporaryPath && !removed) {
+            removed = true;
+            await unlink(listedPath);
+          }
+        },
+        databasePath: databasePathFor(stateDirectory),
+        instanceId: INSTANCE_ID,
+        stateDirectory,
+      });
+
+      expect(removed).toBe(true);
+      await lock.release();
+    });
+
+    test('stays refused and preserved when it is replaced by a symlink', async () => {
+      const { stateDirectory, temporaryPath } = await listedTemporary();
+      let replaced = false;
+
+      const failure = await acquireUsageEngineLock({
+        afterLockTemporaryListed: async (listedPath) => {
+          if (listedPath === temporaryPath && !replaced) {
+            replaced = true;
+            await unlink(listedPath);
+            await symlink(path.join(path.dirname(listedPath), 'elsewhere'), listedPath);
+          }
+        },
+        databasePath: databasePathFor(stateDirectory),
+        instanceId: INSTANCE_ID,
+        stateDirectory,
+      }).then(
+        () => new Error('the acquisition resolved'),
+        (error: unknown) => error,
+      );
+
+      expect(failure).not.toBeInstanceOf(UsageEngineWriterLockContendedError);
+      expect(failure).toMatchObject({
+        message: expect.stringContaining('lock temporary file was suspicious and preserved'),
+      });
+      expect((await lstat(temporaryPath)).isSymbolicLink()).toBe(true);
+    });
   });
 
   test('preserves and rejects an orphan rendezvous without a lock', async () => {

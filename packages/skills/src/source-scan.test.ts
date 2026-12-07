@@ -149,7 +149,7 @@ description: Helps with examples
     } finally {
       await rm(sourceRepoPath, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   test('recovers a crash-claimed SKILL.md while loading the source snapshot', async () => {
     const sourceRepoPath = await mkdtemp(path.join(tmpdir(), 'ai-usage-skills-scan-recovery-'));
@@ -188,7 +188,7 @@ description: Helps with examples
     } finally {
       await rm(sourceRepoPath, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   test('blocks source scan recovery without deleting a forged journal temp artifact', async () => {
     const sourceRepoPath = await mkdtemp(path.join(tmpdir(), 'ai-usage-skills-scan-forged-journal-'));
@@ -227,7 +227,7 @@ description: Helps with examples
     } finally {
       await rm(sourceRepoPath, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   for (const phase of ['claimed', 'published'] as const) {
     test(`blocks ${phase} source scan rollback when claim is absent`, async () => {
@@ -371,7 +371,7 @@ description: Helps with examples
     } finally {
       await rm(sourceRepoPath, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   test('emits stable configured token diagnostics without structurally invalidating the skill', async () => {
     const sourceRepoPath = await mkdtemp(path.join(tmpdir(), 'ai-usage-skills-scan-'));

@@ -12,7 +12,10 @@ import {
   type BoundedProcessRunner,
 } from '@ai-usage/local-machine/bounded-process';
 import { setClaudeSkillObservationCeilingForTesting } from '@ai-usage/local-machine/claude-session-facts';
+import { LocalHistoryError } from '@ai-usage/local-machine/errors';
 import { createLocalHistoryStorage, LocalHistoryStorage } from '@ai-usage/local-machine/local-history';
+import { aiUsageConfigPath, repoAiUsageConfigPath } from '@ai-usage/local-machine/machine-config';
+import { resolvePathCandidates } from '@ai-usage/local-machine/platform-paths';
 import { canonicalInstantFromDate, parseCanonicalInstant } from '@ai-usage/report-core/canonical-instant';
 import type { CodexWorkObservation } from '@ai-usage/report-core/codex-work-observation';
 import type { FocusedReportSupport } from '@ai-usage/report-core/focused-report-query';
@@ -60,6 +63,7 @@ import {
   pullRequestRunWarnings,
   type ScheduledSource,
   type SourceRunContext,
+  SourceRunError,
 } from './source-adapters';
 import { sanitizeWarnings } from './source-control-state';
 import {
@@ -627,6 +631,220 @@ describe('scheduled source adapters', () => {
       expect(await Bun.file(staged.path).exists()).toBe(true);
       expect(await Bun.file(sourcePath).text()).toBe(`${csv}\n`);
       expect(await Bun.file(path.join(root, 'ai-usage.config.ts')).exists()).toBe(false);
+    } finally {
+      rmSync(root, { force: true, recursive: true });
+    }
+  });
+
+  // A config that cannot be used fails the Cursor run with that failure as its cause; it never reads as an
+  // input that went away, and the other sources of the pass still run.
+  test.each([
+    ['a home config of the wrong shape', 'home', '{"projectAliases":7}'],
+    ['a home config that is not JSON', 'home', '{"projectAliases": fixturetoken'],
+    ['a repository config of the wrong shape', 'repo', 'export default { projectAliases: 7 };'],
+  ] as const)('fails the Cursor run on %s and still runs the other sources', async (_case, side, content) => {
+    const root = mkdtempSync(path.join(tmpdir(), 'engine-source-cursor-config-'));
+    try {
+      const home = path.join(root, 'home');
+      const storage = createLocalHistoryStorage(home);
+      writeClaudeSession(home);
+      const cursorInput = resolvePathCandidates(storage).cursor.stateVscdb[0];
+      if (!cursorInput) {
+        throw new Error('No Cursor input candidate');
+      }
+      mkdirSync(path.dirname(cursorInput), { recursive: true });
+      writeFileSync(cursorInput, '');
+      const configPath = side === 'home' ? aiUsageConfigPath(storage) : repoAiUsageConfigPath(root);
+      mkdirSync(path.dirname(configPath), { recursive: true });
+      writeFileSync(configPath, content, { mode: 0o600 });
+      const registry = await createRegistry(home, { configCwd: root });
+      const cursor = registry.get('cursor.sessions');
+      const claude = registry.get('claude.sessions');
+      if (!(cursor && claude)) {
+        throw new Error('A session source is missing');
+      }
+
+      const detection = await Effect.runPromise(cursor.detect);
+      const exit = await Effect.runPromiseExit(cursor.run(progressContext([])));
+      const claudeDetection = await Effect.runPromise(claude.detect);
+      const claudeResult = await Effect.runPromise(claude.run(progressContext([])));
+
+      expect(detection).toEqual({
+        availability: 'misconfigured',
+        reason: { code: 'misconfigured', message: 'The source configuration is invalid.' },
+      });
+      const failure = Exit.isFailure(exit) ? exit.cause.reasons.find((reason) => reason._tag === 'Fail') : undefined;
+      const error = failure?._tag === 'Fail' ? failure.error : exit;
+      expect(error).toMatchObject({
+        _tag: 'SourceRunError',
+        message: `The ai-usage config is invalid: ${configPath}`,
+        sourceId: 'cursor.sessions',
+      });
+      const cause = error instanceof SourceRunError ? error.cause : undefined;
+      expect(cause).toBeInstanceOf(LocalHistoryError);
+      expect(cause).toMatchObject({ path: configPath });
+      expect(claudeDetection.availability).toBe('detected');
+      expect(claudeResult).toMatchObject({ changed: true, inputCount: 1 });
+    } finally {
+      rmSync(root, { force: true, recursive: true });
+    }
+  });
+
+  // A managed export the engine refuses is not a missing input either: the Cursor run fails with that refusal
+  // as its cause, and the other sources of the pass still run.
+  test('fails the Cursor run on a refused managed export and still runs the other sources', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'engine-source-cursor-managed-'));
+    try {
+      const home = path.join(root, 'home');
+      writeClaudeSession(home);
+      const exportDirectory = path.join(root, '.ai-usage', 'cursor-exports');
+      mkdirSync(exportDirectory, { mode: 0o700, recursive: true });
+      writeFileSync(path.join(exportDirectory, 'notes.csv'), 'fixture\n', { mode: 0o600 });
+      const registry = await createRegistry(home, { configCwd: root });
+      const cursor = registry.get('cursor.sessions');
+      const claude = registry.get('claude.sessions');
+      if (!(cursor && claude)) {
+        throw new Error('A session source is missing');
+      }
+
+      const detection = await Effect.runPromise(cursor.detect);
+      const exit = await Effect.runPromiseExit(cursor.run(progressContext([])));
+      const claudeResult = await Effect.runPromise(claude.run(progressContext([])));
+
+      expect(detection.availability).toBe('misconfigured');
+      const failure = Exit.isFailure(exit) ? exit.cause.reasons.find((reason) => reason._tag === 'Fail') : undefined;
+      const error = failure?._tag === 'Fail' ? failure.error : exit;
+      expect(error).toMatchObject({
+        _tag: 'SourceRunError',
+        message: 'The source failed while reading or persisting local data.',
+        sourceId: 'cursor.sessions',
+      });
+      expect(claudeResult).toMatchObject({ changed: true, inputCount: 1 });
+    } finally {
+      rmSync(root, { force: true, recursive: true });
+    }
+  });
+
+  // The run detects again once the config reads: a config repaired after the detection is a normal run, not
+  // an input that went away.
+  test('runs Cursor normally when its config is repaired between the detection and the run', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'engine-source-cursor-repaired-'));
+    try {
+      const home = path.join(root, 'home');
+      const inboxDirectory = path.join(root, 'state', 'inbox');
+      const sourcePath = path.join(root, 'cursor-source.csv');
+      const csv = [
+        'Date,User,Kind,Model,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Cost',
+        '2026-07-30T10:00:00.000Z,user,On-Demand,gpt-5,0,10,0,5,0.01',
+      ].join('\n');
+      mkdirSync(inboxDirectory, { mode: 0o700, recursive: true });
+      writeFileSync(sourcePath, `${csv}\n`, { mode: 0o640 });
+      await stageCursorUsageExport(
+        { filePath: sourcePath, kind: 'operator-file' },
+        { configCwd: root, inboxDirectory, operatorCwd: root },
+      );
+      const storage = createLocalHistoryStorage(home);
+      const configPath = aiUsageConfigPath(storage);
+      mkdirSync(path.dirname(configPath), { recursive: true });
+      writeFileSync(configPath, '{}', { mode: 0o600 });
+      // The first config read (the run's detection) sees a config of the wrong shape; later reads see it repaired.
+      let configReads = 0;
+      const repairedAfterFirstRead: typeof storage = {
+        ...storage,
+        readText: (filePath, ...rest) => {
+          if (filePath === configPath) {
+            configReads++;
+            if (configReads === 1) {
+              return Effect.succeed('{"projectAliases":7}');
+            }
+          }
+          return storage.readText(filePath, ...rest);
+        },
+      };
+      const registry = await Effect.runPromise(
+        createScheduledSourceRegistry({ ...isolatedSourceOptions, configCwd: root, machine }).pipe(
+          Effect.provideService(LocalHistoryStorage, repairedAfterFirstRead),
+        ),
+      );
+      const cursor = registry.get('cursor.sessions');
+      if (!cursor) {
+        throw new Error('Cursor source is missing');
+      }
+
+      const result = await Effect.runPromise(cursor.run(progressContext([])));
+
+      expect(configReads).toBeGreaterThan(1);
+      expect(result).toMatchObject({ changed: true, inputCount: 1, outputCount: 1 });
+      expect(result.unavailable).toBeUndefined();
+    } finally {
+      rmSync(root, { force: true, recursive: true });
+    }
+  });
+
+  // A config that breaks again after the run re-detected it is still a config failure, never an input that went
+  // away: the run fails with the config failure when the next read sees it, and as a source failure otherwise.
+  test.each([
+    [
+      'invalid, then valid, then invalid',
+      (read: number) => read !== 2,
+      (configPath: string) => ({
+        message: `The ai-usage config is invalid: ${configPath}`,
+        cause: LocalHistoryError,
+      }),
+    ],
+    [
+      'invalid and valid in turn',
+      (read: number) => read % 2 === 1,
+      (_configPath: string) => ({
+        message: 'The source failed while reading or persisting local data.',
+        cause: Error,
+      }),
+    ],
+  ] as const)('fails the Cursor run when its config reads %s', async (_case, invalidOnRead, expected) => {
+    const root = mkdtempSync(path.join(tmpdir(), 'engine-source-cursor-flipping-'));
+    try {
+      const home = path.join(root, 'home');
+      const storage = createLocalHistoryStorage(home);
+      const cursorInput = resolvePathCandidates(storage).cursor.stateVscdb[0];
+      if (!cursorInput) {
+        throw new Error('No Cursor input candidate');
+      }
+      mkdirSync(path.dirname(cursorInput), { recursive: true });
+      writeFileSync(cursorInput, '');
+      const configPath = aiUsageConfigPath(storage);
+      mkdirSync(path.dirname(configPath), { recursive: true });
+      writeFileSync(configPath, '{}', { mode: 0o600 });
+      let configReads = 0;
+      const flipping: typeof storage = {
+        ...storage,
+        readText: (filePath, ...rest) => {
+          if (filePath === configPath) {
+            configReads++;
+            if (invalidOnRead(configReads)) {
+              return Effect.succeed('{"projectAliases":7}');
+            }
+          }
+          return storage.readText(filePath, ...rest);
+        },
+      };
+      const registry = await Effect.runPromise(
+        createScheduledSourceRegistry({ ...isolatedSourceOptions, configCwd: root, machine }).pipe(
+          Effect.provideService(LocalHistoryStorage, flipping),
+        ),
+      );
+      const cursor = registry.get('cursor.sessions');
+      if (!cursor) {
+        throw new Error('Cursor source is missing');
+      }
+
+      const exit = await Effect.runPromiseExit(cursor.run(progressContext([])));
+
+      expect(configReads).toBeGreaterThan(2);
+      const failure = Exit.isFailure(exit) ? exit.cause.reasons.find((reason) => reason._tag === 'Fail') : undefined;
+      const error = failure?._tag === 'Fail' ? failure.error : exit;
+      const { cause, message } = expected(configPath);
+      expect(error).toMatchObject({ _tag: 'SourceRunError', message, sourceId: 'cursor.sessions' });
+      expect(error instanceof SourceRunError ? error.cause : undefined).toBeInstanceOf(cause);
     } finally {
       rmSync(root, { force: true, recursive: true });
     }
@@ -3913,7 +4131,8 @@ describe('session launch evidence', () => {
       expect(result.warnings).toContainEqual(
         expect.objectContaining({
           code: 'launchEvidence.storeRefused',
-          message: expect.stringContaining('1 local record'),
+          message:
+            'Claude sessions: the usage store refused the launch evidence of 1 session(s); it was not stored this pass and usage is unaffected.',
         }),
       );
     } finally {

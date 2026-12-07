@@ -51,8 +51,12 @@ test('the Pilot view files tasks in bands and says each lifecycle in words', asy
   const inFlight = page.getByRole('region', { name: IN_FLIGHT_BAND });
   const toTidy = page.getByRole('region', { name: TO_TIDY_BAND });
   await expect(yours.locator(row(page, ids.payments))).toHaveCount(1);
-  await expect(inFlight.locator(row(page, ids.running))).toHaveCount(1);
-  await expect(toTidy.locator(row(page, ids.analysis))).toHaveCount(1);
+  // No session reads as running in production: this task's three local changes make it the operator's move.
+  await expect(yours.locator(row(page, ids.running))).toHaveCount(1);
+  await expect(inFlight.locator(row(page, ids.running))).toHaveCount(0);
+  // A Claude session without a Desktop record is read partially, so the analysis waits for a choice in flight.
+  await expect(inFlight.locator(row(page, ids.analysis))).toHaveCount(1);
+  await expect(row(page, ids.analysis).locator('.wt-row-next')).toHaveText('Next: Choose the next step');
   await expect(toTidy.locator(row(page, ids.uploads))).toHaveCount(1);
 
   const payments = row(page, ids.payments);
