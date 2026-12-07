@@ -789,9 +789,10 @@
         )}
       projectEditor={{
         disabled: !mutationsEnabled,
+        // The save's success invalidates the current report aliases, which reads this destination
+        // again; an explicit refetch here would read it twice, and wait for a network while offline.
         onSave: async (groups) => {
           await persistProjectGroups(groups);
-          await destinationQuery.refetch();
         },
         payload: projectPayload,
       }}
