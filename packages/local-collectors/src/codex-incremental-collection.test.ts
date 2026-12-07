@@ -103,7 +103,7 @@ describe('incremental Codex collection', () => {
     rmSync(home, { recursive: true, force: true });
   });
 
-  test('emits one row for a session id two rollouts share, the copy the store kept', async () => {
+  test('emits one row for a session id two rollouts share, the copy with the larger counter', async () => {
     writeRollout('rollout-a-first.jsonl', rollout({ id: 'shared', minute: 1, skill: 'alpha', total: 900 }));
     writeRollout('rollout-b-resumed.jsonl', rollout({ id: 'shared', minute: 5, skill: 'beta', total: 100 }));
     writeRollout('rollout-c-other.jsonl', rollout({ id: 'other', minute: 3, skill: 'alpha', total: 50 }));
@@ -112,8 +112,9 @@ describe('incremental Codex collection', () => {
     const second = await fullCollection();
 
     expect(first.rows.map((row) => row.source?.sourceSessionId).sort()).toEqual(['other', 'shared']);
-    // The later rollout in session order is the one an import of both copies left in the store.
-    expect(first.rows.find((row) => row.source?.sourceSessionId === 'shared')?.tokIn).toBe(90);
+    // The copy with the larger cumulative counter, here the earlier rollout (plan 146 C1; before it
+    // the later one in session order, 90 tokens in).
+    expect(first.rows.find((row) => row.source?.sourceSessionId === 'shared')?.tokIn).toBe(890);
     expect(second.rows).toEqual(first.rows);
   });
 
@@ -214,6 +215,49 @@ describe('incremental Codex collection', () => {
     expect(comparable(changed)).toEqual(comparable(full));
     // Both copies' observations, deduplicated in the same order as a full pass.
     expect(changed.observations).toEqual(full.observations);
+  });
+
+  test('emits the same copy of a shared session id on complete, incremental and repeated passes', async () => {
+    writeRollout('rollout-a-first.jsonl', rollout({ id: 'shared', minute: 1, skill: 'alpha', total: 900 }));
+    writeRollout('rollout-b-resumed.jsonl', rollout({ id: 'shared', minute: 5, skill: 'beta', total: 100 }));
+    const collect = createCodexIncrementalCollector();
+    const sharedTokIn = (result: CodexCollectionResult) =>
+      result.rows.find((row) => row.source?.sourceSessionId === 'shared')?.tokIn;
+
+    const complete = await run(collect({ complete: true }), storage);
+    expect(sharedTokIn(complete)).toBe(890);
+    expect(comparable(await run(collect({ complete: false }), storage))).toEqual(comparable(complete));
+
+    // Each step changes one copy only, so the incremental pass reads that copy and takes the other
+    // from its index; the kept copy follows the counters, never which rollout was read.
+    const steps: { readonly expected: number; readonly write: () => void }[] = [
+      {
+        expected: 940,
+        write: () =>
+          writeRollout('rollout-b-resumed.jsonl', rollout({ id: 'shared', minute: 5, skill: 'beta', total: 950 })),
+      },
+      {
+        expected: 890,
+        write: () =>
+          writeRollout('rollout-b-resumed.jsonl', rollout({ id: 'shared', minute: 5, skill: 'beta', total: 100 })),
+      },
+      // Equal counters: the later rollout name, whichever copy changed.
+      {
+        expected: 90,
+        write: () =>
+          writeRollout('rollout-a-first.jsonl', rollout({ id: 'shared', minute: 1, skill: 'gamma', total: 100 })),
+      },
+      { expected: 90, write: () => undefined },
+    ];
+    for (const step of steps) {
+      step.write();
+      const incremental = await run(collect({ complete: false }), storage);
+      const repeated = await run(collect({ complete: false }), storage);
+      const full = await fullCollection();
+      expect(comparable(incremental)).toEqual(comparable(full));
+      expect(comparable(repeated)).toEqual(comparable(full));
+      expect(sharedTokIn(full)).toBe(step.expected);
+    }
   });
 
   test('keeps a separate index per collector', async () => {
