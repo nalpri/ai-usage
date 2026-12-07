@@ -8,6 +8,7 @@
   import { invalidateWorkThreadQueries } from '../../query/options/work-threads';
   import { useOptionalWebQueryRpcContext } from '../../query/rpc-context.svelte';
   import { createWorkThreadCommandAction, createWorkThreadsClient } from '../../rpc/work-threads-client';
+  import { createWorkCommandEpisode } from './work-command-episode.svelte';
   import { workButton, workInput, workLink, workMuted, workRow, workStack } from './work-styles';
 
   let { row }: { row: SessionPresentationRow } = $props();
@@ -16,12 +17,30 @@
   let expanded = $state(false);
   let title = $state(untrack(() => displayTitle(row.sessionLabel || row.name || 'Untitled task')));
   let intent = $state<WorkThreadIntent>('change');
-  let pending = $state(false);
   let failure = $state<string | null>(null);
   let createdId = $state<string | null>(null);
   let retryCommand = $state<WorkThreadCommand | null>(null);
+  // A created task is shown at once; the creation stays pending until the reads it changes have landed.
+  const creation = createWorkCommandEpisode({
+    mutationFn: async ({ client, command }: { client: NonNullable<typeof rpc>; command: WorkThreadCommand }) => {
+      const result = await createWorkThreadsClient(client.workThreads).command(command);
+      if (result.ok && result.threadId !== null) {
+        createdId = result.threadId;
+        retryCommand = null;
+        await invalidateWorkThreadQueries(queryClient, result.threadId);
+      }
+      return result;
+    },
+    name: 'work-thread-intake',
+    queryClient,
+  });
+  const pending = $derived(creation.pending);
   const create = async (): Promise<void> => {
-    if (!rpc || pending || !row.source?.machineId || !row.source.sourceSessionId) {
+    if (!(rpc && row.source?.machineId && row.source.sourceSessionId)) {
+      return;
+    }
+    if (pending) {
+      failure = 'The task is still being created.';
       return;
     }
     const command =
@@ -43,23 +62,21 @@
           },
         ],
       });
-    pending = true;
     failure = null;
     try {
-      const result = await createWorkThreadsClient(rpc.workThreads).command(command);
+      const run = await creation.run({ client: rpc, command });
+      if (run.kind === 'busy') {
+        failure = 'The task is still being created.';
+        return;
+      }
+      const result = run.result;
       if (!result.ok) {
         failure = result.message;
         retryCommand = null;
-      } else if (result.threadId !== null) {
-        createdId = result.threadId;
-        retryCommand = null;
-        await invalidateWorkThreadQueries(queryClient, result.threadId);
       }
     } catch (error) {
       retryCommand = command;
       failure = error instanceof Error ? error.message : 'Task creation failed.';
-    } finally {
-      pending = false;
     }
   };
 </script>

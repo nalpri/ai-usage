@@ -86,3 +86,36 @@ test('renders measured, partially measured, and zero Analysis values distinctly'
     await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
   ).toBeLessThanOrEqual(0);
 });
+
+test('opens a Sessions row provenance marker without opening the row', async ({ page }) => {
+  await page.setViewportSize({ height: 1000, width: 1600 });
+  await openHydratedReport(page, '/?origin=%5B%5D');
+  await reportViewsFor(page).getByRole('link', { exact: true, name: 'Sessions' }).click();
+  await waitForFocusedReportSettled(page);
+  const marker = page
+    .locator('[data-session-surface="desktop"] tr[data-session-row-id]')
+    .locator('button[aria-haspopup="dialog"]')
+    .first();
+  await expect(marker).toBeVisible();
+  const name = (await marker.getAttribute('aria-label')) ?? '';
+  const explanation = page.getByRole('dialog', { exact: true, name });
+  const sessionDetails = page.getByRole('dialog', { name: 'Session details' });
+
+  // Enter on the marker opens its explanation; the row it sits in does not take the key.
+  await marker.focus();
+  await page.keyboard.press('Enter');
+  await expect(explanation).toBeVisible();
+  await expect(sessionDetails).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(explanation).toHaveCount(0);
+  await expect(marker).toBeFocused();
+
+  // So does Space, and a pointer click.
+  await page.keyboard.press('Space');
+  await expect(explanation).toBeVisible();
+  await expect(sessionDetails).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await marker.click();
+  await expect(explanation).toBeVisible();
+  await expect(sessionDetails).toHaveCount(0);
+});

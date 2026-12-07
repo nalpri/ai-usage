@@ -601,6 +601,47 @@ describe('transitions, cancellation, loss and release', () => {
     });
   });
 
+  test('refuses a target state the transition table does not reach from the row, leaving the row unchanged', async () => {
+    const dbPath = await createStore();
+    await request(dbPath, { jobId: 'job-1' });
+    await run(transitionDelegationJob({ at: LATER, dbPath, jobId: 'job-1', patch: { pid: 77, state: 'running' } }));
+    const storedRow = () => {
+      const db = new Database(dbPath, { readonly: true });
+      try {
+        return db.query('SELECT * FROM delegation_jobs WHERE job_id = ?').get('job-1');
+      } finally {
+        db.close();
+      }
+    };
+    const before = storedRow();
+    // A running job never steps back to `starting` or `requested`, and only insertion or loss
+    // marking writes `refused`, `abstained` or `lost`.
+    for (const state of ['requested', 'starting', 'refused', 'abstained', 'lost'] as const) {
+      expect(
+        await run(transitionDelegationJob({ at: END, dbPath, jobId: 'job-1', patch: { pid: 99, state } })),
+      ).toEqual({ applied: false });
+    }
+    expect(storedRow()).toEqual(before);
+    // The runtime's `running` write may land on a row already running (the harness init), as before.
+    expect(
+      await run(transitionDelegationJob({ at: END, dbPath, jobId: 'job-1', patch: { state: 'running' } })),
+    ).toEqual({ applied: true });
+    // An explicit `fromStates` may only narrow the states the table lets reach the target.
+    const widened = await Effect.runPromise(
+      Effect.flip(
+        transitionDelegationJob({
+          at: END,
+          dbPath,
+          fromStates: ['requested', 'running'],
+          jobId: 'job-1',
+          patch: { state: 'starting' },
+        }),
+      ),
+    );
+    expect(widened).toMatchObject({ operation: 'transitionDelegationJob', reason: 'invalid-input' });
+    expect((await run(queryDelegationJobs({ dbPath }))).jobs[0]).toMatchObject({ pid: 77, state: 'running' });
+  });
+
   test('a lost job keeps its reservation until release evidence; a late outcome is recorded without resurrecting it', async () => {
     const dbPath = await createStore();
     await request(dbPath, { jobId: 'job-1' });

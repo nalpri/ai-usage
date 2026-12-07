@@ -11,7 +11,7 @@ import {
 import { Effect } from 'effect';
 import { withUsageStoreReader, withUsageStoreWriter } from './connections';
 import { UsageStoreError, usageStoreError, usageStoreReadError } from './errors';
-import type { SqliteDatabase } from './sqlite-database';
+import { type SqliteDatabase, tableExists } from './sqlite-database';
 
 /** Parent sessions per import transaction; the engine slices a pass into batches of this size. */
 export const MAX_SESSION_LAUNCH_EVIDENCE_BATCH = 512;
@@ -305,7 +305,7 @@ export const querySessionLaunchEdges = (
   return withUsageStoreReader(input.dbPath, (db) =>
     Effect.try({
       try: () => {
-        if (!db.query("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'session_launch_edges'").get()) {
+        if (!tableExists(db, 'session_launch_edges')) {
           throw usageStoreError(
             'querySessionLaunchEdges',
             input.dbPath,

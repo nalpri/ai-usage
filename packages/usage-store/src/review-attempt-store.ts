@@ -11,6 +11,7 @@ import {
   type ReviewAttemptTarget,
   type ReviewHarnessGuarantee,
   type ReviewReservationReleaseEvidence,
+  reviewAttemptStatesReaching,
   type UnreadableReviewAttempt,
   unreadableReviewAttemptFromColumns,
 } from '@ai-usage/report-core/work-attempts';
@@ -29,6 +30,7 @@ import {
   type ReviewReservationHolder,
   readReviewReservationHolders,
 } from './review-reservations';
+import { tableColumns } from './sqlite-database';
 import { anyJsonValue, decodeNullableStoredJson, storedJsonOrFail } from './stored-json';
 
 /**
@@ -141,7 +143,11 @@ export interface TransitionReviewAttemptInput {
   readonly at: string;
   readonly attemptId: string;
   readonly dbPath: string;
-  /** The transition applies only when the row is in one of these states; defaults to the live states. */
+  /**
+   * With a target `patch.state`, the transition applies only from a state the transition table lets
+   * reach it, narrowed to these states when given (a state outside the table's is invalid input).
+   * Without one, it applies only from these states, by default the live states.
+   */
   readonly fromStates?: readonly ReviewAttemptState[];
   readonly patch: ReviewAttemptPatch;
 }
@@ -295,9 +301,7 @@ const SELECTED_COLUMN_NAMES = SELECT_COLUMNS.split(',').map((name) => name.trim(
  * columns (ADR 0055) is reported as typed `schema-too-old`, never as a raw storage failure.
  */
 const missingReviewAttemptColumns = (db: { query: (sql: string) => { all: () => unknown[] } }): readonly string[] => {
-  const present = new Set(
-    (db.query('PRAGMA table_info(review_attempts)').all() as { name?: unknown }[]).map((column) => column.name),
-  );
+  const present = new Set(tableColumns(db, 'review_attempts'));
   return SELECTED_COLUMN_NAMES.filter((name) => !present.has(name));
 };
 
@@ -550,13 +554,38 @@ export const requestReviewAttempt = (
   );
 };
 
+/** The states a transition may leave (`REVIEW_ATTEMPT_TRANSITIONS`); `undefined` when `fromStates` widens them. */
+const reviewAttemptTransitionSources = ({
+  fromStates,
+  patch,
+}: TransitionReviewAttemptInput): readonly ReviewAttemptState[] | undefined => {
+  if (patch.state === undefined) {
+    return fromStates ?? REVIEW_ATTEMPT_LIVE_STATES;
+  }
+  const reaching = reviewAttemptStatesReaching(patch.state);
+  if (fromStates === undefined) {
+    return reaching;
+  }
+  return fromStates.every((state) => reaching.includes(state)) ? fromStates : undefined;
+};
+
 export const transitionReviewAttempt = (
   input: TransitionReviewAttemptInput,
-): Effect.Effect<TransitionReviewAttemptResult, UsageStoreError> =>
-  withUsageStoreWriter(input.dbPath, (db) =>
+): Effect.Effect<TransitionReviewAttemptResult, UsageStoreError> => {
+  const fromStates = reviewAttemptTransitionSources(input);
+  if (fromStates === undefined) {
+    return Effect.fail(
+      usageStoreError(
+        'transitionReviewAttempt',
+        input.dbPath,
+        `The states ${input.fromStates?.join(', ')} include one the transition table does not let reach ${input.patch.state}.`,
+        'invalid-input',
+      ),
+    );
+  }
+  return withUsageStoreWriter(input.dbPath, (db) =>
     Effect.try({
       try: () => {
-        const fromStates = input.fromStates ?? REVIEW_ATTEMPT_LIVE_STATES;
         if (fromStates.length === 0) {
           return { applied: false };
         }
@@ -580,6 +609,7 @@ export const transitionReviewAttempt = (
       catch: (cause) => usageStoreError('transitionReviewAttempt', input.dbPath, cause, 'storage-failure'),
     }),
   );
+};
 
 export const markReviewAttemptsLost = (
   input: MarkReviewAttemptsLostInput,
