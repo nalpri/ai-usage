@@ -64,6 +64,7 @@
   import {
     isReportBootstrapReadFailure,
     refreshReportDestination,
+    reportDestinationKey,
     reportDestinationQueryOptions,
   } from '../../../query/options/report-destination';
   import {
@@ -88,7 +89,11 @@
   import CampaignLabelEditor from '../actions/campaign-label-editor.svelte';
   import type { CampaignLabelEditorState } from '../actions/campaign-label-editor-state';
   import type { CampaignSessionControlsBinding } from '../actions/campaign-session-controls-binding';
-  import { projectGroupsAfterWarningCleanup, saveProjectGroupsAtRevision } from '../actions/project';
+  import {
+    projectGroupsAfterWarningCleanup,
+    type ReportGroupsRead,
+    saveProjectGroupsAtRevision,
+  } from '../actions/project';
   import QuotaHistoryOwner from '../actions/quota-history-owner.svelte';
   import { reportMutationsEnabled } from '../actions/report-mutation-availability';
   import ActiveFilters from '../breakdown/active-filters.svelte';
@@ -640,9 +645,12 @@
     timelineValue = options.value;
   };
   const currentRevision = (): string => commit?.descriptor.revision ?? initialDescriptor.revision;
-  // While a read of the destination waits for a network (one a save invalidated while the browser
-  // reports itself offline), its project groups may predate that save: give no revision to save at.
-  const readRevision = (): string | undefined => (destinationQuery.isPaused ? undefined : currentRevision());
+  // Query keeps the destination invalidated (a save, a new publication, a failed read) until a read
+  // succeeds; until then its project groups may predate a write the engine accepted.
+  const readRevision = (): ReportGroupsRead =>
+    queryClient.getQueryState(reportDestinationKey())?.isInvalidated === false
+      ? { kind: 'read', revision: currentRevision() }
+      : { kind: 'not-read-again' };
   const persistProjectGroups = async (
     groups: readonly ProjectGroupConfig[],
     revision = currentRevision(),

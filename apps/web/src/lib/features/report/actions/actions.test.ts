@@ -108,7 +108,7 @@ describe('P8 report actions', () => {
     await saveProjectGroupsAtRevision(
       partial,
       'revision-a',
-      () => 'revision-a',
+      () => ({ kind: 'read', revision: 'revision-a' }),
       (_next, revision) => {
         saved.push(revision);
         return Promise.resolve();
@@ -119,7 +119,7 @@ describe('P8 report actions', () => {
       saveProjectGroupsAtRevision(
         partial,
         'revision-a',
-        () => 'revision-b',
+        () => ({ kind: 'read', revision: 'revision-b' }),
         () => Promise.resolve(),
       ),
     ).rejects.toThrow('The report changed before project groups could be saved.');
@@ -127,9 +127,9 @@ describe('P8 report actions', () => {
       saveProjectGroupsAtRevision(
         partial,
         'revision-a',
-        () => undefined,
+        () => ({ kind: 'not-read-again' }),
         () => Promise.reject(new Error('a save from unread groups must not run')),
       ),
-    ).rejects.toThrow('The report changed before project groups could be saved.');
+    ).rejects.toThrow('Project groups can be saved again once the report has been read again.');
   });
 });

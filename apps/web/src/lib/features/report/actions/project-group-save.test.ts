@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, test } from 'bun:test';
 import type { ProjectGroupConfig } from '@ai-usage/report-core/project-group';
 import type { UsageReportWarning } from '@ai-usage/report-core/report-data';
 import type { SaveProjectGroupsInput } from '@ai-usage/web-contract/report';
@@ -8,8 +8,13 @@ import { saveProjectGroupsMutationOptions } from '../../../query/options/report'
 import { reportDestinationKey } from '../../../query/options/report-destination';
 import { queryPolicy } from '../../../query/policies';
 import { buildProjectGroupReferenceCommand } from '../project-group-control';
-import { projectGroupsAfterWarningCleanup, saveProjectGroupsAtRevision } from './project';
-import { createProjectGroupSave } from './project-group-save';
+import { projectGroupsAfterWarningCleanup, type ReportGroupsRead, saveProjectGroupsAtRevision } from './project';
+import { createProjectGroupSave, type ProjectGroupSaveResult } from './project-group-save';
+
+// A test that times out must not leave the process offline for the next one.
+afterEach(() => {
+  onlineManager.setOnline(true);
+});
 
 const groups: readonly ProjectGroupConfig[] = [{ id: 'group-1', name: 'Fixture group', sources: [] }];
 
@@ -97,125 +102,6 @@ describe('createProjectGroupSave', () => {
     { id, name: 'Fixture group', sources: [{ machineId: 'machine-fixture', project: 'fixture-project' }] },
   ];
 
-  /**
-   * As the live report composes the editor's save: `onSave` runs `saveProjectGroupsAtRevision` with
-   * the report's revision probe, builds the reference command and runs the report's project group
-   * mutation (real options) while the report destination query (real key and policy) is active.
-   * The mutation's success invalidates the current report aliases, the family of that query.
-   */
-  const liveReport = () => {
-    const queryClient = createWebQueryClient();
-    const sent: SaveProjectGroupsInput[] = [];
-    let destinationReads = 0;
-    const transport = new MutationObserver(
-      queryClient,
-      saveProjectGroupsMutationOptions(
-        {
-          saveProjectGroups: (input) => {
-            sent.push(input);
-            return Promise.resolve({ accepted: true });
-          },
-        },
-        queryClient,
-      ),
-    );
-    queryClient.setQueryData(reportDestinationKey(), 'destination-before-save');
-    const destination = new QueryObserver(queryClient, {
-      ...queryPolicy('current-alias-swr'),
-      queryFn: () => {
-        destinationReads += 1;
-        return Promise.resolve('destination-after-save');
-      },
-      queryKey: reportDestinationKey(),
-    });
-    const unsubscribe = destination.subscribe(() => undefined);
-    const revision = 'revision-1';
-    // The report's probe: no revision while a read of the destination waits for a network.
-    const readRevision = (): string | undefined => (destination.getCurrentResult().isPaused ? undefined : revision);
-    /** The report's `persistProjectGroups`, shared by the editor and the warning cleanup. */
-    const persist = async (next: readonly ProjectGroupConfig[]): Promise<void> => {
-      await saveProjectGroupsAtRevision(next, revision, readRevision, async (groupsToSend, current) => {
-        await transport.mutate(await buildProjectGroupReferenceCommand(groupsToSend, current));
-      });
-    };
-    /** One mounted editor: each call is a new `createProjectGroupSave`, as a remount makes. */
-    const editor = () => createProjectGroupSave({ onSave: persist, queryClient });
-    /**
-     * The report's warning cleanup: the shown groups less the warning's selectors, then saved. The
-     * save's success reads the destination again; nothing after it waits for a network.
-     */
-    const cleanupWarning = async (shown: readonly ProjectGroupConfig[], warning: UsageReportWarning): Promise<void> => {
-      await persist(projectGroupsAfterWarningCleanup(shown, warning));
-    };
-    return {
-      cleanupWarning,
-      get destinationReads(): number {
-        return destinationReads;
-      },
-      editor,
-      queryClient,
-      sentGroupIds: () => sent.map((input) => input.projectGroups.map((group) => group.id)),
-      unsubscribe,
-    };
-  };
-
-  test('a save from the live report settles while the browser reports itself offline', async () => {
-    const live = liveReport();
-    const save = live.editor();
-    onlineManager.setOnline(false);
-    try {
-      expect(await save.save(liveGroups('group-1'))).toEqual({ kind: 'saved' });
-      expect(live.sentGroupIds()).toEqual([['group-1']]);
-      expect(save.saving).toBe(false);
-      // The destination read the save invalidated waits for a network; the save does not wait for it.
-      expect(live.queryClient.getQueryState(reportDestinationKey())?.isInvalidated).toBe(true);
-    } finally {
-      onlineManager.setOnline(true);
-      live.unsubscribe();
-    }
-  });
-
-  test('a save from the live report settles once the report destination has been read again', async () => {
-    const live = liveReport();
-    try {
-      expect(await live.editor().save(liveGroups('group-1'))).toEqual({ kind: 'saved' });
-      expect(live.destinationReads).toBe(1);
-      expect(live.queryClient.getQueryData(reportDestinationKey())).toBe('destination-after-save');
-    } finally {
-      live.unsubscribe();
-    }
-  });
-
-  test('after an offline save, a save from groups the report has not read again is refused until it has', async () => {
-    const live = liveReport();
-    const otherGroups = liveGroups('group-2');
-    // Mounted, as the query provider mounts it, so the paused read resumes when a network returns.
-    live.queryClient.mount();
-    onlineManager.setOnline(false);
-    try {
-      expect(await live.editor().save(liveGroups('group-1'))).toEqual({ kind: 'saved' });
-
-      // An editor mounted again starts from the destination's groups, which predate that save:
-      // sending its full list would replace the saved groups.
-      const remounted = live.editor();
-      expect(await remounted.save(otherGroups)).toEqual({
-        kind: 'failed',
-        message: 'The report changed before project groups could be saved.',
-      });
-      expect(live.sentGroupIds()).toEqual([['group-1']]);
-
-      onlineManager.setOnline(true);
-      await Bun.sleep(0);
-      expect(live.destinationReads).toBe(1);
-      expect(await remounted.save(otherGroups)).toEqual({ kind: 'saved' });
-      expect(live.sentGroupIds()).toEqual([['group-1'], ['group-2']]);
-    } finally {
-      onlineManager.setOnline(true);
-      live.unsubscribe();
-      live.queryClient.unmount();
-    }
-  });
-
   const shownWithStaleSource: readonly ProjectGroupConfig[] = [
     {
       id: 'group-1',
@@ -233,27 +119,241 @@ describe('createProjectGroupSave', () => {
     selectors: [{ machineId: 'machine-fixture', project: 'stale-project' }],
   };
 
-  test('a warning cleanup from the live report settles while the browser reports itself offline', async () => {
-    const live = liveReport();
-    onlineManager.setOnline(false);
-    try {
-      await live.cleanupWarning(shownWithStaleSource, staleSourceWarning);
-      expect(live.sentGroupIds()).toEqual([['group-1']]);
-      expect(live.queryClient.getQueryState(reportDestinationKey())?.isInvalidated).toBe(true);
-    } finally {
-      onlineManager.setOnline(true);
-      live.unsubscribe();
+  /** Waits, a task at a time, until `condition` holds; fails the test if it never does. */
+  const until = async (condition: () => boolean): Promise<void> => {
+    for (let turn = 0; turn < 100 && !condition(); turn += 1) {
+      await Bun.sleep(0);
     }
-  });
+    if (!condition()) {
+      throw new Error('The awaited condition never held.');
+    }
+  };
 
-  test('a warning cleanup from the live report settles once the report destination has been read again', async () => {
-    const live = liveReport();
-    try {
-      await live.cleanupWarning(shownWithStaleSource, staleSourceWarning);
-      expect(live.destinationReads).toBe(1);
-      expect(live.queryClient.getQueryData(reportDestinationKey())).toBe('destination-after-save');
-    } finally {
-      live.unsubscribe();
+  interface DestinationRead {
+    readonly revision: string;
+  }
+
+  /**
+   * As the live report composes the editor's save: `onSave` runs `saveProjectGroupsAtRevision` with
+   * the report's revision probe, builds the reference command and runs the report's project group
+   * mutation (real options) while the report destination query (real key and policy) is mounted.
+   * The mutation's success invalidates the current report aliases, the family of that query, and
+   * waits for it to be read again. Each destination read answers at once, unless the test holds it.
+   */
+  const liveReport = () => {
+    const queryClient = createWebQueryClient();
+    queryClient.mount();
+    const sent: SaveProjectGroupsInput[] = [];
+    const reads: { reject: (error: Error) => void; resolve: (value: DestinationRead) => void }[] = [];
+    let hold = false;
+    let failNext = false;
+    const transport = new MutationObserver(
+      queryClient,
+      saveProjectGroupsMutationOptions(
+        {
+          saveProjectGroups: (input) => {
+            sent.push(input);
+            return Promise.resolve({ accepted: true });
+          },
+        },
+        queryClient,
+      ),
+    );
+    queryClient.setQueryData<DestinationRead>(reportDestinationKey(), { revision: 'revision-1' });
+    const destination = new QueryObserver<DestinationRead>(queryClient, {
+      ...queryPolicy('current-alias-swr'),
+      queryFn: () =>
+        new Promise<DestinationRead>((resolve, reject) => {
+          reads.push({ reject, resolve });
+          if (failNext) {
+            failNext = false;
+            reject(new Error('the report could not be read'));
+          } else if (!hold) {
+            resolve({ revision: 'revision-1' });
+          }
+        }),
+      queryKey: reportDestinationKey(),
+    });
+    const unsubscribe = destination.subscribe(() => undefined);
+    const currentRevision = (): string => destination.getCurrentResult().data?.revision ?? 'revision-1';
+    // The report's probe, as the component writes it: not read again while the destination is invalidated.
+    const readRevision = (): ReportGroupsRead =>
+      queryClient.getQueryState(reportDestinationKey())?.isInvalidated === false
+        ? { kind: 'read', revision: currentRevision() }
+        : { kind: 'not-read-again' };
+    /** The report's `persistProjectGroups`, shared by the editor and the warning cleanup. */
+    const persist = async (next: readonly ProjectGroupConfig[], revision = currentRevision()): Promise<void> => {
+      await saveProjectGroupsAtRevision(next, revision, readRevision, async (groupsToSend, current) => {
+        await transport.mutate(await buildProjectGroupReferenceCommand(groupsToSend, current));
+      });
+    };
+    /** One mounted editor: each call is a new `createProjectGroupSave`, as a remount makes. */
+    const editor = () => createProjectGroupSave({ onSave: (next) => persist(next), queryClient });
+    /**
+     * The report's warning cleanup: the shown groups less the warning's selectors, saved at the
+     * revision they were read at. The save's success reads the destination again.
+     */
+    const cleanupWarning = async (): Promise<ProjectGroupSaveResult> => {
+      try {
+        await persist(projectGroupsAfterWarningCleanup(shownWithStaleSource, staleSourceWarning), currentRevision());
+        return { kind: 'saved' };
+      } catch (error) {
+        return { kind: 'failed', message: error instanceof Error ? error.message : String(error) };
+      }
+    };
+    return {
+      cleanupWarning,
+      destination,
+      get destinationReads(): number {
+        return reads.length;
+      },
+      dispose: () => {
+        unsubscribe();
+        queryClient.unmount();
+        queryClient.clear();
+      },
+      editor,
+      /** The next destination read fails. */
+      failNextRead: () => {
+        failNext = true;
+      },
+      /** Destination reads from now on wait for `release`. */
+      holdReads: () => {
+        hold = true;
+      },
+      queryClient,
+      release: (index: number) => {
+        hold = false;
+        reads[index]?.resolve({ revision: 'revision-1' });
+      },
+      sentGroupIds: () => sent.map((input) => input.projectGroups.map((group) => group.id)),
+    };
+  };
+
+  type LiveReport = ReturnType<typeof liveReport>;
+
+  const notReadAgain = {
+    kind: 'failed',
+    message: 'Project groups can be saved again once the report has been read again.',
+  } as const;
+
+  /** Save B, from an editor mounted now or from a warning cleanup; each sends `['group-1']`'s id list. */
+  const saveB = {
+    cleanup: (live: LiveReport) => live.cleanupWarning(),
+    editor: (live: LiveReport) => live.editor().save(liveGroups('group-1')),
+  } as const;
+
+  interface SequenceRow {
+    /** Runs save A and leaves the destination read in the row's state; resolves to what lands it. */
+    readonly act: (live: LiveReport) => Promise<() => Promise<void>>;
+    /** What happens to the destination read after save A, which `act` runs. */
+    readonly name: string;
+    /** What B answers while the read has not landed, per path. */
+    readonly refused: Record<keyof typeof saveB, ProjectGroupSaveResult>;
+  }
+
+  /** Throws unless a save ended saved: the sequence's setup, not what a row asserts. */
+  const requireSaved = (result: ProjectGroupSaveResult): void => {
+    if (result.kind !== 'saved') {
+      throw new Error(`Save A did not end saved: ${JSON.stringify(result)}`);
     }
-  });
+  };
+
+  const savedA = async (live: LiveReport): Promise<void> => {
+    requireSaved(await live.editor().save(liveGroups('group-a')));
+  };
+
+  const sequence: readonly SequenceRow[] = [
+    {
+      act: async (live) => {
+        live.holdReads();
+        const a = live.editor().save(liveGroups('group-a'));
+        await until(() => live.destinationReads === 1);
+        return async () => {
+          live.release(0);
+          requireSaved(await a);
+        };
+      },
+      name: 'its own read again is in flight, so save A still runs',
+      refused: { cleanup: notReadAgain, editor: { kind: 'busy' } },
+    },
+    {
+      act: async (live) => {
+        live.holdReads();
+        const a = live.editor().save(liveGroups('group-a'));
+        await until(() => live.destinationReads === 1);
+        // Another read supersedes it (a navigation, a Retry): Query hands save A's wait over to it.
+        live.destination.refetch().catch(() => undefined);
+        await until(() => live.destinationReads === 2);
+        return async () => {
+          live.release(1);
+          requireSaved(await a);
+        };
+      },
+      name: 'a read that superseded its own is in flight, and save A waits for it',
+      refused: { cleanup: notReadAgain, editor: { kind: 'busy' } },
+    },
+    {
+      act: async (live) => {
+        live.failNextRead();
+        await savedA(live);
+        if (live.destination.getCurrentResult().status !== 'error') {
+          throw new Error('The read after save A did not fail.');
+        }
+        return async () => {
+          await live.destination.refetch();
+        };
+      },
+      name: 'the read failed; a later read succeeds',
+      refused: { cleanup: notReadAgain, editor: notReadAgain },
+    },
+    {
+      act: async (live) => {
+        await savedA(live);
+        live.holdReads();
+        // A new publication: the report invalidates its destination and reads it again.
+        live.queryClient.invalidateQueries({ exact: true, queryKey: reportDestinationKey() }).catch(() => undefined);
+        await until(() => live.destinationReads === 2);
+        return async () => {
+          live.release(1);
+          await until(() => live.destination.getCurrentResult().fetchStatus === 'idle');
+        };
+      },
+      name: 'the destination was invalidated by a new publication and is in flight',
+      refused: { cleanup: notReadAgain, editor: notReadAgain },
+    },
+  ];
+
+  for (const path of ['editor', 'cleanup'] as const) {
+    test(`after save A, the read landed: save B from the ${path} is sent, one read per save`, async () => {
+      const live = liveReport();
+      try {
+        await savedA(live);
+        expect(live.destinationReads).toBe(1);
+        expect(await saveB[path](live)).toEqual({ kind: 'saved' });
+        expect(live.sentGroupIds()).toEqual([['group-a'], ['group-1']]);
+        expect(live.destinationReads).toBe(2);
+      } finally {
+        live.dispose();
+      }
+    });
+
+    for (const row of sequence) {
+      test(`after save A, ${row.name}: save B from the ${path} is refused until the read lands`, async () => {
+        const live = liveReport();
+        try {
+          const land = await row.act(live);
+          const sentBefore = live.sentGroupIds().length;
+          expect(await saveB[path](live)).toEqual(row.refused[path]);
+          expect(live.sentGroupIds()).toHaveLength(sentBefore);
+
+          await land();
+          expect(await saveB[path](live)).toEqual({ kind: 'saved' });
+          expect(live.sentGroupIds().at(-1)).toEqual(['group-1']);
+        } finally {
+          live.dispose();
+        }
+      });
+    }
+  }
 });

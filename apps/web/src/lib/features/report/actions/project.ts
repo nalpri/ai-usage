@@ -4,17 +4,29 @@ import type { UsageReportWarning } from '@ai-usage/report-core/report-data';
 export type SaveProjectGroups = (groups: readonly ProjectGroupConfig[], revision: string) => Promise<void>;
 
 /**
- * Saves `groups`, read at `revision`, unless the report has changed since. `currentRevision` gives
- * no revision while the report's groups may predate a save the engine already accepted (a read of
- * them waits), so a save from them is refused rather than replacing that save.
+ * What the report says about the project groups it shows: the revision they were read at, or that
+ * the report was invalidated (by a save, a new publication or a failed read) and has not been read
+ * again, so its groups may predate a write the engine already accepted.
+ */
+export type ReportGroupsRead =
+  | { readonly kind: 'read'; readonly revision: string }
+  | { readonly kind: 'not-read-again' };
+
+/**
+ * Saves `groups`, read at `revision`, only from groups the report has read after the last accepted
+ * write: refused while the report has not been read again, or when it has changed since.
  */
 export const saveProjectGroupsAtRevision = async (
   groups: readonly ProjectGroupConfig[],
   revision: string,
-  currentRevision: () => string | undefined,
+  currentRead: () => ReportGroupsRead,
   save: SaveProjectGroups,
 ): Promise<void> => {
-  if (currentRevision() !== revision) {
+  const read = currentRead();
+  if (read.kind === 'not-read-again') {
+    throw new Error('Project groups can be saved again once the report has been read again.');
+  }
+  if (read.revision !== revision) {
     throw new Error('The report changed before project groups could be saved.');
   }
   await save(groups, revision);
