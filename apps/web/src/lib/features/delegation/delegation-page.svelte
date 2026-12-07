@@ -6,8 +6,6 @@
   import { browser } from '$app/env';
   import { goto } from '$app/navigation';
   import { invalidateDelegationSettings } from '../../query/options/delegation';
-  import { createRetainedQueryFailure, retainedServerFailureFor } from '../../query/retained-failure.svelte';
-  import { DelegationSettingsReadError } from '../../rpc/delegation-client';
   import UnavailableRegion from '../shell/unavailable-region.svelte';
   import WorkspaceHeader from '../shell/workspace-header.svelte';
   import type { DelegationPageData } from './delegation-load';
@@ -16,6 +14,7 @@
     createDelegationPageClientForBrowser,
     createHydratedDelegationSettingsQuery,
   } from './delegation-query.svelte';
+  import { createDelegationSettingsFailure } from './delegation-settings-failure.svelte';
   import DelegationWorkbench from './delegation-workbench.svelte';
 
   let { data }: { data: DelegationPageData } = $props();
@@ -25,34 +24,14 @@
   // A failed re-read keeps the settings on screen (Query keeps a query's data through a failed fetch),
   // and with them every draft the workbench holds.
   const settings = $derived(settingsQuery.data);
-  // A Retry clears the error of a read without data while it asks again; the failure, its region and its
-  // focused Retry stay until the read answers.
-  const browserFailure = createRetainedQueryFailure(() => settingsQuery);
-  // The document load's failure, shown while the browser has not read the settings yet, then dropped for
-  // good. Only a document load carries one, and a document load mounts a new page. The settings have one
-  // identity, so the request both sides name is a constant.
-  const SETTINGS_READ = 'delegation-settings';
-  let serverFailure = $state.raw(
-    untrack(() => (data.settingsFailure === null ? null : { ...data.settingsFailure, request: SETTINGS_READ })),
+  // One decision over the served failure and the browser read: the browser's failure, retained through a
+  // Retry, or the document load's failure while the browser has not read the settings yet. Only a document
+  // load carries one, and a document load mounts a new page.
+  const settingsFailure = createDelegationSettingsFailure(
+    untrack(() => data.settingsFailure),
+    () => settingsQuery,
   );
-  const shownServerFailure = $derived(retainedServerFailureFor(serverFailure, SETTINGS_READ, settingsQuery.status));
-  $effect.pre(() => {
-    if (shownServerFailure === null) {
-      serverFailure = null;
-    }
-  });
-  // The message the page shows today: a defined failure (demo boundary, incompatible store) keeps the
-  // server's message; the client gives anything else fixed text.
-  const failure = $derived.by<string | null>(() => {
-    const error = browserFailure.current;
-    if (error instanceof DelegationSettingsReadError) {
-      return error.message;
-    }
-    if (error) {
-      return 'The request did not complete.';
-    }
-    return shownServerFailure?.message ?? null;
-  });
+  const failure = $derived(settingsFailure.current);
   const retrySettings = async (): Promise<void> => {
     await settingsQuery.refetch({ throwOnError: true });
   };
