@@ -15,7 +15,6 @@ export { queryLatestExecutorObservations } from './executor-observation-store';
 export {
   importLocalRows,
   retireLocalRows,
-  supersedeReproducedLocalRows,
   USAGE_ROW_FRESHNESS_HEARTBEAT_MS,
   updateUsageMachineLabel,
 } from './local-rows';
@@ -30,6 +29,7 @@ export {
   requestReviewAttempt,
   transitionReviewAttempt,
 } from './review-attempt-store';
+export { supersedeReproducedLocalRows } from './row-supersession';
 export {
   publishServedReportRevision,
   queryCurrentServedReportRevision,

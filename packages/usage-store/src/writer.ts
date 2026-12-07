@@ -106,18 +106,14 @@ export {
 export type {
   ImportLocalRowsInput,
   ImportResult,
-  ReproducedRowPair,
   RetireLocalRowsInput,
   RetireLocalRowsResult,
-  SupersedeReproducedLocalRowsInput,
-  SupersedeReproducedLocalRowsResult,
   UpdateUsageMachineLabelInput,
   UpdateUsageMachineLabelResult,
 } from './local-rows';
 export {
   importLocalRows,
   retireLocalRows,
-  supersedeReproducedLocalRows,
   USAGE_ROW_FRESHNESS_HEARTBEAT_MS,
   updateUsageMachineLabel,
 } from './local-rows';
@@ -198,6 +194,12 @@ export {
   describeReviewReservation,
   reviewTargetReservationHolder,
 } from './review-reservations';
+export type {
+  ReproducedRowPair,
+  SupersedeReproducedLocalRowsInput,
+  SupersedeReproducedLocalRowsResult,
+} from './row-supersession';
+export { supersedeReproducedLocalRows } from './row-supersession';
 export type { EnrichmentImportResult, RtkSavingsContribution } from './rtk-savings';
 export type {
   PublishServedReportRevisionCapture,

@@ -35,7 +35,6 @@ import {
   type ImportResult,
   importLocalRows,
   retireLocalRows,
-  supersedeReproducedLocalRows,
   USAGE_ROW_FRESHNESS_HEARTBEAT_MS,
   updateUsageMachineLabel,
 } from './local-rows';
@@ -60,6 +59,7 @@ import {
   queryUsageStoreGeneration,
   queryUsageStoreGenerations,
 } from './report-rows';
+import { supersedeReproducedLocalRows } from './row-supersession';
 import { type SupersedeHeldSourceTurnRowsResult, supersedeHeldSourceTurnRows } from './source-turn-records';
 import { createTrackedSqliteDatabase, type RawSqliteDatabase, type SqliteDatabase } from './sqlite-database';
 
