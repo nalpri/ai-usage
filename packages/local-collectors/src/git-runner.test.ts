@@ -7,15 +7,29 @@ import { GitRunError, runGit } from './git-runner';
 
 const directories: string[] = [];
 const holderPidFiles: string[] = [];
+const DECIMAL_PID = /^\d+$/;
+/**
+ * Kills the background holder whose PID the fake git wrote. An empty or malformed file signals nothing:
+ * `Number('')` is 0, and a kill of PID 0 would reach the test runner's whole process group.
+ */
+const killHolderNamedIn = (pidFile: string, kill: (pid: number, signal: NodeJS.Signals) => unknown): void => {
+  if (!existsSync(pidFile)) {
+    return;
+  }
+  const text = readFileSync(pidFile, 'utf8').trim();
+  const pid = DECIMAL_PID.test(text) ? Number(text) : 0;
+  if (!(Number.isSafeInteger(pid) && pid > 0)) {
+    return;
+  }
+  try {
+    kill(pid, 'SIGKILL');
+  } catch {
+    // Already gone.
+  }
+};
 afterEach(async () => {
   for (const pidFile of holderPidFiles.splice(0)) {
-    if (existsSync(pidFile)) {
-      try {
-        process.kill(Number(readFileSync(pidFile, 'utf8')), 'SIGKILL');
-      } catch {
-        // Already gone.
-      }
-    }
+    killHolderNamedIn(pidFile, (pid, signal) => process.kill(pid, signal));
   }
   await Promise.all(directories.splice(0).map((directory) => rm(directory, { force: true, recursive: true })));
 });
@@ -39,6 +53,27 @@ const failureOf = async (run: Promise<unknown>): Promise<GitRunError> => {
   }
   return caught;
 };
+
+describe('holder cleanup', () => {
+  test('signals no process when the PID file is empty or holds no positive PID', async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'git-runner-pid-'));
+    directories.push(directory);
+    const signalled: number[] = [];
+    for (const [name, content] of [
+      ['empty.pid', ''],
+      ['blank.pid', '\n'],
+      ['zero.pid', '0\n'],
+      ['negative.pid', '-1\n'],
+      ['garbage.pid', 'not-a-pid\n'],
+      ['live.pid', '4242\n'],
+    ] as const) {
+      const pidFile = path.join(directory, name);
+      await writeFile(pidFile, content);
+      killHolderNamedIn(pidFile, (pid) => signalled.push(pid));
+    }
+    expect(signalled).toEqual([4242]);
+  });
+});
 
 describe('git runner failure kinds', () => {
   test('a git that exits while a child it started keeps stdout open fails as stdio-held, not signalled', async () => {
