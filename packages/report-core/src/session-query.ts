@@ -620,7 +620,8 @@ const LocalTimeCellSchema = Schema.Struct({
   weekday: Schema.Number.check(Schema.makeFilter(isLocalTimeWeekday, { expected: 'a weekday from 0 to 6' })),
 });
 
-const SessionQueryFiltersSchema = Schema.Struct({
+/** The filters of a Session query as they arrive; the focused report scope reads the same filters. */
+export const SessionQueryFiltersSchema = Schema.Struct({
   fields: SessionFieldFiltersSchema,
   harness: FilterListSchema,
   localTimeCell: Schema.optionalKey(LocalTimeCellSchema),
@@ -631,7 +632,8 @@ const SessionQueryFiltersSchema = Schema.Struct({
 
 const IsoTimestampSchema = Schema.declare(isStrictIsoTimestamp, { expected: 'a canonical ISO timestamp' });
 
-const SessionQueryRangeSchema = Schema.Struct({
+/** A range of canonical instants, either bound open; the focused report scope reads the same range. */
+export const SessionQueryRangeSchema = Schema.Struct({
   from: Schema.NullOr(IsoTimestampSchema),
   to: Schema.NullOr(IsoTimestampSchema),
 }).check(
@@ -1019,7 +1021,7 @@ const priceMeasurementMatchesRow = (row: Record<string, unknown>): boolean => {
  * whose totals agree unless it is a campaign aggregate, plus valid presentation fields. A campaign's
  * unknown-member count sits beside a known subtotal, and a campaign row's API value has its measurement.
  */
-const SessionPresentationRowSchema = Schema.declare(isPresentationRowShape, {
+export const SessionPresentationRowSchema = Schema.declare(isPresentationRowShape, {
   expected: 'a serialized usage row with presentation fields',
 }).check(
   Schema.makeFilter(
@@ -1142,13 +1144,15 @@ const resultBytes = (value: unknown): number | null => {
   }
 };
 
-const withinResultBudget = Schema.makeFilter(
-  (value: unknown) => {
-    const bytes = resultBytes(value);
-    return bytes !== null && bytes <= MAX_SESSION_QUERY_RESULT_BYTES;
-  },
-  { expected: `a JSON value of at most ${MAX_SESSION_QUERY_RESULT_BYTES} bytes` },
-);
+/** Checks the answer as given against the result byte budget before the structure reads it. */
+const withinResultBudget = <S extends Schema.Top>(schema: S) =>
+  Schema.declare(
+    (value: unknown): value is S['Encoded'] => {
+      const bytes = resultBytes(value);
+      return bytes !== null && bytes <= MAX_SESSION_QUERY_RESULT_BYTES;
+    },
+    { expected: `a JSON value of at most ${MAX_SESSION_QUERY_RESULT_BYTES} bytes` },
+  ).pipe(Schema.decodeTo(schema));
 
 const countsCoverPage = Schema.makeFilter(
   (result: { readonly itemCount: number; readonly items: readonly unknown[]; readonly sessionCount: number }) =>
@@ -1156,76 +1160,86 @@ const countsCoverPage = Schema.makeFilter(
   { expected: 'counts at least as large as the returned page' },
 );
 
-const SessionPageResultSchema = Schema.Struct({
-  itemCount: NonNegativeSafeIntegerSchema,
-  items: presentList<SessionPageItem>(decodeSessionPageItem, 'a bounded list of session page items'),
-  nextCursor: ResultCursorSchema,
-  requestFingerprint: Schema.String,
-  revision: Schema.String,
-  sessionCount: NonNegativeSafeIntegerSchema,
-}).check(countsCoverPage, withinResultBudget);
+const SessionPageResultSchema = withinResultBudget(
+  Schema.Struct({
+    itemCount: NonNegativeSafeIntegerSchema,
+    items: presentList<SessionPageItem>(decodeSessionPageItem, 'a bounded list of session page items'),
+    nextCursor: ResultCursorSchema,
+    requestFingerprint: Schema.String,
+    revision: Schema.String,
+    sessionCount: NonNegativeSafeIntegerSchema,
+  }).check(countsCoverPage),
+);
 
 const decodeSessionPageResult = decodeOwned(SessionPageResultSchema);
 
-const SessionCampaignChildrenResultSchema = Schema.Struct({
-  campaignKey: Schema.String,
-  itemCount: NonNegativeSafeIntegerSchema,
-  items: presentList<SessionPresentationRow>(decodeSessionPresentationRow, 'a bounded list of presentation rows'),
-  nextCursor: ResultCursorSchema,
-  requestFingerprint: Schema.String,
-  revision: Schema.String,
-  root: Schema.NullOr(SessionPresentationRowSchema),
-  sessionCount: NonNegativeSafeIntegerSchema,
-}).check(countsCoverPage, withinResultBudget);
+const SessionCampaignChildrenResultSchema = withinResultBudget(
+  Schema.Struct({
+    campaignKey: Schema.String,
+    itemCount: NonNegativeSafeIntegerSchema,
+    items: presentList<SessionPresentationRow>(decodeSessionPresentationRow, 'a bounded list of presentation rows'),
+    nextCursor: ResultCursorSchema,
+    requestFingerprint: Schema.String,
+    revision: Schema.String,
+    root: Schema.NullOr(SessionPresentationRowSchema),
+    sessionCount: NonNegativeSafeIntegerSchema,
+  }).check(countsCoverPage),
+);
 
 const decodeSessionCampaignChildrenResult = decodeOwned(SessionCampaignChildrenResultSchema);
 
-const SessionNeighborResultSchema = Schema.Struct({
-  found: Schema.Boolean,
-  next: Schema.NullOr(SessionPresentationRowSchema),
-  previous: Schema.NullOr(SessionPresentationRowSchema),
-  requestFingerprint: Schema.String,
-  revision: Schema.String,
-}).check(
-  Schema.makeFilter(({ found, next, previous }) => found || (next === null && previous === null), {
-    expected: 'no neighbors when the row is missing',
-  }),
-  withinResultBudget,
+const SessionNeighborResultSchema = withinResultBudget(
+  Schema.Struct({
+    found: Schema.Boolean,
+    next: Schema.NullOr(SessionPresentationRowSchema),
+    previous: Schema.NullOr(SessionPresentationRowSchema),
+    requestFingerprint: Schema.String,
+    revision: Schema.String,
+  }).check(
+    Schema.makeFilter(({ found, next, previous }) => found || (next === null && previous === null), {
+      expected: 'no neighbors when the row is missing',
+    }),
+  ),
 );
 
 const decodeSessionNeighborResult = decodeOwned(SessionNeighborResultSchema);
 
-const SessionLookupResultSchema = Schema.Struct({
-  found: Schema.Boolean,
-  requestFingerprint: Schema.String,
-  revision: Schema.String,
-  row: Schema.NullOr(SessionPresentationRowSchema),
-}).check(
-  Schema.makeFilter(({ found, row }) => found === (row !== null), { expected: 'found exactly when a row is present' }),
-  withinResultBudget,
+const SessionLookupResultSchema = withinResultBudget(
+  Schema.Struct({
+    found: Schema.Boolean,
+    requestFingerprint: Schema.String,
+    revision: Schema.String,
+    row: Schema.NullOr(SessionPresentationRowSchema),
+  }).check(
+    Schema.makeFilter(({ found, row }) => found === (row !== null), {
+      expected: 'found exactly when a row is present',
+    }),
+  ),
 );
 
 const decodeSessionLookupResult = decodeOwned(SessionLookupResultSchema);
 
 /** The envelope of a server answer; its data is read by the parser of the answer it carries. */
-const SessionQueryServerEnvelopeSchema = Schema.Union([
-  Schema.Struct({
-    data: Schema.Unknown,
-    ok: Schema.Literal(true),
-    requestFingerprint: Schema.String,
-    revision: Schema.String,
-  }),
-  Schema.Struct({
-    error: Schema.Struct({
-      message: Schema.String.check(Schema.isMinLength(1)),
+const SessionQueryServerEnvelopeSchema = withinResultBudget(
+  Schema.Union([
+    Schema.Struct({
+      data: Schema.Unknown,
+      ok: Schema.Literal(true),
+      requestFingerprint: Schema.String,
       revision: Schema.String,
-      tag: Schema.Literals(['QueryFailed', 'RevisionExpired']),
     }),
-    ok: Schema.Literal(false),
-    requestFingerprint: Schema.String,
-    revision: Schema.String,
-  }),
-]).check(withinResultBudget);
+    Schema.Struct({
+      error: Schema.Struct({
+        message: Schema.String.check(Schema.isMinLength(1)),
+        revision: Schema.String,
+        tag: Schema.Literals(['QueryFailed', 'RevisionExpired']),
+      }),
+      ok: Schema.Literal(false),
+      requestFingerprint: Schema.String,
+      revision: Schema.String,
+    }),
+  ]),
+);
 
 const decodeSessionQueryServerEnvelope = decodeOwned(SessionQueryServerEnvelopeSchema);
 
