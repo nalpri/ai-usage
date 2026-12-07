@@ -26,6 +26,13 @@ export const commandButtonStyle = css.raw({
     bg: 'inkHover',
     borderColor: 'inkHover',
   },
+  // Pressed: colour only, so reduced motion needs no case. A raw selector, not Panda's built-in active
+  // condition, which also matches any `[data-active]` attribute (`data-active="false"` included).
+  // A busy control that keeps focus through `aria-disabled` is disabled too: no pressed fill.
+  '&:active:not(:disabled, [aria-disabled=true])': {
+    bg: 'accent',
+    borderColor: 'accent',
+  },
   _focusVisible: {
     outline: '2px solid token(colors.accent)',
     outlineOffset: '2px',
@@ -61,6 +68,10 @@ export const ghostButtonStyle = css.raw({
     borderColor: 'accent',
     color: 'accent',
   },
+  '&:active:not(:disabled, [aria-disabled=true])': {
+    bg: 'accentSoft',
+    color: 'accent',
+  },
   _focusVisible: {
     outline: '2px solid token(colors.accent)',
     outlineOffset: '2px',
@@ -86,6 +97,10 @@ export const themeToggleButton = css({
     color: 'accent',
     borderColor: 'accent',
   },
+  '&:active:not(:disabled, [aria-disabled=true])': {
+    bg: 'accentSoft',
+    color: 'accent',
+  },
   _focusVisible: {
     outline: '2px solid token(colors.accent)',
     outlineOffset: '2px',
@@ -109,6 +124,10 @@ export const filterTextButton = css({
     color: 'accent',
     textDecoration: 'underline',
     textUnderlineOffset: '2px',
+  },
+  '&:active:not(:disabled, [aria-disabled=true])': {
+    bg: 'accentSoft',
+    color: 'accent',
   },
   _focusVisible: {
     outline: '2px solid token(colors.accent)',
@@ -139,6 +158,10 @@ export const presetButton = css({
   _hover: {
     bg: 'surface',
     borderColor: 'line',
+    color: 'accent',
+  },
+  '&:active:not(:disabled, [aria-disabled=true])': {
+    bg: 'accentSoft',
     color: 'accent',
   },
   '&[data-active="true"], &[data-state=checked], &[data-state=on]': {
@@ -174,6 +197,9 @@ export const sortButton = css({
   _hover: {
     color: 'ink',
   },
+  '&:active:not(:disabled, [aria-disabled=true])': {
+    bg: 'accentSoft',
+  },
   _focusVisible: {
     outline: '2px solid token(colors.accent)',
     outlineOffset: '2px',
@@ -198,6 +224,10 @@ export const drawerClose = css({
   _hover: {
     color: 'accent',
     borderColor: 'accent',
+  },
+  '&:active:not(:disabled, [aria-disabled=true])': {
+    bg: 'accentSoft',
+    color: 'accent',
   },
   _focusVisible: {
     outline: '2px solid token(colors.accent)',
@@ -236,6 +266,9 @@ export const topRow = css({
   transition: 'background-color 0.1s',
   _hover: {
     bg: 'surfaceMuted',
+  },
+  '&:active:not(:disabled, [aria-disabled=true])': {
+    bg: 'accentSoft',
   },
   _focusVisible: {
     outline: '2px solid token(colors.accent)',

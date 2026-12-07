@@ -9,7 +9,7 @@ declare global {
 
     interface Locals {
       quotaE2eFailure?: boolean;
-      runtimeMode?: import('./lib/foundation/runtime-mode').RuntimeMode;
+      runtimeMode: import('./lib/foundation/runtime-mode').RuntimeMode;
       shellE2eError?: boolean;
     }
 

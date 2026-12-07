@@ -1,6 +1,6 @@
 import { fileURLToPath } from 'node:url';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
-import { type Browser, chromium, type Locator, type Page } from 'playwright';
+import { type Browser, type BrowserContext, chromium, type Locator, type Page } from 'playwright';
 import { type BrowserFixtureServer, startBrowserFixtureServer } from '../browser-fixture-server';
 
 const ACTION_TIMEOUT_MS = 5000;
@@ -132,6 +132,7 @@ const runCleanupTasks = async (tasks: readonly CleanupTask[]): Promise<unknown[]
 let browser: Browser | undefined;
 const browserErrors: string[] = [];
 let page: Page | undefined;
+let touchContext: BrowserContext | undefined;
 let proofError: unknown;
 let server: BrowserFixtureServer | undefined;
 let systemChrome = '';
@@ -338,23 +339,42 @@ try {
   await assertHidden(tooltip, 'Tooltip did not hide after focus left its trigger');
   await assertCount(page.locator(tooltipSelector), 0, 'Tooltip unmounts after focus leaves its trigger');
 
-  const provenanceTitle = 'Partial data: The provider omitted part of this interval.';
-  const provenanceMarker = page.getByRole('button', { name: provenanceTitle });
+  // The marker's short name is its fact label; the description is the content it opens. It is a
+  // popover, not a tooltip, so a keyboard, a pointer and a touch tap all reach the description.
+  const provenanceDescription = 'The provider omitted part of this interval.';
+  const provenanceMarker = page.getByRole('button', { name: 'Partial data', exact: true });
   await assertCount(provenanceMarker, 1, 'provenance marker exposes a keyboard-accessible trigger');
-  await provenanceMarker.hover();
-  const provenanceTooltip = page.getByRole('tooltip').filter({ hasText: provenanceTitle });
-  await provenanceTooltip.waitFor({ state: 'visible' });
+  const provenanceContent = page.getByRole('dialog', { name: 'Partial data' });
+  await assertCount(provenanceContent, 0, 'provenance content is lazy before opening');
+  await provenanceMarker.focus();
+  await page.keyboard.press('Enter');
+  await provenanceContent.waitFor({ state: 'visible' });
   assertEqual(
-    await provenanceMarker.getAttribute('aria-describedby'),
-    await provenanceTooltip.getAttribute('id'),
-    'provenance marker is associated with its explanatory tooltip',
+    (await provenanceContent.innerText()).includes(provenanceDescription),
+    true,
+    'provenance content states the fact description',
   );
   await page.keyboard.press('Escape');
+  await assertHidden(provenanceContent, 'provenance content did not hide after Escape');
+  await assertFocused(provenanceMarker, 'provenance Escape returns focus to the marker');
+  await provenanceMarker.click();
+  await provenanceContent.waitFor({ state: 'visible' });
+  await outsideTarget.click();
+  await assertHidden(provenanceContent, 'provenance content did not close after outside interaction');
 
   await assertCount(page.locator(popoverSelector), 0, 'Popover has no retained lazy content');
   await assertCount(page.locator(tooltipSelector), 0, 'Tooltip has no retained lazy content');
   await assertCount(page.locator(drawerSelector), 0, 'Drawers have no open content at cleanup');
   assertEqual(browserErrors.length, 0, 'browser console, page, and request errors after interactions');
+
+  // Zag's tooltip ignores touch pointers; the provenance popover must open on a tap.
+  touchContext = await browser.newContext({ hasTouch: true, isMobile: true, viewport: { height: 844, width: 390 } });
+  const touchPage = await touchContext.newPage();
+  touchPage.setDefaultTimeout(ACTION_TIMEOUT_MS);
+  await touchPage.goto(`http://127.0.0.1:${fixturePort}/d2-overlays`);
+  await touchPage.waitForFunction('window.__d2OverlaysReady === true');
+  await touchPage.getByRole('button', { name: 'Partial data', exact: true }).tap();
+  await touchPage.getByRole('dialog', { name: 'Partial data' }).waitFor({ state: 'visible' });
 } catch (error) {
   proofError = error;
 }
@@ -362,6 +382,9 @@ try {
 const cleanupTasks: CleanupTask[] = [];
 if (page !== undefined) {
   cleanupTasks.push(() => page?.close() ?? Promise.resolve());
+}
+if (touchContext !== undefined) {
+  cleanupTasks.push(() => touchContext?.close() ?? Promise.resolve());
 }
 if (browser !== undefined) {
   cleanupTasks.push(() => browser?.close() ?? Promise.resolve());
@@ -383,5 +406,5 @@ console.log(
     systemChrome +
     ' (' +
     systemChromeVersion +
-    '): Drawer/Popover/Tooltip focus, Tab, Shift+Tab, Escape, outside, lazy, portal, reduced-motion, provenance, and cleanup parity.',
+    '): Drawer/Popover/Tooltip focus, Tab, Shift+Tab, Escape, outside, lazy, portal, reduced-motion, provenance (keyboard, pointer, touch), and cleanup parity.',
 );

@@ -15,18 +15,27 @@ export type ReportEmptyState =
       readonly actionLabel: 'Clear filters';
       readonly description: string;
       readonly kind: 'filtered-zero';
-      readonly title: 'No sessions match these filters';
+      /** "No sessions match these filters", followed by the active period when the destination names it. */
+      readonly title: string;
     };
 
 export interface ReportEmptyStateInput {
   /** Sessions the current request matches. */
   readonly matchingSessionCount: number;
+  /**
+   * The period the shown result's own query searched (`periodSearchedSummary`), so a filtered-zero
+   * view says which period it searched.
+   */
+  readonly periodSummary?: string;
   /** Sessions in the whole served revision, before filters. */
   readonly totalSessionCount: number;
 }
 
+const FILTERED_ZERO_TITLE = 'No sessions match these filters';
+
 export const reportEmptyStateFor = ({
   matchingSessionCount,
+  periodSummary,
   totalSessionCount,
 }: ReportEmptyStateInput): ReportEmptyState | null => {
   if (matchingSessionCount > 0) {
@@ -46,6 +55,6 @@ export const reportEmptyStateFor = ({
     actionLabel: 'Clear filters',
     description: 'Change or clear the active filters to restore matching sessions.',
     kind: 'filtered-zero',
-    title: 'No sessions match these filters',
+    title: periodSummary === undefined ? FILTERED_ZERO_TITLE : `${FILTERED_ZERO_TITLE} · ${periodSummary}`,
   };
 };

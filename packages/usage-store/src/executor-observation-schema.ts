@@ -2,6 +2,7 @@
 
 import type { ExecutorAccountChange } from '@ai-usage/report-core/delegation-qualification';
 import { type ExecutorObservation, parseExecutorObservation } from '@ai-usage/report-core/work-executors';
+import { tableExists } from './sqlite-database';
 
 export const EXECUTOR_ACCOUNT_CHANGES_TABLE = 'executor_account_changes';
 
@@ -112,9 +113,6 @@ export const observationFromRecord = (record: ExecutorObservationRecord): Execut
 
 export const executorKey = (machineId: string, harness: string): string => JSON.stringify([machineId, harness]);
 
-export const tableMissing = (db: Pick<SqliteDatabase, 'query'>, table: string): boolean =>
-  db.query("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?").get(table) === null;
-
 const SELECT_BARRIER_SQL = `
   SELECT account_fingerprint, observed_at, changed_at
   FROM ${EXECUTOR_ACCOUNT_CHANGES_TABLE}
@@ -184,7 +182,7 @@ export const advanceBarriers = (db: SqliteDatabase, observations: Iterable<Execu
  * `account_fingerprint` column exists.
  */
 export const migrateExecutorAccountChangeSchema = (db: SqliteDatabase): boolean => {
-  const missing = tableMissing(db, EXECUTOR_ACCOUNT_CHANGES_TABLE);
+  const missing = !tableExists(db, EXECUTOR_ACCOUNT_CHANGES_TABLE);
   db.exec(executorAccountChangesSchemaSql);
   if (!missing) {
     return false;
