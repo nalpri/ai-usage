@@ -112,4 +112,27 @@ describe('Sync contract', () => {
     Object.defineProperty(value, 'skipped', { enumerable: true, get: () => 0 });
     expect(standardValidate(syncFleetOutputSchema, value).ok).toBe(false);
   });
+
+  test('names the faulty path of a refused fleet, never its value, and refuses non-integer counts', () => {
+    // NaN is not JSON: the wire check refuses it at the root before the structure is read.
+    expect(standardValidate(syncFleetOutputSchema, { ...fleet, skipped: Number.NaN })).toEqual({
+      ok: false,
+      paths: [''],
+    });
+    expect(standardValidate(syncFleetOutputSchema, { ...fleet, omittedMachines: 1.5 })).toEqual({
+      ok: false,
+      paths: ['omittedMachines'],
+    });
+    expect(() => parseSyncFleet({ ...fleet, databasePath: '/private/usage.sqlite' })).toThrow(
+      'Sync fleet response: databasePath ',
+    );
+    let message = '';
+    try {
+      parseSyncMachineLabelResult({ machine: { id: '', label: '/private/label' } });
+    } catch (error) {
+      message = error instanceof Error ? error.message : '';
+    }
+    expect(message.startsWith('Sync machine label response: machine.id ')).toBe(true);
+    expect(message).not.toContain('/private/label');
+  });
 });

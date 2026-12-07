@@ -1,3 +1,4 @@
+import { contractSchema } from '@ai-usage/report-core/schema-boundary';
 import { parseSessionDetailRequest, parseSessionDetailResponse } from '@ai-usage/report-core/session-detail';
 import {
   parseSessionCampaignChildrenRequest,
@@ -11,25 +12,10 @@ import {
 } from '@ai-usage/report-core/session-query';
 import { parseSessionVcsResolveRequest, parseSessionVcsResolveResponse } from '@ai-usage/report-core/session-vcs';
 import type { ContractRouterClient } from '@orpc/contract';
-import { custom, literal, minLength, picklist, pipe, strictObject, string, transform, union } from 'valibot';
+import * as Schema from 'effect/Schema';
 import { publicErrorMap } from './errors';
 import { rpcProcedure } from './rpc-procedure';
-import { isJsonWireValue } from './schema-conventions';
-
-const parses = <Output>(parser: (input: unknown) => Output, input: unknown): boolean => {
-  try {
-    parser(input);
-    return true;
-  } catch {
-    return false;
-  }
-};
-
-const parserSchema = <Output>(parser: (input: unknown) => Output, message: string) =>
-  pipe(
-    custom<unknown>((input) => parses(parser, input), message),
-    transform((input) => parser(input)),
-  );
+import { isJsonWireValue, jsonWire, handParserContract as parserSchema } from './schema-conventions';
 
 const exactSessionErrors = {
   ForbiddenDemo: publicErrorMap.ForbiddenDemo,
@@ -71,35 +57,33 @@ export const sessionVcsResolveRequestSchema = parserSchema(
 );
 
 const sessionQueryDataSchema = <Output>() =>
-  custom<Output>(
-    isJsonWireValue,
-    'Expected finite JSON Session query data without files, streams, dates, class instances, or accessors.',
-  );
+  Schema.declare((input: unknown): input is Output => isJsonWireValue(input), {
+    message: 'Expected finite JSON Session query data without files, streams, dates, class instances, or accessors.',
+  });
 
+// Envelope-only on purpose: the browser parses the data structure (plan 148 packet D1 changes this).
 const sessionQueryOutputSchema = <Output>() =>
-  pipe(
-    custom<unknown>(
-      isJsonWireValue,
-      'Expected a finite JSON Session query envelope without files, streams, dates, class instances, or accessors.',
-    ),
-    union([
-      strictObject({
-        data: sessionQueryDataSchema<Output>(),
-        ok: literal(true),
-        requestFingerprint: string(),
-        revision: string(),
-      }),
-      strictObject({
-        error: strictObject({
-          message: pipe(string(), minLength(1, 'Session query errors must not be empty.')),
-          revision: string(),
-          tag: picklist(['QueryFailed', 'RevisionExpired']),
+  contractSchema(
+    jsonWire(
+      Schema.Union([
+        Schema.Struct({
+          data: sessionQueryDataSchema<Output>(),
+          ok: Schema.Literal(true),
+          requestFingerprint: Schema.String,
+          revision: Schema.String,
         }),
-        ok: literal(false),
-        requestFingerprint: string(),
-        revision: string(),
-      }),
-    ]),
+        Schema.Struct({
+          error: Schema.Struct({
+            message: Schema.String.check(Schema.isMinLength(1, { message: 'Session query errors must not be empty.' })),
+            revision: Schema.String,
+            tag: Schema.Literals(['QueryFailed', 'RevisionExpired']),
+          }),
+          ok: Schema.Literal(false),
+          requestFingerprint: Schema.String,
+          revision: Schema.String,
+        }),
+      ]),
+    ),
   );
 
 export const sessionPageOutputSchema = sessionQueryOutputSchema<SessionPageResult>();

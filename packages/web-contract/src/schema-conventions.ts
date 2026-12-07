@@ -1,4 +1,11 @@
-import { EmptyObject } from '@ai-usage/report-core/schema-boundary';
+import {
+  boundaryFailureMessage,
+  contractSchema,
+  decodeOwned,
+  EmptyObject,
+  handParser,
+} from '@ai-usage/report-core/schema-boundary';
+import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
 import { custom, maxLength, minLength, pipe, regex, strictObject, string } from 'valibot';
 
@@ -99,8 +106,51 @@ const JSON_WIRE_VALUE_MESSAGE =
 /** A finite, acyclic JSON value: the custom check, wrapped as a schema. */
 export const JsonWireValue = Schema.declare(isJsonWireValue, { message: JSON_WIRE_VALUE_MESSAGE });
 
-/** The input of a procedure that takes none: `{}` and nothing else. */
-export const EmptyInput = EmptyObject;
+/**
+ * The input of a procedure that takes none: `{}` and nothing else. A copy of `EmptyObject`, so the
+ * one `contractSchema` call writes its Standard Schema interface onto this constant only.
+ */
+export const EmptyInput = contractSchema(EmptyObject.annotate({}));
+
+/**
+ * A contract schema over a hand parser not converted yet (plan 148 decision 9): the parser's output on
+ * success, one issue carrying `message` on a throw. Each call wraps a new schema exactly once.
+ */
+export const handParserContract = <Output>(parser: (input: unknown) => Output, message: string) =>
+  contractSchema(handParser(parser, message));
+
+/**
+ * The throwing parser of a contract schema (the exported `parse*` helpers): decodes with the owned format
+ * and throws an `Error` naming `label` and the first faulty path, never the refused value.
+ */
+export const ownedParser = <S extends Schema.ConstraintDecoder<unknown>>(schema: S, label: string) => {
+  const decode = decodeOwned(schema);
+  return (value: unknown): S['Type'] => {
+    const decoded = decode(value);
+    if (Result.isFailure(decoded)) {
+      throw new Error(boundaryFailureMessage(label, decoded.failure));
+    }
+    return decoded.success;
+  };
+};
+
+/**
+ * Checks that a value is plain finite JSON before `schema` reads any of its properties. The encoded side
+ * keeps the inner schema's type, so a procedure still returns its own result type.
+ */
+export const jsonWire = <S extends Schema.Top>(schema: S) =>
+  Schema.declare((input: unknown): input is S['Encoded'] => isJsonWireValue(input), {
+    message: JSON_WIRE_VALUE_MESSAGE,
+  }).pipe(Schema.decodeTo(schema));
+
+const jsonEncoder = new TextEncoder();
+
+/** A refinement: the value, serialized as JSON, fits within `maximum` UTF-8 bytes. */
+export const jsonWithinBytes = <T>(maximum: number, message: string) =>
+  Schema.makeFilter<T>((value) => jsonEncoder.encode(JSON.stringify(value)).byteLength <= maximum, { message });
+
+/** A non-negative safe integer: `isInt` accepts only `Number.isSafeInteger` values. */
+export const NonNegativeSafeInteger = Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0));
 
 export const PublicMessage = Schema.String.check(
   Schema.isMinLength(1, { message: 'Public error messages must not be empty.' }),

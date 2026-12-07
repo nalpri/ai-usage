@@ -1,3 +1,4 @@
+import { decodeOwned } from '@ai-usage/report-core/schema-boundary';
 import type { PublicErrorFamily } from '@ai-usage/web-contract/errors';
 import {
   type CampaignLabelOverrideMutation,
@@ -19,9 +20,9 @@ import {
   reportContract,
   type SaveProjectGroupsInput,
 } from '@ai-usage/web-contract/report';
-import { publicReasonSchema } from '@ai-usage/web-contract/schema-conventions';
+import { PublicReason } from '@ai-usage/web-contract/schema-conventions';
 import { implement } from '@orpc/server';
-import { safeParse } from 'valibot';
+import { isSuccess } from 'effect/Result';
 
 interface ServiceCallOptions {
   readonly signal: AbortSignal | undefined;
@@ -82,10 +83,12 @@ type PublicErrorFactories = Readonly<Record<string, PublicErrorFactory>>;
 
 const MAX_PUBLIC_MESSAGE_CHARACTERS = 512;
 
+const decodePublicReason = decodeOwned(PublicReason);
+
 const safeServiceOptions = (error: ReportRpcServiceError): PublicErrorOptions => {
-  const parsedReason = safeParse(publicReasonSchema, error.reason);
+  const parsedReason = decodePublicReason(error.reason);
   return {
-    data: parsedReason.success ? { reason: parsedReason.output } : {},
+    data: isSuccess(parsedReason) ? { reason: parsedReason.success } : {},
     message:
       error.message.length > 0 &&
       error.message.length <= MAX_PUBLIC_MESSAGE_CHARACTERS &&

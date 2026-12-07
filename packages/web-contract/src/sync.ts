@@ -1,24 +1,9 @@
+import { contractSchema } from '@ai-usage/report-core/schema-boundary';
 import type { ContractRouterClient } from '@orpc/contract';
-import {
-  array,
-  boolean,
-  check,
-  custom,
-  type InferOutput,
-  maxLength,
-  minLength,
-  minValue,
-  nullable,
-  number,
-  parse,
-  pipe,
-  safeInteger,
-  strictObject,
-  string,
-} from 'valibot';
+import * as Schema from 'effect/Schema';
 import { publicErrorMap } from './errors';
 import { rpcProcedure } from './rpc-procedure';
-import { emptyInputSchema, isJsonWireValue } from './schema-conventions';
+import { EmptyInput, jsonWire, NonNegativeSafeInteger, ownedParser } from './schema-conventions';
 
 const MAX_MACHINE_TEXT = 512;
 const MAX_FLEET_MACHINES = 100;
@@ -31,69 +16,57 @@ const isStrictIsoTimestamp = (value: unknown): value is string => {
   return Number.isFinite(parsed.getTime()) && parsed.toISOString() === value;
 };
 
-const machineIdSchema = pipe(string(), minLength(1), maxLength(MAX_MACHINE_TEXT));
-const machineLabelSchema = pipe(string(), maxLength(MAX_MACHINE_TEXT));
-const nonNegativeIntegerSchema = pipe(number(), safeInteger(), minValue(0));
-const timestampSchema = custom<string>(isStrictIsoTimestamp, 'Expected a canonical ISO timestamp.');
+const MachineId = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(MAX_MACHINE_TEXT));
+const MachineLabel = Schema.String.check(Schema.isMaxLength(MAX_MACHINE_TEXT));
+const Timestamp = Schema.declare(isStrictIsoTimestamp, { message: 'Expected a canonical ISO timestamp.' });
 
-const usageMachineSchema = strictObject({ id: machineIdSchema, label: machineLabelSchema });
-const fleetMachineSchema = strictObject({
-  hasLocalObservedRows: boolean(),
-  hasPortableRows: boolean(),
-  id: machineIdSchema,
-  label: machineLabelSchema,
-  lastSeenAt: timestampSchema,
-  newestSessionAt: nullable(timestampSchema),
-  sessionCount: nonNegativeIntegerSchema,
+const UsageMachine = Schema.Struct({ id: MachineId, label: MachineLabel });
+const FleetMachine = Schema.Struct({
+  hasLocalObservedRows: Schema.Boolean,
+  hasPortableRows: Schema.Boolean,
+  id: MachineId,
+  label: MachineLabel,
+  lastSeenAt: Timestamp,
+  newestSessionAt: Schema.NullOr(Timestamp),
+  sessionCount: NonNegativeSafeInteger,
 });
 
-const syncFleetRecordSchema = pipe(
-  strictObject({
-    currentMachine: usageMachineSchema,
-    machines: pipe(array(fleetMachineSchema), maxLength(MAX_FLEET_MACHINES)),
-    omittedMachines: nonNegativeIntegerSchema,
-    skipped: nonNegativeIntegerSchema,
+const SyncFleetRecord = Schema.Struct({
+  currentMachine: UsageMachine,
+  machines: Schema.Array(FleetMachine).check(Schema.isMaxLength(MAX_FLEET_MACHINES)),
+  omittedMachines: NonNegativeSafeInteger,
+  skipped: NonNegativeSafeInteger,
+}).check(
+  Schema.makeFilter(({ machines }) => new Set(machines.map(({ id }) => id)).size === machines.length, {
+    message: 'Sync fleet machine identifiers must be unique.',
   }),
-  check(
-    ({ machines }) => new Set(machines.map(({ id }) => id)).size === machines.length,
-    'Sync fleet machine identifiers must be unique.',
-  ),
 );
 
-export const syncFleetOutputSchema = pipe(
-  custom<unknown>(isJsonWireValue, 'Expected a finite JSON Sync fleet response without accessors.'),
-  syncFleetRecordSchema,
-);
-export type SyncFleet = InferOutput<typeof syncFleetOutputSchema>;
-export const parseSyncFleet = (value: unknown): SyncFleet => parse(syncFleetOutputSchema, value);
+export const syncFleetOutputSchema = contractSchema(jsonWire(SyncFleetRecord));
+export type SyncFleet = typeof syncFleetOutputSchema.Type;
+export const parseSyncFleet: (value: unknown) => SyncFleet = ownedParser(syncFleetOutputSchema, 'Sync fleet response');
 
 // The engine bounds `set-machine-label` by UTF-8 bytes, so this boundary counts bytes too: a
 // character cap would accept a label the engine then rejects, and the rename would fail late.
 export const MAX_MACHINE_LABEL_BYTES = 240;
 const labelEncoder = new TextEncoder();
 
-const machineLabelInputSchema = pipe(
-  string(),
-  check((value) => value.trim().length > 0, 'A machine label cannot be blank.'),
-  check(
-    (value) => labelEncoder.encode(value.trim()).byteLength <= MAX_MACHINE_LABEL_BYTES,
-    'A machine label exceeds its byte limit.',
-  ),
+const MachineLabelInput = Schema.String.check(
+  Schema.makeFilter((value: string) => value.trim().length > 0, { message: 'A machine label cannot be blank.' }),
+  Schema.makeFilter((value: string) => labelEncoder.encode(value.trim()).byteLength <= MAX_MACHINE_LABEL_BYTES, {
+    message: 'A machine label exceeds its byte limit.',
+  }),
 );
 
-export const syncMachineLabelInputSchema = pipe(
-  custom<unknown>(isJsonWireValue, 'Expected a finite JSON machine label request without accessors.'),
-  strictObject({ label: machineLabelInputSchema }),
-);
-export type SyncMachineLabelInput = InferOutput<typeof syncMachineLabelInputSchema>;
+export const syncMachineLabelInputSchema = contractSchema(jsonWire(Schema.Struct({ label: MachineLabelInput })));
+export type SyncMachineLabelInput = typeof syncMachineLabelInputSchema.Type;
 
-export const syncMachineLabelOutputSchema = pipe(
-  custom<unknown>(isJsonWireValue, 'Expected a finite JSON machine label response without accessors.'),
-  strictObject({ machine: usageMachineSchema }),
+export const syncMachineLabelOutputSchema = contractSchema(jsonWire(Schema.Struct({ machine: UsageMachine })));
+export type SyncMachineLabelResult = typeof syncMachineLabelOutputSchema.Type;
+export const parseSyncMachineLabelResult: (value: unknown) => SyncMachineLabelResult = ownedParser(
+  syncMachineLabelOutputSchema,
+  'Sync machine label response',
 );
-export type SyncMachineLabelResult = InferOutput<typeof syncMachineLabelOutputSchema>;
-export const parseSyncMachineLabelResult = (value: unknown): SyncMachineLabelResult =>
-  parse(syncMachineLabelOutputSchema, value);
 
 const syncFleetErrors = {
   ForbiddenDemo: publicErrorMap.ForbiddenDemo,
@@ -117,7 +90,7 @@ export const syncContract = {
     responseSize: 'bounded-json',
     transport: 'query',
   })
-    .input(emptyInputSchema)
+    .input(EmptyInput)
     .output(syncFleetOutputSchema),
   setMachineLabel: rpcProcedure({
     errors: syncMachineLabelErrors,

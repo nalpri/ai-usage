@@ -246,4 +246,15 @@ describe('report contract', () => {
     const { reason: _reason, ...withoutReason } = unavailable('read-failed').error;
     expect(standardValidate(bootstrapOutput, { ...unavailable('read-failed'), error: withoutReason }).ok).toBe(false);
   });
+
+  test('the perf flag output is a boolean and nothing else', () => {
+    const outputSchema = reportContract.runtime.reportPerfEnabled['~orpc'].outputSchema!;
+    expect(standardValidate(outputSchema, true)).toEqual({ ok: true, value: true });
+    expect(standardValidate(outputSchema, false)).toEqual({ ok: true, value: false });
+    expect(standardValidate(outputSchema, 'true').ok).toBe(false);
+    expect(standardValidate(reportContract.projectGroup.save['~orpc'].outputSchema!, { accepted: true }).ok).toBe(true);
+    expect(standardValidate(reportContract.projectGroup.save['~orpc'].outputSchema!, { accepted: false }).ok).toBe(
+      false,
+    );
+  });
 });

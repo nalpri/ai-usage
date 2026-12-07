@@ -5,9 +5,14 @@ import * as Schema from 'effect/Schema';
 import {
   EmptyInput,
   emptyInputSchema,
+  handParserContract,
   isJsonWireValue,
   JsonWireValue,
+  jsonWire,
   jsonWireValueSchema,
+  jsonWithinBytes,
+  NonNegativeSafeInteger,
+  ownedParser,
   PublicMessage,
   PublicReason,
   publicMessageSchema,
@@ -187,5 +192,63 @@ describe('Effect Schema twins of the contract conventions', () => {
       expect(decoded.failure.map((issue) => issue.path)).toEqual(['reason']);
       expect(JSON.stringify(decoded.failure)).not.toContain('/home/operator/secret');
     }
+  });
+});
+
+describe('shared contract schema helpers', () => {
+  test('jsonWire refuses a non-JSON value before the inner schema reads a property', () => {
+    let reads = 0;
+    const accessor = Object.defineProperty({}, 'label', {
+      enumerable: true,
+      get: () => {
+        reads += 1;
+        return 'private';
+      },
+    });
+    const schema = jsonWire(Schema.Struct({ label: Schema.String }));
+    expect(accepts(schema, { label: 'a' })).toBe(true);
+    expect(accepts(schema, accessor)).toBe(false);
+    expect(accepts(schema, { label: 'a', extra: 1 })).toBe(false);
+    expect(reads).toBe(0);
+  });
+
+  test('NonNegativeSafeInteger accepts what valibot number, safeInteger and minValue(0) accept', () => {
+    for (const value of [0, 1, Number.MAX_SAFE_INTEGER]) {
+      expect(accepts(NonNegativeSafeInteger, value)).toBe(true);
+    }
+    for (const value of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1, '1', null]) {
+      expect(accepts(NonNegativeSafeInteger, value)).toBe(false);
+    }
+  });
+
+  test('jsonWithinBytes counts the UTF-8 bytes of the serialized value', () => {
+    const schema = Schema.String.check(jsonWithinBytes(6, 'Too large.'));
+    expect(accepts(schema, 'éé')).toBe(true); // "éé" with quotes: 6 bytes
+    expect(accepts(schema, 'ééé')).toBe(false);
+  });
+
+  test('handParserContract returns the parser output and maps a throw to one root issue', () => {
+    const schema = handParserContract((input: unknown) => {
+      if (input !== 'ok') {
+        throw new Error('private detail /home/operator');
+      }
+      return { parsed: true };
+    }, 'Expected ok.');
+    expect(standardValidate(schema, 'ok')).toEqual({ ok: true, value: { parsed: true } });
+    expect(standardValidate(schema, 'no')).toEqual({ ok: false, paths: [''] });
+  });
+
+  test('ownedParser throws an Error naming the label and the first faulty path, never the value', () => {
+    const parse = ownedParser(Schema.Struct({ reason: PublicReason }), 'Synthetic response');
+    expect(parse({ reason: 'stable-token' })).toEqual({ reason: 'stable-token' });
+    let thrown: unknown;
+    try {
+      parse({ reason: '/home/operator/secret' });
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(Error);
+    expect((thrown as Error).message.startsWith('Synthetic response: reason ')).toBe(true);
+    expect((thrown as Error).message).not.toContain('/home/operator/secret');
   });
 });

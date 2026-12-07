@@ -241,4 +241,18 @@ describe('Session contract', () => {
 
     expect(standardValidate(sessionPageOutputSchema, output).ok).toBe(false);
   });
+
+  test('an envelope with an undeclared key names that key', () => {
+    const failure = {
+      error: { message: 'Revision expired.', revision: 'revision-a', tag: 'RevisionExpired' },
+      ok: false,
+      requestFingerprint: 'fingerprint-a',
+      revision: 'revision-a',
+    };
+    expect<unknown>(standardValidate(sessionPageOutputSchema, failure)).toEqual({ ok: true, value: failure });
+    expect(standardValidate(sessionPageOutputSchema, { ...failure, zzExtra: 1 })).toEqual({
+      ok: false,
+      paths: ['zzExtra'],
+    });
+  });
 });
