@@ -121,6 +121,18 @@ const baselineOf = async (scenario: PullRequestScenario): Promise<Record<string,
 
 const padded = (prefix: string, length: number): string => prefix + 'x'.repeat(length - prefix.length);
 
+/**
+ * `value` wrapped in `depth` JSON arrays. The hand parser read a timestamp through its string form,
+ * so a nested list of timestamp text read as its comma-joined text; these cases pin that it still does.
+ */
+const nestedIn = (value: unknown, depth: number): unknown => {
+  let nested = value;
+  for (let level = 0; level < depth; level += 1) {
+    nested = [nested];
+  }
+  return nested;
+};
+
 describe('gh pr view --json (parsePullRequestView)', () => {
   const viewCase = (body: unknown): PullRequestScenario => ({ view: { stdout: JSON.stringify(body) } });
 
@@ -518,6 +530,45 @@ describe('gh pr view --json (parsePullRequestView)', () => {
     });
     expect(sweep.failures).toEqual([]);
     expect(sweep.substitutions).toBe(167);
+  });
+
+  test('a timestamp nested in arrays reads as its joined text, as the hand parser read it', async () => {
+    const baseline = await baselineOf(viewCase(viewBase));
+    const at = '2026-10-21T19:00:00Z';
+    const cases: (readonly [string, unknown])[] = [
+      ['updatedAt nested twice', { ...viewBase, updatedAt: nestedIn(viewBase.updatedAt, 2) }],
+      ['updatedAt nested 1000 deep', { ...viewBase, updatedAt: nestedIn(viewBase.updatedAt, 1000) }],
+      ['updatedAt nested 5000 deep', { ...viewBase, updatedAt: nestedIn(viewBase.updatedAt, 5000) }],
+      ['updatedAt nested epoch milliseconds', { ...viewBase, updatedAt: nestedIn(1_792_000_000_000, 2) }],
+      ['updatedAt nested beside null', { ...viewBase, updatedAt: [['Oct 21 2026'], null] }],
+      ['updatedAt nested beside an empty list', { ...viewBase, updatedAt: [['Oct 21 2026'], []] }],
+      ['updatedAt nested beside true', { ...viewBase, updatedAt: [['Oct 21 2026'], true] }],
+      ['updatedAt nested beside an object', { ...viewBase, updatedAt: [['Oct 21 2026'], {}] }],
+      ['updatedAt nested two timestamps', { ...viewBase, updatedAt: [[viewBase.updatedAt], [at]] }],
+      ['mergedAt nested twice', { ...viewBase, mergedAt: nestedIn(at, 2), state: 'MERGED' }],
+      ['createdAt nested twice', { ...viewBase, createdAt: nestedIn(at, 2) }],
+      ['closedAt nested twice', { ...viewBase, closedAt: nestedIn(at, 2), state: 'CLOSED' }],
+    ];
+    const outcomes: Record<string, string> = {};
+    for (const [name, body] of cases) {
+      outcomes[name] = summarize(baseline, await observeOne(viewCase(body)));
+    }
+    expect(outcomes).toMatchInlineSnapshot(`
+      {
+        "closedAt nested twice": "closedAt="2026-10-21T19:00:00.000Z" state="CLOSED" unresolvedReviewThreads=null",
+        "createdAt nested twice": "createdAt="2026-10-21T19:00:00.000Z"",
+        "mergedAt nested twice": "mergedAt="2026-10-21T19:00:00.000Z" state="MERGED" unresolvedReviewThreads=null",
+        "updatedAt nested 1000 deep": "same as baseline",
+        "updatedAt nested 5000 deep": "same as baseline",
+        "updatedAt nested beside an empty list": "updatedAt="2026-10-21T00:00:00.000Z"",
+        "updatedAt nested beside an object": "invalid: gh returned an unexpected pull request shape",
+        "updatedAt nested beside null": "updatedAt="2026-10-21T00:00:00.000Z"",
+        "updatedAt nested beside true": "invalid: gh returned an unexpected pull request shape",
+        "updatedAt nested epoch milliseconds": "invalid: gh returned an unexpected pull request shape",
+        "updatedAt nested twice": "same as baseline",
+        "updatedAt nested two timestamps": "invalid: gh returned an unexpected pull request shape",
+      }
+    `);
   });
 });
 
@@ -993,6 +1044,38 @@ describe('gh api graphql pull request detail (parsePullRequestDetail)', () => {
     expect(sweep.substitutions).toBe(171);
   });
 
+  test('a milestone date nested in arrays reads as its joined text, as the hand parser read it', async () => {
+    const baseline = await baselineOf(detailCase(detailBase));
+    const pullRequest = detailBase.data.repository.pullRequest;
+    const withPullRequest = (changes: Record<string, unknown>): unknown => ({
+      data: { repository: { pullRequest: { ...pullRequest, ...changes } } },
+    });
+    const review = pullRequest.reviews.nodes[0];
+    const event = pullRequest.timelineItems.nodes[0];
+    const withReviewAt = (submittedAt: unknown): unknown =>
+      withPullRequest({ reviews: { ...pullRequest.reviews, nodes: [{ ...review, submittedAt }] } });
+    const withEventAt = (createdAt: unknown): unknown =>
+      withPullRequest({ timelineItems: { ...pullRequest.timelineItems, nodes: [{ ...event, createdAt }] } });
+    const cases: (readonly [string, unknown])[] = [
+      ['review submittedAt nested twice', withReviewAt(nestedIn(review?.submittedAt, 2))],
+      ['timeline createdAt nested twice', withEventAt(nestedIn(event?.createdAt, 2))],
+      ['timeline createdAt nested 5000 deep', withEventAt(nestedIn(event?.createdAt, 5000))],
+      ['timeline createdAt nested beside an object', withEventAt([[event?.createdAt], {}])],
+    ];
+    const outcomes: Record<string, string> = {};
+    for (const [name, body] of cases) {
+      outcomes[name] = summarize(baseline, await observeOne(detailCase(body)));
+    }
+    expect(outcomes).toMatchInlineSnapshot(`
+      {
+        "review submittedAt nested twice": "same as baseline",
+        "timeline createdAt nested 5000 deep": "same as baseline",
+        "timeline createdAt nested beside an object": "history=absent outcomeMessage="Status history unavailable: invalid timeline connection"",
+        "timeline createdAt nested twice": "same as baseline",
+      }
+    `);
+  });
+
   test('a closed pull request records no thread count, whatever the detail says', async () => {
     const closed = { stdout: JSON.stringify({ ...viewBase, state: 'CLOSED' }) };
     const outcomes: Record<string, string> = {};
@@ -1437,6 +1520,26 @@ describe('gh search prs --json (parsePullRequestSearch)', () => {
     });
     expect(sweep.failures).toEqual([]);
     expect(sweep.substitutions).toBe(126);
+  });
+
+  test('an updatedAt nested in arrays reads as its joined text, as the hand parser read it', async () => {
+    const [first, second] = searchBase;
+    const cases: (readonly [string, unknown])[] = [
+      ['0.updatedAt nested twice', [{ ...first, updatedAt: nestedIn(first?.updatedAt, 2) }, second]],
+      ['0.updatedAt nested 5000 deep', [{ ...first, updatedAt: nestedIn(first?.updatedAt, 5000) }, second]],
+      ['1.updatedAt nested beside an object', [first, { ...second, updatedAt: [[second?.updatedAt], {}] }]],
+    ];
+    const outcomes: Record<string, string> = {};
+    for (const [name, body] of cases) {
+      outcomes[name] = await discover({ stdout: JSON.stringify(body) });
+    }
+    expect(outcomes).toMatchInlineSnapshot(`
+      {
+        "0.updatedAt nested 5000 deep": "observed links=[fixture/project#12,fixture/other#13] truncated=false",
+        "0.updatedAt nested twice": "observed links=[fixture/project#12,fixture/other#13] truncated=false",
+        "1.updatedAt nested beside an object": "invalid: gh returned an unexpected pull request search shape links=[] truncated=false",
+      }
+    `);
   });
 
   test('an unexpected search shape yields one invalid batch and no further search', async () => {

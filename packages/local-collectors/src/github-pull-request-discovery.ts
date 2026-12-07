@@ -3,7 +3,6 @@ import {
   type BoundedProcessRunner,
   runBoundedProcess,
 } from '@ai-usage/local-machine/bounded-process';
-import { normalizeIsoTimestamp } from '@ai-usage/report-core/provider-status';
 import { decodeForeign } from '@ai-usage/report-core/schema-boundary';
 import { WORK_ATTENTION_BOUNDS } from '@ai-usage/report-core/work-attention';
 import { Effect } from 'effect';
@@ -12,6 +11,7 @@ import * as Schema from 'effect/Schema';
 import {
   GhTimestamp,
   GITHUB_PULL_REQUEST_DEFAULTS,
+  ghTimestampInstant,
   type PullRequestLink,
   SUPPORTED_GITHUB_HOST,
 } from './github-pull-requests';
@@ -99,7 +99,7 @@ export const parsePullRequestSearch = (stdout: string): readonly PullRequestLink
     const row = decoded.success;
     const repository = row.repository.nameWithOwner;
     if (
-      normalizeIsoTimestamp(row.updatedAt) === null ||
+      ghTimestampInstant(row.updatedAt) === null ||
       row.url !== `https://${SUPPORTED_GITHUB_HOST}/${repository}/pull/${String(row.number)}`
     ) {
       return null;

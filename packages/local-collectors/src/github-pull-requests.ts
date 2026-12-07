@@ -227,17 +227,54 @@ interface ParsedPullRequest {
 }
 
 /**
+ * The text `String(list)` gives for a JSON list of timestamp text, read without recursion so that no
+ * nesting depth overflows the stack: elements joined by commas, nested lists joined in place, `null`
+ * as empty text. `undefined` when the value is not a list or holds an object: an object's string form
+ * throws when its `toString` is not callable, and otherwise reads `[object Object]`, which names no date.
+ */
+const timestampListText = (value: unknown): string | undefined => {
+  if (!Array.isArray(value)) {
+    return undefined;
+  }
+  let text = '';
+  const stack: { readonly items: readonly unknown[]; index: number }[] = [{ index: 0, items: value }];
+  for (let frame = stack.at(-1); frame !== undefined; frame = stack.at(-1)) {
+    if (frame.index >= frame.items.length) {
+      stack.pop();
+      continue;
+    }
+    const item: unknown = frame.items[frame.index];
+    text += frame.index > 0 ? ',' : '';
+    frame.index += 1;
+    if (Array.isArray(item)) {
+      stack.push({ index: 0, items: item });
+    } else if (typeof item === 'string' || typeof item === 'number' || typeof item === 'boolean') {
+      text += String(item);
+    } else if (item !== null) {
+      return undefined;
+    }
+  }
+  return text;
+};
+
+/**
  * A timestamp as `gh` prints it, typed before `normalizeIsoTimestamp` converts it: ISO text, epoch
- * milliseconds, or a list of them read as their comma-joined text (the hand parser read a
- * one-element list as its element). No other JSON value reaches the conversion, so none can make it
- * throw: an object whose `toString` is not callable, or an array nested too deep to join.
+ * milliseconds, or a list, at any depth, of text, numbers, booleans and nulls read as its joined
+ * text, as the hand parser read it through `String`. No other JSON value is a timestamp, so none
+ * reaches the conversion: an object whose `toString` is not callable can no longer make it throw.
  */
 export const GhTimestamp = Schema.Union([
   Schema.String,
   Schema.Number,
-  Schema.Array(Schema.Union([Schema.String, Schema.Number])),
+  Schema.declare((value: unknown): value is readonly unknown[] => timestampListText(value) !== undefined, {
+    expected: 'a list of timestamp text',
+  }),
 ]);
 const decodeTimestamp = decodeForeign(GhTimestamp);
+
+/** The instant a decoded `gh` timestamp names, or `null` when it names none. */
+export const ghTimestampInstant = (value: typeof GhTimestamp.Type): CanonicalInstant | null =>
+  normalizeIsoTimestamp(typeof value === 'object' ? timestampListText(value) : value);
 
 /**
  * An optional instant: absent, null or empty is `null`; a value of another type, or one that names
@@ -248,7 +285,7 @@ const optionalInstant = (value: unknown): CanonicalInstant | null | undefined =>
     return null;
   }
   const decoded = decodeTimestamp(value);
-  return Result.isSuccess(decoded) ? (normalizeIsoTimestamp(decoded.success) ?? undefined) : undefined;
+  return Result.isSuccess(decoded) ? (ghTimestampInstant(decoded.success) ?? undefined) : undefined;
 };
 
 /** The JSON document `gh` printed, or `undefined` when stdout is not JSON (refused like any other bad shape). */
@@ -310,7 +347,7 @@ export const parsePullRequestView = (stdout: string, link: PullRequestLink): Par
   }
   const view = decoded.success;
   const mergedAt = optionalInstant(view.mergedAt);
-  const updatedAt = normalizeIsoTimestamp(view.updatedAt);
+  const updatedAt = ghTimestampInstant(view.updatedAt);
   if (mergedAt === undefined || updatedAt === null || !urlMatchesLink(view.url, link)) {
     return null;
   }
