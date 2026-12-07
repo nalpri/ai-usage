@@ -44,7 +44,13 @@ import {
   readReviewReservationHolders,
 } from './review-reservations';
 import { inTransaction, missingTables } from './sqlite-database';
-import { anyJsonValue, decodeNullableStoredJson, decodeStoredJson, storedJsonOrFail } from './stored-json';
+import {
+  anyJsonValue,
+  decodeNullableStoredJson,
+  decodeStoredJson,
+  refusedWhenCorrupt,
+  storedJsonOrFail,
+} from './stored-json';
 
 /**
  * Durable storage for delegation (design 2026-10-25): the jobs a caller handed to AI Usage, the
@@ -719,7 +725,7 @@ export const requestDelegationJob = (
                 kind: 'idempotency-conflict',
               };
             }
-            const parsed = jobFromRecord(existing);
+            const parsed = refusedWhenCorrupt(() => jobFromRecord(existing));
             if (parsed === null) {
               // Typed, never a storage failure: the key is unique over every state, so no new row can
               // take it, and the job is named so it can be found and released by its own evidence.

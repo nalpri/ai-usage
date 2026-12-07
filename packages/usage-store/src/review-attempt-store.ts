@@ -33,7 +33,7 @@ import {
   reviewTargetReservationHolder,
 } from './review-reservations';
 import { inTransaction, tableColumns } from './sqlite-database';
-import { anyJsonValue, decodeNullableStoredJson, storedJsonOrFail } from './stored-json';
+import { anyJsonValue, decodeNullableStoredJson, refusedWhenCorrupt, storedJsonOrFail } from './stored-json';
 
 /**
  * Durable storage for review attempts (ADR 0053, 0055): the executions the product launched
@@ -479,10 +479,11 @@ const reservationTargetOf = (attempt: Extract<NewReviewAttempt, { readonly state
 
 /**
  * The answer to a request whose identity a reserving row already holds. A row that parses is
- * reused. A row that does not parse is never reused and never turned into a storage failure: it
- * still holds its reservation by the shared rule, so the request is refused naming it as the holder
- * read from its plain columns (the Work view offers its release). A row that is no holder of the
- * machine cannot be described as one and fails as `corrupt`, naming it.
+ * reused. A row that does not parse (a JSON column that does not decode, or a value of the wrong
+ * shape) is never reused and never turned into a storage failure: it still holds its reservation by
+ * the shared rule, so the request is refused naming it as the holder read from its plain columns
+ * (the Work view offers its release). A row that is no holder of the machine cannot be described as
+ * one and fails as `corrupt`, naming it.
  */
 const answerForReservingIdentity = (
   db: SqliteDatabase,
@@ -490,7 +491,7 @@ const answerForReservingIdentity = (
   attempt: Extract<NewReviewAttempt, { readonly state: 'requested' }>,
   live: ReviewAttemptRecord,
 ): RequestReviewAttemptResult => {
-  const existing = attemptFromRecord(live);
+  const existing = refusedWhenCorrupt(() => attemptFromRecord(live));
   if (existing !== null) {
     return { attempt: existing, kind: 'reused', reused: true };
   }

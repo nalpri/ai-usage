@@ -1446,4 +1446,21 @@ describe('a request matched to a stored job the store cannot read', () => {
       stored.close();
     }
   });
+
+  test('a stored JSON column that does not decode also fails as corrupt naming the job', async () => {
+    const dbPath = await createStore();
+    await request(dbPath, { jobId: 'job-held' });
+    const raw = new Database(dbPath);
+    try {
+      raw.query(`UPDATE delegation_jobs SET result_json = 'not json' WHERE job_id = 'job-held'`).run();
+    } finally {
+      raw.close();
+    }
+
+    const failure = await Effect.runPromise(
+      Effect.flip(requestDelegationJob({ dbPath, job: newJob({ jobId: 'job-second' }), limits })),
+    );
+    expect(failure.reason).toBe('corrupt');
+    expect(failure.message).toContain('job-held');
+  });
 });

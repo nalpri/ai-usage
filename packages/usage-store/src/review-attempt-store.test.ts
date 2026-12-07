@@ -1563,6 +1563,22 @@ describe('a review store answer names what the store holds', () => {
       expect(storedIds(dbPath)).toEqual(['attempt-held']);
     });
 
+    test('a launch whose identity matches a reserving row whose JSON does not decode is refused naming that row', async () => {
+      const dbPath = await createStore();
+      await run(
+        requestReviewAttempt({ attempt: newAttempt({ attemptId: 'attempt-held', launchSessionId: SESSION }), dbPath }),
+      );
+      rawWrite(dbPath, "UPDATE review_attempts SET scope_json = 'not json' WHERE attempt_id = 'attempt-held'");
+
+      const answer = await run(requestReviewAttempt({ attempt: newAttempt({ attemptId: 'attempt-second' }), dbPath }));
+      expect(answer).toMatchObject({
+        holder: { family: 'review-attempt', id: 'attempt-held', state: 'requested' },
+        kind: 'target-reserved',
+        message: expect.stringContaining('review attempt attempt-held (requested)'),
+      });
+      expect(storedIds(dbPath)).toEqual(['attempt-held']);
+    });
+
     test('the same identity at another revision is refused with the identity named, not the revision', async () => {
       const dbPath = await createStore();
       await run(requestReviewAttempt({ attempt: newAttempt({ attemptId: 'attempt-held' }), dbPath }));
