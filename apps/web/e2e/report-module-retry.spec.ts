@@ -130,6 +130,86 @@ test('a held data Retry that fails again keeps the same refusal region and its f
   await expect(refusal).toHaveCount(0);
 });
 
+// Where a test keeps what a reader of the refusal's live region is given.
+const ANNOUNCED_KEY = '__aiUsageE2ERefusalAnnounced';
+const REFUSED = 'The report request is temporarily unavailable.';
+const REFUSED_AGAIN = 'The report request is temporarily unavailable. Retry failed. Try again.';
+
+test('the refusal region says nothing while each Retry runs, then exactly what that Retry settled on', async ({
+  page,
+}) => {
+  await page.addInitScript((key) => Reflect.set(globalThis, key, true), FOCUSED_REPORT_E2E_ENABLED_KEY);
+  await openHydratedReport(page);
+  await page.evaluate((key) => Reflect.set(globalThis, key, true), FOCUSED_REPORT_E2E_FAILURE_KEY);
+  await page
+    .getByRole('textbox', { name: 'Filter sessions by title, project, model, provider, or harness' })
+    .fill('failure-filter');
+  const refusal = page.locator('[data-report-refresh-error]');
+  await expect(refusal).toHaveText(FIRST_REFUSAL_PATTERN);
+  await refusal.evaluate((element) => element.setAttribute('data-test-mounted', 'before-retry'));
+
+  // A reader of a polite live region is given its text whenever it changes while the region is not busy,
+  // and once more when the region stops being busy; the region leaving the page ends what it says.
+  await refusal.evaluate((section, key) => {
+    const announced: string[] = [];
+    Reflect.set(globalThis, key, announced);
+    // The region's text, without its Retry button.
+    const textOf = (): string => section.firstElementChild?.firstElementChild?.textContent?.trim() ?? '';
+    let lastBusy = section.getAttribute('aria-busy') === 'true';
+    let lastText = textOf();
+    announced.push(lastText);
+    const observer = new MutationObserver(() => {
+      if (!section.isConnected) {
+        announced.push('gone');
+        observer.disconnect();
+        return;
+      }
+      const busy = section.getAttribute('aria-busy') === 'true';
+      const text = textOf();
+      if (!busy && (lastBusy || text !== lastText)) {
+        announced.push(text);
+      }
+      lastBusy = busy;
+      lastText = text;
+    });
+    observer.observe(section, { attributes: true, characterData: true, childList: true, subtree: true });
+    observer.observe(document.body, { childList: true, subtree: true });
+  }, ANNOUNCED_KEY);
+  const announced = (): Promise<unknown> => page.evaluate((key) => Reflect.get(globalThis, key), ANNOUNCED_KEY);
+  const retry = refusal.getByRole('button', { exact: true, name: 'Retry' });
+  await retry.focus();
+
+  const steps = [
+    { answer: 'refuse', settled: [REFUSED, REFUSED_AGAIN] },
+    { answer: 'refuse', settled: [REFUSED, REFUSED_AGAIN, REFUSED_AGAIN] },
+    { answer: 'answer', settled: [REFUSED, REFUSED_AGAIN, REFUSED_AGAIN, 'gone'] },
+  ] as const;
+  for (const [index, step] of steps.entries()) {
+    await controlFocusedResponse(page, 'arm');
+    if (step.answer === 'refuse') {
+      await page.evaluate((key) => Reflect.set(globalThis, key, true), FOCUSED_REPORT_E2E_FAILURE_KEY);
+    }
+    await page.keyboard.press('Enter');
+    await controlFocusedResponse(page, 'waitUntilBlocked');
+    // Held open: the region is busy, the same element, and has given the reader nothing new.
+    await expect(refusal, `Retry ${index + 1} held`).toHaveAttribute('aria-busy', 'true');
+    await expect(refusal).toHaveAttribute('data-test-mounted', 'before-retry');
+    await expect(retry).toBeFocused();
+    expect(await announced(), `Retry ${index + 1} held`).toEqual(step.settled.slice(0, -1));
+    await controlFocusedResponse(page, 'release');
+    if (step.answer === 'refuse') {
+      await expect(refusal, `Retry ${index + 1} settled`).toHaveAttribute('aria-busy', 'false');
+      await expect(refusal).toContainText(REFUSED_AGAIN);
+      await expect(refusal).toHaveAttribute('data-test-mounted', 'before-retry');
+      await expect(retry).toBeFocused();
+    } else {
+      await expect(refusal).toHaveCount(0);
+    }
+    // Settled: exactly one more thing given to the reader, the state this Retry ended in.
+    await expect.poll(announced, { message: `Retry ${index + 1} settled` }).toEqual(step.settled);
+  }
+});
+
 test('a module Retry that fails again leaves focus where the reader moved it while the load was held', async ({
   page,
 }) => {
