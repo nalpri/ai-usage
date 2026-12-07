@@ -185,22 +185,6 @@ describe('shell location', () => {
     ['/sync/x', ['ai-usage'], 'ai-usage'],
     ['/sources/x', ['ai-usage'], 'ai-usage'],
     ['/delegation/x', ['ai-usage'], 'ai-usage'],
-    // The router decodes percent-escapes (all but `%25`) before it matches a route, so the shell
-    // names the decoded address too.
-    ['/skills/%67lobal', ['Skills'], 'Skills · ai-usage'],
-    ['/skills/%6Datrix', ['Skills'], 'Skills · ai-usage'],
-    ['/%6Fbservatory', ['Observatory'], 'Observatory · ai-usage'],
-    ['/%73essions/abc', ['Sessions', 'Session'], 'Session · ai-usage'],
-    ['/w%6Frk/sessions', ['Work', 'Session intake'], 'Session intake · ai-usage'],
-    // An encoded slash stays inside its segment, as the router's `[skillName]` parameter reads it.
-    ['/skills/global/a%2Fb', ['Skills'], 'Skills · ai-usage'],
-    ['/skills/projects/key/a%2Fb', ['Skills'], 'Skills · ai-usage'],
-    ['/skills/global%2Fx', ['ai-usage'], 'ai-usage'],
-    // `%25` is the one escape the router keeps, so it decodes to no destination.
-    ['/skills/%2567lobal', ['ai-usage'], 'ai-usage'],
-    // A malformed escape is a page the router does not match.
-    ['/skills/%E0%A4%A', ['ai-usage'], 'ai-usage'],
-    ['/%E0%A4%A', ['ai-usage'], 'ai-usage'],
   ] as const)('names %s by its destination', (path, breadcrumb, documentTitle) => {
     expect(locationFor(path)).toEqual({ breadcrumb, documentTitle });
   });

@@ -652,14 +652,6 @@ test('renders retryable route errors and the default accessible Not Found shell'
   await expect(page.getByRole('link', { name: 'Return to report' })).toHaveAttribute('href', '/');
 });
 
-test('names a percent-encoded address the way the router matched it', async ({ page }) => {
-  // The router decodes the escape before it matches, so this is the per-skill page.
-  await page.goto('/skills/%67lobal/alpha-skill');
-  await expect(page.locator('[data-skills-workspace]')).toHaveAttribute('data-skills-hydrated', 'true');
-  await expect(page).toHaveTitle('Skills · ai-usage');
-  await expect(page.locator('[data-workspace-topbar] [data-shell-breadcrumb]')).toHaveText('ai-usage / Skills');
-});
-
 test('retries a failed route through the same URL before JavaScript runs', async ({ baseURL, browser }) => {
   const context = await browser.newContext({
     ...(baseURL === undefined ? {} : { baseURL }),

@@ -142,33 +142,13 @@ const locationOf = (...breadcrumb: readonly [string, ...string[]]): ShellLocatio
   documentTitle: `${breadcrumb.at(-1)} · ${PRODUCT_NAME}`,
 });
 
-const PRODUCT_LOCATION: ShellLocation = { breadcrumb: [PRODUCT_NAME], documentTitle: PRODUCT_NAME };
-
-/**
- * The pathname in the form the router matches routes against. SvelteKit decodes every
- * percent-escape except `%25` before it matches (`decode_pathname`, shared by its server and client
- * routers; this app defines no `reroute` hook), so `/skills/%67lobal` renders the global Skills page,
- * and `%2F` stays inside its segment. A malformed escape is null: the router matches no route for it.
- */
-const routedPathname = (pathname: string): string | null => {
-  try {
-    return pathname.split('%25').map(decodeURI).join('%25');
-  } catch {
-    return null;
-  }
-};
-
 /**
  * One name per destination: the breadcrumb and the tab title use the navigation label, so the rail,
- * the header and the browser tab agree (the `h1` keeps `reportDestinationHeading`). The address is
- * read as the router matched it. An address no destination owns is named by the product alone,
- * never by a generic placeholder.
+ * the header and the browser tab agree (the `h1` keeps `reportDestinationHeading`). An address no
+ * destination owns is named by the product alone, never by a generic placeholder.
  */
 export const shellLocationFor = (url: Pick<URL, 'pathname' | 'search'>): ShellLocation => {
-  const pathname = routedPathname(url.pathname);
-  if (pathname === null) {
-    return PRODUCT_LOCATION;
-  }
+  const { pathname } = url;
   if (pathname === '/') {
     const tab = activeReportTab(new URL(`/${url.search}`, 'http://localhost'));
     return locationOf(reportTabs.find((destination) => destination.tab === tab)?.label ?? reportTabs[0].label);
@@ -188,7 +168,7 @@ export const shellLocationFor = (url: Pick<URL, 'pathname' | 'search'>): ShellLo
   const owner = [...reportExtraDestinations, ...shellManagementDestinations].find(({ href }) =>
     href === SKILLS_HREF ? SKILLS_ROUTE.test(pathname) : pathname === href,
   );
-  return owner === undefined ? PRODUCT_LOCATION : locationOf(owner.label);
+  return owner === undefined ? { breadcrumb: [PRODUCT_NAME], documentTitle: PRODUCT_NAME } : locationOf(owner.label);
 };
 
 export const errorDocumentTitle = (status: number): string =>
