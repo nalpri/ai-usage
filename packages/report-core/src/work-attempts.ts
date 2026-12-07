@@ -554,15 +554,6 @@ const ATTEMPT_KEYS: ReadonlySet<string> = new Set([
   'updatedAt',
   'validations',
 ]);
-const GUARANTEE_KEYS: ReadonlySet<string> = new Set([
-  'cliVersion',
-  'effort',
-  'managedSettings',
-  'model',
-  'safeMode',
-  'settingSources',
-  'tools',
-]);
 const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
 const SHA256_HEX = /^[0-9a-f]{64}$/u;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
@@ -797,36 +788,48 @@ const isUniqueSubset = <const Values extends readonly string[]>(
   value.every((entry) => isOneOf(values, entry)) &&
   new Set(value as readonly unknown[]).size === value.length;
 
+// `Array.prototype.every` skips holes, so these lists keep the hand check as a declared guard: an element-wise
+// array schema would refuse a hole the hand guard accepted.
+const ReviewSettingSources = Schema.declare(
+  (value: unknown): value is ReviewSettingSource[] => isUniqueSubset(REVIEW_SETTING_SOURCES, value),
+  { expected: 'distinct setting sources' },
+);
+const ReviewReadOnlyTools = Schema.declare(
+  (value: unknown): value is ReviewReadOnlyTool[] => isUniqueSubset(REVIEW_READ_ONLY_TOOLS, value) && value.length > 0,
+  { expected: 'distinct read-only tools, at least one' },
+);
+
+const ClaudeReviewHarnessGuaranteeSchema = Schema.Struct({
+  cliVersion: boundedText(REVIEW_ATTEMPT_BOUNDS.maxText),
+  effort: Schema.NullOr(boundedText(REVIEW_ATTEMPT_BOUNDS.maxText)),
+  managedSettings: Schema.Literals(['absent', 'present']),
+  model: Schema.NullOr(boundedText(REVIEW_ATTEMPT_BOUNDS.maxText)),
+  safeMode: Schema.Boolean,
+  settingSources: ReviewSettingSources,
+  tools: ReviewReadOnlyTools,
+});
+
+const CodexReviewHarnessGuaranteeSchema = Schema.Struct({
+  accountFingerprint: Schema.String.check(
+    Schema.makeFilter((value: string) => isExecutorAccountFingerprint(value), { expected: 'an account fingerprint' }),
+  ),
+  approvalPolicy: Schema.Literal('never'),
+  cliVersion: boundedText(REVIEW_ATTEMPT_BOUNDS.maxText),
+  effort: Schema.NullOr(boundedText(REVIEW_ATTEMPT_BOUNDS.maxText)),
+  externalTools: Schema.Literal('disabled'),
+  kind: Schema.Literal('codex-app-server'),
+  managedPolicy: Schema.Literal('inherited'),
+  model: boundedText(REVIEW_ATTEMPT_BOUNDS.maxText),
+  networkAccess: Schema.Literal(false),
+  sandbox: Schema.Literal('read-only'),
+});
+
+const isStoredCodexGuarantee = storedGuard(CodexReviewHarnessGuaranteeSchema);
+const isStoredClaudeGuarantee = storedGuard(ClaudeReviewHarnessGuaranteeSchema);
+
 /** Strict re-validation of a stored guarantee; a tool outside the read-only set is refused, not shown. */
 export const parseReviewHarnessGuarantee = (value: unknown): ReviewHarnessGuarantee | null => {
-  if (isRecord(value) && value.kind === 'codex-app-server') {
-    const keys = new Set([
-      'kind',
-      'cliVersion',
-      'model',
-      'effort',
-      'sandbox',
-      'approvalPolicy',
-      'networkAccess',
-      'accountFingerprint',
-      'externalTools',
-      'managedPolicy',
-    ]);
-    if (
-      hasOnlyKeys(value, keys).length > 0 ||
-      !isBoundedText(value.cliVersion, 256) ||
-      !isBoundedText(value.model, 256) ||
-      !(value.effort === null || isBoundedText(value.effort, 256)) ||
-      value.sandbox !== 'read-only' ||
-      value.approvalPolicy !== 'never' ||
-      value.networkAccess !== false ||
-      typeof value.accountFingerprint !== 'string' ||
-      !isExecutorAccountFingerprint(value.accountFingerprint) ||
-      value.externalTools !== 'disabled' ||
-      value.managedPolicy !== 'inherited'
-    ) {
-      return null;
-    }
+  if (isStoredCodexGuarantee(value)) {
     return {
       kind: 'codex-app-server',
       cliVersion: value.cliVersion,
@@ -840,32 +843,17 @@ export const parseReviewHarnessGuarantee = (value: unknown): ReviewHarnessGuaran
       managedPolicy: 'inherited',
     };
   }
-  if (!isRecord(value) || hasOnlyKeys(value, GUARANTEE_KEYS).length > 0) {
-    return null;
-  }
-  const { cliVersion, effort, managedSettings, model, safeMode, settingSources, tools } = value;
-  if (
-    !(
-      isBoundedText(cliVersion, REVIEW_ATTEMPT_BOUNDS.maxText) &&
-      (effort === null || isBoundedText(effort, REVIEW_ATTEMPT_BOUNDS.maxText)) &&
-      (model === null || isBoundedText(model, REVIEW_ATTEMPT_BOUNDS.maxText)) &&
-      (managedSettings === 'absent' || managedSettings === 'present') &&
-      typeof safeMode === 'boolean' &&
-      isUniqueSubset(REVIEW_SETTING_SOURCES, settingSources) &&
-      isUniqueSubset(REVIEW_READ_ONLY_TOOLS, tools) &&
-      tools.length > 0
-    )
-  ) {
+  if (!isStoredClaudeGuarantee(value)) {
     return null;
   }
   return {
-    cliVersion,
-    effort,
-    managedSettings,
-    model,
-    safeMode,
-    settingSources: [...settingSources],
-    tools: [...tools],
+    cliVersion: value.cliVersion,
+    effort: value.effort,
+    managedSettings: value.managedSettings,
+    model: value.model,
+    safeMode: value.safeMode,
+    settingSources: [...value.settingSources],
+    tools: [...value.tools],
   };
 };
 
