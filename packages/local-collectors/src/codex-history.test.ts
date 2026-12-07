@@ -3971,6 +3971,26 @@ describe('Codex compressed rollouts', () => {
       expect(cut.warnings).toEqual([expect.objectContaining({ operation: 'historyFileBudget', rejectedRecords: 1 })]);
       expect(cut.warnings[0]?.message).toContain('1 session(s) with a copy among them were held back');
     });
+
+    test('fails the detail of a session whose other copy was left out, as collection holds its row back', async () => {
+      const storage = new TestMemoryStorage();
+      for (let index = 0; index < HISTORY_SCAN_MAX_FILES - 1; index++) {
+        storage.writeText(rollout(`kept-${index}`), '');
+        storage.setMtime(rollout(`kept-${index}`), 2000);
+      }
+      const fuller = `${day}/rollout-2026-09-01T07-00-00-resumed-thread.jsonl`;
+      const shorter = `${day}/rollout-2026-09-01T09-00-00-resumed-thread.jsonl`;
+      storage.writeText(fuller, jsonl(...rolloutEvents('resumed-thread', 3)));
+      storage.writeText(shorter, jsonl(...rolloutEvents('resumed-thread', 1)));
+      storage.setMtime(fuller, 1000);
+      storage.setMtime(shorter, 3000);
+
+      const omitted = await runWithStorage(Effect.result(readCodexDetailForTest('resumed-thread')), storage);
+      expect(omitted._tag).toBe('Failure');
+      if (omitted._tag === 'Failure') {
+        expect(omitted.failure).toMatchObject({ operation: 'walkFiles.completenessLimit' });
+      }
+    });
   });
 
   test('aggregates several unreadable rollouts into one warning that keeps the typed list', async () => {
@@ -4901,6 +4921,44 @@ describe('Codex collection and session detail read one session the same way (pla
     expect(parity.local).toEqual({ tokens: 400, turns: 2 });
     expect(parity.analysis.projection).toEqual(parity.reportProjection);
     expect(parity.status).toBe('matches-report');
+  });
+
+  test('the detail parses one copy of a session with every line at a time', async () => {
+    class RecordingStorage extends TestMemoryStorage {
+      readonly reads: string[] = [];
+
+      override readLines(
+        filePath: string,
+        visit: (line: string) => void,
+        limits: { maxBytes?: number; maxLineBytes?: number } = {},
+      ) {
+        this.reads.push(path.basename(filePath));
+        return super.readLines(filePath, visit, limits);
+      }
+    }
+    const storage = new RecordingStorage();
+    storage.writeText(
+      '.codex/sessions/2026/01/01/a-resumed-thread.jsonl',
+      parityRollout({ id: 'resumed-thread', minute: 1, totals: [400, 900] }),
+    );
+    storage.writeText(
+      '.codex/sessions/2026/01/01/b-resumed-thread.jsonl',
+      parityRollout({ id: 'resumed-thread', minute: 9, totals: [300] }),
+    );
+    storage.writeText(
+      '.codex/sessions/2026/01/01/rollout-single-thread.jsonl',
+      parityRollout({ id: 'single-thread', minute: 2, totals: [100] }),
+    );
+
+    // Every copy is read for its counter alone, then only the kept copy is read again for its detail,
+    // so the drawer never holds the detail of two large copies at once.
+    const resumed = await runWithStorage(readCodexSessionAnalysis('resumed-thread'), storage);
+    expect(storage.reads).toEqual(['a-resumed-thread.jsonl', 'b-resumed-thread.jsonl', 'a-resumed-thread.jsonl']);
+    expect(resumed?.projection.tokens?.total).toBe(900);
+
+    storage.reads.length = 0;
+    await runWithStorage(readCodexSessionAnalysis('single-thread'), storage);
+    expect(storage.reads).toEqual(['rollout-single-thread.jsonl']);
   });
 
   test('a forked child', async () => {

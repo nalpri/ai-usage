@@ -132,6 +132,24 @@ const readCodexSessionCopies = (
   });
 
 /**
+ * The copy of the detail's session that collection keeps, with its detail. With several copies, each
+ * is read for its counter alone and only the kept one is read again with every line, so a drawer holds
+ * the detail of one copy at a time, however many copies Codex wrote.
+ */
+const readCodexDetailTarget = (files: readonly string[], sessionId: string) =>
+  Effect.gen(function* () {
+    if (files.length <= 1) {
+      return (yield* readCodexSessionCopies(files, sessionId, { captureDetail: true })).reading;
+    }
+    const { reading: kept } = yield* readCodexSessionCopies(files, sessionId, { captureDetail: false });
+    if (!kept) {
+      return;
+    }
+    const reading = yield* readCodexRollout(kept.filePath, { captureDetail: true });
+    return reading.session.id === sessionId ? pickCodexReading([reading]) : undefined;
+  });
+
+/**
  * The ancestors of a detail's session, each copy read and picked as collection does, sharing the
  * detail's ancestor budget. An ancestor that cannot be read within it is unreadable: the root's totals
  * are then unknown, as collection defers a child whose ancestor it could not read.
@@ -182,13 +200,17 @@ export const readCodexSessionAnalysis = (
     const listFailure = codexRolloutListFailure(list);
     const filesBySessionId = indexCodexRolloutFiles(list.files);
 
+    // A copy left out past the file budget may be the one collection keeps; collection then holds the
+    // row back (ADR 0095), so the detail cannot answer with another copy either.
+    const omittedCopy = [...list.omittedStems].some((stem) =>
+      codexRolloutSessionIdCandidates(stem).includes(sourceSessionId),
+    );
+    if (listFailure && omittedCopy) {
+      return yield* Effect.fail(listFailure);
+    }
     // Every listed copy of the session is read as collection reads it, and collection's copy rule
     // picks the one shown. A copy that cannot be read fails the detail: it may be the one collection keeps.
-    const { reading: target } = yield* readCodexSessionCopies(
-      filesBySessionId.get(sourceSessionId) ?? [],
-      sourceSessionId,
-      { captureDetail: true },
-    );
+    const target = yield* readCodexDetailTarget(filesBySessionId.get(sourceSessionId) ?? [], sourceSessionId);
     if (!target?.analysis) {
       // Not found is only an answer when every rollout was listed; with the
       // archived directory unlisted or rollouts left out, the session may be there.
