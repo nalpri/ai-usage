@@ -191,6 +191,7 @@
 <script lang="ts">
   import { cx } from '@ai-usage/design-system/css';
   import { panel, panelHeader, panelSub, panelTitle } from '@ai-usage/design-system/report';
+  import { limitWindowUsedPercent } from '@ai-usage/report-core/provider-status';
   import { fmtDate, fmtPct } from '../../../foundation/presentation/format';
   import type { ProviderStatusView } from '../provider-status-model';
   import {
@@ -284,7 +285,7 @@
             <div class={groupLabel}>{group.label}</div>
             <div class={windowRows}>
               {#each group.windows as window (window.id)}
-                {@const state = providerProgressState(window.usedPercent)}
+                {@const state = providerProgressState(limitWindowUsedPercent(window))}
                 <div>
                   <div class={windowLabel}>
                     <span>{window.label}</span>

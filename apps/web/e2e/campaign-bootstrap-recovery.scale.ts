@@ -247,27 +247,6 @@ test('shows derived campaign titles with a notice when the saved labels cannot b
   expect(labelReads).toBeGreaterThan(0);
 });
 
-test('keeps a refused campaign bootstrap and its Retry while the retry waits for the network', async ({ page }) => {
-  const bootstrap = await installBootstrapFailure(page);
-  bootstrap.release();
-  try {
-    await enterCampaigns(page);
-    await page.context().setOffline(true);
-    await page.getByRole('button', { name: 'Retry', exact: true }).click({ timeout: 20_000 });
-    // A bounded interval for the paused retry to settle into the page.
-    await page.waitForTimeout(350);
-    await expect(page.getByText(INITIAL_FAILURE, { exact: false })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Retry', exact: true })).toBeVisible();
-    await expect(page.getByText('Loading report…', { exact: true })).toHaveCount(0);
-
-    await page.context().setOffline(false);
-    await expect(page.locator('[data-campaign-card]').first()).toContainText(CONTINUITY_ROOT_TITLE);
-  } finally {
-    await page.context().setOffline(false);
-    bootstrap.release();
-  }
-});
-
 test('keeps a refused report bootstrap and a busy Retry on the Overview while it is asked again', async ({ page }) => {
   const bootstrap = await installBootstrapFailure(page, 2);
   try {

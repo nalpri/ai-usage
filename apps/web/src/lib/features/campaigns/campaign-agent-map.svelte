@@ -6,7 +6,7 @@
   import type { SessionPresentationRow } from '@ai-usage/report-core/session-query';
   import type { Snippet } from 'svelte';
   import { displayTitle } from '../../foundation/presentation/display-title';
-  import { fmtCompact } from '../../foundation/presentation/format';
+  import { fmtCompact, fmtMeasuredDuration } from '../../foundation/presentation/format';
   import CampaignVirtualList from './campaign-virtual-list.svelte';
   import type { CampaignScrollState } from './campaign-virtual-window';
 
@@ -45,20 +45,7 @@
   const time = (value: number): string => new Date(value).toISOString().slice(11, 19);
   const shortInstant = (value: string | null, missing: string): string =>
     value ? `${value.slice(5, 10)} ${value.slice(11, 19)}` : missing;
-  const duration = (value: number | null): string => {
-    if (value === null) {
-      return 'Not recorded';
-    }
-    if (value < 60_000) {
-      return `${Math.round(value / 1000)}s`;
-    }
-    const minutes = Math.floor(value / 60_000);
-    if (minutes < 60) {
-      return `${minutes}m`;
-    }
-    const remainder = minutes % 60;
-    return `${Math.floor(minutes / 60)}h${remainder ? ` ${remainder}m` : ''}`;
-  };
+  const duration = (value: number | null): string => (value === null ? 'Not recorded' : fmtMeasuredDuration(value));
   const relationshipLabel = (node: CampaignMapNode): string => {
     if (node.relationship === 'root') {
       return 'Root session';

@@ -3,6 +3,7 @@ import { ORPCError } from '@orpc/client';
 import { CancelledError } from '@tanstack/svelte-query';
 import { SkillsQueryError } from '../../query/identities/skills';
 import { SessionReadUnavailableError, SessionRevisionExpiredError } from '../../query/options/session-window';
+import { LazyModuleUnavailableError } from '../report/composition/lazy-module-loader';
 import { FocusedReportRevisionExpiredError } from '../report/composition/report-destination';
 import { ReportBootstrapUnavailableError, ReportReadUnavailableError } from '../report/core/report-errors';
 
@@ -39,6 +40,7 @@ export const isExpectedPrefetchFailure = (cause: unknown): boolean =>
   cause instanceof SessionReadUnavailableError ||
   cause instanceof SessionRevisionExpiredError ||
   cause instanceof FocusedReportRevisionExpiredError ||
+  cause instanceof LazyModuleUnavailableError ||
   cause instanceof SessionQueryValidationError;
 
 /** Expected request failures stay in Query; defects must remain observable without breaking routing. */

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { cx } from '@ai-usage/design-system/css';
+  import { useQueryClient } from '@tanstack/svelte-query';
   import type { DelegationConfigIssue, DelegationPageClient, DelegationSettingsView } from './delegation-contract';
   import { createDraftSync, createSaveEpisode } from './delegation-draft.svelte';
   import {
@@ -57,6 +58,7 @@
       sync.settle(written);
       await onReload();
     },
+    queryClient: useQueryClient(),
   });
   let localIssues = $state<readonly DelegationConfigIssue[]>([]);
   const issues = $derived<readonly DelegationConfigIssue[]>(issuesToShow(localIssues, episode.outcome));

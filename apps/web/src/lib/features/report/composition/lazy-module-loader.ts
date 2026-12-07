@@ -43,3 +43,11 @@ export const createLazyModuleLoader = <Module>({
   };
   return { load, retry: load, start };
 };
+
+/**
+ * A lazily loaded module that did not load when it was asked again: an expected, named failure that its
+ * region shows and announces, never a defect to report.
+ */
+export class LazyModuleUnavailableError extends Error {
+  override readonly name = 'LazyModuleUnavailableError';
+}

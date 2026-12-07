@@ -38,7 +38,7 @@ export interface SessionRpcDependencies {
 }
 
 interface ExactQueryErrorFactories {
-  readonly incompatibleStore: () => Error;
+  readonly incompatibleStore: (cause: unknown) => Error;
 }
 
 const throwIfAborted = (signal: AbortSignal | undefined): void => {
@@ -66,7 +66,7 @@ const runExactQuery = async <Request, Result>(
     return parse(value, request);
   } catch (error) {
     rethrowCancellation(error, signal);
-    throw errors.incompatibleStore();
+    throw errors.incompatibleStore(error);
   }
 };
 
@@ -75,7 +75,7 @@ const runLocalRead = async <Request, Response>(
   signal: AbortSignal | undefined,
   execute: (request: Request, signal: AbortSignal | undefined) => Promise<unknown>,
   parse: (value: unknown) => Response,
-  unavailable: () => Error,
+  unavailable: (cause: unknown) => Error,
 ): Promise<Response> => {
   throwIfAborted(signal);
   try {
@@ -84,7 +84,7 @@ const runLocalRead = async <Request, Response>(
     return parse(value);
   } catch (error) {
     rethrowCancellation(error, signal);
-    throw unavailable();
+    throw unavailable(error);
   }
 };
 
@@ -100,8 +100,9 @@ export const createSessionRpcRouter = (dependencies: SessionRpcDependencies) => 
           (request, requestSignal) => dependencies.runRevisionQuery('campaign-children', request, requestSignal),
           parseSessionCampaignChildrenServerResult,
           {
-            incompatibleStore: () =>
+            incompatibleStore: (cause) =>
               errors.IncompatibleStore({
+                cause,
                 data: { reason: 'incompatible-store' },
                 message: 'The exact Session campaign query is unavailable for this report store.',
               }),
@@ -110,8 +111,9 @@ export const createSessionRpcRouter = (dependencies: SessionRpcDependencies) => 
     ),
     detail: session.detail.handler(
       async ({ errors, input, signal }) =>
-        await runLocalRead(input, signal, dependencies.getDetail, parseSessionDetailResponse, () =>
+        await runLocalRead(input, signal, dependencies.getDetail, parseSessionDetailResponse, (cause) =>
           errors.Unavailable({
+            cause,
             data: { reason: 'session-detail-unavailable' },
             message: 'Session detail could not be read safely.',
           }),
@@ -125,8 +127,9 @@ export const createSessionRpcRouter = (dependencies: SessionRpcDependencies) => 
           (request, requestSignal) => dependencies.runRevisionQuery('session-lookup', request, requestSignal),
           parseSessionLookupServerResult,
           {
-            incompatibleStore: () =>
+            incompatibleStore: (cause) =>
               errors.IncompatibleStore({
+                cause,
                 data: { reason: 'incompatible-store' },
                 message: 'The exact Session lookup is unavailable for this report store.',
               }),
@@ -141,8 +144,9 @@ export const createSessionRpcRouter = (dependencies: SessionRpcDependencies) => 
           (request, requestSignal) => dependencies.runRevisionQuery('neighbors', request, requestSignal),
           parseSessionNeighborServerResult,
           {
-            incompatibleStore: () =>
+            incompatibleStore: (cause) =>
               errors.IncompatibleStore({
+                cause,
                 data: { reason: 'incompatible-store' },
                 message: 'The exact Session neighbor query is unavailable for this report store.',
               }),
@@ -157,8 +161,9 @@ export const createSessionRpcRouter = (dependencies: SessionRpcDependencies) => 
           (request, requestSignal) => dependencies.runRevisionQuery('sessions', request, requestSignal),
           parseSessionPageServerResult,
           {
-            incompatibleStore: () =>
+            incompatibleStore: (cause) =>
               errors.IncompatibleStore({
+                cause,
                 data: { reason: 'incompatible-store' },
                 message: 'The exact Session page is unavailable for this report store.',
               }),
@@ -167,8 +172,9 @@ export const createSessionRpcRouter = (dependencies: SessionRpcDependencies) => 
     ),
     vcs: session.vcs.handler(
       async ({ errors, input, signal }) =>
-        await runLocalRead(input, signal, dependencies.resolveVcs, parseSessionVcsResolveResponse, () =>
+        await runLocalRead(input, signal, dependencies.resolveVcs, parseSessionVcsResolveResponse, (cause) =>
           errors.Unavailable({
+            cause,
             data: { reason: 'session-vcs-unavailable' },
             message: 'Session version-control context could not be resolved safely.',
           }),

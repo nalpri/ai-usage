@@ -11,8 +11,8 @@ export interface QueryFailureObservation {
  * The failure a surface keeps showing. Query clears the error of a query without data as soon as it
  * asks again, so a surface that keys on `error` would drop the failure and its focused Retry during
  * the new attempt and come back, if it fails again, as a fresh region that never says the retry
- * failed. The last failure therefore stays while an attempt runs or waits for the network, and goes
- * once an answer succeeds or the attempt settles without one.
+ * failed. The last failure therefore stays while an attempt has not settled, and goes once an answer
+ * succeeds or the attempt settles without one.
  */
 export const retainedQueryFailure = (previous: Error | null, observed: QueryFailureObservation): Error | null => {
   if (observed.error !== null) {
@@ -24,27 +24,69 @@ export const retainedQueryFailure = (previous: Error | null, observed: QueryFail
   return previous;
 };
 
+/** A retained failure and the key of the read that failed. */
+export interface KeyedQueryFailure {
+  readonly error: Error;
+  readonly key: unknown;
+}
+
+/** Whether two keys name the same request: the one comparison a kept failure and its observed read go through. */
+const sameRead = (failed: unknown, observed: unknown): boolean => Object.is(failed, observed);
+
+/**
+ * `retainedQueryFailure` for a read whose key can change (the task a detail pane reads): a failure is
+ * kept only while the key that failed is observed, so one key's failure is never shown while another
+ * key is being read.
+ */
+export const retainedQueryFailureFor = (
+  previous: KeyedQueryFailure | null,
+  key: unknown,
+  observed: QueryFailureObservation,
+): KeyedQueryFailure | null => {
+  const sameKey = previous !== null && sameRead(previous.key, key);
+  const error = retainedQueryFailure(sameKey ? previous.error : null, observed);
+  if (error === null) {
+    return null;
+  }
+  return sameKey && previous.error === error ? previous : { error, key };
+};
+
+/**
+ * The failure a server prefetch met for one request, as the page keeps it once the browser observes a
+ * request: shown only while that same request is observed (compared as `retainedQueryFailureFor`
+ * compares keys) and the browser read of it is still pending, with neither an answer nor a failure of its
+ * own. Dropped otherwise, for good: feed the result back as `kept`, so a request the browser has read, or
+ * one it left, never shows the server's failure again. A pending request without it says it is being read.
+ */
+export const retainedServerFailureFor = <Failure extends { readonly request: unknown }>(
+  kept: Failure | null,
+  observedRequest: unknown,
+  browser: QueryStatus,
+): Failure | null => (kept !== null && sameRead(kept.request, observedRequest) && browser === 'pending' ? kept : null);
+
 /**
  * `retainedQueryFailure` over a live query result, for a component to read as `.current`. It must be
  * created during component initialisation: an effect records every failure as it happens, whether
  * or not the component reads `.current` at that moment (a short-circuited template condition would
- * otherwise never see it).
+ * otherwise never see it). `key` names the read observed when its key can change
+ * (`retainedQueryFailureFor`); without it the query keeps one key.
  */
 export const createRetainedQueryFailure = (
   observe: () => QueryFailureObservation,
+  key: () => unknown = () => undefined,
 ): { readonly current: Error | null } => {
-  let retained = $state<Error | null>(null);
+  let retained = $state.raw<KeyedQueryFailure | null>(null);
   $effect.pre(() => {
     const observed = observe();
-    const next = retainedQueryFailure(
+    retained = retainedQueryFailureFor(
       untrack(() => retained),
+      key(),
       { error: observed.error, fetchStatus: observed.fetchStatus, status: observed.status },
     );
-    retained = next;
   });
   return {
     get current() {
-      return retainedQueryFailure(retained, observe());
+      return retainedQueryFailureFor(retained, key(), observe())?.error ?? null;
     },
   };
 };
@@ -59,17 +101,19 @@ export const createRetainedQueryFailure = (
  * `mounted` says whether the component that owns the observer is still there. Once it is gone the
  * observer has no listener, and svelte-query's optimistic result reports a stale query as being fetched
  * while nothing is, so a join would start a new request: the loop ends instead, and nothing waits on
- * that Retry any more.
+ * that Retry any more. It resolves with the last result received: the one the read ended with, unless
+ * the owner left first.
  */
-export const askUntilReadEnds = async (
-  ask: () => Promise<{ readonly fetchStatus: FetchStatus }>,
-  join: () => Promise<{ readonly fetchStatus: FetchStatus }>,
+export const askUntilReadEnds = async <Result extends { readonly fetchStatus: FetchStatus }>(
+  ask: () => Promise<Result>,
+  join: () => Promise<Result>,
   mounted: () => boolean,
-): Promise<void> => {
+): Promise<Result> => {
   let result = await ask();
   while (mounted() && result.fetchStatus !== 'idle') {
     result = await join();
   }
+  return result;
 };
 
 /**
