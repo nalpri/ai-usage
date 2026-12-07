@@ -1435,14 +1435,18 @@ test('drops an armed merge preview after a sibling mutation invalidates its proo
 });
 
 const OVERVIEW_REGION = '[data-report-region="overview"]';
+const PANEL_REGION = '[data-report-region="panel"]';
 
 /**
  * The region's frame (its ::after border) as painted: its style, its alpha (0 when no frame shows) and
  * its contrast against the page canvas. Chrome reports a transitioned colour in oklab or oklch, so a
  * 1×1 canvas paints it to sRGB.
  */
-const overviewFrame = (page: Page): Promise<{ alpha: number; contrast: number; style: string }> =>
-  page.locator(OVERVIEW_REGION).evaluate((element) => {
+const regionFrame = (
+  page: Page,
+  regionSelector = OVERVIEW_REGION,
+): Promise<{ alpha: number; contrast: number; style: string }> =>
+  page.locator(regionSelector).evaluate((element) => {
     const context = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
     if (!context) {
       throw new Error('A 2D canvas is unavailable');
@@ -1477,8 +1481,8 @@ const overviewFrame = (page: Page): Promise<{ alpha: number; contrast: number; s
  * from the canvas (WCAG 1.4.11, 3:1) marks it instead. Waits for the delayed transition to settle,
  * then scans the region for contrast and the whole page for every rule.
  */
-const expectStaleRegionReadable = async (page: Page): Promise<void> => {
-  const region = page.locator(OVERVIEW_REGION);
+const expectStaleRegionReadable = async (page: Page, regionSelector = OVERVIEW_REGION): Promise<void> => {
+  const region = page.locator(regionSelector);
   await expect(region).toHaveAttribute('data-report-stale', 'true');
   await region.evaluate(async (element) => {
     // getAnimations() flushes pending style first, so the delayed transition is already listed.
@@ -1491,10 +1495,10 @@ const expectStaleRegionReadable = async (page: Page): Promise<void> => {
       nodes: violation.nodes.length,
       targets: violation.nodes.slice(0, 3).flatMap((node) => node.target),
     }));
-  const regionScan = await new AxeBuilder({ page }).include(OVERVIEW_REGION).withRules(['color-contrast']).analyze();
+  const regionScan = await new AxeBuilder({ page }).include(regionSelector).withRules(['color-contrast']).analyze();
   expect(violationsOf(regionScan)).toEqual([]);
   expect(violationsOf(await new AxeBuilder({ page }).analyze())).toEqual([]);
-  const frame = await overviewFrame(page);
+  const frame = await regionFrame(page, regionSelector);
   expect(frame.style).toBe('dashed');
   expect(frame.alpha).toBe(1);
   expect(frame.contrast).toBeGreaterThanOrEqual(3);
@@ -1507,10 +1511,10 @@ for (const colorScheme of ['light', 'dark'] as const) {
     await openHydratedReport(page);
     await expect(page.getByText('5 / 6 sessions', { exact: true })).toBeVisible();
     const region = page.locator(OVERVIEW_REGION);
-    expect((await overviewFrame(page)).alpha).toBe(0);
+    expect((await regionFrame(page)).alpha).toBe(0);
     // Forced colours repaint authored colours, so a current region must hide its frame by other means.
     await page.emulateMedia({ colorScheme, forcedColors: 'active' });
-    expect((await overviewFrame(page)).alpha).toBe(0);
+    expect((await regionFrame(page)).alpha).toBe(0);
     await page.emulateMedia({ colorScheme, forcedColors: 'none' });
     await controlFocusedResponse(page, 'arm');
     try {
@@ -1524,7 +1528,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
       await controlFocusedResponse(page, 'release');
     }
     await expect(region).not.toHaveAttribute('data-report-stale');
-    await expect.poll(async () => (await overviewFrame(page)).alpha).toBe(0);
+    await expect.poll(async () => (await regionFrame(page)).alpha).toBe(0);
   });
 
   test(`a failed filter request keeps the stale overview's text contrast in ${colorScheme} mode`, async ({ page }) => {
@@ -1541,4 +1545,34 @@ for (const colorScheme of ['light', 'dark'] as const) {
     await expect(page.locator(OVERVIEW_REGION)).toHaveAttribute('aria-busy', 'false');
     await expectStaleRegionReadable(page);
   });
+
+  // The Sessions table and the Analysis panel share one panel region and the same stale treatment.
+  for (const { destination, url } of [
+    { destination: 'Sessions table', url: '/?tab=sessions' },
+    { destination: 'Analysis panel', url: '/?tab=models' },
+  ] as const) {
+    test(`a held filter request keeps the stale ${destination}'s text contrast in ${colorScheme} mode`, async ({
+      page,
+    }) => {
+      await page.emulateMedia({ colorScheme });
+      await page.addInitScript((key) => Reflect.set(globalThis, key, true), FOCUSED_REPORT_E2E_ENABLED_KEY);
+      await openHydratedReport(page, url);
+      const region = page.locator(PANEL_REGION);
+      await expect(region).toBeVisible();
+      expect((await regionFrame(page, PANEL_REGION)).alpha).toBe(0);
+      await controlFocusedResponse(page, 'arm');
+      try {
+        await page
+          .getByRole('textbox', { name: 'Filter sessions by title, project, model, provider, or harness' })
+          .fill('held-filter');
+        await controlFocusedResponse(page, 'waitUntilBlocked');
+        await expect(region).toHaveAttribute('aria-busy', 'true');
+        await expectStaleRegionReadable(page, PANEL_REGION);
+      } finally {
+        await controlFocusedResponse(page, 'release');
+      }
+      await expect(region).not.toHaveAttribute('data-report-stale');
+      await expect.poll(async () => (await regionFrame(page, PANEL_REGION)).alpha).toBe(0);
+    });
+  }
 }
