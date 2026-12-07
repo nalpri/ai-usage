@@ -1,13 +1,9 @@
 <script lang="ts">
   import { cx } from '@ai-usage/design-system/css';
   import { banner, bannerError } from '@ai-usage/design-system/svelte';
-  import { createMutation, useQueryClient } from '@tanstack/svelte-query';
-  import type {
-    DelegationConfigIssue,
-    DelegationPageClient,
-    DelegationSimulateInput,
-    DelegationSimulateOutcome,
-  } from './delegation-contract';
+  import { useQueryClient } from '@tanstack/svelte-query';
+  import type { DelegationConfigIssue, DelegationPageClient, DelegationSimulateOutcome } from './delegation-contract';
+  import { createSimulationEpisode } from './delegation-draft.svelte';
   import {
     buildSimulateInput,
     issuesFor,
@@ -35,19 +31,7 @@
   let draft = $state(newSimulatorDraft());
   let issues = $state<readonly DelegationConfigIssue[]>([]);
   let outcome = $state<DelegationSimulateOutcome | null>(null);
-  const queryClient = useQueryClient();
-  const simulationKey = ['web', 'mutation', 'delegation-simulate'];
-  const simulation = createMutation(() => ({
-    mutationFn: async ({ input, simulator }: { input: DelegationSimulateInput; simulator: DelegationPageClient }) =>
-      await simulator.simulate(input),
-    mutationKey: simulationKey,
-    // The engine is on loopback: the browser's online state says nothing about whether it answers.
-    networkMode: 'always',
-    retry: false,
-  }));
-  const pending = $derived(simulation.isPending);
-  /** Query's count is current the moment a simulation starts; `pending` reaches this component a task later. */
-  const simulationInFlight = (): boolean => queryClient.isMutating({ exact: true, mutationKey: simulationKey }) > 0;
+  const simulation = createSimulationEpisode({ client: () => client, queryClient: useQueryClient() });
 
   const scopeOptions = [
     { label: 'one commit (against its first parent)', value: 'commit' },
@@ -63,12 +47,8 @@
       return;
     }
     issues = [];
-    if (client === null || simulationInFlight()) {
-      outcome = { kind: 'unavailable', message: 'The simulator is unavailable in this runtime.', tag: 'Unavailable' };
-      return;
-    }
     outcome = null;
-    outcome = await simulation.mutateAsync({ input: built.value, simulator: client });
+    outcome = await simulation.run(built.value);
   };
 </script>
 
@@ -113,8 +93,8 @@
     bind:value={draft.objective}
   />
   <div class={formActions}>
-    <button class={primaryButton} disabled={pending} type="submit">Simulate qualification</button>
-    {#if pending}
+    <button class={primaryButton} disabled={simulation.pending} type="submit">Simulate qualification</button>
+    {#if simulation.pending}
       <p aria-live="polite" class={workMuted} role="status">Qualifying…</p>
     {/if}
   </div>

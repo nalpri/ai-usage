@@ -4,8 +4,9 @@ import { onlineManager } from '@tanstack/svelte-query';
 import { plugin } from 'bun';
 import { compileModule } from 'svelte/compiler';
 import { createWebQueryClient } from '../../query/client';
-import type { DelegationPageClient, DelegationSaveOutcome } from './delegation-contract';
+import type { DelegationPageClient, DelegationSaveOutcome, DelegationSimulateOutcome } from './delegation-contract';
 import type { WrittenSave } from './delegation-draft.svelte';
+import { buildSimulateInput, newSimulatorDraft } from './delegation-model';
 import type { EntryIdentity } from './delegation-rebase';
 
 /** Only the two rune modules this file tests; nothing else in the test process is compiled or redirected. */
@@ -39,7 +40,7 @@ plugin({
   },
 });
 
-const { createSaveEpisode } = await import('./delegation-draft.svelte');
+const { createSaveEpisode, createSimulationEpisode } = await import('./delegation-draft.svelte');
 const { mountDraftSync } = await import('./delegation-draft.fixture.svelte');
 
 interface Draft {
@@ -546,6 +547,97 @@ describe('createSaveEpisode', () => {
       expect(calls).toBe(1);
       expect(await run).toEqual(writtenOutcome);
       expect(episode.pending).toBe(false);
+    } finally {
+      onlineManager.setOnline(true);
+    }
+  });
+});
+
+describe('createSimulationEpisode', () => {
+  const built = buildSimulateInput({ ...newSimulatorDraft(), checkoutPath: '/fixture/src/fixture-app' });
+  if (built.value === null) {
+    throw new Error('The simulator fixture draft must build.');
+  }
+  const input = built.value;
+  const qualified = { kind: 'unavailable', message: 'answered', tag: 'Answered' } as const;
+
+  /** A client whose simulations answer only when the test releases them, in order. */
+  const heldSimulator = () => {
+    const releases: ((outcome: DelegationSimulateOutcome) => void)[] = [];
+    const held: DelegationPageClient = {
+      saveSettings: () => Promise.reject(new Error('not saved here')),
+      simulate: () =>
+        new Promise((resolve) => {
+          releases.push(resolve);
+        }),
+    };
+    return {
+      get calls(): number {
+        return releases.length;
+      },
+      held,
+      release: (index: number) => releases[index]?.(qualified),
+    };
+  };
+
+  test('a second run in the same task answers Busy without calling the simulator again', async () => {
+    const simulator = heldSimulator();
+    const episode = createSimulationEpisode({ client: () => simulator.held, queryClient: createWebQueryClient() });
+    const first = episode.run(input);
+    expect(episode.pending).toBe(true);
+
+    expect(await episode.run(input)).toEqual({
+      kind: 'unavailable',
+      message: 'A simulation is already in progress.',
+      tag: 'Busy',
+    });
+    await Bun.sleep(0);
+    expect(simulator.calls).toBe(1);
+
+    simulator.release(0);
+    expect(await first).toEqual(qualified);
+    expect(episode.pending).toBe(false);
+  });
+
+  test('a simulator mounted again while an earlier one still runs is idle and runs its own simulation', async () => {
+    const queryClient = createWebQueryClient();
+    const simulator = heldSimulator();
+    const earlier = createSimulationEpisode({ client: () => simulator.held, queryClient });
+    const earlierRun = earlier.run(input);
+
+    const remounted = createSimulationEpisode({ client: () => simulator.held, queryClient });
+    expect(remounted.pending).toBe(false);
+    const run = remounted.run(input);
+    expect(remounted.pending).toBe(true);
+    await Bun.sleep(0);
+    expect(simulator.calls).toBe(2);
+
+    simulator.release(1);
+    expect(await run).toEqual(qualified);
+    simulator.release(0);
+    expect(await earlierRun).toEqual(qualified);
+  });
+
+  test('without a client the simulator says it is unavailable in this runtime', async () => {
+    const episode = createSimulationEpisode({ client: () => null, queryClient: createWebQueryClient() });
+    expect(await episode.run(input)).toEqual({
+      kind: 'unavailable',
+      message: 'The simulator is unavailable in this runtime.',
+      tag: 'Unavailable',
+    });
+    expect(episode.pending).toBe(false);
+  });
+
+  test('a simulation reaches the loopback server while the browser reports itself offline', async () => {
+    const simulator = heldSimulator();
+    const episode = createSimulationEpisode({ client: () => simulator.held, queryClient: createWebQueryClient() });
+    onlineManager.setOnline(false);
+    try {
+      const run = episode.run(input);
+      await Bun.sleep(0);
+      expect(simulator.calls).toBe(1);
+      simulator.release(0);
+      expect(await run).toEqual(qualified);
     } finally {
       onlineManager.setOnline(true);
     }

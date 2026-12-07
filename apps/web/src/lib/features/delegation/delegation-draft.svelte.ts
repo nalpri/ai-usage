@@ -1,6 +1,12 @@
 import { MutationObserver, type QueryClient } from '@tanstack/svelte-query';
 import { untrack } from 'svelte';
-import type { DelegationPageClient, DelegationSaveOutcome, DelegationSaveSettingsInput } from './delegation-contract';
+import type {
+  DelegationPageClient,
+  DelegationSaveOutcome,
+  DelegationSaveSettingsInput,
+  DelegationSimulateInput,
+  DelegationSimulateOutcome,
+} from './delegation-contract';
 import { type DraftResolution, type EntryIdentity, keyIdentity, rebaseDraft, sameWritten } from './delegation-rebase';
 
 /**
@@ -264,6 +270,56 @@ export const createSaveEpisode = <Saved>(options: {
       });
       try {
         return await observer.mutate({ client, input, saved });
+      } finally {
+        unsubscribe();
+        observed = observer.getCurrentResult();
+      }
+    },
+  };
+};
+
+interface SimulationVariables {
+  readonly client: DelegationPageClient;
+  readonly input: DelegationSimulateInput;
+}
+
+/**
+ * One simulation at a time per simulator. Like a save episode, it is a Query mutation whose
+ * `pending` and Busy guard both read this simulator's own observer, so a simulator mounted again
+ * while an earlier one still runs starts idle and can run its own; a simulation only reads.
+ */
+export const createSimulationEpisode = (options: {
+  readonly client: () => DelegationPageClient | null;
+  readonly queryClient: QueryClient;
+}) => {
+  const observer = new MutationObserver(options.queryClient, {
+    mutationFn: async ({ client, input }: SimulationVariables): Promise<DelegationSimulateOutcome> =>
+      await client.simulate(input),
+    mutationKey: ['web', 'mutation', 'delegation-simulate'],
+    // The engine is on loopback: the browser's online state says nothing about whether it answers.
+    networkMode: 'always',
+    retry: false,
+  });
+  /** The observer's last result, as a rune so the simulator re-renders when a simulation starts and ends. */
+  let observed = $state.raw(observer.getCurrentResult());
+
+  return {
+    get pending(): boolean {
+      return observed.isPending;
+    },
+    async run(input: DelegationSimulateInput): Promise<DelegationSimulateOutcome> {
+      if (observer.getCurrentResult().isPending) {
+        return { kind: 'unavailable', message: 'A simulation is already in progress.', tag: 'Busy' };
+      }
+      const client = options.client();
+      if (client === null) {
+        return { kind: 'unavailable', message: 'The simulator is unavailable in this runtime.', tag: 'Unavailable' };
+      }
+      const unsubscribe = observer.subscribe((result) => {
+        observed = result;
+      });
+      try {
+        return await observer.mutate({ client, input });
       } finally {
         unsubscribe();
         observed = observer.getCurrentResult();
