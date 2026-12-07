@@ -1,8 +1,10 @@
 // biome-ignore-all lint/style/noExcessiveLinesPerFile: legacy, plan 127
+import * as Schema from 'effect/Schema';
 import { isRecord } from './datasets';
 import { DELEGATION_PROMPT_DATA_SENTENCE } from './delegation-vocabulary';
 import type { ProviderStatus } from './provider-status';
 import { normalizeIsoTimestamp } from './provider-status';
+import { storedGuard } from './schema-boundary';
 import { isPrintableSkillObservationText } from './skill-observation';
 /**
  * Review attempts (ADR 0053, 0055): the one execution the product launches itself, a read-only review
@@ -552,32 +554,6 @@ const ATTEMPT_KEYS: ReadonlySet<string> = new Set([
   'updatedAt',
   'validations',
 ]);
-const SCOPE_KEYS: ReadonlySet<string> = new Set([
-  'base',
-  'baseSha',
-  'fileCount',
-  'files',
-  'headSha',
-  'includedBytes',
-  'includedLines',
-  'kind',
-  'parentCount',
-  'patchBytes',
-  'patchLines',
-  'patchSha256',
-  'repositoryPrefix',
-  'subject',
-  'truncated',
-  'workingTreeDirty',
-]);
-const SCOPE_FILE_KEYS: ReadonlySet<string> = new Set([
-  'additions',
-  'coverage',
-  'deletions',
-  'path',
-  'previousPath',
-  'status',
-]);
 const GUARANTEE_KEYS: ReadonlySet<string> = new Set([
   'cliVersion',
   'effort',
@@ -686,27 +662,6 @@ const isScopePath = (value: unknown): value is string =>
   value.length <= REVIEW_ATTEMPT_BOUNDS.maxScopePath &&
   isPrintableSkillObservationText(value);
 
-const parseScopeFile = (value: unknown): ReviewScopeFile | null => {
-  if (!isRecord(value) || hasOnlyKeys(value, SCOPE_FILE_KEYS).length > 0) {
-    return null;
-  }
-  const { additions, coverage, deletions, path, previousPath, status } = value;
-  const moved = status === 'renamed' || status === 'copied';
-  if (
-    !(
-      isNonNegativeInteger(additions) &&
-      isNonNegativeInteger(deletions) &&
-      isOneOf(REVIEW_SCOPE_FILE_COVERAGES, coverage) &&
-      isOneOf(REVIEW_SCOPE_FILE_STATUSES, status) &&
-      isScopePath(path) &&
-      (moved ? isScopePath(previousPath) : previousPath === null)
-    )
-  ) {
-    return null;
-  }
-  return { additions, coverage, deletions, path, previousPath: moved ? (previousPath as string) : null, status };
-};
-
 const isRepositoryPrefix = (value: unknown): value is string =>
   value === '' ||
   (typeof value === 'string' &&
@@ -719,86 +674,113 @@ const isRepositoryPrefix = (value: unknown): value is string =>
       .split('/')
       .every((segment) => segment.length > 0 && segment !== '.' && segment !== '..'));
 
+// The stored-fact schemas of a review attempt (plan 148 packet E2, decision 6). Each one is a yes/no guard
+// (`storedGuard`: unknown keys refused) that accepts exactly what the hand guard it replaces accepted, pinned by
+// `work-attempts-characterization.test.ts`; the parser then builds its result from the original values, with the
+// normalization it always applied. So the leaf checks reuse the predicates the hand guards used, and the
+// cross-field rules are filters on the whole object.
+
+const NonNegativeSafeInteger = Schema.Number.check(
+  Schema.makeFilter((value: number) => isNonNegativeInteger(value), { expected: 'a non-negative safe integer' }),
+);
+const boundedText = (maximum: number) =>
+  Schema.String.check(
+    Schema.makeFilter((value: string) => isBoundedText(value, maximum), {
+      expected: `a printable, non-blank string of at most ${maximum} characters`,
+    }),
+  );
+const ScopePath = Schema.String.check(
+  Schema.makeFilter((value: string) => isScopePath(value), { expected: 'a listed repository path' }),
+);
+const ObjectId = Schema.String.check(Schema.isPattern(OBJECT_ID));
+
+const isMovedScopeFile = (status: ReviewScopeFileStatus): boolean => status === 'renamed' || status === 'copied';
+
+const ReviewScopeFileSchema = Schema.Struct({
+  additions: NonNegativeSafeInteger,
+  coverage: Schema.Literals(REVIEW_SCOPE_FILE_COVERAGES),
+  deletions: NonNegativeSafeInteger,
+  path: ScopePath,
+  previousPath: Schema.NullOr(ScopePath),
+  status: Schema.Literals(REVIEW_SCOPE_FILE_STATUSES),
+}).check(
+  Schema.makeFilter((file) => isMovedScopeFile(file.status) === (file.previousPath !== null), {
+    expected: 'a previous path on a rename or a copy, and only there',
+  }),
+);
+
+const ReviewAttemptScopeFields = Schema.Struct({
+  base: Schema.Literals(['empty-tree', 'first-parent', 'range-base']),
+  baseSha: ObjectId,
+  fileCount: NonNegativeSafeInteger,
+  files: Schema.Array(ReviewScopeFileSchema).check(Schema.isMaxLength(REVIEW_ATTEMPT_BOUNDS.maxScopeFiles)),
+  headSha: ObjectId,
+  includedBytes: NonNegativeSafeInteger,
+  includedLines: NonNegativeSafeInteger,
+  kind: Schema.Literals(['commit', 'range']),
+  parentCount: NonNegativeSafeInteger,
+  patchBytes: NonNegativeSafeInteger,
+  patchLines: NonNegativeSafeInteger,
+  patchSha256: Schema.String.check(Schema.isPattern(SHA256_HEX)),
+  repositoryPrefix: Schema.String.check(
+    Schema.makeFilter((value: string) => isRepositoryPrefix(value), { expected: 'a repository prefix' }),
+  ),
+  subject: Schema.NullOr(boundedText(REVIEW_ATTEMPT_BOUNDS.maxText)),
+  truncated: Schema.Boolean,
+  workingTreeDirty: Schema.Boolean,
+});
+
+/** Counts that agree: one object format, a prefix no longer than the patch, a truncation that matches it, files within their count. */
+const hasConsistentScopeCounts = (scope: typeof ReviewAttemptScopeFields.Type): boolean =>
+  scope.baseSha.length === scope.headSha.length &&
+  scope.includedBytes <= scope.patchBytes &&
+  scope.includedLines <= scope.patchLines &&
+  scope.truncated === (scope.includedBytes < scope.patchBytes || scope.includedLines < scope.patchLines) &&
+  scope.files.length <= scope.fileCount;
+
+/** A range goes with its range base; a commit with the empty tree (a root commit) or its first parent. */
+const hasConsistentScopeBase = (scope: typeof ReviewAttemptScopeFields.Type): boolean => {
+  if (scope.kind === 'range') {
+    return scope.base === 'range-base';
+  }
+  if (scope.base === 'empty-tree') {
+    const emptyTree = scope.headSha.length === 40 ? GIT_EMPTY_TREE.sha1 : GIT_EMPTY_TREE.sha256;
+    return scope.parentCount === 0 && scope.baseSha === emptyTree;
+  }
+  return scope.base === 'first-parent' && scope.parentCount > 0;
+};
+
+const ReviewAttemptScopeSchema = ReviewAttemptScopeFields.check(
+  Schema.makeFilter(hasConsistentScopeCounts, { expected: 'scope counts that agree' }),
+  Schema.makeFilter(hasConsistentScopeBase, { expected: 'a base that matches the scope kind and parents' }),
+);
+
+const isStoredReviewAttemptScope = storedGuard(ReviewAttemptScopeSchema);
+
 /** Strict re-validation of a stored scope: one commit or one frozen range, consistent counts, a declared truncation that matches them. */
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
 export const parseReviewAttemptScope = (value: unknown): ReviewAttemptScope | null => {
-  if (
-    !isRecord(value) ||
-    hasOnlyKeys(value, SCOPE_KEYS).length > 0 ||
-    (value.kind !== 'commit' && value.kind !== 'range')
-  ) {
+  if (!isStoredReviewAttemptScope(value)) {
     return null;
-  }
-  const { base, baseSha, fileCount, headSha, includedBytes, includedLines, kind, parentCount, patchBytes, patchLines } =
-    value;
-  if (
-    !(
-      typeof headSha === 'string' &&
-      OBJECT_ID.test(headSha) &&
-      typeof baseSha === 'string' &&
-      OBJECT_ID.test(baseSha) &&
-      baseSha.length === headSha.length &&
-      isNonNegativeInteger(parentCount) &&
-      isNonNegativeInteger(fileCount) &&
-      isNonNegativeInteger(patchBytes) &&
-      isNonNegativeInteger(patchLines) &&
-      isNonNegativeInteger(includedBytes) &&
-      isNonNegativeInteger(includedLines) &&
-      includedBytes <= patchBytes &&
-      includedLines <= patchLines &&
-      typeof value.truncated === 'boolean' &&
-      value.truncated === (includedBytes < patchBytes || includedLines < patchLines) &&
-      typeof value.workingTreeDirty === 'boolean' &&
-      typeof value.patchSha256 === 'string' &&
-      SHA256_HEX.test(value.patchSha256) &&
-      isRepositoryPrefix(value.repositoryPrefix) &&
-      (value.subject === null || isBoundedText(value.subject, REVIEW_ATTEMPT_BOUNDS.maxText))
-    )
-  ) {
-    return null;
-  }
-  const emptyTree = headSha.length === 40 ? GIT_EMPTY_TREE.sha1 : GIT_EMPTY_TREE.sha256;
-  let baseConsistent: boolean;
-  if (kind === 'range') {
-    baseConsistent = base === 'range-base';
-  } else if (base === 'empty-tree') {
-    baseConsistent = parentCount === 0 && baseSha === emptyTree;
-  } else {
-    baseConsistent = base === 'first-parent' && parentCount > 0;
-  }
-  if (
-    !(baseConsistent && Array.isArray(value.files)) ||
-    value.files.length > REVIEW_ATTEMPT_BOUNDS.maxScopeFiles ||
-    value.files.length > fileCount
-  ) {
-    return null;
-  }
-  const files: ReviewScopeFile[] = [];
-  for (const entry of value.files) {
-    const file = parseScopeFile(entry);
-    if (file === null) {
-      return null;
-    }
-    files.push(file);
-  }
-  let parsedBase: ReviewAttemptScope['base'];
-  if (kind === 'range') {
-    parsedBase = 'range-base';
-  } else {
-    parsedBase = base === 'empty-tree' ? 'empty-tree' : 'first-parent';
   }
   return {
-    base: parsedBase,
-    baseSha,
-    fileCount,
-    files,
-    headSha,
-    includedBytes,
-    includedLines,
-    kind,
-    parentCount,
-    patchBytes,
-    patchLines,
+    base: value.base,
+    baseSha: value.baseSha,
+    fileCount: value.fileCount,
+    files: value.files.map(({ additions, coverage, deletions, path, previousPath, status }) => ({
+      additions,
+      coverage,
+      deletions,
+      path,
+      previousPath,
+      status,
+    })),
+    headSha: value.headSha,
+    includedBytes: value.includedBytes,
+    includedLines: value.includedLines,
+    kind: value.kind,
+    parentCount: value.parentCount,
+    patchBytes: value.patchBytes,
+    patchLines: value.patchLines,
     patchSha256: value.patchSha256,
     repositoryPrefix: value.repositoryPrefix,
     subject: value.subject,
