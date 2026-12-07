@@ -11,7 +11,13 @@ import { writeMachineConfig } from '@ai-usage/local-machine/machine-config';
 import { FIXTURE_GIT_ENVIRONMENT } from '@ai-usage/local-machine/testing/curated-path';
 import type { ProviderQuotaObservation } from '@ai-usage/report-core/provider-quota';
 import type { UsageMachine } from '@ai-usage/report-core/snapshot';
-import type { ReviewAttempt, ReviewAttemptScope, ReviewHarnessGuarantee } from '@ai-usage/report-core/work-attempts';
+import {
+  REVIEW_ATTEMPT_ACTION,
+  type ReviewAttempt,
+  type ReviewAttemptScope,
+  type ReviewHarnessGuarantee,
+  reviewAttemptIdempotencyKey,
+} from '@ai-usage/report-core/work-attempts';
 import { parseClaudeDesktopSessionObservation } from '@ai-usage/report-core/work-attention';
 import type { ExecutorObservation } from '@ai-usage/report-core/work-executors';
 import type { UsageEngineCommand } from '@ai-usage/usage-engine-control';
@@ -1436,5 +1442,85 @@ describe('a stored review attempt that no longer parses', () => {
     expect(answer).toMatchObject({ evidence: null, pids: [4242], releasedAt: null, result: 'process-found' });
     expect(scanner.keys).toEqual([SESSION]);
     expect(storedRelease(fixture.dbPath, 'attempt-unreadable')).toMatchObject({ released_at: null, state: 'lost' });
+  });
+});
+
+describe('engine review answers name what the store holds', () => {
+  const SESSION = '7c8d9e0f-1a2b-4c3d-8e4f-5a6b7c8d9e0f';
+
+  const rawWrite = (dbPath: string, sql: string, ...values: string[]): void => {
+    const raw = new Database(dbPath);
+    try {
+      raw.query(sql).run(...values);
+    } finally {
+      raw.close();
+    }
+  };
+
+  test('a launch whose identity matches a reserving row the store cannot read is refused naming it, and the refusal is recorded', async () => {
+    const fixture = await createFixture();
+    // The row holds this launch's identity at another revision and in a Codex pool, so neither the
+    // admission's target check nor its pool count stops the launch before the store's own check.
+    const idempotencyKey = await reviewAttemptIdempotencyKey({
+      action: REVIEW_ATTEMPT_ACTION,
+      checkoutPath: fixture.checkout,
+      harness: 'claude',
+      machineId: machine.id,
+      sourceSessionId: 'cli-1',
+    });
+    await Effect.runPromise(
+      requestReviewAttempt({
+        attempt: {
+          attemptId: 'attempt-unreadable-identity',
+          candidateId: 'declared:other',
+          declaration: null,
+          executorHarness: 'codex',
+          idempotencyKey,
+          launchSessionId: SESSION,
+          machineId: machine.id,
+          requestedAt: NOW.toISOString(),
+          reservation: { baseSha: 'b'.repeat(40), headSha: 'f'.repeat(40), maxConcurrent: 8, poolId: 'declared:other' },
+          state: 'requested',
+          target: {
+            checkoutOrigin: 'desktop-cwd',
+            checkoutPath: fixture.checkout,
+            desktopSessionId: null,
+            harness: 'claude',
+            projectLabel: null,
+            sessionTitle: null,
+            sourceSessionId: 'cli-1',
+          },
+        },
+        dbPath: fixture.dbPath,
+      }),
+    );
+    rawWrite(
+      fixture.dbPath,
+      `UPDATE review_attempts SET scope_json = '{"x":1}' WHERE attempt_id = 'attempt-unreadable-identity'`,
+    );
+    const launcher = controlledLauncher();
+    const engine = createReviewAttemptService({
+      admission: admissionFor(fixture),
+      dbPath: fixture.dbPath,
+      findProcesses: async () => ({ kind: 'absent' }),
+      launcher: launcher.launcher,
+      machine: () => machine,
+      now: () => NOW,
+      storage: fixture.storage,
+    });
+
+    const refused = await engine.start(command());
+    expect(refused).toMatchObject({
+      attempt: { reused: false, state: 'refused' },
+      refusal: { reason: 'target-reserved' },
+    });
+    expect(refused.refusal?.message).toContain('review attempt attempt-unreadable-identity (requested)');
+    expect(launcher.calls).toEqual([]);
+    const read = await Effect.runPromise(queryReviewAttempts({ dbPath: fixture.dbPath, machineId: machine.id }));
+    expect(read.skipped).toBe(1);
+    expect(read.unreadable.map((row) => row.attemptId)).toEqual(['attempt-unreadable-identity']);
+    const refusedRow = read.attempts.find((attempt) => attempt.attemptId === refused.attempt.attemptId);
+    expect(refusedRow?.state).toBe('refused');
+    expect(refusedRow?.failureReason?.startsWith('target-reserved:')).toBe(true);
   });
 });

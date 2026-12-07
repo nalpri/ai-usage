@@ -1487,3 +1487,103 @@ describe('a stored review attempt that decodes but fails its shape check', () =>
     }
   });
 });
+
+describe('a review store answer names what the store holds', () => {
+  const SESSION = '3a7b1c2d-4e5f-4a6b-8c7d-9e0f1a2b3c4d';
+  const UNREADABLE_SCOPE = 'scope_json = \'{"x":1}\'';
+
+  const rawWrite = (dbPath: string, sql: string, ...values: string[]): void => {
+    const raw = new Database(dbPath);
+    try {
+      raw.query(sql).run(...values);
+    } finally {
+      raw.close();
+    }
+  };
+  const storedIds = (dbPath: string): string[] => {
+    const raw = new Database(dbPath, { readonly: true });
+    try {
+      return (
+        raw.query('SELECT attempt_id FROM review_attempts ORDER BY attempt_id').all() as { attempt_id: string }[]
+      ).map((row) => row.attempt_id);
+    } finally {
+      raw.close();
+    }
+  };
+
+  describe('requestReviewAttempt', () => {
+    test('an insert whose row cannot be read back fails with the contract error as its cause and leaves no row', async () => {
+      const dbPath = await createStore();
+      // The row is spoiled inside the insert's own transaction, so the readback refuses it.
+      rawWrite(
+        dbPath,
+        `CREATE TRIGGER spoil_inserted_attempt AFTER INSERT ON review_attempts BEGIN
+           UPDATE review_attempts SET ${UNREADABLE_SCOPE} WHERE attempt_id = NEW.attempt_id;
+         END`,
+      );
+      const failure = await Effect.runPromise(
+        Effect.flip(requestReviewAttempt({ attempt: newAttempt({ attemptId: 'attempt-spoiled' }), dbPath })),
+      );
+      expect(failure.reason).toBe('storage-failure');
+      expect(failure.message).toContain(
+        'Review attempt attempt-spoiled does not satisfy its own contract after insert',
+      );
+      expect(failure.message).not.toContain('no transaction is active');
+      expect(storedIds(dbPath)).toEqual([]);
+    });
+
+    test('a launch whose identity matches a reserving row the store cannot read is refused naming that row, and inserts nothing', async () => {
+      const dbPath = await createStore();
+      await run(
+        requestReviewAttempt({ attempt: newAttempt({ attemptId: 'attempt-held', launchSessionId: SESSION }), dbPath }),
+      );
+      rawWrite(dbPath, `UPDATE review_attempts SET ${UNREADABLE_SCOPE} WHERE attempt_id = 'attempt-held'`);
+
+      const answer = await run(requestReviewAttempt({ attempt: newAttempt({ attemptId: 'attempt-second' }), dbPath }));
+      expect(answer).toMatchObject({
+        holder: { family: 'review-attempt', id: 'attempt-held', state: 'requested' },
+        kind: 'target-reserved',
+        message: expect.stringContaining('review attempt attempt-held (requested) already reserves this review'),
+      });
+      expect(storedIds(dbPath)).toEqual(['attempt-held']);
+    });
+
+    test('the same identity at another revision is refused with the identity named, not the revision', async () => {
+      const dbPath = await createStore();
+      await run(requestReviewAttempt({ attempt: newAttempt({ attemptId: 'attempt-held' }), dbPath }));
+      rawWrite(dbPath, `UPDATE review_attempts SET ${UNREADABLE_SCOPE} WHERE attempt_id = 'attempt-held'`);
+
+      const answer = await run(
+        requestReviewAttempt({
+          attempt: newAttempt({ attemptId: 'attempt-second', reservation: reservationOf('c') }),
+          dbPath,
+        }),
+      );
+      expect(answer).toMatchObject({ holder: { id: 'attempt-held' }, kind: 'target-reserved' });
+      expect(answer.kind === 'target-reserved' ? answer.message : '').toContain(
+        'review attempt attempt-held (requested) already holds this review identity',
+      );
+      expect(answer.kind === 'target-reserved' ? answer.message : '').not.toContain('frozen revision)');
+      expect(storedIds(dbPath)).toEqual(['attempt-held']);
+    });
+
+    test('a same-identity row that is no holder of the machine fails as corrupt, naming the row', async () => {
+      const dbPath = await createStore();
+      await run(
+        requestReviewAttempt({
+          attempt: newAttempt({ attemptId: 'attempt-elsewhere', machineId: 'machine-other' }),
+          dbPath,
+        }),
+      );
+      rawWrite(dbPath, `UPDATE review_attempts SET ${UNREADABLE_SCOPE} WHERE attempt_id = 'attempt-elsewhere'`);
+
+      const failure = await Effect.runPromise(
+        Effect.flip(requestReviewAttempt({ attempt: newAttempt({ attemptId: 'attempt-second' }), dbPath })),
+      );
+      expect(failure.reason).toBe('corrupt');
+      expect(failure.message).toContain('attempt-elsewhere');
+      expect(failure.message).not.toContain('no transaction is active');
+      expect(storedIds(dbPath)).toEqual(['attempt-elsewhere']);
+    });
+  });
+});

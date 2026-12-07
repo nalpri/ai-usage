@@ -22,13 +22,15 @@ import {
 } from '@ai-usage/report-core/work-executors';
 import { Effect } from 'effect';
 import { withUsageStoreReader, withUsageStoreWriter } from './connections';
-import { type UsageStoreError, usageStoreError, usageStoreReadError } from './errors';
+import { UsageStoreError, usageStoreError, usageStoreReadError } from './errors';
 import { RESERVING_SQL } from './review-attempt-schema';
 import {
   checkReviewReservations,
+  describeReviewReservation,
   type ReviewReservationCheck,
   type ReviewReservationHolder,
   readReviewReservationHolders,
+  reviewTargetReservationHolder,
 } from './review-reservations';
 import { tableColumns } from './sqlite-database';
 import { anyJsonValue, decodeNullableStoredJson, storedJsonOrFail } from './stored-json';
@@ -453,6 +455,134 @@ const requestedRowRefusal = (attempt: Extract<NewReviewAttempt, { readonly state
   return null;
 };
 
+/**
+ * One write transaction: every check runs before `COMMIT`, so a failure rolls back with the
+ * transaction still open and leaves with its own cause (a `ROLLBACK` after `COMMIT` would throw
+ * "no transaction is active" in its place and keep the row committed).
+ */
+const inTransaction = <Value>(db: SqliteDatabase, work: () => Value): Value => {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const value = work();
+    db.exec('COMMIT');
+    return value;
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+};
+
+/** The reservation target a `requested` row checks, in the shared rule's terms. */
+const reservationTargetOf = (attempt: Extract<NewReviewAttempt, { readonly state: 'requested' }>) => ({
+  action: REVIEW_ATTEMPT_ACTION,
+  baseSha: attempt.reservation.baseSha,
+  checkoutPath: attempt.target.checkoutPath ?? '',
+  headSha: attempt.reservation.headSha,
+});
+
+/**
+ * The answer to a request whose identity a reserving row already holds. A row that parses is
+ * reused. A row that does not parse is never reused and never turned into a storage failure: it
+ * still holds its reservation by the shared rule, so the request is refused naming it as the holder
+ * read from its plain columns (the Work view offers its release). A row that is no holder of the
+ * machine cannot be described as one and fails as `corrupt`, naming it.
+ */
+const answerForReservingIdentity = (
+  db: SqliteDatabase,
+  input: RequestReviewAttemptInput,
+  attempt: Extract<NewReviewAttempt, { readonly state: 'requested' }>,
+  live: ReviewAttemptRecord,
+): RequestReviewAttemptResult => {
+  const existing = attemptFromRecord(live);
+  if (existing !== null) {
+    return { attempt: existing, kind: 'reused', reused: true };
+  }
+  const holder = readReviewReservationHolders(db, attempt.machineId).find(
+    (candidate) => candidate.family === 'review-attempt' && candidate.id === live.attempt_id,
+  );
+  if (holder === undefined) {
+    throw usageStoreError(
+      'requestReviewAttempt',
+      input.dbPath,
+      `Review attempt ${live.attempt_id} holds this request's identity but does not satisfy its own contract and is no reservation holder of machine ${attempt.machineId}`,
+      'corrupt',
+    );
+  }
+  const message =
+    reviewTargetReservationHolder([holder], reservationTargetOf(attempt)) === null
+      ? `review attempt ${holder.id} (${holder.state}) already holds this review identity (same action, checkout and session); its stored row no longer satisfies its contract, so it is never reused, and it holds the identity until it is released with evidence`
+      : describeReviewReservation(holder);
+  return { holder, kind: 'target-reserved', message };
+};
+
+/** The shared rule's answer for a `requested` row; `null` when the row may be inserted. */
+const reservationRefusal = (
+  db: SqliteDatabase,
+  input: RequestReviewAttemptInput,
+  attempt: Extract<NewReviewAttempt, { readonly state: 'requested' }>,
+): RequestReviewAttemptResult | null => {
+  const live = db
+    .query(`SELECT ${SELECT_COLUMNS} FROM review_attempts WHERE idempotency_key = ? AND ${RESERVING_SQL} LIMIT 1`)
+    .get(attempt.idempotencyKey) as ReviewAttemptRecord | null;
+  if (live !== null) {
+    return answerForReservingIdentity(db, input, attempt, live);
+  }
+  // The shared rule, under this transaction: the frozen target must be free of both families and
+  // the pool must have a slot, legacy attempts and delegation jobs counted together. Every
+  // requested row takes it (validated before the writer opened).
+  const check: ReviewReservationCheck = checkReviewReservations({
+    holders: readReviewReservationHolders(db, attempt.machineId),
+    maxConcurrent: attempt.reservation.maxConcurrent,
+    pool: { harness: attempt.executorHarness, poolId: attempt.reservation.poolId },
+    target: reservationTargetOf(attempt),
+  });
+  return check.kind === 'free' ? null : check;
+};
+
+/** Inserts the row and reads it back through the shared parser, inside the caller's transaction. */
+const insertAttempt = (db: SqliteDatabase, attempt: NewReviewAttempt): RequestReviewAttemptResult => {
+  const attemptId = attempt.attemptId ?? randomUUID();
+  const declarationJson = attempt.declaration === null ? null : JSON.stringify(attempt.declaration);
+  if (declarationJson !== null && declarationJson.length > REVIEW_ATTEMPT_BOUNDS.maxDeclarationJson) {
+    throw new Error('Review attempt declaration snapshot exceeds its bound');
+  }
+  db.query(`
+              INSERT INTO review_attempts (
+                attempt_id, machine_id, idempotency_key, action, target_harness, source_session_id, desktop_session_id,
+                checkout_path, checkout_origin, project_label, session_title, candidate_id, executor_harness,
+                declaration_json, state, requested_at, updated_at, validations_json, acceptance, failure_reason,
+                launch_session_id, base_sha, head_sha
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', 'pending', ?, ?, ?, ?)
+            `).run(
+    attemptId,
+    attempt.machineId,
+    attempt.idempotencyKey,
+    REVIEW_ATTEMPT_ACTION,
+    attempt.target.harness,
+    attempt.target.sourceSessionId,
+    attempt.target.desktopSessionId,
+    attempt.target.checkoutPath,
+    attempt.target.checkoutOrigin,
+    boundedOrNull(attempt.target.projectLabel, REVIEW_ATTEMPT_BOUNDS.maxText),
+    boundedOrNull(attempt.target.sessionTitle, REVIEW_ATTEMPT_BOUNDS.maxText),
+    attempt.candidateId,
+    attempt.executorHarness,
+    declarationJson,
+    attempt.state,
+    attempt.requestedAt,
+    attempt.requestedAt,
+    boundedOrNull(attempt.failureReason, REVIEW_ATTEMPT_BOUNDS.maxFailureReason),
+    attempt.launchSessionId ?? null,
+    attempt.state === 'requested' ? attempt.reservation.baseSha : null,
+    attempt.state === 'requested' ? attempt.reservation.headSha : null,
+  );
+  const inserted = readAttempt(db, attemptId);
+  if (inserted === null) {
+    throw new Error(`Review attempt ${attemptId} does not satisfy its own contract after insert`);
+  }
+  return { attempt: inserted, kind: 'inserted', reused: false };
+};
+
 export const requestReviewAttempt = (
   input: RequestReviewAttemptInput,
 ): Effect.Effect<RequestReviewAttemptResult, UsageStoreError> => {
@@ -464,92 +594,21 @@ export const requestReviewAttempt = (
   }
   return withUsageStoreWriter(input.dbPath, (db) =>
     Effect.try({
-      // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
-      try: (): RequestReviewAttemptResult => {
-        const { attempt } = input;
-        db.exec('BEGIN IMMEDIATE');
-        try {
+      try: (): RequestReviewAttemptResult =>
+        inTransaction(db, (): RequestReviewAttemptResult => {
+          const { attempt } = input;
           if (attempt.state === 'requested') {
-            const live = db
-              .query(
-                `SELECT ${SELECT_COLUMNS} FROM review_attempts WHERE idempotency_key = ? AND ${RESERVING_SQL} LIMIT 1`,
-              )
-              .get(attempt.idempotencyKey) as ReviewAttemptRecord | null;
-            if (live !== null) {
-              const existing = attemptFromRecord(live);
-              db.exec('COMMIT');
-              if (existing === null) {
-                throw new Error(`Reserving review attempt ${live.attempt_id} does not satisfy its own contract`);
-              }
-              return { attempt: existing, kind: 'reused', reused: true };
-            }
-            // The shared rule, under this transaction: the frozen target must be free of both
-            // families and the pool must have a slot, legacy attempts and delegation jobs counted
-            // together. Every requested row takes it (validated above, before the writer opened).
-            const { reservation } = attempt;
-            const check: ReviewReservationCheck = checkReviewReservations({
-              holders: readReviewReservationHolders(db, attempt.machineId),
-              maxConcurrent: reservation.maxConcurrent,
-              pool: { harness: attempt.executorHarness, poolId: reservation.poolId },
-              target: {
-                action: REVIEW_ATTEMPT_ACTION,
-                baseSha: reservation.baseSha,
-                checkoutPath: attempt.target.checkoutPath ?? '',
-                headSha: reservation.headSha,
-              },
-            });
-            if (check.kind !== 'free') {
-              db.exec('COMMIT');
-              return check;
+            const refused = reservationRefusal(db, input, attempt);
+            if (refused !== null) {
+              return refused;
             }
           }
-          const attemptId = attempt.attemptId ?? randomUUID();
-          const declarationJson = attempt.declaration === null ? null : JSON.stringify(attempt.declaration);
-          if (declarationJson !== null && declarationJson.length > REVIEW_ATTEMPT_BOUNDS.maxDeclarationJson) {
-            throw new Error('Review attempt declaration snapshot exceeds its bound');
-          }
-          db.query(`
-              INSERT INTO review_attempts (
-                attempt_id, machine_id, idempotency_key, action, target_harness, source_session_id, desktop_session_id,
-                checkout_path, checkout_origin, project_label, session_title, candidate_id, executor_harness,
-                declaration_json, state, requested_at, updated_at, validations_json, acceptance, failure_reason,
-                launch_session_id, base_sha, head_sha
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', 'pending', ?, ?, ?, ?)
-            `).run(
-            attemptId,
-            attempt.machineId,
-            attempt.idempotencyKey,
-            REVIEW_ATTEMPT_ACTION,
-            attempt.target.harness,
-            attempt.target.sourceSessionId,
-            attempt.target.desktopSessionId,
-            attempt.target.checkoutPath,
-            attempt.target.checkoutOrigin,
-            boundedOrNull(attempt.target.projectLabel, REVIEW_ATTEMPT_BOUNDS.maxText),
-            boundedOrNull(attempt.target.sessionTitle, REVIEW_ATTEMPT_BOUNDS.maxText),
-            attempt.candidateId,
-            attempt.executorHarness,
-            declarationJson,
-            attempt.state,
-            attempt.requestedAt,
-            attempt.requestedAt,
-            boundedOrNull(attempt.failureReason, REVIEW_ATTEMPT_BOUNDS.maxFailureReason),
-            attempt.launchSessionId ?? null,
-            attempt.state === 'requested' ? attempt.reservation.baseSha : null,
-            attempt.state === 'requested' ? attempt.reservation.headSha : null,
-          );
-          const inserted = readAttempt(db, attemptId);
-          db.exec('COMMIT');
-          if (inserted === null) {
-            throw new Error(`Review attempt ${attemptId} does not satisfy its own contract after insert`);
-          }
-          return { attempt: inserted, kind: 'inserted', reused: false };
-        } catch (error) {
-          db.exec('ROLLBACK');
-          throw error;
-        }
-      },
-      catch: (cause) => usageStoreError('requestReviewAttempt', input.dbPath, cause, 'storage-failure'),
+          return insertAttempt(db, attempt);
+        }),
+      catch: (cause) =>
+        cause instanceof UsageStoreError
+          ? cause
+          : usageStoreError('requestReviewAttempt', input.dbPath, cause, 'storage-failure'),
     }),
   );
 };
