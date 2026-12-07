@@ -23,6 +23,7 @@
     recoveredFocus?: () => HTMLElement | null;
   } = $props();
   let retryButtonElement = $state<HTMLButtonElement>();
+  let regionElement = $state<HTMLElement>();
   let alive = true;
   onDestroy(() => {
     alive = false;
@@ -49,6 +50,8 @@
   const compactText = css({ srOnly: { md: true, xl: false } });
   const compactMark = css({ display: { base: 'none', md: 'inline', xl: 'none' } });
   const focusOnNothing = (): boolean => document.activeElement === null || document.activeElement === document.body;
+  // Focus the reader left with this region, or that fell to nothing: a failed Retry may take it back.
+  const focusStayedHere = (): boolean => focusOnNothing() || regionElement?.contains(document.activeElement) === true;
   const retry = async (): Promise<void> => {
     if (pending) {
       return;
@@ -65,7 +68,8 @@
       if (alive) {
         pending = false;
         await tick();
-        if (alive && failed) {
+        // A failed Retry keeps focus on Retry, unless the reader moved it elsewhere meanwhile.
+        if (alive && failed && focusStayedHere()) {
           retryButtonElement?.focus();
         }
       }
@@ -78,7 +82,13 @@
   };
 </script>
 
-<section aria-busy={pending} aria-label={label} class={cx(panel, compact && compactPanel)} data-region-unavailable>
+<section
+  aria-busy={pending}
+  aria-label={label}
+  class={cx(panel, compact && compactPanel)}
+  data-region-unavailable
+  bind:this={regionElement}
+>
   <p class={compact ? compactText : undefined} role={announce ? 'status' : undefined}>
     {unavailableRegionStatus(label, failed)}
   </p>

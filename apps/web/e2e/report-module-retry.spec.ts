@@ -5,12 +5,17 @@ import {
   FOCUSED_REPORT_E2E_ENABLED_KEY,
   FOCUSED_REPORT_E2E_FAILURE_KEY,
 } from '../src/lib/features/report/composition/focused-report-e2e-fixture';
-import { REPORT_LAZY_MODULE_E2E_FAILURE_KEY } from '../src/lib/features/report/composition/lazy-module-e2e-fixture';
+import {
+  REPORT_LAZY_MODULE_E2E_FAILURE_KEY,
+  REPORT_LAZY_MODULE_E2E_HOLD_KEY,
+} from '../src/lib/features/report/composition/lazy-module-e2e-fixture';
 import { expect, openHydratedReport, reportViewsFor, test } from './browser-test';
 
 const MODELS_TAB_URL_PATTERN = /tab=models/;
 // The first refusal, before any Retry has failed.
 const FIRST_REFUSAL_PATTERN = /^The report request is temporarily unavailable\.\s*Retry$/u;
+// Where a test keeps the resolver of the module hold it armed.
+const RELEASE_KEY = '__aiUsageE2EReleaseLazyReportModule';
 
 test('a failed view module keeps its own region and Retry beside a failed read, and each Retry asks its own', async ({
   page,
@@ -123,4 +128,53 @@ test('a held data Retry that fails again keeps the same refusal region and its f
   // A Retry the read answers clears the refusal.
   await page.keyboard.press('Enter');
   await expect(refusal).toHaveCount(0);
+});
+
+test('a module Retry that fails again leaves focus where the reader moved it while the load was held', async ({
+  page,
+}) => {
+  await page.addInitScript((key) => Reflect.set(globalThis, key, true), FOCUSED_REPORT_E2E_ENABLED_KEY);
+  await openHydratedReport(page);
+  await page.evaluate((key) => Reflect.set(globalThis, key, 'breakdown'), REPORT_LAZY_MODULE_E2E_FAILURE_KEY);
+  const analysis = reportViewsFor(page).getByRole('link', { exact: true, name: 'Analysis' });
+  await analysis.click();
+  const moduleFailure = page.getByRole('region', { name: 'Report view' });
+  await expect(moduleFailure.getByRole('status')).toHaveText('Report view is temporarily unavailable.');
+
+  // The module Retry is held, the reader moves focus away, then the module fails again.
+  await page.evaluate(
+    ({ failureKey, holdKey, releaseKey }) => {
+      Reflect.set(
+        globalThis,
+        holdKey,
+        new Promise<void>((resolve) => {
+          Reflect.set(globalThis, releaseKey, resolve);
+        }),
+      );
+      Reflect.set(globalThis, failureKey, 'breakdown');
+    },
+    {
+      failureKey: REPORT_LAZY_MODULE_E2E_FAILURE_KEY,
+      holdKey: REPORT_LAZY_MODULE_E2E_HOLD_KEY,
+      releaseKey: RELEASE_KEY,
+    },
+  );
+  // Its one button, named "Retry" or "Retrying…".
+  const moduleRetry = moduleFailure.getByRole('button');
+  await moduleRetry.focus();
+  await page.keyboard.press('Enter');
+  await expect(moduleRetry).toHaveAttribute('aria-disabled', 'true');
+  await analysis.focus();
+  await page.evaluate((key) => {
+    const release = Reflect.get(globalThis, key);
+    if (typeof release !== 'function') {
+      throw new Error('The module hold was not armed.');
+    }
+    Reflect.apply(release, undefined, []);
+  }, RELEASE_KEY);
+  await expect(moduleFailure.getByRole('status')).toHaveText(
+    'Report view is temporarily unavailable. Retry failed. Try again.',
+  );
+  await expect(moduleRetry).toHaveAttribute('aria-disabled', 'false');
+  await expect(analysis).toBeFocused();
 });
