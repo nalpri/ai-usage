@@ -651,6 +651,7 @@ const listRecoveryClaims = async (
         `Usage engine lock recovery claims kept changing while they were read: ${lockPath}`,
       );
     }
+    await Bun.sleep(LOCK_RECOVERY_POLL_MS);
   }
 };
 

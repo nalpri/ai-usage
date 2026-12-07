@@ -1444,6 +1444,40 @@ describe('usage engine writer lock', () => {
       });
     });
 
+    test('a scan that a peer keeps changing polls between its passes and is refused as contended at the deadline', async () => {
+      const { lockPath, stateDirectory, staleText, storeDirectory } = await staleStore();
+      const peerClaimAt = (pass: number): string =>
+        recoveryClaimPathFor(
+          lockPath,
+          LIVE_PEER_PID,
+          'none',
+          `cccccccc-cccc-4ccc-8ccc-${String(pass).padStart(12, '0')}`,
+        );
+      let peerClaimPath = peerClaimAt(0);
+      await link(lockPath, peerClaimPath);
+      let passes = 0;
+
+      const failure = await failureOf(
+        acquireWithSteps(stateDirectory, async (step, claimPath) => {
+          if (step === 'listed' && claimPath === peerClaimPath) {
+            // The peer renames its claim on every pass, so each pass sees it withdrawn.
+            passes += 1;
+            peerClaimPath = peerClaimAt(passes);
+            await rename(claimPath, peerClaimPath);
+          }
+        }),
+      );
+
+      expect(failure).toBeInstanceOf(UsageEngineWriterLockContendedError);
+      expect(failure).toMatchObject({ message: expect.stringContaining('claims kept changing while they were read') });
+      // The settle deadline is 500 ms and the poll 10 ms: about 50 passes, not one per filesystem round trip.
+      expect(passes).toBeGreaterThan(1);
+      expect(passes).toBeLessThanOrEqual(80);
+      expect(await claimsIn(storeDirectory)).toEqual([peerClaimPath]);
+      expect(await readFile(lockPath, 'utf8')).toBe(staleText);
+      expect(await otherArtifactsIn(storeDirectory)).toEqual([]);
+    });
+
     describe("the election's settle deadline", () => {
       /** Longer than the module's settle deadline (500 ms), measured from the end of the `created` step. */
       const PAST_THE_SETTLE_DEADLINE_MS = 650;
