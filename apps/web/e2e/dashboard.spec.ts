@@ -146,7 +146,11 @@ test('locks definitive output while a focused filter response is pending', async
       await page.locator('[data-workspace-topbar]').evaluate((element) => element.getBoundingClientRect().height),
     ).toBe(topbarHeight);
     await expect(changedRegion).toHaveCSS('transition-delay', '0.18s');
+    // The bar waits the same 180 ms as the dimming before it shows, and keeps the wait under
+    // reduced motion: a delay is not motion.
+    await expect(page.locator('[data-report-progress]')).toHaveCSS('animation-delay', '0.18s');
     await page.emulateMedia({ reducedMotion: 'reduce' });
+    await expect(page.locator('[data-report-progress]')).toHaveCSS('animation-delay', '0.18s');
     expect(
       await page
         .locator('[data-report-progress]')
