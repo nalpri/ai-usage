@@ -37,6 +37,12 @@ const withRejected =
   (label, counts) =>
     counts.rejected === null ? null : sentence(label, counts.rejected, counts);
 
+/** The count when valid, `some` otherwise: the code's own sentence either way, never the fallback. */
+const rejectedOrSome =
+  (sentence: (label: string, rejected: number | 'some') => string): WarningSentence =>
+  (label, counts) =>
+    sentence(label, counts.rejected ?? 'some');
+
 const withAffected =
   (sentence: (label: string, affected: number) => string): WarningSentence =>
   (label, counts) =>
@@ -114,6 +120,12 @@ const operationMessages: Readonly<Record<string, WarningSentence | EngineAddedSe
   'cursorCsv.deferred': (label) =>
     `${label} did not reconcile the usage export because the Cursor database could not be read.`,
   'cursorCsv.input': (label) => `${label}: a configured usage export path does not exist.`,
+  // A row holding more export turns than the store bound is left out of the declaration (ADR 0100), so
+  // a superseded row that recorded those turns comes back beside it: a duplicate, never a loss.
+  'cursorCsv.sourceTurnsSkipped': rejectedOrSome(
+    (label, n) =>
+      `${label} did not record the source turns of ${n} row(s) above the per-row turn bound; an older export row holding those turns may count them a second time.`,
+  ),
   'cursorCsv.supersessionSkipped': (label) =>
     `${label} skipped replacing export rows this pass; the older rows stay active.`,
   deferredUsageOwnership: withRejected(
