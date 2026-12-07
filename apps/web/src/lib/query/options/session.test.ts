@@ -129,6 +129,61 @@ describe('Session Query options', () => {
     }
   });
 
+  test('never serves a lookup with a source from the cache of a row id that spells the same identity', async () => {
+    const opened = syntheticSessionRow(0);
+    const retitled: SerializedRow = { ...opened, name: 'Renamed session', sessionLabel: 'Renamed session' };
+    const source = { harness: opened.harness, machineId: 'synthetic-machine', sourceSessionId: 'synthetic-0' };
+    const withSource = { revision: 'revision-b', rowId: opened.rowId, source };
+    // A row id that is itself the text a lookup with a source used to hash.
+    const crafted = {
+      revision: 'revision-b',
+      rowId: JSON.stringify([opened.rowId, source.machineId, source.harness, source.sourceSessionId]),
+    };
+    expect(sessionLookupFingerprint(withSource)).not.toBe(sessionLookupFingerprint(crafted));
+    expect(sessionLookupKey(withSource)).not.toEqual(sessionLookupKey(crafted));
+    const answerWith = (queryClient: ReturnType<typeof createWebQueryClient>, calls: unknown[]) => {
+      const client = createSessionClientAdapter({
+        campaignChildren: unusedRpc,
+        detail: unusedRpc,
+        lookup: (input) => {
+          calls.push(input);
+          const data = projectSessionLookup([retitled], parseSessionLookupRequest(input));
+          return Promise.resolve({
+            data,
+            ok: true as const,
+            requestFingerprint: data.requestFingerprint,
+            revision: data.revision,
+          });
+        },
+        neighbors: unusedRpc,
+        page: unusedRpc,
+        vcs: unusedRpc,
+      });
+      return async (request: SessionLookupRequest) =>
+        await queryClient.fetchQuery(sessionLookupQueryOptions(client, request, { browser: true }));
+    };
+    for (const order of [
+      [crafted, withSource],
+      [withSource, crafted],
+    ] as const) {
+      const queryClient = createWebQueryClient();
+      const calls: unknown[] = [];
+      const lookup = answerWith(queryClient, calls);
+      try {
+        const answers = new Map<SessionLookupRequest, boolean>();
+        for (const request of order) {
+          const answer = await lookup(request);
+          answers.set(request, answer.ok && answer.data.found);
+        }
+        expect(calls).toEqual([...order]);
+        expect(answers.get(withSource)).toBe(true);
+        expect(answers.get(crafted)).toBe(false);
+      } finally {
+        queryClient.clear();
+      }
+    }
+  });
+
   test('retains lookup data at its original revision only while the same session is requested', () => {
     const queryClient = createWebQueryClient();
     const client = createSessionClientStub({ lookup: () => new Promise(() => undefined) });

@@ -695,10 +695,12 @@ export const sessionNeighborFingerprint = (request: SessionNeighborRequest): str
 
 export const sessionLookupFingerprint = (request: SessionLookupRequest): string => {
   const validated = parseSessionLookupRequest(request);
-  // A request without `source` keeps the fingerprint plan 142 froze.
+  // A request without `source` keeps the fingerprint plan 142 froze. A request with
+  // one has its own namespace: a row id may spell the JSON text hashed below, and the
+  // two lookups answer differently.
   return validated.source === undefined
     ? `session-lookup-v1:${fnv1a64(validated.rowId)}`
-    : `session-lookup-v1:${fnv1a64(
+    : `session-lookup-source-v1:${fnv1a64(
         JSON.stringify([
           validated.rowId,
           validated.source.machineId,
