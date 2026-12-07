@@ -486,7 +486,7 @@ describe('compare-stored-guards, collection facts', () => {
       '2026-01-01T00:01:00.000Z',
       '2026-01-01T00:02:00.000Z',
       '2026-01-01T00:03:00.000Z',
-    ];
+    ] as const;
     // Six rows over four instants: two at the first and the last, one at each between.
     const rows = [instants[0], instants[0], instants[1], instants[2], instants[3], instants[3]];
     const dbPath = await collectionFactStore((db) => {
