@@ -9,7 +9,7 @@ import type { WorkThreadListQuery } from '@ai-usage/report-core/work-thread-view
 import { UsageStoreError, usageStoreErrorReasonFrom } from '@ai-usage/usage-store/reader';
 import { initializeUsageStore, setUsageStoreConnectionsForTesting } from '@ai-usage/usage-store/testing';
 import { Effect } from 'effect';
-import { queryWorkAttention, readWorkAttention } from './work-attention-read';
+import { checkWorkAttentionBounds, queryWorkAttention, readWorkAttention } from './work-attention-read';
 import { queryWorkContext, workContextFailureOf } from './work-context-read';
 import { queryWorkThreadDetail, queryWorkThreadList } from './work-thread-read';
 
@@ -259,6 +259,35 @@ describe('the attention read without its wrapper', () => {
       // @ts-expect-error a plain object is not a checked bounds value
       readWorkAttention({ dbPath: 'unused' }, { limit: 0, now: new Date(Number.NaN), sinceDays: -5 });
     expect(typeof unchecked).toBe('function');
+  });
+
+  test('runs on one store snapshot when called directly', async () => {
+    const dbPath = path.join(await temporaryRoot(), 'usage-store.sqlite');
+    await Effect.runPromise(initializeUsageStore({ dbPath }));
+    const bounds = checkWorkAttentionBounds({});
+    if (typeof bounds === 'string') {
+      throw new Error(bounds);
+    }
+    const { counter, dispose } = countReaderOpens(dbPath, true);
+    try {
+      await Effect.runPromise(readWorkAttention({ dbPath }, bounds));
+      expect(counter.opens).toBe(1);
+    } finally {
+      dispose();
+    }
+  });
+
+  test('takes checked bounds that cannot be changed after the check', () => {
+    const bounds = checkWorkAttentionBounds({ now: new Date('2026-01-01T00:00:00.000Z') });
+    if (typeof bounds === 'string') {
+      throw new Error(bounds);
+    }
+    expect(Object.isFrozen(bounds)).toBe(true);
+    expect(() => {
+      (bounds as { limit: number }).limit = 0;
+    }).toThrow(TypeError);
+    // The instant is a number, not a Date a caller could still set to an invalid time.
+    expect(bounds.nowMs).toBe(Date.parse('2026-01-01T00:00:00.000Z'));
   });
 });
 

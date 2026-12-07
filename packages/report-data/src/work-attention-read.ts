@@ -1210,12 +1210,14 @@ const workAttentionBoundsProblem = (input: WorkAttentionBoundsInput): string | n
 declare const checkedWorkAttentionBounds: unique symbol;
 
 /**
- * Work attention bounds `checkWorkAttentionBounds` accepted, with their defaults applied and the instant copied
- * at the check. Only that function produces one, so the attention read never runs on unchecked bounds.
+ * Work attention bounds `checkWorkAttentionBounds` accepted, with their defaults applied and the instant taken at
+ * the check as epoch milliseconds. The value is frozen, so it cannot change after the check. The brand exists in
+ * the type system only: it keeps a plain object out at compile time, but a cast or a spread that overrides a
+ * field is not detected at run time.
  */
 export interface CheckedWorkAttentionBounds {
   readonly limit: number;
-  readonly now: Date;
+  readonly nowMs: number;
   readonly sinceDays: number;
   readonly staleAfterMs?: number;
   readonly [checkedWorkAttentionBounds]: true;
@@ -1230,12 +1232,12 @@ export const checkWorkAttentionBounds = (input: WorkAttentionBoundsInput): Check
   if (problem !== null) {
     return problem;
   }
-  const checked = {
+  const checked = Object.freeze({
     limit: input.limit ?? WORK_ATTENTION_DEFAULT_LIMIT,
-    now: new Date((input.now ?? new Date()).getTime()),
+    nowMs: (input.now ?? new Date()).getTime(),
     sinceDays: input.sinceDays ?? WORK_ATTENTION_DEFAULT_SINCE_DAYS,
     ...(input.staleAfterMs === undefined ? {} : { staleAfterMs: input.staleAfterMs }),
-  };
+  });
   return checked as CheckedWorkAttentionBounds;
 };
 
@@ -1547,7 +1549,7 @@ export const queryWorkAttention = (
     const bounds = checkWorkAttentionBounds(input);
     return typeof bounds === 'string'
       ? Effect.fail(invalidInput(input.dbPath, bounds))
-      : withUsageStoreReadSnapshot(input.dbPath, readWorkAttention(input, bounds));
+      : readWorkAttention(input, bounds);
   });
 
 /** What the attention read takes besides its checked bounds. */
@@ -1555,16 +1557,24 @@ export type WorkAttentionReadInput = Omit<QueryWorkAttentionInput, 'limit' | 'no
 
 /**
  * The attention read on bounds `checkWorkAttentionBounds` accepted: for a read that checked them itself and
- * composes the attention board into its own snapshot (the Work context). Callers start from `queryWorkAttention`.
+ * composes the attention board into its own snapshot (the Work context). It runs on one store snapshot: the
+ * caller's, when one is held for the same store, or its own. Callers start from `queryWorkAttention`.
  */
 export const readWorkAttention = (
+  input: WorkAttentionReadInput,
+  bounds: CheckedWorkAttentionBounds,
+): Effect.Effect<WorkAttentionDataset, UsageStoreError> =>
+  withUsageStoreReadSnapshot(input.dbPath, readWorkAttentionOnSnapshot(input, bounds));
+
+const readWorkAttentionOnSnapshot = (
   input: WorkAttentionReadInput,
   bounds: CheckedWorkAttentionBounds,
 ): Effect.Effect<WorkAttentionDataset, UsageStoreError> =>
   Effect.gen(function* () {
     const machineFilter = input.machineId === undefined ? {} : { machineId: input.machineId };
     // One reference instant for the harness window and the assembly, so both read the same window.
-    const { limit, now, sinceDays } = bounds;
+    const { limit, sinceDays } = bounds;
+    const now = new Date(bounds.nowMs);
     const read = yield* readDesktopSessions(input.dbPath, machineFilter, input.scope);
     const states = yield* queryClaudeDesktopCollectionState({ dbPath: input.dbPath, ...machineFilter });
     const sessions = yield* joinSessions(input.dbPath, read.observations);
