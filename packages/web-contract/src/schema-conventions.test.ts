@@ -1,5 +1,4 @@
 import { describe, expect, test } from 'bun:test';
-import { safeParse } from 'valibot';
 import {
   emptyInputSchema,
   isJsonWireValue,
@@ -7,6 +6,7 @@ import {
   publicMessageSchema,
   publicReasonSchema,
 } from './schema-conventions';
+import { standardValidate } from './test-fixtures/standard-schema';
 
 describe('contract schema conventions', () => {
   test('accepts exact finite JSON values without changing their serialization', () => {
@@ -19,11 +19,11 @@ describe('contract schema conventions', () => {
       ],
     } as const;
 
-    const result = safeParse(jsonWireValueSchema, value);
+    const result = standardValidate(jsonWireValueSchema, value);
 
-    expect(result.success).toBe(true);
-    if (result.success) {
-      expect(JSON.stringify(result.output)).toBe(JSON.stringify(value));
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(JSON.stringify(result.value)).toBe(JSON.stringify(value));
     }
     expect(isJsonWireValue(value)).toBe(true);
   });
@@ -48,7 +48,7 @@ describe('contract schema conventions', () => {
     ];
 
     for (const value of cases) {
-      expect(safeParse(jsonWireValueSchema, value).success).toBe(false);
+      expect(standardValidate(jsonWireValueSchema, value).ok).toBe(false);
       expect(isJsonWireValue(value)).toBe(false);
     }
   });
@@ -72,20 +72,26 @@ describe('contract schema conventions', () => {
     });
     const symbolKeyed = { [Symbol('secret')]: 'private' };
 
-    expect(safeParse(jsonWireValueSchema, accessor).success).toBe(false);
-    expect(safeParse(jsonWireValueSchema, arrayAccessor).success).toBe(false);
-    expect(safeParse(jsonWireValueSchema, symbolKeyed).success).toBe(false);
+    expect(standardValidate(jsonWireValueSchema, accessor).ok).toBe(false);
+    expect(standardValidate(jsonWireValueSchema, arrayAccessor).ok).toBe(false);
+    expect(standardValidate(jsonWireValueSchema, symbolKeyed).ok).toBe(false);
     expect(isJsonWireValue(arrayAccessor)).toBe(false);
     expect(reads).toBe(0);
   });
 
   test('keeps empty inputs closed and public text bounded', () => {
-    expect(safeParse(emptyInputSchema, {}).success).toBe(true);
-    expect(safeParse(emptyInputSchema, { ignored: true }).success).toBe(false);
-    expect(safeParse(publicMessageSchema, 'A stable public message.').success).toBe(true);
-    expect(safeParse(publicMessageSchema, '').success).toBe(false);
-    expect(safeParse(publicMessageSchema, 'x'.repeat(513)).success).toBe(false);
-    expect(safeParse(publicReasonSchema, 'revision-expired').success).toBe(true);
-    expect(safeParse(publicReasonSchema, '/private/path').success).toBe(false);
+    expect(standardValidate(emptyInputSchema, {}).ok).toBe(true);
+    expect(standardValidate(emptyInputSchema, { ignored: true }).ok).toBe(false);
+    expect(standardValidate(publicMessageSchema, 'A stable public message.').ok).toBe(true);
+    expect(standardValidate(publicMessageSchema, '').ok).toBe(false);
+    expect(standardValidate(publicMessageSchema, 'x'.repeat(513)).ok).toBe(false);
+    expect(standardValidate(publicReasonSchema, 'revision-expired').ok).toBe(true);
+    expect(standardValidate(publicReasonSchema, '/private/path').ok).toBe(false);
+  });
+
+  test('reports a refusal through the Standard Schema seam with the path of each fault', () => {
+    expect(standardValidate(emptyInputSchema, {})).toEqual({ ok: true, value: {} });
+    expect(standardValidate(emptyInputSchema, { ignored: true })).toEqual({ ok: false, paths: ['ignored'] });
+    expect(standardValidate(publicMessageSchema, '')).toEqual({ ok: false, paths: [''] });
   });
 });

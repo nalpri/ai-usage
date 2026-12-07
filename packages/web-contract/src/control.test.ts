@@ -1,5 +1,4 @@
 import { describe, expect, test } from 'bun:test';
-import { safeParse } from 'valibot';
 import {
   controlContract,
   sourceControlCommandResponseSchema,
@@ -7,6 +6,7 @@ import {
   sourceControlCommandTransport,
   sourceControlSseTransport,
 } from './control';
+import { standardValidate } from './test-fixtures/standard-schema';
 
 const FORBIDDEN_RPC_VALUE_PATTERN = /event|stream|bytes|file/i;
 
@@ -38,16 +38,16 @@ describe('control transport contract', () => {
   });
 
   test('uses the authoritative closed command and response parsers', () => {
-    expect(safeParse(sourceControlCommandSchema, { command: 'run-all' }).success).toBe(true);
-    expect(safeParse(sourceControlCommandSchema, { command: 'run-all', token: 'private' }).success).toBe(false);
+    expect(standardValidate(sourceControlCommandSchema, { command: 'run-all' }).ok).toBe(true);
+    expect(standardValidate(sourceControlCommandSchema, { command: 'run-all', token: 'private' }).ok).toBe(false);
     expect(
-      safeParse(sourceControlCommandResponseSchema, {
+      standardValidate(sourceControlCommandResponseSchema, {
         error: { message: 'Unavailable.', reason: 'engine-unavailable', tag: 'SourceControlCommandError' },
         ok: false,
-      }).success,
+      }).ok,
     ).toBe(true);
     expect(
-      safeParse(sourceControlCommandResponseSchema, {
+      standardValidate(sourceControlCommandResponseSchema, {
         error: {
           message: 'Unavailable.',
           privatePath: '/private/rendezvous',
@@ -55,7 +55,7 @@ describe('control transport contract', () => {
           tag: 'SourceControlCommandError',
         },
         ok: false,
-      }).success,
+      }).ok,
     ).toBe(false);
   });
 

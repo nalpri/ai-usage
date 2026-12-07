@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
-import { safeParse } from 'valibot';
 import { isPublicErrorFamily, publicErrorFamilies, publicErrorMap, publicErrorSchema } from './errors';
+import { standardValidate } from './test-fixtures/standard-schema';
 
 describe('closed public errors', () => {
   test('freezes every public family required by the operation inventory', () => {
@@ -20,42 +20,42 @@ describe('closed public errors', () => {
 
   test('provides closed oRPC-compatible error data schemas without private fields', () => {
     for (const definition of Object.values(publicErrorMap)) {
-      expect(safeParse(definition.data, {}).success).toBe(true);
-      expect(safeParse(definition.data, { reason: 'engine-unavailable' }).success).toBe(true);
-      expect(safeParse(definition.data, { privatePath: '/private/store.sqlite' }).success).toBe(false);
+      expect(standardValidate(definition.data, {}).ok).toBe(true);
+      expect(standardValidate(definition.data, { reason: 'engine-unavailable' }).ok).toBe(true);
+      expect(standardValidate(definition.data, { privatePath: '/private/store.sqlite' }).ok).toBe(false);
     }
   });
 
   test('accepts a bounded sanitized public error and rejects undeclared fields', () => {
     expect(
-      safeParse(publicErrorSchema, {
+      standardValidate(publicErrorSchema, {
         message: 'The served report revision expired.',
         reason: 'revision-expired',
         tag: 'RevisionExpired',
-      }).success,
+      }).ok,
     ).toBe(true);
     expect(
-      safeParse(publicErrorSchema, {
+      standardValidate(publicErrorSchema, {
         message: 'The served report revision expired.',
         privatePath: '/private/report.sqlite',
         tag: 'RevisionExpired',
-      }).success,
+      }).ok,
     ).toBe(false);
   });
 
   test('rejects open-ended error tags and unsafe reasons', () => {
     expect(
-      safeParse(publicErrorSchema, {
+      standardValidate(publicErrorSchema, {
         message: 'Raw exception.',
         tag: 'InternalServerError',
-      }).success,
+      }).ok,
     ).toBe(false);
     expect(
-      safeParse(publicErrorSchema, {
+      standardValidate(publicErrorSchema, {
         message: 'Unavailable.',
         reason: '/home/user/.config/secret',
         tag: 'Unavailable',
-      }).success,
+      }).ok,
     ).toBe(false);
     expect(isPublicErrorFamily('SkillsConflict')).toBe(true);
     expect(isPublicErrorFamily('RawException')).toBe(false);
