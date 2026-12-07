@@ -610,7 +610,7 @@ Collection and the session detail now read a Claude transcript the same way:
 one parse, given the `agent-<id>.meta.json` sidecars of the session's
 sub-agents (its `subagents` directory and each `workflows/<run>/` directory).
 Usage stays at version 5: no table, column, row key or merge bundle change, so
-no migration and no pre-migration snapshot. The first start does three things:
+no migration and no pre-migration snapshot. The first start does four things:
 
 1. **One re-read of every Claude transcript.** The Claude collector cache
    version rises to 28, so the first Claude pass parses every transcript still
@@ -636,14 +636,29 @@ no migration and no pre-migration snapshot. The first start does three things:
    `claude.lineage-partial`. A child named by such a sidecar whose transcript
    is not on disk raises `claude.lineage-unresolved`. Edges are still never
    deleted.
+4. **Codex rows of a session that two rollouts carry may switch copy once**
+   (packet C1). Collection and the session detail now read a Codex session the
+   same way: the same size limits, the same reading of Codex's state database,
+   and one choice when two rollouts carry one session id (a thread and the
+   rollout it was resumed into): the copy with the larger cumulative token
+   counter, and on equal counters the later rollout by file name. Collection
+   used to emit the last copy in session order, which could be the shorter
+   one. Such a row is rewritten once as `updated` when its kept copy changes,
+   and its tokens, cost, calls and rounds become those of the more complete
+   reading; it is a fidelity gain, not new usage. No other Codex row changes,
+   the Codex collector cache keeps version 30 (no Codex rollout is re-read
+   because of this), and the Codex row count does not change.
 
-Tokens, cost, calls and rounds do not change, and no other harness is touched.
+Claude's tokens, cost, calls and rounds do not change; Codex totals change only
+on the rows of point 4. OpenCode and Cursor are not touched.
 
 Rollback: an older binary ignores cache version 28 and re-reads every
 transcript. It stores the rows again without the sidecar links and loses no
 usage; the launch edges already stored stay. Coverage rows return to what the
 older reading finds: those the sidecars completed flip back to partial, and
-those an unread sidecar made partial flip back to complete. Back up the usage
+those an unread sidecar made partial flip back to complete. An older binary
+emits the last Codex copy in session order again and rewrites the rows of
+point 4 back once; no usage is lost. Back up the usage
 store first (see [Backup](#backup)). These changes were validated on
 disposable stores only.
 
