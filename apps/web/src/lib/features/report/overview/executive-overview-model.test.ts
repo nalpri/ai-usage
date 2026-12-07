@@ -14,6 +14,9 @@ import {
 } from './executive-overview-model';
 
 const FORBIDDEN_INSIGHT_CLAIMS = /caused|driven by|spend|saving|ROI/i;
+const MEASURED_PREVIOUS_LINE = /^Previous period, same filters: .+ · \$50\.00 API-equivalent value$/u;
+const PREVIOUS_LINE_WITH_MENTION =
+  /^Previous period, same filters: .+ · \$12\.34 API-equivalent value · 1 of 9 sessions without token counters$/u;
 
 const summary = (overrides: Partial<FocusedReportSummary> = {}): FocusedReportSummary => {
   const totalCost = overrides.totalCost ?? 100;
@@ -471,5 +474,51 @@ describe('executive Overview model', () => {
 
     expect(onePricedItem.insight).toBeNull();
     expect(twoPricedItems.insight).not.toBeNull();
+  });
+});
+
+describe('sessions without token counters on the headline (ADR 0118)', () => {
+  test('names the unmeasured sessions beside an exact headline value, and nothing without them', () => {
+    const counted = buildExecutiveOverviewModel(
+      modelInput({ summary: summary({ sessionCount: 41, unmeasuredSessions: 2 }) }),
+    );
+    expect(counted.primary.missingCounters).toBe('2 of 41 sessions without token counters');
+    expect(counted.primary.value).toMatchObject({ label: '$100.00', status: 'exact' });
+    expect(counted.primary.provenance).toBeNull();
+
+    expect(buildExecutiveOverviewModel(modelInput()).primary.missingCounters).toBeNull();
+  });
+
+  test('reads a headline without any measured session as an em dash with the mention, never a zero', () => {
+    const model = buildExecutiveOverviewModel(
+      modelInput({
+        summary: summary({
+          priceMeasurement: apiPriceMeasurement({ costKnown: true, freshTokens: 0, knownCost: 0 }),
+          sessionCount: 3,
+          totalCost: 0,
+          unmeasuredSessions: 3,
+        }),
+      }),
+    );
+    expect(model.primary.value).toMatchObject({ label: '—', status: 'unknown' });
+    expect(model.primary.missingCounters).toBe('3 of 3 sessions without token counters');
+    expect(model.primary.provenance).toBeNull();
+    // No percentage against the measured previous period: a -100% would read the unknown value as a zero.
+    expect(model.primary.comparison).toMatchObject({
+      figure: null,
+      relation: null,
+      statement: 'No percentage: no session in this period has token counters.',
+    });
+    expect(model.primary.comparison.explanation).toEqual([expect.stringMatching(MEASURED_PREVIOUS_LINE)]);
+    expect(model.insight).toBeNull();
+  });
+
+  test('names the previous period’s unmeasured sessions in its comparison line only', () => {
+    const model = buildExecutiveOverviewModel(
+      modelInput({ previousSummary: summary({ sessionCount: 9, totalCost: 12.34, unmeasuredSessions: 1 }) }),
+    );
+    expect(model.primary.comparison.explanation).toEqual([expect.stringMatching(PREVIOUS_LINE_WITH_MENTION)]);
+    const processedTokens = model.supportMetrics.find(({ key }) => key === 'processed-tokens');
+    expect(processedTokens?.comparison?.explanation.join(' ')).not.toContain('token counters');
   });
 });

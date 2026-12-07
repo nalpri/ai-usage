@@ -20,7 +20,11 @@
   import { HarnessBadge } from '@ai-usage/design-system/svelte';
   import type { FocusedOverviewRecords, FocusedOverviewSessionItem } from '@ai-usage/report-core/focused-report-query';
   import { fmtCount, fmtDateOnly, fmtDuration, fmtMoney, fmtNum } from '../../../foundation/presentation/format';
-  import { apiValueMarkerFacts, apiValuePresentation } from '../../../foundation/presentation/report-value';
+  import {
+    apiValueMarkerFacts,
+    apiValuePresentation,
+    sessionsWithoutTokenCountersLabel,
+  } from '../../../foundation/presentation/report-value';
   import { sessionDurationSemantics } from '../../../foundation/session/session-analysis-model';
 
   const recordActionLabel = css({
@@ -87,6 +91,14 @@
     apiValueMarkerFacts(item)
       .map(({ description, label }) => `${label}: ${description} `)
       .join('');
+  // Sessions without token counters are named in words inside the button, so they join its accessible name (ADR 0118).
+  const missingCounters = (item: FocusedOverviewSessionItem): string | null =>
+    sessionsWithoutTokenCountersLabel(item.unmeasuredSessions, item.sessionCount);
+  const campaignLine = (item: FocusedOverviewSessionItem): string => {
+    const line = `Campaign · ${fmtCount(item.sessionCount, 'session')}`;
+    const missing = missingCounters(item);
+    return missing === null ? line : `${line} · ${missing}`;
+  };
   const presentedTopSessions = $derived(topSessions.map(presentSessionItem));
   const topCostRepeatsFirstSession = $derived.by((): boolean => {
     const topCost = presentedRecords?.topCost;
@@ -120,6 +132,9 @@
         >
         <span class={recordValue}>{apiValuePresentation(presentedRecords.topCost).label}</span>
         <span class={recordSub}>{presentedRecords.topCost.label}</span>
+        {#if missingCounters(presentedRecords.topCost)}
+          <span class={recordSub}>{missingCounters(presentedRecords.topCost)}</span>
+        {/if}
       </button>
     {/if}
     {#if presentedRecords.longest !== null}
@@ -184,7 +199,7 @@
             {#if item.kind === 'campaign'}
               <span
                 class={css({ display: 'block', color: 'muted', fontSize: '11px', fontWeight: 400, lineHeight: 1.5 })}
-                >Campaign · {fmtCount(item.sessionCount, 'session')}</span
+                >{campaignLine(item)}</span
               >
             {/if}
           </span>

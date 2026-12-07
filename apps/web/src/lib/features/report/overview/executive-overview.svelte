@@ -216,6 +216,9 @@
             <ProvenanceMarker facts={model.primary.provenance === null ? [] : [model.primary.provenance]} />
           </span>
           <p class={qualification}>{primaryQualification}</p>
+          {#if model.primary.missingCounters}
+            <p class={qualification}>{model.primary.missingCounters}</p>
+          {/if}
           <p
             class={cx(primaryComparison.figure ? comparison : qualification, balancedLines)}
             data-period-comparison={primaryComparison.outcome.kind}
