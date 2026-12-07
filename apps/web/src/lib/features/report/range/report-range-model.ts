@@ -55,10 +55,11 @@ export interface ReportBrushHolding {
   /** Range key of the address this brush last synchronized with. */
   readonly rangeKey: string;
   /**
-   * True after a history traversal this brush has not answered yet. A traversal aborts any
-   * navigation still on its way, so what the brush holds no longer tells what the address shows.
+   * True once a navigation this brush did not send (a history traversal, a link built on another
+   * address) aborted what it had on its way, until the brush shows the address or sends a range.
+   * What the brush holds then no longer tells what the address shows.
    */
-  readonly traversed: boolean;
+  readonly superseded: boolean;
 }
 
 /** What the address says now. */
@@ -88,7 +89,7 @@ export type ReportBrushAddressDecision =
  *
  * | Address against what the brush holds                      | Idle               | Gesture |
  * |-----------------------------------------------------------|--------------------|---------|
- * | a history traversal not answered yet, whatever the address | replace            | wait    |
+ * | superseded (traversal, aborting link), whatever the address | replace           | wait    |
  * | range and options unchanged                               | none               | none    |
  * | options changed only (Auto recomputed the interval, ...)  | apply-options      | wait    |
  * | range is one of the pending ranges, whatever the options  | acknowledge (rest) | wait    |
@@ -103,7 +104,7 @@ export const decideReportBrushAddress = (
   held: ReportBrushHolding,
   address: ReportBrushAddress,
 ): ReportBrushAddressDecision => {
-  if (held.traversed) {
+  if (held.superseded) {
     return held.gesture ? { type: 'wait' } : { type: 'replace' };
   }
   if (address.rangeKey === held.rangeKey && address.optionsKey === held.optionsKey) {
@@ -125,7 +126,11 @@ export const decideReportBrushAddress = (
 export type ReportBrushLandingDecision =
   /** Nothing was aborted, or the address decision answers the landing. */
   | { readonly type: 'none' }
-  /** A gesture is under way: no pending range is waited for any more; the gesture goes on. */
+  /**
+   * A gesture is under way and goes on over the address: nothing is waited for any more, the edit
+   * run starts from the address range (a gesture that ends on any other range is sent), and the
+   * brush is superseded (a gesture that ends without sending leaves it drawing the address).
+   */
   | { readonly type: 'drop-pending' }
   /** Every pending range was aborted: nothing is waited for and the brush shows the address. */
   | { readonly type: 'replace' };
@@ -136,11 +141,16 @@ export type ReportBrushLandingDecision =
  * A landing on a range none of the pending entries names (a link, a sort or a filter built from the
  * address while a brush range was on its way, which may change neither the range nor the options)
  * leaves nothing on its way. A landing on a pending range is the address decision's to acknowledge.
+ * A history traversal empties the pending list when it starts; landing during a gesture, it is
+ * answered like such a link. Idle, the address decision already showed the address.
  */
 export const decideReportBrushLanding = (
   held: ReportBrushHolding,
   address: ReportBrushAddress,
 ): ReportBrushLandingDecision => {
+  if (held.superseded && held.gesture) {
+    return { type: 'drop-pending' };
+  }
   if (held.pendingRangeKeys.length === 0 || held.pendingRangeKeys.includes(address.rangeKey)) {
     return { type: 'none' };
   }
@@ -152,8 +162,8 @@ export const decideReportBrushLanding = (
  * A pending entry stands for a navigation that was sent, as the navigation layer reports it
  * (`sent`): a range it did not send is not on its way, so it is not listed, and when the ranges
  * before it land nothing is left pending and the brush draws the range the address names. A range
- * that was sent but names the address range (an address not written the canonical way) aborts every
- * navigation before it, and its landing changes no range key: nothing is left to wait for.
+ * that was sent but names the address range (a commit back to it while another range is on its way)
+ * aborts every navigation before it, and its landing changes no range key: nothing is left to wait for.
  */
 export const reportBrushPendingAfter = (
   pendingRangeKeys: readonly string[],

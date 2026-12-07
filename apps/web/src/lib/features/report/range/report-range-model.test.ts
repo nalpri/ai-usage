@@ -237,7 +237,7 @@ describe('the address decision of a range brush', () => {
   const rows: readonly {
     readonly address: { readonly optionsKey: string; readonly rangeKey: string };
     readonly decision: ReportBrushAddressDecision;
-    readonly held: Omit<ReportBrushHolding, 'gesture' | 'traversed'> & { readonly traversed?: boolean };
+    readonly held: Omit<ReportBrushHolding, 'gesture' | 'superseded'> & { readonly superseded?: boolean };
     readonly name: string;
   }[] = [
     {
@@ -315,33 +315,35 @@ describe('the address decision of a range brush', () => {
     {
       address: { optionsKey: WEEK, rangeKey: R0 },
       decision: { type: 'replace' },
-      held: { optionsKey: WEEK, pendingRangeKeys: [], rangeKey: R0, traversed: true },
+      held: { optionsKey: WEEK, pendingRangeKeys: [], rangeKey: R0, superseded: true },
       name: 'a history traversal lands on the range held before an aborted commit or adoption',
     },
     {
       address: { optionsKey: DAY, rangeKey: R0 },
       decision: { type: 'replace' },
-      held: { optionsKey: WEEK, pendingRangeKeys: [], rangeKey: R0, traversed: true },
+      held: { optionsKey: WEEK, pendingRangeKeys: [], rangeKey: R0, superseded: true },
       name: 'a history traversal lands on the held range with other options',
     },
     {
       address: { optionsKey: WEEK, rangeKey: R1 },
       decision: { type: 'replace' },
-      held: { optionsKey: WEEK, pendingRangeKeys: [R1], rangeKey: R0, traversed: true },
+      held: { optionsKey: WEEK, pendingRangeKeys: [R1], rangeKey: R0, superseded: true },
       name: 'a history traversal lands on a range still listed as on its way',
     },
   ];
 
   for (const row of rows) {
     test(`idle: ${row.name}`, () => {
-      expect(decideReportBrushAddress({ traversed: false, ...row.held, gesture: false }, row.address)).toEqual(
+      expect(decideReportBrushAddress({ superseded: false, ...row.held, gesture: false }, row.address)).toEqual(
         row.decision,
       );
     });
 
     test(`during a gesture: ${row.name}`, () => {
       const expected: ReportBrushAddressDecision = row.decision.type === 'none' ? row.decision : { type: 'wait' };
-      expect(decideReportBrushAddress({ traversed: false, ...row.held, gesture: true }, row.address)).toEqual(expected);
+      expect(decideReportBrushAddress({ superseded: false, ...row.held, gesture: true }, row.address)).toEqual(
+        expected,
+      );
     });
   }
 
@@ -350,7 +352,7 @@ describe('the address decision of a range brush', () => {
     // last R1, so nothing is left on its way.
     expect(
       decideReportBrushAddress(
-        { gesture: false, optionsKey: WEEK, pendingRangeKeys: [R1, R2, R1], rangeKey: R0, traversed: false },
+        { gesture: false, optionsKey: WEEK, pendingRangeKeys: [R1, R2, R1], rangeKey: R0, superseded: false },
         { optionsKey: WEEK, rangeKey: R1 },
       ),
     ).toEqual(acknowledge([]));
@@ -360,7 +362,7 @@ describe('the address decision of a range brush', () => {
     // A range back to R0 was sent while R1 was on its way: R0 landing is that range, not an options change.
     expect(
       decideReportBrushAddress(
-        { gesture: false, optionsKey: WEEK, pendingRangeKeys: [R1, R0], rangeKey: R0, traversed: false },
+        { gesture: false, optionsKey: WEEK, pendingRangeKeys: [R1, R0], rangeKey: R0, superseded: false },
         { optionsKey: DAY, rangeKey: R0 },
       ),
     ).toEqual(acknowledge([]));
@@ -406,9 +408,8 @@ describe('the address decision of a range brush', () => {
     });
 
     test('a commit back to the address range that was sent supersedes every range before it', () => {
-      // An address not written the way the navigation layer writes it (parameters in another order,
-      // the JSON range form): the commit back to its range is sent and aborts the one on its way.
-      // Its landing changes no range key, so the brush waits for nothing.
+      // The page is heading to the committed range, so the commit back to the address range is sent
+      // and aborts the one on its way. Its landing changes no range key, so the brush waits for nothing.
       const pendingRangeKeys = reportBrushPendingAfter(
         reportBrushPendingAfter([], sent, addressRange),
         { ...backToTheAddress, sent: true },
@@ -430,7 +431,7 @@ describe('the address decision of a range brush', () => {
             optionsKey: '',
             pendingRangeKeys: afterLater,
             rangeKey: keyOf(addressRange),
-            traversed: false,
+            superseded: false,
           },
           { optionsKey: '', rangeKey: sent.rangeKey },
         ),
@@ -451,7 +452,7 @@ describe('the address decision of a range brush', () => {
       // Acknowledged with nothing left on its way: the brush draws the address range.
       expect(
         decideReportBrushAddress(
-          { gesture: false, optionsKey: '', pendingRangeKeys, rangeKey: keyOf(addressRange), traversed: false },
+          { gesture: false, optionsKey: '', pendingRangeKeys, rangeKey: keyOf(addressRange), superseded: false },
           { optionsKey: '', rangeKey: sent.rangeKey },
         ),
       ).toEqual(acknowledge([]));
@@ -466,7 +467,7 @@ describe('the address decision of a range brush', () => {
       optionsKey: WEEK,
       pendingRangeKeys: [R1],
       rangeKey: R0,
-      traversed: false,
+      superseded: false,
       ...overrides,
     });
 
@@ -508,12 +509,43 @@ describe('the address decision of a range brush', () => {
       });
     });
 
-    test('after the landing, nothing is pending and the address decision has nothing left to replace', () => {
-      // A drop during a gesture keeps what the brush synchronized: the gesture's own commit is then
-      // the only range on its way, and the address it left behind is not a change.
+    test('during a gesture: a history traversal that aborted what was on its way lands like a link', () => {
+      // The traversal emptied the pending list when it started; its landing still supersedes what the
+      // brush draws, so the gesture goes on over the address it lands on.
+      expect(
+        decideReportBrushLanding(holding({ gesture: true, pendingRangeKeys: [], superseded: true }), {
+          optionsKey: WEEK,
+          rangeKey: RX,
+        }),
+      ).toEqual({ type: 'drop-pending' });
+    });
+
+    test('idle: a history traversal lands on the address decision, which already showed the address', () => {
+      expect(
+        decideReportBrushLanding(holding({ pendingRangeKeys: [], superseded: true }), {
+          optionsKey: WEEK,
+          rangeKey: RX,
+        }),
+      ).toEqual({ type: 'none' });
+    });
+
+    test('after a drop, a gesture that sends a range waits for it alone', () => {
+      // The gesture's own commit is then the only range on its way, and it clears `superseded`: the
+      // address it left behind is not a change.
       expect(decideReportBrushAddress(holding({ pendingRangeKeys: [R2] }), { optionsKey: WEEK, rangeKey: R0 })).toEqual(
         { type: 'none' },
       );
+    });
+
+    test('after a drop, a gesture that ends without sending shows the address', () => {
+      // A drop leaves the address owed (`superseded`): a release with no move, or on the address
+      // range itself, sends nothing, and the brush then draws the address, whatever it says.
+      expect(
+        decideReportBrushAddress(holding({ pendingRangeKeys: [], superseded: true }), {
+          optionsKey: WEEK,
+          rangeKey: R0,
+        }),
+      ).toEqual({ type: 'replace' });
     });
   });
 

@@ -81,8 +81,9 @@
   let synchronizedAddress = $state<ReportBrushAddress>(initialAddress());
   // Ranges committed here or adopted from the other brush whose navigation has not landed yet.
   let pendingRangeKeys: readonly string[] = [];
-  // A history traversal this brush has not answered yet: the address is shown again, whatever it says.
-  let traversed = $state(false);
+  // A navigation this brush did not send aborted what it had on its way (a history traversal, a link):
+  // the address is shown again once no gesture is under way, unless the brush sends a range first.
+  let superseded = $state(false);
 
   // The selection becomes the address range, and so does the edit run: a range this brush drew but
   // never sent is a new edit once the address moved away from it.
@@ -99,14 +100,14 @@
   $effect(() => {
     const address = currentAddress();
     const decision = decideReportBrushAddress(
-      { ...synchronizedAddress, gesture: controlState.interaction.type !== 'idle', pendingRangeKeys, traversed },
+      { ...synchronizedAddress, gesture: controlState.interaction.type !== 'idle', pendingRangeKeys, superseded },
       address,
     );
     if (decision.type === 'none' || decision.type === 'wait') {
       return;
     }
     synchronizedAddress = address;
-    traversed = false;
+    superseded = false;
     if (decision.type === 'acknowledge') {
       pendingRangeKeys = decision.pendingRangeKeys;
       // With nothing left on its way, the selection is the address range: express it on the address scale.
@@ -127,7 +128,7 @@
   afterNavigate(() => {
     const address = currentAddress();
     const decision = decideReportBrushLanding(
-      { ...synchronizedAddress, gesture: controlState.interaction.type !== 'idle', pendingRangeKeys, traversed },
+      { ...synchronizedAddress, gesture: controlState.interaction.type !== 'idle', pendingRangeKeys, superseded },
       address,
     );
     if (decision.type === 'none') {
@@ -137,7 +138,12 @@
     if (decision.type === 'replace') {
       synchronizedAddress = address;
       showAddressRange();
+      return;
     }
+    // The gesture goes on over the address: ending on any other range sends it, ending without
+    // sending leaves the brush drawing the address.
+    editRun.synchronize(reportRangeEditKey(range));
+    superseded = true;
   });
 
   // Dragging pins the projection so the index origin — and with it the scale — cannot move
@@ -193,8 +199,8 @@
       },
       range,
     );
-    // A range committed after a traversal is again one this brush waits for.
-    traversed = false;
+    // A range committed after it was superseded is again one this brush waits for.
+    superseded = false;
     // The other brush waits only for a range that is on its way.
     if (sent) {
       rangeInput?.announce(next);
@@ -220,7 +226,7 @@
       { range: next, rangeKey: reportBrushRangeKey(next, adopted), sent: true },
       range,
     );
-    traversed = false;
+    superseded = false;
   };
   $effect(() => {
     const input = reportRangeInputs.register(adoptRange);
@@ -282,7 +288,7 @@
   const dropKeyboardSeries = (): void => {
     keyboardSettle.cancel();
     pendingRangeKeys = [];
-    traversed = true;
+    superseded = true;
     if (controlState.interaction.type === 'keyboard-run') {
       uncommittedPointerRange = undefined;
       applyTransition({ type: 'keyboardCancel' });

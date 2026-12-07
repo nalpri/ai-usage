@@ -1143,6 +1143,129 @@ for (const keyed of ['period', 'Activity'] as const) {
   });
 }
 
+// A press on a Start handle held while a navigation the brush did not send aborts its commit of
+// May 18 (from May 15) and lands. The release then either has no move, or moves and comes back,
+// so the gesture ends on the range the brush drew: May 18.
+const pressHeldWhileACommitIsAborted = async (
+  page: Page,
+  keyed: 'Activity' | 'period',
+  abort: 'link' | 'traversal',
+): Promise<{ readonly brush: Locator; readonly release: (move: boolean) => Promise<void> }> => {
+  await openHydratedReport(page, '/?range=2026-01-20..2026-05-15');
+  await waitForFocusedReportSettled(page);
+  const explorer = await openActivityExplorer(page);
+  const period = reportPeriodFor(page);
+  const periodBrush = period.locator('[data-report-range-part="period-brush"]');
+  await expect(periodBrush).toBeVisible();
+  const brush = keyed === 'period' ? periodBrush : explorer;
+  const end = brush.getByRole('slider', { name: 'End date' });
+  const start = brush.getByRole('slider', { name: 'Start date' });
+  let presses = 3;
+  if (abort === 'traversal') {
+    // An earlier entry of the same view to go back to: May 12, then May 15 again by Back.
+    await end.evaluate((element: HTMLElement) => {
+      element.focus();
+      for (let press = 0; press < 3; press += 1) {
+        element.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowLeft' }));
+      }
+      element.blur();
+    });
+    await expect.poll(() => reportRangeValue(page)).toBe('2026-01-20..2026-05-12');
+    await waitForFocusedReportSettled(page);
+    presses = 6;
+  }
+  const link = await reportViewsFor(page).getByRole('link', { exact: true, name: 'Sessions' }).elementHandle();
+  // One task: the series settled by its blur commits May 18, the abort starts (a Report views link
+  // built from the address that names May 15, or Back to May 15), and the Start handle is pressed
+  // before anything lands.
+  await end.evaluate(
+    (element: HTMLElement, { abortWith, linkElement, pressCount, startElement }) => {
+      element.focus();
+      for (let press = 0; press < pressCount; press += 1) {
+        element.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowRight' }));
+      }
+      element.blur();
+      if (abortWith === 'link') {
+        (linkElement as HTMLElement).click();
+      } else {
+        window.history.back();
+      }
+      const box = (startElement as HTMLElement).getBoundingClientRect();
+      startElement.dispatchEvent(
+        new PointerEvent('pointerdown', {
+          bubbles: true,
+          button: 0,
+          buttons: 1,
+          cancelable: true,
+          clientX: box.left + box.width / 2,
+          clientY: box.top + box.height / 2,
+          isPrimary: true,
+          pointerId: 1,
+          pointerType: 'mouse',
+        }),
+      );
+    },
+    { abortWith: abort, linkElement: link, pressCount: presses, startElement: await start.elementHandle() },
+  );
+  // The abort has landed once the page renders its address: the Sessions view, or the period of May 15.
+  if (abort === 'link') {
+    await expect(page.getByRole('heading', { level: 1, name: 'Sessions' })).toBeVisible();
+  } else {
+    await expect(period.locator('[data-report-range-part="summary"]')).toHaveText('Jan 20 → May 15, 2026 · 116 days');
+  }
+  expect(reportRangeValue(page)).toBe('2026-01-20..2026-05-15');
+  await expect(end).toHaveAttribute('aria-valuetext', 'May 18, 2026');
+  return {
+    brush,
+    release: (move) =>
+      start.evaluate((element: HTMLElement, withMove) => {
+        const box = element.getBoundingClientRect();
+        const pointer = (type: string, clientX: number): PointerEvent =>
+          new PointerEvent(type, {
+            bubbles: true,
+            button: 0,
+            buttons: type === 'pointerup' ? 0 : 1,
+            cancelable: true,
+            clientX,
+            clientY: box.top + box.height / 2,
+            isPrimary: true,
+            pointerId: 1,
+            pointerType: 'mouse',
+          });
+        const x = box.left + box.width / 2;
+        if (withMove) {
+          element.dispatchEvent(pointer('pointermove', x + 40));
+          element.dispatchEvent(pointer('pointermove', x));
+        }
+        element.dispatchEvent(pointer('pointerup', x));
+      }, move),
+  };
+};
+
+for (const [keyed, abort] of [
+  ['period', 'link'],
+  ['period', 'traversal'],
+  ['Activity', 'traversal'],
+] as const) {
+  test(`a press held while a ${abort} aborts a ${keyed} commit draws the address on a release with no move`, async ({
+    page,
+  }) => {
+    const { brush, release } = await pressHeldWhileACommitIsAborted(page, keyed, abort);
+    await release(false);
+    await expect(brush.getByRole('slider', { name: 'End date' })).toHaveAttribute('aria-valuetext', 'May 15, 2026');
+    await waitForFocusedReportSettled(page);
+    expect(reportRangeValue(page)).toBe('2026-01-20..2026-05-15');
+  });
+
+  test(`a press held while a ${abort} aborts a ${keyed} commit sends the range it ends on`, async ({ page }) => {
+    const { brush, release } = await pressHeldWhileACommitIsAborted(page, keyed, abort);
+    await release(true);
+    await expect.poll(() => reportRangeValue(page)).toBe('2026-01-20..2026-05-18');
+    await waitForFocusedReportSettled(page);
+    await expect(brush.getByRole('slider', { name: 'End date' })).toHaveAttribute('aria-valuetext', 'May 18, 2026');
+  });
+}
+
 test('commits preset, text, keyboard, and pointer report ranges to the URL', async ({ page }) => {
   await openHydratedReport(page);
 
