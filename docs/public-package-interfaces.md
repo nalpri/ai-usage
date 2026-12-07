@@ -153,7 +153,9 @@ restricted exactly to `@ai-usage/local-machine/campaign-label-config`,
 
 ## `@ai-usage/local-collectors`
 
-- `.`: collection orchestration and Codex app-server/quota batch collection.
+- `.`: the provider quota batch sources the engine runs (Claude Agent SDK,
+  Codex app server and rollouts, OpenCode usage limits), their collection
+  errors and batch types; exactly the names other packages import.
 - `./codex-history`: collector-side Codex rollout/cache writer and conversion.
 - `./codex-app-server-client`: bounded native stdio transport and account identity
   qualification shared by quota observation and owned Codex review.
