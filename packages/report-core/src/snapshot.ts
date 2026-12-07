@@ -1,4 +1,3 @@
-import os from 'node:os';
 import { isRecord, parseReportDatasets, type ReportDatasets, withoutRetiredCursorFacet } from './datasets';
 import { assertPortableUsageByteLength, assertPortableUsageRowCount, MAX_PORTABLE_USAGE_BYTES } from './portable-usage';
 import { mergeProviderStatusDatasets, type ProviderStatusDataset, parseProviderStatusDataset } from './provider-status';
@@ -75,8 +74,9 @@ export interface SnapshotMergeResult {
   warnings: SnapshotMergeWarning[];
 }
 
-export const snapshotPlatform = (): UsageSnapshotSource['platform'] => {
-  switch (process.platform) {
+/** Maps a Node platform name, read by the caller, to the platform a snapshot records. */
+export const snapshotPlatform = (nodePlatform: string): UsageSnapshotSource['platform'] => {
+  switch (nodePlatform) {
     case 'darwin':
       return 'macos';
     case 'win32':
@@ -94,6 +94,8 @@ export const createUsageSnapshot = (input: {
   warnings?: UsageReportWarning[];
   facets?: Record<string, unknown>;
   datasets?: ReportDatasets;
+  /** Host facts read by the caller: report-core reads no host state. */
+  source: { platform: UsageSnapshotSource['platform']; hostname: string };
 }): UsageSnapshot => {
   assertPortableUsageRowCount(input.rows, 'Snapshot');
   const generatedAt = input.generatedAt ?? new Date();
@@ -106,8 +108,8 @@ export const createUsageSnapshot = (input: {
     machine: input.machine,
     source: {
       appVersion: input.appVersion ?? null,
-      platform: snapshotPlatform(),
-      hostname: os.hostname(),
+      platform: input.source.platform,
+      hostname: input.source.hostname,
     },
     rows: input.rows.map((row) => toSnapshotRow(row, input.machine)),
     ...(input.warnings?.length ? { warnings: input.warnings } : {}),
@@ -363,12 +365,6 @@ export const usageSnapshotRowDedupeKey = (row: SnapshotUsageRow) => {
     row.tokenTotal,
   ].join('|');
 };
-
-export const localRowsToSnapshot = (
-  machine: UsageMachine,
-  rows: UsageRowWithOptionalSource[],
-  generatedAt = new Date(),
-): UsageSnapshot => createUsageSnapshot({ machine, rows, generatedAt });
 
 export const sourceLabel = (row: UsageRowWithOptionalSource) => row.source?.machineLabel ?? '';
 

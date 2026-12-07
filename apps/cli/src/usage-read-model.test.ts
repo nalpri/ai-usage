@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { mkdtemp, readdir, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { hostname, tmpdir } from 'node:os';
 import path from 'node:path';
 import type { FocusedReportSupport } from '@ai-usage/report-core/focused-report-query';
 import {
@@ -8,6 +8,7 @@ import {
   projectLatestProviderQuotaObservation,
 } from '@ai-usage/report-core/provider-quota';
 import { createUsageReportPayload, prepareUsageReport, serializeUsageRow } from '@ai-usage/report-core/report-data';
+import { snapshotPlatform } from '@ai-usage/report-core/snapshot';
 import type { SourcedRow } from '@ai-usage/report-core/types';
 import { type StoredProviderQuotaObservation, UsageStoreError } from '@ai-usage/usage-store/reader';
 import { importProviderQuotaBatch, updateUsageMachineLabel } from '@ai-usage/usage-store/testing';
@@ -17,6 +18,7 @@ import { quotaStatusDataset } from './quota';
 import {
   createServedUsageReport,
   createServedUsageSnapshot,
+  hostSnapshotSource,
   readLatestProviderQuotas,
   reportSourceIdsFor,
   withoutPreRangePoints,
@@ -206,9 +208,11 @@ test('preserves report grouping metadata but exports raw ungrouped snapshot proj
     machine: { id: 'machine-a', label: 'Machine A' },
     rows: [serialized],
     selection: { harness: null, includeCursor: true },
+    source: { hostname: 'host-a', platform: 'windows' },
     support,
   });
 
+  expect(snapshot.source).toEqual({ appVersion: null, hostname: 'host-a', platform: 'windows' });
   expect(report.rows[0]).toMatchObject({
     project: 'Configured Group',
     projectGroupId: 'group-a',
@@ -220,6 +224,10 @@ test('preserves report grouping metadata but exports raw ungrouped snapshot proj
   expect(snapshot.rows[0]).not.toHaveProperty('rawProject');
   expect(snapshot.rows[0]).not.toHaveProperty('projectGroupId');
   expect(snapshot.rows[0]).not.toHaveProperty('projectSourceId');
+});
+
+test('reads the snapshot host facts from this process, for report-core to record', () => {
+  expect(hostSnapshotSource()).toEqual({ hostname: hostname(), platform: snapshotPlatform(process.platform) });
 });
 
 test('uses the same canonical source ordering as the engine batch', () => {

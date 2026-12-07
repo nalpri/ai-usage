@@ -1,10 +1,10 @@
 import { expect, test } from 'bun:test';
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { hostname, tmpdir } from 'node:os';
 import path from 'node:path';
 import type { WideEventSnapshot } from '@ai-usage/effect-runtime';
 import { isProviderStatusDataset, type ProviderStatusDataset } from '@ai-usage/report-core/provider-status';
-import { parseUsageSnapshot } from '@ai-usage/report-core/snapshot';
+import { parseUsageSnapshot, snapshotPlatform } from '@ai-usage/report-core/snapshot';
 import { createUsageEngineControlClient } from '@ai-usage/usage-engine-control/client';
 import { loadUsageEngineRendezvous } from '@ai-usage/usage-engine-control/node';
 import { importProviderQuotaBatch, updateUsageMachineLabel } from '@ai-usage/usage-store/testing';
@@ -302,7 +302,10 @@ test(
       const snapshot = await runCli(['snapshot', '--no-cursor', '--out', snapshotPath]);
       expect(snapshot.exitCode).toBe(0);
       expect(snapshot.stdout).toContain(snapshotPath);
-      expect(parseUsageSnapshot(await readFile(snapshotPath, 'utf8')).rows).toHaveLength(1);
+      const written = parseUsageSnapshot(await readFile(snapshotPath, 'utf8'));
+      expect(written.rows).toHaveLength(1);
+      // The CLI process reads the host facts; report-core only records them.
+      expect(written.source).toMatchObject({ hostname: hostname(), platform: snapshotPlatform(process.platform) });
     });
   },
   PROCESS_INTEGRATION_TEST_TIMEOUT_MS,

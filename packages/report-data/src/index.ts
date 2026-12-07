@@ -16,7 +16,7 @@ import type {
   UsageReportPayload,
   UsageReportWarning,
 } from '@ai-usage/report-core/report-data';
-import { createUsageSnapshot, type UsageMachine } from '@ai-usage/report-core/snapshot';
+import { createUsageSnapshot, type UsageMachine, type UsageSnapshotSource } from '@ai-usage/report-core/snapshot';
 import { systemReportTimeZone } from '@ai-usage/report-core/time-zone';
 import type { Row, SourcedRow } from '@ai-usage/report-core/types';
 import { withClaudeDesktopTitles } from '@ai-usage/report-core/usage-row';
@@ -75,6 +75,8 @@ export interface StoredUsageSnapshotRequest {
   readonly includeCursor: boolean;
   readonly includeFacets?: boolean;
   readonly machine: UsageMachine;
+  /** Host facts read by the caller: report-core records them, it does not read them. */
+  readonly source: { readonly platform: UsageSnapshotSource['platform']; readonly hostname: string };
   readonly warnings?: UsageReportWarning[];
 }
 
@@ -379,6 +381,7 @@ export const createStoredUsageSnapshot = (request: StoredUsageSnapshotRequest) =
     return createUsageSnapshot({
       machine: request.machine,
       rows: stored.rows,
+      source: request.source,
       ...(request.generatedAt === undefined ? {} : { generatedAt: request.generatedAt }),
       ...(request.appVersion === undefined ? {} : { appVersion: request.appVersion }),
       ...(warnings.length ? { warnings } : {}),
