@@ -24,21 +24,22 @@ export interface InternalSourceState {
   readonly durationMs?: number;
   readonly enabled: boolean;
   readonly inputCount?: number;
+  /** The source's one job, if any: queued until it starts, then running until it finishes. */
+  readonly job: SourceJobPhase;
   readonly lastFinishedAt?: string;
   readonly lastOutcome: SourceLastOutcome;
   readonly lastStartedAt?: string;
   readonly lastSuccessAt?: string;
-  readonly lifecycle: SourceLifecycle;
   readonly nextDueAt?: string;
   readonly outputCount?: number;
   readonly policyRevision: number;
   readonly progress?: SourceProgress;
   readonly queueDelayMs?: number;
-  readonly queued: boolean;
   readonly reason: SourceReason;
-  readonly running: boolean;
   readonly warnings: readonly SourceWarning[];
 }
+
+type SourceJobPhase = 'none' | 'queued' | 'running';
 
 export interface InternalPublicationState {
   readonly acknowledgedRequestGeneration: number;
@@ -167,35 +168,25 @@ export interface StateTransition<Decision> {
 export const toIso = (milliseconds: number): string => new Date(milliseconds).toISOString();
 
 /**
- * The lifecycle of a source that is not running. A queued job stays queued whatever detection or
- * policy say: it still owes its waiter an outcome, and `startSourceJobTransition` skips it when the
- * source is no longer eligible, or skips and requeues it after a policy change. So the lifecycle
- * shows `queued` only while that job leads to a run, and `dormant` while the source is disabled or
- * not detected.
+ * The lifecycle a source shows, derived from its job, policy and availability, never stored. A
+ * running job runs to its end, `pausing` once the policy disabled it. A queued job stays queued
+ * whatever detection or policy say: it still owes its waiter an outcome, and
+ * `startSourceJobTransition` skips it when the source is no longer eligible, or skips and requeues
+ * it after a policy change. So the lifecycle shows `queued` only while that job leads to a run, and
+ * `dormant` while the source is disabled or not detected.
  */
-const lifecycleAtRest = ({
+export const sourceLifecycle = ({
   availability,
   enabled,
-  queued,
-}: Pick<InternalSourceState, 'availability' | 'enabled' | 'queued'>): SourceLifecycle => {
+  job,
+}: Pick<InternalSourceState, 'availability' | 'enabled' | 'job'>): SourceLifecycle => {
+  if (job === 'running') {
+    return enabled ? 'running' : 'pausing';
+  }
   if (!(enabled && availability === 'detected')) {
     return 'dormant';
   }
-  return queued ? 'queued' : 'scheduled';
-};
-
-/** The lifecycle of a source whose queued job just left the queue (skipped or cancelled). */
-export const lifecycleForIdleSource = (state: InternalSourceState): SourceLifecycle =>
-  lifecycleAtRest({ ...state, queued: false });
-
-export const lifecycleAfterDetection = (
-  source: InternalSourceState,
-  availability: SourceAvailability,
-): SourceLifecycle => {
-  if (source.running) {
-    return source.enabled ? 'running' : 'pausing';
-  }
-  return lifecycleAtRest({ ...source, availability });
+  return job === 'queued' ? 'queued' : 'scheduled';
 };
 
 export const outcomeAfterRun = (
@@ -234,13 +225,6 @@ export const reasonAfterCompletion = (
     return { code: 'timed-out', message: 'The source run timed out; previously stored data was preserved.' };
   }
   return reasonAfterRun(completion._tag === 'failed', unavailable, enabled);
-};
-
-export const lifecycleAfterPolicyChange = (source: InternalSourceState, enabled: boolean): SourceLifecycle => {
-  if (source.running) {
-    return enabled ? 'running' : 'pausing';
-  }
-  return lifecycleAtRest({ ...source, enabled });
 };
 
 export const reasonForAvailability = (availability: SourceAvailability): SourceReason => {
@@ -284,14 +268,12 @@ export const sanitizeProgress = (progress: SourceProgress): SourceProgress => ({
 const initialSourceState = (enabled: boolean): InternalSourceState => ({
   availability: 'not-detected',
   enabled,
+  job: 'none',
   lastOutcome: 'not-run',
-  lifecycle: 'dormant',
   policyRevision: 0,
-  queued: false,
   reason: enabled
     ? { code: 'input-missing', message: 'Source detection has not completed.' }
     : { code: 'policy-disabled', message: 'Collection is disabled.' },
-  running: false,
   warnings: [],
 });
 
@@ -338,7 +320,7 @@ const sourceEntryView = (sourceId: CollectionSourceId, state: InternalSourceStat
     id: sourceId,
     label: definition.label,
     lastOutcome: state.lastOutcome,
-    lifecycle: state.lifecycle,
+    lifecycle: sourceLifecycle(state),
     policy: state.enabled ? 'enabled' : 'disabled',
     reason: state.reason,
     warnings: state.warnings,
@@ -375,7 +357,7 @@ export const sourceControlView = (state: InternalControlState): SourceControlVie
     ...(state.publication.revision === undefined ? {} : { revision: state.publication.revision }),
   },
   queueDepth: state.queueDepth,
-  runningCount: collectionSourceDefinitions.filter(({ id }) => state.sources[id].running).length,
+  runningCount: collectionSourceDefinitions.filter(({ id }) => state.sources[id].job === 'running').length,
   sources: collectionSourceDefinitions.map(({ id }) => sourceEntryView(id, state.sources[id])),
 });
 
@@ -421,7 +403,7 @@ export const admitSourceJob = (
   trigger: SourceJobTrigger,
 ): StateTransition<SourceJob | undefined> => {
   const source = state.sources[sourceId];
-  if (!(sourceExists && source.enabled) || source.availability !== 'detected' || source.queued || source.running) {
+  if (!(sourceExists && source.enabled) || source.availability !== 'detected' || source.job !== 'none') {
     return transition(state, state, undefined, queuedAt);
   }
   const job: SourceJob = {
@@ -435,8 +417,7 @@ export const admitSourceJob = (
     const { nextDueAt: _nextDueAt, ...rest } = current;
     return {
       ...rest,
-      lifecycle: 'queued',
-      queued: true,
+      job: 'queued',
       reason: { code: 'none' },
     };
   });
@@ -455,7 +436,7 @@ const rtkHoldsPublication = (state: InternalControlState): boolean => {
     rtk.enabled &&
     rtk.availability === 'detected' &&
     state.rtkRequiredGeneration > state.rtkCompletedGeneration &&
-    (rtk.queued || rtk.running)
+    rtk.job !== 'none'
   );
 };
 
@@ -568,7 +549,7 @@ export const publicationSettleDecision = (
     if (!source.enabled || source.availability !== 'detected') {
       continue;
     }
-    if (source.queued) {
+    if (source.job === 'queued') {
       return { defer: true, waitMs: 0 };
     }
     if (source.nextDueAt !== undefined) {
@@ -615,14 +596,13 @@ export const scheduleSourceTransition = (
   modifiedAt: number,
 ): StateTransition<boolean> => {
   const source = state.sources[sourceId];
-  if (!source.enabled || source.availability !== 'detected' || source.queued || source.running) {
+  if (!source.enabled || source.availability !== 'detected' || source.job !== 'none') {
     return transition(state, state, false, modifiedAt);
   }
   return transition(
     state,
     withSourceState(state, sourceId, (entry) => ({
       ...entry,
-      lifecycle: 'scheduled',
       nextDueAt: toIso(dueAt),
     })),
     true,
@@ -642,13 +622,11 @@ export const applyDetectionTransition = (
 }> => {
   const current = state.sources[sourceId];
   const cancelTimer = detection.availability !== 'detected';
-  const lifecycle = lifecycleAfterDetection(current, detection.availability);
   const next = withSourceState(state, sourceId, (entry) => {
     const { nextDueAt: _nextDueAt, ...entryWithoutDueAt } = entry;
     return {
       ...(cancelTimer ? entryWithoutDueAt : entry),
       availability: detection.availability,
-      lifecycle,
       reason: entry.enabled ? detection.reason : { code: 'policy-disabled', message: 'Collection is disabled.' },
     };
   });
@@ -657,7 +635,7 @@ export const applyDetectionTransition = (
     next,
     {
       cancelTimer,
-      shouldQueue: current.enabled && detection.availability === 'detected' && !current.queued && !current.running,
+      shouldQueue: current.enabled && detection.availability === 'detected' && current.job === 'none',
       wakePublication: rtkHoldEndedWithDemand(state, next),
     },
     modifiedAt,
@@ -682,7 +660,7 @@ export const startSourceJobTransition = (
 ): StateTransition<SourceStartDecision> => {
   const source = state.sources[job.sourceId];
   const valid =
-    source.queued &&
+    source.job === 'queued' &&
     source.enabled &&
     source.availability === 'detected' &&
     source.policyRevision === job.policyRevision;
@@ -690,9 +668,8 @@ export const startSourceJobTransition = (
   if (!valid) {
     const skipped = withSourceState({ ...state, queueDepth }, job.sourceId, (entry) => ({
       ...entry,
+      job: 'none',
       lastOutcome: 'skipped',
-      lifecycle: lifecycleForIdleSource(entry),
-      queued: false,
       reason: skippedJobReason(entry),
     }));
     // A stale revision is admitted again in this step: no other step sees the source, RTK included, without its job.
@@ -716,12 +693,10 @@ export const startSourceJobTransition = (
     const { progress: _progress, ...rest } = entry;
     return {
       ...rest,
+      job: 'running',
       lastStartedAt: toIso(startedAt),
-      lifecycle: 'running',
       queueDelayMs: sanitizeDuration(startedAt - job.queuedAt, sourceControlBounds.maxQueueDelayMs),
-      queued: false,
       reason: { code: 'none' },
-      running: true,
       warnings: [],
     };
   });
@@ -734,16 +709,12 @@ export const cancelQueuedSourceJobTransition = (
   modifiedAt: number,
 ): StateTransition<{ readonly wakePublication: boolean }> => {
   const source = state.sources[job.sourceId];
-  if (!source.queued) {
+  if (source.job !== 'queued') {
     return transition(state, state, { wakePublication: false }, modifiedAt);
   }
   const next = withSourceState({ ...state, queueDepth: Math.max(0, state.queueDepth - 1) }, job.sourceId, (entry) => {
     const { nextDueAt: _nextDueAt, ...entryWithoutDueAt } = entry;
-    return {
-      ...entryWithoutDueAt,
-      lifecycle: lifecycleForIdleSource(entry),
-      queued: false,
-    };
+    return { ...entryWithoutDueAt, job: 'none' };
   });
   return transition(state, next, { wakePublication: rtkHoldEndedWithDemand(state, next) }, modifiedAt);
 };
@@ -754,7 +725,7 @@ export const updateSourceProgressTransition = (
   progress: SourceProgress,
   modifiedAt: number,
 ): StateTransition<void> => {
-  if (!state.sources[sourceId].running) {
+  if (state.sources[sourceId].job !== 'running') {
     return transition(state, state, undefined, modifiedAt);
   }
   return transition(
@@ -807,11 +778,10 @@ export const finishSourceJobTransition = (
     ...sourceWithoutProgress,
     availability,
     durationMs: sanitizeDuration(finishedAt - startedAt, sourceControlBounds.maxDurationMs),
+    job: 'none',
     lastFinishedAt: toIso(finishedAt),
     lastOutcome,
-    lifecycle: source.enabled && availability === 'detected' ? 'scheduled' : 'dormant',
     reason: reasonAfterCompletion(completion, unavailable, source.enabled),
-    running: false,
     warnings,
     ...(result === undefined
       ? {}
@@ -982,7 +952,6 @@ export const setSourcePolicyTransition = (
     return {
       ...(enabled ? entry : entryWithoutDueAt),
       enabled,
-      lifecycle: lifecycleAfterPolicyChange(entry, enabled),
       policyRevision: entry.policyRevision + 1,
       reason: enabled
         ? reasonForAvailability(entry.availability)
@@ -993,7 +962,7 @@ export const setSourcePolicyTransition = (
     state,
     next,
     {
-      shouldQueue: enabled && current.availability === 'detected' && !current.queued && !current.running,
+      shouldQueue: enabled && current.availability === 'detected' && current.job === 'none',
       wakePublication: rtkHoldEndedWithDemand(state, next),
     },
     modifiedAt,

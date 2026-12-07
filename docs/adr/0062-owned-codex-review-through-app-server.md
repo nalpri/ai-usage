@@ -4,6 +4,7 @@
 - **Date:** 2026-10-22
 - **Amends:** [0053](0053-first-read-only-review-attempt-launched-by-the-engine.md), [0055](0055-review-attempt-reservation-scope-and-harness-guarantee.md)
 - **Extends:** [0057](0057-observed-account-identity-and-on-demand-routing-qualification.md)
+- **Amended by:** 2026-12-06 (plan 136), no project instruction files; `.codex/config.toml` refused
 
 ## Context
 
@@ -60,3 +61,26 @@ was rejected because neither proves that execution ended.
 [engine lifecycle](../../packages/usage-engine-runtime/src/review-attempts.ts)
 and their focused tests. [Plan 122](../../plans/122-work-continuity-and-codex-review.md)
 records the exact distinction between synthetic and native evidence.
+
+## Amendment 2026-12-06 (plan 136): no project instruction files
+
+A reviewed branch could steer or silence its own review through the `AGENTS.md` (or fallback
+project doc) Codex loads from the checkout as instructions. Both Codex paths now pass
+`-c project_doc_max_bytes=0` per invocation: the `codex exec` delegation worker and the
+`codex app-server` review. On the app-server path the effective configuration read through
+`config/read` must answer `project_doc_max_bytes: 0`, or the launch is refused as
+`cli-unqualified` before any thread starts; the exec path has no such read and relies on the
+override alone (its limit, "-c overrides are not validated by the CLI", already says so). The
+app-server review now also refuses a checkout carrying `.codex/config.toml`
+(`project-config-present`), as the exec worker already did. On both paths the refusal is checked
+before any Codex process starts and again immediately before Codex starts in the checkout (after
+the version probe and the scope preparation on the app-server path, after the CLI qualification on
+the exec path); a file written after that last check is not seen. The delegation guarantee lists
+the control "project instruction files (AGENTS.md) not loaded".
+Checked against codex-cli 0.174.0 from a scratch repository whose `AGENTS.md` asks for a
+canary word (plan 136, check V2): the exec worker answered without it (the same vector without
+the override answered with it), and the app-server launched with this vector echoed
+`project_doc_max_bytes: 0` through `config/read` (`32768` without the override). No review ran to
+its end on the app-server path: the credit guard refused it before any model turn, so that path
+is checked by its configuration answer only, not by an observed review. The operator accepted this
+evidence on 2026-12-07.

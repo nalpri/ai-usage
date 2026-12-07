@@ -490,7 +490,11 @@ export const createDelegationService = (options: DelegationServiceOptions): Dele
     await rm(privateDirectoryFor(jobId), { force: true, recursive: true }).catch(() => undefined);
   };
 
-  /** Applies a patch from the live states, or from `fromStates` only when given; `false` when the row was elsewhere. */
+  /**
+   * Applies a patch: with a target state, from the states the transition table lets reach it
+   * (narrowed to `fromStates` when given); without one, from the live states. `false` when the row
+   * was elsewhere.
+   */
   const transition = async (
     jobId: string,
     patch: DelegationJobPatch,
