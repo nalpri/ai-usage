@@ -1,9 +1,10 @@
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, setSystemTime, test } from 'bun:test';
 import type { DelegationJobsOutput, DelegationJobViewWire } from '@ai-usage/web-contract/delegation';
 import { QueryObserver } from '@tanstack/svelte-query';
 import { SYNTHETIC_DELEGATION_SETTINGS } from '../../features/delegation/delegation-synthetic';
 import { DelegationReadError } from '../../rpc/delegation-client';
 import { createWebQueryClient } from '../client';
+import { FINITE_SWR_STALE_TIME_MS } from '../policies';
 import {
   createDelegationMutations,
   DELEGATION_JOBS_IDLE_REFETCH_MS,
@@ -328,6 +329,50 @@ describe('Delegation Query options', () => {
       expect(calls).toBe(2);
       leave();
       client.clear();
+    });
+
+    test('a section that mounts after a failure older than the stale time asks again instead of showing it', async () => {
+      const failedAt = new Date('2026-10-25T09:00:00.000Z');
+      setSystemTime(failedAt);
+      try {
+        const client = createWebQueryClient();
+        const failure = new DelegationReadError('Unavailable', 'Delegation jobs could not be read safely.');
+        let calls = 0;
+        const options = delegationJobsQueryOptions(
+          {
+            jobs: () => {
+              calls += 1;
+              return calls === 1 ? Promise.reject(failure) : Promise.resolve(listed([]));
+            },
+          },
+          { limit: 20 },
+          { browser: true, enabled: true },
+        );
+        await expect(client.fetchQuery(options)).rejects.toBe(failure);
+        // A fresh failure is still shown as it is (the previous test); one older than the stale time is not.
+        setSystemTime(new Date(failedAt.getTime() + FINITE_SWR_STALE_TIME_MS + 1));
+        const mountOptions = client.defaultQueryOptions({ ...options, _optimisticResults: 'optimistic' });
+        const observer = new QueryObserver(client, mountOptions);
+        const mounted = observer.getOptimisticResult(mountOptions);
+        const settled = new Promise<void>((resolve) => {
+          const leave = observer.subscribe((result) => {
+            if (result.status === 'success') {
+              leave();
+              resolve();
+            }
+          });
+        });
+        expect({ error: mounted.error, fetchStatus: mounted.fetchStatus }).toEqual({
+          error: null,
+          fetchStatus: 'fetching',
+        });
+        await settled;
+        expect(calls).toBe(2);
+        expect(client.getQueryData(options.queryKey)).toEqual(listed([]));
+        client.clear();
+      } finally {
+        setSystemTime();
+      }
     });
   });
 

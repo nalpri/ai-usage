@@ -1577,10 +1577,12 @@ lifted for this read, as it was for the settings.
 - Query (`query/options/delegation.ts`): the jobs options take the output as data and the failure as the
   query's error; `delegationJobsHaveLive` reads the output. A failed re-read keeps the list Query had, and the
   poll goes on at the interval that kept list implies (5 s while a listed job is live, 30 s otherwise; 30 s
-  with no list). `retryOnMount: false`, as for the settings: there is no prefetch of the jobs, but the query
-  stays cached when the section is left, so a section mounted again after its read failed would otherwise
-  say "Reading delegations…" and ask again; it now shows the failure and its Retry, and the poll, Retry and
-  the invalidation after a cancel or an acceptance still ask again.
+  with no list). `retryOnMount` is false for a failure younger than the stale time (30 s) and true for an
+  older one: there is no prefetch of the jobs, but the query stays cached when the section is left, so a
+  section mounted again soon after its read failed shows that failure and its Retry instead of saying
+  "Reading delegations…" and asking again, while one mounted after an older failure asks again rather than
+  present it as current (the same age rule as a kept list). The poll, Retry and the invalidation after a
+  cancel or an acceptance always ask again.
 - Decision (`features/work/delegations/work-delegations-model.ts`, `workDelegationsShown`): over the failure
   the section keeps (`createRetainedQueryFailure`, through a Retry and the poll's re-reads, until a read
   answers) and the list Query holds. The failure is shown whether or not a list is kept, above it when there
@@ -1600,7 +1602,7 @@ lifted for this read, as it was for the settings.
 - Tests: `rpc/delegation-client.test.ts` (jobs read: the output, defined errors, the fallback judged as the
   settings fallback is for each cause, aborts); `query/options/delegation.test.ts` (a failing read is the
   error with no data and polls at 30 s; a failed re-read keeps the list and polls at its interval; a section
-  that mounts after a failure does not ask again); a new `features/work/delegations/work-delegations-failure.test.ts`
+  that mounts after a fresh failure does not ask again, one that mounts after an older failure does); a new `features/work/delegations/work-delegations-failure.test.ts`
   (the decision as a table, and over sequences of a real Query observer with `WorkReadFailure`'s Retry);
   `work-delegations.ssr.test.ts` (reading on the server; a first failure, a kept list under a failed re-read,
   fixed text, one live region, through a seeded query client); three cases appended to `e2e/work.spec.ts`

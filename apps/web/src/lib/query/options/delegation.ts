@@ -17,7 +17,7 @@ import type {
   DelegationClientResult,
 } from '../../rpc/delegation-client';
 import { type ControlPlaneQueryKey, controlPlaneKey, type FiniteSwrQueryKey, finiteSwrKey } from '../keys';
-import { webQueryPolicies } from '../policies';
+import { FINITE_SWR_STALE_TIME_MS, webQueryPolicies } from '../policies';
 
 export type DelegationSettingsQueryClient = Pick<DelegationClient, 'settings'>;
 export type DelegationJobsQueryClient = Pick<DelegationClient, 'jobs'>;
@@ -101,10 +101,11 @@ export const delegationJobsQueryOptions = (
     queryKey: delegationJobsKey(input),
     refetchInterval: (query) =>
       delegationJobsHaveLive(query.state.data) ? DELEGATION_JOBS_LIVE_REFETCH_MS : DELEGATION_JOBS_IDLE_REFETCH_MS,
-    // A failed read is an answer too: a section mounted again after its read failed (the query stays cached)
-    // shows that failure and its Retry instead of saying it is reading and asking again. Retry, the poll and
-    // an invalidation after a cancel or an acceptance still ask again.
-    retryOnMount: false,
+    // A fresh failure is an answer too: a section mounted again soon after its read failed (the query stays
+    // cached) shows that failure and its Retry instead of saying it is reading and asking again. A failure
+    // older than the stale time is not presented as current: the mount asks again, as it would for a list
+    // that old. Retry, the poll and an invalidation after a cancel or an acceptance always ask again.
+    retryOnMount: (query) => Date.now() - query.state.errorUpdatedAt > FINITE_SWR_STALE_TIME_MS,
   });
 
 /** One job's detail polls every five seconds while that job is live and stops by itself once it ended. */
