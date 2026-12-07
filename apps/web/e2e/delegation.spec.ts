@@ -905,6 +905,10 @@ test.describe('a settings read that fails', () => {
     answerHeldFailures();
 
     await expect(region).toContainText('Retry failed. Try again.');
+    // The page's alert is the one live region of the failure block, and it is the one that says so.
+    const failureBlock = page.locator('[data-delegation-settings-failure]');
+    await expect(failureBlock.getByRole('alert')).toContainText(`${SETTINGS_FAILURE_MESSAGE} Retry failed.`);
+    await expect(failureBlock.locator('[role="alert"], [role="status"], [role="log"], [aria-live]')).toHaveCount(1);
     await expect(region.getByRole('button', { name: 'Retry', exact: true })).toBeFocused();
     await expect(page.getByText('Loading delegation settings…')).toHaveCount(0);
     await expectNoAxeViolations(page);

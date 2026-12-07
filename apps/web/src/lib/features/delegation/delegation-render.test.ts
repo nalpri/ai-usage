@@ -11,6 +11,7 @@ import { DELEGATION_DESCRIPTION } from './delegation-model';
 import { SYNTHETIC_DELEGATION_QUALIFICATION, SYNTHETIC_DELEGATION_SETTINGS } from './delegation-synthetic';
 
 const RETRY_BUTTON = /<button[^>]*>.*Retry.*<\/button>/s;
+const LIVE_REGION = /role="(?:alert|status|log)"|aria-live="[^"]*"/g;
 
 interface SvelteServerModule {
   readonly render: (component: Component, options?: { props?: Record<string, unknown> }) => { body: string };
@@ -123,6 +124,9 @@ describe('Delegation page', () => {
     expect(body).not.toContain('Loading delegation settings…');
     expect(body).not.toContain('data-delegation-workbench');
     expect(conflictingAtoms(body)).toEqual([]);
+    // One live region says the failure: the page's alert. The region under it does not announce it again.
+    const failureBlock = body.slice(body.indexOf('data-delegation-settings-failure'));
+    expect(failureBlock.match(LIVE_REGION) ?? []).toEqual(['role="alert"']);
   });
 });
 

@@ -6,7 +6,6 @@
   import { browser } from '$app/env';
   import { goto } from '$app/navigation';
   import { invalidateDelegationSettings } from '../../query/options/delegation';
-  import UnavailableRegion from '../shell/unavailable-region.svelte';
   import WorkspaceHeader from '../shell/workspace-header.svelte';
   import type { DelegationPageData } from './delegation-load';
   import { DELEGATION_DESCRIPTION, type DelegationSection, delegationSectionHref } from './delegation-model';
@@ -16,6 +15,7 @@
   } from './delegation-query.svelte';
   import { createDelegationSettingsFailure } from './delegation-settings-failure.svelte';
   import DelegationWorkbench from './delegation-workbench.svelte';
+  import SettingsReadFailure from './settings-read-failure.svelte';
 
   let { data }: { data: DelegationPageData } = $props();
   const queryClient = useQueryClient();
@@ -68,7 +68,6 @@
     bg: 'surfaceMuted',
     color: 'muted',
   });
-  const failureStack = css({ display: 'grid', gap: '8px', color: 'ink', fontSize: '13px' });
 </script>
 
 <div class={shell} data-query-state={data.queryState.dehydratedState.queries.length > 0 ? 'hydrated' : 'deferred'}>
@@ -84,10 +83,7 @@
       <!-- One block for the failure, apart from the workbench: a failed re-read shows it above the settings
            it keeps, and the region (with its focused Retry) stays mounted until a read answers. -->
       {#if failure !== null}
-        <div class={failureStack} data-delegation-settings-failure>
-          <p role="alert">Delegation settings could not be read: {failure}</p>
-          <UnavailableRegion label="Delegation settings" onRetry={retrySettings} recoveredFocus={activeSection} />
-        </div>
+        <SettingsReadFailure message={failure} onRetry={retrySettings} recoveredFocus={activeSection} />
       {/if}
       {#if settings}
         <DelegationWorkbench {client} onReload={reload} onSectionChange={changeSection} {section} {settings} />
