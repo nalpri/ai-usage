@@ -22,6 +22,7 @@ const ids = {
   webhookPullRequest: '12000000-0000-4000-8000-000000000014',
 };
 const DONE_TAB = /^Done /;
+const DELEGATION_SESSION_HREF = /^\/sessions\/fixture-delegation-session-row-1\?/u;
 const FOLLOWING_TAB = /^Following /;
 const TIMED_SESSION_MARK = /^\d{2}:\d{2} · Claude Code · Compare retry approaches$/;
 const PR_OPENED_DAY_PATTERN = /\d+ sessions?, PR #1487 opened/;
@@ -145,6 +146,13 @@ test('My work keeps delegation results and human acceptance reachable through se
   const result = page.locator(`[data-work-delegation="${finishedJob}"]`);
   await expect(result).toBeVisible();
   await expect(result.locator('[data-work-delegation-frozen-scope]')).toContainText('Frozen scope');
+  // The worker's own session opens from the job once the report has collected it.
+  await result.locator('[data-work-delegation-detail] > summary').click();
+  const workerSession = result.locator('[data-work-delegation-session]');
+  await expect(workerSession).toBeVisible();
+  await expect(workerSession).toHaveAccessibleName('Open session detail of delegation 11111111');
+  await expect(workerSession).toHaveAttribute('href', DELEGATION_SESSION_HREF);
+  await assertAxe(page);
   await result.getByLabel('Note (optional)', { exact: true }).fill('Reviewed by the operator');
   await result.locator('[data-work-delegation-verdict="accepted"]').click();
   await expect(result.getByRole('status')).toContainText('Recorded as accepted by you');

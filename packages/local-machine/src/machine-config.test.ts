@@ -23,13 +23,16 @@ import { createLocalHistoryStorage, LocalHistoryStorage } from '@ai-usage/local-
 import './machine-config.campaign-label.test';
 import {
   aiUsageConfigPath,
+  ensureMachineConfig,
   machineConfigPath,
   readAiUsageConfig,
+  readMachineConfigIfPresent,
   readMergedAiUsageConfigFrom,
   updateAiUsageConfig,
 } from '@ai-usage/local-machine/machine-config';
 import { type CollectionSourceId, updateSourcePolicyOverrides } from '@ai-usage/report-core/source-control';
 import { Effect } from 'effect';
+import { setConfigLockReclaimHookForTesting } from './internal/config-lock-reclaim-hook';
 import { writeJsonAtomically } from './machine-config';
 
 const setSourcePolicyOverride = (sourceId: CollectionSourceId, enabled: boolean | undefined) =>
@@ -188,6 +191,12 @@ describe('machine config', () => {
   });
 
   describe('config lock hard age', () => {
+    test('keeps the reclaim hook for tests off the public machine-config subpath', async () => {
+      const publicModule: Record<string, unknown> = await import('@ai-usage/local-machine/machine-config');
+
+      expect(Object.keys(publicModule)).not.toContain('setConfigLockReclaimHookForTesting');
+    });
+
     const lockMetadata = (ownerId: string, host = hostname()) =>
       `${JSON.stringify({ createdAt: new Date().toISOString(), hostname: host, ownerId, pid: process.pid, version: 1 })}\n`;
     const ageLock = (lockPath: string, ageMs: number) => {
@@ -301,6 +310,44 @@ describe('machine config', () => {
       }
     }, 20_000);
 
+    test('leaves a stale lock that another writer re-created in place between judgement and removal', async () => {
+      // Writer C reclaimed the expired lock and re-created it on the same inode (file systems reuse a freed
+      // inode at once) after this writer judged it stale: rewriting the same file makes that deterministic.
+      const fixture = await lockFixture('ai-usage-config-lock-reclaimed-');
+      try {
+        writeFileSync(fixture.lockPath, lockMetadata('stale-owner'));
+        ageLock(fixture.lockPath, 61_000);
+        const staleInode = lstatSync(fixture.lockPath).ino;
+        const otherOwner = lockMetadata('reclaiming-writer');
+        let reclaimed: (() => void) | undefined;
+        const reclaimedInPlace = new Promise<void>((resolve) => {
+          reclaimed = resolve;
+        });
+        const restore = setConfigLockReclaimHookForTesting(() => {
+          writeFileSync(fixture.lockPath, otherOwner);
+          reclaimed?.();
+        });
+        let update: Promise<unknown> | undefined;
+        try {
+          update = fixture.run((current) => ({ ...current, cursor: { clusterGapMs: 1234 } }));
+          await reclaimedInPlace;
+        } finally {
+          restore();
+        }
+        await Bun.sleep(100);
+
+        expect(lstatSync(fixture.lockPath).ino).toBe(staleInode);
+        expect(readFileSync(fixture.lockPath, 'utf8')).toBe(otherOwner);
+        rmSync(fixture.lockPath);
+        await update;
+
+        expect(JSON.parse(readFileSync(fixture.configPath, 'utf8'))).toEqual({ cursor: { clusterGapMs: 1234 } });
+        expect(readdirSync(path.dirname(fixture.configPath))).toEqual(['config.json']);
+      } finally {
+        rmSync(fixture.home, { recursive: true, force: true });
+      }
+    });
+
     test('a holder whose lock another writer re-created in place neither writes nor removes that lock', async () => {
       // File systems reuse a freed inode at once, so a lock re-created by another writer can carry the
       // holder's file identity; rewriting the same file is that case made deterministic.
@@ -346,6 +393,91 @@ describe('machine config', () => {
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
+  });
+
+  describe('typed config read failures', () => {
+    // `Effect.flip` turns a typed failure into the value; a defect would still reject the promise.
+    const readFailure = (storage: ReturnType<typeof createLocalHistoryStorage>) =>
+      Effect.runPromise(readAiUsageConfig.pipe(Effect.flip, Effect.provideService(LocalHistoryStorage, storage)));
+
+    test('a malformed config fails typed without quoting its content', async () => {
+      const home = await mkdtemp('ai-usage-machine-config-malformed-');
+      try {
+        const storage = createLocalHistoryStorage(home);
+        mkdirSync(path.dirname(aiUsageConfigPath(storage)), { recursive: true });
+        writeFileSync(aiUsageConfigPath(storage), '{"sourcePolicies": fixturetoken}', { mode: 0o600 });
+
+        const failure = await readFailure(storage);
+
+        expect(failure).toBeInstanceOf(LocalHistoryError);
+        expect(failure.operation).toBe('readAiUsageConfig');
+        expect(formatLocalHistoryError(failure)).not.toContain('fixturetoken');
+        expect(JSON.stringify(failure)).not.toContain('fixturetoken');
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+      }
+    });
+
+    test('a multiply-linked config fails typed', async () => {
+      const home = await mkdtemp('ai-usage-machine-config-linked-');
+      try {
+        const storage = createLocalHistoryStorage(home);
+        const configPath = aiUsageConfigPath(storage);
+        mkdirSync(path.dirname(configPath), { recursive: true });
+        writeFileSync(configPath, '{"cursor": {"clusterGapMs": 1234}}', { mode: 0o600 });
+        linkSync(configPath, path.join(path.dirname(configPath), 'alias.json'));
+
+        const failure = await readFailure(storage);
+
+        expect(failure).toBeInstanceOf(LocalHistoryError);
+        expect(failure.operation).toBe('readAiUsageConfig');
+        expect(formatLocalHistoryError(failure)).not.toContain('clusterGapMs');
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+      }
+    });
+
+    const malformedFileFailure = async (
+      filePathOf: (storage: ReturnType<typeof createLocalHistoryStorage>) => string,
+      read: Effect.Effect<unknown, LocalHistoryError, LocalHistoryStorage>,
+    ): Promise<LocalHistoryError> => {
+      const home = await mkdtemp('ai-usage-machine-config-malformed-file-');
+      try {
+        const storage = createLocalHistoryStorage(home);
+        mkdirSync(path.dirname(filePathOf(storage)), { recursive: true });
+        writeFileSync(filePathOf(storage), '{"id": fixturetoken}', { mode: 0o600 });
+        return await Effect.runPromise(read.pipe(Effect.flip, Effect.provideService(LocalHistoryStorage, storage)));
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+      }
+    };
+
+    test('a malformed machine config read fails typed without quoting its content', async () => {
+      const failure = await malformedFileFailure(machineConfigPath, readMachineConfigIfPresent);
+
+      expect(failure.operation).toBe('readMachineConfig');
+      expect(formatLocalHistoryError(failure)).not.toContain('fixturetoken');
+      expect(JSON.stringify(failure)).not.toContain('fixturetoken');
+    });
+
+    test('a malformed machine config met by the engine fails typed without quoting its content', async () => {
+      const failure = await malformedFileFailure(machineConfigPath, ensureMachineConfig);
+
+      expect(failure.operation).toBe('writeMachineConfig');
+      expect(formatLocalHistoryError(failure)).not.toContain('fixturetoken');
+      expect(JSON.stringify(failure)).not.toContain('fixturetoken');
+    });
+
+    test('a malformed config met by an update fails typed without quoting its content', async () => {
+      const failure = await malformedFileFailure(
+        aiUsageConfigPath,
+        updateAiUsageConfig((config) => config),
+      );
+
+      expect(failure.operation).toBe('updateAiUsageConfig');
+      expect(formatLocalHistoryError(failure)).not.toContain('fixturetoken');
+      expect(JSON.stringify(failure)).not.toContain('fixturetoken');
+    });
   });
 
   test('reads valid project groups from user config', async () => {

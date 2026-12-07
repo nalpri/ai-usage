@@ -49,6 +49,7 @@ import { firstExisting, resolvePathCandidates } from '@ai-usage/local-machine/pl
 import type { CodexWorkObservation } from '@ai-usage/report-core/codex-work-observation';
 import type { AiUsageConfig, AiUsageGitHubConfig } from '@ai-usage/report-core/project-alias';
 import { projectSourcePathFromId } from '@ai-usage/report-core/project-group';
+import type { SessionLaunchEvidence } from '@ai-usage/report-core/session-lineage';
 import {
   MAX_SKILL_OBSERVATION_BATCH,
   parseSkillObservation,
@@ -68,7 +69,7 @@ import {
   getCollectionSourceDefinition,
   sourceControlBounds,
 } from '@ai-usage/report-core/source-control';
-import type { UsageRowWithOptionalSource } from '@ai-usage/report-core/types';
+import type { HeldSourceTurns, UsageRowWithOptionalSource } from '@ai-usage/report-core/types';
 import type { PullRequestObservation } from '@ai-usage/report-core/work-attention';
 import { jiraKeysInBranch } from '@ai-usage/report-core/work-attention-facts';
 import {
@@ -104,6 +105,7 @@ import {
   retireLocalRows,
   type ServedLocalProjectSource,
   seedWorkThreads,
+  supersedeHeldSourceTurnRows,
   supersedeReproducedLocalRows,
   USAGE_ROW_FRESHNESS_HEARTBEAT_MS,
   type UsageStoreError,
@@ -126,6 +128,7 @@ import { prepareJiraSync } from './jira-sync';
 import type { ProviderQuotaRuntimeOptions } from './provider-quota';
 import { refreshLocalProviderQuotas } from './provider-quota';
 import { CLAUDE_QUOTA_SOURCE_IDENTITY, OPENCODE_QUOTA_SOURCE_IDENTITY } from './provider-quota-refresh';
+import { importCollectedSessionLaunchEvidence } from './session-launch-evidence-import';
 import { type SanitizableSourceWarning, sanitizeSourceWarnings } from './source-warnings';
 import { reconcileWorkBranchesFromHome } from './work-branches';
 
@@ -393,6 +396,8 @@ const cursorOptions = (
 
 /** What one session-source pass collected from its harness. */
 interface SessionPassCollection {
+  /** Dated launches per parsed parent session (ADR 0111); stored beside the rows, never a change. */
+  launchEvidence?: readonly SessionLaunchEvidence[];
   // Optional, and deliberately so: a harness that cannot observe skills
   // (Cursor) omits this rather than reporting an empty list, which would be
   // indistinguishable from having observed nothing (ADR 0022).
@@ -403,6 +408,8 @@ interface SessionPassCollection {
   /** Collector-declared retirements (ADR 0089); absent or empty when the pass retires nothing. */
   retiredSourceSessionIds?: readonly string[];
   rows: CollectorRow[];
+  /** Every source turn the pass read, grouped by the emitted row holding it (ADR 0100). */
+  sourceTurns?: HeldSourceTurns<CollectorRow>;
   /** Collector-rebuilt sessionless rows and the emitted rows holding their turns (ADR 0098). */
   supersededSessionlessRows?: readonly { readonly row: CollectorRow; readonly supersededBy: CollectorRow }[];
   warnings: readonly SanitizableSourceWarning[];
@@ -581,12 +588,88 @@ const rememberImportedSessionRows = (
   }
 };
 
+/** A pass without a declaration imports its rows alone; the import keeps recorded turns counted (ADR 0100). */
+const importUndeclaredSessionRows = (
+  input: SessionSourceInput,
+  importEveryRow: boolean,
+  rows: CollectorRow[],
+  rowsToImport: CollectorRow[],
+  importedAt: Date,
+) =>
+  withPerfSpan(
+    `aiUsage.engine.${input.id}.importLocalRows`,
+    importEveryRow || rowsToImport.length > 0
+      ? importLocalRows({
+          dbPath: input.dbPath,
+          importedAt,
+          machine: input.machine,
+          rows: rowsToImport,
+        })
+      : Effect.succeed(emptyLocalImport()),
+    (result) => ({
+      fleetChanged: result.fleetChanged,
+      inserted: result.inserted,
+      leftInStore: rows.length - rowsToImport.length,
+      rows: rowsToImport.length,
+      unchanged: result.unchanged,
+      updated: result.updated,
+    }),
+  ).pipe(Effect.mapError((cause) => sourceFailure(input.id, cause)));
+
+/**
+ * A pass with a declaration of source turns (ADR 0100) imports its rows and decides their turns in one store
+ * transaction, so the store holds both or neither. Only holders this pass emitted reach the store, which
+ * verifies each one, records its turns and supersedes or reactivates rows. The decision runs even when every
+ * row is left in the store: a pass that changed no row still records its holders.
+ */
+const importDeclaredSessionRows = (
+  input: SessionSourceInput,
+  context: SourceRunContext,
+  pass: { readonly importedAt: Date; readonly rows: CollectorRow[]; readonly rowsToImport: CollectorRow[] },
+  harnessKey: HarnessAdapter['metadata']['key'],
+  declared: HeldSourceTurns<CollectorRow>,
+) =>
+  Effect.gen(function* () {
+    const normalize = (row: CollectorRow) => stripProjectPath(stripRtkContribution(row));
+    const emitted = new Set(pass.rows.map(sessionRowFingerprint));
+    const holders = declared.holders
+      .map(({ row, turns }) => ({ row: normalize(row), turns }))
+      .filter(({ row }) => emitted.has(sessionRowFingerprint(row)));
+    yield* abortIfRequested(context.signal);
+    const { imported, ...decided } = yield* withPerfSpan(
+      `aiUsage.engine.${input.id}.supersedeHeldSourceTurnRows`,
+      supersedeHeldSourceTurnRows({
+        dbPath: input.dbPath,
+        emittedRows: pass.rows,
+        harnessKey,
+        heldTurns: { ...declared, holders },
+        machine: input.machine,
+        rows: pass.rowsToImport,
+        supersededAt: pass.importedAt,
+      }),
+      ({ imported: rowsImported, ...outcome }) => ({
+        declared: declared.holders.length,
+        holders: holders.length,
+        ...outcome,
+        fleetChanged: rowsImported.fleetChanged,
+        inserted: rowsImported.inserted,
+        leftInStore: pass.rows.length - pass.rowsToImport.length,
+        rows: pass.rowsToImport.length,
+        unchanged: rowsImported.unchanged,
+        updated: rowsImported.updated,
+      }),
+    ).pipe(Effect.mapError((cause) => sourceFailure(input.id, cause)));
+    return { decided, imported };
+  });
+
 const importSessionRows = (
   input: SessionSourceInput,
+  context: SourceRunContext,
   memory: SessionSourceMemory,
   rows: CollectorRow[],
   harnessKey: HarnessAdapter['metadata']['key'],
   complete: boolean,
+  declared: SessionPassCollection['sourceTurns'],
 ) =>
   Effect.gen(function* () {
     const importedAt = input.now();
@@ -611,27 +694,24 @@ const importSessionRows = (
           const identity = rememberedSessionIdentity(rowIdentities, identityCounts, index);
           return identity === null || memory.imported.get(identity) !== rowFingerprints[index];
         });
-    const imported = yield* withPerfSpan(
-      `aiUsage.engine.${input.id}.importLocalRows`,
-      importEveryRow || rowsToImport.length > 0
-        ? importLocalRows({
-            dbPath: input.dbPath,
-            importedAt,
-            machine: input.machine,
-            rows: rowsToImport,
-          })
-        : Effect.succeed(emptyLocalImport()),
-      (result) => ({
-        fleetChanged: result.fleetChanged,
-        inserted: result.inserted,
-        leftInStore: rows.length - rowsToImport.length,
-        rows: rowsToImport.length,
-        unchanged: result.unchanged,
-        updated: result.updated,
-      }),
-    ).pipe(Effect.mapError((cause) => sourceFailure(input.id, cause)));
+    const pass =
+      declared === undefined
+        ? {
+            decided: undefined,
+            imported: yield* importUndeclaredSessionRows(input, importEveryRow, rows, rowsToImport, importedAt),
+          }
+        : yield* importDeclaredSessionRows(input, context, { importedAt, rows, rowsToImport }, harnessKey, declared);
     rememberImportedSessionRows(memory, importEveryRow, importBucket, rowIdentities, rowFingerprints, identityCounts);
-    return imported;
+    // A session row superseded here was not emitted: if it comes back unchanged, it must reach the store.
+    if ((pass.decided?.superseded ?? 0) > 0) {
+      const emittedIdentities = new Set(rowIdentities);
+      for (const identity of memory.imported.keys()) {
+        if (!emittedIdentities.has(identity)) {
+          memory.imported.delete(identity);
+        }
+      }
+    }
+    return pass;
   });
 
 /**
@@ -701,6 +781,7 @@ const supersedeReproducedSessionRows = (
   rows: CollectorRow[],
   harnessKey: HarnessAdapter['metadata']['key'],
   declared: SessionPassCollection['supersededSessionlessRows'],
+  sourceTurnKeyVersion: number | undefined,
 ) =>
   Effect.gen(function* () {
     if (!declared?.length) {
@@ -719,6 +800,7 @@ const supersedeReproducedSessionRows = (
         harnessKey,
         machine: input.machine,
         pairs,
+        ...(sourceTurnKeyVersion === undefined ? {} : { sourceTurnKeyVersion }),
         supersededAt: input.now(),
       }),
       (outcome) => ({ declared: declared.length, pairs: pairs.length, ...outcome }),
@@ -866,7 +948,15 @@ const runSessionSource = (input: SessionSourceInput, memory: SessionSourceMemory
     });
     yield* abortIfRequested(context.signal);
     const harnessKey = adapter.metadata.key;
-    const imported = yield* importSessionRows(input, memory, rows, harnessKey, complete);
+    const { decided, imported } = yield* importSessionRows(
+      input,
+      context,
+      memory,
+      rows,
+      harnessKey,
+      complete,
+      collection.sourceTurns,
+    );
     const { retired, retirementWarnings } = yield* retireDeclaredSessions(
       input,
       context,
@@ -875,20 +965,38 @@ const runSessionSource = (input: SessionSourceInput, memory: SessionSourceMemory
       harnessKey,
       collection.retiredSourceSessionIds ?? [],
     );
+    const heldTurnWarnings: SanitizableSourceWarning[] =
+      decided !== undefined && decided.skipped > 0
+        ? [{ operation: 'rowSupersession.storeRefused', rejectedRecords: decided.skipped }]
+        : [];
     const { superseded, supersessionWarnings } = yield* supersedeReproducedSessionRows(
       input,
       context,
       rows,
       harnessKey,
       collection.supersededSessionlessRows,
+      collection.sourceTurns?.keyVersion,
     );
     const importedObservations = yield* importSessionSkillObservations(input, context, harnessKey, collection);
     const importedWork = yield* importSessionWorkObservations(input, context, collection, codexCollectionId);
+    yield* abortIfRequested(context.signal);
+    // Not report data: the outcome never reaches `changed` below, so it never publishes a revision.
+    const launches = yield* importCollectedSessionLaunchEvidence({
+      dbPath: input.dbPath,
+      harnessKey,
+      launchEvidence: collection.launchEvidence,
+      machineId: input.machine.id,
+      observedAt: input.now().toISOString(),
+      sourceId: input.id,
+      ...(context.signal === undefined ? {} : { signal: context.signal }),
+    }).pipe(Effect.mapError((cause) => sourceFailure(input.id, cause)));
     const warnings = sanitizeSourceWarnings(input.label, [
       ...collection.warnings,
       ...retentionWarnings,
       ...retirementWarnings,
+      ...heldTurnWarnings,
       ...supersessionWarnings,
+      ...launches.warnings,
     ]);
     // Everything this pass collected is recorded: the next pass may build on it.
     memory.watermark = yield* queryLocalRowsWatermark({
@@ -907,6 +1015,7 @@ const runSessionSource = (input: SessionSourceInput, memory: SessionSourceMemory
         imported.updated > 0 ||
         retired.retired > 0 ||
         superseded > 0 ||
+        (decided !== undefined && decided.superseded + decided.reactivated > 0) ||
         importedObservations.inserted > 0 ||
         importedObservations.updated > 0 ||
         importedWork.changed > 0 ||
@@ -1061,11 +1170,13 @@ const createRtkSource = (input: {
 
 /**
  * Claude Desktop's session registry (ADR 0050). The rows land in their own tables, outside the
- * served revision, so `changed` is always `false` here: in `finishSourceJobTransition` a changed
- * run marks the served projection dirty and wakes a publication, and nothing this source writes
- * is read by that projection. A publication per Desktop turn would re-assemble the report for no
- * reader. `servedProjectionChanged` is likewise left unset. Consumers of this family poll the
- * table on their own cadence (the Work view's collection-SWR policy).
+ * served revision, so `changed` is `false` for nearly every run: in `finishSourceJobTransition` a
+ * changed run marks the served projection dirty and wakes a publication, and a publication per
+ * Desktop turn would re-assemble the report for no reader. The one exception (ADR 0050, amended
+ * 2026-12-06): the report names id-titled Claude Sessions with their Desktop title, so a run whose
+ * import changed the title some CLI session resolves to (`titleIdentityChanged`, which also advanced
+ * the store generation) reports `changed: true`. `servedProjectionChanged` is left unset. Consumers
+ * of the rest of this family poll the table on their own cadence (the Work view's collection-SWR policy).
  */
 const createClaudeDesktopSessionSource = (input: {
   dbPath: string;
@@ -1135,7 +1246,7 @@ const createClaudeDesktopSessionSource = (input: {
         now: collectedAt,
       });
       return {
-        changed: false,
+        changed: imported.titleIdentityChanged,
         inputCount: collection.completeness.filesSeen,
         outputCount: imported.inserted + imported.updated + imported.unchanged,
         ...(wake.length > 0 ? { wake } : {}),
@@ -1816,16 +1927,20 @@ const reconcilePullRequestBranches = (input: WorkFactSourceInput, config: AiUsag
     machineId: input.machine.id,
     now: input.now(),
   }).pipe(
-    Effect.map((result) =>
-      result.truncated
+    Effect.map((result): SourceWarning[] => [
+      ...(result.truncated
+        ? [{ code: 'work-branches-truncated', message: 'Some branches exceeded the bounded branch reconciliation.' }]
+        : []),
+      // A rebuild here can be the only one for its revision, so its refused rows are not dropped.
+      ...(result.desktopTitlesSkipped > 0
         ? [
             {
-              code: 'work-branches-truncated',
-              message: 'Some branches exceeded the bounded branch reconciliation.',
+              code: 'work-branches-desktop-titles-skipped',
+              message: `Branch reconciliation left out ${String(result.desktopTitlesSkipped)} Claude Desktop rows the title read refused.`,
             },
           ]
-        : [],
-    ),
+        : []),
+    ]),
     Effect.catch((cause) =>
       Effect.succeed([{ code: 'work-branches-failed', message: `Branch reconciliation failed: ${cause.message}` }]),
     ),
@@ -1868,6 +1983,30 @@ const pullRequestRunMessage = (
   ]
     .filter(Boolean)
     .join(' ') || null;
+
+/**
+ * The warnings of a pull-request run, in the order source control keeps them (the first
+ * `maxWarningsPerSource`). Every category but discovery carries a bounded number of warnings, so
+ * they come first; discovery carries one warning per failing account and comes last. The cap can
+ * then drop only discovery warnings, and keeps one whenever the bounded categories leave a slot.
+ */
+export const pullRequestRunWarnings = (categories: {
+  readonly branches: readonly SourceWarning[];
+  readonly declaration: readonly SourceWarning[];
+  readonly desktop: readonly SourceWarning[];
+  readonly discovery: readonly SourceWarning[];
+  readonly identity: readonly SourceWarning[];
+  readonly truncation: string | null;
+  readonly wait: readonly SourceWarning[];
+}): SourceWarning[] => [
+  ...categories.desktop,
+  ...categories.branches,
+  ...categories.wait,
+  ...categories.declaration,
+  ...categories.identity,
+  ...(categories.truncation === null ? [] : [{ code: 'pull-requests-truncated', message: categories.truncation }]),
+  ...categories.discovery,
+];
 
 const runPullRequestSource = (
   input: WorkFactSourceInput,
@@ -2024,15 +2163,15 @@ const runPullRequestSource = (
       changed: false,
       inputCount: links.length,
       outputCount: observations.length,
-      warnings: [
-        ...desktop.warnings,
-        ...discoveryWarnings,
-        ...waitWarnings,
-        ...declarationWarnings,
-        ...identityWarnings,
-        ...branches,
-        ...(truncation === null ? [] : [{ code: 'pull-requests-truncated', message: truncation }]),
-      ],
+      warnings: pullRequestRunWarnings({
+        branches,
+        declaration: declarationWarnings,
+        desktop: desktop.warnings,
+        discovery: discoveryWarnings,
+        identity: identityWarnings,
+        truncation,
+        wait: waitWarnings,
+      }),
     };
   });
 

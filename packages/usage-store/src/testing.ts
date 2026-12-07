@@ -33,12 +33,14 @@ export {
   setServedReportReadFaultInjectorForTesting,
 } from './served-report-store';
 export { createServedRevisionQueryDatabase } from './served-revision';
+export { querySessionLaunchEdges } from './session-launch-edge-store';
 export {
   assertSessionQueryDatabase,
   executeMaterializedSessionQuery,
   type SessionQuerySqliteDatabase,
 } from './session-query-sqlite';
 export { importSkillObservations, querySkillObservations } from './skill-observation-store';
+export { supersedeHeldSourceTurnRows } from './source-turn-records';
 export {
   importCheckoutStatusObservations,
   importJiraIssueObservations,

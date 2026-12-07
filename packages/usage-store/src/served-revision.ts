@@ -24,7 +24,8 @@ import {
   usageRowModelContributions,
 } from '@ai-usage/report-core/usage-row';
 
-export const SERVED_REPORT_PROJECTION_SCHEMA_VERSION = 17;
+// 18: id-titled Claude Sessions take their Desktop title (plan 155, ADR 0050 amended 2026-12-06).
+export const SERVED_REPORT_PROJECTION_SCHEMA_VERSION = 18;
 export const SERVED_REPORT_REVISION_PATTERN = SERVED_REVISION_PATTERN;
 
 /** A value `bun:sqlite` can bind to a statement parameter. */

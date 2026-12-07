@@ -1,6 +1,6 @@
 import { actualCost, tokenTotal } from '@ai-usage/report-core/usage-row';
 import type { CollectedSession } from '../collected-session';
-import { type CursorCsvCluster, type CursorCsvTurn, clusterFromTurns, clusterTurns } from './cursor-csv';
+import { type CursorCsvCluster, type CursorCsvTurn, clusterFromTurns, groupCursorCsvTurns } from './cursor-csv';
 
 export interface CursorReconcileOptions {
   clusterGapMs: number;
@@ -93,13 +93,20 @@ const sessionFromCluster = (cluster: CursorCsvCluster): CollectedSession => {
   };
 };
 
+export interface ReconciledCursorSessions {
+  /** Parallel to `sessions`: the export turns each one holds, in the order its cluster sums them; empty for a session no turn reached. */
+  readonly heldTurns: readonly (readonly CursorCsvTurn[])[];
+  /** The input sessions, merged where turns were assigned, followed by one session per orphan cluster. */
+  readonly sessions: CollectedSession[];
+}
+
 export const reconcileCursorSessions = (
   sessions: CollectedSession[],
   turns: CursorCsvTurn[],
   options: CursorReconcileOptions,
-): CollectedSession[] => {
+): ReconciledCursorSessions => {
   if (!turns.length) {
-    return sessions;
+    return { heldTurns: sessions.map(() => []), sessions };
   }
   const windows = cursorSessionWindows(sessions, options);
   const assignments = new Map<number, { turns: CursorCsvTurn[]; ambiguous: boolean }>();
@@ -145,6 +152,9 @@ export const reconcileCursorSessions = (
   }
 
   const cursorOutput = sessions.map((session, index) => reconciledSessions.get(index) ?? session);
-  const newSessions = clusterTurns(orphanTurns, options.clusterGapMs).map(sessionFromCluster);
-  return [...cursorOutput, ...newSessions];
+  const orphanGroups = groupCursorCsvTurns(orphanTurns, options.clusterGapMs);
+  return {
+    heldTurns: [...sessions.map((_, index) => assignments.get(index)?.turns ?? []), ...orphanGroups],
+    sessions: [...cursorOutput, ...orphanGroups.map((group) => sessionFromCluster(clusterFromTurns(group)))],
+  };
 };

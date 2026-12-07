@@ -231,19 +231,26 @@ Both forms read the usage store read-only, start no engine and never write:
 bun run cli -- work context --checkout "$PWD" --json   # this checkout and paths inside it
 bun run cli -- work context --project-label ai-usage   # the project directory's name, exact
 bun run cli -- work context --checkout /src/project --checkout /src/known-worktree --since-days 180 --json
+b=$(git branch --show-current); bun run cli -- work context --checkout "$PWD" ${b:+--branch "$b"} --json
 ```
+
+The last form passes `--branch` only when the checkout is on a branch: in a
+detached checkout `git branch --show-current` prints nothing, and an empty
+`--branch` is refused, so leave it out (over MCP, omit `branches`) and the
+checkout's last observed branch narrows the candidates instead.
 
 The local stdio MCP server (`bun run mcp`) exposes the same read as the
 read-only tool `work.context`, with exactly one of `checkoutPath` (absolute),
-`checkoutPaths` (up to ten explicitly known worktrees) or `projectLabel`.
-`sinceDays` accepts 1–3650, default 30. Scope is applied before the bounded
+`checkoutPaths` (up to ten explicitly known worktrees) or `projectLabel`, and
+an optional `branches` array (one branch per checkout path, in order) for a
+checkout scope. `sinceDays` accepts 1–3650, default 30. Scope is applied before the bounded
 selection, so unrelated projects cannot occupy the requested project's page.
 Adding the tool registers nothing: the server is still
 registered only by your explicit `bun run mcp:register:codex` or
 `bun run mcp:register:opencode` (or your own harness configuration); see
 [the local MCP server](mcp.md).
 
-The answer (`schemaVersion` 1) has `waiting` (human requests and external
+The answer (`schemaVersion` 2) has `waiting` (human requests and external
 waits with dated declarations or supported native request evidence),
 `decisions` (attributable native outcomes, each with its evidence), `linked`
 (pull request, checkout and Jira facts), bounded `sessions` references and
@@ -258,6 +265,20 @@ transcript is read, and quiet roots older than the window are left out. Lists ar
 20 waits and 20 decisions) and the whole answer stays under 64 KiB of JSON;
 `truncation` says what was left out. A missing or not-yet-upgraded store is an
 error (exit 1, or an MCP error such as `store-missing`), never an empty answer.
+
+For a checkout scope the answer also lists candidate tasks in `threads`
+([ADR 0108](adr/0108-harness-sessions-see-candidate-work-threads-through-branch-evidence.md)):
+the Work threads holding a branch that Claude Code or Codex sessions recorded
+in the checkout or inside it, with their title, objective, note, follow state
+(Done included) and links. Each scope path gets one resolution: one candidate,
+several (all listed, never chosen) or none with its reason. The checkout's last
+observed branch narrows the candidates, or the branch you pass
+(`--branch`, one per `--checkout`; `branches` over MCP) instead; a branch
+no session recorded gives no candidate rather than an older branch. A candidate
+is not a link: the read writes nothing and changes no follow state. OpenCode
+and Cursor record no branch, a project label resolves no task, and a new
+session or branch appears after the engine's next publication. At most five
+tasks are listed, each with up to 20 links and three evidence entries.
 
 ## Delegate a read-only review from any MCP client
 

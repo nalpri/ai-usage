@@ -11,13 +11,14 @@ import {
   type HarnessMetadata,
   harnessKeys,
 } from '@ai-usage/report-core/harness-metadata';
+import type { SessionLaunchEvidence } from '@ai-usage/report-core/session-lineage';
 import {
   type SkillObservability,
   type SkillObservation,
   type SkillObservationCollectionCompleteness,
   skillObservabilityFor,
 } from '@ai-usage/report-core/skill-observation';
-import type { Row } from '@ai-usage/report-core/types';
+import type { HeldSourceTurns, Row } from '@ai-usage/report-core/types';
 import { Effect } from 'effect';
 import { withPerfSpan } from '../perf';
 import {
@@ -35,6 +36,12 @@ import { collectOpenCode, collectOpenCodeResult } from './opencode';
 export { collectClaudeRetentionWarnings } from './claude';
 
 export interface HarnessAdapterCollection {
+  /**
+   * The dated launches and messages each parsed parent session declared, one entry per session the pass
+   * read (ADR 0111). Only Claude produces it today. Not report data: the engine stores it beside the rows,
+   * never deletes an edge a later pass no longer shows, and never counts it as a change. Absent means none.
+   */
+  launchEvidence?: SessionLaunchEvidence[];
   observationCompleteness?: SkillObservationCollectionCompleteness;
   /**
    * Only an incremental collector sets this, and only on a pass that was not asked to be complete:
@@ -51,6 +58,13 @@ export interface HarnessAdapterCollection {
    */
   retiredSourceSessionIds?: readonly string[];
   rows: CollectorRow[];
+  /**
+   * Every source turn this pass read, grouped by the emitted row that holds it (ADR 0100): each turn
+   * appears in exactly one holder, and a holder holds at least one turn. Set only when the source turns
+   * were read and reconciled in full (Cursor: the export read succeeded and the database was absent or
+   * read without failure). Absent means "record nothing, supersede nothing".
+   */
+  sourceTurns?: HeldSourceTurns<CollectorRow>;
   /**
    * Sessionless rows an earlier pass may have stored, rebuilt exactly from turns read in THIS pass,
    * each paired with the emitted row that now holds those turns. The store supersedes a stored row

@@ -63,12 +63,16 @@ The files or databases written by a harness on this machine. It is the live coll
 _Avoid_: remote usage, cloud billing data
 
 **Session**:
-A single conversation or agent run found in local history. A session can include child sessions, such as Codex subagent threads.
+A single conversation or agent run found in local history. A session can include child sessions, such as Codex subagent threads. A forked or resumed session is its own session: the activity it replays from the session it continues remains that session's.
 _Avoid_: chat, transcript, thread
 
 **Round**:
 One prompt-led unit of activity inside a session: the user prompt that opened it, the calls and tool activity attributable to it until the next prompt, and the child sessions it launched or messaged. A round is derived once from the harness's native units (Claude turns, Codex tasks, OpenCode message groups), which stay in the evidence. Activity that no prompt owns remains a round of its own rather than disappearing.
 _Avoid_: turn (as the reading unit), task, exchange, step
+
+**Source turn**:
+One native usage record a usage row aggregates, such as a line of a Cursor usage-events export. A stored row records the source turns it holds, so a stale copy of them can be proved and superseded.
+_Avoid_: round (a source turn is a billing record, not a reading unit)
 
 **Child session**:
 A session launched from another session, such as a Claude sub-agent, a Codex spawned thread, or an OpenCode child session. The link carries its evidence kind; a message sent to an existing child continues that same child session instead of creating a new one.
@@ -93,6 +97,10 @@ _Avoid_: work thread, inferred task, active agent fleet
 The declared way a session was started, with three values: human, delegated, or automated review. It is absent when the harness did not declare one. An absent attribute is expressed by provenance, never by a sentinel value in its own domain.
 An automated review with a declared parent contributes to that parent's campaign. A review shape that declares no parent remains a standalone one-session review campaign; a declared but unresolved parent remains an integrity error.
 _Avoid_: unknown origin, origin unknown, undeclared as a category
+
+**Launch mode**:
+How the harness says a session was started: interactive (a terminal, editor or desktop session) or non-interactive (`codex exec`, `claude -p`). It says nothing about who started it: a non-interactive run may be started by a person or by a program. It is absent when the harness did not say, or said something this product cannot map without guessing; absence is a gap, never a value. The Sessions table marks a declared non-interactive session "Non-interactive".
+_Avoid_: driven by, headless as a category, automated (for a non-interactive run), unknown launch
 
 **Native outcome**:
 What a Session declared about itself at its last turn end, as its harness
@@ -267,6 +275,8 @@ _Avoid_: backlog task, inbox, auto-followed ticket
 The repository and branch a Session's harness recorded, equal to a branch a Work thread holds:
 the Session reads as part of that thread, and recent interactive work on a branch no thread holds
 creates one. A folder, a title or a time window is never branch evidence (ADR 0081).
+The Work context lists the Work threads holding branches recorded in a checkout as candidate
+Work threads, never as a link (ADR 0108).
 _Avoid_: checkout match, inferred branch, guessed association
 
 **Combined task**:

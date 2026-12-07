@@ -18,6 +18,7 @@ import type {
 import { createUsageSnapshot, type UsageMachine } from '@ai-usage/report-core/snapshot';
 import { systemReportTimeZone } from '@ai-usage/report-core/time-zone';
 import type { Row, SourcedRow } from '@ai-usage/report-core/types';
+import { withClaudeDesktopTitles } from '@ai-usage/report-core/usage-row';
 import {
   queryReportRows,
   queryStoredReportCapture,
@@ -83,6 +84,11 @@ export interface StoredReportSourceFingerprint {
 }
 
 export interface StoredReportCapture {
+  /**
+   * Claude Desktop rows the shared title read refused (they name no Session). Not served: the engine
+   * writes it on its publication event when it is above zero.
+   */
+  readonly claudeDesktopTitlesSkipped: number;
   readonly machineFreshness: FocusedMachineFreshness;
   readonly payload: UsageReportPayload;
   readonly projectAliases: readonly ProjectAliasEntry[];
@@ -266,9 +272,18 @@ export const createStoredReportCapture = (request: StoredReportPayloadRequest) =
           dbPath: request.dbPath,
           ...(selectedHarnesses === undefined ? {} : { harnessKeys: selectedHarnesses }),
         }),
-        (result) => ({ machines: result.machineFleet.machines.length, rows: result.reportRows.rows.length }),
+        (result) => ({
+          desktopTitlesSkipped: result.claudeDesktopTitlesSkipped,
+          machines: result.machineFleet.machines.length,
+          rows: result.reportRows.rows.length,
+        }),
       );
-      const stored = storedCapture.reportRows;
+      // Id-titled Claude Sessions take their Desktop title here, in the capture only: the stored rows
+      // and the merge bundles built from them keep the collector's name (ADR 0050, amended 2026-12-06).
+      const stored = {
+        ...storedCapture.reportRows,
+        rows: withClaudeDesktopTitles(storedCapture.reportRows.rows, storedCapture.claudeDesktopTitles),
+      };
       const projection = yield* withPerfSpan(
         'aiUsage.report.projectStoredGroups',
         Effect.sync(() =>
@@ -333,6 +348,7 @@ export const createStoredReportCapture = (request: StoredReportPayloadRequest) =
             skippedRows: storedCapture.machineFleet.skipped,
           };
           return {
+            claudeDesktopTitlesSkipped: storedCapture.claudeDesktopTitlesSkipped,
             machineFreshness,
             payload: assembly.payload,
             projectAliases: request.config.projectAliases ?? [],

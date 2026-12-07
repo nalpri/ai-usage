@@ -5,7 +5,7 @@ import path from 'node:path';
 import { MAX_CLAUDE_RECORDS, parseClaudeSessionFacts } from '@ai-usage/local-machine/claude-session-facts';
 import { createLocalHistoryStorage, LocalHistoryStorage } from '@ai-usage/local-machine/local-history';
 import { serializeUsageRow } from '@ai-usage/report-core/report-data';
-import { normalizeSessionLineage } from '@ai-usage/report-core/session-lineage';
+import { normalizeSessionLineage, type SessionLaunchEvidence } from '@ai-usage/report-core/session-lineage';
 import { projectSessionPage } from '@ai-usage/report-core/session-query';
 import { MAX_SKILL_OBSERVATIONS_PER_SESSION } from '@ai-usage/report-core/skill-observation';
 import { Effect } from 'effect';
@@ -210,7 +210,7 @@ describe('Claude per-file collector cache', () => {
     }
     await writeFile(cachePath, JSON.stringify(cache));
     expect(await run()).toEqual(cold);
-    expect((await readCache(cachePath)).version).toBe(26);
+    expect((await readCache(cachePath)).version).toBe(27);
     expect(reads).toEqual(
       new Map([
         [alpha, 2],
@@ -284,7 +284,7 @@ describe('Claude per-file collector cache', () => {
         { harness: 'codex', sourceSessionId: delegatedId(0) },
       ]);
       const cache = await readCache(cachePath);
-      expect(cache.version).toBe(26);
+      expect(cache.version).toBe(27);
       cache.version = version;
       const cachedRows = record(cache.files[alpha]).rows;
       if (!Array.isArray(cachedRows)) {
@@ -301,7 +301,7 @@ describe('Claude per-file collector cache', () => {
           [beta, 2],
         ]),
       );
-      expect((await readCache(cachePath)).version).toBe(26);
+      expect((await readCache(cachePath)).version).toBe(27);
       expect(await run()).toEqual(cold);
       expect(await run()).toEqual(cold);
       expect(reads).toEqual(
@@ -372,7 +372,7 @@ describe('Claude per-file collector cache', () => {
     reads.clear();
     expect(await run()).toEqual(cold);
     expect([...reads.keys()].sort()).toEqual([alpha, beta, child].sort());
-    expect((await readCache(cachePath)).version).toBe(26);
+    expect((await readCache(cachePath)).version).toBe(27);
   });
 
   test('keeps competing declarations unresolved on cold and warm scans, then rechecks the remaining evidence', async () => {
@@ -511,7 +511,7 @@ describe('Claude per-file collector cache', () => {
     );
     expect(result.rows).toHaveLength(2);
     const cache = await readCache(cachePath);
-    expect(cache.version).toBe(26);
+    expect(cache.version).toBe(27);
     expect(cache.provider).toBe('Claude sub');
     expect(Object.keys(cache.files)).toEqual([...reads.keys()]);
     expect(result.rows.map((row) => row.source?.sourceSessionId)).toEqual(
@@ -632,7 +632,7 @@ describe('Claude per-file collector cache', () => {
     expect(Object.keys((await readCache(cachePath)).files)).toEqual([beta]);
   });
 
-  test('ignores version 14 caches and rewrites them as version 26 after a full parse', async () => {
+  test('ignores version 14 caches and rewrites them as version 27 after a full parse', async () => {
     const { alpha, beta, cachePath, reads, run } = await fixture();
     const cold = await run();
     await writeFile(
@@ -648,7 +648,7 @@ describe('Claude per-file collector cache', () => {
       ]),
     );
     const cache = await readCache(cachePath);
-    expect(cache.version).toBe(26);
+    expect(cache.version).toBe(27);
     expect(Object.keys(cache.files)).toEqual([...reads.keys()]);
   });
 
@@ -710,6 +710,8 @@ describe('Claude per-file collector cache', () => {
     { field: 'unrecognizedTypes', value: ['not a code'] },
     { field: 'declaredChildSourceSessionIds', value: [null] },
     { field: 'lineageIncomplete', value: null },
+    { field: 'launchEvidence', value: { complete: true, edges: [{}], parentSourceSessionId: 'alpha' } },
+    { field: 'launchEvidence', value: undefined },
     { field: 'size', value: -1 },
     { field: 'mtimeMs', value: 'invalid' },
   ])('re-parses only the entry with invalid $field', async ({ field, value }) => {
@@ -721,6 +723,168 @@ describe('Claude per-file collector cache', () => {
     reads.clear();
     expect(await run()).toEqual(cold);
     expect(reads).toEqual(new Map([[alpha, 1]]));
+  });
+
+  describe('launch evidence', () => {
+    const launchEvidenceOf = (result: { launchEvidence?: readonly SessionLaunchEvidence[] }, id: string) =>
+      result.launchEvidence?.find((evidence) => evidence.parentSourceSessionId === id);
+
+    test('keeps the dated launch of a parsed transcript, the same on cold and warm scans', async () => {
+      const { alpha, directory, reads, run } = await fixture();
+      await writeFile(alpha, jsonl(...launch('alpha', 'child')));
+      await writeFile(path.join(directory, 'agent-child.jsonl'), jsonl(assistant('child-call')));
+      const cold = await run();
+      expect(launchEvidenceOf(cold, 'alpha')).toEqual({
+        complete: true,
+        edges: [
+          {
+            childSourceSessionId: 'agent-child',
+            evidence: 'claude-tool-call',
+            kind: 'spawn',
+            launchKey: 'launch-alpha-child',
+            occurredAt: '2026-04-25T08:00:00.000Z',
+            parentSourceSessionId: 'alpha',
+          },
+        ],
+        parentSourceSessionId: 'alpha',
+      });
+      expect(launchEvidenceOf(cold, 'beta')).toEqual({ complete: true, edges: [], parentSourceSessionId: 'beta' });
+      reads.clear();
+      expect(await run()).toEqual(cold);
+      expect(reads.size).toBe(0);
+    });
+
+    test('a malformed line makes the capture partial', async () => {
+      const { alpha, run } = await fixture();
+      await writeFile(alpha, `${jsonl(...launch('alpha', 'child'))}{incomplete\n`);
+      const evidence = launchEvidenceOf(await run(), 'alpha');
+      expect(evidence?.complete).toBe(false);
+      expect(evidence?.edges).toHaveLength(1);
+    });
+
+    test('an oversized line makes the capture partial', async () => {
+      const { alpha, run, storage } = await fixture();
+      await writeFile(alpha, `${jsonl(...launch('alpha', 'child'))}${'x'.repeat(1025)}\n`);
+      const boundedStorage: LocalHistoryStorage = {
+        ...storage,
+        readLines: (filePath, visit, limits) =>
+          storage.readLines(filePath, visit, filePath === alpha ? { ...limits, maxLineBytes: 1024 } : limits),
+      };
+      expect(launchEvidenceOf(await run(boundedStorage), 'alpha')?.complete).toBe(false);
+    });
+
+    test('a launch past the record budget makes the capture partial, the same on a warm scan', async () => {
+      const { directory, reads, run } = await fixture();
+      const long = path.join(directory, 'long.jsonl');
+      const filler = `${JSON.stringify({ type: 'system', timestamp: '2026-04-25T08:00:01.000Z' })}\n`;
+      await writeFile(
+        long,
+        `${jsonl(assistant('long'))}${filler.repeat(MAX_CLAUDE_RECORDS)}${jsonl(...launch('long', 'child'))}`,
+      );
+      const cold = await run();
+      expect(launchEvidenceOf(cold, 'long')).toEqual({ complete: false, edges: [], parentSourceSessionId: 'long' });
+      reads.clear();
+      const warm = await run();
+      expect(reads.size).toBe(0);
+      expect(launchEvidenceOf(warm, 'long')).toEqual(launchEvidenceOf(cold, 'long'));
+    });
+
+    test('an undated record makes the capture partial', async () => {
+      const { alpha, run } = await fixture();
+      const undated = {
+        type: 'assistant',
+        message: { content: [{ type: 'tool_use', id: 'launch-undated', name: 'Agent', input: {} }] },
+      };
+      await writeFile(alpha, jsonl(...launch('alpha', 'child'), undated));
+      const evidence = launchEvidenceOf(await run(), 'alpha');
+      expect(evidence?.complete).toBe(false);
+      expect(evidence?.edges.map(({ launchKey }) => launchKey)).toEqual(['launch-alpha-child']);
+    });
+
+    test('a launch call without a call id makes the capture partial', async () => {
+      const { alpha, run } = await fixture();
+      const event = assistant('unkeyed');
+      const unkeyed = {
+        ...event,
+        message: { ...event.message, content: [{ type: 'tool_use', name: 'Agent', input: {} }] },
+      };
+      await writeFile(alpha, jsonl(...launch('alpha', 'child'), unkeyed));
+      const evidence = launchEvidenceOf(await run(), 'alpha');
+      expect(evidence?.complete).toBe(false);
+      expect(evidence?.edges.map(({ launchKey }) => launchKey)).toEqual(['launch-alpha-child']);
+    });
+
+    test('a copy that wins for usage never hides an edge another copy of the session holds', async () => {
+      const { directory, run } = await fixture();
+      // Both copies tie on tokens and end time (the extra record streams the same message id at the
+      // same instant), so the shorter copy wins the usage rows by its path alone.
+      const shorter = path.join(directory, 'first-parent', 'subagents', 'agent-shared.jsonl');
+      const longer = path.join(directory, 'second-parent', 'subagents', 'agent-shared.jsonl');
+      const call = assistant('shared-call');
+      const message = {
+        ...call,
+        message: {
+          ...call.message,
+          content: [{ type: 'tool_use', id: 'message-shared', name: 'SendMessage', input: { to: 'peer' } }],
+        },
+      };
+      for (const [copy, records] of [
+        [shorter, [call]],
+        [longer, [call, message]],
+      ] as const) {
+        await mkdir(path.dirname(copy), { recursive: true });
+        await writeFile(copy, jsonl(...records));
+      }
+      const result = await run();
+      expect(result.rows.filter((row) => row.source?.sourceSessionId === 'agent-shared')).toMatchObject([
+        { tokIn: 10, tokOut: 5, tokCr: 2, tokCw: 1 },
+      ]);
+      expect(launchEvidenceOf(result, 'agent-shared')).toEqual({
+        complete: true,
+        edges: [
+          {
+            childSourceSessionId: 'agent-peer',
+            evidence: 'claude-tool-call',
+            kind: 'message',
+            launchKey: 'message-shared',
+            occurredAt: '2026-04-25T08:00:00.000Z',
+            parentSourceSessionId: 'agent-shared',
+          },
+        ],
+        parentSourceSessionId: 'agent-shared',
+      });
+    });
+
+    test('evidence of a session stays partial when any of its copies is partial', async () => {
+      const { directory, run } = await fixture();
+      const fuller = path.join(directory, 'first-parent', 'subagents', 'agent-shared.jsonl');
+      const shorter = path.join(directory, 'second-parent', 'subagents', 'agent-shared.jsonl');
+      await mkdir(path.dirname(fuller), { recursive: true });
+      await mkdir(path.dirname(shorter), { recursive: true });
+      await writeFile(fuller, jsonl(...launch('agent-shared', 'child'), assistant('later', 1000)));
+      await writeFile(shorter, `${jsonl(...launch('agent-shared', 'child'))}{incomplete\n`);
+      const evidence = launchEvidenceOf(await run(), 'agent-shared');
+      expect(evidence?.complete).toBe(false);
+      expect(evidence?.edges.map(({ launchKey }) => launchKey)).toEqual(['launch-agent-shared-child']);
+    });
+
+    test('a session withheld for an unreadable copy keeps the launches of its readable copies, partial', async () => {
+      const { directory, run } = await fixture();
+      const unreadable = path.join(directory, 'first-parent', 'subagents', 'agent-shared.jsonl');
+      const readable = path.join(directory, 'second-parent', 'subagents', 'agent-shared.jsonl');
+      await mkdir(path.dirname(unreadable), { recursive: true });
+      await mkdir(path.dirname(readable), { recursive: true });
+      await writeFile(unreadable, damaged(...launch('agent-shared', 'child')));
+      await writeFile(readable, jsonl(...launch('agent-shared', 'child'), ...launch('agent-shared', 'other')));
+      const result = await run();
+      expect(result.rows.filter((row) => row.source?.sourceSessionId === 'agent-shared')).toEqual([]);
+      const evidence = launchEvidenceOf(result, 'agent-shared');
+      expect(evidence?.complete).toBe(false);
+      expect(evidence?.edges.map(({ launchKey }) => launchKey)).toEqual([
+        'launch-agent-shared-child',
+        'launch-agent-shared-other',
+      ]);
+    });
   });
 
   test('caches observations even when their transcript has no usage row', async () => {
@@ -845,6 +1009,7 @@ describe('Claude per-file collector cache', () => {
     const result = await run();
     expect(result.retiredSourceSessionIds).toEqual([]);
     expect(result.warnings[0]).toMatchObject({ operation: 'unreadableHistoryFile', rejectedRecords: 1 });
+    expect(result.warnings[0]).not.toHaveProperty('withheldSessions');
   });
 
   test('withholds a session whose fuller copy could not be read rather than emit its shorter copy', async () => {
@@ -863,7 +1028,11 @@ describe('Claude per-file collector cache', () => {
     expect(shared(result.rows)).toEqual([]);
     expect(result.retiredSourceSessionIds).toEqual([]);
     expect(result.rows.map((row) => row.source?.sourceSessionId).sort()).toEqual(['alpha', 'beta']);
-    expect(result.warnings[0]).toMatchObject({ operation: 'unreadableHistoryFile', rejectedRecords: 1 });
+    expect(result.warnings[0]).toMatchObject({
+      operation: 'unreadableHistoryFile',
+      rejectedRecords: 1,
+      withheldSessions: 1,
+    });
     expect(result.warnings[0]?.message).toContain('1 session(s) with a copy among them were held back');
   });
 
@@ -960,6 +1129,7 @@ describe('Claude per-file collector cache', () => {
       const result = await runWith(storage, 3);
       expect(result.retiredSourceSessionIds).toEqual([]);
       expect(result.warnings[0]).toMatchObject({ operation: 'historyFileBudget', rejectedRecords: 1 });
+      expect(result.warnings[0]).not.toHaveProperty('withheldSessions');
     });
 
     test('withholds a session whose fuller copy was left out rather than emit its shorter copy', async () => {
@@ -978,8 +1148,33 @@ describe('Claude per-file collector cache', () => {
       expect(shared(cut.rows)).toEqual([]);
       expect(sessionIds(cut.rows)).toEqual(['alpha', 'beta']);
       expect(cut.retiredSourceSessionIds).toEqual([]);
-      expect(cut.warnings[0]).toMatchObject({ operation: 'historyFileBudget', rejectedRecords: 1 });
+      expect(cut.warnings[0]).toMatchObject({
+        operation: 'historyFileBudget',
+        rejectedRecords: 1,
+        withheldSessions: 1,
+      });
       expect(cut.warnings[0]?.message).toContain('1 session(s) with a copy among them were held back');
+    });
+
+    test('a session withheld for a copy left out keeps the launches of its read copies, partial', async () => {
+      const { alpha, beta, directory, storage } = await fixture();
+      const omitted = path.join(directory, 'first-parent', 'subagents', 'agent-shared.jsonl');
+      const kept = path.join(directory, 'second-parent', 'subagents', 'agent-shared.jsonl');
+      await mkdir(path.dirname(omitted), { recursive: true });
+      await mkdir(path.dirname(kept), { recursive: true });
+      await writeFile(omitted, jsonl(...launch('agent-shared', 'child')));
+      await writeFile(kept, jsonl(...launch('agent-shared', 'child'), ...launch('agent-shared', 'other')));
+      await ageInOrder(omitted, alpha, beta, kept);
+      const cut = await runWith(storage, 3);
+      expect(sessionIds(cut.rows)).toEqual(['alpha', 'beta']);
+      const evidence = cut.launchEvidence?.find(
+        ({ parentSourceSessionId }) => parentSourceSessionId === 'agent-shared',
+      );
+      expect(evidence?.complete).toBe(false);
+      expect(evidence?.edges.map(({ launchKey }) => launchKey)).toEqual([
+        'launch-agent-shared-child',
+        'launch-agent-shared-other',
+      ]);
     });
   });
 });

@@ -59,7 +59,9 @@ const CLAUDE_USAGE_COUNTERS = [
   'output_tokens',
 ] as const;
 
-// From packages/local-machine/src/claude-session-facts.ts. A tool call's `input` is read for a few
+// From packages/local-machine/src/claude-session-facts.ts and claude-replayed-records.ts (a
+// `forkedFrom` object and the record types a replayed block carries without a `sessionId` mark the
+// replayed prefix; the object's contents are scrubbed). A tool call's `input` is read for a few
 // names only, so it is listed as a key but not as a container: everything inside it is scrubbed.
 const CLAUDE_RULES: ShapeRules = {
   epochSeconds: new Set<string>(),
@@ -72,13 +74,27 @@ const CLAUDE_RULES: ShapeRules = {
     ['message.role', new Set(['assistant', 'user'])],
     ['message.stop_reason', new Set<string>()],
     ['subtype', new Set(['turn_duration'])],
-    ['type', new Set(['ai-title', 'assistant', 'pr-link', 'system', 'user'])],
+    [
+      'type',
+      new Set([
+        'ai-title',
+        'assistant',
+        'file-history-delta',
+        'file-history-snapshot',
+        'launched',
+        'pr-link',
+        'started',
+        'system',
+        'user',
+      ]),
+    ],
   ]),
   keys: new Set([
     'agentId',
     'aiTitle',
     'cwd',
     'durationMs',
+    'forkedFrom',
     'gitBranch',
     'isMeta',
     'isSidechain',

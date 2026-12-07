@@ -196,6 +196,22 @@ describe('Session contract', () => {
         status: 'unavailable',
       }).success,
     ).toBe(false);
+    expect(
+      safeParse(sessionDetailResponseSchema, {
+        lastReadFromLocalHistoryAt: '2026-07-29T11:00:00.000Z',
+        message: 'Local history is no longer available.',
+        reason: 'not-found',
+        status: 'unavailable',
+      }).success,
+    ).toBe(true);
+    expect(
+      safeParse(sessionDetailResponseSchema, {
+        lastReadFromLocalHistoryAt: '2026-07-29T11:00:00.000Z',
+        message: 'Local history is unavailable.',
+        reason: 'history-unavailable',
+        status: 'unavailable',
+      }).success,
+    ).toBe(false);
 
     expect(
       safeParse(sessionVcsResolveResponseSchema, {

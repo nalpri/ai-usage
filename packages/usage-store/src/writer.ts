@@ -223,12 +223,22 @@ export {
   retainServedReportRevisions,
 } from './served-report-store';
 export type {
+  ImportSessionLaunchEvidenceInput,
+  SessionLaunchEvidenceImportResult,
+} from './session-launch-edge-store';
+export { importSessionLaunchEvidence, MAX_SESSION_LAUNCH_EVIDENCE_BATCH } from './session-launch-edge-store';
+export type {
   ImportSkillObservationsInput,
   RetainSkillObservationsInput,
   RetainSkillObservationsResult,
   SkillObservationImportResult,
 } from './skill-observation-store';
 export { importSkillObservations, retainSkillObservations } from './skill-observation-store';
+export type {
+  SupersedeHeldSourceTurnRowsInput,
+  SupersedeHeldSourceTurnRowsResult,
+} from './source-turn-records';
+export { supersedeHeldSourceTurnRows } from './source-turn-records';
 export type { StoredSourceAuthority, StoredUsageRowStatus } from './stored-usage-row';
 export type {
   ImportCheckoutStatusObservationsInput,

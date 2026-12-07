@@ -33,6 +33,16 @@ const MATCHING_SESSIONS_PATTERN = /matching sessions$/;
 const ROUNDS_TAB_PATTERN = /^Rounds · \d+$/;
 const SOURCES_URL_PATTERN = /\/sources$/;
 const SESSION_PAGE_PATH = '/rpc/session/page';
+/**
+ * The seeded Claude transcript (`claude-fixture-025`) is id-titled; the default production profile's
+ * Claude Desktop registry names it through its blocked root
+ * (`packages/report-core/src/claude-desktop-sessions.test-fixture.ts`, which exports no title constant),
+ * so the served revision shows that title with its own provenance note (plan 155, decision D1 (b)).
+ */
+const CLAUDE_DESKTOP_TITLE = 'Fixture: investigate checkout 3';
+const CLAUDE_DESKTOP_TITLE_PROVENANCE_PATTERN = /^Claude Desktop title: /;
+/** The production fixture lists 205 root Session rows over two pages, so the last rendered index is 204. */
+const LAST_LOADED_SESSION_ROW_INDEX = 204;
 const EXPECTED_ENABLED_SOURCE_COUNT = collectionSourceDefinitions.filter(
   (definition) => definition.defaultEnabled,
 ).length;
@@ -976,21 +986,72 @@ test('opens Claude chronology and recorded source control from the production re
   await expect
     .poll(
       async () =>
-        await sessionViewport.evaluate((element) => {
+        await sessionViewport.evaluate((element, title) => {
           element.scrollTop = element.scrollHeight;
 
-          const claudeRow = Array.from(element.querySelectorAll('tr[data-index]')).find((row) =>
-            row.textContent?.includes('claude claude-f'),
-          );
-          if (!(claudeRow instanceof HTMLElement)) {
-            return false;
-          }
-
-          claudeRow.click();
-          return true;
-        }),
+          return Array.from(element.querySelectorAll('tr[data-index]')).some((row) => row.textContent?.includes(title));
+        }, CLAUDE_DESKTOP_TITLE),
     )
     .toBe(true);
+
+  // The table is virtualized, so one rendered window proves nothing about the rest of the list. "207 / 207
+  // sessions" is a server total, not a loaded-row count: wait until the last page is rendered (index 204, as
+  // the paging test does), then walk the whole viewport and collect the row identity of each titled row.
+  await expect
+    .poll(
+      async () =>
+        await sessionViewport.evaluate((element) => {
+          element.scrollTop = element.scrollHeight;
+          const indices = Array.from(element.querySelectorAll<HTMLElement>('tr[data-index]')).map((row) =>
+            Number(row.dataset.index),
+          );
+          return Math.max(...indices, -1);
+        }),
+    )
+    .toBe(LAST_LOADED_SESSION_ROW_INDEX);
+  await expect(page.getByRole('button', { name: 'Load more sessions' })).toHaveCount(0);
+  const { titledRowIds, visitedIndexCount } = await sessionViewport.evaluate(async (element, title) => {
+    const nextFrame = () =>
+      new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    const rowIds = new Set<string>();
+    const visitedIndices = new Set<string>();
+    const collect = () => {
+      for (const row of element.querySelectorAll<HTMLElement>('tr[data-session-row-id][data-index]')) {
+        visitedIndices.add(row.dataset.index ?? '');
+        if (row.textContent?.includes(title)) {
+          rowIds.add(row.dataset.sessionRowId ?? '');
+        }
+      }
+    };
+    element.scrollTop = 0;
+    await nextFrame();
+    collect();
+    while (element.scrollTop + element.clientHeight < element.scrollHeight - 1) {
+      const previousScrollTop = element.scrollTop;
+      element.scrollTop = previousScrollTop + element.clientHeight * 0.75;
+      await nextFrame();
+      collect();
+      if (element.scrollTop <= previousScrollTop) {
+        throw new Error('The Sessions viewport stopped scrolling before its end.');
+      }
+    }
+    return { titledRowIds: [...rowIds], visitedIndexCount: visitedIndices.size };
+  }, CLAUDE_DESKTOP_TITLE);
+  // Every listed row, 0 through the last index, passed through the rendered window during the walk.
+  expect(visitedIndexCount).toBe(LAST_LOADED_SESSION_ROW_INDEX + 1);
+  expect(titledRowIds).toHaveLength(1);
+
+  const claudeRow = sessionViewport.locator(`tr[data-session-row-id="${titledRowIds[0]}"]`);
+  await claudeRow.scrollIntoViewIfNeeded();
+  await expect(claudeRow).toHaveCount(1);
+  await expect(claudeRow).toContainText(CLAUDE_DESKTOP_TITLE);
+  await expect(claudeRow.getByRole('button', { name: CLAUDE_DESKTOP_TITLE_PROVENANCE_PATTERN })).toBeVisible();
+  await claudeRow.evaluate((row) => {
+    if (!(row instanceof HTMLElement)) {
+      throw new Error('The Claude Session row is not an HTML element.');
+    }
+    row.click();
+  });
 
   const claudeDrawer = page.getByRole('dialog', { name: 'Session details' });
   await claudeDrawer.getByRole('tab', { name: 'Summary' }).click();

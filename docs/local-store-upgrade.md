@@ -38,7 +38,8 @@ Schema versions are the SQLite `user_version` pragma:
 Migrations are forward-only and run inside one transaction, so an interrupted
 upgrade leaves the previous version in place. The engine refuses a store newer
 than it supports with `Usage store schema <n> is newer than supported schema
-<m>` (`packages/usage-store/src/migration.ts`); its writer open fails with the
+<m>` (`packages/usage-store/src/migration.ts`) and releases its writer lease, so
+`check` reports no lock afterwards; its writer open fails with the
 reason `schema-too-new`, and any other failure raised while migrating (an
 incompatible projection, the quota stream budget, an SQL error) with
 `migration-failure`, except lock contention (`SQLITE_BUSY`/`SQLITE_LOCKED`),
@@ -519,6 +520,90 @@ non-active: back up the usage store first (see [Backup](#backup)). Plan 129's
 packet D gives an upper bound beforehand (check D3, interval containment).
 These changes were validated on disposable stores only.
 
+## Claude replayed calls, launch mode and launch evidence (2026-12-06, plans 157, 153, 154)
+
+Plans 157, 153 and 154 land together and share one first start. Usage stays at
+version 5: no row key change and no merge bundle version change. That first
+start does four things:
+
+1. **One re-read of every Claude transcript.** The Claude collector cache
+   version rises to 27 once for the three plans, so the first Claude pass
+   parses every transcript still on disk once.
+2. **Two new empty tables, so a pre-migration snapshot is taken.** The start
+   creates `session_launch_edges` and `session_launch_edge_sessions` empty (see
+   [Pre-migration snapshot](#pre-migration-snapshot)).
+3. **Stored usage of replaying sessions is lowered.** The pass rewrites those
+   rows as `updated`.
+4. **Claude root rows gain a launch mode.** It is written by the same pass.
+
+The rest of this section gives each change in detail.
+
+**Replayed calls** (plan 157,
+[ADR 0099](adr/0099-replayed-claude-calls-belong-to-their-origin.md)). The
+re-read rewrites, as `updated`, the rows of sessions that replay another
+session's calls after a fork or a resume. Their tokens, calls, rounds and tools
+drop, and their start dates move to their first own record. On the operator's
+store on 2026-12-06 that was 73 rows and 1,496,170,653 tokens. A transcript
+holding only replayed records, possibly followed by undated housekeeping, is
+retired; on 2026-12-05 the one such transcript had no stored row, and on
+2026-12-06 none was left.
+
+Skill observations are not rewritten: a declared observation already stored
+for a replayed `Skill` call under the fork's session id stays stored (ADR 0099,
+residuals). On 2026-12-06 the operator's store held none under the fork's
+session id; that count did not cover a replayed `Skill` call whose `tool_use`
+block has no id: the origin's observation is shared by a kept-origin copy only
+when the block carries an id.
+
+**Launch mode** (plan 153,
+[ADR 0110](adr/0110-launch-mode-is-each-harness-declaration.md)). A root
+Claude row whose own first `entrypoint` is `sdk-cli` gains the launch mode
+`exec`: it shows "Non-interactive" in the Sessions table and no longer creates
+a Work task from its branch. A root row whose own first `entrypoint` is `cli`
+gains `interactive`, which changes nothing visible. Every other value, and
+every sub-agent transcript, keeps no launch mode. Codex rows are not rewritten;
+their stored `exec` value now shows "Non-interactive" as well.
+
+**Launch evidence** (plan 154,
+[ADR 0111](adr/0111-lineage-evidence-that-outlives-the-transcript.md)).
+`session_launch_edges` holds the dated launches and messages a Claude session
+declared, text-free. `session_launch_edge_sessions` records whether the latest
+capture of a parent session was complete. The re-read stores the edges of every
+transcript still on disk. Edges of transcripts Claude Code already deleted are
+gone, and their parents have no coverage row. Edges are never deleted
+afterwards, even when Claude Code prunes the transcript. The edges are not
+report data: no row, total or store generation changes because of them.
+
+Rollback: an older binary ignores the newer cache version and re-reads every
+transcript. It stores the old totals again, which brings back the double
+count but loses no data; running the newer code fixes it again. At usage
+version 5 it ignores both tables and keeps them. Back up the usage store first
+(see [Backup](#backup)). These changes were validated on disposable stores
+only. Packet C of plan 157 gives the expected counts on a copy.
+
+## Source turn records (2026-12-06, plan 158)
+
+An additive table, `usage_row_source_turns`, under usage version 5
+([ADR 0100](adr/0100-source-turn-records-prove-cursor-duplicates.md)): an
+older binary still opens the store and ignores the table. Creating it counts as
+migration work, so the first start takes a pre-migration snapshot (see
+[Pre-migration snapshot](#pre-migration-snapshot)) before any row changes.
+
+On a machine that reads Cursor exports, the first Cursor pass records the
+export turns each emitted row holds and marks `superseded` the stored Cursor
+rows it does not emit whose turns it proves held elsewhere: by their record, or,
+for rows stored before this change, by an exact match of their totals with the
+turns in their interval. Session rows left behind by a vanished composer count
+too. That lowers Cursor totals by those duplicates only; a row it cannot prove
+stays active, and a superseded row becomes active again when a later pass
+leaves one of its recorded turns counted nowhere. The engine's wide event
+reports the counts as attributes of the
+`aiUsage.engine.cursor.sessions.supersedeHeldSourceTurnRows` span. Other
+machines get the new statuses through that machine's next merge bundle, which
+the `/sync` preview shows as `superseded`. There is no downgrade path: back up
+the usage store first (see [Backup](#backup)). These changes were validated on
+disposable stores only.
+
 ## Backup
 
 1. Back up before updating the checkout, with the revision that last wrote the
@@ -584,6 +669,24 @@ Restore steps below, with the code revision that wrote the snapshot's schema.
 A pre-migration snapshot does not replace step 3: it does not record the code
 revision.
 
+A start killed while it took the snapshot can leave a `.sqlite` without its
+`.json` manifest in `backups/pre-migration/`:
+
+- An empty `.sqlite` (0 bytes), often beside a `<same stem>.<key>.partial`:
+  the file that reserved the copy's name. It is not a snapshot. The next
+  snapshot of the same store removes it with its `.partial`; one without a
+  `.partial` is never removed by code and may be deleted by hand.
+- A non-empty `.sqlite` with no `.partial` of the same stem: the copy, already
+  verified with `PRAGMA quick_check` and renamed into place, whose manifest
+  was not written (no `.json`, or an empty one). It is a complete snapshot,
+  kept like any other.
+
+Before relying on a snapshot without a manifest, check that the file is not
+empty (an empty file passes the check below too), then run
+`bun --print 'new (require("bun:sqlite").Database)(process.argv.at(-1), { readonly: true }).query("PRAGMA quick_check").get().quick_check' <file>`,
+which must print `ok`. The check uses Bun because the `sqlite3` command line
+is not part of the development shell (`flake.nix`).
+
 ## Update
 
 - Check out the target revision and run `bun install --frozen-lockfile`
@@ -611,24 +714,52 @@ migrated the store, their read-only connections refuse it as `schema-too-old`.
 - `PRAGMA user_version` reads 5, `PRAGMA integrity_check` returns `ok`, and
   `sqlite_schema` lists no `replication_outbox` object.
 - The `usage_rows` count matches the pre-upgrade figure, and the report
-  Overview renders the same totals.
+  Overview renders the same totals, except where the version history above
+  announces a change for this upgrade. The source turn records release
+  (plan 158) lowers Cursor totals, on a machine that reads Cursor exports, by
+  the duplicates it supersedes (the `superseded` attribute of the engine's
+  wide event).
 - `memory.sqlite`, when present, still has the checksum recorded at backup.
 
 ## Recover
+
+An engine start or `once` run that fails with an error prints
+`Usage engine failed to start or complete its command.` on stderr, then one
+line:
+`usage-engine startupFailureKind=<kind>[ startupPhase=<phase>][ startupReason=<reason>]`,
+where `<kind>` is `startup-failure | writer-lock-contended | command-failure`.
+`startupPhase=` names the startup step that failed; `startupReason=`, when
+present, is a closed reason such as the usage store's `schema-too-new` or
+`storage-failure`. A `once` run whose command was rejected at admission or did
+not succeed prints no such line as long as releasing the store afterwards
+succeeds: it writes its JSON outcome on stdout and exits with code 1, so a
+missing stderr line does not mean success. If that release fails, the run
+writes the JSON outcome and then prints the `command-failure` line below.
 
 - `startupFailureKind=writer-lock-contended`: another engine is alive on the
   usage store. Stop it; do not delete a lock whose PID is alive.
 - `startupFailureKind=startup-failure` with `check` reporting the store as
   `unavailable`: a schema or store problem. Stop and restore; do not edit the
   database.
+- `startupFailureKind=command-failure`: a `once` run whose engine had started,
+  then failed in its command or while releasing the store after it. The line
+  has no `startupPhase=`, and has `startupReason=` only when a usage store
+  error caused the failure, naming its closed reason (for example
+  `storage-failure` for a disk I/O error or a full disk). The store's last
+  committed revision is intact. Check free space, and run `check` before
+  running the command again; a
+  store it reports as `unavailable` with `store.reason` `busy` is in use by
+  another process, so run `check` again once that process has stopped; any
+  other `unavailable` store is handled as above.
 - Restore: stop the engine, put the backup files back (the usage store, and
   `memory.sqlite` when the target revision predates usage schema 5), remove
   any `-wal`/`-shm` siblings left beside the restored files, check out the
   recorded code revision, then start.
-- An older binary that was pointed at a migrated usage store refuses it but can
-  leave a dead `<database>.engine.lock` behind; the next compatible start
-  recovers that lease automatically. The same holds for the lock and
-  `rendezvous.json` an engine of an earlier protocol left after a crash: the
+- A binary from before the lease release described above that was pointed at a
+  migrated usage store refuses it but can leave a dead `<database>.engine.lock`
+  behind; the next compatible start recovers that lease automatically. The same
+  holds for the lock and `rendezvous.json` an engine of an earlier protocol
+  left after a crash: the
   next start checks only that the rendezvous belongs to the dead lock owner,
   whatever its protocol version, and removes both. Until then `check` reports
   that rendezvous as `unsafe`.

@@ -27,6 +27,8 @@ export const WORK_DELEGATIONS_LIMIT = 20;
 export const SELECTOR_STATEMENT_LABEL = 'stated by the selector, not measured';
 export const USAGE_SOURCE_LABEL = 'as reported by the harness';
 export const CANCEL_DELEGATION_LABEL = 'Cancel delegation';
+/** The worker reported its own session, but the current served report holds no row for it yet. */
+export const WORKER_SESSION_NOT_IN_REPORT_TEXT = 'The worker session is not in the current report yet.';
 
 export const ACCEPTANCE_ACTIONS: readonly { readonly label: string; readonly verdict: DelegationAcceptanceVerdict }[] =
   [

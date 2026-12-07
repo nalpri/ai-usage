@@ -542,7 +542,7 @@ const changes = (db: SqliteDatabase): number =>
   (db.query('SELECT changes() AS changed').get() as { changed: number }).changed;
 
 /** The query-only readers cannot migrate: an absent table is a typed `schema-too-old`, never a raw failure. */
-const assertDelegationTables = (db: SqliteDatabase, fail: (message: string) => UsageStoreError): void => {
+export const assertDelegationTables = (db: SqliteDatabase, fail: (message: string) => UsageStoreError): void => {
   const missing = DELEGATION_TABLES.filter((table) => tableMissing(db, table));
   if (missing.length > 0) {
     throw fail(

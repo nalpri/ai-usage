@@ -1,7 +1,9 @@
+import { isAbsolute } from 'node:path';
 import { type CanonicalInstant, parseCanonicalInstant } from '@ai-usage/report-core/canonical-instant';
 import { isRecord } from '@ai-usage/report-core/datasets';
 import { normalizeIsoTimestamp } from '@ai-usage/report-core/provider-status';
 import {
+  isBranchRefName,
   isWorkThreadId,
   parseWorkThreadEvent,
   parseWorkThreadLinkKey,
@@ -14,13 +16,16 @@ import { WORK_THREAD_VIEW_BOUNDS, type WorkThreadListQuery } from '@ai-usage/rep
 import type { Effect } from 'effect';
 import type { UsageStoreError } from './errors';
 import { decodeStoredJson } from './stored-json';
+import { validWorkSessionReadScope, workSessionScopeSql } from './work-session-scope';
 import { combineBlockers, keptThreadFor, keptThreadIdOf, openTasksByTicket } from './work-thread-combination';
 import {
+  evidenceText,
   invalidInput,
   linkFromRecord,
   notCombinedMemberSql,
   read,
   record,
+  type SqliteDatabase,
   taskThreadsSql,
   threadFromRecord,
   validated,
@@ -537,5 +542,331 @@ export const queryWorkThreadCombineSuggestions = (input: {
     return {
       items: items.slice(0, WORK_THREAD_VIEW_BOUNDS.maxCombineSuggestions),
       truncated: oversized || items.length > WORK_THREAD_VIEW_BOUNDS.maxCombineSuggestions,
+    };
+  });
+
+// ---------------------------------------------------------------------------------------------
+// Candidate Work threads of a checkout (plan 151). A lookup, never a link: the branches Claude Code
+// and Codex sessions recorded in the checkout (the branch index, ADR 0081) name the threads that hold
+// them, with the operator's session veto applied as the Work view applies it. Nothing is written.
+// ---------------------------------------------------------------------------------------------
+
+export interface QueryWorkThreadCheckoutCandidatesInput {
+  /** A caller-supplied branch per checkout path, used instead of the checkout's observed branch. */
+  readonly branches?: ReadonlyMap<string, string>;
+  /** Normalized absolute checkout paths, 1 to MAX_WORK_SCOPE_CHECKOUTS. */
+  readonly checkoutPaths: readonly string[];
+  readonly dbPath: string;
+  /** The local machine; `null` when the engine has not published it, so no recorded session is local. */
+  readonly machineId: string | null;
+  readonly maxThreadEvidence: number;
+  readonly maxThreadLinks: number;
+  readonly maxThreads: number;
+}
+
+export type WorkThreadCheckoutOutcome = 'one-candidate' | 'several-candidates' | 'no-candidate';
+export type WorkThreadCheckoutNoCandidateReason =
+  | 'local-machine-unknown'
+  | 'no-branch-evidence'
+  | 'observed-branch-not-recorded'
+  | 'supplied-branch-not-recorded'
+  | 'no-thread-holds-branch';
+
+export interface WorkThreadCheckoutBranchObservation {
+  readonly branch: string | null;
+  readonly observedAt: CanonicalInstant;
+  readonly outcome: string;
+}
+
+export interface WorkThreadCheckoutResolution {
+  /** The checkout's latest status observation of any outcome; it narrows only when it read a branch. */
+  readonly checkoutBranch: WorkThreadCheckoutBranchObservation | null;
+  readonly checkoutPath: string;
+  /** True when candidates were restricted to one branch: the supplied one, else the observed one. */
+  readonly narrowedByCheckoutBranch: boolean;
+  /** Candidates beyond `maxThreads`. */
+  readonly omitted: number;
+  readonly outcome: WorkThreadCheckoutOutcome;
+  readonly reason: WorkThreadCheckoutNoCandidateReason | null;
+  /** The caller's branch for this path, when one was supplied. */
+  readonly suppliedBranch: string | null;
+  readonly threadIds: readonly string[];
+}
+
+export interface WorkThreadCheckoutEvidence {
+  readonly branchKey: string;
+  readonly checkoutPath: string;
+  readonly latestSessionStartedAt: CanonicalInstant | null;
+  readonly sessionCount: number;
+}
+
+export interface WorkThreadCheckoutCandidate {
+  readonly evidence: readonly WorkThreadCheckoutEvidence[];
+  readonly evidenceOmitted: number;
+  readonly links: readonly WorkThreadLink[];
+  readonly linksOmitted: number;
+  readonly thread: WorkThread;
+}
+
+export interface WorkThreadCheckoutCandidates {
+  readonly index: { readonly builtAt: CanonicalInstant | null; readonly state: 'built' | 'not-built' };
+  readonly resolutions: readonly WorkThreadCheckoutResolution[];
+  readonly threads: readonly WorkThreadCheckoutCandidate[];
+  /** Distinct candidate threads beyond `maxThreads`, across every path. */
+  readonly threadsOmitted: number;
+}
+
+interface CandidateAccumulator {
+  readonly evidence: WorkThreadCheckoutEvidence[];
+  latest: CanonicalInstant | null;
+  readonly open: boolean;
+  readonly threadId: string;
+}
+
+const isPositiveBound = (value: number): boolean => Number.isSafeInteger(value) && value > 0;
+
+const validateCheckoutCandidatesInput = (input: QueryWorkThreadCheckoutCandidatesInput): void => {
+  const paths = new Set(input.checkoutPaths);
+  if (
+    !(
+      validWorkSessionReadScope({ checkoutPaths: input.checkoutPaths, kind: 'checkouts' }) &&
+      input.checkoutPaths.every((value) => isAbsolute(value))
+    ) ||
+    paths.size !== input.checkoutPaths.length ||
+    !(isPositiveBound(input.maxThreads) && isPositiveBound(input.maxThreadLinks)) ||
+    !isPositiveBound(input.maxThreadEvidence) ||
+    (input.machineId !== null && input.machineId.length === 0) ||
+    [...(input.branches ?? new Map<string, string>())].some(([key, ref]) => !(paths.has(key) && isBranchRefName(ref)))
+  ) {
+    invalidInput('Invalid checkout candidate scope');
+  }
+};
+
+/** A stored instant: `null` stays `null`, anything else must parse or the read fails as corrupt. */
+const storedInstant = (value: unknown, label: string): CanonicalInstant | null =>
+  value === null || value === undefined ? null : validated(normalizeIsoTimestamp(value), label);
+
+const branchRefSql = (column: string): string => `substr(${column}, instr(${column}, '@') + 1)`;
+
+/** Recorded rows of root sessions on the local machine whose source path is the checkout or inside it. */
+const checkoutEvidenceScope = (machineId: string | null, checkoutPath: string) => {
+  const scope = workSessionScopeSql(
+    { checkoutPaths: [checkoutPath], kind: 'checkouts' },
+    { checkout: 'sb.source_path', project: 'NULL' },
+  );
+  return {
+    params: [machineId, ...scope.params],
+    sql: `sb.machine_id = ? AND sb.role IN ${BRANCH_ROOT_ROLES} AND ${scope.sql}`,
+  };
+};
+
+const latestCheckoutObservation = (
+  db: SqliteDatabase,
+  machineId: string | null,
+  checkoutPath: string,
+): WorkThreadCheckoutBranchObservation | null => {
+  const value = db
+    .query(`SELECT observed_at, outcome, branch FROM checkout_status_observations
+      WHERE machine_id = ? AND checkout_path = ? ORDER BY observed_at DESC, id DESC LIMIT 1`)
+    .get(machineId, checkoutPath);
+  if (value === null) {
+    return null;
+  }
+  const row = record(value);
+  return {
+    branch: row.branch === null ? null : validated(evidenceText(row.branch), 'checkout branch'),
+    observedAt: validated(storedInstant(row.observed_at, 'checkout observation'), 'checkout observation'),
+    outcome: validated(typeof row.outcome === 'string' && row.outcome ? row.outcome : null, 'checkout outcome'),
+  };
+};
+
+const compareCandidates = (left: CandidateAccumulator, right: CandidateAccumulator): number =>
+  Number(right.open) - Number(left.open) ||
+  (right.latest ?? '').localeCompare(left.latest ?? '') ||
+  left.threadId.localeCompare(right.threadId);
+
+const laterInstant = (left: CanonicalInstant | null, right: CanonicalInstant | null): CanonicalInstant | null =>
+  (right ?? '') > (left ?? '') ? right : left;
+
+/** Candidate threads of one checkout path, each with its unvetoed evidence there. */
+const checkoutCandidates = (
+  db: SqliteDatabase,
+  machineId: string | null,
+  checkoutPath: string,
+  narrowBranch: string | null,
+): CandidateAccumulator[] => {
+  const scope = checkoutEvidenceScope(machineId, checkoutPath);
+  const rows = db
+    .query(`SELECT t.thread_id, t.follow_state, sb.link_key AS branch_key, MAX(sb.started_at) AS latest,
+        COUNT(DISTINCT sb.harness || '/' || sb.session_id) AS session_count
+      FROM work_session_branches sb
+      JOIN work_thread_links l ON l.kind = 'branch' AND l.detached_at IS NULL AND l.link_key = sb.link_key
+      LEFT JOIN work_thread_combinations kept ON kept.member_thread_id = l.thread_id AND kept.separated_at IS NULL
+      JOIN work_threads t ON t.thread_id = COALESCE(kept.kept_thread_id, l.thread_id) AND t.machine_id = sb.machine_id
+      WHERE ${scope.sql} AND (? IS NULL OR ${branchRefSql('sb.link_key')} = ?)
+        AND ${branchSessionVetoSql('t', BRANCH_SESSION_KEY_SQL)}
+      GROUP BY t.thread_id, sb.link_key`)
+    .all(...scope.params, narrowBranch, narrowBranch)
+    .map(record);
+  const byThread = new Map<string, CandidateAccumulator>();
+  for (const row of rows) {
+    const threadId = String(row.thread_id);
+    const latest = storedInstant(row.latest, 'branch session start');
+    const entry = byThread.get(threadId) ?? {
+      evidence: [],
+      latest: null,
+      open: row.follow_state !== 'done',
+      threadId,
+    };
+    entry.evidence.push({
+      branchKey: String(row.branch_key),
+      checkoutPath,
+      latestSessionStartedAt: latest,
+      sessionCount: validated(typeof row.session_count === 'number' ? row.session_count : null, 'session count'),
+    });
+    entry.latest = laterInstant(entry.latest, latest);
+    byThread.set(threadId, entry);
+  }
+  return [...byThread.values()].sort(compareCandidates);
+};
+
+/** Why a checkout yields no candidate before any thread is looked at, or `null` to look. */
+const missingEvidenceReason = (
+  db: SqliteDatabase,
+  machineId: string | null,
+  checkoutPath: string,
+  narrow: { readonly branch: string | null; readonly supplied: boolean },
+): WorkThreadCheckoutNoCandidateReason | null => {
+  const scope = checkoutEvidenceScope(machineId, checkoutPath);
+  const refs = new Set(
+    db
+      .query(`SELECT DISTINCT ${branchRefSql('sb.link_key')} AS ref FROM work_session_branches sb WHERE ${scope.sql}`)
+      .all(...scope.params)
+      .map((value) => String(record(value).ref)),
+  );
+  if (refs.size === 0) {
+    return 'no-branch-evidence';
+  }
+  if (narrow.branch !== null && !refs.has(narrow.branch)) {
+    // Never fall back to older branches: the checkout is on a branch no session recorded.
+    return narrow.supplied ? 'supplied-branch-not-recorded' : 'observed-branch-not-recorded';
+  }
+  return null;
+};
+
+const resolveCheckout = (
+  db: SqliteDatabase,
+  input: QueryWorkThreadCheckoutCandidatesInput,
+  checkoutPath: string,
+  built: boolean,
+): { readonly candidates: readonly CandidateAccumulator[]; readonly resolution: WorkThreadCheckoutResolution } => {
+  const checkoutBranch = latestCheckoutObservation(db, input.machineId, checkoutPath);
+  const suppliedBranch = input.branches?.get(checkoutPath) ?? null;
+  const observedBranch = checkoutBranch?.outcome === 'observed' ? checkoutBranch.branch : null;
+  const narrowBranch = suppliedBranch ?? observedBranch;
+  const base = { checkoutBranch, checkoutPath, narrowedByCheckoutBranch: narrowBranch !== null, suppliedBranch };
+  let reason: WorkThreadCheckoutNoCandidateReason | null = 'no-branch-evidence';
+  if (input.machineId === null) {
+    // Recorded sessions cannot be attributed to this machine, which is not the same as none recorded.
+    reason = 'local-machine-unknown';
+  } else if (built) {
+    reason = missingEvidenceReason(db, input.machineId, checkoutPath, {
+      branch: narrowBranch,
+      supplied: suppliedBranch !== null,
+    });
+  }
+  const candidates = reason === null ? checkoutCandidates(db, input.machineId, checkoutPath, narrowBranch) : [];
+  const shown = candidates.slice(0, input.maxThreads);
+  let outcome: WorkThreadCheckoutOutcome = 'no-candidate';
+  if (candidates.length === 1) {
+    outcome = 'one-candidate';
+  } else if (candidates.length > 1) {
+    outcome = 'several-candidates';
+  }
+  return {
+    candidates,
+    resolution: {
+      ...base,
+      omitted: candidates.length - shown.length,
+      outcome,
+      reason: candidates.length === 0 ? (reason ?? 'no-thread-holds-branch') : null,
+      threadIds: shown.map(({ threadId }) => threadId),
+    },
+  };
+};
+
+const candidateThread = (
+  db: SqliteDatabase,
+  input: QueryWorkThreadCheckoutCandidatesInput,
+  candidate: CandidateAccumulator,
+): WorkThreadCheckoutCandidate => {
+  const thread = threadFromRecord(
+    db
+      .query(`SELECT t.*, ${threadProjectSql('t')} AS effective_project FROM work_threads t WHERE t.thread_id = ?`)
+      .get(candidate.threadId),
+  );
+  // A kept task lists its combined members' active links too (ADR 0080), as the Work view merges them:
+  // one link per kind and key (pull-request keys case-insensitive), the kept task's own copy first.
+  const seen = new Set<string>();
+  const links = db
+    .query(`SELECT l.* FROM work_threads t JOIN work_thread_links l ON l.thread_id IN ${taskThreadsSql('t')}
+      WHERE t.thread_id = ? AND l.detached_at IS NULL
+      ORDER BY l.thread_id = t.thread_id DESC, l.created_at, l.link_id`)
+    .all(candidate.threadId)
+    .map(linkFromRecord)
+    .filter((link) => {
+      const identity = `${link.kind} ${link.kind === 'pull-request' ? link.key.toLowerCase() : link.key}`;
+      if (seen.has(identity)) {
+        return false;
+      }
+      seen.add(identity);
+      return true;
+    });
+  const evidence = [...candidate.evidence].sort(
+    (left, right) =>
+      (right.latestSessionStartedAt ?? '').localeCompare(left.latestSessionStartedAt ?? '') ||
+      left.checkoutPath.localeCompare(right.checkoutPath) ||
+      left.branchKey.localeCompare(right.branchKey),
+  );
+  return {
+    evidence: evidence.slice(0, input.maxThreadEvidence),
+    evidenceOmitted: Math.max(0, evidence.length - input.maxThreadEvidence),
+    links: links.slice(0, input.maxThreadLinks),
+    linksOmitted: Math.max(0, links.length - input.maxThreadLinks),
+    thread,
+  };
+};
+
+/**
+ * The Work threads that hold a branch the checkout's sessions recorded, per checkout path, listed and
+ * never chosen among (plan 151). The checkout's last observed branch, or the caller's, narrows them
+ * without falling back. One read-only connection; nothing is linked, written or changed.
+ */
+export const queryWorkThreadCheckoutCandidates = (
+  input: QueryWorkThreadCheckoutCandidatesInput,
+): Effect.Effect<WorkThreadCheckoutCandidates, UsageStoreError> =>
+  read(input.dbPath, 'queryWorkThreadCheckoutCandidates', (db) => {
+    validateCheckoutCandidatesInput(input);
+    const build = db.query('SELECT built_at FROM work_session_branch_builds ORDER BY built_at DESC LIMIT 1').get();
+    const builtAt = build === null ? null : storedInstant(record(build).built_at, 'branch index build');
+    const resolved = input.checkoutPaths.map((checkoutPath) =>
+      resolveCheckout(db, input, checkoutPath, build !== null),
+    );
+    const merged = new Map<string, CandidateAccumulator>();
+    for (const candidate of resolved.flatMap(({ candidates }) => candidates)) {
+      const entry = merged.get(candidate.threadId);
+      if (entry === undefined) {
+        merged.set(candidate.threadId, { ...candidate, evidence: [...candidate.evidence] });
+      } else {
+        entry.evidence.push(...candidate.evidence);
+        entry.latest = laterInstant(entry.latest, candidate.latest);
+      }
+    }
+    const ordered = [...merged.values()].sort(compareCandidates);
+    return {
+      index: { builtAt, state: build === null ? 'not-built' : 'built' },
+      resolutions: resolved.map(({ resolution }) => resolution),
+      threads: ordered.slice(0, input.maxThreads).map((candidate) => candidateThread(db, input, candidate)),
+      threadsOmitted: Math.max(0, ordered.length - input.maxThreads),
     };
   });

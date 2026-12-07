@@ -3,6 +3,7 @@ import { readLocalRoutingDeclarations } from '@ai-usage/local-machine/routing-co
 import type {
   DelegationConfig,
   DelegationConfigIssue,
+  DelegationEvaluation,
   DelegationJob,
   DelegationModelEntry,
   DelegationQualification,
@@ -31,9 +32,14 @@ import {
   type WebUsageEngineCommand,
 } from '@ai-usage/usage-engine-control';
 import {
+  type DelegationCatalogObservation,
+  type DelegationCatalogTallyEntry,
   type DelegationJobRead,
   type DelegationJobsRead,
+  type DelegationModelTallyRow,
   type DelegationStoreReadFailure,
+  queryDelegationCatalogTally,
+  queryDelegationModelTally,
   queryLatestExecutorObservations,
   readDelegationJob,
   readDelegationJobs,
@@ -60,6 +66,11 @@ import type { RuntimeMode } from '../lib/foundation/runtime-mode';
 import type { DelegationFailure, DelegationOutcome } from '../lib/server/rpc/delegation';
 import { delegationOk } from '../lib/server/rpc/delegation';
 import { validateTrustedLocalRequest } from './local-request-trust.server';
+import {
+  createResolveSessionRows,
+  type ResolveSessionRows,
+  resolveNativeSessionRowIds,
+} from './native-session-rows.server';
 import { getServerRuntimeMode } from './runtime-mode.server';
 import {
   type ExecuteUsageEngineCommandOptions,
@@ -111,16 +122,37 @@ export const declarationsFromRouting = (routing: LocalRoutingDeclarations): Dele
 
 export interface DelegationServerReaders {
   readonly now?: () => Date;
+  /** Per declared model, in order: every job that ran it, counted (`null` when none did). */
+  readonly readCatalogTally: (
+    entries: readonly DelegationCatalogTallyEntry[],
+  ) => Promise<readonly (DelegationCatalogObservation | null)[]>;
   readonly readDeclarations: () => Promise<DelegationDeclarationsRead>;
   readonly readJob: (jobId: string) => Promise<DelegationJobRead>;
   readonly readJobs: (input: { readonly limit: number; readonly liveOnly: boolean }) => Promise<DelegationJobsRead>;
+  /** Jobs per (harness, model requested, model resolved) over every recorded job, bounded in groups. */
+  readonly readModelTally: () => Promise<{ readonly rows: readonly DelegationModelTallyRow[] }>;
   readonly readObservations: (machineId: string | null) => Promise<readonly ExecutorObservation[]>;
   readonly readQuota: (machineId: string | null) => Promise<readonly ProviderStatus[]>;
+  /** Worker session ids → served Session row ids at the current revision, for the "Open session detail" link. */
+  readonly resolveSessionRows: ResolveSessionRows;
 }
 
 export const createDelegationServerReaders = (
   paths: ReturnType<typeof resolveUsageWebRuntimePaths> = resolveUsageWebRuntimePaths(),
 ): DelegationServerReaders => ({
+  readCatalogTally: async (entries) => {
+    const outcome = await Effect.runPromise(
+      Effect.result(queryDelegationCatalogTally({ dbPath: paths.databasePath, entries })),
+    );
+    if (outcome._tag === 'Success') {
+      return outcome.success;
+    }
+    // No store yet means no job yet, as the settings page has always read it.
+    if (usageStoreErrorReasonFrom(outcome.failure) === 'store-missing') {
+      return entries.map(() => null);
+    }
+    throw outcome.failure;
+  },
   readDeclarations: async () => declarationsFromRouting(await readLocalRoutingDeclarations(paths.homeDirectory)),
   readJob: (jobId) => Effect.runPromise(readDelegationJob({ dbPath: paths.databasePath, jobId })),
   readJobs: ({ limit, liveOnly }) =>
@@ -131,6 +163,16 @@ export const createDelegationServerReaders = (
         ...(liveOnly ? { states: DELEGATION_LIVE_STATES } : {}),
       }),
     ),
+  readModelTally: async () => {
+    const outcome = await Effect.runPromise(Effect.result(queryDelegationModelTally({ dbPath: paths.databasePath })));
+    if (outcome._tag === 'Success') {
+      return outcome.success;
+    }
+    if (usageStoreErrorReasonFrom(outcome.failure) === 'store-missing') {
+      return { rows: [] };
+    }
+    throw outcome.failure;
+  },
   readObservations: async (machineId) => {
     const outcome = await Effect.runPromise(
       Effect.result(
@@ -166,6 +208,7 @@ export const createDelegationServerReaders = (
     }
     throw outcome.failure;
   },
+  resolveSessionRows: createResolveSessionRows(paths.databasePath),
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -299,77 +342,23 @@ const routeStatusOf = (
   };
 };
 
-type ObservedModelRow = DelegationSettingsView['observedModels'][number];
-
 interface DelegationModelRow {
   readonly entry: DelegationModelEntry;
-  readonly observed: { readonly jobs: number; readonly lastSeenAt: string; readonly modelResolved: string } | null;
+  readonly observed: DelegationCatalogObservation | null;
 }
 
-/** Rows with a resolved model first, in text order; `null` (the harness said nothing) last. */
-const nullsLast = (left: string | null, right: string | null): number => Number(left === null) - Number(right === null);
-
-const laterInstant = (left: string, right: string): string => (compareText(left, right) >= 0 ? left : right);
-
-/** Models jobs requested and what the harness reported, counted per (harness, requested, resolved); deterministic order, never a ranking. */
-const observedModelsOf = (jobs: readonly DelegationJob[]): ObservedModelRow[] => {
-  const rows = new Map<string, ObservedModelRow>();
-  for (const job of jobs) {
-    if (job.executorHarness === null || job.modelRequested === null) {
-      continue;
-    }
-    const key = JSON.stringify([job.executorHarness, job.modelRequested, job.modelResolved]);
-    const existing = rows.get(key);
-    rows.set(
-      key,
-      existing === undefined
-        ? {
-            harness: job.executorHarness,
-            jobs: 1,
-            lastSeenAt: job.requestedAt,
-            modelRequested: job.modelRequested,
-            modelResolved: job.modelResolved,
-          }
-        : { ...existing, jobs: existing.jobs + 1, lastSeenAt: laterInstant(existing.lastSeenAt, job.requestedAt) },
-    );
-  }
-  return [...rows.values()]
-    .sort(
-      (left, right) =>
-        compareText(left.harness, right.harness) ||
-        compareText(left.modelRequested, right.modelRequested) ||
-        nullsLast(left.modelResolved, right.modelResolved) ||
-        compareText(left.modelResolved ?? '', right.modelResolved ?? ''),
-    )
-    .slice(0, DELEGATION_WEB_BOUNDS.maxListLimit);
-};
-
-const modelsOf = (config: DelegationConfig, jobs: readonly DelegationJob[]): readonly DelegationModelRow[] =>
-  config.models.map((entry) => {
-    const matching = jobs
-      .filter(
-        (job) =>
-          job.modelResolved !== null &&
-          job.executorHarness !== null &&
-          entry.harnesses.includes(job.executorHarness) &&
-          (job.modelRequested === entry.nativeId || (entry.alias !== null && job.modelRequested === entry.alias)),
-      )
-      .sort((left, right) => compareText(right.requestedAt, left.requestedAt));
-    const latest = matching[0];
-    return {
-      entry,
-      observed:
-        latest === undefined || latest.modelResolved === null
-          ? null
-          : { jobs: matching.length, lastSeenAt: latest.requestedAt, modelResolved: latest.modelResolved },
-    };
-  });
+/** The catalog entries a catalog tally counts for, in the config's order. */
+export const catalogTallyEntries = (config: DelegationConfig): readonly DelegationCatalogTallyEntry[] =>
+  config.models.map((entry) => ({ alias: entry.alias, harnesses: entry.harnesses, nativeId: entry.nativeId }));
 
 export interface DelegationSettingsInputs {
+  /** Per entry of `declared.delegation.config.models`, in order: what jobs ran it, counted over every job. */
+  readonly catalogObserved: readonly (DelegationCatalogObservation | null)[];
   readonly declared: DelegationDeclarationsRead;
-  readonly jobs: readonly DelegationJob[];
   readonly now: string;
   readonly observations: readonly ExecutorObservation[];
+  /** Models jobs requested and what the harness reported, counted over every job; deterministic order, never a ranking. */
+  readonly observedModels: readonly DelegationModelTallyRow[];
   readonly providers: readonly ProviderStatus[];
 }
 
@@ -407,8 +396,10 @@ export const assembleDelegationSettings = (inputs: DelegationSettingsInputs): De
     githubAccounts: declared.githubAccounts.map((account) => ({ ghUser: account.ghUser, owner: account.owner })),
     harnesses: DELEGATION_HARNESS_SUPPORT,
     machineId: declared.machineId,
-    models: modelsOf(declared.delegation.config, inputs.jobs),
-    observedModels: observedModelsOf(inputs.jobs),
+    models: declared.delegation.config.models.map(
+      (entry, index): DelegationModelRow => ({ entry, observed: inputs.catalogObserved[index] ?? null }),
+    ),
+    observedModels: inputs.observedModels.slice(0, DELEGATION_WEB_BOUNDS.maxListLimit),
     reviewTargets: {
       issues: declared.reviewTargets.issues.slice(0, DELEGATION_WEB_BOUNDS.maxIssues),
       targets: declared.reviewTargets.targets,
@@ -459,12 +450,50 @@ const storeReadFailure = (read: DelegationStoreReadFailure, what: string): Deleg
   }
 };
 
+/** A store failure thrown by a reader, classified as the job reads classify theirs; anything else is rethrown. */
+const thrownStoreReadFailure = (error: unknown, what: string): DelegationFailure => {
+  const reason = usageStoreErrorReasonFrom(error);
+  if (reason === undefined) {
+    throw error;
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  switch (reason) {
+    case 'schema-too-old':
+      return storeReadFailure({ kind: 'store-not-upgraded', message }, what);
+    case 'corrupt':
+    case 'schema-too-new':
+      return storeReadFailure({ kind: 'incompatible-store', message, reason }, what);
+    default:
+      return storeReadFailure({ kind: 'unavailable', message, reason }, what);
+  }
+};
+
 const nowOf = (options: DelegationServerOptions): string =>
   (options.now ?? options.readers?.now ?? (() => new Date()))().toISOString();
 
 // ---------------------------------------------------------------------------------------------
 // Reads
 // ---------------------------------------------------------------------------------------------
+
+/** Both tallies over every job, or the classified failure of either; a missing store counts nothing. */
+const talliesOf = async (
+  readers: DelegationServerReaders,
+  entries: readonly DelegationCatalogTallyEntry[],
+): Promise<
+  | DelegationFailure
+  | {
+      readonly catalog: readonly (DelegationCatalogObservation | null)[];
+      readonly kind: 'counted';
+      readonly models: readonly DelegationModelTallyRow[];
+    }
+> => {
+  try {
+    const [models, catalog] = await Promise.all([readers.readModelTally(), readers.readCatalogTally(entries)]);
+    return { catalog, kind: 'counted', models: models.rows };
+  } catch (error) {
+    return thrownStoreReadFailure(error, 'Delegation jobs');
+  }
+};
 
 export const getDelegationSettingsForServer = async (
   options: DelegationServerOptions = {},
@@ -481,21 +510,22 @@ export const getDelegationSettingsForServer = async (
   const readers = options.readers ?? createDelegationServerReaders();
   const declared = await readers.readDeclarations();
   options.signal?.throwIfAborted();
-  const [observations, providers, jobsRead] = await Promise.all([
+  const [observations, providers, tallies] = await Promise.all([
     readers.readObservations(declared.machineId),
     readers.readQuota(declared.machineId),
-    readers.readJobs({ limit: DELEGATION_WEB_BOUNDS.maxListLimit, liveOnly: false }),
+    talliesOf(readers, catalogTallyEntries(declared.delegation.config)),
   ]);
   options.signal?.throwIfAborted();
-  if (jobsRead.kind !== 'ok' && jobsRead.kind !== 'store-missing') {
-    return storeReadFailure(jobsRead, 'Delegation jobs');
+  if (tallies.kind !== 'counted') {
+    return tallies;
   }
   return delegationOk(
     assembleDelegationSettings({
+      catalogObserved: tallies.catalog,
       declared,
-      jobs: jobsRead.kind === 'ok' ? jobsRead.jobs : [],
       now: nowOf(options),
       observations,
+      observedModels: tallies.models,
       providers,
     }),
   );
@@ -503,15 +533,46 @@ export const getDelegationSettingsForServer = async (
 
 const viewEncoder = new TextEncoder();
 
+/** A job view as the web wire carries it: the shared view plus the served Session row of the worker's own session. */
+export type DelegationJobWebView = DelegationJobView & { readonly nativeSessionRowId: string | null };
+
+/**
+ * Projects one job for the web edge. The row id is appended after the projection, so the projection
+ * reserves its serialized bytes: the enriched view stays under the same `maxJobViewBytes` bound the
+ * wire schema checks.
+ */
+export const projectDelegationJobWebView = (
+  job: DelegationJob,
+  evaluations: readonly DelegationEvaluation[],
+  now: string,
+  nativeSessionRowId: string | null,
+): DelegationJobWebView => {
+  const reservedBytes = viewEncoder.encode(`,"nativeSessionRowId":${JSON.stringify(nativeSessionRowId)}`).byteLength;
+  return { ...projectDelegationJobView(job, evaluations, { now, reservedBytes }), nativeSessionRowId };
+};
+
+/** The served row id per job, in order, or the classified failure of the join: never silently missing links. */
+const sessionRowIdsOf = async (
+  readers: DelegationServerReaders,
+  jobs: readonly DelegationJob[],
+  what: string,
+): Promise<DelegationFailure | { readonly kind: 'resolved'; readonly rowIds: readonly (string | null)[] }> => {
+  try {
+    return { kind: 'resolved', rowIds: await resolveNativeSessionRowIds(jobs, readers.resolveSessionRows) };
+  } catch (error) {
+    return thrownStoreReadFailure(error, what);
+  }
+};
+
 /**
  * The views one answer carries: the newest first, cut at the tail once the serialized list would
  * pass `DELEGATION_WEB_BOUNDS.maxJobsListBytes` (fifty views of up to 64 KiB would not fit). The
  * jobs left out are counted in `omitted`, never silently dropped.
  */
 const boundedJobViews = (
-  views: readonly DelegationJobView[],
-): { readonly jobs: readonly DelegationJobView[]; readonly omitted: number } => {
-  const jobs: DelegationJobView[] = [];
+  views: readonly DelegationJobWebView[],
+): { readonly jobs: readonly DelegationJobWebView[]; readonly omitted: number } => {
+  const jobs: DelegationJobWebView[] = [];
   // The brackets, then each view with its separator.
   let bytes = 2;
   for (const view of views) {
@@ -529,7 +590,11 @@ export const listDelegationJobsForServer = async (
   input: DelegationJobsInput,
   options: DelegationServerOptions = {},
 ): Promise<
-  DelegationOutcome<{ readonly jobs: readonly DelegationJobView[]; readonly omitted: number; readonly skipped: number }>
+  DelegationOutcome<{
+    readonly jobs: readonly DelegationJobWebView[];
+    readonly omitted: number;
+    readonly skipped: number;
+  }>
 > => {
   const mode = options.mode ?? getServerRuntimeMode();
   options.signal?.throwIfAborted();
@@ -552,9 +617,14 @@ export const listDelegationJobsForServer = async (
   if (read.kind !== 'ok') {
     return storeReadFailure(read, 'Delegation jobs');
   }
+  const rows = await sessionRowIdsOf(readers, read.jobs, 'Delegation jobs');
+  options.signal?.throwIfAborted();
+  if (rows.kind !== 'resolved') {
+    return rows;
+  }
   const now = nowOf(options);
   const { jobs, omitted } = boundedJobViews(
-    read.jobs.map((job) => projectDelegationJobView(job, read.evaluations, { now })),
+    read.jobs.map((job, index) => projectDelegationJobWebView(job, read.evaluations, now, rows.rowIds[index] ?? null)),
   );
   return delegationOk({ jobs, omitted, skipped: read.skipped });
 };
@@ -562,7 +632,7 @@ export const listDelegationJobsForServer = async (
 export const getDelegationJobForServer = async (
   input: DelegationJobInput,
   options: DelegationServerOptions = {},
-): Promise<DelegationOutcome<DelegationJobView>> => {
+): Promise<DelegationOutcome<DelegationJobWebView>> => {
   const mode = options.mode ?? getServerRuntimeMode();
   options.signal?.throwIfAborted();
   if (mode === 'demo') {
@@ -583,7 +653,12 @@ export const getDelegationJobForServer = async (
   if (read.kind !== 'ok') {
     return storeReadFailure(read, 'The delegation job');
   }
-  return delegationOk(projectDelegationJobView(read.job, read.evaluations, { now: nowOf(options) }));
+  const rows = await sessionRowIdsOf(readers, [read.job], 'The delegation job');
+  options.signal?.throwIfAborted();
+  if (rows.kind !== 'resolved') {
+    return rows;
+  }
+  return delegationOk(projectDelegationJobWebView(read.job, read.evaluations, nowOf(options), rows.rowIds[0] ?? null));
 };
 
 // ---------------------------------------------------------------------------------------------

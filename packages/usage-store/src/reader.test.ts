@@ -9,13 +9,14 @@ import { actualCost, normalizeUsageRow } from '@ai-usage/report-core/usage-row';
 import { Effect } from 'effect';
 import {
   isUsageStoreErrorReason,
+  queryLocalRowLastSeen,
   queryReportRows,
   USAGE_STORE_SCHEMA_VERSION,
   type UsageStoreError,
   type UsageStoreErrorReason,
   usageStoreErrorReasonFrom,
 } from './reader';
-import { importLocalRows, quiesceUsageStoreForShutdown } from './writer';
+import { importLocalRows, quiesceUsageStoreForShutdown, retireLocalRows } from './writer';
 
 const roots: string[] = [];
 const machine: UsageMachine = { id: 'reader-machine', label: 'Reader Machine' };
@@ -238,5 +239,59 @@ describe('usage-store read-only facade', () => {
       writer.exec('ROLLBACK');
       writer.close(true);
     }
+  });
+});
+
+describe('queryLocalRowLastSeen', () => {
+  const lastSeenOf = (dbPath: string, sourceSessionId = 'reader-session', machineId = machine.id) =>
+    queryLocalRowLastSeen({ dbPath, harnessKey: 'codex', machineId, sourceSessionId });
+  const storeWithRow = async () => {
+    const root = await createRoot();
+    const dbPath = path.join(root, 'usage-store.sqlite');
+    await Effect.runPromise(
+      importLocalRows({ dbPath, importedAt: new Date('2026-07-29T11:00:00.000Z'), machine, rows: [fixtureRow()] }),
+    );
+    return dbPath;
+  };
+  const rewrite = async (dbPath: string, sql: string, ...values: string[]) => {
+    const { Database } = await import('bun:sqlite');
+    const db = new Database(dbPath, { create: false, readwrite: true });
+    try {
+      db.query(sql).run(...values);
+    } finally {
+      db.close(true);
+    }
+  };
+
+  test('answers the last confirmation of an active local row', async () => {
+    const dbPath = await storeWithRow();
+    expect(await Effect.runPromise(lastSeenOf(dbPath))).toBe('2026-07-29T11:00:00.000Z');
+  });
+
+  test('answers null for an unknown session, another machine, a portable row and a retired row', async () => {
+    const dbPath = await storeWithRow();
+    expect(await Effect.runPromise(lastSeenOf(dbPath, 'unknown-session'))).toBeNull();
+    expect(await Effect.runPromise(lastSeenOf(dbPath, 'reader-session', 'other-machine'))).toBeNull();
+
+    await rewrite(dbPath, "UPDATE usage_rows SET source_authority = 'portable-opaque'");
+    expect(await Effect.runPromise(lastSeenOf(dbPath))).toBeNull();
+
+    await rewrite(dbPath, "UPDATE usage_rows SET source_authority = 'local-observed'");
+    await Effect.runPromise(
+      retireLocalRows({
+        dbPath,
+        harnessKey: 'codex',
+        machine,
+        retiredAt: new Date('2026-07-29T12:00:00.000Z'),
+        sourceSessionIds: ['reader-session'],
+      }),
+    );
+    expect(await Effect.runPromise(lastSeenOf(dbPath))).toBeNull();
+  });
+
+  test('fails typed when the stored value is not a canonical instant', async () => {
+    const dbPath = await storeWithRow();
+    await rewrite(dbPath, "UPDATE usage_rows SET last_seen_at = 'yesterday'");
+    expect(await failureReason(lastSeenOf(dbPath))).toBe('corrupt');
   });
 });

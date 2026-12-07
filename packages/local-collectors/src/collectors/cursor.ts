@@ -12,7 +12,7 @@ import {
 import { firstExisting, resolvePathCandidates } from '@ai-usage/local-machine/platform-paths';
 import { base, isJsonObject, safeJSON, usablePrompt } from '@ai-usage/local-machine/text';
 import { toSerializedMergeRow } from '@ai-usage/report-core/merge-bundle';
-import type { TitleSource } from '@ai-usage/report-core/types';
+import type { HeldSourceTurns, TitleSource } from '@ai-usage/report-core/types';
 import { actualCost } from '@ai-usage/report-core/usage-row';
 import { Effect } from 'effect';
 import { type CollectedSession, sessionToUsageRow } from '../collected-session';
@@ -31,6 +31,7 @@ import {
   type CursorCsvTurn,
   collectCursorCsvTurnsResult,
   cursorCsvMissingInputWarning,
+  declareCursorSourceTurns,
   dedupeCursorCsvTurns,
 } from './cursor-csv';
 import { type CursorReconcileOptions, reconcileCursorSessions } from './cursor-reconcile';
@@ -79,6 +80,8 @@ export interface CursorCollectionResult {
    */
   retiredSourceSessionIds: string[];
   rows: CollectorRow[];
+  /** Which emitted row holds each export turn read this pass (ADR 0100); absent when nothing was reconciled. */
+  sourceTurns?: HeldSourceTurns<CollectorRow>;
   /** Export rows an earlier pass may have stored, rebuilt from this pass's files (ADR 0098). */
   supersededSessionlessRows?: readonly { readonly row: CollectorRow; readonly supersededBy: CollectorRow }[];
   warnings: LocalHistoryWarning[];
@@ -634,17 +637,20 @@ const reconcileCursorRows = (
   rows: CollectorRow[],
   turns: CursorCsvTurn[],
   options: CursorReconcileOptions,
-): CollectorRow[] => {
+): { readonly heldTurns: readonly (readonly CursorCsvTurn[])[]; readonly rows: CollectorRow[] } => {
   if (!turns.length) {
-    return rows;
+    return { heldTurns: rows.map(() => []), rows };
   }
   const sessions = rows.map(cursorRowToSession);
   const reconciled = reconcileCursorSessions(sessions, turns, options);
   // A session the export did not touch comes back as the same object: its cached row stays as is.
-  return reconciled.map((session, index) => {
-    const row = rows[index];
-    return row && session === sessions[index] ? row : sessionToUsageRow(session);
-  });
+  return {
+    heldTurns: reconciled.heldTurns,
+    rows: reconciled.sessions.map((session, index) => {
+      const row = rows[index];
+      return row && session === sessions[index] ? row : sessionToUsageRow(session);
+    }),
+  };
 };
 
 export const collectCursor = withPerfSpan(
@@ -713,7 +719,7 @@ const rebuildSupersededSessionlessRows = (
       .slice(0, size)
       .sort((left, right) => left.readIndex - right.readIndex)
       .map(({ file }) => file);
-    for (const rebuilt of reconcileCursorRows(dbRows, dedupeCursorCsvTurns(prefix), options)) {
+    for (const rebuilt of reconcileCursorRows(dbRows, dedupeCursorCsvTurns(prefix), options).rows) {
       const identity = isSessionlessRow(rebuilt) ? rebuiltRowIdentity(rebuilt) : null;
       if (identity === null || emittedKeys.has(identity.key) || pairs.has(identity.content)) {
         continue;
@@ -779,6 +785,7 @@ const cursorExportSupersession = (
 interface CursorCsvCollection {
   readonly rejectedMetricRecords: number;
   readonly rows: CollectorRow[];
+  readonly sourceTurns?: HeldSourceTurns<CollectorRow>;
   readonly supersededSessionlessRows?: SupersededSessionlessRows;
   readonly warnings: LocalHistoryWarning[];
 }
@@ -819,13 +826,15 @@ const collectCursorCsv = (
       return { rejectedMetricRecords, rows: dbRows, warnings };
     }
     const options = cursorCsvReconcileOptions(cursorCsv);
-    const rows = reconcileCursorRows(dbRows, turns, options);
+    const { heldTurns, rows } = reconcileCursorRows(dbRows, turns, options);
     const supersession = yield* cursorExportSupersession(storage, dbRows, turnsByFile, rows, options);
+    const declaration = declareCursorSourceTurns(rows, heldTurns, options.reconcileWindowMs);
     return {
       rejectedMetricRecords,
       rows,
+      sourceTurns: declaration.sourceTurns,
       ...(supersession.pairs === undefined ? {} : { supersededSessionlessRows: supersession.pairs }),
-      warnings: [...warnings, ...supersession.warnings],
+      warnings: [...warnings, ...supersession.warnings, ...declaration.warnings],
     };
   });
 
@@ -875,6 +884,7 @@ export const collectCursorResult = (
       return {
         retiredSourceSessionIds: [],
         rows: csv?.rows ?? dbRows,
+        ...(csv?.sourceTurns === undefined ? {} : { sourceTurns: csv.sourceTurns }),
         ...(csv?.supersededSessionlessRows === undefined
           ? {}
           : { supersededSessionlessRows: csv.supersededSessionlessRows }),

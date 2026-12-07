@@ -864,6 +864,8 @@ export interface DelegationJobView {
   readonly jobId: string;
   readonly live: boolean;
   readonly machineId: string;
+  /** The worker's own harness session id, as the harness reported it at launch; `null` before init or when it reported none. */
+  readonly nativeSessionId: string | null;
   readonly notes: readonly string[];
   readonly qualification: {
     readonly admissibleRoutes: number;
@@ -956,20 +958,27 @@ export interface DelegationJobView {
 }
 
 /**
- * Thrown when no admissible reduction brings a view under `DELEGATION_BOUNDS.maxJobViewBytes`. By
+ * Thrown when no admissible reduction brings a view under the bound applied: `DELEGATION_BOUNDS.maxJobViewBytes`
+ * less the caller's `reservedBytes`. By
  * construction it is unreachable for a record the parsers admit (every list can be emptied and every
  * free text cut to one character; what is left is bounded by the field bounds well under the
  * budget), so reaching it means the field bounds changed without this projection.
  */
 export class DelegationJobViewBoundError extends Error {
+  /** The bound the projection applied: the full limit less the reserved bytes. */
+  readonly bound: number;
   readonly bytes: number;
   readonly jobId: string;
   override readonly name = 'DelegationJobViewBoundError';
 
-  constructor(jobId: string, bytes: number) {
+  constructor(jobId: string, bytes: number, reservedBytes: number) {
+    const bound = DELEGATION_BOUNDS.maxJobViewBytes - reservedBytes;
     super(
-      `The delegation job view stays at ${bytes} bytes after every reduction, over its bound of ${DELEGATION_BOUNDS.maxJobViewBytes}.`,
+      reservedBytes === 0
+        ? `The delegation job view stays at ${bytes} bytes after every reduction, over its bound of ${bound}.`
+        : `The delegation job view stays at ${bytes} bytes after every reduction, over its bound of ${bound} (${DELEGATION_BOUNDS.maxJobViewBytes} bytes less ${reservedBytes} reserved).`,
     );
+    this.bound = bound;
     this.bytes = bytes;
     this.jobId = jobId;
   }
@@ -977,6 +986,12 @@ export class DelegationJobViewBoundError extends Error {
 
 export interface DelegationJobViewOptions {
   readonly now: string;
+  /**
+   * UTF-8 bytes an edge appends to the view after projecting it (the web wire adds the served
+   * session row id), taken off `DELEGATION_BOUNDS.maxJobViewBytes` so the enriched view still fits
+   * that bound. Defaults to 0; anything but a non-negative safe integer is a `RangeError`.
+   */
+  readonly reservedBytes?: number;
 }
 
 const EXECUTION_STATUS: Readonly<Record<DelegationJobState, DelegationExecutionStatus>> = {
@@ -1239,6 +1254,11 @@ export const projectDelegationJobView = (
   evaluations: readonly DelegationEvaluation[],
   options: DelegationJobViewOptions,
 ): DelegationJobView => {
+  const reservedBytes = options.reservedBytes ?? 0;
+  if (!Number.isSafeInteger(reservedBytes) || reservedBytes < 0) {
+    throw new RangeError(`reservedBytes must be a non-negative safe integer, got ${reservedBytes}.`);
+  }
+  const budget = DELEGATION_BOUNDS.maxJobViewBytes - reservedBytes;
   const ordered = newestFirst(evaluations.filter((evaluation) => evaluation.jobId === job.jobId));
   const automated = ordered.filter((evaluation) => evaluation.author === 'automated-check');
   const verifications = ordered.filter(
@@ -1417,6 +1437,7 @@ export const projectDelegationJobView = (
       jobId: job.jobId,
       live: isLiveDelegationState(job.state),
       machineId: job.machineId,
+      nativeSessionId: job.nativeSessionId,
       notes: buildNotes(job, counted),
       qualification: summarizeQualification(job.qualification, excludedRouteSlots - trim.excludedRoutes),
       refusal,
@@ -1464,7 +1485,7 @@ export const projectDelegationJobView = (
     };
   };
 
-  const fitsAt = (trim: ViewTrim): boolean => viewBytes(build(trim)) <= DELEGATION_BOUNDS.maxJobViewBytes;
+  const fitsAt = (trim: ViewTrim): boolean => viewBytes(build(trim)) <= budget;
   type CountedCut = Exclude<keyof ViewTrim, 'prose'>;
   /** The list cuts in the order they apply; each is tried only as far as the bound needs. */
   const steps: readonly { readonly available: (trim: ViewTrim) => number; readonly key: CountedCut }[] = [
@@ -1491,7 +1512,7 @@ export const projectDelegationJobView = (
   let applied = NO_TRIM;
   let view = build(applied);
   for (const step of steps) {
-    if (viewBytes(view) <= DELEGATION_BOUNDS.maxJobViewBytes) {
+    if (viewBytes(view) <= budget) {
       return view;
     }
     const cut = smallestFittingCut(step.available(applied), (candidate) =>
@@ -1500,7 +1521,7 @@ export const projectDelegationJobView = (
     applied = { ...applied, [step.key]: cut };
     view = build(applied);
   }
-  if (viewBytes(view) <= DELEGATION_BOUNDS.maxJobViewBytes) {
+  if (viewBytes(view) <= budget) {
     return view;
   }
   // Last resort: one character cap for every free text, the largest that fits, never below one.
@@ -1521,8 +1542,8 @@ export const projectDelegationJobView = (
   applied = { ...applied, prose: longestProse - proseCut };
   view = build(applied);
   const bytes = viewBytes(view);
-  if (bytes > DELEGATION_BOUNDS.maxJobViewBytes) {
-    throw new DelegationJobViewBoundError(job.jobId, bytes);
+  if (bytes > budget) {
+    throw new DelegationJobViewBoundError(job.jobId, bytes, reservedBytes);
   }
   return view;
 };

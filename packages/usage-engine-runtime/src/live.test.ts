@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { lstat, mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
@@ -12,6 +12,7 @@ import {
   WideEventResourceService,
   WideEventSink,
 } from '@ai-usage/effect-runtime';
+import { formatLocalHistoryError, LocalHistoryError } from '@ai-usage/local-machine/errors';
 import { createLocalHistoryStorage, LocalHistoryStorage } from '@ai-usage/local-machine/local-history';
 import { ensureMachineConfig, readAiUsageConfig, writeMachineConfig } from '@ai-usage/local-machine/machine-config';
 import { createUsageMergeBundle, serializeUsageMergeBundle } from '@ai-usage/report-core/merge-bundle';
@@ -24,7 +25,10 @@ import {
   parseSourceControlSnapshot,
   type SourceControlView,
 } from '@ai-usage/report-core/source-control';
+import { claudeDesktopFixtureRegistry } from '@ai-usage/report-core/test-fixtures/claude-desktop-sessions';
 import { actualCost, normalizeUsageRow } from '@ai-usage/report-core/usage-row';
+import type { ClaudeDesktopSessionObservation } from '@ai-usage/report-core/work-attention';
+import { parseClaudeDesktopSessionFile } from '@ai-usage/report-core/work-attention-native';
 import {
   parseUsageEngineHandoffId,
   parseUsageEngineProjectSourceReference,
@@ -32,6 +36,7 @@ import {
 } from '@ai-usage/usage-engine-control';
 import type { UsageFileMergeService } from '@ai-usage/usage-merge';
 import {
+  importClaudeDesktopSessions,
   importLocalRows,
   importSkillObservations,
   initializeUsageStore,
@@ -149,8 +154,71 @@ describe('live usage engine publication', () => {
       rowsBytes: first.rowsBytes,
     });
     expect(first).not.toHaveProperty('previousRowCount');
+    expect(first).not.toHaveProperty('claudeDesktopTitlesSkipped');
     expect(current.revision).toBe(first.revision);
     expect(current.rowCount).toBe(0);
+  });
+
+  test('returns the Desktop rows the publication capture refused, so the publication event carries them', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'plan155-engine-desktop-refused-'));
+    roots.push(root);
+    const dbPath = path.join(root, 'state', 'usage.sqlite');
+    await Effect.runPromise(initializeUsageStore({ dbPath }));
+    await Effect.runPromise(importLocalRows({ dbPath, machine, rows: [] }));
+    await Effect.runPromise(updateUsageMachineLabel({ dbPath, machine, updatedAt: now }));
+    const registry = claudeDesktopFixtureRegistry({
+      cliSessionIdWithTranscript: 'cli-fixture-transcript',
+      epoch: now,
+      repository: '/fixture/repository',
+      variant: 'minimal',
+    });
+    const observations: ClaudeDesktopSessionObservation[] = [];
+    for (const entry of registry.documents) {
+      const parsed = parseClaudeDesktopSessionFile(entry.document, {
+        accountDirectory: entry.account,
+        fileModifiedAt: entry.modifiedAt.toISOString(),
+        machineId: machine.id,
+        observedAt: entry.modifiedAt.toISOString(),
+        organizationDirectory: entry.organization,
+        relativeFilePath: `.config/Claude/claude-code-sessions/${entry.account}/${entry.organization}/${entry.fileName}`,
+      });
+      if (parsed.kind === 'observation') {
+        observations.push(parsed.observation);
+      }
+    }
+    await Effect.runPromise(
+      importClaudeDesktopSessions({
+        collectedAt: now,
+        completeness: {
+          filesParsed: observations.length,
+          filesSeen: registry.documents.length,
+          rejected: 0,
+          truncated: false,
+          unsupported: registry.documents.length - observations.length,
+        },
+        dbPath,
+        machineId: machine.id,
+        observations,
+      }),
+    );
+    const { Database } = await import('bun:sqlite');
+    const writable = new Database(dbPath);
+    try {
+      writable
+        .query('UPDATE claude_desktop_sessions SET prior_cli_session_ids_json = ? WHERE desktop_session_id = ?')
+        .run('not json', observations[0]?.desktopSessionId ?? '');
+    } finally {
+      writable.close(true);
+    }
+    const publisher = createDurableReportPublisher({
+      configCwd: root,
+      dbPath,
+      machine,
+      now: () => now,
+      storage: createLocalHistoryStorage(path.join(root, 'home')),
+    });
+
+    expect(await publisher.publish()).toMatchObject({ changed: true, claudeDesktopTitlesSkipped: 1 });
   });
 
   test('reports the publication phases with memory figures when AI_USAGE_PERF is enabled, and nothing otherwise', async () => {
@@ -1910,16 +1978,72 @@ describe('live usage engine publication', () => {
     const failure = await runtime.start().catch((error: unknown) => error);
     await runtime.dispose().catch(() => undefined);
 
-    // Startup cleanup can fail too (shutdown reads the machine that config validation never set);
-    // the lifecycle then rejects with an AggregateError whose first error is the startup failure.
-    const startupFailure = failure instanceof AggregateError ? failure.errors[0] : failure;
-    expect(startupFailure).toBeInstanceOf(UsageEngineStartupError);
-    expect(startupFailure).toMatchObject({ phase: 'config-validation' });
-    expect((startupFailure as UsageEngineStartupError).cause).toBeInstanceOf(SyntaxError);
-    expect((startupFailure as Error).message).not.toContain(root);
+    // The machine was never set, so cleanup has no worker to stop: the start rejects with the startup
+    // failure itself, whose cause is the typed config read failure.
+    expect(failure).toBeInstanceOf(UsageEngineStartupError);
+    expect(failure).toMatchObject({ phase: 'config-validation' });
+    const cause = (failure as UsageEngineStartupError).cause;
+    expect(cause).toBeInstanceOf(LocalHistoryError);
+    expect(cause).toMatchObject({ operation: 'readAiUsageConfig' });
+    expect((failure as Error).message).not.toContain(root);
+    expect(formatLocalHistoryError(cause as LocalHistoryError)).not.toContain('sourcePolicies');
     const events = capture.events();
     expect(events.find((event) => event.boundary === 'migration')).toMatchObject({ outcome: 'success' });
     expect(JSON.stringify(events)).not.toContain(root);
+  });
+
+  test('does not reopen or migrate the store during cleanup after store initialization failed', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'plan159-engine-failed-store-initialization-'));
+    roots.push(root);
+    const home = path.join(root, 'home');
+    const dbPath = path.join(root, 'state', 'usage.sqlite');
+    const inboxDirectory = path.join(root, 'state', 'inbox');
+    const temporaryRoot = path.join(root, 'legacy-temp');
+    await Promise.all([
+      mkdir(inboxDirectory, { mode: 0o700, recursive: true }),
+      mkdir(temporaryRoot, { mode: 0o700, recursive: true }),
+      mkdir(home, { mode: 0o700, recursive: true }),
+    ]);
+    // A store from a newer engine: every writer open refuses it, so a second open in cleanup would fail again.
+    const { Database } = await import('bun:sqlite');
+    const newerStore = new Database(dbPath, { create: true, readwrite: true });
+    newerStore.exec('PRAGMA user_version = 999');
+    newerStore.close();
+    await chmod(dbPath, 0o600);
+    const instanceId = '77777777-7777-4777-8777-777777777777';
+    const runtime = createLiveUsageEngineRuntime({
+      sourceOptions: isolatedSourceOptions,
+      acquireWriterLease: async () => ({ release: async () => undefined }),
+      codexLiveAvailable: () => false,
+      configCwd: root,
+      dbPath,
+      inboxDirectory,
+      instanceId,
+      now: () => now,
+      operatorCwd: root,
+      storage: createLocalHistoryStorage(home),
+      temporaryRoot,
+      wideEventSinkLayer: Layer.merge(
+        Layer.succeed(WideEventSink, makeCaptureWideEventSink()),
+        Layer.succeed(
+          WideEventResourceService,
+          makeAiUsageWideEventResource({ instanceId, nodeEnvironment: 'test', surface: 'engine' }),
+        ),
+      ),
+    });
+
+    const failure = await runtime.start().catch((error: unknown) => error);
+    await runtime.dispose().catch(() => undefined);
+
+    // Cleanup skips the store quiesce, which would reopen the writer and run the migrations a second time.
+    expect(failure).toBeInstanceOf(UsageEngineStartupError);
+    expect(failure).toMatchObject({ phase: 'store-initialization' });
+    const inspection = new Database(dbPath, { create: false, readonly: true });
+    try {
+      expect(inspection.query('PRAGMA user_version').get()).toEqual({ user_version: 999 });
+    } finally {
+      inspection.close();
+    }
   });
 
   test('starts lock-first against isolated paths and reports the initial durable revision ready', async () => {

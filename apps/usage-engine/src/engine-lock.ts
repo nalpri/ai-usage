@@ -17,6 +17,7 @@ import {
   readOpenedFileBounded,
   sameFileIdentity as sameIdentity,
 } from '@ai-usage/usage-engine-control/node';
+import { createStoreDirectories } from './created-store-directories';
 
 const LOCK_FILE_SUFFIX = '.engine.lock';
 const RENDEZVOUS_FILE_NAME = 'rendezvous.json';
@@ -92,6 +93,10 @@ export interface AcquireUsageEngineLockOptions {
   readonly afterPublishedLockRollbackAbsent?: (lockPath: string) => Promise<void>;
   /** @internal Fault injection after the replacement final is linked. */
   readonly afterRecoveredLockLinked?: (lockPath: string) => Promise<void>;
+  /** @internal Fault injection after this acquisition created a store path directory, before its checks. */
+  readonly afterStoreDirectoryCreated?: (directory: string) => Promise<void>;
+  /** @internal Fault injection between each directory this acquisition's own `mkdir` created and its record. */
+  readonly beforeCreatedDirectoriesRecorded?: (directory: string) => Promise<void>;
   /** @internal Fault injection before replacement-final rollback inspection. */
   readonly beforePublishedLockRollbackInspection?: (lockPath: string) => Promise<void>;
   /** @internal Fault injection at the post-takeover crash boundary. */
@@ -99,6 +104,8 @@ export interface AcquireUsageEngineLockOptions {
   readonly databasePath: string;
   readonly instanceId: string;
   readonly stateDirectory: string;
+  /** @internal Replaces the directory fsync that makes the store directory's entry durable. */
+  readonly syncDirectory?: (directory: string) => void;
 }
 
 export type UsageEngineLockInspection =
@@ -187,15 +194,58 @@ const validateDatabaseCandidate = (databasePath: string, stats: Stats | undefine
   }
 };
 
-const resolveDatabaseLockTarget = async (
+const DATABASE_DIRECTORY_UNPREPARED = 'Usage engine database directory could not be prepared for writer exclusion.';
+
+interface StoreDirectoryCreation {
+  readonly afterStoreDirectoryCreated: ((directory: string) => Promise<void>) | undefined;
+  readonly beforeCreatedDirectoriesRecorded: ((directory: string) => Promise<void>) | undefined;
+  readonly syncDirectory: ((directory: string) => void) | undefined;
+}
+
+// The creation rule is `created-store-directories.ts`'s. A refusal for a failed record comes after the safety
+// checks, so a safety rejection stays first.
+const createDatabaseLockTarget = async (
+  absoluteDatabasePath: string,
+  creation: StoreDirectoryCreation,
+): Promise<ValidatedDatabaseLockTarget | undefined> => {
+  const directoryPath = path.dirname(absoluteDatabasePath);
+  const created = await createStoreDirectories(directoryPath, creation.beforeCreatedDirectoriesRecorded);
+  if (!created) {
+    return inspectDatabaseLockTarget(absoluteDatabasePath);
+  }
+  try {
+    await creation.afterStoreDirectoryCreated?.(directoryPath);
+    const target = await inspectDatabaseLockTarget(absoluteDatabasePath);
+    created.assertRecorded();
+    if (!target) {
+      throw new Error(DATABASE_DIRECTORY_UNPREPARED);
+    }
+    created.assertStore(target.directory);
+    created.syncParents(creation.syncDirectory);
+    return target;
+  } catch (error) {
+    throw await created.refuse(error);
+  }
+};
+
+const resolveDatabaseLockTarget = (
   databasePathValue: string,
-  createDirectory: boolean,
+  creation: StoreDirectoryCreation | undefined,
 ): Promise<ValidatedDatabaseLockTarget | undefined> => {
   const absoluteDatabasePath = path.resolve(databasePathValue);
+  return creation
+    ? createDatabaseLockTarget(absoluteDatabasePath, creation)
+    : inspectDatabaseLockTarget(absoluteDatabasePath);
+};
+
+/**
+ * An existing database's own name is resolved because a filesystem may answer to several spellings of it, and the
+ * lock path must be the same for all of them.
+ */
+const inspectDatabaseLockTarget = async (
+  absoluteDatabasePath: string,
+): Promise<ValidatedDatabaseLockTarget | undefined> => {
   const directoryPath = path.dirname(absoluteDatabasePath);
-  if (createDirectory) {
-    await mkdir(directoryPath, { mode: 0o700, recursive: true });
-  }
   const directoryStats = await lstat(directoryPath).catch((error: unknown): Stats | undefined => {
     if (errorHasCode(error, 'ENOENT')) {
       return;
@@ -1355,7 +1405,7 @@ export const usageEngineLockPath = (databasePath: string): string => `${path.res
 export const inspectUsageEngineLock = async (databasePathValue: string): Promise<UsageEngineLockInspection> => {
   let lockPath = usageEngineLockPath(databasePathValue);
   try {
-    const target = await resolveDatabaseLockTarget(databasePathValue, false);
+    const target = await resolveDatabaseLockTarget(databasePathValue, undefined);
     if (!target) {
       return { path: lockPath, state: 'absent' };
     }
@@ -1403,17 +1453,24 @@ export const inspectUsageEngineLock = async (databasePathValue: string): Promise
 
 export const acquireUsageEngineLock = async ({
   afterRecoveredLockLinked,
+  afterStoreDirectoryCreated,
   afterPublishedLockRollbackAbsent,
+  beforeCreatedDirectoriesRecorded,
   beforeRecoveredLockPublication,
   beforePublishedLockRollbackInspection,
   databasePath: databasePathValue,
   instanceId: instanceIdValue,
   stateDirectory: stateDirectoryValue,
+  syncDirectory,
 }: AcquireUsageEngineLockOptions): Promise<UsageEngineLock> => {
   const instanceId = parseUsageEngineInstanceId(instanceIdValue);
-  const target = await resolveDatabaseLockTarget(databasePathValue, true);
+  const target = await resolveDatabaseLockTarget(databasePathValue, {
+    afterStoreDirectoryCreated,
+    beforeCreatedDirectoriesRecorded,
+    syncDirectory,
+  });
   if (!target) {
-    throw new Error('Usage engine database directory could not be prepared for writer exclusion.');
+    throw new Error(DATABASE_DIRECTORY_UNPREPARED);
   }
   const stateDirectory = await ensurePrivateStateDirectory(stateDirectoryValue);
   const lockPath = target.lockPath;
