@@ -229,8 +229,10 @@ interface ParsedPullRequest {
 /**
  * The text `String(list)` gives for a JSON list of timestamp text, read without recursion so that no
  * nesting depth overflows the stack: elements joined by commas, nested lists joined in place, `null`
- * as empty text. `undefined` when the value is not a list or holds an object: an object's string form
- * throws when its `toString` is not callable, and otherwise reads `[object Object]`, which names no date.
+ * as empty text. `undefined` when the value is not a list or holds an object. An object is not a
+ * timestamp: its text is `[object Object]`, or its conversion throws when its `toString` is not
+ * callable. A date parser may skip that text (before the date, or inside a parenthesized comment),
+ * so the hand parser's `String` coercion accepted such lists by accident; they are refused.
  */
 const timestampListText = (value: unknown): string | undefined => {
   if (!Array.isArray(value)) {
