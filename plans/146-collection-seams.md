@@ -1477,3 +1477,24 @@ database once more; the Claude cache change rides the re-read version 28 already
 reuses the cache now reports the same warnings as the pass that read the files (a Cursor pass served from
 its cache used to drop them). No stored row changes. Rollback: an older binary ignores the new cache files
 and reads the databases once more."
+
+**Review fixes, round 1 (2026-12-07).** The database fingerprint now asks whether the `-wal` exists before
+reading its metadata (`9a106158`): a database without a `-wal` failed one metadata read on every
+fingerprint, which doubled its cost (micro-benchmark about 10 µs against 5 µs per database). A dangling
+symlink `-wal` now reads as absent, since it holds nothing SQLite can read; one with a target is still
+refused, so nothing a reading depends on escapes the key. Re-measured against `92d1215b` (load 28 to 32,
+indicative): Cursor +4.7 to +8.0 % on the grown home and +4.7 to +6.2 % on the small fixture; OpenCode
+-4.3 to +1.2 % grown and +6.7 to +15.5 % small (warm 0.11-0.17 ms). The fingerprint tests now kill the
+two mutants they let through (`c9ea9a5c`): the real-file case restores the exact `mtimeMs` and asserts it,
+and a memory-storage case replaces the database, then the `-wal`, with the same bytes at the same mtime,
+so dropping either inode from the key fails. Recorded rather than changed: F1's commit `5c2033a5` does
+not load on its own (it imports the memory store `7fcc6199` adds), so at that commit the whole
+`db-collectors.test.ts` file and the typecheck fail, and the criterion "the marked assertions fail on the
+base" was not shown through those tests. It cannot be: the base collectors never consult a store seam, and
+on `TestMemoryStorage` their file cache is off, so every hit assertion fails there, not only the marked
+one. The seeded-real-home comparison above replaces it. Also a change for Claude: a cache path the private
+reader refuses (a symlink, an unreadable file) used to fail the Claude pass when the cache was written. It
+now turns the cache off for the pass (`disabled`, `unreadable`, on the perf spans), as the OpenCode and
+Cursor caches already did, so such a path costs a full Claude read every pass without a warning. Surfacing
+it as a source warning needs a new published warning code in `usage-engine-runtime`, which is outside this
+packet.
