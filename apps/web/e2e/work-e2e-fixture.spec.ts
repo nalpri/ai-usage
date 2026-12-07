@@ -624,6 +624,53 @@ test('declared outcomes whose refresh fails keep the last ranking and say it may
   await expect(rowNamed(page, BLOCKED_TITLE)).toHaveCount(1);
 });
 
+test("one history window's failed declared outcomes are not shown while another window is read", async ({ page }) => {
+  await page.goto('/work/sessions');
+  await waitForHydratedWork(page);
+  await expect(rowNamed(page, BLOCKED_TITLE)).toHaveCount(1);
+  let failing = true;
+  let releaseNext: (() => void) | undefined;
+  const nextHeld = new Promise<void>((resolve) => {
+    releaseNext = resolve;
+  });
+  await page.route(`**${WORK_ATTENTION_PATH}`, async (route) => {
+    if (failing) {
+      failing = false;
+      await route.fulfill({
+        body: encodeRpcResponseBody({
+          code: 'Unavailable',
+          data: {},
+          defined: true,
+          message: 'Work attention is unavailable.',
+          status: 500,
+        }),
+        contentType: 'application/json',
+        headers: { 'x-ai-usage-expected-error': 'shell-route' },
+        status: 500,
+      });
+      return;
+    }
+    await nextHeld;
+    await route.continue();
+  });
+  const main = page.getByRole('main');
+  await main.locator('[data-work-project-context] > summary').click();
+  const windowSelect = main.getByRole('combobox', { name: 'History window' });
+  const readContext = main.getByRole('button', { name: 'Read project context', exact: true });
+  await windowSelect.selectOption('180');
+  await readContext.click();
+  const failure = main.locator('[data-work-read-failure]');
+  await expect(failure.getByRole('alert')).toContainText('Work attention is unavailable.');
+  await windowSelect.selectOption('365');
+  await readContext.click();
+  // The 365-day window is being read: the 180-day failure and its Retry are not its own.
+  await expect(main.getByText('Reading declared outcomes…', { exact: true })).toBeVisible();
+  await expect(failure).toHaveCount(0);
+  releaseNext?.();
+  await expect(rowNamed(page, BLOCKED_TITLE)).toHaveCount(1);
+  await expect(failure).toHaveCount(0);
+});
+
 test('a declared-outcomes refresh that fails while the root drawer is open is said in the drawer, with its Retry', async ({
   page,
 }) => {

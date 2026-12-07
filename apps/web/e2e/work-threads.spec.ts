@@ -429,6 +429,38 @@ test('a task whose refresh fails keeps its last answer and says it may be out of
   await expect(main.getByRole('heading', { name: 'Understand a declined payment' })).toBeVisible();
 });
 
+test("one search's failed task list is not shown while another search is read", async ({ page }) => {
+  await open(page);
+  let releaseNext: (() => void) | undefined;
+  const nextHeld = new Promise<void>((resolve) => {
+    releaseNext = resolve;
+  });
+  await page.route('**/rpc/workThreads/list', async (route) => {
+    const input = decodeRpcResponseBody(route.request().postData() ?? '{}');
+    const search = typeof input === 'object' && input !== null && 'search' in input ? input.search : null;
+    if (search === 'refused search') {
+      await route.fulfill(detailUnavailable('Tasks could not be read from the usage store.'));
+      return;
+    }
+    if (search === 'payment') {
+      await nextHeld;
+    }
+    await route.continue();
+  });
+  const main = page.getByRole('main');
+  const searchbox = page.getByRole('searchbox', { name: 'Search tasks' });
+  await searchbox.fill('refused search');
+  const failure = main.locator('[data-work-read-failure]');
+  await expect(failure.getByRole('alert')).toContainText('Tasks could not be read from the usage store.');
+  await searchbox.fill('payment');
+  await expect.poll(() => new URL(page.url()).searchParams.get('q')).toBe('payment');
+  // The other search is being read: the first search's failure and its Retry are not its own.
+  await expect(failure).toHaveCount(0);
+  releaseNext?.();
+  await expect(row(page, ids.payments)).toHaveCount(1);
+  await expect(failure).toHaveCount(0);
+});
+
 test('source availability stays on one quiet line until its details are opened with the keyboard', async ({ page }) => {
   await open(page);
   const availability = page.locator('details[aria-label="Source availability"]');

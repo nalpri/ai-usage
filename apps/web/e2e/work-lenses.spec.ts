@@ -3,7 +3,7 @@ import AxeBuilder from '@axe-core/playwright';
 import type { Locator, Page } from '@playwright/test';
 import { parse } from 'valibot';
 import { expect, test } from './browser-test';
-import { decodeRpcResponseBody } from './rpc-test-transport';
+import { decodeRpcResponseBody, encodeRpcResponseBody } from './rpc-test-transport';
 
 // Stable seeds of the process fixture; journeys in other specs add their own tasks beside them.
 const ids = {
@@ -188,6 +188,49 @@ test('the Timeline lens draws project lanes and answers the keyboard', async ({ 
   await expect(toggle).toHaveAttribute('aria-expanded', 'true');
   expect({ from: param(page, 'from'), to: param(page, 'to'), open: param(page, 'open') }).toEqual(window);
   await expect(lensLink(page, 'Timeline')).toHaveAttribute('aria-current', 'page');
+});
+
+test("one search's failed timeline is not shown while another search is read", async ({ page }) => {
+  await openWork(page, '?view=timeline');
+  await expect(timeline(page)).toBeVisible();
+  let releaseNext: (() => void) | undefined;
+  const nextHeld = new Promise<void>((resolve) => {
+    releaseNext = resolve;
+  });
+  await page.route('**/rpc/workThreads/list', async (route) => {
+    const input = parse(workThreadsListInputSchema, decodeRpcResponseBody(route.request().postData() ?? '{}'));
+    if (input.search === 'refused search') {
+      await route.fulfill({
+        body: encodeRpcResponseBody({
+          code: 'Unavailable',
+          data: {},
+          defined: true,
+          message: 'Tasks could not be read from the usage store.',
+          status: 500,
+        }),
+        contentType: 'application/json',
+        headers: { 'x-ai-usage-expected-error': 'shell-route' },
+        status: 500,
+      });
+      return;
+    }
+    if (input.search === 'payment') {
+      await nextHeld;
+    }
+    await route.continue();
+  });
+  const searchbox = page.getByRole('searchbox', { name: 'Search tasks' });
+  await searchbox.fill('refused search');
+  const failure = page.getByRole('main').locator('[data-work-read-failure]');
+  await expect(failure.getByRole('alert')).toContainText('Tasks could not be read from the usage store.');
+  await searchbox.fill('payment');
+  await expect.poll(() => param(page, 'q')).toBe('payment');
+  // The other search is being read: the first search's failure and its Retry are not its own.
+  await expect(page.locator('.wtl-status')).toContainText('Reading the tasks of this filter…');
+  await expect(failure).toHaveCount(0);
+  releaseNext?.();
+  await expect(page.locator('.wtl-status')).not.toContainText('Reading the tasks of this filter…');
+  await expect(failure).toHaveCount(0);
 });
 
 test('the Disk lens lists each checkout once, in a table read by row and column', async ({ page }) => {

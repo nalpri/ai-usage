@@ -65,7 +65,11 @@
     }
   });
   // Kept through a Retry, so the region and its focused Retry stay until the read answers.
-  const timelineFailure = createRetainedQueryFailure(() => timeline);
+  // Keyed by filter: the failure of one project or search is never shown while another is read.
+  const timelineFailure = createRetainedQueryFailure(
+    () => timeline,
+    () => JSON.stringify([filter.project, filter.search]),
+  );
   const readError = $derived(timelineFailure.current?.message ?? null);
 
   // Expanding a lane rewrites the URL too: the window and the grouping are read as plain values so

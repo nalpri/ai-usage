@@ -95,7 +95,11 @@
   const dataset = $derived(contextRead.ok ? (attentionQuery.data ?? null) : null);
   // A Retry clears the error of a read without data while it asks again; the failure, its region and
   // its focused Retry stay until the read answers.
-  const attentionFailure = createRetainedQueryFailure(() => attentionQuery);
+  // Keyed by request: the failure of one history window or project is never shown while another is read.
+  const attentionFailure = createRetainedQueryFailure(
+    () => attentionQuery,
+    () => (contextRead.ok ? JSON.stringify(contextRead.input) : null),
+  );
   const attentionError = $derived.by(() => {
     if (!contextRead.ok) {
       return contextRead.error.message;

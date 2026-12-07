@@ -146,8 +146,12 @@
   ]);
   const skippedEvents = $derived(datasets.reduce((total, value) => total + value.skippedEvents, 0));
   // A Retry clears the error of a page without data while it asks again; the failure, its region and
-  // its focused Retry stay until the pages answer.
-  const listFailure = createRetainedQueryFailure(() => combinedReadObservation(listQueries));
+  // its focused Retry stay until the pages answer. Keyed by tab, project and search: the failure of
+  // one list is never shown while another is read (its pages are one read).
+  const listFailure = createRetainedQueryFailure(
+    () => combinedReadObservation(listQueries),
+    () => JSON.stringify([query.tab, query.project, query.search, query.limit]),
+  );
   const listError = $derived(listFailure.current?.message ?? null);
   let loadingMore = $state(false);
   const listFetching = $derived(listQueries.some((result) => result.isFetching));
