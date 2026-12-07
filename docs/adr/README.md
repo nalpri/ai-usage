@@ -49,7 +49,7 @@ was deleted.
 | [0006](0006-one-browser-regression-stack.md) | One browser regression stack (Playwright) | 2026-07-22 | Accepted, amended 2026-10-24 (design-system fixture exception) and 2026-12-05 (eight Linux baselines in two specs) |
 | [0007](0007-server-render-report-bootstrap.md) | Server-render the report bootstrap and initial destination | 2026-07-22 | Accepted, amended 2026-08-08, 2026-10-24 and by 0009 and 0076 |
 | [0008](0008-wide-event-presentation-provenance-and-delivery.md) | Wide-event presentation, provenance, delivery diagnostics | 2026-07-22 | Accepted; supersedes clauses of 0014; consolidated in 0014's current statement |
-| [0009](0009-sole-writer-usage-engine-and-direct-sqlite-readers.md) | Sole-writer usage engine, direct SQLite readers | 2026-07-31 | Accepted; amends 0001, 0002, 0007, 0008, 0014; amended by 0024, 2026-10-24 and 0094; extended by 0075 |
+| [0009](0009-sole-writer-usage-engine-and-direct-sqlite-readers.md) | Sole-writer usage engine, direct SQLite readers | 2026-07-31 | Accepted; amends 0001, 0002, 0007, 0008, 0014; amended by 0024, 2026-10-24, 0094 and 2026-12-07 (one host and one PID namespace per store); extended by 0075 |
 | [0010](0010-sveltekit-contract-first-browser-boundary.md) | SvelteKit with a contract-first oRPC browser boundary | 2026-08-02 | Superseded by 0076 (2026-10-24) |
 | [0011](0011-sveltekit-bun-runtime.md) | Run SvelteKit with svelte-adapter-bun | 2026-08-09 | Superseded by 0072 (2026-10-24) |
 | [0012](0012-tanstack-query-browser-server-state-ownership.md) | TanStack Query owns browser server state | 2026-08-08 | Superseded by 0076 (2026-10-24) |
