@@ -11,7 +11,7 @@ import type { StandardJSONSchemaV1, StandardSchemaV1 } from 'effect/StandardSche
  * Internal to the adapter (ADR 0107).
  */
 
-/** Unknown keys refused at every level; every issue reported, never the rejected value (`reportInput` stays off). */
+/** Unknown keys refused at every level and every issue reported; an issue never carries the rejected value. */
 const parseOptions = { errors: 'all', onExcessProperty: 'error' } as const;
 
 /** A Standard JSON Schema target this module does not render; the Standard JSON Schema spec says to throw. */
