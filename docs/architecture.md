@@ -182,12 +182,13 @@ that only new demand (a source wake or an explicit request) starts an attempt.
 An explicit request is admitted during the backoff (ADR 0097). While RTK
 savings are enabled, detected and behind the session data and an RTK run is
 queued or running, every publication attempt waits, an explicit one included.
-The step that ends that wait asks for a publication wake: an RTK run that
-finishes having caught up with every change that needs it, whatever its
-outcome; RTK disabled or reported no longer detected; its queued run dropped,
-or a rerun it needs refused. A wake starts an attempt only while one is owed
-when it is admitted, so a wake that arrives after another attempt served its
-demand starts none (ADR 0097).
+When an attempt is still owed and no publication is queued or running, the
+step that ends that wait asks for a publication wake: an RTK run that finishes
+having caught up with every change that needs it, whatever its outcome; RTK
+disabled or reported no longer detected; its queued run dropped, or a rerun it
+needs refused. A wake starts an attempt only while one is owed when it is
+admitted, so a wake that arrives after another attempt served its demand starts
+none unless other demand became owed in the meantime (ADR 0097).
 
 A review or delegation worker the engine stops (a cancel, a shutdown, a
 timeout or its deadline) receives SIGTERM, then SIGKILL after 5 s. Once it has

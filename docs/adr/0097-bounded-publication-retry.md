@@ -48,14 +48,16 @@ explicit request. A success resets the count.
   enabled, detected and behind the session data, with a run queued or running
   to catch up. That wait ends when an RTK run catches up with every change that
   needs it (whatever its outcome), when RTK is disabled or no longer detected,
-  or when its queued run is dropped or a rerun it needs is refused; the step
-  that ends it asks for a publication wake through the admission above. (Added
-  2026-12-07.)
+  or when its queued run is dropped or a rerun it needs is refused; when an
+  attempt is still owed and no publication is queued or running, the step that
+  ends it asks for a publication wake through the admission above. (Added
+  2026-12-07, amended after review.)
 - The admission starts an attempt only while one is owed at that moment: data
   or a request that no successful attempt covered. A wake that arrives after
-  another attempt served its demand starts none, so it spends no step of the
-  retry budget; a pending explicit request is always owed. (Added 2026-12-07
-  after review.)
+  another attempt served its demand starts none unless other demand became
+  owed in the meantime, so a wake with nothing owed spends no step of the retry
+  budget; a pending explicit request is always owed. (Added 2026-12-07 after
+  review, amended after review.)
 
 ## Consequences
 
