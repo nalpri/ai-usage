@@ -962,6 +962,60 @@ describe('scheduled source adapters', () => {
     },
   );
 
+  // A config valid when the run detects the source and broken when the run body reads it again is a config failure
+  // too, never a plain run failure.
+  test.each([
+    ['github.pull-requests', { ghAvailable: () => true }],
+    ['jira.issues', { acliAvailable: () => true }],
+  ] as const)('fails the %s run when its config breaks after the run detected it', async (sourceId, executable) => {
+    const root = mkdtempSync(path.join(tmpdir(), 'engine-source-work-fact-broken-'));
+    try {
+      const home = path.join(root, 'home');
+      const storage = createLocalHistoryStorage(home);
+      const configPath = aiUsageConfigPath(storage);
+      mkdirSync(path.dirname(configPath), { recursive: true });
+      writeFileSync(configPath, '{}', { mode: 0o600 });
+      let configReads = 0;
+      const brokenAfterFirstRead: typeof storage = {
+        ...storage,
+        readText: (filePath, ...rest) => {
+          if (filePath === configPath) {
+            configReads++;
+            if (configReads > 1) {
+              return Effect.succeed('{"projectAliases":7}');
+            }
+          }
+          return storage.readText(filePath, ...rest);
+        },
+      };
+      const registry = await Effect.runPromise(
+        createScheduledSourceRegistry({ ...isolatedSourceOptions, ...executable, configCwd: root, machine }).pipe(
+          Effect.provideService(LocalHistoryStorage, brokenAfterFirstRead),
+        ),
+      );
+      const source = registry.get(sourceId);
+      if (!source) {
+        throw new Error('The source is missing');
+      }
+      configReads = 0;
+
+      const exit = await Effect.runPromiseExit(source.run(progressContext([])));
+
+      expect(configReads).toBe(2);
+      const failure = Exit.isFailure(exit) ? exit.cause.reasons.find((reason) => reason._tag === 'Fail') : undefined;
+      const error = failure?._tag === 'Fail' ? failure.error : exit;
+      expect(error).toMatchObject({
+        _tag: 'SourceRunError',
+        kind: 'config-invalid',
+        message: `The ai-usage config is invalid: ${configPath}`,
+        sourceId,
+      });
+      expect(error instanceof SourceRunError ? error.cause : undefined).toMatchObject({ path: configPath });
+    } finally {
+      rmSync(root, { force: true, recursive: true });
+    }
+  });
+
   test('enriches the complete stored local row set without clearing prior facts', async () => {
     const home = mkdtempSync(path.join(tmpdir(), 'plan052-engine-source-rtk-'));
     try {
