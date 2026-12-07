@@ -618,7 +618,7 @@
   // invalidation, its project groups may also predate such a write.
   const readRevision = (): ReportGroupsRead => {
     if (newerSessionRevision) {
-      return { kind: 'older-than-publication' };
+      return { detailOpen: detailRoute !== null, kind: 'older-than-publication' };
     }
     return reportDestinationReadSinceInvalidation(queryClient)
       ? { kind: 'read', revision: currentRevision() }

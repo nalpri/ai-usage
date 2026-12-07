@@ -157,6 +157,7 @@ describe('createProjectGroupSave', () => {
     let hold = false;
     let failNext = false;
     let preserve = false;
+    let detailOpen = false;
     let publication = 1;
     let holdCommands = false;
     let failNextCommand = false;
@@ -218,7 +219,7 @@ describe('createProjectGroupSave', () => {
     // invalidated.
     const readRevision = (): ReportGroupsRead => {
       if (newerSessionRevision()) {
-        return { kind: 'older-than-publication' };
+        return { kind: 'older-than-publication', detailOpen };
       }
       return reportDestinationReadSinceInvalidation(queryClient)
         ? { kind: 'read', revision: currentRevision() }
@@ -276,9 +277,13 @@ describe('createProjectGroupSave', () => {
       failNextRead: () => {
         failNext = true;
       },
-      /** A session detail opens (`true`) or closes (`false`): reads keep the shown revision while open. */
-      preserveRevision: (next: boolean) => {
+      /**
+       * Reads keep the shown revision (`true`) or follow the publication (`false`). A session detail
+       * keeps it while open; Sessions keeps it after its detail closed, until the new data is applied.
+       */
+      preserveRevision: (next: boolean, detail: 'closed' | 'open' = 'open') => {
         preserve = next;
+        detailOpen = next && detail === 'open';
       },
       /** Destination reads from now on wait for `release`. */
       holdReads: () => {
@@ -300,10 +305,14 @@ describe('createProjectGroupSave', () => {
     message: 'Project groups can be saved again once the report has been read again.',
   } as const;
 
-  const olderThanPublication = {
+  const olderWithDetailOpen = {
     kind: 'failed',
-    message:
-      'Project groups can be saved once the report shows the new data: close the session detail or apply the new session data.',
+    message: 'Project groups can be saved once the report shows the new data: close the session detail.',
+  } as const;
+
+  const olderUntilApplied = {
+    kind: 'failed',
+    message: 'Project groups can be saved once the report shows the new data: apply the new session data.',
   } as const;
 
   /** Save B, from an editor mounted now or from a warning cleanup; each sends `['group-1']`'s id list. */
@@ -405,13 +414,13 @@ describe('createProjectGroupSave', () => {
         };
       },
       name: 'an open session detail kept the read at the revision shown before it',
-      refused: { cleanup: olderThanPublication, editor: olderThanPublication },
+      refused: { cleanup: olderWithDetailOpen, editor: olderWithDetailOpen },
     },
     {
       act: async (live) => {
         // Sessions keeps the shown revision after its detail closes, until the new session data is
         // applied (the component's `pendingRevisionApply`): preservation outlives the detail.
-        live.preserveRevision(true);
+        live.preserveRevision(true, 'closed');
         await savedA(live);
         if (live.destination.getCurrentResult().data?.revision !== 'revision-1') {
           throw new Error('The read after save A did not keep the preserved revision.');
@@ -423,7 +432,7 @@ describe('createProjectGroupSave', () => {
         };
       },
       name: 'the session detail closed but Sessions keeps the revision shown before it until the new data is applied',
-      refused: { cleanup: olderThanPublication, editor: olderThanPublication },
+      refused: { cleanup: olderUntilApplied, editor: olderUntilApplied },
     },
   ];
 

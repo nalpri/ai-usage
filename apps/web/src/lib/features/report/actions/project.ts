@@ -9,11 +9,13 @@ export type SaveProjectGroups = (groups: readonly ProjectGroupConfig[], revision
  * again; or that the view keeps it at a revision older than the current publication (an open
  * session detail, or a Sessions exploration until its new data is applied), so its groups may
  * predate a write the engine already accepted and no read will come until the operator moves on.
+ * `detailOpen` says which way out exists: while a detail is open, "Apply new session data" is
+ * disabled and closing the detail is the one; otherwise applying the new session data is.
  */
 export type ReportGroupsRead =
   | { readonly kind: 'read'; readonly revision: string }
   | { readonly kind: 'not-read-again' }
-  | { readonly kind: 'older-than-publication' };
+  | { readonly kind: 'older-than-publication'; readonly detailOpen: boolean };
 
 /**
  * Saves `groups`, read at `revision`, only from groups the report has read after the last accepted
@@ -32,7 +34,7 @@ export const saveProjectGroupsAtRevision = async (
   }
   if (read.kind === 'older-than-publication') {
     throw new Error(
-      'Project groups can be saved once the report shows the new data: close the session detail or apply the new session data.',
+      `Project groups can be saved once the report shows the new data: ${read.detailOpen ? 'close the session detail' : 'apply the new session data'}.`,
     );
   }
   if (read.revision !== revision) {
