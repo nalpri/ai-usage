@@ -124,9 +124,10 @@ export type PublicationRetryAdmission =
   | { readonly _tag: 'refused' };
 
 export interface SourceStartDecision {
+  /** The job a stale-revision skip admitted again in the same step, for the runtime to offer to its queue. */
+  readonly requeuedJob?: SourceJob;
   readonly rtkTargetGeneration: number;
   readonly run: boolean;
-  readonly staleRequeue: boolean;
   readonly startedAt: number;
 }
 
@@ -145,8 +146,6 @@ export interface SourceFinishDecision {
   readonly detected: boolean;
   readonly enabled: boolean;
   readonly needsPublicationWake: boolean;
-  readonly needsRtk: boolean;
-  readonly needsRtkRerun: boolean;
   readonly publicationDataGeneration?: number;
   /**
    * The data generation a publication must cover to serve what this run released: defined
@@ -155,6 +154,8 @@ export interface SourceFinishDecision {
    * dependency (the producer data that release lets through).
    */
   readonly publicationWaitGeneration?: number;
+  /** The RTK dependency job the finish admitted itself (a producer change, or RTK still behind), for the runtime to offer to its queue. */
+  readonly rtkJob?: SourceJob;
   readonly servedProjectionChanged: boolean;
 }
 
@@ -362,9 +363,7 @@ export const sourceControlView = (state: InternalControlState): SourceControlVie
     dirty: state.publication.dirtyGeneration > state.publication.publishedGeneration,
     dirtyGeneration: state.publication.dirtyGeneration,
     lastOutcome: state.publication.lastOutcome,
-    pendingDemand:
-      state.publication.requestedGeneration > state.publication.acknowledgedRequestGeneration ||
-      state.publication.dirtyGeneration > state.publication.publishedGeneration,
+    pendingDemand: publicationDemandPending(state.publication),
     publishedGeneration: state.publication.publishedGeneration,
     queued: state.publication.queued,
     requestedGeneration: state.publication.requestedGeneration,
@@ -444,21 +443,42 @@ export const admitSourceJob = (
   return transition(state, next, job, queuedAt);
 };
 
-const publicationDemandPending = (publication: InternalPublicationState): boolean =>
+/** Whether a publication attempt is owed: data or a request no successful attempt covered yet (ADR 0097). */
+export const publicationDemandPending = (publication: InternalPublicationState): boolean =>
   publication.dirtyGeneration > publication.publishedGeneration ||
   publication.requestedGeneration > publication.acknowledgedRequestGeneration;
 
+/** RTK holds publications back: enabled, detected, behind, with a job queued or running to catch up. */
+const rtkHoldsPublication = (state: InternalControlState): boolean => {
+  const rtk = state.sources['rtk.savings'];
+  return (
+    rtk.enabled &&
+    rtk.availability === 'detected' &&
+    state.rtkRequiredGeneration > state.rtkCompletedGeneration &&
+    (rtk.queued || rtk.running)
+  );
+};
+
+/** Whether `before` to `after` ended an RTK hold with an attempt owed and none queued or running: wake one (ADR 0097). */
+const rtkHoldEndedWithDemand = (before: InternalControlState, after: InternalControlState): boolean =>
+  rtkHoldsPublication(before) &&
+  !rtkHoldsPublication(after) &&
+  !(after.publication.queued || after.publication.running) &&
+  publicationDemandPending(after.publication);
+
 /**
- * A source wake waits for a scheduled retry, which covers its data, unless an
+ * A wake is admitted only while an attempt is owed now, wherever it was computed:
+ * one delayed past the attempt that served its demand starts nothing. A source
+ * wake also waits for a scheduled retry, which covers its data, unless an
  * explicit request is pending: one that RTK held back is attempted on RTK's
- * wake. An explicit request is never refused here.
+ * wake. A pending explicit request is never refused here: it is owed demand.
  */
 const publicationAdmissionRefused = (
   publication: InternalPublicationState,
   queuedAt: number,
   reason: Exclude<PublicationJob['reason'], 'retry'>,
 ): boolean => {
-  if (publication.queued || publication.running) {
+  if (publication.queued || publication.running || !publicationDemandPending(publication)) {
     return true;
   }
   return (
@@ -615,7 +635,11 @@ export const applyDetectionTransition = (
   sourceId: CollectionSourceId,
   detection: SourceDetectionResult,
   modifiedAt: number,
-): StateTransition<{ readonly cancelTimer: boolean; readonly shouldQueue: boolean }> => {
+): StateTransition<{
+  readonly cancelTimer: boolean;
+  readonly shouldQueue: boolean;
+  readonly wakePublication: boolean;
+}> => {
   const current = state.sources[sourceId];
   const cancelTimer = detection.availability !== 'detected';
   const lifecycle = lifecycleAfterDetection(current, detection.availability);
@@ -634,6 +658,7 @@ export const applyDetectionTransition = (
     {
       cancelTimer,
       shouldQueue: current.enabled && detection.availability === 'detected' && !current.queued && !current.running,
+      wakePublication: rtkHoldEndedWithDemand(state, next),
     },
     modifiedAt,
   );
@@ -663,19 +688,27 @@ export const startSourceJobTransition = (
     source.policyRevision === job.policyRevision;
   const queueDepth = Math.max(0, state.queueDepth - 1);
   if (!valid) {
-    const staleRequeue =
-      source.enabled && source.availability === 'detected' && source.policyRevision !== job.policyRevision;
-    const next = withSourceState({ ...state, queueDepth }, job.sourceId, (entry) => ({
+    const skipped = withSourceState({ ...state, queueDepth }, job.sourceId, (entry) => ({
       ...entry,
       lastOutcome: 'skipped',
       lifecycle: lifecycleForIdleSource(entry),
       queued: false,
       reason: skippedJobReason(entry),
     }));
+    // A stale revision is admitted again in this step: no other step sees the source, RTK included, without its job.
+    const requeued =
+      source.policyRevision === job.policyRevision
+        ? { decision: undefined, state: skipped }
+        : admitSourceJob(skipped, job.sourceId, true, startedAt, job.trigger);
     return transition(
       state,
-      next,
-      { rtkTargetGeneration: state.rtkRequiredGeneration, run: false, staleRequeue, startedAt },
+      requeued.state,
+      {
+        ...(requeued.decision === undefined ? {} : { requeuedJob: requeued.decision }),
+        rtkTargetGeneration: state.rtkRequiredGeneration,
+        run: false,
+        startedAt,
+      },
       startedAt,
     );
   }
@@ -692,22 +725,17 @@ export const startSourceJobTransition = (
       warnings: [],
     };
   });
-  return transition(
-    state,
-    next,
-    { rtkTargetGeneration: state.rtkRequiredGeneration, run: true, staleRequeue: false, startedAt },
-    startedAt,
-  );
+  return transition(state, next, { rtkTargetGeneration: state.rtkRequiredGeneration, run: true, startedAt }, startedAt);
 };
 
 export const cancelQueuedSourceJobTransition = (
   state: InternalControlState,
   job: SourceJob,
   modifiedAt: number,
-): StateTransition<void> => {
+): StateTransition<{ readonly wakePublication: boolean }> => {
   const source = state.sources[job.sourceId];
   if (!source.queued) {
-    return transition(state, state, undefined, modifiedAt);
+    return transition(state, state, { wakePublication: false }, modifiedAt);
   }
   const next = withSourceState({ ...state, queueDepth: Math.max(0, state.queueDepth - 1) }, job.sourceId, (entry) => {
     const { nextDueAt: _nextDueAt, ...entryWithoutDueAt } = entry;
@@ -717,7 +745,7 @@ export const cancelQueuedSourceJobTransition = (
       queued: false,
     };
   });
-  return transition(state, next, undefined, modifiedAt);
+  return transition(state, next, { wakePublication: rtkHoldEndedWithDemand(state, next) }, modifiedAt);
 };
 
 export const updateSourceProgressTransition = (
@@ -790,7 +818,6 @@ export const finishSourceJobTransition = (
       : { inputCount: sanitizeCount(result.inputCount), outputCount: sanitizeCount(result.outputCount) }),
     ...(successfulAvailable ? { lastSuccessAt: toIso(finishedAt) } : {}),
   };
-  const needsPublicationWake = servedProjectionChanged || releasedRtkDependency;
   const nextState = withSourceState(
     {
       ...state,
@@ -805,16 +832,24 @@ export const finishSourceJobTransition = (
     job.sourceId,
     () => nextSource,
   );
+  const needsRtkRerun = job.sourceId === 'rtk.savings' && rtkRequiredGeneration > rtkCompletedGeneration;
+  // The RTK dependency is admitted in this step: no other worker sees the target raised without its job.
+  // RTK is enabled whenever it is needed, so it is a configured source.
+  const rtk =
+    needsRtk || needsRtkRerun
+      ? admitSourceJob(nextState, 'rtk.savings', true, finishedAt, 'dependency')
+      : { decision: undefined, state: nextState };
+  const needsPublicationWake =
+    servedProjectionChanged || releasedRtkDependency || rtkHoldEndedWithDemand(state, rtk.state);
   return transition(
     state,
-    nextState,
+    rtk.state,
     {
       changed,
       detected: availability === 'detected',
       enabled: source.enabled,
       needsPublicationWake,
-      needsRtk,
-      needsRtkRerun: job.sourceId === 'rtk.savings' && rtkRequiredGeneration > rtkCompletedGeneration,
+      ...(rtk.decision === undefined ? {} : { rtkJob: rtk.decision }),
       servedProjectionChanged,
       ...(servedProjectionChanged ? { publicationDataGeneration: dirtyGeneration } : {}),
       // Unchanged by an RTK-only release, `dirtyGeneration` is then the producer data it lets through.
@@ -829,10 +864,7 @@ export const startPublicationJobTransition = (
   startedAt: number,
 ): StateTransition<PublicationStartDecision> => {
   const queueDepth = Math.max(0, state.queueDepth - 1);
-  const rtk = state.sources['rtk.savings'];
-  const waitingForRtk =
-    rtk.enabled && rtk.availability === 'detected' && state.rtkRequiredGeneration > state.rtkCompletedGeneration;
-  if (waitingForRtk) {
+  if (rtkHoldsPublication(state)) {
     return transition(
       state,
       { ...state, publication: { ...state.publication, queued: false }, queueDepth },
@@ -902,9 +934,11 @@ export const finishPublicationJobTransition = (
   const acknowledgedRequestGeneration = result
     ? Math.max(state.publication.acknowledgedRequestGeneration, requestTarget)
     : state.publication.acknowledgedRequestGeneration;
-  const pending =
-    state.publication.dirtyGeneration > publishedGeneration ||
-    state.publication.requestedGeneration > acknowledgedRequestGeneration;
+  const pending = publicationDemandPending({
+    ...state.publication,
+    acknowledgedRequestGeneration,
+    publishedGeneration,
+  });
   const followUp: PublicationFinishDecision = result
     ? { requeue: pending ? 'now' : 'none' }
     : failedPublicationFollowUp(state.publication, pending, policy);
@@ -938,10 +972,10 @@ export const setSourcePolicyTransition = (
   sourceId: CollectionSourceId,
   enabled: boolean,
   modifiedAt: number,
-): StateTransition<{ readonly shouldQueue: boolean }> => {
+): StateTransition<{ readonly shouldQueue: boolean; readonly wakePublication: boolean }> => {
   const current = state.sources[sourceId];
   if (current.enabled === enabled) {
-    return transition(state, state, { shouldQueue: false }, modifiedAt);
+    return transition(state, state, { shouldQueue: false, wakePublication: false }, modifiedAt);
   }
   const next = withSourceState(state, sourceId, (entry) => {
     const { nextDueAt: _nextDueAt, ...entryWithoutDueAt } = entry;
@@ -958,7 +992,10 @@ export const setSourcePolicyTransition = (
   return transition(
     state,
     next,
-    { shouldQueue: enabled && current.availability === 'detected' && !current.queued && !current.running },
+    {
+      shouldQueue: enabled && current.availability === 'detected' && !current.queued && !current.running,
+      wakePublication: rtkHoldEndedWithDemand(state, next),
+    },
     modifiedAt,
   );
 };

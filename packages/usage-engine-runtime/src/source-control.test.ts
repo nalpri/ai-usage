@@ -2156,6 +2156,263 @@ describe('source control plane', () => {
     await Effect.runPromise(program.pipe(Effect.provide(capture.layer)));
   });
 
+  /**
+   * An explicit request that RTK holds back while detection then reports RTK missing. One worker:
+   * the second Claude run (the first after detection) blocks until `releaseClaude`, so the request's
+   * job queues behind it and starts before the RTK job Claude's change queues; the writer gate holds
+   * the worker before job `heldJob`, when given, until `releaseWorker`. Every other Claude run changes
+   * nothing, so no other wake reaches the publication. `policyStore` replaces the default store.
+   */
+  const makeRtkHold = (
+    options: {
+      readonly heldJob?: number;
+      readonly policyStore?: SourcePolicyStore;
+      readonly succeedFrom?: number;
+    } = {},
+  ) =>
+    Effect.gen(function* () {
+      const store = options.policyStore ?? (yield* makePolicyStore()).store;
+      const port = yield* makeFailingPublication({ succeedFrom: options.succeedFrom ?? 1 });
+      const rtkAvailability = yield* Ref.make<SourceDetectionResult>(detected);
+      const claudeRuns = yield* Ref.make(0);
+      const claudeStarted = yield* Deferred.make<void>();
+      const releaseClaude = yield* Deferred.make<void>();
+      const jobs = yield* Ref.make(0);
+      const workerHeld = yield* Deferred.make<void>();
+      const releaseWorker = yield* Deferred.make<void>();
+      const writerGate: UsageEngineWriterGate = {
+        ...createUsageEngineWriterGate(),
+        withPermit: (effect) =>
+          Effect.gen(function* () {
+            if ((yield* Ref.updateAndGet(jobs, (count) => count + 1)) === options.heldJob) {
+              yield* Deferred.succeed(workerHeld, undefined);
+              yield* Deferred.await(releaseWorker);
+            }
+            return yield* effect;
+          }),
+      };
+      const control = yield* createSourceControl({
+        initialDetection: 'deferred',
+        initialPublicationOrder: 'externally-published',
+        policyStore: store,
+        publication: port.port,
+        sources: new Map<CollectionSourceId, ScheduledSource>([
+          [
+            'claude.sessions',
+            fakeSource(
+              'claude.sessions',
+              () =>
+                Effect.gen(function* () {
+                  if ((yield* Ref.updateAndGet(claudeRuns, (count) => count + 1)) !== 2) {
+                    return successResult(false);
+                  }
+                  yield* Deferred.succeed(claudeStarted, undefined);
+                  yield* Deferred.await(releaseClaude);
+                  return successResult(true);
+                }),
+              Effect.succeed(detected),
+              Duration.hours(1),
+            ),
+          ],
+          [
+            'rtk.savings',
+            fakeSource(
+              'rtk.savings',
+              () => Effect.succeed(successResult()),
+              Ref.get(rtkAvailability),
+              Duration.hours(1),
+            ),
+          ],
+        ]),
+        writerGate,
+      });
+      // Jobs 1 and 2: RTK and Claude are detected; RTK catches up with nothing, Claude changes nothing.
+      yield* control.detectSource('rtk.savings');
+      yield* control.detectSource('claude.sessions');
+      return {
+        claudeStarted: Deferred.await(claudeStarted),
+        control,
+        port,
+        releaseClaude: Deferred.succeed(releaseClaude, undefined),
+        releaseWorker: Deferred.succeed(releaseWorker, undefined),
+        rtkMissing: Ref.set(rtkAvailability, { availability: 'not-detected', reason: { code: 'input-missing' } }),
+        workerHeld: Deferred.await(workerHeld),
+      };
+    });
+
+  test('attempts an explicit request RTK held back as soon as detectSource reports RTK missing, during a backoff', async () => {
+    const capture = withCaptureSink();
+    const program = Effect.scoped(
+      Effect.gen(function* () {
+        // Jobs: 1-2 detection, 3 the failing request, 4 Claude, 5 the request RTK holds back, 6 RTK.
+        const hold = yield* makeRtkHold({ heldJob: 6, succeedFrom: 2 });
+        const failed = yield* forkCommand(hold.control.publish);
+        expect(yield* Fiber.join(failed).pipe(Effect.flip)).toMatchObject({ reason: 'attempt-failed' });
+        const retryDueAt = (yield* Clock.currentTimeMillis) + 1000;
+        yield* waitForSleeps(capture.pendingSleeps, retryDueAt, 1);
+
+        const claude = yield* forkCommand(hold.control.runSource('claude.sessions'));
+        yield* hold.claudeStarted;
+        const request = yield* forkCommand(hold.control.publish);
+        yield* hold.releaseClaude;
+        yield* hold.workerHeld;
+        expect((yield* hold.control.getSnapshot).publication).toMatchObject({ queued: false, running: false });
+
+        // Detection reports RTK missing before its queued job starts: that ends the hold.
+        yield* hold.rtkMissing;
+        const detection = yield* forkCommand(hold.control.detectSource('rtk.savings'));
+        expect((yield* hold.control.getSnapshot).publication.queued).toBe(true);
+        yield* hold.releaseWorker;
+
+        // The clock does not move: the attempt starts on the detection's wake, not at the retry.
+        yield* waitForCount(hold.port.calls, 2);
+        expect(yield* Fiber.join(request)).toEqual({ changed: true, revision: 'revision-2' });
+        expect(yield* Clock.currentTimeMillis).toBeLessThan(retryDueAt);
+        expect(yield* Fiber.join(claude)).toMatchObject({ publication: { revision: 'revision-2' } });
+        yield* Fiber.join(detection);
+        yield* TestClock.adjust(Duration.seconds(2));
+        yield* yieldToHost(20);
+        expect(yield* Ref.get(hold.port.calls)).toBe(2);
+      }),
+    );
+
+    await Effect.runPromise(program.pipe(Effect.provide(capture.layer)));
+  });
+
+  test('attempts an explicit request RTK held back even when the detection that drops RTK is interrupted right after it commits', async () => {
+    const capture = withCaptureSink();
+    const program = Effect.scoped(
+      Effect.gen(function* () {
+        // Jobs: 1-2 detection, 3 Claude, 4 the request RTK holds back, 5 RTK.
+        const hold = yield* makeRtkHold({ heldJob: 5 });
+        const claude = yield* forkCommand(hold.control.runSource('claude.sessions'));
+        yield* hold.claudeStarted;
+        const request = yield* forkCommand(hold.control.publish);
+        yield* hold.releaseClaude;
+        yield* hold.workerHeld;
+
+        // The detection yields to the scheduler every three operations, so the caller can cancel it
+        // between the step that records RTK missing and the publication wake that step owes.
+        yield* hold.rtkMissing;
+        const detection = yield* forkCommand(
+          hold.control.detectSource('rtk.savings').pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, 3)),
+        );
+        const rtkMissingRecorded = (snapshot: SourceControlView) =>
+          snapshot.sources.some((source) => source.id === 'rtk.savings' && source.availability !== 'detected');
+        let view = yield* hold.control.getSnapshot;
+        for (let attempt = 0; attempt < 1000 && !rtkMissingRecorded(view); attempt++) {
+          yield* Effect.promise(() => hostScheduler.yield());
+          view = yield* hold.control.getSnapshot;
+        }
+        // The cancellation lands after the detection recorded RTK missing, before the wake.
+        expect(rtkMissingRecorded(view)).toBe(true);
+        expect(view.publication.queued).toBe(false);
+        yield* Fiber.interrupt(detection);
+        yield* hold.releaseWorker;
+
+        yield* waitForCount(hold.port.calls, 1);
+        expect(yield* Fiber.join(request)).toEqual({ changed: true, revision: 'revision-1' });
+        expect(yield* Fiber.join(claude)).toMatchObject({ publication: { revision: 'revision-1' } });
+      }),
+    );
+
+    await Effect.runPromise(program.pipe(Effect.provide(capture.layer)));
+  });
+
+  test('attempts an explicit request RTK held back as soon as a failed policy write rolls RTK back to disabled', async () => {
+    const capture = withCaptureSink();
+    const program = Effect.scoped(
+      Effect.gen(function* () {
+        const releasePolicyWrite = yield* Deferred.make<void>();
+        // RTK starts disabled. Jobs: 1 Claude's detection run, 2 Claude, 3 the request RTK holds back, 4 RTK.
+        const hold = yield* makeRtkHold({
+          heldJob: 4,
+          policyStore: {
+            load: Effect.succeed({ 'rtk.savings': { enabled: false } }),
+            setEnabled: () =>
+              Deferred.await(releasePolicyWrite).pipe(Effect.andThen(Effect.fail(new Error('policy write failed')))),
+          },
+        });
+        const claude = yield* forkCommand(hold.control.runSource('claude.sessions'));
+        yield* hold.claudeStarted;
+        // Enabling RTK applies at once; its policy write waits.
+        const enable = yield* forkCommand(hold.control.setEnabled('rtk.savings', true));
+        yield* waitFor(hold.control, (view) => sourceView(view, 'rtk.savings').policy === 'enabled');
+        const request = yield* forkCommand(hold.control.publish);
+        yield* hold.releaseClaude;
+        yield* hold.workerHeld;
+        expect((yield* hold.control.getSnapshot).publication).toMatchObject({ queued: false, running: false });
+
+        // The write fails: the rollback disables RTK again, which ends the hold and wakes the publication.
+        yield* Deferred.succeed(releasePolicyWrite, undefined);
+        expect(yield* Fiber.join(enable).pipe(Effect.flip)).toMatchObject({ reason: 'policy-write-failed' });
+        expect((yield* hold.control.getSnapshot).publication.queued).toBe(true);
+        yield* hold.releaseWorker;
+
+        yield* waitForCount(hold.port.calls, 1);
+        expect(yield* Fiber.join(request)).toEqual({ changed: true, revision: 'revision-1' });
+        expect(yield* Fiber.join(claude)).toMatchObject({ publication: { revision: 'revision-1' } });
+        expect(yield* Ref.get(hold.port.calls)).toBe(1);
+      }),
+    );
+
+    await Effect.runPromise(program.pipe(Effect.provide(capture.layer)));
+  });
+
+  test('attempts an explicit request RTK held back as soon as detectAll reports RTK missing', async () => {
+    const capture = withCaptureSink();
+    const program = Effect.scoped(
+      Effect.gen(function* () {
+        // Jobs: 1-2 detection, 3 Claude, 4 the request RTK holds back, 5 RTK.
+        const hold = yield* makeRtkHold({ heldJob: 5 });
+        const claude = yield* forkCommand(hold.control.runSource('claude.sessions'));
+        yield* hold.claudeStarted;
+        const request = yield* forkCommand(hold.control.publish);
+        yield* hold.releaseClaude;
+        yield* hold.workerHeld;
+        expect((yield* hold.control.getSnapshot).publication).toMatchObject({ queued: false, running: false });
+
+        // detectAll queues an unchanged Claude run and reports RTK missing: the hold ends.
+        yield* hold.rtkMissing;
+        const detection = yield* forkCommand(hold.control.detectAll);
+        yield* hold.releaseWorker;
+
+        yield* waitForCount(hold.port.calls, 1);
+        expect(yield* Fiber.join(request)).toEqual({ changed: true, revision: 'revision-1' });
+        expect(yield* Fiber.join(claude)).toMatchObject({ publication: { revision: 'revision-1' } });
+        yield* Fiber.join(detection);
+        expect(yield* Ref.get(hold.port.calls)).toBe(1);
+      }),
+    );
+
+    await Effect.runPromise(program.pipe(Effect.provide(capture.layer)));
+  });
+
+  test('attempts an explicit request RTK held back when the RTK job is skipped because autonomous collection stopped', async () => {
+    const capture = withCaptureSink();
+    const program = Effect.scoped(
+      Effect.gen(function* () {
+        // Jobs: 1-2 detection, 3 Claude, 4 the request RTK holds back, 5 RTK's detection run, skipped.
+        const hold = yield* makeRtkHold();
+        const claude = yield* forkCommand(hold.control.runSource('claude.sessions'));
+        yield* hold.claudeStarted;
+        const request = yield* forkCommand(hold.control.publish);
+        // A detection run of RTK queues behind the request, so Claude's change finds RTK queued.
+        const detection = yield* forkCommand(hold.control.detectSource('rtk.savings'));
+        yield* hold.control.stopAutonomousCollection;
+        yield* hold.releaseClaude;
+
+        yield* waitForCount(hold.port.calls, 1);
+        expect(yield* Fiber.join(request)).toEqual({ changed: true, revision: 'revision-1' });
+        expect(yield* Fiber.join(claude)).toMatchObject({ publication: { revision: 'revision-1' } });
+        yield* Fiber.join(detection);
+        expect(yield* Ref.get(hold.port.calls)).toBe(1);
+      }),
+    );
+
+    await Effect.runPromise(program.pipe(Effect.provide(capture.layer)));
+  });
+
   test('records a bounded publication failure kind without the port cause', async () => {
     const capture = withCaptureSink();
     const program = Effect.scoped(

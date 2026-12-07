@@ -341,6 +341,16 @@ const createSourceControlScheduler = (runtime: SourceControlRuntime) => {
       return true;
     });
 
+  /** Applies a transition and the publication wake it owes (an RTK hold it ended) as one unit a cancelled caller cannot split. */
+  const modifyAndWake = <Decision extends { readonly wakePublication: boolean }>(
+    update: (state: InternalControlState, modifiedAt: number) => StateTransition<Decision>,
+  ): Effect.Effect<Decision> =>
+    Effect.uninterruptible(
+      Effect.tap(modifyControlState(runtime, update), ({ wakePublication }) =>
+        wakePublication ? ensurePublicationQueued('source-wake') : Effect.void,
+      ),
+    );
+
   /** Sleeps, then admits the retry of backoff `generation`, or sleeps on for the backoff open then. */
   const retryPublicationAfter = (delayMs: number, generation: number): Effect.Effect<void> =>
     Effect.gen(function* () {
@@ -413,7 +423,7 @@ const createSourceControlScheduler = (runtime: SourceControlRuntime) => {
         return;
       }
       const result = yield* source.detect;
-      const decision = yield* modifyControlState(runtime, (state, modifiedAt) =>
+      const decision = yield* modifyAndWake((state, modifiedAt) =>
         applyDetectionTransition(state, sourceId, result, modifiedAt),
       );
       if (decision.cancelTimer) {
@@ -441,6 +451,7 @@ const createSourceControlScheduler = (runtime: SourceControlRuntime) => {
       runDetection(sourceId, explicitDetectionTrigger(), attach),
     enqueueSource,
     ensurePublicationQueued,
+    modifyAndWake,
     requestPublication,
     retryPublicationAfter,
     scheduleCadence,
@@ -504,6 +515,7 @@ const runSourceJobBody = (
     if (completion._tag === 'timed-out') {
       controller.abort();
     }
+    // The finish admits the RTK dependency it needs in the same step; its job is offered at once.
     const completed: SourceFinishDecision = yield* modifyAndSettle(
       runtime.stateRef,
       (state, finishedAt) =>
@@ -512,6 +524,9 @@ const runSourceJobBody = (
         finish,
         runtime.requests.finishRun(job.sourceId, next.sources[job.sourceId].lastOutcome, finish),
       ],
+    ).pipe(
+      Effect.tap(({ rtkJob }) => (rtkJob ? Queue.offer(runtime.queue, rtkJob) : Effect.void)),
+      Effect.uninterruptible,
     );
     yield* annotateWideEvent({
       ...sourceRunAnnotations(completion, completed.changed, completed.servedProjectionChanged),
@@ -519,9 +534,6 @@ const runSourceJobBody = (
         ? {}
         : { publicationDataGeneration: completed.publicationDataGeneration }),
     });
-    if (completed.needsRtk || completed.needsRtkRerun) {
-      yield* scheduler.enqueueSource('rtk.savings', 'dependency');
-    }
     // A result may name the sources it produced inputs for; each is queued once as a dependency
     // run. Admission refuses a source already queued or running, so nothing is doubled, and a
     // source never wakes itself. Only the autonomous engine follows wakes: a foreground
@@ -548,11 +560,18 @@ const runSourceJobBody = (
     return completion;
   });
 
-const cancelQueuedSourceJob = (runtime: SourceControlRuntime, job: SourceJob): Effect.Effect<void> =>
+const cancelQueuedSourceJob = (
+  runtime: SourceControlRuntime,
+  scheduler: SourceControlScheduler,
+  job: SourceJob,
+): Effect.Effect<void> =>
   modifyAndSettle(
     runtime.stateRef,
     (state, modifiedAt) => cancelQueuedSourceJobTransition(state, job, modifiedAt),
-    (_, next) => [undefined, dropIdleRun(runtime, next, job.sourceId)],
+    (cancelled, next) => [cancelled.wakePublication, dropIdleRun(runtime, next, job.sourceId)],
+  ).pipe(
+    Effect.flatMap((wake) => (wake ? Effect.asVoid(scheduler.ensurePublicationQueued('source-wake')) : Effect.void)),
+    Effect.uninterruptible,
   );
 
 const processSourceJob = (
@@ -562,19 +581,19 @@ const processSourceJob = (
 ): Effect.Effect<void, never, WideEventResourceService | WideEventSink> =>
   Effect.gen(function* () {
     if (AUTONOMOUS_SOURCE_TRIGGERS.has(job.trigger) && !runtime.autonomousCollection.open) {
-      yield* cancelQueuedSourceJob(runtime, job);
+      yield* cancelQueuedSourceJob(runtime, scheduler, job);
       return;
     }
-    // A stale skip that requeues keeps the waiter for the requeued job; any other skip drops it.
+    // A stale skip requeues its job in the same step and keeps the waiter for it; any other skip drops it.
     const decision = yield* modifyAndSettle(
       runtime.stateRef,
       (state, startedAt) => startSourceJobTransition(state, job, startedAt),
-      (start) => [start, start.run || start.staleRequeue ? Effect.void : runtime.requests.cancelRun(job.sourceId)],
+      (start) => [start, start.run || start.requeuedJob ? Effect.void : runtime.requests.cancelRun(job.sourceId)],
+    ).pipe(
+      Effect.tap(({ requeuedJob }) => (requeuedJob ? Queue.offer(runtime.queue, requeuedJob) : Effect.void)),
+      Effect.uninterruptible,
     );
     if (!decision.run) {
-      if (decision.staleRequeue) {
-        yield* scheduler.enqueueSource(job.sourceId, job.trigger);
-      }
       return;
     }
     const source = runtime.options.sources.get(job.sourceId);
@@ -770,7 +789,7 @@ const startSourceControlWorkers = (
   Effect.gen(function* () {
     const cancelJobAfterWriterGateClosed = (job: ControlPlaneJob): Effect.Effect<void> =>
       job._tag === 'source'
-        ? cancelQueuedSourceJob(runtime, job)
+        ? cancelQueuedSourceJob(runtime, scheduler, job)
         : Effect.gen(function* () {
             const decision = yield* modifyControlState(runtime, startPublicationJobTransition);
             if (!decision.ready) {
@@ -867,11 +886,11 @@ const createSourceControlCommands = (
       if (!enabled) {
         yield* FiberMap.remove(runtime.timers, sourceId);
       }
-      const decision = yield* modifyControlState(runtime, (state, modifiedAt) =>
+      const decision = yield* scheduler.modifyAndWake((state, modifiedAt) =>
         setSourcePolicyTransition(state, sourceId, enabled, modifiedAt),
       );
       const rollback = Effect.gen(function* () {
-        const rollbackDecision = yield* modifyControlState(runtime, (state, modifiedAt) =>
+        const rollbackDecision = yield* scheduler.modifyAndWake((state, modifiedAt) =>
           setSourcePolicyTransition(state, sourceId, previous.enabled, modifiedAt),
         );
         if (!previous.enabled) {
