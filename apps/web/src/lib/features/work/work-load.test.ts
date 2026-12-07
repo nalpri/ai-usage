@@ -28,7 +28,7 @@ import type { SessionClientAdapter } from '../../rpc/session-client';
 import { type WorkAttentionClient, WorkAttentionQueryError } from '../../rpc/work-attention-client';
 import { ReportBootstrapUnavailableError, reportUnavailableCopy } from '../report/core/report-errors';
 import { syntheticWorkAttentionDataset } from './attention/work-attention-synthetic';
-import { loadWorkPageData, workPrefetchSourcesFor } from './work-load';
+import { loadWorkPageData, workAttentionRequestKey, workPrefetchSourcesFor } from './work-load';
 import { createSyntheticWorkClient, WORK_DEMO_REVISION } from './work-synthetic';
 
 const revision = 'work-ssr-fixture';
@@ -404,10 +404,13 @@ describe('Work bounded stored metadata and Query hydration', () => {
     // The attention transport failed: the client answers a typed unavailability whose wording never
     // carries the transport detail, and nothing is dehydrated for that identity.
     expect([...paths].sort()).toEqual(['/rpc/report/revisionBootstrap', '/rpc/session/page', '/rpc/work/attention']);
+    // The failure names the request it was met for: the page shows it only while that request is observed.
     expect(data.attentionFailure).toEqual({
       kind: 'attention-unavailable',
       message: 'Declared outcomes could not be read from the local store.',
+      request: workAttentionRequestKey(workAttentionRequestFromSearch(new URLSearchParams())),
     });
+    expect(data.attentionFailure?.request).toBe(JSON.stringify(workAttentionRequest()));
     expect(data.initialFailure).toBeNull();
     expect(JSON.stringify(data)).not.toContain('private transport detail');
     expect(data.queryState.dehydratedState.queries.some((query) => query.queryKey.includes('work-attention'))).toBe(

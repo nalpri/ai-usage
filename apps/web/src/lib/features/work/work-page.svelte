@@ -25,7 +25,7 @@
     workAttentionRequest,
     workAttentionRequestFromSearch,
   } from '../../query/options/work-attention';
-  import { createRetainedQueryFailure } from '../../query/retained-failure.svelte';
+  import { createRetainedQueryFailure, retainedServerFailureFor } from '../../query/retained-failure.svelte';
   import { useOptionalWebQueryRpcContext } from '../../query/rpc-context.svelte';
   import { workSessionsFailure } from '../../query/work-prefetch';
   import { createReportClient } from '../../rpc/report-client';
@@ -46,8 +46,7 @@
     workRootId,
     writeWorkAttentionSearch,
   } from './work-attention-model';
-  import type { WorkPageData } from './work-load';
-  import { refetchAll } from './work-read-failure';
+  import { type WorkPageData, workAttentionRequestKey } from './work-load';
   import WorkReadFailure from './work-read-failure.svelte';
   import WorkSources from './work-sources.svelte';
   import {
@@ -86,19 +85,38 @@
 
   // --- Declared outcomes (the resume surface) ---------------------------------------------------
   const contextRead = $derived(workAttentionRequestFromSearch(new URL(page.url.href).searchParams));
-  const attentionQuery = createQuery(() =>
+  const attentionOptions = $derived(
     workAttentionQueryOptions(clients.attention, contextRead.ok ? contextRead.input : workAttentionRequest(), {
       browser,
       enabled: contextRead.ok,
     }),
   );
+  const attentionQuery = createQuery(() => attentionOptions);
   const dataset = $derived(contextRead.ok ? (attentionQuery.data ?? null) : null);
   // A Retry clears the error of a read without data while it asks again; the failure, its region and
   // its focused Retry stay until the read answers.
   // Keyed by request: the failure of one history window or project is never shown while another is read.
+  const attentionRequest = $derived(workAttentionRequestKey(contextRead));
   const attentionFailure = createRetainedQueryFailure(
     () => attentionQuery,
-    () => (contextRead.ok ? JSON.stringify(contextRead.input) : null),
+    () => attentionRequest,
+  );
+  // The server's failure names its request too: shown only while that request is observed and the
+  // browser has not read it yet, then dropped for good. Only a document load carries one (a client
+  // navigation's data has none), and a document load mounts a new page, so the first one is the only one.
+  let serverAttentionFailure = $state.raw(untrack(() => data.attentionFailure));
+  $effect.pre(() => {
+    const kept = retainedServerFailureFor(
+      untrack(() => serverAttentionFailure),
+      attentionRequest,
+      attentionQuery.status,
+    );
+    if (kept === null) {
+      serverAttentionFailure = null;
+    }
+  });
+  const shownServerAttentionFailure = $derived(
+    retainedServerFailureFor(serverAttentionFailure, attentionRequest, attentionQuery.status),
   );
   const attentionError = $derived.by(() => {
     if (!contextRead.ok) {
@@ -111,7 +129,7 @@
     if (failure) {
       return 'Declared outcomes could not be read.';
     }
-    return dataset ? null : (data.attentionFailure?.message ?? null);
+    return shownServerAttentionFailure?.message ?? null;
   });
 
   // --- URL state: filters, selection -------------------------------------------------------------
@@ -299,13 +317,7 @@
 )}
   <section class={workPanel}>
     <p class={workHeading}>Declared outcomes could not be refreshed</p>
-    <WorkReadFailure
-      {caveat}
-      class={workMuted}
-      label="Declared outcomes"
-      {message}
-      onRetry={(mounted) => refetchAll([attentionQuery], mounted)}
-    />
+    <WorkReadFailure {caveat} class={workMuted} label="Declared outcomes" {message} reads={() => [attentionOptions]} />
   </section>
 {/snippet}
 
@@ -446,7 +458,7 @@
               class={workMuted}
               label="Declared outcomes"
               message={attentionError}
-              onRetry={(mounted) => refetchAll([attentionQuery], mounted)}
+              reads={() => [attentionOptions]}
             />
           {:else}
             <!-- No read was asked: nothing to retry until the context is corrected (announced above). -->

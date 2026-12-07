@@ -6,6 +6,7 @@ import {
   currentSurfaceFailure,
   retainedQueryFailure,
   retainedQueryFailureFor,
+  retainedServerFailureFor,
 } from './retained-failure.svelte';
 
 const refused = new Error('refused');
@@ -54,6 +55,55 @@ describe('retained query failure of a read whose key can change', () => {
     expect(
       retainedQueryFailureFor(kept, 'task-b', { error: refusedAgain, fetchStatus: 'idle', status: 'error' }),
     ).toEqual({ error: refusedAgain, key: 'task-b' });
+  });
+});
+
+/**
+ * Rule B, which failure a Work surface shows: a server failure names its request; it is shown only while
+ * that same request is observed and the browser has neither an answer nor a failure of its own for it.
+ * Otherwise the browser's own failure is shown, or its answer, or, while the read is only pending, that
+ * it is being read. One row per (server failure for request A) × (observed request) × (browser read).
+ */
+describe('the server failure of a request a Work surface observes (rule B)', () => {
+  const serverFailure = { message: 'Declared outcomes could not be read from the local store.', request: 'A' };
+  const rows = [
+    // Server render and hydration: the browser has not read A yet.
+    { browser: 'pending', observed: 'A', shown: serverFailure },
+    { browser: 'success', observed: 'A', shown: null },
+    // The browser's own failure for A is the one shown.
+    { browser: 'error', observed: 'A', shown: null },
+    // Another window is observed and only pending: it says it is being read, not A's failure.
+    { browser: 'pending', observed: 'B', shown: null },
+    { browser: 'success', observed: 'B', shown: null },
+    { browser: 'error', observed: 'B', shown: null },
+  ] as const;
+  for (const row of rows) {
+    test(`A failed on the server, ${row.observed} observed, browser ${row.browser}: ${row.shown ? 'shown' : 'not shown'}`, () => {
+      expect(retainedServerFailureFor(serverFailure, row.observed, row.browser)).toBe(row.shown);
+    });
+  }
+
+  test('a server failure dropped once the browser read its request does not come back', () => {
+    let kept: typeof serverFailure | null = serverFailure;
+    kept = retainedServerFailureFor(kept, 'A', 'pending');
+    expect(kept).toBe(serverFailure);
+    kept = retainedServerFailureFor(kept, 'A', 'success');
+    expect(kept).toBeNull();
+    // A is pending again (its answer was collected): the browser reads it, the server failure is gone.
+    expect(retainedServerFailureFor(kept, 'A', 'pending')).toBeNull();
+  });
+
+  test('a server failure dropped while another request was observed does not come back with its request', () => {
+    let kept: typeof serverFailure | null = serverFailure;
+    kept = retainedServerFailureFor(kept, 'B', 'pending');
+    expect(kept).toBeNull();
+    expect(retainedServerFailureFor(kept, 'A', 'pending')).toBeNull();
+  });
+
+  test('requests are compared as the browser failure compares its keys', () => {
+    const invalidContext = { message: 'Invalid project context.', request: null };
+    expect(retainedServerFailureFor(invalidContext, null, 'pending')).toBe(invalidContext);
+    expect(retainedServerFailureFor(invalidContext, undefined, 'pending')).toBeNull();
   });
 });
 

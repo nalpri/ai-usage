@@ -35,7 +35,7 @@
   import WorkThreadPilot from './threads/work-thread-pilot.svelte';
   import { threadListShell, threadSurface } from './threads/work-thread-styles';
   import WorkTimelineView from './timeline/work-timeline-view.svelte';
-  import { combinedReadObservation, refetchAll } from './work-read-failure';
+  import { combinedReadObservation } from './work-read-failure';
   import WorkReadFailure from './work-read-failure.svelte';
   import { createSyntheticWorkClient, WORK_DEMO_REVISION } from './work-synthetic';
   import type { ThreadPageData } from './work-thread-load';
@@ -125,11 +125,12 @@
   const cursors = $derived(threadPageCursors(currentUrl.searchParams));
   // Timeline and Disk read their own pages; there the list only serves an open task's neighbours.
   const listNeeded = $derived(threadListNeeded(currentUrl.searchParams));
-  const listQueries = createQueries(() => ({
-    queries: cursors.map((cursor) =>
+  const listOptions = $derived(
+    cursors.map((cursor) =>
       workThreadListQueryOptions(clients.threads, { ...query, cursor }, { browser, enabled: listNeeded }),
     ),
-  }));
+  );
+  const listQueries = createQueries(() => ({ queries: listOptions }));
   const answered = $derived(listQueries.flatMap((result) => (result.data ? [result.data] : [])));
   // A tab, search or project change starts new queries with no data yet; the previous pages stay on
   // screen until they answer, so the toolbar (and the focused tab) is never unmounted for a spinner.
@@ -168,9 +169,10 @@
       loadingMore = false;
     }
   };
-  const detailQuery = createQuery(() =>
+  const detailOptions = $derived(
     workThreadDetailQueryOptions(clients.threads, taskId ?? '', { browser, enabled: isWorkThreadId(taskId) }),
   );
+  const detailQuery = createQuery(() => detailOptions);
   const detail = $derived(taskId && detailQuery.data ? detailQuery.data : null);
   // Keyed by task: the failure of one task is never shown while another task is read.
   const detailFailure = createRetainedQueryFailure(
@@ -508,7 +510,7 @@
         caveat="The task below is the last answer read and may be out of date."
         label="This task"
         message={detailFailure.current.message}
-        onRetry={(mounted) => refetchAll([detailQuery], mounted)}
+        reads={() => [detailOptions]}
       />
     {/if}
     {#key detail.row.thread.threadId}
@@ -547,7 +549,7 @@
         caveat="This does not establish that the task is gone."
         label="This task"
         message={detailFailure.current.message}
-        onRetry={(mounted) => refetchAll([detailQuery], mounted)}
+        reads={() => [detailOptions]}
       />
       {@render leaveTask(presentation)}
     </div>
@@ -618,7 +620,7 @@
           caveat="This does not establish that there are no tasks."
           label="The task list"
           message={listError}
-          onRetry={(mounted) => refetchAll(listQueries, mounted)}
+          reads={() => listOptions}
         />
       {/if}
       {#if dataset && view !== 'timeline' && skippedEvents > 0}

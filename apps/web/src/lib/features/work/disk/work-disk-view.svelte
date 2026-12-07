@@ -10,7 +10,7 @@
   import { workThreadListQueryOptions } from '../../../query/options/work-threads';
   import { createRetainedQueryFailure } from '../../../query/retained-failure.svelte';
   import type { WorkThreadsClient } from '../../../rpc/work-threads-client';
-  import { combinedReadObservation, refetchAll } from '../work-read-failure';
+  import { combinedReadObservation } from '../work-read-failure';
   import WorkReadFailure from '../work-read-failure.svelte';
   import { aggregateDiskSources, type DiskPageChain, diskPageChain } from './work-disk-model';
   import WorkDiskTable from './work-disk-table.svelte';
@@ -36,15 +36,16 @@
     done: { complete: false, cursors: [null] },
   });
   const pages = $derived(WORK_THREAD_TABS.flatMap((tab) => chains[tab].cursors.map((cursor) => ({ cursor, tab }))));
-  const queries = createQueries(() => ({
-    queries: pages.map(({ cursor, tab }) =>
+  const pageOptions = $derived(
+    pages.map(({ cursor, tab }) =>
       workThreadListQueryOptions(
         threads,
         { cursor, limit: WORK_THREAD_VIEW_BOUNDS.maxPageSize, project: null, search: null, tab },
         { browser, enabled: true },
       ),
     ),
-  }));
+  );
+  const queries = createQueries(() => ({ queries: pageOptions }));
   $effect(() => {
     // Both chains are computed from one snapshot of the pages and their answers, then written.
     // Writing a tab's chain re-derives `pages` at once while `queries` only follows on the next
@@ -102,7 +103,7 @@
     caveat="This does not establish that there are no checkouts."
     label="The checkout list"
     message={failure}
-    onRetry={(mounted) => refetchAll(queries, mounted)}
+    reads={() => pageOptions}
   />
 {/if}
 {#if newest}

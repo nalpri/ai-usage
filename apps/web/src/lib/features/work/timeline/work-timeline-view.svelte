@@ -6,7 +6,6 @@
   import { workThreadDetailQueryOptions, workThreadTimelineQueryOptions } from '../../../query/options/work-threads';
   import { createRetainedQueryFailure } from '../../../query/retained-failure.svelte';
   import type { WorkThreadsClient } from '../../../rpc/work-threads-client';
-  import { refetchAll } from '../work-read-failure';
   import WorkReadFailure from '../work-read-failure.svelte';
   import WorkTimelineBoard from './work-timeline-board.svelte';
   import { timelineDetailProgress, type WorkTimelineDataset } from './work-timeline-load';
@@ -43,7 +42,8 @@
   let { client, href, navigate, onFilter, onOpen, onReady, query, timeZone, url }: Props = $props();
 
   const filter = $derived({ project: query.project, search: query.search });
-  const timeline = createQuery(() => workThreadTimelineQueryOptions(client, filter, { browser, enabled: true }));
+  const timelineOptions = $derived(workThreadTimelineQueryOptions(client, filter, { browser, enabled: true }));
+  const timeline = createQuery(() => timelineOptions);
   const answered = $derived(timeline.data ?? null);
   // A project or search change starts a new read with no answer yet; the last answered timeline
   // stays on screen until it answers, so the toolbar (and the focused search field) is never
@@ -154,7 +154,7 @@
     caveat="This does not establish that nothing happened."
     label="The task timeline"
     message={readError}
-    onRetry={(mounted) => refetchAll([timeline], mounted)}
+    reads={() => [timelineOptions]}
   />
 {/if}
 {#if data && domain && frame}

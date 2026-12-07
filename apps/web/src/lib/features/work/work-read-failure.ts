@@ -1,4 +1,4 @@
-import type { FetchStatus, QueryStatus } from '@tanstack/svelte-query';
+import type { FetchStatus, QueryCache, QueryClient, QueryKey, QueryStatus } from '@tanstack/svelte-query';
 import { askUntilReadEnds, type QueryFailureObservation } from '../../query/retained-failure.svelte';
 
 interface ReadObservation {
@@ -30,28 +30,78 @@ export const combinedReadObservation = (reads: readonly ReadObservation[]): Quer
   return { error, fetchStatus, status };
 };
 
+/** A read a Work surface observes, named by its query key (the options it observes it with). */
+export interface ObservedRead {
+  readonly queryKey: QueryKey;
+}
+
+/** Where the reads a surface observes now stand, as one read: the turn `askUntilReadEnds` inspects. */
+interface ObservedReadsTurn {
+  readonly answered: boolean;
+  readonly fetchStatus: FetchStatus;
+}
+
+const observedQueries = (cache: QueryCache, observed: () => readonly ObservedRead[]) =>
+  observed().map((read) => cache.find({ exact: true, queryKey: read.queryKey }));
+
 /**
- * The Retry of a Work read (one query or every page of one): asks each again and says whether all of
- * them answered, so a Retry that failed stays named. A request already in flight (a focus refresh, a
- * publication) is joined, never cancelled and sent again; when a publication cancels the joined
- * request and asks again, the new request is joined too (`askUntilReadEnds`), so the Retry neither
- * says it failed nor stops being busy while its read is still being asked. `mounted` says whether
- * the component that owns the queries is still there: once it is gone the Retry stops waiting and
- * reports that the read did not answer.
+ * The reads observed now, read from the query cache: being fetched while any of them is, answered when
+ * each is there and holds no error. The cache, not the component's query results, because those follow
+ * the cache one notification later and a list of pages replaces its observers whenever the list changes.
+ */
+const observedReadsTurn = (cache: QueryCache, observed: () => readonly ObservedRead[]): ObservedReadsTurn => {
+  const queries = observedQueries(cache, observed);
+  return {
+    answered: queries.every((query) => query !== undefined && query.state.error === null),
+    fetchStatus: queries.some((query) => query !== undefined && query.state.fetchStatus !== 'idle')
+      ? 'fetching'
+      : 'idle',
+  };
+};
+
+/** Settles at the next change of any read (a request starts or ends, an observer comes or goes) or when the owner leaves. */
+const nextCacheChange = (cache: QueryCache, owner: AbortSignal): Promise<void> =>
+  new Promise((resolve) => {
+    if (owner.aborted) {
+      resolve();
+      return;
+    }
+    const settle = () => {
+      unsubscribe();
+      owner.removeEventListener('abort', settle);
+      resolve();
+    };
+    const unsubscribe = cache.subscribe(settle);
+    owner.addEventListener('abort', settle, { once: true });
+  });
+
+/**
+ * The Retry of a Work surface (one query or every page of one), and the rule it follows: it works on the
+ * reads the surface observes now (`observed`, read again at every turn), never on a list captured when it
+ * was pressed, so a page the surface stopped observing is never asked or joined again and a page it
+ * started observing is waited for. It asks each observed read once: a read already being fetched (a focus
+ * refresh, a publication) is joined, never cancelled and asked again. It is busy while any observed read
+ * is being fetched, and ends in the first turn where every one is idle, saying whether none holds an
+ * error; it never sends a request after that first ask, it only waits. It also ends, as not answered,
+ * once `owner` aborts (the surface that holds the queries is gone). One loop: `askUntilReadEnds`, over
+ * the observed reads seen as one read.
  */
 export const refetchAll = async (
-  reads: readonly {
-    readonly refetch: (options: {
-      readonly cancelRefetch: false;
-    }) => Promise<{ readonly error: Error | null; readonly fetchStatus: FetchStatus }>;
-  }[],
-  mounted: () => boolean,
+  client: Pick<QueryClient, 'getQueryCache'>,
+  observed: () => readonly ObservedRead[],
+  owner: AbortSignal,
 ): Promise<boolean> => {
-  const results = await Promise.all(
-    reads.map((read) => {
-      const join = () => read.refetch({ cancelRefetch: false });
-      return askUntilReadEnds(join, join, mounted);
-    }),
-  );
-  return results.every((result) => result.error === null && result.fetchStatus === 'idle');
+  const cache = client.getQueryCache();
+  const ask = () => {
+    for (const query of observedQueries(cache, observed)) {
+      query?.fetch(undefined, { cancelRefetch: false }).catch(() => undefined);
+    }
+    return Promise.resolve(observedReadsTurn(cache, observed));
+  };
+  const join = async () => {
+    await nextCacheChange(cache, owner);
+    return observedReadsTurn(cache, observed);
+  };
+  const ended = await askUntilReadEnds(ask, join, () => !owner.aborted);
+  return !owner.aborted && ended.fetchStatus === 'idle' && ended.answered;
 };

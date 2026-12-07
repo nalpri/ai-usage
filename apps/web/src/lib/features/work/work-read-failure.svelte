@@ -1,6 +1,8 @@
 <script lang="ts">
+  import { useQueryClient } from '@tanstack/svelte-query';
   import { onDestroy } from 'svelte';
   import UnavailableRegion from '../shell/unavailable-region.svelte';
+  import { type ObservedRead, refetchAll } from './work-read-failure';
 
   /**
    * The one refusal region of a failed Work read: what failed (the message its error names) and the
@@ -12,7 +14,7 @@
     class: className = 'wt-alert',
     label,
     message,
-    onRetry,
+    reads,
   }: {
     /** What the failure does not establish (that there is nothing to show). */
     caveat: string;
@@ -21,15 +23,17 @@
     label: string;
     message: string;
     /**
-     * Asks the read again; resolves whether it answered. A failed Retry is announced, not thrown.
-     * `mounted` says whether this region is still there: its owner, which holds the queries, outlives it.
+     * The reads the Retry asks again: the options the surface observes them with, read at every turn of
+     * the Retry (`refetchAll`). A failed Retry is announced, not thrown.
      */
-    onRetry: (mounted: () => boolean) => Promise<boolean>;
+    reads: () => readonly ObservedRead[];
   } = $props();
+  const client = useQueryClient();
   let retryFailed = $state(false);
-  let mounted = true;
+  // A Retry still running when this region goes stops waiting and asks nothing more.
+  const owner = new AbortController();
   onDestroy(() => {
-    mounted = false;
+    owner.abort();
   });
 </script>
 
@@ -40,7 +44,7 @@
     {label}
     onRetry={async () => {
       retryFailed = false;
-      retryFailed = !(await onRetry(() => mounted));
+      retryFailed = !(await refetchAll(client, reads, owner.signal));
     }}
   />
 </div>

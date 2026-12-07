@@ -30,6 +30,9 @@ export interface KeyedQueryFailure {
   readonly key: unknown;
 }
 
+/** Whether two keys name the same request: the one comparison a kept failure and its observed read go through. */
+const sameRead = (failed: unknown, observed: unknown): boolean => Object.is(failed, observed);
+
 /**
  * `retainedQueryFailure` for a read whose key can change (the task a detail pane reads): a failure is
  * kept only while the key that failed is observed, so one key's failure is never shown while another
@@ -40,13 +43,26 @@ export const retainedQueryFailureFor = (
   key: unknown,
   observed: QueryFailureObservation,
 ): KeyedQueryFailure | null => {
-  const sameKey = previous !== null && Object.is(previous.key, key);
+  const sameKey = previous !== null && sameRead(previous.key, key);
   const error = retainedQueryFailure(sameKey ? previous.error : null, observed);
   if (error === null) {
     return null;
   }
   return sameKey && previous.error === error ? previous : { error, key };
 };
+
+/**
+ * The failure a server prefetch met for one request, as the page keeps it once the browser observes a
+ * request: shown only while that same request is observed (compared as `retainedQueryFailureFor`
+ * compares keys) and the browser read of it is still pending, with neither an answer nor a failure of its
+ * own. Dropped otherwise, for good: feed the result back as `kept`, so a request the browser has read, or
+ * one it left, never shows the server's failure again. A pending request without it says it is being read.
+ */
+export const retainedServerFailureFor = <Failure extends { readonly request: unknown }>(
+  kept: Failure | null,
+  observedRequest: unknown,
+  browser: QueryStatus,
+): Failure | null => (kept !== null && sameRead(kept.request, observedRequest) && browser === 'pending' ? kept : null);
 
 /**
  * `retainedQueryFailure` over a live query result, for a component to read as `.current`. It must be
