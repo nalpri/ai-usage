@@ -1131,8 +1131,9 @@ const MERGE_BUNDLE_OUTCOMES: Readonly<Record<string, Outcome>> = {
   'version 0': {
     refused: 'Unsupported usage merge bundle version',
   },
+  // Plan 148 decision 4: a present, unsupported version is reported first (recorded: 'Usage merge bundle contains unknown fields').
   'version 0 with an extra key': {
-    refused: 'Usage merge bundle contains unknown fields',
+    refused: 'Unsupported usage merge bundle version',
   },
   'version 0 with machine a number': {
     refused: 'Unsupported usage merge bundle version',
@@ -1140,8 +1141,9 @@ const MERGE_BUNDLE_OUTCOMES: Readonly<Record<string, Outcome>> = {
   'version 4': {
     refused: 'Unsupported usage merge bundle version',
   },
+  // Plan 148 decision 4: a present, unsupported version is reported first (recorded: 'Usage merge bundle contains unknown fields').
   'version 4 with an extra key': {
-    refused: 'Usage merge bundle contains unknown fields',
+    refused: 'Unsupported usage merge bundle version',
   },
   'version 4 with machine a number': {
     refused: 'Unsupported usage merge bundle version',
@@ -1149,8 +1151,9 @@ const MERGE_BUNDLE_OUTCOMES: Readonly<Record<string, Outcome>> = {
   "version '3'": {
     refused: 'Unsupported usage merge bundle version',
   },
+  // Plan 148 decision 4: a present, unsupported version is reported first (recorded: 'Usage merge bundle contains unknown fields').
   "version '3' with an extra key": {
-    refused: 'Usage merge bundle contains unknown fields',
+    refused: 'Unsupported usage merge bundle version',
   },
   "version '3' with machine a number": {
     refused: 'Unsupported usage merge bundle version',
@@ -1158,8 +1161,9 @@ const MERGE_BUNDLE_OUTCOMES: Readonly<Record<string, Outcome>> = {
   'version null': {
     refused: 'Unsupported usage merge bundle version',
   },
+  // Plan 148 decision 4: a present, unsupported version is reported first (recorded: 'Usage merge bundle contains unknown fields').
   'version null with an extra key': {
-    refused: 'Usage merge bundle contains unknown fields',
+    refused: 'Unsupported usage merge bundle version',
   },
   'version null with machine a number': {
     refused: 'Unsupported usage merge bundle version',
@@ -1221,8 +1225,9 @@ const MERGE_BUNDLE_OUTCOMES: Readonly<Record<string, Outcome>> = {
   'an extra key and a row machine label that differs': {
     refused: 'Usage merge bundle contains unknown fields',
   },
+  // Plan 148 decision 4: a present, unsupported version is reported first (recorded: 'Usage merge bundle contains unknown fields').
   'an extra key and version a number': {
-    refused: 'Usage merge bundle contains unknown fields',
+    refused: 'Unsupported usage merge bundle version',
   },
   'machine a number and generatedAt a number': {
     refused: 'Usage merge bundle missing machine',
