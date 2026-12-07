@@ -400,6 +400,17 @@ export const collectCodexRolloutQuotaBatch = <CursorError = never>(
     const from = backfillWindowStart(request);
     const maximumFiles = options.maximumFiles ?? DEFAULT_MAXIMUM_FILES;
     const sessionsDirectory = historyPath(storage, '.codex', 'sessions');
+    // The store holds an observation only with a machine id. A blank one is decided here, before any file is
+    // read, as a failure of the pass: no line is taken as left out and no cursor is committed.
+    if (request.machineId.trim() === '') {
+      return yield* Effect.fail(
+        new LocalHistoryError({
+          operation: 'quotaHistoryMachineId',
+          cause: new Error('The Codex quota backfill was asked for a blank machine id'),
+          path: sessionsDirectory,
+        }),
+      );
+    }
     // Past the file budget, the most recently changed rollouts (ADR 0095): an omitted rollout changed
     // before every kept one, so it is in the window only when more than the budget changed inside it.
     // One file per rollout stem, the plain file winning over its archive (ADR 0047), picked among every

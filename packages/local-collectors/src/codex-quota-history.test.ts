@@ -831,6 +831,27 @@ describe('a machine label from the request never makes a Codex rate-limit reader
       rmSync(home, { force: true, recursive: true });
     }
   });
+
+  // A status needs no machine id: a blank one from the request is carried as none. (The backfill, whose
+  // observations the store holds only with a machine id, fails instead; see the integration test.)
+  test.each(['  ', '\t'])('the latest status carries a blank machine id %j as none', async (machineId) => {
+    const home = mkdtempSync(path.join(tmpdir(), 'ai-usage-codex-machine-id-'));
+    try {
+      const sessions = path.join(home, '.codex', 'sessions', '2026', '07', '15');
+      mkdirSync(sessions, { recursive: true });
+      writeFileSync(path.join(sessions, 'rollout.jsonl'), `${event('2026-07-15T10:10:00.000Z', 30)}\n`);
+      const latest = await Effect.runPromise(
+        findLatestCodexProviderStatus({ machineId }).pipe(
+          Effect.provideService(LocalHistoryStorage, createLocalHistoryStorage(home)),
+        ),
+      );
+      expect(latest?.generatedAt).toBe('2026-07-15T10:10:00.000Z');
+      expect(latest).not.toHaveProperty('machineId');
+      expect(latest === null || isProviderStatusDataset(createProviderStatusDataset([latest]))).toBe(true);
+    } finally {
+      rmSync(home, { force: true, recursive: true });
+    }
+  });
 });
 
 describe('the instant of a Codex rate-limit line', () => {

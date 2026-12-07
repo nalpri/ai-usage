@@ -155,11 +155,11 @@ const rolloutFixture = async (text: string) => {
   writeFileSync(filePath, text);
   const dbPath = usageStorePath(home);
   await Effect.runPromise(initializeUsageStore({ dbPath }));
-  const refresh = () =>
+  const refresh = (id = machineId) =>
     Effect.runPromise(
       refreshLocalProviderQuotas({
         dbPath,
-        machine: { id: machineId, label: 'Laptop' },
+        machine: { id, label: 'Laptop' },
         options: {
           liveCadenceMs: 0,
           liveSource: { collect: () => Effect.succeed(emptyBatch) },
@@ -175,13 +175,13 @@ const rolloutFixture = async (text: string) => {
     ).observations.map(({ observation }) => observation);
   const storedObservedAt = async (): Promise<string[]> =>
     (await storedObservations()).map(({ observedAt }) => observedAt).sort();
-  const cursorOffset = async (): Promise<unknown[]> =>
+  const cursorOffset = async (id = machineId): Promise<unknown[]> =>
     (
       await Effect.runPromise(
         queryProviderQuotaSourceStates({
           cursorKeys: [filePath],
           dbPath,
-          machineId,
+          machineId: id,
           providerKey: 'codex',
           sourceKey: 'codex-rollout',
         }),
@@ -220,5 +220,30 @@ describe('a Codex rollout line between two valid lines, over two refreshes', () 
       stored ? [firstAt, lineAt, secondAt, appendedAt] : [firstAt, secondAt, appendedAt],
     );
     expect(await fixture.cursorOffset()).toEqual([Buffer.byteLength(`${text}${appended}`)]);
+  });
+});
+
+// The machine id is required by the store: a blank one fails the backfill pass visibly, before any line is
+// read, so no line is taken as dropped and no cursor is stored; a later pass with a proper id imports the line.
+describe('a blank machine id from the request', () => {
+  test.each([
+    { id: '  ', name: 'spaces' },
+    { id: '\t', name: 'a tab' },
+  ])('$name: the backfill fails visibly, and a proper id imports the line', async ({ id }) => {
+    const text = `${validLine(firstAt, 10)}\n`;
+    const fixture = await rolloutFixture(text);
+
+    const blank = await fixture.refresh(id);
+    expect({ backfill: blank.backfill, warnings: blank.warnings }).toEqual({
+      backfill: 'failed',
+      warnings: ['Codex backfill could not advance; live and previously stored history remain available.'],
+    });
+    expect(await fixture.cursorOffset(id)).toEqual([]);
+    expect(await fixture.storedObservedAt()).toEqual([]);
+
+    const proper = await fixture.refresh();
+    expect({ backfill: proper.backfill, warnings: proper.warnings }).toEqual({ backfill: 'complete', warnings: [] });
+    expect(await fixture.storedObservedAt()).toEqual([firstAt]);
+    expect(await fixture.cursorOffset()).toEqual([Buffer.byteLength(text)]);
   });
 });
