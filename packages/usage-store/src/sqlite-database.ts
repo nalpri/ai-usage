@@ -72,3 +72,23 @@ export const booleanFromColumn = (value: number | null): boolean | null => {
   }
   return value === 1;
 };
+
+/** The narrowest database shape a schema probe needs: the store's own connections and a bare `bun:sqlite` handle fit. */
+type SchemaProbeDatabase = Pick<SqliteDatabase, 'query'>;
+
+/**
+ * Whether the store holds a table of that name (a view of the same name does not count). Each caller states its own
+ * answer to absence next to the call (ADR 0075 rule 2: an additive table keeps `user_version`).
+ */
+export const tableExists = (db: SchemaProbeDatabase, table: string): boolean =>
+  db.query("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?").get(table) !== null;
+
+/** The names among `tables` the store does not hold as tables, in the order given. */
+export const missingTables = (db: SchemaProbeDatabase, tables: readonly string[]): string[] =>
+  tables.filter((table) => !tableExists(db, table));
+
+/** The column names of `table` in declaration order; an empty list when the table is absent. */
+export const tableColumns = (db: SchemaProbeDatabase, table: string): readonly string[] =>
+  (db.query('SELECT name FROM pragma_table_info(?) ORDER BY cid').all(table) as { name?: unknown }[]).flatMap(
+    ({ name }) => (typeof name === 'string' ? [name] : []),
+  );
