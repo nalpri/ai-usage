@@ -1135,11 +1135,16 @@ packet D, D1's recipe applied to the review attempts and the routing of the Work
   and the fallback envelopes are gone.
 - Panel: the routing context and review attempts failures come from Query
   (`createRetainedQueryFailure`; the attempts one keyed by target) and are shown with
-  `WorkReadFailure` (labels "Routing context" and "Review attempts") while no answer is on screen;
-  an answer already read stays through a failed refresh. The commands catch their rejection
-  (`commandOutcome`) and say the same sentences as before. New sentences: "This does not establish
-  that no candidate qualifies." and "This does not establish that this session has no review
-  attempt."
+  `WorkReadFailure` (labels "Routing context" and "Review attempts"). An answer already read stays
+  through a failed refresh, with the failure and its Retry shown above it (D1's refresh failure),
+  and the launch gate closes on any failed attempts read, as it did when the failure replaced the
+  list. A failure supplied as a prop (fixtures, SSR tests) is said without a Retry: no read of the
+  panel stands behind it. The commands catch their rejection (`commandOutcome`) and say the same
+  sentences as before. New sentences: "This does not establish that no candidate qualifies.",
+  "This does not establish that this session has no review attempt.", and for a failed refresh
+  "The routing context below is the last answer read and may be out of date." and "The review
+  attempts below are the last answer read and may be out of date." (D1's wording for its kept
+  ranking, review round 1).
 - Tests: contract (data-only outputs, old envelopes refused, error maps unchanged), RPC handlers,
   server modules, clients (with a real `RPCLink` round trip through the real router), Query options,
   model, SSR, `procedure-observation.server.test.ts` (routing context row, `workAttempts.start`
