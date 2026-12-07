@@ -21,7 +21,7 @@ export const load: LayoutServerLoad = async ({ depends, isDataRequest, locals, r
   if (locals.shellE2eError) {
     error(503, 'Synthetic shell route failure');
   }
-  if ((locals.runtimeMode ?? 'live') !== 'live') {
+  if (locals.runtimeMode !== 'live') {
     return {};
   }
   if (isDataRequest) {
