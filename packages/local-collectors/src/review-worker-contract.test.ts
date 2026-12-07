@@ -138,8 +138,11 @@ interface Invocation {
 }
 
 interface Fake {
+  /** The argument vector of every invocation, qualification steps included, in order. */
+  readonly calls: () => Promise<string[][]>;
   readonly checkout: string;
   readonly executable: string;
+  /** The run step only (the qualification steps answer before it is recorded). */
   readonly invocation: () => Promise<Invocation | null>;
   readonly privateDirectory: string;
 }
@@ -178,6 +181,7 @@ const fakeHarness = async (harness: Harness, body: string, options: FakeOptions 
   const checkout = path.join(root, 'checkout');
   const privateDirectory = path.join(root, 'private');
   const record = path.join(root, 'invocation.json');
+  const callLog = path.join(root, 'calls.jsonl');
   await mkdir(bin, { recursive: true });
   await mkdir(checkout, { recursive: true });
   await mkdir(privateDirectory, { mode: 0o700, recursive: true });
@@ -193,8 +197,9 @@ const fakeHarness = async (harness: Harness, body: string, options: FakeOptions 
     executable,
     [
       `#!${process.execPath}`,
-      'import { writeFileSync } from "node:fs";',
+      'import { appendFileSync, writeFileSync } from "node:fs";',
       'const args = process.argv.slice(2);',
+      `appendFileSync(${JSON.stringify(callLog)}, \`\${JSON.stringify(args)}\\n\`);`,
       `if (args[0] === "--version") { ${options.whileVersion ?? ''} process.stdout.write(${JSON.stringify(`${version}\n`)}); process.exit(0); }`,
       `if (${isHelp}) { process.stdout.write(${JSON.stringify(`${help}\n`)}); process.exit(0); }`,
       harness === 'codex'
@@ -209,6 +214,16 @@ const fakeHarness = async (harness: Harness, body: string, options: FakeOptions 
   );
   await chmod(executable, 0o700);
   return {
+    calls: async () => {
+      const file = Bun.file(callLog);
+      if (!(await file.exists())) {
+        return [];
+      }
+      return (await file.text())
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line) as string[]);
+    },
     checkout,
     executable,
     invocation: async () => {
@@ -514,6 +529,8 @@ describe('codex review worker specifics', () => {
     expect(refused).toMatchObject({ harness: 'codex', kind: 'project-config-present' });
     expect((refused as Error).message).not.toContain('danger-full-access');
     expect(await fake.invocation()).toBeNull();
+    // Not even the qualification steps ran: the refusal comes before any Codex process.
+    expect(await fake.calls()).toEqual([]);
   });
 
   test('refuses a .codex/config.toml written while the CLI is qualified, before the run starts or a private file is written', async () => {
@@ -531,7 +548,8 @@ describe('codex review worker specifics', () => {
     expect(refused).toMatchObject({ harness: 'codex', kind: 'project-config-present' });
     expect((refused as Error).message).not.toContain('danger-full-access');
     expect(await Bun.file(path.join(fake.checkout, '.codex', 'config.toml')).exists()).toBe(true);
-    // The fake records only the run step: it never started, and no schema or output file was left.
+    // Only the two qualification steps ran; the run step never started, and no schema or output file was left.
+    expect(await fake.calls()).toEqual([['--version'], ['exec', '--help']]);
     expect(await fake.invocation()).toBeNull();
     expect(await readdir(fake.privateDirectory)).toEqual([]);
   });
