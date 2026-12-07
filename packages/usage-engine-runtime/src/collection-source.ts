@@ -2,6 +2,7 @@ import type { ClaudeAgentSdkSourceOptions } from '@ai-usage/local-collectors';
 import type { BoundedRun } from '@ai-usage/local-collectors/executor-observations';
 import type { PullRequestLink } from '@ai-usage/local-collectors/github-pull-requests';
 import type { BoundedProcessRunner } from '@ai-usage/local-machine/bounded-process';
+import { LocalHistoryError } from '@ai-usage/local-machine/errors';
 import type { UsageMachine } from '@ai-usage/report-core/snapshot';
 import type {
   CollectionSourceId,
@@ -28,6 +29,8 @@ export interface ScheduledSource {
 
 export class SourceRunError extends Data.TaggedError('SourceRunError')<{
   readonly cause: unknown;
+  /** `config-invalid`: the run could not use the ai-usage config, so the source state says so (`configFailure`). */
+  readonly kind?: 'config-invalid';
   readonly message: string;
   readonly sourceId: CollectionSourceId;
 }> {}
@@ -108,6 +111,20 @@ export const sourceFailure = (sourceId: CollectionSourceId, cause: unknown): Sou
     message: 'The source failed while reading or persisting local data.',
     sourceId,
   });
+
+/**
+ * The failure of a run's ai-usage config read. A config read fails as a `LocalHistoryError` naming the
+ * config file: that is a config failure the operator fixes in the file. Anything else is `sourceFailure`.
+ */
+export const configFailure = (sourceId: CollectionSourceId, cause: unknown): SourceRunError =>
+  cause instanceof LocalHistoryError && cause.path !== undefined
+    ? new SourceRunError({
+        cause,
+        kind: 'config-invalid',
+        message: `The ai-usage config is invalid: ${cause.path}`,
+        sourceId,
+      })
+    : sourceFailure(sourceId, cause);
 
 /** What a Collection source's run supplies: everything but the change answer, which the store gives. */
 export type SourceCollectionResult = Omit<SourceRunResult, 'changed' | 'servedProjectionChanged'>;
