@@ -1066,7 +1066,7 @@ the per-session volume and campaign columns #159 added to the evidence read each
   (a) median 262.5 ms, samples 287.2, 269.7, 257.7, 262.5, 236.8;
   (b) median 3,707.8 ms, samples 3,707.8, 5,088.6, 3,598.3.
 - The machine was shared by about fifteen executors and its load rose during the session, so the
-  two single runs above do not compare. Interleaved runs (before, after, three rounds, one gate
+  two single runs above do not compare. Interleaved runs (before, after, six rounds, one gate
   slot, load average 14 to 22) give (b) medians before 3,429.3, 4,490.0, 4,818.4, 4,440.3,
   4,029.6, 3,384.3 ms and after 3,968.8, 4,964.9, 4,178.9, 4,307.7, 3,392.8, 2,655.4 ms. A probe
   that timed only the page query (`queryWorkThreadsPage`, not committed) gave, for the 13 pages,
