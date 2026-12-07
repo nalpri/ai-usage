@@ -1087,3 +1087,46 @@ design-system browser fixture is its accepted exception.
   conditional `role="status"` paragraph.
 - Reviewers of B should check that no brush can leave a pending settle after
   unmount (cancel on destroy) and that blur flushes.
+
+## Execution note — packet E, part a (2026-12-07)
+
+Done on `plan-139-e-a-notices-rename-focus-freshness`, base `c6e3590b`:
+
+- **E1 (Skills, Delegation, Sync)**: `Notice` in
+  `packages/design-system/src/svelte/passive/notice.svelte` (props typed in
+  `notice.ts`, exported as `Notice` from `svelte.ts`). Both live containers are
+  always mounted and only the text goes inside them; action, dismiss
+  ("Dismiss notification") and an optional `details` snippet sit outside them.
+  `details` was added to decision 1 because Delegation's conflict notice has two
+  buttons and its invalid and re-apply notices carry a list. The box is drawn
+  on the live container that holds the text when the notice has no controls
+  (so `skills.spec.ts` "refreshes the skills snapshot…" passes unchanged) and on
+  the notice element when it has some; an empty notice takes no space. Consumers:
+  `skills-health-slot.svelte` (floating; the timer and
+  `SUCCESS_MESSAGE_DURATION_MS` became `autoHideMs={5000}` on the passive
+  refresh confirmation only), `skills-configuration.svelte`,
+  `delegation/save-notice.svelte` (every branch),
+  `sync/sync-root.svelte` (the engine-availability panel) and
+  `sync/manual-transfer.svelte` (the operation notice; the merge preview panel
+  is not an operation notice and keeps its own `role="status"`). The Skills
+  `notice`/`errorNotice`/`operationNotice`/`passiveOperationNotice` styles and
+  the Sync `operationPanel`/`errorPanel` styles lost their consumers and are
+  deleted.
+- **E2**: Rename focuses the label field; Save success and Cancel return focus
+  to Rename; a failed save keeps it in the field; "Machine renamed to <label>."
+  goes into a visually hidden polite region outside the view/edit branches.
+- **E3**: `report-freshness.svelte` keeps a visually hidden `aria-live="polite"`
+  region (no `role="status"`), `data-report-update-announcement`, filled with
+  "Report updated · data as of <time>." when the displayed revision changes
+  after the first render.
+- Tests: design-system `passive/notice.test.ts` (SSR) and new rows in
+  `controls/controls.browser.ts`; `e2e/dashboard.spec.ts` rename focus test;
+  `report-components.test.ts` and `e2e/session-detail-integration.scale.ts`
+  announcement assertions; one `e2e/skills.spec.ts` row (two refreshes each
+  confirm). Existing assertions changed only to locate the same role inside a
+  marked notice (`delegation.spec.ts`) or inside the drawer (`skills.spec.ts`).
+
+Left for part b: the Work toast in `work-thread-detail.svelte` (`.wt-toast` in
+`work-threads.css`) moves to `Notice` (`placement: 'floating'`, `action`,
+`onDismiss`), with the Undo size assertion in `work-threads.spec.ts`. Until
+then the done-criterion `rg -n "wt-toast" apps/web/src` still matches.
