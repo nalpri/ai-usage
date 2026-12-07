@@ -31,6 +31,7 @@ import type { ClaudeDesktopSessionObservation } from '@ai-usage/report-core/work
 import { parseClaudeDesktopSessionFile } from '@ai-usage/report-core/work-attention-native';
 import {
   parseUsageEngineHandoffId,
+  parseUsageEngineMergePreviewOutput,
   parseUsageEngineProjectSourceReference,
   parseUsageEnginePublicationRevision,
 } from '@ai-usage/usage-engine-control';
@@ -1181,6 +1182,7 @@ describe('live usage engine publication', () => {
         mergeDeleted: 0,
         mergeFleetChanged: true,
         mergeInserted: 2,
+        mergeReactivated: 0,
         mergeRows: 2,
         mergeSuperseded: 0,
         mergeUnchanged: 0,
@@ -1230,6 +1232,7 @@ describe('live usage engine publication', () => {
             inserted: 0,
             machine: { id: 'preview-peer', label: 'Preview Peer' },
             omittedWarningCount: 0,
+            reactivated: 0,
             rows: 0,
             superseded: 0,
             unchanged: 0,
@@ -1261,6 +1264,56 @@ describe('live usage engine publication', () => {
 
     await expect(preview).rejects.toThrow('aborted');
     await expect(Bun.file(handoffPath).exists()).resolves.toBe(false);
+  });
+
+  test('carries the reactivated count of a merge preview to the control contract', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'plan159-engine-preview-reactivated-'));
+    roots.push(root);
+    const inboxDirectory = path.join(root, 'state', 'inbox');
+    await mkdir(inboxDirectory, { mode: 0o700, recursive: true });
+    const handoffId = parseUsageEngineHandoffId('reactivated-preview');
+    await writeFile(path.join(inboxDirectory, `${handoffId}.upload`), '{}', { mode: 0o600 });
+    const mergeService: UsageFileMergeService = {
+      confirmManualMergeBundle: () => Effect.die(new Error('Confirmation is not used by this fixture.')),
+      previewManualMergeBundle: () =>
+        Effect.succeed({
+          ...parseMergePreviewProof({
+            confirmationToken: `v1.${'b'.repeat(64)}`,
+            documentDigest: 'a'.repeat(64),
+          }),
+          bytes: 2,
+          deleted: 0,
+          fleetChanged: true,
+          generatedAt: now.toISOString(),
+          inserted: 0,
+          machine: { id: 'preview-peer', label: 'Preview Peer' },
+          omittedWarningCount: 0,
+          reactivated: 1,
+          rows: 1,
+          superseded: 0,
+          unchanged: 0,
+          updated: 1,
+          warningCount: 0,
+          warningItems: [],
+          warnings: 0,
+        }),
+    };
+    const port = createLiveUsageEngineMutationPort({
+      configCwd: root,
+      dbPath: path.join(root, 'state', 'usage.sqlite'),
+      inboxDirectory,
+      machine,
+      mergeService,
+      operatorCwd: root,
+      storage: createLocalHistoryStorage(path.join(root, 'home')),
+    });
+
+    const output = await port.previewMerge(
+      { command: 'preview-merge', input: { handoffId, kind: 'inbox-handoff' } },
+      new AbortController().signal,
+    );
+
+    expect(parseUsageEngineMergePreviewOutput(output).result).toMatchObject({ reactivated: 1, updated: 1 });
   });
 
   test('surfaces both machine config and database compensation failures', async () => {
