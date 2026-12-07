@@ -187,6 +187,13 @@ const task = (
     waitingFor: null,
     waitingOn: null,
   },
+  volume: {
+    apiValue: { knownCost: 0, state: 'zero', unpricedFreshTokens: 0 },
+    coverage: 'complete',
+    measuredSessions: 0,
+    rootOwnedSessions: 0,
+    unmeasuredSessions: 0,
+  },
 });
 
 const checkoutAt = (rows: readonly WorkThreadRow[], path: string): DiskCheckout => {

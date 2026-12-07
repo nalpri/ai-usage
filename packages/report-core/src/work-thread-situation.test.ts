@@ -46,6 +46,13 @@ const row = (patch: Partial<WorkThreadRow> = {}): WorkThreadRow => ({
   delegatedSessionCount: 0,
   sessionCount: 0,
   thread,
+  volume: {
+    apiValue: { knownCost: 0, state: 'zero', unpricedFreshTokens: 0 },
+    coverage: 'complete',
+    measuredSessions: 0,
+    rootOwnedSessions: 0,
+    unmeasuredSessions: 0,
+  },
   ...patch,
 });
 const pr = (patch: Partial<PullRequestObservation> = {}): PullRequestObservation => ({
