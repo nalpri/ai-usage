@@ -21,11 +21,12 @@ export const handleSessionQueryPerfSnapshot = (
   request: Request,
   capture: SessionQueryPerfCapture,
 ): Response | undefined => {
-  if (!capture.isEnabled()) {
-    return;
-  }
+  // The path comes first: every request passes here, and only this route reads the flag.
   const { pathname } = new URL(request.url);
   if (pathname !== SESSION_QUERY_PERF_PATH) {
+    return;
+  }
+  if (!capture.isEnabled()) {
     return;
   }
   if (request.method === 'DELETE') {

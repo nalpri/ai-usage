@@ -1,3 +1,5 @@
+import { perfEnabled } from '@ai-usage/report-core/perf-flag';
+
 export const SESSION_QUERY_PERF_PHASES = ['count', 'identity', 'materialize', 'projection', 'slice'] as const;
 export type SessionQueryPerfPhase = (typeof SESSION_QUERY_PERF_PHASES)[number];
 
@@ -45,8 +47,7 @@ const counters: Record<SessionQueryPerfCounter, number> = {
   totalsCacheMisses: 0,
 };
 
-export const sessionQueryPerfEnabled = (): boolean =>
-  process.env.AI_USAGE_PERF === '1' || process.env.AI_USAGE_PERF === 'true';
+export const sessionQueryPerfEnabled = (): boolean => perfEnabled(process.env);
 
 const percentile = (sorted: readonly number[], ratio: number): number => {
   if (sorted.length === 0) {

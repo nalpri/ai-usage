@@ -1,3 +1,4 @@
+import { perfEnabled } from '@ai-usage/report-core/perf-flag';
 import { parseWebUsageEngineCommand, type WebUsageEngineCommand } from '@ai-usage/usage-engine-control';
 import type { UsageEngineControlClient } from '@ai-usage/usage-engine-control/client';
 import {
@@ -24,8 +25,7 @@ import { resolveUsageReadModelForServer } from './usage-read-model-resolver.serv
 
 const UNAVAILABLE_MESSAGE = 'Report data is unavailable.';
 
-export const reportPerfEnabled = (): boolean =>
-  process.env.AI_USAGE_PERF === '1' || process.env.AI_USAGE_PERF === 'true';
+export const reportPerfEnabled = (): boolean => perfEnabled(process.env);
 
 const toWebManifest = (manifest: ServedReportRevisionManifest): WebReportRevisionManifest => ({
   captureFingerprint: manifest.captureFingerprint,
