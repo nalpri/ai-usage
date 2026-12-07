@@ -2066,3 +2066,17 @@ Documentation only: reference and diff checks, no `verify`.
 - After plan 158 packet D has run on every machine, ADR 0098's prefix rebuild
   and its 64-input cap may be retired (plan 158 maintenance note); that is
   where the dropped NUM-02 limits end.
+
+## Execution notes
+
+### Packet C, steps 1 to 3 (2026-12-07)
+
+- The Claude transcript search counts only regular `*.jsonl` files against
+  `HISTORY_SCAN_MAX_VISITED_FILES`, the unit the collection walk counts
+  (`walkNewestFiles` visits only the files its include callback accepts), and
+  fails with `readClaudeSessionAnalysis.completenessLimit` past it. Directory
+  breadth is deliberately not bounded, as in the collection walk
+  (`visitHistoryFiles`); the depth bound still applies. A breadth bound, if
+  one is ever wanted, belongs to both walks at once.
+- Step 3: done by plan 146 packet E (no `walkFiles(` left in
+  `codex-quota-history.ts`).

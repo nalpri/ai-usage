@@ -230,9 +230,10 @@ const CLAUDE_DEFAULT_CLEANUP_DAYS = 30;
 
 // Surface a heads-up when Claude Code is configured to delete transcripts: usage not yet
 // collected when its transcript is pruned is lost, and for usage already collected the
-// usage store keeps the rows (ADR 0089) and becomes their only copy.
-export const collectClaudeRetentionWarnings: Effect.Effect<LocalHistoryWarning[], never, LocalHistoryStorage> =
-  Effect.gen(function* () {
+// usage store keeps the rows (ADR 0089) and becomes their only copy. Read on every pass and never
+// cached: the settings file is outside every transcript's cache key.
+const claudeRetentionWarnings: Effect.Effect<LocalHistoryWarning[], never, LocalHistoryStorage> = Effect.gen(
+  function* () {
     const storage = yield* LocalHistoryStorage;
     const paths: HarnessPaths = resolvePaths(storage);
     const settingsFile = paths.claude.settingsFile;
@@ -281,7 +282,8 @@ export const collectClaudeRetentionWarnings: Effect.Effect<LocalHistoryWarning[]
         message: `Claude Code deletes chat transcripts after ${days} days (${detail}). Usage older than ${days} days is removed permanently and can no longer be reported — raise cleanupPeriodDays in ~/.claude/settings.json to keep your history.`,
       },
     ];
-  });
+  },
+);
 
 export interface ClaudeCollectionResult {
   observationCompleteness: SkillObservationCollectionCompleteness;
@@ -703,7 +705,8 @@ const addClaudeFileTotals = (totals: ClaudePassTotals, result: ClaudeFileResult)
 /**
  * Loss first, because the control plane keeps at most eight warnings per source (ADR 0095): files
  * not read, files left out, files read only up to the record budget; then record validation, then
- * lineage; last the informational count of records of an unknown type.
+ * lineage; then the informational count of records of an unknown type; last the retention notice,
+ * which the engine's per-source cap moves ahead of the collector's own warnings (`source-warnings.ts`).
  */
 const claudePassWarnings = (
   totals: ClaudePassTotals,
@@ -711,6 +714,7 @@ const claudePassWarnings = (
   omitted: { files: number; budget: number },
   withheld: ClaudeWithholding<number>,
   lineageWarnings: readonly LocalHistoryWarning[],
+  retentionWarnings: readonly LocalHistoryWarning[],
 ): LocalHistoryWarning[] =>
   [
     unreadableHistoryFileWarning('claude', readFailures, withheld.unreadable),
@@ -724,6 +728,7 @@ const claudePassWarnings = (
       : null,
     ...lineageWarnings,
     unrecognizedHistoryRecordWarning('claude', totals.unrecognizedRecords, totals.unrecognizedTypes),
+    ...retentionWarnings,
   ].filter((value) => value !== null);
 
 /**
@@ -892,10 +897,9 @@ export const collectClaudeResultWith = (options: { maxFiles?: number }) =>
         { files: omittedFiles, budget: fileBudget },
         { omitted: parsedFiles.withheldOmitted, unreadable: parsedFiles.withheldUnreadable },
         lineage.warnings,
+        yield* claudeRetentionWarnings,
       ),
     };
   });
 
 export const collectClaudeResult = collectClaudeResultWith({});
-
-export const collectClaude = collectClaudeResult.pipe(Effect.map((result) => result.rows));

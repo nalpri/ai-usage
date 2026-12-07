@@ -142,6 +142,8 @@ const fixture = async () => {
   const beta = path.join(directory, 'beta.jsonl');
   await writeFile(alpha, jsonl(assistant('alpha')));
   await writeFile(beta, jsonl(assistant('beta', 20)));
+  // History kept well past Claude Code's 30-day default, so a pass carries no retention notice.
+  await writeFile(path.join(home, '.claude', 'settings.json'), JSON.stringify({ cleanupPeriodDays: 3650 }));
   const baseStorage = createLocalHistoryStorage(home);
   const reads = new Map<string, number>();
   const storage: LocalHistoryStorage = {
@@ -167,6 +169,30 @@ const fixture = async () => {
 };
 
 describe('Claude per-file collector cache', () => {
+  test('re-reads the retention setting on a warm pass, outside the transcript cache', async () => {
+    const { home, reads, run } = await fixture();
+    const settings = path.join(home, '.claude', 'settings.json');
+    const cold = await run();
+    expect(cold.warnings).toEqual([]);
+    const coldReads = new Map(reads);
+
+    await writeFile(settings, JSON.stringify({ cleanupPeriodDays: 7 }));
+    const lossy = await run();
+    // Served from the cache: no transcript was read again, and the notice still follows the setting.
+    expect(reads).toEqual(coldReads);
+    expect(lossy.rows).toEqual(cold.rows);
+    expect(lossy.warnings).toEqual([
+      expect.objectContaining({
+        harness: 'claude',
+        message: expect.stringContaining('cleanupPeriodDays is set to 7'),
+        operation: 'claude.settings',
+      }),
+    ]);
+
+    await writeFile(settings, JSON.stringify({ cleanupPeriodDays: 3650 }));
+    expect((await run()).warnings).toEqual([]);
+  });
+
   test('invalidates version 19 once to recover native PR provenance, then serves genuine warm hits', async () => {
     const { alpha, beta, cachePath, reads, run } = await fixture();
     await appendFile(

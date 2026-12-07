@@ -136,5 +136,3 @@ export const createCodexIncrementalCollector = (options: { readonly maximumObser
   return (request: { readonly complete: boolean }) =>
     collectCodexResultWith(readCodexUsageSessionsIncrementally({ complete: request.complete, index }));
 };
-
-export const collectCodex = collectCodexResult.pipe(Effect.map((result) => result.rows));

@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { ClaudeQuotaCollectionError, type ProviderQuotaBatchSource } from '@ai-usage/local-collectors';
-import type { HarnessAdapter } from '@ai-usage/local-collectors/collectors';
+import { HARNESS_ADAPTERS, type HarnessAdapter } from '@ai-usage/local-collectors/collectors';
 import { claudeAccountFingerprint } from '@ai-usage/local-collectors/executor-observations';
 import {
   BoundedProcessError,
@@ -16,6 +16,7 @@ import { LocalHistoryError } from '@ai-usage/local-machine/errors';
 import { createLocalHistoryStorage, LocalHistoryStorage } from '@ai-usage/local-machine/local-history';
 import { aiUsageConfigPath, repoAiUsageConfigPath } from '@ai-usage/local-machine/machine-config';
 import { resolvePathCandidates } from '@ai-usage/local-machine/platform-paths';
+import { TestMemoryStorage } from '@ai-usage/local-machine/testing/memory-storage';
 import { canonicalInstantFromDate, parseCanonicalInstant } from '@ai-usage/report-core/canonical-instant';
 import type { CodexWorkObservation } from '@ai-usage/report-core/codex-work-observation';
 import type { FocusedReportSupport } from '@ai-usage/report-core/focused-report-query';
@@ -3728,7 +3729,6 @@ describe('collector-declared row retirement', () => {
         warnings: never[];
       } = { rows: [openCodeRow('usage-1'), openCodeRow('reclassified')], warnings: [] };
       const adapter: HarnessAdapter = {
-        collect: Effect.sync(() => collection.rows),
         collectResult: Effect.sync(() => collection),
         metadata: HARNESS_METADATA.opencode,
       };
@@ -3814,7 +3814,6 @@ describe('session source perf spans', () => {
   const runSource = async (home: string) => {
     const rows = [row('one'), row('two')];
     const adapter: HarnessAdapter = {
-      collect: Effect.sync(() => rows),
       collectResult: Effect.sync(() => ({ rows, warnings: [] })),
       metadata: HARNESS_METADATA.opencode,
     };
@@ -3907,7 +3906,6 @@ describe('source run branches (plan 127 characterization)', () => {
       // The store parses each observation and counts the one it cannot read as rejected.
       const malformed = { sessionId: 'not-a-work-observation' } as unknown as CodexWorkObservation;
       const adapter: HarnessAdapter = {
-        collect: Effect.succeed([]),
         collectResult: Effect.succeed({ rows: [], warnings: [], workObservations: [malformed] }),
         metadata: HARNESS_METADATA.codex,
       };
@@ -4016,6 +4014,42 @@ describe('source run branches (plan 127 characterization)', () => {
   });
 });
 
+describe('Claude transcript retention notice', () => {
+  test('a Claude session pass reports the retention notice of its collector exactly once', async () => {
+    const storeRoot = mkdtempSync(path.join(tmpdir(), 'engine-source-claude-retention-'));
+    try {
+      // `cleanupPeriodDays` is unset: Claude Code's 30-day default applies, so the notice is due.
+      const storage = new TestMemoryStorage();
+      storage.writeText('.claude/settings.json', JSON.stringify({ theme: 'dark' }));
+      const source = createSessionSource({
+        adapter: () => Effect.succeed(HARNESS_ADAPTERS.claude),
+        dbPath: usageStorePath(storeRoot),
+        detect: Effect.succeed({ availability: 'detected', reason: { code: 'none' } }),
+        id: 'claude.sessions',
+        label: 'Claude sessions',
+        machine,
+        now: () => new Date('2026-07-16T10:00:00.000Z'),
+        storage,
+      });
+
+      const first = await Effect.runPromise(source.run(progressContext([])));
+      const second = await Effect.runPromise(source.run(progressContext([])));
+
+      for (const result of [first, second]) {
+        expect(result.warnings.filter(({ code }) => code === 'claude.settings')).toEqual([
+          expect.objectContaining({ code: 'claude.settings', message: expect.stringContaining('retention') }),
+        ]);
+      }
+
+      storage.writeText('.claude/settings.json', JSON.stringify({ cleanupPeriodDays: 365 }));
+      const kept = await Effect.runPromise(source.run(progressContext([])));
+      expect(kept.warnings.map(({ code }) => code)).not.toContain('claude.settings');
+    } finally {
+      rmSync(storeRoot, { force: true, recursive: true });
+    }
+  });
+});
+
 describe('session launch evidence', () => {
   const PARENT = 'launch-parent';
   const claudeRow = (sourceSessionId: string) => ({
@@ -4060,7 +4094,6 @@ describe('session launch evidence', () => {
         { complete: true, edges: [launchEdge('toolu-1', 1)], parentSourceSessionId: PARENT },
       ];
       const adapter: HarnessAdapter = {
-        collect: Effect.sync(() => [claudeRow(PARENT)]),
         collectResult: Effect.sync(() => ({ launchEvidence, rows: [claudeRow(PARENT)], warnings: [] })),
         metadata: HARNESS_METADATA.claude,
       };
@@ -4101,7 +4134,6 @@ describe('session launch evidence', () => {
     const home = mkdtempSync(path.join(tmpdir(), 'engine-source-launch-refused-'));
     try {
       const adapter: HarnessAdapter = {
-        collect: Effect.sync(() => [claudeRow(PARENT)]),
         collectResult: Effect.sync(() => ({
           launchEvidence: [
             {

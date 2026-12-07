@@ -330,6 +330,26 @@ describe('provider quota orchestration', () => {
     expect(result.committed).toBe(false);
   });
 
+  test('warns when the backfill listing left history files out', async () => {
+    const refresh = createProviderQuotaRefresh(
+      fakePersistence(() => Effect.succeed({ coalesced: 0, inserted: 0, unchanged: 0 })),
+    );
+    const collect = (unlistedFiles: number) =>
+      Effect.runPromise(
+        refresh(
+          refreshInput({
+            backfillSource: { collect: () => Effect.succeed({ ...emptyBatch, unlistedFiles }) },
+          }),
+        ),
+      );
+    const truncated = await collect(3);
+    expect(truncated.backfill).toBe('complete');
+    expect(truncated.warnings).toEqual([
+      'Codex backfill read only the most recently changed history files; 3 older file(s) it would have read were past the file budget.',
+    ]);
+    expect((await collect(0)).warnings).toEqual([]);
+  });
+
   test('interrupts a backfill checkpoint import before its atomic commit', async () => {
     const result = await Effect.runPromise(
       Effect.gen(function* () {

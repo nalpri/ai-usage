@@ -136,7 +136,13 @@ const PROVIDER_LIMIT_WINDOW_SCOPES: Record<ProviderLimitWindowScope, true> = {
 };
 
 export const normalizeIsoTimestamp = (value: unknown): CanonicalInstant | null => {
-  if (value === null || value === undefined || value === '') {
+  // An object other than a Date carries no instant, and `String()` of one may throw.
+  if (
+    value === null ||
+    value === undefined ||
+    value === '' ||
+    (typeof value === 'object' && !(value instanceof Date))
+  ) {
     return null;
   }
   const numericValue = typeof value === 'number' ? value : Number.NaN;
@@ -154,7 +160,9 @@ export const clampPercent = (value: unknown): number | null => {
   // `Number(null)` and `Number('')` are both 0, so a bare finiteness check silently turns a missing
   // percentage into "nothing used". Absent must stay absent — a provider that stopped reporting a
   // window is not a provider at zero.
-  if (value === null || value === undefined || value === '' || typeof value === 'boolean') {
+  // Only a number or a numeric string is a percentage, and `Number()` of an object may throw. A blank
+  // string is no number either, though `Number('  ')` is 0.
+  if (!(typeof value === 'number' || (typeof value === 'string' && value.trim() !== ''))) {
     return null;
   }
   const numeric = Number(value);
@@ -227,6 +235,22 @@ const limitSecondsFromWindow = (record: Record<string, unknown>): QuotaWindowDur
   return quotaWindowDurationFromMinutes(record.window_minutes);
 };
 
+/**
+ * A window's reset instant, kept only when the window validator accepts it: an instant past year 9999
+ * is a date `normalizeUnixSecondsTimestamp` reads but writes with an extended year no consumer takes.
+ */
+const limitWindowResetInstant = (value: unknown): string | null => {
+  const instant = normalizeUnixSecondsTimestamp(value);
+  return instant !== null && isValidTimestamp(instant) ? instant : null;
+};
+
+/** A credit count: a finite, non-negative number or numeric string. A blank string is absent, never 0. */
+const creditCount = (value: unknown): number | null => {
+  const count =
+    typeof value === 'number' || (typeof value === 'string' && value.trim() !== '') ? Number(value) : Number.NaN;
+  return Number.isFinite(count) && count >= 0 ? count : null;
+};
+
 const blockedFromWindow = (record: Record<string, unknown>): boolean =>
   record.limit_reached === true || record.allowed === false || record.blocked === true;
 
@@ -243,8 +267,7 @@ export const normalizeProviderLimitWindow = (input: {
   }
   const limitSeconds = limitSecondsFromWindow(input.raw) ?? quotaWindowDurationFromSeconds(input.fallbackLimitSeconds);
   const usedPercent = clampPercent(input.raw.used_percent);
-  const resetsAt =
-    normalizeUnixSecondsTimestamp(input.raw.reset_at) ?? normalizeUnixSecondsTimestamp(input.raw.resets_at);
+  const resetsAt = limitWindowResetInstant(input.raw.reset_at) ?? limitWindowResetInstant(input.raw.resets_at);
   const explicitLabel = optionalString(input.raw.label) ?? optionalString(input.raw.title);
   const blocked = input.blocked === true || blockedFromWindow(input.raw) || usedPercent === 100;
   return {
@@ -326,6 +349,10 @@ const deriveState = (windows: ProviderLimitWindow[], warnings: string[] = []): P
   return windows.length ? 'ok' : 'partial';
 };
 
+/**
+ * The status one Codex rate-limit payload carries, for both Codex readers, or `null`. A field no valid
+ * value can be read from is absent, and a status the status validator would refuse is never returned.
+ */
 export const normalizeCodexRateLimitStatus = (input: CodexRateLimitStatusInput): ProviderStatus | null => {
   const payload = isRecord(input.rateLimits) ? input.rateLimits : null;
   const rateLimits = rootRateLimitRecord(input.rateLimits);
@@ -355,9 +382,9 @@ export const normalizeCodexRateLimitStatus = (input: CodexRateLimitStatusInput):
     ...additionalRateLimits(rateLimits),
     ...(payload && payload !== rateLimits ? additionalRateLimits(payload) : []),
   ].filter((window) => window !== null);
-  const creditsValue = rateLimits.credits == null ? null : Number(rateLimits.credits);
+  const creditsValue = creditCount(rateLimits.credits);
   const warnings = windows.length ? [] : ['No quota windows were present in the latest Codex rate limit payload.'];
-  return {
+  const status: ProviderStatus = {
     key: accountId ? `codex:${accountId}` : 'codex',
     label: 'Codex',
     generatedAt,
@@ -367,12 +394,11 @@ export const normalizeCodexRateLimitStatus = (input: CodexRateLimitStatusInput):
     ...(accountId ? { accountLabel: accountId } : {}),
     ...(input.machineId === undefined ? {} : { machineId: input.machineId }),
     ...(input.machineLabel === undefined ? {} : { machineLabel: input.machineLabel }),
-    ...(Number.isFinite(creditsValue)
-      ? { creditsBalance: String(creditsValue), resetCreditsAvailable: creditsValue }
-      : {}),
+    ...(creditsValue === null ? {} : { creditsBalance: String(creditsValue), resetCreditsAvailable: creditsValue }),
     ...(warnings.length ? { warnings } : {}),
     windows,
   };
+  return isProviderStatus(status) ? status : null;
 };
 
 export const daysLeftUntil = (expiresAt: string | null, now = new Date()): number | null => {
@@ -573,6 +599,31 @@ const isProviderLimitWindow = (value: unknown): value is ProviderLimitWindow => 
 export const parseProviderLimitWindow = (value: unknown): ProviderLimitWindow | null =>
   isProviderLimitWindow(value) ? value : null;
 
+const isProviderStatus = (provider: unknown): provider is ProviderStatus => {
+  if (!isRecord(provider)) {
+    return false;
+  }
+  return (
+    hasOnlyKeys(provider, PROVIDER_STATUS_KEYS) &&
+    isNonEmptyString(provider.key) &&
+    isNonEmptyString(provider.label) &&
+    isValidTimestamp(provider.generatedAt) &&
+    isProviderStatusSource(provider.source) &&
+    isProviderStatusState(provider.state) &&
+    isOptionalNullableString(provider.accountLabel) &&
+    isOptionalNullableString(provider.creditsBalance) &&
+    isOptionalNullableString(provider.plan) &&
+    isOptionalNonEmptyString(provider.machineId) &&
+    isOptionalNonEmptyString(provider.machineLabel) &&
+    isOptionalNonEmptyStringArray(provider.warnings) &&
+    (provider.resetCredits === undefined ||
+      (Array.isArray(provider.resetCredits) && provider.resetCredits.every(isProviderResetCredit))) &&
+    (provider.resetCreditsAvailable === undefined || isNullableNonNegativeNumber(provider.resetCreditsAvailable)) &&
+    Array.isArray(provider.windows) &&
+    provider.windows.every(isProviderLimitWindow)
+  );
+};
+
 export const isProviderStatusDataset = (value: unknown): value is ProviderStatusDataset => {
   if (!isRecord(value)) {
     return false;
@@ -582,30 +633,7 @@ export const isProviderStatusDataset = (value: unknown): value is ProviderStatus
     value.schemaVersion === PROVIDER_STATUS_SCHEMA_VERSION &&
     isValidTimestamp(value.generatedAt) &&
     Array.isArray(value.providers) &&
-    value.providers.every((provider) => {
-      if (!isRecord(provider)) {
-        return false;
-      }
-      return (
-        hasOnlyKeys(provider, PROVIDER_STATUS_KEYS) &&
-        isNonEmptyString(provider.key) &&
-        isNonEmptyString(provider.label) &&
-        isValidTimestamp(provider.generatedAt) &&
-        isProviderStatusSource(provider.source) &&
-        isProviderStatusState(provider.state) &&
-        isOptionalNullableString(provider.accountLabel) &&
-        isOptionalNullableString(provider.creditsBalance) &&
-        isOptionalNullableString(provider.plan) &&
-        isOptionalNonEmptyString(provider.machineId) &&
-        isOptionalNonEmptyString(provider.machineLabel) &&
-        isOptionalNonEmptyStringArray(provider.warnings) &&
-        (provider.resetCredits === undefined ||
-          (Array.isArray(provider.resetCredits) && provider.resetCredits.every(isProviderResetCredit))) &&
-        (provider.resetCreditsAvailable === undefined || isNullableNonNegativeNumber(provider.resetCreditsAvailable)) &&
-        Array.isArray(provider.windows) &&
-        provider.windows.every(isProviderLimitWindow)
-      );
-    })
+    value.providers.every(isProviderStatus)
   );
 };
 

@@ -18,6 +18,7 @@ import {
   parseOptionalNonNegativeSafeInteger,
 } from './metric-validation';
 import {
+  createOpenCodeMessageClaims,
   OPENCODE_DIRECT_USER_PART_PREDICATE,
   OPENCODE_MESSAGE_METRIC_COLUMNS,
   OPENCODE_SCHEMA_SQL,
@@ -553,10 +554,11 @@ const compareByCreated = (left: { created: unknown }, right: { created: unknown 
   (timestampMs(left.created) ?? Number.MAX_SAFE_INTEGER) - (timestampMs(right.created) ?? Number.MAX_SAFE_INTEGER);
 
 /**
- * Read one session from every schema the database holds, current schema first.
- * A message found in the current schema is skipped in the legacy tables, since
- * the legacy copy is its pre-migration form; a session's rows may be split
- * between the two, so the merge is by message id, not by session.
+ * Read one session from every schema the database holds, legacy tables first.
+ * A message present in both schemas is read from its legacy original and its
+ * migration copy in the current schema is skipped (`createOpenCodeMessageClaims`);
+ * a session's rows may be split between the two, so the merge is by message id,
+ * not by session. The current schema's session row still describes the session.
  */
 const readOpenCodeDetailRows = (
   db: Awaited<
@@ -586,24 +588,12 @@ const readOpenCodeDetailRows = (
     // Legacy first (`openCodeSchemaKinds`): a message in both schemas is read
     // from its original record, not from the migration copy whose
     // `time.completed` is the migration instant.
-    const claimedMessageIds = new Set<string>();
+    const claims = createOpenCodeMessageClaims();
 
     for (const kind of kinds) {
       const queries = OPENCODE_DETAIL_QUERIES[kind];
       const isCurrent = kind === 'v2';
-      // Several rows of one schema may share a message id (a message's prompt
-      // parts); only an id taken by an earlier schema is a duplicate.
-      const schemaMessageIds = new Set<string>();
-      const claim = (messageId: string | null): boolean => {
-        if (messageId === null) {
-          return true;
-        }
-        if (claimedMessageIds.has(messageId)) {
-          return false;
-        }
-        schemaMessageIds.add(messageId);
-        return true;
-      };
+      const claim = claims.beginSchema();
 
       const sessionRows = yield* db.all<OpenCodeDetailSessionRow>(queries.sessionSql, [sourceSessionId, 2]);
       if (sessionRows.length > 1) {
@@ -689,9 +679,6 @@ const readOpenCodeDetailRows = (
       ]);
       childrenOmitted ||= schemaChildRows.length > MAX_CHILD_ROWS;
       childRows.push(...schemaChildRows.slice(0, MAX_CHILD_ROWS));
-      for (const messageId of schemaMessageIds) {
-        claimedMessageIds.add(messageId);
-      }
     }
     if (!sessionRow) {
       return null;

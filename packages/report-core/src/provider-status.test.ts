@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import {
+  clampPercent,
   createProviderStatusDataset,
   limitWindowRemainingPercent,
   limitWindowSeverity,
@@ -193,6 +194,63 @@ describe('provider status', () => {
       '2026-01-01T06:00:00.000Z',
       '2026-01-01T07:00:00.000Z',
     ]);
+  });
+
+  test('drops a Codex field no number or date can be read from instead of throwing', () => {
+    // Valid JSON whose objects have no callable valueOf/toString: `Number()` or `String()` on them throws.
+    const unreadable = JSON.parse('{"valueOf":1,"toString":1}');
+    const nullToString = JSON.parse('{"toString":null}');
+    const read = () =>
+      normalizeCodexRateLimitStatus({
+        generatedAt: '2026-01-01T00:00:00.000Z',
+        source: 'local-history',
+        rateLimits: {
+          credits: unreadable,
+          primary: { used_percent: nullToString, window_minutes: unreadable, resets_at: unreadable },
+          secondary: { used_percent: 40, limit_window_seconds: nullToString, reset_at: nullToString },
+        },
+      });
+
+    expect(read).not.toThrow();
+    const status = read();
+    expect(status?.resetCreditsAvailable).toBeUndefined();
+    expect(
+      status?.windows.map((window) => [window.id, window.usedPercent, window.limitSeconds, window.resetsAt]),
+    ).toEqual([
+      ['primary', null, null, null],
+      ['secondary', 40, null, null],
+    ]);
+  });
+
+  test('leaves out a Codex value the status validator would refuse, never reading it as 0', () => {
+    const read = (rateLimits: unknown) =>
+      normalizeCodexRateLimitStatus({ generatedAt: '2026-01-01T00:00:00.000Z', source: 'local-history', rateLimits });
+    const status = read({
+      credits: -5,
+      primary: { used_percent: '   ', window_minutes: 1e308, resets_at: '+275760-09-13T00:00:00Z' },
+      secondary: { used_percent: '\t', window_minutes: '1e400', reset_at: 300_000_000_000 },
+    });
+
+    expect(status).not.toBeNull();
+    expect(parseProviderStatusDataset(createProviderStatusDataset(status ? [status] : []))).not.toBeNull();
+    expect(status).not.toHaveProperty('resetCreditsAvailable');
+    expect(status).not.toHaveProperty('creditsBalance');
+    expect(
+      status?.windows.map((window) => [window.id, window.usedPercent, window.limitSeconds, window.resetsAt]),
+    ).toEqual([
+      ['primary', null, null, null],
+      ['secondary', null, null, null],
+    ]);
+    for (const credits of ['', '   ', '\t', 'Infinity', '1e400']) {
+      expect(read({ credits })).not.toHaveProperty('resetCreditsAvailable');
+    }
+    expect(read({ credits: ' 3 ' })).toMatchObject({ creditsBalance: '3', resetCreditsAvailable: 3 });
+    expect(read({ credits: 0 })).toMatchObject({ creditsBalance: '0', resetCreditsAvailable: 0 });
+  });
+
+  test('reads a blank percentage as absent and a numeric one as before', () => {
+    expect([' ', '\t', '', '\n'].map(clampPercent)).toEqual([null, null, null, null]);
+    expect([' 30 ', '0', 0, -5, 150, '1e400'].map(clampPercent)).toEqual([30, 0, 0, 0, 100, null]);
   });
 
   test('normalizes nested reset credit payloads', () => {

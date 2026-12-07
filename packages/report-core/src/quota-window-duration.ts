@@ -6,15 +6,18 @@ export type QuotaWindowDuration = number & {
 
 export type QuotaWindowGroup = '5h' | 'monthly' | 'weekly';
 
+/** A number or a numeric string; anything else is no duration, and `Number()` of an object may throw. */
+const numericValue = (value: unknown): number =>
+  typeof value === 'number' || typeof value === 'string' ? Number(value) : Number.NaN;
+
 export const quotaWindowDurationFromSeconds = (value: unknown): QuotaWindowDuration | null => {
-  const seconds = Number(value);
+  const seconds = numericValue(value);
   return Number.isFinite(seconds) && seconds > 0 ? (seconds as QuotaWindowDuration) : null;
 };
 
-export const quotaWindowDurationFromMinutes = (value: unknown): QuotaWindowDuration | null => {
-  const minutes = Number(value);
-  return Number.isFinite(minutes) && minutes > 0 ? ((minutes * 60) as QuotaWindowDuration) : null;
-};
+/** Minutes whose count of seconds is finite: `1e308` minutes is a finite number but no duration. */
+export const quotaWindowDurationFromMinutes = (value: unknown): QuotaWindowDuration | null =>
+  quotaWindowDurationFromSeconds(numericValue(value) * 60);
 
 export const quotaWindowGroup = (duration: QuotaWindowDuration | null): QuotaWindowGroup | null => {
   if (duration === 18_000) {

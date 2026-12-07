@@ -4,8 +4,10 @@ import {
   HistoryArchiveError,
   type LocalHistoryDatabase,
   type LocalHistoryDirEntry,
+  type LocalHistoryFileMetadata,
   type LocalHistorySqlParameter,
   type LocalHistoryStorage,
+  type LocalHistoryTextRange,
   streamHistoryArchive,
 } from '@ai-usage/local-machine/local-history';
 import { Effect } from 'effect';
@@ -206,6 +208,58 @@ export class TestMemoryStorage implements LocalHistoryStorage {
           cause,
         }),
     });
+  }
+
+  /** A stored fixture, or the real adapter's missing-file failure (coded `ENOENT`) under `operation`. */
+  private storedFile(operation: string, filePath: string): Effect.Effect<string | Uint8Array, LocalHistoryError> {
+    const stored = this.files.get(filePath);
+    return stored == null
+      ? Effect.fail(
+          new LocalHistoryError({
+            operation,
+            path: filePath,
+            cause: Object.assign(new Error(`Missing fixture file: ${filePath}`), { code: 'ENOENT' }),
+          }),
+        )
+      : Effect.succeed(stored);
+  }
+
+  /** Mirrors the real adapter: the fixture's byte size and the modification time `setMtime` gave it, 0 otherwise. */
+  readFileMetadata(filePath: string): Effect.Effect<LocalHistoryFileMetadata, LocalHistoryError> {
+    return this.storedFile('readFileMetadata', filePath).pipe(
+      Effect.map((stored) => ({ mtimeMs: this.mtimes.get(filePath) ?? 0, size: fixtureByteLength(stored) })),
+    );
+  }
+
+  /**
+   * Mirrors the real adapter: the stored bytes from `offset`, never decompressed, decoded as strict UTF-8
+   * with an incomplete trailing code point held back.
+   */
+  readTextRange(
+    filePath: string,
+    offset: number,
+    maximumBytes: number,
+  ): Effect.Effect<LocalHistoryTextRange, LocalHistoryError> {
+    return this.storedFile('readTextRange', filePath).pipe(
+      Effect.flatMap((stored) =>
+        Effect.try({
+          try: () => {
+            if (
+              !(Number.isSafeInteger(offset) && offset >= 0 && Number.isSafeInteger(maximumBytes) && maximumBytes >= 0)
+            ) {
+              throw new Error(`History range is invalid for ${filePath}`);
+            }
+            const bytes = typeof stored === 'string' ? Buffer.from(stored, 'utf8') : Buffer.from(stored);
+            const range = bytes.subarray(offset, offset + maximumBytes);
+            return {
+              bytesRead: range.byteLength,
+              text: new TextDecoder('utf-8', { fatal: true }).decode(range, { stream: true }),
+            };
+          },
+          catch: (cause) => new LocalHistoryError({ operation: 'readTextRange', path: filePath, cause }),
+        }),
+      ),
+    );
   }
 
   readDir(dirPath: string): Effect.Effect<LocalHistoryDirEntry[], LocalHistoryError> {

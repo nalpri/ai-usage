@@ -13,7 +13,6 @@ import {
 import { CHECKOUT_STATUS_DEFAULTS, observeCheckoutStatus } from '@ai-usage/local-collectors/checkout-status';
 import { collectClaudeDesktopSessions } from '@ai-usage/local-collectors/claude-desktop-sessions';
 import {
-  collectClaudeRetentionWarnings,
   type HarnessAdapter,
   type IncrementalHarnessCollector,
   selectedHarnessAdapters,
@@ -425,15 +424,6 @@ interface SessionPassCollection {
   workObservations?: readonly CodexWorkObservation[];
 }
 
-const collectHarness = (
-  adapter: HarnessAdapter,
-): Effect.Effect<SessionPassCollection, unknown, LocalHistoryStorageService> => {
-  if (adapter.collectResult) {
-    return adapter.collectResult;
-  }
-  return adapter.collect.pipe(Effect.map((rows) => ({ rows, warnings: [] })));
-};
-
 interface SkillObservationImportCandidate {
   readonly index: number;
   readonly normalizedObservedAt: string | null;
@@ -531,7 +521,7 @@ const collectSessionSource = (
   }
   return withPerfSpan(
     `aiUsage.engine.${input.id}.collect`,
-    memory.collector === null ? collectHarness(adapter) : memory.collector({ complete }),
+    memory.collector === null ? adapter.collectResult : memory.collector({ complete }),
     (result) => ({
       complete,
       observations: result.observations?.length ?? 0,
@@ -961,10 +951,6 @@ const runSessionSource = (input: SessionSourceInput, memory: SessionSourceMemory
     const adapter = yield* input.adapter();
     const collection = yield* collectSessionSource(input, memory, adapter, complete);
     yield* abortIfRequested(context.signal);
-    const retentionWarnings =
-      input.id === 'claude.sessions'
-        ? yield* collectClaudeRetentionWarnings.pipe(Effect.provideService(LocalHistoryStorage, input.storage))
-        : [];
     yield* reportProgress(context, {
       completed: collection.rows.length,
       phase: 'normalizing',
@@ -1022,7 +1008,6 @@ const runSessionSource = (input: SessionSourceInput, memory: SessionSourceMemory
     }).pipe(Effect.mapError((cause) => sourceFailure(input.id, cause)));
     const warnings = sanitizeSourceWarnings(input.label, [
       ...collection.warnings,
-      ...retentionWarnings,
       ...retirementWarnings,
       ...heldTurnWarnings,
       ...supersessionWarnings,

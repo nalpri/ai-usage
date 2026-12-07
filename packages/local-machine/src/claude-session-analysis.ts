@@ -7,7 +7,7 @@ import {
   HISTORY_JSONL_MAX_BYTES,
   HISTORY_LINE_MAX_BYTES,
   HISTORY_SCAN_MAX_DEPTH,
-  HISTORY_SCAN_MAX_FILES,
+  HISTORY_SCAN_MAX_VISITED_FILES,
 } from './history-budgets';
 import { readLocalGitRepository } from './local-git';
 import { LocalHistoryStorage, type LocalHistoryStorage as LocalHistoryStorageService } from './local-history';
@@ -16,9 +16,32 @@ import { safeJSON } from './text';
 
 const SAFE_CLAUDE_SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,511}$/;
 
+/**
+ * Bounds of the transcript search. Finding one transcript by name keeps nothing per entry, so the
+ * collection file budget (`HISTORY_SCAN_MAX_FILES`) does not apply: a session collection read past
+ * it must still open its detail. The search is bounded by the walk's completeness bound instead.
+ */
+interface ClaudeTranscriptSearchBudgets {
+  /**
+   * Regular `.jsonl` files the search visits before failing with
+   * `readClaudeSessionAnalysis.completenessLimit`. It is the unit `walkNewestFiles` counts in the
+   * Claude collection walk, so directories and other entries do not consume it.
+   */
+  readonly maxVisitedFiles: number;
+}
+
+const DEFAULT_TRANSCRIPT_SEARCH_BUDGETS: ClaudeTranscriptSearchBudgets = {
+  maxVisitedFiles: HISTORY_SCAN_MAX_VISITED_FILES,
+};
+
+/** The entries the Claude collection walk counts: regular files named `*.jsonl`. */
+const isTranscriptFile = (entry: { readonly isRegularFile: boolean; readonly name: string }): boolean =>
+  entry.isRegularFile && entry.name.endsWith('.jsonl');
+
 const findClaudeTranscript = (
   storage: LocalHistoryStorageService,
   sourceSessionId: string,
+  budgets: ClaudeTranscriptSearchBudgets,
 ): Effect.Effect<string | null, LocalHistoryError> =>
   // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
   Effect.gen(function* () {
@@ -46,13 +69,13 @@ const findClaudeTranscript = (
       }
       const entries = yield* storage.readDir(current.directory);
       for (const entry of entries) {
-        visited += 1;
-        if (visited > HISTORY_SCAN_MAX_FILES) {
+        visited += isTranscriptFile(entry) ? 1 : 0;
+        if (visited > budgets.maxVisitedFiles) {
           return yield* Effect.fail(
             new LocalHistoryError({
-              operation: 'readClaudeSessionAnalysis.fileLimit',
+              operation: 'readClaudeSessionAnalysis.completenessLimit',
               path: root,
-              cause: new Error('Claude history exceeds its file budget'),
+              cause: new Error('Claude history exceeds its visited transcript-file limit'),
             }),
           );
         }
@@ -87,13 +110,14 @@ const findClaudeTranscript = (
 
 export const readClaudeSessionAnalysis = (
   sourceSessionId: string,
+  budgets: ClaudeTranscriptSearchBudgets = DEFAULT_TRANSCRIPT_SEARCH_BUDGETS,
 ): Effect.Effect<LocalSessionAnalysis | null, LocalHistoryError, LocalHistoryStorageService> =>
   Effect.gen(function* () {
     if (!SAFE_CLAUDE_SESSION_ID.test(sourceSessionId)) {
       return null;
     }
     const storage = yield* LocalHistoryStorage;
-    const transcript = yield* findClaudeTranscript(storage, sourceSessionId);
+    const transcript = yield* findClaudeTranscript(storage, sourceSessionId, budgets);
     if (!transcript) {
       return null;
     }

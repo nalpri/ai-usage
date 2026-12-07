@@ -20,6 +20,7 @@ import {
   codexStateDbCandidates,
   codexThreadMetadataFromRow,
   createCodexSessionParser,
+  decodeCodexRateLimitLine,
   isCodexExternalImport,
   isCodexUsageOwnedByRoot,
   isCodexUsageOwnershipUndecided,
@@ -35,7 +36,7 @@ import {
   type LocalHistoryStorage as LocalHistoryStorageService,
 } from '@ai-usage/local-machine/local-history';
 import { firstExisting } from '@ai-usage/local-machine/platform-paths';
-import { base, safeJSON } from '@ai-usage/local-machine/text';
+import { base } from '@ai-usage/local-machine/text';
 import { type CodexWorkObservation, parseCodexWorkObservation } from '@ai-usage/report-core/codex-work-observation';
 import { isRecord } from '@ai-usage/report-core/datasets';
 import { normalizeCodexRateLimitStatus, type ProviderStatus } from '@ai-usage/report-core/provider-status';
@@ -1665,26 +1666,10 @@ const findLatestRawCodexRateLimits = (
       const read = yield* Effect.result(
         readCodexRolloutWithFallback(storage, filePath, (candidatePath) => {
           candidate = null;
-          // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
           return storage.readLines(candidatePath, (line) => {
-            if (!line.includes('rate_limits')) {
-              return;
-            }
-            const event = safeJSON(line);
-            const payload = isRecord(event?.payload) ? event.payload : null;
-            const rateLimits = isRecord(payload?.rate_limits) ? payload.rate_limits : null;
-            if (!rateLimits) {
-              return;
-            }
-            if (typeof event?.timestamp !== 'string' && typeof event?.timestamp !== 'number') {
-              return;
-            }
-            const ts = new Date(event.timestamp);
-            if (!Number.isFinite(ts.getTime())) {
-              return;
-            }
-            if (!candidate || ts > candidate.ts) {
-              candidate = { ts, rateLimits };
+            const record = decodeCodexRateLimitLine(line);
+            if (record && (!candidate || record.observedAt > candidate.ts)) {
+              candidate = { ts: record.observedAt, rateLimits: record.rateLimits };
             }
           });
         }),
