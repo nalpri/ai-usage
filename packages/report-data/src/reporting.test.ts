@@ -554,6 +554,27 @@ describe('stored reporting', () => {
     }
   });
 
+  // Recorded once from the implementation before plan 144 packet C and pasted as a literal: the
+  // config fingerprint is stored with each capture, so its canonical JSON (keys in code-unit order,
+  // `undefined` members dropped) must not move. `delegation` is free-form, which lets the fixture
+  // carry keys whose code-unit order differs from `localeCompare` order and an `undefined` member.
+  test('keeps the literal config fingerprint', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'plan144-report-config-fingerprint-'));
+    try {
+      const dbPath = usageStorePath(root);
+      await Effect.runPromise(initializeUsageStore({ dbPath }));
+      const config = {
+        delegation: { a: [2, { e: 'x', Z: null }], B: 1, skipped: undefined, é: 'golden \u{1F600}' },
+        projectAliases: [{ match: ['/work/raw'], name: 'Raw Project' }],
+        projectGroups: [],
+      };
+      const fingerprint = await Effect.runPromise(readStoredReportSourceFingerprint({ config, dbPath }));
+      expect(fingerprint.configFingerprint).toBe('776ee7871b66ca50ebdced0dcb37c4a36afc5984382336b8241beda44d649c03');
+    } finally {
+      rmSync(root, { force: true, recursive: true });
+    }
+  });
+
   test('fingerprints the exact stored generation and semantic config', async () => {
     const root = mkdtempSync(path.join(tmpdir(), 'plan052-report-source-fingerprint-'));
     try {

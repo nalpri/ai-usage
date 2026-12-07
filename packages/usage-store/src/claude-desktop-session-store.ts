@@ -17,6 +17,7 @@ import {
 import { Effect } from 'effect';
 import { withUsageStoreReader, withUsageStoreWriter } from './connections';
 import { UsageStoreError, usageStoreError, usageStoreReadError } from './errors';
+import { booleanColumn, booleanFromColumn } from './sqlite-database';
 import { anyJsonValue, decodeStoredJson } from './stored-json';
 import { validWorkSessionReadScope, type WorkSessionReadScope, workSessionScopeSql } from './work-session-scope';
 
@@ -238,20 +239,6 @@ const DECLARATION_FIELDS = [
 
 const sameDeclaration = (left: ClaudeDesktopTurnDeclaration, right: ClaudeDesktopTurnDeclaration): boolean =>
   DECLARATION_FIELDS.every((field) => left[field] === right[field]);
-
-const booleanColumn = (value: boolean | null): number | null => {
-  if (value === null) {
-    return null;
-  }
-  return value ? 1 : 0;
-};
-
-const booleanFromColumn = (value: number | null): boolean | null => {
-  if (value === null) {
-    return null;
-  }
-  return value === 1;
-};
 
 /**
  * Identity of the content, excluding `observedAt` (the sweep time, which changes on every import

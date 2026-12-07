@@ -1252,3 +1252,38 @@ the load function's return value).
 - Reviewers should check A's keep list for seams deleted by mistake and B's
   `reviewedPackageExports` change, which is the one deliberate public-surface
   decision of this plan.
+
+## Execution note — packet C (2026-12-07)
+
+Scope ran without the `isAbortError` step, which waits for plan 148 B4 and
+plan 137 D (they rewrite the five `apps/web/src/lib/server/rpc/*` files).
+Corrections against the tree at `7f0918ea`:
+
+- `packages/report-core/src/fnv1a64.ts` already existed (plan 143 E, with
+  its vectors), so C did not create it. `focused-report-query.ts` and
+  `session-detail-request.ts` now import it; `fnv1a64.ts` has no imports, so
+  the light module stays light.
+- usage-store's `fnv1a64`, `CURSOR_PATTERN`, `cursorScopeHash`,
+  `createPageCursor`, `offsetFromCursor` and `assertSessionQueryCursorScope`
+  are deleted. The store issues cursors with `sessionQueryNextCursor`, and the
+  store, `served-query-catalog.ts` and report-data `served-revision-query.ts`
+  check them with `sessionQueryPageOffset` directly (no wrapper kept). A
+  refused cursor now throws `SessionQueryCursorError` with the same message;
+  no caller branches on the class.
+- Proof that nothing moved: plan 142's literals (`report-fingerprints.test.ts`,
+  the `sq1.83cc64a7ad3e96cc.2` cursor in `session-query-sqlite.test.ts`) plus
+  new literals recorded before the move: the campaign-children cursor, the
+  report-data capture and assembly-input fingerprints, the config fingerprint,
+  the provider-quota fingerprint input and the peer-merge canonical text and
+  digest.
+- `report-assembly.ts` uses `canonicalReportJson`; `report-data/src/index.ts`
+  uses `canonicalJson` from `delegation-request`. `peer-merge.ts` keeps its
+  function as `canonicalBundleJson`, exported for its golden test only.
+- A sixth canonical JSON helper, `canonicalize` in
+  `report-core/src/provider-quota.ts`, feeds the stored sha256 dedup key of
+  quota observations, and the browser imports that module: it stays, with a
+  comment and a golden vector. A seventh, `stableJson` in
+  `apps/web/src/lib/features/delegation/delegation-rebase.ts`, is in memory
+  only and stays as it is.
+- `booleanColumn`/`booleanFromColumn` live in `sqlite-database.ts`, imported
+  by the three stores.

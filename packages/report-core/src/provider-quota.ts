@@ -756,6 +756,10 @@ export const parseProviderQuotaObservation = (value: unknown): ProviderQuotaObse
   return { ...value, source, windows: windows as ProviderLimitWindow[] } as ProviderQuotaObservation;
 };
 
+// The usage store keeps the sha256 of `providerQuotaObservationFingerprintInput` as the dedup key of
+// each quota observation, so this text must not change (`provider-quota.test.ts` freezes it). It is not
+// merged with `canonicalJson` in `delegation-request.ts`: the browser imports this module, and that one
+// would pull the delegation request validation into the browser bundle for one small function.
 const canonicalize = (value: unknown): unknown => {
   if (Array.isArray(value)) {
     return value.map(canonicalize);

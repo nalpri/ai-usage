@@ -292,6 +292,9 @@ describe('durable served revision query dispatcher', () => {
     );
     expect(mismatchedCursor._tag).toBe('Failure');
     expect((mismatchedCursor as { failure: ServedRevisionQueryError }).failure.reason).toBe('invalid-request');
+    expect((mismatchedCursor as { failure: ServedRevisionQueryError }).failure.message).toBe(
+      'Served revision query request is invalid: Session query cursor does not match the requested revision and query',
+    );
   });
 
   test('executes the fixed recursive campaign-cost sorts inside the closed catalog', async () => {

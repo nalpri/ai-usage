@@ -34,9 +34,9 @@ import {
   type SessionQueryRequest,
   sessionCampaignChildrenFingerprint,
   sessionQueryFingerprint,
+  sessionQueryPageOffset,
 } from '@ai-usage/report-core/session-query';
 import {
-  assertSessionQueryCursorScope,
   queryServedRevisionData as queryStoredServedRevisionData,
   type ServedRevisionQueryTrace,
   type SessionQueryKind,
@@ -87,16 +87,13 @@ const parseRequest = (kind: ServedRevisionQueryKind, value: unknown): ParsedRequ
   }
   if (kind === 'sessions') {
     const request = parseSessionQueryRequest(value);
-    assertSessionQueryCursorScope(request.cursor, request.revision, sessionQueryFingerprint(request));
+    // Called for its check only: a cursor issued for another revision or query throws here.
+    sessionQueryPageOffset(request, sessionQueryFingerprint(request));
     return { kind, request, revision: request.revision };
   }
   if (kind === 'campaign-children') {
     const request = parseSessionCampaignChildrenRequest(value);
-    assertSessionQueryCursorScope(
-      request.query.cursor,
-      request.query.revision,
-      sessionCampaignChildrenFingerprint(request),
-    );
+    sessionQueryPageOffset(request.query, sessionCampaignChildrenFingerprint(request));
     return { kind, request, revision: request.query.revision };
   }
   if (kind === 'neighbors') {
