@@ -1400,3 +1400,22 @@ test.describe('on a touch screen', () => {
     await expect(readout).toHaveCount(1);
   });
 });
+
+test('releases the inspection when keyboard focus leaves the inspection layer with the pointer away', async ({
+  page,
+}) => {
+  const { chart, hoverLayer, marker, readout } = await inspectPartiallyMeasuredDay(page);
+  await hoverLayer.focus();
+  await page.mouse.move(2, 2, { steps: 5 });
+  // Back to the layer from the readout marker by keyboard, so the layer's focus is keyboard focus.
+  await page.keyboard.press('Tab');
+  await expect(marker).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  await expect(hoverLayer).toBeFocused();
+  await expect(readout).toHaveCount(1);
+  // Keyboard focus leaves the chart backwards: nothing holds the inspection any more.
+  await page.keyboard.press('Shift+Tab');
+  await expect(hoverLayer).not.toBeFocused();
+  await expect(readout).toHaveCount(0);
+  await expect(chart.locator('[data-timeline-crosshair]')).toHaveCount(0);
+});
