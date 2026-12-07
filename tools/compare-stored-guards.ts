@@ -15,6 +15,7 @@
 import { Database } from 'bun:sqlite';
 import { createHash } from 'node:crypto';
 import { isSerializedMergeRow, migrateLegacySerializedMergeRow } from '@ai-usage/report-core/merge-bundle';
+import { MAX_PORTABLE_USAGE_BYTES } from '@ai-usage/report-core/portable-usage';
 import { parseUsageSnapshot } from '@ai-usage/report-core/snapshot';
 import { queryReportRows } from '@ai-usage/usage-store/reader';
 import { Effect } from 'effect';
@@ -24,6 +25,12 @@ export interface GuardCensus {
   readonly rejected: number;
   /** sha256 of the rejected row keys, sorted and joined with `\n`; the digest of the empty text when none. */
   readonly rejectedRowKeysSha256: string;
+}
+
+/** Rows set aside from a census, by count and the sha256 of their sorted row keys. */
+export interface NotProbedRows {
+  readonly rowKeysSha256: string;
+  readonly rows: number;
 }
 
 export interface ReportRowsCount {
@@ -43,6 +50,11 @@ export interface StoredGuardComparison {
       readonly rows: number;
       /** The stored row without its four merge keys, as a one-row v3 snapshot. */
       readonly snapshotRow: GuardCensus;
+      /**
+       * Rows the snapshot envelope cannot carry as stored, so `snapshotRow` does not count them: a number JSON
+       * cannot write back (an overflow read as an infinity, or -0), or an envelope past the snapshot byte limit.
+       */
+      readonly snapshotRowNotProbed: NotProbedRows;
     };
     readonly reportRows: ReportRowsCount;
     readonly reportRowsEveryStatus: ReportRowsCount;
@@ -59,11 +71,27 @@ const CENSUS_MACHINE = { id: 'census', label: 'census' };
 
 const nonEmptyString = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
 
+/** True when the value holds a number `JSON.stringify` would not write back as itself. */
+const holdsUnwritableNumber = (value: unknown): boolean => {
+  if (typeof value === 'number') {
+    return !Number.isFinite(value) || Object.is(value, -0);
+  }
+  if (typeof value === 'object' && value !== null) {
+    return Object.values(value).some(holdsUnwritableNumber);
+  }
+  return false;
+};
+
 /**
  * The snapshot-row guard is private to `snapshot.ts`; a one-row v3 snapshot reaches it through the public
  * parser. Its machine copies the row's own, so the machine checks pass whenever the row guard does.
+ * `not-probed` when the envelope text would not carry the parsed row unchanged or would pass the byte limit:
+ * the parser would then judge a different value, or refuse the text before any row guard.
  */
-const snapshotRowAccepted = (parsed: unknown): boolean => {
+const snapshotRowOutcome = (parsed: unknown): 'accepted' | 'not-probed' | 'rejected' => {
+  if (holdsUnwritableNumber(parsed)) {
+    return 'not-probed';
+  }
   const row = isRecord(parsed)
     ? Object.fromEntries(Object.entries(parsed).filter(([key]) => !MERGE_KEYS.has(key)))
     : parsed;
@@ -72,19 +100,22 @@ const snapshotRowAccepted = (parsed: unknown): boolean => {
     nonEmptyString(source.machineId) && typeof source.machineLabel === 'string'
       ? { id: source.machineId, label: source.machineLabel }
       : CENSUS_MACHINE;
-  const snapshot = {
+  const text = JSON.stringify({
     generatedAt: '2026-01-01T00:00:00.000Z',
     machine,
     rows: [row],
     schemaVersion: 3,
     snapshotId: 'census',
     source: { appVersion: null, platform: 'linux' },
-  };
+  });
+  if (Buffer.byteLength(text, 'utf8') > MAX_PORTABLE_USAGE_BYTES) {
+    return 'not-probed';
+  }
   try {
-    parseUsageSnapshot(JSON.stringify(snapshot));
-    return true;
+    parseUsageSnapshot(text);
+    return 'accepted';
   } catch {
-    return false;
+    return 'rejected';
   }
 };
 
@@ -116,6 +147,7 @@ const censusUsageRows = (dbPath: string): StoredGuardComparison['usageRows']['ce
     const merge = new CensusCounter();
     const legacy = new CensusCounter();
     const snapshot = new CensusCounter();
+    const notProbedKeys: string[] = [];
     let rows = 0;
     let notJson = 0;
     const records = db.query<{ row_json: unknown; row_key: string }, []>(
@@ -135,7 +167,12 @@ const censusUsageRows = (dbPath: string): StoredGuardComparison['usageRows']['ce
       }
       merge.record(isSerializedMergeRow(parsed), record.row_key);
       legacy.record(migrateLegacySerializedMergeRow(parsed) !== null, record.row_key);
-      snapshot.record(snapshotRowAccepted(parsed), record.row_key);
+      const outcome = snapshotRowOutcome(parsed);
+      if (outcome === 'not-probed') {
+        notProbedKeys.push(record.row_key);
+      } else {
+        snapshot.record(outcome === 'accepted', record.row_key);
+      }
     }
     return {
       legacyV2Migration: legacy.result(),
@@ -143,6 +180,7 @@ const censusUsageRows = (dbPath: string): StoredGuardComparison['usageRows']['ce
       notJson,
       rows,
       snapshotRow: snapshot.result(),
+      snapshotRowNotProbed: { rowKeysSha256: sha256(notProbedKeys.sort().join('\n')), rows: notProbedKeys.length },
     };
   } finally {
     db.close();
@@ -165,19 +203,37 @@ export const compareStoredGuards = async (dbPath: string): Promise<StoredGuardCo
   },
 });
 
-const parseArguments = (argv: readonly string[]): string => {
-  if (argv.length !== 2 || argv[0] !== '--db' || !nonEmptyString(argv[1])) {
-    throw new Error('Usage: bun tools/compare-stored-guards.ts --db <copy of usage.sqlite>');
+const USAGE = 'Usage: bun tools/compare-stored-guards.ts --db <copy of usage.sqlite>';
+
+const parseArguments = (argv: readonly string[]): string | undefined =>
+  argv.length === 2 && argv[0] === '--db' && nonEmptyString(argv[1]) ? argv[1] : undefined;
+
+/**
+ * Names a failure by its tag (or error name) and reason only: store error messages carry the database path,
+ * and this output is meant to be pasted into reports.
+ */
+const describeFailure = (error: unknown): string => {
+  if (!(typeof error === 'object' && error !== null)) {
+    return typeof error;
   }
-  return argv[1];
+  let name = error instanceof Error ? error.name : 'unknown';
+  if ('_tag' in error && typeof error._tag === 'string') {
+    name = error._tag;
+  }
+  return 'reason' in error && typeof error.reason === 'string' ? `${name}, ${error.reason}` : name;
 };
 
 if (import.meta.main) {
+  const dbPath = parseArguments(process.argv.slice(2));
+  if (dbPath === undefined) {
+    process.stderr.write(`compare-stored-guards: ${USAGE}\n`);
+    process.exit(1);
+  }
   try {
-    const comparison = await compareStoredGuards(parseArguments(process.argv.slice(2)));
+    const comparison = await compareStoredGuards(dbPath);
     process.stdout.write(`${JSON.stringify(comparison, null, 2)}\n`);
   } catch (error) {
-    process.stderr.write(`compare-stored-guards: ${error instanceof Error ? error.message : String(error)}\n`);
+    process.stderr.write(`compare-stored-guards: failed (${describeFailure(error)})\n`);
     process.exit(1);
   }
 }

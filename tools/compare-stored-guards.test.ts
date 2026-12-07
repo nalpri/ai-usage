@@ -91,6 +91,7 @@ describe('compare-stored-guards', () => {
       notJson: 0,
       rows: 3,
       snapshotRow: rejected,
+      snapshotRowNotProbed: { rowKeysSha256: sha256(''), rows: 0 },
     });
     expect(comparison.usageRows.reportRows).toEqual({ rows: 1, rowsSha256: expect.any(String), skipped: 2 });
     expect(comparison.usageRows.reportRowsEveryStatus).toEqual(comparison.usageRows.reportRows);
@@ -117,6 +118,52 @@ describe('compare-stored-guards', () => {
     for (const secret of [keptKey, 'Synthetic', 'synthetic-machine', dbPath, path.dirname(dbPath)]) {
       expect(first).not.toContain(secret);
     }
+  });
+
+  test('sets aside the rows a snapshot envelope cannot carry as stored, instead of probing a rewritten copy', async () => {
+    const notProbedKeys: string[] = [];
+    const dbPath = await syntheticStore((db) => {
+      const overflow = rowKeyOf(db, 'extra-key');
+      const oversized = rowKeyOf(db, 'broken');
+      notProbedKeys.push(overflow, oversized);
+      // 1e400 parses as Infinity, which JSON.stringify would write back as null.
+      db.query(
+        'UPDATE usage_rows SET row_json = replace(row_json, \'"costActual":null\', \'"costActual":1e400\') WHERE row_key = ?',
+      ).run(overflow);
+      // A machine label past half the snapshot limit: copied into the envelope's machine, the text would pass it.
+      db.query("UPDATE usage_rows SET row_json = json_set(row_json, '$.source.machineLabel', ?) WHERE row_key = ?").run(
+        'm'.repeat(33 * 1024 * 1024),
+        oversized,
+      );
+    });
+    const stored = new Database(dbPath, { readonly: true });
+    try {
+      const overflowText = stored
+        .query<{ row_json: string }, [string]>('SELECT row_json FROM usage_rows WHERE row_key = ?')
+        .get(notProbedKeys[0] ?? '');
+      expect(overflowText?.row_json).toContain('"costActual":1e400');
+    } finally {
+      stored.close();
+    }
+
+    const census = (await compareStoredGuards(dbPath)).usageRows.census;
+
+    expect(census.snapshotRow).toEqual({ accepted: 1, rejected: 0, rejectedRowKeysSha256: sha256('') });
+    expect(census.snapshotRowNotProbed).toEqual({ rows: 2, rowKeysSha256: sha256(notProbedKeys.sort().join('\n')) });
+    expect(census.rows).toBe(3);
+  });
+
+  test('reports a failure by its tag and reason, never by a message that carries the store path', async () => {
+    const dbPath = await syntheticStore((db) => {
+      db.run('PRAGMA user_version = 999');
+    });
+    const result = Bun.spawnSync(['bun', path.join(import.meta.dir, 'compare-stored-guards.ts'), '--db', dbPath]);
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout.toString()).toBe('');
+    const stderr = result.stderr.toString();
+    expect(stderr).toBe('compare-stored-guards: failed (UsageStoreError, schema-too-new)\n');
+    expect(stderr).not.toContain(path.dirname(dbPath));
   });
 
   test('refuses anything but one --db argument', () => {
