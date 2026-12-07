@@ -1377,3 +1377,33 @@ Corrections against the tree at `7f0918ea`:
 - Behaviour is unchanged: the per-mode cases pass with the fallbacks too,
   because `?? 'live'` kept a given mode; only the type check tells the two
   trees apart.
+
+### Packet F1 (2026-12-07)
+
+- `apps/web/src/server/delegation.server.ts` has one module-private
+  `DelegationServerPorts` (`settings`, `jobs`, `job`, `save`, `simulate`,
+  `cancel`, `record`), typed through two aliases (`ReadPort`, `CommandPort`),
+  and one `delegationPortsFor(options)` that resolves the mode, calls
+  `options.signal?.throwIfAborted()`, then returns `demoPorts` (each method
+  answers `demoFailure()`), `e2ePorts(fixture)` or `livePorts`. Each exported
+  `…ForServer` keeps its signature and default `execute` and only delegates.
+  `modeGate` is gone; the order "mode resolved, abort checked, demo refused"
+  holds for all seven operations.
+- All three bundles live in `delegation.server.ts`. The e2e bundle is built
+  from the module loaded by `await import('./delegation-e2e-fixture.server')`
+  inside `delegationPortsFor` (the static import is `import type` only), so a
+  live path still never loads fixture code. It answers what each branch
+  answered: `delegationOk` around the fixture reads and the simulation,
+  `jobNotFound()` for a missing job, the fixture's own outcome for save,
+  `runtimeFailure()` for cancel and record. The live bodies are unchanged.
+- `mode === 'e2e'` and `mode === 'demo'` each appear once in the module, in
+  `delegationPortsFor`. Line count 961 before, 995 after (cap 1,000, no
+  suppression).
+- Tests: no assertion changed. One test added, because no test covered the
+  abort check that sits between the mode and the demo refusal: an aborted
+  request in demo mode is thrown as an `AbortError` by all seven operations
+  (13 tests before, 14 after).
+- F1.2: `sync-upload.server.ts` is left as it is. It already chooses once, in
+  `loadSyncUploadHandler`, for a single port (`stageHandoff`); a ports bundle
+  for one function would add a type without removing a branch.
+- F2 still waits for plan 137 packet D2.
