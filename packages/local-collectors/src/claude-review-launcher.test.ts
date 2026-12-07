@@ -116,6 +116,21 @@ const fakeClaude = async (
 const emit = (...lines: string[]): string =>
   lines.map((line) => `process.stdout.write(${JSON.stringify(`${line}\n`)});`).join('\n');
 
+// The ceiling of a wait on the launcher, well under the test limit: a regression fails the assertion
+// that names the step that did not happen instead of hanging the test to its limit. A correct run
+// reaches the step as soon as the fake harness prints and never waits for the ceiling.
+const arrives = async (event: Promise<void>): Promise<boolean> => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const ceiling = new Promise<false>((resolve) => {
+    timer = setTimeout(() => resolve(false), 3000);
+  });
+  try {
+    return await Promise.race([event.then(() => true as const), ceiling]);
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
 const spec = (checkout: string, overrides: Record<string, unknown> = {}) => ({
   checkoutPath: checkout,
   effort: null,
@@ -325,8 +340,13 @@ describe('claude review launcher', () => {
 
   test('terminates on request, keeps what the harness said, and bounds the excerpt', async () => {
     const sleeper = await fakeClaude(`${emit(INIT_LINE)}\nsetTimeout(() => process.exit(0), 60_000);`);
-    const launch = await launchClaudeReview(spec(sleeper.checkout), {}, { executable: sleeper.executable });
-    await new Promise((resolve) => setTimeout(resolve, 150));
+    const { promise: initSeen, resolve: seeInit } = Promise.withResolvers<void>();
+    const launch = await launchClaudeReview(
+      spec(sleeper.checkout),
+      { onInit: () => seeInit() },
+      { executable: sleeper.executable },
+    );
+    expect(await arrives(initSeen), 'the launcher reported the harness init line').toBe(true);
     launch.terminate();
     expect(await launch.outcome).toMatchObject({
       failureReason: 'terminated by the engine',
