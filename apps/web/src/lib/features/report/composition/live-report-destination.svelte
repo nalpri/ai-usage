@@ -64,8 +64,8 @@
   import {
     isReportBootstrapReadFailure,
     refreshReportDestination,
-    reportDestinationKey,
     reportDestinationQueryOptions,
+    reportDestinationReadSinceInvalidation,
   } from '../../../query/options/report-destination';
   import {
     increaseSessionWindowDepth,
@@ -645,10 +645,10 @@
     timelineValue = options.value;
   };
   const currentRevision = (): string => commit?.descriptor.revision ?? initialDescriptor.revision;
-  // Query keeps the destination invalidated (a save, a new publication, a failed read) until a read
-  // succeeds; until then its project groups may predate a write the engine accepted.
+  // Until the destination is read again after an invalidation, its project groups may predate a
+  // write the engine accepted.
   const readRevision = (): ReportGroupsRead =>
-    queryClient.getQueryState(reportDestinationKey())?.isInvalidated === false
+    reportDestinationReadSinceInvalidation(queryClient)
       ? { kind: 'read', revision: currentRevision() }
       : { kind: 'not-read-again' };
   const persistProjectGroups = async (

@@ -5,7 +5,10 @@ import type { SaveProjectGroupsInput } from '@ai-usage/web-contract/report';
 import { MutationObserver, onlineManager, QueryObserver } from '@tanstack/svelte-query';
 import { createWebQueryClient } from '../../../query/client';
 import { saveProjectGroupsMutationOptions } from '../../../query/options/report';
-import { reportDestinationKey } from '../../../query/options/report-destination';
+import {
+  reportDestinationKey,
+  reportDestinationReadSinceInvalidation,
+} from '../../../query/options/report-destination';
 import { queryPolicy } from '../../../query/policies';
 import { buildProjectGroupReferenceCommand } from '../project-group-control';
 import { projectGroupsAfterWarningCleanup, type ReportGroupsRead, saveProjectGroupsAtRevision } from './project';
@@ -178,7 +181,7 @@ describe('createProjectGroupSave', () => {
     const currentRevision = (): string => destination.getCurrentResult().data?.revision ?? 'revision-1';
     // The report's probe, as the component writes it: not read again while the destination is invalidated.
     const readRevision = (): ReportGroupsRead =>
-      queryClient.getQueryState(reportDestinationKey())?.isInvalidated === false
+      reportDestinationReadSinceInvalidation(queryClient)
         ? { kind: 'read', revision: currentRevision() }
         : { kind: 'not-read-again' };
     /** The report's `persistProjectGroups`, shared by the editor and the warning cleanup. */
