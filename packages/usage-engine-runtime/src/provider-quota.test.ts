@@ -119,6 +119,11 @@ const joinerAbortController = () => {
   return { controller, waiting };
 };
 
+// Bounded well under the test limit: a caller that never registers its listener fails the caller's
+// assertion on this boolean instead of hanging the test to its limit. A correct caller registers at once.
+const listenerRegistered = (waiting: Deferred.Deferred<void>) =>
+  Deferred.await(waiting).pipe(Effect.timeoutOption('1 second'), Effect.map(Option.isSome));
+
 describe('provider quota orchestration', () => {
   test('resumes rollout history beyond 1000 checkpoints and revisits appended files', async () => {
     const home = mkdtempSync(path.join(tmpdir(), 'quota-lifetime-checkpoints-'));
@@ -476,7 +481,7 @@ describe('provider quota orchestration', () => {
         yield* Deferred.await(entered);
         const { controller: joinerController, waiting } = joinerAbortController();
         const joiner = yield* Effect.forkChild(refresh(refreshInput({ signal: joinerController.signal })));
-        yield* Deferred.await(waiting);
+        expect(yield* listenerRegistered(waiting)).toBe(true);
         controller.abort();
         const ownerExit = yield* Fiber.await(owner);
         // Released before the joiner is awaited: a joiner that wrongly started its own flight then
@@ -646,7 +651,7 @@ describe('provider quota orchestration', () => {
         const joiner = yield* Effect.forkChild(
           runBoundaryEffect({ boundary: 'test.joiner' }, refresh({ ...input, signal: joinerController.signal })),
         );
-        yield* Deferred.await(waiting);
+        expect(yield* listenerRegistered(waiting)).toBe(true);
         yield* Deferred.succeed(release, undefined);
         yield* Fiber.await(owner);
         yield* Fiber.await(joiner);
@@ -911,7 +916,7 @@ describe('provider quota orchestration', () => {
             }),
           ),
         );
-        yield* Deferred.await(waiting);
+        expect(yield* listenerRegistered(waiting)).toBe(true);
         yield* Deferred.succeed(release, undefined);
         yield* Fiber.await(codex);
         yield* Fiber.await(claude);
