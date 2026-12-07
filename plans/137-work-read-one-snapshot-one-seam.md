@@ -958,3 +958,75 @@ decision 2 (a).
 ## Execution notes
 
 (The orchestrator records decisions and results here.)
+
+### Packet B execution note (2026-12-07)
+
+Branch `plan-137-b-work-rows-assembled-at-one-seam`, from `aae2afbb`.
+
+- `packages/report-data/src/work-thread-assembly.ts` (new, pure: type imports only from the store)
+  holds the row rules moved from `work-thread-read.ts`: `episodeOf`/`episodesOf`,
+  `sessionCountsOf`, the fact identities, `factEventsOf` with `MERGE_CLOSURE_WINDOW_MS`,
+  `timelineMarksOf`, `readRow` and `sourcesOf` (their `legacy, plan 127` complexity suppressions
+  moved with them; none added). It exports the records `WorkThreadRowScope`, `WorkThreadRowFacts`
+  (built by `workThreadRowFacts` from the store's `items`), `WorkThreadRunStates`,
+  `WorkThreadCombinedMembers`, `WorkThreadRowRead`, and the seams `mergeWorkThreadLinks`,
+  `mergeWorkThreadEvents`, `assembleWorkThreadRows(scopes, facts, now)`,
+  `assembleWorkThreadSources(runStates, scope, machineId)` (scope `rows` or `empty-page`, which
+  carries the empty page's `sessions` override) and `assembleWorkThreadDetail(records, now)`
+  (detached-link slice and omitted-source adjustment). `work-thread-read.ts` re-exports them; no
+  new package entry. The stored activity and the merged events are folded into
+  `WorkThreadRowScope` (`storedActivity`, absent on the detail; `events`). The detached-link
+  source mapping became an exhaustive table instead of an `if` chain (same mapping).
+- `work-thread-read.ts` keeps the gathering half (`readCombinedMembers`, `readFacts` with its
+  suppression, `readJiraIntake`, `readCombineSuggestions`, the snapshot wrappers untouched); its
+  file-size suppression is gone (445 lines). `work-thread-read.test.ts` is unchanged and passes.
+- The fixture (`apps/web/src/server/work-threads-e2e-fixture.server.ts`, 1,425 → 1,239 lines)
+  seeds records (threads, links, history, served sessions as `WorkThreadSessionEvidence`
+  sessions, latest observations keyed by `workThreadRowFacts`, native-request reads, run states)
+  and answers through the assembly. Deleted: `toRow`, `pullRequestFactEvents`, `eventMarkLabel`,
+  `visibleThreadEvent`, `projectSyntheticWorkThreadEpisodes`, its own link de-duplication and the
+  `syntheticSources` constant (replaced by run-state records; the `sources` option became
+  `runStates`).
+- Residual in the fixture (store SQL rules with no pure export): page selection, ordering and
+  cursor; which sessions a link reads (the linked session and its declared or attested children,
+  minus detached ones, `truncated` when one is missing or the children exceed the bound); Jira
+  intake; combination preview, participants and blockers; the command half.
+- Seed data changed so production rules read what the old seeds meant: Jira links use the CLI's
+  `default` site (production reads no fact for another site and marks Jira truncated); pull
+  request heads are `synthetic/pull-<n>` (the old `fix/SHOP-<n>/follow-up` names a Jira key that
+  production follows from the branch); a checkout path has one latest observation (the main
+  checkout keeps the first task's); history and link identities are monotonic so entries written
+  at one instant keep their order (production orders same-instant entries by a random event id:
+  a latent ordering defect worth a follow-up, not changed here).
+- Fixture and feature test assertions changed, each for a production rule the old fixture did not
+  follow:
+  - `work-threads.server.test.ts` (`synthetic task dataset`): the `Synthetic demo` message check
+    leaves out the `sessions` status (production derives it from the served evidence, with its own
+    message); payment episodes resume with `cli-resume` (production words the CLI command for
+    Claude Code and Codex); the unknown-duration task's marks are its session only, and the
+    relinking test asserts the date the operator's link change gives the task instead of
+    `Source linked`/`Source detached` marks (production marks sessions, source milestones and
+    follow-up changes only); a note after Done dates the task but leaves `afterDone` empty
+    (production counts source, session and request dates after Done); a missing linked session
+    reads `truncated` for one case instead of three injected session states (the session status
+    is never `failed` or `unavailable` in production); the empty-result source failure is seeded
+    as an unauthenticated GitHub run state and read on the `github` status. The test of the
+    deleted `projectSyntheticWorkThreadEpisodes` is replaced by "the synthetic rows are the
+    production assembly of their records" (nesting and counting stay covered by
+    `work-thread-read.test.ts`).
+  - `work-thread-model.test.ts`, `threads/work-thread-pilot.ssr.test.ts`: the running sample (the
+    `sessions` task) gets `runningSessions: 1` in the test; production never reads a session as
+    running (`runningSessions: 0`), so the fixture no longer seeds one.
+  - `e2e/work-pilot.spec.ts`: the `sessions` task files under Yours, not In flight (no running
+    session; its three local changes are the operator's move).
+  - `e2e/work-threads.spec.ts`: the linked Codex session shows `codex resume 'campaign-root'`
+    instead of `Resume unavailable: Synthetic demo` (production resume rule).
+- Other visible differences of the synthetic runtime, all production rules: list order follows the
+  assembled last activity; the timeline no longer marks creation, links, notes or renames; a
+  branch linked during a run shows no local marker until a served session names its checkout;
+  the Disk lens's "Last session" is empty for the seeded checkouts (no seeded session records a
+  working directory); no episode or row reads as running; sessions offer their CLI resume command.
+- Verification: `cd packages/report-data && bun test` (no assertion of `work-thread-read.test.ts`
+  edited), `cd apps/web && bun test src/server src/lib/features/work`, `bun run lint`,
+  `bun run test:e2e`, the Work pagination suite and `bun run test:e2e-demo` pass, apart from the
+  known local-Chrome `justify-content: flow-end` assertion of `dashboard-presentation.spec.ts`.

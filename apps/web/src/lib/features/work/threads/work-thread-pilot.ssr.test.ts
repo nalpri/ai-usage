@@ -95,7 +95,15 @@ const forbiddenCommand = (): Promise<never> => Promise.reject(new Error('SSR mus
 
 const store = createSyntheticWorkThreadStore();
 const query = threadListQuery(new URLSearchParams('view=pilot'));
-const list = await store.readList(query);
+// Production never reads a session as running (no native lifecycle evidence), so the synthetic
+// runtime cannot either: the in-progress task is given its one running session here.
+const listed = await store.readList(query);
+const list = {
+  ...listed,
+  rows: listed.rows.map((row) =>
+    row.thread.threadId === WORK_THREADS_FIXTURE_IDS.sessions ? { ...row, runningSessions: 1 } : row,
+  ),
+};
 const doneQuery = threadListQuery(new URLSearchParams('view=pilot&tab=done'));
 const doneList = await store.readList(doneQuery);
 const NOW = list.generatedAt;

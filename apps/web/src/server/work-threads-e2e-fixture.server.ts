@@ -28,16 +28,34 @@ import {
 import {
   WORK_THREAD_VIEW_BOUNDS,
   type WorkThreadDetailDataset,
-  type WorkThreadEpisode,
-  type WorkThreadFactEvent,
   type WorkThreadListDataset,
   type WorkThreadListQuery,
-  type WorkThreadMarkers,
-  type WorkThreadRow,
-  type WorkThreadSourceStatus,
-  workThreadFactEventLabel,
 } from '@ai-usage/report-core/work-thread-view';
+import {
+  assembleWorkThreadDetail,
+  assembleWorkThreadRows,
+  assembleWorkThreadSources,
+  mergeWorkThreadEvents,
+  mergeWorkThreadLinks,
+  type WorkThreadFactRecords,
+  type WorkThreadRowScope,
+  type WorkThreadRunStates,
+  workThreadRowFacts,
+} from '@ai-usage/report-data/work-thread-read';
+import type { WorkThreadSessionEvidence } from '@ai-usage/usage-store/reader';
 import type { WorkThreadServerPorts } from './work-threads.server';
+
+/**
+ * The synthetic composition of `workThreads` for the default e2e suite and the demo. It holds the
+ * records the store would hold (tasks, links, history, served sessions, the latest source
+ * observations keyed as the store keys them, and the fact producers' run states) and answers reads
+ * through the production assembly of `@ai-usage/report-data/work-thread-read`. The web app may not
+ * import the store writer, so what this fixture keeps of its own is the store's selection: the page
+ * (filters, ordering, cursor), which sessions a link reads (a linked session and its declared or
+ * attested children, unless detached), the Jira intake and the combination preview with its
+ * blockers, and the command half. Every row, episode, mark, fact event and source status is the
+ * production code.
+ */
 
 export const WORK_THREADS_SYNTHETIC_LABEL = 'Synthetic demo';
 export const WORK_THREADS_SYNTHETIC_NOW = parseCanonicalInstant('2026-10-24T11:00:00.000Z');
@@ -69,26 +87,51 @@ const at = (day: number, time = '09:00'): CanonicalInstant =>
 const repository = 'synthetic/example-shop';
 const host = 'github.example';
 const machineId = WORK_THREADS_SYNTHETIC_MACHINE;
-const syntheticSources: readonly WorkThreadSourceStatus[] = (['checkouts', 'github', 'jira', 'sessions'] as const).map(
-  (source) =>
-    source === 'jira'
-      ? {
-          lastRunAt: at(23),
-          message: 'Synthetic demo: Jira collection is disabled; the last recorded issues remain available.',
-          source,
-          state: 'disabled',
-        }
-      : { lastRunAt: WORK_THREADS_SYNTHETIC_NOW, message: WORK_THREADS_SYNTHETIC_LABEL, source, state: 'ok' },
-);
+const SYNTHETIC_REVISION = 'synthetic-served-revision';
+
+/** The fact producers' last runs on this machine: every source ran, and Jira collection is turned off. */
+const syntheticRunStates = (): WorkThreadRunStates => {
+  const ran = { disabled: false, failed: 0, machineId, message: WORK_THREADS_SYNTHETIC_LABEL, observed: 1 };
+  return {
+    runs: [
+      { ...ran, ranAt: WORK_THREADS_SYNTHETIC_NOW, sourceId: 'checkouts.status' },
+      { ...ran, ranAt: WORK_THREADS_SYNTHETIC_NOW, sourceId: 'github.pull-requests' },
+      {
+        ...ran,
+        disabled: true,
+        message: 'Synthetic demo: Jira collection is disabled; the last recorded issues remain available.',
+        ranAt: at(23),
+        sourceId: 'jira.issues',
+      },
+    ],
+    skipped: 0,
+  };
+};
 
 interface FixtureRecord {
   events: WorkThreadEvent[];
   links: WorkThreadLink[];
-  readonly markers: WorkThreadMarkers;
   thread: WorkThread;
 }
 
-const emptyMarkers = (): WorkThreadMarkers => ({ jiraIssues: [], local: [], pullRequests: [] });
+type ServedSession = WorkThreadSessionEvidence['sessions'][number];
+const sessionKeyOf = (session: ServedSession): string =>
+  sessionLinkKey({
+    harness: session.harness,
+    machineId: session.member.machineId,
+    sessionId: session.member.sourceSessionId,
+  });
+
+/** The records the store holds beside the tasks: served sessions and the latest source observations. */
+interface SyntheticSources {
+  /** The checkout a branch link names: where a served session of that branch ran. */
+  readonly branchCheckouts: Map<string, string>;
+  readonly checkouts: Map<string, WorkThreadFactRecords['checkouts'][number]>;
+  readonly jiraIssues: Map<string, JiraIssueObservation>;
+  readonly pullRequests: Map<string, PullRequestObservation>;
+  readonly sessions: Map<string, ServedSession>;
+}
+
 const makeThread = (threadId: string, title: string, overrides: Partial<WorkThread> = {}): WorkThread => ({
   createdAt: at(19),
   doneAt: null,
@@ -110,186 +153,187 @@ const makeThread = (threadId: string, title: string, overrides: Partial<WorkThre
   ...overrides,
 });
 
-const makeEpisode = (
-  id: string,
-  title: string,
-  day: number,
-  overrides: Partial<WorkThreadEpisode> = {},
-): WorkThreadEpisode => ({
-  nativeRequests: [],
-  activeMs: 24 * 60_000,
-  children: [],
-  spanMs: 24 * 60_000,
-  endedAt: at(day, '09:44'),
-  firstPrompt: 'Synthetic demo: investigate the behavior and explain the next decision.',
-  harness: 'claude',
-  lastInstruction: 'Keep the change focused and describe what remains.',
-  launchedBy: null,
-  linkKey: sessionLinkKey({ harness: 'claude', machineId, sessionId: id }),
+interface SessionSeed {
+  readonly delegated?: readonly string[];
+  /** Recorded active turn time; `null` when the harness recorded none. */
+  readonly durationMs?: number | null;
+  /** `null`: the harness recorded no end. */
+  readonly endedAt?: CanonicalInstant | null;
+  readonly harness?: string;
+  readonly machine?: string;
+  readonly origin?: string | null;
+  readonly parent?: string | null;
+  readonly projectLabel?: string;
+  readonly startedAt?: CanonicalInstant;
+}
+
+/** A served session as the store's evidence read returns it: the harness's row, no Desktop record. */
+const makeSession = (id: string, title: string, day: number, seed: SessionSeed = {}): ServedSession => {
+  const endedAt = seed.endedAt === undefined ? at(day, '09:44') : seed.endedAt;
+  return {
+    desktop: null,
+    firstPrompt: 'Synthetic demo: investigate the behavior and explain the next decision.',
+    harness: seed.harness ?? 'claude',
+    member: {
+      activeAt: endedAt === null ? null : Date.parse(endedAt),
+      branch: null,
+      campaignRoot: (seed.parent ?? null) === null,
+      checkoutPath: null,
+      delegatedSessions: (seed.delegated ?? []).map((sourceSessionId) => ({ harness: 'codex', sourceSessionId })),
+      delegatedSessionsTruncated: false,
+      durationMs: seed.durationMs === undefined ? 24 * 60_000 : seed.durationMs,
+      machineId: seed.machine ?? machineId,
+      origin: seed.origin === undefined ? 'human' : seed.origin,
+      parentSourceSessionId: seed.parent ?? null,
+      projectLabel: seed.projectLabel ?? 'Example shop',
+      rowId: `synthetic-row-${id}`,
+      sourceSessionId: id,
+      startedAt: seed.startedAt ?? at(day, '09:20'),
+      title,
+    },
+  };
+};
+
+const pullRequest = (number: number, overrides: Partial<PullRequestObservation> = {}): PullRequestObservation => ({
+  accountLabel: 'Synthetic demo',
+  baseRef: 'main',
+  checksRollup: 'success',
+  closedAt: null,
+  createdAt: at(19, '08:00'),
+  discoveryRole: 'author',
+  draft: false,
+  headRef: `synthetic/pull-${number}`,
+  host,
   machineId,
-  origin: 'human',
-  projectLabel: 'Example shop',
-  question: null,
-  result: 'Synthetic observation: the session ended; the task remains yours to follow.',
-  resume: { kind: 'none', reason: 'Synthetic demo: this session does not exist in a local harness.' },
-  running: false,
-  sourceSessionId: id,
-  startedAt: at(day, '09:20'),
-  title,
+  mergeable: 'MERGEABLE',
+  mergeStateStatus: 'CLEAN',
+  mergedAt: null,
+  number,
+  observedAt: WORK_THREADS_SYNTHETIC_NOW,
+  outcome: 'observed',
+  outcomeMessage: null,
+  repository,
+  reviewDecision: 'REVIEW_REQUIRED',
+  state: 'OPEN',
+  title: `Synthetic pull request ${number}`,
+  updatedAt: at(23),
+  unresolvedReviewThreads: 0,
+  url: `https://${host}/${repository}/pull/${number}`,
   ...overrides,
 });
 
-const prMarker = (
-  number: number,
-  overrides: Partial<PullRequestObservation> = {},
-): WorkThreadMarkers['pullRequests'][number] => {
-  const observation: PullRequestObservation = {
-    accountLabel: 'Synthetic demo',
-    baseRef: 'main',
-    checksRollup: 'success',
-    closedAt: null,
-    createdAt: at(19, '08:00'),
-    draft: false,
-    headRef: `fix/SHOP-${number}/follow-up`,
-    host,
-    machineId,
-    mergedAt: null,
-    number,
-    observedAt: WORK_THREADS_SYNTHETIC_NOW,
-    outcome: 'observed',
-    outcomeMessage: null,
-    repository,
-    reviewDecision: 'REVIEW_REQUIRED',
-    state: 'OPEN',
-    title: `Synthetic pull request ${number}`,
-    updatedAt: at(23),
-    unresolvedReviewThreads: 0,
-    url: `https://${host}/${repository}/pull/${number}`,
-    ...overrides,
-  };
-  return {
-    key: pullRequestLinkKey(observation),
-    latest: observation,
-    latestSuccessful: observation,
-    mergeable: 'mergeable',
-    mergeStateStatus: 'CLEAN',
-    role: 'author',
-  };
-};
-
-const jiraMarker = (key: string, done = false): WorkThreadMarkers['jiraIssues'][number] => {
-  const observation: JiraIssueObservation = {
-    url: `https://jira.example/browse/${key}`,
-    assigneeLabel: 'Synthetic operator',
-    commentCount: 0,
-    comments: [],
-    key,
-    machineId,
-    observedAt: at(23),
-    outcome: 'observed',
-    outcomeMessage: null,
-    parentKey: null,
-    sprint: null,
-    status: done ? 'Done' : 'In Progress',
-    statusCategory: done ? 'done' : 'in-progress',
-    summary: `Synthetic ticket ${key}`,
-    updatedAt: at(23),
-  };
-  return { key: jiraIssueLinkKey({ key, site: 'synthetic' }), latest: observation, latestSuccessful: observation };
-};
+const jiraIssue = (key: string, overrides: Partial<JiraIssueObservation> = {}): JiraIssueObservation => ({
+  url: `https://jira.example/browse/${key}`,
+  assigneeLabel: 'Synthetic operator',
+  commentCount: 0,
+  comments: [],
+  key,
+  machineId,
+  observedAt: at(23),
+  outcome: 'observed',
+  outcomeMessage: null,
+  parentKey: null,
+  sprint: null,
+  status: 'In Progress',
+  statusCategory: 'in-progress',
+  summary: `Synthetic ticket ${key}`,
+  updatedAt: at(23),
+  ...overrides,
+});
+const doneIssue = (key: string): JiraIssueObservation => jiraIssue(key, { status: 'Done', statusCategory: 'done' });
+/** The Jira CLI's own site: the only authority the stored Jira reads can prove. */
+const ticketLinkKey = (key: string): string => jiraIssueLinkKey({ key, site: 'default' });
 
 /** Assigned issues no seeded task follows, plus one (SHOP-2085) that a task already follows. */
-const syntheticIntakeIssues = (): readonly WorkThreadMarkers['jiraIssues'][number][] => {
-  const todo = jiraMarker('SHOP-3001');
-  const todoIssue = todo.latestSuccessful && {
-    ...todo.latestSuccessful,
+const syntheticIntakeIssues = (): readonly JiraIssueObservation[] => [
+  jiraIssue('SHOP-3001', {
     status: 'To Do',
-    statusCategory: 'todo' as const,
+    statusCategory: 'todo',
     summary: 'Synthetic: show delivery dates on the cart summary',
-  };
-  const review = jiraMarker('SHOP-3002');
-  const reviewIssue = review.latestSuccessful && {
-    ...review.latestSuccessful,
-    status: 'To Review',
-    summary: 'Synthetic: localise the coupon error messages',
-  };
-  return [
-    { ...todo, latest: todoIssue, latestSuccessful: todoIssue },
-    { ...review, latest: reviewIssue, latestSuccessful: reviewIssue },
-    jiraMarker('SHOP-2085'),
-  ];
-};
+  }),
+  jiraIssue('SHOP-3002', { status: 'To Review', summary: 'Synthetic: localise the coupon error messages' }),
+  jiraIssue('SHOP-2085'),
+];
 
 const PRIMARY_CHECKOUT = '/synthetic/example-shop';
-/** Checkouts differ per task where a lens lists them: a linked worktree of the shop, and another repository. */
-const localMarker = (
-  branch: string,
-  modifiedCount = 0,
+interface CheckoutSeed {
+  readonly branch: string;
+  readonly checkoutPath?: string;
+  readonly modifiedCount?: number;
+}
+const checkoutObservation = ({
+  branch,
   checkoutPath = PRIMARY_CHECKOUT,
-): WorkThreadMarkers['local'][number] => {
-  const observation: CheckoutStatusObservation = {
-    ahead: 0,
-    behind: 0,
-    branch,
-    checkoutPath,
-    dirty: modifiedCount > 0,
-    headSha: 'a'.repeat(40),
-    lastCommitAt: at(23),
-    machineId,
-    modifiedCount,
-    observedAt: WORK_THREADS_SYNTHETIC_NOW,
-    outcome: 'observed',
-    stagedCount: 0,
-    untrackedCount: 0,
-    upstream: `origin/${branch}`,
-  };
-  return {
-    checkoutPath: observation.checkoutPath,
-    key: branchLinkKey({ host, ref: branch, repository }),
-    lastSessionActivityAt: at(23, '09:44'),
-    latest: observation,
-    latestSuccessful: observation,
-    via: 'branch-link',
+  modifiedCount = 0,
+}: CheckoutSeed): CheckoutStatusObservation => ({
+  ahead: 0,
+  behind: 0,
+  branch,
+  checkoutPath,
+  dirty: modifiedCount > 0,
+  headSha: 'a'.repeat(40),
+  lastCommitAt: at(23),
+  machineId,
+  modifiedCount,
+  observedAt: WORK_THREADS_SYNTHETIC_NOW,
+  outcome: 'observed',
+  stagedCount: 0,
+  untrackedCount: 0,
+  upstream: `origin/${branch}`,
+});
+
+/** Monotonic identities, so history entries recorded at one instant keep the order they were written in. */
+const identities = (prefix: string): (() => string) => {
+  let next = 0;
+  return () => {
+    next += 1;
+    return `${prefix}-0000-4000-8000-${next.toString(16).padStart(12, '0')}`;
   };
 };
 
-const seedRecords = (): { readonly records: FixtureRecord[]; readonly episodes: WorkThreadEpisode[] } => {
-  const child = makeEpisode('payment-tests', 'Check the retry invariant', 22, {
-    harness: 'codex',
-    launchedBy: { harness: 'claude', title: 'Add the duplicate payment guard' },
-    linkKey: sessionLinkKey({ harness: 'codex', machineId, sessionId: 'payment-tests' }),
-    origin: 'delegated',
-  });
-  const paymentEpisodes = [
-    makeEpisode('payment-approaches', 'Compare retry approaches', 19, {
-      activeMs: 14 * 60_000,
-      endedAt: at(22, '13:33'),
-      spanMs: (76 * 60 + 13) * 60_000,
-    }),
-    makeEpisode('payment-logs', 'Confirm the cause in the logs', 20),
-    makeEpisode('payment-guard', 'Add the duplicate payment guard', 22, { children: [child] }),
-    makeEpisode('payment-review', 'Respond to the review', 24, {
-      harness: 'codex',
-      linkKey: sessionLinkKey({ harness: 'codex', machineId, sessionId: 'payment-review' }),
-      result: 'A proposal is ready. No additional change has been published.',
-    }),
-  ];
-  const episodes: WorkThreadEpisode[] = [...paymentEpisodes, child];
-  const record = (
-    thread: WorkThread,
-    markers = emptyMarkers(),
-    linkedEpisodes: readonly WorkThreadEpisode[] = [],
-  ): FixtureRecord => {
+interface TaskSeed {
+  readonly checkouts?: readonly CheckoutSeed[];
+  readonly jiraIssues?: readonly JiraIssueObservation[];
+  readonly pullRequests?: readonly PullRequestObservation[];
+  /** Linked sessions; their declared children are served beside them. */
+  readonly sessions?: readonly ServedSession[];
+}
+
+const seedRecords = (
+  sources: SyntheticSources,
+  ids: { readonly event: () => string; readonly link: () => string },
+): FixtureRecord[] => {
+  const record = (thread: WorkThread, seed: TaskSeed = {}): FixtureRecord => {
+    const sessions = seed.sessions ?? [];
     const inputs: WorkThreadLinkInput[] = [
-      ...markers.local.map(({ key }) => ({ key, kind: 'branch' as const })),
-      ...markers.pullRequests.map(({ key }) => ({ key, kind: 'pull-request' as const })),
-      ...markers.jiraIssues.map(({ key }) => ({ key, kind: 'jira-issue' as const })),
-      ...linkedEpisodes.map(({ linkKey }) => ({ key: linkKey, kind: 'session' as const })),
+      ...(seed.checkouts ?? []).map((checkout) => {
+        const key = branchLinkKey({ host, ref: checkout.branch, repository });
+        const observation = checkoutObservation(checkout);
+        sources.branchCheckouts.set(key, observation.checkoutPath);
+        // One latest observation per checkout, as the store keeps it: the first task to name a path wins.
+        if (!sources.checkouts.has(observation.checkoutPath)) {
+          sources.checkouts.set(observation.checkoutPath, {
+            countsChangedAt: null,
+            latest: observation,
+            latestObserved: null,
+          });
+        }
+        return { key, kind: 'branch' as const };
+      }),
+      ...(seed.pullRequests ?? []).map((observation) => {
+        const key = pullRequestLinkKey(observation);
+        sources.pullRequests.set(key, observation);
+        return { key, kind: 'pull-request' as const };
+      }),
+      ...(seed.jiraIssues ?? []).map((observation) => {
+        const key = ticketLinkKey(observation.key);
+        sources.jiraIssues.set(key, observation);
+        return { key, kind: 'jira-issue' as const };
+      }),
+      ...sessions.map((session) => ({ key: sessionKeyOf(session), kind: 'session' as const })),
     ];
-    for (const episode of linkedEpisodes) {
-      if (!episodes.some((item) => item.linkKey === episode.linkKey)) {
-        episodes.push(episode);
-      }
+    for (const session of sessions) {
+      sources.sessions.set(sessionKeyOf(session), session);
     }
     const links: WorkThreadLink[] = inputs.map((input) => {
       let provenance: WorkThreadLink['provenance'] = 'user';
@@ -300,7 +344,7 @@ const seedRecords = (): { readonly records: FixtureRecord[]; readonly episodes: 
         ...input,
         createdAt: thread.createdAt,
         detachedAt: null,
-        linkId: crypto.randomUUID(),
+        linkId: ids.link(),
         provenance,
         threadId: thread.threadId,
       };
@@ -309,7 +353,7 @@ const seedRecords = (): { readonly records: FixtureRecord[]; readonly episodes: 
       {
         acknowledgedRemainders: [],
         at: thread.createdAt,
-        eventId: crypto.randomUUID(),
+        eventId: ids.event(),
         fromState: null,
         kind: 'created',
         linkKey: null,
@@ -322,7 +366,7 @@ const seedRecords = (): { readonly records: FixtureRecord[]; readonly episodes: 
         .map((link) => ({
           acknowledgedRemainders: [],
           at: thread.createdAt,
-          eventId: crypto.randomUUID(),
+          eventId: ids.event(),
           fromState: null,
           kind: 'link-added' as const,
           linkKey: link.key,
@@ -331,111 +375,121 @@ const seedRecords = (): { readonly records: FixtureRecord[]; readonly episodes: 
           toState: null,
         })),
     ];
-    return {
-      events,
-      links,
-      markers,
-      thread,
-    };
+    return { events, links, thread };
   };
+  const served = (...sessions: readonly ServedSession[]): void => {
+    for (const session of sessions) {
+      sources.sessions.set(sessionKeyOf(session), session);
+    }
+  };
+  const uploadsCheckout = `${PRIMARY_CHECKOUT}/.claude/worktrees/uploads`;
+  served(
+    ...Array.from({ length: 17 }, (_, index) =>
+      makeSession(`ownership-child-${index + 1}`, `Review ownership scenario ${index + 1}`, 21, {
+        origin: 'delegated',
+        parent: 'ownership-design',
+      }),
+    ),
+    makeSession('ownership-handoff-child', 'Review handoff evidence', 22, {
+      durationMs: 18 * 60_000,
+      endedAt: at(22, '22:48'),
+      origin: 'delegated',
+      parent: 'ownership-check',
+      startedAt: at(22, '22:30'),
+    }),
+  );
   const records = [
     record(
       makeThread(WORK_THREADS_FIXTURE_IDS.payments, 'Prevent duplicate payments', {
         objective: 'A payment retry must never charge the same order twice.',
       }),
       {
-        jiraIssues: [jiraMarker('SHOP-2085')],
-        local: [localMarker('fix/SHOP-2085/payment-retry')],
-        pullRequests: [prMarker(1487, { reviewDecision: 'CHANGES_REQUESTED', unresolvedReviewThreads: 2 })],
-      },
-      [...paymentEpisodes, child],
-    ),
-    record(
-      makeThread(WORK_THREADS_FIXTURE_IDS.tests, 'Bring the E2E tests up to date'),
-      {
-        jiraIssues: [],
-        local: [localMarker('fix/SHOP-1740/e2e')],
-        pullRequests: [
-          { ...prMarker(1478, { checksRollup: 'failure' }), mergeable: 'conflicting', mergeStateStatus: 'DIRTY' },
+        checkouts: [{ branch: 'fix/SHOP-2085/payment-retry' }],
+        jiraIssues: [jiraIssue('SHOP-2085')],
+        pullRequests: [pullRequest(1487, { reviewDecision: 'CHANGES_REQUESTED', unresolvedReviewThreads: 2 })],
+        sessions: [
+          makeSession('payment-approaches', 'Compare retry approaches', 19, {
+            durationMs: 14 * 60_000,
+            endedAt: at(22, '13:33'),
+          }),
+          makeSession('payment-logs', 'Confirm the cause in the logs', 20),
+          makeSession('payment-guard', 'Add the duplicate payment guard', 22, { delegated: ['payment-tests'] }),
+          makeSession('payment-review', 'Respond to the review', 24, { harness: 'codex' }),
+          makeSession('payment-tests', 'Check the retry invariant', 22, { harness: 'codex', origin: 'delegated' }),
         ],
       },
-      [makeEpisode('refresh-tests', 'Inspect the failing browser tests', 19)],
     ),
+    record(makeThread(WORK_THREADS_FIXTURE_IDS.tests, 'Bring the E2E tests up to date'), {
+      checkouts: [{ branch: 'fix/SHOP-1740/e2e' }],
+      pullRequests: [
+        pullRequest(1478, { checksRollup: 'failure', mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY' }),
+      ],
+      sessions: [makeSession('refresh-tests', 'Inspect the failing browser tests', 19)],
+    }),
     record(
       makeThread(WORK_THREADS_FIXTURE_IDS.badges, 'Clarify promotional badges', {
         followState: 'waiting',
         intent: 'analysis',
         waitingFor: 'A product answer on SHOP-1998',
-        waitingOn: {
-          kind: 'jira-update',
-          linkKey: jiraIssueLinkKey({ key: 'SHOP-1998', site: 'synthetic' }),
-          since: at(20),
-        },
+        waitingOn: { kind: 'jira-update', linkKey: ticketLinkKey('SHOP-1998'), since: at(20) },
       }),
-      { jiraIssues: [jiraMarker('SHOP-1998')], local: [], pullRequests: [] },
-      [makeEpisode('badge-analysis', 'Clarify the promotion rules', 20)],
+      {
+        jiraIssues: [jiraIssue('SHOP-1998')],
+        sessions: [makeSession('badge-analysis', 'Clarify the promotion rules', 20)],
+      },
     ),
     record(
       makeThread(WORK_THREADS_FIXTURE_IDS.analysis, 'Understand a declined payment', {
         intent: 'analysis',
         objective: 'Explain why the payment was declined. No code change is needed.',
       }),
-      emptyMarkers(),
-      [
-        makeEpisode('payment-analysis', 'Explain the payment refusal', 24, {
-          result: 'The bank declined this card. The analysis is complete; no code change is needed.',
+      { sessions: [makeSession('payment-analysis', 'Explain the payment refusal', 24)] },
+    ),
+    record(makeThread(WORK_THREADS_FIXTURE_IDS.uploads, 'Fix file uploads'), {
+      checkouts: [{ branch: 'fix/SHOP-2086/uploads', checkoutPath: uploadsCheckout }],
+      jiraIssues: [doneIssue('SHOP-2086')],
+      pullRequests: [
+        pullRequest(1479, {
+          history: {
+            complete: true,
+            items: [
+              { actor: 'synthetic-author', at: at(20, '11:30'), kind: 'ready-for-review' },
+              { actor: 'synthetic-reviewer', at: at(21, '15:10'), kind: 'changes-requested' },
+              { actor: 'synthetic-reviewer', at: at(22, '10:05'), kind: 'approved' },
+            ],
+          },
+          mergedAt: at(23),
+          reviewDecision: 'APPROVED',
+          state: 'MERGED',
         }),
       ],
-    ),
-    record(
-      makeThread(WORK_THREADS_FIXTURE_IDS.uploads, 'Fix file uploads'),
-      {
-        jiraIssues: [jiraMarker('SHOP-2086', true)],
-        local: [localMarker('fix/SHOP-2086/uploads', 0, `${PRIMARY_CHECKOUT}/.claude/worktrees/uploads`)],
-        pullRequests: [
-          prMarker(1479, {
-            draft: false,
-            history: {
-              complete: true,
-              items: [
-                { actor: 'synthetic-author', at: at(20, '11:30'), kind: 'ready-for-review' },
-                { actor: 'synthetic-reviewer', at: at(21, '15:10'), kind: 'changes-requested' },
-                { actor: 'synthetic-reviewer', at: at(22, '10:05'), kind: 'approved' },
-              ],
-            },
-            mergedAt: at(23),
-            reviewDecision: 'APPROVED',
-            state: 'MERGED',
-          }),
-        ],
-      },
-      [
-        makeEpisode('upload-fix', 'Repair upload validation', 20),
-        makeEpisode('upload-check', 'Check the file upload fix', 21),
+      sessions: [
+        makeSession('upload-fix', 'Repair upload validation', 20),
+        makeSession('upload-check', 'Check the file upload fix', 21),
       ],
-    ),
+    }),
     record(
       makeThread(WORK_THREADS_FIXTURE_IDS.review, 'Check cart rounding', {
         intent: 'review',
         objective: 'Review the rounding change before the author merges it.',
       }),
-      { jiraIssues: [], local: [], pullRequests: [{ ...prMarker(1492), role: 'review-requested' }] },
+      { pullRequests: [pullRequest(1492, { discoveryRole: 'review-requested' })] },
     ),
     record(
       makeThread(WORK_THREADS_FIXTURE_IDS.sessions, 'Connect sessions to a task', {
         projectLabel: 'ai-usage',
         objective: 'Keep related sessions together without inferring links from timing.',
       }),
-      { jiraIssues: [], local: [localMarker('feat/work-threads', 3, '/synthetic/ai-usage')], pullRequests: [] },
-      [
-        makeEpisode('thread-implementation', 'Implement explicit session links', 24, {
-          endedAt: null,
-          activeMs: null,
-          spanMs: null,
-          projectLabel: 'ai-usage',
-          running: true,
-        }),
-      ],
+      {
+        checkouts: [{ branch: 'feat/work-threads', checkoutPath: '/synthetic/ai-usage', modifiedCount: 3 }],
+        sessions: [
+          makeSession('thread-implementation', 'Implement explicit session links', 24, {
+            durationMs: null,
+            endedAt: null,
+            projectLabel: 'ai-usage',
+          }),
+        ],
+      },
     ),
     record(
       makeThread(WORK_THREADS_FIXTURE_IDS.done, 'Review the receipt wording', {
@@ -444,8 +498,7 @@ const seedRecords = (): { readonly records: FixtureRecord[]; readonly episodes: 
         intent: 'review',
         doneReason: 'The wording review is complete.',
       }),
-      emptyMarkers(),
-      [makeEpisode('receipt-review', 'Review receipt copy', 21)],
+      { sessions: [makeSession('receipt-review', 'Review receipt copy', 21)] },
     ),
     record(
       makeThread(WORK_THREADS_FIXTURE_IDS.longTitle, WORK_THREADS_SYNTHETIC_LONG_TITLE, {
@@ -454,41 +507,21 @@ const seedRecords = (): { readonly records: FixtureRecord[]; readonly episodes: 
         originKey: pullRequestLinkKey({ host, repository, number: 1501 }),
       }),
       {
-        jiraIssues: [],
-        local: [],
         pullRequests: [
-          prMarker(1501, {
+          pullRequest(1501, {
             createdAt: at(21, '10:15'),
             reviewDecision: 'APPROVED',
             title: WORK_THREADS_SYNTHETIC_LONG_TITLE,
           }),
         ],
+        sessions: [
+          makeSession('ownership-design', 'Compare delegated review ownership', 21),
+          makeSession('ownership-check', 'Check the review handoff', 22, {
+            endedAt: at(23, '02:19'),
+            startedAt: at(22, '22:06'),
+          }),
+        ],
       },
-      [
-        makeEpisode('ownership-design', 'Compare delegated review ownership', 21, {
-          children: Array.from({ length: 17 }, (_, index) =>
-            makeEpisode(`ownership-child-${index + 1}`, `Review ownership scenario ${index + 1}`, 21, {
-              origin: 'delegated',
-              launchedBy: { harness: 'claude', title: 'Compare delegated review ownership' },
-            }),
-          ),
-        }),
-        makeEpisode('ownership-check', 'Check the review handoff', 22, {
-          children: [
-            makeEpisode('ownership-handoff-child', 'Review handoff evidence', 22, {
-              startedAt: at(22, '22:30'),
-              endedAt: at(22, '22:48'),
-              activeMs: 18 * 60_000,
-              spanMs: 18 * 60_000,
-              origin: 'delegated',
-              launchedBy: { harness: 'claude', title: 'Check the review handoff' },
-            }),
-          ],
-          startedAt: at(22, '22:06'),
-          endedAt: at(23, '02:19'),
-          spanMs: (4 * 60 + 13) * 60_000,
-        }),
-      ],
     ),
     record(
       makeThread(WORK_THREADS_FIXTURE_IDS.mergedPr, 'Verify the receipt export', {
@@ -497,10 +530,8 @@ const seedRecords = (): { readonly records: FixtureRecord[]; readonly episodes: 
         originKey: pullRequestLinkKey({ host, repository, number: 1502 }),
       }),
       {
-        jiraIssues: [],
-        local: [],
         pullRequests: [
-          prMarker(1502, {
+          pullRequest(1502, {
             createdAt: at(20, '10:15'),
             mergedAt: at(23, '14:49'),
             reviewDecision: null,
@@ -518,15 +549,14 @@ const seedRecords = (): { readonly records: FixtureRecord[]; readonly episodes: 
         origin: 'session',
         originKey: sessionLinkKey({ harness: 'claude', machineId, sessionId: 'inventory-explanation' }),
       }),
-      emptyMarkers(),
-      [
-        makeEpisode('inventory-explanation', 'Explain the inventory warning', 23, {
-          activeMs: null,
-          endedAt: at(23, '09:58'),
-          spanMs: 38 * 60_000,
-          result: 'Synthetic analysis complete. This harness recorded no turn durations.',
-        }),
-      ],
+      {
+        sessions: [
+          makeSession('inventory-explanation', 'Explain the inventory warning', 23, {
+            durationMs: null,
+            endedAt: at(23, '09:58'),
+          }),
+        ],
+      },
     ),
     record(
       makeThread(WORK_THREADS_FIXTURE_IDS.draft, 'Draft the notification preferences', {
@@ -535,10 +565,8 @@ const seedRecords = (): { readonly records: FixtureRecord[]; readonly episodes: 
         originKey: pullRequestLinkKey({ host, repository, number: 1504 }),
       }),
       {
-        jiraIssues: [],
-        local: [],
         pullRequests: [
-          prMarker(1504, {
+          pullRequest(1504, {
             createdAt: at(22, '15:10'),
             draft: true,
             reviewDecision: null,
@@ -552,9 +580,9 @@ const seedRecords = (): { readonly records: FixtureRecord[]; readonly episodes: 
       makeThread(WORK_THREADS_FIXTURE_IDS.webhookTicket, 'Webhook deliveries are lost after a timeout', {
         createdAt: at(17),
         origin: 'jira-issue',
-        originKey: jiraIssueLinkKey({ key: 'SHOP-3100', site: 'synthetic' }),
+        originKey: ticketLinkKey('SHOP-3100'),
       }),
-      { jiraIssues: [jiraMarker('SHOP-3100')], local: [], pullRequests: [] },
+      { jiraIssues: [jiraIssue('SHOP-3100')] },
     ),
     record(
       makeThread(WORK_THREADS_FIXTURE_IDS.webhookPullRequest, '(SHOP-3100) Retry webhook deliveries with backoff', {
@@ -564,69 +592,105 @@ const seedRecords = (): { readonly records: FixtureRecord[]; readonly episodes: 
         originKey: pullRequestLinkKey({ host, repository, number: 1510 }),
       }),
       {
-        jiraIssues: [jiraMarker('SHOP-3100')],
-        local: [],
-        pullRequests: [prMarker(1510, { title: '(SHOP-3100) Retry webhook deliveries with backoff' })],
+        jiraIssues: [jiraIssue('SHOP-3100')],
+        pullRequests: [pullRequest(1510, { title: '(SHOP-3100) Retry webhook deliveries with backoff' })],
       },
     ),
   ];
   // These identities belong to the existing synthetic served-session client used by /work/sessions.
   // Keeping them here lets the real picker query link that existing session into the same task.
-  episodes.push(
-    makeEpisode('campaign-root', 'Build report UI', 19, {
+  const campaign = (id: string, title: string, start: string, end: string, seed: SessionSeed = {}) =>
+    makeSession(id, title, 19, {
+      durationMs: Date.parse(end) - Date.parse(start),
+      endedAt: parseCanonicalInstant(end),
       harness: 'codex',
-      linkKey: sessionLinkKey({ harness: 'codex', machineId, sessionId: 'campaign-root' }),
       projectLabel: 'ai-usage',
-      startedAt: parseCanonicalInstant('2026-06-11T08:00:00.000Z'),
-      endedAt: parseCanonicalInstant('2026-06-11T09:42:00.000Z'),
-      activeMs: 102 * 60_000,
-      spanMs: 102 * 60_000,
-    }),
-    makeEpisode('campaign-child', 'Review analytics model', 19, {
-      harness: 'codex',
-      linkKey: sessionLinkKey({ harness: 'codex', machineId, sessionId: 'campaign-child' }),
+      startedAt: parseCanonicalInstant(start),
+      ...seed,
+    });
+  served(
+    campaign('campaign-root', 'Build report UI', '2026-06-11T08:00:00.000Z', '2026-06-11T09:42:00.000Z'),
+    campaign('campaign-child', 'Review analytics model', '2026-06-10T18:15:00.000Z', '2026-06-10T18:44:00.000Z', {
       origin: 'delegated',
-      projectLabel: 'ai-usage',
-      startedAt: parseCanonicalInstant('2026-06-10T18:15:00.000Z'),
-      endedAt: parseCanonicalInstant('2026-06-10T18:44:00.000Z'),
-      activeMs: 29 * 60_000,
-      spanMs: 29 * 60_000,
     }),
-    makeEpisode('opencode-classifier', 'Tune collector fixtures', 19, {
-      harness: 'codex',
-      linkKey: sessionLinkKey({ harness: 'codex', machineId, sessionId: 'opencode-classifier' }),
+    campaign('opencode-classifier', 'Tune collector fixtures', '2026-05-25T13:05:00.000Z', '2026-05-25T14:18:00.000Z', {
       origin: 'automated-review',
-      projectLabel: 'ai-usage',
-      startedAt: parseCanonicalInstant('2026-05-25T13:05:00.000Z'),
-      endedAt: parseCanonicalInstant('2026-05-25T14:18:00.000Z'),
-      activeMs: 73 * 60_000,
-      spanMs: 73 * 60_000,
     }),
-    makeEpisode('cursor-fixture', 'Explore report sketch', 19, {
+    campaign('cursor-fixture', 'Explore report sketch', '2026-04-12T09:20:00.000Z', '2026-04-12T10:05:00.000Z', {
       harness: 'cursor',
-      machineId: 'fixture-machine-secondary',
-      linkKey: sessionLinkKey({
-        harness: 'cursor',
-        machineId: 'fixture-machine-secondary',
-        sessionId: 'cursor-fixture',
-      }),
+      machine: 'fixture-machine-secondary',
       origin: null,
-      projectLabel: 'ai-usage',
-      startedAt: parseCanonicalInstant('2026-04-12T09:20:00.000Z'),
-      endedAt: parseCanonicalInstant('2026-04-12T10:05:00.000Z'),
-      activeMs: 45 * 60_000,
-      spanMs: 45 * 60_000,
     }),
-    makeEpisode('claude-history-fallback', 'Recover Claude history', 19, {
-      projectLabel: 'ai-usage',
-      origin: null,
-      startedAt: parseCanonicalInstant('2026-06-09T18:15:00.000Z'),
-      endedAt: parseCanonicalInstant('2026-06-09T18:44:00.000Z'),
-      activeMs: 29 * 60_000,
-      spanMs: 29 * 60_000,
-    }),
+    campaign(
+      'claude-history-fallback',
+      'Recover Claude history',
+      '2026-06-09T18:15:00.000Z',
+      '2026-06-09T18:44:00.000Z',
+      { harness: 'claude', origin: null },
+    ),
   );
-  return { episodes, records };
+  return records;
+};
+
+/** The sessions a task's active links read, as the store selects them; `truncated` when one is missing. */
+const sessionEvidence = (
+  sessions: ReadonlyMap<string, ServedSession>,
+  branchCheckouts: ReadonlyMap<string, string>,
+  links: readonly WorkThreadLink[],
+): WorkThreadSessionEvidence => {
+  const active = links.filter((link) => link.detachedAt === null);
+  const activeKeys = new Set(active.map((link) => link.key));
+  // A session detached from the task and not linked again stays out, even as a declared child.
+  const vetoed = new Set(
+    links
+      .filter((link) => link.kind === 'session' && link.detachedAt !== null && !activeKeys.has(link.key))
+      .map((link) => link.key),
+  );
+  const childrenOf = (root: ServedSession): ServedSession[] =>
+    [...sessions.values()].filter(
+      (candidate) =>
+        candidate.member.machineId === root.member.machineId &&
+        !vetoed.has(sessionKeyOf(candidate)) &&
+        ((candidate.harness === root.harness &&
+          candidate.member.parentSourceSessionId === root.member.sourceSessionId) ||
+          (root.harness === 'claude' &&
+            (root.member.delegatedSessions ?? []).some(
+              (delegated) =>
+                delegated.harness === candidate.harness &&
+                delegated.sourceSessionId === candidate.member.sourceSessionId,
+            ))),
+    );
+  const selected = new Map<string, ServedSession>();
+  const branchCheckoutRecords: WorkThreadSessionEvidence['branchCheckouts'][number][] = [];
+  let truncated = false;
+  for (const link of active) {
+    const root = link.kind === 'session' ? sessions.get(link.key) : undefined;
+    const checkoutPath = link.kind === 'branch' ? branchCheckouts.get(link.key) : undefined;
+    if (checkoutPath !== undefined) {
+      branchCheckoutRecords.push({ checkoutPath, key: link.key, machineId });
+    }
+    if (link.kind !== 'session') {
+      continue;
+    }
+    if (root === undefined) {
+      truncated = true;
+      continue;
+    }
+    selected.set(link.key, root);
+    const children = childrenOf(root);
+    truncated ||= children.length > WORK_THREAD_VIEW_BOUNDS.maxEpisodeChildren;
+    for (const child of children.slice(0, WORK_THREAD_VIEW_BOUNDS.maxEpisodeChildren)) {
+      selected.set(sessionKeyOf(child), child);
+    }
+  }
+  return {
+    branchCheckouts: branchCheckoutRecords,
+    branchSessionLinks: [],
+    generatedAt: WORK_THREADS_SYNTHETIC_NOW,
+    revision: SYNTHETIC_REVISION,
+    sessions: [...selected.values()],
+    truncated,
+  };
 };
 
 const fail = (
@@ -642,181 +706,46 @@ const result = (thread: WorkThread, applied = true): WorkThreadCommandResult => 
   threadId: thread.threadId,
 });
 
-const HISTORY_FACT_KINDS = {
-  'ready-for-review': 'pull-request-ready',
-  'converted-to-draft': 'pull-request-draft',
-  approved: 'pull-request-approved',
-  'changes-requested': 'pull-request-changes-requested',
-  closed: 'pull-request-closed',
-  reopened: 'pull-request-reopened',
-} as const;
-
-const pullRequestFactEvents = (markers: WorkThreadMarkers['pullRequests']): WorkThreadFactEvent[] =>
-  markers
-    .flatMap((marker) => {
-      const fact = marker.latest?.outcome === 'observed' ? marker.latest : marker.latestSuccessful;
-      if (fact?.outcome !== 'observed') {
-        return [];
-      }
-      const evidence = { actor: null, key: marker.key, label: `PR #${fact.number}`, title: fact.title };
-      const facts: WorkThreadFactEvent[] = [];
-      if (fact.createdAt) {
-        facts.push({ ...evidence, at: fact.createdAt, kind: 'pull-request-opened' });
-      }
-      for (const item of fact.history?.items ?? []) {
-        facts.push({ ...evidence, actor: item.actor, at: item.at, kind: HISTORY_FACT_KINDS[item.kind] });
-      }
-      if (fact.state === 'MERGED' && fact.mergedAt) {
-        facts.push({ ...evidence, at: fact.mergedAt, kind: 'pull-request-merged' });
-      } else if (fact.state === 'CLOSED' && fact.closedAt && !fact.history) {
-        facts.push({ ...evidence, at: fact.closedAt, kind: 'pull-request-closed' });
-      }
-      return facts;
-    })
-    .sort((left, right) => left.at.localeCompare(right.at) || left.key.localeCompare(right.key))
-    .slice(-WORK_THREAD_VIEW_BOUNDS.maxFactEvents);
-
-const visibleThreadEvent = (record: FixtureRecord, event: WorkThreadEvent): boolean => {
-  if (event.kind === 'created') {
-    return record.thread.origin !== 'pull-request' && record.thread.origin !== 'jira-issue';
-  }
-  if (event.kind !== 'link-added' || event.linkKey === null) {
-    return true;
-  }
-  const candidates = record.links.filter((link) => link.key === event.linkKey);
-  const exact = candidates.filter((link) => link.createdAt === event.at);
-  const linksAtEvent =
-    exact.length > 0
-      ? exact
-      : candidates.filter(
-          (link) => link.createdAt <= event.at && (link.detachedAt === null || link.detachedAt >= event.at),
-        );
-  // Missing provenance does not prove an automatic association; keep that event visible.
-  return linksAtEvent.length === 0 || linksAtEvent.some((link) => link.provenance === 'user');
-};
-
-const eventMarkLabel = (event: WorkThreadEvent): string => {
-  switch (event.kind) {
-    case 'created':
-      return 'Task created';
-    case 'follow-state':
-      return { done: 'Follow-up ended', following: 'Follow-up reopened', waiting: 'Marked as waiting' }[
-        event.toState ?? 'following'
-      ];
-    case 'link-added':
-      return 'Source linked';
-    case 'link-detached':
-      return 'Source detached';
-    case 'note':
-      return 'Resume note updated';
-    case 'renamed':
-      return 'Task renamed';
-    case 'wait-satisfied':
-      return 'Waiting source updated';
-    case 'combined':
-      return 'Tasks combined';
-    case 'separated':
-      return 'Tasks separated';
-    default: {
-      const unsupported: never = event.kind;
-      throw new TypeError(`Unsupported task event: ${unsupported}`);
-    }
-  }
-};
-
-/** Declared descendants stay under their linked parent unless explicitly detached. */
-export const projectSyntheticWorkThreadEpisodes = (
-  available: readonly WorkThreadEpisode[],
-  links: readonly WorkThreadLink[],
-): {
-  readonly episodes: WorkThreadEpisode[];
-  readonly sessionCount: number;
-  readonly delegatedSessionCount: number;
-  readonly hasUnresolvedSessionLinks: boolean;
-} => {
-  const known = new Map<string, WorkThreadEpisode>();
-  const index = (episode: WorkThreadEpisode): void => {
-    if (known.has(episode.linkKey)) {
-      return;
-    }
-    known.set(episode.linkKey, episode);
-    for (const child of episode.children) {
-      index(child);
-    }
-  };
-  for (const episode of available) {
-    index(episode);
-  }
-  const active = new Set(
-    links.filter((link) => link.kind === 'session' && link.detachedAt === null).map((link) => link.key),
-  );
-  const detached = new Set(
-    links
-      .filter((link) => link.kind === 'session' && link.detachedAt !== null && !active.has(link.key))
-      .map((link) => link.key),
-  );
-  const candidates = [...active].flatMap((key) => {
-    const episode = known.get(key);
-    return episode ? [episode] : [];
-  });
-  const descendants = new Set<string>();
-  const visitChildren = (episode: WorkThreadEpisode, path: ReadonlySet<string>): void => {
-    const ancestors = new Set([...path, episode.linkKey]);
-    for (const child of episode.children) {
-      if (ancestors.has(child.linkKey) || detached.has(child.linkKey)) {
-        continue;
-      }
-      descendants.add(child.linkKey);
-      visitChildren(child, ancestors);
-    }
-  };
-  for (const episode of candidates) {
-    visitChildren(episode, new Set());
-  }
-  const rendered = new Set<string>();
-  const nest = (episode: WorkThreadEpisode): WorkThreadEpisode[] => {
-    if (rendered.has(episode.linkKey) || detached.has(episode.linkKey)) {
-      return [];
-    }
-    rendered.add(episode.linkKey);
-    return [{ ...episode, children: episode.children.flatMap(nest) }];
-  };
-  const projected = candidates.filter((episode) => !descendants.has(episode.linkKey)).flatMap(nest);
-  return {
-    episodes: projected,
-    sessionCount: projected.length,
-    delegatedSessionCount: rendered.size - projected.length,
-    hasUnresolvedSessionLinks: [...active].some((key) => !rendered.has(key)),
-  };
-};
-
 /** No disk, harness or source API is consulted. Each instance owns its commands and fictional facts. */
 export const createSyntheticWorkThreadStore = (
   options: {
     readonly now?: () => Date;
+    /** The fact producers' run states; by default every source ran and Jira collection is disabled. */
+    readonly runStates?: WorkThreadRunStates;
     readonly seed?: boolean;
-    readonly sources?: readonly WorkThreadSourceStatus[];
   } = {},
 ): WorkThreadServerPorts => {
-  const initial = options.seed === false ? { episodes: [], records: [] } : seedRecords();
-  const records = new Map(initial.records.map((record) => [record.thread.threadId, record]));
-  const episodes = new Map(initial.episodes.map((episode) => [episode.linkKey, episode]));
-  const jiraFacts = new Map(
-    initial.records.flatMap((record) => record.markers.jiraIssues.map((marker) => [marker.key, marker] as const)),
-  );
-  const localFacts = new Map(
-    initial.records.flatMap((record) => record.markers.local.map((marker) => [marker.key, marker] as const)),
-  );
-  const pullRequestFacts = new Map(
-    initial.records.flatMap((record) => record.markers.pullRequests.map((marker) => [marker.key, marker] as const)),
-  );
+  const sources: SyntheticSources = {
+    branchCheckouts: new Map(),
+    checkouts: new Map(),
+    jiraIssues: new Map(),
+    pullRequests: new Map(),
+    sessions: new Map(),
+  };
+  const ids = { event: identities('13000000'), link: identities('14000000') };
+  const initial = options.seed === false ? [] : seedRecords(sources, ids);
+  const records = new Map(initial.map((record) => [record.thread.threadId, record]));
   const commands = new Map<string, WorkThreadCommandResult | WorkIntakeCommandResult>();
   const intakeIssues = options.seed === false ? [] : syntheticIntakeIssues();
-  for (const marker of intakeIssues) {
-    if (!jiraFacts.has(marker.key)) {
-      jiraFacts.set(marker.key, marker);
+  for (const issue of intakeIssues) {
+    if (!sources.jiraIssues.has(ticketLinkKey(issue.key))) {
+      sources.jiraIssues.set(ticketLinkKey(issue.key), issue);
     }
   }
+  const facts = workThreadRowFacts({
+    checkouts: [...sources.checkouts.values()],
+    jiraIssues: [...sources.jiraIssues.values()].map((latest) => ({ latest, latestObserved: null })),
+    // Each served session was read natively and declared no request.
+    nativeRequests: new Map(
+      [...sources.sessions.keys()].map((key) => [
+        key,
+        { observedAt: WORK_THREADS_SYNTHETIC_NOW, partial: false, requests: [] },
+      ]),
+    ),
+    pullRequests: [...sources.pullRequests.values()].map((latest) => ({ latest, latestObserved: null })),
+    truncated: new Set(),
+  });
+  const runStates = options.runStates ?? syntheticRunStates();
   const dismissedIntake = new Set<string>();
   const jiraIntake = (): WorkThreadListDataset['jiraIntake'] => {
     const followed = new Set(
@@ -826,13 +755,12 @@ export const createSyntheticWorkThreadStore = (
     );
     return {
       items: intakeIssues
-        .filter((marker) => !(followed.has(marker.key) || dismissedIntake.has(marker.key)))
-        .map((marker) => ({ firstSeenAt: at(21), issue: marker.latestSuccessful, key: marker.key })),
+        .map((issue) => ({ firstSeenAt: at(21), issue, key: ticketLinkKey(issue.key) }))
+        .filter((item) => !(followed.has(item.key) || dismissedIntake.has(item.key))),
       truncated: false,
     };
   };
   const now = (): CanonicalInstant => canonicalInstantFromDate(options.now?.() ?? new Date(WORK_THREADS_SYNTHETIC_NOW));
-  const sources = options.sources ?? syntheticSources;
 
   // Combined tasks (ADR 0080): member id -> kept id. Members keep their records; the kept row reads theirs.
   const keptOf = new Map<string, string>();
@@ -842,25 +770,25 @@ export const createSyntheticWorkThreadStore = (
       return member ? [member] : [];
     });
   const reference = (record: FixtureRecord) => ({ threadId: record.thread.threadId, title: record.thread.title });
-  const groupLinks = (record: FixtureRecord): WorkThreadLink[] => [
-    ...record.links,
-    ...membersOf(record.thread.threadId).flatMap((member) =>
-      member.links.map((link) => ({ ...link, threadId: record.thread.threadId })),
-    ),
-  ];
-  const activeLinks = (record: FixtureRecord): WorkThreadLink[] => {
-    const seen = new Set<string>();
-    return groupLinks(record).filter((link) => {
-      const identity = `${link.kind} ${link.key}`;
-      if (link.detachedAt !== null || seen.has(identity)) {
-        return false;
-      }
-      seen.add(identity);
-      return true;
-    });
+  /** The task as the store gathers it: members' links and history merged, its sessions selected. */
+  const scopeOf = (record: FixtureRecord): WorkThreadRowScope => {
+    const members = membersOf(record.thread.threadId);
+    const combinedThreads = members.map(reference);
+    const combined = {
+      eventsByThread: new Map(members.map((member) => [member.thread.threadId, member.events])),
+      linksByThread: new Map(members.map((member) => [member.thread.threadId, member.links])),
+    };
+    const links = mergeWorkThreadLinks(record.thread.threadId, record.links, combinedThreads, combined);
+    return {
+      combinedThreads,
+      events: mergeWorkThreadEvents(record.events, combinedThreads, combined),
+      evidence: sessionEvidence(sources.sessions, sources.branchCheckouts, links),
+      links,
+      thread: record.thread,
+    };
   };
-  const linkedEpisodes = (record: FixtureRecord) =>
-    projectSyntheticWorkThreadEpisodes([...episodes.values()], groupLinks(record));
+  const activeLinks = (record: FixtureRecord): WorkThreadLink[] =>
+    scopeOf(record).links.filter((link) => link.detachedAt === null);
   const ticketsOf = (record: FixtureRecord): string[] => [
     ...new Set(
       record.links.filter((link) => link.kind === 'jira-issue' && link.detachedAt === null).map((link) => link.key),
@@ -904,7 +832,7 @@ export const createSyntheticWorkThreadStore = (
           ? [
               {
                 blockers: blockersOf(group),
-                issue: jiraFacts.get(ticketKey)?.latestSuccessful ?? null,
+                issue: sources.jiraIssues.get(ticketKey) ?? null,
                 keptThreadId: kept.thread.threadId,
                 participants: group.map((record) => ({
                   followRevision: record.thread.followRevision,
@@ -924,125 +852,6 @@ export const createSyntheticWorkThreadStore = (
       }),
     truncated: false,
   });
-  const sourcesFor = (scope: readonly FixtureRecord[]): readonly WorkThreadSourceStatus[] =>
-    scope.some((record) => linkedEpisodes(record).hasUnresolvedSessionLinks)
-      ? sources.map((source) =>
-          source.source === 'sessions' && source.state === 'ok'
-            ? { ...source, state: 'truncated', message: 'Synthetic demo: some linked sessions could not be read.' }
-            : source,
-        )
-      : sources;
-  const toRow = (record: FixtureRecord): WorkThreadRow => {
-    const links = activeLinks(record);
-    const projected = linkedEpisodes(record);
-    const sessionEpisodes = links.flatMap((link) => {
-      const episode = link.kind === 'session' ? episodes.get(link.key) : undefined;
-      return episode ? [episode] : [];
-    });
-    const markers: WorkThreadMarkers = {
-      jiraIssues: links
-        .filter((link) => link.kind === 'jira-issue')
-        .map(
-          ({ key }) =>
-            jiraFacts.get(key) ?? {
-              key,
-              latest: null,
-              latestSuccessful: null,
-            },
-        ),
-      local: links
-        .filter((link) => link.kind === 'branch')
-        .map(
-          ({ key }) =>
-            localFacts.get(key) ?? {
-              // A branch linked during the run: no checkout is known to hold it.
-              checkoutPath: null,
-              key,
-              lastSessionActivityAt: null,
-              latest: null,
-              latestSuccessful: null,
-              via: 'branch-link',
-            },
-        ),
-      pullRequests: links
-        .filter((link) => link.kind === 'pull-request')
-        .map(
-          ({ key }) =>
-            pullRequestFacts.get(key) ?? {
-              key,
-              latest: null,
-              latestSuccessful: null,
-              mergeable: null,
-              mergeStateStatus: null,
-              role: null,
-            },
-        ),
-    };
-    const factEvents = pullRequestFactEvents(markers.pullRequests);
-    const marks = [
-      ...projected.episodes.map((episode) => ({
-        at: episode.startedAt,
-        fact: null,
-        harness: episode.harness,
-        kind: 'session' as const,
-        label: episode.title,
-        source: null,
-      })),
-      ...record.events
-        .filter((event) => visibleThreadEvent(record, event))
-        .map((event) => ({
-          at: event.at,
-          fact: null,
-          harness: null,
-          kind: 'event' as const,
-          label: eventMarkLabel(event),
-          source: null,
-        })),
-      ...factEvents.map((fact) => ({
-        at: fact.at,
-        fact: fact.kind,
-        harness: null,
-        kind: 'event' as const,
-        label: workThreadFactEventLabel(fact),
-        source: { key: fact.key, label: fact.label },
-      })),
-    ]
-      .sort((left, right) => left.at.localeCompare(right.at))
-      .slice(-WORK_THREAD_VIEW_BOUNDS.maxMarksPerRow);
-    const doneAt = record.thread.doneAt;
-    const newer =
-      doneAt === null
-        ? []
-        : [
-            ...marks.map((mark) => mark.at),
-            ...[...markers.jiraIssues, ...markers.local, ...markers.pullRequests].flatMap((marker) =>
-              marker.latest === null ? [] : [marker.latest.observedAt],
-            ),
-          ]
-            .filter((instant) => instant > doneAt)
-            .sort();
-    const latestAt = newer.at(-1);
-    return {
-      nativeRequests: [],
-      nativeRequestCoverage: 'complete',
-      afterDone: latestAt ? { count: newer.length, latestAt } : null,
-      combinedThreads: membersOf(record.thread.threadId).map(reference),
-      firstActivityAt:
-        [
-          record.thread.createdAt,
-          ...sessionEpisodes.map((episode) => episode.startedAt),
-          ...factEvents.filter((fact) => fact.kind === 'pull-request-opened').map((fact) => fact.at),
-        ].sort()[0] ?? record.thread.createdAt,
-      lastActivityAt: marks.at(-1)?.at ?? record.thread.updatedAt,
-      links,
-      markers,
-      marks,
-      runningSessions: sessionEpisodes.filter((episode) => episode.running === true).length,
-      delegatedSessionCount: projected.delegatedSessionCount,
-      sessionCount: projected.sessionCount,
-      thread: record.thread,
-    };
-  };
   const appendEvent = (
     record: FixtureRecord,
     event: Partial<WorkThreadEvent> & Pick<WorkThreadEvent, 'kind'>,
@@ -1050,7 +859,7 @@ export const createSyntheticWorkThreadStore = (
     record.events.push({
       acknowledgedRemainders: [],
       at: now(),
-      eventId: crypto.randomUUID(),
+      eventId: ids.event(),
       fromState: null,
       linkKey: null,
       reason: null,
@@ -1070,7 +879,7 @@ export const createSyntheticWorkThreadStore = (
       kind: input.kind,
       createdAt: now(),
       detachedAt: null,
-      linkId: crypto.randomUUID(),
+      linkId: ids.link(),
       provenance: 'user',
       threadId: record.thread.threadId,
     });
@@ -1188,7 +997,7 @@ export const createSyntheticWorkThreadStore = (
         objective: command.objective,
         projectLabel: command.projectLabel,
       });
-      const record: FixtureRecord = { events: [], links: [], markers: emptyMarkers(), thread };
+      const record: FixtureRecord = { events: [], links: [], thread };
       appendEvent(record, { kind: 'created', toState: 'following' });
       for (const link of command.links) {
         addLink(record, link);
@@ -1305,7 +1114,7 @@ export const createSyntheticWorkThreadStore = (
       record.thread.title,
       record.thread.objective,
       ...activeLinks(record).map((link) => link.key),
-      ...activeLinks(record).map((link) => episodes.get(link.key)?.title),
+      ...activeLinks(record).map((link) => sources.sessions.get(link.key)?.member.title),
     ]
       .join(' ')
       .toLocaleLowerCase('en');
@@ -1338,27 +1147,22 @@ export const createSyntheticWorkThreadStore = (
       const record = records.get(threadId);
       const kept = record ? records.get(keptOf.get(record.thread.threadId) ?? '') : undefined;
       const data: WorkThreadDetailDataset | null = record
-        ? {
-            combinedInto: kept ? reference(kept) : null,
-            // Keep association history in the store; the wire projection has the frozen link bound.
-            detachedLinks: groupLinks(record)
-              .filter((link) => link.detachedAt !== null)
-              .slice(-WORK_THREAD_BOUNDS.maxLinksPerThread),
-            episodes: linkedEpisodes(record).episodes.slice(0, WORK_THREAD_VIEW_BOUNDS.maxEpisodes),
-            events: [...record.events, ...membersOf(record.thread.threadId).flatMap((member) => member.events)]
-              .sort((left, right) => left.at.localeCompare(right.at))
-              .slice(-WORK_THREAD_BOUNDS.maxEventsPerThread),
-            factEvents: pullRequestFactEvents(toRow(record).markers.pullRequests),
-            generatedAt: now(),
-            row: toRow(record),
-            // The synthetic store holds only events it wrote itself: none is unreadable.
-            skippedEvents: 0,
-            sources: sourcesFor([record]),
-          }
+        ? assembleWorkThreadDetail(
+            {
+              combinedInto: kept ? reference(kept) : null,
+              facts,
+              runStates,
+              scope: scopeOf(record),
+              // The synthetic store holds only events it wrote itself: none is unreadable.
+              skippedEvents: 0,
+            },
+            now(),
+          )
         : null;
       return Promise.resolve(structuredClone(data));
     },
     readList: (query) => {
+      const generatedAt = now();
       const matching = [...records.values()].filter(
         (record) => !keptOf.has(record.thread.threadId) && matches(record, query),
       );
@@ -1366,15 +1170,19 @@ export const createSyntheticWorkThreadStore = (
         done: matching.filter((record) => record.thread.followState === 'done').length,
         open: matching.filter((record) => record.thread.followState !== 'done').length,
       };
-      const rows = matching
-        .filter((record) =>
-          query.tab === 'done' ? record.thread.followState === 'done' : record.thread.followState !== 'done',
-        )
-        .sort(
-          (left, right) =>
-            toRow(right).lastActivityAt.localeCompare(toRow(left).lastActivityAt) ||
-            left.thread.threadId.localeCompare(right.thread.threadId),
-        );
+      const reads = assembleWorkThreadRows(
+        matching
+          .filter((record) =>
+            query.tab === 'done' ? record.thread.followState === 'done' : record.thread.followState !== 'done',
+          )
+          .map(scopeOf),
+        facts,
+        generatedAt,
+      ).sort(
+        (left, right) =>
+          right.row.lastActivityAt.localeCompare(left.row.lastActivityAt) ||
+          left.row.thread.threadId.localeCompare(right.row.thread.threadId),
+      );
       const fingerprint = JSON.stringify([query.project, query.search, query.tab]);
       let offset = 0;
       if (query.cursor !== null) {
@@ -1386,15 +1194,15 @@ export const createSyntheticWorkThreadStore = (
       }
       const limit = Math.max(1, Math.min(query.limit, WORK_THREAD_VIEW_BOUNDS.maxPageSize));
       const next = offset + limit;
-      const page = rows.slice(offset, next);
+      const page = reads.slice(offset, next);
       return Promise.resolve(
         structuredClone({
           combineSuggestions: combineSuggestions(),
           counts,
-          generatedAt: now(),
+          generatedAt,
           jiraIntake: jiraIntake(),
           machineId,
-          nextCursor: next < rows.length ? `${next}:${encodeURIComponent(fingerprint)}` : null,
+          nextCursor: next < reads.length ? `${next}:${encodeURIComponent(fingerprint)}` : null,
           projects: [
             ...new Set(
               [...records.values()].flatMap((record) =>
@@ -1404,9 +1212,15 @@ export const createSyntheticWorkThreadStore = (
           ]
             .sort()
             .slice(0, WORK_THREAD_VIEW_BOUNDS.maxProjects),
-          rows: page.map(toRow),
+          rows: page.map((read) => read.row),
           skippedEvents: 0,
-          sources: sourcesFor(page),
+          sources: assembleWorkThreadSources(
+            runStates,
+            page.length === 0
+              ? { kind: 'empty-page', evidence: sessionEvidence(sources.sessions, sources.branchCheckouts, []) }
+              : { kind: 'rows', reads: page },
+            machineId,
+          ),
         }),
       );
     },

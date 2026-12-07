@@ -11,6 +11,11 @@ import {
 } from '@ai-usage/report-core/work-thread';
 import type { WorkThreadListQuery } from '@ai-usage/report-core/work-thread-view';
 import {
+  assembleWorkThreadDetail,
+  assembleWorkThreadRows,
+  workThreadRowFacts,
+} from '@ai-usage/report-data/work-thread-read';
+import {
   parseWorkThreadsCommandOutput,
   parseWorkThreadsDetailOutput,
   parseWorkThreadsListOutput,
@@ -28,8 +33,8 @@ import {
 import {
   createSyntheticWorkThreadStore,
   getSyntheticWorkThreadPorts,
-  projectSyntheticWorkThreadEpisodes,
   WORK_THREADS_FIXTURE_IDS,
+  WORK_THREADS_SYNTHETIC_MACHINE,
   WORK_THREADS_SYNTHETIC_NOW,
 } from './work-threads-e2e-fixture.server';
 
@@ -148,7 +153,12 @@ describe('synthetic task dataset', () => {
     expect(list.counts).toEqual({ done: 1, open: 13 });
     expect(list.combineSuggestions.items.map((item) => item.participants.length)).toEqual([2]);
     expect(list.generatedAt).toBe(WORK_THREADS_SYNTHETIC_NOW);
-    expect(list.sources.every((source) => source.message?.startsWith('Synthetic demo'))).toBe(true);
+    // The sessions status is read from the served evidence, as production reads it; the fact sources are seeded.
+    expect(
+      list.sources
+        .filter((source) => source.source !== 'sessions')
+        .every((source) => source.message?.startsWith('Synthetic demo')),
+    ).toBe(true);
     expect(list.rows.find((row) => row.thread.threadId === WORK_THREADS_FIXTURE_IDS.review)?.sessionCount).toBe(0);
     for (const row of list.rows) {
       expect(parseWorkThread(row.thread)).toEqual(row.thread);
@@ -165,7 +175,8 @@ describe('synthetic task dataset', () => {
     expect(payment?.row.delegatedSessionCount).toBe(1);
     expect(payment?.episodes).toHaveLength(4);
     expect(payment?.episodes.flatMap((episode) => episode.children)).toHaveLength(1);
-    expect(payment?.episodes.every((episode) => episode.resume.kind === 'none')).toBe(true);
+    // Claude Code and Codex sessions resume from the CLI; production words the command from the session id.
+    expect(payment?.episodes.every((episode) => episode.resume.kind === 'cli-resume')).toBe(true);
   });
 
   test('separates short recorded activity from a multi-day span and leaves unrecorded activity unknown', async () => {
@@ -181,8 +192,8 @@ describe('synthetic task dataset', () => {
     const unknown = await ports.readDetail(WORK_THREADS_FIXTURE_IDS.unknownDuration);
     expect(unknown?.episodes[0]).toMatchObject({ activeMs: null, spanMs: 38 * 60_000 });
     expect(unknown?.row.thread.origin).toBe('session');
-    expect(unknown?.row.marks.some((mark) => mark.label === 'Task created')).toBe(true);
-    expect(unknown?.row.marks.some((mark) => mark.label === 'Source linked')).toBe(false);
+    // The timeline marks sessions, source milestones and follow-up changes; creation and links are history only.
+    expect(unknown?.row.marks.map((mark) => mark.kind)).toEqual(['session']);
     expect(payment?.row.markers.pullRequests[0]?.latest?.unresolvedReviewThreads).toBe(2);
     expect(payment?.row.marks.filter((mark) => mark.kind === 'session')).toHaveLength(4);
     expect(payment?.row.marks.some((mark) => mark.label === 'Check the retry invariant')).toBe(false);
@@ -307,7 +318,7 @@ describe('synthetic task dataset', () => {
     expect(parseWorkThreadsListOutput({ ok: true, data }).ok).toBe(true);
   });
 
-  test('relinking an automatic source shows the new operator mark without reviving its automatic predecessor', async () => {
+  test('relinking an automatic source dates the task by the operator change, never by its automatic predecessor', async () => {
     let clock = new Date(WORK_THREADS_SYNTHETIC_NOW);
     const ports = createSyntheticWorkThreadStore({ now: () => clock });
     const threadId = WORK_THREADS_FIXTURE_IDS.longTitle;
@@ -316,7 +327,8 @@ describe('synthetic task dataset', () => {
     if (!automaticLink) {
       throw new Error('Missing the automatically linked session.');
     }
-    expect(before?.row.marks.filter((mark) => mark.label === 'Source linked')).toEqual([]);
+    // The automatic association, recorded when the task was created, is not activity of the operator.
+    expect(before?.row.lastActivityAt).not.toBe(before?.row.thread.createdAt);
     clock = new Date('2026-10-25T12:00:00.000Z');
     await ports.executeCommand({
       commandId: crypto.randomUUID(),
@@ -333,55 +345,66 @@ describe('synthetic task dataset', () => {
       kind: 'session',
     });
     const after = await ports.readDetail(threadId);
-    expect(after?.row.marks.filter((mark) => mark.label === 'Source linked')).toEqual([
-      {
-        at: parseCanonicalInstant('2026-10-25T13:00:00.000Z'),
-        fact: null,
-        harness: null,
-        kind: 'event',
-        label: 'Source linked',
-        source: null,
-      },
-    ]);
+    expect(after?.row.lastActivityAt).toBe(parseCanonicalInstant('2026-10-25T13:00:00.000Z'));
     expect(
       after?.events.filter((event) => event.kind === 'link-added' && event.linkKey === automaticLink.key),
     ).toHaveLength(2);
-    expect(after?.row.marks.some((mark) => mark.label === 'Source detached')).toBe(true);
+    expect(after?.events.filter((event) => event.kind === 'link-detached')).toHaveLength(1);
+    expect(after?.row.marks.filter((mark) => mark.kind === 'event' && mark.fact === null)).toEqual([]);
   });
 
-  test('counts recursive delegation once even when descendants also have explicit links', async () => {
-    const ports = createSyntheticWorkThreadStore();
-    const payment = await ports.readDetail(WORK_THREADS_FIXTURE_IDS.payments);
-    const parent = payment?.episodes.find((episode) => episode.children.length > 0);
-    const child = parent?.children[0];
-    const parentLink = payment?.row.links.find((link) => link.key === parent?.linkKey);
-    if (!(parent && child && parentLink)) {
-      throw new Error('Missing the declared fixture delegation.');
-    }
-    const grandchild = {
-      ...child,
-      children: [],
-      linkKey: 'session:fixture-machine/codex/nested-review',
-      sourceSessionId: 'nested-review',
+  test('the synthetic rows are the production assembly of their records', async () => {
+    const ports = getSyntheticWorkThreadPorts('e2e');
+    const list = await ports.readList({ ...query, limit: 100 });
+    // Tasks without linked sessions: every record the assembly reads is served back in the detail.
+    const recordsOf = async (threadId: string) => {
+      const detail = await ports.readDetail(threadId);
+      if (!detail) {
+        throw new Error(`Missing the synthetic task ${threadId}.`);
+      }
+      const { row } = detail;
+      const scope = {
+        combinedThreads: row.combinedThreads,
+        events: detail.events,
+        evidence: {
+          branchCheckouts: [],
+          branchSessionLinks: [],
+          generatedAt: null,
+          revision: null,
+          sessions: [],
+          truncated: false,
+        },
+        links: [...row.links, ...detail.detachedLinks],
+        thread: row.thread,
+      };
+      const facts = workThreadRowFacts({
+        checkouts: [],
+        jiraIssues: row.markers.jiraIssues.flatMap((marker) =>
+          marker.latest === null ? [] : [{ latest: marker.latest, latestObserved: null }],
+        ),
+        nativeRequests: new Map(),
+        pullRequests: row.markers.pullRequests.flatMap((marker) =>
+          marker.latest === null ? [] : [{ latest: marker.latest, latestObserved: null }],
+        ),
+        truncated: new Set(),
+      });
+      return { detail, facts, scope };
     };
-    const nestedChild = { ...child, children: [grandchild] };
-    const nestedParent = { ...parent, children: [nestedChild, nestedChild] };
-    const linked = [nestedParent, nestedChild, grandchild].map((episode) => ({
-      ...parentLink,
-      key: episode.linkKey,
-      linkId: crypto.randomUUID(),
-    }));
-    const projected = projectSyntheticWorkThreadEpisodes([nestedParent, nestedChild, grandchild], linked);
-    expect(projected).toMatchObject({ sessionCount: 1, delegatedSessionCount: 2 });
-    expect(projected.episodes).toHaveLength(1);
-    expect(projected.episodes[0]?.children).toHaveLength(1);
-    expect(projected.episodes[0]?.children[0]?.children.map((episode) => episode.linkKey)).toEqual([
-      grandchild.linkKey,
-    ]);
-    expect(projectSyntheticWorkThreadEpisodes([nestedParent], [parentLink])).toMatchObject({
-      sessionCount: 1,
-      delegatedSessionCount: 2,
-    });
+    const sessionless = list.rows.filter((row) => row.links.every((link) => link.kind !== 'session'));
+    expect(sessionless.map((row) => row.thread.threadId)).toEqual(
+      expect.arrayContaining([WORK_THREADS_FIXTURE_IDS.review, WORK_THREADS_FIXTURE_IDS.mergedPr]),
+    );
+    for (const row of sessionless) {
+      const { facts, scope } = await recordsOf(row.thread.threadId);
+      expect(assembleWorkThreadRows([scope], facts, list.generatedAt).map((read) => read.row)).toEqual([row]);
+    }
+    const { detail, facts, scope } = await recordsOf(WORK_THREADS_FIXTURE_IDS.mergedPr);
+    // The source statuses depend on the seeded run states, which the detail does not carry back.
+    const assembled = assembleWorkThreadDetail(
+      { combinedInto: null, facts, runStates: { runs: [], skipped: 0 }, scope, skippedEvents: 0 },
+      detail.generatedAt,
+    );
+    expect({ ...assembled, sources: detail.sources }).toEqual(detail);
   });
 
   test('a linked parent retains its declared child until explicitly detached; reattachment restores delegation', async () => {
@@ -430,53 +453,46 @@ describe('synthetic task dataset', () => {
     expect(parseWorkThreadsListOutput({ ok: true, data: await ports.readList(query) }).ok).toBe(true);
   });
 
-  test.each(['ok', 'failed', 'unavailable'] as const)(
-    'delegation never conceals a missing explicit session (source=%s)',
-    async (state) => {
-      const sources = [
-        {
-          source: 'sessions' as const,
-          state,
-          lastRunAt: WORK_THREADS_SYNTHETIC_NOW,
-          message: 'Synthetic source status',
-        },
-      ];
-      const ports = createSyntheticWorkThreadStore({ sources });
-      const payment = await ports.readDetail(WORK_THREADS_FIXTURE_IDS.payments);
-      const parent = payment?.episodes.find((episode) => episode.children.length > 0);
-      if (!parent) {
-        throw new Error('Missing the declared fixture delegation.');
-      }
-      const input = {
-        ...create(),
-        title: 'Analysis with incomplete session evidence',
-        links: [parent.linkKey, 'session:fixture-machine/codex/missing-review-check'].map((key) => ({
-          kind: 'session' as const,
-          key,
-        })),
-      };
-      const created = await ports.executeCommand(input);
-      if (!created.ok) {
-        throw new Error('Could not create the analysis.');
-      }
-      const detail = await ports.readDetail(created.threadId);
-      if (!detail) {
-        throw new Error('Missing the created analysis.');
-      }
-      expect(detail.row).toMatchObject({ sessionCount: 1, delegatedSessionCount: 1 });
-      const expectedState = state === 'ok' ? 'truncated' : state;
-      expect(detail.sources[0]?.state).toBe(expectedState);
-      const situation = threadSituationCopy(detail.row, detail.generatedAt, detail.sources);
-      expect(situation.hint).toBe('undecided');
-      expect(situation.remainders).toContainEqual(
-        expect.objectContaining({ source: 'sessions', kind: 'source-unavailable', outcome: expectedState }),
-      );
-      const list = await ports.readList({ ...query, search: input.title });
-      expect(list.sources).toEqual(detail.sources);
-      expect(list.rows).toHaveLength(1);
-      expect((await ports.readDetail(WORK_THREADS_FIXTURE_IDS.payments))?.sources).toEqual(sources);
-    },
-  );
+  test('delegation never conceals a missing explicit session', async () => {
+    const ports = createSyntheticWorkThreadStore();
+    const payment = await ports.readDetail(WORK_THREADS_FIXTURE_IDS.payments);
+    const parent = payment?.episodes.find((episode) => episode.children.length > 0);
+    if (!parent) {
+      throw new Error('Missing the declared fixture delegation.');
+    }
+    const input = {
+      ...create(),
+      title: 'Analysis with incomplete session evidence',
+      links: [parent.linkKey, 'session:fixture-machine/codex/missing-review-check'].map((key) => ({
+        kind: 'session' as const,
+        key,
+      })),
+    };
+    const created = await ports.executeCommand(input);
+    if (!created.ok) {
+      throw new Error('Could not create the analysis.');
+    }
+    const detail = await ports.readDetail(created.threadId);
+    if (!detail) {
+      throw new Error('Missing the created analysis.');
+    }
+    expect(detail.row).toMatchObject({ sessionCount: 1, delegatedSessionCount: 1 });
+    // The session store never fails as a fact producer does: a linked session it cannot read truncates it.
+    expect(detail.sources.find((source) => source.source === 'sessions')?.state).toBe('truncated');
+    const situation = threadSituationCopy(detail.row, detail.generatedAt, detail.sources);
+    expect(situation.hint).toBe('undecided');
+    expect(situation.remainders).toContainEqual(
+      expect.objectContaining({ source: 'sessions', kind: 'source-unavailable', outcome: 'truncated' }),
+    );
+    const list = await ports.readList({ ...query, search: input.title });
+    expect(list.sources).toEqual(detail.sources);
+    expect(list.rows).toHaveLength(1);
+    expect(
+      (await ports.readDetail(WORK_THREADS_FIXTURE_IDS.payments))?.sources.find(
+        (source) => source.source === 'sessions',
+      )?.state,
+    ).toBe('ok');
+  });
 
   test('searches PR numbers and linked session titles; filters, pagination and cursor scope agree', async () => {
     const ports = createSyntheticWorkThreadStore();
@@ -497,10 +513,29 @@ describe('synthetic task dataset', () => {
 
   test('preserves a source failure independently of an empty result', async () => {
     const ports = createSyntheticWorkThreadStore({
+      runStates: {
+        runs: [
+          {
+            disabled: false,
+            failed: 1,
+            machineId: WORK_THREADS_SYNTHETIC_MACHINE,
+            message: 'Authentication required',
+            observed: 0,
+            outcomeCode: 'unauthenticated',
+            ranAt: WORK_THREADS_SYNTHETIC_NOW,
+            sourceId: 'github.pull-requests',
+          },
+        ],
+        skipped: 0,
+      },
       seed: false,
-      sources: [{ lastRunAt: null, message: 'Authentication required', source: 'github', state: 'unauthenticated' }],
     });
-    expect(await ports.readList(query)).toMatchObject({ rows: [], sources: [{ state: 'unauthenticated' }] });
+    const list = await ports.readList(query);
+    expect(list.rows).toEqual([]);
+    expect(list.sources.find((source) => source.source === 'github')).toMatchObject({
+      message: 'Authentication required',
+      state: 'unauthenticated',
+    });
   });
 
   test('unknown linked sources stay unknown and newer activity never reopens Done', async () => {
@@ -535,7 +570,9 @@ describe('synthetic task dataset', () => {
     });
     const later = await ports.readDetail(threadId);
     expect(later?.row.thread.followState).toBe('done');
-    expect(later?.row.afterDone).toEqual({ count: 1, latestAt: parseCanonicalInstant('2026-10-25T11:00:00.000Z') });
+    // A note is the operator's own activity: it dates the task but is not source activity after Done.
+    expect(later?.row.lastActivityAt).toBe(parseCanonicalInstant('2026-10-25T11:00:00.000Z'));
+    expect(later?.row.afterDone).toBeNull();
   });
 
   test('returns snapshots that cannot mutate process state', async () => {

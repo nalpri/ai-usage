@@ -1341,7 +1341,10 @@ const ticketFact = fixtureTicket?.latest;
 if (!(fixturePullRequest && fixtureCheckout && fixtureTicket && pullRequestFact && checkoutFact && ticketFact)) {
   throw new Error('Expected the payment task to carry a pull request, a checkout and a ticket');
 }
-const running = await requireDetail(WORK_THREADS_FIXTURE_IDS.sessions);
+// Production never reads a session as running (no native lifecycle evidence), so the synthetic
+// runtime cannot either: the running sample is the in-progress task with one running session.
+const inProgress = await requireDetail(WORK_THREADS_FIXTURE_IDS.sessions);
+const running = { ...inProgress, row: { ...inProgress.row, runningSessions: 1 } };
 const ended = await requireDetail(WORK_THREADS_FIXTURE_IDS.done);
 const waiting = await requireDetail(WORK_THREADS_FIXTURE_IDS.badges);
 
