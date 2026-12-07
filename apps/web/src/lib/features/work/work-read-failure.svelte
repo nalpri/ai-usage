@@ -30,6 +30,9 @@
   } = $props();
   const client = useQueryClient();
   let retryFailed = $state(false);
+  // While a Retry runs the message says nothing new (the Retry's own "Retry failed." is dropped then);
+  // once it settles, the reader is given exactly the state it ended in.
+  let retrying = $state(false);
   // A Retry still running when this region goes stops waiting and asks nothing more.
   const owner = new AbortController();
   onDestroy(() => {
@@ -38,13 +41,18 @@
 </script>
 
 <div class={className} data-work-read-failure>
-  <p role="alert">{message} {caveat}{retryFailed ? ' Retry failed.' : ''}</p>
+  <p aria-busy={retrying} role="alert">{message} {caveat}{retryFailed ? ' Retry failed.' : ''}</p>
   <UnavailableRegion
     announce={false}
     {label}
     onRetry={async () => {
+      retrying = true;
       retryFailed = false;
-      retryFailed = !(await refetchAll(client, reads, owner.signal));
+      try {
+        retryFailed = !(await refetchAll(client, reads, owner.signal));
+      } finally {
+        retrying = false;
+      }
     }}
   />
 </div>

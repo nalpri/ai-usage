@@ -373,6 +373,102 @@ const detailUnavailable = (message: string) => ({
   status: 500,
 });
 
+test('a failed task Retry says nothing while it runs, then exactly once what it settled on', async ({ page }) => {
+  await open(page);
+  const unreadable = 'Tasks could not be read from the usage store.';
+  let answer: 'answer' | 'fail' = 'fail';
+  let first = true;
+  let held: Promise<void> = Promise.resolve();
+  let release: (() => void) | undefined;
+  let requested: (() => void) | undefined;
+  await page.route('**/rpc/workThreads/detail', async (route) => {
+    if (first) {
+      first = false;
+      await route.fulfill(detailUnavailable(unreadable));
+      return;
+    }
+    requested?.();
+    await held;
+    if (answer === 'fail') {
+      await route.fulfill(detailUnavailable(unreadable));
+      return;
+    }
+    await route.continue();
+  });
+  await row(page, ids.analysis).locator(':is(.wt-task-title, .wt-row-title)').first().click();
+  const failure = pane(page).locator('[data-work-read-failure]');
+  const alert = failure.getByRole('alert');
+  await expect(alert).toContainText(unreadable);
+  const refused = (await alert.textContent())?.trim() ?? '';
+  const refusedAgain = `${refused} Retry failed.`;
+  await failure.evaluate((element) => element.setAttribute('data-test-mounted', 'before-retry'));
+
+  // A reader of a live region is given its text whenever it changes while it is not busy (the region or
+  // an ancestor), and once more when it stops being busy; the region leaving the page ends what it says.
+  await alert.evaluate((element) => {
+    const announced: string[] = [];
+    Reflect.set(globalThis, '__workRetryAnnounced', announced);
+    const busyNow = (): boolean => element.closest('[aria-busy="true"]') !== null;
+    const textOf = (): string => element.textContent?.trim() ?? '';
+    let lastBusy = busyNow();
+    let lastText = textOf();
+    announced.push(lastText);
+    const observer = new MutationObserver(() => {
+      if (!element.isConnected) {
+        announced.push('gone');
+        observer.disconnect();
+        return;
+      }
+      const busy = busyNow();
+      const text = textOf();
+      if (!busy && (lastBusy || text !== lastText)) {
+        announced.push(text);
+      }
+      lastBusy = busy;
+      lastText = text;
+    });
+    observer.observe(document.body, { attributes: true, characterData: true, childList: true, subtree: true });
+  });
+  const announced = (): Promise<unknown> => page.evaluate(() => Reflect.get(globalThis, '__workRetryAnnounced'));
+  // Not exact: the same button reads "Retrying…" while the read is asked again.
+  const retry = failure.getByRole('region', { name: 'This task' }).getByRole('button', { name: 'Retry' });
+  await retry.focus();
+
+  const steps = [
+    { answer: 'fail', settled: [refused, refusedAgain] },
+    { answer: 'fail', settled: [refused, refusedAgain, refusedAgain] },
+    { answer: 'answer', settled: [refused, refusedAgain, refusedAgain, 'gone'] },
+  ] as const;
+  for (const [index, step] of steps.entries()) {
+    answer = step.answer;
+    held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const asked = new Promise<void>((resolve) => {
+      requested = resolve;
+    });
+    await page.keyboard.press('Enter');
+    await asked;
+    // Held open: the same region, focus on its busy Retry, and nothing new given to the reader.
+    await expect(retry, `Retry ${index + 1} held`).toHaveAttribute('aria-disabled', 'true');
+    await expect(retry).toBeFocused();
+    await expect(failure).toHaveAttribute('data-test-mounted', 'before-retry');
+    expect(await announced(), `Retry ${index + 1} held`).toEqual(step.settled.slice(0, -1));
+    release?.();
+    if (step.answer === 'fail') {
+      await expect(retry, `Retry ${index + 1} settled`).toHaveAttribute('aria-disabled', 'false');
+      await expect(alert).toHaveText(refusedAgain);
+      await expect(retry).toBeFocused();
+      await expect(failure).toHaveAttribute('data-test-mounted', 'before-retry');
+    } else {
+      await expect(failure).toHaveCount(0);
+    }
+    // Settled: exactly one more thing given to the reader, the state this Retry ended in.
+    await expect.poll(announced, { message: `Retry ${index + 1} settled` }).toEqual(step.settled);
+  }
+  await expect(pane(page).getByRole('heading', { name: 'Understand a declined payment' })).toBeVisible();
+});
+
 test("one task's failed read is not shown while another task is read", async ({ page }) => {
   await open(page);
   let failing = true;
