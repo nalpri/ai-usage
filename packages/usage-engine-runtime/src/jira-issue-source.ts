@@ -4,6 +4,7 @@ import { JIRA_NOT_INSTALLED_MESSAGE, observeJiraIssues } from '@ai-usage/local-c
 import { LocalHistoryStorage } from '@ai-usage/local-machine/local-history';
 import { readMergedAiUsageConfigFrom } from '@ai-usage/local-machine/machine-config';
 import type { AiUsageConfig } from '@ai-usage/report-core/project-alias';
+import type { SourceDetectionResult } from '@ai-usage/report-core/source-control';
 import { jiraKeysInBranch } from '@ai-usage/report-core/work-attention-facts';
 import { parseWorkThreadLinkKey } from '@ai-usage/report-core/work-thread';
 import {
@@ -236,19 +237,23 @@ const shouldContinueJiraSoon = (
   sync.warnings.length === 0 &&
   observations.every((observation) => ['observed', 'invalid', 'not-found'].includes(observation.outcome));
 
+/** A run whose detection no longer finds `acli` records itself disabled; either way it names the detection's reason. */
+const jiraUnavailableResult = (
+  input: WorkFactSourceInput,
+  availability: SourceDetectionResult,
+): Effect.Effect<SourceCollectionResult, SourceRunError> =>
+  Effect.gen(function* () {
+    if (availability.availability === 'not-detected') {
+      yield* recordJiraRunDisabled(input, JIRA_NOT_INSTALLED_MESSAGE);
+    }
+    return { ...sourceUnavailableResult(), unavailable: availability.reason };
+  });
+
 const runJiraIssueSource = (
   input: WorkFactSourceInput,
   context: SourceRunContext,
 ): Effect.Effect<SourceCollectionResult, SourceRunError> =>
   Effect.gen(function* () {
-    yield* reportProgress(context, { phase: 'discovering' });
-    const availability = yield* input.detect;
-    if (availability.availability !== 'detected') {
-      if (availability.availability === 'not-detected') {
-        yield* recordJiraRunDisabled(input, JIRA_NOT_INSTALLED_MESSAGE);
-      }
-      return { ...sourceUnavailableResult(), unavailable: availability.reason };
-    }
     const config = yield* readMergedAiUsageConfigFrom(input.options.configCwd).pipe(
       Effect.provideService(LocalHistoryStorage, input.storage),
       Effect.catchDefect((cause: unknown) => Effect.fail(cause)),
@@ -437,6 +442,8 @@ export const createJiraIssueSource = (input: WorkFactSourceInput): ScheduledSour
     dbPath: input.dbPath,
     detect: input.detect,
     id: 'jira.issues',
+    phase: 'discovering',
     run: (context) => runJiraIssueSource(input, context),
     servedProjection: 'when-moved',
+    unavailable: (availability) => jiraUnavailableResult(input, availability),
   });

@@ -112,17 +112,68 @@ export const sourceFailure = (sourceId: CollectionSourceId, cause: unknown): Sou
 /** What a Collection source's run supplies: everything but the change answer, which the store gives. */
 export type SourceCollectionResult = Omit<SourceRunResult, 'changed' | 'servedProjectionChanged'>;
 
-interface CollectionSourceInput {
+type CollectionRun = Effect.Effect<SourceCollectionResult, SourceRunError>;
+
+interface CollectionSourceCommon {
   readonly dbPath: string;
   readonly detect: Effect.Effect<SourceDetectionResult>;
+  /** The detection a run repeats before it collects: `detect`, unless the source first retries a broken input. */
+  readonly detectForRun?: Effect.Effect<SourceDetectionResult, SourceRunError>;
   readonly id: CollectionSourceId;
-  readonly run: (context: SourceRunContext) => Effect.Effect<SourceCollectionResult, SourceRunError>;
+  /** The progress phase a run reports before its detection. */
+  readonly phase: 'reading' | 'discovering';
   /**
    * The Session family states `servedProjectionChanged` on every result, as its row import always
    * did; the other families carry it only on a run whose store writes moved the machine fleet.
    */
   readonly servedProjection: 'always' | 'when-moved';
+  /** The answer of a run whose detection no longer finds the input: `sourceUnavailableResult()` unless given. */
+  readonly unavailable?: (availability: SourceDetectionResult) => CollectionRun;
 }
+
+/**
+ * `run` collects once detection answers `detected`. A source whose every run writes before its
+ * detection (and uses what that write decided) supplies the write as `beforeDetection`.
+ */
+type CollectionSourceInput<Prepared> = CollectionSourceCommon &
+  (
+    | {
+        readonly beforeDetection: (context: SourceRunContext) => Effect.Effect<Prepared, SourceRunError>;
+        readonly run: (context: SourceRunContext, prepared: Prepared) => CollectionRun;
+      }
+    | {
+        readonly beforeDetection?: undefined;
+        readonly run: (context: SourceRunContext) => CollectionRun;
+      }
+  );
+
+/** Runs the source's write before detection, if any, and hands back its collection, not yet started. */
+const prepareCollection = <Prepared>(
+  input: CollectionSourceInput<Prepared>,
+  context: SourceRunContext,
+): Effect.Effect<() => CollectionRun, SourceRunError> => {
+  if (input.beforeDetection === undefined) {
+    return Effect.succeed(() => input.run(context));
+  }
+  const { beforeDetection, run } = input;
+  return Effect.map(beforeDetection(context), (prepared) => () => run(context, prepared));
+};
+
+/**
+ * One run of a source between its two generation reads: the write before detection, the phase,
+ * the detection again (the input may have gone since the scheduler's), then the unavailable answer
+ * or the collection.
+ */
+const collectOnce = <Prepared>(input: CollectionSourceInput<Prepared>, context: SourceRunContext): CollectionRun =>
+  Effect.gen(function* () {
+    const collect = yield* prepareCollection(input, context);
+    yield* reportProgress(context, { phase: input.phase });
+    const availability = yield* input.detectForRun ?? input.detect;
+    if (availability.availability !== 'detected') {
+      return yield* input.unavailable?.(availability) ?? Effect.succeed(sourceUnavailableResult());
+    }
+    return yield* collect();
+  });
 
 /** The generations of a store that does not exist yet: the zeros its first migration inserts. */
 const NO_STORE_GENERATIONS: UsageStoreGenerations = { machineFleetGeneration: 0, usageStoreGeneration: 0 };
@@ -150,9 +201,11 @@ const readStoreGenerations = (
  * before the failing one): the source's next run then measures from that run's "before", so the
  * advance reaches a publication. At worst it reports one change another source already published,
  * a wake the publication skips. A store that does not exist yet has advanced nothing; it may be
- * missing after the run only if it was missing before it (the run wrote nothing).
+ * missing after the run only if it was missing before it (the run wrote nothing). It also owns what
+ * every run does before collecting (`collectOnce`): a source supplies only its phase and, where it
+ * differs, its write before detection, its detection or its unavailable answer.
  */
-export const collectionSource = (input: CollectionSourceInput): ScheduledSource => {
+export const collectionSource = <Prepared>(input: CollectionSourceInput<Prepared>): ScheduledSource => {
   // The "before" of the earliest run since the last one that ended cleanly; runs of one source never overlap.
   let unreported: UsageStoreGenerations | undefined;
   return {
@@ -166,7 +219,7 @@ export const collectionSource = (input: CollectionSourceInput): ScheduledSource 
         const storeExisted = read !== NO_STORE_GENERATIONS;
         const before = unreported ?? read;
         unreported = before;
-        const collected = yield* input.run(context);
+        const collected = yield* collectOnce(input, context);
         const after = yield* readStoreGenerations(input.id, input.dbPath, storeExisted ? 'failure' : 'none-yet');
         unreported = undefined;
         const fleetMoved = after.machineFleetGeneration !== before.machineFleetGeneration;

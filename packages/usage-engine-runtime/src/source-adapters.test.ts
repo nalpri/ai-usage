@@ -4207,6 +4207,47 @@ describe('source run branches (plan 127 characterization)', () => {
     }
   });
 
+  test('a run whose detection no longer finds the input answers unavailable without collecting', async () => {
+    const home = mkdtempSync(path.join(tmpdir(), 'engine-run-unavailable-'));
+    try {
+      writeClaudeSession(home);
+      let adapterCalls = 0;
+      const source = createSessionSource({
+        adapter: () =>
+          Effect.sync(() => {
+            adapterCalls += 1;
+            return HARNESS_ADAPTERS.claude;
+          }),
+        dbPath: usageStorePath(home),
+        detect: Effect.succeed({
+          availability: 'not-detected',
+          reason: { code: 'input-missing', message: 'Gone.' },
+        } satisfies SourceDetectionResult),
+        id: 'claude.sessions',
+        label: 'Claude sessions',
+        machine,
+        now: () => new Date('2026-07-16T10:00:00.000Z'),
+        storage: createLocalHistoryStorage(home),
+      });
+      const progress: unknown[] = [];
+
+      const result = await Effect.runPromise(source.run(progressContext(progress)));
+
+      expect(result).toEqual({
+        changed: false,
+        inputCount: 0,
+        outputCount: 0,
+        servedProjectionChanged: false,
+        unavailable: { code: 'run-unavailable', message: 'The supported local input is no longer available.' },
+        warnings: [],
+      });
+      expect(adapterCalls).toBe(0);
+      expect(progress).toEqual([{ phase: 'reading' }]);
+    } finally {
+      rmSync(home, { force: true, recursive: true });
+    }
+  });
+
   test('a run whose store was replaced by a fresh one reports a change', async () => {
     const home = mkdtempSync(path.join(tmpdir(), 'engine-store-replaced-'));
     try {

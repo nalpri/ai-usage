@@ -14,7 +14,6 @@ import {
   reportProgress,
   type ScheduledSource,
   sourceFailure,
-  sourceUnavailableResult,
 } from './collection-source';
 import { sanitizeSourceWarnings } from './source-warnings';
 
@@ -40,15 +39,11 @@ export const createRtkSource = (input: {
     dbPath: input.dbPath,
     detect: input.detect,
     id: 'rtk.savings',
+    phase: 'reading',
     servedProjection: 'when-moved',
     run: (context) =>
       // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
       Effect.gen(function* () {
-        yield* reportProgress(context, { phase: 'reading' });
-        const availability = yield* input.detect;
-        if (availability.availability !== 'detected') {
-          return sourceUnavailableResult();
-        }
         const changes = yield* withPerfSpan(
           'aiUsage.engine.rtk.savings.queryEnrichableUsageRows',
           queryEnrichableUsageRowChanges({

@@ -13,7 +13,6 @@ import {
   reportProgress,
   type ScheduledSource,
   sourceFailure,
-  sourceUnavailableResult,
 } from './collection-source';
 import { type DesktopWakeLedger, decideDesktopWake } from './desktop-work-fact-wake';
 import { type SanitizableSourceWarning, sanitizeSourceWarnings } from './source-warnings';
@@ -39,8 +38,9 @@ export const createClaudeDesktopSessionSource = (input: {
     dbPath: input.dbPath,
     detect: input.detect,
     id: 'claude.desktop-sessions',
+    phase: 'reading',
     servedProjection: 'when-moved',
-    run: (context) =>
+    beforeDetection: () =>
       Effect.gen(function* () {
         // One sweep identity is shared by its observations and completeness record. A failed
         // detection/read/cancel must not leave an older successful sweep looking current.
@@ -52,11 +52,10 @@ export const createClaudeDesktopSessionSource = (input: {
           observations: [],
           completeness: { filesSeen: 0, filesParsed: 0, rejected: 0, unsupported: 0, truncated: true },
         }).pipe(Effect.mapError((cause) => sourceFailure('claude.desktop-sessions', cause)));
-        yield* reportProgress(context, { phase: 'reading' });
-        const availability = yield* input.detect;
-        if (availability.availability !== 'detected') {
-          return sourceUnavailableResult();
-        }
+        return collectedAt;
+      }),
+    run: (context, collectedAt) =>
+      Effect.gen(function* () {
         const collection = yield* collectClaudeDesktopSessions({
           machineId: input.machine.id,
           now: () => collectedAt,

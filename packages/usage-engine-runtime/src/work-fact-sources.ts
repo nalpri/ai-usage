@@ -25,7 +25,6 @@ import {
   type SourceAdapterOptions,
   type SourceRunError,
   sourceFailure,
-  sourceUnavailableResult,
 } from './collection-source';
 import {
   type DesktopWakeLedger,
@@ -229,15 +228,11 @@ export const createCheckoutStatusSource = (input: {
     dbPath: input.dbPath,
     detect: input.detect,
     id: 'checkouts.status',
+    phase: 'discovering',
     servedProjection: 'when-moved',
     run: (context) =>
       // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
       Effect.gen(function* () {
-        yield* reportProgress(context, { phase: 'discovering' });
-        const availability = yield* input.detect;
-        if (availability.availability !== 'detected') {
-          return sourceUnavailableResult();
-        }
         const served = yield* servedInputsOrEmpty(
           'checkouts.status',
           queryCurrentServedLocalProjectSources({ dbPath: input.dbPath }).pipe(Effect.map(({ sources }) => sources)),

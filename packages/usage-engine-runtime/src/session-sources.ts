@@ -39,7 +39,6 @@ import {
   type SourceRunContext,
   type SourceRunError,
   sourceFailure,
-  sourceUnavailableResult,
 } from './collection-source';
 import { importCollectedSessionLaunchEvidence } from './session-launch-evidence-import';
 import { type SanitizableSourceWarning, sanitizeSourceWarnings } from './source-warnings';
@@ -628,7 +627,13 @@ const detectSessionSourceForRun = (input: SessionSourceInput) =>
     );
   });
 
-const runSessionSource = (input: SessionSourceInput, memory: SessionSourceMemory, context: SourceRunContext) =>
+/** What a pass decides before its detection, so a pass that finds its input gone still counts as not settled. */
+interface SessionPassStart {
+  readonly codexCollectionId: string | null;
+  readonly complete: boolean;
+}
+
+const startSessionPass = (input: SessionSourceInput, memory: SessionSourceMemory) =>
   Effect.gen(function* () {
     // Nothing an earlier pass returned may be taken as recorded unless that pass ended cleanly.
     const complete = !memory.settled;
@@ -643,11 +648,16 @@ const runSessionSource = (input: SessionSourceInput, memory: SessionSourceMemory
         collection: { id: codexCollectionId, phase: 'start' },
       }).pipe(Effect.mapError((cause) => sourceFailure(input.id, cause)));
     }
-    yield* reportProgress(context, { phase: 'reading' });
-    const availability = yield* detectSessionSourceForRun(input);
-    if (availability.availability !== 'detected') {
-      return sourceUnavailableResult();
-    }
+    return { codexCollectionId, complete } satisfies SessionPassStart;
+  });
+
+const runSessionSource = (
+  input: SessionSourceInput,
+  memory: SessionSourceMemory,
+  context: SourceRunContext,
+  { codexCollectionId, complete }: SessionPassStart,
+) =>
+  Effect.gen(function* () {
     const adapter = yield* input.adapter();
     const collection = yield* collectSessionSource(input, memory, adapter, complete);
     yield* abortIfRequested(context.signal);
@@ -740,10 +750,13 @@ const runSessionSource = (input: SessionSourceInput, memory: SessionSourceMemory
 export const createSessionSource = (input: SessionSourceInput): ScheduledSource => {
   const memory = createSessionSourceMemory();
   return collectionSource({
+    beforeDetection: () => startSessionPass(input, memory),
     dbPath: input.dbPath,
     detect: input.detect,
+    detectForRun: detectSessionSourceForRun(input),
     id: input.id,
-    run: (context) => runSessionSource(input, memory, context),
+    phase: 'reading',
+    run: (context, start) => runSessionSource(input, memory, context, start),
     servedProjection: 'always',
   });
 };

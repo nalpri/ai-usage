@@ -10,7 +10,6 @@ import {
   type ScheduledSource,
   type SourceAdapterOptions,
   sourceFailure,
-  sourceUnavailableResult,
 } from './collection-source';
 
 export const createExecutorCapabilitiesSource = (input: {
@@ -24,14 +23,10 @@ export const createExecutorCapabilitiesSource = (input: {
     dbPath: input.dbPath,
     detect: input.detect,
     id: 'executors.capabilities',
+    phase: 'reading',
     servedProjection: 'when-moved',
     run: (context) =>
       Effect.gen(function* () {
-        yield* reportProgress(context, { phase: 'reading' });
-        const availability = yield* input.detect;
-        if (availability.availability !== 'detected') {
-          return sourceUnavailableResult();
-        }
         const observations = yield* Effect.tryPromise({
           catch: (cause) => sourceFailure('executors.capabilities', cause),
           try: () =>

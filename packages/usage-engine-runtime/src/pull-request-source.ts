@@ -36,7 +36,6 @@ import {
   type SourceRunContext,
   type SourceRunError,
   sourceFailure,
-  sourceUnavailableResult,
 } from './collection-source';
 import { pullRequestLinkKey } from './desktop-work-fact-wake';
 import { reconcileWorkBranchesFromHome } from './work-branches';
@@ -331,11 +330,6 @@ const runPullRequestSource = (
   context: SourceRunContext,
 ): Effect.Effect<SourceCollectionResult, SourceRunError> =>
   Effect.gen(function* () {
-    yield* reportProgress(context, { phase: 'discovering' });
-    const availability = yield* input.detect;
-    if (availability.availability !== 'detected') {
-      return sourceUnavailableResult();
-    }
     const config = yield* readMergedAiUsageConfigFrom(input.options.configCwd).pipe(
       Effect.provideService(LocalHistoryStorage, input.storage),
       Effect.catchDefect((cause: unknown) => Effect.fail(cause)),
@@ -497,6 +491,7 @@ export const createPullRequestSource = (input: WorkFactSourceInput): ScheduledSo
     dbPath: input.dbPath,
     detect: input.detect,
     id: 'github.pull-requests',
+    phase: 'discovering',
     run: (context) => runPullRequestSource(input, context),
     servedProjection: 'when-moved',
   });

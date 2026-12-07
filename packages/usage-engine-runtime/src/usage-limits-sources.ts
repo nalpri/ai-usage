@@ -12,14 +12,7 @@ import {
 import type { UsageMachine } from '@ai-usage/report-core/snapshot';
 import { type SourceDetectionResult, sourceControlBounds } from '@ai-usage/report-core/source-control';
 import { Effect } from 'effect';
-import {
-  collectionSource,
-  reportProgress,
-  type ScheduledSource,
-  type SourceAdapterOptions,
-  sourceFailure,
-  sourceUnavailableResult,
-} from './collection-source';
+import { collectionSource, type ScheduledSource, type SourceAdapterOptions, sourceFailure } from './collection-source';
 import type { ProviderQuotaRuntimeOptions } from './provider-quota';
 import { refreshLocalProviderQuotas } from './provider-quota';
 
@@ -63,14 +56,10 @@ export const createProviderQuotaSource = (input: {
     dbPath: input.dbPath,
     detect: input.detect,
     id: input.id,
+    phase: 'reading',
     servedProjection: 'when-moved',
     run: (context) =>
       Effect.gen(function* () {
-        yield* reportProgress(context, { phase: 'reading' });
-        const availability = yield* input.detect;
-        if (availability.availability !== 'detected') {
-          return sourceUnavailableResult();
-        }
         const result = yield* refreshLocalProviderQuotas({
           dbPath: input.dbPath,
           machine: input.machine,
