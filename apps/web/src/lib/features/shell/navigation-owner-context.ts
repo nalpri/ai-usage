@@ -53,7 +53,7 @@ const frameworkGotoOptions = (options: ShellGotoOptions | undefined): FrameworkG
 export const createShellNavigationOwner = (port: {
   readonly currentUrl: () => { readonly href: string };
   readonly goto: (url: string | URL, options?: FrameworkGotoOptions) => Promise<void>;
-  /** The target of the navigation SvelteKit has on its way (`navigating.to.url`). */
+  /** The target of the navigation SvelteKit has on its way (`navigating.to.url`, one object per navigation). */
   readonly navigatingUrl?: () => URL | null;
   /** Where the heading keeps what was sent: reactive state lets the rendered links follow it. */
   readonly sent?: SentNavigationCell;

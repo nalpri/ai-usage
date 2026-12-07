@@ -173,6 +173,23 @@ describe('the address the report is heading to', () => {
     expect(owner.headingUrl()).toBeNull();
   });
 
+  test('is a Back to the address the router reported when a filter was sent on it', () => {
+    let routerTarget: URL | null = new URL('http://localhost/?tab=sessions');
+    const owner = createShellNavigationOwner({
+      currentUrl: () => new URL('http://localhost/'),
+      goto: () => new Promise<void>(() => undefined),
+      navigatingUrl: () => routerTarget,
+    });
+    owner.goto('/?tab=sessions&q=report').catch(() => undefined);
+    // The router still reports the Sessions link the filter was built on: the filter is the heading.
+    expect(owner.headingUrl()?.href).toBe('http://localhost/?tab=sessions&q=report');
+    routerTarget = new URL('http://localhost/?tab=sessions&q=report');
+    expect(owner.headingUrl()?.href).toBe('http://localhost/?tab=sessions&q=report');
+    // Back to the entry with the Sessions address: a navigation started after the filter.
+    routerTarget = new URL('http://localhost/?tab=sessions');
+    expect(owner.headingUrl()?.href).toBe('http://localhost/?tab=sessions');
+  });
+
   test('forgets a sent target once another navigation lands', () => {
     let current = new URL('http://localhost/?tab=sessions');
     let routerTarget: URL | null = null;

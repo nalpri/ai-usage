@@ -49,6 +49,8 @@
   const shellNavigation = createShellNavigationOwner({
     currentUrl: () => pageUrl,
     goto,
+    // Passed as is, never copied: the router makes one target object per navigation it starts, and
+    // the heading tells navigations apart by that object.
     navigatingUrl: () => navigating.to?.url ?? null,
     sent: {
       get current() {

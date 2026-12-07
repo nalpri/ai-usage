@@ -138,6 +138,7 @@ describe('navigation and scroll adapters', () => {
         land: (url: string) => {
           current = new URL(url, current);
         },
+        // Each call is a navigation the router started, reported with a target object of its own.
         router: (url: string | null) => {
           routerTarget = url === null ? null : new URL(url, current);
         },
@@ -198,6 +199,30 @@ describe('navigation and scroll adapters', () => {
       expect(fixture.heading.headingUrl()?.href).toBe('http://local/?q=second');
       fixture.router('/?tab=sessions');
       expect(fixture.heading.headingUrl()?.href).toBe('http://local/?tab=sessions');
+    });
+
+    test('is a later navigation whose address equals the one the router reported when the target was sent', () => {
+      // History holds [/?tab=sessions, /] and the page shows /.
+      const fixture = headingFixture('http://local/');
+      // A Sessions link: the router reports X.
+      fixture.router('/?tab=sessions');
+      // A filter committed before X lands is built on X and sent; the router then reports it.
+      fixture.goto('/?tab=sessions&q=a').catch(() => undefined);
+      fixture.router('/?tab=sessions&q=a');
+      expect(fixture.heading.headingUrl()?.href).toBe('http://local/?tab=sessions&q=a');
+      // Back: the traversal targets the earlier entry, whose address is exactly X. It started after
+      // the sent target was reported, so it is the heading.
+      fixture.router('/?tab=sessions');
+      expect(fixture.heading.headingUrl()?.href).toBe('http://local/?tab=sessions');
+    });
+
+    test('keeps the target sent here while the router still reports the older navigation it was built on', () => {
+      const fixture = headingFixture('http://local/');
+      fixture.router('/?tab=sessions');
+      fixture.goto('/?tab=sessions&q=a').catch(() => undefined);
+      // The router has not reported the sent target yet: X is the older navigation, still reported.
+      expect(fixture.heading.headingUrl()?.href).toBe('http://local/?tab=sessions&q=a');
+      expect(fixture.heading.headingUrl()?.href).toBe('http://local/?tab=sessions&q=a');
     });
 
     test('is the current address once a later navigation landed before the one sent here settled', () => {
