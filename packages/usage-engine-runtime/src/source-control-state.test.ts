@@ -364,7 +364,7 @@ describe('source control state transitions', () => {
     state = producerFinish.state;
     expect(state.publication.dirtyGeneration).toBe(1);
     expect(state.rtkRequiredGeneration).toBe(1);
-    expect(producerFinish.decision.needsRtk).toBe(true);
+    expect(producerFinish.decision.rtkJob).toMatchObject({ sourceId: 'rtk.savings', trigger: 'dependency' });
 
     // The finish queued the RTK dependency in the same step.
     const rtkJob = producerFinish.decision.rtkJob!;
@@ -451,9 +451,9 @@ describe('source control state transitions', () => {
     expect(finished.decision).toMatchObject({
       changed: false,
       needsPublicationWake: true,
-      needsRtk: false,
       servedProjectionChanged: true,
     });
+    expect(finished.decision.rtkJob).toBeUndefined();
     expect(finished.state.publication.dirtyGeneration).toBe(1);
     expect(finished.state.publication.requestedGeneration).toBe(1);
     expect(finished.state.rtkRequiredGeneration).toBe(0);
@@ -1659,7 +1659,10 @@ describe('the end of an RTK hold', () => {
       },
       15,
     );
-    expect(finished.decision).toMatchObject({ detected: false, needsPublicationWake: true, needsRtkRerun: true });
+    // RTK is still behind, but reported missing: no rerun is queued, and the hold ends with this step.
+    expect(finished.decision).toMatchObject({ detected: false, needsPublicationWake: true });
+    expect(finished.decision.rtkJob).toBeUndefined();
+    expect(finished.state.rtkRequiredGeneration).toBeGreaterThan(finished.state.rtkCompletedGeneration);
   });
 
   test('an RTK run that finishes behind and detected is rerun, and wakes nothing', () => {
@@ -1683,7 +1686,10 @@ describe('the end of an RTK hold', () => {
       { _tag: 'success', result: { changed: false, inputCount: 1, outputCount: 1, warnings: [] } },
       15,
     );
-    expect(finished.decision).toMatchObject({ needsPublicationWake: false, needsRtkRerun: true });
+    expect(finished.decision).toMatchObject({
+      needsPublicationWake: false,
+      rtkJob: { sourceId: 'rtk.savings', trigger: 'dependency' },
+    });
   });
 
   test('a producer finish queues RTK in its own step, so a publication another worker starts next is held', () => {
@@ -1918,7 +1924,7 @@ describe('publication settling', () => {
       { _tag: 'success', result: { changed: true, inputCount: 1, outputCount: 1, warnings: [] } },
       992,
     );
-    expect(producerFinish.decision.needsRtk).toBe(true);
+    expect(producerFinish.decision.rtkJob).toMatchObject({ sourceId: 'rtk.savings', trigger: 'dependency' });
     // That finish queued the RTK job, and it holds the publication.
     const requested = requestPublicationTransition(producerFinish.state, 1000).state;
     const held = startPublicationJobTransition(admitPublicationJob(requested, 1000, 'request').state, 1001);

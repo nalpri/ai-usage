@@ -145,8 +145,6 @@ export interface SourceFinishDecision {
   readonly detected: boolean;
   readonly enabled: boolean;
   readonly needsPublicationWake: boolean;
-  readonly needsRtk: boolean;
-  readonly needsRtkRerun: boolean;
   readonly publicationDataGeneration?: number;
   /**
    * The data generation a publication must cover to serve what this run released: defined
@@ -155,7 +153,7 @@ export interface SourceFinishDecision {
    * dependency (the producer data that release lets through).
    */
   readonly publicationWaitGeneration?: number;
-  /** The RTK job `needsRtk` or `needsRtkRerun` admitted in the finish itself, for the runtime to offer to its queue. */
+  /** The RTK dependency job the finish admitted itself (a producer change, or RTK still behind), for the runtime to offer to its queue. */
   readonly rtkJob?: SourceJob;
   readonly servedProjectionChanged: boolean;
 }
@@ -846,8 +844,6 @@ export const finishSourceJobTransition = (
       detected: availability === 'detected',
       enabled: source.enabled,
       needsPublicationWake,
-      needsRtk,
-      needsRtkRerun,
       ...(rtk.decision === undefined ? {} : { rtkJob: rtk.decision }),
       servedProjectionChanged,
       ...(servedProjectionChanged ? { publicationDataGeneration: dirtyGeneration } : {}),
