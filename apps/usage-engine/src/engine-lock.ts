@@ -834,10 +834,12 @@ const electOrWithdrawRecoveryClaim = async (
 /**
  * Undoes an adoption that failed after the rename, the way a failed takeover is undone: the claim is linked back at the
  * canonical lock path when that path is empty, then removed. What is at the adopted name but is not the adopted file
- * stays preserved.
+ * stays preserved. So does the adopted file when it no longer reads as this database's claim: it must not reach the
+ * canonical lock path, and the failure says it was preserved.
  */
 const rollBackAdoptedRecoveryClaim = async (
   lockPath: string,
+  databasePath: string,
   adopted: RecoveryClaim,
   error: unknown,
 ): Promise<unknown> => {
@@ -849,6 +851,21 @@ const rollBackAdoptedRecoveryClaim = async (
     !sameIdentity(current, adopted.identity)
   ) {
     return error;
+  }
+  const revalidation = await inspectRecoveryClaim(adopted.path, adopted.owner, databasePath, undefined).then(
+    (claim) => ({ claim, error: undefined }),
+    (revalidationError: unknown) => ({ claim: undefined, error: revalidationError }),
+  );
+  if (!(revalidation.claim && sameIdentity(revalidation.claim.identity, adopted.identity))) {
+    return new AggregateError(
+      [
+        error,
+        new Error(`Usage engine lock recovery claim was suspicious and preserved: ${adopted.path}`, {
+          cause: revalidation.error,
+        }),
+      ],
+      'Usage engine lock recovery claim adoption failed and its claim was preserved.',
+    );
   }
   try {
     await rollBackRecoveryClaim(lockPath, adopted, true);
@@ -909,7 +926,7 @@ const adoptAbandonedRecoveryClaim = async (
     }
     return adopted;
   } catch (error) {
-    throw await rollBackAdoptedRecoveryClaim(lockPath, { ...selected, owner, path: adoptedPath }, error);
+    throw await rollBackAdoptedRecoveryClaim(lockPath, databasePath, { ...selected, owner, path: adoptedPath }, error);
   }
 };
 

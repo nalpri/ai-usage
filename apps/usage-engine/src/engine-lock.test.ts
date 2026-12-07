@@ -13,6 +13,7 @@ import {
   rename,
   rm,
   symlink,
+  truncate,
   unlink,
   utimes,
   writeFile,
@@ -1307,6 +1308,49 @@ describe('usage engine writer lock', () => {
         expect(await readFile(lockPath, 'utf8')).toBe(staleText);
         expect((await lstat(lockPath)).nlink).toBe(1);
         expect(await claimsIn(storeDirectory)).toEqual([]);
+        expect(await otherArtifactsIn(storeDirectory)).toEqual([]);
+      });
+
+      test.each([
+        { name: 'an adopted claim of the stale lock rewritten in place is preserved where it was', staleLock: 'kept' },
+        {
+          name: 'an adopted claim the stale lock was moved into, rewritten in place, is preserved where it was',
+          staleLock: 'moved',
+        },
+      ] as const)('$name', async ({ staleLock }) => {
+        const { lockPath, stateDirectory, storeDirectory } = await staleStore();
+        const abandonedClaimPath = recoveryClaimPathFor(lockPath, STALE_PID);
+        await link(lockPath, abandonedClaimPath);
+        if (staleLock === 'moved') {
+          await unlink(lockPath);
+        }
+        const tampered = 'not lock metadata\n';
+        let adoptedPath: string | undefined;
+
+        const failure = await failureOf(
+          acquireWithSteps(stateDirectory, async (step, claimPath) => {
+            if (step === 'adopted' && adoptedPath === undefined) {
+              adoptedPath = claimPath;
+              await writeFile(claimPath, tampered, { flag: 'r+' });
+              await truncate(claimPath, Buffer.byteLength(tampered));
+            }
+          }),
+        );
+
+        expect(failure).toBeInstanceOf(AggregateError);
+        expect(failure).not.toBeInstanceOf(UsageEngineWriterLockContendedError);
+        expect((failure as AggregateError).errors.map(({ message }: Error) => message)).toEqual([
+          expect.stringContaining('recovery claim ownership was not validated'),
+          expect.stringContaining('recovery claim was suspicious and preserved'),
+        ]);
+        expect(adoptedPath).toBeDefined();
+        expect(await claimsIn(storeDirectory)).toEqual([adoptedPath as string]);
+        expect(await readFile(adoptedPath as string, 'utf8')).toBe(tampered);
+        if (staleLock === 'moved') {
+          await expect(Bun.file(lockPath).exists()).resolves.toBe(false);
+        } else {
+          expect((await lstat(lockPath)).nlink).toBe(2);
+        }
         expect(await otherArtifactsIn(storeDirectory)).toEqual([]);
       });
     });
