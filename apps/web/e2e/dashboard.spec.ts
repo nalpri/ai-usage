@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import AxeBuilder from '@axe-core/playwright';
 import type { Page } from '@playwright/test';
 import {
   FOCUSED_REPORT_E2E_CONTROL_KEY,
@@ -1432,3 +1433,112 @@ test('drops an armed merge preview after a sibling mutation invalidates its proo
     page.getByText('Import staged as cursor-import.csv. Collection picks it up automatically.'),
   ).toBeVisible();
 });
+
+const OVERVIEW_REGION = '[data-report-region="overview"]';
+
+/**
+ * The region's frame (its ::after border) as painted: its style, its alpha (0 when no frame shows) and
+ * its contrast against the page canvas. Chrome reports a transitioned colour in oklab or oklch, so a
+ * 1×1 canvas paints it to sRGB.
+ */
+const overviewFrame = (page: Page): Promise<{ alpha: number; contrast: number; style: string }> =>
+  page.locator(OVERVIEW_REGION).evaluate((element) => {
+    const context = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+    if (!context) {
+      throw new Error('A 2D canvas is unavailable');
+    }
+    const painted = (color: string): number[] => {
+      context.clearRect(0, 0, 1, 1);
+      context.fillStyle = color;
+      context.fillRect(0, 0, 1, 1);
+      return [...context.getImageData(0, 0, 1, 1).data];
+    };
+    const luminance = (rgba: number[]): number => {
+      const [red = 0, green = 0, blue = 0] = rgba.slice(0, 3).map((value) => {
+        const normalized = value / 255;
+        return normalized <= 0.040_45 ? normalized / 12.92 : ((normalized + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+    };
+    const frameStyle = getComputedStyle(element, '::after');
+    const frame = painted(frameStyle.borderTopColor);
+    const canvas = luminance(painted(getComputedStyle(document.body).backgroundColor));
+    const frameLuminance = luminance(frame);
+    return {
+      alpha: ((frame[3] ?? 0) / 255) * Number(frameStyle.opacity),
+      contrast: (Math.max(frameLuminance, canvas) + 0.05) / (Math.min(frameLuminance, canvas) + 0.05),
+      style: frameStyle.borderTopStyle,
+    };
+  });
+
+/**
+ * A stale region keeps the figures the person goes on reading while a request is held or after it
+ * failed, so its text keeps the contrast it has when current, and a dashed frame that stands out
+ * from the canvas (WCAG 1.4.11, 3:1) marks it instead. Waits for the delayed transition to settle,
+ * then scans the region for contrast and the whole page for every rule.
+ */
+const expectStaleRegionReadable = async (page: Page): Promise<void> => {
+  const region = page.locator(OVERVIEW_REGION);
+  await expect(region).toHaveAttribute('data-report-stale', 'true');
+  await region.evaluate(async (element) => {
+    // getAnimations() flushes pending style first, so the delayed transition is already listed.
+    await Promise.all(element.getAnimations({ subtree: true }).map((animation) => animation.finished));
+    await document.fonts.ready;
+  });
+  const violationsOf = (results: Awaited<ReturnType<AxeBuilder['analyze']>>) =>
+    results.violations.map((violation) => ({
+      id: violation.id,
+      nodes: violation.nodes.length,
+      targets: violation.nodes.slice(0, 3).flatMap((node) => node.target),
+    }));
+  const regionScan = await new AxeBuilder({ page }).include(OVERVIEW_REGION).withRules(['color-contrast']).analyze();
+  expect(violationsOf(regionScan)).toEqual([]);
+  expect(violationsOf(await new AxeBuilder({ page }).analyze())).toEqual([]);
+  const frame = await overviewFrame(page);
+  expect(frame.style).toBe('dashed');
+  expect(frame.alpha).toBe(1);
+  expect(frame.contrast).toBeGreaterThanOrEqual(3);
+};
+
+for (const colorScheme of ['light', 'dark'] as const) {
+  test(`a held filter request keeps the stale overview's text contrast in ${colorScheme} mode`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme });
+    await page.addInitScript((key) => Reflect.set(globalThis, key, true), FOCUSED_REPORT_E2E_ENABLED_KEY);
+    await openHydratedReport(page);
+    await expect(page.getByText('5 / 6 sessions', { exact: true })).toBeVisible();
+    const region = page.locator(OVERVIEW_REGION);
+    expect((await overviewFrame(page)).alpha).toBe(0);
+    // Forced colours repaint authored colours, so a current region must hide its frame by other means.
+    await page.emulateMedia({ colorScheme, forcedColors: 'active' });
+    expect((await overviewFrame(page)).alpha).toBe(0);
+    await page.emulateMedia({ colorScheme, forcedColors: 'none' });
+    await controlFocusedResponse(page, 'arm');
+    try {
+      await page
+        .getByRole('textbox', { name: 'Filter sessions by title, project, model, provider, or harness' })
+        .fill('held-filter');
+      await controlFocusedResponse(page, 'waitUntilBlocked');
+      await expect(region).toHaveAttribute('aria-busy', 'true');
+      await expectStaleRegionReadable(page);
+    } finally {
+      await controlFocusedResponse(page, 'release');
+    }
+    await expect(region).not.toHaveAttribute('data-report-stale');
+    await expect.poll(async () => (await overviewFrame(page)).alpha).toBe(0);
+  });
+
+  test(`a failed filter request keeps the stale overview's text contrast in ${colorScheme} mode`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme });
+    await page.addInitScript((key) => Reflect.set(globalThis, key, true), FOCUSED_REPORT_E2E_ENABLED_KEY);
+    await openHydratedReport(page);
+    await page.evaluate((key) => Reflect.set(globalThis, key, true), FOCUSED_REPORT_E2E_FAILURE_KEY);
+    await page
+      .getByRole('textbox', { name: 'Filter sessions by title, project, model, provider, or harness' })
+      .fill('failure-filter');
+    await expect(page.locator('[data-report-refresh-error]')).toContainText(
+      'The report request is temporarily unavailable.',
+    );
+    await expect(page.locator(OVERVIEW_REGION)).toHaveAttribute('aria-busy', 'false');
+    await expectStaleRegionReadable(page);
+  });
+}

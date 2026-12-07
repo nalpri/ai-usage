@@ -1493,3 +1493,22 @@ editor) landed earlier in #155 and is unchanged.
     dismissed Jira ticket in one task: the first sends the restore, the second is refused, and the
     busy sentence shows in that ticket's status line. Before the closing fix that refusal was shown
     nowhere.
+
+## Execution note — 2026-12-07, stale dimming keeps text contrast (later packet)
+
+- Premise held at `b9546b58`: a stale report region (a filter or range request held, or failed
+  and not yet retried) was dimmed with `opacity: 0.5` on the whole region. No browser test scanned
+  the page in that state. New rows in `apps/web/e2e/dashboard.spec.ts` run axe on the stale overview
+  region (`color-contrast`) and on the whole page (every rule), held and failed, in light and dark.
+  At the base they fail with `color-contrast` on 138 nodes in light mode and 94 in dark mode.
+- Treatment: the text keeps its colours, so its contrast is the current one. The region is marked by
+  a dashed `lineStrong` frame (an `::after` of the region, 2px, level with the region's top and
+  bottom and 8px outside its sides). It shows after the same 180 ms delay (the region's
+  `transition-delay` stays `0.18s`) and fades by opacity, because forced colours repaint a
+  transparent border. `lineStrong` against `canvas`: 3.42:1 light, 4.35:1 dark (WCAG 1.4.11 asks
+  3:1). The rows also check the frame (dashed, opaque, at least 3:1 against the page canvas), that
+  it is gone once the request lands, and that a current region shows no frame under forced colours.
+- Rejected: a lighter dimming. The faintest text (`faint` on `surfaceMuted`) stays at 4.5:1 only
+  down to opacity 0.96 in light mode, too faint to see. Dimming only the charts would need its own
+  3:1 check for each series colour, and the stale figures are mostly text.
+- No design-system token added; no ADR (the frame is local to the report region).
