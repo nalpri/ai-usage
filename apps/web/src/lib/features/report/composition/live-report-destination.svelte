@@ -65,6 +65,7 @@
     isReportBootstrapReadFailure,
     refreshReportDestination,
     reportDestinationQueryOptions,
+    reportDestinationReadSinceInvalidation,
   } from '../../../query/options/report-destination';
   import {
     increaseSessionWindowDepth,
@@ -88,7 +89,11 @@
   import CampaignLabelEditor from '../actions/campaign-label-editor.svelte';
   import type { CampaignLabelEditorState } from '../actions/campaign-label-editor-state';
   import type { CampaignSessionControlsBinding } from '../actions/campaign-session-controls-binding';
-  import { projectGroupsAfterWarningCleanup, saveProjectGroupsAtRevision } from '../actions/project';
+  import {
+    projectGroupsAfterWarningCleanup,
+    type ReportGroupsRead,
+    saveProjectGroupsAtRevision,
+  } from '../actions/project';
   import QuotaHistoryOwner from '../actions/quota-history-owner.svelte';
   import { reportMutationsEnabled } from '../actions/report-mutation-availability';
   import ActiveFilters from '../breakdown/active-filters.svelte';
@@ -605,6 +610,19 @@
     timelineValue = options.value;
   };
   const currentRevision = (): string => commit?.descriptor.revision ?? initialDescriptor.revision;
+  // A read the view keeps at an older revision than the current publication (an open session
+  // detail, or Sessions until its new data is applied) may predate a write the engine accepted: a
+  // save publishes before it completes, so it is past that revision, and no read comes until the
+  // operator closes the detail or applies the update. Until the destination is read again after an
+  // invalidation, its project groups may also predate such a write.
+  const readRevision = (): ReportGroupsRead => {
+    if (newerSessionRevision) {
+      return { kind: 'older-than-publication' };
+    }
+    return reportDestinationReadSinceInvalidation(queryClient)
+      ? { kind: 'read', revision: currentRevision() }
+      : { kind: 'not-read-again' };
+  };
   const persistProjectGroups = async (
     groups: readonly ProjectGroupConfig[],
     revision = currentRevision(),
@@ -612,15 +630,10 @@
     if (!mutationsEnabled) {
       throw new Error('Project groups can only be saved while source control is live.');
     }
-    await saveProjectGroupsAtRevision(
-      groups,
-      revision,
-      () => currentRevision(),
-      async (next, current) => {
-        const command = await buildProjectGroupReferenceCommand(next, current);
-        await projectGroupsMutation.mutateAsync(command);
-      },
-    );
+    await saveProjectGroupsAtRevision(groups, revision, readRevision, async (next, current) => {
+      const command = await buildProjectGroupReferenceCommand(next, current);
+      await projectGroupsMutation.mutateAsync(command);
+    });
   };
   const loadProjectGroupConfigs = async (): Promise<{
     readonly groups: readonly ProjectGroupConfig[];
@@ -640,7 +653,7 @@
       revision,
     };
   };
-  const cleanupProjectWarning = (warning: UsageReportWarning, refresh: () => Promise<void>): void => {
+  const cleanupProjectWarning = (warning: UsageReportWarning): void => {
     const groupId = warning.groupId;
     if (!groupId || cleaningProjectWarningGroupId !== undefined) {
       return;
@@ -649,8 +662,8 @@
     projectWarningCleanupError = undefined;
     const run = async (): Promise<void> => {
       const loaded = await loadProjectGroupConfigs();
+      // The save's success reads this destination again, as for the editor's save.
       await persistProjectGroups(projectGroupsAfterWarningCleanup(loaded.groups, warning), loaded.revision);
-      await refresh();
     };
     run()
       .catch((error: unknown) => {
@@ -687,10 +700,7 @@
   {omittedSupportItemCount}
   {presentMachineLabel}
   {...cleaningProjectWarningGroupId === undefined ? {} : { cleaningProjectWarningGroupId }}
-  onCleanupProjectWarning={(warning) =>
-    cleanupProjectWarning(warning, async () => {
-      await destinationQuery.refetch();
-    })}
+  onCleanupProjectWarning={cleanupProjectWarning}
   {warnings}
 />
 {#if projectWarningCleanupError}
@@ -754,9 +764,10 @@
         )}
       projectEditor={{
         disabled: !mutationsEnabled,
+        // The save's success invalidates the current report aliases, which reads this destination
+        // again; an explicit refetch here would read it twice, and wait for a network while offline.
         onSave: async (groups) => {
           await persistProjectGroups(groups);
-          await destinationQuery.refetch();
         },
         payload: projectPayload,
       }}

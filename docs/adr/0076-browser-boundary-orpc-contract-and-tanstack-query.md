@@ -14,7 +14,7 @@
   [ADR 0009](0009-sole-writer-usage-engine-and-direct-sqlite-readers.md),
   [ADR 0020](0020-bundle-ceiling-and-drift-guard.md)
 - **Amended by**: [ADR 0106](0106-effect-schema-one-validation-library.md)
-  (runtime schemas, 2026-12-06)
+  (runtime schemas, 2026-12-06); network mode, 2026-12-07 (amendment below)
 
 ## Context
 
@@ -208,6 +208,14 @@ procedure, and it would keep the multi-place registration problem.
 - `node_modules/@sveltejs/kit/types/index.d.ts` (`experimental.remoteFunctions`,
   `RemoteQuery`) and `node_modules/@orpc/contract/dist/index.d.mts`
   (`inferRPCMethodFromContractRouter`, `minifyContractRouter`)
+
+## Amendment 2026-12-07: no web read or write waits for a network
+
+The server and engine are on loopback, so no read and no write of the web
+client waits for the browser to report a network. The shared defaults of the
+web query client (`webQueryClientDefaultOptions`) set `networkMode: 'always'`
+for queries and mutations alike, no named policy or options builder sets its
+own, and no read is ever paused. ADR 0012 carries the same dated note.
 
 ## Amendment 2026-12-06: runtime schemas through Effect Schema (ADR 0106)
 

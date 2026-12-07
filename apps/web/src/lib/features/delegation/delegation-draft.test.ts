@@ -1,9 +1,12 @@
-import { describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, test } from 'bun:test';
 import { fileURLToPath } from 'node:url';
+import { onlineManager } from '@tanstack/svelte-query';
 import { plugin } from 'bun';
 import { compileModule } from 'svelte/compiler';
-import type { DelegationPageClient, DelegationSaveOutcome } from './delegation-contract';
+import { createWebQueryClient } from '../../query/client';
+import type { DelegationPageClient, DelegationSaveOutcome, DelegationSimulateOutcome } from './delegation-contract';
 import type { WrittenSave } from './delegation-draft.svelte';
+import { buildSimulateInput, newSimulatorDraft } from './delegation-model';
 import type { EntryIdentity } from './delegation-rebase';
 
 /** Only the two rune modules this file tests; nothing else in the test process is compiled or redirected. */
@@ -37,8 +40,13 @@ plugin({
   },
 });
 
-const { createSaveEpisode } = await import('./delegation-draft.svelte');
+const { createSaveEpisode, createSimulationEpisode } = await import('./delegation-draft.svelte');
 const { mountDraftSync } = await import('./delegation-draft.fixture.svelte');
+
+// A test that times out must not leave the process offline for the next one.
+afterEach(() => {
+  onlineManager.setOnline(true);
+});
 
 interface Draft {
   label: string;
@@ -404,6 +412,7 @@ describe('createSaveEpisode', () => {
         seen.push({ ...event, pendingMeanwhile: episode.pending });
         return Promise.resolve();
       },
+      queryClient: createWebQueryClient(),
     });
     const saved: Draft = { label: 'saved label', note: '' };
 
@@ -423,9 +432,211 @@ describe('createSaveEpisode', () => {
         writtenCalls += 1;
         return Promise.resolve();
       },
+      queryClient: createWebQueryClient(),
     });
     expect(await episode.run({ expectedRevision: 'r1' }, { label: 'x', note: '' })).toEqual(conflict);
     expect(writtenCalls).toBe(0);
     expect(episode.outcome).toEqual(conflict);
+  });
+
+  /** A client whose save answers only when the test releases it. */
+  const heldClient = () => {
+    let release: (outcome: DelegationSaveOutcome) => void = () => undefined;
+    let calls = 0;
+    const held: DelegationPageClient = {
+      saveSettings: () => {
+        calls += 1;
+        return new Promise((resolve) => {
+          release = resolve;
+        });
+      },
+      simulate: () => Promise.reject(new Error('not simulated here')),
+    };
+    return {
+      get calls(): number {
+        return calls;
+      },
+      held,
+      release: (outcome: DelegationSaveOutcome) => release(outcome),
+    };
+  };
+
+  test('a second run while the first is pending answers Busy without calling the server again', async () => {
+    const save = heldClient();
+    const episode = createSaveEpisode<Draft>({
+      client: () => save.held,
+      onWritten: () => Promise.resolve(),
+      queryClient: createWebQueryClient(),
+    });
+    const first = episode.run({ expectedRevision: 'r1' }, initial());
+    expect(episode.pending).toBe(true);
+
+    expect(await episode.run({ expectedRevision: 'r1' }, initial())).toEqual({
+      kind: 'unavailable',
+      message: 'A save is already in progress.',
+      tag: 'Busy',
+    });
+    expect(save.calls).toBe(1);
+
+    save.release(writtenOutcome);
+    expect(await first).toEqual(writtenOutcome);
+    expect(episode.pending).toBe(false);
+  });
+
+  test('a save is a Query mutation of the client it was given, pending until onWritten settles', async () => {
+    const queryClient = createWebQueryClient();
+    const save = heldClient();
+    let finishWritten: () => void = () => undefined;
+    const episode = createSaveEpisode<Draft>({
+      client: () => save.held,
+      onWritten: () =>
+        new Promise<void>((resolve) => {
+          finishWritten = resolve;
+        }),
+      queryClient,
+    });
+    const saveMutations = () =>
+      queryClient.getMutationCache().findAll({ mutationKey: ['web', 'mutation', 'delegation-settings-save'] });
+
+    const run = episode.run({ expectedRevision: 'r1' }, initial());
+    expect(queryClient.isMutating()).toBe(1);
+    expect(saveMutations().map((mutation) => mutation.state.status)).toEqual(['pending']);
+
+    await Bun.sleep(0);
+    expect(save.calls).toBe(1);
+    save.release(writtenOutcome);
+    await Bun.sleep(0);
+    expect(episode.pending).toBe(true);
+    expect(queryClient.isMutating()).toBe(1);
+
+    finishWritten();
+    expect(await run).toEqual(writtenOutcome);
+    expect(queryClient.isMutating()).toBe(0);
+    expect(saveMutations().map((mutation) => mutation.state.status)).toEqual(['success']);
+    expect(episode.pending).toBe(false);
+  });
+
+  test('a save that throws ends the episode and rejects with the same error', async () => {
+    const queryClient = createWebQueryClient();
+    const failure = new Error('transport closed');
+    const episode = createSaveEpisode<Draft>({
+      client: () => ({
+        saveSettings: () => Promise.reject(failure),
+        simulate: () => Promise.reject(new Error('not simulated here')),
+      }),
+      onWritten: () => Promise.resolve(),
+      queryClient,
+    });
+    await expect(episode.run({ expectedRevision: 'r1' }, initial())).rejects.toBe(failure);
+    expect(episode.pending).toBe(false);
+    expect(queryClient.isMutating()).toBe(0);
+  });
+
+  test('a save reaches the loopback server while the browser reports itself offline', async () => {
+    let calls = 0;
+    const episode = createSaveEpisode<Draft>({
+      client: () => ({
+        saveSettings: () => {
+          calls += 1;
+          return Promise.resolve(writtenOutcome);
+        },
+        simulate: () => Promise.reject(new Error('not simulated here')),
+      }),
+      onWritten: () => Promise.resolve(),
+      queryClient: createWebQueryClient(),
+    });
+    onlineManager.setOnline(false);
+    const run = episode.run({ expectedRevision: 'r1' }, initial());
+    await Bun.sleep(0);
+    expect(calls).toBe(1);
+    expect(await run).toEqual(writtenOutcome);
+    expect(episode.pending).toBe(false);
+  });
+});
+
+describe('createSimulationEpisode', () => {
+  const built = buildSimulateInput({ ...newSimulatorDraft(), checkoutPath: '/fixture/src/fixture-app' });
+  if (built.value === null) {
+    throw new Error('The simulator fixture draft must build.');
+  }
+  const input = built.value;
+  const qualified = { kind: 'unavailable', message: 'answered', tag: 'Answered' } as const;
+
+  /** A client whose simulations answer only when the test releases them, in order. */
+  const heldSimulator = () => {
+    const releases: ((outcome: DelegationSimulateOutcome) => void)[] = [];
+    const held: DelegationPageClient = {
+      saveSettings: () => Promise.reject(new Error('not saved here')),
+      simulate: () =>
+        new Promise((resolve) => {
+          releases.push(resolve);
+        }),
+    };
+    return {
+      get calls(): number {
+        return releases.length;
+      },
+      held,
+      release: (index: number) => releases[index]?.(qualified),
+    };
+  };
+
+  test('a second run in the same task answers Busy without calling the simulator again', async () => {
+    const simulator = heldSimulator();
+    const episode = createSimulationEpisode({ client: () => simulator.held, queryClient: createWebQueryClient() });
+    const first = episode.run(input);
+    expect(episode.pending).toBe(true);
+
+    expect(await episode.run(input)).toEqual({
+      kind: 'unavailable',
+      message: 'A simulation is already in progress.',
+      tag: 'Busy',
+    });
+    await Bun.sleep(0);
+    expect(simulator.calls).toBe(1);
+
+    simulator.release(0);
+    expect(await first).toEqual(qualified);
+    expect(episode.pending).toBe(false);
+  });
+
+  test('a simulator mounted again while an earlier one still runs is idle and runs its own simulation', async () => {
+    const queryClient = createWebQueryClient();
+    const simulator = heldSimulator();
+    const earlier = createSimulationEpisode({ client: () => simulator.held, queryClient });
+    const earlierRun = earlier.run(input);
+
+    const remounted = createSimulationEpisode({ client: () => simulator.held, queryClient });
+    expect(remounted.pending).toBe(false);
+    const run = remounted.run(input);
+    expect(remounted.pending).toBe(true);
+    await Bun.sleep(0);
+    expect(simulator.calls).toBe(2);
+
+    simulator.release(1);
+    expect(await run).toEqual(qualified);
+    simulator.release(0);
+    expect(await earlierRun).toEqual(qualified);
+  });
+
+  test('without a client the simulator says it is unavailable in this runtime', async () => {
+    const episode = createSimulationEpisode({ client: () => null, queryClient: createWebQueryClient() });
+    expect(await episode.run(input)).toEqual({
+      kind: 'unavailable',
+      message: 'The simulator is unavailable in this runtime.',
+      tag: 'Unavailable',
+    });
+    expect(episode.pending).toBe(false);
+  });
+
+  test('a simulation reaches the loopback server while the browser reports itself offline', async () => {
+    const simulator = heldSimulator();
+    const episode = createSimulationEpisode({ client: () => simulator.held, queryClient: createWebQueryClient() });
+    onlineManager.setOnline(false);
+    const run = episode.run(input);
+    await Bun.sleep(0);
+    expect(simulator.calls).toBe(1);
+    simulator.release(0);
+    expect(await run).toEqual(qualified);
   });
 });
