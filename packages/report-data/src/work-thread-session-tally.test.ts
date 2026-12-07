@@ -148,6 +148,21 @@ describe('work thread session tally', () => {
     expect(exact.volume.coverage).toBe('complete');
   });
 
+  test('a classifier the evidence read does not stand in for an unread member of its campaign', () => {
+    // Root, child and grandchild are the three shown members; the grandchild was never read.
+    const guardian = session('guardian', priced(0.1), member('campaign'));
+    const classifier = { ...guardian, member: { ...guardian.member, origin: 'classifier' } };
+    const result = tally(
+      [
+        session('root', priced(2), root('campaign', 3)),
+        session('child', priced(1), member('campaign'), 'root'),
+        classifier,
+      ],
+      [episode('root', [episode('child')]), episode('guardian')],
+    );
+    expect(result.volume).toMatchObject({ coverage: 'partial', measuredSessions: 3 });
+  });
+
   test('a root without a shown member count, or a session without a campaign, raises no shortfall', () => {
     const result = tally(
       [

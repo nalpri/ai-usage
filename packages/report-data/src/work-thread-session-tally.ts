@@ -24,11 +24,14 @@ export const keyOf = (session: EvidenceSession): string =>
     sessionId: session.member.sourceSessionId,
   });
 
-/** Campaigns whose root was read with a non-classifier member count above the sessions the evidence holds. */
+/**
+ * Campaigns whose root was read with a non-classifier member count above the non-classifier sessions the
+ * evidence holds: both sides count the same population, so a classifier read never hides an unread member.
+ */
 const hasCampaignShortfall = (sessions: readonly EvidenceSession[]): boolean => {
   const read = new Map<string, number>();
-  for (const { campaign } of sessions) {
-    if (campaign !== null) {
+  for (const { campaign, member } of sessions) {
+    if (campaign !== null && member.origin !== 'classifier') {
       read.set(campaign.key, (read.get(campaign.key) ?? 0) + 1);
     }
   }
