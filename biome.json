@@ -128,11 +128,16 @@
                 },
                 "patterns": [
                   {
-                    "group": ["bun:*", "!bun:test"],
+                    "group": ["bun:*", "bun:*/**", "!bun:test"],
                     "message": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in."
                   },
                   {
-                    "group": ["node:*", "!node:crypto", "!node:path"],
+                    "group": [
+                      "node:*",
+                      "node:*/**",
+                      "!node:crypto",
+                      "!node:path"
+                    ],
                     "message": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in."
                   },
                   {

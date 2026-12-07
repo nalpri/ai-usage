@@ -1350,3 +1350,12 @@ Corrections against the tree at `7f0918ea`:
   deny list whose list is `biome.json`, name unlisted globals only as examples,
   and leave what it does not name to review; the remainders the bullets above
   give as exact were not complete.
+- Integration review round 3, second part (2026-12-07): the `node:*` and
+  `bun:*` patterns did not cover subpaths, because a Biome glob `*` does not
+  match across `/`; `node:fs/promises` was rejected only because it was listed
+  by name, and `node:dns/promises`, `node:stream/web`, `node:util/types` or
+  `node:path/posix` passed. Until this commit the claim above that every
+  `node:` module except `node:crypto` and `node:path` is rejected was false
+  for subpaths. The override now adds `node:*/**` and `bun:*/**`, so every
+  `node:` and `bun:` specifier at any depth is rejected except exactly
+  `node:crypto`, `node:path` and `bun:test`.

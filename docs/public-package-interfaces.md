@@ -88,8 +88,9 @@ and `effect/Result` (ADR 0106). Its callers read host facts and pass them in
 default the report time zone to the host's (`systemReportTimeZone`, which reads
 `Intl` and so follows `TZ`). A Biome override for the package guards against
 an accidental host read. It is a deny list, and `biome.json` (the report-core
-override) is the list. It rejects host modules, such as `node:` and `bun:`
-modules other than `node:crypto`, `node:path` and `bun:test` (`bun run lint`
+override) is the list. It rejects host modules: every `node:` and `bun:`
+specifier, subpaths such as `node:dns/promises` or `node:path/posix` included,
+except exactly `node:crypto`, `node:path` and `bun:test` (`bun run lint`
 reports imports, re-exports and literal `import()` of these; a bare built-in
 name such as `net` fails `bun run check` through `useNodejsImportProtocol`),
 and it denies
@@ -99,11 +100,13 @@ them from a string (`bun run check` reports these). Because `require`,
 `globalThis` or `global` is rejected. The package boundary check separately
 keeps `bun:sqlite` to the storage packages (`sqliteDriverPackages` in
 `tools/package-boundary-reviewed-rules.ts`). A deny list is not a proof:
-anything it does not name passes lint and is kept out by review. No deny list
-catches `import.meta` or an `import()` whose specifier is not a string literal,
-nor a global the list does not name, for example `Intl`, which
-`systemReportTimeZone` reads on purpose, `performance`, left allowed as a clock
-like `Date`, or a browser global such as `screen`.
+anything it does not name passes lint and is kept out by review. Forms it does
+not catch include, for example, `import.meta`, an `import()` whose specifier is
+not a string literal, an expression that reaches a denied global without
+naming it (`(() => 0).constructor` is `Function`), and a global the list does
+not name, such as `Intl`, which `systemReportTimeZone` reads on purpose,
+`performance`, left allowed as a clock like `Date`, or a browser global such as
+`screen`.
 
 ## `@ai-usage/local-machine`
 
