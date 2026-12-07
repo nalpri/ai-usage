@@ -474,7 +474,7 @@ const claudeSidecarDeclarations = (
 ): Map<string, Set<string>> => {
   const declarations = new Map<string, Set<string>>();
   for (const [parent, evidence] of declaredChildren) {
-    const parentKey = claudeLineageIdentity(parent);
+    const parentKey = evidence.sidecarChildSourceSessionIds.length > 0 ? claudeLineageIdentity(parent) : null;
     if (parentKey === null || byIdentity.get(parentKey)?.length !== 1) {
       continue;
     }
@@ -658,6 +658,7 @@ interface ClaudeParsePass {
  * Read one history file that missed the cache. A read failure costs only that file (ADR 0095,
  * generalizing ADR 0047 decision 4): it is kept as a typed failure, gets no cache entry so the next
  * pass retries it, and enters copy selection as a result with no row. Defects are not caught.
+ * Every parse after the pass's first yields to the host first; a cache hit never does.
  */
 const readClaudeFileOrFailure = (
   filePath: string,
@@ -667,6 +668,9 @@ const readClaudeFileOrFailure = (
   pass: ClaudeParsePass,
 ): Effect.Effect<ClaudeFileResult, never, LocalHistoryStorage> =>
   Effect.gen(function* () {
+    if (pass.parsed > 0) {
+      yield* Effect.promise(() => scheduler.yield());
+    }
     const read = yield* Effect.result(parseClaudeFile(filePath, provider, resolvers.repository, resolvers.projectRoot));
     pass.parsed++;
     if (Result.isFailure(read)) {
@@ -684,7 +688,9 @@ const readClaudeFileOrFailure = (
 /**
  * The cache entry of a history file whose size and mtime are unchanged and whose origin repository,
  * checkout root and sub-agent sidecars, all outside that key, are still as cached; `null` when the
- * file must be read. The sidecars are listed only once every other check passed.
+ * file must be read. The sidecars are listed only once every other check passed. The answer is
+ * immediate unless the walk did not list a directory the sidecar check needs: only then is it an
+ * Effect that asks the storage, so a warm pass runs no Effect per file.
  */
 const claudeCacheHit = (
   cache: ReturnType<typeof readClaudeCache>,
@@ -693,7 +699,7 @@ const claudeCacheHit = (
   provider: ClaudeProvider,
   resolvers: { repository: ClaudeRepositoryResolver; projectRoot: ClaudeProjectRootResolver },
   walked: WalkedListings,
-): Effect.Effect<ClaudeCacheEntry | null, never, LocalHistoryStorage> => {
+): ClaudeCacheEntry | null | Effect.Effect<ClaudeCacheEntry | null, never, LocalHistoryStorage> => {
   const cached =
     fingerprint && cache?.provider === provider ? reviveClaudeCacheEntry(cache.files[filePath], provider) : null;
   const unchanged =
@@ -704,14 +710,12 @@ const claudeCacheHit = (
     cached.repositoryKey === repositoryCacheKey(resolvers.repository(cached.repositorySourcePath)) &&
     cached.projectRoot === claudeProjectRootFor(cached.sourcePaths, resolvers.projectRoot);
   if (!unchanged) {
-    return Effect.succeed(null);
+    return null;
   }
   const same = (sidecars: string) => (sidecars === cached.sidecarFingerprint ? cached : null);
   // The walk listed the session's directories already; the storage answers only what it did not list.
   const replayed = claudeSidecarFingerprintFrom(filePath, walked.listed);
-  return replayed === undefined
-    ? Effect.map(readClaudeSidecarFingerprint(filePath), same)
-    : Effect.succeed(same(replayed));
+  return replayed === undefined ? Effect.map(readClaudeSidecarFingerprint(filePath), same) : same(replayed);
 };
 
 const claudeSessionIdOf = (fileName: string): string => path.basename(fileName, '.jsonl');
@@ -838,16 +842,14 @@ export const collectClaudeResultWith = (options: { maxFiles?: number }) =>
         const transcripts: ClaudeParsedFile[] = [];
         for (const filePath of files) {
           const fingerprint = fileFingerprint(filePath);
-          const cached = yield* claudeCacheHit(cache, filePath, fingerprint, provider, resolvers, walkListings);
+          const hit = claudeCacheHit(cache, filePath, fingerprint, provider, resolvers, walkListings);
+          const cached = Effect.isEffect(hit) ? yield* hit : hit;
           let result: ClaudeFileResult;
           if (cached) {
             result = cached;
             nextFiles[filePath] = cached;
             hits++;
           } else {
-            if (pass.parsed > 0) {
-              yield* Effect.promise(() => scheduler.yield());
-            }
             result = yield* readClaudeFileOrFailure(filePath, fingerprint, provider, resolvers, pass);
           }
           transcripts.push({ filePath, result });

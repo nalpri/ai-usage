@@ -129,13 +129,18 @@ const MAX_CLAUDE_AGENT_META_STRING_LENGTH = 256;
 
 const isAgentTranscript = (filePath: string): boolean => path.basename(filePath).startsWith(CLAUDE_AGENT_FILE_PREFIX);
 
-/** A session's sidecars live beside its transcript, under `<id>/subagents`. */
+/**
+ * A session's sidecars live beside its transcript, under `<id>/subagents`. The transcript path is
+ * already normalized (a walk or search joined it), so appending keeps it normalized without the cost
+ * of a join, which a warm collection pass would pay for every transcript.
+ */
 const sidecarDirectory = (filePath: string): string =>
-  path.join(path.dirname(filePath), path.basename(filePath, '.jsonl'), 'subagents');
+  `${filePath.endsWith('.jsonl') ? filePath.slice(0, -'.jsonl'.length) : filePath}${path.sep}subagents`;
 
+/** One listed sidecar. Its path is joined only when it is read, never for a fingerprint. */
 interface ClaudeSidecarEntry {
+  readonly directory: string;
   readonly entry: LocalHistoryDirEntry;
-  readonly path: string;
   readonly workflowRunId: string | null;
 }
 
@@ -182,7 +187,7 @@ function* traverseWorkflowSidecars(workflowsDirectory: string): ClaudeSidecarTra
       continue;
     }
     for (const entry of sidecars.filter(isSidecarFile).sort(byName)) {
-      entries.push({ entry, path: path.join(runDirectory, entry.name), workflowRunId: run.name });
+      entries.push({ directory: runDirectory, entry, workflowRunId: run.name });
     }
   }
   return {
@@ -209,7 +214,7 @@ function* traverseClaudeSidecars(directory: string): ClaudeSidecarTraversal {
   const topSidecars: ClaudeSidecarEntry[] = top
     .filter(isSidecarFile)
     .sort(byName)
-    .map((entry) => ({ entry, path: path.join(directory, entry.name), workflowRunId: null }));
+    .map((entry) => ({ directory, entry, workflowRunId: null }));
   const workflows = top.some((entry) => entry.isDirectory && entry.name === CLAUDE_WORKFLOWS_DIRECTORY)
     ? yield* traverseWorkflowSidecars(path.join(directory, CLAUDE_WORKFLOWS_DIRECTORY))
     : NO_SIDECARS;
@@ -312,11 +317,11 @@ const readClaudeAgentMetas = (
   Effect.gen(function* () {
     const agentMetas: ClaudeAgentMeta[] = [];
     let agentMetasUnreadable = listing.overBudget + listing.unreadableDirectories;
-    for (const { entry, path: sidecarPath, workflowRunId } of listing.entries) {
+    for (const { directory, entry, workflowRunId } of listing.entries) {
       const agentId = entry.name.slice(CLAUDE_AGENT_FILE_PREFIX.length, -CLAUDE_AGENT_META_SUFFIX.length);
       const text = SAFE_CLAUDE_SESSION_ID.test(agentId)
         ? yield* storage
-            .readText(sidecarPath, MAX_CLAUDE_AGENT_META_BYTES)
+            .readText(path.join(directory, entry.name), MAX_CLAUDE_AGENT_META_BYTES)
             .pipe(Effect.catch(() => Effect.succeed(null)))
         : null;
       const parsed = text === null ? null : safeJSON(text);

@@ -342,7 +342,10 @@ export const recordWalkedListings = (storage: LocalHistoryStorage): WalkedListin
         const listing = listings.get(dirPath);
         return listing
           ? Effect.succeed(listing)
-          : storage.readDir(dirPath).pipe(Effect.tap((entries) => Effect.sync(() => listings.set(dirPath, entries))));
+          : Effect.map(storage.readDir(dirPath), (entries) => {
+              listings.set(dirPath, entries);
+              return entries;
+            });
       },
       readFileMetadata: (filePath) => storage.readFileMetadata(filePath),
       readLines: (filePath, visit, limits) => storage.readLines(filePath, visit, limits),
