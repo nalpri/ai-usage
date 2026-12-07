@@ -5,6 +5,7 @@ import {
   type QueryFailureObservation,
   reportSurfaceRead,
 } from '../../../query/retained-failure.svelte';
+import { askUnavailableRegionRetry, unavailableRegionStatus } from '../../shell/unavailable-region-retry';
 import {
   createDestinationModules,
   createSyntheticDestinationRead,
@@ -16,6 +17,16 @@ export interface DestinationSurfaceRender {
   readonly module: 'breakdown' | 'sessions' | null;
   readonly refusal: Error | null;
 }
+
+/** The label of the module failure region, as the report presentation names it. */
+const MODULE_REGION_LABEL = 'Report view';
+
+/**
+ * The reader presses the module failure region's Retry, through the region's own Retry seam; returns what
+ * the region announces once the Retry settled.
+ */
+const pressModuleRegion = async (retry: () => Promise<void>): Promise<string> =>
+  unavailableRegionStatus(MODULE_REGION_LABEL, (await askUnavailableRegionRetry(retry)) === 'failed');
 
 /** The view the reader asked for, and the view on screen until the asked one commits. */
 export interface DestinationSurfaceView {
@@ -54,6 +65,7 @@ export const mountDestinationSurface = async (options: {
   let view = $state<DestinationSurfaceView>({ requested: 'breakdown', shown: 'breakdown' });
   const renders: DestinationSurfaceRender[] = [];
   let mounted = true;
+  let announced: string | null = null;
   let surface:
     | {
         readonly modules: ReturnType<typeof createDestinationModules<string, string>>;
@@ -123,6 +135,10 @@ export const mountDestinationSurface = async (options: {
     return surface;
   };
   return {
+    /** What the module failure region announced after its last Retry, or null before any. */
+    get announced(): string | null {
+      return announced;
+    },
     /** How many times each read and the module were asked since mounting. */
     get asked(): Readonly<typeof asked> {
       return { ...asked };
@@ -163,7 +179,11 @@ export const mountDestinationSurface = async (options: {
         return false;
       }
       renders.length = 0;
-      await (region === 'module' ? modules.retry() : refusal.retry());
+      if (region === 'module') {
+        announced = await pressModuleRegion(modules.retry);
+      } else {
+        await refusal.retry();
+      }
       flushSync();
       return true;
     },
@@ -173,16 +193,20 @@ export const mountDestinationSurface = async (options: {
 /** What the synthetic destination's refusal region shows at one render, and whether its Retry is busy. */
 export interface SyntheticReadRender {
   readonly failure: string | null;
+  /** The module failure region, shown beside the refusal region. */
+  readonly module: 'breakdown' | 'sessions' | null;
   readonly pending: boolean;
 }
 
 /**
  * The synthetic destination's read over its response fixture, wired as the component wires it (tests): the
  * first request is refused, then every answer is the next one of `answers`. `hold` keeps the next request
- * in flight until `release`. Every render records the refusal region's text and its busy state.
+ * in flight until `release`. The reader is on Analysis, whose module loads unless it keeps failing. Every
+ * render records the refusal region's text, its busy state and the module failure region.
  */
 export const mountSyntheticDestinationRead = async (options: {
   readonly answers: readonly ('answer' | 'refuse')[];
+  readonly module?: 'keeps failing' | 'loaded';
 }) => {
   const refusal = new Error('The report request is temporarily unavailable.');
   const answers = ['refuse', ...options.answers];
@@ -193,7 +217,17 @@ export const mountSyntheticDestinationRead = async (options: {
   const reported: unknown[] = [];
   const renders: SyntheticReadRender[] = [];
   let read: ReturnType<typeof createSyntheticDestinationRead> | undefined;
+  let modules: ReturnType<typeof createDestinationModules<string, string>> | undefined;
   const dispose = $effect.root(() => {
+    const createdModules = createDestinationModules({
+      breakdown: () =>
+        options.module === 'keeps failing'
+          ? Promise.reject(new Error('the breakdown module failed to load'))
+          : Promise.resolve('breakdown module'),
+      requested: () => 'breakdown',
+      sessions: () => Promise.resolve('sessions module'),
+      shown: () => 'breakdown',
+    });
     const created = createSyntheticDestinationRead({
       reportFailure: (cause) => {
         reported.push(cause);
@@ -213,9 +247,10 @@ export const mountSyntheticDestinationRead = async (options: {
       },
     });
     $effect.pre(() => {
-      renders.push({ failure: created.failure, pending: created.pending });
+      renders.push({ failure: created.failure, module: createdModules.failure, pending: created.pending });
     });
     read = created;
+    modules = createdModules;
   });
   const current = (): ReturnType<typeof createSyntheticDestinationRead> => {
     if (!read) {
@@ -234,6 +269,8 @@ export const mountSyntheticDestinationRead = async (options: {
     rendered += 1;
   });
   flushSync();
+  // The module the reader asked for has been asked once and has settled.
+  await settle();
   return {
     get asked(): number {
       return asked;
@@ -273,8 +310,15 @@ export const mountSyntheticDestinationRead = async (options: {
       await settle();
       return { settled: request };
     },
+    /** The reader presses the module failure region's Retry; returns what the region announces. */
+    async pressModule(): Promise<string> {
+      renders.length = 0;
+      const announced = await pressModuleRegion(() => modules?.retry() ?? Promise.resolve());
+      flushSync();
+      return announced;
+    },
     get shown(): SyntheticReadRender {
-      return { failure: current().failure, pending: current().pending };
+      return { failure: current().failure, module: modules?.failure ?? null, pending: current().pending };
     },
   };
 };

@@ -1,6 +1,6 @@
 import type { FetchStatus } from '@tanstack/svelte-query';
 import { askUntilReadEnds } from '../../../query/retained-failure.svelte';
-import { createLazyModuleLoader } from './lazy-module-loader';
+import { createLazyModuleLoader, LazyModuleUnavailableError } from './lazy-module-loader';
 
 /** A report destination whose view is a lazily loaded module. */
 export type LazyDestinationView = 'breakdown' | 'sessions';
@@ -24,7 +24,10 @@ export const createDestinationModules = <Breakdown, Sessions>(options: {
    * the view on screen (a failed module there still blocks what the reader sees).
    */
   readonly failure: LazyDestinationView | null;
-  /** Asks every failed module the failure stands for again; settles when those loads end. Never a read. */
+  /**
+   * Asks every failed module the failure stands for again; settles when those loads end. Never a read. It
+   * rejects with a `LazyModuleUnavailableError` when any of them failed again: a failed Retry for the region.
+   */
   readonly retry: () => Promise<void>;
   readonly sessions: Sessions | undefined;
 } => {
@@ -82,7 +85,10 @@ export const createDestinationModules = <Breakdown, Sessions>(options: {
       return failures[0] ?? null;
     },
     retry: async () => {
-      await Promise.all(failures.map((view) => loaders[view].retry()));
+      const outcomes = await Promise.all(failures.map((view) => loaders[view].retry()));
+      if (outcomes.includes('failed')) {
+        throw new LazyModuleUnavailableError('A report view module did not load.');
+      }
     },
     get sessions() {
       return sessions;

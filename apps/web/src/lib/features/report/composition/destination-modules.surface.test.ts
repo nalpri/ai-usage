@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, spyOn, test } from 'bun:test';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -57,6 +57,8 @@ const { mountDestinationSurface, mountSyntheticDestinationRead } = (await import
 )) as typeof import('./destination-modules.fixture.svelte');
 
 const bootstrapFailure = new Error('the bootstrap refused');
+const MODULE_ANSWERED = 'Report view is temporarily unavailable.';
+const MODULE_RETRY_FAILED = 'Report view is temporarily unavailable. Retry failed. Try again.';
 const destinationFailure = new Error('the destination read refused');
 
 type ModuleState = 'failed' | 'keeps failing' | 'loaded';
@@ -119,6 +121,8 @@ describe('a report destination whose module and reads can fail', () => {
         expect(surface.renders.filter((render) => render.module === null).length).toBeLessThanOrEqual(1);
         expect(surface.shown).toEqual({ module: after, refusal });
         expect(surface.loadedBreakdown).toBe(after === null ? 'breakdown module' : undefined);
+        // Every module Retry ends announced: answered (the region leaves), or failed (the region says so).
+        expect(surface.announced).toBe(after === null ? MODULE_ANSWERED : MODULE_RETRY_FAILED);
       } finally {
         surface.dispose();
       }
@@ -200,15 +204,15 @@ describe('the synthetic destination read refused, then retried', () => {
   test('a held Retry that fails again keeps the refusal at every render and says the Retry failed', async () => {
     const read = await mountSyntheticDestinationRead({ answers: ['refuse'] });
     try {
-      expect(read.shown).toEqual({ failure: refused, pending: false });
+      expect(read.shown).toEqual({ failure: refused, module: null, pending: false });
       read.hold();
       const request = await read.press();
       // While the Retry is held: the same refusal, busy from its own request.
-      expect(read.shown).toEqual({ failure: refused, pending: true });
+      expect(read.shown).toEqual({ failure: refused, module: null, pending: true });
       await read.release();
       await request.settled;
       expect(read.renders.every((render) => render.failure !== null)).toBe(true);
-      expect(read.shown).toEqual({ failure: refusedAgain, pending: false });
+      expect(read.shown).toEqual({ failure: refusedAgain, module: null, pending: false });
       expect(read.asked).toBe(2);
       expect(read.rendered).toBe(0);
       // The refusal is an expected failure: the report path receives it and keeps it off the error log.
@@ -223,10 +227,10 @@ describe('the synthetic destination read refused, then retried', () => {
     try {
       read.hold();
       const request = await read.press();
-      expect(read.shown).toEqual({ failure: refused, pending: true });
+      expect(read.shown).toEqual({ failure: refused, module: null, pending: true });
       await read.release();
       await request.settled;
-      expect(read.shown).toEqual({ failure: null, pending: false });
+      expect(read.shown).toEqual({ failure: null, module: null, pending: false });
       expect(read.rendered).toBe(1);
       expect(read.renders.filter((render) => render.failure === null).length).toBeGreaterThan(0);
     } finally {
@@ -240,9 +244,69 @@ describe('the synthetic destination read refused, then retried', () => {
       await (await read.press()).settled;
       await read.press();
       expect(read.asked).toBe(2);
-      expect(read.shown).toEqual({ failure: null, pending: false });
+      expect(read.shown).toEqual({ failure: null, module: null, pending: false });
     } finally {
       read.dispose();
     }
   });
+});
+
+// A module Retry that leaves the module failed is a failed Retry for the region, in both destinations; the
+// chunk failure is an expected, named failure, never reported as a defect.
+describe('a module Retry that fails again', () => {
+  const unexpected = (): { readonly calls: () => number; readonly restore: () => void } => {
+    const consoleError = spyOn(console, 'error').mockImplementation(() => undefined);
+    const reportError = globalThis.reportError;
+    let reported = 0;
+    globalThis.reportError = () => {
+      reported += 1;
+    };
+    return {
+      calls: () => consoleError.mock.calls.length + reported,
+      restore: () => {
+        consoleError.mockRestore();
+        globalThis.reportError = reportError;
+      },
+    };
+  };
+
+  for (const destination of [null, destinationFailure] as const) {
+    test(`live destination, read ${destination ? 'failed' : 'ok'}: the region says the Retry failed`, async () => {
+      const report = unexpected();
+      const surface = await mountDestinationSurface({ bootstrap: null, destination, module: 'keeps failing' });
+      try {
+        expect(await surface.press('module')).toBe(true);
+        expect(surface.announced).toBe(MODULE_RETRY_FAILED);
+        expect(surface.renders.every((render) => render.module === 'breakdown')).toBe(true);
+        expect(surface.shown).toEqual({ module: 'breakdown', refusal: destination });
+        expect(report.calls()).toBe(0);
+      } finally {
+        surface.dispose();
+        report.restore();
+      }
+    });
+
+    test(`synthetic destination, read ${destination ? 'failed' : 'ok'}: the region says the Retry failed`, async () => {
+      const report = unexpected();
+      const surface = await mountSyntheticDestinationRead({
+        answers: destination ? [] : ['answer'],
+        module: 'keeps failing',
+      });
+      try {
+        if (!destination) {
+          await (await surface.press()).settled;
+        }
+        const refusal = destination ? 'The report request is temporarily unavailable.' : null;
+        expect(surface.shown).toEqual({ failure: refusal, module: 'breakdown', pending: false });
+        expect(await surface.pressModule()).toBe(MODULE_RETRY_FAILED);
+        expect(surface.renders.every((render) => render.module === 'breakdown' && render.failure === refusal)).toBe(
+          true,
+        );
+        expect(report.calls()).toBe(0);
+      } finally {
+        surface.dispose();
+        report.restore();
+      }
+    });
+  }
 });

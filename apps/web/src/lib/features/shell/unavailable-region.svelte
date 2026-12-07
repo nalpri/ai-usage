@@ -2,7 +2,7 @@
   import { css, cx } from '@ai-usage/design-system/css';
   import { ghostButton } from '@ai-usage/design-system/report';
   import { onDestroy, onMount, tick } from 'svelte';
-  import { reportUnexpectedPrefetchFailure } from './prefetch-errors';
+  import { askUnavailableRegionRetry, unavailableRegionStatus } from './unavailable-region-retry';
 
   let {
     label,
@@ -57,13 +57,10 @@
     pending = true;
     failed = false;
     try {
-      await onRetry();
-    } catch (cause) {
-      if (alive) {
+      if ((await askUnavailableRegionRetry(onRetry)) === 'failed' && alive) {
         failed = true;
         onFailure();
       }
-      reportUnexpectedPrefetchFailure(cause);
     } finally {
       if (alive) {
         pending = false;
@@ -83,8 +80,7 @@
 
 <section aria-busy={pending} aria-label={label} class={cx(panel, compact && compactPanel)} data-region-unavailable>
   <p class={compact ? compactText : undefined} role={announce ? 'status' : undefined}>
-    {label}
-    is temporarily unavailable.{failed ? ' Retry failed. Try again.' : ''}
+    {unavailableRegionStatus(label, failed)}
   </p>
   <!-- aria-disabled retains keyboard focus (a native disabled button hands it to the body, which a
        failing re-render would then leave stranded); the handler suppresses duplicate activation. -->

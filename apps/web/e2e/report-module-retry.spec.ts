@@ -44,9 +44,18 @@ test('a failed view module keeps its own region and Retry beside a failed read, 
   await expect(moduleFailure).toHaveAttribute('data-test-mounted', 'before-read-retry');
   await expect(page.getByRole('tabpanel', { name: 'Models' })).toHaveCount(0);
 
-  // The module Retry, from the keyboard, loads the view; its focus goes to the report results.
+  // A module Retry that fails again says so, and focus stays on its Retry.
   const moduleRetry = moduleFailure.getByRole('button', { exact: true, name: 'Retry' });
+  await page.evaluate((key) => Reflect.set(globalThis, key, 'breakdown'), REPORT_LAZY_MODULE_E2E_FAILURE_KEY);
   await moduleRetry.focus();
+  await page.keyboard.press('Enter');
+  await expect(moduleFailure.getByRole('status')).toHaveText(
+    'Report view is temporarily unavailable. Retry failed. Try again.',
+  );
+  await expect(moduleFailure).toHaveAttribute('data-test-mounted', 'before-read-retry');
+  await expect(moduleRetry).toBeFocused();
+
+  // The module Retry, from the keyboard, loads the view; its focus goes to the report results.
   await page.keyboard.press('Enter');
   await expect(page.getByRole('tabpanel', { name: 'Models' })).toBeVisible();
   await expect(moduleFailure).toHaveCount(0);
