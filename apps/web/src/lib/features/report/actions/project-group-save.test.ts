@@ -85,7 +85,8 @@ describe('createProjectGroupSave', () => {
     expect(queryClient.getMutationCache().findAll({ exact: true, mutationKey })).toHaveLength(0);
   });
 
-  test('a save reaches the loopback server while the browser reports itself offline', async () => {
+  // Only the editor's own mutation: the live report's onSave runs a second mutation that sends the RPC.
+  test('the editor-level save mutation calls onSave while the browser reports itself offline', async () => {
     const held = heldSave();
     const save = createProjectGroupSave({ onSave: held.onSave, queryClient: createWebQueryClient() });
     onlineManager.setOnline(false);
