@@ -1332,3 +1332,148 @@ the parent's launch capture, as the detail did. So a coverage row can also turn 
 launch matched by a sidecar's `toolUseId` gains a launch edge. The upgrade section says so, and two
 fixtures pin it with usage unchanged. (4) The sidecar-declarations docstring now matches the conflict
 it raises.
+
+### 2026-12-07 — Packet F, first half (F0 for all four collectors; F1 and F2 for Claude, OpenCode, Cursor)
+
+Executed on branch `plan-146-f-collection-cache-contract` from `92d1215b` (the data branch after packet A
+and main `7df7484b`). Codex moves onto the contract in a second item (Fb) after packet C2, because only
+its cache shares files with C1 and C2. Packet status: F half done (this note stands in for the status
+table, which stays as planned).
+
+**Drift.** The plan's citations of the Claude cache in `claude.ts` moved to `LC/collectors/claude-cache.ts`
+(packet A extended it: version 28, `fileFingerprint`, the sidecar fingerprint, `WalkedListings`); the
+shared DB-row cache is `LC/collector-cache.ts`. Packet E had already made `readFileMetadata` and
+`readTextRange` required. Meanings unchanged.
+
+**F0 inventory (at `92d1215b`).**
+
+| | Claude | OpenCode | Cursor | Codex (read only) |
+|---|---|---|---|---|
+| Layout | `claude-cache.json` `{version 28, provider, files: {path: {size, mtimeMs, ...ClaudeFileResult}}}` | `opencode-db-cache.json` `{version 18, entries: {db: {...dbStat, rows, counts, observations, retirements}}}` | `cursor-db-cache.json`, same, version 9 | `codex-session-cache.sqlite` rows + resident index |
+| Entry stores | every per-file fact (rows, observations, loss counts, lineage and launch evidence, keys outside the fingerprint) | rows, metric rejects, observations with rejects and truncation, retirements | rows, metric rejects | the parsed Codex session, counts included |
+| Fails to store | read failures (retried, by design) | read failures | **the read's warnings** (a hit returned `warnings: []`); rows attributed while a workspace read failed (not keyed) | unreadable rollouts; a rollout read under another path |
+| Fingerprint | `fs.lstatSync` size and mtime, regular non-symlink | `dbStat`: lstat dev, ino, size, mtime of the db and `-wal` | same | `fs.statSync` size and mtime |
+| Validity | fingerprint and provider equal, then repository key, project root, sidecar fingerprint re-checked | fingerprint equal before and after the read | same, and no workspace read failed | size and mtime equal, version column |
+| Hand-run protocol | `claude.ts` 664-720 (store, hit), 800-804 (read), 918-924 (write) | `opencode.ts` 490-502, 660-671, 695-699, 785-789 | `cursor.ts` 568-595 | `codex-history.ts` 616-720, 922-1006 |
+| Direct `fs` | `claude-cache.ts:148,256,274` | `collector-cache.ts:323,327,382,386` | same | `codex-history.ts:376,617,1196` |
+
+What a hit dropped: Cursor its warnings (the "more than 512 workspaces" warning vanished on a warm pass).
+OpenCode's read returns no warning of its own (a failed database is reported by the pass, uncached) and
+stores its counts; Claude stores every per-file fact and recomputes pass warnings from them. A cold and a
+warm pass of each collector on a seeded real home confirm it: on the base only Cursor's warnings differ;
+on this branch nothing differs.
+
+**Decision: go** (the contract replaces three hand-run protocols). Contract, in `LC/collector-cache.ts`
+(extended rather than a new module: it already owned the shared cache primitives):
+
+```ts
+export interface CollectionRead<Reading> { readonly cacheable: boolean; readonly reading: Reading }
+export interface CollectionCacheEntry<Reading> { readonly fingerprint: string; readonly reading: Reading }
+export interface CollectionCache<Reading> {
+  readonly loaded: number | null;                                    // null: disabled for the pass
+  readonly lookup: (input, fingerprint: string | null) => Reading | undefined;  // synchronous
+  readonly retain: (input) => void;                                  // a hit: kept, not rewritten
+  readonly keep: (input, fingerprint, read: CollectionRead<Reading>) => Reading; // stored when cacheable
+  readonly resolve: (input, fingerprint: Effect<string | null>, read: Effect<CollectionRead<Reading>, E, R>)
+    => Effect<Reading, E, R>;                                         // reuse, else read; stored only if the fingerprint is unchanged after
+  readonly persist: Effect<'disabled' | 'oversize' | 'unchanged' | 'written'>;
+}
+export const openCollectionCache: (storage, { fileName, version, scope?, revive }) => Effect<CollectionCache<Reading>>;
+export interface CollectionCacheStore { load(home, fileName): CollectionCacheLoad; save(home, fileName, document): void }
+export const CollectionCacheStore: Context.Reference<CollectionCacheStore>; // default fileCollectionCacheStore
+export const createMemoryCollectionCacheStore: () => MemoryCollectionCacheStore;
+```
+
+`parserGeneration` is the file's `version`, one per collector. The document is the same for the three:
+`{ version, scope, entries: { [input]: { fingerprint, reading } } }` (scope: Claude's pricing provider). A
+pass keeps only the entries it retained or stored and writes only when one was stored or dropped, so a
+warm pass writes nothing. A read declares itself uncacheable with `cacheable: false` (Cursor when a
+workspace read failed); a failed read is never kept. The file adapter keeps today's rules: no cache for a
+home not on disk, owner-only files, `COLLECTOR_CACHE_MAX_BYTES`, a write failure is a defect as before.
+`CollectionCacheStore` is a `Context.Reference`, so `HarnessAdapter.collectResult` still requires only the
+history storage.
+
+Fingerprints, no weaker than today's: a transcript's lstat size and mtime from the walk's listing of its
+directory (`LocalHistoryDirEntry` is lstat and `isRegularFile` excludes symlinks; the storage answers only
+an unlisted directory, which the walk never leaves), taken before the read as `fileFingerprint` was; a
+database's dev, ino, size and mtime and those of its `-wal` file through `readFileMetadata`, which now
+returns `dev` and `ino` (`TestMemoryStorage` gives every fixture an inode, device 0, and a database fixture
+the byte length of its row sets as its size). A missing `-wal` is told by `isMissingHistoryFileError`; a
+`-wal` that is not a regular file gives no fingerprint, as `dbStat` did. `dbStat`, `fileFingerprint` and the
+per-collector protocol code are deleted. `node:fs` in this cache code: the file adapter
+(`collector-cache.ts`, `fs.existsSync(home)`) and the project-root resolver (`claude.ts:108`, a git lookup).
+
+**Second reader.** A fresh read-only reader on another model (Claude Sonnet) answered "approve with
+changes". Applied: a hit retains its entry without marking the cache changed (no rewrite of a large
+Claude cache on a warm pass); `resolve` takes the fingerprint as an argument (no optional function); the
+Claude cache opens after the provider is known; the store load is a tagged result (`absent`, `disabled`
+with a reason, `document`) and `persist` reports what it did on its perf span (an oversize document
+shows); F1 tests assert that a hit happened (no read, the document holds the entry). Recorded rather than
+changed: Claude stays at 28 (the assignment's rule: packets A and F reach the operator in one pull
+request, and a file in packet A's layout has no `entries`, so it is re-read); entries of a database not
+read in a pass are now dropped (OpenCode never pruned; harmless, it is read again); a cache file that
+does not parse is now replaced (the database caches used to disable themselves for good on one); Cursor
+warnings are replayed as stale as its workspace attribution, both outside the key. Rejected: a new
+storage method for the database identity in place of `readFileMetadata` plus `isMissingHistoryFileError`
+(the predicate is the storage's existing typed "missing" test, pinned on both adapters by
+`local-history.test.ts`; a new required method would widen the seam for every adapter); a typed error for
+a failed cache write (today it is a defect in every collector; changing that is not this packet's).
+
+**Tests.** F1 (`5c2033a5`, `LC/db-collectors.test.ts`, "one collection cache entry contract…"): Claude,
+OpenCode and Cursor through `collectResult` on `TestMemoryStorage` with the memory adapter: a warm pass
+equals the cold pass (rows, warnings, observations, retirements, completeness, launch evidence) and reads
+nothing; a changed input is read again; a `-wal` change re-reads and a `-shm` file does not; an entry
+whose retirements, rows or warnings do not revive is read again and replaced; a file at the previous
+version (OpenCode 18, Cursor 9) is ignored and replaced; a warm pass saves nothing; a Cursor reading made
+while a workspace read failed is never stored. The assertion that fails on the base is Cursor's warm
+warnings (shown on a seeded real home, since the memory adapter does not exist there). Replaced cases of
+`LC/collector-cache.test.ts`: "round-trips rows by db path…", "discards an entry whose retirement list is
+missing…", "discards entries written under a different cache version", "drops cached rows with invalid
+metrics or dates", "invalidates on WAL changes but ignores SHM churn" (by the collector-level cases), and
+"drops cached rows whose model segments do not reconcile…" (now a row-revival case). Kept and re-expressed
+on the file adapter: owner-only modes, "replaces a multiply-linked disposable cache…"; new: a home not on
+disk and a symlinked cache path keep no cache, an unparseable file is no document, and the database
+fingerprint tells a replaced database by its inode, counts the `-wal` and ignores `-shm`. Claude's cache
+tests (`claude-collector-cache.test.ts`, `claude-history.test.ts`) read and edit the new layout through
+helpers; packet A's sidecar invalidation tests pass unchanged.
+
+**Cache versions.** OpenCode 18 → 19, Cursor 9 → 10 (entry layout and the stored warnings); Claude stays 28
+with its comment extended. Codex is Fb's.
+
+**No row change.** One cold pass of each collector on two seeded real homes (the harness home and the
+OpenCode v2 scenario) gives byte-identical results on the base and this branch (home path masked); every
+collector test passes unchanged apart from the cache-layout helpers.
+
+**Benchmark** (in-process alternation, machine load 10 to 33, indicative). Claude, packet A's script, the
+plan's case and Workflow runs in one session in fifty, 40 and 60 rounds: this branch against `f9f963c1`
++7.7 %, +8.4 %, +8.0 % (plan's case) and +8.4 %, +8.7 %, +13.6 %; against its base `92d1215b` -2.6 % to
++2.1 % (the walk's listing replaces one `lstat` per transcript). Cold: base 398-527 ms, branch 355-449 ms.
+A warm Claude hit runs no Effect and no storage call per file. OpenCode and Cursor, a seeded real home
+grown to 1,000 OpenCode sessions and 100 Cursor composers (the census's order of magnitude), 200 rounds,
+three runs: OpenCode +2.1 to +5.6 % (warm 4-7 ms), Cursor +12.2 to +19.4 % (warm 0.15-0.40 ms). On the
+two-session, one-composer fixture the warm pass is 0.07-0.25 ms and the branch adds a fixed 20-50 µs
+(+13 to +36 %): two metadata reads per database, the missing `-wal` costing a thrown `ENOENT`, where
+`dbStat` asked `lstat` not to throw. Cold passes are unchanged or faster.
+
+**Census** (metadata only, `census/plan-146-F/database-metadata.ts`): the collectors read 2 OpenCode
+databases (about 1.33 GB, plus 18 MB of `-wal`) and 1 Cursor state database (about 203 MB); 24 Cursor
+workspace databases (about 4.6 MB) are read on every Cursor miss already. The first start re-reads those
+three databases once.
+
+**For Fb (Codex).** Adopt the entry rule, not the JSON store: Codex keeps `codex-session-cache.sqlite` and
+its resident index. A rollout's reading is the parsed session with its counts (already true); a hit
+retains the row, a fresh read keeps `{fingerprint, reading}` unless uncacheable (a rollout read under
+another path); the fingerprint is the rollout's lstat size and mtime from the walk's listing (today
+`codexFileStat` uses `fs.statSync`, which follows symlinks: listing entries are lstat and exclude symlinks,
+equal for regular files), and the `fs.existsSync` checks at `codex-history.ts:617,1196` move behind a
+store adapter over the SQLite file (with a memory adapter for `codex-incremental-collection.test.ts` and
+`codex-work-cache.test.ts`). Keep the pruning rules (unlisted directory, file budget) as properties of the
+pass. Raise the Codex cache version once, and write the upgrade section below together with Codex's.
+
+**Paragraph for `docs/local-store-upgrade.md`** (Fb writes it into packet A's section; the integrator
+does if Fb does not land): "The OpenCode and Cursor collector caches move to one entry layout (OpenCode
+cache version 19, Cursor 10), so the first start after this change reads every OpenCode and Cursor
+database once more; the Claude cache change rides the re-read version 28 already announces. A pass that
+reuses the cache now reports the same warnings as the pass that read the files (a Cursor pass served from
+its cache used to drop them). No stored row changes. Rollback: an older binary ignores the new cache files
+and reads the databases once more."
