@@ -19,6 +19,20 @@
     onApply: () => Promise<void>;
   } = $props();
 
+  // A screen reader hears that the shown report changed only when it moved to another revision after
+  // the first render: nothing on the server render or at hydration. The region stays mounted and has
+  // no status role, so the report's page-wide status lookups keep meaning what they did.
+  let renderedRevision: string | undefined;
+  let announcement = $state('');
+  $effect(() => {
+    const revision = displayedRevision;
+    if (renderedRevision !== undefined && revision !== renderedRevision) {
+      announcement = `Report updated · data as of ${reportFreshnessTime(generatedAt)}.`;
+    }
+    renderedRevision = revision;
+  });
+  const visuallyHidden = css({ srOnly: true });
+
   const meta = css({ mb: '16px', color: 'muted', fontSize: '11px', lineHeight: 1.5 });
   const update = css({
     display: 'flex',
@@ -35,6 +49,7 @@
   <span data-report-freshness title="When the report currently displayed was assembled from collected usage.">
     Data as of <time datetime={generatedAt}>{reportFreshnessTime(generatedAt)}</time>
   </span>
+  <span aria-live="polite" class={visuallyHidden} data-report-update-announcement>{announcement}</span>
   {#if updateAvailable}
     <div class={update} data-session-revision-update>
       <p aria-live="polite">

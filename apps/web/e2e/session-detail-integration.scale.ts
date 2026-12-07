@@ -250,14 +250,18 @@ test('updates Overview automatically and resumes after closing a preserved detai
 }) => {
   await openHydratedReport(page, '/?range=all');
   const freshness = page.getByRole('region', { name: 'Report freshness' });
+  const updateAnnouncement = freshness.locator('[data-report-update-announcement]');
   await expect(page.locator('[data-source-summary]')).toHaveAttribute(
     'data-source-summary-phase',
     FROZEN_SUMMARY_PHASE,
   );
+  // Nothing is announced on the first render or at hydration.
+  await expect(updateAnnouncement).toBeEmpty();
   const originalRevision = await reportRevision(page);
   await publishRevision(request, baseURL!, 'freshness-overview-auto');
   await expect.poll(() => reportRevision(page)).not.toBe(originalRevision);
   await expect(freshness).toHaveAttribute('data-freshness-revision', await reportRevision(page));
+  await expect(updateAnnouncement).toContainText('Report updated');
   await expect(page.locator('[data-session-revision-update]')).toHaveCount(0);
   await freezeSessionScrollCollectionSources(request, baseURL!);
   await expect(page.locator('[data-source-summary]')).toHaveAttribute(
