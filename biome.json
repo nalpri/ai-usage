@@ -113,12 +113,23 @@
                   "effect/Effect": "Import Effect only through its validation modules (effect/Schema, SchemaIssue, SchemaAST, SchemaGetter, SchemaTransformation, Exit, Result; ADR 0106).",
                   "effect/Layer": "Import Effect only through its validation modules (effect/Schema, SchemaIssue, SchemaAST, SchemaGetter, SchemaTransformation, Exit, Result; ADR 0106).",
                   "effect/Context": "Import Effect only through its validation modules (effect/Schema, SchemaIssue, SchemaAST, SchemaGetter, SchemaTransformation, Exit, Result; ADR 0106).",
-                  "effect/ManagedRuntime": "Import Effect only through its validation modules (effect/Schema, SchemaIssue, SchemaAST, SchemaGetter, SchemaTransformation, Exit, Result; ADR 0106)."
+                  "effect/ManagedRuntime": "Import Effect only through its validation modules (effect/Schema, SchemaIssue, SchemaAST, SchemaGetter, SchemaTransformation, Exit, Result; ADR 0106).",
+                  "node:os": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "os": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "node:fs": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "node:fs/promises": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "fs": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "fs/promises": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "node:child_process": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "child_process": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "node:process": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "process": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in."
                 },
                 "patterns": [
                   {
                     "group": [
                       "@ai-usage/*",
+                      "@ai-usage/*/**",
                       "../packages/**",
                       "../../packages/**",
                       "../../../packages/**",
@@ -131,6 +142,14 @@
                     "message": "packages/report-core is pure domain code and cannot import workspace runtime packages."
                   }
                 ]
+              }
+            },
+            "noRestrictedGlobals": {
+              "level": "error",
+              "options": {
+                "deniedGlobals": {
+                  "process": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in."
+                }
               }
             }
           },

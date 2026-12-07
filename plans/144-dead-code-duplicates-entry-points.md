@@ -1252,3 +1252,29 @@ the load function's return value).
 - Reviewers should check A's keep list for seams deleted by mistake and B's
   `reviewedPackageExports` change, which is the one deliberate public-surface
   decision of this plan.
+
+## Execution notes
+
+### Packet D (2026-12-07)
+
+- `createUsageSnapshot` requires `source: { platform, hostname }`;
+  `snapshotPlatform(nodePlatform)` is a pure mapping. The CLI reads the host in
+  `hostSnapshotSource()` (`apps/cli/src/usage-read-model.ts`), passed by
+  `readServedLocalUsageSnapshot`; `createServedUsageSnapshot` takes `source`.
+- `createStoredUsageSnapshot` survived (packet A has not run), so
+  `StoredUsageSnapshotRequest` gained a required `source`; its integration test
+  passes a fixed one.
+- Deleted `localRowsToSnapshot` (snapshot.ts): no caller anywhere, already on
+  A's never-referenced list, and it would otherwise have needed a host-facts
+  parameter nobody passes. Packet A skips it.
+- Biome: the report-core override now restricts `node:os`, `os`, `node:fs`,
+  `node:fs/promises`, `fs`, `fs/promises`, `node:child_process`,
+  `child_process`, `node:process`, `process` (as `paths`, next to plan 148
+  phase A's Effect paths) and denies the `process` global. It also adds
+  `@ai-usage/*/**` to the workspace group: `@ai-usage/*` did not match a
+  subpath such as `@ai-usage/usage-store/reader`, which only
+  `noUndeclaredDependencies` and the package-boundary checker caught.
+- Both proofs re-run on one probe file: `node:os`, `node:fs`, a workspace
+  subpath, the `process` global and a bare `effect` import each fail with their
+  rule; `effect/Schema`, `node:crypto`, `node:path` and `Date.now()` pass.
+- Docs: phase A's Effect clause kept in `docs/public-package-interfaces.md`.

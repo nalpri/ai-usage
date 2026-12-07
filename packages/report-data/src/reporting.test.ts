@@ -714,6 +714,7 @@ describe('portable reporting', () => {
       new Date('2026-01-01T00:00:00.000Z'),
     );
     const snapshot = createUsageSnapshot({
+      source: { hostname: 'host-test', platform: 'linux' },
       datasets: { providerStatus: remoteStatus },
       machine: { id: 'peer-machine', label: 'Peer Machine' },
       rows: [makeSourcedRow({ project: 'peer-project', sessionId: 'peer-parent', sourcePath: '/work/peer' })],
@@ -737,6 +738,7 @@ describe('portable reporting', () => {
   test('keeps portable Claude worktree-looking paths opaque', () => {
     const parentPath = '/Users/example/projects/github/Meridian2';
     const snapshot = createUsageSnapshot({
+      source: { hostname: 'host-test', platform: 'linux' },
       machine: testMachine,
       rows: [
         makeSourcedRow({
@@ -773,6 +775,7 @@ describe('portable reporting', () => {
 
   test('drops duplicate snapshots and applies injected aliases after merge', () => {
     const older = createUsageSnapshot({
+      source: { hostname: 'host-test', platform: 'linux' },
       generatedAt: new Date('2026-01-01T00:00:00.000Z'),
       machine: testMachine,
       rows: [
@@ -786,6 +789,7 @@ describe('portable reporting', () => {
       ],
     });
     const newer = createUsageSnapshot({
+      source: { hostname: 'host-test', platform: 'linux' },
       generatedAt: new Date('2026-01-02T00:00:00.000Z'),
       machine: testMachine,
       rows: [
@@ -825,6 +829,7 @@ describe('portable reporting', () => {
 
   test('assembles injected durable project groups without local services', () => {
     const snapshot = createUsageSnapshot({
+      source: { hostname: 'host-test', platform: 'linux' },
       machine: testMachine,
       rows: [makeSourcedRow({ project: 'raw', sessionId: 'session-1', sourcePath: '/work/raw' })],
     });
@@ -844,6 +849,7 @@ describe('portable reporting', () => {
   test('does not inspect project metadata declared by portable snapshots', () => {
     const projectPath = '/portable/repository';
     const snapshot = createUsageSnapshot({
+      source: { hostname: 'host-test', platform: 'linux' },
       machine: testMachine,
       rows: [
         makeSourcedRow({ project: 'repo', sessionId: 'session-1', sourcePath: projectPath }),

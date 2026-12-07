@@ -76,9 +76,14 @@ This package imports no other `@ai-usage/*` package.
 - `./types`: usage-row and provenance types.
 - `./usage-row`: usage-row derivations.
 
-`report-core` is pure: no filesystem, SQLite, Effect runtime, browser, or app
-state; it may use the validation modules `effect/Schema`, `effect/SchemaIssue`,
-`effect/SchemaAST`, `effect/Exit` and `effect/Result` (ADR 0106).
+`report-core` is pure: no filesystem, SQLite, host identity, process
+environment, Effect runtime, browser, or app state; it may use the validation
+modules `effect/Schema`, `effect/SchemaIssue`, `effect/SchemaAST`, `effect/Exit`
+and `effect/Result` (ADR 0106). Its callers read host facts and pass them in
+(the snapshot's platform and host name come from the CLI). It may hash
+(`node:crypto` `createHash`, Web Crypto), manipulate paths as strings
+(`node:path`), generate identifiers, and default a clock that callers can pass.
+Biome enforces the host-state part in the report-core override.
 
 ## `@ai-usage/local-machine`
 

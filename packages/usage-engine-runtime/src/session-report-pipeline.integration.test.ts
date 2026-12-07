@@ -639,6 +639,7 @@ describe('session report pipeline', () => {
         harness: null,
         includeCursor: true,
         machine: FIXED_MACHINE,
+        source: { hostname: 'host-fixture', platform: 'linux' },
       }),
     );
     const snapshotText = serializeUsageSnapshot(snapshot);
