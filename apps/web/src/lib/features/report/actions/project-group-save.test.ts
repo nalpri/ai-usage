@@ -65,6 +65,26 @@ describe('createProjectGroupSave', () => {
     expect(save.saving).toBe(false);
   });
 
+  test('a settled save, successful or failed, leaves the mutation cache once its gcTime has passed', async () => {
+    const queryClient = createWebQueryClient();
+    const mutationKey = ['web', 'mutation', 'project-group-editor'];
+    queryClient.setMutationDefaults(mutationKey, { gcTime: 10 });
+    const held = heldSave();
+    const save = createProjectGroupSave({ onSave: held.onSave, queryClient });
+
+    const saved = save.save(groups);
+    await Bun.sleep(0);
+    held.resolve(0);
+    expect(await saved).toEqual({ kind: 'saved' });
+    const failed = save.save(groups);
+    await Bun.sleep(0);
+    held.reject(1, new Error('engine refused the groups'));
+    expect(await failed).toEqual({ kind: 'failed', message: 'engine refused the groups' });
+
+    await Bun.sleep(100);
+    expect(queryClient.getMutationCache().findAll({ exact: true, mutationKey })).toHaveLength(0);
+  });
+
   test('a save reaches the loopback server while the browser reports itself offline', async () => {
     const held = heldSave();
     const save = createProjectGroupSave({ onSave: held.onSave, queryClient: createWebQueryClient() });

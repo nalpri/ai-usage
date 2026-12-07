@@ -50,6 +50,10 @@ export const createProjectGroupSave = (options: {
           kind: 'failed',
           message: error instanceof Error ? error.message : 'Project groups could not be saved.',
         };
+      } finally {
+        // `mutate` attached the observer to the mutation, which holds it out of garbage collection;
+        // detaching it once the save has settled lets the cache drop the mutation after its gcTime.
+        observer.reset();
       }
     },
   };
