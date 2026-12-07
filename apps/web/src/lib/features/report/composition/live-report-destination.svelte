@@ -94,7 +94,7 @@
     type ReportGroupsRead,
     saveProjectGroupsAtRevision,
   } from '../actions/project';
-  import { createProjectGroupSave } from '../actions/project-group-save';
+  import { createProjectWarningCleanup } from '../actions/project-group-save';
   import QuotaHistoryOwner from '../actions/quota-history-owner.svelte';
   import { reportMutationsEnabled } from '../actions/report-mutation-availability';
   import ActiveFilters from '../breakdown/active-filters.svelte';
@@ -187,8 +187,6 @@
   let sessionDrawerClosing = false;
   let quotaHistoryOpen = $state(false);
   let servedSessionCount = $state<number>();
-  let cleaningProjectWarningGroupId = $state<string>();
-  let projectWarningCleanupError = $state<string>();
   let campaignSessionControls = $state<CampaignSessionControlsBinding | null>(null);
   // A view module that failed to load is shown with its own Retry; the data Retry only asks the read.
   const modules = createDestinationModules({
@@ -656,7 +654,7 @@
   };
   // The cleanup is a project group save like the editor's: it goes through the same one-at-a-time guard,
   // so neither can replace the groups while the other is unanswered or its read again has not landed.
-  const projectWarningCleanup = createProjectGroupSave<UsageReportWarning>({
+  const projectWarningCleanup = createProjectWarningCleanup({
     onSave: async (warning) => {
       const loaded = await loadProjectGroupConfigs();
       // The save's success reads this destination again, as for the editor's save.
@@ -666,22 +664,8 @@
     queryClient: untrack(() => queryClient),
   });
   const cleanupProjectWarning = (warning: UsageReportWarning): void => {
-    const groupId = warning.groupId;
-    if (!groupId || cleaningProjectWarningGroupId !== undefined) {
-      return;
-    }
-    cleaningProjectWarningGroupId = groupId;
-    projectWarningCleanupError = undefined;
-    projectWarningCleanup
-      .save(warning)
-      .then((result) => {
-        if (result.kind !== 'saved') {
-          projectWarningCleanupError = result.message;
-        }
-      })
-      .finally(() => {
-        cleaningProjectWarningGroupId = undefined;
-      });
+    // Its refusal or failure lands in `projectWarningCleanup.error`, which the status below announces.
+    projectWarningCleanup.cleanup(warning);
   };
 </script>
 
@@ -709,12 +693,14 @@
   cleanupDisabled={!mutationsEnabled}
   {omittedSupportItemCount}
   {presentMachineLabel}
-  {...cleaningProjectWarningGroupId === undefined ? {} : { cleaningProjectWarningGroupId }}
+  {...projectWarningCleanup.cleaningGroupId === undefined
+    ? {}
+    : { cleaningProjectWarningGroupId: projectWarningCleanup.cleaningGroupId }}
   onCleanupProjectWarning={cleanupProjectWarning}
   {warnings}
 />
-{#if projectWarningCleanupError}
-  <p aria-live="polite" role="status">{projectWarningCleanupError}</p>
+{#if projectWarningCleanup.error}
+  <p aria-live="polite" role="status">{projectWarningCleanup.error}</p>
 {/if}
 {#snippet summary()}
   {@render activeFilterSummary(regionStaleness.overview)}

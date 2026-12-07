@@ -1,4 +1,5 @@
 import type { ProjectGroupConfig } from '@ai-usage/report-core/project-group';
+import type { UsageReportWarning } from '@ai-usage/report-core/report-data';
 import { MutationObserver, type QueryClient } from '@tanstack/svelte-query';
 import { createSubscriber } from 'svelte/reactivity';
 
@@ -55,6 +56,64 @@ export const createProjectGroupSave = <Input = readonly ProjectGroupConfig[]>(op
         // `mutate` attached the observer to the mutation, which holds it out of garbage collection;
         // detaching it once the save has settled lets the cache drop the mutation after its gcTime.
         observer.reset();
+      }
+    },
+  };
+};
+
+/**
+ * The report's project warning cleanup: a project group save sent through the one guard above, with the
+ * state the report's warnings show. `cleaningGroupId` names the warning whose cleanup is pending, for
+ * its "Cleaning…" label; `error` is the refusal or failure of the last cleanup asked, for its status.
+ * Both are reactive inside a component.
+ */
+export const createProjectWarningCleanup = (options: {
+  readonly onSave: (warning: UsageReportWarning) => Promise<void>;
+  readonly queryClient: QueryClient;
+}) => {
+  const guard = createProjectGroupSave<UsageReportWarning>(options);
+  let cleaning: UsageReportWarning | undefined;
+  let error: string | undefined;
+  let changed = (): void => undefined;
+  const track = createSubscriber((update) => {
+    changed = update;
+    return () => {
+      changed = () => undefined;
+    };
+  });
+
+  return {
+    get cleaningGroupId(): string | undefined {
+      track();
+      return cleaning?.groupId;
+    },
+    get error(): string | undefined {
+      track();
+      return error;
+    },
+    /**
+     * Every cleanup asked goes to the guard, so one asked while any project group save is pending is
+     * refused with its sentence in `error`, never dropped without a word; the label stays on the
+     * cleanup that is still pending.
+     */
+    async cleanup(warning: UsageReportWarning): Promise<ProjectGroupSaveResult> {
+      const labelled = cleaning === undefined;
+      if (labelled) {
+        cleaning = warning;
+      }
+      error = undefined;
+      changed();
+      try {
+        const result = await guard.save(warning);
+        if (result.kind !== 'saved') {
+          error = result.message;
+        }
+        return result;
+      } finally {
+        if (labelled) {
+          cleaning = undefined;
+        }
+        changed();
       }
     },
   };

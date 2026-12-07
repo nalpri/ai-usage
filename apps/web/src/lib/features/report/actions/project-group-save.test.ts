@@ -12,7 +12,7 @@ import {
 import { queryPolicy } from '../../../query/policies';
 import { buildProjectGroupReferenceCommand } from '../project-group-control';
 import { projectGroupsAfterWarningCleanup, type ReportGroupsRead, saveProjectGroupsAtRevision } from './project';
-import { createProjectGroupSave, type ProjectGroupSaveResult } from './project-group-save';
+import { createProjectGroupSave, createProjectWarningCleanup, type ProjectGroupSaveResult } from './project-group-save';
 
 // A test that times out must not leave the process offline for the next one.
 afterEach(() => {
@@ -238,16 +238,19 @@ describe('createProjectGroupSave', () => {
      * warning's selectors, saved at the revision they were read at. The save's success reads the
      * destination again.
      */
-    const cleanupWarning = (): Promise<ProjectGroupSaveResult> =>
-      createProjectGroupSave<UsageReportWarning>({
-        onSave: async (warning) => {
-          const revision = currentRevision();
-          await persist(projectGroupsAfterWarningCleanup(shownWithStaleSource, warning), revision);
-        },
-        queryClient,
-      }).save(staleSourceWarning);
+    const warningCleanup = createProjectWarningCleanup({
+      onSave: async (warning) => {
+        const revision = currentRevision();
+        await persist(projectGroupsAfterWarningCleanup(shownWithStaleSource, warning), revision);
+      },
+      queryClient,
+    });
+    /** A Cleanup press on `warning`, as the report's warnings send it. */
+    const cleanupWarning = (warning = staleSourceWarning): Promise<ProjectGroupSaveResult> =>
+      warningCleanup.cleanup(warning);
     return {
       cleanupWarning,
+      warningCleanup,
       destination,
       get destinationReads(): number {
         return reads.length;
@@ -503,6 +506,29 @@ describe('createProjectGroupSave', () => {
       expect(await b).toEqual(alreadySaving);
       live.releaseCommand(0);
       requireSaved(await a);
+      expect(live.engineGroupIds).toEqual(['group-1']);
+    } finally {
+      live.dispose();
+    }
+  });
+
+  test('while a warning cleanup is unanswered, a cleanup of another warning is refused in the cleanup status', async () => {
+    const live = liveReport();
+    try {
+      live.holdCommands();
+      const a = live.cleanupWarning();
+      await until(() => live.sentGroupIds().length === 1);
+      expect(live.warningCleanup.cleaningGroupId).toBe('group-1');
+      const b = live.cleanupWarning({ ...staleSourceWarning, groupId: 'group-2' });
+      await Promise.race([b, Bun.sleep(50)]);
+      expect(live.sentGroupIds()).toEqual([['group-1']]);
+      expect(await b).toEqual(alreadySaving);
+      // The refusal is the cleanup's status; the label stays on the cleanup that is still pending.
+      expect(live.warningCleanup.error).toBe(alreadySaving.message);
+      expect(live.warningCleanup.cleaningGroupId).toBe('group-1');
+      live.releaseCommand(0);
+      requireSaved(await a);
+      expect(live.warningCleanup.cleaningGroupId).toBeUndefined();
       expect(live.engineGroupIds).toEqual(['group-1']);
     } finally {
       live.dispose();
