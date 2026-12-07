@@ -4,6 +4,9 @@ import type { Args } from './cli';
 import { setColor } from './render/colors';
 import { prepareUsageReport, renderUsageReport, renderWarningsForStderr } from './report';
 
+/** A `$API` cell holding only `?` right before the session label. */
+const UNPRICED_COST_CELL_PATTERN = / \? +no known price$/;
+
 const args = (overrides: Partial<Args> = {}): Args => ({
   since: null,
   harness: null,
@@ -132,6 +135,56 @@ describe('Usage row report lifecycle', () => {
     expect(tableRow('By model', 'unknown-model')).not.toContain('$0.00');
     expect(output).not.toContain('sums priced sessions only');
     expect(output).toContain('≥ marks a known subtotal');
+  });
+
+  test('terminal session table marks a partially priced session with its known subtotal', () => {
+    setColor(false);
+    const rows = [
+      row('fully priced', { costApprox: 10, endDate: new Date('2026-01-04T00:00:00.000Z') }),
+      row('partially priced', {
+        costActual: null,
+        costApprox: 123.45,
+        costKnown: false,
+        endDate: new Date('2026-01-03T00:00:00.000Z'),
+        model: 'gpt-5.4-high',
+        modelSegments: [
+          { costApprox: 123.45, costKnown: true, model: 'gpt-5.4-high', tokCr: 0, tokCw: 0, tokIn: 10, tokOut: 0 },
+          { costApprox: 0, costKnown: false, model: 'gpt-5.4-fast', tokCr: 0, tokCw: 0, tokIn: 0, tokOut: 5 },
+        ],
+        models: ['gpt-5.4-high', 'gpt-5.4-fast'],
+      }),
+      row('no known price', {
+        costActual: null,
+        costApprox: 0,
+        costKnown: false,
+        endDate: new Date('2026-01-02T00:00:00.000Z'),
+        model: 'unknown-model',
+      }),
+      row('history-only', {
+        costActual: null,
+        costKnown: false,
+        endDate: new Date('2026-01-01T12:00:00.000Z'),
+        tokCr: 0,
+        tokCw: 0,
+        tokIn: 0,
+        tokOut: 0,
+        usageUnavailable: true,
+      }),
+    ];
+
+    const output = renderUsageReport(rows, args({ minTokens: 0 }));
+    const sessionLine = (name: string) =>
+      output
+        .split('\n')
+        .map((line) => line.trimEnd())
+        .find((line) => line.endsWith(name) && line.startsWith('2026-')) ?? '';
+
+    expect(sessionLine('fully priced')).toContain('$10.00');
+    expect(sessionLine('partially priced')).toContain('≥ $123.45');
+    expect(sessionLine('no known price')).toMatch(UNPRICED_COST_CELL_PATTERN);
+    expect(sessionLine('no known price')).not.toContain('$');
+    expect(sessionLine('history-only')).toContain('n/a');
+    expect(sessionLine('history-only')).not.toContain('$');
   });
 
   test('normalizes lineage before CLI filtering and serialization', () => {
