@@ -100,6 +100,22 @@ test('reports a source export imported only by its own target file', async () =>
   expect(result.stderr).toContain(unimportedMessage('./self'));
 });
 
+test('takes the import condition as the target when it names a different file than the types condition', async () => {
+  const root = await createFixture({ './typed': { import: './src/typed.ts', types: './src/typed.d.ts' } });
+  await writeSource(root, 'packages/library/src/typed.ts', importOf(librarySpecifier('typed')));
+
+  const result = runChecker(root);
+
+  expect(result.exitCode).toBe(1);
+  expect(result.stderr).toContain(unimportedMessage('./typed'));
+});
+
+test('does not check a wildcard export, even one whose target lies in the source directory', async () => {
+  const root = await createFixture({ './parts/*': './src/parts/*.ts' });
+
+  expect(runChecker(root)).toEqual({ exitCode: 0, stderr: '' });
+});
+
 test('does not check an export whose target lies outside the source directory', async () => {
   const root = await createFixture({ './styles': './styled-system/x.js' });
 
