@@ -37,6 +37,7 @@ import { publishUsageEngineRendezvous, usageEngineRendezvousPath } from './rende
 const fixtures: string[] = [];
 const INSTANCE_ID = '11111111-1111-4111-8111-111111111111';
 const OTHER_INSTANCE_ID = '33333333-3333-4333-8333-333333333333';
+const THIRD_INSTANCE_ID = '44444444-4444-4444-8444-444444444444';
 const TOKEN = createUsageEngineBearerToken('a'.repeat(43));
 const LOCK_ARTIFACT_PATTERN = /\.(claim|intent|tmp)$/;
 
@@ -2338,7 +2339,7 @@ describe('usage engine writer lock', () => {
             await endThisStartsProcess(store.storeDirectory);
           }
 
-          const c = await acquireLock(store.stateDirectory).then(
+          const c = await acquireLock(store.stateDirectory, THIRD_INSTANCE_ID).then(
             (lease) => ({ lease }),
             (error: unknown) => ({ error }),
           );
@@ -2347,7 +2348,7 @@ describe('usage engine writer lock', () => {
             return violations;
           }
           const lock = await lstat(store.lockPath);
-          if (lock.nlink !== 1 || JSON.parse(await readFile(store.lockPath, 'utf8')).instanceId !== INSTANCE_ID) {
+          if (lock.nlink !== 1 || JSON.parse(await readFile(store.lockPath, 'utf8')).instanceId !== THIRD_INSTANCE_ID) {
             violations.push("the lock C acquired is not C's alone");
           }
           if (await Bun.file(store.rendezvousPath).exists()) {
