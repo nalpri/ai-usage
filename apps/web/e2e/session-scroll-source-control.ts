@@ -1,89 +1,226 @@
 import {
   collectionSourceDefinitions,
   parseSourceControlCommandResponse,
+  parseSourceControlSnapshot,
   type SourceControlView,
 } from '@ai-usage/report-core/source-control';
 import type { APIRequestContext } from '@playwright/test';
 import { expect } from './browser-test';
 
 const SOURCE_CONTROL_COMMAND_PATH = '/api/source-control/command';
+const SOURCE_CONTROL_EVENTS_PATH = '/api/source-control';
+const SNAPSHOT_EVENT_LINE = 'event: snapshot';
+const EVENT_DATA_PREFIX = 'data: ';
+const FREEZE_TIMEOUT_MS = 60_000;
 
-const disableCollectionSource = async (
+type CollectionSourceId = (typeof collectionSourceDefinitions)[number]['id'];
+
+/** What the helper needs from the engine: its source-control snapshot and one policy command. */
+export interface SourceControlPort {
+  readonly read: () => Promise<SourceControlView>;
+  readonly setEnabled: (sourceId: CollectionSourceId, enabled: boolean) => Promise<void>;
+}
+
+const setCollectionSourceEnabled = async (
   request: APIRequestContext,
   requestOrigin: string,
-  sourceId: (typeof collectionSourceDefinitions)[number]['id'],
-): Promise<SourceControlView> => {
+  sourceId: CollectionSourceId,
+  enabled: boolean,
+): Promise<void> => {
   const response = await request.post(SOURCE_CONTROL_COMMAND_PATH, {
-    data: { command: 'set-enabled', enabled: false, sourceId },
+    data: { command: 'set-enabled', enabled, sourceId },
     headers: { origin: requestOrigin },
   });
   const result = parseSourceControlCommandResponse(await response.json());
   if (!(response.ok() && result.ok)) {
-    throw new Error('Could not disable the synthetic collection source');
+    throw new Error(
+      `Could not set the synthetic collection source ${sourceId} to enabled=${enabled} (${result.ok ? response.status() : result.error.reason})`,
+    );
   }
-  return result.snapshot;
 };
 
+const snapshotFromFrame = (frame: string): SourceControlView | undefined => {
+  const lines = frame.split('\n');
+  const data = lines.find((line) => line.startsWith(EVENT_DATA_PREFIX));
+  return lines.includes(SNAPSHOT_EVENT_LINE) && data !== undefined
+    ? parseSourceControlSnapshot(JSON.parse(data.slice(EVENT_DATA_PREFIX.length)))
+    : undefined;
+};
+
+/**
+ * Reads the current source-control snapshot from the page's own event stream. Unlike a command
+ * response, reading it asks the engine for nothing, so polling it adds no work to the engine.
+ */
+const readSourceControlSnapshot = async (requestOrigin: string): Promise<SourceControlView> => {
+  const controller = new AbortController();
+  try {
+    const response = await fetch(new URL(SOURCE_CONTROL_EVENTS_PATH, requestOrigin), {
+      headers: { accept: 'text/event-stream' },
+      signal: controller.signal,
+    });
+    if (!(response.ok && response.body)) {
+      throw new Error(`The source-control stream answered ${response.status}`);
+    }
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buffered = '';
+    while (true) {
+      const chunk = await reader.read();
+      if (chunk.done) {
+        throw new Error('The source-control stream ended before its first snapshot');
+      }
+      buffered += chunk.value;
+      let boundary = buffered.indexOf('\n\n');
+      while (boundary >= 0) {
+        const snapshot = snapshotFromFrame(buffered.slice(0, boundary));
+        if (snapshot) {
+          return snapshot;
+        }
+        buffered = buffered.slice(boundary + 2);
+        boundary = buffered.indexOf('\n\n');
+      }
+    }
+  } finally {
+    controller.abort();
+  }
+};
+
+type DesiredPolicy = (sourceId: CollectionSourceId) => boolean;
+
+const policyFor = (snapshot: SourceControlView, sourceId: CollectionSourceId): string | undefined =>
+  snapshot.sources.find((source) => source.id === sourceId)?.policy;
+
+const expectedPolicy = (enabled: boolean): string => (enabled ? 'enabled' : 'disabled');
+
+const isSettled = (snapshot: SourceControlView, enabledFor: DesiredPolicy, dormant: boolean): boolean => {
+  const { publication } = snapshot;
+  return (
+    snapshot.sources.length === collectionSourceDefinitions.length &&
+    collectionSourceDefinitions.every(({ id }) => policyFor(snapshot, id) === expectedPolicy(enabledFor(id))) &&
+    (!dormant || snapshot.sources.every(({ lifecycle }) => lifecycle === 'dormant')) &&
+    !(publication.dirty || publication.pendingDemand || publication.queued || publication.running) &&
+    publication.publishedGeneration >= publication.dirtyGeneration &&
+    publication.acknowledgedRequestGeneration >= publication.requestedGeneration &&
+    snapshot.queueDepth === 0 &&
+    snapshot.runningCount === 0
+  );
+};
+
+/** Publication requests that came from commands: a source run raises both generations together. */
+const commandPublicationRequests = ({ publication }: SourceControlView): number =>
+  publication.requestedGeneration - publication.dirtyGeneration;
+
+const pollSnapshot = async (
+  engine: SourceControlPort,
+  settled: (snapshot: SourceControlView) => boolean,
+  message: string,
+): Promise<SourceControlView> => {
+  let latest: SourceControlView | undefined;
+  await expect
+    .poll(
+      async () => {
+        latest = await engine.read();
+        return settled(latest);
+      },
+      { message, timeout: FREEZE_TIMEOUT_MS },
+    )
+    .toBe(true);
+  if (!latest) {
+    throw new Error(message);
+  }
+  return latest;
+};
+
+/**
+ * Sets every collection source's policy and returns once the engine has applied and published all
+ * of it, without asking the engine for more than that.
+ *
+ * Every policy command, even one that changes nothing, costs the engine a publication (an enable
+ * may also admit a run), and a command response only confirms admission: the engine queues
+ * commands and applies them one at a time. Commanding every source on every call, and probing with
+ * yet another command on every poll, used to queue work faster than the engine applied it. The backlog
+ * then ran into the next test, or filled the engine's bounded command queue until it refused the
+ * next command as `engine-busy`. So this commands only the sources whose policy differs, one
+ * command at a time, and reads progress from the event stream instead.
+ *
+ * A policy command changes the policy before it requests its publication, so a snapshot that shows
+ * the policy does not show that publication. Each command requests exactly one publication. A
+ * source run that changes the served data raises the requested generation too, but it raises the
+ * dirty generation with it, so the helper counts the requests that raise only the former: once that
+ * count has grown by the commands sent and the engine rests, every command sent has published.
+ *
+ * The count cannot tell the helper's requests from anyone else's, and a snapshot cannot show a
+ * command that has been admitted but has not yet requested its publication. So this holds only if
+ * no command that requests a publication (a policy command or any other) is outstanding when the
+ * helper is called, and nobody sends one while it runs; otherwise the helper can return before its
+ * own commands have published.
+ */
+export const settleCollectionSourcePolicies = async (
+  engine: SourceControlPort,
+  enabledFor: DesiredPolicy,
+  dormant: boolean,
+): Promise<SourceControlView> => {
+  let snapshot = await engine.read();
+  const publicationFence = commandPublicationRequests(snapshot);
+  let commandsSent = 0;
+  for (const { id } of collectionSourceDefinitions) {
+    const enabled = enabledFor(id);
+    if (policyFor(snapshot, id) === expectedPolicy(enabled)) {
+      continue;
+    }
+    await engine.setEnabled(id, enabled);
+    commandsSent += 1;
+    // The policy changes only when the engine applies the command, so the next command never
+    // queues behind more than this one.
+    snapshot = await pollSnapshot(
+      engine,
+      (current) => policyFor(current, id) === expectedPolicy(enabled),
+      `The engine must apply the policy of ${id}`,
+    );
+  }
+  return await pollSnapshot(
+    engine,
+    (current) =>
+      isSettled(current, enabledFor, dormant) && commandPublicationRequests(current) >= publicationFence + commandsSent,
+    'Every policy command must have published',
+  );
+};
+
+const httpSourceControl = (request: APIRequestContext, requestOrigin: string): SourceControlPort => ({
+  read: () => readSourceControlSnapshot(requestOrigin),
+  setEnabled: (sourceId, enabled) => setCollectionSourceEnabled(request, requestOrigin, sourceId, enabled),
+});
+
+/** Disables every collection source and returns the revision published once they all rest. */
 export const freezeSessionScrollCollectionSources = async (
   request: APIRequestContext,
   requestOrigin: string,
 ): Promise<string> => {
-  for (const { id } of collectionSourceDefinitions) {
-    await disableCollectionSource(request, requestOrigin, id);
-  }
-
-  const probeSource = collectionSourceDefinitions[0];
-  if (!probeSource) {
-    throw new Error('The production fixture must declare at least one collection source');
-  }
-  // A command response only confirms admission. The engine then applies the queued commands one
-  // at a time, and a disable changes its policy before it requests its one publication, so a
-  // settled snapshot with every source disabled can still predate the last disable's publication.
-  // The first such snapshot fences that command: a later one that acknowledges a newer publication
-  // request proves every disable has published.
-  let fenceRequestedGeneration: number | undefined;
-  await expect
-    .poll(
-      async () => {
-        const snapshot = await disableCollectionSource(request, requestOrigin, probeSource.id);
-        const { publication } = snapshot;
-        const allSourcesDormant =
-          snapshot.sources.length === collectionSourceDefinitions.length &&
-          snapshot.sources.every(({ lifecycle, policy }) => lifecycle === 'dormant' && policy === 'disabled');
-        const publicationSettled =
-          !(publication.dirty || publication.pendingDemand || publication.queued || publication.running) &&
-          publication.publishedGeneration >= publication.dirtyGeneration &&
-          publication.acknowledgedRequestGeneration >= publication.requestedGeneration;
-        if (allSourcesDormant && publicationSettled && snapshot.queueDepth === 0 && snapshot.runningCount === 0) {
-          fenceRequestedGeneration ??= publication.requestedGeneration;
-        }
-        return {
-          allSourcesDormant,
-          publicationSettled,
-          publishedAfterFence:
-            fenceRequestedGeneration !== undefined &&
-            publication.acknowledgedRequestGeneration > fenceRequestedGeneration,
-          queueDepth: snapshot.queueDepth,
-          runningCount: snapshot.runningCount,
-        };
-      },
-      {
-        message: 'The scale fixture collection sources must become fully dormant before traversal',
-        timeout: 60_000,
-      },
-    )
-    .toEqual({
-      allSourcesDormant: true,
-      publicationSettled: true,
-      publishedAfterFence: true,
-      queueDepth: 0,
-      runningCount: 0,
-    });
-
-  const settledSnapshot = await disableCollectionSource(request, requestOrigin, probeSource.id);
-  const revision = settledSnapshot.publication.revision;
+  const settled = await settleCollectionSourcePolicies(httpSourceControl(request, requestOrigin), () => false, true);
+  const revision = settled.publication.revision;
   if (!revision) {
     throw new Error('The settled scale fixture must expose its publication revision');
   }
   return revision;
+};
+
+/** Enables one collection source, disables every other one, and returns once that has published. */
+export const enableOnlyCollectionSource = async (
+  request: APIRequestContext,
+  requestOrigin: string,
+  sourceId: CollectionSourceId,
+): Promise<void> => {
+  await settleCollectionSourcePolicies(httpSourceControl(request, requestOrigin), (id) => id === sourceId, false);
+};
+
+/** Gives every collection source back its default policy, as the production fixture starts. */
+export const restoreCollectionSourceDefaults = async (
+  request: APIRequestContext,
+  requestOrigin: string,
+): Promise<void> => {
+  const defaults = new Map(collectionSourceDefinitions.map(({ defaultEnabled, id }) => [id, defaultEnabled]));
+  await settleCollectionSourcePolicies(
+    httpSourceControl(request, requestOrigin),
+    (id) => defaults.get(id) === true,
+    false,
+  );
 };

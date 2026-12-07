@@ -26,15 +26,10 @@
   } from '@ai-usage/report-core/focused-report-query';
   import type { ProjectGroupConfig } from '@ai-usage/report-core/project-group';
   import type { UsageReportWarning } from '@ai-usage/report-core/report-data';
-  import {
-    type LocalTimeCell,
-    parseSessionQueryRequest,
-    type SessionPresentationRow,
-    type SessionQueryRequest,
-  } from '@ai-usage/report-core/session-query';
+  import type { LocalTimeCell, SessionPresentationRow } from '@ai-usage/report-core/session-query';
   import type { ReportRevisionBootstrapResult } from '@ai-usage/web-contract/report';
   import { createMutation, createQuery, type QueryClient } from '@tanstack/svelte-query';
-  import { onMount, untrack } from 'svelte';
+  import { onDestroy, onMount, untrack } from 'svelte';
   import {
     campaignDisplayLabelFor,
     campaignLabelFor,
@@ -66,8 +61,11 @@
     saveProjectGroupsMutationOptions,
     setCampaignLabelOverrideMutationOptions,
   } from '../../../query/options/report';
-  import { refreshReportDestination, reportDestinationQueryOptions } from '../../../query/options/report-destination';
-  import { optionalSessionLookupQueryOptions, optionalSessionPageQueryOptions } from '../../../query/options/session';
+  import {
+    isReportBootstrapReadFailure,
+    refreshReportDestination,
+    reportDestinationQueryOptions,
+  } from '../../../query/options/report-destination';
   import {
     increaseSessionWindowDepth,
     initialSessionWindowIntent,
@@ -77,9 +75,10 @@
     sessionWindowView,
   } from '../../../query/options/session-window';
   import { resetReportRegionQueries } from '../../../query/report-region-recovery';
+  import { askUntilReadEnds, reportSurfaceRead, type SurfaceRead } from '../../../query/retained-failure.svelte';
   import type { ReportClient } from '../../../rpc/report-client';
   import type { SessionClientAdapter } from '../../../rpc/session-client';
-  import { resolveDetailSelection, routeForSelection } from '../../sessions/detail/detail-selection';
+  import { routeForSelection } from '../../sessions/detail/detail-selection';
   import SessionDetailQuerySlot from '../../sessions/detail/session-detail-query-slot.svelte';
   import type { SessionRoute } from '../../sessions/detail/session-route';
   import type { SessionSelectionInput } from '../../sessions/detail/types';
@@ -88,10 +87,7 @@
   import { campaignRenameMutation, campaignResetMutation } from '../actions/campaign';
   import CampaignLabelEditor from '../actions/campaign-label-editor.svelte';
   import type { CampaignLabelEditorState } from '../actions/campaign-label-editor-state';
-  import {
-    type CampaignSessionControlsBinding,
-    campaignSessionSelectionQuery,
-  } from '../actions/campaign-session-controls-binding';
+  import type { CampaignSessionControlsBinding } from '../actions/campaign-session-controls-binding';
   import { projectGroupsAfterWarningCleanup, saveProjectGroupsAtRevision } from '../actions/project';
   import QuotaHistoryOwner from '../actions/quota-history-owner.svelte';
   import { reportMutationsEnabled } from '../actions/report-mutation-availability';
@@ -104,6 +100,7 @@
   import { buildProjectGroupReferenceCommand } from '../project-group-control';
   import { buildProviderStatusViews, providerHistoryAvailable } from '../provider-status-model';
   import type { TimelineGranularityPreference } from '../range/report-range-model';
+  import { reportEmptyStateFor } from '../report-empty-state';
   import type { WebReportPayloadWithoutRows } from '../web-report-payload';
   import { activeTimelineSeriesKeys } from './active-timeline-series';
   import { importReportLazyModule } from './lazy-module-e2e-fixture';
@@ -113,9 +110,9 @@
     type FocusedReportDestination,
     INITIAL_REPORT_TIMELINE,
     initialFocusedReportDescriptor,
-    requireFocusedBreakdown,
   } from './report-destination';
   import ReportDestinationPresentation from './report-destination-presentation.svelte';
+  import { createReportDetailLookup } from './report-detail-lookup.svelte';
   import { reportRegionStaleness, reportVisibleRequestPending } from './report-region-staleness';
   import { initialReportTimelineFor, queryForDescriptor, reportDestinationForSearch } from './report-search';
   import {
@@ -129,12 +126,14 @@
   type SessionsDestinationModule = typeof import('./sessions-destination.svelte');
 
   let {
+    bootstrapFailure = null,
     bootstrapResult,
     detailRoute,
     modelsHref,
     navigate,
     onDetailRouteChange,
     onOpenRowChange = () => undefined,
+    onRefreshRead = () => undefined,
     queryClient,
     reportClient,
     runtimeMode,
@@ -143,6 +142,8 @@
     omittedSupportItemCount,
     warnings,
   }: {
+    /** The bootstrap failure the owner shows with its Retry; `null` once the bootstrap answers. */
+    bootstrapFailure?: Error | null;
     bootstrapResult: Extract<ReportRevisionBootstrapResult, { readonly ok: true }>;
     modelsHref: string;
     navigate: SearchNavigationIntent<DashboardSearch>;
@@ -156,6 +157,8 @@
     detailRoute: SessionRoute | null;
     onDetailRouteChange: (route: SessionRoute | null, closingRowId: string | null) => void;
     onOpenRowChange?: (rowId: string | null) => void;
+    /** Hands the owner this destination's refresh read once, whose failure it shows in its one region. */
+    onRefreshRead?: (read: SurfaceRead | null) => void;
   } = $props();
 
   const sessionWindowAnchorOwner = useSessionWindowAnchorOwner();
@@ -275,6 +278,23 @@
     ),
   );
   const commit = $derived(destinationQuery.data);
+  // The owner shows the refresh failure in its one region; a failed bootstrap read is its own failure.
+  // Handed over once: the owner and this destination mount and leave together.
+  const handRefreshRead = untrack(() => onRefreshRead);
+  handRefreshRead(
+    reportSurfaceRead({
+      ownedByOwner: isReportBootstrapReadFailure,
+      ownerFailure: () => bootstrapFailure,
+      query: () => destinationQuery,
+      retry: () => retryReportDestination(),
+    }),
+  );
+  // A Retry still pending when this destination leaves stops asking (`askUntilReadEnds`).
+  let mounted = true;
+  onDestroy(() => {
+    mounted = false;
+    handRefreshRead(null);
+  });
   const sessionWindow = $derived(
     commit?.sessions === undefined ? undefined : sessionWindowView(commit.sessions, activeSessionWindowIntent, false),
   );
@@ -289,83 +309,15 @@
     ...detailRows,
     ...(commit?.overview.view.topSessions.map((item) => item.row) ?? []),
   ]);
-  // Acquired rows answer the route first. Only unresolved identities need a bounded exact lookup.
-  const acquiredDetailSelection = $derived(
-    resolveDetailSelection({
-      campaignLookup: undefined,
-      contextRows: acquiredDetailRows,
-      lookupRow: undefined,
-      revision: servedRevision,
-      route: detailRoute,
-      window: sessionWindow,
-    }),
-  );
-  const lookupRoute = $derived(
-    detailRoute?.kind === 'session' && acquiredDetailSelection.kind === 'loading' ? detailRoute : null,
-  );
-  const lookupQuery = createQuery(() =>
-    optionalSessionLookupQueryOptions(
-      sessionClient,
-      lookupRoute && servedRevision !== undefined ? { revision: servedRevision, rowId: lookupRoute.rowId } : undefined,
-      { browser: typeof globalThis.location !== 'undefined' },
-    ),
-  );
-  // A campaign route resolves from the served revision even when the Overview
-  // is the background: the lookup uses the destination's session scope, not a
-  // mounted Sessions window.
-  const campaignLookupBase = $derived.by((): SessionQueryRequest | undefined => {
-    if (sessionWindow) {
-      return sessionWindow.query;
-    }
-    return servedRevision === undefined
-      ? undefined
-      : parseSessionQueryRequest({ ...destination.sessions, cursor: null, revision: servedRevision });
+  const detailLookup = createReportDetailLookup({
+    acquiredRows: () => acquiredDetailRows,
+    route: () => detailRoute,
+    servedRevision: () => servedRevision,
+    sessionClient: () => sessionClient,
+    sessionScope: () => destination.sessions,
+    sessionWindow: () => sessionWindow,
   });
-  const campaignLookupRoute = $derived(
-    detailRoute?.kind === 'campaign' && acquiredDetailSelection.kind === 'loading' ? detailRoute : null,
-  );
-  const campaignLookupQuery = createQuery(() =>
-    optionalSessionPageQueryOptions(
-      sessionClient,
-      campaignLookupRoute && campaignLookupBase
-        ? { ...campaignSessionSelectionQuery(campaignLookupBase, campaignLookupRoute.campaignKey), pageSize: 1 }
-        : undefined,
-      { browser: typeof globalThis.location !== 'undefined' },
-    ),
-  );
-  const detailSelectionState = $derived(
-    resolveDetailSelection({
-      campaignLookup: campaignLookupQuery.data?.ok ? (campaignLookupQuery.data.data.items[0] ?? null) : undefined,
-      ...(campaignLookupQuery.data?.ok ? { campaignLookupRevision: campaignLookupQuery.data.revision } : {}),
-      contextRows: acquiredDetailRows,
-      lookupRow: lookupQuery.data?.ok ? lookupQuery.data.data.row : undefined,
-      ...(lookupQuery.data?.ok ? { lookupRevision: lookupQuery.data.revision } : {}),
-      revision: servedRevision,
-      route: detailRoute,
-      window: sessionWindow,
-    }),
-  );
-  // A lookup that failed or reported an expired revision must not read as loading forever.
-  const detailLookupFailed = $derived(
-    detailSelectionState.kind === 'loading' &&
-      (detailSelectionState.lookup === 'session'
-        ? lookupQuery.isError || lookupQuery.data?.ok === false
-        : campaignLookupQuery.isError || campaignLookupQuery.data?.ok === false),
-  );
-  const detailLookupResult = $derived.by(() => {
-    if (detailSelectionState.kind !== 'loading') {
-      return;
-    }
-    return detailSelectionState.lookup === 'campaign' ? campaignLookupQuery.data : lookupQuery.data;
-  });
-  const detailLookupExpired = $derived(
-    detailLookupResult?.ok === false && detailLookupResult.error.tag === 'RevisionExpired',
-  );
-  const retryDetailLookup = async (): Promise<void> => {
-    await (detailSelectionState.kind === 'loading' && detailSelectionState.lookup === 'campaign'
-      ? campaignLookupQuery.refetch()
-      : lookupQuery.refetch());
-  };
+  const detailSelectionState = $derived(detailLookup.state);
   const selection = $derived(detailSelectionState.kind === 'open' ? detailSelectionState.selection : null);
   const selectedRowId = $derived(selection?.row.rowId ?? null);
   $effect(() => {
@@ -525,7 +477,16 @@
       await sessionsDestinationLoader.retry();
       return;
     }
-    await destinationQuery.refetch({ throwOnError });
+    if (throwOnError) {
+      await destinationQuery.refetch({ throwOnError });
+      return;
+    }
+    // A Retry is busy until this settles, so it settles once the read it asked has ended.
+    await askUntilReadEnds(
+      () => destinationQuery.refetch(),
+      () => destinationQuery.refetch({ cancelRefetch: false }),
+      () => mounted,
+    );
   };
   const activeDestinationLoadFailed = $derived(
     (visiblePrimary === 'breakdown' && dashboardBreakdownLoadFailed) ||
@@ -554,6 +515,14 @@
     ),
   );
   const totalSessions = $derived(bootstrap.support.analytics.sessionCount);
+  const reportEmptyState = $derived(
+    commit
+      ? reportEmptyStateFor({
+          matchingSessionCount: commit.overview.summary.sessionCount,
+          totalSessionCount: totalSessions,
+        })
+      : null,
+  );
   const visibleSessions = $derived(
     visiblePrimary === 'sessions'
       ? (servedSessionCount ?? totalSessions)
@@ -702,7 +671,7 @@
     };
     const result = await fetchReportBreakdown(queryClient, reportClient, request);
     return {
-      groups: requireFocusedBreakdown(result, request).context.projectGroupConfigs ?? [],
+      groups: result.context.projectGroupConfigs ?? [],
       revision,
     };
   };
@@ -770,6 +739,7 @@
     {@const SessionsDestination = sessionsDestinationModule.default}
     <SessionsDestination
       destinationScope={commit?.destination.kind === 'sessions' ? commit.destination.sessions : destination.sessions}
+      emptyState={reportEmptyState}
       initialSessionWindowAnchor={sessionWindowAnchorOwner.available()}
       {navigate}
       onCampaignControlsChange={(binding) => (campaignSessionControls = binding)}
@@ -805,6 +775,7 @@
         models: commit.breakdown.groups.models,
         projects: commit.breakdown.groups.projects,
       }}
+      emptyState={reportEmptyState}
       navigation={{
         onSortChange: navigation.setBreakdownSort,
         onTabChange: navigation.setBreakdownTab,
@@ -917,7 +888,6 @@
         },
       }
     : null}
-  refreshError={destinationQuery.error?.message ?? null}
   {sessions}
   sessionsReady={sessionsDestinationModule !== undefined}
   staleRegions={regionStaleness}
@@ -930,15 +900,15 @@
       : 'This session is not part of the current report revision.'}
     <button class={ghostButton} onclick={() => changeSelection(null)} type="button">Close</button>
   </p>
-{:else if detailSelectionState.kind === 'loading' && detailLookupExpired}
+{:else if detailSelectionState.kind === 'loading' && detailLookup.expired}
   <p class={detailRouteStatus} data-session-route-status="expired" role="status">
     This report revision has expired. Close this detail and refresh the report to read the current revision.
     <button class={ghostButton} onclick={() => changeSelection(null)} type="button">Close</button>
   </p>
-{:else if detailSelectionState.kind === 'loading' && detailLookupFailed}
+{:else if detailSelectionState.kind === 'loading' && detailLookup.failed}
   <p class={detailRouteStatus} data-session-route-status="failed" role="status">
     The selected row could not be looked up in the current report revision.
-    <button class={ghostButton} onclick={() => retryDetailLookup()} type="button">Retry</button>
+    <button class={ghostButton} onclick={() => detailLookup.retry()} type="button">Retry</button>
     <button class={ghostButton} onclick={() => changeSelection(null)} type="button">Close</button>
   </p>
 {:else if detailSelectionState.kind === 'loading'}

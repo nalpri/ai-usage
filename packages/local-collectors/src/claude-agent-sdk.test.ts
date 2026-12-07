@@ -1,5 +1,4 @@
 import { describe, expect, test } from 'bun:test';
-import { tmpdir } from 'node:os';
 import { Cause, Effect, Exit } from 'effect';
 import {
   ClaudeQuotaCollectionError,
@@ -8,6 +7,9 @@ import {
   createClaudeAgentSdkBatchSource,
   createClaudeQuotaQueryOptions,
 } from './claude-agent-sdk';
+
+/** The engine-owned directory the quota session opens in; never created, since the SDK is injected. */
+const WORKING_DIRECTORY = '/state/quota-helpers';
 
 const REQUEST = {
   machineId: 'machine-1',
@@ -47,6 +49,7 @@ const livePayload = () => ({
 
 const sourceReturning = (result: unknown, onInterrupt?: () => void) =>
   createClaudeAgentSdkBatchSource({
+    workingDirectory: WORKING_DIRECTORY,
     openQuery: () =>
       Promise.resolve({
         interrupt: () => {
@@ -62,11 +65,11 @@ const collect = async (result: unknown, onInterrupt?: () => void) =>
 
 describe('Claude Agent SDK quota source', () => {
   test('opens the production control session without ambient agent configuration', () => {
-    expect(createClaudeQuotaQueryOptions({ HOME: '/home/test', PATH: '/bin' })).toEqual({
+    expect(createClaudeQuotaQueryOptions({ HOME: '/home/test', PATH: '/bin' }, WORKING_DIRECTORY)).toEqual({
       additionalDirectories: [],
       agents: {},
       allowedTools: [],
-      cwd: tmpdir(),
+      cwd: WORKING_DIRECTORY,
       // The inherited environment plus the switch that makes every startup refusal a typed result.
       env: { CLAUDE_CODE_STARTUP_FAILURE_RESULTS: '1', HOME: '/home/test', PATH: '/bin' },
       hooks: {},
@@ -82,9 +85,27 @@ describe('Claude Agent SDK quota source', () => {
     });
   });
 
+  test('opens the quota session in the engine-owned working directory it was given', async () => {
+    const opened: string[] = [];
+    const source = createClaudeAgentSdkBatchSource({
+      openQuery: (workingDirectory) => {
+        opened.push(workingDirectory);
+        return Promise.resolve({
+          usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: () => Promise.resolve(livePayload()),
+        } satisfies ClaudeUsageQuery);
+      },
+      workingDirectory: WORKING_DIRECTORY,
+    });
+
+    await Effect.runPromise(source.collect(REQUEST));
+
+    expect(opened).toEqual([WORKING_DIRECTORY]);
+  });
+
   test('reads plan limits without scanning local transcripts', async () => {
     const reads: Array<ClaudeUsageReadOptions | undefined> = [];
     const source = createClaudeAgentSdkBatchSource({
+      workingDirectory: WORKING_DIRECTORY,
       openQuery: () =>
         Promise.resolve({
           usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: (options?: ClaudeUsageReadOptions) => {
@@ -207,6 +228,7 @@ describe('Claude Agent SDK quota source', () => {
   test('releases the session even when the usage read fails', async () => {
     let interrupted = false;
     const source = createClaudeAgentSdkBatchSource({
+      workingDirectory: WORKING_DIRECTORY,
       openQuery: () =>
         Promise.resolve({
           interrupt: () => {
@@ -228,6 +250,7 @@ describe('Claude Agent SDK quota source', () => {
     // succeeded, and the CLI reported the command as cancelled once its deadline passed.
     const calls: string[] = [];
     const source = createClaudeAgentSdkBatchSource({
+      workingDirectory: WORKING_DIRECTORY,
       openQuery: () =>
         Promise.resolve({
           interrupt: () => {
@@ -250,6 +273,7 @@ describe('Claude Agent SDK quota source', () => {
     // Both teardown calls are optional on the interface: the surface is undocumented, so an older or
     // newer build missing either one must degrade to a normal reading rather than throwing.
     const source = createClaudeAgentSdkBatchSource({
+      workingDirectory: WORKING_DIRECTORY,
       openQuery: () =>
         Promise.resolve({
           usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: () => Promise.resolve(livePayload()),
@@ -291,6 +315,7 @@ describe('Claude Agent SDK quota source', () => {
     controller.abort();
     let opened = false;
     const source = createClaudeAgentSdkBatchSource({
+      workingDirectory: WORKING_DIRECTORY,
       openQuery: () => {
         opened = true;
         return Promise.reject(new Error('should not open'));
@@ -310,6 +335,7 @@ describe('Claude Agent SDK quota source', () => {
       markOpened = resolve;
     });
     const source = createClaudeAgentSdkBatchSource({
+      workingDirectory: WORKING_DIRECTORY,
       openQuery: () => {
         markOpened();
         return Promise.resolve({
@@ -343,7 +369,11 @@ describe('Claude Agent SDK quota source', () => {
     const pendingSession = new Promise<ClaudeUsageQuery>((resolve) => {
       resolveSession = resolve;
     });
-    const source = createClaudeAgentSdkBatchSource({ openQuery: () => pendingSession, timeoutMs: 5 });
+    const source = createClaudeAgentSdkBatchSource({
+      workingDirectory: WORKING_DIRECTORY,
+      openQuery: () => pendingSession,
+      timeoutMs: 5,
+    });
 
     const exit = await Effect.runPromiseExit(source.collect(REQUEST));
     resolveSession({
@@ -370,6 +400,7 @@ describe('Claude Agent SDK quota source', () => {
   test('bounds every teardown call and still attempts full disposal', async () => {
     const calls: string[] = [];
     const source = createClaudeAgentSdkBatchSource({
+      workingDirectory: WORKING_DIRECTORY,
       openQuery: () =>
         Promise.resolve({
           interrupt: () => {
@@ -440,6 +471,7 @@ describe('Claude Agent SDK startup failures and diagnostics', () => {
     const calls: string[] = [];
     const annotations: Record<string, string>[] = [];
     const source = createClaudeAgentSdkBatchSource({
+      workingDirectory: WORKING_DIRECTORY,
       annotate: (fields) => Effect.sync(() => annotations.push({ ...fields })),
       openQuery: () =>
         Promise.resolve(
@@ -465,6 +497,7 @@ describe('Claude Agent SDK startup failures and diagnostics', () => {
   test('classifies each startup refusal by what fixes it', async () => {
     const failureFor = async (startupFailureReason: string) => {
       const source = createClaudeAgentSdkBatchSource({
+        workingDirectory: WORKING_DIRECTORY,
         openQuery: () => Promise.resolve(refusingSession([startupFailureResult(startupFailureReason)], [])),
         timeoutMs: 5000,
       });
@@ -488,6 +521,7 @@ describe('Claude Agent SDK startup failures and diagnostics', () => {
   test('fails at once when the Claude process ends before it answers', async () => {
     const calls: string[] = [];
     const source = createClaudeAgentSdkBatchSource({
+      workingDirectory: WORKING_DIRECTORY,
       openQuery: () => Promise.resolve(refusingSession([], calls)),
       timeoutMs: 5000,
     });
@@ -504,6 +538,7 @@ describe('Claude Agent SDK startup failures and diagnostics', () => {
 
   test('still times out a session that neither answers nor ends', async () => {
     const source = createClaudeAgentSdkBatchSource({
+      workingDirectory: WORKING_DIRECTORY,
       openQuery: () => Promise.resolve(refusingSession([{ subtype: 'status', type: 'system' }], [], false)),
       timeoutMs: 20,
     });
@@ -514,6 +549,7 @@ describe('Claude Agent SDK startup failures and diagnostics', () => {
   test('records the Claude Code version of a successful read', async () => {
     const annotations: Record<string, string>[] = [];
     const source = createClaudeAgentSdkBatchSource({
+      workingDirectory: WORKING_DIRECTORY,
       annotate: (fields) => Effect.sync(() => annotations.push({ ...fields })),
       openQuery: () =>
         Promise.resolve({
@@ -534,6 +570,7 @@ describe('Claude Agent SDK startup failures and diagnostics', () => {
     const noPlanLimits = { rate_limits: null, rate_limits_available: false, subscription_type: null };
     const readingFor = async (account: Record<string, string>) => {
       const source = createClaudeAgentSdkBatchSource({
+        workingDirectory: WORKING_DIRECTORY,
         openQuery: () =>
           Promise.resolve({
             initializationResult: () => Promise.resolve({ account, claude_code_version: '2.1.308' }),
@@ -554,6 +591,7 @@ describe('Claude Agent SDK startup failures and diagnostics', () => {
 
   test('keeps the measured windows when the handshake account looks signed out', async () => {
     const source = createClaudeAgentSdkBatchSource({
+      workingDirectory: WORKING_DIRECTORY,
       openQuery: () =>
         Promise.resolve({
           initializationResult: () => Promise.resolve({ account: { apiProvider: 'firstParty', tokenSource: 'none' } }),
@@ -570,6 +608,7 @@ describe('Claude Agent SDK startup failures and diagnostics', () => {
   test('records no version for a CLI that predates the field', async () => {
     const annotations: Record<string, string>[] = [];
     const source = createClaudeAgentSdkBatchSource({
+      workingDirectory: WORKING_DIRECTORY,
       annotate: (fields) => Effect.sync(() => annotations.push({ ...fields })),
       openQuery: () =>
         Promise.resolve({

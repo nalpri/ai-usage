@@ -1,9 +1,11 @@
+import type { SourceControlEntryView } from '@ai-usage/report-core/source-control';
 import type { SourceControlClientState } from '../../foundation/source-control-client';
 import {
   hasOnlyHistoricalWarnings,
   presentSourceState,
   type SourcePresentationTone,
 } from '../../foundation/source-control-presentation-model';
+import { sourcesInGroup } from './model';
 
 export interface SourceControlSummaryStatus {
   readonly detail: string;
@@ -17,6 +19,8 @@ export interface SourceControlSummaryStatus {
     | 'preparing'
     | 'queued'
     | 'current'
+    | 'inactive'
+    | 'waiting'
     | 'attention'
     | 'unavailable'
     | 'failed';
@@ -26,6 +30,27 @@ export interface SourceControlSummaryStatus {
 }
 
 const WARNING_TONES: readonly SourcePresentationTone[] = ['danger', 'warning'];
+
+type FreshnessEvidence = 'inactive' | 'unproven' | 'proven';
+
+/**
+ * "Up to date" is a claim, so it needs positive evidence: an enabled session source that detected
+ * input and finished a successful (or warned) collection. The in-memory publication outcome is not
+ * evidence either way: after an engine restart with no new data it reads `not-run` while a good
+ * revision is still served, a failed publication has its own branch above, and a missing served
+ * revision is the report's own `no-publication` state.
+ */
+const freshnessEvidence = (enabledSources: readonly SourceControlEntryView[]): FreshnessEvidence => {
+  const detectedSessionSources = sourcesInGroup(enabledSources, 'sessions').filter(
+    (source) => source.availability === 'detected',
+  );
+  if (detectedSessionSources.length === 0) {
+    return 'inactive';
+  }
+  return detectedSessionSources.some((source) => source.lastOutcome === 'success' || source.lastOutcome === 'warning')
+    ? 'proven'
+    : 'unproven';
+};
 
 /**
  * The header pill's whole derivation, as a total function of the engine's own source-control state.
@@ -133,6 +158,27 @@ export const summarizeSourceControlStatus = (state: SourceControlClientState): S
       tone: 'warning',
       phase: 'attention',
       detail: 'Collection needs attention. The latest available data is ready to explore.',
+    };
+  }
+  const evidence = freshnessEvidence(enabledSources);
+  if (evidence === 'inactive') {
+    return {
+      ...common,
+      label: 'No active source',
+      tone: 'warning',
+      phase: 'inactive',
+      detail:
+        'No collection source with detected input is enabled. Open Sources to set one up. Your saved data remains available.',
+    };
+  }
+  if (evidence === 'unproven') {
+    return {
+      ...common,
+      label: 'Not collected yet',
+      tone: 'info',
+      phase: 'waiting',
+      detail:
+        'No session source has finished a successful collection since the usage engine started. Your saved data remains available.',
     };
   }
   return {

@@ -22,6 +22,7 @@ import {
   updateAiUsageConfig,
   writeMachineConfig,
 } from '@ai-usage/local-machine/machine-config';
+import { ensurePrivateDirectory } from '@ai-usage/local-machine/private-storage';
 import { applyCampaignLabelOverrideMutation } from '@ai-usage/report-core/campaign-label';
 import { MAX_PORTABLE_USAGE_BYTES } from '@ai-usage/report-core/portable-usage';
 import type { AiUsageConfig } from '@ai-usage/report-core/project-alias';
@@ -1000,6 +1001,10 @@ export const createLiveUsageEngineRuntime = (options: LiveUsageEngineRuntimeOpti
     if (sourceControl) {
       return sourceControl;
     }
+    // The quota helpers (Claude Agent SDK, OpenCode) run from an empty owner-only directory the engine
+    // owns, beside the inbox in the engine state directory; a failure to create it fails the start.
+    const quotaHelperDirectory = join(dirname(options.inboxDirectory), 'quota-helpers');
+    ensurePrivateDirectory(quotaHelperDirectory);
     const sources = await runWithStorage(
       createScheduledSourceRegistry({
         ...options.sourceOptions,
@@ -1008,6 +1013,7 @@ export const createLiveUsageEngineRuntime = (options: LiveUsageEngineRuntimeOpti
         dbPath: options.dbPath,
         machine: requireMachine(),
         now,
+        quotaHelperDirectory,
       }),
     );
     const policyStore: SourcePolicyStore = {

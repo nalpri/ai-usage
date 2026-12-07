@@ -3,6 +3,7 @@ import type { AnalyticsGroup } from '@ai-usage/report-core/analytics';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import type { Component } from 'svelte';
 import { createServer } from 'vite';
+import { reportEmptyStateFor } from '../report-empty-state';
 import { modelAnalysisEmptyMessage } from './model';
 
 interface SvelteServerModule {
@@ -178,9 +179,15 @@ describe('responsive Models analysis', () => {
     expect(body).not.toContain('aria-label="Breakdown dimension"');
   });
 
-  test('preserves the exact local-search empty copy', () => {
-    expect(modelAnalysisEmptyMessage(' model-without-results ')).toBe('No breakdown rows match this search');
-    expect(modelAnalysisEmptyMessage('')).toBe('No models');
+  test('preserves the exact local-search empty copy and says why an unsearched list is empty', () => {
+    const filteredZero = reportEmptyStateFor({ matchingSessionCount: 0, totalSessionCount: 4 });
+    const noLocalData = reportEmptyStateFor({ matchingSessionCount: 0, totalSessionCount: 0 });
+    expect(modelAnalysisEmptyMessage(' model-without-results ', filteredZero)).toBe(
+      'No breakdown rows match this search',
+    );
+    expect(modelAnalysisEmptyMessage('', filteredZero)).toBe('No sessions match these filters');
+    expect(modelAnalysisEmptyMessage('', noLocalData)).toBe('No local usage yet');
+    expect(modelAnalysisEmptyMessage('', null)).toBe('No models');
   });
 });
 

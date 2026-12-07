@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import type { ProviderQuotaBatchSource } from '@ai-usage/local-collectors';
+import { ClaudeQuotaCollectionError, type ProviderQuotaBatchSource } from '@ai-usage/local-collectors';
 import type { HarnessAdapter } from '@ai-usage/local-collectors/collectors';
 import { claudeAccountFingerprint } from '@ai-usage/local-collectors/executor-observations';
 import {
@@ -44,6 +44,7 @@ import {
   queryLatestCheckoutStatusObservations,
   queryLatestJiraIssueObservations,
   queryLatestPullRequestObservations,
+  queryProviderQuotaSourceState,
   queryUsageStoreGeneration,
   queryWorkFactRunStates,
   queryWorkThreadsPage,
@@ -452,6 +453,96 @@ describe('scheduled source adapters', () => {
       writeFileSync(path.join(store, 'opencode.db'), '');
       expect(await detect(await createRegistry(home, { opencodeLiveAvailable: () => true }))).toBe('detected');
       expect(await detect(await createRegistry(home, { opencodeLiveAvailable: () => false }))).toBe('not-detected');
+    } finally {
+      rmSync(home, { force: true, recursive: true });
+    }
+  });
+
+  test('fails the OpenCode quota read as unsupported when no engine-owned helper directory was given', async () => {
+    const home = mkdtempSync(path.join(tmpdir(), 'engine-opencode-quota-no-helper-directory-'));
+    try {
+      const store = path.join(home, '.local', 'share', 'opencode');
+      mkdirSync(store, { recursive: true });
+      writeFileSync(path.join(store, 'opencode.db'), '');
+      await Effect.runPromise(initializeUsageStore({ dbPath: usageStorePath(home) }));
+      // No `quotaHelperDirectory`: the live read must fail as `unsupported`, never fall back to a default directory.
+      const registry = await createRegistry(home, {
+        now: () => new Date('2026-07-16T10:00:00.000Z'),
+        opencodeLiveAvailable: () => true,
+      });
+      const source = registry.get('opencode.usage-limits');
+      if (!source) {
+        throw new Error('Quota source is missing');
+      }
+
+      const result = await Effect.runPromise(source.run(progressContext([])));
+      const state = await Effect.runPromise(
+        queryProviderQuotaSourceState({
+          cursorKey: 'refresh',
+          dbPath: usageStorePath(home),
+          machineId: machine.id,
+          providerKey: 'opencode',
+          sourceKey: 'opencode-usage-limits',
+        }),
+      );
+
+      expect(result.warnings).toContainEqual({
+        code: 'provider-warning',
+        message: 'The OpenCode CLI is unavailable, so stored quota history may be stale.',
+      });
+      expect(state).toMatchObject({ lastSuccessAt: null });
+      expect(state?.lastAttemptAt).not.toBeNull();
+    } finally {
+      rmSync(home, { force: true, recursive: true });
+    }
+  });
+
+  test('starts no quota helper without an engine-owned directory, and starts both in it when given', async () => {
+    const home = mkdtempSync(path.join(tmpdir(), 'engine-quota-helper-directory-'));
+    try {
+      writeClaudeSession(home);
+      const store = path.join(home, '.local', 'share', 'opencode');
+      mkdirSync(store, { recursive: true });
+      writeFileSync(path.join(store, 'opencode.db'), '');
+      await Effect.runPromise(initializeUsageStore({ dbPath: usageStorePath(home) }));
+      const claudeDirectories: string[] = [];
+      const openCodeDirectories: (string | undefined)[] = [];
+      // Both seams fail like an absent CLI, so a helper that does start never reaches a real harness.
+      const quotaHelperProcesses = {
+        openClaudeQuery: (workingDirectory: string) => {
+          claudeDirectories.push(workingDirectory);
+          return Promise.reject(new ClaudeQuotaCollectionError({ message: 'fake', reason: 'unsupported' }));
+        },
+        runOpenCode: (input: BoundedProcessOptions) => {
+          openCodeDirectories.push(input.cwd);
+          return Effect.fail(new BoundedProcessError({ kind: 'unavailable', message: 'fake' }));
+        },
+      };
+      const runQuotaSources = async (quotaHelperDirectory: string | undefined) => {
+        const registry = await createRegistry(home, {
+          claudeLiveAvailable: () => true,
+          now: () => new Date('2026-07-16T10:00:00.000Z'),
+          opencodeLiveAvailable: () => true,
+          quotaHelperProcesses,
+          ...(quotaHelperDirectory === undefined ? {} : { quotaHelperDirectory }),
+        });
+        for (const id of ['claude.usage-limits', 'opencode.usage-limits'] as const) {
+          const source = registry.get(id);
+          if (!source) {
+            throw new Error(`Quota source ${id} is missing`);
+          }
+          await Effect.runPromise(source.run(progressContext([])));
+        }
+      };
+
+      await runQuotaSources(undefined);
+      expect(claudeDirectories).toEqual([]);
+      expect(openCodeDirectories).toEqual([]);
+
+      const helperDirectory = path.join(home, 'quota-helpers');
+      await runQuotaSources(helperDirectory);
+      expect(claudeDirectories).toEqual([helperDirectory]);
+      expect(openCodeDirectories).toEqual([helperDirectory]);
     } finally {
       rmSync(home, { force: true, recursive: true });
     }

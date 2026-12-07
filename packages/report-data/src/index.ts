@@ -8,7 +8,6 @@ import {
 import { type HarnessKey, harnessKeys } from '@ai-usage/report-core/harness-metadata';
 import type { AiUsageConfig, ProjectAliasEntry } from '@ai-usage/report-core/project-alias';
 import type { ProjectGroupConfig } from '@ai-usage/report-core/project-group';
-import { projectLatestProviderQuotaObservation } from '@ai-usage/report-core/provider-quota';
 import { createProviderStatusDataset } from '@ai-usage/report-core/provider-status';
 import type {
   ReportOptions,
@@ -21,7 +20,6 @@ import { systemReportTimeZone } from '@ai-usage/report-core/time-zone';
 import type { Row, SourcedRow } from '@ai-usage/report-core/types';
 import { withClaudeDesktopTitles } from '@ai-usage/report-core/usage-row';
 import {
-  queryLatestProviderQuotaObservations,
   queryReportRows,
   queryStoredReportCapture,
   queryUsageStoreGenerations,
@@ -30,6 +28,7 @@ import {
 import { Effect } from 'effect';
 import { withPerfSpan } from './perf';
 import { type AuthorizedSourceRow, buildProjectProjection, type SourceAuthority } from './project-projection';
+import { queryCurrentProviderQuotaHeads } from './provider-quota-history';
 import { assembleReport } from './report-assembly';
 import { mergeReportDatasets } from './report-datasets';
 
@@ -235,17 +234,13 @@ const readStoredDatasets = (input: {
     const selection = datasetSelectionFor(input.request);
     const warnings: UsageReportWarning[] = [];
     const storedQuota = selection?.includeProviderStatus
-      ? yield* queryLatestProviderQuotaObservations({
+      ? yield* queryCurrentProviderQuotaHeads({
           dbPath: input.dbPath,
-          machineId: input.machine.id,
+          machine: { id: input.machine.id },
         })
       : undefined;
-    const storedQuotaDataset = storedQuota?.observations.length
-      ? {
-          providerStatus: createProviderStatusDataset(
-            storedQuota.observations.map(projectLatestProviderQuotaObservation),
-          ),
-        }
+    const storedQuotaDataset = storedQuota?.heads.length
+      ? { providerStatus: createProviderStatusDataset(storedQuota.heads) }
       : undefined;
     return {
       datasets: mergeReportDatasets(storedQuotaDataset),

@@ -1,11 +1,10 @@
 import { parseSessionQueryRequest } from '@ai-usage/report-core/session-query';
-import type { ReportRevisionBootstrapResult } from '@ai-usage/web-contract/report';
 import { parseDashboardSearchUrl } from '../../../foundation/navigation/svelte/dashboard-url';
 import { demoReportPayload } from '../../../foundation/report-data';
 import type { RuntimeMode } from '../../../foundation/runtime-mode';
 import type { WebQueryHydrationState } from '../../../query/client';
 import type { WebQueryRuntime, WebQueryRuntimeOptions } from '../../../query/composition';
-import type { ReportQueryClient } from '../../../query/options/report';
+import type { AvailableReportBootstrap, ReportQueryClient } from '../../../query/options/report';
 import { reportBootstrapQueryOptions } from '../../../query/options/report';
 import {
   prefetchReportDestinationIntent,
@@ -47,15 +46,6 @@ export const deferredLiveReportQueryState = (): WebQueryHydrationState => ({
 
 const syntheticPayload = toWebReportPayload(demoReportPayload);
 
-export const requireAvailableReportBootstrap = (
-  result: ReportRevisionBootstrapResult,
-): Extract<ReportRevisionBootstrapResult, { readonly ok: true }> => {
-  if (!result.ok) {
-    throw new ReportBootstrapUnavailableError();
-  }
-  return result;
-};
-
 /**
  * Acquires the report cache for one live request: the current-alias bootstrap plus every exact query
  * needed by the requested destination. The document serializes the same keys used by intent warming.
@@ -86,15 +76,8 @@ export const prefetchReportRoute = async (
   const sessionClient =
     dependencies.createSessionClient?.(runtime.rpc) ?? createSessionClientAdapter(runtime.rpc.session);
   // Query applies the alias policy (including invalidation); a stale bootstrap is never reused blindly.
-  const result = await runtime.queryClient.query(reportBootstrapQueryOptions(reportClient, { browser: false }));
-  await prefetchInitialDestination(
-    runtime,
-    reportClient,
-    sessionClient,
-    requireAvailableReportBootstrap(result),
-    pageUrl,
-    intent,
-  );
+  const bootstrap = await runtime.queryClient.query(reportBootstrapQueryOptions(reportClient, { browser: false }));
+  await prefetchInitialDestination(runtime, reportClient, sessionClient, bootstrap, pageUrl, intent);
 };
 
 /**
@@ -116,7 +99,7 @@ export const reportPageDataFor = (
     return { mode, payload: syntheticPayload, queryState: deferredLiveReportQueryState() };
   }
   if (serverQueryState === undefined) {
-    throw new ReportBootstrapUnavailableError();
+    throw new ReportBootstrapUnavailableError('read-failed');
   }
   return { mode, queryState: serverQueryState };
 };
@@ -125,7 +108,7 @@ const prefetchInitialDestination = async (
   runtime: WebQueryRuntime,
   reportClient: ReportQueryClient,
   sessionClient: SessionClientAdapter,
-  bootstrap: Extract<ReportRevisionBootstrapResult, { readonly ok: true }>,
+  bootstrap: AvailableReportBootstrap,
   pageUrl: URL,
   intent: boolean,
 ): Promise<void> => {

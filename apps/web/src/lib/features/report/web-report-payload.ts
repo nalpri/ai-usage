@@ -2,7 +2,11 @@ import { parseReportDatasets, withoutRetiredCursorFacet } from '@ai-usage/report
 import type { FocusedMachineFreshness, FocusedSupportResult } from '@ai-usage/report-core/focused-report-query';
 import type { UsageReportPayload } from '@ai-usage/report-core/report-data';
 import { parseServedRevision, type ServedRevision } from '@ai-usage/report-core/served-revision';
-import type { ReportRevisionBootstrapResult, ReportRevisionManifestResult } from '@ai-usage/web-contract/report';
+import type {
+  ReportRevisionBootstrapResult,
+  ReportRevisionManifestResult,
+  ReportUnavailableReason,
+} from '@ai-usage/web-contract/report';
 
 export type JsonValue = boolean | number | string | null | JsonValue[] | { [key: string]: JsonValue };
 
@@ -67,6 +71,7 @@ export interface InvalidRequestFingerprintError {
 
 export interface RevisionUnavailableError {
   message: string;
+  reason: ReportUnavailableReason;
   tag: 'RevisionUnavailable';
 }
 

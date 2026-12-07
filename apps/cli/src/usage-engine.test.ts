@@ -457,6 +457,31 @@ test('maps a foreground process crash without a control outcome to engine unavai
   }
 });
 
+test('a foreground engine started from a project ignores its bunfig.toml preload', async () => {
+  const fixture = await createForegroundFixture();
+  const project = path.join(fixture.root, 'project');
+  const entrypoint = path.join(fixture.root, 'launched-engine.ts');
+  const launchedPath = path.join(fixture.root, 'launched');
+  const preloadMarker = path.join(fixture.root, 'preload-ran');
+  await mkdir(project);
+  await writeFile(path.join(project, 'preload.ts'), `await Bun.write(${JSON.stringify(preloadMarker)}, 'ran');\n`);
+  await writeFile(path.join(project, 'bunfig.toml'), 'preload = ["./preload.ts"]\n');
+  await writeFile(entrypoint, `await Bun.write(${JSON.stringify(launchedPath)}, 'launched');\nprocess.exit(7);\n`);
+  try {
+    const engine = createLiveCliUsageEngine({
+      engineEntrypoint: entrypoint,
+      paths: { ...fixture.paths, operatorCwd: project },
+      writeDiagnostics: () => Promise.resolve(),
+    });
+
+    await expect(engine.execute({ command: 'publish' })).rejects.toMatchObject({ code: 'engine-unavailable' });
+    expect(await Bun.file(launchedPath).exists()).toBe(true);
+    expect(await Bun.file(preloadMarker).exists()).toBe(false);
+  } finally {
+    await rm(fixture.root, { force: true, recursive: true });
+  }
+});
+
 /**
  * A foreground engine holds the writer lock for the whole command. When the
  * CLI dies without cancelling it (SIGKILL, a closed terminal that kills only

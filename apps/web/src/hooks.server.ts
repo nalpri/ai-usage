@@ -6,13 +6,17 @@ import {
 import { type Handle, type HandleServerError, sequence } from '@sveltejs/kit/hooks';
 import { demoRouteDecision } from '#lib/features/shell/demo-policy.server.ts';
 import { webReadObservabilityLifecycle } from '#lib/server/observability/web-read-lifecycle.server.ts';
-import { resetReportHydrationBytes, snapshotReportHydrationBytes } from '#lib/server/perf/report-hydration-perf.ts';
+import {
+  handleSessionQueryPerfSnapshot,
+  type SessionQueryPerfCapture,
+} from '#lib/server/perf/session-query-perf-route.server.ts';
 import {
   observeUnexpectedServerError,
   printServerErrorLikeSvelteKit,
 } from '#lib/server/rpc/procedure-observation.server.ts';
 import { handleResponseCompression } from '../src/server/response-compression.server';
-import { getServerRuntimeMode } from '../src/server/runtime-mode.server';
+import { handleResponseSecurityHeaders } from '../src/server/response-security-headers.server';
+import { getServerRuntimeMode, privateE2eOverridesEnabled } from '../src/server/runtime-mode.server';
 import { handleTrustedLocalRequest } from '../src/server/trusted-local-hook.server';
 
 let observabilityInitialization: Promise<void> | undefined;
@@ -21,44 +25,11 @@ const initializeObservability = (): Promise<void> => {
   return observabilityInitialization;
 };
 
-const SESSION_QUERY_PERF_PATH = '/__ai-usage/perf/session-query';
-
-const handleSessionQueryPerfSnapshot = (request: Request): Response | undefined => {
-  if (!isSessionQueryPerformanceCaptureEnabled()) {
-    return;
-  }
-  const { pathname } = new URL(request.url);
-  if (pathname !== SESSION_QUERY_PERF_PATH) {
-    return;
-  }
-  if (request.method === 'DELETE') {
-    resetSessionQueryPerformanceCapture();
-    resetReportHydrationBytes();
-    return new Response(null, {
-      headers: { 'cache-control': 'no-store', 'x-ai-usage-sveltekit': 'active' },
-      status: 204,
-    });
-  }
-  if (request.method !== 'GET') {
-    return new Response(null, {
-      headers: { 'cache-control': 'no-store', 'x-ai-usage-sveltekit': 'active' },
-      status: 405,
-    });
-  }
-  return new Response(
-    JSON.stringify({
-      hydration: snapshotReportHydrationBytes(),
-      sqlite: readSessionQueryPerformanceCapture(),
-    }),
-    {
-      headers: {
-        'cache-control': 'no-store',
-        'content-type': 'application/json; charset=utf-8',
-        'x-ai-usage-sveltekit': 'active',
-      },
-      status: 200,
-    },
-  );
+// The package boundary lets only this hook import the benchmark instrumentation.
+const sessionQueryPerfCapture: SessionQueryPerfCapture = {
+  isEnabled: isSessionQueryPerformanceCaptureEnabled,
+  read: readSessionQueryPerformanceCapture,
+  reset: resetSessionQueryPerformanceCapture,
 };
 
 process.once('sveltekit:shutdown', async () => {
@@ -67,11 +38,11 @@ process.once('sveltekit:shutdown', async () => {
 });
 
 const handleApplicationRequest: Handle = async ({ event, resolve }) => {
-  const perfSnapshot = handleSessionQueryPerfSnapshot(event.request);
+  const perfSnapshot = handleSessionQueryPerfSnapshot(event.request, sessionQueryPerfCapture);
   if (perfSnapshot) {
     return perfSnapshot;
   }
-  const e2eOverridesEnabled = process.env.AI_USAGE_SVELTEKIT_PRIVATE_E2E_OVERRIDES === '1';
+  const e2eOverridesEnabled = privateE2eOverridesEnabled();
   const runtimeMode =
     e2eOverridesEnabled && event.request.headers.get('x-ai-usage-sveltekit-mode') === 'demo'
       ? 'demo'
@@ -137,4 +108,10 @@ export const handleError: HandleServerError = async (input) => {
 };
 
 // Compression is outermost so it also covers the trust-rejection and demo-policy short circuits.
-export const handle: Handle = sequence(handleResponseCompression, handleTrustedLocalRequest, handleApplicationRequest);
+// Security headers sit just inside it, outside the trust check, so those short circuits carry them too.
+export const handle: Handle = sequence(
+  handleResponseCompression,
+  handleResponseSecurityHeaders,
+  handleTrustedLocalRequest,
+  handleApplicationRequest,
+);

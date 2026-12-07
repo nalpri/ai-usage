@@ -1,6 +1,11 @@
 import { describe, expect, test } from 'bun:test';
 import type { CampaignLabelOverride } from '@ai-usage/report-core/campaign-label';
-import { focusedRevisionFingerprint } from '@ai-usage/report-core/focused-report-query';
+import {
+  focusedBreakdownFingerprint,
+  focusedOverviewFingerprint,
+  focusedRevisionFingerprint,
+  projectFocusedSupport,
+} from '@ai-usage/report-core/focused-report-query';
 import type {
   FocusedBreakdownRequest,
   FocusedOverviewRequest,
@@ -11,6 +16,8 @@ import type {
   ReportRevisionManifestResult,
 } from '@ai-usage/web-contract/report';
 import { isCancelledError, MutationObserver, QueryObserver } from '@tanstack/svelte-query';
+import { ReportBootstrapUnavailableError, ReportReadUnavailableError } from '../../features/report/core/report-errors';
+import { demoReportPayload } from '../../foundation/report-data';
 import { createHydratedWebQueryClient, createWebQueryClient, dehydrateWebQueryClient } from '../client';
 import { controlPlaneKey, finiteSwrKey } from '../keys';
 import { DEFAULT_BOUNDED_GC_TIME_MS, FINITE_SWR_STALE_TIME_MS } from '../policies';
@@ -35,18 +42,39 @@ import {
 } from './report';
 
 const revision = 'revision-1';
-const manifestUnavailable: ReportRevisionManifestResult = {
-  error: { message: 'No publication.', tag: 'RevisionUnavailable' },
+const storeBusy: ReportRevisionBootstrapResult = {
+  error: { message: 'Report data is unavailable.', reason: 'store-busy', tag: 'RevisionUnavailable' },
   ok: false,
   requestFingerprint: 'report-manifest:v1:{}',
 };
-const bootstrapUnavailable: ReportRevisionBootstrapResult = manifestUnavailable;
 const supportUnavailable: FocusedReportServerResult<FocusedSupportResult> = {
   error: { message: 'Expired.', revision, tag: 'RevisionExpired' },
   ok: false,
   requestFingerprint: 'focused-support-v1:fingerprint',
   revision,
 };
+const { rows: _rows, tableRows: _tableRows, ...demoSupport } = demoReportPayload;
+const supportData = projectFocusedSupport(demoSupport, { harness: [], machine: [], truncated: false }, { revision });
+const supportAvailable: FocusedReportServerResult<FocusedSupportResult> = {
+  data: supportData,
+  ok: true,
+  requestFingerprint: focusedRevisionFingerprint('support', { revision }),
+  revision,
+};
+const manifestAvailable: Extract<ReportRevisionManifestResult, { readonly ok: true }> = {
+  manifest: {
+    captureFingerprint: `${revision}-capture`,
+    expiresAt: 2,
+    generatedAt: demoSupport.generatedAt,
+    publishedAt: 1,
+    revision,
+    rowsBytes: 1,
+    supportBytes: 1,
+  },
+  ok: true,
+  requestFingerprint: 'report-manifest:v1:{}',
+};
+const bootstrapAvailable: ReportRevisionBootstrapResult = { ...manifestAvailable, bootstrap: supportData };
 const reportQuery: FocusedOverviewRequest['query'] = {
   filters: { fields: {}, harness: [], machine: [], origin: [], query: '' },
   range: { from: null, to: null },
@@ -186,7 +214,7 @@ describe('Report Query options', () => {
     mutableBreakdown.query.filters.query = 'mutated-filter';
 
     const queryClient = createWebQueryClient();
-    await Promise.all([
+    await Promise.allSettled([
       queryClient.fetchQuery(supportOptions),
       queryClient.fetchQuery(overviewOptions),
       queryClient.fetchQuery(breakdownOptions),
@@ -211,7 +239,7 @@ describe('Report Query options', () => {
       createReportClientStub({
         getReportRevisionBootstrap: (_options) => {
           serverCalls += 1;
-          return Promise.resolve(bootstrapUnavailable);
+          return Promise.resolve(bootstrapAvailable);
         },
       }),
       { browser: false },
@@ -220,7 +248,7 @@ describe('Report Query options', () => {
     expect(serverOptions.enabled).toBe(false);
     expect(serverOptions.staleTime).toBe(FINITE_SWR_STALE_TIME_MS);
     expect(serverOptions.gcTime).toBe(DEFAULT_BOUNDED_GC_TIME_MS);
-    expect(await serverClient.fetchQuery(serverOptions)).toEqual(bootstrapUnavailable);
+    expect(await serverClient.fetchQuery(serverOptions)).toEqual(bootstrapAvailable);
 
     const browserClient = createHydratedWebQueryClient(dehydrateWebQueryClient(serverClient));
     let browserCalls = 0;
@@ -230,7 +258,7 @@ describe('Report Query options', () => {
         createReportClientStub({
           getReportRevisionBootstrap: () => {
             browserCalls += 1;
-            return Promise.resolve(bootstrapUnavailable);
+            return Promise.resolve(bootstrapAvailable);
           },
         }),
         { browser: true },
@@ -241,7 +269,7 @@ describe('Report Query options', () => {
 
     expect(serverCalls).toBe(1);
     expect(browserCalls).toBe(0);
-    expect(observer.getCurrentResult().data).toEqual(bootstrapUnavailable);
+    expect(observer.getCurrentResult().data).toEqual(bootstrapAvailable);
 
     unsubscribe();
     serverClient.clear();
@@ -287,15 +315,15 @@ describe('Report Query options', () => {
     const reportClient = createReportClientStub({
       getFocusedReportSupport: () => {
         exactCalls += 1;
-        return Promise.resolve(supportUnavailable);
+        return Promise.resolve(supportAvailable);
       },
       getReportRevisionBootstrap: () => {
         bootstrapCalls += 1;
-        return Promise.resolve(bootstrapUnavailable);
+        return Promise.resolve(bootstrapAvailable);
       },
       getReportRevisionManifest: () => {
         manifestCalls += 1;
-        return Promise.resolve(manifestUnavailable);
+        return Promise.resolve(manifestAvailable);
       },
     });
     const manifestOptions = reportManifestQueryOptions(reportClient, { browser: true });
@@ -377,5 +405,149 @@ describe('Report Query options', () => {
     expect(queryClient.getQueryState(skillsKey)?.isInvalidated).toBe(false);
     expect(queryClient.getQueryState(exactKey)?.isInvalidated).toBe(false);
     queryClient.clear();
+  });
+
+  test('NUM-13: a failed exact read rejects with its typed error and is fetched again, never cached as data', async () => {
+    const queryFailed = (currentRevision: string, requestFingerprint: string) => ({
+      error: { message: 'Read unavailable.', revision: currentRevision, tag: 'QueryFailed' as const },
+      ok: false as const,
+      requestFingerprint,
+      revision: currentRevision,
+    });
+    const calls = { breakdown: 0, overview: 0, support: 0 };
+    const client = createReportClientStub({
+      getFocusedReportBreakdown: (request) => {
+        calls.breakdown += 1;
+        return Promise.resolve(queryFailed(request.query.revision, focusedBreakdownFingerprint(request)));
+      },
+      getFocusedReportOverview: (request) => {
+        calls.overview += 1;
+        return Promise.resolve(queryFailed(request.query.revision, focusedOverviewFingerprint(request)));
+      },
+      getFocusedReportSupport: (request) => {
+        calls.support += 1;
+        if (calls.support > 1) {
+          return Promise.resolve(supportAvailable);
+        }
+        return Promise.resolve(queryFailed(request.revision, focusedRevisionFingerprint('support', request)));
+      },
+    });
+    const queryClient = createWebQueryClient();
+    const supportOptions = reportSupportQueryOptions(client, { revision }, { browser: true });
+    const overviewOptions = reportOverviewQueryOptions(client, overviewRequest, { browser: true });
+    const breakdownOptions = reportBreakdownQueryOptions(client, breakdownRequest, { browser: true });
+    try {
+      await expect(queryClient.query(supportOptions)).rejects.toBeInstanceOf(ReportReadUnavailableError);
+      await expect(queryClient.query(overviewOptions)).rejects.toBeInstanceOf(ReportReadUnavailableError);
+      await expect(queryClient.query(breakdownOptions)).rejects.toBeInstanceOf(ReportReadUnavailableError);
+      expect(queryClient.getQueryData(supportOptions.queryKey)).toBeUndefined();
+      expect(queryClient.getQueryData(overviewOptions.queryKey)).toBeUndefined();
+      expect(queryClient.getQueryData(breakdownOptions.queryKey)).toBeUndefined();
+      expect(calls).toEqual({ breakdown: 1, overview: 1, support: 1 });
+      expect(await queryClient.query(supportOptions)).toEqual(supportData);
+      await expect(queryClient.query(overviewOptions)).rejects.toBeInstanceOf(ReportReadUnavailableError);
+      await expect(queryClient.query(breakdownOptions)).rejects.toBeInstanceOf(ReportReadUnavailableError);
+      expect(calls).toEqual({ breakdown: 2, overview: 2, support: 2 });
+    } finally {
+      queryClient.clear();
+    }
+  });
+
+  test('an exact read whose envelope names another revision is rejected, not cached', async () => {
+    const queryClient = createWebQueryClient();
+    const options = reportSupportQueryOptions(
+      createReportClientStub({
+        getFocusedReportSupport: () => Promise.resolve({ ...supportAvailable, revision: 'revision-other' }),
+      }),
+      { revision },
+      { browser: true },
+    );
+    try {
+      await expect(queryClient.query(options)).rejects.toThrow('does not match its exact request');
+      expect(queryClient.getQueryData(options.queryKey)).toBeUndefined();
+    } finally {
+      queryClient.clear();
+    }
+  });
+
+  test('K30: a failed bootstrap refresh keeps the last good report and exposes the closed reason as the error', async () => {
+    const answers: ReportRevisionBootstrapResult[] = [bootstrapAvailable, storeBusy];
+    let calls = 0;
+    const queryClient = createWebQueryClient();
+    const observer = new QueryObserver(
+      queryClient,
+      reportBootstrapQueryOptions(
+        createReportClientStub({
+          getReportRevisionBootstrap: () => {
+            const answer = answers[Math.min(calls, answers.length - 1)];
+            calls += 1;
+            return answer ? Promise.resolve(answer) : Promise.reject(new Error('No answer'));
+          },
+        }),
+        { browser: true },
+      ),
+    );
+    const unsubscribe = observer.subscribe(() => undefined);
+    try {
+      await observer.refetch();
+      expect(queryClient.getQueryData(reportBootstrapKey())).toEqual(bootstrapAvailable);
+      const refreshed = await observer.refetch();
+      expect(calls).toBe(2);
+      expect(queryClient.getQueryData(reportBootstrapKey())).toEqual(bootstrapAvailable);
+      expect(refreshed.data).toEqual(bootstrapAvailable);
+      expect(refreshed.error).toBeInstanceOf(ReportBootstrapUnavailableError);
+      expect((refreshed.error as ReportBootstrapUnavailableError).reason).toBe('store-busy');
+      expect(refreshed.error?.message).toBe('The usage store is busy. Retry in a moment.');
+    } finally {
+      unsubscribe();
+      queryClient.clear();
+    }
+  });
+
+  test('a navigation prefetch that found the report unavailable is shown by the destination observer, not requested again', async () => {
+    let calls = 0;
+    const client = createReportClientStub({
+      getReportRevisionBootstrap: () => {
+        calls += 1;
+        return Promise.resolve(storeBusy);
+      },
+    });
+    const queryClient = createWebQueryClient();
+    const failure = await queryClient
+      .query(reportBootstrapQueryOptions(client, { browser: false }))
+      .catch((cause: unknown) => cause);
+    expect(failure).toBeInstanceOf(ReportBootstrapUnavailableError);
+    const observer = new QueryObserver(queryClient, reportBootstrapQueryOptions(client, { browser: true }));
+    const unsubscribe = observer.subscribe(() => undefined);
+    try {
+      await Bun.sleep(0);
+      const mounted = observer.getCurrentResult();
+      expect(calls).toBe(1);
+      expect(mounted.isPending).toBe(false);
+      expect(mounted.error).toBeInstanceOf(ReportBootstrapUnavailableError);
+      expect((mounted.error as ReportBootstrapUnavailableError).reason).toBe('store-busy');
+
+      await observer.refetch();
+      expect(calls).toBe(2);
+    } finally {
+      unsubscribe();
+      queryClient.clear();
+    }
+  });
+
+  test('an unavailable manifest rejects with the same typed reason and is never cached as data', async () => {
+    const queryClient = createWebQueryClient();
+    const options = reportManifestQueryOptions(
+      createReportClientStub({ getReportRevisionManifest: () => Promise.resolve(storeBusy) }),
+      { browser: true },
+    );
+    try {
+      const failure = await queryClient.query(options).catch((cause: unknown) => cause);
+      expect(failure).toBeInstanceOf(ReportBootstrapUnavailableError);
+      expect(failure).toMatchObject({ reason: 'store-busy' });
+      expect(queryClient.getQueryData(reportManifestKey())).toBeUndefined();
+    } finally {
+      queryClient.clear();
+    }
   });
 });

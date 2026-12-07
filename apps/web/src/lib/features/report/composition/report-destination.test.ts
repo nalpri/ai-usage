@@ -19,8 +19,9 @@ import { QueryObserver } from '@tanstack/svelte-query';
 import { demoReportPayload } from '../../../foundation/report-data';
 import { createWebQueryClient } from '../../../query/client';
 import type { ReportQueryClient } from '../../../query/options/report';
-import { reportBootstrapQueryOptions, reportOverviewKey } from '../../../query/options/report';
+import { reportBootstrapKey, reportBootstrapQueryOptions, reportOverviewKey } from '../../../query/options/report';
 import {
+  isReportBootstrapReadFailure,
   prefetchReportDestinationIntent,
   type ReportDestinationQueryData,
   refreshReportDestination,
@@ -33,7 +34,7 @@ import { resetReportRegionQueries } from '../../../query/report-region-recovery'
 import type { SessionClientAdapter } from '../../../rpc/session-client';
 import { syntheticCampaignRow } from '../../sessions/table/session-table.fixtures';
 import { isExpectedPrefetchFailure } from '../../shell/prefetch-errors';
-import { ReportReadUnavailableError } from '../core/report-errors';
+import { ReportBootstrapUnavailableError, ReportReadUnavailableError } from '../core/report-errors';
 import {
   type FocusedReportDestination,
   FocusedReportRevisionExpiredError,
@@ -821,5 +822,135 @@ describe('report destination Query', () => {
     expect(observer.getCurrentResult().data?.destination.query.filters.query).toBe('accepted');
     unsubscribe();
     queryClient.clear();
+  });
+
+  test("marks every failure of its bootstrap read as the bootstrap's, whatever its type, and no other failure", async () => {
+    const transport = new TypeError('Failed to fetch');
+    const bootstrapAnswers: Array<() => ReturnType<ReportQueryClient['getReportRevisionBootstrap']>> = [
+      () => Promise.reject(transport),
+      () =>
+        Promise.resolve({
+          error: { message: 'Report data is unavailable.', reason: 'store-busy', tag: 'RevisionUnavailable' },
+          ok: false,
+          requestFingerprint: 'report-bootstrap:v1:{}',
+        }),
+      () => Promise.resolve(bootstrap('revision-refresh')),
+    ];
+    const overview = overviewDependencies((request) =>
+      Promise.resolve({
+        error: { message: 'Overview read unavailable', revision: request.query.revision, tag: 'QueryFailed' as const },
+        ok: false as const,
+        requestFingerprint: focusedOverviewFingerprint(request),
+        revision: request.query.revision,
+      }),
+    );
+    const dependencies = {
+      ...overview,
+      reportClient: {
+        ...overview.reportClient,
+        getReportRevisionBootstrap: () => {
+          const answer = bootstrapAnswers.shift();
+          if (answer === undefined) {
+            return Promise.reject(new Error('Unexpected bootstrap read'));
+          }
+          return answer();
+        },
+      },
+    };
+    const destination = overviewDestination();
+    const failureOf = async (): Promise<unknown> => {
+      try {
+        await refreshReportDestination(dependencies, destination);
+      } catch (cause) {
+        return cause;
+      }
+      throw new Error('The destination read was expected to fail.');
+    };
+    try {
+      // A transport failure is not a typed refusal, yet it is the bootstrap's failure all the same.
+      const transportFailure = await failureOf();
+      expect(transportFailure).toBe(transport);
+      expect(dependencies.queryClient.getQueryState(reportBootstrapKey())?.error).toBe(transport);
+      expect(isReportBootstrapReadFailure(transportFailure)).toBe(true);
+
+      const refusal = await failureOf();
+      expect(refusal).toBeInstanceOf(ReportBootstrapUnavailableError);
+      expect(isReportBootstrapReadFailure(refusal)).toBe(true);
+
+      const readFailure = await failureOf();
+      expect(readFailure).toBeInstanceOf(ReportReadUnavailableError);
+      expect(isReportBootstrapReadFailure(readFailure)).toBe(false);
+      expect(isReportBootstrapReadFailure(new TypeError('Failed to fetch'))).toBe(false);
+    } finally {
+      dependencies.queryClient.clear();
+    }
+  });
+
+  test('a failed Overview read is not served from cache: the next refresh calls the server again', async () => {
+    let calls = 0;
+    const dependencies = overviewDependencies((request) => {
+      calls += 1;
+      if (calls === 1) {
+        return Promise.resolve({
+          error: {
+            message: 'Overview read unavailable',
+            revision: request.query.revision,
+            tag: 'QueryFailed' as const,
+          },
+          ok: false as const,
+          requestFingerprint: focusedOverviewFingerprint(request),
+          revision: request.query.revision,
+        });
+      }
+      return Promise.resolve(successfulOverview(request));
+    });
+    const destination = overviewDestination();
+    try {
+      await expect(refreshReportDestination(dependencies, destination)).rejects.toBeInstanceOf(
+        ReportReadUnavailableError,
+      );
+      const result = await refreshReportDestination(dependencies, destination);
+      expect(result.descriptor.revision).toBe('revision-refresh');
+      expect(result.overview.revision).toBe('revision-refresh');
+      expect(calls).toBe(2);
+    } finally {
+      dependencies.queryClient.clear();
+    }
+  });
+
+  test('a failed Breakdown read is not served from cache: the next refresh calls the server again', async () => {
+    let breakdownCalls = 0;
+    const overview = overviewDependencies((request) => Promise.resolve(successfulOverview(request)));
+    const reportClient: ReportQueryClient = {
+      ...overview.reportClient,
+      getFocusedReportBreakdown: (request) => {
+        breakdownCalls += 1;
+        if (breakdownCalls === 1) {
+          return Promise.resolve({
+            error: {
+              message: 'Breakdown read unavailable',
+              revision: request.query.revision,
+              tag: 'QueryFailed' as const,
+            },
+            ok: false as const,
+            requestFingerprint: focusedBreakdownFingerprint(request),
+            revision: request.query.revision,
+          });
+        }
+        return Promise.resolve(successfulBreakdown(request));
+      },
+    };
+    const dependencies = { ...overview, reportClient };
+    const destination = breakdownDestination();
+    try {
+      await expect(refreshReportDestination(dependencies, destination)).rejects.toBeInstanceOf(
+        ReportReadUnavailableError,
+      );
+      const result = await refreshReportDestination(dependencies, destination);
+      expect(result.breakdown?.revision).toBe('revision-refresh');
+      expect(breakdownCalls).toBe(2);
+    } finally {
+      dependencies.queryClient.clear();
+    }
   });
 });

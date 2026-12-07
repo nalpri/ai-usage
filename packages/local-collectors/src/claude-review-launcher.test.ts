@@ -138,13 +138,14 @@ describe('claude review launcher', () => {
   });
 
   test('states the exact read-only argument vector, settings and hooks excluded', () => {
-    const args = claudeReviewArguments(
-      { effort: 'high', launchSessionId: LAUNCH_SESSION_ID, maxTurns: 6, model: 'opus' },
-      'PROMPT',
-    );
+    const args = claudeReviewArguments({
+      effort: 'high',
+      launchSessionId: LAUNCH_SESSION_ID,
+      maxTurns: 6,
+      model: 'opus',
+    });
     expect(args).toEqual([
       '-p',
-      'PROMPT',
       '--output-format',
       'stream-json',
       '--verbose',
@@ -183,7 +184,7 @@ describe('claude review launcher', () => {
       '--effort',
       'high',
     ]);
-    const plain = claudeReviewArguments({ effort: null, launchSessionId: LAUNCH_SESSION_ID, model: null }, 'P');
+    const plain = claudeReviewArguments({ effort: null, launchSessionId: LAUNCH_SESSION_ID, model: null });
     expect(plain).toEqual(
       expect.not.arrayContaining(['--model', '--effort', '--dangerously-skip-permissions', '--mcp-config', '--bare']),
     );
@@ -200,6 +201,9 @@ describe('claude review launcher', () => {
         'if (process.env.LEAKED_SECRET !== undefined) { process.exit(9); }',
         'if (!process.cwd().endsWith("/checkout")) { process.exit(8); }',
         'if (!(args.includes("--permission-mode") && args[args.indexOf("--permission-mode") + 1] === "plan")) { process.exit(7); }',
+        // The prompt reaches the harness on stdin, never in argv.
+        'const stdin = await Bun.stdin.text();',
+        'if (!(stdin.includes(" one\\n+two\\n>>>end of patch") && stdin.includes("Target session: Fixture title"))) { process.exit(10); }',
         emit(INIT_LINE),
         'await new Promise((resolve) => setTimeout(resolve, 80));',
         emit(
@@ -227,8 +231,10 @@ describe('claude review launcher', () => {
       },
     );
     expect(launch.pid).toBeGreaterThan(0);
-    expect(launch.args[1]).toBe(launch.prompt);
-    expect(launch.args.slice(5, 7)).toEqual(['--session-id', LAUNCH_SESSION_ID]);
+    expect(launch.args[0]).toBe('-p');
+    // No reviewed text sits in the process table: neither the patch nor the session title.
+    expect(launch.args.filter((arg) => arg.includes('Fixture title') || arg.includes('+two'))).toEqual([]);
+    expect(launch.args.slice(4, 6)).toEqual(['--session-id', LAUNCH_SESSION_ID]);
     expect(launch.prompt).toContain('Target session: Fixture title');
     expect(launch.scope).toMatchObject({ base: 'first-parent', kind: 'commit', subject: 'second: add a line' });
     expect(launch.scope.headSha).toMatch(SHA);

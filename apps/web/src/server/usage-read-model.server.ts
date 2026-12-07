@@ -1,8 +1,8 @@
 import type { FocusedSupportResult } from '@ai-usage/report-core/focused-report-query';
 import type { UsageMergeBundle } from '@ai-usage/report-core/merge-bundle';
-import { projectLatestProviderQuotaObservation } from '@ai-usage/report-core/provider-quota';
 import { createProviderStatusDataset, type ProviderStatusDataset } from '@ai-usage/report-core/provider-status';
 import type { SkillObservationDataset } from '@ai-usage/report-core/skill-observation-summary';
+import { queryCurrentProviderQuotaHeads } from '@ai-usage/report-data/provider-quota-history';
 import {
   queryServedRevisionData,
   type ServedRevisionQueryError,
@@ -16,7 +16,6 @@ import {
   queryCurrentServedLocalProjectSources,
   queryCurrentServedReportRevision,
   queryCurrentServedReportRevisionBootstrap,
-  queryLatestProviderQuotaObservations,
   queryLocalMergeBundle,
   queryLocalRowLastSeen,
   queryUsageLocalMachine,
@@ -198,16 +197,14 @@ export const createSqliteUsageReadModel = (options: SqliteUsageReadModelOptions)
     ),
   readLatestProviderQuota: async (callOptions) => {
     const result = await runReadEffect(
-      queryLatestProviderQuotaObservations({
+      queryCurrentProviderQuotaHeads({
         dbPath: options.dbPath,
+        machine: 'all',
         maximumObservations: MAXIMUM_RAIL_QUOTA_OBSERVATIONS,
       }),
       callOptions,
     );
-    return createProviderStatusDataset(
-      result.observations.map(projectLatestProviderQuotaObservation),
-      options.now === undefined ? undefined : new Date(options.now()),
-    );
+    return createProviderStatusDataset(result.heads, options.now === undefined ? undefined : new Date(options.now()));
   },
   readLocalMergeBundle: (callOptions) =>
     runReadEffect(

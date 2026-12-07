@@ -7,7 +7,6 @@ import {
 import { collectionSourceDefinitions } from '@ai-usage/report-core';
 import { isRecord } from '@ai-usage/report-core/datasets';
 import { parseSessionQueryRequest, sessionQueryFingerprint } from '@ai-usage/report-core/session-query';
-import { parseSourceControlCommandResponse } from '@ai-usage/report-core/source-control';
 import type { Page, Request } from '@playwright/test';
 import { expect, reportViewsFor, test, waitForFocusedReportSettled } from './browser-test';
 import { capturePlan073Smoke } from './plan073-smoke';
@@ -19,7 +18,7 @@ import {
   rpcStringFieldValues,
 } from './rpc-test-transport';
 import { createServerStateNetworkTrace } from './server-state-network';
-import { freezeSessionScrollCollectionSources } from './session-scroll-source-control';
+import { freezeSessionScrollCollectionSources, restoreCollectionSourceDefaults } from './session-scroll-source-control';
 
 const NON_EMPTY_ATTRIBUTE_PATTERN = /.+/;
 const SERIALIZED_GENERATED_AT_PATTERN = /generatedAt:"([^"]+)"/;
@@ -449,42 +448,7 @@ test('upgrades a live all-time Day cache exactly once after the date domain reso
     trace.dispose();
     await page.close();
     // Other production tests exercise the fixture's normal enabled collection sources.
-    const restoreSource = async ({ defaultEnabled, id }: (typeof collectionSourceDefinitions)[number]) => {
-      const response = await request.post('/api/source-control/command', {
-        data: { command: 'set-enabled', enabled: defaultEnabled, sourceId: id },
-        headers: { origin: baseURL! },
-      });
-      const restored = parseSourceControlCommandResponse(await response.json());
-      if (!(response.ok() && restored.ok)) {
-        throw new Error('Could not restore the synthetic collection source');
-      }
-      return restored.snapshot;
-    };
-    for (const definition of collectionSourceDefinitions) {
-      await restoreSource(definition);
-    }
-    await expect
-      .poll(
-        async () => {
-          const snapshot = await restoreSource(collectionSourceDefinitions[0]!);
-          const { publication } = snapshot;
-          return {
-            policiesRestored: collectionSourceDefinitions.every(
-              ({ defaultEnabled, id }) =>
-                snapshot.sources.find((source) => source.id === id)?.policy ===
-                (defaultEnabled ? 'enabled' : 'disabled'),
-            ),
-            publicationSettled:
-              !(publication.dirty || publication.pendingDemand || publication.queued || publication.running) &&
-              publication.publishedGeneration >= publication.dirtyGeneration &&
-              publication.acknowledgedRequestGeneration >= publication.requestedGeneration,
-            queueDepth: snapshot.queueDepth,
-            runningCount: snapshot.runningCount,
-          };
-        },
-        { message: 'Restored fixture sources and their publication must settle before the next test', timeout: 60_000 },
-      )
-      .toEqual({ policiesRestored: true, publicationSettled: true, queueDepth: 0, runningCount: 0 });
+    await restoreCollectionSourceDefaults(request, baseURL!);
   }
 });
 
@@ -683,7 +647,8 @@ test('records one exact expiry and one failed background refresh while retaining
   let interceptedCount = 0;
   await page.route('**/rpc/report/focusedOverview', async (route) => {
     interceptedCount += 1;
-    if (interceptedCount > 2) {
+    // Two expired answers (the read and its one retry at a fresh descriptor), then one failed refresh.
+    if (interceptedCount > 3) {
       await route.continue();
       return;
     }
@@ -712,7 +677,9 @@ test('records one exact expiry and one failed background refresh while retaining
   await expect(completeOutput).toBeVisible();
   await expect(workspace).toHaveAttribute('data-plan-069-workspace', 'last-good');
   const expiryCounts = trace.counts('expiry');
-  expect(expiryCounts.operations).toEqual({ 'report.focusedOverview': 1, 'report.revisionBootstrap': 1 });
+  // A failed exact read is never cached, so the one retry at a fresh descriptor asks for the Overview
+  // again even when the bootstrap names the same revision (plan 138, packet A).
+  expect(expiryCounts.operations).toEqual({ 'report.focusedOverview': 2, 'report.revisionBootstrap': 1 });
   writeCharacterization('exact-revision-expiry', expiryCounts);
 
   interceptedOutcome = 'QueryFailed';

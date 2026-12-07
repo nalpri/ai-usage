@@ -12,6 +12,7 @@ import {
   parseFocusedOverviewServerResult,
   parseFocusedSupportServerResult,
   reportContract,
+  reportUnavailableReasons,
 } from './report';
 
 const query: FocusedOverviewRequest['query'] = {
@@ -225,5 +226,25 @@ describe('report contract', () => {
         requestFingerprint: 'report-manifest:v1:{}',
       }).success,
     ).toBe(true);
+  });
+
+  test('a revision unavailable answer carries one closed reason token', () => {
+    const bootstrapOutput = reportContract.report.revisionBootstrap['~orpc'].outputSchema!;
+    const manifestOutput = reportContract.report.revisionManifest['~orpc'].outputSchema!;
+    const unavailable = (reason: unknown) => ({
+      error: { message: 'Report data is unavailable.', reason, tag: 'RevisionUnavailable' },
+      ok: false,
+      requestFingerprint: 'report-manifest:v1:{}',
+    });
+    for (const reason of reportUnavailableReasons) {
+      const bootstrap = safeParse(bootstrapOutput, unavailable(reason));
+      expect(bootstrap.success).toBe(true);
+      expect(bootstrap.output).toEqual(unavailable(reason));
+      expect(safeParse(manifestOutput, unavailable(reason)).success).toBe(true);
+    }
+    expect(safeParse(bootstrapOutput, unavailable('store-missing')).success).toBe(false);
+    expect(safeParse(manifestOutput, unavailable('unknown')).success).toBe(false);
+    const { reason: _reason, ...withoutReason } = unavailable('read-failed').error;
+    expect(safeParse(bootstrapOutput, { ...unavailable('read-failed'), error: withoutReason }).success).toBe(false);
   });
 });

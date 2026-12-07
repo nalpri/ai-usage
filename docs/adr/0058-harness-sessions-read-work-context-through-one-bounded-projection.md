@@ -4,6 +4,11 @@
 - **Date**: 2026-10-22
 - **Extends**: 0009, 0027, 0050, 0056
 
+> Amended 2026-12-06 (plan 138): the CLI may also import
+> `report-data/provider-quota-history`, the one read of the current quota heads,
+> whose import closure is report-core and `usage-store/reader`. It stays a
+> read-only consumer. The decision is otherwise unchanged.
+
 ## Context
 
 A harness session (Claude Code, Codex) resuming work in a checkout needs to

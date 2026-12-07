@@ -339,7 +339,8 @@ router branch (ADR 0084). Browser imports remain contract-first.
   or transitively.
 - `apps/cli` may import effect-runtime, report-core,
   `@ai-usage/report-data/portable-report`,
-  `@ai-usage/report-data/work-context-read`, usage-engine-control,
+  `@ai-usage/report-data/work-context-read`,
+  `@ai-usage/report-data/provider-quota-history`, usage-engine-control,
   `usage-store/reader`, and `@ai-usage/usage-engine/main` for a bounded
   foreground process. The executable is a terminal process boundary, not an
   in-process runtime dependency. CLI must not import collectors,

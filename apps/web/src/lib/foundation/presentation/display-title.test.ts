@@ -26,7 +26,7 @@ test('preserves ordinary coding titles', () => {
 
 test('cleans explicit Markdown and well-formed common entities once', () => {
   const cases: readonly (readonly [string, string])[] = [
-    ['▸ nathan @ nixos \\~ \\>&#x20; update **Update** \\====== Log:', '▸ nathan @ nixos ~ > update Update Log:'],
+    ['▸ user @ host \\~ \\>&#x20; update **Update** \\====== Log:', '▸ user @ host ~ > update Update Log:'],
     ['**bold**', 'bold'],
     ['*em*', 'em'],
     ['_em_', 'em'],

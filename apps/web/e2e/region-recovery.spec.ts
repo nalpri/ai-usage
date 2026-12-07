@@ -1,5 +1,7 @@
 import type { Page } from '@playwright/test';
 import { expect, test, waitForHydratedNavigation, waitForHydratedReport } from './browser-test';
+import { encodeRpcResponseBody } from './rpc-test-transport';
+import { afterAnimationFrame } from './session-scroll-driver';
 import { settleAnimations } from './settle-animations';
 
 test('the Work threads route has neither report header drift nor report progress', async ({ page }) => {
@@ -184,4 +186,157 @@ test('optional quota failure preserves a 200 document and exposes a local client
   await expect(unavailable).toHaveCount(0);
   await expect(page.locator('[data-report-overview]')).toBeVisible();
   expect(await page.evaluate(() => Reflect.get(globalThis, '__quotaRetryDocument'))).toBe('retained');
+});
+
+/**
+ * Fails one browser read the way its procedure reports an outage, marked as intended for the browser
+ * failure gate, until `release` is called. The SPA navigation below makes the page read in the browser.
+ * `holdFailures` keeps the next failures unanswered until the function it returns is called.
+ */
+const failRpcReadUntilReleased = async (page: Page, rpcPath: string) => {
+  let failing = true;
+  let failures = 0;
+  let held: Promise<void> | null = null;
+  await page.route(
+    (url) => url.pathname === rpcPath,
+    async (route) => {
+      if (!failing) {
+        await route.fallback();
+        return;
+      }
+      failures += 1;
+      if (held) {
+        await held;
+      }
+      await route.fulfill({
+        body: encodeRpcResponseBody({
+          code: 'Unavailable',
+          data: {},
+          defined: true,
+          message: 'Temporarily unavailable.',
+          status: 503,
+        }),
+        contentType: 'application/json',
+        headers: { 'x-ai-usage-expected-error': 'shell-route' },
+        status: 503,
+      });
+    },
+  );
+  return {
+    failures: () => failures,
+    holdFailures: () => {
+      const gate = Promise.withResolvers<void>();
+      held = gate.promise;
+      return () => {
+        held = null;
+        gate.resolve();
+      };
+    },
+    release: () => {
+      failing = false;
+    },
+  };
+};
+
+const navigateInDocument = async (page: Page, linkName: string): Promise<void> => {
+  await page.goto('/sources');
+  await waitForHydratedNavigation(page);
+  await page.locator('[data-app-navigation="desktop"]').getByRole('link', { name: linkName, exact: true }).click();
+};
+
+for (const surface of [
+  {
+    label: 'Skills',
+    link: 'Skills',
+    loaded: '[data-skills-workspace]',
+    read: 'snapshot',
+    rpcPath: '/rpc/skills/snapshot',
+  },
+  {
+    label: 'Skills',
+    link: 'Skills',
+    loaded: '[data-skills-workspace]',
+    read: 'project inventories',
+    rpcPath: '/rpc/skills/projectInventories',
+  },
+  { label: 'Machine fleet', link: 'Sync', loaded: '#machine-fleet-title', read: 'fleet', rpcPath: '/rpc/sync/fleet' },
+]) {
+  test(`K37: ${surface.label} offers a Retry that reaches the server after a failed ${surface.read} read`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1600, height: 1000 });
+    const outage = await failRpcReadUntilReleased(page, surface.rpcPath);
+    await navigateInDocument(page, surface.link);
+    const unavailable = page.getByRole('region', { name: surface.label, exact: true });
+    await expect(unavailable.getByText(`${surface.label} is temporarily unavailable.`)).toBeVisible();
+    // The page enables its queries one frame after it mounts, and an errored read without data is asked
+    // again then. Let that request fail too before the outage ends, so only Retry can recover the page.
+    await afterAnimationFrame(page);
+    await afterAnimationFrame(page);
+    await expect(unavailable.getByText(`${surface.label} is temporarily unavailable.`)).toBeVisible();
+    const failedReads = outage.failures();
+    expect(failedReads).toBeGreaterThan(0);
+
+    outage.release();
+    await unavailable.getByRole('button', { name: 'Retry', exact: true }).click();
+    await expect(page.locator(surface.loaded).first()).toBeVisible();
+    await expect(page.locator('[data-region-unavailable]')).toHaveCount(0);
+  });
+}
+
+for (const surface of [
+  { label: 'Skills', link: 'Skills', rpcPath: '/rpc/skills/snapshot' },
+  { label: 'Machine fleet', link: 'Sync', rpcPath: '/rpc/sync/fleet' },
+]) {
+  test(`K37: a ${surface.label} Retry that fails again keeps its region, its focus and says the retry failed`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1600, height: 1000 });
+    const outage = await failRpcReadUntilReleased(page, surface.rpcPath);
+    await navigateInDocument(page, surface.link);
+    const unavailable = page.getByRole('region', { name: surface.label, exact: true });
+    await expect(unavailable.getByText(`${surface.label} is temporarily unavailable.`)).toBeVisible();
+    await afterAnimationFrame(page);
+    await afterAnimationFrame(page);
+    await expect(unavailable.getByText(`${surface.label} is temporarily unavailable.`)).toBeVisible();
+
+    const answerHeldFailures = outage.holdFailures();
+    const failedReads = outage.failures();
+    await unavailable.getByRole('button', { name: 'Retry', exact: true }).focus();
+    await page.keyboard.press('Enter');
+    await expect.poll(outage.failures).toBeGreaterThan(failedReads);
+    // While the retry runs, the failure and its busy Retry stay where the reader's focus is.
+    await expect(unavailable.getByRole('button', { name: 'Retrying…', exact: true })).toBeFocused();
+    answerHeldFailures();
+
+    await expect(unavailable).toContainText('Retry failed. Try again.');
+    await expect(unavailable.getByRole('button', { name: 'Retry', exact: true })).toBeFocused();
+  });
+}
+
+test('K37: a Provider quota Retry that fails again keeps its region, its focus and says the retry failed', async ({
+  context,
+  page,
+}) => {
+  await page.setViewportSize({ width: 1600, height: 1000 });
+  await context.setExtraHTTPHeaders({ 'x-ai-usage-sveltekit-quota-error': 'once' });
+  const outage = await failRpcReadUntilReleased(page, '/rpc/quota/history');
+  await page.goto('/');
+  await waitForHydratedReport(page);
+  const unavailable = page.getByRole('region', { name: 'Provider quota', exact: true });
+  await expect(unavailable.getByText('Provider quota is temporarily unavailable.')).toBeVisible();
+
+  const answerHeldFailures = outage.holdFailures();
+  const failedReads = outage.failures();
+  const retry = unavailable.getByRole('button', { name: 'Provider quota unavailable. Retry', exact: true });
+  await retry.focus();
+  await page.keyboard.press('Enter');
+  await expect.poll(outage.failures).toBeGreaterThan(failedReads);
+  // No reading ever arrived, so the retry keeps the unavailable region and its busy Retry focused.
+  await expect(unavailable).toHaveAttribute('aria-busy', 'true');
+  await expect(retry).toBeFocused();
+  answerHeldFailures();
+
+  await expect(unavailable).toContainText('Retry failed. Try again.');
+  await expect(retry).toBeFocused();
 });

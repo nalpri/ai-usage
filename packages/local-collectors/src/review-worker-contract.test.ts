@@ -197,7 +197,7 @@ const fakeHarness = async (harness: Harness, body: string, options: FakeOptions 
       `if (${isHelp}) { process.stdout.write(${JSON.stringify(`${help}\n`)}); process.exit(0); }`,
       harness === 'codex'
         ? 'const stdin = args.at(-1) === "-" ? await new Response(Bun.stdin.stream()).text() : null;'
-        : 'const stdin = null;',
+        : 'const stdin = await new Response(Bun.stdin.stream()).text();',
       `writeFileSync(${JSON.stringify(record)}, JSON.stringify({ args, cwd: process.cwd(), env: process.env, stdin }));`,
       'const outputIndex = args.indexOf("-o");',
       'const outputPath = outputIndex < 0 ? null : args[outputIndex + 1];',
@@ -312,6 +312,8 @@ describe.each(HARNESSES)('review worker adapter contract: $adapter.harness', (ha
       limits: [...DELEGATION_HARNESS_CONTROLS[adapter.harness].limits],
       model: 'declared-model',
     });
+    // Neither adapter confines reads to the checkout; the guarantee says so.
+    expect(run.guarantee.limits).toContain('reads are not confined to the checkout');
     const outcome = await run.outcome;
     expect(outcome).toMatchObject({
       exitCode: 0,
@@ -364,8 +366,9 @@ describe.each(HARNESSES)('review worker adapter contract: $adapter.harness', (ha
         '--session-id',
         MARKER,
       ]);
-      expect(args[1]).toBe(PROMPT);
-      expect(stdin).toBeNull();
+      expect(args[0]).toBe('-p');
+      expect(args.filter((argument) => argument.includes(PROMPT))).toEqual([]);
+      expect(stdin).toBe(PROMPT);
     } else {
       expect(env.CODEX_HOME).toBe('/tmp/codex-home-fixture');
       expect(env.CLAUDE_CONFIG_DIR).toBeUndefined();

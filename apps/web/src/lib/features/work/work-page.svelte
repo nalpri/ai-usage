@@ -25,7 +25,9 @@
     workAttentionRequest,
     workAttentionRequestFromSearch,
   } from '../../query/options/work-attention';
+  import { createRetainedQueryFailure } from '../../query/retained-failure.svelte';
   import { useOptionalWebQueryRpcContext } from '../../query/rpc-context.svelte';
+  import { workSessionsFailure } from '../../query/work-prefetch';
   import { createReportClient } from '../../rpc/report-client';
   import { createSessionClientAdapter } from '../../rpc/session-client';
   import { ssrUnavailableClient } from '../../rpc/ssr-placeholder';
@@ -196,7 +198,9 @@
   const bootstrapQuery = createQuery(() =>
     reportBootstrapQueryOptions(clients.report, { browser: browser && data.mode === 'live' }),
   );
-  const bootstrap = $derived(bootstrapQuery.data?.ok ? bootstrapQuery.data : null);
+  const bootstrap = $derived(bootstrapQuery.data ?? null);
+  // A Retry clears the error of a refused bootstrap while it asks again; the latest refusal stays named.
+  const bootstrapFailure = createRetainedQueryFailure(() => bootstrapQuery);
   const revision = $derived(
     data.mode === 'live' ? (bootstrap?.manifest.revision ?? 'work-unavailable') : WORK_DEMO_REVISION,
   );
@@ -232,20 +236,23 @@
   const ordinary = $derived(items.filter((item) => item.row.origin !== 'classifier'));
   const reviews = $derived(items.filter((item) => item.row.origin === 'classifier'));
   let reviewsOpen = $state(false);
-  const sessionsUnavailable = $derived(
-    Boolean(
-      bootstrapQuery.error ||
-        (bootstrapQuery.data && !bootstrapQuery.data.ok) ||
-        sessions.error ||
-        (data.initialFailure && !sessions.data),
-    ),
+  const sessionsFailure = $derived(
+    workSessionsFailure(data.initialFailure, {
+      bootstrapData: bootstrapQuery.data,
+      bootstrapFailure: bootstrapFailure.current,
+      sessionsError: sessions.error,
+      sessionsLoaded: sessions.data !== undefined,
+    }),
   );
   const retryAll = (): void => {
     if (contextRead.ok) {
       attentionQuery.refetch();
     }
     bootstrapQuery.refetch();
-    sessions.refetch();
+    // Without a bootstrap there is no revision to read; its answer enables the sessions read.
+    if (data.mode !== 'live' || bootstrap !== null) {
+      sessions.refetch();
+    }
   };
   const focusDrawerClose = async (): Promise<void> => {
     await tick();
@@ -427,11 +434,11 @@
               {sessions.error ? 'unavailable' : 'loading'}. Related sessions use that same retained revision.
             </p>
           {/if}
-          {#if sessionsUnavailable}
+          {#if sessionsFailure}
             <section class={workPanel} role="alert">
               <p class={workHeading}>Session observations are unavailable</p>
-              {#if data.initialFailure && !sessions.data}
-                <p class={workMuted}>{data.initialFailure.message}</p>
+              {#if sessionsFailure.message}
+                <p class={workMuted}>{sessionsFailure.message}</p>
               {/if}
               <p class={workMuted}>
                 The stored revision could not be read. This does not establish that there is nothing to do.

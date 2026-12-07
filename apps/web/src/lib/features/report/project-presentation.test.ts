@@ -8,6 +8,7 @@ import {
   projectSearchRows,
   projectsEmptyMessage,
 } from './project-presentation';
+import { reportEmptyStateFor } from './report-empty-state';
 
 const source = (
   id: string,
@@ -197,7 +198,12 @@ describe('project breakdown presentation', () => {
     expect(projectSearchRows(rows, 'shared', catalogue)).toEqual([rows[2]!]);
     expect(projectSearchRows(rows, 'FIXTURE-APP', catalogue)).toEqual([rows[0]!, rows[1]!]);
     expect(projectSearchRows(rows, 'zzz', catalogue)).toEqual([]);
-    expect(projectsEmptyMessage('  ')).toBe('No projects');
-    expect(projectsEmptyMessage('x')).toBe('No breakdown rows match this search');
+    const filteredZero = reportEmptyStateFor({ matchingSessionCount: 0, totalSessionCount: 4 });
+    expect(projectsEmptyMessage('  ', null)).toBe('No projects');
+    expect(projectsEmptyMessage('x', filteredZero)).toBe('No breakdown rows match this search');
+    expect(projectsEmptyMessage('', filteredZero)).toBe('No sessions match these filters');
+    expect(projectsEmptyMessage('', reportEmptyStateFor({ matchingSessionCount: 0, totalSessionCount: 0 }))).toBe(
+      'No local usage yet',
+    );
   });
 });

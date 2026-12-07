@@ -49,6 +49,41 @@ bun run start
 `bun run start:web-only` is an explicit diagnostic that reads an existing store
 and never starts an engine.
 
+## Environment variables
+
+Paths must be absolute. The engine, web, CLI and MCP server refuse a relative value, with one
+exception: only `bun run start` refuses a relative `AI_USAGE_LOG_DIR`; elsewhere a relative
+`AI_USAGE_LOG_DIR` is ignored and the default is used.
+
+Operator settings:
+
+| Name | What it changes | Default |
+|---|---|---|
+| `PORT` | Port of the web listener, always bound to `127.0.0.1` | `3000` (`5173` for `bun run dev`) |
+| `AI_USAGE_HOME` | Home directory whose harness histories are read and under which the store and engine state live | `HOME` |
+| `AI_USAGE_DATABASE_PATH` | The usage store file | `.config/ai-usage/usage-store.sqlite` under the usage home |
+| `AI_USAGE_ENGINE_STATE_DIR` | Engine state directory: rendezvous file, upload inbox and the working directory of the quota helpers | `.config/ai-usage/engine` under the usage home |
+| `AI_USAGE_ROOT_DIR` | Config root: where `ai-usage.config.ts` is read and the root the engine identifies itself with | the installation (`bun run start`, the CLI and the MCP server) |
+| `AI_USAGE_LOG_DIR` | Directory of the wide-event logs | `logs/` in the installation |
+| `AI_USAGE_TEMP_ROOT` | Temporary root of the engine and its workers | `TMPDIR`, else the system temporary directory |
+| `AI_USAGE_ENGINE_PORT` | Port of the engine control plane under `bun run start` | a free port chosen at start |
+| `AI_USAGE_CLAUDE_EXECUTABLE` | The Claude Code CLI the engine probes and launches reviews with: an absolute path or a bare name | `claude` on the allow-listed `PATH` |
+| `AI_USAGE_CODEX_EXECUTABLE` | The Codex CLI the engine probes and launches workers with | `codex` |
+| `AI_USAGE_PERF` | `1` or `true` prints benchmark timings and opens the benchmark-only Session query counters route | off |
+
+Set by tooling; do not set by hand:
+
+| Name | Who sets it |
+|---|---|
+| `AI_USAGE_ENGINE_INSTANCE_ID` | `bun run start`, a fresh id per start, which the engine echoes so the supervisor knows its own engine |
+| `AI_USAGE_DELEGATION_DEPTH` | The engine, on every delegated or review worker; a process that has it never delegates |
+| `AI_USAGE_SVELTEKIT_PHASE` | The web scripts (`dev`, `build`, `check`), to keep each phase's generated output apart |
+| `AI_USAGE_SVELTEKIT_PRIVATE_E2E_OVERRIDES` | The dev Playwright configs; honoured only in E2E mode, and `bun run start` pins it to `0` |
+| `VITE_AI_USAGE_DEMO`, `VITE_AI_USAGE_E2E` | The demo launcher and the dev Playwright configs select the synthetic modes; `bun run start` pins both to `0` |
+| `AI_USAGE_WEB_ADAPTER_*` | Owned by `apps/web/start.mjs`; inherited values are deleted |
+| `AI_USAGE_PRODUCTION_SMOKE`, `AI_USAGE_CODEX_FIXTURE_LOG` | The production smoke and the runtime I/O measurement |
+| `AI_USAGE_PRODUCTION_E2E_*`, `AI_USAGE_*_E2E`, `AI_USAGE_*_RECORD`, `AI_USAGE_NATIVE_CODEX_*`, `AI_USAGE_CODEX_NATIVE_REFUSAL`, `AI_USAGE_PLAN073_SMOKE_DIR`, `AI_USAGE_WORK_CAPTURES_DIR`, `AI_USAGE_SESSION_BENCHMARK_OUTPUT` | The browser suites and their fixtures (`apps/web/playwright.*.config.ts`, `apps/web/e2e/`) |
+
 ## Checks
 
 `bun run verify` is the broad local gate: check, lint, typecheck (with Effect

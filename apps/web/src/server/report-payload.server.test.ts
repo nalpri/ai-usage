@@ -11,12 +11,13 @@ import {
   USAGE_ENGINE_PROTOCOL_VERSION,
 } from '@ai-usage/usage-engine-control';
 import type { UsageEngineControlClient } from '@ai-usage/usage-engine-control/client';
-import type { ServedReportRevisionManifest } from '@ai-usage/usage-store/reader';
+import { type ServedReportRevisionManifest, UsageStoreError } from '@ai-usage/usage-store/reader';
 import { reportManifestRequestFingerprint } from '../lib/features/report/web-report-payload';
 import { demoReportPayload } from '../lib/foundation/report-data';
 import {
   getReportRevisionBootstrapForServer,
   getReportRevisionManifestForServer,
+  reportUnavailableReasonFor,
   saveProjectGroupsForServer,
   saveProjectGroupsFromRequestForServer,
 } from './report-payload.server';
@@ -135,15 +136,56 @@ test('returns a stable unavailable result when the read-only store cannot be ope
   });
 
   expect(await getReportRevisionBootstrapForServer(unavailable)).toEqual({
-    error: { message: 'Report data is unavailable.', tag: 'RevisionUnavailable' },
+    error: { message: 'Report data is unavailable.', reason: 'no-store', tag: 'RevisionUnavailable' },
     ok: false,
     requestFingerprint: reportManifestRequestFingerprint,
   });
   expect(await getReportRevisionManifestForServer(unavailable)).toEqual({
-    error: { message: 'Report data is unavailable.', tag: 'RevisionUnavailable' },
+    error: { message: 'Report data is unavailable.', reason: 'no-store', tag: 'RevisionUnavailable' },
     ok: false,
     requestFingerprint: reportManifestRequestFingerprint,
   });
+});
+
+test.each([
+  ['store-missing', 'no-store'],
+  ['revision-unavailable', 'no-publication'],
+  ['schema-too-new', 'store-newer'],
+  ['schema-too-old', 'store-older'],
+  ['corrupt', 'store-corrupt'],
+  ['busy', 'store-busy'],
+  ['storage-failure', 'read-failed'],
+  ['migration-failure', 'read-failed'],
+] as const)(
+  'maps the store failure %s to the closed reason %s without forwarding its message',
+  async (storeReason, expected) => {
+    const cause = new UsageStoreError({
+      message: 'read /private/store/usage.sqlite: failed',
+      operation: 'read',
+      reason: storeReason,
+    });
+    expect(reportUnavailableReasonFor(cause)).toBe(expected);
+    const failing = readModelWith({
+      readCurrentBootstrap: () => Promise.reject(cause),
+      readCurrentManifest: () => Promise.reject(cause),
+    });
+    const bootstrap = await getReportRevisionBootstrapForServer(failing);
+    const manifest = await getReportRevisionManifestForServer(failing);
+    for (const result of [bootstrap, manifest]) {
+      expect(result).toEqual({
+        error: { message: 'Report data is unavailable.', reason: expected, tag: 'RevisionUnavailable' },
+        ok: false,
+        requestFingerprint: reportManifestRequestFingerprint,
+      });
+      expect(JSON.stringify(result)).not.toContain('/private/');
+    }
+  },
+);
+
+test('maps a failure that is not a store error to read-failed', () => {
+  expect(reportUnavailableReasonFor(new Error('engine exploded'))).toBe('read-failed');
+  expect(reportUnavailableReasonFor({ reason: 'not-a-store-reason' })).toBe('read-failed');
+  expect(reportUnavailableReasonFor(undefined)).toBe('read-failed');
 });
 
 test('forwards only an opaque revision-keyed project group command to the engine', async () => {

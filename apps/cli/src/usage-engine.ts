@@ -302,7 +302,18 @@ export const createLiveCliUsageEngine = (options: CreateLiveCliUsageEngineOption
     });
     // `--no-orphans`: a CLI killed without cancelling (SIGKILL) takes the
     // foreground engine, and the writer lock it holds, down with it.
-    const argv = [process.execPath, '--no-orphans', '--no-env-file', engineEntrypoint, 'once', JSON.stringify(request)];
+    // `--no-env-file` and `--config=/dev/null`: the engine starts in the
+    // caller's directory, so neither its `.env` nor a `bunfig.toml` preload
+    // there may reach the store's writer process (ADR 0103).
+    const argv = [
+      process.execPath,
+      '--no-orphans',
+      '--no-env-file',
+      '--config=/dev/null',
+      engineEntrypoint,
+      'once',
+      JSON.stringify(request),
+    ];
     const child = Bun.spawn(argv, {
       cwd: options.paths.operatorCwd,
       // Its own process group: a terminal Ctrl-C reaches the whole foreground

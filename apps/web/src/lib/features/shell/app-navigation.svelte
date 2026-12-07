@@ -313,6 +313,8 @@
   });
 
   afterNavigate((navigation) => {
+    // A completed navigation ends the failure it may have followed.
+    navigationFailure = false;
     historyFocus.afterUpdate(navigation.type, navigation.to?.url ?? pageUrl);
     queueMicrotask(() => {
       currentEntryKey = seedCurrentEntry(pendingEntryKey || undefined);
@@ -492,9 +494,10 @@
   };
 </script>
 
-{#if navigationFailure || pageStateFailure}
-  <p aria-live="polite" class={css({ srOnly: true })}>Navigation failed. Try again.</p>
-{/if}
+<!-- Always present, so a later failure after a cleared one is announced again. -->
+<p aria-live="polite" class={css({ srOnly: true })} data-navigation-failure>
+  {navigationFailure || pageStateFailure ? 'Navigation failed. Try again.' : ''}
+</p>
 
 <DiscardNavigationDialog onDiscard={discardBlockedNavigation} onKeep={keepBlockedNavigation} open={blockedNavigation} />
 

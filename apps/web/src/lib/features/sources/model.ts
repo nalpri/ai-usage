@@ -89,3 +89,14 @@ export const compactRevision = (revision: string): string =>
   revision.length <= revisionDisplayBounds.maxInlineLength
     ? revision
     : `${revision.slice(0, revisionDisplayBounds.prefixLength)}…${revision.slice(-revisionDisplayBounds.suffixLength)}`;
+
+/** What the Sources page says while it has no snapshot, by the reason it has none. */
+export const sourceControlPlaceholder = (state: Pick<SourceControlClientState, 'connection'>): string => {
+  if (state.connection === 'protocol-mismatch') {
+    return 'The usage engine is incompatible with this web app. Restart both on the same version; this page reconnects by itself.';
+  }
+  if (state.connection === 'disconnected') {
+    return 'The usage engine is unreachable. Reconnecting…';
+  }
+  return 'Connecting to the source control plane…';
+};

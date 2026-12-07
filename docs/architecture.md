@@ -231,6 +231,18 @@ plus two minutes for a collection command, five minutes for any other
 `usage-engine-control/src/completion.ts`); the CLI uses the same ceiling as
 the deadline of a foreground `once`.
 
+### Web listener
+
+The web listener authenticates no local caller
+([ADR 0102](adr/0102-web-listener-trusts-every-local-process.md)). It binds
+`127.0.0.1` only and checks a loopback `Host`, Fetch Metadata and `Origin`
+when present, and the CSRF rule on mutations: these stop browsers on other
+sites, not local processes. Every process on this machine that can reach the
+port, including other OS users and sandboxed agents allowed loopback TCP, can
+read every report and perform every UI mutation, worker launches included.
+The engine token protects the control plane only from processes that cannot
+reach the web listener.
+
 ### Read path
 
 `@ai-usage/usage-store/reader` opens only an existing compatible database with
@@ -869,6 +881,11 @@ jq -c 'select(.boundary == "publication") | {emittedAt, revision: .annotations.r
 - Production listeners bind only to numeric loopback. Multi-machine
   transfer remains explicit files copied out of band; there is no peer discovery
   or LAN transport.
+- Web pages carry a nonce Content-Security-Policy (scripts need the nonce,
+  nothing loads from another origin), and every response that passes through
+  `handle` carries `nosniff` and `referrer-policy: same-origin`; static assets
+  and SvelteKit's form-CSRF refusal are served before `handle`
+  ([ADR 0101](adr/0101-web-responses-nonce-csp-and-baseline-headers.md)).
 
 ## Guardrails
 

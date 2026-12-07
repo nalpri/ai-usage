@@ -17,7 +17,7 @@ import {
   sessionQueryFingerprint,
   sessionRowIdentity,
 } from '@ai-usage/report-core/session-query';
-import type { ReportRevisionBootstrapResult } from '@ai-usage/web-contract/report';
+import { type ReportRevisionBootstrapResult, reportUnavailableReasons } from '@ai-usage/web-contract/report';
 import { ORPCError } from '@orpc/client';
 import { parseDashboardSearchUrl } from '../../../foundation/navigation/svelte/dashboard-url';
 import { demoReportPayload } from '../../../foundation/report-data';
@@ -53,9 +53,9 @@ import {
   prefetchReportRoute,
   ReportBootstrapUnavailableError,
   reportPageDataFor,
-  requireAvailableReportBootstrap,
   SyntheticReportUnavailableError,
 } from './report-bootstrap';
+import { reportUnavailableCopy } from './report-errors';
 
 const liveOptions = () => ({
   pageUrl: new URL('http://report.invalid/'),
@@ -66,7 +66,7 @@ const liveOptions = () => ({
 });
 
 const unavailableResult: ReportRevisionBootstrapResult = {
-  error: { message: 'private engine detail', tag: 'RevisionUnavailable' },
+  error: { message: 'private engine detail', reason: 'read-failed', tag: 'RevisionUnavailable' },
   ok: false,
   requestFingerprint: 'report-manifest:v1:{}',
 };
@@ -375,9 +375,26 @@ describe('report bootstrap', () => {
       runtime.queryClient.clear();
     }
   });
-  it('turns typed unavailability into a bounded route error', () => {
-    expect(() => requireAvailableReportBootstrap(unavailableResult)).toThrow(ReportBootstrapUnavailableError);
-    expect(() => requireAvailableReportBootstrap(unavailableResult)).toThrow('Report data is temporarily unavailable.');
+  it('turns typed unavailability into a bounded route error that names its reason', async () => {
+    const failure = await acquireLiveReportQueryState(liveOptions(), {
+      createClient: () =>
+        reportClientFixture({ ...unavailableResult, error: { ...unavailableResult.error, reason: 'store-older' } }),
+    }).then(
+      () => {
+        throw new Error('An unavailable bootstrap must reject the route acquisition');
+      },
+      (cause: unknown) => cause,
+    );
+    expect(failure).toBeInstanceOf(ReportBootstrapUnavailableError);
+    expect(failure).toMatchObject({ reason: 'store-older', status: 503 });
+    expect((failure as Error).message).toBe(reportUnavailableCopy('store-older'));
+    expect((failure as Error).message).not.toContain('private engine detail');
+  });
+
+  it.each(reportUnavailableReasons)('gives the %s reason one fixed sentence', (reason) => {
+    const error = new ReportBootstrapUnavailableError(reason);
+    expect(error.message).toBe(reportUnavailableCopy(reason));
+    expect(error.message.length).toBeGreaterThan(0);
   });
 
   it.each(['demo', 'e2e'] as const)('selects the %s payload without acquiring server state', (mode) => {
@@ -444,16 +461,16 @@ describe('report bootstrap', () => {
     let overviewCount = 0;
     const queryState = await acquireLiveReportQueryState(liveOptions(), {
       createClient: () =>
-        reportClientFixture(successfulResult(), () => {
+        reportClientFixture(successfulResult(), (request) => {
           overviewCount += 1;
-          return Promise.resolve({ error: { message: 'stub', tag: 'RevisionUnavailable' }, ok: false } as never);
+          return successfulOverviewClient().getFocusedReportOverview(request);
         }),
     });
 
     expect(overviewCount).toBe(1);
     const keys = queryState.dehydratedState.queries.map((query) => query.queryKey);
-    expect(keys).toHaveLength(2);
     expect(keys).toContainEqual(reportBootstrapKey());
+    expect(keys.some((key) => key[2] === 'report' && key[5] === 'overview')).toBe(true);
   });
 
   it('keeps the route usable when the Overview prefetch fails', async () => {

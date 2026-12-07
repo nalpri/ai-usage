@@ -414,9 +414,13 @@
       </div>
       {#if view.adoptionCandidates.length === 0}
         <p class={meta}>
-          {view.invocationLowerBound
-            ? 'No unmanaged invocation-evidence row appears in this response.'
-            : 'Every skill with invocation evidence resolves to a managed inventory entry.'}
+          {#if view.invocationLowerBound}
+            No unmanaged invocation-evidence row appears in this response.
+          {:else if view.invocationEvidenceRowCount === 0}
+            No invocation evidence was recorded for any skill in this response.
+          {:else}
+            Every skill with invocation evidence resolves to a managed inventory entry.
+          {/if}
         </p>
       {:else}
         {#each view.adoptionGroups as group (group.residence)}

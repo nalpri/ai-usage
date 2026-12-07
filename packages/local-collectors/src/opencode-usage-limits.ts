@@ -1,5 +1,4 @@
 import { createHash } from 'node:crypto';
-import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
   type BoundedProcessError,
@@ -62,6 +61,11 @@ export interface OpenCodeUsageLimitsSourceOptions {
   /** Injected in tests. */
   readonly run?: BoundedProcessRunner;
   readonly timeoutMs?: number;
+  /**
+   * The helper's working directory: an empty, owner-only directory the engine owns. Required, so no
+   * caller falls back to a shared or world-writable one.
+   */
+  readonly workingDirectory: string;
 }
 
 /**
@@ -93,7 +97,7 @@ const processFailure = (error: BoundedProcessError): OpenCodeQuotaCollectionErro
 };
 
 export const createOpenCodeUsageLimitsBatchSource = (
-  options: OpenCodeUsageLimitsSourceOptions = {},
+  options: OpenCodeUsageLimitsSourceOptions,
 ): ProviderQuotaBatchSource<OpenCodeQuotaCollectionError> => {
   const run = options.run ?? runBoundedProcess;
   const command = options.command ?? 'opencode';
@@ -108,8 +112,8 @@ export const createOpenCodeUsageLimitsBatchSource = (
           args: OPENCODE_USAGE_LIMITS_ARGS,
           classifyStderr,
           command,
-          // The route answers for a location; a neutral one keeps the engine's checkout out of it.
-          cwd: tmpdir(),
+          // An empty engine-owned directory: no project config or plugin can be picked up from it.
+          cwd: options.workingDirectory,
           env: OPENCODE_ENVIRONMENT,
           maximumOutputBytes: options.maximumOutputBytes ?? DEFAULT_MAXIMUM_OUTPUT_BYTES,
           ...(request.signal === undefined ? {} : { signal: request.signal }),

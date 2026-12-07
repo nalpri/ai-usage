@@ -98,3 +98,22 @@ test('scrolling the window down to the replay keeps the campaign list bounded', 
   expect(await documentHeight()).toBe(settled);
   await expect(replay.getByRole('heading', { level: 2 })).toBeInViewport();
 });
+
+test('replay retries native events that local history could not read and shows them once read', async ({ page }) => {
+  await page.goto('/campaigns?range=all');
+  await waitForHydratedNavigation(page);
+  await page.addScriptTag({
+    type: 'module',
+    url: '/src/lib/features/campaigns/campaign-replay-endpoint.e2e-fixture.ts',
+  });
+  await page.getByLabel('Fixture first answer', { exact: true }).selectOption('history-unavailable');
+  const replay = page.getByRole('region', { name: 'Campaign replay', exact: true });
+  await expect(replay.getByText('Native events unavailable: Local history is unavailable.')).toBeVisible();
+  const reads = page.locator('[data-detail-requests]');
+  await expect(reads).toHaveAttribute('data-detail-requests', '1');
+
+  await replay.getByRole('button', { name: 'Retry native events', exact: true }).click();
+  await expect(reads).toHaveAttribute('data-detail-requests', '2');
+  await expect(replay.getByText('Opening fractional replay event', { exact: true })).toBeVisible();
+  await expect(replay.getByRole('button', { name: 'Retry native events', exact: true })).toHaveCount(0);
+});

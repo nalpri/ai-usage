@@ -1,3 +1,4 @@
+import { ReportBootstrapUnavailableError, reportUnavailableCopy } from '../features/report/core/report-errors';
 import { createReportClient } from '../rpc/report-client';
 import { createSessionClientAdapter, type SessionClientAdapter } from '../rpc/session-client';
 import { resolveWorkAttentionClient, type WorkAttentionClient } from '../rpc/work-attention-client';
@@ -16,6 +17,44 @@ export interface WorkLoadFailure {
   readonly kind: 'attention-unavailable' | 'bootstrap-unavailable' | 'revision-expired' | 'session-unavailable';
   readonly message: string;
 }
+
+/** The Work sessions list is unavailable; `message` is the reason it names, when one is known. */
+export interface WorkSessionsFailure {
+  readonly message: string | null;
+}
+
+/**
+ * Whether the Work sessions list is unavailable (`null` when it is not): a failed browser bootstrap
+ * read, with its refusal's sentence; else the server's failure while nothing read in the browser has
+ * superseded it; else a failed browser sessions read.
+ */
+export const workSessionsFailure = (
+  initialFailure: WorkLoadFailure | null,
+  browserRead: {
+    readonly bootstrapData: unknown;
+    /** The browser bootstrap failure as `createRetainedQueryFailure` keeps it: through a pending Retry. */
+    readonly bootstrapFailure: unknown;
+    readonly sessionsError: unknown;
+    readonly sessionsLoaded: boolean;
+  },
+): WorkSessionsFailure | null => {
+  if (browserRead.bootstrapFailure) {
+    return {
+      message:
+        browserRead.bootstrapFailure instanceof ReportBootstrapUnavailableError
+          ? reportUnavailableCopy(browserRead.bootstrapFailure.reason)
+          : null,
+    };
+  }
+  const serverFailureStands =
+    initialFailure !== null &&
+    !browserRead.sessionsLoaded &&
+    !(initialFailure.kind === 'bootstrap-unavailable' && browserRead.bootstrapData !== undefined);
+  if (serverFailureStands) {
+    return { message: initialFailure.message };
+  }
+  return browserRead.sessionsError ? { message: null } : null;
+};
 
 /** Each Work surface fails on its own: a missing dataset never hides the served session roots, nor the reverse. */
 export interface WorkPrefetchFailures {
@@ -71,7 +110,7 @@ const prefetchAttention = async (
     return { kind: 'attention-unavailable', message: context.error.message };
   }
   try {
-    await runtime.queryClient.fetchQuery(workAttentionQueryOptions(client, context.input, serverContext));
+    await runtime.queryClient.query(workAttentionQueryOptions(client, context.input, serverContext));
     return null;
   } catch (cause) {
     if (isAbort(cause)) {
@@ -86,25 +125,29 @@ const prefetchSessions = async (
   synthetic: WorkPrefetchSources['sessions'],
 ): Promise<WorkLoadFailure | null> => {
   if (synthetic) {
-    await runtime.queryClient.fetchInfiniteQuery(workSessionsOptions(synthetic.client, synthetic.revision));
+    await runtime.queryClient.infiniteQuery(workSessionsOptions(synthetic.client, synthetic.revision));
     return null;
   }
   let stage: 'bootstrap' | 'sessions' = 'bootstrap';
   try {
-    const bootstrap = await runtime.queryClient.fetchQuery(
+    const bootstrap = await runtime.queryClient.query(
       reportBootstrapQueryOptions(createReportClient(runtime.rpc), { browser: false }),
     );
-    if (!bootstrap.ok) {
-      return null;
-    }
     stage = 'sessions';
-    await runtime.queryClient.fetchInfiniteQuery(
+    await runtime.queryClient.infiniteQuery(
       workSessionsOptions(createSessionClientAdapter(runtime.rpc.session), bootstrap.manifest.revision),
     );
     return null;
   } catch (cause) {
     if (isAbort(cause)) {
       throw cause;
+    }
+    if (cause instanceof ReportBootstrapUnavailableError) {
+      // No store or no report yet: the Work page has no session roots to show, which is not a failure.
+      if (cause.reason === 'no-publication' || cause.reason === 'no-store') {
+        return null;
+      }
+      return { kind: 'bootstrap-unavailable', message: reportUnavailableCopy(cause.reason) };
     }
     if (cause instanceof SessionRevisionExpiredError) {
       return {

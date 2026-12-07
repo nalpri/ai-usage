@@ -8,7 +8,7 @@ import {
   quotaHistoryKey,
   quotaRetentionIdentity,
 } from '../identities/quota';
-import { finiteSwrKey } from '../keys';
+import { collectionSwrKey } from '../keys';
 import { webQueryPolicies } from '../policies';
 
 export { type QuotaHistoryPolicyIdentity, type QuotaHistoryRange, quotaHistoryKey } from '../identities/quota';
@@ -19,7 +19,7 @@ export interface QuotaQueryExecution {
 }
 
 export type QuotaQueryClient = Pick<ReportClient, 'getProviderQuotaHistory'>;
-export const quotaRailKey = () => finiteSwrKey('quota', 'rail');
+export const quotaRailKey = () => collectionSwrKey('quota', 'rail');
 
 export const resetQuotaRailForRecovery = (queryClient: QueryClient): Promise<void> =>
   queryClient.resetQueries({ queryKey: quotaRailKey(), exact: true }, { throwOnError: true });
@@ -30,9 +30,10 @@ export const quotaRailHistoryRequest = (now: Date): ProviderQuotaHistoryRequest 
   to: now.toISOString(),
 });
 
+/** The rail is a current readout of collection-written heads: it polls on the collection cadence. */
 export const quotaRailQueryOptions = (client: QuotaQueryClient, execution: QuotaQueryExecution) =>
   queryOptions({
-    ...webQueryPolicies.finiteSwr,
+    ...webQueryPolicies.collectionFactsSwr,
     enabled: execution.browser && execution.enabled,
     queryFn: async ({ signal }) =>
       await client.getProviderQuotaHistory(quotaRailHistoryRequest(new Date()), { signal }),

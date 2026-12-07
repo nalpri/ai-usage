@@ -69,6 +69,7 @@
     resolveTimelineGranularity,
     type TimelineGranularityPreference,
   } from '../range/report-range-model';
+  import { reportEmptyStateFor } from '../report-empty-state';
   import { activeTimelineSeriesKeys } from './active-timeline-series';
   import { createFocusedReportE2EFixture } from './focused-report-e2e-fixture';
   import { importReportLazyModule } from './lazy-module-e2e-fixture';
@@ -295,6 +296,9 @@
     }),
   );
   const breakdown = $derived(projectFocusedBreakdown(serializedRows, reportSupport, { query: focusedQuery }));
+  const reportEmptyState = $derived(
+    reportEmptyStateFor({ matchingSessionCount: overview.summary.sessionCount, totalSessionCount }),
+  );
   const primary = $derived(primaryDashboardTabFor(renderedSearch.tab));
   $effect(() => {
     if (primary === 'breakdown' && !dashboardBreakdownModule) {
@@ -526,6 +530,7 @@
     />
     <SessionTable
       {columnVisibility}
+      emptyState={reportEmptyState}
       initialWindowAnchor={sessionWindowAnchorOwner.available()}
       onClearFilters={navigation.clearAllFilters}
       onColumnVisibilityChange={(updater) => {
@@ -566,6 +571,7 @@
         models: breakdown.groups.models,
         projects: breakdown.groups.projects,
       }}
+      emptyState={reportEmptyState}
       navigation={{
         onSortChange: navigation.setBreakdownSort,
         onTabChange: navigation.setBreakdownTab,

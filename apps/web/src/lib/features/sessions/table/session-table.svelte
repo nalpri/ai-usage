@@ -60,6 +60,7 @@
   } from '../../../foundation/session/session-table-schema';
   import type { StateChangeHandler, TableSortingState, TableVisibilityState } from '../../../foundation/table/state';
   import type { SessionCampaignPage } from '../../../query/options/session-window';
+  import type { ReportEmptyState } from '../../report/report-empty-state';
   import { calculateSessionViewportHeight } from '../session-row-window';
   import {
     browserSessionSurfaceModeEnvironment,
@@ -101,6 +102,8 @@
   interface Props {
     campaignChildren?: ReadonlyMap<string, SessionCampaignPage>;
     columnVisibility: TableVisibilityState;
+    /** Why the table is empty; without one an empty table reads as filtered to zero. */
+    emptyState?: ReportEmptyState | null;
     hasMoreRows?: boolean;
     initialExpanded?: ExpandedState;
     initialSurfaceMode?: Exclude<SessionSurfaceMode, 'pending'>;
@@ -127,6 +130,7 @@
   let {
     campaignChildren = new Map(),
     columnVisibility,
+    emptyState = null,
     hasMoreRows = false,
     initialExpanded = {},
     initialWindowAnchor,
@@ -488,9 +492,14 @@
     {#if loading}
       <span aria-live="polite">Loading sessions…</span>
     {:else}
-      <div class={emptyActions}>
-        <span>No sessions match the current filters</span>
-        <button class={ghostButton} onclick={onClearFilters} type="button">Clear filters</button>
+      <div class={emptyActions} data-session-empty-kind={emptyState?.kind ?? 'filtered-zero'}>
+        {#if emptyState?.actionIntent === 'open-sources'}
+          <span>{emptyState.title}</span>
+          <a class={ghostButton} href="/sources">{emptyState.actionLabel}</a>
+        {:else}
+          <span>No sessions match these filters</span>
+          <button class={ghostButton} onclick={onClearFilters} type="button">Clear filters</button>
+        {/if}
       </div>
     {/if}
   </div>

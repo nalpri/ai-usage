@@ -5,13 +5,14 @@ import {
   projectSessionCampaignChildren,
   projectSessionPage,
 } from '@ai-usage/report-core/session-query';
-import type { ReportRevisionBootstrapResult } from '@ai-usage/web-contract/report';
+import type { ReportRevisionBootstrapResult, ReportUnavailableReason } from '@ai-usage/web-contract/report';
 import { StandardRPCJsonSerializer, StandardRPCSerializer } from '@orpc/client/standard';
 import { InfiniteQueryObserver, keepPreviousData, QueryObserver } from '@tanstack/svelte-query';
 import { demoReportPayload } from '../../foundation/report-data';
-import { createHydratedWebQueryClient } from '../../query/client';
+import { createHydratedWebQueryClient, createWebQueryClient } from '../../query/client';
 import { createWebQueryRuntime } from '../../query/composition';
 import { retainedCampaignOptions } from '../../query/options/campaigns';
+import { reportBootstrapQueryOptions } from '../../query/options/report';
 import { sessionCampaignInfiniteOptions } from '../../query/options/session-window';
 import { WORK_PAGE_SIZE, workRequest, workSessionsOptions } from '../../query/options/work';
 import {
@@ -20,10 +21,12 @@ import {
   workAttentionRequest,
   workAttentionRequestFromSearch,
 } from '../../query/options/work-attention';
-import { prefetchWorkQueries } from '../../query/work-prefetch';
+import { retainedQueryFailure } from '../../query/retained-failure.svelte';
+import { prefetchWorkQueries, workSessionsFailure } from '../../query/work-prefetch';
 import { createWebRpcClient } from '../../rpc/client';
 import type { SessionClientAdapter } from '../../rpc/session-client';
 import type { WorkAttentionClient } from '../../rpc/work-attention-client';
+import { ReportBootstrapUnavailableError, reportUnavailableCopy } from '../report/core/report-errors';
 import { syntheticWorkAttentionDataset } from './attention/work-attention-synthetic';
 import { loadWorkPageData, workPrefetchSourcesFor } from './work-load';
 import { createSyntheticWorkClient, WORK_DEMO_REVISION } from './work-synthetic';
@@ -129,6 +132,42 @@ describe('Work bounded stored metadata and Query hydration', () => {
     expect(data.queryState.dehydratedState.queries).toEqual([]);
     expect(JSON.stringify(data)).not.toContain('synthetic private transport detail');
   });
+  const loadWithRefusedBootstrap = (reason: ReportUnavailableReason) =>
+    loadWorkPageData(
+      {
+        url: new URL('http://work.invalid/work'),
+        rpc: createWebRpcClient({
+          url: 'http://work.invalid/rpc',
+          fetch: (request) => {
+            if (new URL(request.url).pathname !== '/rpc/report/revisionBootstrap') {
+              return Promise.reject(new Error('Only the report bootstrap is read here'));
+            }
+            const refused: ReportRevisionBootstrapResult = {
+              error: { message: 'synthetic private engine detail', reason, tag: 'RevisionUnavailable' },
+              ok: false,
+              requestFingerprint: 'report-bootstrap:v1:{}',
+            };
+            return Promise.resolve(Response.json(serializer.serialize(refused)));
+          },
+        }),
+      },
+      'live',
+    );
+  test.each(['store-busy', 'store-corrupt'] as const)(
+    'SSR shows a %s bootstrap refusal as a bootstrap failure in its fixed sentence',
+    async (reason) => {
+      const data = await loadWithRefusedBootstrap(reason);
+      expect(data.initialFailure).toEqual({ kind: 'bootstrap-unavailable', message: reportUnavailableCopy(reason) });
+      expect(JSON.stringify(data)).not.toContain('synthetic private engine detail');
+    },
+  );
+  test.each(['no-publication', 'no-store'] as const)(
+    'SSR treats a %s bootstrap as no session roots yet, not as a failure',
+    async (reason) => {
+      const data = await loadWithRefusedBootstrap(reason);
+      expect(data.initialFailure).toBeNull();
+    },
+  );
   test('display-row activity can belong to a later child, never claims a root-only timestamp', () => {
     const root = {
       ...sample,
@@ -448,5 +487,132 @@ describe('Work bounded stored metadata and Query hydration', () => {
     expect(page.itemCount).toBe(70);
     expect(page.items).toHaveLength(25);
     expect(new Set(page.items.map((item) => item.row.rowId)).size).toBe(25);
+  });
+});
+
+describe('whether the Work sessions list is unavailable, and the reason it names', () => {
+  const busy = { kind: 'bootstrap-unavailable', message: reportUnavailableCopy('store-busy') } as const;
+  const expired = {
+    kind: 'revision-expired',
+    message: 'The stored session revision expired before it could be read.',
+  } as const;
+  const notRead = { bootstrapData: undefined, bootstrapFailure: null, sessionsError: null, sessionsLoaded: false };
+
+  test('keeps the server refusal until the browser has read the bootstrap', () => {
+    expect(workSessionsFailure(busy, notRead)).toEqual({ message: reportUnavailableCopy('store-busy') });
+  });
+
+  test('names the newer refusal of the browser read, not the server one', () => {
+    expect(
+      workSessionsFailure(busy, {
+        ...notRead,
+        bootstrapFailure: new ReportBootstrapUnavailableError('store-corrupt'),
+      }),
+    ).toEqual({ message: reportUnavailableCopy('store-corrupt') });
+  });
+
+  test('names no refusal after a browser read failed without a reason', () => {
+    expect(workSessionsFailure(busy, { ...notRead, bootstrapFailure: new Error('offline') })).toEqual({
+      message: null,
+    });
+  });
+
+  test('is available while the sessions load once the browser read the bootstrap the server was refused', () => {
+    expect(workSessionsFailure(busy, { ...notRead, bootstrapData: bootstrap })).toBeNull();
+  });
+
+  test('keeps a server failure of the sessions read until the sessions load', () => {
+    expect(workSessionsFailure(expired, { ...notRead, bootstrapData: bootstrap })).toEqual({
+      message: expired.message,
+    });
+    expect(workSessionsFailure(expired, { ...notRead, bootstrapData: bootstrap, sessionsLoaded: true })).toBeNull();
+  });
+
+  test('is unavailable without a reason when the browser sessions read fails', () => {
+    expect(
+      workSessionsFailure(null, { ...notRead, bootstrapData: bootstrap, sessionsError: new Error('offline') }),
+    ).toEqual({ message: null });
+  });
+
+  test('is available when nothing failed', () => {
+    expect(workSessionsFailure(null, notRead)).toBeNull();
+  });
+});
+
+describe('the Work sessions refusal through a bootstrap Retry', () => {
+  const refusal = (reason: ReportUnavailableReason): ReportRevisionBootstrapResult => ({
+    error: { message: 'transported message', reason, tag: 'RevisionUnavailable' },
+    ok: false,
+    requestFingerprint: 'report-bootstrap:v1:{}',
+  });
+
+  test('names the latest browser refusal while a Retry is pending, and none once it succeeds', async () => {
+    const mounted = Promise.withResolvers<ReportRevisionBootstrapResult>();
+    const answers: Promise<ReportRevisionBootstrapResult>[] = [mounted.promise];
+    const queryClient = createWebQueryClient();
+    const observer = new QueryObserver(
+      queryClient,
+      reportBootstrapQueryOptions(
+        {
+          getFocusedReportBreakdown: () => Promise.reject(new Error('unused')),
+          getFocusedReportOverview: () => Promise.reject(new Error('unused')),
+          getFocusedReportSupport: () => Promise.reject(new Error('unused')),
+          getReportRevisionBootstrap: () => answers.shift() ?? Promise.reject(new Error('No answer queued')),
+          getReportRevisionManifest: () => Promise.reject(new Error('unused')),
+        },
+        { browser: true },
+      ),
+    );
+    // The page keeps the bootstrap failure as `createRetainedQueryFailure` does: recorded on every
+    // change, read as `.current`.
+    let retained: Error | null = null;
+    const unsubscribe = observer.subscribe((result) => {
+      retained = retainedQueryFailure(retained, result);
+    });
+    const sentence = () => {
+      const result = observer.getCurrentResult();
+      return workSessionsFailure(
+        { kind: 'bootstrap-unavailable', message: reportUnavailableCopy('store-busy') },
+        {
+          bootstrapData: result.data,
+          bootstrapFailure: retainedQueryFailure(retained, result),
+          sessionsError: null,
+          sessionsLoaded: false,
+        },
+      );
+    };
+    try {
+      // The server's refusal, while the browser's first read of the bootstrap is pending.
+      await Bun.sleep(0);
+      expect(observer.getCurrentResult().fetchStatus).toBe('fetching');
+      expect(sentence()).toEqual({ message: reportUnavailableCopy('store-busy') });
+
+      // The browser read is refused with another reason.
+      mounted.resolve(refusal('store-corrupt'));
+      await Bun.sleep(0);
+      expect(observer.getCurrentResult().fetchStatus).toBe('idle');
+      expect(sentence()).toEqual({ message: reportUnavailableCopy('store-corrupt') });
+
+      // Retry pending: the latest browser refusal stays.
+      const held = Promise.withResolvers<ReportRevisionBootstrapResult>();
+      answers.push(held.promise);
+      const retry = observer.refetch();
+      await Bun.sleep(0);
+      expect(observer.getCurrentResult().fetchStatus).toBe('fetching');
+      expect(sentence()).toEqual({ message: reportUnavailableCopy('store-corrupt') });
+
+      // Retry refused: the newer refusal is named.
+      held.resolve(refusal('store-newer'));
+      await retry;
+      expect(sentence()).toEqual({ message: reportUnavailableCopy('store-newer') });
+
+      // Retry succeeded: the list is available while the sessions load.
+      answers.push(Promise.resolve(bootstrap));
+      await observer.refetch();
+      expect(sentence()).toBeNull();
+    } finally {
+      unsubscribe();
+      queryClient.clear();
+    }
   });
 });

@@ -13,14 +13,15 @@ import {
   CONTINUITY_ROOT_TITLE,
 } from './campaign-continuity-fixture';
 import { decodeRpcResponseBody, encodeRpcResponseBody } from './rpc-test-transport';
-import { freezeSessionScrollCollectionSources } from './session-scroll-source-control';
+import { enableOnlyCollectionSource, freezeSessionScrollCollectionSources } from './session-scroll-source-control';
 
 const LIST_ROUTE = '/campaigns?range=all&q=Continuity';
 const PAGE_PATH = '/rpc/session/page';
 const CHILDREN_PATH = '/rpc/session/campaignChildren';
 const BOOTSTRAP_PATH = '/rpc/report/revisionBootstrap';
 const BOOTSTRAP_GLOB = '**/rpc/report/revisionBootstrap**';
-const BOOTSTRAP_UNAVAILABLE = 'The current fixture revision is temporarily unavailable.';
+// The page shows the fixed sentence of the closed reason, never the transported message.
+const BOOTSTRAP_UNAVAILABLE = 'The usage store is busy. Retry in a moment.';
 const OPEN_SESSION_PATTERN = /^Open session/;
 const RETRY_PATTERN = /Retry/;
 const REFRESH_PATTERN = /^Apply new data$/;
@@ -291,16 +292,12 @@ const publishContinuityRevision = async (request: APIRequestContext, baseURL: st
     throw new Error('Invalid isolated continuity home record');
   }
   await addCampaignContinuityRevision(record.home, batch);
-  for (const command of [
-    { command: 'set-enabled', enabled: true, sourceId: 'codex.sessions' },
-    { command: 'run-now', sourceId: 'codex.sessions' },
-  ]) {
-    const response = await request.post('/api/source-control/command', {
-      data: command,
-      headers: { origin: baseURL },
-    });
-    expect(parseSourceControlCommandResponse(await response.json()).ok).toBe(true);
-  }
+  await enableOnlyCollectionSource(request, baseURL, 'codex.sessions');
+  const response = await request.post('/api/source-control/command', {
+    data: { command: 'run-now', sourceId: 'codex.sessions' },
+    headers: { origin: baseURL },
+  });
+  expect(parseSourceControlCommandResponse(await response.json()).ok).toBe(true);
 };
 
 test.beforeEach(async ({ request, baseURL }) => {
@@ -433,7 +430,7 @@ for (const outcome of ['mismatched response', 'expired revision'] as const) {
         }
         failedBootstraps++;
         const unavailable: ReportRevisionBootstrapResult = {
-          error: { tag: 'RevisionUnavailable', message: BOOTSTRAP_UNAVAILABLE },
+          error: { message: 'Report data is unavailable.', reason: 'store-busy', tag: 'RevisionUnavailable' },
           ok: false,
           requestFingerprint: 'report-bootstrap:v1:{}',
         };

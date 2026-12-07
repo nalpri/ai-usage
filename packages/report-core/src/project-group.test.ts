@@ -54,26 +54,26 @@ describe('project groups', () => {
       machineId: 'machine-a',
       project: 'Meridian',
       sourcePath: '/work/meridian',
-      gitRemote: 'nathan/meridian',
+      gitRemote: 'acmecorp/meridian',
     };
 
     expect(matchesProjectSourceSelector(source, { machineId: 'machine-a', sourcePath: '/work/meridian' })).toBe(true);
     expect(matchesProjectSourceSelector(source, { machineId: 'machine-b', sourcePath: '/work/meridian' })).toBe(false);
     expect(matchesProjectSourceSelector(source, { project: 'meridian' })).toBe(true);
-    expect(matchesProjectSourceSelector(source, { gitRemote: 'nathan/meridian' })).toBe(true);
+    expect(matchesProjectSourceSelector(source, { gitRemote: 'acmecorp/meridian' })).toBe(true);
     expect(matchesProjectSourceSelector(source, { gitRemote: 'other/meridian' })).toBe(false);
   });
 
   test('owns exact selector identity and deduplication', () => {
     const selector = projectSourceSelectorFor({
-      gitRemote: 'nathan/meridian',
+      gitRemote: 'acmecorp/meridian',
       machineId: 'machine-a',
       project: 'Meridian',
       sourcePath: '/work/meridian',
     });
 
     expect(selector).toEqual({
-      gitRemote: 'nathan/meridian',
+      gitRemote: 'acmecorp/meridian',
       machineId: 'machine-a',
       sourcePath: '/work/meridian',
     });

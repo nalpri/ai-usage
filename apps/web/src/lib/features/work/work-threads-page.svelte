@@ -432,7 +432,7 @@
   const bootstrapQuery = createQuery(() =>
     reportBootstrapQueryOptions(clients.report, { browser: browser && pickerOpen && data.mode === 'live' }),
   );
-  const bootstrap = $derived(bootstrapQuery.data?.ok ? bootstrapQuery.data : null);
+  const bootstrap = $derived(bootstrapQuery.data ?? null);
   const revision = $derived(
     data.mode === 'live' ? (bootstrap?.manifest.revision ?? 'unavailable') : WORK_DEMO_REVISION,
   );
@@ -504,9 +504,7 @@
         previousHref={previous ? href(previous) : null}
         selectedDay={currentUrl.searchParams.get('day')}
         sessionChoices={choices}
-        sessionsError={sessions.error?.message ??
-          bootstrapQuery.error?.message ??
-          (bootstrapQuery.data && !bootstrapQuery.data.ok ? 'Recent sessions are unavailable.' : null)}
+        sessionsError={sessions.error?.message ?? bootstrapQuery.error?.message ?? null}
         sessionsLoading={sessions.isFetching || bootstrapQuery.isFetching}
         {timeZone}
       />

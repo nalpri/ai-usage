@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { chmod, mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
@@ -1423,6 +1423,42 @@ describe('live usage engine publication', () => {
     await expect(Bun.file(handoffPath).exists()).resolves.toBe(false);
     releaseHolder();
     await holder;
+  });
+
+  test('creates the quota helpers working directory owner-only in the engine state directory at start', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'plan136-engine-quota-helpers-'));
+    roots.push(root);
+    const dbPath = path.join(root, 'state', 'usage.sqlite');
+    const inboxDirectory = path.join(root, 'state', 'inbox');
+    const temporaryRoot = path.join(root, 'temporary');
+    await Promise.all([
+      mkdir(inboxDirectory, { mode: 0o700, recursive: true }),
+      mkdir(temporaryRoot, { mode: 0o700, recursive: true }),
+    ]);
+    const storage = createLocalHistoryStorage(path.join(root, 'home'));
+    await Effect.runPromise(initializeUsageStore({ dbPath }));
+    await Effect.runPromise(writeMachineConfig(machine).pipe(Effect.provideService(LocalHistoryStorage, storage)));
+    const runtime = createLiveUsageEngineRuntime({
+      sourceOptions: isolatedSourceOptions,
+      acquireWriterLease: async () => ({ release: async () => undefined }),
+      codexLiveAvailable: () => false,
+      configCwd: root,
+      dbPath,
+      inboxDirectory,
+      instanceId: '13613613-6136-4136-8136-136136136136',
+      now: () => now,
+      operatorCwd: root,
+      storage,
+      temporaryRoot,
+      wideEventSinkLayer: makeTestWideEventSinkLayer(noopWideEventSink),
+    });
+
+    await runtime.start();
+    const quotaHelpers = await lstat(path.join(root, 'state', 'quota-helpers'));
+    await runtime.dispose();
+
+    expect(quotaHelpers.isDirectory()).toBe(true);
+    expect(quotaHelpers.mode % 0o1000).toBe(0o700);
   });
 
   test('reconciles stored local rows to authoritative machine config before initial publication', async () => {

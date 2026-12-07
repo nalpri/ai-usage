@@ -1,5 +1,6 @@
 // biome-ignore-all lint/style/noExcessiveLinesPerFile: legacy, plan 127
 import { isRecord } from './datasets';
+import { DELEGATION_PROMPT_DATA_SENTENCE } from './delegation-vocabulary';
 import type { ProviderStatus } from './provider-status';
 import { normalizeIsoTimestamp } from './provider-status';
 import { isPrintableSkillObservationText } from './skill-observation';
@@ -137,7 +138,7 @@ export const REVIEW_ATTEMPT_BOUNDS = {
   /** Attempts one list read returns. */
   maxListLimit: 50,
   maxPath: 4096,
-  /** Patch bytes the prompt carries; the rest is declared truncated, per file. Fits one argv element. */
+  /** Patch bytes the prompt carries; the rest is declared truncated, per file. Keeps the prompt small. */
   maxPatchPromptBytes: 64 * 1024,
   maxPatchPromptLines: 2000,
   /** Patch bytes read from git at all; a larger commit is refused rather than reviewed blind. */
@@ -1218,7 +1219,7 @@ export const buildReviewPrompt = (input: ReviewPromptInput): string => {
     scope.base === 'empty-tree'
       ? `from the empty tree (a root commit) to ${scope.headSha}`
       : `from its first parent ${scope.baseSha} to ${scope.headSha}${scope.parentCount > 1 ? '; a merge commit, compared with its first parent only' : ''}`;
-  // The listing is bounded on its own, so the whole prompt stays one argv element under 128 KiB.
+  // The listing is bounded on its own, so the whole prompt stays under 128 KiB.
   const listed: string[] = [];
   let listedBytes = 0;
   const encoder = new TextEncoder();
@@ -1246,7 +1247,7 @@ export const buildReviewPrompt = (input: ReviewPromptInput): string => {
     ...listed,
     ...(unlisted > 0 ? [`- and ${unlisted} more files not listed`] : []),
     '',
-    REVIEW_PROMPT_INSTRUCTION,
+    `${REVIEW_PROMPT_INSTRUCTION} ${DELEGATION_PROMPT_DATA_SENTENCE}`,
     '',
     `<<<patch sha256=${scope.patchSha256}`,
     `${input.patch}>>>end of patch`,

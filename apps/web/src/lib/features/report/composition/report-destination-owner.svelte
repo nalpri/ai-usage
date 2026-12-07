@@ -1,5 +1,4 @@
 <script lang="ts">
-  import type { ReportRevisionBootstrapResult } from '@ai-usage/web-contract/report';
   import { useQueryClient } from '@tanstack/svelte-query';
   import { onDestroy, onMount, tick, untrack } from 'svelte';
   import { dev } from '$app/env';
@@ -14,6 +13,8 @@
   } from '../../../foundation/navigation/svelte/dashboard-url';
   import { createSvelteNavigationPort } from '../../../foundation/navigation/svelte/navigation';
   import type { RuntimeMode } from '../../../foundation/runtime-mode';
+  import type { AvailableReportBootstrap } from '../../../query/options/report';
+  import { createSurfaceRefusal, type SurfaceRead } from '../../../query/retained-failure.svelte';
   import { useOptionalWebQueryRpcContext } from '../../../query/rpc-context.svelte';
   import { createReportClient } from '../../../rpc/report-client';
   import { createSessionClientAdapter } from '../../../rpc/session-client';
@@ -30,6 +31,7 @@
   import { dashboardSearchCodec } from '../../shell/navigation';
   import { useShellNavigationOwner } from '../../shell/navigation-owner-context';
   import ReportBootstrapOverview from '../core/report-bootstrap-overview.svelte';
+  import ReportStatus, { provideSurfaceRefusal } from '../core/report-status.svelte';
   import type { ReportShellModel } from '../core/report-view-model';
   import ReportWarnings from '../core/report-warnings.svelte';
   import ReportWorkspace from '../core/report-workspace.svelte';
@@ -38,14 +40,34 @@
   import SyntheticReportDestination from './synthetic-report-destination.svelte';
 
   let {
+    liveError = null,
     liveResult,
     mode,
     model,
+    onRetryBootstrap = () => Promise.resolve(),
   }: {
-    liveResult: ReportRevisionBootstrapResult | undefined;
+    /** The last bootstrap refresh failure. A report already shown stays mounted beside it. */
+    liveError?: Error | null;
+    liveResult: AvailableReportBootstrap | undefined;
     mode: RuntimeMode;
     model: ReportShellModel;
+    onRetryBootstrap?: () => Promise<void>;
   } = $props();
+
+  // A kept report has one refusal region. It names the failure of the first failing read, the bootstrap
+  // and then the destination's own, and its Retry asks that read again. It stays the same element while
+  // the failure it names changes, so focus, the busy Retry and what is announced follow it. Both reads are
+  // read while the region renders: the destination hands over its read once, when it is created, and
+  // that object reads its query on every render.
+  let destinationRead = $state.raw<SurfaceRead | null>(null);
+  const refusal = createSurfaceRefusal(() => [
+    ['bootstrap', { failure: liveError, retry: onRetryBootstrap }],
+    ['destination', destinationRead],
+  ]);
+  // The pending text of the destination's workspace would contradict the failure this region names.
+  provideSurfaceRefusal(() => refusal.shown !== null);
+  // A recovered report takes back the focus its Retry held, as a recovered region does.
+  const reportResults = (): HTMLElement | null => document.querySelector<HTMLElement>('[data-dashboard-panel]');
 
   const queryClient = useQueryClient();
   const shellNavigation = useShellNavigationOwner();
@@ -97,6 +119,8 @@
     return null;
   };
   afterNavigate(() => {
+    // A completed navigation ends the failure it may have followed.
+    navigationFailure = null;
     const generation = ++focusRestoreGeneration;
     const currentRoute = sessionRouteFor(page.url.pathname);
     const closed = previousRoute !== null && currentRoute === null;
@@ -211,8 +235,15 @@
   <p aria-live="polite" role="status">{navigationFailure}</p>
 {/if}
 
-{#if mode === 'live' && liveResult?.ok && runtime}
+{#if mode === 'live' && liveResult && runtime}
+  <ReportStatus
+    onRetry={refusal.retry}
+    pending={false}
+    recoveredFocus={reportResults}
+    refreshError={refusal.shown?.failure.message ?? null}
+  />
   <LiveReportDestination
+    bootstrapFailure={liveError}
     bootstrapResult={liveResult}
     {detailRoute}
     {modelsHref}
@@ -220,6 +251,7 @@
     omittedSupportItemCount={model.omittedSupportItemCount}
     onDetailRouteChange={changeDetailRoute}
     onOpenRowChange={(rowId) => (openRowId = rowId)}
+    onRefreshRead={(read) => (destinationRead = read)}
     {queryClient}
     reportClient={runtime.reportClient}
     runtimeMode={mode}
@@ -246,7 +278,12 @@
   />
 {:else}
   <ReportWarnings omittedSupportItemCount={model.omittedSupportItemCount} warnings={model.warnings} />
-  <ReportWorkspace hasOutput={model.hasReportData} pending={mode === 'live' && liveResult === undefined}>
+  <ReportWorkspace
+    hasOutput={model.hasReportData}
+    onRetry={onRetryBootstrap}
+    pending={mode === 'live' && liveResult === undefined && liveError === null}
+    refreshError={liveError?.message ?? null}
+  >
     {#snippet children()}
       <ReportBootstrapOverview
         items={model.overviewItems}
