@@ -4,7 +4,6 @@ import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import { annotateWideEventIfAvailable } from '@ai-usage/effect-runtime';
 import {
-  type ClaudeAgentSdkSourceOptions,
   ClaudeQuotaCollectionError,
   createClaudeAgentSdkBatchSource,
   createOpenCodeUsageLimitsBatchSource,
@@ -17,7 +16,7 @@ import {
   type IncrementalHarnessCollector,
   selectedHarnessAdapters,
 } from '@ai-usage/local-collectors/collectors';
-import { type BoundedRun, observeExecutors } from '@ai-usage/local-collectors/executor-observations';
+import { observeExecutors } from '@ai-usage/local-collectors/executor-observations';
 import {
   type DiscoveredPullRequestLink,
   discoverPullRequests,
@@ -37,7 +36,6 @@ import {
   rtkRowWindow,
   stripProjectPath,
 } from '@ai-usage/local-collectors/rtk-enrichment';
-import type { BoundedProcessRunner } from '@ai-usage/local-machine/bounded-process';
 import { LocalHistoryError } from '@ai-usage/local-machine/errors';
 import {
   LocalHistoryStorage,
@@ -57,17 +55,8 @@ import {
   type SkillObservationCollectionCompleteness,
 } from '@ai-usage/report-core/skill-observation';
 import type { UsageMachine } from '@ai-usage/report-core/snapshot';
-import type {
-  CollectionSourceId,
-  SourceDetectionResult,
-  SourceProgress,
-  SourceRunResult,
-} from '@ai-usage/report-core/source-control';
-import {
-  collectionSourceDefinitions,
-  getCollectionSourceDefinition,
-  sourceControlBounds,
-} from '@ai-usage/report-core/source-control';
+import type { CollectionSourceId, SourceDetectionResult } from '@ai-usage/report-core/source-control';
+import { collectionSourceDefinitions, sourceControlBounds } from '@ai-usage/report-core/source-control';
 import type { HeldSourceTurns, UsageRowWithOptionalSource } from '@ai-usage/report-core/types';
 import type { PullRequestObservation } from '@ai-usage/report-core/work-attention';
 import { jiraKeysInBranch } from '@ai-usage/report-core/work-attention-facts';
@@ -96,7 +85,6 @@ import {
   queryLatestPullRequestObservations,
   queryLocalRowsWatermark,
   queryServedSessionPullRequestLinks,
-  queryUsageStoreGenerations,
   queryWorkThreadWaitCandidates,
   recordJiraIntake,
   recordJiraSyncState,
@@ -108,12 +96,26 @@ import {
   supersedeReproducedLocalRows,
   USAGE_ROW_FRESHNESS_HEARTBEAT_MS,
   type UsageStoreError,
-  type UsageStoreGenerations,
   upsertRtkSavingsContributions,
   usageStorePath,
   type WorkFactSourceId,
 } from '@ai-usage/usage-store/writer';
-import { Data, Duration, Effect, Exit } from 'effect';
+import { Effect, Exit } from 'effect';
+import {
+  abortIfRequested,
+  collectionSource,
+  detected,
+  misconfigured,
+  notDetected,
+  reportProgress,
+  type ScheduledSource,
+  type SourceAdapterOptions,
+  type SourceCollectionResult,
+  type SourceRunContext,
+  SourceRunError,
+  sourceFailure,
+  sourceUnavailableResult,
+} from './collection-source';
 import {
   createDesktopWakeLedger,
   type DesktopWakeLedger,
@@ -132,71 +134,13 @@ import { importCollectedSessionLaunchEvidence } from './session-launch-evidence-
 import { type SanitizableSourceWarning, sanitizeSourceWarnings } from './source-warnings';
 import { reconcileWorkBranchesFromHome } from './work-branches';
 
-export interface SourceRunContext {
-  readonly reportProgress: (progress: SourceProgress) => Effect.Effect<void>;
-  readonly signal?: AbortSignal;
-}
-
-export interface ScheduledSource {
-  readonly cadence: Duration.Duration;
-  readonly detect: Effect.Effect<SourceDetectionResult>;
-  readonly id: CollectionSourceId;
-  readonly run: (context: SourceRunContext) => Effect.Effect<SourceRunResult, SourceRunError>;
-}
-
-export class SourceRunError extends Data.TaggedError('SourceRunError')<{
-  readonly cause: unknown;
-  readonly message: string;
-  readonly sourceId: CollectionSourceId;
-}> {}
-
-/**
- * Seams for the Work view's fact producers (ADR 0051). The served local Project sources and the
- * pull requests local Sessions recorded are always consulted; these add candidates from inputs
- * this package does not read itself (Claude Desktop session metadata, for one).
- */
-export interface WorkFactInputs {
-  /** Extra absolute checkout paths to observe beside the served local Project sources. */
-  readonly candidateCheckoutPaths?: () => Effect.Effect<readonly string[]>;
-  /** Extra explicitly linked pull requests beside those local Sessions recorded. */
-  readonly linkedPullRequests?: () => Effect.Effect<readonly PullRequestLink[]>;
-}
-
-export interface SourceAdapterOptions {
-  /** Defaults to `acli` being on PATH; the Jira issue source is not detected without it. */
-  readonly acliAvailable?: () => boolean;
-  readonly claudeLiveAvailable?: () => boolean;
-  readonly codexLiveAvailable?: () => boolean;
-  readonly configCwd?: string;
-  readonly dbPath?: string;
-  /** Seams for the executor capabilities source: binary lookup and bounded process execution. */
-  readonly executorObservation?: {
-    readonly run?: BoundedRun;
-    readonly which?: (command: string) => string | null;
-  };
-  /** Defaults to `gh` being on PATH; the pull request source is not detected without it. */
-  readonly ghAvailable?: () => boolean;
-  /** Defaults to `git` being on PATH; the checkout status source is not detected without it. */
-  readonly gitAvailable?: () => boolean;
-  readonly machine?: UsageMachine;
-  readonly now?: () => Date;
-  /** Defaults to `opencode` being on PATH; the OpenCode usage-limits source is not detected without it. */
-  readonly opencodeLiveAvailable?: () => boolean;
-  readonly providerQuotaOptions?: ProviderQuotaRuntimeOptions;
-  /**
-   * The empty, owner-only directory the Claude and OpenCode quota helpers run from. The engine
-   * creates it at start; without it both quota sources fail their live read as `unsupported`.
-   */
-  readonly quotaHelperDirectory?: string;
-  /** The Claude session opener and OpenCode runner of the quota helpers; tests inject fakes. */
-  readonly quotaHelperProcesses?: {
-    readonly openClaudeQuery?: ClaudeAgentSdkSourceOptions['openQuery'];
-    readonly runOpenCode?: BoundedProcessRunner;
-  };
-  readonly workFactInputs?: WorkFactInputs;
-  /** The bounded runner for `git` and `gh`; tests inject a fake. */
-  readonly workFactProcessRunner?: BoundedProcessRunner;
-}
+export {
+  type ScheduledSource,
+  type SourceAdapterOptions,
+  type SourceRunContext,
+  SourceRunError,
+  type WorkFactInputs,
+} from './collection-source';
 
 const MISSING_QUOTA_HELPER_DIRECTORY = 'No engine-owned working directory was given for the quota helper.';
 
@@ -223,116 +167,6 @@ const createQuotaHelperSources = (options: SourceAdapterOptions) => {
     }),
   };
 };
-
-const detected = (): SourceDetectionResult => ({
-  availability: 'detected',
-  reason: { code: 'none' },
-});
-
-const notDetected = (message = 'No supported local input was found.'): SourceDetectionResult => ({
-  availability: 'not-detected',
-  reason: { code: 'input-missing', message },
-});
-
-const misconfigured = (): SourceDetectionResult => ({
-  availability: 'misconfigured',
-  reason: { code: 'misconfigured', message: 'The source configuration is invalid.' },
-});
-
-const sourceUnavailableResult = (): SourceCollectionResult => ({
-  inputCount: 0,
-  outputCount: 0,
-  unavailable: { code: 'run-unavailable', message: 'The supported local input is no longer available.' },
-  warnings: [],
-});
-
-const sourceFailure = (sourceId: CollectionSourceId, cause: unknown): SourceRunError =>
-  new SourceRunError({
-    cause,
-    message: 'The source failed while reading or persisting local data.',
-    sourceId,
-  });
-
-/** What a Collection source's run supplies: everything but the change answer, which the store gives. */
-type SourceCollectionResult = Omit<SourceRunResult, 'changed' | 'servedProjectionChanged'>;
-
-interface CollectionSourceInput {
-  readonly dbPath: string;
-  readonly detect: Effect.Effect<SourceDetectionResult>;
-  readonly id: CollectionSourceId;
-  readonly run: (context: SourceRunContext) => Effect.Effect<SourceCollectionResult, SourceRunError>;
-  /**
-   * The Session family states `servedProjectionChanged` on every result, as its row import always
-   * did; the other families carry it only on a run whose store writes moved the machine fleet.
-   */
-  readonly servedProjection: 'always' | 'when-moved';
-}
-
-/** The generations of a store that does not exist yet: the zeros its first migration inserts. */
-const NO_STORE_GENERATIONS: UsageStoreGenerations = { machineFleetGeneration: 0, usageStoreGeneration: 0 };
-
-const readStoreGenerations = (
-  sourceId: CollectionSourceId,
-  dbPath: string,
-  missingStore: 'none-yet' | 'failure',
-): Effect.Effect<UsageStoreGenerations, SourceRunError> =>
-  queryUsageStoreGenerations({ dbPath }).pipe(
-    Effect.catch((error) =>
-      error.reason === 'store-missing' && missingStore === 'none-yet'
-        ? Effect.succeed(NO_STORE_GENERATIONS)
-        : Effect.fail(sourceFailure(sourceId, error)),
-    ),
-  );
-
-/**
- * Builds every Collection source. Whether a run changed the report's inputs is the store's answer,
- * not the source's: `changed` is the advance of the store `generation` and `servedProjectionChanged`
- * the advance of `machine_fleet_generation` between the first step of the run and its end, the
- * counters a Source publication compares before it assembles. A source job holds the writer permit
- * for its whole run, so no other engine write moves them in between. A failed run reads no "after".
- * A failed or interrupted run may still have committed writes that advanced a generation (a batch
- * before the failing one): the source's next run then measures from that run's "before", so the
- * advance reaches a publication. At worst it reports one change another source already published,
- * a wake the publication skips. A store that does not exist yet has advanced nothing; it may be
- * missing after the run only if it was missing before it (the run wrote nothing).
- */
-const collectionSource = (input: CollectionSourceInput): ScheduledSource => {
-  // The "before" of the earliest run since the last one that ended cleanly; runs of one source never overlap.
-  let unreported: UsageStoreGenerations | undefined;
-  return {
-    cadence: Duration.millis(getCollectionSourceDefinition(input.id).cadenceMs),
-    detect: input.detect,
-    id: input.id,
-    run: (context) =>
-      Effect.gen(function* () {
-        const read = yield* readStoreGenerations(input.id, input.dbPath, 'none-yet');
-        // The constant is only ever the answer for a missing store; a store at zero reads a new object.
-        const storeExisted = read !== NO_STORE_GENERATIONS;
-        const before = unreported ?? read;
-        unreported = before;
-        const collected = yield* input.run(context);
-        const after = yield* readStoreGenerations(input.id, input.dbPath, storeExisted ? 'failure' : 'none-yet');
-        unreported = undefined;
-        const fleetMoved = after.machineFleetGeneration !== before.machineFleetGeneration;
-        return {
-          ...collected,
-          changed: after.usageStoreGeneration !== before.usageStoreGeneration,
-          ...(fleetMoved || input.servedProjection === 'always' ? { servedProjectionChanged: fleetMoved } : {}),
-        };
-      }),
-  };
-};
-
-const reportProgress = (context: SourceRunContext, progress: SourceProgress): Effect.Effect<void> =>
-  context.reportProgress({
-    ...progress,
-    ...(progress.message === undefined
-      ? {}
-      : { message: progress.message.slice(0, sourceControlBounds.maxMessageLength) }),
-  });
-
-const abortIfRequested = (signal: AbortSignal | undefined): Effect.Effect<void, never> =>
-  signal?.aborted ? Effect.interrupt : Effect.void;
 
 const stripRtkContribution = (row: CollectorRow): CollectorRow => {
   const {
