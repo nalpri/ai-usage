@@ -784,7 +784,11 @@ cause), and `operation` names the step. A class without a row is recorded as
 carry `commandId`, publication events carry row and byte counts with their
 deltas, and Web adds one `web.rpc` event per procedure call (`caller` is
 `http` or `in-process`) and `web.unexpected-error` for server errors
-SvelteKit reports as unknown.
+SvelteKit reports as unknown and for an `/rpc` request that fails before any
+procedure runs (route `/rpc/[...rest]`, for example its router dependencies
+could not be created). The report, session, sync and delegation procedures
+attach the failure they caught as the declared error's server-only `cause`,
+which the `web.rpc` event projects; the answer never carries it.
 
 Scheduler investigations group `source.run` by bounded source ID/trigger and
 compare queue delay with boundary/source execution duration. The 2026-07-22
