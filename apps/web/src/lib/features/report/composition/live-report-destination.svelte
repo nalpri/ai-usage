@@ -760,6 +760,9 @@
           await persistEditorProjectGroups(groups, breakdownRevision);
         },
         payload: projectPayload,
+        // The editor reads its list again whenever this revision changes, even when the groups array
+        // is the same one (ADR 0116): its next save names this revision.
+        revision: breakdownRevision,
       }}
     />
   {/if}
