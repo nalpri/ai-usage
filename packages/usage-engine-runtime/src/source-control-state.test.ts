@@ -650,7 +650,14 @@ describe('publication retry backoff', () => {
   });
 
   test('requeues nothing after a failure without pending demand', () => {
-    const attempt = runningAttempt(initialSourceControlState('instance-a', [], {}, 0), 2);
+    const initial = initialSourceControlState('instance-a', [], {}, 0);
+    // Admission starts no attempt while nothing is owed; the follow-up of one started anyway stays none.
+    expect(admitPublicationJob(initial, 2, 'request').decision).toBeUndefined();
+    const started = startPublicationJobTransition(initial, 3);
+    if (!started.decision.ready) {
+      throw new Error('Expected publication to start');
+    }
+    const attempt = { decision: started.decision, state: started.state };
     const failed = finish(attempt, attempt.state, undefined, 10);
     expect(failed.decision).toEqual({ requeue: 'none' });
     expect(failed.state.publication.retryDueAt).toBeUndefined();
@@ -772,6 +779,7 @@ describe('publication orderings around a backoff and the RTK wait', () => {
     | 'attempt-fails'
     | 'attempt-succeeds'
     | 'explicit'
+    | 'late-attempt-fails'
     | 'other-wake'
     | 'producer-change'
     | 'retry-timer'
@@ -786,9 +794,13 @@ describe('publication orderings around a backoff and the RTK wait', () => {
     | 'rtk-success'
     | 'rtk-undetected'
     | 'rtk-unsupported'
-    | 'settle-wait';
+    | 'settle-wait'
+    | 'wake-delayed'
+    | 'wake-delivered';
 
   interface Simulation {
+    /** Source wakes `wake-delayed` computed that have not reached the admission yet. */
+    delayedWakes: number;
     explicitGeneration: number;
     job: PublicationJob | undefined;
     now: number;
@@ -918,6 +930,12 @@ describe('publication orderings around a backoff and the RTK wait', () => {
     'attempt-fails': (simulation) => finishAttempt(simulation, undefined),
     'attempt-succeeds': (simulation) => finishAttempt(simulation, { revision: 'a'.repeat(64) }),
     explicit: requestExplicitly,
+    // The attempt a delayed wake started, if one runs, fails.
+    'late-attempt-fails': (simulation) => {
+      if (simulation.running) {
+        finishAttempt(simulation, undefined);
+      }
+    },
     'other-wake': (simulation) => runSource(simulation, 'checkouts.status', changed),
     'producer-change': (simulation) => runSource(simulation, 'claude.sessions', changed),
     'retry-timer': (simulation) => {
@@ -987,12 +1005,26 @@ describe('publication orderings around a backoff and the RTK wait', () => {
     'rtk-undetected': (simulation) => detectRtk(simulation, 'not-detected'),
     'rtk-unsupported': (simulation) => detectRtk(simulation, 'unsupported'),
     'settle-wait': () => undefined,
+    // Another source changes; the wake its finish computed reaches the admission only at `wake-delivered`.
+    'wake-delayed': (simulation) => {
+      const finished = runSourceToFinish(simulation.state, 'checkouts.status', undefined, changed, simulation.now);
+      simulation.state = finished.state;
+      simulation.delayedWakes += finished.decision.needsPublicationWake ? 1 : 0;
+    },
+    'wake-delivered': (simulation) => {
+      if (simulation.delayedWakes === 0) {
+        throw new Error('wake-delivered needs a delayed wake');
+      }
+      simulation.delayedWakes -= 1;
+      admit(simulation, 'source-wake');
+    },
   };
 
-  /** Runs `events` after a first attempt captured one request; returns the attempts started after it. */
-  const simulate = (events: readonly Event[]): Simulation['started'] => {
+  /** Runs `events` after a first attempt captured one request; returns the simulation at the end. */
+  const simulateAll = (events: readonly Event[]): Simulation => {
     const initial = detectedState('claude.sessions', 'codex.sessions', 'checkouts.status', 'rtk.savings');
     const simulation: Simulation = {
+      delayedWakes: 0,
       explicitGeneration: Number.POSITIVE_INFINITY,
       job: undefined,
       now: 10,
@@ -1013,8 +1045,11 @@ describe('publication orderings around a backoff and the RTK wait', () => {
       apply[event](simulation);
       drain(simulation, event);
     }
-    return simulation.started;
+    return simulation;
   };
+
+  /** The attempts started after the first one. */
+  const simulate = (events: readonly Event[]): Simulation['started'] => simulateAll(events).started;
 
   test.each<[string, readonly Event[], Simulation['started']]>([
     [
@@ -1137,6 +1172,104 @@ describe('publication orderings around a backoff and the RTK wait', () => {
     ],
   ])('%s', (_name, events, expected) => {
     expect(simulate(events)).toEqual(expected);
+  });
+
+  // A wake computed before another attempt and admitted after it: it starts an attempt only when
+  // one is owed at its admission, so it never spends a step of the retry budget on nothing.
+  test.each<
+    [
+      string,
+      readonly Event[],
+      {
+        readonly consecutiveFailures: number;
+        readonly retryDueAt: number | undefined;
+        readonly started: Simulation['started'];
+      },
+    ]
+  >([
+    [
+      'a wake delayed past the attempt of a newer explicit request starts nothing',
+      [
+        'attempt-succeeds',
+        'wake-delayed',
+        'explicit',
+        'attempt-succeeds',
+        'wake-delivered',
+        'settle-wait',
+        'settle-wait',
+      ],
+      { consecutiveFailures: 0, retryDueAt: undefined, started: [{ coversExplicit: true, event: 'explicit' }] },
+    ],
+    [
+      'a wake delayed past the attempt of a newer explicit request spends no retry step',
+      [
+        'attempt-succeeds',
+        'wake-delayed',
+        'explicit',
+        'attempt-succeeds',
+        'wake-delivered',
+        'settle-wait',
+        'settle-wait',
+        'late-attempt-fails',
+      ],
+      { consecutiveFailures: 0, retryDueAt: undefined, started: [{ coversExplicit: true, event: 'explicit' }] },
+    ],
+    [
+      'a wake delayed past the attempt another source wake started starts nothing',
+      [
+        'attempt-succeeds',
+        'wake-delayed',
+        'other-wake',
+        'settle-wait',
+        'settle-wait',
+        'attempt-succeeds',
+        'wake-delivered',
+        'settle-wait',
+        'settle-wait',
+        'late-attempt-fails',
+      ],
+      { consecutiveFailures: 0, retryDueAt: undefined, started: [{ coversExplicit: false, event: 'settle-wait' }] },
+    ],
+    [
+      'a delayed wake is admitted when another change left demand owed again',
+      [
+        'attempt-succeeds',
+        'wake-delayed',
+        'explicit',
+        'attempt-succeeds',
+        'wake-delayed',
+        'wake-delivered',
+        'settle-wait',
+        'settle-wait',
+      ],
+      {
+        consecutiveFailures: 0,
+        retryDueAt: undefined,
+        started: [
+          { coversExplicit: true, event: 'explicit' },
+          { coversExplicit: true, event: 'settle-wait' },
+        ],
+      },
+    ],
+    [
+      'a delayed wake after the attempt that served it failed leaves the owed demand to the retry',
+      ['attempt-succeeds', 'wake-delayed', 'explicit', 'attempt-fails', 'wake-delivered', 'retry-timer'],
+      {
+        consecutiveFailures: 1,
+        retryDueAt: undefined,
+        started: [
+          { coversExplicit: true, event: 'explicit' },
+          { coversExplicit: true, event: 'retry-timer' },
+        ],
+      },
+    ],
+  ])('%s', (_name, events, expected) => {
+    const simulation = simulateAll(events);
+    expect({
+      consecutiveFailures: simulation.state.publication.consecutiveFailures,
+      retryDueAt: simulation.state.publication.retryDueAt,
+      started: simulation.started,
+    }).toEqual(expected);
   });
 });
 
@@ -1921,7 +2054,11 @@ describe('publication settling', () => {
   });
 
   test('keeps an explicit request that joins a queued source-wake job from settling', () => {
-    const woken = admitPublicationJob(detectedState('claude.sessions', 'codex.sessions'), 1000, 'source-wake');
+    // A finished source left data to publish: the wake it owes is admitted.
+    const sources = detectedState('claude.sessions', 'codex.sessions');
+    const dirty = { ...sources, publication: { ...sources.publication, dirtyGeneration: 1 } };
+    const woken = admitPublicationJob(dirty, 1000, 'source-wake');
+    expect(woken.decision).toMatchObject({ reason: 'source-wake' });
     const queuedSource = admitSourceJob(woken.state, 'codex.sessions', true, 1000, 'cadence').state;
     expect(publicationSettleDecision(queuedSource, job, 1000, 5000, 2)).toEqual({ defer: true, waitMs: 0 });
 

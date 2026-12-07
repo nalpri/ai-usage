@@ -18,6 +18,7 @@ import {
   initialSourceControlState,
   type PublicationJob,
   type PublicationRetryPolicy,
+  publicationDemandPending,
   requestPublicationTransition,
   type SourceExecutionCompletion,
   type SourceJob,
@@ -35,8 +36,10 @@ import {
  * finished only while the walk holds it, a publication is finished only while it runs. Jobs enter
  * the queue through `admitSourceJob` and `admitPublicationJob` whenever a transition's decision
  * says the runtime would queue one (a finish that needs RTK admits that job itself, in the same
- * step; the policy command requests a publication). After every step the invariants below must hold; a
- * failure names its walk, seed and step, so `walk(seed, sourceIds)` replays it exactly.
+ * step; the policy command requests a publication). A publication wake can arrive late, in a later
+ * `deliverLateWake` step, as the runtime admits a wake after the step that computed it. After every
+ * step the invariants below must hold; a failure names its walk, seed and step, so
+ * `walk(seed, sourceIds)` replays it exactly.
  */
 
 const SEEDS = 200;
@@ -110,6 +113,14 @@ interface RunningPublication {
 interface WalkRuntime {
   /** The targets of the last failed attempt: once the automatic retries are spent, only newer demand is owed one. */
   lastFailedAttempt: { readonly dataTarget: number; readonly requestTarget: number } | undefined;
+  /**
+   * Publication wakes a decision asked for that have not reached the admission yet, oldest first:
+   * the runtime admits a wake in a later step than the one that computed it, so another attempt
+   * can start and finish in between. Each is admitted by a `deliverLateWake` step.
+   */
+  readonly lateWakes: Exclude<PublicationJob['reason'], 'retry'>[];
+  /** Late wakes that reached the admission with nothing owed. */
+  lateWakesWithNothingOwed: number;
   now: number;
   /** Whether the next policy write fails; its own seeded stream, so it leaves the steps' choices unchanged. */
   readonly policyWriteFails: () => boolean;
@@ -124,11 +135,14 @@ interface WalkRuntime {
   /** The sources the steps pick from. */
   readonly sourceIds: readonly CollectionSourceId[];
   state: InternalControlState;
+  /** Whether the next wake arrives late; its own seeded stream, so it leaves the steps' choices unchanged. */
+  readonly wakeArrivesLate: () => boolean;
 }
 
 type StepName =
   | 'applyDetection'
   | 'cancelQueuedSourceJob'
+  | 'deliverLateWake'
   | 'finishPublicationJob'
   | 'finishSourceJob'
   | 'requestPublication'
@@ -154,12 +168,21 @@ const holdPublicationJob = (runtime: WalkRuntime, job: PublicationJob): void => 
   runtime.publicationJob = job;
 };
 
-const admitPublication = (runtime: WalkRuntime, reason: Exclude<PublicationJob['reason'], 'retry'>): void => {
+const deliverWake = (runtime: WalkRuntime, reason: Exclude<PublicationJob['reason'], 'retry'>): void => {
   const admitted = admitPublicationJob(runtime.state, runtime.now, reason);
   runtime.state = admitted.state;
   if (admitted.decision) {
     holdPublicationJob(runtime, admitted.decision);
   }
+};
+
+/** A wake a decision asked for: admitted in this step, or later by `deliverLateWake`. */
+const admitPublication = (runtime: WalkRuntime, reason: Exclude<PublicationJob['reason'], 'retry'>): void => {
+  if (runtime.wakeArrivesLate()) {
+    runtime.lateWakes.push(reason);
+    return;
+  }
+  deliverWake(runtime, reason);
 };
 
 const takeAt = <Item>(items: Item[], index: number): Item => {
@@ -178,6 +201,7 @@ const availableSteps = (runtime: WalkRuntime): StepName[] => [
   'setSourcePolicy',
   'updateSourceProgress',
   ...(runtime.queuedSourceJobs.length > 0 ? (['startSourceJob', 'cancelQueuedSourceJob'] as const) : []),
+  ...(runtime.lateWakes.length > 0 ? (['deliverLateWake'] as const) : []),
   ...(runtime.runningSourceJobs.length > 0 ? (['finishSourceJob'] as const) : []),
   ...(runtime.publicationJob && !runtime.publicationRun ? (['startPublicationJob'] as const) : []),
   ...(runtime.publicationRun ? (['finishPublicationJob'] as const) : []),
@@ -280,6 +304,17 @@ const sourceSteps = {
 } as const;
 
 const publicationSteps = {
+  // The oldest wake in flight reaches the admission, whatever ran since its decision computed it.
+  deliverLateWake: (runtime: WalkRuntime): void => {
+    const reason = runtime.lateWakes.shift();
+    if (reason === undefined) {
+      throw new Error('deliverLateWake needs a late wake');
+    }
+    if (!publicationDemandPending(runtime.state.publication)) {
+      runtime.lateWakesWithNothingOwed += 1;
+    }
+    deliverWake(runtime, reason);
+  },
   finishPublicationJob: (runtime: WalkRuntime, random: Random): boolean => {
     const run = runtime.publicationRun;
     if (!run) {
@@ -356,6 +391,9 @@ const fireDueRetryTimer = (runtime: WalkRuntime): void => {
 /** Applies one step and reports whether it was a successful publication finish. */
 const applyStep = (runtime: WalkRuntime, step: StepName, random: Random): boolean => {
   switch (step) {
+    case 'deliverLateWake':
+      publicationSteps.deliverLateWake(runtime);
+      return false;
     case 'finishPublicationJob':
       return publicationSteps.finishPublicationJob(runtime, random);
     case 'requestPublication':
@@ -422,6 +460,19 @@ const brokenInvariants = (
   if (next.running && !previous.running && rtkHolds(before)) {
     broken.push('an attempt started while RTK held publications back');
   }
+  // A pending explicit request is owed demand, so the admission never refuses it for want of demand.
+  if (next.explicitRequestPending && !publicationDemandPending(next)) {
+    broken.push('an explicit request is pending while nothing is owed');
+  }
+  // Demand falls only when an attempt finishes, so a job admitted with demand keeps it until it ran.
+  if ((next.queued || next.running) && !publicationDemandPending(next)) {
+    broken.push(
+      `a publication is ${next.running ? 'running' : 'queued'} while nothing is owed: ` +
+        `dirty ${next.dirtyGeneration} published ${next.publishedGeneration}, ` +
+        `requested ${next.requestedGeneration} acknowledged ${next.acknowledgedRequestGeneration}, ` +
+        `retryDueAt ${next.retryDueAt ?? 'none'}, consecutiveFailures ${next.consecutiveFailures}`,
+    );
+  }
   return broken;
 };
 
@@ -434,10 +485,13 @@ const brokenInvariants = (
  */
 const unownedPublicationDemand = (runtime: WalkRuntime): string | undefined => {
   const { publication, rtkCompletedGeneration, rtkRequiredGeneration, sources } = runtime.state;
-  const owed =
-    publication.dirtyGeneration > publication.publishedGeneration ||
-    publication.requestedGeneration > publication.acknowledgedRequestGeneration;
-  if (!owed || publication.queued || publication.running) {
+  // A wake in flight will reach the admission: it owns the demand until then.
+  if (
+    !publicationDemandPending(publication) ||
+    publication.queued ||
+    publication.running ||
+    runtime.lateWakes.length > 0
+  ) {
     return;
   }
   const rtk = sources['rtk.savings'];
@@ -465,6 +519,8 @@ const unownedPublicationDemand = (runtime: WalkRuntime): string | undefined => {
 };
 const newRuntime = (seed: number, sourceIds: readonly CollectionSourceId[]): WalkRuntime => ({
   lastFailedAttempt: undefined,
+  lateWakes: [],
+  lateWakesWithNothingOwed: 0,
   now: 1000,
   publicationJob: undefined,
   publicationRun: undefined,
@@ -478,6 +534,10 @@ const newRuntime = (seed: number, sourceIds: readonly CollectionSourceId[]): Wal
   runningSourceJobs: [],
   sourceIds,
   state: initialSourceControlState(`walk-${seed}`, SOURCE_IDS, {}, 1000),
+  wakeArrivesLate: (
+    (lateness: Random) => () =>
+      lateness() < 0.3
+  )(mulberry32(seed + 0x27_d4_eb_2f)),
 });
 
 /** The walks: over every source, and over the RTK focus, whose steps reach the RTK holds far more often. */
@@ -512,12 +572,14 @@ describe('source control state seeded walk', () => {
   test(`keeps the publication generations, the view and every owed attempt valid over ${SEEDS} seeds of ${STEPS} steps per walk`, () => {
     const failures: string[] = [];
     const focusHoldsEnded = { detection: 0, policy: 0, skippedStart: 0 };
+    let lateWakesWithNothingOwed = 0;
     for (const { name, sourceIds } of WALKS) {
       for (let seed = 1; seed <= SEEDS; seed += 1) {
         const { failure, runtime } = walk(seed, sourceIds);
         if (failure) {
           failures.push(`${name}: ${failure}`);
         }
+        lateWakesWithNothingOwed += runtime.lateWakesWithNothingOwed;
         if (sourceIds === RTK_FOCUS_SOURCE_IDS) {
           focusHoldsEnded.detection += runtime.rtkHoldsEnded.detection;
           focusHoldsEnded.skippedStart += runtime.rtkHoldsEnded.skippedStart;
@@ -532,6 +594,8 @@ describe('source control state seeded walk', () => {
     expect(focusHoldsEnded.detection).toBeGreaterThan(0);
     expect(focusHoldsEnded.skippedStart).toBeGreaterThan(0);
     expect(focusHoldsEnded.policy).toBeGreaterThan(0);
+    // And it reaches wakes that arrive after another attempt served their demand.
+    expect(lateWakesWithNothingOwed).toBeGreaterThan(0);
     // A fixed amount of pure computation (2 × SEEDS × STEPS steps): about 3 s alone, more on a CI
     // runner that runs every package's tests at once. The budget only catches a hang.
   }, 30_000);
@@ -556,6 +620,7 @@ describe('source control state seeded walk', () => {
     expect([...reached].sort()).toEqual([
       'applyDetection',
       'cancelQueuedSourceJob',
+      'deliverLateWake',
       'finishPublicationJob',
       'finishSourceJob',
       'requestPublication',

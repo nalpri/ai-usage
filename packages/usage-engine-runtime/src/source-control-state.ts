@@ -445,7 +445,8 @@ export const admitSourceJob = (
   return transition(state, next, job, queuedAt);
 };
 
-const publicationDemandPending = (publication: InternalPublicationState): boolean =>
+/** Whether a publication attempt is owed: data or a request no successful attempt covered yet (ADR 0097). */
+export const publicationDemandPending = (publication: InternalPublicationState): boolean =>
   publication.dirtyGeneration > publication.publishedGeneration ||
   publication.requestedGeneration > publication.acknowledgedRequestGeneration;
 
@@ -468,16 +469,18 @@ const rtkHoldEndedWithDemand = (before: InternalControlState, after: InternalCon
   publicationDemandPending(after.publication);
 
 /**
- * A source wake waits for a scheduled retry, which covers its data, unless an
+ * A wake is admitted only while an attempt is owed now, wherever it was computed:
+ * one delayed past the attempt that served its demand starts nothing. A source
+ * wake also waits for a scheduled retry, which covers its data, unless an
  * explicit request is pending: one that RTK held back is attempted on RTK's
- * wake. An explicit request is never refused here.
+ * wake. A pending explicit request is never refused here: it is owed demand.
  */
 const publicationAdmissionRefused = (
   publication: InternalPublicationState,
   queuedAt: number,
   reason: Exclude<PublicationJob['reason'], 'retry'>,
 ): boolean => {
-  if (publication.queued || publication.running) {
+  if (publication.queued || publication.running || !publicationDemandPending(publication)) {
     return true;
   }
   return (
