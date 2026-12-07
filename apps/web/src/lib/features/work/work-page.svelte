@@ -358,6 +358,19 @@
       <!-- Delegations are checkout-scoped, not session-scoped: Work-wide state, beside the sources. -->
       <WorkDelegations mode={data.mode} />
       {#if dataset}
+        {#if attentionError}
+          <!-- Query keeps the last ranking next to a failed refresh: shown, and said to be the last one read. -->
+          <section class={workPanel}>
+            <p class={workHeading}>Declared outcomes could not be refreshed</p>
+            <WorkReadFailure
+              caveat="The ranking below is the last answer read and may be out of date."
+              class={workMuted}
+              label="Declared outcomes"
+              message={attentionError}
+              onRetry={() => refetchAll([attentionQuery])}
+            />
+          </section>
+        {/if}
         <div class={workLayout}>
           <WorkAttentionBoard
             {dataset}

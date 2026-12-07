@@ -401,6 +401,34 @@ test("one task's failed read is not shown while another task is read", async ({ 
   await expect(detailPane.getByRole('heading', { name: 'Prevent duplicate payments' })).toBeVisible();
 });
 
+test('a task whose refresh fails keeps its last answer and says it may be out of date, with a Retry', async ({
+  page,
+}) => {
+  await page.clock.install();
+  await open(page, ids.analysis);
+  const main = page.getByRole('main');
+  await expect(main.getByRole('heading', { name: 'Understand a declined payment' })).toBeVisible();
+  let failing = true;
+  await page.route('**/rpc/workThreads/detail', async (route) => {
+    if (failing) {
+      await route.fulfill(detailUnavailable('Tasks could not be read from the usage store.'));
+      return;
+    }
+    await route.continue();
+  });
+  // The collection-facts policy asks the task again once a minute.
+  await page.clock.fastForward('01:05');
+  const failure = main.locator('[data-work-read-failure]');
+  await expect(failure.getByRole('alert')).toContainText('Tasks could not be read from the usage store.');
+  await expect(failure.getByRole('alert')).toContainText('may be out of date');
+  await expect(main.getByRole('heading', { name: 'Understand a declined payment' })).toBeVisible();
+  failing = false;
+  const retry = failure.getByRole('region', { name: 'This task' }).getByRole('button', { name: 'Retry' });
+  await retry.click();
+  await expect(main.locator('[data-work-read-failure]')).toHaveCount(0);
+  await expect(main.getByRole('heading', { name: 'Understand a declined payment' })).toBeVisible();
+});
+
 test('source availability stays on one quiet line until its details are opened with the keyboard', async ({ page }) => {
   await open(page);
   const availability = page.locator('details[aria-label="Source availability"]');

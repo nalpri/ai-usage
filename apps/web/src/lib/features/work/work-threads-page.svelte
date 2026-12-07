@@ -498,6 +498,15 @@
     <p class="wt-meta">Synthetic demo</p>
   {/if}
   {#if detail}
+    {#if detailFailure.current}
+      <!-- Query keeps the last answer next to a failed refresh: shown, and said to be the last one read. -->
+      <WorkReadFailure
+        caveat="The task below is the last answer read and may be out of date."
+        label="This task"
+        message={detailFailure.current.message}
+        onRetry={() => refetchAll([detailQuery])}
+      />
+    {/if}
     {#key detail.row.thread.threadId}
       <WorkThreadDetail
         backHref={threadUrl(currentUrl, null)}

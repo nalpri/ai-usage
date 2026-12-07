@@ -583,3 +583,43 @@ test('a failed declared-outcomes read names its cause, and its Retry keeps focus
   await expect(main.getByText('Declared outcomes are unavailable', { exact: true })).toHaveCount(0);
   await expect(rowNamed(page, BLOCKED_TITLE)).toHaveCount(1);
 });
+
+test('declared outcomes whose refresh fails keep the last ranking and say it may be out of date, with a Retry', async ({
+  page,
+}) => {
+  await page.clock.install();
+  await page.goto('/work/sessions');
+  await waitForHydratedWork(page);
+  await expect(rowNamed(page, BLOCKED_TITLE)).toHaveCount(1);
+  let failing = true;
+  await page.route(`**${WORK_ATTENTION_PATH}`, async (route) => {
+    if (failing) {
+      await route.fulfill({
+        body: encodeRpcResponseBody({
+          code: 'Unavailable',
+          data: {},
+          defined: true,
+          message: 'Work attention is unavailable.',
+          status: 500,
+        }),
+        contentType: 'application/json',
+        headers: { 'x-ai-usage-expected-error': 'shell-route' },
+        status: 500,
+      });
+      return;
+    }
+    await route.continue();
+  });
+  // The collection-facts policy asks declared outcomes again once a minute.
+  await page.clock.fastForward('01:05');
+  const main = page.getByRole('main');
+  const failure = main.locator('[data-work-read-failure]');
+  await expect(failure.getByRole('alert')).toContainText('Work attention is unavailable.');
+  await expect(failure.getByRole('alert')).toContainText('may be out of date');
+  await expect(rowNamed(page, BLOCKED_TITLE)).toHaveCount(1);
+  await expectAxeClean(page);
+  failing = false;
+  await failure.getByRole('region', { name: 'Declared outcomes' }).getByRole('button', { name: 'Retry' }).click();
+  await expect(main.locator('[data-work-read-failure]')).toHaveCount(0);
+  await expect(rowNamed(page, BLOCKED_TITLE)).toHaveCount(1);
+});
