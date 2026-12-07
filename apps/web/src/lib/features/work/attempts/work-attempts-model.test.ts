@@ -5,10 +5,13 @@ import type {
   WorkAttemptsReleaseOutput,
   WorkAttemptWire,
 } from '@ai-usage/web-contract/work-attempts';
+import { ORPCError } from '@orpc/client';
+import { WorkRequestError } from '../../../rpc/work-attempts-client';
 import {
   attemptProgressLabel,
   canRequestStop,
   checkoutOriginLabel,
+  commandOutcome,
   formatDurationSeconds,
   guaranteeSummary,
   launchGate,
@@ -20,18 +23,20 @@ import {
   shortAttemptId,
   startReviewLabel,
   stopOutcomeText,
+  workRequestFailure,
 } from './work-attempts-model';
 
 const chosen = { harness: 'claude-code', id: 'declared:["m","claude-code","a"]' } as ReviewCandidate;
 const real: ReviewRecommendation = { candidateId: chosen.id, kind: 'real', missing: null };
 const attempt = (state: WorkAttemptWire['state']): WorkAttemptWire =>
   ({ attemptId: `attempt-${state}`, state }) as WorkAttemptWire;
-const list = (
-  attempts: WorkAttemptWire[],
-  target: Extract<WorkAttemptsListOutput, { ok: true }>['data']['target'],
-): WorkAttemptsListOutput => ({
-  data: { attempts, generatedAt: '2026-10-22T10:05:00.000Z', skipped: 0, target, truncated: false, unreadable: [] },
-  ok: true,
+const list = (attempts: WorkAttemptWire[], target: WorkAttemptsListOutput['target']): WorkAttemptsListOutput => ({
+  attempts,
+  generatedAt: '2026-10-22T10:05:00.000Z',
+  skipped: 0,
+  target,
+  truncated: false,
+  unreadable: [],
 });
 const admitted = {
   admitted: true,
@@ -75,11 +80,20 @@ describe('launch gate', () => {
     ).toContain('native turn confirmed');
     expect(canRequestStop({ ...running, state: 'lost' })).toBe(false);
     expect(canRequestStop({ ...running, executorHarness: 'claude-code' })).toBe(false);
-    expect(stopOutcomeText({ data: { attemptId: 'a', result: 'requested' }, ok: true })).toContain(
-      'waiting for native confirmation',
-    );
-    expect(stopOutcomeText({ data: { attemptId: 'a', result: 'not-owned' }, ok: true })).toContain(
-      'no external session',
+    expect(stopOutcomeText({ attemptId: 'a', result: 'requested' })).toContain('waiting for native confirmation');
+    expect(stopOutcomeText({ attemptId: 'a', result: 'not-owned' })).toContain('no external session');
+    // A command the engine could not run is said with the failure's own message.
+    expect(
+      stopOutcomeText(
+        new ORPCError('EngineUnavailable', {
+          data: {},
+          defined: true,
+          message: 'The engine did not complete the stop request.',
+        }),
+      ),
+    ).toBe('Stop unconfirmed: The engine did not complete the stop request.');
+    expect(stopOutcomeText(new WorkRequestError('The stop request did not complete.'))).toBe(
+      'Stop unconfirmed: The stop request did not complete.',
     );
   });
   test('opens for a real recommendation on an admitted checkout with no live attempt', () => {
@@ -123,11 +137,16 @@ describe('launch gate', () => {
     expect(launchGate({ ...base, attempts: null, attemptsPending: true })).toMatchObject({
       reason: expect.stringContaining('still being read'),
     });
-    expect(launchGate({ ...base, attempts: { error: { message: 'x', tag: 'Unavailable' }, ok: false } })).toMatchObject(
-      {
-        reason: 'review attempts are unavailable (Unavailable).',
-      },
-    );
+    // A failed read stays closed and names its declared code, even while a Retry asks it again.
+    for (const attemptsPending of [false, true]) {
+      expect(
+        launchGate({ ...base, attempts: null, attemptsFailure: { tag: 'IncompatibleStore' }, attemptsPending }),
+      ).toEqual({ kind: 'closed', reason: 'review attempts are unavailable (IncompatibleStore).' });
+    }
+    // Attempts already read stay the gate's facts through a failed refresh.
+    expect(
+      launchGate({ ...base, attempts: list([attempt('running')], admitted), attemptsFailure: { tag: 'Unavailable' } }),
+    ).toMatchObject({ reason: 'a review is already running (attempt attempt-running); wait for it to end.' });
     expect(
       launchGate({
         ...base,
@@ -222,7 +241,7 @@ describe('reservation, scope and guarantee texts', () => {
   });
 
   test('the release answer says what the engine did, and never that it stopped anything', () => {
-    const data: Omit<Extract<WorkAttemptsReleaseOutput, { ok: true }>['data'], 'result'> = {
+    const data: Omit<WorkAttemptsReleaseOutput, 'result'> = {
       attemptId: 'a',
       evidence: null,
       pids: [],
@@ -230,30 +249,60 @@ describe('reservation, scope and guarantee texts', () => {
     };
     expect(
       releaseOutcomeText({
-        data: {
-          ...data,
-          evidence: 'operator-declared-ended',
-          releasedAt: '2026-10-22T10:05:00.000Z',
-          result: 'released',
-        },
-        ok: true,
+        ...data,
+        evidence: 'operator-declared-ended',
+        releasedAt: '2026-10-22T10:05:00.000Z',
+        result: 'released',
       }),
     ).toBe('Reservation released on your declaration; nothing was stopped. A review can start again.');
     expect(
       releaseOutcomeText({
-        data: { ...data, evidence: 'process-absent', releasedAt: '2026-10-22T10:05:00.000Z', result: 'released' },
-        ok: true,
+        ...data,
+        evidence: 'process-absent',
+        releasedAt: '2026-10-22T10:05:00.000Z',
+        result: 'released',
       }),
     ).toBe('Reservation released: no process carries its launch marker any more. A review can start again.');
-    expect(releaseOutcomeText({ data: { ...data, pids: [4242], result: 'process-found' }, ok: true })).toBe(
+    expect(releaseOutcomeText({ ...data, pids: [4242], result: 'process-found' })).toBe(
       'Not released: a process still carries its launch marker (pid 4242). End that review in the harness first; nothing was stopped.',
     );
-    expect(releaseOutcomeText({ data: { ...data, result: 'not-held' }, ok: true })).toBe(
+    expect(releaseOutcomeText({ ...data, result: 'not-held' })).toBe(
       'Nothing to release: this attempt no longer reserves the target.',
     );
-    expect(releaseOutcomeText({ error: { message: 'engine down', tag: 'Unavailable' }, ok: false })).toBe(
-      'Not released: engine down',
+    expect(
+      releaseOutcomeText(new ORPCError('EngineUnavailable', { data: {}, defined: true, message: 'engine down' })),
+    ).toBe('Not released: engine down');
+    expect(releaseOutcomeText(new WorkRequestError('The release could not be recorded.'))).toBe(
+      'Not released: The release could not be recorded.',
     );
+  });
+
+  test('a page command answers what it got, so its pending state always ends', async () => {
+    expect(await commandOutcome(() => Promise.resolve({ attemptId: 'a', result: 'requested' }))).toEqual({
+      attemptId: 'a',
+      result: 'requested',
+    });
+    const rejected = new ORPCError('EngineUnavailable', { data: {}, defined: true, message: 'No engine.' });
+    expect(await commandOutcome(() => Promise.reject(rejected))).toBe(rejected);
+    const odd = await commandOutcome(() => Promise.reject('not an error'));
+    expect(odd).toBeInstanceOf(WorkRequestError);
+    expect(odd instanceof Error && [odd.message, odd.cause]).toEqual(['The request did not complete.', 'not an error']);
+  });
+
+  test('a failed Work request is named by its declared code, its client tag, or Unavailable', () => {
+    expect(
+      workRequestFailure(
+        new ORPCError('IncompatibleStore', { data: {}, defined: true, message: 'The usage store is not compatible.' }),
+      ),
+    ).toEqual({ message: 'The usage store is not compatible.', tag: 'IncompatibleStore' });
+    expect(workRequestFailure(new WorkRequestError('Review attempts are unavailable.'))).toEqual({
+      message: 'Review attempts are unavailable.',
+      tag: 'Unavailable',
+    });
+    expect(workRequestFailure(new Error('Work attempts is unavailable during server rendering.'))).toEqual({
+      message: 'Work attempts is unavailable during server rendering.',
+      tag: 'Unavailable',
+    });
   });
 
   test('the scope names one commit, its base, what was cut and the patch hash', () => {

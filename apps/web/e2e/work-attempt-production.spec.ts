@@ -198,20 +198,91 @@ test('launches one read-only review from the cockpit, follows it to its result a
     target: { harness: 'claude', sourceSessionId: SEEDED_TRANSCRIPT_ID },
   });
   const listOutput = parseWorkAttemptsListOutput(decodeRpcResponseBody(await listed.text()));
-  expect(listOutput.ok && listOutput.data.attempts.map((attempt) => [attempt.attemptId, attempt.state])).toEqual([
-    [attemptId, 'finished'],
-  ]);
-  expect(listOutput.ok && listOutput.data.attempts[0]?.nativeSessionId).toMatch(SESSION_ID);
-  expect(listOutput.ok && listOutput.data.attempts[0]?.scope).toMatchObject({
+  expect(listOutput.attempts.map((attempt) => [attempt.attemptId, attempt.state])).toEqual([[attemptId, 'finished']]);
+  expect(listOutput.attempts[0]?.nativeSessionId).toMatch(SESSION_ID);
+  expect(listOutput.attempts[0]?.scope).toMatchObject({
     base: 'first-parent',
     kind: 'commit',
     subject: WORK_ATTEMPT_FIXTURE_COMMIT_SUBJECT,
     truncated: false,
   });
-  expect(listOutput.ok && listOutput.data.attempts[0]?.reservation).toEqual({
+  expect(listOutput.attempts[0]?.reservation).toEqual({
     held: false,
     releaseEvidence: null,
     releasedAt: null,
   });
-  expect(listOutput.ok && listOutput.data.target).toMatchObject({ admitted: true, checkoutOrigin: 'desktop-worktree' });
+  expect(listOutput.target).toMatchObject({ admitted: true, checkoutOrigin: 'desktop-worktree' });
+});
+
+test('a routing context the server cannot read says so with a Retry that keeps focus and asks it again', async ({
+  page,
+  request,
+}) => {
+  expect(
+    process.env[WORK_ATTEMPT_FIXTURE_ENVIRONMENT_KEY],
+    `set ${WORK_ATTEMPT_FIXTURE_ENVIRONMENT_KEY}=1 so production-server.ts seeds the review fixture`,
+  ).toBe('1');
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const serverNow = await waitForEngineFacts(request);
+  await page.clock.install({ time: serverNow });
+  let answer: 'fail' | 'hold-then-fail' | 'pass' = 'fail';
+  let releaseRetry: (() => void) | undefined;
+  const retryHeld = new Promise<void>((resolve) => {
+    releaseRetry = resolve;
+  });
+  const failContext = async (route: Parameters<Parameters<Page['route']>[1]>[0]) =>
+    // The procedure's declared error, as the server answers a context it could not read.
+    await route.fulfill({
+      body: encodeRpcResponseBody({
+        code: 'Unavailable',
+        data: { reason: 'work-routing-context-unavailable' },
+        defined: true,
+        message: 'Review routing context could not be read safely.',
+        status: 500,
+      }),
+      contentType: 'application/json',
+      headers: { 'x-ai-usage-expected-error': 'shell-route' },
+      status: 500,
+    });
+  await page.route(`**${ROUTING_CONTEXT_PATH}*`, async (route) => {
+    if (answer === 'pass') {
+      await route.continue();
+      return;
+    }
+    if (answer === 'hold-then-fail') {
+      await retryHeld;
+    }
+    await failContext(route);
+  });
+  await page.goto(`/work/sessions?root=${BLOCKED_ROOT_ID}`);
+  await waitForHydratedWork(page);
+  const aside = page.getByRole('main').locator('[data-work-aside]');
+  await expect(aside.getByRole('heading', { level: 3, name: 'Review this work' })).toBeVisible();
+
+  const failure = aside.locator('[data-work-read-failure]').filter({ hasText: 'Routing context unavailable' });
+  await expect(failure.getByRole('alert')).toContainText(
+    'Routing context unavailable (Unavailable: Review routing context could not be read safely.). No candidate can be qualified: declarations and executor observations are unknown.',
+  );
+  await expect(failure.getByRole('alert')).toContainText('This does not establish that no candidate qualifies.');
+  await expect(aside.getByText('Reading routing declarations and executor observations…')).toHaveCount(0);
+  const retry = failure.getByRole('region', { name: 'Routing context' }).getByRole('button', { name: 'Retry' });
+  await expectAxeClean(page);
+
+  // A Retry that fails again keeps the region and its focused button, and says so.
+  answer = 'hold-then-fail';
+  await retry.focus();
+  await page.keyboard.press('Enter');
+  await expect(retry).toHaveAttribute('aria-disabled', 'true');
+  await expect(retry).toBeFocused();
+  releaseRetry?.();
+  await expect(failure.getByRole('alert')).toContainText('Retry failed.');
+  await expect(retry).not.toHaveAttribute('aria-disabled', 'true');
+  await expect(retry).toBeFocused();
+  await expectAxeClean(page);
+
+  // With the server answering again, the Retry reads the context and the routing summary returns.
+  answer = 'pass';
+  await page.keyboard.press('Enter');
+  await expect(aside.locator('[data-work-read-failure]').filter({ hasText: 'Routing context' })).toHaveCount(0);
+  await expect(aside.getByText('Routing qualification on this machine', { exact: true })).toBeVisible();
 });

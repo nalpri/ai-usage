@@ -11,8 +11,8 @@
     type ReviewTarget,
     simulateWorkReviewRouting,
   } from '@ai-usage/report-core/work-routing';
-  import type { WorkAttemptsListOutput } from '@ai-usage/web-contract/work-attempts';
-  import type { WorkRoutingContext, WorkRoutingQualifyOutput } from '@ai-usage/web-contract/work-routing';
+  import type { WorkAttemptsListData } from '@ai-usage/web-contract/work-attempts';
+  import type { WorkRoutingContext, WorkRoutingQualification } from '@ai-usage/web-contract/work-routing';
   import { createQuery, useQueryClient } from '@tanstack/svelte-query';
   import { untrack } from 'svelte';
   import { browser } from '$app/env';
@@ -20,18 +20,23 @@
   import type { RuntimeMode } from '../../../foundation/runtime-mode';
   import { workAttemptsKey, workAttemptsQueryOptions } from '../../../query/options/work-attempts';
   import { workRoutingContextKey, workRoutingContextQueryOptions } from '../../../query/options/work-routing';
+  import { createRetainedQueryFailure } from '../../../query/retained-failure.svelte';
   import { useOptionalWebQueryRpcContext } from '../../../query/rpc-context.svelte';
   import { ssrUnavailableClient } from '../../../rpc/ssr-placeholder';
   import { createWorkAttemptsClient } from '../../../rpc/work-attempts-client';
   import { createWorkRoutingClient, createWorkRoutingQualifyClient } from '../../../rpc/work-routing-client';
   import WorkAttempts from '../attempts/work-attempts.svelte';
   import {
+    commandOutcome,
     DEMO_EXECUTION_TEXT,
     launchGate,
     releaseOutcomeText,
     startReviewLabel,
     stopOutcomeText,
+    type WorkRequestFailure,
+    workRequestFailure,
   } from '../attempts/work-attempts-model';
+  import WorkReadFailure from '../work-read-failure.svelte';
   import {
     workButton,
     workHeading,
@@ -63,21 +68,22 @@
   }: {
     /**
      * The review attempts of this target and its resolved checkout. Omit it and the component reads
-     * them itself in live mode; pass `null` to state that they are unavailable.
+     * them itself in live mode; pass `null` to state that they are unavailable, or the failure a read met.
      */
-    attempts?: WorkAttemptsListOutput | null;
+    attempts?: WorkAttemptsListData | Error | null;
     /**
      * The declared executors and executor observations. Omit it and the component reads the
-     * context itself in live mode; pass `null` to state that it is unavailable.
+     * context itself in live mode; pass `null` to state that it is unavailable, or the failure a read met.
      */
-    context?: WorkRoutingContext | null;
+    context?: WorkRoutingContext | Error | null;
     mode: RuntimeMode;
     providers: readonly ProviderStatus[];
     /**
      * The engine's decision for this target (ADR 0057). Omit it and the component asks the engine
-     * on "Qualify now"; pass one to render a supplied decision, or `null` to state none was taken.
+     * on "Qualify now"; pass one to render a supplied decision, the failure the engine command met, or
+     * `null` to state none was taken.
      */
-    qualification?: WorkRoutingQualifyOutput | null;
+    qualification?: WorkRoutingQualification | Error | null;
     quotaUnavailable: boolean;
     target: SessionPresentationRow;
   } = $props();
@@ -98,27 +104,27 @@
       ? createWorkAttemptsClient(rpc.workAttempts)
       : ssrUnavailableClient<ReturnType<typeof createWorkAttemptsClient>>('Work attempts'),
   );
-  const contextQuery = createQuery(() =>
+  const contextOptions = $derived(
     workRoutingContextQueryOptions(routingClient, {
       browser,
       enabled: mode === 'live' && context === undefined,
     }),
   );
+  const contextQuery = createQuery(() => contextOptions);
+  // Kept through a Retry, so the region and its focused Retry stay until the read answers.
+  const contextReadFailure = createRetainedQueryFailure(() => contextQuery);
   const resolvedContext = $derived.by<WorkRoutingContext | null>(() => {
     if (context !== undefined) {
-      return context;
+      return context instanceof Error ? null : context;
     }
-    return contextQuery.data?.ok ? contextQuery.data.data : null;
+    // A context already read stays on screen through a failed refresh.
+    return contextQuery.data ?? null;
   });
-  const contextError = $derived.by<{ readonly message: string; readonly tag: string } | null>(() => {
+  const contextError = $derived.by<WorkRequestFailure | null>(() => {
     if (context !== undefined) {
-      return null;
+      return context instanceof Error ? workRequestFailure(context) : null;
     }
-    if (contextQuery.data && !contextQuery.data.ok) {
-      return contextQuery.data.error;
-    }
-    // A transport failure carries no safe detail for the page; the tag is enough to act on.
-    return contextQuery.error ? { message: 'The request did not complete.', tag: 'Unavailable' } : null;
+    return contextReadFailure.current ? workRequestFailure(contextReadFailure.current) : null;
   });
   const reviewTarget = $derived<ReviewTarget | null>(
     target.source?.machineId && target.source.sourceSessionId
@@ -155,13 +161,16 @@
       : [],
   );
   // The engine's decision (ADR 0057): one fresh qualification per click, never a cached dataset.
-  let engine = $state<{ readonly output: WorkRoutingQualifyOutput | null; readonly pending: boolean }>({
+  let engine = $state<{ readonly output: WorkRoutingQualification | Error | null; readonly pending: boolean }>({
     output: null,
     pending: false,
   });
   let qualificationGeneration = 0;
   const resolvedQualification = $derived(qualification === undefined ? engine.output : qualification);
-  const engineDecision = $derived(resolvedQualification?.ok ? resolvedQualification.data : null);
+  const engineDecision = $derived(resolvedQualification instanceof Error ? null : resolvedQualification);
+  const qualificationFailure = $derived(
+    resolvedQualification instanceof Error ? workRequestFailure(resolvedQualification) : null,
+  );
   const qualifyNow = async (): Promise<void> => {
     if (!reviewTarget || engine.pending || mode !== 'live') {
       return;
@@ -169,9 +178,15 @@
     const generation = ++qualificationGeneration;
     const targetRowId = target.rowId;
     engine = { output: engine.output, pending: true };
-    const output = await qualifyClient.qualify({
-      target: { desktopSessionId: null, harness: reviewTarget.harness, sourceSessionId: reviewTarget.sourceSessionId },
-    });
+    const output = await commandOutcome(() =>
+      qualifyClient.qualify({
+        target: {
+          desktopSessionId: null,
+          harness: reviewTarget.harness,
+          sourceSessionId: reviewTarget.sourceSessionId,
+        },
+      }),
+    );
     // A returned-to session is a new selection; identity alone cannot protect A → B → A.
     if (generation !== qualificationGeneration || targetRowId !== target.rowId) {
       return;
@@ -206,22 +221,30 @@
   const attemptsTarget = $derived(
     reviewTarget ? { harness: reviewTarget.harness, sourceSessionId: reviewTarget.sourceSessionId } : null,
   );
-  const attemptsQuery = createQuery(() =>
+  const attemptsOptions = $derived(
     workAttemptsQueryOptions(attemptsClient, attemptsTarget ?? { harness: 'none', sourceSessionId: 'none' }, {
       browser,
       enabled: mode === 'live' && attempts === undefined && attemptsTarget !== null,
     }),
   );
-  const resolvedAttempts = $derived.by<WorkAttemptsListOutput | null>(() => {
+  const attemptsQuery = createQuery(() => attemptsOptions);
+  // Keyed by target: the failure of one session's attempts is never shown while another's are read.
+  const attemptsReadFailure = createRetainedQueryFailure(
+    () => attemptsQuery,
+    () => JSON.stringify(attemptsOptions.queryKey),
+  );
+  const resolvedAttempts = $derived.by<WorkAttemptsListData | null>(() => {
     if (attempts !== undefined) {
-      return attempts;
+      return attempts instanceof Error ? null : attempts;
     }
-    if (attemptsQuery.data) {
-      return attemptsQuery.data;
+    // Attempts already read stay on screen through a failed refresh.
+    return attemptsQuery.data ?? null;
+  });
+  const attemptsFailure = $derived.by<WorkRequestFailure | null>(() => {
+    if (attempts !== undefined) {
+      return attempts instanceof Error ? workRequestFailure(attempts) : null;
     }
-    return attemptsQuery.error
-      ? { error: { message: 'The request did not complete.', tag: 'Unavailable' }, ok: false }
-      : null;
+    return attemptsReadFailure.current ? workRequestFailure(attemptsReadFailure.current) : null;
   });
   const attemptsPending = $derived(attempts === undefined && mode === 'live' && attemptsQuery.isPending);
   // A selected route must be simulated before it can replace an engine recommendation.
@@ -237,6 +260,7 @@
   const gate = $derived(
     launchGate({
       attempts: resolvedAttempts,
+      attemptsFailure,
       attemptsPending,
       chosen: launchCandidate,
       recommendation: result ? recommendation : (engineDecision?.recommendation ?? null),
@@ -255,18 +279,27 @@
     const targetKey = attemptsTarget;
     const targetRowId = target.rowId;
     launch = { message: 'Starting the review…', pending: true };
-    const output = await attemptsClient.start({
-      action: 'read-only-review',
-      candidateId: launchCandidateId,
-      target: { desktopSessionId: null, harness: reviewTarget.harness, sourceSessionId: reviewTarget.sourceSessionId },
-    });
+    const output = await commandOutcome(() =>
+      attemptsClient.start({
+        action: 'read-only-review',
+        candidateId: launchCandidateId,
+        target: {
+          desktopSessionId: null,
+          harness: reviewTarget.harness,
+          sourceSessionId: reviewTarget.sourceSessionId,
+        },
+      }),
+    );
     if (targetRowId === target.rowId) {
-      launch = {
-        message: output.ok
-          ? `Review attempt ${output.data.attemptId.slice(0, 8)} ${output.data.reused ? 'was already live' : 'started'} (${output.data.state}); follow it below.`
-          : `Not started: ${output.error.message}`,
-        pending: false,
-      };
+      let message: string;
+      if (output instanceof Error) {
+        message = `Not started: ${output.message}`;
+      } else if (output.ok) {
+        message = `Review attempt ${output.data.attemptId.slice(0, 8)} ${output.data.reused ? 'was already live' : 'started'} (${output.data.state}); follow it below.`;
+      } else {
+        message = `Not started: ${output.error.message}`;
+      }
+      launch = { message, pending: false };
     }
     if (targetKey) {
       await queryClient.invalidateQueries({ queryKey: workAttemptsKey(targetKey) });
@@ -274,7 +307,7 @@
   };
   /** The operator's release of a held reservation (ADR 0055); the engine decides and stops nothing. */
   const releaseReservation = async (attemptId: string): Promise<string> => {
-    const output = await attemptsClient.release({ attemptId });
+    const output = await commandOutcome(() => attemptsClient.release({ attemptId }));
     if (attemptsTarget) {
       await queryClient.invalidateQueries({ queryKey: workAttemptsKey(attemptsTarget) });
     }
@@ -282,7 +315,7 @@
   };
   const stopReview = async (attemptId: string): Promise<string> => {
     const targetKey = attemptsTarget;
-    const output = await attemptsClient.stop({ attemptId });
+    const output = await commandOutcome(() => attemptsClient.stop({ attemptId }));
     if (targetKey) {
       await queryClient.invalidateQueries({ queryKey: workAttemptsKey(targetKey) });
     }
@@ -393,12 +426,19 @@
       (routing.executors). Availability comes from the engine's executor observations; quota from the stored usage-limit
       observations. Each field names its provenance; nothing is inferred across them.
     </p>
-    {#if context === undefined && contextQuery.isPending}
+    {#if !resolvedContext && contextError}
+      <WorkReadFailure
+        caveat="This does not establish that no candidate qualifies."
+        class={workMuted}
+        label="Routing context"
+        message={`Routing context unavailable (${contextError.tag}: ${contextError.message}). No candidate can be qualified: declarations and executor observations are unknown.`}
+        reads={() => [contextOptions]}
+      />
+    {:else if context === undefined && contextQuery.isPending}
       <p class={workMuted} role="status">Reading routing declarations and executor observations…</p>
     {:else if !resolvedContext}
       <p class={workMuted} role="status">
-        Routing context unavailable{contextError ? ` (${contextError.tag}: ${contextError.message})` : ''}. No candidate
-        can be qualified: declarations and executor observations are unknown.
+        Routing context unavailable. No candidate can be qualified: declarations and executor observations are unknown.
       </p>
     {:else}
       {#if resolvedContext.declarations.length === 0}
@@ -487,9 +527,9 @@
       <p class={workMuted} role="status">The engine is qualifying the routing…</p>
     {/if}
   {/if}
-  {#if resolvedQualification && !resolvedQualification.ok}
+  {#if qualificationFailure}
     <p class={workMuted} data-work-qualification="unavailable" role="status">
-      Engine qualification unavailable ({resolvedQualification.error.tag}: {resolvedQualification.error.message}).
+      Engine qualification unavailable ({qualificationFailure.tag}: {qualificationFailure.message}).
     </p>
   {:else if engineDecision}
     <section
@@ -672,7 +712,9 @@
     {/if}
     <WorkAttempts
       attempts={resolvedAttempts}
+      failure={attemptsFailure}
       pending={attemptsPending}
+      reads={() => [attemptsOptions]}
       {...mode === 'live' ? { onRelease: releaseReservation, onStop: stopReview } : {}}
     />
   {/if}

@@ -4,6 +4,7 @@ import type { ProviderStatus } from '@ai-usage/report-core/provider-status';
 import { projectSessionPage } from '@ai-usage/report-core/session-query';
 import type { WorkAttemptsListOutput } from '@ai-usage/web-contract/work-attempts';
 import type { WorkRoutingContext, WorkRoutingQualification } from '@ai-usage/web-contract/work-routing';
+import { ORPCError } from '@orpc/client';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import type { Component } from 'svelte';
 import { createServer } from 'vite';
@@ -153,21 +154,18 @@ describe('Work routing Svelte rendering from a supplied context', () => {
 
   test('renders the supplied attempts beside the simulation and keeps execution out of the demo', () => {
     const attempts: WorkAttemptsListOutput = {
-      data: {
-        attempts: [],
-        generatedAt: new Date().toISOString(),
-        skipped: 0,
-        target: {
-          admitted: false,
-          checkoutOrigin: 'desktop-cwd',
-          checkoutPath: '/home/operator/src/ai-usage',
-          harness: 'claude',
-          sourceSessionId: 'root-session',
-        },
-        truncated: false,
-        unreadable: [],
+      attempts: [],
+      generatedAt: new Date().toISOString(),
+      skipped: 0,
+      target: {
+        admitted: false,
+        checkoutOrigin: 'desktop-cwd',
+        checkoutPath: '/home/operator/src/ai-usage',
+        harness: 'claude',
+        sourceSessionId: 'root-session',
       },
-      ok: true,
+      truncated: false,
+      unreadable: [],
     };
     const body = html({ attempts, context, mode: 'live', providers, quotaUnavailable: false, target });
     expect(body).toContain('Review attempts');
@@ -197,6 +195,48 @@ describe('Work routing Svelte rendering from a supplied context', () => {
     expect(unavailable).toContain('Current quota observations are unavailable');
   });
 
+  test('a failed context read says its cause and what it does not establish, with a Retry', () => {
+    const failed = html({
+      context: new ORPCError('Unavailable', {
+        data: {},
+        defined: true,
+        message: 'Review routing context could not be read safely.',
+      }),
+      mode: 'live',
+      providers,
+      quotaUnavailable: false,
+      target,
+    });
+    expect(failed).toContain(
+      'Routing context unavailable (Unavailable: Review routing context could not be read safely.). No candidate can be qualified: declarations and executor observations are unknown. This does not establish that no candidate qualifies.',
+    );
+    expect(failed).toContain('role="alert"');
+    expect(failed).toContain('data-work-read-failure');
+    expect(failed).toContain('Retry');
+    expect(failed).not.toContain('Reading routing declarations');
+    expect(failed).toContain('Candidate evidence (0)');
+  });
+
+  test('a failed attempts read says its cause and what it does not establish, with a Retry', () => {
+    const failed = html({
+      attempts: new ORPCError('IncompatibleStore', {
+        data: {},
+        defined: true,
+        message: 'The usage store is not compatible with this version of the application.',
+      }),
+      context,
+      mode: 'live',
+      providers,
+      quotaUnavailable: false,
+      target,
+    });
+    expect(failed).toContain(
+      'Review attempts unavailable (IncompatibleStore: The usage store is not compatible with this version of the application.). This does not establish that this session has no review attempt.',
+    );
+    expect(failed).toContain('data-work-read-failure');
+    expect(failed).not.toContain('Reading review attempts');
+  });
+
   test('keeps the demo path on its fixtures without reading any context', () => {
     const body = html({ mode: 'demo', providers: [], quotaUnavailable: false, target });
     expect(body).toContain('Demo only');
@@ -221,21 +261,18 @@ describe('Work routing qualification path (ADR 0057)', () => {
     reviewTargets: [{ checkoutPath: '/home/operator/src/ai-usage', label: 'main' }],
   };
   const admitted: WorkAttemptsListOutput = {
-    data: {
-      attempts: [],
-      generatedAt: new Date().toISOString(),
-      skipped: 0,
-      target: {
-        admitted: true,
-        checkoutOrigin: 'desktop-cwd',
-        checkoutPath: '/home/operator/src/ai-usage',
-        harness: 'claude',
-        sourceSessionId: 'root-session',
-      },
-      truncated: false,
-      unreadable: [],
+    attempts: [],
+    generatedAt: new Date().toISOString(),
+    skipped: 0,
+    target: {
+      admitted: true,
+      checkoutOrigin: 'desktop-cwd',
+      checkoutPath: '/home/operator/src/ai-usage',
+      harness: 'claude',
+      sourceSessionId: 'root-session',
     },
-    ok: true,
+    truncated: false,
+    unreadable: [],
   };
   const qualification: WorkRoutingQualification = {
     candidates: [
@@ -323,7 +360,7 @@ describe('Work routing qualification path (ADR 0057)', () => {
       context: pinned,
       mode: 'live',
       providers,
-      qualification: { data: qualification, ok: true },
+      qualification,
       quotaUnavailable: false,
       target,
     });
@@ -344,13 +381,10 @@ describe('Work routing qualification path (ADR 0057)', () => {
       mode: 'live',
       providers,
       qualification: {
-        data: {
-          ...qualification,
-          chosenCandidateId: null,
-          executors: { outcome: 'disabled', refreshed: false },
-          recommendation: { candidateId: declaredId, kind: 'conditional', missing: 'account identity observation' },
-        },
-        ok: true,
+        ...qualification,
+        chosenCandidateId: null,
+        executors: { outcome: 'disabled', refreshed: false },
+        recommendation: { candidateId: declaredId, kind: 'conditional', missing: 'account identity observation' },
       },
       quotaUnavailable: false,
       target,
@@ -366,10 +400,15 @@ describe('Work routing qualification path (ADR 0057)', () => {
       context: pinned,
       mode: 'live',
       providers,
-      qualification: { error: { message: 'The engine is not running.', tag: 'Unavailable' }, ok: false },
+      qualification: new ORPCError('EngineUnavailable', {
+        data: {},
+        defined: true,
+        message: 'The engine is not running.',
+      }),
       quotaUnavailable: false,
       target,
     });
-    expect(unavailable).toContain('Engine qualification unavailable (Unavailable: The engine is not running.)');
+    // An engine that cannot qualify is named by the declared code its procedure answers.
+    expect(unavailable).toContain('Engine qualification unavailable (EngineUnavailable: The engine is not running.)');
   });
 });

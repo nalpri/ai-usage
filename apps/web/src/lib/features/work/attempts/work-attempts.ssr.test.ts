@@ -83,18 +83,15 @@ const attempt = (overrides: Partial<WorkAttemptWire>): WorkAttemptWire => ({
   ...overrides,
 });
 
-type UnreadableWire = Extract<WorkAttemptsListOutput, { ok: true }>['data']['unreadable'][number];
+type UnreadableWire = WorkAttemptsListOutput['unreadable'][number];
 
 const list = (attempts: WorkAttemptWire[], unreadable: UnreadableWire[] = []): WorkAttemptsListOutput => ({
-  data: {
-    attempts,
-    generatedAt: '2026-10-22T10:05:00.000Z',
-    skipped: unreadable.length,
-    target: null,
-    truncated: false,
-    unreadable,
-  },
-  ok: true,
+  attempts,
+  generatedAt: '2026-10-22T10:05:00.000Z',
+  skipped: unreadable.length,
+  target: null,
+  truncated: false,
+  unreadable,
 });
 
 const html = (props: Record<string, unknown>): string =>
@@ -323,8 +320,21 @@ describe('Work attempts Svelte rendering', () => {
     expect(html({ attempts: list([]), pending: false })).toContain('No review attempt for this session yet.');
     expect(html({ attempts: null, pending: true })).toContain('Reading review attempts…');
     expect(html({ attempts: null, pending: false })).toContain('Review attempts are unavailable.');
-    expect(
-      html({ attempts: { error: { message: 'Store is busy.', tag: 'Unavailable' }, ok: false }, pending: false }),
-    ).toContain('Review attempts unavailable (Unavailable: Store is busy.)');
+  });
+
+  test('a supplied failure says what failed and what it does not establish, with no Retry and no client', () => {
+    const failure = { message: 'Store is busy.', tag: 'Unavailable' };
+    for (const pending of [false, true]) {
+      const body = html({ attempts: null, failure, pending });
+      expect(body).toContain(
+        'Review attempts unavailable (Unavailable: Store is busy.). This does not establish that this session has no review attempt.',
+      );
+      expect(body).not.toContain('Reading review attempts…');
+      expect(body).not.toContain('<button');
+    }
+    // Attempts already read stay on screen through a failed refresh.
+    const kept = html({ attempts: list([attempt({ attemptId: 'kept-attempt' })]), failure, pending: false });
+    expect(kept).toContain('data-work-attempt="kept-attempt"');
+    expect(kept).not.toContain('Review attempts unavailable');
   });
 });

@@ -27,6 +27,7 @@ import {
   parseWorkAttemptsStartOutput,
   parseWorkAttemptsStopOutput,
   type WorkAttemptsListData,
+  type WorkAttemptsListErrorTag,
   type WorkAttemptsListInput,
   type WorkAttemptsListOutput,
   type WorkAttemptsReleaseInput,
@@ -40,6 +41,11 @@ import {
 } from '@ai-usage/web-contract/work-attempts';
 import { Effect } from 'effect';
 import type { RuntimeMode } from '../lib/foundation/runtime-mode';
+import {
+  WorkAttemptsReadError,
+  WorkEngineCommandError,
+  type WorkEngineCommandErrorTag,
+} from '../lib/server/rpc/work-attempts';
 import { validateTrustedLocalRequest } from './local-request-trust.server';
 import {
   createResolveSessionRows,
@@ -60,6 +66,9 @@ import { resolveUsageWebRuntimePaths } from './usage-runtime-paths.server';
  * command to the engine and relays its answer. The Web process decides nothing: whether a review
  * may run is the engine's decision at launch time, and `target.admitted` here is only the reason
  * the page shows before the click. Demo exposes nothing; the synthetic e2e runtime has no engine.
+ * A read or command that cannot run throws its typed failure (`WorkAttemptsReadError`,
+ * `WorkEngineCommandError`) carrying the declared code and the public message; a refusal the engine
+ * decided is the start command's answer.
  */
 type StartReviewAttemptCommand = Extract<WebUsageEngineCommand, { readonly command: 'start-review-attempt' }>;
 
@@ -220,19 +229,15 @@ export const toWorkAttemptWire = (
   validations: [...attempt.validations],
 });
 
-const listFailure = (
-  tag: 'ForbiddenDemo' | 'IncompatibleStore' | 'Unavailable',
-  message: string,
-): WorkAttemptsListOutput => ({
-  error: { message, tag },
-  ok: false,
-});
+const listFailure = (tag: WorkAttemptsListErrorTag, message: string, cause?: unknown): WorkAttemptsReadError =>
+  new WorkAttemptsReadError(tag, message, cause === undefined ? undefined : { cause });
 
-const startFailure = (
-  tag: 'ForbiddenDemo' | 'Refused' | 'Unavailable',
-  message: string,
-  reason: Extract<WorkAttemptsStartOutput, { ok: false }>['error']['reason'] = null,
-): WorkAttemptsStartOutput => ({ error: { message, reason, tag }, ok: false });
+const commandFailure = (tag: WorkEngineCommandErrorTag, message: string, cause?: unknown): WorkEngineCommandError =>
+  new WorkEngineCommandError(tag, message, cause === undefined ? undefined : { cause });
+
+/** The synthetic e2e runtime has no engine: every engine command is unavailable there. */
+const NO_ENGINE_MESSAGE = 'Execution is not available in this runtime.';
+const DEMO_MESSAGE = 'Execution is not available in the demo.';
 
 /**
  * Whether the engine's release command can carry this attempt id: its bound counts UTF-8 bytes,
@@ -274,14 +279,11 @@ export const listWorkAttemptsForServer = async (
   const mode = options.mode ?? getServerRuntimeMode();
   options.signal?.throwIfAborted();
   if (mode === 'demo') {
-    return listFailure('ForbiddenDemo', 'Execution is not available in the demo.');
+    throw listFailure('ForbiddenDemo', DEMO_MESSAGE);
   }
   const now = (options.readers?.now ?? (() => new Date()))().toISOString();
   if (mode === 'e2e') {
-    return {
-      data: { attempts: [], generatedAt: now, skipped: 0, target: null, truncated: false, unreadable: [] },
-      ok: true,
-    };
+    return { attempts: [], generatedAt: now, skipped: 0, target: null, truncated: false, unreadable: [] };
   }
   const readers = options.readers ?? createWorkAttemptsServerReaders();
   const target = input.target ?? null;
@@ -324,29 +326,27 @@ export const listWorkAttemptsForServer = async (
       };
     }
     return parseWorkAttemptsListOutput({
-      data: {
-        attempts: read.attempts.map((attempt, index) => toWorkAttemptWire(attempt, sessionRowIds[index] ?? null)),
-        generatedAt: now,
-        skipped: read.skipped,
-        target: resolved,
-        truncated: read.truncated,
-        unreadable: toUnreadableWire(read.unreadable),
-      },
-      ok: true,
+      attempts: read.attempts.map((attempt, index) => toWorkAttemptWire(attempt, sessionRowIds[index] ?? null)),
+      generatedAt: now,
+      skipped: read.skipped,
+      target: resolved,
+      truncated: read.truncated,
+      unreadable: toUnreadableWire(read.unreadable),
     });
   } catch (error) {
     options.signal?.throwIfAborted();
     const reason = usageStoreErrorReasonFrom(error);
     if (reason === 'schema-too-old') {
-      return listFailure('IncompatibleStore', STORE_NOT_UPGRADED_MESSAGE);
+      throw listFailure('IncompatibleStore', STORE_NOT_UPGRADED_MESSAGE, error);
     }
     if (reason !== undefined && INCOMPATIBLE_STORE_REASONS.has(reason)) {
-      return listFailure(
+      throw listFailure(
         'IncompatibleStore',
         'The usage store is not compatible with this version of the application.',
+        error,
       );
     }
-    return listFailure('Unavailable', 'Review attempts could not be read from the usage store.');
+    throw listFailure('Unavailable', 'Review attempts could not be read from the usage store.', error);
   }
 };
 
@@ -363,10 +363,10 @@ export const startWorkAttemptForServer = async (
   const mode = options.mode ?? getServerRuntimeMode();
   options.signal?.throwIfAborted();
   if (mode === 'demo') {
-    return startFailure('ForbiddenDemo', 'Execution is not available in the demo.');
+    throw commandFailure('ForbiddenDemo', DEMO_MESSAGE);
   }
   if (mode === 'e2e') {
-    return startFailure('Unavailable', 'Execution is not available in this runtime.');
+    throw commandFailure('EngineUnavailable', NO_ENGINE_MESSAGE);
   }
   const command = parseWebUsageEngineCommand({
     action: input.action,
@@ -389,14 +389,21 @@ export const startWorkAttemptForServer = async (
     if (error instanceof DOMException && error.name === 'AbortError') {
       throw error;
     }
-    return startFailure('Unavailable', 'The engine could not start the review; it may be stopped or busy.');
+    throw commandFailure(
+      'EngineUnavailable',
+      'The engine could not start the review; it may be stopped or busy.',
+      error,
+    );
   }
   if (completion.state !== 'succeeded' || completion.command !== 'start-review-attempt') {
-    return startFailure('Unavailable', 'The engine did not complete the review command.');
+    throw commandFailure('EngineUnavailable', 'The engine did not complete the review command.');
   }
   const { attempt, refusal } = completion.output;
   if (refusal !== null) {
-    return parseWorkAttemptsStartOutput(startFailure('Refused', refusal.message, refusal.reason));
+    return parseWorkAttemptsStartOutput({
+      error: { message: refusal.message, reason: refusal.reason, tag: 'Refused' },
+      ok: false,
+    });
   }
   return parseWorkAttemptsStartOutput({
     data: { attemptId: attempt.attemptId, reused: attempt.reused, state: attempt.state },
@@ -420,11 +427,6 @@ export const startWorkAttemptFromRequestForServer = async (
   });
 };
 
-const releaseFailure = (tag: 'ForbiddenDemo' | 'Unavailable', message: string): WorkAttemptsReleaseOutput => ({
-  error: { message, tag },
-  ok: false,
-});
-
 const executeReleaseCommand: ExecuteReleaseReviewReservationCommand = async (command, options) => {
   const control = await resolveUsageEngineControlClientForServer();
   return await executeUsageEngineCommandToCompletion(control, command, options);
@@ -443,10 +445,10 @@ export const releaseWorkAttemptReservationForServer = async (
   const mode = options.mode ?? getServerRuntimeMode();
   options.signal?.throwIfAborted();
   if (mode === 'demo') {
-    return releaseFailure('ForbiddenDemo', 'Execution is not available in the demo.');
+    throw commandFailure('ForbiddenDemo', DEMO_MESSAGE);
   }
   if (mode === 'e2e') {
-    return releaseFailure('Unavailable', 'Execution is not available in this runtime.');
+    throw commandFailure('EngineUnavailable', NO_ENGINE_MESSAGE);
   }
   const command = parseWebUsageEngineCommand({ attemptId: input.attemptId, command: 'release-review-reservation' });
   if (command.command !== 'release-review-reservation') {
@@ -460,16 +462,17 @@ export const releaseWorkAttemptReservationForServer = async (
     if (error instanceof DOMException && error.name === 'AbortError') {
       throw error;
     }
-    return releaseFailure('Unavailable', 'The engine could not record the release; it may be stopped or busy.');
+    throw commandFailure(
+      'EngineUnavailable',
+      'The engine could not record the release; it may be stopped or busy.',
+      error,
+    );
   }
   if (completion.state !== 'succeeded' || completion.command !== 'release-review-reservation') {
-    return releaseFailure('Unavailable', 'The engine did not complete the release command.');
+    throw commandFailure('EngineUnavailable', 'The engine did not complete the release command.');
   }
   const { attemptId, evidence, pids, releasedAt, result } = completion.output;
-  return parseWorkAttemptsReleaseOutput({
-    data: { attemptId, evidence, pids: [...pids], releasedAt, result },
-    ok: true,
-  });
+  return parseWorkAttemptsReleaseOutput({ attemptId, evidence, pids: [...pids], releasedAt, result });
 };
 
 export const releaseWorkAttemptReservationFromRequestForServer = async (
@@ -494,10 +497,6 @@ export type ExecuteStopReviewAttemptCommand = (
   options?: ExecuteUsageEngineCommandOptions,
 ) => Promise<UsageEngineCommandCompletion>;
 
-const stopFailure = (tag: 'ForbiddenDemo' | 'Unavailable', message: string): WorkAttemptsStopOutput => ({
-  error: { message, tag },
-  ok: false,
-});
 const executeStopCommand: ExecuteStopReviewAttemptCommand = async (command, options) => {
   const control = await resolveUsageEngineControlClientForServer();
   return await executeUsageEngineCommandToCompletion(control, command, options);
@@ -512,10 +511,10 @@ export const stopWorkAttemptForServer = async (
   const mode = options.mode ?? getServerRuntimeMode();
   options.signal?.throwIfAborted();
   if (mode === 'demo') {
-    return stopFailure('ForbiddenDemo', 'Execution is not available in the demo.');
+    throw commandFailure('ForbiddenDemo', DEMO_MESSAGE);
   }
   if (mode === 'e2e') {
-    return stopFailure('Unavailable', 'Execution is not available in this runtime.');
+    throw commandFailure('EngineUnavailable', NO_ENGINE_MESSAGE);
   }
   const command = parseWebUsageEngineCommand({ attemptId: input.attemptId, command: 'stop-review-attempt' });
   if (command.command !== 'stop-review-attempt') {
@@ -529,13 +528,17 @@ export const stopWorkAttemptForServer = async (
     if (error instanceof DOMException && error.name === 'AbortError') {
       throw error;
     }
-    return stopFailure('Unavailable', 'The stop request did not complete; check the attempt before trying again.');
+    throw commandFailure(
+      'EngineUnavailable',
+      'The stop request did not complete; check the attempt before trying again.',
+      error,
+    );
   }
   if (completion.state !== 'succeeded' || completion.command !== 'stop-review-attempt') {
-    return stopFailure('Unavailable', 'The engine did not complete the stop request.');
+    throw commandFailure('EngineUnavailable', 'The engine did not complete the stop request.');
   }
   const { attemptId, result } = completion.output;
-  return parseWorkAttemptsStopOutput({ data: { attemptId, result }, ok: true });
+  return parseWorkAttemptsStopOutput({ attemptId, result });
 };
 
 export const stopWorkAttemptFromRequestForServer = async (

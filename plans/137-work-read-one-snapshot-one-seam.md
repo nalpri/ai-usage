@@ -1106,3 +1106,46 @@ Branch `plan-137-b-work-rows-assembled-at-one-seam`, from `aae2afbb`.
   a blocked question kept by a Jira reply) and
   `packages/report-data/src/work-attention-read.test.ts` (an old report leaves
   the board; the earlier-declaration filter).
+
+### Packet D2 execution note (2026-12-07)
+
+Branch `plan-137-d2-work-attempts-and-routing-failures-as-errors`, from `7df7484b`. Step 5 of
+packet D, D1's recipe applied to the review attempts and the routing of the Work session panel.
+
+- Contracts (`packages/web-contract`): `workAttempts.list`, `release` and `stop` and
+  `workRouting.qualify` answer their data only; `workAttempts.start` answers its data or the
+  engine's `Refused` refusal, whose `reason` is now required (the engine always names one). The
+  `ForbiddenDemo`/`Unavailable` envelopes are gone; the declared error families and
+  `request-policy.frozen.ts` are unchanged. `work-attempts.ts` stays valibot, `work-routing.ts`
+  Effect Schema.
+- Server: `work-attempts.server.ts` and `work-routing-context.server.ts` return data (or the
+  refusal) and throw `WorkAttemptsReadError` (list: `ForbiddenDemo`, `IncompatibleStore`,
+  `Unavailable`) or `WorkEngineCommandError` (start, release, stop, qualify: `ForbiddenDemo`,
+  `EngineUnavailable`), both in `apps/web/src/lib/server/rpc/work-attempts.ts`, with the same
+  messages and the store or engine failure as `cause`. The handlers map them with
+  `errors.<tag>({ cause, data: {}, message })`; an unexpected throw or an answer the contract
+  refuses keeps the RPC's fallback text with the throw as `cause`; aborts propagate. The routing
+  context handler now passes `cause` (plan 159 K). Two rows in `webFailureCauseRules`.
+- Declared-code decision: a command that cannot run is `EngineUnavailable`, the one family the four
+  mutations declare for it; an undeclared `Unavailable` would reach the browser with
+  `defined: false`. On screen, "Engine qualification unavailable (…)" names `EngineUnavailable`
+  where it named `Unavailable`.
+- Clients: `work-attempts-client.ts` and `work-routing-client.ts` answer data and reject with the
+  defined error, or a `WorkRequestError` carrying today's fallback text; `WorkRoutingClientResult`
+  and the fallback envelopes are gone.
+- Panel: the routing context and review attempts failures come from Query
+  (`createRetainedQueryFailure`; the attempts one keyed by target) and are shown with
+  `WorkReadFailure` (labels "Routing context" and "Review attempts") while no answer is on screen;
+  an answer already read stays through a failed refresh. The commands catch their rejection
+  (`commandOutcome`) and say the same sentences as before. New sentences: "This does not establish
+  that no candidate qualifies." and "This does not establish that this session has no review
+  attempt."
+- Tests: contract (data-only outputs, old envelopes refused, error maps unchanged), RPC handlers,
+  server modules, clients (with a real `RPCLink` round trip through the real router), Query options,
+  model, SSR, `procedure-observation.server.test.ts` (routing context row, `workAttempts.start`
+  engine failure), the observability projection. The browser test went to
+  `apps/web/e2e/work-attempt-production.spec.ts`, not `work-e2e-fixture.spec.ts`: the synthetic
+  e2e runtime passes mode `e2e` to the panel and joins no root to a Session, so it never reads the
+  routing context.
+- Left: the delegation jobs read of `work-delegations.svelte` still answers `ok: false`; it belongs
+  with plan 138's Delegation Retry.
