@@ -21,7 +21,11 @@ import {
 import os, { tmpdir } from 'node:os';
 import path from 'node:path';
 import { USAGE_ENGINE_PROTOCOL_VERSION } from '@ai-usage/usage-engine-control';
-import { createUsageEngineBearerToken, usageEngineTargetIdFor } from '@ai-usage/usage-engine-control/node';
+import {
+  createUsageEngineBearerToken,
+  readProcessStartTimeTicks,
+  usageEngineTargetIdFor,
+} from '@ai-usage/usage-engine-control/node';
 import {
   acquireUsageEngineLock,
   inspectUsageEngineLock,
@@ -1311,6 +1315,39 @@ describe('usage engine writer lock', () => {
         expect(await otherArtifactsIn(storeDirectory)).toEqual([]);
       });
 
+      test('a failed adoption whose claim can no longer be inspected says the claim was not withdrawn', async () => {
+        const { lockPath, stateDirectory, storeDirectory } = await staleStore();
+        await link(lockPath, recoveryClaimPathFor(lockPath, STALE_PID));
+        let adoptedPath: string | undefined;
+
+        const failure = await failureOf(
+          acquireWithSteps(stateDirectory, async (step, claimPath) => {
+            if (step === 'adopted' && adoptedPath === undefined) {
+              adoptedPath = claimPath;
+              // The store directory loses its search permission: nothing in it can be inspected any more.
+              await chmod(storeDirectory, 0o600);
+              throw new Error('injected failure after the claim was adopted');
+            }
+          }),
+        ).finally(() => chmod(storeDirectory, 0o700));
+
+        // The start's own intent cannot be removed either, so the whole failure is an aggregate of both.
+        expect(failure).toBeInstanceOf(AggregateError);
+        const [acquisitionFailure] = (failure as AggregateError).errors;
+        expect(acquisitionFailure).toBeInstanceOf(AggregateError);
+        expect(acquisitionFailure).toMatchObject({
+          message: expect.stringContaining('its claim was not withdrawn'),
+        });
+        expect((acquisitionFailure as AggregateError).errors).toEqual([
+          expect.objectContaining({ message: 'injected failure after the claim was adopted' }),
+          expect.objectContaining({
+            cause: expect.objectContaining({ code: 'EACCES' }),
+            message: expect.stringContaining('could not be inspected'),
+          }),
+        ]);
+        expect(await claimsIn(storeDirectory)).toEqual([adoptedPath as string]);
+      });
+
       test.each([
         { name: 'an adopted claim of the stale lock rewritten in place is preserved where it was', staleLock: 'kept' },
         {
@@ -1359,6 +1396,8 @@ describe('usage engine writer lock', () => {
       const rows: readonly {
         readonly at: ClaimStep;
         readonly name: string;
+        /** Another live start's acquisition intent stands for the whole attempt, so this start's drain times out. */
+        readonly liveIntent?: true;
         readonly peer: (lockPath: string, peerClaimPath: string) => Promise<void>;
         readonly peerPid: number;
         readonly staleLockLinks: number | 'absent';
@@ -1394,11 +1433,30 @@ describe('usage engine writer lock', () => {
           peerPid: LIVE_PEER_PID,
           staleLockLinks: 2,
         },
+        {
+          at: 'elected',
+          liveIntent: true,
+          name: "a late peer links a claim that sorts after this start's while this start drains a live start's intent",
+          peer: (lockPath, peerClaimPath) => link(lockPath, peerClaimPath),
+          peerPid: LATE_PEER_PID,
+          staleLockLinks: 2,
+        },
       ];
 
       test.each(rows)('$name', async (row) => {
         const { lockPath, stateDirectory, staleText, storeDirectory } = await staleStore();
         const peerClaimPath = recoveryClaimPathFor(lockPath, row.peerPid);
+        const liveIntents = row.liveIntent
+          ? [
+              path
+                .basename(recoveryClaimPathFor(lockPath, LIVE_PEER_PID))
+                .replace('-recovery-', '-acquire-')
+                .replace('.claim', '.intent'),
+            ]
+          : [];
+        for (const liveIntent of liveIntents) {
+          await writeFile(path.join(storeDirectory, liveIntent), '', { flag: 'wx', mode: 0o600 });
+        }
         let peerActed = false;
 
         const failure = await failureOf(
@@ -1419,7 +1477,7 @@ describe('usage engine writer lock', () => {
         } else {
           expect((await lstat(lockPath)).nlink).toBe(row.staleLockLinks);
         }
-        expect(await otherArtifactsIn(storeDirectory)).toEqual([]);
+        expect(await otherArtifactsIn(storeDirectory)).toEqual(liveIntents);
       });
 
       test('a start that recovers after a peer published its lock, before the peer removed its claim, is refused as contended', async () => {
@@ -1832,6 +1890,184 @@ describe('usage engine writer lock', () => {
         expect(await readFile(store.lockPath, 'utf8')).toBe(store.staleText);
         expect(await claimsIn(store.storeDirectory)).toEqual(preserved.endsWith('.claim') ? [preserved] : []);
         expect(await otherArtifactsIn(store.storeDirectory)).toEqual([]);
+      });
+    });
+
+    describe('the files a start killed while it acquired or recovered the lock left behind', () => {
+      /** Beyond the PID range of every host: no process has it. */
+      const DEAD_PID = 2_147_483_646;
+      type OwnerState =
+        | 'alive'
+        | 'dead'
+        | 'dead, start time not recorded'
+        | 'alive, start time not recorded'
+        | 'reused';
+      interface Owner {
+        readonly pid: number;
+        readonly provenDead: boolean;
+        readonly startTimeTicks: string | null;
+      }
+
+      const ownerIn = async (state: OwnerState): Promise<Owner> => {
+        const ownStartTime = await readProcessStartTimeTicks(process.pid);
+        if (ownStartTime === null) {
+          throw new Error('This host records no process start time; the owner table needs one.');
+        }
+        const owners: Record<OwnerState, Owner> = {
+          alive: { pid: process.pid, provenDead: false, startTimeTicks: ownStartTime },
+          'alive, start time not recorded': { pid: process.pid, provenDead: false, startTimeTicks: null },
+          dead: { pid: DEAD_PID, provenDead: true, startTimeTicks: '4242' },
+          'dead, start time not recorded': { pid: DEAD_PID, provenDead: true, startTimeTicks: null },
+          // This PID now names a live process that started at another time than the owner recorded.
+          reused: { pid: process.pid, provenDead: true, startTimeTicks: `${ownStartTime}1` },
+        };
+        return owners[state];
+      };
+
+      /**
+       * A creation time ahead of the clock: the file reads as made within any grace a recovery may give a young file,
+       * however slow the run.
+       */
+      const youngCreatedAtMs = (): number => Date.now() + 60_000;
+
+      const ownerFilePath = (lockPath: string, kind: 'acquire' | 'recovery', owner: Owner, id: string): string => {
+        const scopeKey = createHash('sha256').update(lockPath, 'utf8').digest('hex').slice(0, 16);
+        const extension = kind === 'acquire' ? 'intent' : 'claim';
+        return path.join(
+          path.dirname(lockPath),
+          `.ai-usage-engine-${kind}-${scopeKey}-${owner.pid}-${owner.startTimeTicks ?? 'none'}-${youngCreatedAtMs()}-${id}.${extension}`,
+        );
+      };
+
+      interface Planted {
+        readonly lockPath: string;
+        readonly owner: Owner;
+        readonly stateDirectory: string;
+      }
+      type Artefact = (planted: Planted) => Promise<void>;
+
+      const intent: Artefact = async ({ lockPath, owner }) => {
+        await writeFile(ownerFilePath(lockPath, 'acquire', owner, 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'), '', {
+          flag: 'wx',
+          mode: 0o600,
+        });
+      };
+      const claim: Artefact = ({ lockPath, owner }) =>
+        link(lockPath, ownerFilePath(lockPath, 'recovery', owner, 'ffffffff-ffff-4fff-8fff-ffffffffffff'));
+      /** The killed start had removed the stale lock: its claim is the stale lock's only name. */
+      const detachedClaim: Artefact = ({ lockPath, owner }) =>
+        rename(lockPath, ownerFilePath(lockPath, 'recovery', owner, 'ffffffff-ffff-4fff-8fff-ffffffffffff'));
+      /** The killed start had published its own lock and not yet removed its claim. */
+      const detachedClaimBesideItsLock: Artefact = async (planted) => {
+        await detachedClaim(planted);
+        await writeLock(
+          planted.stateDirectory,
+          await lockMetadata(planted.stateDirectory, planted.owner.pid, planted.owner.startTimeTicks),
+        );
+      };
+      const temporaryLock: Artefact = async ({ lockPath, owner }) => {
+        const temporaryPath = path.join(
+          path.dirname(lockPath),
+          `.ai-usage-engine-lock-${owner.pid}-99999999-9999-4999-8999-999999999999.tmp`,
+        );
+        await writeFile(temporaryPath, await readFile(lockPath, 'utf8'), { flag: 'wx', mode: 0o600 });
+        const young = new Date(youngCreatedAtMs());
+        await utimes(temporaryPath, young, young);
+      };
+
+      const artefacts: readonly { readonly name: string; readonly plant: readonly Artefact[] }[] = [
+        { name: 'an intent beside the stale lock', plant: [intent] },
+        { name: 'a claim with the stale lock still there', plant: [claim] },
+        { name: 'a detached claim and no lock', plant: [detachedClaim] },
+        { name: 'a detached claim beside the lock it published', plant: [detachedClaimBesideItsLock] },
+        { name: 'a temporary lock file beside the stale lock', plant: [temporaryLock] },
+        { name: 'an intent and a claim with the stale lock still there', plant: [intent, claim] },
+        { name: 'an intent and a detached claim, no lock', plant: [intent, detachedClaim] },
+        { name: 'a temporary lock file and a detached claim, no lock', plant: [temporaryLock, detachedClaim] },
+        { name: 'an intent and a temporary lock file beside the stale lock', plant: [temporaryLock, intent] },
+      ];
+      const ownerStates: readonly OwnerState[] = [
+        'dead',
+        'reused',
+        'dead, start time not recorded',
+        'alive',
+        'alive, start time not recorded',
+      ];
+      const rows = artefacts.flatMap((artefact) => ownerStates.map((state) => ({ ...artefact, state })));
+
+      const lockArtefactsIn = async (directory: string): Promise<string[]> =>
+        (await readdir(directory)).filter((entry) => LOCK_ARTIFACT_PATTERN.test(entry)).sort();
+
+      /** A temporary file's name carries no start time: only a PID with no process proves its owner dead. */
+      const temporaryOwnerIsAlive = (entry: string): boolean =>
+        entry.endsWith('.tmp') && entry.includes(`-${process.pid}-`);
+
+      test.each(rows)('$name, owner $state', async (row) => {
+        const { lockPath, stateDirectory, storeDirectory } = await staleStore();
+        const owner = await ownerIn(row.state);
+        for (const plant of row.plant) {
+          await plant({ lockPath, owner, stateDirectory });
+        }
+        const planted = await lockArtefactsIn(storeDirectory);
+        const lockBefore = (await Bun.file(lockPath).exists()) ? await readFile(lockPath, 'utf8') : undefined;
+        const ownerFileStands = row.plant.some((plant) => plant !== temporaryLock);
+
+        const attempt = acquireLock(stateDirectory, OTHER_INSTANCE_ID);
+
+        if (ownerFileStands && !owner.provenDead) {
+          // A competitor that may be alive refuses this start, exactly as before; nothing of this start is left.
+          expect(await failureOf(attempt)).toBeInstanceOf(UsageEngineWriterLockContendedError);
+          expect(await lockArtefactsIn(storeDirectory)).toEqual(planted);
+          if (lockBefore === undefined) {
+            await expect(Bun.file(lockPath).exists()).resolves.toBe(false);
+          } else {
+            expect(await readFile(lockPath, 'utf8')).toBe(lockBefore);
+          }
+          return;
+        }
+        const lease = await attempt;
+        expect(JSON.parse(await readFile(lockPath, 'utf8')).instanceId).toBe(OTHER_INSTANCE_ID);
+        expect((await lstat(lockPath)).nlink).toBe(1);
+        await lease.release();
+        // A dead owner's files are gone; a temporary file whose PID is alive stays.
+        expect(await lockArtefactsIn(storeDirectory)).toEqual(planted.filter(temporaryOwnerIsAlive));
+      });
+
+      test.each([
+        {
+          at: 'surveyed',
+          name: 'its detached claim beside the lock it published',
+          plant: [detachedClaimBesideItsLock],
+        },
+        {
+          at: 'adopted',
+          name: 'its second claim of the stale lock, while this start adopts the first',
+          plant: [
+            claim,
+            ({ lockPath, owner }: Planted) =>
+              link(lockPath, ownerFilePath(lockPath, 'recovery', owner, 'ffffffff-ffff-4fff-8fff-fffffffffff2')),
+          ],
+        },
+      ] as const)('a peer that found the same owner dead removed $name first: this start goes on', async (row) => {
+        const { lockPath, stateDirectory, storeDirectory } = await staleStore();
+        const owner = await ownerIn('dead');
+        for (const plant of row.plant) {
+          await plant({ lockPath, owner, stateDirectory });
+        }
+        const removedByPeer = (await claimsIn(storeDirectory)).at(-1) as string;
+        let peerActed = false;
+
+        const lease = await acquireWithSteps(stateDirectory, async (step) => {
+          if (step === row.at && !peerActed) {
+            peerActed = true;
+            await unlink(removedByPeer);
+          }
+        });
+
+        expect(peerActed).toBe(true);
+        expect(JSON.parse(await readFile(lockPath, 'utf8')).instanceId).toBe(OTHER_INSTANCE_ID);
+        await lease.release();
+        expect(await lockArtefactsIn(storeDirectory)).toEqual([]);
       });
     });
   });

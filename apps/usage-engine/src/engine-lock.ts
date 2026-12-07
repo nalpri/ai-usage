@@ -26,7 +26,6 @@ const MAX_LOCK_METADATA_BYTES = 4096;
 const LOCK_INITIALIZATION_DEADLINE_MS = 250;
 const LOCK_INITIALIZATION_POLL_MS = 10;
 const LOCK_ACQUISITION_ATTEMPTS = 8;
-const LOCK_TEMPORARY_GRACE_MS = 1000;
 const LOCK_RECOVERY_POLL_MS = 10;
 const LOCK_RECOVERY_SETTLE_DEADLINE_MS = 500;
 const LOCK_LINK_SNAPSHOT_ATTEMPTS = 3;
@@ -291,7 +290,7 @@ const inspectDatabaseLockTarget = async (
   };
 };
 
-const recoveryOwnerIsLive = async (owner: RecoveryOwner): Promise<boolean> => {
+const recoveryOwnerIsLive = async (owner: Pick<RecoveryOwner, 'pid' | 'processStartTimeTicks'>): Promise<boolean> => {
   if (!processIsAlive(owner.pid)) {
     return false;
   }
@@ -325,8 +324,15 @@ const recoveryOwnerFromMatch = (match: RegExpExecArray): RecoveryOwner | undefin
 const recoveryOwnerFileSegment = (owner: RecoveryOwner): string =>
   `${owner.pid}-${owner.processStartTimeTicks ?? 'none'}-${owner.createdAtMs}-${randomUUID()}`;
 
-const recoveryOwnerIsAbandoned = async (owner: RecoveryOwner): Promise<boolean> =>
-  Date.now() - owner.createdAtMs >= LOCK_TEMPORARY_GRACE_MS && !(await recoveryOwnerIsLive(owner));
+/**
+ * The one rule for every file a start names after itself (acquisition intent, recovery claim, lock temporary file):
+ * it is abandoned as soon as its owner is proven dead, whatever the file's age. Proof is a PID with no process, or a
+ * PID whose process started at another time than the owner recorded. An owner that cannot be proven dead (its PID is
+ * alive and no start time tells it apart) is live for as long as that lasts.
+ */
+const recoveryOwnerIsAbandoned = async (
+  owner: Pick<RecoveryOwner, 'pid' | 'processStartTimeTicks'>,
+): Promise<boolean> => !(await recoveryOwnerIsLive(owner));
 
 const hasExactKeys = (value: Record<string, unknown>, keys: readonly string[]): boolean => {
   const actual = Object.keys(value).sort();
@@ -469,8 +475,8 @@ const listAcquisitionIntents = async (
       throw new Error(`Usage engine lock acquisition intent name was invalid and preserved: ${entry.name}`);
     }
     const intentPath = path.join(directory.path, entry.name);
-    const stats = await lstat(intentPath).catch(() => undefined);
-    if (!stats) {
+    const stats = await lstatClaimPath(intentPath);
+    if (typeof stats === 'string') {
       // A losing acquirer may remove its own validated intent between readdir and lstat.
       continue;
     }
@@ -499,19 +505,26 @@ const scavengeAbandonedAcquisitionIntents = async (
     if (
       intent.path !== ownIntent.path &&
       (await recoveryOwnerIsAbandoned(intent.owner)) &&
-      !(await removePrivateFileIfUnchanged(intent.path, intent.identity))
+      !(await removeAbandonedFile(intent.path, intent.identity))
     ) {
       throw new Error(`Usage engine abandoned acquisition intent changed during scavenging: ${intent.path}`);
     }
   }
 };
 
-/** `absent` when the path names nothing, `unreadable` when it could not be inspected for another reason. */
+/**
+ * `absent` when the path names nothing, `unreadable` when it could not be inspected for another reason. An `lstat` that
+ * races the file's `unlink` can report the inode with no link left: that name is being removed, so it is absent too.
+ */
 const lstatClaimPath = (claimPath: string): Promise<Stats | 'absent' | 'unreadable'> =>
   lstat(claimPath).then(
-    (stats) => stats,
+    (stats) => (stats.nlink === 0 ? 'absent' : stats),
     (error: unknown) => (errorHasCode(error, 'ENOENT') ? 'absent' : 'unreadable'),
   );
+
+/** Removes an abandoned owner's file. One already gone was removed by a peer that found the same owner dead. */
+const removeAbandonedFile = async (filePath: string, identity: FileIdentity): Promise<boolean> =>
+  (await removePrivateFileIfUnchanged(filePath, identity)) || (await lstatClaimPath(filePath)) === 'absent';
 
 const openClaimUnlessAbsent = async (claimPath: string): Promise<LockFile | undefined> => {
   try {
@@ -867,7 +880,8 @@ const electOrWithdrawRecoveryClaim = async (
  * Undoes an adoption that failed after the rename, the way a failed takeover is undone: the claim is linked back at the
  * canonical lock path when that path is empty, then removed. What is at the adopted name but is not the adopted file
  * stays preserved. So does the adopted file when it no longer reads as this database's claim: it must not reach the
- * canonical lock path, and the failure says it was preserved.
+ * canonical lock path, and the failure says it was preserved. An adopted name that cannot be inspected at all is not
+ * withdrawn either, and the failure says so with the cause.
  */
 const rollBackAdoptedRecoveryClaim = async (
   lockPath: string,
@@ -875,9 +889,22 @@ const rollBackAdoptedRecoveryClaim = async (
   adopted: RecoveryClaim,
   error: unknown,
 ): Promise<unknown> => {
-  const current = await lstatClaimPath(adopted.path);
+  let current: Stats | undefined;
+  try {
+    current = await lstatUnlessAbsent(adopted.path);
+  } catch (inspectionError) {
+    return new AggregateError(
+      [
+        error,
+        new Error(`Usage engine lock recovery claim could not be inspected: ${adopted.path}`, {
+          cause: inspectionError,
+        }),
+      ],
+      'Usage engine lock recovery claim adoption failed and its claim was not withdrawn.',
+    );
+  }
   if (
-    typeof current === 'string' ||
+    current === undefined ||
     !current.isFile() ||
     current.isSymbolicLink() ||
     !sameIdentity(current, adopted.identity)
@@ -900,7 +927,7 @@ const rollBackAdoptedRecoveryClaim = async (
     );
   }
   try {
-    await rollBackRecoveryClaim(lockPath, adopted, true);
+    await rollBackRecoveryClaim(lockPath, adopted);
     return error;
   } catch (rollbackError) {
     return new AggregateError([error, rollbackError], 'Usage engine lock recovery claim adoption rollback failed.');
@@ -956,7 +983,7 @@ const adoptAbandonedRecoveryClaim = async (
       if (claim.path === selected.path) {
         continue;
       }
-      if (!(await removePrivateFileIfUnchanged(claim.path, claim.identity))) {
+      if (!(await removeAbandonedFile(claim.path, claim.identity))) {
         throw new Error(`Usage engine lock recovery claim changed during adoption: ${claim.path}`);
       }
     }
@@ -984,7 +1011,7 @@ const drainForeignAcquisitionIntents = async (
     for (const intent of foreignIntents) {
       if (
         (await recoveryOwnerIsAbandoned(intent.owner)) &&
-        !(await removePrivateFileIfUnchanged(intent.path, intent.identity))
+        !(await removeAbandonedFile(intent.path, intent.identity))
       ) {
         throw new Error(`Usage engine lock acquisition intent changed during recovery: ${intent.path}`);
       }
@@ -1067,18 +1094,13 @@ const removeClaimedStaleFinal = async (lockPath: string, claim: RecoveryClaim): 
   }
 };
 
-const rollBackRecoveryClaim = async (
-  lockPath: string,
-  claim: RecoveryClaim,
-  finalWasRemoved: boolean,
-): Promise<void> => {
-  if (finalWasRemoved) {
-    try {
-      await link(claim.path, lockPath);
-    } catch (error) {
-      if (!errorHasCode(error, 'EEXIST')) {
-        throw error;
-      }
+/** Links the claim back at the canonical lock path when that path is empty, proves it is there, then removes the claim. */
+const rollBackRecoveryClaim = async (lockPath: string, claim: RecoveryClaim): Promise<void> => {
+  try {
+    await link(claim.path, lockPath);
+  } catch (error) {
+    if (!errorHasCode(error, 'EEXIST')) {
+      throw error;
     }
   }
   const [currentFinal, currentClaim] = await Promise.all([
@@ -1155,7 +1177,8 @@ const scavengeAbandonedLockTemporaryFiles = async (
     ) {
       throw new Error(`Usage engine lock temporary file was suspicious and preserved: ${candidatePath}`);
     }
-    if (Date.now() - stats.mtimeMs < LOCK_TEMPORARY_GRACE_MS || processIsAlive(pid)) {
+    // A temporary file's name records no start time, so only a PID with no process proves its owner dead.
+    if (!(await recoveryOwnerIsAbandoned({ pid, processStartTimeTicks: null }))) {
       continue;
     }
     await removeLockIfUnchanged(candidatePath, stats);
@@ -1500,7 +1523,7 @@ const removeAbandonedDetachedClaims = async (
         `Usage engine lock recovery is owned by live PID ${detached.owner.pid}: ${lockPath}`,
       );
     }
-    if (!(await removePrivateFileIfUnchanged(detached.path, detached.identity))) {
+    if (!(await removeAbandonedFile(detached.path, detached.identity))) {
       throw new Error(`Usage engine detached recovery claim was preserved: ${detached.path}`);
     }
   }
@@ -1588,8 +1611,13 @@ const recoverStaleLock = async (
       await removeValidatedStaleRendezvous(staleStateDirectory, claim.metadata.instanceId, claim.metadata.pid);
     }
   } catch (error) {
+    if (!finalWasRemoved) {
+      // The canonical lock was never touched, so withdrawing this start's claim is the whole undo, whatever links
+      // peers added to the stale lock meanwhile.
+      throw await withdrawFailedRecoveryClaim(claim, error);
+    }
     try {
-      await rollBackRecoveryClaim(lockPath, claim, finalWasRemoved);
+      await rollBackRecoveryClaim(lockPath, claim);
     } catch (rollbackError) {
       throw new AggregateError([error, rollbackError], 'Usage engine stale-lock recovery rollback failed.');
     }
@@ -1822,14 +1850,14 @@ const publishLock = async (
       throw error;
     }
     try {
-      await rollBackRecoveryClaim(lockPath, recoveryClaim, true);
+      await rollBackRecoveryClaim(lockPath, recoveryClaim);
     } catch (rollbackError) {
       throw new AggregateError([error, rollbackError], 'Usage engine recovered-lock publication rollback failed.');
     }
     throw error;
   }
   if (recoveryClaim) {
-    await rollBackRecoveryClaim(lockPath, recoveryClaim, true);
+    await rollBackRecoveryClaim(lockPath, recoveryClaim);
   }
   throw new Error(`Usage engine lock changed repeatedly during acquisition: ${lockPath}`);
 };
