@@ -1312,3 +1312,23 @@ it reads `history.jsonl`, not a transcript.
 **Operator.** Back up the usage store before the first start (`docs/local-store-upgrade.md`,
 "Claude sub-agent sidecars"); the start re-reads every Claude transcript once and rewrites the
 rows whose lineage changes.
+
+**Review round 1 (2026-12-07).** Two independent reviews led to four changes. (1)
+`collectors/claude.ts` had reached 1,021 lines, past the packet's limit of 1,000 (Biome's count
+leaves out comment lines, so `check` stayed green); the walked-listings storage moved to
+`claude-cache.ts`, next to the cache hit it serves, and `claude.ts` is now 949 lines. (2) A reviewer
+re-measured the warm pass at about +26 % on the plan's case. A cache hit whose sidecar directories
+the walk listed is now answered without an Effect per file; a session with one copy skips the copy
+key, a parent without sidecar children skips the sidecar lineage pass, and the sidecar check builds
+no path it does not read. Re-measured on the same synthetic home under machine load 9 to 25, base and
+branch alternated in one process (50 to 60 rounds, median of the warm passes after the fifth): +10 to
++16 % on the plan's case (the code before the fix gave +18 to +19 % in the same runs), +13 to +17 %
+with Workflow runs in one session in fifty, +15 % with a Workflow run in every sub-agent session
+(previously +48 %). Separate processes, five warm passes each, 8 to 10 rounds pinned to the
+performance cores: +22 %, +17 % and -2 % on three series, so the margin under +20 % is thin and
+depends on load. (3) Collection now counts a sidecar it cannot read, or one past the budget, against
+the parent's launch capture, as the detail did. So a coverage row can also turn partial, and
+`claude.lineage-partial`, `claude.lineage-unresolved` and `claude.lineage-conflict` can appear; only a
+launch matched by a sidecar's `toolUseId` gains a launch edge. The upgrade section says so, and two
+fixtures pin it with usage unchanged. (4) The sidecar-declarations docstring now matches the conflict
+it raises.
