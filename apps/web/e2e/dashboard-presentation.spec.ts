@@ -1,6 +1,8 @@
+import AxeBuilder from '@axe-core/playwright';
 import type { Page } from '@playwright/test';
 import {
   FOCUSED_REPORT_E2E_ENABLED_KEY,
+  FOCUSED_REPORT_E2E_MISSING_TOKEN_COUNTERS_KEY,
   FOCUSED_REPORT_E2E_MODEL_TAIL_KEY,
   FOCUSED_REPORT_E2E_NO_LOCAL_DATA_KEY,
   FOCUSED_REPORT_E2E_SESSION_SHAPE_KEY,
@@ -845,3 +847,32 @@ for (const scenario of FIRST_READ_SCENARIOS) {
     }
   });
 }
+
+test('names the sessions without token counters beside the Overview totals that hold them', async ({ page }) => {
+  await page.addInitScript(
+    ({ enabledKey, missingKey }) => {
+      Reflect.set(globalThis, enabledKey, true);
+      Reflect.set(globalThis, missingKey, true);
+    },
+    { enabledKey: FOCUSED_REPORT_E2E_ENABLED_KEY, missingKey: FOCUSED_REPORT_E2E_MISSING_TOKEN_COUNTERS_KEY },
+  );
+  await openHydratedReport(page);
+  await waitForFocusedReportSettled(page);
+
+  // The prompt-history session and the session-owned child are unmeasured; the fork whose usage its measured
+  // root owns is not counted (ADR 0118).
+  await expect(page.getByRole('region', { name: 'Estimated API-equivalent value' })).toContainText(
+    '2 of 8 sessions without token counters',
+  );
+  const topSessions = page
+    .getByRole('heading', { level: 3, name: 'Top sessions' })
+    .locator('xpath=ancestor::section[1]');
+  await expect(
+    topSessions.getByRole('button', { name: 'Campaign · 5 sessions · 1 of 5 sessions without token counters' }),
+  ).toBeVisible();
+
+  const results = await new AxeBuilder({ page }).analyze();
+  expect(results.violations.map(({ id, nodes }) => ({ id, targets: nodes.flatMap((node) => node.target) }))).toEqual(
+    [],
+  );
+});
