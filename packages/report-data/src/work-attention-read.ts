@@ -1200,6 +1200,11 @@ const workAttentionBoundsProblem = (input: WorkAttentionBoundsInput): string | n
   if (input.now !== undefined && normalizeIsoTimestamp(input.now.getTime()) === null) {
     return 'now must be a valid date';
   }
+  // The window start is the only instant the read derives from `now` (staleness and freshness are compared as
+  // millisecond differences, never made dates); an instant too early to start its window is refused here.
+  if (input.now !== undefined && normalizeIsoTimestamp(input.now.getTime() - sinceDays * DAY_MS) === null) {
+    return 'now must leave the start of the sinceDays window a valid date';
+  }
   // The interpretation's own rule (`interpretWorkRoot`), checked here so it fails typed, before any open.
   if (input.staleAfterMs !== undefined && !(Number.isSafeInteger(input.staleAfterMs) && input.staleAfterMs > 0)) {
     return 'staleAfterMs must be a positive integer';

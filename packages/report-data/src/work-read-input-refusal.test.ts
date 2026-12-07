@@ -4,10 +4,16 @@ import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { canonicalInstantFromDate } from '@ai-usage/report-core/canonical-instant';
 import { WORK_ATTENTION_BOUNDS } from '@ai-usage/report-core/work-attention';
 import type { WorkThreadListQuery } from '@ai-usage/report-core/work-thread-view';
 import { UsageStoreError, usageStoreErrorReasonFrom } from '@ai-usage/usage-store/reader';
-import { initializeUsageStore, setUsageStoreConnectionsForTesting } from '@ai-usage/usage-store/testing';
+import {
+  applyWorkThreadCommand,
+  initializeUsageStore,
+  setUsageStoreConnectionsForTesting,
+  updateUsageMachineLabel,
+} from '@ai-usage/usage-store/testing';
 import { Effect, type Result } from 'effect';
 import {
   assembleWorkAttention,
@@ -43,8 +49,21 @@ afterEach(async () => {
 });
 
 const INVALID_NOW = new Date(Number.NaN);
+const DAY_MS = 86_400_000;
+const DEFAULT_SINCE_DAYS = 30;
+const MAX_SINCE_DAYS = 3650;
+// The ends of the Date range: an instant one millisecond beyond either is not representable.
+const EARLIEST_MS = -8_640_000_000_000_000;
+const LATEST_MS = 8_640_000_000_000_000;
+const EARLIEST_NOW = new Date(EARLIEST_MS);
+const LATEST_NOW = new Date(LATEST_MS);
+/** The earliest instant whose attention window of `sinceDays` days still starts at a representable instant. */
+const earliestWindowNow = (sinceDays: number): Date => new Date(EARLIEST_MS + sinceDays * DAY_MS);
+/** One millisecond before `earliestWindowNow`: the window would start before the Date range. */
+const belowWindowNow = (sinceDays: number): Date => new Date(EARLIEST_MS + sinceDays * DAY_MS - 1);
 const QUERY: WorkThreadListQuery = { cursor: null, limit: 50, project: null, search: null, tab: 'open' };
 const CHECKOUT = '/fixture/home/work/fixture';
+const MACHINE = 'refusal-machine';
 // A quote encodes as two bytes: ten such paths at the path bound alone exceed the 64 KiB answer.
 const OVERSIZED_CHECKOUTS = Array.from(
   { length: 10 },
@@ -132,6 +151,99 @@ const rows: readonly Row[] = [
     read: 'queryWorkContext',
     run: (dbPath) => queryWorkContext({ dbPath, scope: { checkoutPaths: OVERSIZED_CHECKOUTS, kind: 'checkouts' } }),
   },
+  ...unrepresentableWindowRows(),
+];
+
+/**
+ * The attention window starts `sinceDays` days before the instant: an instant whose window would start before the
+ * Date range is refused like the other bounds, at the default and at the maximum `sinceDays`.
+ */
+function unrepresentableWindowRows(): Row[] {
+  const cases = [
+    { input: 'the earliest instant and the default sinceDays', now: EARLIEST_NOW, sinceDays: undefined },
+    { input: 'the earliest instant and the maximum sinceDays', now: EARLIEST_NOW, sinceDays: MAX_SINCE_DAYS },
+    {
+      input: 'an instant one millisecond too early for the default window',
+      now: belowWindowNow(DEFAULT_SINCE_DAYS),
+      sinceDays: undefined,
+    },
+    {
+      input: 'an instant one millisecond too early for the maximum window',
+      now: belowWindowNow(MAX_SINCE_DAYS),
+      sinceDays: MAX_SINCE_DAYS,
+    },
+  ];
+  return cases.flatMap(({ input, now, sinceDays }): Row[] => {
+    const window = sinceDays === undefined ? {} : { sinceDays };
+    return [
+      { input, read: 'queryWorkAttention', run: (dbPath) => queryWorkAttention({ dbPath, now, ...window }) },
+      {
+        input,
+        read: 'queryWorkContext',
+        run: (dbPath) =>
+          queryWorkContext({ dbPath, now, scope: { kind: 'project-label', projectLabel: 'p' }, ...window }),
+      },
+      {
+        input: `${input}, on a checkout scope`,
+        read: 'queryWorkContext',
+        run: (dbPath) =>
+          queryWorkContext({ dbPath, now, scope: { checkoutPath: CHECKOUT, kind: 'checkout' }, ...window }),
+      },
+    ];
+  });
+}
+
+/** A read of an accepted input; a task read reads the task it is given. */
+interface AcceptedRow {
+  readonly input: string;
+  readonly read: string;
+  readonly run: (dbPath: string, threadId: string) => Effect.Effect<unknown, UsageStoreError>;
+}
+
+/**
+ * Instants at the edges a Work read accepts: the earliest whose window still starts in the Date range, and the
+ * latest instant, since no Work read computes an instant after the one it is given. The task reads take no
+ * window and derive no instant from theirs, so both ends of the Date range are theirs to accept.
+ */
+const acceptedEdgeRows: readonly AcceptedRow[] = [
+  ...[
+    { input: 'the earliest instant of the default window', now: earliestWindowNow(DEFAULT_SINCE_DAYS) },
+    {
+      input: 'the earliest instant of the maximum window',
+      now: earliestWindowNow(MAX_SINCE_DAYS),
+      sinceDays: MAX_SINCE_DAYS,
+    },
+    { input: 'the latest instant', now: LATEST_NOW },
+    { input: 'the latest instant and the maximum sinceDays', now: LATEST_NOW, sinceDays: MAX_SINCE_DAYS },
+  ].flatMap(({ input, now, sinceDays }): AcceptedRow[] => {
+    const window = sinceDays === undefined ? {} : { sinceDays };
+    return [
+      { input, read: 'queryWorkAttention', run: (dbPath) => queryWorkAttention({ dbPath, now, ...window }) },
+      {
+        input,
+        read: 'queryWorkContext',
+        run: (dbPath) =>
+          queryWorkContext({ dbPath, now, scope: { kind: 'project-label', projectLabel: 'p' }, ...window }),
+      },
+      {
+        input: `${input}, on a checkout scope`,
+        read: 'queryWorkContext',
+        run: (dbPath) =>
+          queryWorkContext({ dbPath, now, scope: { checkoutPath: CHECKOUT, kind: 'checkout' }, ...window }),
+      },
+    ];
+  }),
+  ...[
+    { input: 'the earliest instant', now: EARLIEST_NOW },
+    { input: 'the latest instant', now: LATEST_NOW },
+  ].flatMap(({ input, now }): AcceptedRow[] => [
+    { input, read: 'queryWorkThreadList', run: (dbPath) => queryWorkThreadList({ dbPath, now, query: QUERY }) },
+    {
+      input,
+      read: 'queryWorkThreadDetail',
+      run: (dbPath, threadId) => queryWorkThreadDetail({ dbPath, now, threadId }),
+    },
+  ]),
 ];
 
 /** Each read built with a valid instant that the caller then invalidates before running it. */
@@ -199,6 +311,33 @@ const countReaderOpens = (dbPath: string, present: boolean) => {
   return { counter, dispose };
 };
 
+/** A present store whose machine identity is published and that holds one task, linked to nothing. */
+const storeWithOneTask = async (): Promise<{ readonly dbPath: string; readonly threadId: string }> => {
+  const dbPath = path.join(await temporaryRoot(), 'usage-store.sqlite');
+  await Effect.runPromise(initializeUsageStore({ dbPath }));
+  await Effect.runPromise(updateUsageMachineLabel({ dbPath, machine: { id: MACHINE, label: 'Refusal fixture' } }));
+  const result = await Effect.runPromise(
+    applyWorkThreadCommand({
+      command: {
+        commandId: randomUUID(),
+        intent: null,
+        links: [],
+        objective: null,
+        op: 'create',
+        projectLabel: 'p',
+        title: 'A task',
+      },
+      dbPath,
+      machineId: MACHINE,
+      now: canonicalInstantFromDate(EDGE_NOW),
+    }),
+  );
+  if (!result.ok) {
+    throw new Error(result.failure);
+  }
+  return { dbPath, threadId: result.threadId };
+};
+
 const failureReason = async (effect: Effect.Effect<unknown, UsageStoreError>): Promise<string | undefined> => {
   const result = await Effect.runPromise(Effect.result(effect));
   return result._tag === 'Failure' ? usageStoreErrorReasonFrom(result.failure) : 'succeeded';
@@ -232,6 +371,33 @@ describe('a Work read refuses an invalid input before it opens the store', () =>
       }
     });
   }
+});
+
+describe('a Work read accepts every instant whose derived instants are representable', () => {
+  for (const row of acceptedEdgeRows) {
+    test(`${row.read} with ${row.input} opens a missing store`, async () => {
+      const dbPath = path.join(await temporaryRoot(), 'never-created', 'usage-store.sqlite');
+      const { counter, dispose } = countReaderOpens(dbPath, false);
+      try {
+        expect(await failureReason(row.run(dbPath, randomUUID()))).toBe('store-missing');
+        expect(counter.opens).toBe(1);
+      } finally {
+        dispose();
+      }
+    });
+
+    test(`${row.read} with ${row.input} is read on a present store`, async () => {
+      const { dbPath, threadId } = await storeWithOneTask();
+      expect(await failureReason(row.run(dbPath, threadId))).toBe('succeeded');
+    });
+  }
+
+  test('the bounds check names the window start it refuses', () => {
+    expect(checkWorkAttentionBounds({ now: belowWindowNow(DEFAULT_SINCE_DAYS) })).toBe(
+      'now must leave the start of the sinceDays window a valid date',
+    );
+    expect(typeof checkWorkAttentionBounds({ now: earliestWindowNow(DEFAULT_SINCE_DAYS) })).toBe('object');
+  });
 });
 
 describe('a Work read checks its inputs when it runs, not when it is built', () => {
