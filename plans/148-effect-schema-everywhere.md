@@ -992,3 +992,26 @@ here instead. Initial closure, gzip, against base `7f0918ea` at 315,061 B
 All of the growth is in the `publication` chunk, where Effect Schema's core
 enters with the shared error map in B1 (its `Bundle-Growth:` line, ADR 0106).
 The B3 commit body carries the same figures.
+
+## Execution note (2026-12-07): packet C1, source control
+
+Packet C1 converted `packages/report-core/src/source-control.ts`. The command, entry, publication,
+snapshot, command response and publication event are Effect Schema definitions, and the cross-field
+rules are filters on them: the source definition's label and cadence, lifecycle consistency, the
+publication generation rules, catalogue completeness, and the running and queue counts. The five
+exported parsers keep their names, signatures, thrown classes and messages. Each one checks its
+serialized size bound first, then decodes with `decodeOwned`. Decision 7's message exception
+covers the whole module, because its messages reach the Sources page. A characterization table of
+638 inputs (`source-control-characterization.test.ts`, commit `7b493e22`) was recorded on the hand
+parsers and passes unchanged on the converted ones (`a6f2eb22`).
+
+- New exports: `CollectionSourceIdSchema` (the `SourceId` of `contracts.ts`),
+  `SourceControlCommandSchema` and `SourceControlCommandResponseSchema`. In
+  `packages/web-contract/src/control.ts`, `contractSchema` now wraps a copy of the last two and
+  replaces the two `handParserContract` uses.
+- `contracts.ts` still calls the nested parsers `parseSourceControlEntryView`,
+  `parseSourceControlSnapshot` and `parseReportPublishedEvent` (decision 9, simpler form).
+- `isSourcePolicyOverrides` is still hand-written. It reads the persisted home configuration, so
+  it belongs to phase E (E3).
+- First load, against a build of `f9f963c1`: gzip went from 341,510 B to 341,980 B (+470 B) and
+  brotli from 298,319 B to 299,178 B (+859 B). No `Bundle-Growth:` line was needed.

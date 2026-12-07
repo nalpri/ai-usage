@@ -46,8 +46,8 @@ import {
 import { isServedRevision, type ServedRevision } from '@ai-usage/report-core/served-revision';
 import {
   type CollectionSourceId,
+  CollectionSourceIdSchema,
   collectionSourceIds,
-  isCollectionSourceId,
   parseReportPublishedEvent,
   parseSourceControlEntryView,
   parseSourceControlSnapshot,
@@ -534,7 +534,7 @@ const HarnessKeyOrNull = Schema.NullOr(
     expected: 'a harness key',
   }),
 );
-const SourceId = Schema.declare(isCollectionSourceId, { expected: 'a collection source ID' });
+const SourceId = CollectionSourceIdSchema;
 
 const ProjectSource = Schema.Struct({
   gitRemote: Schema.optional(BoundedString(maxFilePathBytes)),

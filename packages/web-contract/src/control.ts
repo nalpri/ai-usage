@@ -1,14 +1,10 @@
-import { parseSourceControlCommand, parseSourceControlCommandResponse } from '@ai-usage/report-core/source-control';
-import { handParserContract as parserSchema } from './schema-conventions';
+import { contractSchema } from '@ai-usage/report-core/schema-boundary';
+import { SourceControlCommandResponseSchema, SourceControlCommandSchema } from '@ai-usage/report-core/source-control';
 
-export const sourceControlCommandSchema = parserSchema(
-  parseSourceControlCommand,
-  'Expected an exact bounded source-control command.',
-);
-export const sourceControlCommandResponseSchema = parserSchema(
-  parseSourceControlCommandResponse,
-  'Expected an exact bounded source-control command response.',
-);
+// `contractSchema` writes its Standard Schema interface onto the schema it receives, so each wraps a
+// copy (`annotate({})`): the report-core constants stay untouched for every other importer.
+export const sourceControlCommandSchema = contractSchema(SourceControlCommandSchema.annotate({}));
+export const sourceControlCommandResponseSchema = contractSchema(SourceControlCommandResponseSchema.annotate({}));
 
 export interface ExplicitControlTransportDescriptor {
   readonly abort: 'request-signal';
