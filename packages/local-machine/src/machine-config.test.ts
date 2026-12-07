@@ -1675,6 +1675,69 @@ describe('config tolerance at each level (recorded on f9f963c1, before the confi
     }
   });
 
+  const aliases = (count: number) =>
+    Object.fromEntries(Array.from({ length: count }, (_, index) => [`alias-${index}.example.test`, 'github.com']));
+  const branches = (count: number) => Array.from({ length: count }, (_, index) => `branch-${index}`);
+  const bounds: readonly (readonly [string, string, boolean])[] = [
+    ['a cursor duration past the safe-integer range', '{"cursor":{"clusterGapMs":1e300}}', true],
+    ['a cursor duration one past 2^53', '{"cursor":{"reconcileWindowMs":9007199254740993}}', true],
+    ['a cursor duration of minus zero', '{"cursor":{"maxSessionSpanMs":-0}}', false],
+    ['a negative cursor duration', '{"cursor":{"clusterGapMs":-1}}', false],
+    [
+      'a github user of 256 two-byte characters',
+      JSON.stringify({ github: { accounts: [{ ...account, ghUser: 'é'.repeat(256) }] } }),
+      true,
+    ],
+    [
+      'a github user of 257 characters',
+      JSON.stringify({ github: { accounts: [{ ...account, ghUser: 'a'.repeat(257) }] } }),
+      false,
+    ],
+    ['a blank github user', JSON.stringify({ github: { accounts: [{ ...account, ghUser: '   ' }] } }), false],
+    ['32 github host aliases', JSON.stringify({ github: { hostAliases: aliases(32) } }), true],
+    ['33 github host aliases', JSON.stringify({ github: { hostAliases: aliases(33) } }), false],
+    ['32 shared branches', JSON.stringify({ github: { sharedBranches: branches(32) } }), true],
+    ['33 shared branches', JSON.stringify({ github: { sharedBranches: branches(33) } }), false],
+    ['a blank shared branch', JSON.stringify({ github: { sharedBranches: [' '] } }), false],
+    ['32 handed-off statuses', JSON.stringify({ jira: { handedOffStatuses: branches(32) } }), true],
+    ['33 handed-off statuses', JSON.stringify({ jira: { handedOffStatuses: branches(33) } }), false],
+    [
+      'a handed-off status of 129 characters',
+      JSON.stringify({ jira: { handedOffStatuses: ['s'.repeat(129)] } }),
+      false,
+    ],
+    [
+      'a jira site of 256 characters',
+      JSON.stringify({
+        jira: { site: `${'a'.repeat(60)}.${'b'.repeat(60)}.${'c'.repeat(60)}.${'d'.repeat(60)}.${'e'.repeat(12)}` },
+      }),
+      true,
+    ],
+    [
+      'a jira site of 257 characters',
+      JSON.stringify({
+        jira: { site: `${'a'.repeat(60)}.${'b'.repeat(60)}.${'c'.repeat(60)}.${'d'.repeat(60)}.${'e'.repeat(13)}` },
+      }),
+      false,
+    ],
+  ];
+
+  test.each(bounds)('bounds: %s', async (_name, text, accepted) => {
+    const { home, storage } = await homeWith({ 'config.json': text });
+    try {
+      const exit = await Effect.runPromiseExit(
+        readAiUsageConfig.pipe(Effect.provideService(LocalHistoryStorage, storage)),
+      );
+
+      expect(Exit.isSuccess(exit) ? 'accepted' : 'refused').toBe(accepted ? 'accepted' : 'refused');
+      if (Exit.isSuccess(exit)) {
+        expect<unknown>(exit.value).toEqual(JSON.parse(text));
+      }
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   test('a repository module config with an unknown key is accepted and returned with it', async () => {
     const { home, storage } = await homeWith({ 'config.json': JSON.stringify({ cursor: { user: 'fixture-user' } }) });
     const cwd = await mkdtemp('ai-usage-config-tolerance-repo-');
