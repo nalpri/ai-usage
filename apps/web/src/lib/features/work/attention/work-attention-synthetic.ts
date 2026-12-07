@@ -1245,5 +1245,5 @@ export const syntheticWorkAttentionDataset = (): WorkAttentionDataset => {
 
 /** Resolves the synthetic dataset without any transport; the demo never reaches `/rpc`. */
 export const createSyntheticWorkAttentionClient = (): WorkAttentionClient => ({
-  attention: () => Promise.resolve({ data: syntheticWorkAttentionDataset(), ok: true }),
+  attention: () => Promise.resolve(syntheticWorkAttentionDataset()),
 });

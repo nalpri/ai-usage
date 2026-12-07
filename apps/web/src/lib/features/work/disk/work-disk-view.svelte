@@ -8,7 +8,10 @@
   import type { Snippet } from 'svelte';
   import { browser } from '$app/env';
   import { workThreadListQueryOptions } from '../../../query/options/work-threads';
+  import { createRetainedQueryFailure } from '../../../query/retained-failure.svelte';
   import type { WorkThreadsClient } from '../../../rpc/work-threads-client';
+  import { combinedReadObservation } from '../work-read-failure';
+  import WorkReadFailure from '../work-read-failure.svelte';
   import { aggregateDiskSources, type DiskPageChain, diskPageChain } from './work-disk-model';
   import WorkDiskTable from './work-disk-table.svelte';
 
@@ -33,15 +36,16 @@
     done: { complete: false, cursors: [null] },
   });
   const pages = $derived(WORK_THREAD_TABS.flatMap((tab) => chains[tab].cursors.map((cursor) => ({ cursor, tab }))));
-  const queries = createQueries(() => ({
-    queries: pages.map(({ cursor, tab }) =>
+  const pageOptions = $derived(
+    pages.map(({ cursor, tab }) =>
       workThreadListQueryOptions(
         threads,
         { cursor, limit: WORK_THREAD_VIEW_BOUNDS.maxPageSize, project: null, search: null, tab },
         { browser, enabled: true },
       ),
     ),
-  }));
+  );
+  const queries = createQueries(() => ({ queries: pageOptions }));
   $effect(() => {
     // Both chains are computed from one snapshot of the pages and their answers, then written.
     // Writing a tab's chain re-derives `pages` at once while `queries` only follows on the next
@@ -53,7 +57,7 @@
     const walked = WORK_THREAD_TABS.map((tab) => ({
       chain: diskPageChain((cursor) => {
         const answer = answered.find((page) => page.tab === tab && page.cursor === cursor)?.answer;
-        return answer?.ok ? answer.data.nextCursor : undefined;
+        return answer?.nextCursor;
       }),
       known: chains[tab],
       tab,
@@ -65,7 +69,7 @@
     }
   });
 
-  const datasets = $derived(queries.flatMap((result) => (result.data?.ok ? [result.data.data] : [])));
+  const datasets = $derived(queries.flatMap((result) => (result.data ? [result.data] : [])));
   const newest = $derived(
     datasets.reduce<(typeof datasets)[number] | null>(
       (latest, dataset) =>
@@ -80,16 +84,9 @@
   const sources = $derived(aggregateDiskSources(datasets.map((dataset) => dataset.sources)));
   const complete = $derived(WORK_THREAD_TABS.every((tab) => chains[tab].complete));
   const fetching = $derived(queries.some((result) => result.isFetching));
-  const failure = $derived(
-    queries
-      .map((result) => (result.data && !result.data.ok ? result.data.error.message : result.error?.message))
-      .find(Boolean) ?? null,
-  );
-  const retry = (): void => {
-    for (const result of queries) {
-      result.refetch();
-    }
-  };
+  // Kept through a Retry, so the region and its focused Retry stay until the pages answer.
+  const retained = createRetainedQueryFailure(() => combinedReadObservation(queries));
+  const failure = $derived(retained.current?.message ?? null);
 </script>
 
 <header class="wt-page-head">
@@ -102,11 +99,12 @@
   </div>
 </header>
 {#if failure}
-  <div class="wt-alert" role="alert">
-    <strong>Checkouts unavailable</strong>
-    <p>{failure} This does not establish that there are no checkouts.</p>
-    <button class="wt-button" onclick={retry} type="button">Retry</button>
-  </div>
+  <WorkReadFailure
+    caveat="This does not establish that there are no checkouts."
+    label="The checkout list"
+    message={failure}
+    reads={() => pageOptions}
+  />
 {/if}
 {#if newest}
   {#if !(complete || failure) && fetching}

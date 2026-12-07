@@ -12,7 +12,7 @@ import {
  * (`delegation-checkout.ts`) both go through here; each maps the runner's failures to its own
  * vocabulary.
  */
-export type GitRunFailureKind = 'not-text' | 'output-limit' | 'signalled' | 'timed-out' | 'unavailable';
+export type GitRunFailureKind = 'not-text' | 'output-limit' | 'signalled' | 'stdio-held' | 'timed-out' | 'unavailable';
 
 export class GitRunError extends Error {
   readonly kind: GitRunFailureKind;
@@ -73,6 +73,14 @@ export interface GitAnswer {
   readonly stdout: string;
 }
 
+/** Why the runner says a git process `failed`, in this module's vocabulary. */
+const gitFailedKind = (failure: BoundedProcessError['failure']): GitRunFailureKind => {
+  if (failure === 'undecodable') {
+    return 'not-text';
+  }
+  return failure === 'stdio-held' ? 'stdio-held' : 'signalled';
+};
+
 export const runGit = async (
   checkoutPath: string,
   args: readonly string[],
@@ -96,7 +104,7 @@ export const runGit = async (
         throw new GitRunError('output-limit', subcommand);
       }
       if (error.kind === 'failed') {
-        throw new GitRunError(error.failure === 'undecodable' ? 'not-text' : 'signalled', subcommand);
+        throw new GitRunError(gitFailedKind(error.failure), subcommand);
       }
       throw new GitRunError(error.kind, subcommand);
     }

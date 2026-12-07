@@ -115,9 +115,18 @@ test('infinite scroll keeps loaded tasks on error and resumes only after retry',
     if (input.project === project && input.cursor) {
       nextPageRequests += 1;
       if (failing) {
+        // The procedure's defined error (no status of its own, so 500), as the server answers a failed read.
         await route.fulfill({
+          body: encodeRpcResponseBody({
+            code: 'Unavailable',
+            data: {},
+            defined: true,
+            message: 'Pagination unavailable.',
+            status: 500,
+          }),
           contentType: 'application/json',
-          body: encodeRpcResponseBody({ ok: false, error: { tag: 'Unavailable', message: 'Pagination unavailable.' } }),
+          headers: { 'x-ai-usage-expected-error': 'shell-route' },
+          status: 500,
         });
         return;
       }
@@ -134,7 +143,7 @@ test('infinite scroll keeps loaded tasks on error and resumes only after retry',
   await page.locator('.wt-more').scrollIntoViewIfNeeded();
   expect(nextPageRequests).toBe(1);
   failing = false;
-  const retry = page.getByRole('button', { name: 'Retry tasks', exact: true });
+  const retry = page.getByRole('region', { name: 'The task list' }).getByRole('button', { name: 'Retry', exact: true });
   await retry.focus();
   await page.keyboard.press('Enter');
   await expect(page.locator('[data-work-thread]')).toHaveCount(55);
