@@ -43,23 +43,34 @@ export interface WorkSessionsObservation {
   readonly bootstrap: { readonly failure: unknown; readonly status: QueryStatus };
   /** The revision the sessions list reads; `null` while no bootstrap has answered one. */
   readonly revision: string | null;
-  /** The browser sessions read of `revision`, as its infinite query reports it. */
-  readonly sessions: { readonly error: unknown; readonly isPlaceholderData: boolean; readonly status: QueryStatus };
+  /**
+   * The browser sessions read of `revision`, as its infinite query reports it; `failure` is kept as
+   * `createRetainedQueryFailure` keeps it, keyed by that revision, through a pending Retry.
+   */
+  readonly sessions: { readonly failure: unknown; readonly isPlaceholderData: boolean; readonly status: QueryStatus };
 }
+
+/** A read whose failure is kept, even through a pending Retry, has failed. */
+const readStatus = (failure: unknown, status: QueryStatus): QueryStatus => (failure ? 'error' : status);
 
 /**
  * The request the page observes and the browser state of its read: the bootstrap read until it answers a
- * revision, then the sessions read of that revision. A list still shown from the previous revision
- * (`keepPreviousData`) has not read the new one: it is pending.
+ * revision, then the sessions read of that revision. A read whose failure is kept through its pending Retry
+ * has failed. A list still shown from the previous revision (`keepPreviousData`) has not read the new one:
+ * it is pending.
  */
 export const observedWorkSessionsRequest = (
   observation: WorkSessionsObservation,
 ): { readonly request: string; readonly status: QueryStatus } => {
   if (observation.revision === null) {
-    return { request: workSessionsRequestKey(null), status: observation.bootstrap.status };
+    const { failure, status } = observation.bootstrap;
+    return { request: workSessionsRequestKey(null), status: readStatus(failure, status) };
   }
-  const { isPlaceholderData, status } = observation.sessions;
-  return { request: workSessionsRequestKey(observation.revision), status: isPlaceholderData ? 'pending' : status };
+  const { failure, isPlaceholderData, status } = observation.sessions;
+  return {
+    request: workSessionsRequestKey(observation.revision),
+    status: readStatus(failure, isPlaceholderData ? 'pending' : status),
+  };
 };
 
 /**
@@ -86,7 +97,20 @@ export const workSessionsFailure = (
   if (server) {
     return { message: server.message };
   }
-  return observation.sessions.error ? { message: null } : null;
+  return observation.sessions.failure ? { message: null } : null;
+};
+
+/**
+ * The server's failure as the page keeps it after one more observation: still kept only while it is shown
+ * (`retainedServerFailureFor` over the observed request), dropped otherwise. The page feeds the result back
+ * as `kept`, so a request the browser has read, failed or left never shows the server's failure again.
+ */
+export const keptWorkSessionsServerFailure = (
+  kept: WorkSessionsLoadFailure | null,
+  observation: WorkSessionsObservation,
+): WorkSessionsLoadFailure | null => {
+  const observed = observedWorkSessionsRequest(observation);
+  return retainedServerFailureFor(kept, observed.request, observed.status);
 };
 
 /** Each Work surface fails on its own: a missing dataset never hides the served session roots, nor the reverse. */

@@ -8,6 +8,7 @@ import {
 import type { ReportRevisionBootstrapResult, ReportUnavailableReason } from '@ai-usage/web-contract/report';
 import { StandardRPCJsonSerializer, StandardRPCSerializer } from '@orpc/client/standard';
 import {
+  type FetchStatus,
   InfiniteQueryObserver,
   keepPreviousData,
   QueryObserver,
@@ -27,8 +28,13 @@ import {
   workAttentionRequest,
   workAttentionRequestFromSearch,
 } from '../../query/options/work-attention';
-import { retainedQueryFailure, retainedServerFailureFor } from '../../query/retained-failure.svelte';
 import {
+  type KeyedQueryFailure,
+  retainedQueryFailure,
+  retainedQueryFailureFor,
+} from '../../query/retained-failure.svelte';
+import {
+  keptWorkSessionsServerFailure,
   observedWorkSessionsRequest,
   prefetchWorkQueries,
   type WorkSessionsLoadFailure,
@@ -523,7 +529,7 @@ describe('whether the Work sessions list is unavailable, and the reason it names
     message: 'The stored session revision expired before it could be read.',
     request: workSessionsRequestKey(revision),
   } as const;
-  const pendingRead = { error: null, isPlaceholderData: false, status: 'pending' } as const;
+  const pendingRead = { failure: null, isPlaceholderData: false, status: 'pending' } as const;
   const readBootstrap = { failure: null, status: 'success' } as const;
   const notRead: WorkSessionsObservation = {
     bootstrap: { failure: null, status: 'pending' },
@@ -564,7 +570,7 @@ describe('whether the Work sessions list is unavailable, and the reason it names
       workSessionsFailure(expired, {
         bootstrap: readBootstrap,
         revision,
-        sessions: { error: null, isPlaceholderData: false, status: 'success' },
+        sessions: { failure: null, isPlaceholderData: false, status: 'success' },
       }),
     ).toBeNull();
   });
@@ -574,7 +580,7 @@ describe('whether the Work sessions list is unavailable, and the reason it names
       workSessionsFailure(null, {
         bootstrap: readBootstrap,
         revision,
-        sessions: { error: new Error('offline'), isPlaceholderData: false, status: 'error' },
+        sessions: { failure: new Error('offline'), isPlaceholderData: false, status: 'error' },
       }),
     ).toEqual({ message: null });
   });
@@ -593,7 +599,7 @@ describe('whether the Work sessions list is unavailable, and the reason it names
     const placeholder: WorkSessionsObservation = {
       bootstrap: readBootstrap,
       revision,
-      sessions: { error: null, isPlaceholderData: true, status: 'success' },
+      sessions: { failure: null, isPlaceholderData: true, status: 'success' },
     };
     expect(observedWorkSessionsRequest(placeholder)).toEqual({
       request: workSessionsRequestKey(revision),
@@ -620,23 +626,25 @@ describe('the Work sessions failure shown for the request observed (Rule B)', ()
   } as const satisfies Record<string, WorkSessionsLoadFailure | null>;
   type Server = keyof typeof servers;
   type Observed = 'bootstrap' | 'sessions at R' | "sessions at R'";
-  type Browser = 'answered' | 'failed' | 'pending';
+  // "retrying": the read failed and its Retry is pending; the failure is kept (`createRetainedQueryFailure`).
+  type Browser = 'answered' | 'failed' | 'pending' | 'retrying';
   const observe = (observed: Observed, browser: Browser): WorkSessionsObservation => {
     if (observed === 'bootstrap') {
       // While the bootstrap is the observed request it has not answered: "answered" is not a cell.
       return {
-        bootstrap:
-          browser === 'failed'
-            ? { failure: new ReportBootstrapUnavailableError('store-corrupt'), status: 'error' }
-            : { failure: null, status: 'pending' },
+        bootstrap: {
+          failure: browser === 'pending' ? null : new ReportBootstrapUnavailableError('store-corrupt'),
+          status: browser === 'failed' ? 'error' : 'pending',
+        },
         revision: null,
-        sessions: { error: null, isPlaceholderData: false, status: 'pending' },
+        sessions: { failure: null, isPlaceholderData: false, status: 'pending' },
       };
     }
     const sessions = {
-      answered: { error: null, isPlaceholderData: false, status: 'success' },
-      failed: { error: new Error('offline'), isPlaceholderData: false, status: 'error' },
-      pending: { error: null, isPlaceholderData: false, status: 'pending' },
+      answered: { failure: null, isPlaceholderData: false, status: 'success' },
+      failed: { failure: new Error('offline'), isPlaceholderData: false, status: 'error' },
+      pending: { failure: null, isPlaceholderData: false, status: 'pending' },
+      retrying: { failure: new Error('offline'), isPlaceholderData: false, status: 'pending' },
     } as const;
     return {
       bootstrap: { failure: null, status: 'success' },
@@ -672,11 +680,31 @@ describe('the Work sessions failure shown for the request observed (Rule B)', ()
     ['sessions at R', "sessions at R'", 'pending', null],
     ['sessions at R', "sessions at R'", 'failed', browserFailure],
     ['sessions at R', "sessions at R'", 'answered', null],
+    ['none', 'bootstrap', 'retrying', browserRefusal],
+    ['none', 'sessions at R', 'retrying', browserFailure],
+    ['none', "sessions at R'", 'retrying', browserFailure],
+    ['bootstrap', 'bootstrap', 'retrying', browserRefusal],
+    ['bootstrap', 'sessions at R', 'retrying', browserFailure],
+    ['bootstrap', "sessions at R'", 'retrying', browserFailure],
+    ['sessions at R', 'bootstrap', 'retrying', browserRefusal],
+    ['sessions at R', 'sessions at R', 'retrying', browserFailure],
+    ['sessions at R', "sessions at R'", 'retrying', browserFailure],
   ];
 
   test.each(cells)('server failure %s, observed %s, browser %s', (server, observed, browser, expected) => {
     expect(workSessionsFailure(servers[server], observe(observed, browser))).toEqual(expected);
   });
+
+  // The page feeds the kept server failure back through this step: it survives only the cells where the
+  // server's sentence is shown, so a request the browser has read, failed or left never shows it again.
+  test.each(cells)(
+    'keeps the server failure %s, observed %s, browser %s, only while it is shown',
+    (server, observed, browser, expected) => {
+      const failure = servers[server];
+      const shown = failure !== null && expected !== null && expected.message === failure.message;
+      expect(keptWorkSessionsServerFailure(failure, observe(observed, browser))).toBe(shown ? failure : null);
+    },
+  );
 });
 
 /** The sessions read the page observes, as real Query observers report it. */
@@ -709,8 +737,10 @@ const bootstrapClient = (answers: Promise<ReportRevisionBootstrapResult>[]) => (
 });
 
 /**
- * The page's sessions failure over real observers: the server failure kept as the page keeps it (fed back
- * through `retainedServerFailureFor`, dropped for good), the observed request computed from the bootstrap.
+ * The page's sessions failure over real observers: the server failure kept through the page's own step
+ * (`keptWorkSessionsServerFailure`, fed back, dropped for good), each browser failure kept as
+ * `createRetainedQueryFailure` keeps it (the sessions one keyed by the revision it reads), the observed
+ * request computed from the bootstrap.
  */
 const watchSessionsFailure = (
   bootstrapObserver: {
@@ -718,28 +748,40 @@ const watchSessionsFailure = (
     subscribe: (listener: (result: QueryObserverResult<typeof bootstrap, Error>) => void) => () => void;
   },
   sessionsObserver: {
-    getCurrentResult: () => { error: Error | null; isPlaceholderData: boolean; status: QueryStatus };
+    getCurrentResult: () => {
+      error: Error | null;
+      fetchStatus: FetchStatus;
+      isPlaceholderData: boolean;
+      status: QueryStatus;
+    };
     subscribe: (listener: () => void) => () => void;
   },
   serverFailure: WorkSessionsLoadFailure | null,
 ) => {
   let retainedBootstrap: Error | null = null;
+  let retainedSessions: KeyedQueryFailure | null = null;
   let kept = serverFailure;
+  const revisionRead = () => bootstrapObserver.getCurrentResult().data?.manifest.revision ?? null;
   const stop = bootstrapObserver.subscribe((result) => {
     retainedBootstrap = retainedQueryFailure(retainedBootstrap, result);
   });
-  const stopSessions = sessionsObserver.subscribe(() => undefined);
+  const stopSessions = sessionsObserver.subscribe(() => {
+    retainedSessions = retainedQueryFailureFor(retainedSessions, revisionRead(), sessionsObserver.getCurrentResult());
+  });
   return {
     sentence: () => {
       const read = bootstrapObserver.getCurrentResult();
       const sessions = sessionsObserver.getCurrentResult();
       const observation: WorkSessionsObservation = {
         bootstrap: { failure: retainedQueryFailure(retainedBootstrap, read), status: read.status },
-        revision: read.data?.manifest.revision ?? null,
-        sessions: { error: sessions.error, isPlaceholderData: sessions.isPlaceholderData, status: sessions.status },
+        revision: revisionRead(),
+        sessions: {
+          failure: retainedQueryFailureFor(retainedSessions, revisionRead(), sessions)?.error ?? null,
+          isPlaceholderData: sessions.isPlaceholderData,
+          status: sessions.status,
+        },
       };
-      const observed = observedWorkSessionsRequest(observation);
-      kept = retainedServerFailureFor(kept, observed.request, observed.status);
+      kept = keptWorkSessionsServerFailure(kept, observation);
       return workSessionsFailure(kept, observation);
     },
     stop: () => {
@@ -781,7 +823,7 @@ describe('the Work sessions refusal through a bootstrap Retry', () => {
         {
           bootstrap: { failure: retainedQueryFailure(retained, result), status: result.status },
           revision: result.data?.manifest.revision ?? null,
-          sessions: { error: null, isPlaceholderData: false, status: 'pending' },
+          sessions: { failure: null, isPlaceholderData: false, status: 'pending' },
         },
       );
     };
@@ -870,11 +912,12 @@ describe('the Work sessions refusal through a bootstrap Retry', () => {
       expect(sessionsObserver.getCurrentResult().status).toBe('error');
       expect(watch.sentence()).toEqual({ message: null });
 
-      // Its Retry is pending, then answers: nothing is unavailable.
+      // Its Retry is pending: the browser's failure, its region and its focused Retry stay. It answers:
+      // nothing is unavailable.
       const retry = sessionsObserver.refetch();
       await Bun.sleep(0);
       expect(sessionsObserver.getCurrentResult().fetchStatus).toBe('fetching');
-      expect(watch.sentence()).toBeNull();
+      expect(watch.sentence()).toEqual({ message: null });
       newerRetry.resolve();
       await retry;
       expect(sessionsObserver.getCurrentResult().status).toBe('success');
@@ -904,12 +947,13 @@ describe('the Work sessions refusal through a bootstrap Retry', () => {
       await Bun.sleep(0);
       expect(watch.sentence()).toEqual({ message: null });
 
-      // The Retry clears the read's error while it asks again: the same request is pending once more,
-      // and the server's sentence, dropped for good, does not come back.
+      // The Retry clears the read's error while it asks again: the same request is pending once more.
+      // The browser's failure stays through it, and the server's sentence, dropped for good, does not
+      // come back.
       const retry = sessionsObserver.refetch();
       await Bun.sleep(0);
       expect(sessionsObserver.getCurrentResult().status).toBe('pending');
-      expect(watch.sentence()).toBeNull();
+      expect(watch.sentence()).toEqual({ message: null });
       retryRead.resolve();
       await retry;
       expect(watch.sentence()).toBeNull();

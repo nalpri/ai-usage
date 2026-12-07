@@ -28,7 +28,7 @@
   import { createRetainedQueryFailure, retainedServerFailureFor } from '../../query/retained-failure.svelte';
   import { useOptionalWebQueryRpcContext } from '../../query/rpc-context.svelte';
   import {
-    observedWorkSessionsRequest,
+    keptWorkSessionsServerFailure,
     type WorkSessionsObservation,
     workSessionsFailure,
   } from '../../query/work-prefetch';
@@ -271,22 +271,27 @@
   // The server's failure names its request (the bootstrap read, or the sessions read of a revision) and is
   // kept as the declared-outcomes one is: shown only while that request is observed and the browser has
   // neither read nor failed it, then dropped for good.
+  // A Retry clears the error of a failed sessions read while it asks again; the failure, its region and its
+  // focused Retry stay until the read of that revision answers.
+  const sessionsReadFailure = createRetainedQueryFailure(
+    () => sessions,
+    () => revision,
+  );
   const sessionsObservation = $derived<WorkSessionsObservation>({
     bootstrap: { failure: bootstrapFailure.current, status: bootstrapQuery.status },
     revision: data.mode === 'live' ? (bootstrap?.manifest.revision ?? null) : WORK_DEMO_REVISION,
-    sessions: { error: sessions.error, isPlaceholderData: sessions.isPlaceholderData, status: sessions.status },
+    sessions: {
+      failure: sessionsReadFailure.current,
+      isPlaceholderData: sessions.isPlaceholderData,
+      status: sessions.status,
+    },
   });
   let serverSessionsFailure = $state.raw(untrack(() => data.sessionsFailure));
   $effect.pre(() => {
-    const observed = observedWorkSessionsRequest(sessionsObservation);
-    const kept = retainedServerFailureFor(
+    serverSessionsFailure = keptWorkSessionsServerFailure(
       untrack(() => serverSessionsFailure),
-      observed.request,
-      observed.status,
+      sessionsObservation,
     );
-    if (kept === null) {
-      serverSessionsFailure = null;
-    }
   });
   const sessionsFailure = $derived(workSessionsFailure(serverSessionsFailure, sessionsObservation));
   const retryAll = (): void => {
