@@ -1043,3 +1043,11 @@ Branch `plan-137-b-work-rows-assembled-at-one-seam`, from `aae2afbb`.
   edited), `cd apps/web && bun test src/server src/lib/features/work`, `bun run lint`,
   `bun run test:e2e`, the Work pagination suite and `bun run test:e2e-demo` pass, apart from the
   known local-Chrome `justify-content: flow-end` assertion of `dashboard-presentation.spec.ts`.
+
+### Packet D1-late execution note (2026-12-07)
+
+- The served session-roots failure now names its request, `workSessionsRequestKey`: the bootstrap
+  read, or the sessions read of the bootstrap's revision. `work-page.svelte` keeps it through
+  `retainedServerFailureFor` as it keeps the declared-outcomes one (Rule B), so a browser failure or a
+  read of another revision replaces the server's sentence. `WorkPageData.initialFailure` is renamed
+  `sessionsFailure`. No synthetic runtime produces this failure, so it has no screenshot.

@@ -1,3 +1,4 @@
+import type { QueryStatus } from '@tanstack/svelte-query';
 import { ReportBootstrapUnavailableError, reportUnavailableCopy } from '../features/report/core/report-errors';
 import { createReportClient } from '../rpc/report-client';
 import { createSessionClientAdapter, type SessionClientAdapter } from '../rpc/session-client';
@@ -12,10 +13,23 @@ import {
   workAttentionQueryOptions,
   workAttentionRequest,
 } from './options/work-attention';
+import { retainedServerFailureFor } from './retained-failure.svelte';
 
 export interface WorkLoadFailure {
   readonly kind: 'attention-unavailable' | 'bootstrap-unavailable' | 'revision-expired' | 'session-unavailable';
   readonly message: string;
+}
+
+/**
+ * The request the Work sessions list reads, as the server and the page compare it: the bootstrap read
+ * while no revision is known (`revision` is `null`), then the sessions read of that revision.
+ */
+export const workSessionsRequestKey = (revision: string | null): string =>
+  JSON.stringify(revision === null ? { stage: 'bootstrap' } : { revision, stage: 'sessions' });
+
+/** The served session roots could not be prefetched for `request` (`workSessionsRequestKey`). */
+export interface WorkSessionsLoadFailure extends WorkLoadFailure {
+  readonly request: string;
 }
 
 /** The Work sessions list is unavailable; `message` is the reason it names, when one is known. */
@@ -23,43 +37,62 @@ export interface WorkSessionsFailure {
   readonly message: string | null;
 }
 
+/** What the browser observes of the two reads behind the Work sessions list. */
+export interface WorkSessionsObservation {
+  /** The browser bootstrap read; `failure` is kept as `createRetainedQueryFailure` keeps it, through a pending Retry. */
+  readonly bootstrap: { readonly failure: unknown; readonly status: QueryStatus };
+  /** The revision the sessions list reads; `null` while no bootstrap has answered one. */
+  readonly revision: string | null;
+  /** The browser sessions read of `revision`, as its infinite query reports it. */
+  readonly sessions: { readonly error: unknown; readonly isPlaceholderData: boolean; readonly status: QueryStatus };
+}
+
+/**
+ * The request the page observes and the browser state of its read: the bootstrap read until it answers a
+ * revision, then the sessions read of that revision. A list still shown from the previous revision
+ * (`keepPreviousData`) has not read the new one: it is pending.
+ */
+export const observedWorkSessionsRequest = (
+  observation: WorkSessionsObservation,
+): { readonly request: string; readonly status: QueryStatus } => {
+  if (observation.revision === null) {
+    return { request: workSessionsRequestKey(null), status: observation.bootstrap.status };
+  }
+  const { isPlaceholderData, status } = observation.sessions;
+  return { request: workSessionsRequestKey(observation.revision), status: isPlaceholderData ? 'pending' : status };
+};
+
 /**
  * Whether the Work sessions list is unavailable (`null` when it is not): a failed browser bootstrap
- * read, with its refusal's sentence; else the server's failure while nothing read in the browser has
- * superseded it; else a failed browser sessions read.
+ * read, with its refusal's sentence; else the server's failure while the browser observes the request it
+ * names and has neither read nor failed it (`retainedServerFailureFor`); else a failed browser sessions
+ * read. A request that is only pending is being read, which is not a failure.
  */
 export const workSessionsFailure = (
-  initialFailure: WorkLoadFailure | null,
-  browserRead: {
-    readonly bootstrapData: unknown;
-    /** The browser bootstrap failure as `createRetainedQueryFailure` keeps it: through a pending Retry. */
-    readonly bootstrapFailure: unknown;
-    readonly sessionsError: unknown;
-    readonly sessionsLoaded: boolean;
-  },
+  serverFailure: WorkSessionsLoadFailure | null,
+  observation: WorkSessionsObservation,
 ): WorkSessionsFailure | null => {
-  if (browserRead.bootstrapFailure) {
+  const bootstrapFailure = observation.bootstrap.failure;
+  if (bootstrapFailure) {
     return {
       message:
-        browserRead.bootstrapFailure instanceof ReportBootstrapUnavailableError
-          ? reportUnavailableCopy(browserRead.bootstrapFailure.reason)
+        bootstrapFailure instanceof ReportBootstrapUnavailableError
+          ? reportUnavailableCopy(bootstrapFailure.reason)
           : null,
     };
   }
-  const serverFailureStands =
-    initialFailure !== null &&
-    !browserRead.sessionsLoaded &&
-    !(initialFailure.kind === 'bootstrap-unavailable' && browserRead.bootstrapData !== undefined);
-  if (serverFailureStands) {
-    return { message: initialFailure.message };
+  const observed = observedWorkSessionsRequest(observation);
+  const server = retainedServerFailureFor(serverFailure, observed.request, observed.status);
+  if (server) {
+    return { message: server.message };
   }
-  return browserRead.sessionsError ? { message: null } : null;
+  return observation.sessions.error ? { message: null } : null;
 };
 
 /** Each Work surface fails on its own: a missing dataset never hides the served session roots, nor the reverse. */
 export interface WorkPrefetchFailures {
   readonly attention: WorkLoadFailure | null;
-  readonly sessions: WorkLoadFailure | null;
+  readonly sessions: WorkSessionsLoadFailure | null;
 }
 
 /**
@@ -120,50 +153,57 @@ const prefetchAttention = async (
   }
 };
 
+/** Typed, fixed wording per failure class of the session roots; `null` when there is nothing to show yet. */
+const sessionsFailureFor = (cause: unknown, stage: 'bootstrap' | 'sessions'): WorkLoadFailure | null => {
+  if (cause instanceof ReportBootstrapUnavailableError) {
+    // No store or no report yet: the Work page has no session roots to show, which is not a failure.
+    if (cause.reason === 'no-publication' || cause.reason === 'no-store') {
+      return null;
+    }
+    return { kind: 'bootstrap-unavailable', message: reportUnavailableCopy(cause.reason) };
+  }
+  if (cause instanceof SessionRevisionExpiredError) {
+    return {
+      kind: 'revision-expired',
+      message: 'The stored session revision expired before it could be read.',
+    };
+  }
+  return stage === 'bootstrap'
+    ? {
+        kind: 'bootstrap-unavailable',
+        message: 'The report observation could not be read from the local store.',
+      }
+    : {
+        kind: 'session-unavailable',
+        message: 'Session observations could not be read from the stored revision.',
+      };
+};
+
 const prefetchSessions = async (
   runtime: WebQueryRuntime,
   synthetic: WorkPrefetchSources['sessions'],
-): Promise<WorkLoadFailure | null> => {
+): Promise<WorkSessionsLoadFailure | null> => {
   if (synthetic) {
     await runtime.queryClient.infiniteQuery(workSessionsOptions(synthetic.client, synthetic.revision));
     return null;
   }
-  let stage: 'bootstrap' | 'sessions' = 'bootstrap';
+  // The request a failure is met for: the bootstrap read, then the sessions read of its revision.
+  let revision: string | null = null;
   try {
     const bootstrap = await runtime.queryClient.query(
       reportBootstrapQueryOptions(createReportClient(runtime.rpc), { browser: false }),
     );
-    stage = 'sessions';
+    revision = bootstrap.manifest.revision;
     await runtime.queryClient.infiniteQuery(
-      workSessionsOptions(createSessionClientAdapter(runtime.rpc.session), bootstrap.manifest.revision),
+      workSessionsOptions(createSessionClientAdapter(runtime.rpc.session), revision),
     );
     return null;
   } catch (cause) {
     if (isAbort(cause)) {
       throw cause;
     }
-    if (cause instanceof ReportBootstrapUnavailableError) {
-      // No store or no report yet: the Work page has no session roots to show, which is not a failure.
-      if (cause.reason === 'no-publication' || cause.reason === 'no-store') {
-        return null;
-      }
-      return { kind: 'bootstrap-unavailable', message: reportUnavailableCopy(cause.reason) };
-    }
-    if (cause instanceof SessionRevisionExpiredError) {
-      return {
-        kind: 'revision-expired',
-        message: 'The stored session revision expired before it could be read.',
-      };
-    }
-    return stage === 'bootstrap'
-      ? {
-          kind: 'bootstrap-unavailable',
-          message: 'The report observation could not be read from the local store.',
-        }
-      : {
-          kind: 'session-unavailable',
-          message: 'Session observations could not be read from the stored revision.',
-        };
+    const failure = sessionsFailureFor(cause, revision === null ? 'bootstrap' : 'sessions');
+    return failure && { ...failure, request: workSessionsRequestKey(revision) };
   }
 };
 
