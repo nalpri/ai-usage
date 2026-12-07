@@ -3130,6 +3130,14 @@ describe('Work thread volume evidence (characterization)', () => {
       codexSegment('gpt-5', { in: 800, out: 200, cr: 1600 }),
       codexSegment('fixture-unpriced-model', { in: 400, out: 100, cr: 0 }),
     ]),
+    // 3b. Codex root (its own campaign) whose only model has no published price: an API value of 0 that
+    // is not a measured zero.
+    codexUnpriced: codex(
+      'volume-codex-unpriced',
+      [codexSegment('fixture-unpriced-model', { in: 400, out: 100, cr: 0 })],
+      {},
+      { rootSourceSessionId: 'volume-codex-unpriced' },
+    ),
     // 4. A Codex child of the root and a grandchild under that child.
     codexChild: codex(
       'volume-codex-child',
@@ -3147,16 +3155,61 @@ describe('Work thread volume evidence (characterization)', () => {
         parentSourceSessionId: 'volume-codex-child',
       },
     ),
-    // 5. Cursor, partial counters.
+    // 5. Cursor, partial counters (collectors/cursor.ts, the per-bubble aggregate): subscription cost
+    // `actualCost(0)`, model from `composerModelFields`. Here the composer names a priced model.
     cursorPartial: collected(
       'volume-cursor-partial',
       {
         calls: 1,
-        cost: approximateApiCost,
+        cost: actualCost(0),
         harness: 'Cursor',
         model: 'claude-sonnet-4-5',
         partial: true,
         tokens: { in: 900, out: 150, cr: 0, cw: 0 },
+      },
+      { harnessKey: 'cursor' },
+    ),
+    // 5b. The same partial shape when the composer names no model: `composerModelFields` falls back to `cursor`.
+    cursorPartialFallback: collected(
+      'volume-cursor-partial-fallback',
+      {
+        calls: 1,
+        cost: actualCost(0),
+        harness: 'Cursor',
+        model: 'cursor',
+        partial: true,
+        tokens: { in: 900, out: 150, cr: 0, cw: 0 },
+      },
+      { harnessKey: 'cursor' },
+    ),
+    // 5c. Cursor composer without per-bubble tokens (collectors/cursor.ts, usage-unavailable loop): zero
+    // tokens, `actualCost(null)`, no calls, on the fallback model `cursor`.
+    cursorUnavailable: collected(
+      'volume-cursor-unavailable',
+      {
+        calls: 0,
+        cost: actualCost(null),
+        harness: 'Cursor',
+        model: 'cursor',
+        tokens: { in: 0, out: 0, cr: 0, cw: 0 },
+        tools: 0,
+        turns: 2,
+        usageUnavailable: true,
+      },
+      { harnessKey: 'cursor' },
+    ),
+    // 5d. The same usage-unavailable shape when the composer names a priced model.
+    cursorUnavailablePriced: collected(
+      'volume-cursor-unavailable-priced',
+      {
+        calls: 0,
+        cost: actualCost(null),
+        harness: 'Cursor',
+        model: 'claude-sonnet-4-5',
+        tokens: { in: 0, out: 0, cr: 0, cw: 0 },
+        tools: 0,
+        turns: 2,
+        usageUnavailable: true,
       },
       { harnessKey: 'cursor' },
     ),
@@ -3292,7 +3345,11 @@ describe('Work thread volume evidence (characterization)', () => {
       sessionLink('volume-claude-priced', 'claude'),
       sessionLink('volume-claude-history', 'claude'),
       sessionLink(ROOT),
+      sessionLink('volume-codex-unpriced'),
       sessionLink('volume-cursor-partial', 'cursor'),
+      sessionLink('volume-cursor-partial-fallback', 'cursor'),
+      sessionLink('volume-cursor-unavailable', 'cursor'),
+      sessionLink('volume-cursor-unavailable-priced', 'cursor'),
       sessionLink('volume-opencode-priced', 'opencode'),
       sessionLink(DESKTOP_ONLY, 'claude'),
     ]);
@@ -3330,36 +3387,71 @@ describe('Work thread volume evidence (characterization)', () => {
         });
       }
     }
-    // `cost_known` agrees with the canonical measurement state on every row but the prompt-history Claude
-    // row: the collector writes `costKnown: false` there (the `usage unavailable` model has no price), while
-    // its single zero-token segment measures as `zero`. A `usage_unavailable` row, kept out of any value.
+    // `cost_known` agrees with the canonical measurement state on every row but the usage-unavailable rows
+    // whose model has no price: the prompt-history Claude row (`usage unavailable` sentinel) and the Cursor
+    // row on the fallback model `cursor`. The collector leaves `costKnown` to `priceFor(model).known` (false),
+    // while their single zero-token segment measures as `zero`. Both are `usage_unavailable`, kept out of any
+    // value. With a priced model the Cursor usage-unavailable row agrees.
     const disagreeing = Object.values(rows)
       .filter(
         (row) => (servedOf(row).cost_known === 1) !== (usageRowApiPriceMeasurement(row).state !== 'partially measured'),
       )
-      .map((row) => row.name);
-    expect(disagreeing).toEqual(['volume-claude-history']);
+      .map((row) => row.name)
+      .toSorted();
+    expect(disagreeing).toEqual(['volume-claude-history', 'volume-cursor-unavailable']);
     expect(servedOf(rows.claudeHistory)).toMatchObject({ cost_known: 0, usage_unavailable: 1, token_total: 0 });
     expect(usageRowApiPriceMeasurement(rows.claudeHistory).state).toBe('zero');
+    expect(servedOf(rows.cursorUnavailable)).toMatchObject({ cost_known: 0, usage_unavailable: 1, token_total: 0 });
+    expect(usageRowApiPriceMeasurement(rows.cursorUnavailable).state).toBe('zero');
+    expect(servedOf(rows.cursorUnavailablePriced)).toMatchObject({
+      cost_known: 1,
+      usage_unavailable: 1,
+      token_total: 0,
+    });
 
     expect(
       Object.values(rows)
         .filter((row) => servedOf(row).unpriced_fresh_tokens > 0)
-        .map((row) => row.name),
-    ).toEqual([ROOT]);
+        .map((row) => row.name)
+        .toSorted(),
+    ).toEqual([ROOT, 'volume-codex-unpriced', 'volume-cursor-partial-fallback'].toSorted());
     expect(servedOf(rows.codexRoot)).toMatchObject({ cost_known: 0, unpriced_fresh_tokens: 500 });
     expect(servedOf(rows.codexRoot).cost_approx).toBeGreaterThan(0);
+    // A root whose only model is unpriced: API value 0, price not known, the fresh tokens counted as unpriced.
+    expect(servedOf(rows.codexUnpriced)).toMatchObject({
+      cost_approx: 0,
+      cost_known: 0,
+      unpriced_fresh_tokens: 500,
+      usage_unavailable: 0,
+    });
+    expect(usageRowApiPriceMeasurement(rows.codexUnpriced).state).toBe('partially measured');
     expect(
       Object.values(rows)
         .filter((row) => servedOf(row).sort_partial === 1)
-        .map((row) => row.name),
-    ).toEqual(['volume-cursor-partial']);
+        .map((row) => row.name)
+        .toSorted(),
+    ).toEqual(['volume-cursor-partial', 'volume-cursor-partial-fallback']);
+    // Whether a partial Cursor row has a known API value depends on the composer naming a priced model.
+    expect(servedOf(rows.cursorPartial)).toMatchObject({ cost_known: 1, unpriced_fresh_tokens: 0 });
+    expect(servedOf(rows.cursorPartial).cost_approx).toBeGreaterThan(0);
+    expect(servedOf(rows.cursorPartialFallback)).toMatchObject({
+      cost_approx: 0,
+      cost_known: 0,
+      unpriced_fresh_tokens: 1050,
+    });
+    expect(usageRowApiPriceMeasurement(rows.cursorPartialFallback).state).toBe('partially measured');
     expect(
       Object.values(rows)
         .filter((row) => servedOf(row).usage_unavailable === 1)
         .map((row) => row.name)
         .toSorted(),
-    ).toEqual(['volume-claude-history', 'volume-codex-no-usage', 'volume-codex-root-owned']);
+    ).toEqual([
+      'volume-claude-history',
+      'volume-codex-no-usage',
+      'volume-codex-root-owned',
+      'volume-cursor-unavailable',
+      'volume-cursor-unavailable-priced',
+    ]);
     expect(servedOf(rows.claudePriced)).toMatchObject({ cost_known: 1, usage_unavailable: 0, sort_partial: 0 });
     expect(servedOf(rows.claudePriced).cost_approx).toBeGreaterThan(0);
     expect(servedOf(rows.claudePriced).cost_approx).toBeCloseTo(priced('claude-sonnet-4-5', claudeTokens), 10);
@@ -3414,7 +3506,11 @@ describe('Work thread volume evidence (characterization)', () => {
         'codex/volume-codex-child',
         'codex/volume-codex-no-usage',
         'codex/volume-codex-root-owned',
+        'codex/volume-codex-unpriced',
         'cursor/volume-cursor-partial',
+        'cursor/volume-cursor-partial-fallback',
+        'cursor/volume-cursor-unavailable',
+        'cursor/volume-cursor-unavailable-priced',
         'opencode/volume-opencode-priced',
       ].toSorted(),
     );

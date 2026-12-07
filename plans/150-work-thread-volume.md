@@ -990,10 +990,14 @@ rows in `local-collectors/src/codex-history.ts` (`codexCollectedSession`, around
 |---|---|---|---|---|---|
 | 1 Claude, priced | yes (1), `cost_approx` > 0 | 0 | 0 | 0 | yes (linked) |
 | 2 Claude, prompt history only | **0**, `cost_approx` 0, zero tokens | 0 | 1 | 0 | yes (linked) |
-| 3 Codex root, one priced + one unpriced model | 0, `cost_approx` > 0 (priced part) | 500 (> 0, only row) | 0 | 0 | yes (linked) |
+| 3 Codex root, one priced + one unpriced model | 0, `cost_approx` > 0 (priced part) | 500 | 0 | 0 | yes (linked) |
+| 3b Codex root, only an unpriced model | 0, `cost_approx` 0 | 500 | 0 | 0 | yes (linked) |
 | 4a Codex direct child | yes (1) | 0 | 0 | 0 | yes (direct child) |
 | 4b Codex grandchild | yes (1) | 0 | 0 | 0 | **no** |
-| 5 Cursor, partial | yes (1) | 0 | 0 | 1 (only row) | yes (linked) |
+| 5 Cursor, partial, composer names a priced model | yes (1), `cost_approx` > 0 | 0 | 0 | 1 | yes (linked) |
+| 5b Cursor, partial, fallback model `cursor` | 0, `cost_approx` 0 | 1050 (all fresh tokens) | 0 | 1 | yes (linked) |
+| 5c Cursor, no per-bubble tokens, fallback model `cursor` | **0**, `cost_approx` 0, zero tokens | 0 | 1 | 0 | yes (linked) |
+| 5d Cursor, no per-bubble tokens, priced model | yes (1), `cost_approx` 0, zero tokens | 0 | 1 | 0 | yes (linked) |
 | 6 OpenCode, priced | yes (1) | 0 | 0 | 0 | yes (linked) |
 | 7 Codex fork, usage owned by root | yes (1), `cost_approx` 0, zero tokens | 0 | 1 | 0 | yes (direct child) |
 | 8 Codex child, no token usage | yes (1), `cost_approx` 0, zero tokens | 0 | 1 | 0 | yes (direct child) |
@@ -1005,10 +1009,17 @@ rows in `local-collectors/src/codex-history.ts` (`codexCollectedSession`, around
   `unpriced_fresh_tokens` equals its `unpricedFreshTokens` on every row; no
   `usage_unavailable` row carries cost or tokens; row 7 is served with
   `cost_known = 1` and `usage_unavailable = 1`.
-- **Disagreement (plan STOP, first condition)**: on row 2 `cost_known = 0` while
+- **Disagreement (plan STOP, first condition)**: on rows 2 and 5c `cost_known = 0` while
   `usageRowApiPriceMeasurement(row).state` is `zero`. The collector leaves
-  `costKnown` to `priceFor('usage unavailable').known` (false), while the canonical
-  measurement treats a zero-token segment as priced. It is the only row that disagrees.
+  `costKnown` to `priceFor(model).known`, false for the `usage unavailable` sentinel and
+  for the Cursor fallback model `cursor`, while the canonical measurement treats a
+  zero-token segment as priced. Among the shapes tested, these two (usage-unavailable
+  rows on an unpriced model) are the only ones that disagree; row 5d, the same Cursor
+  shape on a priced model, agrees.
+- Whether a Cursor row has a known API value depends on whether the composer names a
+  priced model (rows 5 and 5b; 5c and 5d), not on the Cursor shape itself.
+- Rows are priced at their own end (2026-10-24 in the fixture), as `normalizeUsageRow`
+  and the Codex collector price them.
 - Row 3 is `campaign_root = 1` with `campaign_total_count = 6` (root, child,
   grandchild, rows 7, 8 and the classifier).
 - Discriminator: rows 7 and 8 have the same volume columns and the same `model_key`.
