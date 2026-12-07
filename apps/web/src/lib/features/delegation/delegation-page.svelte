@@ -56,6 +56,11 @@
   const retrySettings = async (): Promise<void> => {
     await settingsQuery.refetch({ throwOnError: true });
   };
+  // A Retry that answers removes the failure block and its focused Retry; the focus goes to the section
+  // the reader is in, which the workbench shows once the settings are read.
+  let pageElement = $state<HTMLElement>();
+  const activeSection = (): HTMLElement | null =>
+    pageElement?.querySelector<HTMLElement>('[data-delegation-workbench] [role="tab"][aria-selected="true"]') ?? null;
 
   // The active section lives in the URL: the server reads it for the first render, and a tab change
   // replaces the address (no history entry, focus kept), so a reload or a shared link lands on it. Not a
@@ -93,6 +98,7 @@
     data-delegation-hydrated={browser ? 'true' : 'false'}
     data-delegation-revision={settings?.revision ?? ''}
     data-route-shell="delegation"
+    bind:this={pageElement}
   >
     <WorkspaceHeader description={DELEGATION_DESCRIPTION} eyebrow="Read-only reviews" heading="Delegation" />
     <div class={pageStack}>
@@ -101,7 +107,7 @@
       {#if failure !== null}
         <div class={failureStack} data-delegation-settings-failure>
           <p role="alert">Delegation settings could not be read: {failure}</p>
-          <UnavailableRegion label="Delegation settings" onRetry={retrySettings} />
+          <UnavailableRegion label="Delegation settings" onRetry={retrySettings} recoveredFocus={activeSection} />
         </div>
       {/if}
       {#if settings}

@@ -848,10 +848,13 @@ test.describe('a settings read that fails', () => {
     expect(outage.failures()).toBe(1);
 
     outage.release();
-    await region.getByRole('button', { name: 'Retry', exact: true }).click();
+    await region.getByRole('button', { name: 'Retry', exact: true }).focus();
+    await page.keyboard.press('Enter');
     await waitForDelegation(page);
     await expect(page.locator('[data-delegation-settings-failure]')).toHaveCount(0);
     await expect(page.locator('[data-region-unavailable]')).toHaveCount(0);
+    // The focus the Retry held lands on the workbench's active section, not on the page body.
+    await expect(page.getByRole('tablist', { name: SECTION_TABS }).getByRole('tab', { selected: true })).toBeFocused();
   });
 
   test('a re-read that fails keeps the workbench and the draft, and shows the failure with its Retry', async ({
@@ -876,10 +879,13 @@ test.describe('a settings read that fails', () => {
     await expectNoAxeViolations(page);
 
     outage.release();
-    await region.getByRole('button', { name: 'Retry', exact: true }).click();
+    await region.getByRole('button', { name: 'Retry', exact: true }).focus();
+    await page.keyboard.press('Enter');
     await expect(page.locator('[data-delegation-settings-failure]')).toHaveCount(0);
     await expect(page.locator('[data-delegation-workbench]')).toBeVisible();
     await expect(aliasOf(models, 0)).toHaveValue(`draft-${stamp}`);
+    // The focus the Retry held lands on the section the reader is in, not on the page body.
+    await expect(tabs.getByRole('tab', { name: 'Models', selected: true })).toBeFocused();
   });
 
   test('a Retry that fails again keeps the region and its focus, and says the retry failed', async ({ page }) => {
