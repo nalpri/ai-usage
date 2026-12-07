@@ -1,15 +1,21 @@
 import { describe, expect, test } from 'bun:test';
-import { parseSourceControlSnapshot, type SourceAvailability } from '@ai-usage/report-core/source-control';
 import {
-  admitPublicationJob,
-  admitPublicationRetry,
-  admitSourceJob,
-  applyDetectionTransition,
-  cancelQueuedSourceJobTransition,
-  finishPublicationJobTransition,
-  finishSourceJobTransition,
+  collectionSourceDefinitions,
+  parseSourceControlSnapshot,
+  type SourceAvailability,
+  type SourceLifecycle,
+} from '@ai-usage/report-core/source-control';
+import {
+  admitPublicationJob as admitPublicationJobUnchecked,
+  admitPublicationRetry as admitPublicationRetryUnchecked,
+  admitSourceJob as admitSourceJobUnchecked,
+  applyDetectionTransition as applyDetectionTransitionUnchecked,
+  cancelQueuedSourceJobTransition as cancelQueuedSourceJobTransitionUnchecked,
+  finishPublicationJobTransition as finishPublicationJobTransitionUnchecked,
+  finishSourceJobTransition as finishSourceJobTransitionUnchecked,
   type InternalControlState,
-  initialSourceControlState,
+  type InternalSourceState,
+  initialSourceControlState as initialSourceControlStateUnchecked,
   lifecycleAfterPolicyChange,
   outcomeAfterRun,
   type PublicationJob,
@@ -17,14 +23,83 @@ import {
   publicationSettleDecision,
   reasonAfterCompletion,
   reasonForAvailability,
-  requestPublicationTransition,
+  requestPublicationTransition as requestPublicationTransitionUnchecked,
   type SourceJob,
-  scheduleSourceTransition,
-  setSourcePolicyTransition,
+  type StateTransition,
+  scheduleSourceTransition as scheduleSourceTransitionUnchecked,
+  setSourcePolicyTransition as setSourcePolicyTransitionUnchecked,
   sourceControlView,
-  startPublicationJobTransition,
-  startSourceJobTransition,
+  startPublicationJobTransition as startPublicationJobTransitionUnchecked,
+  startSourceJobTransition as startSourceJobTransitionUnchecked,
 } from './source-control-state';
+
+/** The lifecycle a source's job, policy and availability imply (plan 145 C2). */
+const impliedLifecycle = (source: InternalSourceState): SourceLifecycle => {
+  if (source.running) {
+    return source.enabled ? 'running' : 'pausing';
+  }
+  if (!(source.enabled && source.availability === 'detected')) {
+    return 'dormant';
+  }
+  return source.queued ? 'queued' : 'scheduled';
+};
+
+/** What breaks "a source says once whether a job is queued or running" in `source`, if anything. */
+const incoherence = (source: InternalSourceState): string | undefined => {
+  const { lifecycle, queued, running } = source;
+  if (queued && running) {
+    return 'queued and running at once';
+  }
+  if (running !== (lifecycle === 'running' || lifecycle === 'pausing')) {
+    return `running ${running} with lifecycle ${lifecycle}`;
+  }
+  if (!(queued || running || lifecycle === 'scheduled' || lifecycle === 'dormant')) {
+    return `no job with lifecycle ${lifecycle}`;
+  }
+  if (queued && !(lifecycle === 'queued' || lifecycle === 'dormant')) {
+    return `queued with lifecycle ${lifecycle}`;
+  }
+  const implied = impliedLifecycle(source);
+  return lifecycle === implied
+    ? undefined
+    : `lifecycle ${lifecycle} where the job, policy and availability imply ${implied}`;
+};
+
+/** Throws when a source of `state` is incoherent (an assertion helper outside `test()`, as the walk does). */
+const expectCoherent = (state: InternalControlState): InternalControlState => {
+  for (const { id } of collectionSourceDefinitions) {
+    const broken = incoherence(state.sources[id]);
+    if (broken !== undefined) {
+      throw new Error(`${id}: ${broken}`);
+    }
+  }
+  return state;
+};
+
+/** The transition, checking every state it returns with `expectCoherent`. */
+const checked =
+  <Args extends unknown[], Decision>(transition: (...args: Args) => StateTransition<Decision>) =>
+  (...args: Args): StateTransition<Decision> => {
+    const result = transition(...args);
+    expectCoherent(result.state);
+    return result;
+  };
+
+const initialSourceControlState = (
+  ...args: Parameters<typeof initialSourceControlStateUnchecked>
+): InternalControlState => expectCoherent(initialSourceControlStateUnchecked(...args));
+const admitPublicationJob = checked(admitPublicationJobUnchecked);
+const admitPublicationRetry = checked(admitPublicationRetryUnchecked);
+const admitSourceJob = checked(admitSourceJobUnchecked);
+const applyDetectionTransition = checked(applyDetectionTransitionUnchecked);
+const cancelQueuedSourceJobTransition = checked(cancelQueuedSourceJobTransitionUnchecked);
+const finishPublicationJobTransition = checked(finishPublicationJobTransitionUnchecked);
+const finishSourceJobTransition = checked(finishSourceJobTransitionUnchecked);
+const requestPublicationTransition = checked(requestPublicationTransitionUnchecked);
+const scheduleSourceTransition = checked(scheduleSourceTransitionUnchecked);
+const setSourcePolicyTransition = checked(setSourcePolicyTransitionUnchecked);
+const startPublicationJobTransition = checked(startPublicationJobTransitionUnchecked);
+const startSourceJobTransition = checked(startSourceJobTransitionUnchecked);
 
 const detected = { availability: 'detected', reason: { code: 'none' } } as const;
 
