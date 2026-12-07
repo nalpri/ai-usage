@@ -55,11 +55,8 @@
   const persist = async (next: readonly ProjectGroupConfig[], message: string): Promise<boolean> => {
     status = null;
     const result = await save.save(next);
-    if (result.kind === 'busy') {
-      status = 'Project groups are already being saved.';
-      return false;
-    }
-    if (result.kind === 'failed') {
+    // A refusal (another project group save in flight) or a failure, said in the same status line.
+    if (result.kind !== 'saved') {
       status = result.message;
       return false;
     }

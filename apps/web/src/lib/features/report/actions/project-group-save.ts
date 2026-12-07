@@ -2,23 +2,26 @@ import type { ProjectGroupConfig } from '@ai-usage/report-core/project-group';
 import { MutationObserver, type QueryClient } from '@tanstack/svelte-query';
 import { createSubscriber } from 'svelte/reactivity';
 
-const PROJECT_GROUP_SAVE_KEY = ['web', 'mutation', 'project-group-editor'] as const;
+const PROJECT_GROUP_SAVE_KEY = ['web', 'mutation', 'project-group-save'] as const;
 
 export type ProjectGroupSaveResult =
-  | { readonly kind: 'busy' }
+  | { readonly kind: 'busy'; readonly message: string }
   | { readonly kind: 'failed'; readonly message: string }
   | { readonly kind: 'saved' };
 
 /**
- * The project group editor's save, as a Query mutation of `queryClient` (ADR 0076).
+ * A project group save, as a Query mutation of `queryClient` (ADR 0076): the one guard every sender
+ * goes through, the editor and the report's warning cleanup alike.
  *
- * Whether a save is in flight is the mutation key's state, not one editor's: `saving` and the busy
- * refusal both count the key's pending mutations in the cache, synchronously. An editor mounted
- * again while an earlier save still runs therefore shows it as saving and refuses another save,
- * so a second save cannot overwrite the first with the groups read before it.
+ * At most one project group save is pending on the client, whoever sends it. Whether one is in flight
+ * is the mutation key's state, not one sender's: `saving` and the busy refusal both count the key's
+ * pending mutations in the cache, synchronously, and a save that passes the check is pending in the
+ * same turn. A save stays pending until `onSave` settles, which for the live report includes the read
+ * its success triggers. A second save, from an editor mounted again or from a cleanup, is therefore
+ * refused and sends nothing, so it cannot overwrite the first with groups read before it.
  */
-export const createProjectGroupSave = (options: {
-  readonly onSave: (groups: readonly ProjectGroupConfig[]) => Promise<void>;
+export const createProjectGroupSave = <Input = readonly ProjectGroupConfig[]>(options: {
+  readonly onSave: (input: Input) => Promise<void>;
   readonly queryClient: QueryClient;
 }) => {
   const inFlight = (): boolean =>
@@ -31,9 +34,9 @@ export const createProjectGroupSave = (options: {
       track();
       return inFlight();
     },
-    async save(groups: readonly ProjectGroupConfig[]): Promise<ProjectGroupSaveResult> {
+    async save(input: Input): Promise<ProjectGroupSaveResult> {
       if (inFlight()) {
-        return { kind: 'busy' };
+        return { kind: 'busy', message: 'Project groups are already being saved.' };
       }
       const observer = new MutationObserver(options.queryClient, {
         mutationFn: options.onSave,
@@ -41,7 +44,7 @@ export const createProjectGroupSave = (options: {
         retry: false,
       });
       try {
-        await observer.mutate(groups);
+        await observer.mutate(input);
         return { kind: 'saved' };
       } catch (error) {
         return {

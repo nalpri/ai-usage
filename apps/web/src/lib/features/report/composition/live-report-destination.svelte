@@ -94,6 +94,7 @@
     type ReportGroupsRead,
     saveProjectGroupsAtRevision,
   } from '../actions/project';
+  import { createProjectGroupSave } from '../actions/project-group-save';
   import QuotaHistoryOwner from '../actions/quota-history-owner.svelte';
   import { reportMutationsEnabled } from '../actions/report-mutation-availability';
   import ActiveFilters from '../breakdown/active-filters.svelte';
@@ -653,6 +654,17 @@
       revision,
     };
   };
+  // The cleanup is a project group save like the editor's: it goes through the same one-at-a-time guard,
+  // so neither can replace the groups while the other is unanswered or its read again has not landed.
+  const projectWarningCleanup = createProjectGroupSave<UsageReportWarning>({
+    onSave: async (warning) => {
+      const loaded = await loadProjectGroupConfigs();
+      // The save's success reads this destination again, as for the editor's save.
+      await persistProjectGroups(projectGroupsAfterWarningCleanup(loaded.groups, warning), loaded.revision);
+    },
+    // The provider's client, stable for the destination's life, as `destinationDependencies` reads it.
+    queryClient: untrack(() => queryClient),
+  });
   const cleanupProjectWarning = (warning: UsageReportWarning): void => {
     const groupId = warning.groupId;
     if (!groupId || cleaningProjectWarningGroupId !== undefined) {
@@ -660,14 +672,12 @@
     }
     cleaningProjectWarningGroupId = groupId;
     projectWarningCleanupError = undefined;
-    const run = async (): Promise<void> => {
-      const loaded = await loadProjectGroupConfigs();
-      // The save's success reads this destination again, as for the editor's save.
-      await persistProjectGroups(projectGroupsAfterWarningCleanup(loaded.groups, warning), loaded.revision);
-    };
-    run()
-      .catch((error: unknown) => {
-        projectWarningCleanupError = error instanceof Error ? error.message : 'Failed to clean up the project group.';
+    projectWarningCleanup
+      .save(warning)
+      .then((result) => {
+        if (result.kind !== 'saved') {
+          projectWarningCleanupError = result.message;
+        }
       })
       .finally(() => {
         cleaningProjectWarningGroupId = undefined;

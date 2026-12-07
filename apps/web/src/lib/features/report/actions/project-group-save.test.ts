@@ -21,6 +21,9 @@ afterEach(() => {
 
 const groups: readonly ProjectGroupConfig[] = [{ id: 'group-1', name: 'Fixture group', sources: [] }];
 
+/** The refusal of a project group save while another is in flight, from the editor or a cleanup. */
+const alreadySaving = { kind: 'busy', message: 'Project groups are already being saved.' } as const;
+
 /** An `onSave` that answers only when the test releases it, in call order. */
 const heldSave = () => {
   const settles: { reject: (error: Error) => void; resolve: () => void }[] = [];
@@ -44,7 +47,7 @@ describe('createProjectGroupSave', () => {
     const first = save.save(groups);
     expect(save.saving).toBe(true);
 
-    expect(await save.save(groups)).toEqual({ kind: 'busy' });
+    expect(await save.save(groups)).toEqual(alreadySaving);
     await Bun.sleep(0);
     expect(held.calls).toBe(1);
 
@@ -61,7 +64,7 @@ describe('createProjectGroupSave', () => {
 
     const remounted = createProjectGroupSave({ onSave: held.onSave, queryClient });
     expect(remounted.saving).toBe(true);
-    expect(await remounted.save(groups)).toEqual({ kind: 'busy' });
+    expect(await remounted.save(groups)).toEqual(alreadySaving);
     await Bun.sleep(0);
     expect(held.calls).toBe(1);
 
@@ -82,7 +85,7 @@ describe('createProjectGroupSave', () => {
 
   test('a settled save, successful or failed, leaves the mutation cache once its gcTime has passed', async () => {
     const queryClient = createWebQueryClient();
-    const mutationKey = ['web', 'mutation', 'project-group-editor'];
+    const mutationKey = ['web', 'mutation', 'project-group-save'];
     queryClient.setMutationDefaults(mutationKey, { gcTime: 10 });
     const held = heldSave();
     const save = createProjectGroupSave({ onSave: held.onSave, queryClient });
@@ -155,14 +158,35 @@ describe('createProjectGroupSave', () => {
     let failNext = false;
     let preserve = false;
     let publication = 1;
+    let holdCommands = false;
+    let failNextCommand = false;
+    const heldCommands: (() => void)[] = [];
+    // The engine checks no revision: the last command it accepts replaces the list.
+    let engineGroupIds: readonly string[] = ['base'];
+    const accept = (input: SaveProjectGroupsInput): void => {
+      engineGroupIds = input.projectGroups.map((group) => group.id);
+      publication += 1;
+    };
     const transport = new MutationObserver(
       queryClient,
       saveProjectGroupsMutationOptions(
         {
           saveProjectGroups: (input) => {
             sent.push(input);
-            publication += 1;
-            return Promise.resolve({ accepted: true });
+            if (failNextCommand) {
+              failNextCommand = false;
+              return Promise.reject(new Error('The engine refused the project groups.'));
+            }
+            if (!holdCommands) {
+              accept(input);
+              return Promise.resolve({ accepted: true });
+            }
+            return new Promise((resolve) => {
+              heldCommands.push(() => {
+                accept(input);
+                resolve({ accepted: true });
+              });
+            });
           },
         },
         queryClient,
@@ -209,17 +233,18 @@ describe('createProjectGroupSave', () => {
     /** One mounted editor: each call is a new `createProjectGroupSave`, as a remount makes. */
     const editor = () => createProjectGroupSave({ onSave: (next) => persist(next), queryClient });
     /**
-     * The report's warning cleanup: the shown groups less the warning's selectors, saved at the
-     * revision they were read at. The save's success reads the destination again.
+     * The report's warning cleanup, through the same save guard as the editor: the shown groups less the
+     * warning's selectors, saved at the revision they were read at. The save's success reads the
+     * destination again.
      */
-    const cleanupWarning = async (): Promise<ProjectGroupSaveResult> => {
-      try {
-        await persist(projectGroupsAfterWarningCleanup(shownWithStaleSource, staleSourceWarning), currentRevision());
-        return { kind: 'saved' };
-      } catch (error) {
-        return { kind: 'failed', message: error instanceof Error ? error.message : String(error) };
-      }
-    };
+    const cleanupWarning = (): Promise<ProjectGroupSaveResult> =>
+      createProjectGroupSave<UsageReportWarning>({
+        onSave: async (warning) => {
+          const revision = currentRevision();
+          await persist(projectGroupsAfterWarningCleanup(shownWithStaleSource, warning), revision);
+        },
+        queryClient,
+      }).save(staleSourceWarning);
     return {
       cleanupWarning,
       destination,
@@ -232,6 +257,21 @@ describe('createProjectGroupSave', () => {
         queryClient.clear();
       },
       editor,
+      get engineGroupIds(): readonly string[] {
+        return engineGroupIds;
+      },
+      /** The next command the engine receives is refused. */
+      failNextCommand: () => {
+        failNextCommand = true;
+      },
+      /** Commands from now on stay unanswered until `releaseCommand`. */
+      holdCommands: () => {
+        holdCommands = true;
+      },
+      releaseCommand: (index: number) => {
+        holdCommands = false;
+        heldCommands[index]?.();
+      },
       /** The next destination read fails. */
       failNextRead: () => {
         failNext = true;
@@ -304,7 +344,7 @@ describe('createProjectGroupSave', () => {
         };
       },
       name: 'its own read again is in flight, so save A still runs',
-      refused: { cleanup: notReadAgain, editor: { kind: 'busy' } },
+      refused: { cleanup: alreadySaving, editor: alreadySaving },
     },
     {
       act: async (live) => {
@@ -320,7 +360,7 @@ describe('createProjectGroupSave', () => {
         };
       },
       name: 'a read that superseded its own is in flight, and save A waits for it',
-      refused: { cleanup: notReadAgain, editor: { kind: 'busy' } },
+      refused: { cleanup: alreadySaving, editor: alreadySaving },
     },
     {
       act: async (live) => {
@@ -418,6 +458,84 @@ describe('createProjectGroupSave', () => {
         }
       });
     }
+  }
+
+  // One project group save at a time on this client, whoever sends it: while a save is unanswered (or
+  // its read again has not landed), a second one from the editor or from a warning cleanup is refused
+  // with the editor's in-flight sentence and sends nothing; the engine keeps the first save's groups.
+  test('while an editor save is unanswered, a warning cleanup is refused and the engine keeps its groups', async () => {
+    const live = liveReport();
+    try {
+      live.holdCommands();
+      const a = live.editor().save(liveGroups('group-a'));
+      await until(() => live.sentGroupIds().length === 1);
+      const b = live.cleanupWarning();
+      // A command B sent would stay unanswered too: look at what was sent before awaiting B.
+      await Promise.race([b, Bun.sleep(50)]);
+      expect(live.sentGroupIds()).toEqual([['group-a']]);
+      expect(await b).toEqual(alreadySaving);
+      live.releaseCommand(0);
+      requireSaved(await a);
+      expect(live.engineGroupIds).toEqual(['group-a']);
+    } finally {
+      live.dispose();
+    }
+  });
+
+  test('while a warning cleanup is unanswered, an editor save is refused and the engine keeps its groups', async () => {
+    const live = liveReport();
+    try {
+      live.holdCommands();
+      const a = live.cleanupWarning();
+      await until(() => live.sentGroupIds().length === 1);
+      const b = live.editor().save(liveGroups('group-b'));
+      await Promise.race([b, Bun.sleep(50)]);
+      expect(live.sentGroupIds()).toEqual([['group-1']]);
+      expect(await b).toEqual(alreadySaving);
+      live.releaseCommand(0);
+      requireSaved(await a);
+      expect(live.engineGroupIds).toEqual(['group-1']);
+    } finally {
+      live.dispose();
+    }
+  });
+
+  test('a warning cleanup stays pending until the read its success triggers has landed', async () => {
+    const live = liveReport();
+    try {
+      live.holdReads();
+      const a = live.cleanupWarning();
+      await until(() => live.destinationReads === 1);
+      // Answered, but its read again is in flight: the cleanup is still the pending save.
+      expect(live.sentGroupIds()).toEqual([['group-1']]);
+      expect(await live.editor().save(liveGroups('group-b'))).toEqual(alreadySaving);
+      expect(live.sentGroupIds()).toHaveLength(1);
+      live.release(0);
+      requireSaved(await a);
+      expect(await live.editor().save(liveGroups('group-b'))).toEqual({ kind: 'saved' });
+      expect(live.sentGroupIds()).toEqual([['group-1'], ['group-b']]);
+    } finally {
+      live.dispose();
+    }
+  });
+
+  for (const [first, second] of [
+    ['editor', 'cleanup'],
+    ['cleanup', 'editor'],
+  ] as const) {
+    test(`a failed ${first} save releases the guard: the ${second} save is sent`, async () => {
+      const live = liveReport();
+      try {
+        live.failNextCommand();
+        const a = first === 'editor' ? live.editor().save(liveGroups('group-a')) : live.cleanupWarning();
+        expect(await a).toEqual({ kind: 'failed', message: 'The engine refused the project groups.' });
+        expect(await saveB[second](live)).toEqual({ kind: 'saved' });
+        expect(live.sentGroupIds()).toHaveLength(2);
+        expect(live.engineGroupIds).toEqual(['group-1']);
+      } finally {
+        live.dispose();
+      }
+    });
   }
 
   test('a save from the live report settles and reads the destination again while the browser reports itself offline', async () => {
