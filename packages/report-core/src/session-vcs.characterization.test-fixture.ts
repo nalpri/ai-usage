@@ -161,10 +161,47 @@ const contextOfBytes = (bytes: number) => {
   return { context: { ...base, branches }, reachable: size({ ...base, branches }) === bytes };
 };
 
+/**
+ * Pull requests whose context (no branch, commit or repository) is exactly `bytes` long when written as
+ * JSON. A lone surrogate is written as a six-byte escape, so bounded texts reach the budget: the
+ * repositories hold 256 of them, and the URLs (which keep the text they were given) carry the rest, six
+ * bytes per surrogate and one per ASCII letter. Throws when the size is not met, so a case named "exactly"
+ * always is.
+ */
+const pullRequestsOfExactContextBytes = (bytes: number): unknown[] => {
+  const size = (list: readonly unknown[]) =>
+    new TextEncoder().encode(JSON.stringify({ ...emptyContext, pullRequests: list })).byteLength;
+  const padded = Array.from({ length: MAX_SESSION_VCS_PULL_REQUESTS }, (_, index) => ({
+    number: index + 1,
+    observedAt: null,
+    repository: '\uD800'.repeat(MAX_SESSION_VCS_TEXT_LENGTH),
+    url: `https://example.com/pr/${String(index + 1).padStart(2, '0')}/`,
+  }));
+  for (const entry of padded) {
+    const remaining = bytes - size(padded);
+    const room = MAX_SESSION_VCS_URL_LENGTH - entry.url.length;
+    const padding = Math.min(remaining, (room - 5) * 6);
+    const surrogates = Math.floor(padding / 6);
+    entry.url += `${'\uD800'.repeat(surrogates)}${'a'.repeat(padding - surrogates * 6)}`;
+  }
+  if (size(padded) !== bytes) {
+    throw new Error(`The fixture cannot build pull requests of exactly ${bytes} context bytes`);
+  }
+  return padded;
+};
+
 const budgetCases = (): (readonly [string, unknown])[] => {
   const exact = contextOfBytes(MAX_SESSION_VCS_CONTEXT_BYTES);
   const over = contextOfBytes(MAX_SESSION_VCS_CONTEXT_BYTES + 1);
   return [
+    [
+      'context of exactly the byte budget',
+      { ...emptyContext, pullRequests: pullRequestsOfExactContextBytes(MAX_SESSION_VCS_CONTEXT_BYTES) },
+    ],
+    [
+      'context of exactly one byte over the budget',
+      { ...emptyContext, pullRequests: pullRequestsOfExactContextBytes(MAX_SESSION_VCS_CONTEXT_BYTES + 1) },
+    ],
     [`context at the byte budget (exact: ${exact.reachable})`, exact.context],
     [`context one byte over the budget (exact: ${over.reachable})`, over.context],
     [
@@ -344,6 +381,14 @@ const resolveResponseInputs = (): (readonly [string, unknown])[] => {
     [
       'available with too many pull requests',
       { ...available, pullRequests: contextOfBytes(1).context.pullRequests.concat([{}]) },
+    ],
+    [
+      'available with pull requests of exactly the byte budget',
+      { ...available, pullRequests: pullRequestsOfExactContextBytes(MAX_SESSION_VCS_CONTEXT_BYTES) },
+    ],
+    [
+      'available with pull requests of exactly one byte over the budget',
+      { ...available, pullRequests: pullRequestsOfExactContextBytes(MAX_SESSION_VCS_CONTEXT_BYTES + 1) },
     ],
     ['available with unordered pull requests', { ...available, pullRequests: [...available.pullRequests].reverse() }],
     ...singleFaults('available', available),

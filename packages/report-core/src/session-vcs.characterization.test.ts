@@ -119,6 +119,10 @@ const SESSION_SOURCE_CONTROL_OUTCOMES: Readonly<Record<string, string>> = {
   'parseSessionVcsContext | undefined': 'refused Error: Session VCS context is invalid',
   'parseSessionVcsContext | context at the byte budget (exact: false)': 'accepted 29c030b3a2a1ed97c7394698',
   'parseSessionVcsContext | context one byte over the budget (exact: false)': 'accepted 29c030b3a2a1ed97c7394698',
+  // recorded on 0df382d8 (the parsers of 0833f005), 2026-12-07, after review round 1
+  'parseSessionVcsContext | context of exactly the byte budget': 'accepted da536181bbc6d5e4ed9f89e3',
+  'parseSessionVcsContext | context of exactly one byte over the budget':
+    'refused Error: Session VCS context exceeds its byte budget',
   'parseSessionVcsContext | branches at the item budget': 'accepted b8e6725bf2fdc2e7c2e2dada',
   'parseSessionVcsContext | branches over the item budget':
     'refused Error: Session VCS context exceeds its item budget',
@@ -2087,6 +2091,11 @@ const SESSION_SOURCE_CONTROL_OUTCOMES: Readonly<Record<string, string>> = {
   'parseSessionVcsResolveResponse | an unknown status': 'refused Error: Session VCS available response is invalid',
   'parseSessionVcsResolveResponse | available with too many pull requests':
     'refused Error: Session VCS context exceeds its item budget',
+  // recorded on 0df382d8 (the parsers of 0833f005), 2026-12-07, after review round 1
+  'parseSessionVcsResolveResponse | available with pull requests of exactly the byte budget':
+    'accepted c99d2111efed2ef4e3b4c3cc',
+  'parseSessionVcsResolveResponse | available with pull requests of exactly one byte over the budget':
+    'refused Error: Session VCS context exceeds its byte budget',
   'parseSessionVcsResolveResponse | available with unordered pull requests':
     'refused Error: Session VCS pull requests must be chronologically ordered',
   'parseSessionVcsResolveResponse | available: (root) = null': 'refused Error: Session VCS resolve response is invalid',
