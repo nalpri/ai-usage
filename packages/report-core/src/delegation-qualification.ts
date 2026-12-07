@@ -1,6 +1,8 @@
 // biome-ignore-all lint/style/noExcessiveLinesPerFile: legacy, plan 127
+import * as Result from 'effect/Result';
+import * as Schema from 'effect/Schema';
+import * as SchemaTransformation from 'effect/SchemaTransformation';
 import { isCanonicalInstant } from './canonical-instant';
-import { isRecord } from './datasets';
 import type {
   DelegationAppliedRule,
   DelegationCheckoutFacts,
@@ -19,7 +21,7 @@ import type {
   ResolvedDelegationCheckout,
 } from './delegation-contracts';
 import { evaluateDelegationRules, evaluateRoutePolicy } from './delegation-policy';
-import { isDelegationUuid } from './delegation-request';
+import { BoundedList, isDelegationUuid } from './delegation-request';
 import {
   DELEGATION_BOUNDS,
   DELEGATION_CONTEXTS,
@@ -42,6 +44,7 @@ import {
   type DelegationRouteBlocker,
 } from './delegation-vocabulary';
 import { limitWindowRemainingPercent, type ProviderLimitWindow, type ProviderStatus } from './provider-status';
+import { decodeOwned } from './schema-boundary';
 import { normalizeCheckoutPath } from './work-attempts';
 import type { ExecutorDeclaration, ExecutorHarness, ExecutorObservation } from './work-executors';
 import {
@@ -809,21 +812,9 @@ export const qualifyDelegation = (input: QualifyDelegationInput): DelegationQual
 // Strict re-validation for storage and transport
 // ---------------------------------------------------------------------------------------------
 
-const hasExactly = (value: Record<string, unknown>, keys: readonly string[]): boolean =>
-  Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
 const isOneOf = <const Values extends readonly string[]>(values: Values, value: unknown): value is Values[number] =>
   typeof value === 'string' && (values as readonly string[]).includes(value);
-const isText = (value: unknown): value is string =>
-  typeof value === 'string' && value.length > 0 && value.length <= DELEGATION_QUALIFICATION_BOUNDS.maxText;
-const isTextList = (value: unknown, maximum: number = DELEGATION_QUALIFICATION_BOUNDS.maxEntries): value is string[] =>
-  Array.isArray(value) && value.length <= maximum && value.every(isText);
-const isNullableText = (value: unknown): value is string | null => value === null || isText(value);
-const isNullableInstant = (value: unknown): value is string | null => value === null || isCanonicalInstant(value);
-const isCount = (value: unknown): value is number =>
-  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
-const isPercent = (value: unknown): value is number =>
-  typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 100;
-const isId = (value: unknown): value is string => typeof value === 'string' && isRoutingId(value);
+
 const SHA_PATTERN = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u;
 const DIGEST_PATTERN = /^[0-9a-f]{64}$/u;
 const REVISION_PATTERN = /^[0-9a-f]{16}$/u;
@@ -833,223 +824,118 @@ const LIST_FACT_PROVENANCES = ['declared', 'observed', 'partial', 'unknown'] as 
 const SCOPE_BASES = ['empty-tree', 'first-parent', 'range-base'] as const;
 const WINDOW_SCOPES = ['account', 'model', 'unknown'] as const;
 
-const parseFact = <Value>(
-  value: unknown,
-  isValue: (member: unknown) => member is Value,
-  provenances: readonly DelegationFactProvenance[],
-): DelegationFact<Value> | null => {
-  if (!(isRecord(value) && hasExactly(value, ['provenance', 'source', 'value']))) {
-    return null;
-  }
-  const { provenance, source, value: member } = value;
-  return isOneOf(provenances, provenance) && isText(source) && (member === null || isValue(member))
-    ? { provenance, source, value: member }
-    : null;
-};
+/** Text of one entry: not empty, at most `maxText` UTF-16 units (any character; the qualifier bounded it). */
+const QualificationText = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(DELEGATION_QUALIFICATION_BOUNDS.maxText),
+);
 
-const isTextArray = (value: unknown): value is readonly string[] => isTextList(value, 64);
+/**
+ * A list of texts judged as `Array.prototype.every` judges it: at most `maximum` entries as written (holes
+ * counted), then every present entry; a hole is skipped, an `undefined` entry is refused. The parser
+ * returns the stored array itself, so the hole stays where it was.
+ */
+const TextEntries = (maximum: number = DELEGATION_QUALIFICATION_BOUNDS.maxEntries) =>
+  Schema.declare((value: unknown): value is readonly unknown[] => Array.isArray(value) && value.length <= maximum).pipe(
+    Schema.decodeTo(
+      Schema.Array(QualificationText),
+      SchemaTransformation.transform<readonly string[], readonly unknown[]>({
+        // The entries are decoded by `Schema.Array`, so the cast only names what that decode checks.
+        decode: (entries) => entries.filter(() => true) as readonly string[],
+        encode: (entries) => entries,
+      }),
+    ),
+  );
 
-const parseFacts = (value: unknown): DelegationCheckoutFacts | null => {
-  if (!(isRecord(value) && hasExactly(value, ['gitAuthorEmail', 'githubAccount', 'githubOwners', 'repositories']))) {
-    return null;
-  }
-  const gitAuthorEmail = parseFact(value.gitAuthorEmail, isText, SCALAR_FACT_PROVENANCES);
-  const githubAccount = parseFact(value.githubAccount, isText, SCALAR_FACT_PROVENANCES);
-  const githubOwners = parseFact(value.githubOwners, isTextArray, LIST_FACT_PROVENANCES);
-  const repositories = parseFact(value.repositories, isTextArray, LIST_FACT_PROVENANCES);
-  return gitAuthorEmail && githubAccount && githubOwners && repositories
-    ? { gitAuthorEmail, githubAccount, githubOwners, repositories }
-    : null;
-};
+const Count = Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0));
+const AtLeastOne = Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1));
+const Percent = Schema.Finite.check(Schema.isBetween({ maximum: 100, minimum: 0 }));
+const Instant = Schema.String.check(Schema.makeFilter((value: string) => isCanonicalInstant(value)));
+const RoutingId = Schema.String.check(Schema.makeFilter((value: string) => isRoutingId(value)));
+const Fingerprint = Schema.String.check(Schema.makeFilter(isExecutorAccountFingerprint));
+const Uuid = Schema.String.check(Schema.makeFilter(isDelegationUuid));
 
-const parseCheckout = (value: unknown): ResolvedDelegationCheckout | null => {
-  if (!(isRecord(value) && hasExactly(value, ['admittedBy', 'path', 'projectLabel']))) {
-    return null;
-  }
-  const { admittedBy, path, projectLabel } = value;
-  return (admittedBy === null || isText(admittedBy)) &&
-    typeof path === 'string' &&
-    normalizeCheckoutPath(path) === path &&
-    isText(projectLabel)
-    ? { admittedBy, path, projectLabel }
-    : null;
-};
+const Fact = <Value extends Schema.Top>(value: Value, provenances: readonly DelegationFactProvenance[]) =>
+  Schema.Struct({ provenance: Schema.Literals(provenances), source: QualificationText, value: Schema.NullOr(value) });
 
-const parseScope = (value: unknown): FrozenDelegationScope | null => {
-  if (
-    !(isRecord(value) && hasExactly(value, ['base', 'baseRef', 'baseSha', 'commitCount', 'headRef', 'headSha', 'kind']))
-  ) {
-    return null;
-  }
-  const { base, baseRef, baseSha, commitCount, headRef, headSha, kind } = value;
-  return isOneOf(SCOPE_BASES, base) &&
-    isNullableText(baseRef) &&
-    typeof baseSha === 'string' &&
-    SHA_PATTERN.test(baseSha) &&
-    isCount(commitCount) &&
-    isText(headRef) &&
-    typeof headSha === 'string' &&
-    SHA_PATTERN.test(headSha) &&
-    isOneOf(DELEGATION_SCOPE_KINDS, kind)
-    ? { base, baseRef, baseSha, commitCount, headRef, headSha, kind }
-    : null;
-};
+const FactsSchema = Schema.Struct({
+  gitAuthorEmail: Fact(QualificationText, SCALAR_FACT_PROVENANCES),
+  githubAccount: Fact(QualificationText, SCALAR_FACT_PROVENANCES),
+  githubOwners: Fact(TextEntries(64), LIST_FACT_PROVENANCES),
+  repositories: Fact(TextEntries(64), LIST_FACT_PROVENANCES),
+});
 
-const parseAppliedRule = (value: unknown): DelegationAppliedRule | null => {
-  if (!(isRecord(value) && hasExactly(value, ['applies', 'effect', 'id', 'reason']))) {
-    return null;
-  }
-  const { applies, effect, id, reason } = value;
-  return (applies === 'assumed' || applies === 'yes') &&
-    isOneOf(DELEGATION_RULE_EFFECTS, effect) &&
-    isText(id) &&
-    isText(reason)
-    ? { applies, effect, id, reason }
-    : null;
-};
+const CheckoutSchema = Schema.Struct({
+  admittedBy: Schema.NullOr(QualificationText),
+  path: Schema.String.check(Schema.makeFilter((path: string) => normalizeCheckoutPath(path) === path)),
+  projectLabel: QualificationText,
+});
 
-const parseQuotaFact = (value: unknown): DelegationQuotaWindowFact | null => {
-  if (!(isRecord(value) && hasExactly(value, ['label', 'observedAt', 'remainingPercent', 'resetsAt', 'scope']))) {
-    return null;
-  }
-  const { label, observedAt, remainingPercent, resetsAt, scope } = value;
-  return isText(label) &&
-    isNullableInstant(observedAt) &&
-    (remainingPercent === null || isPercent(remainingPercent)) &&
-    isNullableInstant(resetsAt) &&
-    isOneOf(WINDOW_SCOPES, scope)
-    ? { label, observedAt, remainingPercent, resetsAt, scope }
-    : null;
-};
+const ScopeSchema = Schema.Struct({
+  base: Schema.Literals(SCOPE_BASES),
+  baseRef: Schema.NullOr(QualificationText),
+  baseSha: Schema.String.check(Schema.isPattern(SHA_PATTERN)),
+  commitCount: Count,
+  headRef: QualificationText,
+  headSha: Schema.String.check(Schema.isPattern(SHA_PATTERN)),
+  kind: Schema.Literals(DELEGATION_SCOPE_KINDS),
+});
 
-const parseRequirements = (value: unknown): DelegationRouteRequirements | null => {
-  if (!(isRecord(value) && hasExactly(value, ['identityEvidence', 'maxAttempts', 'maxConcurrent', 'reservePercent']))) {
-    return null;
-  }
-  const { identityEvidence, maxAttempts, maxConcurrent, reservePercent } = value;
-  return isOneOf(DELEGATION_IDENTITY_EVIDENCE, identityEvidence) &&
-    isCount(maxAttempts) &&
-    maxAttempts >= 1 &&
-    isCount(maxConcurrent) &&
-    maxConcurrent >= 1 &&
-    isPercent(reservePercent)
-    ? { identityEvidence, maxAttempts, maxConcurrent, reservePercent }
-    : null;
-};
+const AppliedRuleSchema = Schema.Struct({
+  applies: Schema.Literals(['assumed', 'yes']),
+  effect: Schema.Literals(DELEGATION_RULE_EFFECTS),
+  id: QualificationText,
+  reason: QualificationText,
+});
 
-const parseIdentity = (value: unknown): DelegationRoute['identity'] | undefined => {
-  if (value === null) {
-    return null;
-  }
-  if (!(isRecord(value) && hasExactly(value, ['declared', 'observed', 'state']))) {
-    return;
-  }
-  const { declared, observed, state } = value;
-  return (declared === null || isExecutorAccountFingerprint(declared)) &&
-    (observed === null || isExecutorAccountFingerprint(observed)) &&
-    isOneOf(CANDIDATE_IDENTITY_STATES, state)
-    ? { declared, observed, state }
-    : undefined;
-};
+const QuotaFactSchema = Schema.Struct({
+  label: QualificationText,
+  observedAt: Schema.NullOr(Instant),
+  remainingPercent: Schema.NullOr(Percent),
+  resetsAt: Schema.NullOr(Instant),
+  scope: Schema.Literals(WINDOW_SCOPES),
+});
 
-const ROUTE_KEYS = [
-  'accountScope',
-  'admissible',
-  'advantages',
-  'blockers',
-  'context',
-  'effort',
-  'exclusions',
-  'harness',
-  'identity',
-  'label',
-  'limits',
-  'liveJobsInPool',
-  'missing',
-  'model',
-  'orderHint',
-  'poolId',
-  'provider',
-  'quota',
-  'requirements',
-  'routeId',
-] as const;
+const RequirementsSchema = Schema.Struct({
+  identityEvidence: Schema.Literals(DELEGATION_IDENTITY_EVIDENCE),
+  maxAttempts: AtLeastOne,
+  maxConcurrent: AtLeastOne,
+  reservePercent: Percent,
+});
 
-const parseRoute = (value: unknown): DelegationRoute | null => {
-  if (!(isRecord(value) && hasExactly(value, ROUTE_KEYS))) {
-    return null;
-  }
-  const identity = parseIdentity(value.identity);
-  const requirements = parseRequirements(value.requirements);
-  if (
-    !(
-      (value.accountScope === null || isId(value.accountScope)) &&
-      typeof value.admissible === 'boolean' &&
-      isTextList(value.advantages) &&
-      Array.isArray(value.blockers) &&
-      value.blockers.length <= DELEGATION_ROUTE_BLOCKERS.length &&
-      value.blockers.every((blocker) => isOneOf(DELEGATION_ROUTE_BLOCKERS, blocker)) &&
-      value.admissible === (value.blockers.length === 0) &&
-      (value.context === null || isOneOf(DELEGATION_CONTEXTS, value.context)) &&
-      isNullableText(value.effort) &&
-      isTextList(value.exclusions) &&
-      isOneOf(DELEGATION_EXECUTOR_HARNESSES, value.harness) &&
-      identity !== undefined &&
-      isText(value.label) &&
-      isTextList(value.limits) &&
-      isCount(value.liveJobsInPool) &&
-      isTextList(value.missing) &&
-      isNullableText(value.model) &&
-      (value.orderHint === null || isCount(value.orderHint)) &&
-      (value.admissible || value.orderHint === null) &&
-      isId(value.poolId) &&
-      isOneOf(DELEGATION_PROVIDERS, value.provider) &&
-      Array.isArray(value.quota) &&
-      value.quota.length <= DELEGATION_QUALIFICATION_BOUNDS.maxEntries &&
-      requirements !== null &&
-      isId(value.routeId)
-    )
-  ) {
-    return null;
-  }
-  const quota: DelegationQuotaWindowFact[] = [];
-  for (const entry of value.quota) {
-    const fact = parseQuotaFact(entry);
-    if (fact === null) {
-      return null;
-    }
-    quota.push(fact);
-  }
-  const blockers: DelegationRouteBlocker[] = [];
-  for (const blocker of value.blockers) {
-    if (!isOneOf(DELEGATION_ROUTE_BLOCKERS, blocker)) {
-      return null;
-    }
-    blockers.push(blocker);
-  }
-  return {
-    accountScope: value.accountScope,
-    admissible: value.admissible,
-    advantages: value.advantages,
-    blockers,
-    context: value.context,
-    effort: value.effort,
-    exclusions: value.exclusions,
-    harness: value.harness,
-    identity,
-    label: value.label,
-    limits: value.limits,
-    liveJobsInPool: value.liveJobsInPool,
-    missing: value.missing,
-    model: value.model,
-    orderHint: value.orderHint,
-    poolId: value.poolId,
-    provider: value.provider,
-    quota,
-    requirements,
-    routeId: value.routeId,
-  };
-};
+/** A route: admissible exactly when nothing blocks it, and ordered only when admissible. */
+const RouteSchema = Schema.Struct({
+  accountScope: Schema.NullOr(RoutingId),
+  admissible: Schema.Boolean,
+  advantages: TextEntries(),
+  blockers: BoundedList(Schema.Literals(DELEGATION_ROUTE_BLOCKERS), DELEGATION_ROUTE_BLOCKERS.length),
+  context: Schema.NullOr(Schema.Literals(DELEGATION_CONTEXTS)),
+  effort: Schema.NullOr(QualificationText),
+  exclusions: TextEntries(),
+  harness: Schema.Literals(DELEGATION_EXECUTOR_HARNESSES),
+  identity: Schema.NullOr(
+    Schema.Struct({
+      declared: Schema.NullOr(Fingerprint),
+      observed: Schema.NullOr(Fingerprint),
+      state: Schema.Literals(CANDIDATE_IDENTITY_STATES),
+    }),
+  ),
+  label: QualificationText,
+  limits: TextEntries(),
+  liveJobsInPool: Count,
+  missing: TextEntries(),
+  model: Schema.NullOr(QualificationText),
+  orderHint: Schema.NullOr(Count),
+  poolId: RoutingId,
+  provider: Schema.Literals(DELEGATION_PROVIDERS),
+  quota: BoundedList(QuotaFactSchema, DELEGATION_QUALIFICATION_BOUNDS.maxEntries),
+  requirements: RequirementsSchema,
+  routeId: RoutingId,
+}).check(
+  Schema.makeFilter(
+    (route) => route.admissible === (route.blockers.length === 0) && (route.admissible || route.orderHint === null),
+  ),
+);
 
 const QUALIFICATION_KEYS = [
   'admissibleRouteIds',
@@ -1071,131 +957,178 @@ const QUALIFICATION_KEYS = [
   'versions',
 ] as const;
 
-const parseRefusal = (value: unknown): DelegationQualification['refusal'] | undefined => {
-  if (value === null) {
-    return null;
-  }
-  if (!(isRecord(value) && hasExactly(value, ['message', 'reason']))) {
-    return;
-  }
-  const { message, reason } = value;
-  return isText(message) && isOneOf(DELEGATION_REFUSAL_REASONS, reason) ? { message, reason } : undefined;
-};
+/** The envelope's keys alone, exactly these: judged before the byte bound, which serializes the whole value. */
+const decodeQualificationKeys = decodeOwned(
+  Schema.Struct(Object.fromEntries(QUALIFICATION_KEYS.map((key) => [key, Schema.Unknown] as const))),
+);
 
-const parseRequestSummary = (value: unknown): DelegationQualification['request'] | null => {
-  if (!(isRecord(value) && hasExactly(value, ['action', 'digest', 'taskCategory']))) {
-    return null;
-  }
-  const { action, digest, taskCategory } = value;
-  return isText(action) && typeof digest === 'string' && DIGEST_PATTERN.test(digest) && isText(taskCategory)
-    ? { action, digest, taskCategory }
-    : null;
-};
+/**
+ * A qualification as the qualifier writes it, decoded with unknown keys refused at every level. The
+ * invariants between fields (admissible ids, outcome and refusal) are judged by the parser on the value
+ * as given, where a hole in a list still counts.
+ */
+const QualificationSchema = Schema.Struct({
+  admissibleRouteIds: TextEntries(DELEGATION_QUALIFICATION_BOUNDS.maxRoutes),
+  appliedRules: BoundedList(AppliedRuleSchema, DELEGATION_QUALIFICATION_BOUNDS.maxAppliedRules),
+  assumptions: TextEntries(DELEGATION_QUALIFICATION_BOUNDS.maxAssumptions),
+  checkout: Schema.NullOr(CheckoutSchema),
+  checkoutFacts: Schema.NullOr(FactsSchema),
+  omittedRoutes: Count,
+  outcome: Schema.Literals(DELEGATION_QUALIFICATION_OUTCOMES),
+  purpose: Schema.Literals(DELEGATION_QUALIFICATION_PURPOSES),
+  qualificationId: Uuid,
+  qualifiedAt: Instant,
+  refusal: Schema.NullOr(
+    Schema.Struct({ message: QualificationText, reason: Schema.Literals(DELEGATION_REFUSAL_REASONS) }),
+  ),
+  request: Schema.Struct({
+    action: QualificationText,
+    digest: Schema.String.check(Schema.isPattern(DIGEST_PATTERN)),
+    taskCategory: QualificationText,
+  }),
+  routes: BoundedList(RouteSchema, DELEGATION_QUALIFICATION_BOUNDS.maxRoutes),
+  schemaVersion: Schema.Literal(DELEGATION_SCHEMA_VERSION),
+  scope: Schema.NullOr(ScopeSchema),
+  validUntil: Instant,
+  versions: Schema.Struct({
+    catalogRevision: Schema.String.check(Schema.isPattern(REVISION_PATTERN)),
+    policyRevision: Schema.String.check(Schema.isPattern(REVISION_PATTERN)),
+    qualifier: QualificationText,
+    selectorContract: QualificationText,
+  }),
+});
+const decodeQualification = decodeOwned(QualificationSchema);
 
-const parseVersions = (value: unknown): DelegationQualification['versions'] | null => {
-  if (!(isRecord(value) && hasExactly(value, ['catalogRevision', 'policyRevision', 'qualifier', 'selectorContract']))) {
-    return null;
-  }
-  const { catalogRevision, policyRevision, qualifier, selectorContract } = value;
-  return typeof catalogRevision === 'string' &&
-    REVISION_PATTERN.test(catalogRevision) &&
-    typeof policyRevision === 'string' &&
-    REVISION_PATTERN.test(policyRevision) &&
-    isText(qualifier) &&
-    isText(selectorContract)
-    ? { catalogRevision, policyRevision, qualifier, selectorContract }
-    : null;
-};
+type StoredQualification = typeof QualificationSchema.Type;
+type StoredRoute = typeof RouteSchema.Type;
 
-const parseList = <Entry>(value: unknown, maximum: number, parse: (entry: unknown) => Entry | null): Entry[] | null => {
-  if (!(Array.isArray(value) && value.length <= maximum)) {
-    return null;
-  }
-  const entries: Entry[] = [];
-  for (const entry of value) {
-    const parsed = parse(entry);
-    if (parsed === null) {
-      return null;
-    }
-    entries.push(parsed);
-  }
-  return entries;
+/** `QualificationSchema` accepts the value as given (no decoded copy is kept). */
+const isStoredQualification = (value: unknown): value is StoredQualification =>
+  Result.isSuccess(decodeQualification(value));
+
+const fact = <Value>(stored: {
+  readonly provenance: DelegationFactProvenance;
+  readonly source: string;
+  readonly value: Value | null;
+}): DelegationFact<Value> => ({ provenance: stored.provenance, source: stored.source, value: stored.value });
+
+const routeOf = (route: StoredRoute): DelegationRoute => ({
+  accountScope: route.accountScope,
+  admissible: route.admissible,
+  advantages: route.advantages,
+  blockers: [...route.blockers],
+  context: route.context,
+  effort: route.effort,
+  exclusions: route.exclusions,
+  harness: route.harness,
+  identity:
+    route.identity === null
+      ? null
+      : { declared: route.identity.declared, observed: route.identity.observed, state: route.identity.state },
+  label: route.label,
+  limits: route.limits,
+  liveJobsInPool: route.liveJobsInPool,
+  missing: route.missing,
+  model: route.model,
+  orderHint: route.orderHint,
+  poolId: route.poolId,
+  provider: route.provider,
+  quota: route.quota.map((entry) => ({
+    label: entry.label,
+    observedAt: entry.observedAt,
+    remainingPercent: entry.remainingPercent,
+    resetsAt: entry.resetsAt,
+    scope: entry.scope,
+  })),
+  requirements: {
+    identityEvidence: route.requirements.identityEvidence,
+    maxAttempts: route.requirements.maxAttempts,
+    maxConcurrent: route.requirements.maxConcurrent,
+    reservePercent: route.requirements.reservePercent,
+  },
+  routeId: route.routeId,
+});
+
+/** The invariants a forged copy would break: admissible ids equal to the admissible routes, a refusal exactly when refused. */
+const holdsInvariants = (value: StoredQualification): boolean => {
+  const admissible = value.routes.filter((route) => route.admissible).map((route) => route.routeId);
+  const ids = value.admissibleRouteIds;
+  return (
+    ids.length === admissible.length &&
+    admissible.every((id) => ids.includes(id)) &&
+    (value.outcome === 'refused') === (value.refusal !== null) &&
+    (value.outcome === 'routes-available') === (value.refusal === null && admissible.length > 0)
+  );
 };
 
 /**
  * Strict re-validation of a qualification read from storage or a process boundary; `null` when
  * any field does not conform, including the invariants a forged copy would break (admissible ids
- * equal to the admissible routes, a refusal exactly when the outcome is refused, size).
+ * equal to the admissible routes, a refusal exactly when the outcome is refused, size). The copy it
+ * returns keeps the stored text lists themselves and rebuilds every object in a fixed key order.
  */
 export const parseDelegationQualification = (value: unknown): DelegationQualification | null => {
   if (
     !(
-      isRecord(value) &&
-      hasExactly(value, QUALIFICATION_KEYS) &&
-      serializedQualificationBytes(value) <= DELEGATION_QUALIFICATION_BOUNDS.maxBytes
+      Result.isSuccess(decodeQualificationKeys(value)) &&
+      serializedQualificationBytes(value) <= DELEGATION_QUALIFICATION_BOUNDS.maxBytes &&
+      isStoredQualification(value) &&
+      holdsInvariants(value)
     )
   ) {
     return null;
   }
-  const refusal = parseRefusal(value.refusal);
-  const request = parseRequestSummary(value.request);
-  const versions = parseVersions(value.versions);
-  const appliedRules = parseList(value.appliedRules, DELEGATION_QUALIFICATION_BOUNDS.maxAppliedRules, parseAppliedRule);
-  const routes = parseList(value.routes, DELEGATION_QUALIFICATION_BOUNDS.maxRoutes, parseRoute);
-  const checkout = value.checkout === null ? null : parseCheckout(value.checkout);
-  const checkoutFacts = value.checkoutFacts === null ? null : parseFacts(value.checkoutFacts);
-  const scope = value.scope === null ? null : parseScope(value.scope);
-  if (
-    !(
-      isTextList(value.admissibleRouteIds, DELEGATION_QUALIFICATION_BOUNDS.maxRoutes) &&
-      appliedRules !== null &&
-      isTextList(value.assumptions, DELEGATION_QUALIFICATION_BOUNDS.maxAssumptions) &&
-      (value.checkout === null || checkout !== null) &&
-      (value.checkoutFacts === null || checkoutFacts !== null) &&
-      isCount(value.omittedRoutes) &&
-      isOneOf(DELEGATION_QUALIFICATION_OUTCOMES, value.outcome) &&
-      isOneOf(DELEGATION_QUALIFICATION_PURPOSES, value.purpose) &&
-      isDelegationUuid(value.qualificationId) &&
-      isCanonicalInstant(value.qualifiedAt) &&
-      refusal !== undefined &&
-      request !== null &&
-      routes !== null &&
-      value.schemaVersion === DELEGATION_SCHEMA_VERSION &&
-      (value.scope === null || scope !== null) &&
-      isCanonicalInstant(value.validUntil) &&
-      versions !== null
-    )
-  ) {
-    return null;
-  }
-  const admissible = routes.filter((route) => route.admissible).map((route) => route.routeId);
-  const ids = value.admissibleRouteIds;
-  if (
-    ids.length !== admissible.length ||
-    !admissible.every((id) => ids.includes(id)) ||
-    (value.outcome === 'refused') !== (refusal !== null) ||
-    (value.outcome === 'routes-available') !== (refusal === null && admissible.length > 0)
-  ) {
-    return null;
-  }
+  const { checkout, checkoutFacts, refusal, request, scope, versions } = value;
   return {
-    admissibleRouteIds: ids,
-    appliedRules,
+    admissibleRouteIds: value.admissibleRouteIds,
+    appliedRules: value.appliedRules.map((rule) => ({
+      applies: rule.applies,
+      effect: rule.effect,
+      id: rule.id,
+      reason: rule.reason,
+    })),
     assumptions: value.assumptions,
-    checkout,
-    checkoutFacts,
+    checkout:
+      checkout === null
+        ? null
+        : { admittedBy: checkout.admittedBy, path: checkout.path, projectLabel: checkout.projectLabel },
+    checkoutFacts:
+      checkoutFacts === null
+        ? null
+        : {
+            gitAuthorEmail: fact(checkoutFacts.gitAuthorEmail),
+            githubAccount: fact(checkoutFacts.githubAccount),
+            githubOwners: fact(checkoutFacts.githubOwners),
+            repositories: fact(checkoutFacts.repositories),
+          },
     omittedRoutes: value.omittedRoutes,
     outcome: value.outcome,
     purpose: value.purpose,
     qualificationId: value.qualificationId,
     qualifiedAt: value.qualifiedAt,
-    refusal,
-    request,
-    routes,
+    refusal: refusal === null ? null : { message: refusal.message, reason: refusal.reason },
+    request: { action: request.action, digest: request.digest, taskCategory: request.taskCategory },
+    routes: value.routes.map(routeOf),
     schemaVersion: DELEGATION_SCHEMA_VERSION,
-    scope,
+    scope:
+      scope === null
+        ? null
+        : {
+            base: scope.base,
+            baseRef: scope.baseRef,
+            baseSha: scope.baseSha,
+            commitCount: scope.commitCount,
+            headRef: scope.headRef,
+            headSha: scope.headSha,
+            kind: scope.kind,
+          },
     validUntil: value.validUntil,
-    versions,
+    versions: {
+      catalogRevision: versions.catalogRevision,
+      policyRevision: versions.policyRevision,
+      qualifier: versions.qualifier,
+      selectorContract: versions.selectorContract,
+    },
   };
 };
 

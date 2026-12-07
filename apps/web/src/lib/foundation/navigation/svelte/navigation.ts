@@ -22,8 +22,12 @@ type TrackedGoto<Options> = (url: string | URL, options?: Options) => Promise<vo
 /** A navigation sent through `NavigationHeading.track` that has not settled. */
 export interface SentNavigation {
   readonly identity: symbol;
-  /** The router target when it was sent: a navigation already on its way then is an older one. */
-  readonly routerAtSend: string | null;
+  /**
+   * The router target when it was sent: that navigation, already on its way then, is an older one.
+   * Kept as the object the router reported: a navigation is told apart by its object, never by its
+   * address (see `createNavigationHeading`).
+   */
+  readonly routerAtSend: URL | null;
   readonly url: URL;
 }
 
@@ -45,15 +49,22 @@ export interface NavigationHeading {
  * Where the page is heading. The router reports a navigation only once it has resolved its route,
  * a few microtasks after `goto` was called, so a second request made in the same task would not
  * see the first one there. This layer therefore remembers the last target it sent until that
- * navigation settles (landed, aborted or failed). A navigation the router reports that is neither
- * that target nor the one it reported when the target was sent started later (a link, a history
- * traversal), and the last navigation started is the one that lands: its target wins. When a
+ * navigation settles (landed, aborted or failed). Navigations are ordered by when they started,
+ * never by comparing addresses: the router reports each navigation it starts (a link, a `goto`, a
+ * history traversal) with a target URL object of its own, so the navigation it reported when the
+ * target was sent is recognised by that object. Any other navigation it reports, other than the
+ * sent target itself, started later, even when its address equals that older one (a Back to the
+ * entry the older navigation was heading to), and the last navigation started is the one that
+ * lands: its target wins. When a
  * navigation lands while the router does not report the remembered target, that target was
  * aborted, even if its `goto` has not settled yet: it is forgotten.
  */
 export const createNavigationHeading = (source: {
   readonly currentUrl: () => URL;
-  /** The target of the navigation the router has on its way, or `null`. */
+  /**
+   * The target of the navigation the router has on its way, or `null`: the same object for as long
+   * as that navigation is on its way, a new one for each navigation started (`navigating.to.url`).
+   */
   readonly navigatingUrl: () => URL | null;
   /** Holds what was sent; a reactive cell lets a rendered address follow it. */
   readonly sent?: SentNavigationCell;
@@ -64,7 +75,7 @@ export const createNavigationHeading = (source: {
   const target = (): URL | null => {
     const router = source.navigatingUrl();
     const sent = memory.current;
-    if (sent && (router === null || router.href === sent.url.href || router.href === sent.routerAtSend)) {
+    if (sent && (router === null || router === sent.routerAtSend || router.href === sent.url.href)) {
       return sent.url;
     }
     return router;
@@ -87,7 +98,7 @@ export const createNavigationHeading = (source: {
       const identity = Symbol('navigation');
       memory.current = {
         identity,
-        routerAtSend: source.navigatingUrl()?.href ?? null,
+        routerAtSend: source.navigatingUrl(),
         url: new URL(url, source.currentUrl()),
       };
       try {

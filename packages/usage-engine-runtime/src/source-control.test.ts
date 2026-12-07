@@ -1,4 +1,7 @@
 import { describe, expect, test } from 'bun:test';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { scheduler as hostScheduler } from 'node:timers/promises';
 import {
   makeCaptureWideEventSink,
@@ -8,6 +11,8 @@ import {
   type WideEventSnapshot,
 } from '@ai-usage/effect-runtime';
 import { LocalHistoryError } from '@ai-usage/local-machine/errors';
+import { createLocalHistoryStorage, LocalHistoryStorage } from '@ai-usage/local-machine/local-history';
+import { aiUsageConfigPath } from '@ai-usage/local-machine/machine-config';
 import {
   type CollectionSourceId,
   type SourceControlView,
@@ -34,7 +39,7 @@ import {
 } from 'effect';
 import { TestClock } from 'effect/testing';
 import type { ScheduledSource } from './source-adapters';
-import { SourceRunError } from './source-adapters';
+import { createScheduledSourceRegistry, SourceRunError } from './source-adapters';
 import {
   createSourceControl,
   type ReportPublicationPort,
@@ -43,6 +48,7 @@ import {
   type SourcePolicyStore,
   SourcePublicationError,
 } from './source-control';
+import { isolatedSourceOptions } from './source-test-fixtures';
 import { createUsageEngineWriterGate, type UsageEngineWriterGate } from './writer-gate';
 
 const testEnvLayer = Layer.merge(TestClock.layer(), makeTestWideEventSinkLayer(noopWideEventSink));
@@ -963,6 +969,59 @@ describe('source control plane', () => {
     expect(serialized).not.toContain('/home/operator');
     expect(serialized).not.toContain('no such file');
     expect(serialized).not.toContain('Claude history failed');
+  });
+
+  // The config breaks after the source was admitted: the run's own detection finds it unusable, so the published
+  // state says the configuration is invalid, keeps the admitted availability, and the wide event names the kind.
+  test('publishes the misconfigured reason after a run that cannot use the ai-usage config', async () => {
+    const capture = withCaptureSink();
+    const root = mkdtempSync(path.join(tmpdir(), 'source-control-config-invalid-'));
+    try {
+      const home = path.join(root, 'home');
+      const storage = createLocalHistoryStorage(home);
+      const configPath = aiUsageConfigPath(storage);
+      mkdirSync(path.dirname(configPath), { recursive: true });
+      writeFileSync(configPath, '{"projectAliases":7}', { mode: 0o600 });
+      const program = Effect.scoped(
+        Effect.gen(function* () {
+          const events = yield* Ref.make<string[]>([]);
+          const { store } = yield* makePolicyStore();
+          const publication = yield* makePublication(events);
+          const registry = yield* createScheduledSourceRegistry({
+            ...isolatedSourceOptions,
+            acliAvailable: () => true,
+            configCwd: root,
+            machine: { id: 'machine-a', label: 'Machine A' },
+          }).pipe(Effect.provideService(LocalHistoryStorage, storage));
+          const jira = registry.get('jira.issues');
+          if (!jira) {
+            return yield* Effect.die(new Error('The Jira source is missing'));
+          }
+          // Admitted while the config still read: the scheduler's detection said detected.
+          const admitted: ScheduledSource = { ...jira, detect: Effect.succeed(detected) };
+          const control = yield* createSourceControl({
+            policyStore: store,
+            publication: publication.port,
+            sources: new Map([['jira.issues', admitted]]),
+          });
+          const failed = yield* waitFor(control, (view) => sourceView(view, 'jira.issues').lastOutcome === 'failed');
+          const source = sourceView(failed, 'jira.issues');
+          expect(source.reason).toEqual({ code: 'misconfigured', message: 'The source configuration is invalid.' });
+          expect(source.availability).toBe('detected');
+          expect(source.lastSuccessAt).toBeUndefined();
+        }),
+      );
+
+      await Effect.runPromise(program.pipe(Effect.provide(capture.layer)));
+      const [failedEvent] = boundaryEvents(capture.events(), 'source.run');
+      expect(failedEvent).toMatchObject({
+        annotations: { failureKind: 'config-invalid', sourceId: 'jira.issues' },
+        outcome: 'failure',
+      });
+      expect(JSON.stringify(failedEvent)).not.toContain(root);
+    } finally {
+      rmSync(root, { force: true, recursive: true });
+    }
   });
 
   test('lets a running source finish while disabling prevents future runs', async () => {
