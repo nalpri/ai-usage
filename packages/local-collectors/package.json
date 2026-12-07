@@ -19,7 +19,6 @@
     "./jira-issues": "./src/jira-issues.ts",
     "./perf": "./src/perf.ts",
     "./collectors": "./src/collectors/index.ts",
-    "./datasets": "./src/datasets.ts",
     "./executor-observations": "./src/executor-observations.ts",
     "./review-worker": "./src/review-worker.ts",
     "./rtk-enrichment": "./src/rtk-enrichment.ts",
