@@ -146,24 +146,28 @@ export const createSyntheticDestinationRead = (options: {
   readonly stop: () => void;
 } => {
   let pending = $state(false);
-  let failure = $state<string | null>(null);
+  let refusal = $state<string | null>(null);
+  let retryFailed = $state(false);
   let generation = 0;
   const ask = async (answered: () => void, retrying: boolean): Promise<void> => {
     const own = ++generation;
     pending = true;
+    // A Retry drops only the "Retry failed" of the one before it: the refusal stays mounted, and a Retry that
+    // fails again changes the announced text once more.
+    retryFailed = false;
     if (!retrying) {
-      failure = null;
+      refusal = null;
     }
     try {
       await options.wait();
       if (own === generation) {
-        failure = null;
+        refusal = null;
         answered();
       }
     } catch (cause) {
       if (own === generation) {
-        const message = cause instanceof Error ? cause.message : 'The report request failed.';
-        failure = retrying ? `${message} Retry failed. Try again.` : message;
+        refusal = cause instanceof Error ? cause.message : 'The report request failed.';
+        retryFailed = retrying;
       }
       options.reportFailure(cause);
     } finally {
@@ -175,12 +179,15 @@ export const createSyntheticDestinationRead = (options: {
   return {
     acquire: (answered) => ask(answered, false),
     get failure() {
-      return failure;
+      if (refusal === null) {
+        return null;
+      }
+      return retryFailed ? `${refusal} Retry failed. Try again.` : refusal;
     },
     get pending() {
       return pending;
     },
-    retry: (answered) => (failure === null ? Promise.resolve() : ask(answered, true)),
+    retry: (answered) => (refusal === null ? Promise.resolve() : ask(answered, true)),
     stop: () => {
       generation += 1;
     },

@@ -106,6 +106,20 @@ test('a held data Retry that fails again keeps the same refusal region and its f
   await expect(retry).toHaveAttribute('aria-busy', 'false');
   await expect(retry).toBeFocused();
 
+  // A second Retry that fails again changes the announced text again: held, it drops only the earlier
+  // "Retry failed"; refused, it says so once more, in the same region with focus on Retry.
+  await controlFocusedResponse(page, 'arm');
+  await page.evaluate((key) => Reflect.set(globalThis, key, true), FOCUSED_REPORT_E2E_FAILURE_KEY);
+  await page.keyboard.press('Enter');
+  await controlFocusedResponse(page, 'waitUntilBlocked');
+  await expect(refusal).toHaveText(FIRST_REFUSAL_PATTERN);
+  await expect(refusal).toHaveAttribute('data-test-mounted', 'before-retry');
+  await expect(retry).toBeFocused();
+  await controlFocusedResponse(page, 'release');
+  await expect(refusal).toContainText('The report request is temporarily unavailable. Retry failed. Try again.');
+  await expect(refusal).toHaveAttribute('data-test-mounted', 'before-retry');
+  await expect(retry).toBeFocused();
+
   // A Retry the read answers clears the refusal.
   await page.keyboard.press('Enter');
   await expect(refusal).toHaveCount(0);

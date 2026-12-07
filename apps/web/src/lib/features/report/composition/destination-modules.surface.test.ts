@@ -222,6 +222,25 @@ describe('the synthetic destination read refused, then retried', () => {
     }
   });
 
+  test('two Retries in a row that fail again each change the announced refusal', async () => {
+    const read = await mountSyntheticDestinationRead({ answers: ['refuse', 'refuse'] });
+    try {
+      await (await read.press()).settled;
+      expect(read.shown).toEqual({ failure: refusedAgain, module: null, pending: false });
+      read.hold();
+      const request = await read.press();
+      // The second Retry drops only its predecessor's "Retry failed": the region stays, its text changes.
+      expect(read.shown).toEqual({ failure: refused, module: null, pending: true });
+      await read.release();
+      await request.settled;
+      expect(read.shown).toEqual({ failure: refusedAgain, module: null, pending: false });
+      expect(read.renders.every((render) => render.failure !== null)).toBe(true);
+      expect(read.asked).toBe(3);
+    } finally {
+      read.dispose();
+    }
+  });
+
   test('a Retry that answers clears the refusal only when the read answers', async () => {
     const read = await mountSyntheticDestinationRead({ answers: ['answer'] });
     try {
