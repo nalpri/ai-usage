@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { ProviderQuotaBatch } from '@ai-usage/local-collectors';
 import { createLocalHistoryStorage, LocalHistoryStorage } from '@ai-usage/local-machine/local-history';
+import { normalizeCodexRateLimitStatus } from '@ai-usage/report-core/provider-status';
 import { initializeUsageStore, usageStorePath } from '@ai-usage/usage-store/testing';
 import { queryProviderQuotaObservations, queryProviderQuotaSourceStates } from '@ai-usage/usage-store/writer';
 import { Effect } from 'effect';
@@ -37,7 +38,7 @@ const modelLimits = (count: number) =>
     },
   }));
 
-const lines: ReadonlyArray<{ name: string; stored: boolean; text: string }> = [
+const lines: ReadonlyArray<{ ids?: readonly string[]; name: string; stored: boolean; text: string }> = [
   {
     name: 'values no consumer accepts in every field',
     stored: true,
@@ -101,6 +102,41 @@ const lines: ReadonlyArray<{ name: string; stored: boolean; text: string }> = [
       lineAt,
     ),
   },
+  // Ids that differ in JavaScript but not in the store, which writes a lone UTF-16 surrogate as U+FFFD.
+  {
+    ids: ['\ufffd:primary'],
+    name: 'two different lone surrogates as limit names',
+    stored: true,
+    text: '{"timestamp":"2026-07-15T10:05:00.000Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"additional_rate_limits":[{"limit_name":"\\ud800","primary":{"used_percent":1,"window_minutes":300}},{"limit_name":"\\udbff","primary":{"used_percent":2,"window_minutes":300}}]}}}',
+  },
+  {
+    ids: ['\ufffd:primary'],
+    name: 'a lone surrogate beside U+FFFD itself',
+    stored: true,
+    text: rolloutLine(
+      {
+        additional_rate_limits: [
+          { limit_name: '\ud800', primary: { used_percent: 1, window_minutes: 300 } },
+          { limit_name: '\ufffd', primary: { used_percent: 2, window_minutes: 300 } },
+        ],
+      },
+      lineAt,
+    ),
+  },
+  {
+    ids: ['\ufffd:primary'],
+    name: 'two different lone surrogates as model names',
+    stored: true,
+    text: rolloutLine(
+      {
+        additional_rate_limits: [
+          { model: '\ud800', primary: { used_percent: 1, window_minutes: 300 } },
+          { model: '\udc00', primary: { used_percent: 2, window_minutes: 300 } },
+        ],
+      },
+      lineAt,
+    ),
+  },
 ];
 
 const homes: string[] = [];
@@ -131,14 +167,14 @@ const rolloutFixture = async (text: string) => {
         },
       }).pipe(Effect.provideService(LocalHistoryStorage, createLocalHistoryStorage(home))),
     );
-  const storedObservedAt = async (): Promise<string[]> =>
+  const storedObservations = async () =>
     (
       await Effect.runPromise(
         queryProviderQuotaObservations({ dbPath, from: '2026-07-01T00:00:00.000Z', to: '2026-08-01T00:00:00.000Z' }),
       )
-    ).observations
-      .map(({ observation }) => observation.observedAt)
-      .sort();
+    ).observations.map(({ observation }) => observation);
+  const storedObservedAt = async (): Promise<string[]> =>
+    (await storedObservations()).map(({ observedAt }) => observedAt).sort();
   const cursorOffset = async (): Promise<unknown[]> =>
     (
       await Effect.runPromise(
@@ -151,11 +187,11 @@ const rolloutFixture = async (text: string) => {
         }),
       )
     ).map(({ cursor }) => (cursor as { offset?: unknown } | null)?.offset);
-  return { cursorOffset, filePath, refresh, storedObservedAt };
+  return { cursorOffset, filePath, refresh, storedObservations, storedObservedAt };
 };
 
 describe('a Codex rollout line between two valid lines, over two refreshes', () => {
-  test.each(lines)('$name', async ({ stored, text: poison }) => {
+  test.each(lines)('$name', async ({ ids, stored, text: poison }) => {
     const text = `${validLine(firstAt, 10)}\n${poison}\n${validLine(secondAt, 30)}\n`;
     const fixture = await rolloutFixture(text);
 
@@ -163,6 +199,17 @@ describe('a Codex rollout line between two valid lines, over two refreshes', () 
     expect({ backfill: first.backfill, warnings: first.warnings }).toEqual({ backfill: 'complete', warnings: [] });
     expect(await fixture.storedObservedAt()).toEqual(stored ? [firstAt, lineAt, secondAt] : [firstAt, secondAt]);
     expect(await fixture.cursorOffset()).toEqual([Buffer.byteLength(text)]);
+    if (ids !== undefined) {
+      // The id the store holds is the id the normalizer emitted.
+      const emitted = normalizeCodexRateLimitStatus({
+        generatedAt: lineAt,
+        rateLimits: JSON.parse(poison).payload.rate_limits,
+        source: 'local-history',
+      });
+      const storedLine = (await fixture.storedObservations()).find(({ observedAt }) => observedAt === lineAt);
+      expect(emitted?.windows.map(({ id }) => id)).toEqual([...ids]);
+      expect(storedLine?.windows.map(({ id }) => id)).toEqual([...ids]);
+    }
 
     // The next refresh resumes from the cursor the first one committed and stores an appended line.
     const appended = `${validLine(appendedAt, 40)}\n`;

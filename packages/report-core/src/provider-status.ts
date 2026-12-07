@@ -301,12 +301,15 @@ const additionalRateLimits = (rateLimits: Record<string, unknown>): ProviderLimi
     if (!isRecord(item)) {
       continue;
     }
-    const group =
+    // In the form the store holds: it writes a lone UTF-16 surrogate as U+FFFD, so the window id built
+    // from this name is the id the store keeps, and two names the store would merge give one id here.
+    const group = (
       optionalString(item.limit_name) ??
       optionalString(item.model) ??
       optionalString(item.group) ??
       optionalString(item.name) ??
-      `additional-${index + 1}`;
+      `additional-${index + 1}`
+    ).toWellFormed();
     const rateLimit = isRecord(item.rate_limit) ? item.rate_limit : item;
     const blocked = blockedFromWindow(rateLimit);
     const primary = normalizeCodexWindow(

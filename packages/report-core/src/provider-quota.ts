@@ -746,8 +746,10 @@ export const parseProviderQuotaObservation = (value: unknown): ProviderQuotaObse
       STATUS_STATES.has(String(value.state))
     ) ||
     windows.some((window) => window === null) ||
-    // The store keys a window by its observation and its id: what this accepts, that key accepts.
-    new Set(windows.map((window) => window?.id)).size !== windows.length ||
+    // The store keys a window by its observation and its id, writing a lone UTF-16 surrogate as U+FFFD:
+    // two ids are the same here when they are one key there, so what this accepts, that key accepts. An
+    // ill-formed id alone is not refused.
+    new Set(windows.map((window) => window?.id.toWellFormed())).size !== windows.length ||
     (value.accountScope !== null && typeof value.accountScope !== 'string') ||
     (value.machineLabel !== null && typeof value.machineLabel !== 'string') ||
     (value.plan !== null && typeof value.plan !== 'string') ||

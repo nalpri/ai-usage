@@ -297,6 +297,38 @@ describe('provider status', () => {
         additional_rate_limits: [{ limit_name: 'm', primary: { used_percent: 22, window_minutes: 300 } }],
       },
     },
+    // The store writes a lone UTF-16 surrogate as U+FFFD, so these ids are one key there: the emitted id is
+    // already in that form, and only the first window is kept.
+    {
+      name: 'two different lone surrogates as limit names (index 0 is first)',
+      id: '�:primary',
+      rateLimits: {
+        additional_rate_limits: [
+          { limit_name: '\ud800', primary: { used_percent: 11, window_minutes: 300 } },
+          { limit_name: '\udbff', primary: { used_percent: 22, window_minutes: 300 } },
+        ],
+      },
+    },
+    {
+      name: 'a lone surrogate beside U+FFFD itself (index 0 is first)',
+      id: '�:primary',
+      rateLimits: {
+        additional_rate_limits: [
+          { limit_name: '\ud800', primary: { used_percent: 11, window_minutes: 300 } },
+          { limit_name: '�', primary: { used_percent: 22, window_minutes: 300 } },
+        ],
+      },
+    },
+    {
+      name: 'two different lone surrogates as model names (index 0 is first)',
+      id: '�:primary',
+      rateLimits: {
+        additional_rate_limits: [
+          { model: '\ud800', primary: { used_percent: 11, window_minutes: 300 } },
+          { model: '\udc00', primary: { used_percent: 22, window_minutes: 300 } },
+        ],
+      },
+    },
   ];
 
   test.each(repeatedWindowIds)('keeps the first Codex window that claims an id: $name', ({ id, rateLimits }) => {
@@ -308,6 +340,7 @@ describe('provider status', () => {
 
     // Exactly one window holds the id, and it is the first one read (used 11), not the later one (used 22).
     expect(status?.windows.map((window) => [window.id, window.usedPercent])).toEqual([[id, 11]]);
+    expect(status?.windows.every((window) => window.id.isWellFormed())).toBe(true);
   });
 
   test('normalizes nested reset credit payloads', () => {
