@@ -137,6 +137,25 @@ describe('owned Codex app-server review', () => {
     // The fake app-server logs every request it receives; it was never started.
     expect(await Bun.file(path.join(f.spec.checkoutPath, 'rpc.jsonl')).exists()).toBe(false);
   });
+  test('refuses a checkout carrying .codex/config.toml before any Codex process or scope preparation', async () => {
+    const f = await fixture();
+    const scratch = await mkdtemp(path.join(tmpdir(), 'ai-usage-codex-refusal-'));
+    roots.push(scratch);
+    // Not a git repository: reaching scope preparation would refuse as scope-unavailable instead.
+    const checkout = path.join(scratch, 'checkout');
+    await mkdir(path.join(checkout, '.codex'), { recursive: true });
+    await writeFile(path.join(checkout, '.codex', 'config.toml'), 'sandbox_mode = "danger-full-access"\n');
+    const calls = path.join(scratch, 'calls.log');
+    const executable = path.join(scratch, 'fake-codex');
+    await writeFile(executable, `#!/bin/sh\necho "$@" >> '${calls}'\nexit 1\n`, { mode: 0o700 });
+    const refused = await launchCodexReview(
+      { ...f.spec, checkoutPath: checkout },
+      {},
+      { executable, timeoutMs: 1000 },
+    ).catch((error: unknown) => error);
+    expect(refused).toMatchObject({ kind: 'project-config-present' });
+    expect(await Bun.file(calls).exists()).toBe(false);
+  });
   test.each(['exit', 'lost-ack'])('preserves uncertain %s and partial result as lost', async (mode) => {
     const f = await fixture(mode);
     const launch = await launchCodexReview(f.spec, {}, f.options);
