@@ -1119,6 +1119,12 @@ Operator decision 1 = A.
   is hidden), external link names "X ↗" → "X (opens in a new tab)", and
   `svelte-shell.spec.ts` now expects the exact titles "Work · ai-usage" and
   "Session intake · ai-usage" instead of any "· ai-usage" title.
+- `compact-review.spec.ts` ("Work mobile utility links and filters stay
+  usable") counted the client boxes of each head link to prove it sits on one
+  line; the hidden arrow is a box of its own (in a fallback font a little
+  higher), so it now counts lines: a box less than half over the previous ones
+  starts a new line. Checked separately: one line gives 1, a wrapped link gives
+  more, also with `line-height: 1`.
 - Not covered by a unit render: the Pilot `h1`, the lanes eyebrow and the
   in-app `→` links live in `work-threads-page.svelte`, which needs the routed
   page state to render. The browser specs hold the Pilot `h1` and the hidden
