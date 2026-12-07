@@ -1202,6 +1202,98 @@ describe('session query contracts', () => {
     );
   });
 
+  describe('a lookup that falls back to the source identity of a session', () => {
+    const source = { harness: 'Codex', machineId: 'machine-a', sourceSessionId: 'alpha' };
+    // The same source session after a newer revision retitled it: its row identity moved.
+    const retitled = sourcedRow('alpha', { name: 'Alpha, retitled', sessionLabel: 'Alpha, retitled' });
+    const staleRowId = sessionRowIdentity(sourcedRow('alpha'));
+
+    test('answers the row identity first, and the source identity only when the row identity is absent', () => {
+      const rows = [retitled, sourcedRow('beta')];
+      const exact = projectSessionLookup(rows, { revision: 'revision-2', rowId: sessionRowIdentity(rows[1]!), source });
+      expect(exact.row?.rowId).toBe(sessionRowIdentity(rows[1]!));
+
+      const fallback = projectSessionLookup(rows, { revision: 'revision-2', rowId: staleRowId, source });
+      expect(fallback).toMatchObject({ found: true, revision: 'revision-2' });
+      expect(fallback.row?.rowId).toBe(sessionRowIdentity(retitled));
+      expect(fallback.row?.rowId).not.toBe(staleRowId);
+
+      expect(projectSessionLookup(rows, { revision: 'revision-2', rowId: staleRowId })).toMatchObject({
+        found: false,
+        row: null,
+      });
+    });
+
+    test('never guesses: two rows of the same source session, or another machine or harness, answer missing', () => {
+      const twice = [retitled, sourcedRow('alpha', { model: 'openai/gpt-5.5' })];
+      expect(projectSessionLookup(twice, { revision: 'revision-2', rowId: staleRowId, source })).toMatchObject({
+        found: false,
+        row: null,
+      });
+      for (const other of [
+        { ...source, machineId: 'machine-b' },
+        { ...source, harness: 'Claude Code' },
+        { ...source, sourceSessionId: 'gamma' },
+      ]) {
+        expect(
+          projectSessionLookup([retitled], { revision: 'revision-2', rowId: staleRowId, source: other }).found,
+        ).toBe(false);
+      }
+    });
+
+    test('never answers with a row that aggregates a campaign', () => {
+      const aggregate = { ...retitled, campaignKey: 'machine-a:codex:alpha', campaignTotalCount: 3 };
+      expect(projectSessionLookup([aggregate], { revision: 'revision-2', rowId: staleRowId, source }).found).toBe(
+        false,
+      );
+    });
+
+    test('accepts the source identity as an exact record and keeps it in the fingerprint', () => {
+      const request = { revision: 'revision-2', rowId: staleRowId, source };
+      expect(parseSessionLookupRequest(request)).toEqual(request);
+      expect(() => parseSessionLookupRequest({ ...request, source: { ...source, extra: 'x' } })).toThrow(
+        SessionQueryValidationError,
+      );
+      expect(() =>
+        parseSessionLookupRequest({ ...request, source: { harness: 'Codex', machineId: 'machine-a' } }),
+      ).toThrow(SessionQueryValidationError);
+      expect(() => parseSessionLookupRequest({ ...request, source: { ...source, sourceSessionId: ' ' } })).toThrow(
+        SessionQueryValidationError,
+      );
+      const withSource = projectSessionLookup([retitled], request).requestFingerprint;
+      const withoutSource = projectSessionLookup([retitled], {
+        revision: 'revision-2',
+        rowId: staleRowId,
+      }).requestFingerprint;
+      expect(withSource).not.toBe(withoutSource);
+      expect(
+        projectSessionLookup([retitled], { ...request, source: { ...source, sourceSessionId: 'beta' } })
+          .requestFingerprint,
+      ).not.toBe(withSource);
+    });
+
+    test('validates a fallback row by its source identity and still rejects any other row', () => {
+      const request = { revision: 'revision-2', rowId: staleRowId, source };
+      const fallback = projectSessionLookup([retitled], request);
+      expect(parseSessionLookupResult(fallback, request)).toEqual(fallback);
+      expect(
+        parseSessionLookupServerResult(
+          { data: fallback, ok: true, requestFingerprint: fallback.requestFingerprint, revision: 'revision-2' },
+          request,
+        ),
+      ).toMatchObject({ data: fallback, ok: true });
+      const other = enrichSessionPresentationRow(sourcedRow('beta'));
+      expect(() => parseSessionLookupResult({ ...fallback, row: other }, request)).toThrow(SessionQueryValidationError);
+      const withoutSource = { revision: 'revision-2', rowId: staleRowId };
+      expect(() =>
+        parseSessionLookupResult(
+          { ...fallback, requestFingerprint: projectSessionLookup([], withoutSource).requestFingerprint },
+          withoutSource,
+        ),
+      ).toThrow(SessionQueryValidationError);
+    });
+  });
+
   test('rejects malformed Session rows, counts, cursors, identities, and error envelopes', () => {
     const request = defaultRequest();
     const page = projectSessionPage([sourcedRow('alpha')], request);

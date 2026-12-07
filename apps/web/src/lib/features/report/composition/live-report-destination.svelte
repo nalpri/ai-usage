@@ -78,7 +78,7 @@
   import { askUntilReadEnds, reportSurfaceRead, type SurfaceRead } from '../../../query/retained-failure.svelte';
   import type { ReportClient } from '../../../rpc/report-client';
   import type { SessionClientAdapter } from '../../../rpc/session-client';
-  import { routeForSelection } from '../../sessions/detail/detail-selection';
+  import { missingDetailRouteMessage, routeForSelection } from '../../sessions/detail/detail-selection';
   import SessionDetailQuerySlot from '../../sessions/detail/session-detail-query-slot.svelte';
   import type { SessionRoute } from '../../sessions/detail/session-route';
   import type { SessionSelectionInput } from '../../sessions/detail/types';
@@ -311,6 +311,7 @@
   ]);
   const detailLookup = createReportDetailLookup({
     acquiredRows: () => acquiredDetailRows,
+    replaceRoute: (route) => onDetailRouteChange(route, null),
     route: () => detailRoute,
     servedRevision: () => servedRevision,
     sessionClient: () => sessionClient,
@@ -895,9 +896,7 @@
 />
 {#if detailSelectionState.kind === 'missing'}
   <p class={detailRouteStatus} data-session-route-status="missing" role="status">
-    {detailSelectionState.route.kind === 'campaign'
-      ? 'This campaign is not part of the current report revision.'
-      : 'This session is not part of the current report revision.'}
+    {missingDetailRouteMessage(detailSelectionState.route, detailLookup.identityKnown)}
     <button class={ghostButton} onclick={() => changeSelection(null)} type="button">Close</button>
   </p>
 {:else if detailSelectionState.kind === 'loading' && detailLookup.expired}

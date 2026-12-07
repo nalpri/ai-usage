@@ -1,7 +1,17 @@
 import { describe, expect, test } from 'bun:test';
 import type { SessionPageItem, SessionPresentationRow, SessionQueryRequest } from '@ai-usage/report-core/session-query';
 import { buildCampaignChronology } from '@ai-usage/report-core/session-query';
-import { type DetailSelectionWindow, resolveDetailSelection, routeForRow, routeForSelection } from './detail-selection';
+import {
+  type DetailSelectionWindow,
+  missingDetailRouteMessage,
+  rememberOpenedSession,
+  resolveDetailSelection,
+  routeForRow,
+  routeForSelection,
+  sessionLookupRowWithReresolve,
+  sessionReresolveRequest,
+  sessionSourceIdentity,
+} from './detail-selection';
 
 const query: SessionQueryRequest = {
   cursor: null,
@@ -255,5 +265,206 @@ describe('detail selection from the route', () => {
       window: window(),
     });
     expect(missing).toEqual({ kind: 'missing', route: { campaignKey: 'campaign-z', kind: 'campaign' } });
+  });
+});
+
+describe('an open session detail across a newer revision', () => {
+  const source = { harness: 'Codex', machineId: 'machine-a', sourceSessionId: 'session-a' };
+  const sourced = (rowId: string, sourceSessionId = 'session-a'): SessionPresentationRow =>
+    row(rowId, {
+      harness: 'Codex',
+      source: { harnessKey: 'codex', machineId: 'machine-a', sourceSessionId },
+    });
+  const route = { kind: 'session' as const, rowId: 'row-old' };
+  const openAt = (revision: string, shown = sourced('row-old')) =>
+    resolveDetailSelection({
+      campaignLookup: undefined,
+      contextRows: [shown],
+      lookupRow: undefined,
+      revision,
+      route,
+      window: undefined,
+    });
+
+  test('names the source identity of a row only when the row carries a whole one', () => {
+    expect(sessionSourceIdentity(sourced('row-old'))).toEqual(source);
+    expect(sessionSourceIdentity(row('no-source', { harness: 'Codex' }))).toBeNull();
+    expect(
+      sessionSourceIdentity(
+        row('no-machine', { harness: 'Codex', source: { harnessKey: 'codex', sourceSessionId: 's' } }),
+      ),
+    ).toBeNull();
+    expect(
+      sessionSourceIdentity(
+        row('no-session', { harness: 'Codex', source: { harnessKey: 'codex', machineId: 'm', sourceSessionId: null } }),
+      ),
+    ).toBeNull();
+  });
+
+  test('remembers the session the route showed, and keeps it while the route no longer resolves', () => {
+    const opened = rememberOpenedSession(null, { revision: 'revision-a', route, state: openAt('revision-a') });
+    expect(opened).toEqual({ revision: 'revision-a', rowId: 'row-old', source });
+    const missing = { kind: 'missing' as const, route };
+    expect(rememberOpenedSession(opened, { revision: 'revision-b', route, state: missing })).toBe(opened);
+    expect(rememberOpenedSession(opened, { revision: 'revision-b', route: null, state: { kind: 'closed' } })).toBe(
+      opened,
+    );
+    // A row shown under another route (a re-resolved row before its URL follows) is not this route's session.
+    expect(
+      rememberOpenedSession(null, { revision: 'revision-b', route, state: openAt('revision-b', sourced('row-new')) }),
+    ).toBeNull();
+    // A row without a source identity cannot be found again.
+    expect(
+      rememberOpenedSession(opened, {
+        revision: 'revision-b',
+        route: { kind: 'session', rowId: 'row-plain' },
+        state: resolveDetailSelection({
+          campaignLookup: undefined,
+          contextRows: [row('row-plain')],
+          lookupRow: undefined,
+          revision: 'revision-b',
+          route: { kind: 'session', rowId: 'row-plain' },
+          window: undefined,
+        }),
+      }),
+    ).toBe(opened);
+  });
+
+  test('asks the source identity only when the row identity is missing at a revision the session was not shown at', () => {
+    const opened = { revision: 'revision-a', rowId: 'row-old', source };
+    expect(sessionReresolveRequest({ exactRow: null, opened, revision: 'revision-b', route })).toEqual({
+      revision: 'revision-b',
+      rowId: 'row-old',
+      source,
+    });
+    // Without a known identity (a reload, a bookmark) the route stays missing.
+    expect(sessionReresolveRequest({ exactRow: null, opened: null, revision: 'revision-b', route })).toBeUndefined();
+    expect(
+      sessionReresolveRequest({
+        exactRow: null,
+        opened: { ...opened, rowId: 'row-other' },
+        revision: 'revision-b',
+        route,
+      }),
+    ).toBeUndefined();
+    // The exact lookup still loading, or answering, decides first.
+    expect(sessionReresolveRequest({ exactRow: undefined, opened, revision: 'revision-b', route })).toBeUndefined();
+    expect(
+      sessionReresolveRequest({ exactRow: sourced('row-old'), opened, revision: 'revision-b', route }),
+    ).toBeUndefined();
+    // At the revision the session was shown at, a missing row is not a moved identity.
+    expect(sessionReresolveRequest({ exactRow: null, opened, revision: 'revision-a', route })).toBeUndefined();
+    expect(
+      sessionReresolveRequest({
+        exactRow: null,
+        opened,
+        revision: 'revision-b',
+        route: { campaignKey: 'campaign-a', kind: 'campaign' },
+      }),
+    ).toBeUndefined();
+  });
+
+  test('feeds the re-resolved row to the selection, loading while it is asked and missing when it misses', () => {
+    const exactOnly = { asked: false, row: undefined };
+    expect(sessionLookupRowWithReresolve(sourced('row-old'), exactOnly)).toEqual(sourced('row-old'));
+    expect(sessionLookupRowWithReresolve(undefined, exactOnly)).toBeUndefined();
+    expect(sessionLookupRowWithReresolve(null, exactOnly)).toBeNull();
+    expect(sessionLookupRowWithReresolve(null, { asked: true, row: undefined })).toBeUndefined();
+    expect(sessionLookupRowWithReresolve(null, { asked: true, row: null })).toBeNull();
+    expect(sessionLookupRowWithReresolve(null, { asked: true, row: sourced('row-new') })).toEqual(sourced('row-new'));
+  });
+
+  test('says why a session route is missing when its identity is unknown', () => {
+    expect(missingDetailRouteMessage(route, false)).toBe(
+      'This session is not part of the current report revision. A running or renamed session gets a new link at each update; open it again from the list.',
+    );
+    expect(missingDetailRouteMessage(route, true)).toBe('This session is not part of the current report revision.');
+    expect(missingDetailRouteMessage({ campaignKey: 'campaign-a', kind: 'campaign' }, false)).toBe(
+      'This campaign is not part of the current report revision.',
+    );
+  });
+});
+
+describe('the steps the live destination takes when Apply moves an open session', () => {
+  test('re-resolves the session, keeps it open, and follows it to its new identity', () => {
+    const source = { harness: 'Codex', machineId: 'machine-a', sourceSessionId: 'session-a' };
+    const shown = (rowId: string) => row(rowId, { harness: 'Codex', source: { harnessKey: 'codex', ...source } });
+    const resolve = (input: {
+      readonly contextRows: readonly SessionPresentationRow[];
+      readonly lookupRow: SessionPresentationRow | null | undefined;
+      readonly revision: string;
+      readonly routeRowId: string;
+    }) =>
+      resolveDetailSelection({
+        campaignLookup: undefined,
+        contextRows: input.contextRows,
+        lookupRow: input.lookupRow,
+        lookupRevision: input.revision,
+        revision: input.revision,
+        route: { kind: 'session', rowId: input.routeRowId },
+        window: undefined,
+      });
+    const oldRoute = { kind: 'session' as const, rowId: 'row-old' };
+
+    // Revision A: the detail shows its session from the rows the reader opened it from.
+    const atA = resolve({
+      contextRows: [shown('row-old')],
+      lookupRow: undefined,
+      revision: 'revision-a',
+      routeRowId: 'row-old',
+    });
+    const opened = rememberOpenedSession(null, { revision: 'revision-a', route: oldRoute, state: atA });
+
+    // Apply serves revision B, where the exact lookup of the old identity answers missing.
+    const missingAtB = resolve({ contextRows: [], lookupRow: null, revision: 'revision-b', routeRowId: 'row-old' });
+    expect(missingAtB.kind).toBe('missing');
+    const stillOpened = rememberOpenedSession(opened, { revision: 'revision-b', route: oldRoute, state: missingAtB });
+    const request = sessionReresolveRequest({
+      exactRow: null,
+      opened: stillOpened,
+      revision: 'revision-b',
+      route: oldRoute,
+    });
+    expect(request).toEqual({ revision: 'revision-b', rowId: 'row-old', source });
+
+    // While the source identity is asked the detail loads instead of saying missing.
+    const asking = resolve({
+      contextRows: [],
+      lookupRow: sessionLookupRowWithReresolve(null, { asked: true, row: undefined }),
+      revision: 'revision-b',
+      routeRowId: 'row-old',
+    });
+    expect(asking).toEqual({ kind: 'loading', lookup: 'session' });
+
+    // The answer opens the session under its new identity before the route follows it.
+    const answered = resolve({
+      contextRows: [],
+      lookupRow: sessionLookupRowWithReresolve(null, { asked: true, row: shown('row-new') }),
+      revision: 'revision-b',
+      routeRowId: 'row-old',
+    });
+    expect(answered.kind === 'open' && answered.selection.row.rowId).toBe('row-new');
+    expect(answered.kind === 'open' && routeForSelection(answered.selection)).toEqual({
+      kind: 'session',
+      rowId: 'row-new',
+    });
+
+    // After the route is replaced, the re-resolved row is acquired and the new identity is remembered.
+    const newRoute = { kind: 'session' as const, rowId: 'row-new' };
+    const followed = resolve({
+      contextRows: [shown('row-new')],
+      lookupRow: undefined,
+      revision: 'revision-b',
+      routeRowId: 'row-new',
+    });
+    expect(followed.kind === 'open' && followed.selection.row.rowId).toBe('row-new');
+    expect(rememberOpenedSession(stillOpened, { revision: 'revision-b', route: newRoute, state: followed })).toEqual({
+      revision: 'revision-b',
+      rowId: 'row-new',
+      source,
+    });
+    expect(
+      sessionReresolveRequest({ exactRow: undefined, opened: stillOpened, revision: 'revision-b', route: newRoute }),
+    ).toBeUndefined();
   });
 });
