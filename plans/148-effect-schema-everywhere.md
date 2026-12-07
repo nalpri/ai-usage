@@ -1099,3 +1099,88 @@ The table passes unchanged after the conversion.
 - **First load.** Initial closure, gzip, measured with `closure-delta.ts`
   against a build of `f9f963c1`: 341,510 B before, 341,559 B after, +49 B
   (brotli -95 B). No `Bundle-Growth:` line was needed.
+
+## Execution note (2026-12-07): packet C2, session query, session detail, source control and focused report
+
+Executed on `plan-148-c2-session-and-focused-query-schemas`, on top of
+`0833f005`, as item `r8-148-C2` of the 2026-12-06 campaign.
+
+- **Classification.** The requests (`parseSessionQueryRequest`, the
+  children, neighbor and lookup requests, `parseSessionDetailRequest`,
+  `parseSessionVcsResolveRequest`, `parseFocusedReportQueryScope` and the
+  overview, breakdown and revision requests) are wire only. The session
+  page, children, neighbor, lookup and anchor results, the presentation row
+  and `parseFocusedReportQueryResult` read the served revision's stored JSON;
+  `parseFocusedReportSupport` reads the stored support and the publication
+  input. `parseSessionVcsContext` and `isSessionVcsContext` reach stored usage
+  rows and collector caches (the E1 usage-row guard embeds the predicate).
+  The session detail and its response are computed at read time and never
+  stored; their messages reach the session analysis panel.
+- **Oracles first, on `0833f005`.** One characterization table per module,
+  each case accepted with a digest of its exact JSON or refused with its
+  class and message: 134 cases for the detail request, 1,507 for source
+  control, 5,093 for the session query, 6,175 for the focused report and
+  3,852 for the session detail. `report-fingerprints.test.ts` gained request
+  vectors whose `range`, `sort` and focused scope keys arrive in another
+  order, pinned to the fingerprints of the base. Every table, vector and
+  cursor literal passes unchanged after the conversion. `canonicalQueryScope`
+  and the focused scope now build their fingerprint input with explicit keys.
+- **Conversion.** Each parser decodes with `decodeOwned` and, on success,
+  returns a value built from the given input in its historical key order. A
+  refusal reruns the hand checks in their historical order, so the message is
+  the first fault the hand parser met. Two Effect defaults were matched
+  explicitly: lists the hand parsers read with `.map`, `.some` or `.every`
+  are declared lists that skip holes, while lists whose holes made them throw
+  a `TypeError` stay `Schema.Array` and still throw it; `Schema.Number`
+  accepts `NaN`, so the number filters refuse it. The coverage reason schema
+  is `Schema.Literals(sessionDetailCoverageReasons)`.
+- **Hand guards still embedded** through `Schema.declare`:
+  `isServedRevision` (unbranded in the schemas so the contract types stay
+  `string`), `isSerializedUsageRowShape`, `parseUsageReportPayload`,
+  `parseReportDatasets`, `parseTokenFlow`, `parseProviderStatusDataset`,
+  `parseProjectGroupConfigs`, `parseApiPriceMeasurement`,
+  `isStrictIsoTimestamp`, `isUsageReportWarnings`, `isReportTimeZone`,
+  `isSessionOrigin`, `isOriginProvenanceKind`, `isJsonValue`.
+  `sessionProjectionFactsForSerializedRow` is unchanged.
+- **Bridges.** All eleven are replaced by `contractSchema` over a copy of the
+  converted schema: in `web-contract/src/session.ts`, the six request bridges
+  and the detail and source-control responses; in `report.ts`, the three
+  focused requests. None is kept. `contract-parity.characterization.test.ts`
+  checks, through the Standard Schema seam and on every characterization
+  input, that each contract accepts exactly what its parser accepts, with a
+  deep-equal value.
+- **Suppressions.** The `legacy, plan 127` complexity suppressions of
+  `parseSessionVcsContext` and `parseSessionDetail` are removed, because
+  Biome reports them unused. Kept: the session row refusal and
+  `matchesSessionQuery` in `session-query.ts`, the three query computations
+  in `focused-report-query.ts`, and the file-size suppressions of
+  `session-query.ts`, `session-detail.ts` and `focused-report-query.ts`.
+- **Store-copy comparison.** `tools/compare-stored-guards.ts` gained a
+  `servedRevision` family. Run on a `VACUUM INTO` copy of the real store, on
+  the branch and on a detached worktree of `0833f005`, it gave byte-identical
+  outputs. The copy and the worktree were deleted.
+- **First load and timings.** Measured with `bun bundle/closure-delta.ts`
+  against a build of `0833f005`. The first load went from 344,228 B to
+  352,097 B gzip (+7,869 B, brotli +6,425 B), under the 10,000 B tripwire,
+  so no `Bundle-Growth:` line was needed. The lazy session-detail chunk went
+  from 5,741 B to 7,992 B gzip. Medians over 20 runs, base then branch:
+  `parseSessionPageResult` on a 200-row page took 3.4 ms, then 8.6 ms;
+  `parseFocusedReportQueryResult('support', …)` on a bootstrap with 100
+  provider rows and 480 analytics groups took 0.9 ms, then 1.8 ms. Both stay
+  under D1's 20 ms threshold.
+- **For D1 and D2.** Exported: `SessionQueryRequestSchema`,
+  `SessionQueryFiltersSchema`, `SessionQueryRangeSchema`,
+  `SessionCampaignChildrenRequestSchema`, `SessionNeighborRequestSchema`,
+  `SessionLookupRequestSchema`, `SessionPresentationRowSchema`,
+  `SessionDetailRequestSchema`, `SessionDetailResponseSchema`,
+  `SessionVcsContextSchema`, `SessionVcsResolveRequestSchema`,
+  `SessionVcsResolveResponseSchema`, `FocusedOverviewRequestSchema`,
+  `FocusedBreakdownRequestSchema` and `FocusedRevisionRequestSchema`.
+  Private, request-independent and ready to export: in `session-query.ts`,
+  `SessionPageItemSchema`, `SessionPageResultSchema`,
+  `SessionCampaignChildrenResultSchema`, `SessionNeighborResultSchema`,
+  `SessionLookupResultSchema` and `SessionQueryServerEnvelopeSchema`; in
+  `session-detail.ts`, `SessionDetailAnchorResultSchema` and
+  `SessionDetailSchema`; in `focused-report-query.ts`,
+  `FocusedOverviewResultSchema`, `FocusedBreakdownResultSchema`,
+  `FocusedSupportResultSchema` and `FocusedReportSupportSchema`.
