@@ -105,16 +105,12 @@ const okLine = <A>(label: string, before: PerfReading, value: A, summarize?: (va
 const failedLine = (label: string, before: PerfReading, error: unknown) =>
   `[perf] ${label} failed ${formatSummary({ ...resourceSummary(before), ...errorSummary(error) })}`;
 
-export const withPerfSpan = <A, E, R>(
+const measuredSpan = <A, E, R>(
   label: string,
   effect: Effect.Effect<A, E, R>,
   summarize?: (value: A) => PerfSummary,
-): Effect.Effect<A, E, R> => {
-  if (!perfEnabled()) {
-    return effect;
-  }
-
-  return Effect.gen(function* () {
+): Effect.Effect<A, E, R> =>
+  Effect.gen(function* () {
     const before = readPerf();
     const exit = yield* Effect.exit(effect);
 
@@ -126,4 +122,13 @@ export const withPerfSpan = <A, E, R>(
     yield* Console.error(failedLine(label, before, exit.cause));
     return yield* Effect.failCause(exit.cause);
   });
-};
+
+/**
+ * The flag is read when the span runs, never when it is built, so an unrecognised `AI_USAGE_PERF`
+ * value fails inside the running effect wherever the span was built.
+ */
+export const withPerfSpan = <A, E, R>(
+  label: string,
+  effect: Effect.Effect<A, E, R>,
+  summarize?: (value: A) => PerfSummary,
+): Effect.Effect<A, E, R> => Effect.suspend(() => (perfEnabled() ? measuredSpan(label, effect, summarize) : effect));
