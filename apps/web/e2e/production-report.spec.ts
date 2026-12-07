@@ -1197,26 +1197,15 @@ test('a project group save from groups an earlier save replaced is refused while
   await expect(status).toHaveText('Saved Refusal group');
   await expect(page.locator('[data-session-revision-update]')).toContainText('Close the session detail');
 
-  // Save B from groups read before A: the engine refuses it, the draft kept. The browser failure gate
-  // forgives a ≥ 400 answer that carries the expected-error header (see browser-test.ts): the save's
-  // refusal is the defined Conflict, answered by the real server and only marked here.
-  let refusedSaves = 0;
-  await page.route(
-    (url) => url.pathname === '/rpc/projectGroup/save',
-    async (route) => {
-      const response = await route.fetch();
-      if (response.status() >= 400) {
-        refusedSaves += 1;
-      }
-      await route.fulfill({
-        headers:
-          response.status() >= 400
-            ? { ...response.headers(), 'x-ai-usage-expected-error': 'shell-route' }
-            : response.headers(),
-        response,
-      });
-    },
-  );
+  // Save B from the groups save A wrote, which the revision the open detail keeps does not hold: the
+  // editor cannot name the revision its groups were read at, so it refuses the save without sending it
+  // (ADR 0116), the draft kept.
+  let sentSaves = 0;
+  page.on('request', (request) => {
+    if (new URL(request.url()).pathname === '/rpc/projectGroup/save') {
+      sentSaves += 1;
+    }
+  });
   const rename = editor.getByLabel('Name for Refusal group');
   const card = editor.locator('article').filter({ has: page.getByLabel('Name for Refusal group') });
   await rename.fill('Renamed refusal group');
@@ -1227,7 +1216,7 @@ test('a project group save from groups an earlier save replaced is refused while
     'Project groups changed since this report was read. Save again once it shows the new data.',
   );
   await expect(rename).toHaveValue('Renamed refusal group');
-  expect(refusedSaves).toBe(1);
+  expect(sentSaves).toBe(0);
 
   // The detail closes: the report reads the new data, and the same rename is sent and kept.
   await page.keyboard.press('Escape');
@@ -1237,7 +1226,7 @@ test('a project group save from groups an earlier save replaced is refused while
   await renameButton.focus();
   await page.keyboard.press('Enter');
   await expect(status).toHaveText('Renamed Refusal group');
-  expect(refusedSaves).toBe(1);
+  expect(sentSaves).toBe(1);
   await page.reload();
   await waitForFocusedReportSettled(page);
   if (!(await editor.isVisible())) {

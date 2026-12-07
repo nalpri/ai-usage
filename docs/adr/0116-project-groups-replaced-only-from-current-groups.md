@@ -73,6 +73,16 @@ with no new field and no stored-format change.
    the groups it loaded). `createProjectGroupSave` stays: one save at a time on
    a client, pending until the read it triggers has landed, which gives the
    immediate sentence for two senders in one tab.
+7. **The editor never saves from a base it cannot name.** After an accepted
+   save the editor shows the groups it wrote, which no revision the view has
+   read holds. While the view still shows the revision that save was built on
+   (a session detail keeps it, or the publication has not been read yet), a
+   later save from the editor is refused on the client with the same sentence
+   and sent nowhere (`createEditorProjectGroupPersist`). Sent at that
+   revision, it would pass the engine's comparison as soon as another writer
+   put the groups back to that revision's, and undo that writer's change. The
+   warning cleanup needs no such guard: it saves from the groups of the
+   revision it names.
 
 ## Consequences
 
@@ -83,7 +93,8 @@ with no new field and no stored-format change.
   edit's change is refused instead of overwriting it.
 - **Remaining limit.** After one's own accepted save, a second save from the
   same view is refused until the view shows the publication of the first,
-  because the view's revision predates it. With a session detail open that
+  because the view's revision predates it: by the editor itself (decision 7),
+  or by the engine for the warning cleanup. With a session detail open that
   means closing it; the report's freshness line already names that way out.
 - **Expiry window.** A view held on a superseded revision can save only while
   that revision has not expired (five minutes after the publication that

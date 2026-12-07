@@ -88,7 +88,7 @@
   import CampaignLabelEditor from '../actions/campaign-label-editor.svelte';
   import type { CampaignLabelEditorState } from '../actions/campaign-label-editor-state';
   import type { CampaignSessionControlsBinding } from '../actions/campaign-session-controls-binding';
-  import { projectGroupsAfterWarningCleanup } from '../actions/project';
+  import { createEditorProjectGroupPersist, projectGroupsAfterWarningCleanup } from '../actions/project';
   import { createProjectWarningCleanup } from '../actions/project-group-save';
   import QuotaHistoryOwner from '../actions/quota-history-owner.svelte';
   import { reportMutationsEnabled } from '../actions/report-mutation-availability';
@@ -612,6 +612,9 @@
     }
     await projectGroupsMutation.mutateAsync(await buildProjectGroupReferenceCommand(groups, revision));
   };
+  // The editor's save refuses, without sending it, a save from the groups its own accepted save wrote while
+  // the view still shows the revision that save was built on (ADR 0116).
+  const persistEditorProjectGroups = createEditorProjectGroupPersist(persistProjectGroups);
   const loadProjectGroupConfigs = async (): Promise<{
     readonly groups: readonly ProjectGroupConfig[];
     readonly revision: string;
@@ -744,7 +747,7 @@
         // a network while offline. The editor's groups are the breakdown's, so the save names the
         // revision they were read at.
         onSave: async (groups) => {
-          await persistProjectGroups(groups, breakdownRevision);
+          await persistEditorProjectGroups(groups, breakdownRevision);
         },
         payload: projectPayload,
       }}
