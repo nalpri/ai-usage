@@ -36,7 +36,10 @@
   import {
     brushAxisTicks,
     customRangeFromIndexes,
+    decideReportBrushAddress,
+    type ReportBrushAddress,
     type ReportRangeProjection,
+    reportBrushRangeKey,
     reportRangeEditKey,
     reportRangePointerFinishType,
     reportRangeProjection,
@@ -65,44 +68,54 @@
     });
   let controlState = $state<TimeRangeControlState>(initialControlState());
   const editRun = createSearchEditRun(untrack(() => reportRangeEditKey(range)));
-  const controlKeyFor = (keyRange: DashboardDateRangeSearch, keyProjection: ReportRangeProjection): string =>
-    JSON.stringify({
-      maximumIndex: keyProjection.maxIndex,
-      range: reportRangeEditKey(keyRange),
-      selectionIndexes: keyProjection.selectionIndexes,
-    });
-  const currentControlKey = (): string => controlKeyFor(range, projection);
-  const initialControlKey = (): string => currentControlKey();
-  let synchronizedControlKey = $state(initialControlKey());
-  // The key this brush will have once a range adopted from the other brush reaches the address.
-  let adoptedControlKey: string | null = null;
+  // This brush has no chart options: its options key never changes.
+  const OPTIONS_KEY = '';
+  const currentAddress = (): ReportBrushAddress => ({
+    optionsKey: OPTIONS_KEY,
+    rangeKey: reportBrushRangeKey(range, projection),
+  });
+  const initialAddress = (): ReportBrushAddress => currentAddress();
+  let synchronizedAddress = $state<ReportBrushAddress>(initialAddress());
+  // Ranges committed here or adopted from the other brush whose navigation has not landed yet.
+  let pendingRangeKeys: readonly string[] = [];
 
-  $effect(() => {
-    const key = currentControlKey();
-    if (key === synchronizedControlKey || controlState.interaction.type !== 'idle') {
-      return;
-    }
-    synchronizedControlKey = key;
-    // The adopted range arrived: this brush already stands on it, or on a gesture made after it,
-    // so a reset now would show the older range until that gesture's own commit lands.
-    if (key === adoptedControlKey) {
-      adoptedControlKey = null;
-      pinnedProjection = null;
-      return;
-    }
-    adoptedControlKey = null;
+  const showAddressRange = (): void => {
     controlState = createTimeRangeControlState({
       context: { selectionMaxIndex: projection.maxIndex },
       options: inertOptions,
       selectionIndexes: projection.selectionIndexes,
     });
-    // A range adopted from the other brush pinned its projection until the address caught up.
     pinnedProjection = null;
-    editRun.synchronize(reportRangeEditKey(range));
+  };
+
+  $effect(() => {
+    const address = currentAddress();
+    const decision = decideReportBrushAddress(
+      { ...synchronizedAddress, gesture: controlState.interaction.type !== 'idle', pendingRangeKeys },
+      address,
+    );
+    if (decision.type === 'none' || decision.type === 'wait') {
+      return;
+    }
+    synchronizedAddress = address;
+    if (decision.type === 'acknowledge') {
+      pendingRangeKeys = decision.pendingRangeKeys;
+      // With nothing left on its way, the selection is the address range: express it on the address scale.
+      if (pendingRangeKeys.length === 0) {
+        showAddressRange();
+      }
+      return;
+    }
+    if (decision.type === 'replace') {
+      pendingRangeKeys = [];
+      showAddressRange();
+      editRun.synchronize(reportRangeEditKey(range));
+    }
   });
 
   // Dragging pins the projection so the index origin — and with it the scale — cannot move
-  // underneath the pointer when the committed range starts before the data.
+  // underneath the pointer when the committed range starts before the data. The pin stays while a
+  // range of this brush is on its way, because the selection indexes are expressed on it.
   let pinnedProjection = $state<ReportRangeProjection | null>(null);
   let axisWidth = $state<number | undefined>();
   const activeProjection = $derived(pinnedProjection ?? projection);
@@ -143,6 +156,10 @@
       return;
     }
     commitRange(next, options);
+    pendingRangeKeys = [
+      ...pendingRangeKeys,
+      reportBrushRangeKey(next, reportRangeProjection(next, generatedDate, dateDomain)),
+    ];
     rangeInput?.announce(next);
   };
 
@@ -160,7 +177,7 @@
     });
     pinnedProjection = adopted;
     editRun.synchronize(reportRangeEditKey(next));
-    adoptedControlKey = controlKeyFor(next, adopted);
+    pendingRangeKeys = [...pendingRangeKeys, reportBrushRangeKey(next, adopted)];
   };
   $effect(() => {
     const input = reportRangeInputs.register(adoptRange);
@@ -193,7 +210,6 @@
       return false;
     }
     controlState = transition.state;
-    pinnedProjection = controlState.interaction.type === 'idle' ? null : basis;
     const dragging = controlState.interaction.type !== 'idle';
     rangeInput?.holdPointer(dragging && controlState.interaction.type !== 'keyboard-run');
     for (const command of transition.commands) {
@@ -207,6 +223,7 @@
         editRun.commit();
       }
     }
+    pinnedProjection = dragging || pendingRangeKeys.length > 0 ? basis : null;
     return true;
   };
 

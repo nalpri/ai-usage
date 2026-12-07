@@ -28,6 +28,88 @@ export interface ReportRangeProjection {
   readonly summary: string;
 }
 
+/**
+ * The range a brush selection stands on, as projected onto the brush scale. It names the range
+ * only: the chart options are a separate key, so a change of options never reads as a new range.
+ */
+export const reportBrushRangeKey = (range: DashboardDateRangeSearch, projection: ReportRangeProjection): string =>
+  JSON.stringify([
+    reportRangeEditKey(range),
+    projection.domainFirst.getTime(),
+    projection.maxIndex,
+    ...projection.selectionIndexes,
+  ]);
+
+/** What a range brush holds when the address changes. */
+export interface ReportBrushHolding {
+  /** True while a pointer drag or a keyboard series is under way on this brush. */
+  readonly gesture: boolean;
+  /** Options key of the address this brush last synchronized with. */
+  readonly optionsKey: string;
+  /**
+   * Ranges this brush stands or stood on, committed by it or adopted from the other brush of the
+   * page, whose navigation has not reached the address yet; oldest first, the last one is shown.
+   */
+  readonly pendingRangeKeys: readonly string[];
+  /** Range key of the address this brush last synchronized with. */
+  readonly rangeKey: string;
+}
+
+/** What the address says now. */
+export interface ReportBrushAddress {
+  readonly optionsKey: string;
+  readonly rangeKey: string;
+}
+
+export type ReportBrushAddressDecision =
+  /** The address names what this brush already synchronized. */
+  | { readonly type: 'none' }
+  /** A gesture is under way: decide again once it ends, never cancel it. */
+  | { readonly type: 'wait' }
+  /**
+   * The address reached a range this brush holds. The selection stays; the ranges before it are
+   * superseded and the ones after it are still on their way. With none left, the selection is the
+   * address range itself. Any new options are taken as well.
+   */
+  | { readonly pendingRangeKeys: readonly string[]; readonly type: 'acknowledge' }
+  /** Only the options changed: take them and keep the selection, its projection and the edit run. */
+  | { readonly type: 'apply-options' }
+  /** The address names a range this brush neither holds nor adopted: show it. */
+  | { readonly type: 'replace' };
+
+/**
+ * The one rule both range brushes of the report page follow when the address changes.
+ *
+ * | Address against what the brush holds                      | Idle               | Gesture |
+ * |-----------------------------------------------------------|--------------------|---------|
+ * | range and options unchanged                               | none               | none    |
+ * | options changed only (Auto recomputed the interval, ...)  | apply-options      | wait    |
+ * | range is one of the pending ranges, whatever the options  | acknowledge (rest) | wait    |
+ * | range neither synchronized nor pending (Back, a link, ...) | replace            | wait    |
+ *
+ * A later navigation aborts an earlier one that has not landed, so the address reaching a pending
+ * range supersedes every range committed or adopted before it: the last match is the one.
+ */
+export const decideReportBrushAddress = (
+  held: ReportBrushHolding,
+  address: ReportBrushAddress,
+): ReportBrushAddressDecision => {
+  if (address.rangeKey === held.rangeKey && address.optionsKey === held.optionsKey) {
+    return { type: 'none' };
+  }
+  if (held.gesture) {
+    return { type: 'wait' };
+  }
+  const landed = held.pendingRangeKeys.lastIndexOf(address.rangeKey);
+  if (landed >= 0) {
+    return { pendingRangeKeys: held.pendingRangeKeys.slice(landed + 1), type: 'acknowledge' };
+  }
+  if (address.rangeKey === held.rangeKey) {
+    return { type: 'apply-options' };
+  }
+  return { type: 'replace' };
+};
+
 const inputDateFormatter = new Intl.DateTimeFormat('en', { day: '2-digit', month: 'short', year: 'numeric' });
 const summaryDayFormatter = new Intl.DateTimeFormat('en', { day: 'numeric', month: 'short' });
 const summaryEndFormatter = new Intl.DateTimeFormat('en', { day: '2-digit', month: 'short', year: 'numeric' });

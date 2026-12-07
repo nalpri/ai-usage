@@ -783,6 +783,132 @@ test('a key on one brush during a pointer drag on the other edits nothing', asyn
   await expect(explorer.getByRole('slider', { name: 'End date' })).toHaveAttribute('aria-valuetext', draggedEnd ?? '');
 });
 
+type BrushHandleName = 'End date' | 'Start date';
+
+interface IntervalCrossing {
+  /** Interval Auto resolves once the keyed range lands. */
+  readonly crossedTo: 'Day' | 'Week';
+  /** The brush that takes the keyboard series; the other one takes the pointer drag. */
+  readonly keyed: 'activity' | 'period';
+  /** The handle ArrowRight moves ten days; the drag moves the other endpoint inwards. */
+  readonly keyedHandle: BrushHandleName;
+  readonly startUrl: string;
+}
+
+// A keyboard series whose range crosses Auto's 120-day limit, then a drag on the other brush that
+// starts before the series' navigation lands: the address then changes the interval as well as the
+// range, which must not read as a range this brush neither holds nor adopted.
+const expectBothEditsAcrossAnIntervalChange = async (page: Page, crossing: IntervalCrossing): Promise<void> => {
+  await page.clock.install();
+  await openHydratedReport(page, crossing.startUrl);
+  await waitForFocusedReportSettled(page);
+  const explorer = await openActivityExplorer(page);
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000);
+  const startRange = reportRangeValue(page);
+  const startInterval = crossing.crossedTo === 'Week' ? 'Day' : 'Week';
+  await expect(explorer.getByRole('radio', { exact: true, name: `Auto (${startInterval})` })).toBeChecked();
+  const periodBrush = reportPeriodFor(page).locator('[data-report-range-part="period-brush"]');
+  await expect(periodBrush).toBeVisible();
+  const keyedBrush = crossing.keyed === 'period' ? periodBrush : explorer;
+  const draggedBrush = crossing.keyed === 'period' ? explorer : periodBrush;
+  const draggedHandle: BrushHandleName = crossing.keyedHandle === 'Start date' ? 'End date' : 'Start date';
+  const keyed = keyedBrush.getByRole('slider', { name: crossing.keyedHandle });
+  await keyed.focus();
+  for (let press = 0; press < 10; press += 1) {
+    await page.keyboard.press('ArrowRight');
+  }
+  const keyedValue = await keyed.getAttribute('aria-valuetext');
+  const dragged = draggedBrush.getByRole('slider', { name: draggedHandle });
+  await dragged.scrollIntoViewIfNeeded();
+  const box = await dragged.boundingBox();
+  if (!box) {
+    throw new Error('The dragged handle has no box');
+  }
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  // The press settled the series: its range lands, with the other interval, while the drag is under way.
+  await expect.poll(() => reportRangeValue(page)).not.toBe(startRange);
+  await expect(explorer.getByRole('radio', { exact: true, name: `Auto (${crossing.crossedTo})` })).toBeChecked();
+  const inwards = draggedHandle === 'Start date' ? 30 : -30;
+  await page.mouse.move(box.x + box.width / 2 + inwards, box.y + box.height / 2, { steps: 4 });
+  const draggedValue = await dragged.getAttribute('aria-valuetext');
+  // Every value the dragged handle shows from the release on: it must not jump back in between.
+  await dragged.evaluate((element) => {
+    const shown: (string | null)[] = [];
+    Reflect.set(globalThis, '__shownDragged', shown);
+    new MutationObserver(() => shown.push(element.getAttribute('aria-valuetext'))).observe(element, {
+      attributeFilter: ['aria-valuetext'],
+    });
+  });
+  await page.mouse.up();
+  await page.waitForTimeout(500);
+  const afterDrag = reportRangeValue(page);
+  await page.clock.runFor(1000);
+  await page.waitForTimeout(500);
+  expect(reportRangeValue(page)).toBe(afterDrag);
+  await waitForFocusedReportSettled(page);
+  // Both edits survive on both brushes: the keyed endpoint and the dragged one.
+  for (const brush of [periodBrush, explorer]) {
+    await expect(brush.getByRole('slider', { name: crossing.keyedHandle })).toHaveAttribute(
+      'aria-valuetext',
+      keyedValue ?? '',
+    );
+    await expect(brush.getByRole('slider', { name: draggedHandle })).toHaveAttribute(
+      'aria-valuetext',
+      draggedValue ?? '',
+    );
+  }
+  const otherShownValues = await page.evaluate((expected) => {
+    const shown: unknown = Reflect.get(globalThis, '__shownDragged');
+    return Array.isArray(shown) ? shown.filter((value) => value !== expected) : ['no record'];
+  }, draggedValue);
+  expect(otherShownValues).toEqual([]);
+};
+
+test('a period keyboard series that turns Auto from days to weeks keeps a drag on the Activity brush', async ({
+  page,
+}) => {
+  await expectBothEditsAcrossAnIntervalChange(page, {
+    crossedTo: 'Week',
+    keyed: 'period',
+    keyedHandle: 'End date',
+    startUrl: '/?range=2026-01-20..2026-05-15',
+  });
+});
+
+test('a period keyboard series that turns Auto from weeks to days keeps a drag on the Activity brush', async ({
+  page,
+}) => {
+  await expectBothEditsAcrossAnIntervalChange(page, {
+    crossedTo: 'Day',
+    keyed: 'period',
+    keyedHandle: 'Start date',
+    startUrl: '/?range=2026-01-20..2026-05-25',
+  });
+});
+
+test('an Activity keyboard series that turns Auto from days to weeks keeps a drag on the period brush', async ({
+  page,
+}) => {
+  await expectBothEditsAcrossAnIntervalChange(page, {
+    crossedTo: 'Week',
+    keyed: 'activity',
+    keyedHandle: 'End date',
+    startUrl: '/?range=2026-01-20..2026-05-15',
+  });
+});
+
+test('an Activity keyboard series that turns Auto from weeks to days keeps a drag on the period brush', async ({
+  page,
+}) => {
+  await expectBothEditsAcrossAnIntervalChange(page, {
+    crossedTo: 'Day',
+    keyed: 'activity',
+    keyedHandle: 'Start date',
+    startUrl: '/?range=2026-01-20..2026-05-25',
+  });
+});
+
 test('commits preset, text, keyboard, and pointer report ranges to the URL', async ({ page }) => {
   await openHydratedReport(page);
 
