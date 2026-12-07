@@ -31,7 +31,9 @@ import {
   readRepoAiUsageConfig,
   repoAiUsageConfigPath,
   updateAiUsageConfig,
+  writeAiUsageConfig,
 } from '@ai-usage/local-machine/machine-config';
+import type { AiUsageConfig } from '@ai-usage/report-core/project-alias';
 import { type CollectionSourceId, updateSourcePolicyOverrides } from '@ai-usage/report-core/source-control';
 import { Cause, Effect, Exit, Option } from 'effect';
 import { setConfigLockReclaimHookForTesting } from './internal/config-lock-reclaim-hook';
@@ -1567,6 +1569,132 @@ describe('durable JSON replacement', () => {
       expect(calls).not.toContain('rename temporary target');
     } finally {
       rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('config tolerance at each level (recorded on f9f963c1, before the config guards became schemas)', () => {
+  const homeWith = async (files: Readonly<Record<string, string>>) => {
+    const home = await mkdtemp('ai-usage-config-tolerance-');
+    const storage = createLocalHistoryStorage(home);
+    const directory = path.dirname(aiUsageConfigPath(storage));
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+    for (const [name, text] of Object.entries(files)) {
+      writeFileSync(path.join(directory, name), text, { mode: 0o600 });
+    }
+    return { home, storage };
+  };
+  const run = <A, E>(
+    storage: ReturnType<typeof createLocalHistoryStorage>,
+    effect: Effect.Effect<A, E, LocalHistoryStorage>,
+  ) => Effect.runPromise(effect.pipe(Effect.provideService(LocalHistoryStorage, storage)));
+  const persistedConfig = (storage: ReturnType<typeof createLocalHistoryStorage>): unknown =>
+    JSON.parse(readFileSync(aiUsageConfigPath(storage), 'utf8'));
+
+  const withUnknownKeys = {
+    cursor: { user: 'fixture-user', zzCursorExtra: { nested: true } },
+    projectAliases: [{ match: ['/work/alpha'], name: 'alpha', zzAliasExtra: 1 }],
+    zzTopExtra: ['kept'],
+  };
+
+  test('keeps unknown keys at the top, in a projectAliases entry and in cursor through reads, updates and writes', async () => {
+    const { home, storage } = await homeWith({ 'config.json': JSON.stringify(withUnknownKeys) });
+    try {
+      expect<unknown>(await run(storage, readAiUsageConfig)).toEqual(withUnknownKeys);
+
+      const jira = { enabled: false };
+      await run(
+        storage,
+        updateAiUsageConfig((config) => ({ ...config, jira })),
+      );
+      expect(persistedConfig(storage)).toEqual({ ...withUnknownKeys, jira });
+
+      await run(storage, writeAiUsageConfig(await run(storage, readAiUsageConfig)));
+      expect(persistedConfig(storage)).toEqual({ ...withUnknownKeys, jira });
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test('accepts an optional section set to undefined in a config an updater returns', async () => {
+    const { home, storage } = await homeWith({ 'config.json': JSON.stringify({ cursor: { user: 'fixture-user' } }) });
+    try {
+      // The declared type forbids a present `undefined`; an untyped caller can still return one, and the check
+      // reads it as an absent section.
+      const withUndefinedSections = (config: AiUsageConfig) =>
+        ({ ...config, github: undefined, jira: undefined, skills: undefined }) as unknown as AiUsageConfig;
+      const written = await run(storage, updateAiUsageConfig(withUndefinedSections));
+
+      expect(written).toEqual({ cursor: { user: 'fixture-user' } });
+      expect(persistedConfig(storage)).toEqual({ cursor: { user: 'fixture-user' } });
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test('a machine.json with an extra key is accepted and returned with it by both machine readers', async () => {
+    const machine = { id: 'machine-fixture', label: 'Fixture workstation', zzExtra: 'kept' };
+    const { home, storage } = await homeWith({ 'machine.json': JSON.stringify(machine) });
+    try {
+      expect<unknown>(await run(storage, readMachineConfigIfPresent)).toEqual(machine);
+      expect<unknown>(await run(storage, ensureMachineConfig)).toEqual(machine);
+      expect(JSON.parse(readFileSync(machineConfigPath(storage), 'utf8'))).toEqual(machine);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  const account = { ghUser: 'fixture-user', host: 'github.com', owner: 'fixture-owner' };
+  const refused: readonly (readonly [string, Record<string, unknown>])[] = [
+    ['an unknown key in github', { github: { enabled: true, zzExtra: 1 } }],
+    ['an unknown key in a github account', { github: { accounts: [{ ...account, zzExtra: 1 }] } }],
+    ['an unknown key in jira', { jira: { enabled: true, zzExtra: 1 } }],
+    ...[
+      'campaignLabelOverrides',
+      'projectAliases',
+      'projectGroups',
+      'cursor',
+      'skills',
+      'sourcePolicies',
+      'routing',
+      'delegation',
+      'github',
+      'jira',
+    ].map((section): readonly [string, Record<string, unknown>] => [`${section} set to null`, { [section]: null }]),
+  ];
+
+  test.each(refused)('refuses %s', async (_name, config) => {
+    const { home, storage } = await homeWith({ 'config.json': JSON.stringify(config) });
+    try {
+      const failure = await run(storage, readAiUsageConfig.pipe(Effect.flip));
+
+      expect(failure).toBeInstanceOf(LocalHistoryError);
+      expect(failure.message).toBe(`Invalid ai-usage config: ${aiUsageConfigPath(storage)}`);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test('a repository module config with an unknown key is accepted and returned with it', async () => {
+    const { home, storage } = await homeWith({ 'config.json': JSON.stringify({ cursor: { user: 'fixture-user' } }) });
+    const cwd = await mkdtemp('ai-usage-config-tolerance-repo-');
+    try {
+      writeFileSync(
+        repoAiUsageConfigPath(cwd),
+        "export default { cursor: { usageExportDir: 'exports', zzCursorExtra: 1 }, zzRepoExtra: { nested: true } };\n",
+      );
+
+      expect<unknown>(await run(storage, readRepoAiUsageConfig(cwd))).toEqual({
+        cursor: { usageExportDir: 'exports', zzCursorExtra: 1 },
+        zzRepoExtra: { nested: true },
+      });
+      expect<unknown>(await run(storage, readMergedAiUsageConfigFrom(cwd))).toEqual({
+        cursor: { usageExportDir: 'exports', user: 'fixture-user', zzCursorExtra: 1 },
+        zzRepoExtra: { nested: true },
+      });
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+      rmSync(cwd, { recursive: true, force: true });
     }
   });
 });
