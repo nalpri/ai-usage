@@ -1460,7 +1460,9 @@ editor) landed earlier in #155 and is unchanged.
 - `work-thread-intake.svelte`: the create command and the awaited `invalidateWorkThreadQueries`
   are one mutation. `retryCommand` keeps its meaning.
 - `jira/work-jira-intake.svelte`: Follow, Attach, Dismiss and Undo go through one episode, and
-  failures stay keyed by their item.
+  failures stay keyed by their item. A dismissed ticket has no item line, so a refusal or a failure
+  of its Undo (the restore) is said in that ticket's "dismissed; it stays hidden" status line, the
+  way the combine form says it on its Undo line.
 - A submit refused while the form's command is pending says so in that form's existing failure
   line:
   - detail: "Another action on this task is still being recorded.";
@@ -1485,3 +1487,9 @@ editor) landed earlier in #155 and is unchanged.
     creation). Four dispatch two clicks in one task and check each form's busy sentence, on the
     item acted on for the Jira intake and across both paths of the detail, one command sent, and
     the sentence gone once the command has settled.
+  - The closing fix added two more. One holds a task command (Reopen) and refuses the follow-up
+    restore (Undo) in the same task, the reverse of the detail crossing above; it fails once the
+    `if (busy)` guard of `restoreFollowState` is deleted. The other dispatches two Undo clicks of a
+    dismissed Jira ticket in one task: the first sends the restore, the second is refused, and the
+    busy sentence shows in that ticket's status line. Before the closing fix that refusal was shown
+    nowhere.
