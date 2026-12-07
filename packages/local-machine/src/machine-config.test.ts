@@ -28,10 +28,12 @@ import {
   readAiUsageConfig,
   readMachineConfigIfPresent,
   readMergedAiUsageConfigFrom,
+  readRepoAiUsageConfig,
+  repoAiUsageConfigPath,
   updateAiUsageConfig,
 } from '@ai-usage/local-machine/machine-config';
 import { type CollectionSourceId, updateSourcePolicyOverrides } from '@ai-usage/report-core/source-control';
-import { Effect } from 'effect';
+import { Cause, Effect, Exit, Option } from 'effect';
 import { setConfigLockReclaimHookForTesting } from './internal/config-lock-reclaim-hook';
 import { writeJsonAtomically } from './machine-config';
 
@@ -477,6 +479,135 @@ describe('machine config', () => {
       expect(failure.operation).toBe('updateAiUsageConfig');
       expect(formatLocalHistoryError(failure)).not.toContain('fixturetoken');
       expect(JSON.stringify(failure)).not.toContain('fixturetoken');
+    });
+  });
+
+  // A config that cannot be used fails in the typed channel whatever makes it unusable: text that is not
+  // JSON (or not a module), a value of the wrong shape, a field of the wrong type, a missing export, an
+  // export that throws while it is inspected. The first row of each reader is the failure that was typed
+  // already; every other row must fail exactly like it, and a `Die` fails the row.
+  describe('an unusable config fails typed whatever makes it unusable', () => {
+    const outcomeOf = (
+      exit: Exit.Exit<unknown, LocalHistoryError>,
+    ):
+      | { readonly outcome: 'success' }
+      | { readonly outcome: 'die' }
+      | { readonly outcome: 'fail'; readonly error: LocalHistoryError | undefined } => {
+      if (Exit.isSuccess(exit)) {
+        return { outcome: 'success' };
+      }
+      if (Cause.hasDies(exit.cause)) {
+        return { outcome: 'die' };
+      }
+      return { outcome: 'fail', error: Option.getOrUndefined(Cause.findErrorOption(exit.cause)) };
+    };
+
+    const typedFailureOf = (exit: Exit.Exit<unknown, LocalHistoryError>): LocalHistoryError => {
+      const outcome = outcomeOf(exit);
+      if (outcome.outcome !== 'fail' || outcome.error === undefined) {
+        throw new Error(`expected a typed failure, got ${outcome.outcome}`);
+      }
+      return outcome.error;
+    };
+
+    const shapeMessage = (filePath: string) => `Invalid ai-usage config: ${filePath}`;
+
+    const homeContents: ReadonlyArray<readonly [string, string, 'not-json' | 'shape']> = [
+      ['text that is not JSON', '{"sourcePolicies": fixturetoken}', 'not-json'],
+      ['an array', '[]', 'shape'],
+      ['a number', '7', 'shape'],
+      ['null', 'null', 'shape'],
+      ['a string', '"config"', 'shape'],
+      ['a boolean', 'true', 'shape'],
+      ['campaignLabelOverrides of the wrong type', '{"campaignLabelOverrides":7}', 'shape'],
+      ['projectAliases of the wrong type', '{"projectAliases":7}', 'shape'],
+      ['a projectAliases entry of the wrong shape', '{"projectAliases":[{"name":"one","match":"one"}]}', 'shape'],
+      ['projectGroups of the wrong shape', '{"projectGroups":[{"id":"group-1","name":"one","sources":[{}]}]}', 'shape'],
+      ['cursor of the wrong type', '{"cursor":[]}', 'shape'],
+      ['cursor.usageExportPaths of the wrong type', '{"cursor":{"usageExportPaths":[1]}}', 'shape'],
+      ['cursor.usageExportDir of the wrong type', '{"cursor":{"usageExportDir":1}}', 'shape'],
+      ['cursor.reconcileWindowMs out of range', '{"cursor":{"reconcileWindowMs":0}}', 'shape'],
+      ['cursor.clusterGapMs of the wrong type', '{"cursor":{"clusterGapMs":1.5}}', 'shape'],
+      ['cursor.maxSessionSpanMs of the wrong type', '{"cursor":{"maxSessionSpanMs":"1"}}', 'shape'],
+      ['cursor.user of the wrong type', '{"cursor":{"user":1}}', 'shape'],
+      ['skills of the wrong shape', '{"skills":{"projectsRootPath":""}}', 'shape'],
+      ['sourcePolicies of the wrong type', '{"sourcePolicies":7}', 'shape'],
+      ['routing of the wrong shape', '{"routing":{"executors":"all"}}', 'shape'],
+      ['delegation of the wrong shape', '{"delegation":{"rules":"none"}}', 'shape'],
+      ['github of the wrong type', '{"github":7}', 'shape'],
+      ['jira of the wrong type', '{"jira":7}', 'shape'],
+    ];
+
+    test.each(homeContents)('home config: %s', async (_case, text, kind) => {
+      const home = await mkdtemp('ai-usage-machine-config-unusable-home-');
+      try {
+        const storage = createLocalHistoryStorage(home);
+        const filePath = aiUsageConfigPath(storage);
+        mkdirSync(path.dirname(filePath), { recursive: true });
+        writeFileSync(filePath, text, { mode: 0o600 });
+
+        const exit = await Effect.runPromiseExit(
+          readAiUsageConfig.pipe(Effect.provideService(LocalHistoryStorage, storage)),
+        );
+
+        expect(outcomeOf(exit).outcome).toBe('fail');
+        const failure = typedFailureOf(exit);
+        expect(failure).toBeInstanceOf(LocalHistoryError);
+        expect(failure.operation).toBe('readAiUsageConfig');
+        expect(failure.path).toBe(filePath);
+        if (kind === 'shape') {
+          // The sentence the operator read when this died stays the message of the typed failure.
+          expect(failure.message).toBe(shapeMessage(filePath));
+        }
+        expect(formatLocalHistoryError(failure)).not.toContain('fixturetoken');
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+      }
+    });
+
+    const repoModules: ReadonlyArray<readonly [string, string, 'not-module' | 'home-only' | 'shape']> = [
+      ['text that is not a module', 'export default {', 'not-module'],
+      ['a home-only section', 'export default { routing: { executors: [] } };', 'home-only'],
+      ['an array export', 'export default [];', 'shape'],
+      ['a number export', 'export default 7;', 'shape'],
+      ['a null export', 'export default null;', 'shape'],
+      ['a string export', "export default 'config';", 'shape'],
+      ['no default or config export', 'export const other = {};', 'shape'],
+      ['a config export of the wrong shape', 'export const config = { projectAliases: 7 };', 'shape'],
+      ['projectAliases of the wrong type', 'export default { projectAliases: 7 };', 'shape'],
+      ['cursor of the wrong type', 'export default { cursor: 5 };', 'shape'],
+      ['skills of the wrong shape', "export default { skills: { projectsRootPath: '' } };", 'shape'],
+      [
+        'a field whose getter throws',
+        "export default { get projectAliases() { throw new Error('fixture getter'); } };",
+        'shape',
+      ],
+      [
+        'an export whose own keys cannot be read',
+        "export default new Proxy({}, { getOwnPropertyDescriptor() { throw new Error('fixture trap'); } });",
+        'shape',
+      ],
+    ];
+
+    test.each(repoModules)('repository config: %s', async (_case, source, kind) => {
+      const cwd = await mkdtemp('ai-usage-machine-config-unusable-repo-');
+      try {
+        const filePath = repoAiUsageConfigPath(cwd);
+        writeFileSync(filePath, source);
+
+        const exit = await Effect.runPromiseExit(readRepoAiUsageConfig(cwd));
+
+        expect(outcomeOf(exit).outcome).toBe('fail');
+        const failure = typedFailureOf(exit);
+        expect(failure).toBeInstanceOf(LocalHistoryError);
+        expect(failure.operation).toBe('importAiUsageConfig');
+        expect(failure.path).toBe(filePath);
+        if (kind === 'shape') {
+          expect(failure.message).toBe(shapeMessage(filePath));
+        }
+      } finally {
+        rmSync(cwd, { recursive: true, force: true });
+      }
     });
   });
 
