@@ -503,36 +503,46 @@ interface SkillPartition {
 interface SkillTally {
   failures: ReadFailureCounter;
   observations: unknown[];
+  /** The store read; a test passes one that fails or bounds a chosen range. */
+  readonly query: typeof querySkillObservations;
   reads: number;
   refused: { exposure: number; invocation: number; unknown: number };
   skipped: number;
   truncatedReads: number;
 }
 
+/** One distinct stored `observed_at` text of a partition and the rows stored at it. */
+interface SkillInstant {
+  readonly observedAt: string;
+  readonly rows: number;
+}
+
 /**
  * Reads one (machine, harness, skill, tier) partition between two stored `observed_at` texts (inclusive). A read
  * the store's bound cut short is split in two halves of its distinct instants and read again; a single instant
- * with more rows than the bound is counted in `truncatedReads`.
+ * with more rows than the bound is counted in `truncatedReads`. A failed read counts the rows of its own
+ * instants, so a failed half never counts the rows of the other.
  */
 const readSkillPartition = async (
   dbPath: string,
   partition: SkillPartition,
-  instants: readonly string[],
+  instants: readonly SkillInstant[],
   tally: SkillTally,
 ): Promise<void> => {
-  const from = instants[0];
-  const to = instants.at(-1);
+  const from = instants[0]?.observedAt;
+  const to = instants.at(-1)?.observedAt;
   if (from === undefined || to === undefined) {
     return;
   }
+  const rangeRows = instants.reduce((total, instant) => total + instant.rows, 0);
   const { tier } = partition;
   if (!isSkillObservationTier(tier)) {
-    tally.failures.recordReason('not queryable, unknown tier', partition.rows);
+    tally.failures.recordReason('not queryable, unknown tier', rangeRows);
     return;
   }
   const read = await Effect.runPromise(
     Effect.result(
-      querySkillObservations({
+      tally.query({
         dbPath,
         from,
         harnessKey: partition.harnessKey,
@@ -545,7 +555,7 @@ const readSkillPartition = async (
   );
   tally.reads += 1;
   if (Result.isFailure(read)) {
-    tally.failures.record(read.failure, partition.rows);
+    tally.failures.record(read.failure, rangeRows);
     return;
   }
   if (read.success.truncated && instants.length > 1) {
@@ -562,7 +572,10 @@ const readSkillPartition = async (
   tally.refused.unknown += read.success.refusedRows.unknown;
 };
 
-const countSkillObservations = async (dbPath: string): Promise<SkillObservationsCount | 'table-absent'> => {
+export const countSkillObservations = async (
+  dbPath: string,
+  query: typeof querySkillObservations = querySkillObservations,
+): Promise<SkillObservationsCount | 'table-absent'> => {
   const census = withCensusConnection(dbPath, 'skill_observations', (db) => {
     const partitions = db
       .query<SkillPartition, []>(
@@ -572,14 +585,13 @@ const countSkillObservations = async (dbPath: string): Promise<SkillObservations
           ORDER BY machine_id, harness_key, skill_name, tier`,
       )
       .all();
-    const instantsOf = db.query<{ observedAt: string }, [string, string, string, string]>(
-      `SELECT DISTINCT observed_at AS observedAt FROM skill_observations
-        WHERE machine_id = ? AND harness_key = ? AND skill_name = ? AND tier = ? ORDER BY observed_at`,
+    const instantsOf = db.query<SkillInstant, [string, string, string, string]>(
+      `SELECT observed_at AS observedAt, COUNT(*) AS rows FROM skill_observations
+        WHERE machine_id = ? AND harness_key = ? AND skill_name = ? AND tier = ?
+        GROUP BY observed_at ORDER BY observed_at`,
     );
     return partitions.map((partition) => ({
-      instants: instantsOf
-        .all(partition.machineId, partition.harnessKey, partition.skillName, partition.tier)
-        .map(({ observedAt }) => observedAt),
+      instants: instantsOf.all(partition.machineId, partition.harnessKey, partition.skillName, partition.tier),
       partition,
     }));
   });
@@ -589,6 +601,7 @@ const countSkillObservations = async (dbPath: string): Promise<SkillObservations
   const tally: SkillTally = {
     failures: new ReadFailureCounter(),
     observations: [],
+    query,
     reads: 0,
     refused: { exposure: 0, invocation: 0, unknown: 0 },
     skipped: 0,

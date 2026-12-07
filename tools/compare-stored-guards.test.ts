@@ -5,6 +5,7 @@ import { chmodSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { actualCost, normalizeUsageRow } from '@ai-usage/report-core/usage-row';
+import { querySkillObservations } from '@ai-usage/usage-store/reader';
 import { importLocalRows, usageStorePath } from '@ai-usage/usage-store/testing';
 import {
   importCodexWorkObservations,
@@ -12,7 +13,7 @@ import {
   importSkillObservations,
 } from '@ai-usage/usage-store/writer';
 import { Effect } from 'effect';
-import { compareStoredGuards, writeParsedJson } from './compare-stored-guards';
+import { compareStoredGuards, countSkillObservations, writeParsedJson } from './compare-stored-guards';
 
 const machine = { id: 'synthetic-machine', label: 'Synthetic machine' };
 const homes: string[] = [];
@@ -477,5 +478,45 @@ describe('compare-stored-guards, collection facts', () => {
     });
     // Two partitions read once each, and the large one split once: the whole read, then its two halves.
     expect(skills === 'table-absent' ? 0 : skills.reads).toBe(5);
+  });
+
+  test('counts a failed split read by the rows of its own instants, not by the whole partition', async () => {
+    const instants = [
+      '2026-01-01T00:00:00.000Z',
+      '2026-01-01T00:01:00.000Z',
+      '2026-01-01T00:02:00.000Z',
+      '2026-01-01T00:03:00.000Z',
+    ];
+    // Six rows over four instants: two at the first and the last, one at each between.
+    const rows = [instants[0], instants[0], instants[1], instants[2], instants[3], instants[3]];
+    const dbPath = await collectionFactStore((db) => {
+      const insert = db.query(
+        `INSERT INTO skill_observations (harness_key, skill_name, tier, machine_id, session_id, observation_key,
+           observed_at, project_path, resolved_path, args_present, success, first_observed_at, last_observed_at)
+         VALUES ('codex', 'catalogue', 'exposed', ?, 'session-1', ?, ?, NULL, NULL, NULL, NULL, ?, ?)`,
+      );
+      for (const [index, observedAt] of rows.entries()) {
+        insert.run(machine.id, `exposure-${index}`, observedAt, observedAt, observedAt);
+      }
+    });
+    // A read bound of two rows cuts the six-row partition short; the read of its older half (the first two
+    // instants, three rows) then fails with the store's own typed error (a read bound it refuses).
+    const read: typeof querySkillObservations = (input) =>
+      querySkillObservations({
+        ...input,
+        maximumObservations:
+          input.skillName === 'catalogue' && input.from === instants[0] && input.to === instants[1] ? 0 : 2,
+      });
+
+    const skills = await countSkillObservations(dbPath, read);
+
+    expect(skills).toMatchObject({
+      observations: 3 + 3,
+      readFailures: { rows: 3 },
+      rows: 3 + rows.length,
+      rowsNotReached: 0,
+      skipped: 0,
+      truncatedReads: 0,
+    });
   });
 });
