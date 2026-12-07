@@ -65,7 +65,6 @@
     isReportBootstrapReadFailure,
     refreshReportDestination,
     reportDestinationQueryOptions,
-    reportDestinationReadSinceInvalidation,
   } from '../../../query/options/report-destination';
   import {
     increaseSessionWindowDepth,
@@ -89,11 +88,7 @@
   import CampaignLabelEditor from '../actions/campaign-label-editor.svelte';
   import type { CampaignLabelEditorState } from '../actions/campaign-label-editor-state';
   import type { CampaignSessionControlsBinding } from '../actions/campaign-session-controls-binding';
-  import {
-    projectGroupsAfterWarningCleanup,
-    type ReportGroupsRead,
-    saveProjectGroupsAtRevision,
-  } from '../actions/project';
+  import { projectGroupsAfterWarningCleanup } from '../actions/project';
   import { createProjectWarningCleanup } from '../actions/project-group-save';
   import QuotaHistoryOwner from '../actions/quota-history-owner.svelte';
   import { reportMutationsEnabled } from '../actions/report-mutation-availability';
@@ -609,30 +604,13 @@
     timelineValue = options.value;
   };
   const currentRevision = (): string => commit?.descriptor.revision ?? initialDescriptor.revision;
-  // A read the view keeps at an older revision than the current publication (an open session
-  // detail, or Sessions until its new data is applied) may predate a write the engine accepted: a
-  // save publishes before it completes, so it is past that revision, and no read comes until the
-  // operator closes the detail or applies the update. Until the destination is read again after an
-  // invalidation, its project groups may also predate such a write.
-  const readRevision = (): ReportGroupsRead => {
-    if (newerSessionRevision) {
-      return { detailOpen: detailRoute !== null, kind: 'older-than-publication' };
-    }
-    return reportDestinationReadSinceInvalidation(queryClient)
-      ? { kind: 'read', revision: currentRevision() }
-      : { kind: 'not-read-again' };
-  };
-  const persistProjectGroups = async (
-    groups: readonly ProjectGroupConfig[],
-    revision = currentRevision(),
-  ): Promise<void> => {
+  // `revision` is the revision the groups the save starts from were read at: the engine replaces the
+  // groups only while they still equal that revision's, and refuses otherwise (ADR 0116).
+  const persistProjectGroups = async (groups: readonly ProjectGroupConfig[], revision: string): Promise<void> => {
     if (!mutationsEnabled) {
       throw new Error('Project groups can only be saved while source control is live.');
     }
-    await saveProjectGroupsAtRevision(groups, revision, readRevision, async (next, current) => {
-      const command = await buildProjectGroupReferenceCommand(next, current);
-      await projectGroupsMutation.mutateAsync(command);
-    });
+    await projectGroupsMutation.mutateAsync(await buildProjectGroupReferenceCommand(groups, revision));
   };
   const loadProjectGroupConfigs = async (): Promise<{
     readonly groups: readonly ProjectGroupConfig[];
@@ -737,6 +715,7 @@
 {#snippet breakdownDestination()}
   {#if commit?.breakdown && modules.breakdown}
     {@const DashboardBreakdown = modules.breakdown.default}
+    {@const breakdownRevision = commit.breakdown.revision}
     <DashboardBreakdown
       data={{
         generatedAt: bootstrap.support.generatedAt,
@@ -760,10 +739,12 @@
         )}
       projectEditor={{
         disabled: !mutationsEnabled,
-        // The save's success invalidates the current report aliases, which reads this destination
-        // again; an explicit refetch here would read it twice, and wait for a network while offline.
+        // The save's success, and the engine's stale refusal, invalidate the current report aliases,
+        // which reads this destination again; an explicit refetch here would read it twice, and wait for
+        // a network while offline. The editor's groups are the breakdown's, so the save names the
+        // revision they were read at.
         onSave: async (groups) => {
-          await persistProjectGroups(groups);
+          await persistProjectGroups(groups, breakdownRevision);
         },
         payload: projectPayload,
       }}

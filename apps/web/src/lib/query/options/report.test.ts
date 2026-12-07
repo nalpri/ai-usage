@@ -15,6 +15,7 @@ import type {
   ReportRevisionBootstrapResult,
   ReportRevisionManifestResult,
 } from '@ai-usage/web-contract/report';
+import { ORPCError } from '@orpc/client';
 import { isCancelledError, MutationObserver, QueryObserver } from '@tanstack/svelte-query';
 import { ReportBootstrapUnavailableError, ReportReadUnavailableError } from '../../features/report/core/report-errors';
 import { demoReportPayload } from '../../foundation/report-data';
@@ -405,6 +406,48 @@ describe('Report Query options', () => {
     expect(queryClient.getQueryState(skillsKey)?.isInvalidated).toBe(false);
     expect(queryClient.getQueryState(exactKey)?.isInvalidated).toBe(false);
     queryClient.clear();
+  });
+
+  test('a project group save the engine refused as stale asks the current report again; another failure does not', async () => {
+    const destinationKey = ['web', 'current-alias', 'report-destination'] as const;
+    const exactKey = reportSupportKey({ revision });
+    const input = { command: 'replace-project-groups-by-reference', projectGroups: [], revision } as const;
+    const failedSave = async (failure: Error) => {
+      const queryClient = createWebQueryClient();
+      queryClient.setQueryData(destinationKey, { scope: 'destination' });
+      queryClient.setQueryData(exactKey, supportUnavailable);
+      const client: Pick<ReportMutationClient, 'saveProjectGroups'> = {
+        saveProjectGroups: () => Promise.reject(failure),
+      };
+      const mutation = new MutationObserver(queryClient, saveProjectGroupsMutationOptions(client, queryClient));
+      await expect(mutation.mutate(input)).rejects.toBe(failure);
+      const states = {
+        destination: queryClient.getQueryState(destinationKey)?.isInvalidated,
+        exact: queryClient.getQueryState(exactKey)?.isInvalidated,
+      };
+      queryClient.clear();
+      return states;
+    };
+
+    expect(
+      await failedSave(
+        new ORPCError('Conflict', {
+          data: { reason: 'project-groups-stale' },
+          defined: true,
+          message: 'Project groups changed since this report was read. Save again once it shows the new data.',
+        }),
+      ),
+    ).toEqual({ destination: true, exact: false });
+    expect(
+      await failedSave(
+        new ORPCError('EngineUnavailable', {
+          data: {},
+          defined: true,
+          message: 'Project groups are temporarily unavailable.',
+        }),
+      ),
+    ).toEqual({ destination: false, exact: false });
+    expect(await failedSave(new Error('network down'))).toEqual({ destination: false, exact: false });
   });
 
   test('NUM-13: a failed exact read rejects with its typed error and is fetched again, never cached as data', async () => {

@@ -16,6 +16,7 @@ import type {
   RevisionUnavailableError,
   SaveProjectGroupsInput,
 } from '@ai-usage/web-contract/report';
+import { ORPCError } from '@orpc/client';
 import { mutationOptions, type QueryClient, queryOptions } from '@tanstack/svelte-query';
 import {
   requireFocusedBreakdown,
@@ -181,6 +182,20 @@ export const setCampaignLabelOverrideMutationOptions = (
     retry: false,
   });
 
+/** The engine refused the save because the groups changed after the report read them (ADR 0116). */
+const isProjectGroupsStale = (error: unknown): boolean =>
+  error instanceof ORPCError &&
+  error.defined &&
+  error.code === 'Conflict' &&
+  typeof error.data === 'object' &&
+  error.data !== null &&
+  Reflect.get(error.data, 'reason') === 'project-groups-stale';
+
+/**
+ * A project group save. Its success, and the engine's refusal of groups that changed after they were
+ * read, both ask the current report aliases again, so the next read brings the current groups; the
+ * save stays pending until that read has landed.
+ */
 export const saveProjectGroupsMutationOptions = (
   client: Pick<ReportMutationClient, 'saveProjectGroups'>,
   queryClient: QueryClient,
@@ -188,6 +203,11 @@ export const saveProjectGroupsMutationOptions = (
   mutationOptions({
     mutationFn: async (input: SaveProjectGroupsInput) => await client.saveProjectGroups(input),
     mutationKey: ['web', 'mutation', 'project-groups'],
+    onError: async (error) => {
+      if (isProjectGroupsStale(error)) {
+        await queryClient.invalidateQueries({ queryKey: ['web', 'current-alias'] });
+      }
+    },
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ['web', 'current-alias'] });
     },
