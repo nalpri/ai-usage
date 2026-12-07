@@ -9,6 +9,7 @@ import {
   WORK_ATTENTION_BOUNDS,
   WORK_ATTENTION_KINDS,
   WORK_REQUEST_DORMANT_AFTER_MS,
+  WORK_SETTLING_INTERPRETATION_KINDS,
   type WorkAttentionDataset,
   type WorkAttentionKind,
   type WorkFact,
@@ -414,11 +415,13 @@ export const workUndeclaredSituation = (root: WorkRoot): string => {
  */
 export type WorkRootStanding = 'answered' | 'archived' | 'current' | 'handled' | 'none' | 'not-declared' | 'reconsider';
 
+// The settling kinds of the current request, keyed by the one list; its `earlier-*` kinds are
+// omitted: they settle a replaced declaration, not the root's current standing.
 const CLOSING_STANDINGS: Partial<Record<WorkInterpretationKind, WorkRootStanding>> = {
   'request-answered': 'answered',
   'request-archived': 'archived',
   'request-handled-elsewhere': 'handled',
-};
+} satisfies Record<Exclude<(typeof WORK_SETTLING_INTERPRETATION_KINDS)[number], `earlier-${string}`>, WorkRootStanding>;
 
 export const workRootStanding = (root: WorkRoot): WorkRootStanding => {
   if (root.key.harness === 'codex') {
@@ -523,12 +526,8 @@ const decisionOf = (root: WorkRoot, entry: WorkInterpretation): WorkRootDecision
   }
 };
 
-const DECISION_ORDER: readonly WorkInterpretationKind[] = [
-  'request-answered',
-  'request-handled-elsewhere',
-  'request-archived',
-  'earlier-request-answered',
-];
+// The one list, omitting `earlier-request-superseded`: a replaced declaration records no decision.
+const DECISION_ORDER = WORK_SETTLING_INTERPRETATION_KINDS.filter((kind) => kind !== 'earlier-request-superseded');
 
 export const workRootLastDecision = (root: WorkRoot): WorkRootDecision | null => {
   if (root.key.harness === 'codex') {

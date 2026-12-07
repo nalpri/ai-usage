@@ -1,6 +1,10 @@
 import { describe, expect, test } from 'bun:test';
 import { canonicalInstantFromDate } from '@ai-usage/report-core/canonical-instant';
-import type { WorkRoot } from '@ai-usage/report-core/work-attention';
+import {
+  WORK_SETTLING_INTERPRETATION_KINDS,
+  type WorkInterpretationKind,
+  type WorkRoot,
+} from '@ai-usage/report-core/work-attention';
 import { syntheticWorkAttentionDataset } from './attention/work-attention-synthetic';
 import { nativeQuestionRoot } from './attention/work-native.fixture';
 import {
@@ -507,6 +511,34 @@ describe('Work attention standing, last decision and next action (ADR 0056)', ()
     expect(workRootStanding(rootNamed('Toolbar refresh'))).toBe('reconsider');
     expect(workRootStanding(rootNamed('Release checklist'))).toBe('reconsider');
     expect(workRootStanding(rootNamed('Viz lineage exploration'))).toBe('none');
+  });
+
+  test('reads each settling kind to the same standing and last decision, in the one list order', () => {
+    const resting = rootNamed('Viz lineage exploration');
+    const settled = (kinds: readonly WorkInterpretationKind[]): WorkRoot => ({
+      ...resting,
+      interpretations: kinds.map((kind) => ({ evidence: [], kind, text: kind, uncertainty: '' })),
+    });
+    // Only the current request's own settling kinds close its standing; an earlier declaration's do not.
+    const expected: Record<string, readonly [string, WorkInterpretationKind | null]> = {
+      'earlier-request-answered': ['none', 'earlier-request-answered'],
+      'earlier-request-superseded': ['none', null],
+      'request-answered': ['answered', 'request-answered'],
+      'request-archived': ['archived', 'request-archived'],
+      'request-handled-elsewhere': ['handled', 'request-handled-elsewhere'],
+    };
+    expect(Object.keys(expected).sort()).toEqual([...WORK_SETTLING_INTERPRETATION_KINDS].sort());
+    for (const kind of WORK_SETTLING_INTERPRETATION_KINDS) {
+      const root = settled([kind]);
+      expect([workRootStanding(root), workRootLastDecision(root)?.kind ?? null]).toEqual([...(expected[kind] ?? [])]);
+    }
+    // All five, listed backwards: the standing follows the interpretations' own order, the last
+    // decision the list's order.
+    const all = settled([...WORK_SETTLING_INTERPRETATION_KINDS].reverse());
+    expect(workRootStanding(all)).toBe('archived');
+    expect(workRootLastDecision(all)?.kind).toBe('request-answered');
+    const earlierOnly = settled(['earlier-request-superseded', 'earlier-request-answered']);
+    expect(workRootLastDecision(earlierOnly)?.kind).toBe('earlier-request-answered');
   });
 
   test('an earlier question replaced by a later declaration stays dated without an inferred answer, dated by its own fact', () => {

@@ -958,3 +958,28 @@ decision 2 (a).
 ## Execution notes
 
 (The orchestrator records decisions and results here.)
+
+### 2026-12-07 — Packet E (branch `plan-137-e-one-work-request-predicate`, base `aae2afbb`)
+
+- Operator decision 1 is recorded: (a), the ADR 0082 reading everywhere
+  (`plans/README.md`, "Operator answers (2026-12-05)", row 137: "D1 (a)").
+- Step 2 done: `WORK_SETTLING_INTERPRETATION_KINDS` in
+  `packages/report-core/src/work-attention.ts` is the one ordered list of the
+  five settling kinds. `WORK_CONTEXT_DECISION_KINDS` is that list whole (it
+  omits none; export and type kept), `CLOSING_STANDINGS` must key exactly its
+  non-`earlier-*` kinds (a `satisfies` over the list), and `DECISION_ORDER` is
+  the list without `earlier-request-superseded`. Tests pin the list, the
+  `work.context` decision kinds and the model's standing and last decision for
+  each kind. No output changes.
+- Steps 1 and 3 STOPPED. Applying decision 1 (a) moves two roots of the shared
+  Claude Desktop registry fixture out of "Needs you": the orphan child
+  (`review_ready`, no action) everywhere, and the review-ready root wherever no
+  Jira reply keeps it a request. `apps/web/e2e/work-production.spec.ts`
+  (`NEEDS_YOU_ROOTS` 13 → 11, by assembly on the fixture) and
+  `apps/web/src/server/work-attention-e2e-fixture.server.test.ts` (the
+  review-ready root loses its `review-ready` reading) would need assertion
+  changes outside the packet's write scope, which is a STOP of the assignment.
+  The finished work for steps 1 and 3 (predicate, in-scope tests, ADR 0056 and
+  0082 amendments, `work-e2e-fixture.spec.ts` count 13 → 12, not run in a
+  browser) is on the side branch
+  `plan-137-e-one-work-request-predicate-stopped-E`.
