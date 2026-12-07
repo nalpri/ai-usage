@@ -744,6 +744,8 @@ const electRecoveryClaim = async (
 ): Promise<boolean> => {
   const deadline = Date.now() + LOCK_RECOVERY_SETTLE_DEADLINE_MS;
   while (true) {
+    // Read before the sample, so that a refusal at the deadline rests on a sample taken wholly after it.
+    const expired = Date.now() >= deadline;
     const contenders = (await listRecoveryClaims(lockPath, directory, databasePath, atStep))
       .filter((candidate) => sameIdentity(candidate.identity, claim.identity))
       .sort((left, right) => left.path.localeCompare(right.path));
@@ -770,17 +772,47 @@ const electRecoveryClaim = async (
     ) {
       return true;
     }
-    if (Date.now() >= deadline) {
+    if (expired) {
       if (!(await removePrivateFileIfUnchanged(claim.path, claim.identity))) {
         throw new Error(`Usage engine lock recovery claim changed during contention: ${claim.path}`);
       }
-      // Another start's validated claim still stood beside this one: that is contention. Without one, the stale lock's
-      // extra link is no peer's, and the refusal stays plain.
-      const message = `Usage engine lock recovery contention did not settle: ${lockPath}`;
-      throw contenders.length > 1 ? new UsageEngineWriterLockContendedError(message) : new Error(message);
+      throw await unsettledElectionRefusal(lockPath, directory, databasePath, claim, contenders, currentFinal, atStep);
     }
     await Bun.sleep(LOCK_RECOVERY_POLL_MS);
   }
+};
+
+/**
+ * The refusal of an election that did not settle by its deadline. It is contention when another start's validated
+ * claim stood beside this one and every link of the stale lock beyond the lock itself is such a claim, in the last
+ * sample or in a fresh listing (a peer may link its claim between the listing and the `lstat`). A link that no claim
+ * explains is no peer's, and the refusal stays plain.
+ */
+const unsettledElectionRefusal = async (
+  lockPath: string,
+  directory: ValidatedStateDirectory,
+  databasePath: string,
+  claim: RecoveryClaim,
+  sampled: readonly RecoveryClaim[],
+  sampledFinal: Stats | undefined,
+  atStep: RecoveryClaimStepHook,
+): Promise<Error> => {
+  const message = `Usage engine lock recovery contention did not settle: ${lockPath}`;
+  if (!(sampledFinal?.isFile() && sameIdentity(sampledFinal, claim.identity) && sampled.length > 1)) {
+    return new Error(message);
+  }
+  const explained = new Set(sampled.map((candidate) => candidate.path));
+  if (sampledFinal.nlink > explained.size + 1) {
+    for (const candidate of await listRecoveryClaims(lockPath, directory, databasePath, atStep)) {
+      if (sameIdentity(candidate.identity, claim.identity)) {
+        explained.add(candidate.path);
+      }
+    }
+  }
+  explained.add(claim.path);
+  return sampledFinal.nlink <= explained.size + 1
+    ? new UsageEngineWriterLockContendedError(message)
+    : new Error(message);
 };
 
 /** Elects this start's new claim. Whatever fails, the claim is withdrawn before the failure leaves. */

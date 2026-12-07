@@ -1400,6 +1400,69 @@ describe('usage engine writer lock', () => {
       });
     });
 
+    describe("the election's settle deadline", () => {
+      /** Longer than the module's settle deadline (500 ms), measured from the end of the `created` step. */
+      const PAST_THE_SETTLE_DEADLINE_MS = 650;
+
+      test('a start whose leading claim settles after a sample that straddled its deadline wins the election', async () => {
+        const { lockPath, stateDirectory, storeDirectory } = await staleStore();
+        const peerClaimPath = recoveryClaimPathFor(lockPath, LATE_PEER_PID);
+        let electionStartedAt: number | undefined;
+        let listedSinceCreated = 0;
+
+        const lease = await acquireWithSteps(stateDirectory, async (step) => {
+          if (step === 'created' && electionStartedAt === undefined) {
+            await link(lockPath, peerClaimPath);
+            electionStartedAt = Date.now();
+            return;
+          }
+          if (step !== 'listed' || electionStartedAt === undefined) {
+            return;
+          }
+          listedSinceCreated += 1;
+          if (listedSinceCreated === 2) {
+            // The first election pass has listed both claims; it ends only after the deadline.
+            await Bun.sleep(electionStartedAt + PAST_THE_SETTLE_DEADLINE_MS - Date.now());
+          } else if (listedSinceCreated === 3) {
+            // The peer saw this start's earlier claim and yields its own.
+            await unlink(peerClaimPath);
+          }
+        });
+
+        expect(listedSinceCreated).toBeGreaterThanOrEqual(3);
+        expect(JSON.parse(await readFile(lockPath, 'utf8')).instanceId).toBe(OTHER_INSTANCE_ID);
+        await lease.release();
+        expect(await claimsIn(storeDirectory)).toEqual([]);
+        expect(await otherArtifactsIn(storeDirectory)).toEqual([]);
+      });
+
+      test('a link of the stale lock that no claim explains keeps the refusal plain, even beside a peer claim', async () => {
+        const { lockPath, stateDirectory, staleText, storeDirectory } = await staleStore();
+        const peerClaimPath = recoveryClaimPathFor(lockPath, LATE_PEER_PID);
+        const extraLinkPath = `${lockPath}.second-link`;
+        let linked = false;
+
+        const failure = await failureOf(
+          acquireWithSteps(stateDirectory, async (step) => {
+            if (step === 'created' && !linked) {
+              linked = true;
+              await link(lockPath, peerClaimPath);
+              await link(lockPath, extraLinkPath);
+            }
+          }),
+        );
+
+        expect(failure).toBeInstanceOf(Error);
+        expect(failure).not.toBeInstanceOf(UsageEngineWriterLockContendedError);
+        expect(failure).toMatchObject({ message: expect.stringContaining('recovery contention did not settle') });
+        expect(await claimsIn(storeDirectory)).toEqual([peerClaimPath]);
+        await expect(lstat(extraLinkPath)).resolves.toBeDefined();
+        expect(await readFile(lockPath, 'utf8')).toBe(staleText);
+        expect((await lstat(lockPath)).nlink).toBe(3);
+        expect(await otherArtifactsIn(storeDirectory)).toEqual([]);
+      });
+    });
+
     describe('a claim that is there and wrong stays refused and preserved', () => {
       const rows: readonly {
         readonly message: string;
