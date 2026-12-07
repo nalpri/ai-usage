@@ -175,7 +175,6 @@ export type {
   SessionQuerySqliteTrace,
 } from './session-query-sqlite';
 export {
-  assertSessionQueryCursorScope,
   assertSessionQueryDatabase,
   buildSessionQuerySqlFilter,
   buildSessionQuerySqlOrder,

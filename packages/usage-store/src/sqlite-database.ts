@@ -56,3 +56,19 @@ export const createTrackedSqliteDatabase = (database: RawSqliteDatabase): Sqlite
     },
   };
 };
+
+/** Encodes a nullable boolean for an INTEGER column: `1`, `0` or `NULL`. */
+export const booleanColumn = (value: boolean | null): number | null => {
+  if (value === null) {
+    return null;
+  }
+  return value ? 1 : 0;
+};
+
+/** Decodes a nullable INTEGER column written by `booleanColumn`: only `1` reads as true. */
+export const booleanFromColumn = (value: number | null): boolean | null => {
+  if (value === null) {
+    return null;
+  }
+  return value === 1;
+};

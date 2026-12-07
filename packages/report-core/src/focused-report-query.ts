@@ -12,6 +12,7 @@ import {
   processedTokensForAnalytics,
 } from './analytics';
 import { isRecord, parseReportDatasets, withoutRetiredCursorFacet } from './datasets';
+import { fnv1a64 } from './fnv1a64';
 import { buildTokenFlow, parseTokenFlow, type TokenFlow } from './observatory';
 import { parseProjectGroupConfigs } from './project-group';
 import {
@@ -524,16 +525,6 @@ export const parseFocusedRevisionRequest = (value: unknown): FocusedRevisionRequ
   const record = requireRecord(value, 'focused revision request');
   assertExactKeys(record, ['revision'], 'focused revision request');
   return { revision: parseRevision(record.revision) };
-};
-
-const fnv1a64 = (value: string): string => {
-  let hash = 0xcbf29ce484222325n;
-  for (const character of value) {
-    // biome-ignore lint/suspicious/noBitwiseOperators: The XOR step is intrinsic to FNV-1a.
-    hash ^= BigInt(character.codePointAt(0) ?? 0);
-    hash = BigInt.asUintN(64, hash * 0x100000001b3n);
-  }
-  return hash.toString(16).padStart(16, '0');
 };
 
 const fingerprint = (kind: FocusedReportQueryKind, scope: unknown): string =>

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { parseReportDatasets, withoutRetiredCursorFacet } from '@ai-usage/report-core/datasets';
+import { canonicalJson } from '@ai-usage/report-core/delegation-request';
 import {
   type FocusedMachineFreshness,
   type FocusedReportSupport,
@@ -165,27 +166,8 @@ export const toStoredReportPublicationCapture = (
   };
 };
 
-const canonicalJsonValue = (value: unknown): unknown => {
-  if (Array.isArray(value)) {
-    return value.map(canonicalJsonValue);
-  }
-  if (value === null || typeof value !== 'object') {
-    return value;
-  }
-  const sorted: Record<string, unknown> = {};
-  for (const key of Object.keys(value).sort()) {
-    const child = (value as Record<string, unknown>)[key];
-    if (child !== undefined) {
-      sorted[key] = canonicalJsonValue(child);
-    }
-  }
-  return sorted;
-};
-
 const fingerprintConfig = (config: AiUsageConfig): string =>
-  createHash('sha256')
-    .update(JSON.stringify(canonicalJsonValue(config)))
-    .digest('hex');
+  createHash('sha256').update(canonicalJson(config)).digest('hex');
 
 const authorizeStoredRows = (stored: {
   readonly rows: SourcedRow[];
