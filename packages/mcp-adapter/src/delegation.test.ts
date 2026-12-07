@@ -1,7 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
+import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
 import {
   createUsageMcpServer,
   type DelegationMcpPort,
@@ -104,8 +102,7 @@ const connected = async (port: DelegationMcpPort, options: { clientName?: string
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
   return {
-    call: (name: string, args: Record<string, unknown>) =>
-      client.callTool({ arguments: args, name }, CallToolResultSchema),
+    call: (name: string, args: Record<string, unknown>) => client.callTool({ arguments: args, name }),
     client,
     close: async () => {
       await client.close();
@@ -171,6 +168,116 @@ const largestStart = {
   },
 };
 
+// The advertised input schemas, pinned whole (JSON Schema draft 2020-12, as SDK v2 requests it). Every
+// object is closed except the working-tree scope member; Effect renders a literal as a one-value `enum`,
+// the open member through `allOf`, and a string minimum above 1 as half of it (code points, not UTF-16
+// units: the `idempotencyKey` pattern still advertises the real 8).
+const uuidJson = { pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$', type: 'string' };
+const textJson = (maxLength: number) => ({ maxLength, minLength: 1, type: 'string' });
+const textsJson = (maxLength: number, maxItems: number) => ({ items: textJson(maxLength), maxItems, type: 'array' });
+const enumJson = (values: readonly (number | string)[]) => ({
+  enum: values,
+  type: typeof values[0] === 'number' ? 'number' : 'string',
+});
+const revisionJson = { ...textJson(256), pattern: '^[A-Za-z0-9._/@{}^~+-]{1,256}$' };
+const closedJson = (properties: Record<string, unknown>, required: readonly string[]) => ({
+  additionalProperties: false,
+  properties,
+  ...(required.length === 0 ? {} : { required }),
+  type: 'object',
+});
+const requestJson = closedJson(
+  {
+    action: enumJson(['read-only-review', 'code-change', 'commit', 'publish']),
+    checkout: closedJson({ path: textJson(4096) }, ['path']),
+    client: closedJson({ correlationId: textJson(128), name: textJson(64), sessionRef: textJson(256) }, []),
+    constraints: textsJson(500, 12),
+    criteria: textsJson(500, 12),
+    objective: textJson(2000),
+    retryOf: uuidJson,
+    schemaVersion: enumJson([1]),
+    scope: {
+      anyOf: [
+        closedJson({ commit: revisionJson, kind: enumJson(['commit']) }, ['commit', 'kind']),
+        closedJson({ base: revisionJson, head: revisionJson, kind: enumJson(['range']) }, ['base', 'head', 'kind']),
+        {
+          allOf: [{ additionalProperties: {}, type: 'object' }],
+          properties: { kind: enumJson(['working-tree']) },
+          required: ['kind'],
+          type: 'object',
+        },
+      ],
+    },
+    taskCategory: enumJson(['general-review', 'correctness', 'security', 'design', 'tests', 'documentation']),
+  },
+  ['action', 'checkout', 'constraints', 'criteria', 'objective', 'schemaVersion', 'scope', 'taskCategory'],
+);
+const selectionJson = {
+  anyOf: [
+    closedJson(
+      {
+        confidence: { maximum: 1, minimum: 0, type: 'number' },
+        kind: enumJson(['choice']),
+        qualificationId: uuidJson,
+        rationale: textsJson(300, 4),
+        routeId: textJson(256),
+        selectorVersion: textJson(128),
+      },
+      ['kind', 'qualificationId', 'routeId', 'selectorVersion'],
+    ),
+    closedJson(
+      {
+        kind: enumJson(['abstain']),
+        note: textJson(500),
+        qualificationId: uuidJson,
+        reason: enumJson(['keep-with-caller', 'no-suitable-route', 'insufficient-confidence', 'task-unsuitable']),
+        selectorVersion: textJson(128),
+      },
+      ['kind', 'qualificationId', 'reason', 'selectorVersion'],
+    ),
+  ],
+};
+const advertisedInputSchemas = {
+  'delegation.cancel': closedJson({ jobId: uuidJson }, ['jobId']),
+  'delegation.evaluate': closedJson(
+    {
+      evaluation: closedJson(
+        {
+          checks: textsJson(300, 12),
+          kind: enumJson(['verification']),
+          note: { maxLength: 2000, type: 'string' },
+          verdict: enumJson(['confirmed', 'partially-confirmed', 'refuted', 'inconclusive']),
+        },
+        ['kind', 'verdict'],
+      ),
+      jobId: uuidJson,
+    },
+    ['evaluation', 'jobId'],
+  ),
+  'delegation.list': closedJson(
+    {
+      limit: { default: 20, maximum: 50, minimum: 1, type: 'integer' },
+      liveOnly: { default: false, type: 'boolean' },
+    },
+    [],
+  ),
+  'delegation.qualify': closedJson({ request: requestJson }, ['request']),
+  'delegation.start': closedJson(
+    {
+      idempotencyKey: { maxLength: 128, minLength: 4, pattern: '^[A-Za-z0-9._:-]{8,128}$', type: 'string' },
+      request: requestJson,
+      selection: selectionJson,
+    },
+    ['idempotencyKey', 'request', 'selection'],
+  ),
+  'delegation.status': closedJson({ jobId: uuidJson }, ['jobId']),
+};
+
+const containsKey = (value: unknown, key: string): boolean =>
+  typeof value === 'object' &&
+  value !== null &&
+  Object.entries(value).some(([name, inner]) => name === key || containsKey(inner, key));
+
 describe('delegation MCP tools: registration', () => {
   test('registers the six tools, with annotations that state their real effects', async () => {
     const fixture = await connected(recordingPort().port);
@@ -212,6 +319,74 @@ describe('delegation MCP tools: registration', () => {
         'request',
         'selection',
       ]);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  test('advertises every input schema whole: closed objects, the bounds it validates, and no references', async () => {
+    const fixture = await connected(recordingPort().port);
+    try {
+      const { tools } = await fixture.client.listTools();
+      const advertised: Record<string, unknown> = Object.fromEntries(
+        tools.map(({ inputSchema, name }) => [name, inputSchema]),
+      );
+      expect(advertised).toEqual(advertisedInputSchemas);
+      for (const { inputSchema } of tools) {
+        expect(containsKey(inputSchema, '$ref')).toBe(false);
+        expect(containsKey(inputSchema, '$schema')).toBe(false);
+      }
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  test('delegation.start: closed at every level but the working-tree member, and the key keeps its real bounds', async () => {
+    const recording = recordingPort();
+    const fixture = await connected(recording.port);
+    try {
+      const { tools } = await fixture.client.listTools();
+      const start = tools.find(({ name }) => name === 'delegation.start')?.inputSchema;
+      expect(start).toMatchObject({
+        additionalProperties: false,
+        properties: {
+          idempotencyKey: { maxLength: 128, minLength: 4, pattern: '^[A-Za-z0-9._:-]{8,128}$' },
+          request: {
+            additionalProperties: false,
+            properties: {
+              checkout: { additionalProperties: false },
+              client: { additionalProperties: false },
+              criteria: { maxItems: 12 },
+              objective: { maxLength: 2000 },
+            },
+          },
+          selection: { anyOf: [{ additionalProperties: false }, { additionalProperties: false }] },
+        },
+      });
+      // The working-tree member carries no `additionalProperties: false` (pinned whole above): it stays open.
+      expect(start).toMatchObject({
+        properties: {
+          request: {
+            properties: {
+              scope: {
+                anyOf: [
+                  { additionalProperties: false },
+                  { additionalProperties: false },
+                  { allOf: [{ additionalProperties: {}, type: 'object' }] },
+                ],
+              },
+            },
+          },
+        },
+      });
+      // The advertised minimum is the code-point form; the decoder still counts 8 characters.
+      const sevenCharacters = await fixture.call('delegation.start', {
+        idempotencyKey: 'k'.repeat(7),
+        request,
+        selection: choice,
+      });
+      expect(sevenCharacters.isError).toBe(true);
+      expect(recording.calls).toEqual([]);
     } finally {
       await fixture.close();
     }
@@ -330,6 +505,23 @@ describe('delegation MCP tools: qualify and start', () => {
       expect(firstText(fromPort.content)).toBe(
         'Delegation qualify failed (invalid-input): request.checkout.path (must be an absolute path); request.scope.commit (must be a Git revision).',
       );
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  test('refuses an unknown top-level argument before the port instead of dropping it, echoing no value', async () => {
+    const recording = recordingPort();
+    const fixture = await connected(recording.port);
+    try {
+      const refused = await fixture.call('delegation.qualify', { budgetUsd: 'private-value-top', request });
+      expect(refused.isError).toBe(true);
+      expect(firstText(refused.content)).toContain('budgetUsd');
+      expect(firstText(refused.content)).not.toContain('private-value-top');
+      const listed = await fixture.call('delegation.list', { extra: 'private-value-list' });
+      expect(listed.isError).toBe(true);
+      expect(firstText(listed.content)).not.toContain('private-value-list');
+      expect(recording.calls).toEqual([]);
     } finally {
       await fixture.close();
     }
