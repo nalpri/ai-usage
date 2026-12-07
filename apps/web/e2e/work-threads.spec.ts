@@ -1,3 +1,4 @@
+import { parseWorkThreadCommand } from '@ai-usage/report-core/work-thread';
 import {
   parseWorkThreadsCommandOutput,
   parseWorkThreadsDetailOutput,
@@ -1130,4 +1131,195 @@ test('the timeline scrolls back with the keyboard while the task and what is lef
   await expect.poll(() => board.evaluate((element) => element.scrollLeft)).toBeLessThan(before);
   expect((await summary.boundingBox())?.x).toBe(pinned?.x);
   await expect(row(page, ids.payments).locator('.wt-next')).toBeInViewport();
+});
+
+// A Work form sends one command at a time: from the click until the command and the reads its
+// success triggers have landed, every control that sends one is disabled, so neither a pointer
+// nor a keyboard can reach a second submit. These tests hold the command where the browser sends
+// it, check the form while it is held, then check exactly one command was sent.
+interface HeldCommands {
+  readonly release: () => void;
+  readonly sent: readonly WorkThreadsCommandInput[];
+}
+/**
+ * Holds every Work command the page sends until `release`. With `answer`, the held command is
+ * answered here instead of reaching the fixture: the Jira intake, the combine suggestions and the
+ * session intake act on seeds that other tests of this fully parallel file read and change.
+ */
+const holdCommands = async (
+  page: Page,
+  answer?: (input: WorkThreadsCommandInput) => unknown,
+): Promise<HeldCommands> => {
+  const sent: WorkThreadsCommandInput[] = [];
+  let release: () => void = () => undefined;
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route(`**${commandPath}`, async (route) => {
+    const input = parseWorkThreadCommand(decodeRpcResponseBody(route.request().postData() ?? '{}'));
+    if (input === null) {
+      throw new Error('The page sent a Work command the contract does not accept.');
+    }
+    sent.push(input);
+    await released;
+    if (answer) {
+      await route.fulfill({ body: encodeRpcResponseBody(answer(input)), contentType: 'application/json' });
+    } else {
+      await route.continue();
+    }
+  });
+  return { release, sent };
+};
+/** Reloads My work until `ready` is visible: another test may hold the seed it needs for a moment. */
+const openUntil = async (page: Page, ready: () => Promise<void>): Promise<void> => {
+  await expect(async () => {
+    await open(page);
+    await ready();
+  }).toPass({ timeout: 30_000 });
+};
+
+test('an action on a task keeps the pane busy until its command and the task read it triggers have landed', async ({
+  page,
+  request,
+}) => {
+  const task = await createTask(request);
+  await open(page, task.threadId);
+  const commands = await holdCommands(page);
+  const heldReads: (() => Promise<void>)[] = [];
+  let holdReads = false;
+  await page.route(`**${detailPath}`, async (route) => {
+    if (!holdReads) {
+      await route.continue();
+      return;
+    }
+    await new Promise<void>((resolve) => {
+      heldReads.push(async () => {
+        await route.continue();
+        resolve();
+      });
+    });
+  });
+  // The resume note is open too: its Save note is one more control that sends a command.
+  await page.locator('summary').filter({ hasText: 'Resume note, if needed' }).click();
+  await expect(page.getByRole('button', { name: 'Save note', exact: true })).toBeEnabled();
+  const endButtons = page.getByRole('button', { name: 'End follow-up', exact: true });
+  await endButtons.first().click();
+  await expect.poll(() => commands.sent.length).toBe(1);
+  for (const button of await endButtons.all()) {
+    await expect(button).toBeDisabled();
+  }
+  await expect(page.getByRole('button', { name: 'Mark as waiting', exact: true })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Save note', exact: true })).toBeDisabled();
+  await assertAxe(page);
+
+  holdReads = true;
+  commands.release();
+  // The command has answered; the pane stays busy while the task read it triggered is held.
+  await expect.poll(() => heldReads.length).toBeGreaterThan(0);
+  await expect(page.getByRole('button', { name: 'Save note', exact: true })).toBeDisabled();
+  holdReads = false;
+  await Promise.all(heldReads.map((continueRead) => continueRead()));
+
+  await expect(page.getByRole('status').filter({ hasText: 'Follow-up ended' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Reopen', exact: true }).first()).toBeEnabled();
+  expect(commands.sent).toHaveLength(1);
+  expect(commands.sent[0]).toMatchObject({ op: 'set-follow-state', threadId: task.threadId, to: 'done' });
+  expect((await detail(request, task.threadId)).row.thread).toMatchObject({ followRevision: 2, followState: 'done' });
+  await assertAxe(page);
+});
+
+test('a combine suggestion keeps its buttons disabled until its one command has answered', async ({ page }) => {
+  const block = page.locator('details.wt-combine');
+  const suggestion = block.locator('.wt-intake-item', { hasText: 'SHOP-3100' });
+  await openUntil(page, async () => {
+    await block.locator('summary').click();
+    await expect(suggestion.getByRole('button', { name: 'Combine 2 tasks', exact: true })).toBeEnabled({
+      timeout: 1000,
+    });
+  });
+  const commands = await holdCommands(page, (input) => ({
+    applied: true,
+    followRevision: 2,
+    ok: true,
+    threadId: input.op === 'combine' ? input.threadId : ids.webhookTicket,
+  }));
+  await suggestion.getByRole('button', { name: 'Combine 2 tasks', exact: true }).click();
+  await expect.poll(() => commands.sent.length).toBe(1);
+  await expect(suggestion.getByRole('button', { name: 'Combine 2 tasks', exact: true })).toBeDisabled();
+  await assertAxe(page);
+
+  commands.release();
+  await expect(block.getByRole('status')).toContainText('SHOP-3100 combined into');
+  await expect(block.getByRole('button', { name: 'Undo', exact: true })).toBeEnabled();
+  expect(commands.sent).toHaveLength(1);
+  expect(commands.sent[0]).toMatchObject({ op: 'combine', threadId: ids.webhookTicket });
+  await expect(block.getByRole('alert')).toHaveCount(0);
+  await assertAxe(page);
+});
+
+test('the Jira intake keeps every choice disabled until the one it sent has answered', async ({ page }) => {
+  const intake = page.locator('details.wt-jira-intake');
+  const review = intake.locator('.wt-intake-item', { hasText: 'SHOP-3002' });
+  await openUntil(page, async () => {
+    await intake.locator('summary').click();
+    await expect(review.getByRole('button', { name: 'Dismiss', exact: true })).toBeEnabled({ timeout: 1000 });
+  });
+  const commands = await holdCommands(page, () => ({ applied: true, followRevision: 1, ok: true, threadId: null }));
+  await review.getByRole('button', { name: 'Dismiss', exact: true }).click();
+  await expect.poll(() => commands.sent.length).toBe(1);
+  for (const button of await intake.getByRole('button', { name: 'Follow', exact: true }).all()) {
+    await expect(button).toBeDisabled();
+  }
+  for (const button of await intake.getByRole('button', { name: 'Dismiss', exact: true }).all()) {
+    await expect(button).toBeDisabled();
+  }
+  for (const select of await intake.getByRole('combobox').all()) {
+    await expect(select).toBeDisabled();
+  }
+  await assertAxe(page);
+
+  commands.release();
+  await expect(intake.getByRole('status')).toContainText('SHOP-3002 dismissed');
+  await expect(intake.getByRole('button', { name: 'Undo', exact: true })).toBeEnabled();
+  expect(commands.sent).toHaveLength(1);
+  const [dismissal] = commands.sent;
+  expect(dismissal).toMatchObject({ dismissed: true, op: 'dismiss-intake' });
+  expect(dismissal?.op === 'dismiss-intake' && dismissal.key.endsWith('/SHOP-3002')).toBe(true);
+  await expect(intake.getByRole('alert')).toHaveCount(0);
+  await assertAxe(page);
+});
+
+test('following a session as a task keeps its form disabled until the creation has answered', async ({ page }) => {
+  await page.goto('/work/sessions');
+  await expect(page.locator('main[data-route-shell="work"][data-work-hydrated="true"]')).toBeVisible({
+    timeout: 15_000,
+  });
+  const served = page.locator('details[data-work-served-roots]');
+  await served.locator('> summary').click();
+  const session = served.locator('[data-work-session]').filter({
+    has: page.getByRole('heading', { name: 'Build report UI', exact: true }),
+  });
+  await session.getByRole('button', { name: 'Follow as a task', exact: true }).click();
+  const commands = await holdCommands(page, () => ({
+    applied: true,
+    followRevision: 1,
+    ok: true,
+    threadId: ids.analysis,
+  }));
+  await session.getByRole('button', { name: 'Create task', exact: true }).click();
+  await expect.poll(() => commands.sent.length).toBe(1);
+  await expect(session.getByRole('button', { name: 'Create task', exact: true })).toBeDisabled();
+  await expect(session.getByLabel('Task title', { exact: true })).toBeDisabled();
+  await expect(session.getByRole('combobox', { name: 'Intent', exact: true })).toBeDisabled();
+  await assertAxe(page);
+
+  commands.release();
+  await expect(session.getByRole('status')).toContainText('Task created.');
+  await expect(session.getByRole('link', { name: 'Open task', exact: true })).toHaveAttribute(
+    'href',
+    `/work?task=${ids.analysis}`,
+  );
+  expect(commands.sent).toHaveLength(1);
+  expect(commands.sent[0]).toMatchObject({ op: 'create', title: 'Build report UI' });
+  await assertAxe(page);
 });
