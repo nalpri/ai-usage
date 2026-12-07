@@ -119,7 +119,6 @@ describe('the period a committed destination read', () => {
     // Noon local time, so every calendar date below holds in any time zone.
     const generatedAt = new Date(2026, 7, 12, 12).toISOString();
     const recorded = { first: '2026-05-01', last: '2026-08-12' };
-    const newerRequest = { mode: '7d' as const };
     const rows = [
       {
         control: { recorded: 'Jul 13 → Aug 12, 2026 · 31 days', unrecorded: 'Jul 13 → Aug 12, 2026 · 31 days' },
@@ -174,22 +173,16 @@ describe('the period a committed destination read', () => {
         expect(reportRangeProjection(row.range, new Date(generatedAt), domain).summary, `${row.kind}, ${key}`).toBe(
           row.control[key],
         );
-        for (const shown of ['current', 'retained'] as const) {
-          // A retained result is still on screen while a newer request for another period loads or
-          // after it failed: the title names the result's own query, never the newer request.
-          const answered = queryRangeFor(row.range);
-          const requested = queryRangeFor(shown === 'current' ? row.range : newerRequest);
-          expect(shown === 'current' || answered.from !== requested.from).toBe(true);
-          expect(
-            reportEmptyStateFor({
-              matchingSessionCount: 0,
-              periodSummary: periodSearchedSummary(answered, generatedAt),
-              totalSessionCount: 4,
-            })?.title,
-            `${row.kind}, ${key} result, ${shown}`,
-          ).toBe(`No sessions match these filters · ${row.searched}`);
-        }
       }
+      // The title names the period from the result's own query alone: no recorded date reaches it.
+      expect(
+        reportEmptyStateFor({
+          matchingSessionCount: 0,
+          periodSummary: periodSearchedSummary(queryRangeFor(row.range), generatedAt),
+          totalSessionCount: 4,
+        })?.title,
+        row.kind,
+      ).toBe(`No sessions match these filters · ${row.searched}`);
     }
   });
 });
