@@ -1,0 +1,82 @@
+import { describe, expect, test } from 'bun:test';
+import type { ProjectGroupConfig } from '@ai-usage/report-core/project-group';
+import { onlineManager } from '@tanstack/svelte-query';
+import { createWebQueryClient } from '../../../query/client';
+import { createProjectGroupSave } from './project-group-save';
+
+const groups: readonly ProjectGroupConfig[] = [{ id: 'group-1', name: 'Fixture group', sources: [] }];
+
+/** An `onSave` that answers only when the test releases it, in call order. */
+const heldSave = () => {
+  const settles: { reject: (error: Error) => void; resolve: () => void }[] = [];
+  return {
+    get calls(): number {
+      return settles.length;
+    },
+    onSave: (_next: readonly ProjectGroupConfig[]): Promise<void> =>
+      new Promise<void>((resolve, reject) => {
+        settles.push({ reject, resolve });
+      }),
+    reject: (index: number, error: Error) => settles[index]?.reject(error),
+    resolve: (index: number) => settles[index]?.resolve(),
+  };
+};
+
+describe('createProjectGroupSave', () => {
+  test('a second save in the same task is refused as busy without calling onSave again', async () => {
+    const held = heldSave();
+    const save = createProjectGroupSave({ onSave: held.onSave, queryClient: createWebQueryClient() });
+    const first = save.save(groups);
+    expect(save.saving).toBe(true);
+
+    expect(await save.save(groups)).toEqual({ kind: 'busy' });
+    await Bun.sleep(0);
+    expect(held.calls).toBe(1);
+
+    held.resolve(0);
+    expect(await first).toEqual({ kind: 'saved' });
+    expect(save.saving).toBe(false);
+  });
+
+  test('an editor mounted again while an earlier save runs shows it as saving and refuses another', async () => {
+    const queryClient = createWebQueryClient();
+    const held = heldSave();
+    const earlier = createProjectGroupSave({ onSave: held.onSave, queryClient });
+    const earlierSave = earlier.save(groups);
+
+    const remounted = createProjectGroupSave({ onSave: held.onSave, queryClient });
+    expect(remounted.saving).toBe(true);
+    expect(await remounted.save(groups)).toEqual({ kind: 'busy' });
+    await Bun.sleep(0);
+    expect(held.calls).toBe(1);
+
+    held.resolve(0);
+    expect(await earlierSave).toEqual({ kind: 'saved' });
+    expect(remounted.saving).toBe(false);
+  });
+
+  test('a failed save ends with its message and leaves nothing in flight', async () => {
+    const held = heldSave();
+    const save = createProjectGroupSave({ onSave: held.onSave, queryClient: createWebQueryClient() });
+    const run = save.save(groups);
+    await Bun.sleep(0);
+    held.reject(0, new Error('engine refused the groups'));
+    expect(await run).toEqual({ kind: 'failed', message: 'engine refused the groups' });
+    expect(save.saving).toBe(false);
+  });
+
+  test('a save reaches the loopback server while the browser reports itself offline', async () => {
+    const held = heldSave();
+    const save = createProjectGroupSave({ onSave: held.onSave, queryClient: createWebQueryClient() });
+    onlineManager.setOnline(false);
+    try {
+      const run = save.save(groups);
+      await Bun.sleep(0);
+      expect(held.calls).toBe(1);
+      held.resolve(0);
+      expect(await run).toEqual({ kind: 'saved' });
+    } finally {
+      onlineManager.setOnline(true);
+    }
+  });
+});
