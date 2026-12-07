@@ -130,6 +130,21 @@ test('a held data Retry that fails again keeps the same refusal region and its f
   await expect(refusal).toHaveCount(0);
 });
 
+test('a data Retry the read answers hands its focus to the report results, not to the page', async ({ page }) => {
+  await page.addInitScript((key) => Reflect.set(globalThis, key, true), FOCUSED_REPORT_E2E_ENABLED_KEY);
+  await openHydratedReport(page);
+  await page.evaluate((key) => Reflect.set(globalThis, key, true), FOCUSED_REPORT_E2E_FAILURE_KEY);
+  await page
+    .getByRole('textbox', { name: 'Filter sessions by title, project, model, provider, or harness' })
+    .fill('failure-filter');
+  const refusal = page.locator('[data-report-refresh-error]');
+  await expect(refusal).toHaveText(FIRST_REFUSAL_PATTERN);
+  await refusal.getByRole('button', { exact: true, name: 'Retry' }).focus();
+  await page.keyboard.press('Enter');
+  await expect(refusal).toHaveCount(0);
+  await expect(page.locator('[data-dashboard-panel]')).toBeFocused();
+});
+
 // Where a test keeps what a reader of the refusal's live region is given.
 const ANNOUNCED_KEY = '__aiUsageE2ERefusalAnnounced';
 const REFUSED = 'The report request is temporarily unavailable.';
