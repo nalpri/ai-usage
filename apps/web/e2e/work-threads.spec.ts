@@ -6,7 +6,7 @@ import {
 } from '@ai-usage/web-contract/work-threads';
 import AxeBuilder from '@axe-core/playwright';
 import type { APIRequestContext, Page } from '@playwright/test';
-import { expect, test } from './browser-test';
+import { type BrowserFailureGate, expect, test } from './browser-test';
 import { decodeRpcResponseBody, encodeRpcResponseBody } from './rpc-test-transport';
 
 // These are the process fixture's stable seeds. Mutating journeys create their own tasks through
@@ -1322,4 +1322,117 @@ test('following a session as a task keeps its form disabled until the creation h
   expect(commands.sent).toHaveLength(1);
   expect(commands.sent[0]).toMatchObject({ op: 'create', title: 'Build report UI' });
   await assertAxe(page);
+});
+
+/**
+ * Aborts the first Work command the page sends, as a network that fails after the click would,
+ * then forwards (or, with `answer`, answers here) every later one. Records each command sent.
+ */
+const failFirstCommand = async (
+  page: Page,
+  browserFailureGate: BrowserFailureGate,
+  answer?: (input: WorkThreadsCommandInput) => unknown,
+): Promise<{ readonly releaseAbort: () => void; readonly sent: readonly WorkThreadsCommandInput[] }> => {
+  const sent: WorkThreadsCommandInput[] = [];
+  const releaseAbort = browserFailureGate.allowRequestAbortOnce({ pathname: commandPath, resourceType: 'fetch' });
+  await page.route(`**${commandPath}`, async (route) => {
+    const input = parseWorkThreadCommand(decodeRpcResponseBody(route.request().postData() ?? '{}'));
+    if (input === null) {
+      throw new Error('The page sent a Work command the contract does not accept.');
+    }
+    sent.push(input);
+    if (sent.length === 1) {
+      await route.abort('aborted');
+    } else if (answer) {
+      await route.fulfill({ body: encodeRpcResponseBody(answer(input)), contentType: 'application/json' });
+    } else {
+      await route.continue();
+    }
+  });
+  return { releaseAbort, sent };
+};
+const UNCERTAIN_TASK_COMMAND = 'The task command could not be recorded. Retry this action to check its outcome.';
+
+test('Retry after an unanswered task action sends the same command again, and it is applied once', async ({
+  browserFailureGate,
+  page,
+  request,
+}) => {
+  const task = await createTask(request);
+  await open(page, task.threadId);
+  const commands = await failFirstCommand(page, browserFailureGate);
+  await endFollowUp(page);
+  const alert = page.getByRole('alert').filter({ hasText: UNCERTAIN_TASK_COMMAND });
+  await expect(alert).toBeVisible();
+  await assertAxe(page);
+
+  await alert.getByRole('button', { name: 'Retry action', exact: true }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'Follow-up ended' })).toBeVisible();
+  expect(commands.sent).toHaveLength(2);
+  expect(commands.sent[0]).toMatchObject({ op: 'set-follow-state', threadId: task.threadId, to: 'done' });
+  expect(commands.sent[1]?.commandId).toBe(commands.sent[0]?.commandId);
+  expect((await detail(request, task.threadId)).row.thread).toMatchObject({ followRevision: 2, followState: 'done' });
+  commands.releaseAbort();
+});
+
+test('Retry after an unanswered follow-up restore sends the same restore command again', async ({
+  browserFailureGate,
+  page,
+  request,
+}) => {
+  const task = await createTask(request);
+  await open(page, task.threadId);
+  await endFollowUp(page);
+  const ended = page.getByRole('status').filter({ hasText: 'Follow-up ended' });
+  await expect(ended).toBeVisible();
+  const commands = await failFirstCommand(page, browserFailureGate);
+  await ended.getByRole('button', { name: 'Undo', exact: true }).click();
+  const alert = page
+    .getByRole('alert')
+    .filter({ hasText: 'Restoring the follow-up could not be confirmed. Retry to check its outcome.' });
+  await expect(alert).toBeVisible();
+
+  await alert.getByRole('button', { name: 'Retry action', exact: true }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'Follow-up restored' })).toBeVisible();
+  expect(commands.sent).toHaveLength(2);
+  expect(commands.sent[0]).toMatchObject({ op: 'set-follow-state', threadId: task.threadId, to: 'following' });
+  expect(commands.sent[1]?.commandId).toBe(commands.sent[0]?.commandId);
+  expect((await detail(request, task.threadId)).row.thread).toMatchObject({
+    followRevision: 3,
+    followState: 'following',
+  });
+  commands.releaseAbort();
+});
+
+test('Retry creation after an unanswered creation sends the same create command again', async ({
+  browserFailureGate,
+  page,
+}) => {
+  await page.goto('/work/sessions');
+  await expect(page.locator('main[data-route-shell="work"][data-work-hydrated="true"]')).toBeVisible({
+    timeout: 15_000,
+  });
+  const served = page.locator('details[data-work-served-roots]');
+  await served.locator('> summary').click();
+  const session = served.locator('[data-work-session]').filter({
+    has: page.getByRole('heading', { name: 'Build report UI', exact: true }),
+  });
+  await session.getByRole('button', { name: 'Follow as a task', exact: true }).click();
+  // Answered here: the session is a shared seed, and a real creation would change it for other tests.
+  const commands = await failFirstCommand(page, browserFailureGate, () => ({
+    applied: true,
+    followRevision: 1,
+    ok: true,
+    threadId: ids.analysis,
+  }));
+  await session.getByRole('button', { name: 'Create task', exact: true }).click();
+  await expect(session.getByRole('alert')).toHaveText(UNCERTAIN_TASK_COMMAND);
+  await assertAxe(page);
+
+  await session.getByRole('button', { name: 'Retry creation', exact: true }).click();
+  await expect(session.getByRole('status')).toContainText('Task created.');
+  expect(commands.sent).toHaveLength(2);
+  expect(commands.sent[0]).toMatchObject({ op: 'create', title: 'Build report UI' });
+  expect(commands.sent[1]?.commandId).toBe(commands.sent[0]?.commandId);
+  commands.releaseAbort();
 });
