@@ -107,10 +107,30 @@ export const createReportDetailLookup = (options: {
       route: options.route(),
       window: options.sessionWindow(),
     });
-  // What the acquired rows and the exact lookup answer, before any re-resolution: the session this route
-  // shows is remembered from it. The memory is the derived's own previous answer, never an effect's write.
+  // The re-resolution's answer is read through this reference, set once its query exists: that query's
+  // request depends on the memories below.
+  let reresolveAnswers = $state.raw<{
+    readonly data?: Awaited<ReturnType<SessionClientAdapter['lookup']>> | undefined;
+  }>();
+  // The last row a re-resolution found, read from that lookup's own answer. It stays acquired at its
+  // revision after the route follows it, so the detail stays open across the replacement instead of
+  // waiting for the exact lookup of its new identity.
+  let reresolvedMemory: { readonly revision: string; readonly row: SessionPresentationRow } | null = null;
+  const reresolved = $derived.by(() => {
+    const answer = reresolveAnswers?.data;
+    if (answer?.ok && answer.data.row) {
+      reresolvedMemory = { revision: answer.revision, row: answer.data.row };
+    }
+    return reresolvedMemory;
+  });
+  const reresolvedRows = $derived(
+    reresolved && reresolved.revision === options.servedRevision() ? [reresolved.row] : [],
+  );
+  // What the acquired rows, the exact lookup and a re-resolved row answer: the session this route shows is
+  // remembered from it, also when the route shows a row a re-resolution found. The memory is the derived's
+  // own previous answer, never an effect's write.
   const exactRevision = $derived(lookupQuery.data?.ok ? lookupQuery.data.revision : undefined);
-  const exactState = $derived(resolveWith([], exactRow, exactRevision));
+  const exactState = $derived(resolveWith(reresolvedRows, exactRow, exactRevision));
   let openedMemory: OpenedSession | null = null;
   const opened = $derived.by(() => {
     openedMemory = rememberOpenedSession(openedMemory, {
@@ -126,24 +146,16 @@ export const createReportDetailLookup = (options: {
   const reresolveQuery = createQuery(() =>
     optionalSessionLookupQueryOptions(options.sessionClient(), reresolveRequest, browser),
   );
+  reresolveAnswers = reresolveQuery;
   const reresolvedRow = $derived(
     reresolveRequest !== undefined && reresolveQuery.data?.ok ? reresolveQuery.data.data.row : undefined,
   );
-  // The re-resolved row stays acquired at its revision after the route follows it, so the detail stays
-  // open across the replacement instead of waiting for the exact lookup of its new identity.
-  let reresolvedMemory: { readonly revision: string; readonly row: SessionPresentationRow } | null = null;
-  const reresolved = $derived.by(() => {
-    if (reresolveRequest !== undefined && reresolvedRow) {
-      reresolvedMemory = { revision: reresolveRequest.revision, row: reresolvedRow };
-    }
-    return reresolvedMemory;
-  });
   const answeredRevision = $derived(
     reresolveRequest !== undefined && reresolveQuery.data?.ok ? reresolveQuery.data.revision : exactRevision,
   );
   const state = $derived(
     resolveWith(
-      reresolved && reresolved.revision === options.servedRevision() ? [reresolved.row] : [],
+      reresolvedRows,
       sessionLookupRowWithReresolve(exactRow, { asked: reresolveRequest !== undefined, row: reresolvedRow }),
       answeredRevision,
     ),
