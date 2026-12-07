@@ -157,42 +157,40 @@ const isSidecarFile = (entry: LocalHistoryDirEntry): boolean =>
 
 const byName = (left: LocalHistoryDirEntry, right: LocalHistoryDirEntry): number => left.name.localeCompare(right.name);
 
-/** A directory's entries, or `null` when it exists but cannot be listed. */
-const listDirectory = (
-  storage: LocalHistoryStorageService,
-  target: string,
-): Effect.Effect<readonly LocalHistoryDirEntry[] | null> =>
-  storage.readDir(target).pipe(
-    Effect.map((entries): readonly LocalHistoryDirEntry[] | null => entries),
-    Effect.catch(() => Effect.succeed(null)),
-  );
+/** What one directory request of the sidecar listing found. */
+export type ClaudeSidecarDirectory = readonly LocalHistoryDirEntry[] | 'missing' | 'unlistable';
+
+/**
+ * The sidecar listing as a traversal that asks for one directory at a time, so one rule serves a
+ * listing through the storage and one replayed from listings a walk already made.
+ */
+type ClaudeSidecarTraversal = Generator<string, ClaudeSidecarListing, ClaudeSidecarDirectory>;
 
 /** The sidecars of each `workflows/<run>/` directory a Workflow fan-out filled, within the run budget. */
-const listWorkflowSidecars = (
-  storage: LocalHistoryStorageService,
-  workflowsDirectory: string,
-): Effect.Effect<ClaudeSidecarListing> =>
-  Effect.gen(function* () {
-    const listed = yield* listDirectory(storage, workflowsDirectory);
-    const runs = (listed ?? [])
-      .filter((entry) => entry.isDirectory && SAFE_CLAUDE_WORKFLOW_RUN_ID.test(entry.name))
-      .sort(byName);
-    const entries: ClaudeSidecarEntry[] = [];
-    let unreadableDirectories = listed === null ? 1 : 0;
-    for (const run of runs.slice(0, MAX_CLAUDE_WORKFLOW_RUN_DIRECTORIES)) {
-      const runDirectory = path.join(workflowsDirectory, run.name);
-      const sidecars = yield* listDirectory(storage, runDirectory);
-      unreadableDirectories += sidecars === null ? 1 : 0;
-      for (const entry of (sidecars ?? []).filter(isSidecarFile).sort(byName)) {
-        entries.push({ entry, path: path.join(runDirectory, entry.name), workflowRunId: run.name });
-      }
+function* traverseWorkflowSidecars(workflowsDirectory: string): ClaudeSidecarTraversal {
+  const listed = yield workflowsDirectory;
+  const runs = (typeof listed === 'string' ? [] : listed)
+    .filter((entry) => entry.isDirectory && SAFE_CLAUDE_WORKFLOW_RUN_ID.test(entry.name))
+    .sort(byName);
+  const entries: ClaudeSidecarEntry[] = [];
+  let unreadableDirectories = typeof listed === 'string' ? 1 : 0;
+  for (const run of runs.slice(0, MAX_CLAUDE_WORKFLOW_RUN_DIRECTORIES)) {
+    const runDirectory = path.join(workflowsDirectory, run.name);
+    const sidecars = yield runDirectory;
+    if (typeof sidecars === 'string') {
+      unreadableDirectories += 1;
+      continue;
     }
-    return {
-      entries,
-      overBudget: Math.max(0, runs.length - MAX_CLAUDE_WORKFLOW_RUN_DIRECTORIES),
-      unreadableDirectories,
-    };
-  });
+    for (const entry of sidecars.filter(isSidecarFile).sort(byName)) {
+      entries.push({ entry, path: path.join(runDirectory, entry.name), workflowRunId: run.name });
+    }
+  }
+  return {
+    entries,
+    overBudget: Math.max(0, runs.length - MAX_CLAUDE_WORKFLOW_RUN_DIRECTORIES),
+    unreadableDirectories,
+  };
+}
 
 /**
  * List the `agent-<id>.meta.json` sidecars of one session's sub-agents: the top level of its
@@ -200,33 +198,53 @@ const listWorkflowSidecars = (
  * directory is an ordinary session without sub-agents; a directory that cannot be listed is counted,
  * never fatal, so the session keeps its rounds and reports the gap.
  */
+function* traverseClaudeSidecars(directory: string): ClaudeSidecarTraversal {
+  const top = yield directory;
+  if (top === 'missing') {
+    return NO_SIDECARS;
+  }
+  if (top === 'unlistable') {
+    return { ...NO_SIDECARS, unreadableDirectories: 1 };
+  }
+  const topSidecars: ClaudeSidecarEntry[] = top
+    .filter(isSidecarFile)
+    .sort(byName)
+    .map((entry) => ({ entry, path: path.join(directory, entry.name), workflowRunId: null }));
+  const workflows = top.some((entry) => entry.isDirectory && entry.name === CLAUDE_WORKFLOWS_DIRECTORY)
+    ? yield* traverseWorkflowSidecars(path.join(directory, CLAUDE_WORKFLOWS_DIRECTORY))
+    : NO_SIDECARS;
+  const found = [...topSidecars, ...workflows.entries];
+  // Every sidecar, readable or not, is charged against one budget.
+  return {
+    entries: found.slice(0, MAX_CLAUDE_AGENT_META_FILES),
+    overBudget: workflows.overBudget + Math.max(0, found.length - MAX_CLAUDE_AGENT_META_FILES),
+    unreadableDirectories: workflows.unreadableDirectories,
+  };
+}
+
+const requestDirectory = (
+  storage: LocalHistoryStorageService,
+  directory: string,
+): Effect.Effect<ClaudeSidecarDirectory> =>
+  Effect.flatMap(
+    Effect.orElseSucceed(storage.exists(directory), () => true),
+    (present): Effect.Effect<ClaudeSidecarDirectory> =>
+      present
+        ? Effect.orElseSucceed(storage.readDir(directory), (): ClaudeSidecarDirectory => 'unlistable')
+        : Effect.succeed('missing'),
+  );
+
 const listClaudeSidecars = (
   storage: LocalHistoryStorageService,
   directory: string,
 ): Effect.Effect<ClaudeSidecarListing> =>
   Effect.gen(function* () {
-    const present = yield* storage.exists(directory).pipe(Effect.catch(() => Effect.succeed(true)));
-    if (!present) {
-      return NO_SIDECARS;
+    const traversal = traverseClaudeSidecars(directory);
+    let step = traversal.next();
+    while (!step.done) {
+      step = traversal.next(yield* requestDirectory(storage, step.value));
     }
-    const top = yield* listDirectory(storage, directory);
-    if (top === null) {
-      return { ...NO_SIDECARS, unreadableDirectories: 1 };
-    }
-    const topSidecars: ClaudeSidecarEntry[] = top
-      .filter(isSidecarFile)
-      .sort(byName)
-      .map((entry) => ({ entry, path: path.join(directory, entry.name), workflowRunId: null }));
-    const workflows = top.some((entry) => entry.isDirectory && entry.name === CLAUDE_WORKFLOWS_DIRECTORY)
-      ? yield* listWorkflowSidecars(storage, path.join(directory, CLAUDE_WORKFLOWS_DIRECTORY))
-      : NO_SIDECARS;
-    const found = [...topSidecars, ...workflows.entries];
-    // Every sidecar, readable or not, is charged against one budget.
-    return {
-      entries: found.slice(0, MAX_CLAUDE_AGENT_META_FILES),
-      overBudget: workflows.overBudget + Math.max(0, found.length - MAX_CLAUDE_AGENT_META_FILES),
-      unreadableDirectories: workflows.unreadableDirectories,
-    };
+    return step.value;
   });
 
 /** Names, sizes and modification times of the listed sidecars: a changed, added or removed sidecar changes it. */
@@ -250,13 +268,34 @@ const sidecarFingerprint = (listing: ClaudeSidecarListing): string => {
 export const readClaudeSidecarFingerprint = (
   filePath: string,
 ): Effect.Effect<string, never, LocalHistoryStorageService> =>
-  Effect.gen(function* () {
-    if (isAgentTranscript(filePath)) {
-      return '';
+  isAgentTranscript(filePath)
+    ? Effect.succeed('')
+    : LocalHistoryStorage.use((storage) =>
+        Effect.map(listClaudeSidecars(storage, sidecarDirectory(filePath)), sidecarFingerprint),
+      );
+
+/**
+ * `readClaudeSidecarFingerprint` answered from directory listings already made, such as a collection
+ * walk's, without touching the storage; `undefined` when a directory it needs was not listed.
+ */
+export const claudeSidecarFingerprintFrom = (
+  filePath: string,
+  listed: (directory: string) => ClaudeSidecarDirectory | undefined,
+): string | undefined => {
+  if (isAgentTranscript(filePath)) {
+    return '';
+  }
+  const traversal = traverseClaudeSidecars(sidecarDirectory(filePath));
+  let step = traversal.next();
+  while (!step.done) {
+    const answer = listed(step.value);
+    if (answer === undefined) {
+      return undefined;
     }
-    const storage = yield* LocalHistoryStorage;
-    return sidecarFingerprint(yield* listClaudeSidecars(storage, sidecarDirectory(filePath)));
-  });
+    step = traversal.next(answer);
+  }
+  return sidecarFingerprint(step.value);
+};
 
 const optionalString = (value: unknown): string | null => {
   if (typeof value !== 'string' || value.trim().length === 0) {

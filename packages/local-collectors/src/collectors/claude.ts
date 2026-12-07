@@ -1,7 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { scheduler } from 'node:timers/promises';
-import { readClaudeSessionFile, readClaudeSidecarFingerprint } from '@ai-usage/local-machine/claude-session-analysis';
+import {
+  type ClaudeSidecarDirectory,
+  claudeSidecarFingerprintFrom,
+  readClaudeSessionFile,
+  readClaudeSidecarFingerprint,
+} from '@ai-usage/local-machine/claude-session-analysis';
 import {
   type ClaudeTranscriptParseResult,
   MAX_CLAUDE_RECORDS,
@@ -10,7 +15,12 @@ import {
 import type { LocalHistoryError, LocalHistoryWarning } from '@ai-usage/local-machine/errors';
 import { HISTORY_SCAN_MAX_FILES } from '@ai-usage/local-machine/history-budgets';
 import { readLocalGitRepository } from '@ai-usage/local-machine/local-git';
-import { LocalHistoryStorage, readRegularFileText, walkNewestFiles } from '@ai-usage/local-machine/local-history';
+import {
+  type LocalHistoryDirEntry,
+  LocalHistoryStorage,
+  readRegularFileText,
+  walkNewestFiles,
+} from '@ai-usage/local-machine/local-history';
 import { type HarnessPaths, resolvePaths } from '@ai-usage/local-machine/platform-paths';
 import { base, safeJSON, usablePrompt } from '@ai-usage/local-machine/text';
 import type { SessionDetail } from '@ai-usage/report-core/session-detail';
@@ -686,24 +696,100 @@ const claudeCacheHit = (
   fingerprint: FileFingerprint | null,
   provider: ClaudeProvider,
   resolvers: { repository: ClaudeRepositoryResolver; projectRoot: ClaudeProjectRootResolver },
-): Effect.Effect<ClaudeCacheEntry | null, never, LocalHistoryStorage> =>
-  Effect.gen(function* () {
-    const cached =
-      fingerprint && cache?.provider === provider ? reviveClaudeCacheEntry(cache.files[filePath], provider) : null;
-    const unchanged =
-      cached &&
-      fingerprint &&
-      cached.size === fingerprint.size &&
-      cached.mtimeMs === fingerprint.mtimeMs &&
-      cached.repositoryKey === repositoryCacheKey(resolvers.repository(cached.repositorySourcePath)) &&
-      cached.projectRoot === claudeProjectRootFor(cached.sourcePaths, resolvers.projectRoot);
-    if (!unchanged) {
-      return null;
-    }
-    return cached.sidecarFingerprint === (yield* readClaudeSidecarFingerprint(filePath)) ? cached : null;
-  });
+  walked: WalkedListings,
+): Effect.Effect<ClaudeCacheEntry | null, never, LocalHistoryStorage> => {
+  const cached =
+    fingerprint && cache?.provider === provider ? reviveClaudeCacheEntry(cache.files[filePath], provider) : null;
+  const unchanged =
+    cached &&
+    fingerprint &&
+    cached.size === fingerprint.size &&
+    cached.mtimeMs === fingerprint.mtimeMs &&
+    cached.repositoryKey === repositoryCacheKey(resolvers.repository(cached.repositorySourcePath)) &&
+    cached.projectRoot === claudeProjectRootFor(cached.sourcePaths, resolvers.projectRoot);
+  if (!unchanged) {
+    return Effect.succeed(null);
+  }
+  const same = (sidecars: string) => (sidecars === cached.sidecarFingerprint ? cached : null);
+  // The walk listed the session's directories already; the storage answers only what it did not list.
+  const replayed = claudeSidecarFingerprintFrom(filePath, walked.listed);
+  return replayed === undefined
+    ? Effect.map(readClaudeSidecarFingerprint(filePath), same)
+    : Effect.succeed(same(replayed));
+};
 
 const claudeSessionIdOf = (fileName: string): string => path.basename(fileName, '.jsonl');
+
+/** The directory listings one pass's walk made, and a storage that replays them. */
+interface WalkedListings {
+  /**
+   * A directory as the walk saw it: its entries, `'missing'` when the nearest listed directory above
+   * it does not name the next folder down, `undefined` when the walk did not list it.
+   */
+  readonly listed: (directory: string) => ClaudeSidecarDirectory | undefined;
+  /**
+   * The pass's storage: a directory the walk listed is not listed again, and a path in a listed
+   * directory exists exactly when that listing names it. Everything else goes to the storage.
+   */
+  readonly storage: LocalHistoryStorage;
+}
+
+/**
+ * Record the listings a pass's walk makes. The walk lists every session's `subagents` directory, so
+ * checking a cached transcript's sidecars lists nothing twice; a sidecar written after the walk is
+ * seen by the next pass.
+ */
+const recordWalkedListings = (storage: LocalHistoryStorage): WalkedListings => {
+  const listings = new Map<string, LocalHistoryDirEntry[]>();
+  const names = new Map<string, ReadonlySet<string>>();
+  const listedNames = (directory: string): ReadonlySet<string> | undefined => {
+    const listing = listings.get(directory);
+    return listing && names.getOrInsertComputed(directory, () => new Set(listing.map(({ name }) => name)));
+  };
+  /**
+   * Whether `target` exists by the walk's listings: its listed parent names it, or the nearest listed
+   * directory above it lacks the next folder down. `undefined` when the listings cannot tell.
+   */
+  const namedByListing = (target: string): boolean | undefined => {
+    for (
+      let child = target, parent = path.dirname(target);
+      parent !== child;
+      child = parent, parent = path.dirname(parent)
+    ) {
+      const siblings = listedNames(parent);
+      if (siblings) {
+        if (!siblings.has(path.basename(child))) {
+          return false;
+        }
+        // A folder its parent names but the walk did not list (not a directory to the walk) is unknown.
+        return child === target ? true : undefined;
+      }
+    }
+    return undefined;
+  };
+  return {
+    listed: (directory) => listings.get(directory) ?? (namedByListing(directory) === false ? 'missing' : undefined),
+    storage: {
+      home: storage.home,
+      exists: (filePath) => {
+        const named = namedByListing(filePath);
+        return named === undefined ? storage.exists(filePath) : Effect.succeed(named);
+      },
+      openDatabase: (dbPath) => storage.openDatabase(dbPath),
+      readConfigText: (filePath, maxBytes) => storage.readConfigText(filePath, maxBytes),
+      readDir: (dirPath) => {
+        const listing = listings.get(dirPath);
+        return listing
+          ? Effect.succeed(listing)
+          : storage.readDir(dirPath).pipe(Effect.tap((entries) => Effect.sync(() => listings.set(dirPath, entries))));
+      },
+      readFileMetadata: (filePath) => storage.readFileMetadata(filePath),
+      readLines: (filePath, visit, limits) => storage.readLines(filePath, visit, limits),
+      readText: (filePath, maxBytes) => storage.readText(filePath, maxBytes),
+      readTextRange: (filePath, offset, maximumBytes) => storage.readTextRange(filePath, offset, maximumBytes),
+    },
+  };
+};
 
 /** Partial-data counters summed over the history files a pass retained. */
 interface ClaudePassTotals {
@@ -768,12 +854,14 @@ const claudePassWarnings = (
 export const collectClaudeResultWith = (options: { maxFiles?: number }) =>
   Effect.gen(function* () {
     const storage = yield* LocalHistoryStorage;
+    // The walk lists every session's `subagents` directory; the sidecar reads replay those listings.
+    const walkListings = recordWalkedListings(storage);
     const paths = resolvePaths(storage);
     const dir = paths.claude.projectsDir;
     const fileBudget = options.maxFiles ?? HISTORY_SCAN_MAX_FILES;
     const walked = yield* withPerfSpan(
       'aiUsage.collect.claude.walkFiles',
-      walkNewestFiles(storage, dir, (fileName) => fileName.endsWith('.jsonl'), claudeSessionIdOf, {
+      walkNewestFiles(walkListings.storage, dir, (fileName) => fileName.endsWith('.jsonl'), claudeSessionIdOf, {
         maxFiles: fileBudget,
       }),
       (value) => ({ files: value.files.length, omitted: value.omittedFiles }),
@@ -825,7 +913,7 @@ export const collectClaudeResultWith = (options: { maxFiles?: number }) =>
         const transcripts: ClaudeParsedFile[] = [];
         for (const filePath of files) {
           const fingerprint = fileFingerprint(filePath);
-          const cached = yield* claudeCacheHit(cache, filePath, fingerprint, provider, resolvers);
+          const cached = yield* claudeCacheHit(cache, filePath, fingerprint, provider, resolvers, walkListings);
           let result: ClaudeFileResult;
           if (cached) {
             result = cached;
@@ -869,7 +957,7 @@ export const collectClaudeResultWith = (options: { maxFiles?: number }) =>
           retired: retiredSourceSessionIds.length,
           sessions: rows.length,
         };
-      }),
+      }).pipe(Effect.provideService(LocalHistoryStorage, walkListings.storage)),
       (result) => result,
     );
 
