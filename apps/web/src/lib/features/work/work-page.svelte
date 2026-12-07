@@ -288,6 +288,23 @@
   {/if}
 {/snippet}
 
+<!-- Query keeps the last ranking next to a failed refresh: shown, and said to be the last one read. -->
+{#snippet refreshFailure(
+  message: string,
+  caveat: string,
+)}
+  <section class={workPanel}>
+    <p class={workHeading}>Declared outcomes could not be refreshed</p>
+    <WorkReadFailure
+      {caveat}
+      class={workMuted}
+      label="Declared outcomes"
+      {message}
+      onRetry={(mounted) => refetchAll([attentionQuery], mounted)}
+    />
+  </section>
+{/snippet}
+
 <svelte:head><title>Work · ai-usage</title></svelte:head>
 <div class={shell}>
   <main class={pageClass} data-route-shell="work" data-work-hydrated={hydrated}>
@@ -358,18 +375,9 @@
       <!-- Delegations are checkout-scoped, not session-scoped: Work-wide state, beside the sources. -->
       <WorkDelegations mode={data.mode} />
       {#if dataset}
-        {#if attentionError}
-          <!-- Query keeps the last ranking next to a failed refresh: shown, and said to be the last one read. -->
-          <section class={workPanel}>
-            <p class={workHeading}>Declared outcomes could not be refreshed</p>
-            <WorkReadFailure
-              caveat="The ranking below is the last answer read and may be out of date."
-              class={workMuted}
-              label="Declared outcomes"
-              message={attentionError}
-              onRetry={(mounted) => refetchAll([attentionQuery], mounted)}
-            />
-          </section>
+        <!-- The modal drawer hides the page: while it is open, the one region is in it. -->
+        {#if attentionError && !drawerOpen}
+          {@render refreshFailure(attentionError, 'The ranking below is the last answer read and may be out of date.')}
         {/if}
         <div class={workLayout}>
           <WorkAttentionBoard
@@ -413,6 +421,12 @@
             trapFocus
           >
             <div class={workDrawerBody}>
+              {#if attentionError && drawerOpen}
+                {@render refreshFailure(
+                  attentionError,
+                  'The root below is the last answer read and may be out of date.',
+                )}
+              {/if}
               {#if selectedRoot}
                 {@render detail()}
               {/if}

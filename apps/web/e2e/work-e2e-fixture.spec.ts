@@ -623,3 +623,50 @@ test('declared outcomes whose refresh fails keep the last ranking and say it may
   await expect(main.locator('[data-work-read-failure]')).toHaveCount(0);
   await expect(rowNamed(page, BLOCKED_TITLE)).toHaveCount(1);
 });
+
+test('a declared-outcomes refresh that fails while the root drawer is open is said in the drawer, with its Retry', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 900, height: 900 });
+  await page.clock.install();
+  await page.goto('/work/sessions');
+  await waitForHydratedWork(page);
+  await rowNamed(page, BLOCKED_TITLE).click();
+  const dialog = page.getByRole('dialog', { name: 'Selected root', exact: true });
+  await expect(dialog).toBeVisible();
+  let failing = true;
+  await page.route(`**${WORK_ATTENTION_PATH}`, async (route) => {
+    if (failing) {
+      await route.fulfill({
+        body: encodeRpcResponseBody({
+          code: 'Unavailable',
+          data: {},
+          defined: true,
+          message: 'Work attention is unavailable.',
+          status: 500,
+        }),
+        contentType: 'application/json',
+        headers: { 'x-ai-usage-expected-error': 'shell-route' },
+        status: 500,
+      });
+      return;
+    }
+    await route.continue();
+  });
+  // The collection-facts policy asks declared outcomes again once a minute.
+  await page.clock.fastForward('01:05');
+  const failure = dialog.locator('[data-work-read-failure]');
+  await expect(failure.getByRole('alert')).toContainText('Work attention is unavailable.');
+  await expect(failure.getByRole('alert')).toContainText('may be out of date');
+  // One region only: the modal drawer hides the page behind it.
+  await expect(page.locator('[data-work-read-failure]')).toHaveCount(1);
+  await expect(dialog.locator('[data-work-question]')).toContainText(BLOCKED_QUESTION);
+  await expectAxeClean(page);
+  failing = false;
+  const retry = failure.getByRole('region', { name: 'Declared outcomes' }).getByRole('button', { name: 'Retry' });
+  await retry.focus();
+  await expect(retry).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('[data-work-read-failure]')).toHaveCount(0);
+  await expect(dialog).toBeVisible();
+});
