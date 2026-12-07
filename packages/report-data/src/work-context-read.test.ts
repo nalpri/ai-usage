@@ -29,6 +29,7 @@ import {
   publishServedReportRevision,
   reconcileWorkBranches,
   recordWorkFactRun,
+  setUsageStoreConnectionsForTesting,
   updateUsageMachineLabel,
 } from '@ai-usage/usage-store/testing';
 import { Effect } from 'effect';
@@ -995,6 +996,36 @@ describe('candidate Work threads (plan 151)', () => {
       branchSupplied: true,
     });
     expect(supplied.threads.items).toEqual([]);
+  });
+
+  test('the attention and the candidate threads come from one reader, so from one snapshot', async () => {
+    const dbPath = await threadStore();
+    await createThread(dbPath, 'Parser', ['feat/parser']);
+    await publishSessions(dbPath, [{ id: 'parser-session', ref: 'feat/parser', sourcePath: `${THREAD_REPO}/pkg` }]);
+    const scope = { checkoutPath: THREAD_REPO, kind: 'checkout' } as const;
+    const expected = await read(dbPath, scope);
+    expect(expected.threads.items).toHaveLength(1);
+    let opens = 0;
+    // A real reader per call: a read-only `query_only` connection to the test store, closed after use.
+    const dispose = setUsageStoreConnectionsForTesting(dbPath, {
+      withUsageStoreReader: (storePath, use) =>
+        Effect.acquireUseRelease(
+          Effect.sync(() => {
+            opens += 1;
+            const db = new Database(storePath, { readonly: true });
+            db.exec('PRAGMA query_only = ON');
+            return db;
+          }),
+          (db) => use(db as unknown as Parameters<typeof use>[0]),
+          (db) => Effect.sync(() => db.close(true)),
+        ),
+    });
+    try {
+      expect(await read(dbPath, scope)).toEqual(expected);
+      expect(opens).toBe(1);
+    } finally {
+      dispose();
+    }
   });
 
   test('a project label resolves no thread and never reads the Work thread tables', async () => {

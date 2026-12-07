@@ -17,6 +17,7 @@ export {
 } from './claude-desktop-session-store';
 export type { CodexWorkQueryResult, QueryCodexWorkObservationsInput } from './codex-work-store';
 export { queryCodexWorkObservations } from './codex-work-store';
+export { withUsageStoreReadSnapshot } from './connections';
 export type {
   DelegationCatalogObservation,
   DelegationCatalogTallyEntry,

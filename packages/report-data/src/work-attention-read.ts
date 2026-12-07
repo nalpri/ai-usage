@@ -58,6 +58,7 @@ import {
   UsageStoreError,
   type WorkFactRunState,
   type WorkSessionReadScope,
+  withUsageStoreReadSnapshot,
 } from '@ai-usage/usage-store/reader';
 import { Effect } from 'effect';
 import {
@@ -1495,15 +1496,22 @@ const readDeclarationHistory = (
     return { declarations, skipped };
   });
 
+/**
+ * The Work attention board, read on one store snapshot so the Desktop sessions, their collection state, the
+ * served harness sessions and the external facts agree with each other. Bounds are checked before any open.
+ */
 export const queryWorkAttention = (
   input: QueryWorkAttentionInput,
-): Effect.Effect<WorkAttentionDataset, UsageStoreError> =>
+): Effect.Effect<WorkAttentionDataset, UsageStoreError> => {
+  const problem = boundsProblem(input);
+  return problem === null
+    ? withUsageStoreReadSnapshot(input.dbPath, readWorkAttention(input))
+    : Effect.fail(invalidInput(input.dbPath, problem));
+};
+
+const readWorkAttention = (input: QueryWorkAttentionInput): Effect.Effect<WorkAttentionDataset, UsageStoreError> =>
   // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
   Effect.gen(function* () {
-    const problem = boundsProblem(input);
-    if (problem !== null) {
-      return yield* Effect.fail(invalidInput(input.dbPath, problem));
-    }
     const machineFilter = input.machineId === undefined ? {} : { machineId: input.machineId };
     // One reference instant for the harness window and the assembly, so both read the same window.
     const now = input.now ?? new Date();

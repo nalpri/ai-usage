@@ -1,3 +1,4 @@
+import { Database } from 'bun:sqlite';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -28,6 +29,7 @@ import {
   initializeUsageStore,
   publishServedReportRevision,
   recordWorkFactRun,
+  setUsageStoreConnectionsForTesting,
   updateUsageMachineLabel,
 } from '@ai-usage/usage-store/testing';
 import { Effect } from 'effect';
@@ -1763,5 +1765,34 @@ describe('assembleWorkAttention: requests nothing touched for more than a week (
       'declared-status-stale',
     ]);
     expect(rootOf(dataset, 'local_busy').interpretations.map(({ kind }) => kind)).not.toContain('request-dormant');
+  });
+});
+
+describe('queryWorkAttention on one read snapshot', () => {
+  test('opens exactly one reader and reads what separate readers read', async () => {
+    const dbPath = await createStore();
+    await publishServedSession(dbPath);
+    const expected = await Effect.runPromise(queryWorkAttention({ dbPath, machineId: MACHINE, now: NOW }));
+    let opens = 0;
+    // A real reader per call: a read-only `query_only` connection to the test store, closed after use.
+    const dispose = setUsageStoreConnectionsForTesting(dbPath, {
+      withUsageStoreReader: (storePath, use) =>
+        Effect.acquireUseRelease(
+          Effect.sync(() => {
+            opens += 1;
+            const db = new Database(storePath, { readonly: true });
+            db.exec('PRAGMA query_only = ON');
+            return db;
+          }),
+          (db) => use(db as unknown as Parameters<typeof use>[0]),
+          (db) => Effect.sync(() => db.close(true)),
+        ),
+    });
+    try {
+      expect(await Effect.runPromise(queryWorkAttention({ dbPath, machineId: MACHINE, now: NOW }))).toEqual(expected);
+      expect(opens).toBe(1);
+    } finally {
+      dispose();
+    }
   });
 });

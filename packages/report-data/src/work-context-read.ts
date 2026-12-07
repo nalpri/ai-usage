@@ -23,6 +23,7 @@ import {
   UsageStoreError,
   usageStoreErrorReasonFrom,
   type WorkSessionReadScope,
+  withUsageStoreReadSnapshot,
 } from '@ai-usage/usage-store/reader';
 import { Effect, Result } from 'effect';
 import { queryWorkAttention } from './work-attention-read';
@@ -829,12 +830,19 @@ const readCandidateThreads = (
  * The scope is applied by the store before the bounded Work read. A matching family retains its
  * native root even when another member provided the scope match; no lineage is inferred.
  */
-export const queryWorkContext = (input: QueryWorkContextInput): Effect.Effect<WorkContextDataset, UsageStoreError> =>
+export const queryWorkContext = (input: QueryWorkContextInput): Effect.Effect<WorkContextDataset, UsageStoreError> => {
+  const applied = normalizeWorkContextScope(input.scope);
+  // One snapshot for the attention read and the candidate thread read, so the two sections agree.
+  return typeof applied === 'string'
+    ? Effect.fail(invalidInput(applied))
+    : withUsageStoreReadSnapshot(input.dbPath, readScopedWorkContext(input, applied));
+};
+
+const readScopedWorkContext = (
+  input: QueryWorkContextInput,
+  applied: WorkContextAppliedScope,
+): Effect.Effect<WorkContextDataset, UsageStoreError> =>
   Effect.gen(function* () {
-    const applied = normalizeWorkContextScope(input.scope);
-    if (typeof applied === 'string') {
-      return yield* Effect.fail(invalidInput(applied));
-    }
     const scope: WorkSessionReadScope =
       applied.kind === 'project-label'
         ? applied
@@ -850,8 +858,6 @@ export const queryWorkContext = (input: QueryWorkContextInput): Effect.Effect<Wo
       ...(input.machineId === undefined ? {} : { machineId: input.machineId }),
       ...(input.now === undefined ? {} : { now: input.now }),
     });
-    // The thread read opens its own read-only connection after the attention read, so the two sections
-    // may come from different snapshots. They are independent; plan 137 owns a shared read snapshot.
     const threadRead = applied.kind === 'project-label' ? undefined : yield* readCandidateThreads(input, applied);
     return yield* Effect.suspend(() => {
       try {

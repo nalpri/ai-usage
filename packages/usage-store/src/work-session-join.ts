@@ -1,6 +1,6 @@
 import { isRecord } from '@ai-usage/report-core/datasets';
 import { Effect } from 'effect';
-import { withUsageStoreReader } from './connections';
+import { withinReadTransaction, withUsageStoreReader } from './connections';
 import { type UsageStoreError, usageStoreError, usageStoreReadError } from './errors';
 import { decodeStoredJson } from './stored-json';
 import { validWorkSessionReadScope, type WorkSessionReadScope, workSessionScopeSql } from './work-session-scope';
@@ -258,6 +258,16 @@ const FAMILY_WINDOW_WHERE = (machineFiltered: boolean): string => `
     AND json_extract(source_row_json, '$.source.harnessKey') = ?
 `;
 
+/** The served-row predicate of a Work session read scope, or `null` when the read is not scoped. */
+const familyScopeSql = (scope: WorkSessionReadScope | undefined) =>
+  scope === undefined
+    ? null
+    : workSessionScopeSql(scope, {
+        checkout: "json_extract(source_row_json, '$.source.sourcePath')",
+        project: "json_extract(source_row_json, '$.source.sourcePath')",
+        fallbackLabel: 'project_label',
+      });
+
 /** Bound before JSON extraction; published root counts avoid a window over every member payload. */
 const MEMBERS_SQL = `
   SELECT ordinal, row_id, campaign_key, campaign_root, project_label, machine_id, origin, active_time,
@@ -426,9 +436,8 @@ export const queryRecentServedHarnessSessions = (
   }
   return withUsageStoreReader(input.dbPath, (db) =>
     Effect.try({
-      try: (): QueryRecentServedHarnessSessionsResult => {
-        db.exec('BEGIN');
-        try {
+      try: (): QueryRecentServedHarnessSessionsResult =>
+        withinReadTransaction(db, () => {
           const current = db
             .query(`
                 SELECT revisions.revision AS revision, revisions.generated_at AS generated_at
@@ -440,14 +449,7 @@ export const queryRecentServedHarnessSessions = (
           if (current === null) {
             return { families: [], familiesInWindow: 0, generatedAt: null, refusedRows: 0, revision: null };
           }
-          const scoped =
-            input.scope === undefined
-              ? null
-              : workSessionScopeSql(input.scope, {
-                  checkout: "json_extract(source_row_json, '$.source.sourcePath')",
-                  project: "json_extract(source_row_json, '$.source.sourcePath')",
-                  fallbackLabel: 'project_label',
-                });
+          const scoped = familyScopeSql(input.scope);
           const where =
             FAMILY_WINDOW_WHERE(input.machineId !== undefined) +
             (scoped === null
@@ -503,10 +505,7 @@ export const queryRecentServedHarnessSessions = (
             refusedRows,
             revision: current.revision,
           };
-        } finally {
-          db.exec('COMMIT');
-        }
-      },
+        }),
       catch: (cause) => usageStoreReadError('queryRecentServedHarnessSessions', input.dbPath, cause),
     }),
   );

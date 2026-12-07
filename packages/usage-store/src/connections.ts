@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { Effect } from 'effect';
+import { Context, Effect, Exit } from 'effect';
 import { snapshotUsageStoreBeforeMigration, UsageStoreSnapshotError } from './backup';
 import {
   isBusyStoreCause,
@@ -508,18 +508,109 @@ export const withUsageStoreWriter = <A>(
   );
 };
 
+interface UsageStoreReadSnapshot {
+  readonly db: SqliteDatabase;
+  readonly dbPath: string;
+}
+
+/** Fiber-local reader held by `withUsageStoreReadSnapshot` while its effect runs; inherited by child fibers. */
+const currentUsageStoreReadSnapshot = Context.Reference<UsageStoreReadSnapshot | undefined>(
+  '@ai-usage/usage-store/CurrentUsageStoreReadSnapshot',
+  { defaultValue: () => undefined },
+);
+
+/**
+ * A reader of `dbPath`. Inside `withUsageStoreReadSnapshot` for the same path it runs `use` on the snapshot's
+ * connection, inside its read transaction, without opening or closing anything; otherwise it opens a validated
+ * `query_only` connection (or the path's test fixture) and closes it after `use`.
+ */
 export const withUsageStoreReader = <A>(
   dbPath: string,
   use: (db: SqliteDatabase) => Effect.Effect<A, UsageStoreError>,
-): Effect.Effect<A, UsageStoreError> => {
-  const fixture = connectionsForTesting.get(dbPath)?.connections.withUsageStoreReader;
-  if (fixture) {
-    return fixture(dbPath, use);
+): Effect.Effect<A, UsageStoreError> =>
+  Effect.flatMap(Effect.service(currentUsageStoreReadSnapshot), (held) => {
+    if (held?.dbPath === dbPath) {
+      return use(held.db);
+    }
+    const fixture = connectionsForTesting.get(dbPath)?.connections.withUsageStoreReader;
+    if (fixture) {
+      return fixture(dbPath, use);
+    }
+    return Effect.acquireUseRelease(openUsageStoreReaderDatabase(dbPath), use, (db) =>
+      closeUsageStoreDatabase(dbPath, db),
+    );
+  });
+
+const READ_SAVEPOINT = 'usage_store_read';
+
+/**
+ * Runs `use` in a read transaction on `db`, as a savepoint: standalone it begins and ends a deferred
+ * transaction like `BEGIN`/`COMMIT`; inside a read snapshot it nests instead of failing on `BEGIN`. A failure
+ * rolls back to the savepoint and releases it, so an outer snapshot stays usable, then propagates. `use` is
+ * synchronous on purpose: no other fiber can open or release a savepoint of the same connection between the
+ * two ends.
+ */
+export const withinReadTransaction = <Value>(db: SqliteDatabase, use: () => Value): Value => {
+  db.exec(`SAVEPOINT ${READ_SAVEPOINT}`);
+  let value: Value;
+  try {
+    value = use();
+  } catch (cause) {
+    try {
+      db.exec(`ROLLBACK TO ${READ_SAVEPOINT}`);
+      db.exec(`RELEASE ${READ_SAVEPOINT}`);
+    } catch {
+      // The read failure remains authoritative.
+    }
+    throw cause;
   }
-  return Effect.acquireUseRelease(openUsageStoreReaderDatabase(dbPath), use, (db) =>
-    closeUsageStoreDatabase(dbPath, db),
-  );
+  db.exec(`RELEASE ${READ_SAVEPOINT}`);
+  return value;
 };
+
+/**
+ * Runs `effect` on one read snapshot of `dbPath`: one reader connection and one deferred read transaction, so
+ * every `withUsageStoreReader` of the same path inside `effect` (on this fiber or its children) reads the same
+ * WAL snapshot, fixed by the first read, and repeats no open or schema validation. The transaction commits on
+ * success and rolls back on failure or interruption; the connection then closes. Inside a snapshot of the same
+ * path it only runs `effect`. A snapshot never writes, and holding it delays WAL checkpoints past it, so keep
+ * the effect a bounded read.
+ */
+export const withUsageStoreReadSnapshot = <A>(
+  dbPath: string,
+  effect: Effect.Effect<A, UsageStoreError>,
+): Effect.Effect<A, UsageStoreError> =>
+  Effect.flatMap(Effect.service(currentUsageStoreReadSnapshot), (held) =>
+    held?.dbPath === dbPath
+      ? effect
+      : withUsageStoreReader(dbPath, (db) =>
+          Effect.acquireUseRelease(
+            Effect.try({
+              try: () => db.exec('BEGIN'),
+              catch: (cause) => usageStoreReadError('withUsageStoreReadSnapshot', dbPath, cause),
+            }),
+            () =>
+              Effect.provideService(effect, currentUsageStoreReadSnapshot, { db, dbPath }).pipe(
+                Effect.tap(() =>
+                  Effect.try({
+                    try: () => db.exec('COMMIT'),
+                    catch: (cause) => usageStoreReadError('withUsageStoreReadSnapshot', dbPath, cause),
+                  }),
+                ),
+              ),
+            (_begun, exit) =>
+              Exit.isSuccess(exit)
+                ? Effect.void
+                : Effect.sync(() => {
+                    try {
+                      db.exec('ROLLBACK');
+                    } catch {
+                      // The read failure or interruption remains authoritative.
+                    }
+                  }),
+          ),
+        ),
+  );
 
 const withUsageStorePreviewReader = <A>(
   dbPath: string,

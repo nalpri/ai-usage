@@ -8,12 +8,14 @@ import {
   initializeUsageStore,
   migrateWriterDatabase,
   setUsageStoreConnectionsForTesting,
+  withinReadTransaction,
   withUsageStoreReader,
+  withUsageStoreReadSnapshot,
   withUsageStoreWriter,
 } from './connections';
 import { UsageStoreError } from './errors';
 import { USAGE_STORE_SCHEMA_VERSION } from './migration';
-import { createTrackedSqliteDatabase, type RawSqliteDatabase } from './sqlite-database';
+import { createTrackedSqliteDatabase, type RawSqliteDatabase, type SqliteDatabase } from './sqlite-database';
 
 const temporaryRoots: string[] = [];
 
@@ -149,6 +151,205 @@ describe('the connection test seam', () => {
       Effect.result(withUsageStoreReader('/fixture/seam-shared.sqlite', () => Effect.succeed('fixture'))),
     );
     expect(reopened._tag === 'Failure' ? reopened.failure.reason : reopened).toBe('store-missing');
+  });
+});
+
+describe('a read snapshot', () => {
+  const disposers: (() => void)[] = [];
+  afterEach(() => {
+    for (const dispose of disposers.splice(0)) {
+      dispose();
+    }
+  });
+
+  const metadataCount = (dbPath: string) =>
+    withUsageStoreReader(dbPath, (db) =>
+      Effect.sync(() => (db.query('SELECT count(*) AS n FROM usage_store_metadata').get() as { n: number }).n),
+    );
+  const insertMetadata = (dbPath: string, key: string) =>
+    withUsageStoreWriter(dbPath, (db) =>
+      Effect.sync(() => {
+        db.exec(`INSERT INTO usage_store_metadata (key, value) VALUES ('${key}', 1)`);
+      }),
+    );
+
+  // A reader per call, as the real open does: a read-only `query_only` connection, closed after use. It
+  // records every connection it opened and whether a transaction was still open when it closed it.
+  const countingReaders = (dbPath: string) => {
+    const opened: { closedInTransaction: boolean | null }[] = [];
+    disposers.push(
+      setUsageStoreConnectionsForTesting(dbPath, {
+        withUsageStoreReader: (storePath, use) =>
+          Effect.acquireUseRelease(
+            Effect.sync(() => {
+              const raw = new Database(storePath, { readonly: true });
+              raw.exec('PRAGMA query_only = ON');
+              const record = { closedInTransaction: null as boolean | null };
+              opened.push(record);
+              return { db: createTrackedSqliteDatabase(raw as unknown as RawSqliteDatabase), record };
+            }),
+            ({ db }) => use(db),
+            ({ db, record }) =>
+              Effect.sync(() => {
+                record.closedInTransaction = db.inTransaction;
+                db.close(true);
+              }),
+          ),
+      }),
+    );
+    return opened;
+  };
+
+  // One connection held for the whole test, so its transaction state stays observable after a read.
+  const heldReader = (dbPath: string) => {
+    const raw = new Database(dbPath, { readonly: true });
+    raw.exec('PRAGMA query_only = ON');
+    const db = createTrackedSqliteDatabase(raw as unknown as RawSqliteDatabase);
+    disposers.push(() => db.close(true));
+    disposers.push(setUsageStoreConnectionsForTesting(dbPath, { withUsageStoreReader: (_path, use) => use(db) }));
+    return db;
+  };
+
+  test('repeated reads inside it see one snapshot while a writer commits; a read after it sees the write', async () => {
+    const dbPath = await createStore();
+    const [first, second, after] = await Effect.runPromise(
+      Effect.gen(function* () {
+        const counts = yield* withUsageStoreReadSnapshot(
+          dbPath,
+          Effect.gen(function* () {
+            const before = yield* metadataCount(dbPath);
+            yield* insertMetadata(dbPath, 'test.snapshot');
+            return [before, yield* metadataCount(dbPath)] as const;
+          }),
+        );
+        return [...counts, yield* metadataCount(dbPath)] as const;
+      }),
+    );
+    expect(second).toBe(first);
+    expect(after).toBe(first + 1);
+  });
+
+  test('nested readers and a nested snapshot of the same store reuse its one connection', async () => {
+    const dbPath = await createStore();
+    const opened = countingReaders(dbPath);
+    const counts = await Effect.runPromise(
+      withUsageStoreReadSnapshot(
+        dbPath,
+        Effect.all([
+          metadataCount(dbPath),
+          metadataCount(dbPath),
+          withUsageStoreReadSnapshot(dbPath, metadataCount(dbPath)),
+        ]),
+      ),
+    );
+    expect(new Set(counts).size).toBe(1);
+    expect(opened).toEqual([{ closedInTransaction: false }]);
+    // Outside the snapshot every read opens its own connection again.
+    await Effect.runPromise(Effect.all([metadataCount(dbPath), metadataCount(dbPath)]));
+    expect(opened).toHaveLength(3);
+  });
+
+  test('a snapshot of another store does not lend its connection', async () => {
+    const dbPath = await createStore();
+    const otherPath = await createStore();
+    const opened = countingReaders(otherPath);
+    await Effect.runPromise(
+      withUsageStoreReadSnapshot(dbPath, Effect.all([metadataCount(otherPath), metadataCount(otherPath)])),
+    );
+    expect(opened).toHaveLength(2);
+  });
+
+  test('a failure inside it rolls back and closes its connection; the next reader opens normally', async () => {
+    const dbPath = await createStore();
+    const opened = countingReaders(dbPath);
+    const failure = await Effect.runPromise(
+      Effect.result(
+        withUsageStoreReadSnapshot(
+          dbPath,
+          metadataCount(dbPath).pipe(
+            Effect.andThen(
+              Effect.fail(new UsageStoreError({ message: 'fixture', operation: 'fixture', reason: 'storage-failure' })),
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(failure._tag === 'Failure' ? failure.failure.message : failure).toBe('fixture');
+    expect(opened).toEqual([{ closedInTransaction: false }]);
+    expect(await Effect.runPromise(metadataCount(dbPath))).toBeGreaterThan(0);
+    expect(opened).toHaveLength(2);
+  });
+
+  test('a failure or an interruption inside it ends its transaction on a connection that stays open', async () => {
+    const dbPath = await createStore();
+    const db = heldReader(dbPath);
+    const failed = await Effect.runPromise(
+      Effect.exit(
+        withUsageStoreReadSnapshot(
+          dbPath,
+          metadataCount(dbPath).pipe(
+            Effect.andThen(
+              Effect.fail(new UsageStoreError({ message: 'fixture', operation: 'fixture', reason: 'storage-failure' })),
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(failed._tag).toBe('Failure');
+    expect(db.inTransaction).toBe(false);
+    const interrupted = await Effect.runPromise(
+      Effect.exit(withUsageStoreReadSnapshot(dbPath, metadataCount(dbPath).pipe(Effect.andThen(Effect.interrupt)))),
+    );
+    expect(interrupted._tag).toBe('Failure');
+    expect(db.inTransaction).toBe(false);
+    expect(await Effect.runPromise(withUsageStoreReadSnapshot(dbPath, metadataCount(dbPath)))).toBeGreaterThan(0);
+    expect(db.inTransaction).toBe(false);
+  });
+
+  test('withinReadTransaction reads standalone and nested, and its failure leaves the snapshot usable', async () => {
+    const dbPath = await createStore();
+    const db = heldReader(dbPath);
+    const countIn = (database: SqliteDatabase) =>
+      (database.query('SELECT count(*) AS n FROM usage_store_metadata').get() as { n: number }).n;
+
+    const standalone = await Effect.runPromise(
+      withUsageStoreReader(dbPath, (reader) =>
+        Effect.sync(() => withinReadTransaction(reader, () => [reader.inTransaction, countIn(reader)] as const)),
+      ),
+    );
+    expect(standalone[0]).toBe(true);
+    expect(db.inTransaction).toBe(false);
+
+    const nested = await Effect.runPromise(
+      withUsageStoreReadSnapshot(
+        dbPath,
+        Effect.gen(function* () {
+          const before = yield* metadataCount(dbPath);
+          const refused = yield* withUsageStoreReader(dbPath, (reader) =>
+            Effect.sync(() => {
+              try {
+                return withinReadTransaction(reader, (): string => {
+                  throw new Error('fixture read failure');
+                });
+              } catch (cause) {
+                return cause instanceof Error ? cause.message : String(cause);
+              }
+            }),
+          );
+          yield* insertMetadata(dbPath, 'test.nested');
+          const inside = yield* withUsageStoreReader(dbPath, (reader) =>
+            Effect.sync(() => withinReadTransaction(reader, () => [reader.inTransaction, countIn(reader)] as const)),
+          );
+          return { before, inside, refused, stillInSnapshot: db.inTransaction };
+        }),
+      ),
+    );
+    expect(nested.refused).toBe('fixture read failure');
+    // The nested savepoint read the snapshot's data, not the row committed after it began.
+    expect(nested.inside).toEqual([true, nested.before]);
+    expect(nested.stillInSnapshot).toBe(true);
+    expect(db.inTransaction).toBe(false);
+    expect(await Effect.runPromise(metadataCount(dbPath))).toBe(nested.before + 1);
   });
 });
 
