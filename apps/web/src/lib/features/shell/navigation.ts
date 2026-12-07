@@ -134,6 +134,8 @@ export interface ShellLocation {
 export const PRODUCT_NAME = 'ai-usage';
 const SESSION_INTAKE_LABEL = 'Session intake';
 const SKILLS_HREF = '/skills';
+// The route shapes under `src/routes/skills`; any other address below Skills is a not-found page.
+const SKILLS_ROUTE = /^\/skills(?:\/(?:matrix|global(?:\/[^/]+)?|projects\/[^/]+(?:\/[^/]+)?))?$/;
 
 const locationOf = (...breadcrumb: readonly [string, ...string[]]): ShellLocation => ({
   breadcrumb,
@@ -161,10 +163,10 @@ export const shellLocationFor = (url: Pick<URL, 'pathname' | 'search'>): ShellLo
   if (pathname === `${workDestination.href}/sessions`) {
     return locationOf(workDestination.label, SESSION_INTAKE_LABEL);
   }
-  // Only Skills has child routes; below any other destination an address is a not-found page, and
-  // must not take that destination's name.
+  // Only Skills has child routes, and only its route shapes take its name; any other address below a
+  // destination is a not-found page and must not take that destination's name.
   const owner = [...reportExtraDestinations, ...shellManagementDestinations].find(({ href }) =>
-    href === SKILLS_HREF ? isActiveManagementDestination(pathname, href) : pathname === href,
+    href === SKILLS_HREF ? SKILLS_ROUTE.test(pathname) : pathname === href,
   );
   return owner === undefined ? { breadcrumb: [PRODUCT_NAME], documentTitle: PRODUCT_NAME } : locationOf(owner.label);
 };
