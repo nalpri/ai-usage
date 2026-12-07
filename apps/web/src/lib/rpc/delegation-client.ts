@@ -27,6 +27,7 @@ import {
 } from '@ai-usage/web-contract/delegation';
 import { ORPCError } from '@orpc/client';
 import { isSuccess } from 'effect/Result';
+import { isExpectedPrefetchFailure } from '../features/shell/prefetch-errors';
 
 export type DelegationRpcTransport = Pick<
   DelegationContractClient,
@@ -130,11 +131,13 @@ const callOptions = (options: DelegationClientCallOptions) =>
 /**
  * A settings read that did not answer, as Query owns it (ADR 0076): the defined error's tag, message
  * and reason, or `Unavailable` with fixed text for anything else (an undefined error, a transport
- * failure, an answer the contract refuses), whose original error stays the cause. It is an oRPC error
- * under its tag, so the shell's one classifier of expected read failures (`isExpectedPrefetchFailure`)
- * judges it by its code, as it judges the oRPC error it stands for.
+ * failure, an answer the contract refuses), whose original error stays the cause. It is an oRPC error,
+ * so the shell's one classifier of expected read failures (`isExpectedPrefetchFailure`) judges it by its
+ * code: a defined error's code is its tag; the fallback's code is `Unavailable` only when that classifier
+ * expects its cause (a network failure, a gateway or timeout status), and `UNEXPECTED` otherwise, so a
+ * refused answer, an internal error or a client bug stays a reported defect behind the same text.
  */
-export class DelegationSettingsReadError extends ORPCError<DelegationErrorTag, undefined> {
+export class DelegationSettingsReadError extends ORPCError<string, undefined> {
   override readonly name = 'DelegationSettingsReadError';
   readonly reason: string | undefined;
   readonly tag: DelegationErrorTag;
@@ -142,9 +145,14 @@ export class DelegationSettingsReadError extends ORPCError<DelegationErrorTag, u
   constructor(
     tag: DelegationErrorTag,
     message: string,
-    options: { readonly cause?: unknown; readonly defined?: boolean; readonly reason?: string } = {},
+    options: {
+      readonly cause?: unknown;
+      readonly code?: string;
+      readonly defined?: boolean;
+      readonly reason?: string;
+    } = {},
   ) {
-    super(tag, { cause: options.cause, defined: options.defined ?? false, message });
+    super(options.code ?? tag, { cause: options.cause, defined: options.defined ?? false, message });
     this.tag = tag;
     this.reason = options.reason;
   }
@@ -164,7 +172,10 @@ const settingsFailure = (error: unknown): DelegationSettingsReadError => {
       ...(reason === undefined ? {} : { reason }),
     });
   }
-  return new DelegationSettingsReadError('Unavailable', DELEGATION_SETTINGS_UNAVAILABLE, { cause: error });
+  return new DelegationSettingsReadError('Unavailable', DELEGATION_SETTINGS_UNAVAILABLE, {
+    cause: error,
+    code: isExpectedPrefetchFailure(error) ? 'Unavailable' : 'UNEXPECTED',
+  });
 };
 
 /** The settings read: answers the view or rejects; cancellation is the caller's and is re-thrown as itself. */

@@ -220,6 +220,35 @@ describe('Delegation browser client', () => {
       }
     });
 
+    test('keeps a defect observable behind the fallback text, and a transport failure expected', async () => {
+      const refusedAnswer = await createDelegationClient(settingsAnswer({ garbage: true }))
+        .settings()
+        .then(
+          () => null,
+          (cause: unknown) => cause,
+        );
+      const defects = [
+        refusedAnswer,
+        await settingsFailure(new ORPCError('INTERNAL_SERVER_ERROR', { defined: false, status: 500 })),
+        await settingsFailure(new ORPCError('BAD_REQUEST', { defined: false, status: 400 })),
+        await settingsFailure(new RangeError('bug')),
+      ];
+      for (const defect of defects) {
+        expect(defect).toBeInstanceOf(DelegationSettingsReadError);
+        expect(defect).toMatchObject({ message: 'Delegation settings are unavailable.', tag: 'Unavailable' });
+        // The shell reports it (a failed Retry, a failed navigation prefetch) instead of hiding it.
+        expect(isExpectedPrefetchFailure(defect)).toBe(false);
+      }
+      const transportFailures = [
+        await settingsFailure(new TypeError('Failed to fetch')),
+        await settingsFailure(new ORPCError('SERVICE_UNAVAILABLE', { defined: false, status: 503 })),
+      ];
+      for (const failure of transportFailures) {
+        expect(failure).toMatchObject({ message: 'Delegation settings are unavailable.', tag: 'Unavailable' });
+        expect(isExpectedPrefetchFailure(failure)).toBe(true);
+      }
+    });
+
     test('re-throws an abort instead of reporting it as unavailable', async () => {
       const controller = new AbortController();
       controller.abort();
