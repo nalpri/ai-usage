@@ -342,8 +342,44 @@ describe('Work thread situation', () => {
     // The facts only suggest: the operator's follow state is untouched.
     expect(thread.followState).toBe('following');
   });
-  test.each(['analysis', 'review'] as const)('%s can finish with no technical artifacts', (intent) => {
-    expect(deriveWorkThreadSituation(row({ thread: { ...thread, intent } }), at).hint).toBe('ready-to-close');
+  // Operator decision 2 (a) of plan 137, ADR 0092 point 5: an end is suggested only on evidence.
+  test.each(['analysis', 'review'] as const)('%s with no evidence at all asks for the next step', (intent) => {
+    expect(deriveWorkThreadSituation(row({ thread: { ...thread, intent } }), at)).toMatchObject({
+      hint: 'undecided',
+      reason: 'next-step',
+      action: 'copy-context',
+      remainders: [],
+    });
+  });
+  test.each(['analysis', 'review'] as const)('%s with a linked session read can finish with no artifacts', (intent) => {
+    for (const counts of [{ sessionCount: 1 }, { delegatedSessionCount: 1 }]) {
+      expect(deriveWorkThreadSituation(row({ thread: { ...thread, intent }, ...counts }), at)).toMatchObject({
+        hint: 'ready-to-close',
+        reason: 'no-remainder',
+        action: 'end-follow-up',
+      });
+    }
+  });
+  test.each(['analysis', 'review'] as const)('%s with a source read that succeeded can finish', (intent) => {
+    const fact = local();
+    const value = row({
+      thread: { ...thread, intent },
+      markers: {
+        local: [{ ...localRead, key: 'checkout', latest: fact, latestSuccessful: fact, via: 'branch-link' }],
+        jiraIssues: [],
+        pullRequests: [],
+      },
+    });
+    expect(deriveWorkThreadSituation(value, at)).toMatchObject({
+      hint: 'ready-to-close',
+      reason: 'no-remainder',
+      action: 'end-follow-up',
+      remainders: [],
+    });
+  });
+  test.each(['analysis', 'review'] as const)('%s with a linked source never read is not ready to close', (intent) => {
+    const value = row({ thread: { ...thread, intent }, links: [link('jira-issue', 'jira:default/TEST-1')] });
+    expect(deriveWorkThreadSituation(value, at)).toMatchObject({ hint: 'undecided', reason: 'source-unknown' });
   });
   test('includes all local counts, unpushed commits and dated running-session evidence', () => {
     const fact = local({ dirty: true, modifiedCount: 2, stagedCount: 3, untrackedCount: 4, ahead: 5 });
@@ -742,6 +778,7 @@ describe('a missing checkout is an observed absence', () => {
     expect(result.remainders).toEqual([]);
     // A change with no pull request and no checkout left still has no known end.
     expect(result).toMatchObject({ hint: 'undecided', reason: 'next-step', action: 'copy-context' });
+    // Its earlier successful read is evidence: an analysis may end.
     const analysis = { ...value, thread: { ...thread, intent: 'analysis' as const } };
     expect(deriveWorkThreadSituation(analysis, at)).toMatchObject({ hint: 'ready-to-close', reason: 'no-remainder' });
   });

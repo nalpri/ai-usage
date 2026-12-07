@@ -375,9 +375,12 @@ describe('task presentation model', () => {
         (item) => item.kind === 'source-stale',
       ),
     ).toBe(true);
+    // Without a linked session the sessions source does not concern the task; with nothing read at
+    // all, no end is suggested either (plan 137 decision 2 (a)).
     const noSessions = { ...analysis.row, links: [], sessionCount: 0, delegatedSessionCount: 0 };
     expect(threadSituationCopy(noSessions, analysis.generatedAt, failed)).toMatchObject({
-      hint: 'ready-to-close',
+      hint: 'undecided',
+      reason: 'next-step',
       remainders: [],
     });
     const sessionKey = analysis.row.links.find((link) => link.kind === 'session')?.key;
@@ -389,7 +392,8 @@ describe('task presentation model', () => {
       kind: 'source-unknown',
     });
     expect(threadSituationCopy(noSessions, analysis.generatedAt, [])).toMatchObject({
-      hint: 'ready-to-close',
+      hint: 'undecided',
+      reason: 'next-step',
       remainders: [],
     });
     expect(

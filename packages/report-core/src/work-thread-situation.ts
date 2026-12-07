@@ -366,6 +366,16 @@ const deriveRemainders = (row: WorkThreadRow, now: number): readonly WorkThreadR
   return remainders;
 };
 
+/**
+ * Whether anything of the task was read: a linked session, or a source whose latest read, or an
+ * earlier one, succeeded. Without it no end is suggested, whatever the intent.
+ */
+const hasReadEvidence = (row: WorkThreadRow): boolean =>
+  row.sessionCount + row.delegatedSessionCount > 0 ||
+  [...row.markers.local, ...row.markers.pullRequests, ...row.markers.jiraIssues].some(
+    (marker) => marker.latest?.outcome === 'observed' || marker.latestSuccessful !== null,
+  );
+
 const PRIORITY: readonly WorkThreadRemainder['kind'][] = [
   'merge-conflict',
   // A counted set of review threads is the concrete work behind a CHANGES_REQUESTED decision.
@@ -418,8 +428,13 @@ export const deriveWorkThreadSituation = (
     return { hint: 'in-progress', reason: 'running-session', action: 'resume-session', remainders };
   }
   if (remainders.every(isUnreadRemainder)) {
-    // Absence cannot be asserted through an unread source, so only a fully read task has "nothing left".
-    if (remainders.length === 0 && (row.thread.intent === 'analysis' || row.thread.intent === 'review')) {
+    // Absence cannot be asserted through an unread source, so only a fully read task has "nothing left";
+    // and a task with nothing read at all has no evidence to end on (ADR 0092 point 5).
+    if (
+      remainders.length === 0 &&
+      (row.thread.intent === 'analysis' || row.thread.intent === 'review') &&
+      hasReadEvidence(row)
+    ) {
       return { hint: 'ready-to-close', reason: 'no-remainder', action: 'end-follow-up', remainders };
     }
     // Merged is terminal: its last known state ranks the task whatever GitHub, the sessions or a
