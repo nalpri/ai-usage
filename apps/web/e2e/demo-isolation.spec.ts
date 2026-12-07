@@ -132,6 +132,9 @@ test('isolates the synthetic demo from every local data and control capability',
   await expect.poll(() => new URL(page.url()).searchParams.get('q')).toBe('Build report UI');
   await expect(page.getByText('1 / 6 sessions', { exact: true })).toBeVisible();
   await filter.fill('');
+  // The filter commits a typing burst once it pauses: wait for the cleared query to reach the address
+  // before opening a session from the unfiltered report.
+  await expect.poll(() => new URL(page.url()).searchParams.get('q')).toBeNull();
 
   await page.getByRole('button', { name: OPEN_BUILD_REPORT_UI_PATTERN }).click();
   const drawer = page.getByRole('dialog', { name: 'Session details' });
