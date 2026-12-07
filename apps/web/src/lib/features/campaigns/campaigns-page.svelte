@@ -454,8 +454,6 @@
   snapshot({ capture: explorationState.capture, id: 'campaigns-page', restore: explorationState.restore });
 </script>
 
-<svelte:head><title>Campaigns · ai-usage</title></svelte:head>
-
 <main aria-busy={shellBusy} class={pageClass} data-report-revision={visibleRevision} data-route-shell="campaigns">
   <div class={shell}>
     <WorkspaceHeader

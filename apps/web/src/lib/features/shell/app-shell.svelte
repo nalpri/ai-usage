@@ -1,17 +1,13 @@
 <script lang="ts">
   import { css } from '@ai-usage/design-system/css';
   import type { Snippet } from 'svelte';
-  import { goto, replaceState } from '$app/navigation';
-  import { page } from '$app/state';
+  import { afterNavigate, goto, replaceState } from '$app/navigation';
+  import { navigating, page } from '$app/state';
+  import type { SentNavigation } from '../../foundation/navigation/svelte/navigation';
   import type { RuntimeMode } from '../../foundation/runtime-mode';
   import AppNavigation from './app-navigation.svelte';
   import { createDirtyGuardRegistry, provideDirtyGuardRegistry } from './dirty-navigation-context';
-  import {
-    activeReportTab,
-    isActiveManagementDestination,
-    reportDestinationHeading,
-    shellManagementDestinations,
-  } from './navigation';
+  import { PRODUCT_NAME, shellLocationFor } from './navigation';
   import { createShellNavigationOwner, provideShellNavigationOwner } from './navigation-owner-context';
   import { createPageStateWriter, providePageStateWriter } from './page-state-writer';
   import ProductMark from './product-mark.svelte';
@@ -47,7 +43,24 @@
     },
   });
   provideDirtyGuardRegistry(createDirtyGuardRegistry());
-  provideShellNavigationOwner(createShellNavigationOwner({ currentUrl: () => pageUrl, goto }));
+  // What the shell sent and has not seen settle, as state: the report's links and requests follow
+  // it. Server rendering and hydration have nothing on its way and name the current address.
+  let sentNavigation = $state.raw<SentNavigation | null>(null);
+  const shellNavigation = createShellNavigationOwner({
+    currentUrl: () => pageUrl,
+    goto,
+    navigatingUrl: () => navigating.to?.url ?? null,
+    sent: {
+      get current() {
+        return sentNavigation;
+      },
+      set current(next) {
+        sentNavigation = next;
+      },
+    },
+  });
+  provideShellNavigationOwner(shellNavigation);
+  afterNavigate(() => shellNavigation.landed());
   const pageState = createPageStateWriter({
     href: () => page.url.href,
     read: () => page.state,
@@ -70,12 +83,10 @@
     }),
   );
 
-  const destination = $derived(
-    page.url.pathname === '/'
-      ? reportDestinationHeading(activeReportTab(pageUrl))
-      : (shellManagementDestinations.find(({ href }) => isActiveManagementDestination(page.url.pathname, href))
-          ?.label ?? 'Workspace'),
-  );
+  const breadcrumb = $derived(shellLocationFor(page.url).breadcrumb);
+  // An address no destination owns is named by the product alone; it is not repeated after itself.
+  const breadcrumbParents = $derived(breadcrumb.slice(0, -1));
+  const breadcrumbCurrent = $derived(breadcrumb.at(-1) ?? PRODUCT_NAME);
   const topbar = css({
     position: 'relative',
     display: 'flex',
@@ -111,11 +122,17 @@
 <div class={content} data-app-shell-content>
   <header class={topbar} data-workspace-topbar style:view-transition-name="workspace-topbar">
     <ReportProgress pending={visibleReportPending?.() ?? false} />
-    <div class={topbarLocation}>
+    <div class={topbarLocation} data-shell-breadcrumb>
       <span class={mobileMark}><ProductMark size={18} /></span>
-      <span class={locationRoot}>ai-usage</span>
-      <span aria-hidden="true" class={locationRoot}>/</span>
-      <span class={locationCurrent}>{destination}</span>
+      {#if breadcrumbCurrent !== PRODUCT_NAME}
+        <span class={locationRoot}>{PRODUCT_NAME}</span>
+        <span aria-hidden="true" class={locationRoot}>/</span>
+      {/if}
+      {#each breadcrumbParents as segment (segment)}
+        <span class={locationRoot}>{segment}</span>
+        <span aria-hidden="true" class={locationRoot}>/</span>
+      {/each}
+      <span class={locationCurrent}>{breadcrumbCurrent}</span>
     </div>
     {#if runtimeMode !== 'demo' && sourceControlSummary}
       {@render sourceControlSummary()}
