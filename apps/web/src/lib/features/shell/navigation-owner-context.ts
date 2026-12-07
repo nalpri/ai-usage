@@ -53,8 +53,11 @@ const frameworkGotoOptions = (options: ShellGotoOptions | undefined): FrameworkG
 export const createShellNavigationOwner = (port: {
   readonly currentUrl: () => { readonly href: string };
   readonly goto: (url: string | URL, options?: FrameworkGotoOptions) => Promise<void>;
-  /** The target of the navigation SvelteKit has on its way (`navigating.to.url`, one object per navigation). */
-  readonly navigatingUrl?: () => URL | null;
+  /**
+   * SvelteKit's `navigating`, passed as is. Its `to.url` is one object per navigation the router
+   * starts; the heading tells navigations apart by that object, so it is read here, never copied.
+   */
+  readonly navigating?: { readonly to: { readonly url: URL } | null };
   /** Where the heading keeps what was sent: reactive state lets the rendered links follow it. */
   readonly sent?: SentNavigationCell;
 }): ShellNavigationOwner => {
@@ -62,7 +65,7 @@ export const createShellNavigationOwner = (port: {
   // Every shell goto (report requests included) goes through `heading.track`.
   const heading = createNavigationHeading({
     currentUrl: () => new URL(port.currentUrl().href),
-    navigatingUrl: port.navigatingUrl ?? (() => null),
+    navigatingUrl: () => port.navigating?.to?.url ?? null,
     ...(port.sent === undefined ? {} : { sent: port.sent }),
     staysOnPage: (url) => isReportPathname(url.pathname),
   });
