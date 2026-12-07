@@ -1433,3 +1433,27 @@ No test reads a source file and matches its text. No `.only` or `.skip`.
 - Reviewers of J should compare pending, stale and error behaviour in demo
   mode before and after with the default suite's region-recovery and
   dashboard specs.
+
+## Execution note (2026-12-07): project groups compare-and-swap in the engine
+
+The later packet recorded by the reviews of packet H ("project groups
+compare-and-swap in the engine") ran on branch
+`project-groups-replaced-only-from-current-groups` from `076ae0b7`, and closes
+the three packet H limits of the #155 squash message (the broad refusal with a
+detail open; the engine checks no revision; the event-lag window).
+
+- The engine accepts `replace-project-groups-by-reference` only when the
+  config's project groups equal those of the served revision the command
+  names, compared inside the locked config update; otherwise it refuses with
+  the new control error code `project-groups-stale` and writes nothing. An
+  unknown source reference gets the same code. The protocol version is
+  unchanged. ADR 0116 records the rule.
+- The web answers that code on `projectGroup.save` with the declared
+  `Conflict` and one sentence; a refused save keeps its draft and asks the
+  report again.
+- The browser probe of packet H (`ReportGroupsRead`,
+  `saveProjectGroupsAtRevision`, `reportDestinationReadSinceInvalidation`,
+  `readRevision`) is deleted; `createProjectGroupSave` stays.
+- Remaining limit: after one's own accepted save, a second save from the same
+  view is refused until the view shows the first save's publication (with a
+  detail open, until it closes).

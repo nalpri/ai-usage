@@ -142,6 +142,7 @@ was deleted.
 | [0108](0108-harness-sessions-see-candidate-work-threads-through-branch-evidence.md) | Harness sessions see candidate Work threads through branch evidence (Work context `schemaVersion` 2) | 2026-12-06 | Accepted; extends 0058, 0063, 0081; cites 0078 |
 | [0110](0110-launch-mode-is-each-harness-declaration.md) | Launch mode is each harness's own declaration: Claude maps only the `entrypoint` values whose meaning Claude Code fixes; an exec session creates no Work task | 2026-12-06 | Accepted; extends 0016, 0017, 0081 |
 | [0111](0111-lineage-evidence-that-outlives-the-transcript.md) | Claude launch instants are stored at collection and outlive the transcript; declared cross-session lineage is a relation between campaigns, not membership | 2026-12-06 | Accepted; extends 0040, 0050, 0075, 0089 |
+| [0116](0116-project-groups-replaced-only-from-current-groups.md) | Project groups are replaced by reference only while the config still holds the groups of the revision the save read; otherwise `project-groups-stale`, the browser's probe is deleted | 2026-12-07 | Accepted; extends 0009, 0076 |
 
 ADRs 0015–0021 were recorded on 2026-08-25 by extracting standing decisions
 from executed plans (048/049, 053, 064, 088, 089), merged PRs (#41), and the

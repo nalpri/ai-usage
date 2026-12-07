@@ -1,0 +1,107 @@
+# ADR 0116: Project groups are replaced only from the groups the config still holds
+
+- **Status**: Accepted
+- **Date**: 2026-12-07
+- **Extends**: 0009 (the engine is the sole writer), 0076 (browser boundary)
+
+## Context
+
+The web's project group editor and the report's warning cleanup save the
+whole list of project groups with the engine command
+`replace-project-groups-by-reference`. The command already names `revision`,
+the served publication revision whose groups the editor read; the engine used
+it only to resolve the opaque source references, then replaced the config's
+groups without comparing anything. A save built from groups that another tab,
+a cleanup, a config edit or the CLI had changed since silently overwrote them.
+
+The browser tried to close part of that gap on its own (plan 138, packet H): a
+probe of the report's read (`ReportGroupsRead`, `saveProjectGroupsAtRevision`,
+`reportDestinationReadSinceInvalidation`, the live report's `readRevision`)
+refused a save while the report had not been read again, and refused every
+save while an open session detail kept a revision older than the current
+publication. The probe saw only its own tab, and the second refusal fired
+after any publication, a collection cycle included, even when no group had
+changed.
+
+Every served revision already stores the project groups of the config it was
+published from (`projectGroupConfigs` in the served local context), so the
+groups the editor read can be recovered from the revision the command names,
+with no new field and no stored-format change.
+
+## Decision
+
+1. **One rule.** A replacement of the project groups by reference is accepted
+   only when the config's current project groups equal the project groups of
+   the served revision the command names. The comparison runs inside the
+   locked config update (`updateAiUsageConfig`), against the config the write
+   replaces; a refusal writes nothing. The engine is the only writer of the
+   config and the only place that sees every writer, so the rule lives there.
+   The served groups are read with `queryServedReportRevisionPortableConfig`;
+   the current groups are `config.projectGroups ?? []` of the home config.
+2. **Equality.** Both lists are parsed by `parseProjectGroupConfigs` and
+   compared in order, field by field: id, name, and each source selector's
+   `gitRemote`, `machineId`, `project` and `sourcePath`. A reorder only comes
+   from a write, so it counts as a change.
+3. **One code for both sides of the rule.** A refusal is the control error
+   code `project-groups-stale`, stable message "The project groups changed
+   after they were read.", retry `never`. A source reference the named
+   revision does not know (neither its groups nor its report projects) is the
+   same stale read seen from the other side, and gets the same code; it
+   replaces the generic `command-rejected` it had.
+4. **No protocol bump.** `USAGE_ENGINE_PROTOCOL_VERSION` stays 4. Engine, web,
+   CLI and MCP are built and started from one checkout against one
+   rendezvous; a client that did not know the code would read the answer as an
+   invalid response, which still says the command failed.
+5. **The web answer.** The web server maps `project-groups-stale` on
+   `projectGroup.save` to the declared `Conflict` with reason
+   `project-groups-stale` and the sentence "Project groups changed since this
+   report was read. Save again once it shows the new data." Every other failure
+   keeps the `EngineUnavailable` answer. A refused save keeps the editor's
+   draft and invalidates the current report aliases, as a success does, so the
+   next read brings the current groups.
+6. **The client probe is deleted.** `ReportGroupsRead`,
+   `saveProjectGroupsAtRevision`, `reportDestinationReadSinceInvalidation` and
+   `readRevision` are gone. A save names the revision its groups were read at
+   (the editor: the breakdown's revision; the warning cleanup: the revision of
+   the groups it loaded). `createProjectGroupSave` stays: one save at a time on
+   a client, pending until the read it triggers has landed, which gives the
+   immediate sentence for two senders in one tab.
+
+## Consequences
+
+- An open session detail no longer refuses a save after a publication that
+  wrote no project group; only a save whose groups really changed underneath
+  is refused.
+- A save from a tab that has not heard of another tab's, a cleanup's or a hand
+  edit's change is refused instead of overwriting it.
+- **Remaining limit.** After one's own accepted save, a second save from the
+  same view is refused until the view shows the publication of the first,
+  because the view's revision predates it. With a session detail open that
+  means closing it; the report's freshness line already names that way out.
+- A repository `ai-usage.config.ts` that defines `projectGroups` overrides the
+  home config at publication, so the served groups are the repository's while
+  the write replaces the home config's: every save by reference is then
+  refused. Such a save had no visible effect before either; no repository
+  config of this project defines project groups.
+- The by-value command `replace-project-groups`, which no client sends outside
+  tests, stays unconditional.
+
+## Rejected alternative
+
+A hash of the groups, or a config revision, carried by the command. It would
+add a field to the control contract and to the browser contract for a value
+the served revision the command already names determines; the revision is
+exactly what the editor read.
+
+## Evidence
+
+- `packages/usage-engine-runtime/src/live.ts` (`replaceProjectGroupsByReference`,
+  `resolveReferencedProjectGroups`, `sameProjectGroups`) and the group
+  "project group replacement by reference against the current groups" in
+  `live.test.ts`.
+- `packages/usage-engine-control/src/contracts.ts`, `errors.ts`.
+- `apps/web/src/server/report-payload.server.ts` (`saveProjectGroupsForServer`),
+  `apps/web/src/lib/query/options/report.ts` (`saveProjectGroupsMutationOptions`),
+  `apps/web/src/lib/features/report/actions/project-group-save.test.ts`.
+- Plan 138 (`plans/138-web-states-tell-the-truth.md`), packet H and its
+  execution note of 2026-12-07.
