@@ -15,7 +15,6 @@ import {
   queryLatestPullRequestObservations,
   queryWorkThreadWaitCandidates,
   recordJiraIntake,
-  recordJiraSyncState,
   recordWorkFactRun,
   type UsageStoreError,
 } from '@ai-usage/usage-store/writer';
@@ -31,7 +30,7 @@ import {
   sourceFailure,
   sourceUnavailableResult,
 } from './collection-source';
-import { prepareJiraSync } from './jira-sync';
+import { prepareJiraSync, settleJiraSync } from './jira-sync';
 import {
   type DesktopWorkFactInputs,
   desktopWorkFactInputs,
@@ -364,10 +363,11 @@ const observeJiraCandidates = (
             candidates: waits.candidates,
             jiraIssues: batch.observations,
           }).pipe(Effect.mapError((cause) => sourceFailure('jira.issues', cause)));
-    yield* recordJiraSyncState({
+    yield* settleJiraSync({
       dbPath: input.dbPath,
       machineId: input.machine.id,
-      state: { ...sync.state, pendingKeys },
+      pendingKeys,
+      state: sync.state,
     }).pipe(Effect.mapError((cause) => sourceFailure('jira.issues', cause)));
     const waitWarnings = jiraWaitWarnings({ truncated: waits.truncated, unproven: waitResult.unproven });
     // Assignment alone is not a commitment (ADR 0079): assigned issues enter the Work intake,
