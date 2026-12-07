@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, test } from 'bun:test';
 import { fileURLToPath } from 'node:url';
 import { onlineManager } from '@tanstack/svelte-query';
 import { plugin } from 'bun';
@@ -42,6 +42,11 @@ plugin({
 
 const { createSaveEpisode, createSimulationEpisode } = await import('./delegation-draft.svelte');
 const { mountDraftSync } = await import('./delegation-draft.fixture.svelte');
+
+// A test that times out must not leave the process offline for the next one.
+afterEach(() => {
+  onlineManager.setOnline(true);
+});
 
 interface Draft {
   label: string;
@@ -541,15 +546,11 @@ describe('createSaveEpisode', () => {
       queryClient: createWebQueryClient(),
     });
     onlineManager.setOnline(false);
-    try {
-      const run = episode.run({ expectedRevision: 'r1' }, initial());
-      await Bun.sleep(0);
-      expect(calls).toBe(1);
-      expect(await run).toEqual(writtenOutcome);
-      expect(episode.pending).toBe(false);
-    } finally {
-      onlineManager.setOnline(true);
-    }
+    const run = episode.run({ expectedRevision: 'r1' }, initial());
+    await Bun.sleep(0);
+    expect(calls).toBe(1);
+    expect(await run).toEqual(writtenOutcome);
+    expect(episode.pending).toBe(false);
   });
 });
 
@@ -632,14 +633,10 @@ describe('createSimulationEpisode', () => {
     const simulator = heldSimulator();
     const episode = createSimulationEpisode({ client: () => simulator.held, queryClient: createWebQueryClient() });
     onlineManager.setOnline(false);
-    try {
-      const run = episode.run(input);
-      await Bun.sleep(0);
-      expect(simulator.calls).toBe(1);
-      simulator.release(0);
-      expect(await run).toEqual(qualified);
-    } finally {
-      onlineManager.setOnline(true);
-    }
+    const run = episode.run(input);
+    await Bun.sleep(0);
+    expect(simulator.calls).toBe(1);
+    simulator.release(0);
+    expect(await run).toEqual(qualified);
   });
 });

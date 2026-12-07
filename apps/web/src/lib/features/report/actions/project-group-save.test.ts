@@ -356,4 +356,32 @@ describe('createProjectGroupSave', () => {
       });
     }
   }
+
+  test('a save from the live report settles and reads the destination again while the browser reports itself offline', async () => {
+    const live = liveReport();
+    onlineManager.setOnline(false);
+    try {
+      const save = live.editor();
+      expect(await save.save(liveGroups('group-1'))).toEqual({ kind: 'saved' });
+      expect(live.sentGroupIds()).toEqual([['group-1']]);
+      expect(save.saving).toBe(false);
+      expect(live.destinationReads).toBe(1);
+      expect(live.queryClient.getQueryState(reportDestinationKey())?.isInvalidated).toBe(false);
+    } finally {
+      live.dispose();
+    }
+  });
+
+  test('a warning cleanup from the live report settles and reads the destination again while offline', async () => {
+    const live = liveReport();
+    onlineManager.setOnline(false);
+    try {
+      expect(await live.cleanupWarning()).toEqual({ kind: 'saved' });
+      expect(live.sentGroupIds()).toEqual([['group-1']]);
+      expect(live.destinationReads).toBe(1);
+      expect(live.queryClient.getQueryState(reportDestinationKey())?.isInvalidated).toBe(false);
+    } finally {
+      live.dispose();
+    }
+  });
 });
