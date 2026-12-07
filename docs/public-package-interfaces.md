@@ -39,6 +39,8 @@ This package imports no other `@ai-usage/*` package.
 - `./harness-metadata`: harness keys, labels, and metadata.
 - `./merge-bundle`: portable merge-bundle contracts.
 - `./model-identity`: model-family/provider identity.
+- `./perf-flag`: the one typed reader of the `AI_USAGE_PERF` benchmark flag,
+  over an environment its caller passes in.
 - `./portable-usage`: portable usage helpers.
 - `./pricing`: pricing and cost approximation.
 - `./project-alias`: legacy project-alias configuration.

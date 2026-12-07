@@ -1,9 +1,10 @@
+import { perfEnabled as readPerfFlag } from '@ai-usage/report-core/perf-flag';
 import { Cause, Console, Effect, Exit } from 'effect';
 
 type PerfField = boolean | number | string | null | undefined;
 type PerfSummary = Record<string, PerfField>;
 
-export const perfEnabled = () => process.env.AI_USAGE_PERF === '1' || process.env.AI_USAGE_PERF === 'true';
+export const perfEnabled = (): boolean => readPerfFlag(process.env);
 
 const BYTES_PER_MB = 1024 * 1024;
 const MICROSECONDS_PER_MS = 1000;
