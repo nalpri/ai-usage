@@ -1,9 +1,12 @@
 import fs from 'node:fs';
+import path from 'node:path';
+import type { ClaudeSidecarDirectory } from '@ai-usage/local-machine/claude-session-analysis';
 import { MAX_CLAUDE_SOURCE_PATHS, MAX_UNRECOGNIZED_CLAUDE_TYPES } from '@ai-usage/local-machine/claude-session-facts';
-import type { LocalHistoryStorage } from '@ai-usage/local-machine/local-history';
+import type { LocalHistoryDirEntry, LocalHistoryStorage } from '@ai-usage/local-machine/local-history';
 import { isRecord } from '@ai-usage/report-core/datasets';
 import { parseSessionLaunchEvidence, type SessionLaunchEvidence } from '@ai-usage/report-core/session-lineage';
 import type { SkillObservation } from '@ai-usage/report-core/skill-observation';
+import { Effect } from 'effect';
 import { collectorCachePath, reviveCollectorRowsResult, reviveSkillObservationsResult } from '../collector-cache';
 import { COLLECTOR_CACHE_MAX_BYTES } from '../history-budgets';
 import { parseNonNegativeSafeInteger } from '../metric-validation';
@@ -276,4 +279,75 @@ export const fileFingerprint = (filePath: string): FileFingerprint | null => {
   } catch {
     return null;
   }
+};
+
+/** The directory listings one pass's walk made, and a storage that replays them. */
+export interface WalkedListings {
+  /**
+   * A directory as the walk saw it: its entries, `'missing'` when the nearest listed directory above
+   * it does not name the next folder down, `undefined` when the walk did not list it.
+   */
+  readonly listed: (directory: string) => ClaudeSidecarDirectory | undefined;
+  /**
+   * The pass's storage: a directory the walk listed is not listed again, and a path in a listed
+   * directory exists exactly when that listing names it. Everything else goes to the storage.
+   */
+  readonly storage: LocalHistoryStorage;
+}
+
+/**
+ * Record the listings a pass's walk makes. The walk lists every session's `subagents` directory, so
+ * checking a cached transcript's sidecars lists nothing twice; a sidecar written after the walk is
+ * seen by the next pass.
+ */
+export const recordWalkedListings = (storage: LocalHistoryStorage): WalkedListings => {
+  const listings = new Map<string, LocalHistoryDirEntry[]>();
+  const names = new Map<string, ReadonlySet<string>>();
+  const listedNames = (directory: string): ReadonlySet<string> | undefined => {
+    const listing = listings.get(directory);
+    return listing && names.getOrInsertComputed(directory, () => new Set(listing.map(({ name }) => name)));
+  };
+  /**
+   * Whether `target` exists by the walk's listings: its listed parent names it, or the nearest listed
+   * directory above it lacks the next folder down. `undefined` when the listings cannot tell.
+   */
+  const namedByListing = (target: string): boolean | undefined => {
+    for (
+      let child = target, parent = path.dirname(target);
+      parent !== child;
+      child = parent, parent = path.dirname(parent)
+    ) {
+      const siblings = listedNames(parent);
+      if (siblings) {
+        if (!siblings.has(path.basename(child))) {
+          return false;
+        }
+        // A folder its parent names but the walk did not list (not a directory to the walk) is unknown.
+        return child === target ? true : undefined;
+      }
+    }
+    return undefined;
+  };
+  return {
+    listed: (directory) => listings.get(directory) ?? (namedByListing(directory) === false ? 'missing' : undefined),
+    storage: {
+      home: storage.home,
+      exists: (filePath) => {
+        const named = namedByListing(filePath);
+        return named === undefined ? storage.exists(filePath) : Effect.succeed(named);
+      },
+      openDatabase: (dbPath) => storage.openDatabase(dbPath),
+      readConfigText: (filePath, maxBytes) => storage.readConfigText(filePath, maxBytes),
+      readDir: (dirPath) => {
+        const listing = listings.get(dirPath);
+        return listing
+          ? Effect.succeed(listing)
+          : storage.readDir(dirPath).pipe(Effect.tap((entries) => Effect.sync(() => listings.set(dirPath, entries))));
+      },
+      readFileMetadata: (filePath) => storage.readFileMetadata(filePath),
+      readLines: (filePath, visit, limits) => storage.readLines(filePath, visit, limits),
+      readText: (filePath, maxBytes) => storage.readText(filePath, maxBytes),
+      readTextRange: (filePath, offset, maximumBytes) => storage.readTextRange(filePath, offset, maximumBytes),
+    },
+  };
 };
