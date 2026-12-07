@@ -111,10 +111,6 @@ const isLineText = (value: unknown, maximum: number): value is string =>
   value.length <= maximum &&
   isPrintableSkillObservationText(value);
 
-const isNonNegativeInteger = (value: unknown): value is number =>
-  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
-const isPositiveInteger = (value: unknown): value is number => isNonNegativeInteger(value) && value > 0;
-
 /** `undefined` marks an invalid value; `null` is a valid absence. */
 const optionalLine = (value: unknown, maximum: number): string | null | undefined => {
   if (value === null) {
@@ -135,34 +131,6 @@ const optionalInstant = (value: unknown): string | null | undefined => {
   const instant = typeof value === 'string' ? normalizeIsoTimestamp(value) : null;
   return instant === null ? undefined : instant;
 };
-const optionalCount = (value: unknown): number | null | undefined => {
-  if (value === null) {
-    return null;
-  }
-  return isNonNegativeInteger(value) ? value : undefined;
-};
-const optionalInteger = (value: unknown): number | null | undefined => {
-  if (value === null) {
-    return null;
-  }
-  return typeof value === 'number' && Number.isSafeInteger(value) ? value : undefined;
-};
-const optionalOneOf = <const Values extends readonly string[]>(
-  values: Values,
-  value: unknown,
-): Values[number] | null | undefined => {
-  if (value === null) {
-    return null;
-  }
-  return isOneOf(values, value) ? value : undefined;
-};
-const optionalParsed = <Value>(value: unknown, parse: (input: unknown) => Value | null): Value | null | undefined => {
-  if (value === null) {
-    return null;
-  }
-  return parse(value) ?? undefined;
-};
-
 const parseLineList = (value: unknown, maxItems: number, maxCharacters: number): readonly string[] | null => {
   if (!Array.isArray(value) || value.length > maxItems) {
     return null;
@@ -180,143 +148,6 @@ const parseLineList = (value: unknown, maxItems: number, maxCharacters: number):
 // ---------------------------------------------------------------------------------------------
 // Nested facts
 // ---------------------------------------------------------------------------------------------
-
-const CLIENT_KEYS = ['correlationId', 'name', 'sessionRef'] as const;
-
-const parseStoredScopeRequest = (value: unknown): DelegationScopeRequest | null => {
-  if (!(isRecord(value) && typeof value.kind === 'string')) {
-    return null;
-  }
-  // A refused decision keeps the request it refused, so a reserved kind stays readable as its name.
-  if (value.kind === 'commit' && isLineText(value.commit, DELEGATION_BOUNDS.maxRevisionCharacters)) {
-    return { commit: value.commit, kind: 'commit' };
-  }
-  if (
-    value.kind === 'range' &&
-    isLineText(value.base, DELEGATION_BOUNDS.maxRevisionCharacters) &&
-    isLineText(value.head, DELEGATION_BOUNDS.maxRevisionCharacters)
-  ) {
-    return { base: value.base, head: value.head, kind: 'range' };
-  }
-  if (isLineText(value.kind, DELEGATION_JOB_BOUNDS.maxTextCharacters) && !isOneOf(DELEGATION_SCOPE_KINDS, value.kind)) {
-    return { kind: value.kind } as unknown as DelegationScopeRequest;
-  }
-  return null;
-};
-
-const parseStoredClient = (value: unknown): DelegationRequest['client'] | null | undefined => {
-  if (value === undefined) {
-    return undefined;
-  }
-  if (!isRecord(value)) {
-    return null;
-  }
-  const client: { correlationId?: string; name?: string; sessionRef?: string } = {};
-  const bounds = {
-    correlationId: DELEGATION_BOUNDS.maxClientCorrelationCharacters,
-    name: DELEGATION_BOUNDS.maxClientNameCharacters,
-    sessionRef: DELEGATION_BOUNDS.maxClientSessionRefCharacters,
-  } as const;
-  for (const key of CLIENT_KEYS) {
-    const entry = value[key];
-    if (entry === undefined) {
-      continue;
-    }
-    if (!isLineText(entry, bounds[key])) {
-      return null;
-    }
-    client[key] = entry;
-  }
-  return client;
-};
-
-/**
- * The stored request, checked for shape and bounds: its deep validation (revision syntax, action
- * support) was the producer's job before the row existed, and a refused row must keep the request
- * it refused, reserved action or scope kind included. Keys this version does not know are dropped.
- */
-const parseStoredDelegationRequest = (value: unknown): DelegationRequest | null => {
-  if (!isRecord(value) || value.schemaVersion !== 1) {
-    return null;
-  }
-  const scope = parseStoredScopeRequest(value.scope);
-  const criteria = parseLineList(
-    value.criteria,
-    DELEGATION_BOUNDS.maxCriteria,
-    DELEGATION_BOUNDS.maxCriterionCharacters,
-  );
-  const constraints = parseLineList(
-    value.constraints,
-    DELEGATION_BOUNDS.maxConstraints,
-    DELEGATION_BOUNDS.maxConstraintCharacters,
-  );
-  const client = parseStoredClient(value.client);
-  let retryOf: string | undefined;
-  let retryOfValid = true;
-  if (value.retryOf !== undefined) {
-    if (isLineText(value.retryOf, DELEGATION_JOB_BOUNDS.maxIdCharacters)) {
-      retryOf = value.retryOf;
-    } else {
-      retryOfValid = false;
-    }
-  }
-  if (
-    !(
-      isLineText(value.action, DELEGATION_JOB_BOUNDS.maxTextCharacters) &&
-      isLineText(value.taskCategory, DELEGATION_JOB_BOUNDS.maxTextCharacters) &&
-      typeof value.objective === 'string' &&
-      value.objective.trim().length > 0 &&
-      value.objective.length <= DELEGATION_BOUNDS.maxObjectiveCharacters &&
-      isRenderableMultilineText(value.objective) &&
-      isRecord(value.checkout) &&
-      isLineText(value.checkout.path, DELEGATION_BOUNDS.maxCheckoutPathCharacters) &&
-      value.checkout.path.startsWith('/')
-    ) ||
-    scope === null ||
-    criteria === null ||
-    constraints === null ||
-    client === null ||
-    !retryOfValid
-  ) {
-    return null;
-  }
-  const request: DelegationRequest = {
-    action: value.action as DelegationRequest['action'],
-    checkout: { path: value.checkout.path },
-    constraints,
-    criteria,
-    objective: value.objective,
-    schemaVersion: 1,
-    scope,
-    taskCategory: value.taskCategory as DelegationRequest['taskCategory'],
-    ...(client === undefined ? {} : { client }),
-    ...(retryOf === undefined ? {} : { retryOf }),
-  };
-  return request;
-};
-
-/** The qualification snapshot is kept opaque beyond its version and id; the qualifier re-validates it. */
-const parseStoredQualification = (value: unknown): DelegationQualification | null => {
-  if (
-    !(
-      isRecord(value) &&
-      value.schemaVersion === 1 &&
-      isLineText(value.qualificationId, DELEGATION_JOB_BOUNDS.maxIdCharacters)
-    )
-  ) {
-    return null;
-  }
-  return value as unknown as DelegationQualification;
-};
-
-/**
- * A stored selection is re-validated with the same parser that admitted it at the edge
- * (`delegation-request.ts`), so a read never accepts what a write would have refused.
- */
-const parseStoredSelection = (value: unknown): DelegationSelection | null => {
-  const parsed = parseDelegationSelection(value);
-  return parsed.kind === 'ok' ? parsed.selection : null;
-};
 
 // Stored-fact schemas (plan 148 decision 6): each one is a yes or no through `storedGuard`, accepting exactly
 // what the hand guard it replaced accepted; the parsers build their results from the original values.
@@ -467,57 +298,184 @@ export const parseDelegationJobResult = (value: unknown): DelegationJobResult | 
 // The job
 // ---------------------------------------------------------------------------------------------
 
-const JOB_KEYS: ReadonlySet<string> = new Set([
-  'accountScope',
-  'action',
-  'attemptNumber',
-  'cancelRequestedAt',
-  'checkoutPath',
-  'context',
-  'effort',
-  'endedAt',
-  'executedScope',
-  'executorHarness',
-  'exitCode',
-  'failureReason',
-  'guarantee',
-  'harnessVersion',
-  'idempotencyKey',
-  'jobId',
-  'launchMarker',
-  'machineId',
-  'modelRequested',
-  'modelResolved',
-  'nativeSessionId',
-  'pid',
-  'poolId',
-  'qualification',
-  'qualificationId',
-  'refusalReason',
-  'releasedAt',
-  'releaseEvidence',
-  'request',
-  'requestDigest',
-  'requestedAt',
-  'result',
-  'retryOf',
-  'routeId',
-  'scope',
-  'selection',
-  'startedAt',
-  'state',
-  'taskCategory',
-  'traceVersion',
-  'updatedAt',
-  'usage',
+/** Keys this version does not know: kept by the schema, dropped by the parser that builds the result. */
+const UnknownKeys = Schema.Record(Schema.String, Schema.Unknown);
+const withUnknownKeys = <Fields extends Schema.Struct.Fields>(fields: Fields) =>
+  Schema.StructWithRest(Schema.Struct(fields), [UnknownKeys]);
+
+const CheckoutPathText = LineText(DELEGATION_BOUNDS.maxCheckoutPathCharacters).check(
+  Schema.makeFilter((path: string) => path.startsWith('/')),
+);
+
+const CommitScopeRequestSchema = withUnknownKeys({
+  commit: LineText(DELEGATION_BOUNDS.maxRevisionCharacters),
+  kind: Schema.Literal('commit'),
+});
+const RangeScopeRequestSchema = withUnknownKeys({
+  base: LineText(DELEGATION_BOUNDS.maxRevisionCharacters),
+  head: LineText(DELEGATION_BOUNDS.maxRevisionCharacters),
+  kind: Schema.Literal('range'),
+});
+const isCommitScopeRequest = storedGuard(CommitScopeRequestSchema);
+const isRangeScopeRequest = storedGuard(RangeScopeRequestSchema);
+
+/** A refused decision keeps the request it refused, so a reserved scope kind stays readable as its name. */
+const StoredScopeRequestSchema = Schema.Union([
+  CommitScopeRequestSchema,
+  RangeScopeRequestSchema,
+  withUnknownKeys({
+    kind: LineText(DELEGATION_JOB_BOUNDS.maxTextCharacters).check(
+      Schema.makeFilter((kind: string) => !(DELEGATION_SCOPE_KINDS as readonly string[]).includes(kind)),
+    ),
+  }),
 ]);
 
-const optionalCheckoutPath = (value: unknown): string | null | undefined => {
-  if (value === null) {
-    return null;
+const StoredDelegationRequestSchema = withUnknownKeys({
+  action: LineText(DELEGATION_JOB_BOUNDS.maxTextCharacters),
+  checkout: withUnknownKeys({ path: CheckoutPathText }),
+  client: Schema.optional(
+    withUnknownKeys({
+      correlationId: Schema.optional(LineText(DELEGATION_BOUNDS.maxClientCorrelationCharacters)),
+      name: Schema.optional(LineText(DELEGATION_BOUNDS.maxClientNameCharacters)),
+      sessionRef: Schema.optional(LineText(DELEGATION_BOUNDS.maxClientSessionRefCharacters)),
+    }),
+  ),
+  constraints: LineList(DELEGATION_BOUNDS.maxConstraints, DELEGATION_BOUNDS.maxConstraintCharacters),
+  criteria: LineList(DELEGATION_BOUNDS.maxCriteria, DELEGATION_BOUNDS.maxCriterionCharacters),
+  objective: MultilineText(DELEGATION_BOUNDS.maxObjectiveCharacters).check(
+    Schema.makeFilter((objective: string) => objective.trim().length > 0),
+  ),
+  retryOf: Schema.optional(LineText(DELEGATION_JOB_BOUNDS.maxIdCharacters)),
+  schemaVersion: Schema.Literal(1),
+  scope: StoredScopeRequestSchema,
+  taskCategory: LineText(DELEGATION_JOB_BOUNDS.maxTextCharacters),
+});
+type StoredDelegationRequest = typeof StoredDelegationRequestSchema.Type;
+
+const CLIENT_KEYS = ['correlationId', 'name', 'sessionRef'] as const;
+
+const storedScopeRequest = (scope: StoredDelegationRequest['scope']): DelegationScopeRequest => {
+  if (isCommitScopeRequest(scope)) {
+    return { commit: scope.commit, kind: 'commit' };
   }
-  return isLineText(value, DELEGATION_BOUNDS.maxCheckoutPathCharacters) && value.startsWith('/') ? value : undefined;
+  if (isRangeScopeRequest(scope)) {
+    return { base: scope.base, head: scope.head, kind: 'range' };
+  }
+  return { kind: scope.kind } as unknown as DelegationScopeRequest;
 };
+
+/**
+ * The stored request, checked for shape and bounds: its deep validation (revision syntax, action
+ * support) was the producer's job before the row existed, and a refused row must keep the request
+ * it refused, reserved action or scope kind included. Keys this version does not know are dropped.
+ */
+const storedDelegationRequest = (value: StoredDelegationRequest): DelegationRequest => {
+  let client: { correlationId?: string; name?: string; sessionRef?: string } | undefined;
+  if (value.client !== undefined) {
+    client = {};
+    for (const key of CLIENT_KEYS) {
+      const entry = value.client[key];
+      if (entry !== undefined) {
+        client[key] = entry;
+      }
+    }
+  }
+  return {
+    action: value.action as DelegationRequest['action'],
+    checkout: { path: value.checkout.path },
+    constraints: [...value.constraints],
+    criteria: [...value.criteria],
+    objective: value.objective,
+    schemaVersion: 1,
+    scope: storedScopeRequest(value.scope),
+    taskCategory: value.taskCategory as DelegationRequest['taskCategory'],
+    ...(client === undefined ? {} : { client }),
+    ...(value.retryOf === undefined ? {} : { retryOf: value.retryOf }),
+  };
+};
+
+/** The qualification snapshot is kept opaque beyond its version and id; the qualifier re-validates it. */
+const StoredQualificationSchema = withUnknownKeys({
+  qualificationId: LineText(DELEGATION_JOB_BOUNDS.maxIdCharacters),
+  schemaVersion: Schema.Literal(1),
+});
+
+/**
+ * A stored selection is re-validated with the same parser that admitted it at the edge (C3's
+ * `parseDelegationSelection`, embedded as it is), so a read never accepts what a write would have refused.
+ */
+const StoredSelectionSchema = Schema.declare(
+  (value: unknown): value is DelegationSelection => parseDelegationSelection(value).kind === 'ok',
+);
+
+const storedSelection = (value: DelegationSelection): DelegationSelection | null => {
+  const parsed = parseDelegationSelection(value);
+  return parsed.kind === 'ok' ? parsed.selection : null;
+};
+
+/** A canonical-able instant (`normalizeIsoTimestamp` reads it); the parser keeps the normalized form. */
+const InstantText = Schema.String.check(Schema.makeFilter((value: string) => normalizeIsoTimestamp(value) !== null));
+const nullableInstant = (value: string | null): string | null => (value === null ? null : normalizeIsoTimestamp(value));
+
+const JobId = LineText(DELEGATION_JOB_BOUNDS.maxIdCharacters);
+const JobState = Schema.Literals(DELEGATION_JOB_STATES);
+const NullableId = Schema.NullOr(LineText(DELEGATION_JOB_BOUNDS.maxIdCharacters));
+const NullableText = Schema.NullOr(LineText(DELEGATION_JOB_BOUNDS.maxTextCharacters));
+const NullableInstant = Schema.NullOr(InstantText);
+const nullableFact = <S extends Schema.Top>(schema: S) => Schema.NullOr(schema);
+
+const DelegationJobSchema = Schema.Struct({
+  accountScope: NullableText,
+  action: LineText(DELEGATION_JOB_BOUNDS.maxTextCharacters),
+  attemptNumber: PositiveCount,
+  cancelRequestedAt: NullableInstant,
+  checkoutPath: Schema.NullOr(CheckoutPathText),
+  context: Schema.NullOr(Schema.Literals(DELEGATION_CONTEXTS)),
+  effort: NullableText,
+  endedAt: NullableInstant,
+  executedScope: nullableFact(DelegationExecutedScopeSchema),
+  executorHarness: Schema.NullOr(Schema.Literals(DELEGATION_EXECUTOR_HARNESSES)),
+  exitCode: Schema.NullOr(Schema.Number.check(Schema.isInt())),
+  failureReason: Schema.NullOr(MultilineText(DELEGATION_JOB_BOUNDS.maxFailureReasonCharacters)),
+  guarantee: nullableFact(DelegationHarnessGuaranteeSchema),
+  harnessVersion: NullableText,
+  idempotencyKey: Schema.String.check(Schema.isPattern(DELEGATION_IDEMPOTENCY_KEY_PATTERN)),
+  jobId: JobId,
+  launchMarker: NullableId,
+  machineId: LineText(DELEGATION_JOB_BOUNDS.maxTextCharacters),
+  modelRequested: NullableText,
+  modelResolved: NullableText,
+  nativeSessionId: NullableId,
+  pid: Schema.NullOr(Count),
+  poolId: NullableId,
+  qualification: nullableFact(StoredQualificationSchema),
+  qualificationId: NullableId,
+  refusalReason: Schema.NullOr(Schema.Literals(DELEGATION_REFUSAL_REASONS)),
+  releasedAt: NullableInstant,
+  releaseEvidence: Schema.NullOr(Schema.Literals(DELEGATION_RELEASE_EVIDENCE)),
+  request: StoredDelegationRequestSchema,
+  requestDigest: LineText(DELEGATION_JOB_BOUNDS.maxIdCharacters),
+  requestedAt: InstantText,
+  result: nullableFact(DelegationJobResultSchema),
+  retryOf: NullableId,
+  routeId: NullableId,
+  scope: nullableFact(FrozenDelegationScopeSchema),
+  selection: nullableFact(StoredSelectionSchema),
+  startedAt: NullableInstant,
+  state: JobState,
+  taskCategory: LineText(DELEGATION_JOB_BOUNDS.maxTextCharacters),
+  traceVersion: PositiveCount,
+  updatedAt: InstantText,
+  usage: nullableFact(DelegationUsageSchema),
+}).check(
+  Schema.makeFilter(
+    (job) =>
+      (job.refusalReason === null) === (job.state !== 'refused') &&
+      (job.releasedAt === null) === (job.releaseEvidence === null) &&
+      (job.releasedAt === null || job.state === 'lost'),
+  ),
+);
+const isDelegationJob = storedGuard(DelegationJobSchema);
 
 /** What the release of a stored job that no longer parses needs, each field cleaned by the parser's own check. */
 export interface UnreadableDelegationJob {
@@ -527,6 +485,14 @@ export interface UnreadableDelegationJob {
   readonly releasedAt: string | null;
   readonly state: DelegationJobState;
 }
+
+const UnreadableDelegationJobSchema = Schema.Struct({
+  jobId: JobId,
+  releasedAt: NullableInstant,
+  state: JobState,
+}).check(Schema.makeFilter((columns) => columns.releasedAt === null || columns.state === 'lost'));
+const isUnreadableDelegationJob = storedGuard(UnreadableDelegationJobSchema);
+const isLaunchMarker = storedGuard(LineText(DELEGATION_JOB_BOUNDS.maxIdCharacters));
 
 /**
  * The plain columns of a stored job that `parseDelegationJob` refuses, as its reservation's release
@@ -540,20 +506,16 @@ export const unreadableDelegationJobFromColumns = (columns: {
   readonly releasedAt: unknown;
   readonly state: unknown;
 }): UnreadableDelegationJob | null => {
-  const { jobId, state } = columns;
-  const releasedAt = optionalInstant(columns.releasedAt);
-  if (
-    !(isLineText(jobId, DELEGATION_JOB_BOUNDS.maxIdCharacters) && isOneOf(DELEGATION_JOB_STATES, state)) ||
-    releasedAt === undefined ||
-    (releasedAt !== null && state !== 'lost')
-  ) {
+  const { jobId, launchMarker, releasedAt, state } = columns;
+  const checked = { jobId, releasedAt, state };
+  if (!isUnreadableDelegationJob(checked)) {
     return null;
   }
   return {
-    jobId,
-    launchMarker: optionalLine(columns.launchMarker, DELEGATION_JOB_BOUNDS.maxIdCharacters) ?? null,
-    releasedAt,
-    state,
+    jobId: checked.jobId,
+    launchMarker: isLaunchMarker(launchMarker) ? launchMarker : null,
+    releasedAt: nullableInstant(checked.releasedAt),
+    state: checked.state,
   };
 };
 
@@ -564,139 +526,59 @@ export const unreadableDelegationJobFromColumns = (columns: {
  * bounds, the qualification snapshot for its version and id; their deep validation is the producer's.
  */
 export const parseDelegationJob = (value: unknown): DelegationJob | null => {
-  if (!(isRecord(value) && hasExactKeys(value, JOB_KEYS))) {
+  if (!isDelegationJob(value)) {
     return null;
   }
-  const state = value.state;
-  if (!isOneOf(DELEGATION_JOB_STATES, state)) {
-    return null;
-  }
-  const request = parseStoredDelegationRequest(value.request);
-  const qualification = optionalParsed(value.qualification, parseStoredQualification);
-  const selection = optionalParsed(value.selection, parseStoredSelection);
-  const scope = optionalParsed(value.scope, parseFrozenDelegationScope);
-  const executedScope = optionalParsed(value.executedScope, parseDelegationExecutedScope);
-  const guarantee = optionalParsed(value.guarantee, parseDelegationHarnessGuarantee);
-  const usage = optionalParsed(value.usage, parseDelegationUsage);
-  const result = optionalParsed(value.result, parseDelegationJobResult);
-  const requestedAt = optionalInstant(value.requestedAt);
-  const updatedAt = optionalInstant(value.updatedAt);
-  const startedAt = optionalInstant(value.startedAt);
-  const endedAt = optionalInstant(value.endedAt);
-  const cancelRequestedAt = optionalInstant(value.cancelRequestedAt);
-  const releasedAt = optionalInstant(value.releasedAt);
-  const releaseEvidence = optionalOneOf(DELEGATION_RELEASE_EVIDENCE, value.releaseEvidence);
-  const refusalReason = optionalOneOf(DELEGATION_REFUSAL_REASONS, value.refusalReason);
-  const context = optionalOneOf(DELEGATION_CONTEXTS, value.context);
-  const executorHarness = optionalOneOf(DELEGATION_EXECUTOR_HARNESSES, value.executorHarness);
-  const checkoutPath = optionalCheckoutPath(value.checkoutPath);
-  const accountScope = optionalLine(value.accountScope, DELEGATION_JOB_BOUNDS.maxTextCharacters);
-  const effort = optionalLine(value.effort, DELEGATION_JOB_BOUNDS.maxTextCharacters);
-  const modelRequested = optionalLine(value.modelRequested, DELEGATION_JOB_BOUNDS.maxTextCharacters);
-  const modelResolved = optionalLine(value.modelResolved, DELEGATION_JOB_BOUNDS.maxTextCharacters);
-  const harnessVersion = optionalLine(value.harnessVersion, DELEGATION_JOB_BOUNDS.maxTextCharacters);
-  const launchMarker = optionalLine(value.launchMarker, DELEGATION_JOB_BOUNDS.maxIdCharacters);
-  const nativeSessionId = optionalLine(value.nativeSessionId, DELEGATION_JOB_BOUNDS.maxIdCharacters);
-  const poolId = optionalLine(value.poolId, DELEGATION_JOB_BOUNDS.maxIdCharacters);
-  const qualificationId = optionalLine(value.qualificationId, DELEGATION_JOB_BOUNDS.maxIdCharacters);
-  const retryOf = optionalLine(value.retryOf, DELEGATION_JOB_BOUNDS.maxIdCharacters);
-  const routeId = optionalLine(value.routeId, DELEGATION_JOB_BOUNDS.maxIdCharacters);
-  const failureReason = optionalMultiline(value.failureReason, DELEGATION_JOB_BOUNDS.maxFailureReasonCharacters);
-  const exitCode = optionalInteger(value.exitCode);
-  const pid = optionalCount(value.pid);
-  if (
-    request === null ||
-    qualification === undefined ||
-    selection === undefined ||
-    scope === undefined ||
-    executedScope === undefined ||
-    guarantee === undefined ||
-    usage === undefined ||
-    result === undefined ||
-    requestedAt === null ||
-    requestedAt === undefined ||
-    updatedAt === null ||
-    updatedAt === undefined ||
-    startedAt === undefined ||
-    endedAt === undefined ||
-    cancelRequestedAt === undefined ||
-    releasedAt === undefined ||
-    releaseEvidence === undefined ||
-    refusalReason === undefined ||
-    context === undefined ||
-    executorHarness === undefined ||
-    checkoutPath === undefined ||
-    accountScope === undefined ||
-    effort === undefined ||
-    modelRequested === undefined ||
-    modelResolved === undefined ||
-    harnessVersion === undefined ||
-    launchMarker === undefined ||
-    nativeSessionId === undefined ||
-    poolId === undefined ||
-    qualificationId === undefined ||
-    retryOf === undefined ||
-    routeId === undefined ||
-    failureReason === undefined ||
-    exitCode === undefined ||
-    pid === undefined ||
-    !isLineText(value.jobId, DELEGATION_JOB_BOUNDS.maxIdCharacters) ||
-    !isLineText(value.machineId, DELEGATION_JOB_BOUNDS.maxTextCharacters) ||
-    !(typeof value.idempotencyKey === 'string' && DELEGATION_IDEMPOTENCY_KEY_PATTERN.test(value.idempotencyKey)) ||
-    !isLineText(value.requestDigest, DELEGATION_JOB_BOUNDS.maxIdCharacters) ||
-    !isLineText(value.action, DELEGATION_JOB_BOUNDS.maxTextCharacters) ||
-    !isLineText(value.taskCategory, DELEGATION_JOB_BOUNDS.maxTextCharacters) ||
-    !isPositiveInteger(value.attemptNumber) ||
-    !isPositiveInteger(value.traceVersion) ||
-    (refusalReason === null) !== (state !== 'refused') ||
-    (releasedAt === null) !== (releaseEvidence === null) ||
-    (releasedAt !== null && state !== 'lost')
-  ) {
+  const { executedScope, guarantee, qualification, result, scope, selection, usage } = value;
+  const requestedAt = normalizeIsoTimestamp(value.requestedAt);
+  const updatedAt = normalizeIsoTimestamp(value.updatedAt);
+  if (requestedAt === null || updatedAt === null) {
     return null;
   }
   return {
-    accountScope,
+    accountScope: value.accountScope,
     action: value.action,
     attemptNumber: value.attemptNumber,
-    cancelRequestedAt,
-    checkoutPath,
-    context,
-    effort,
-    endedAt,
-    executedScope,
-    executorHarness,
-    exitCode,
-    failureReason,
-    guarantee,
-    harnessVersion,
+    cancelRequestedAt: nullableInstant(value.cancelRequestedAt),
+    checkoutPath: value.checkoutPath,
+    context: value.context,
+    effort: value.effort,
+    endedAt: nullableInstant(value.endedAt),
+    executedScope: executedScope === null ? null : parseDelegationExecutedScope(executedScope),
+    executorHarness: value.executorHarness,
+    exitCode: value.exitCode,
+    failureReason: value.failureReason,
+    guarantee: guarantee === null ? null : parseDelegationHarnessGuarantee(guarantee),
+    harnessVersion: value.harnessVersion,
     idempotencyKey: value.idempotencyKey,
     jobId: value.jobId,
-    launchMarker,
+    launchMarker: value.launchMarker,
     machineId: value.machineId,
-    modelRequested,
-    modelResolved,
-    nativeSessionId,
-    pid,
-    poolId,
-    qualification,
-    qualificationId,
-    refusalReason,
-    releasedAt,
-    releaseEvidence,
-    request,
+    modelRequested: value.modelRequested,
+    modelResolved: value.modelResolved,
+    nativeSessionId: value.nativeSessionId,
+    pid: value.pid,
+    poolId: value.poolId,
+    // The snapshot itself, as stored: the qualifier re-validates it.
+    qualification: qualification as unknown as DelegationQualification | null,
+    qualificationId: value.qualificationId,
+    refusalReason: value.refusalReason,
+    releasedAt: nullableInstant(value.releasedAt),
+    releaseEvidence: value.releaseEvidence,
+    request: storedDelegationRequest(value.request),
     requestDigest: value.requestDigest,
     requestedAt,
-    result,
-    retryOf,
-    routeId,
-    scope,
-    selection,
-    startedAt,
-    state,
+    result: result === null ? null : parseDelegationJobResult(result),
+    retryOf: value.retryOf,
+    routeId: value.routeId,
+    scope: scope === null ? null : parseFrozenDelegationScope(scope),
+    selection: selection === null ? null : storedSelection(selection),
+    startedAt: nullableInstant(value.startedAt),
+    state: value.state,
     taskCategory: value.taskCategory,
     traceVersion: value.traceVersion,
     updatedAt,
-    usage,
+    usage: usage === null ? null : parseDelegationUsage(usage),
   };
 };
 
