@@ -184,6 +184,11 @@ describe('source warning publication boundary', () => {
       },
       {
         expected:
+          'The usage store refused the launch evidence of 3 Codex sessions session(s); it was not stored this pass and usage is unaffected.',
+        warning: counted('launchEvidence.storeRefused'),
+      },
+      {
+        expected:
           'Codex sessions did not record the source turns of 3 row(s) above the per-row turn bound; an older export row holding those turns may count them a second time.',
         warning: counted('cursorCsv.sourceTurnsSkipped'),
       },
@@ -324,12 +329,30 @@ describe('source warning publication boundary', () => {
     });
   });
 
-  describe('skipped source turns say what happened, with or without a count', () => {
+  describe('refused launch evidence and skipped source turns say what happened, with or without a count', () => {
     const table: readonly {
       readonly expected: string;
       readonly label: string;
       readonly warning: SanitizableSourceWarning;
     }[] = [
+      {
+        expected:
+          'The usage store refused the launch evidence of 1 Claude sessions session(s); it was not stored this pass and usage is unaffected.',
+        label: 'Claude sessions',
+        warning: { operation: 'launchEvidence.storeRefused', rejectedRecords: 1 },
+      },
+      {
+        expected:
+          'The usage store refused the launch evidence of some Claude sessions session(s); it was not stored this pass and usage is unaffected.',
+        label: 'Claude sessions',
+        warning: { operation: 'launchEvidence.storeRefused' },
+      },
+      {
+        expected:
+          'The usage store refused the launch evidence of some Claude sessions session(s); it was not stored this pass and usage is unaffected.',
+        label: 'Claude sessions',
+        warning: { operation: 'launchEvidence.storeRefused', rejectedRecords: 1_000_001 },
+      },
       {
         expected:
           'Cursor sessions did not record the source turns of 2 row(s) above the per-row turn bound; an older export row holding those turns may count them a second time.',
@@ -359,6 +382,22 @@ describe('source warning publication boundary', () => {
         expect(published?.message).not.toBe(fallback?.message);
       });
     }
+
+    test('publishes a launch evidence refusal that follows a full set of collector warnings', () => {
+      const collectorWarnings = Array.from({ length: sourceControlBounds.maxWarningsPerSource }, (_, index) => ({
+        operation: 'malformedHistoryLine',
+        rejectedRecords: index + 1,
+      }));
+      for (const refusal of [
+        { operation: 'launchEvidence.storeRefused', rejectedRecords: 4 },
+        { operation: 'launchEvidence.storeRefused' },
+      ]) {
+        const published = sanitizeSourceWarnings('Claude sessions', [...collectorWarnings, refusal]);
+
+        expect(published).toHaveLength(sourceControlBounds.maxWarningsPerSource);
+        expect(published[0]?.code).toBe('launchEvidence.storeRefused');
+      }
+    });
   });
 
   describe('engine-added warnings before the cap', () => {

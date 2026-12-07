@@ -138,6 +138,14 @@ const operationMessages: Readonly<Record<string, WarningSentence | EngineAddedSe
   historyRecordBudget: withRejected(
     (label, n) => `${label}: ${n} history file(s) exceed the record budget; their sessions are lower bounds.`,
   ),
+  // Launch evidence is not report data (ADR 0111): a refused parent's evidence is not stored, its
+  // earlier edges stay, and no usage row changes.
+  'launchEvidence.storeRefused': engineAdded(
+    rejectedOrSome(
+      (label, n) =>
+        `The usage store refused the launch evidence of ${n} ${label} session(s); it was not stored this pass and usage is unaffected.`,
+    ),
+  ),
   malformedHistoryLine: withRejected(
     (label, n) => `${label} dropped ${n} unreadable history record(s); the affected sessions are lower bounds.`,
   ),
