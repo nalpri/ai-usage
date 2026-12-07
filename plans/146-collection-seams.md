@@ -1409,7 +1409,7 @@ deferral, and the count change is stated; (5) the cached copy is still cloned be
 merge (probe below); (Q3) a database the detail cannot read does not make ownership `unknown`: both
 readers decide on the rollouts, as collection already does when it warns. Not applied: (2) restricting
 copies to files whose name carries the id would change which copy collection keeps, a row change
-operator decision 2 does not cover; the census below found one such id (see residual); (3) a separate
+operator decision 2 does not cover; the residual below describes the case it would address; (3) a separate
 `record-budget` reason for an ancestor past the detail budget: the projection is then `unknown`, which
 the product shows as "cannot compare", so the loss is visible; the coverage model has no lineage fact
 for it.
@@ -1437,13 +1437,12 @@ eight rollouts: plain, compressed, archived, resumed, child, equal counters): th
 then the head ran on the same home; every cache row, `updated_at` included, stayed byte-identical (all
 hits, nothing rewritten), and on a fresh home the head writes the same `session_json` as the base.
 
-**Census before the first start** (names and sizes of the Codex rollout files, a read-only copy of the
-usage store and of the Codex collector cache, both deleted afterwards): no session id is carried by two
-rollout file names; by parsed id, one session has two rollouts, and its kept copy does not change under
-the new rule, so no stored Codex row is expected to change on this machine today. No rollout exceeds
-128 MiB. Residual: in that one session the kept copy's file name does not carry the id, so the detail,
-which finds copies by file name, cannot read it (as before C1); reading every rollout per drawer click
-was not considered, and a follow-up should decide whether such a file is a copy at all.
+**Census before the first start** (run on a read-only copy of the usage store and of the Codex
+collector cache, both deleted afterwards): no stored Codex row is expected to change under the new
+rule. Residual: a session can have a copy whose file name does not carry its id (the id is only in
+the parsed rollout); the detail, which finds copies by file name, cannot read such a copy (as before
+C1). Reading every rollout per drawer click was not considered, and a follow-up should decide whether
+such a file is a copy at all.
 
 **Operator.** Back up the usage store before the first start on this change
 (`docs/local-store-upgrade.md`, "Claude sub-agent sidecars", point 4 and Rollback).
