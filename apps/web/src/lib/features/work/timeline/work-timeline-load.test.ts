@@ -16,7 +16,7 @@ import {
 } from '../../../query/options/work-threads';
 import { webQueryPolicies } from '../../../query/policies';
 import type { WorkThreadsClient } from '../../../rpc/work-threads-client';
-import { readWorkTimeline, TIMELINE_MAX_PAGES } from './work-timeline-load';
+import { readWorkTimeline, TIMELINE_MAX_PAGES, timelineDetailProgress } from './work-timeline-load';
 import { timelineDomain, timelineLanes, timelineScale } from './work-timeline-model';
 
 const seed = await createSyntheticWorkThreadStore().readList({
@@ -384,5 +384,26 @@ describe('the task timeline query', () => {
     await invalidateWorkThreadListQueries(queryClient);
     expect(queryClient.getQueryState(options.queryKey)?.isInvalidated).toBe(true);
     queryClient.clear();
+  });
+});
+
+describe('the session spans of the tasks drawn by the hour', () => {
+  const answer = { episodes: [] };
+  test('counts each task in one bucket, whatever its detail read holds', () => {
+    expect(
+      timelineDetailProgress(
+        [
+          { data: answer, error: null },
+          // A refresh that failed after an answer: the spans drawn are the last ones read.
+          { data: answer, error: new Error('refresh refused') },
+          { data: undefined, error: new Error('refused') },
+          // The task is gone since the list was read: it has no spans to draw.
+          { data: null, error: null },
+          // Still being read.
+          { data: undefined, error: null },
+        ],
+        3,
+      ),
+    ).toEqual({ failed: 2, kept: 1, read: 1, skipped: 3, targets: 8 });
   });
 });

@@ -9,7 +9,7 @@
   import { refetchAll } from '../work-read-failure';
   import WorkReadFailure from '../work-read-failure.svelte';
   import WorkTimelineBoard from './work-timeline-board.svelte';
-  import type { WorkTimelineDataset } from './work-timeline-load';
+  import { timelineDetailProgress, type WorkTimelineDataset } from './work-timeline-load';
   import {
     resolveTimelineWindow,
     type TimelineViewState,
@@ -132,18 +132,7 @@
     }
     return bars;
   });
-  const detail = $derived(
-    frame?.scale.resolution === 'hour'
-      ? {
-          // A task gone since the list was read (`null`) has no spans to draw, as a failed read has none.
-          failed: details.filter((result) => result.error !== null || (result.isSuccess && result.data === null))
-            .length,
-          read: sessionBars.size,
-          skipped: targets.skipped,
-          targets: targets.threadIds.length + targets.skipped,
-        }
-      : null,
-  );
+  const detail = $derived(frame?.scale.resolution === 'hour' ? timelineDetailProgress(details, targets.skipped) : null);
 
   // The tasks on screen answer an earlier filter while the current one is read, or after it failed.
   const loadedCopy = $derived.by(() => {
