@@ -123,8 +123,9 @@ test('cancellation after a committed request batch prevents the next batch and a
     expect(countStored(dbPath)).toBe(10_000);
     const generations = await Effect.runPromise(queryUsageStoreGenerations({ dbPath }));
     const resumed = await Effect.runPromise(source.run({ reportProgress: () => Effect.void }));
-    // The rerun only completes the Codex work observations, and their store never advances a generation.
-    expect(resumed.changed).toBe(false);
+    // The rerun only completes the Codex work observations, whose store never advances a generation,
+    // but it reports the advance the interrupted run committed and could not report.
+    expect(resumed.changed).toBe(true);
     expect(await Effect.runPromise(queryUsageStoreGenerations({ dbPath }))).toEqual(generations);
     expect(countStored(dbPath)).toBe(CORPUS_SIZE);
   } finally {

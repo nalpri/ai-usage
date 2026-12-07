@@ -290,28 +290,38 @@ const readStoreGenerations = (
  * the advance of `machine_fleet_generation` between the first step of the run and its end, the
  * counters a Source publication compares before it assembles. A source job holds the writer permit
  * for its whole run, so no other engine write moves them in between. A failed run reads no "after".
- * A store that does not exist yet has advanced nothing; it may be missing after the run only if it
- * was missing before it (the run wrote nothing).
+ * A failed or interrupted run may still have committed writes that advanced a generation (a batch
+ * before the failing one): the source's next run then measures from that run's "before", so the
+ * advance reaches a publication. At worst it reports one change another source already published,
+ * a wake the publication skips. A store that does not exist yet has advanced nothing; it may be
+ * missing after the run only if it was missing before it (the run wrote nothing).
  */
-const collectionSource = (input: CollectionSourceInput): ScheduledSource => ({
-  cadence: Duration.millis(getCollectionSourceDefinition(input.id).cadenceMs),
-  detect: input.detect,
-  id: input.id,
-  run: (context) =>
-    Effect.gen(function* () {
-      const before = yield* readStoreGenerations(input.id, input.dbPath, 'none-yet');
-      // The constant is only ever the answer for a missing store; a store at zero reads a new object.
-      const storeExisted = before !== NO_STORE_GENERATIONS;
-      const collected = yield* input.run(context);
-      const after = yield* readStoreGenerations(input.id, input.dbPath, storeExisted ? 'failure' : 'none-yet');
-      const fleetMoved = after.machineFleetGeneration !== before.machineFleetGeneration;
-      return {
-        ...collected,
-        changed: after.usageStoreGeneration !== before.usageStoreGeneration,
-        ...(fleetMoved || input.servedProjection === 'always' ? { servedProjectionChanged: fleetMoved } : {}),
-      };
-    }),
-});
+const collectionSource = (input: CollectionSourceInput): ScheduledSource => {
+  // The "before" of the earliest run since the last one that ended cleanly; runs of one source never overlap.
+  let unreported: UsageStoreGenerations | undefined;
+  return {
+    cadence: Duration.millis(getCollectionSourceDefinition(input.id).cadenceMs),
+    detect: input.detect,
+    id: input.id,
+    run: (context) =>
+      Effect.gen(function* () {
+        const read = yield* readStoreGenerations(input.id, input.dbPath, 'none-yet');
+        // The constant is only ever the answer for a missing store; a store at zero reads a new object.
+        const storeExisted = read !== NO_STORE_GENERATIONS;
+        const before = unreported ?? read;
+        unreported = before;
+        const collected = yield* input.run(context);
+        const after = yield* readStoreGenerations(input.id, input.dbPath, storeExisted ? 'failure' : 'none-yet');
+        unreported = undefined;
+        const fleetMoved = after.machineFleetGeneration !== before.machineFleetGeneration;
+        return {
+          ...collected,
+          changed: after.usageStoreGeneration !== before.usageStoreGeneration,
+          ...(fleetMoved || input.servedProjection === 'always' ? { servedProjectionChanged: fleetMoved } : {}),
+        };
+      }),
+  };
+};
 
 const reportProgress = (context: SourceRunContext, progress: SourceProgress): Effect.Effect<void> =>
   context.reportProgress({

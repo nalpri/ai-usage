@@ -4003,6 +4003,63 @@ describe('source run branches (plan 127 characterization)', () => {
     }
   });
 
+  test('a Codex pass that failed after its rows committed has their change reported by the next pass', async () => {
+    const home = mkdtempSync(path.join(tmpdir(), 'engine-codex-failed-after-rows-'));
+    try {
+      const dbPath = usageStorePath(home);
+      const row = {
+        ...normalizeUsageRow({
+          calls: 1,
+          cost: actualCost(null),
+          date: new Date('2026-07-16T09:00:00.000Z'),
+          durationMs: 60_000,
+          endDate: new Date('2026-07-16T09:01:00.000Z'),
+          harness: 'Codex',
+          model: 'gpt-5',
+          name: 'Session committed-then-failed',
+          project: 'fixture',
+          provider: 'OpenAI',
+          tokens: { cr: 0, cw: 0, in: 10, out: 5 },
+        }),
+        source: { harnessKey: 'codex', sourceSessionId: 'committed-then-failed' },
+      };
+      // The store reads this observation as rejected and fails the pass after the row import committed.
+      const malformed = { sessionId: 'not-a-work-observation' } as unknown as CodexWorkObservation;
+      let workObservations: CodexWorkObservation[] = [malformed];
+      const adapter: HarnessAdapter = {
+        collectResult: Effect.suspend(() => Effect.succeed({ rows: [row], warnings: [], workObservations })),
+        metadata: HARNESS_METADATA.codex,
+      };
+      const source = createSessionSource({
+        adapter: () => Effect.succeed(adapter),
+        dbPath,
+        detect: Effect.succeed({ availability: 'detected', reason: { code: 'none' } }),
+        id: 'codex.sessions',
+        label: 'Codex sessions',
+        machine,
+        now: () => new Date('2026-07-16T10:00:00.000Z'),
+        storage: createLocalHistoryStorage(home),
+      });
+
+      const failed = await Effect.runPromiseExit(source.run(progressContext([])));
+      expect(Exit.isFailure(failed)).toBe(true);
+      expect((await Effect.runPromise(queryReportRows({ dbPath }))).rows).toHaveLength(1);
+      const committed = await Effect.runPromise(queryUsageStoreGenerations({ dbPath }));
+      expect(committed.usageStoreGeneration).toBeGreaterThan(0);
+
+      workObservations = [];
+      const resumed = await Effect.runPromise(source.run(progressContext([])));
+
+      // The rerun writes no row, but the advance the failed pass committed still needs its publication.
+      expect(await Effect.runPromise(queryUsageStoreGenerations({ dbPath }))).toEqual(committed);
+      expect(resumed).toMatchObject({ changed: true, servedProjectionChanged: true });
+      const settled = await Effect.runPromise(source.run(progressContext([])));
+      expect(settled).toMatchObject({ changed: false, servedProjectionChanged: false });
+    } finally {
+      rmSync(home, { force: true, recursive: true });
+    }
+  });
+
   test('an RTK pass whose contribution lands only on an inactive row wakes no publication', async () => {
     const home = mkdtempSync(path.join(tmpdir(), 'engine-rtk-inactive-'));
     try {
