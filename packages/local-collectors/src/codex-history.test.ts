@@ -4927,13 +4927,14 @@ describe('Codex collection and session detail read one session the same way (pla
     const storage = new TestMemoryStorage();
     storage.writeText(
       '.codex/sessions/2026/01/01/a-equal-parent.jsonl',
-      parityRollout({ id: 'equal-parent', minute: 7, totals: [400] }),
+      parityRollout({ id: 'equal-parent', minute: 6, totals: [400] }),
     );
-    // Only the later copy saw Codex's rate limits, so only it says the parent ran on a subscription.
+    // Only the later copy, by name and by start, saw Codex's rate limits, so only it says the parent
+    // ran on a subscription. Before C1 the ownership map kept the copy that started first, `a`.
     storage.writeText(
       '.codex/sessions/2026/01/01/b-equal-parent.jsonl',
-      `${parityRollout({ id: 'equal-parent', minute: 6, totals: [150, 400] })}${jsonl({
-        timestamp: '2026-01-01T00:06:30.000Z',
+      `${parityRollout({ id: 'equal-parent', minute: 7, totals: [150, 400] })}${jsonl({
+        timestamp: '2026-01-01T00:07:30.000Z',
         type: 'event_msg',
         payload: { type: 'token_count', info: null, rate_limits: {} },
       })}`,
