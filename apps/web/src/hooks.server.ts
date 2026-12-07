@@ -3,6 +3,7 @@ import {
   readSessionQueryPerformanceCapture,
   resetSessionQueryPerformanceCapture,
 } from '@ai-usage/usage-store/performance-testing';
+import type { ServerInit } from '@sveltejs/kit';
 import { type Handle, type HandleServerError, sequence } from '@sveltejs/kit/hooks';
 import { demoRouteDecision } from '#lib/features/shell/demo-policy.server.ts';
 import { webReadObservabilityLifecycle } from '#lib/server/observability/web-read-lifecycle.server.ts';
@@ -30,6 +31,14 @@ const sessionQueryPerfCapture: SessionQueryPerfCapture = {
   isEnabled: isSessionQueryPerformanceCaptureEnabled,
   read: readSessionQueryPerformanceCapture,
   reset: resetSessionQueryPerformanceCapture,
+};
+
+/**
+ * Reads `AI_USAGE_PERF` once before the first request: an unrecognised value stops the server with
+ * the typed `PerfFlagError` instead of failing each request that reads it.
+ */
+export const init: ServerInit = () => {
+  isSessionQueryPerformanceCaptureEnabled();
 };
 
 process.once('sveltekit:shutdown', async () => {

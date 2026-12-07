@@ -63,6 +63,17 @@ describe('session query perf route', () => {
     expect(recordOneHydratedQuery).toThrow(PerfFlagError);
   });
 
+  test('never reads the perf flag for another path', () => {
+    const capture: SessionQueryPerfCapture = {
+      ...fakeCapture(),
+      isEnabled: () => {
+        throw new PerfFlagError([]);
+      },
+    };
+
+    expect(handleSessionQueryPerfSnapshot(new Request('http://127.0.0.1:3000/'), capture)).toBeUndefined();
+  });
+
   test('answers nothing for another path', () => {
     expect(
       handleSessionQueryPerfSnapshot(new Request('http://127.0.0.1:3000/__ai-usage/perf/other'), fakeCapture()),
