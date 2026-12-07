@@ -1099,3 +1099,49 @@ The table passes unchanged after the conversion.
 - **First load.** Initial closure, gzip, measured with `closure-delta.ts`
   against a build of `f9f963c1`: 341,510 B before, 341,559 B after, +49 B
   (brotli -95 B). No `Bundle-Growth:` line was needed.
+
+## Execution note (2026-12-07): packet B4, Work attention and Work threads
+
+Executed on `plan-148-b4-work-contract-schemas`, on top of `7df7484b`.
+
+- **Split.** This half converts `packages/web-contract/src/work.ts` and
+  `work-threads.ts` and their consumers. The Work attempts family
+  (`work-attempts.ts` and `apps/web/src/lib/server/rpc/work-attempts.ts`) moves to
+  the next item, after plan 137 packet D step 5 rewrites its availability
+  envelopes. `work-routing.ts` was already converted by B3.
+- **Oracles first** (`4a7e3dcd`, on unchanged code): `work.test.ts` and
+  `work-threads.test.ts` validate through `standardValidate`, and rows, episodes
+  and detail data are read through the procedure outputs that embed them. A
+  characterization table per procedure records the whole decoded value of each
+  accepted case and the faulty paths of each refused one. Accepted list, detail
+  and command answers pin the normalization of the frozen parsers (missing
+  optional keys become `null`, timestamps become canonical, unknown observation
+  keys are dropped).
+- **Conversion** (`4cdea41a`). Each procedure input and output is wrapped
+  once with `contractSchema`; nested schemas stay raw; outputs read plain finite
+  JSON first (`jsonWire`). The `parse*Output` helpers keep their names and use
+  `ownedParser`. The exported types derive from the schemas, and every consumer
+  type-checks unchanged. `rpc/work.ts` decodes inside its existing `try`, so a
+  refusal and a throwing decode are both `Unavailable`. The attention client
+  checks its input with `ownedParser` and still throws before any request.
+- **New helper `taggedUnion(tag, members)`** in `schema-conventions.ts`. It
+  reads the tag first, the way valibot `variant` did, so an unknown or missing
+  tag is refused at the tag's path. `Schema.Union` reports it at the union's
+  path, which would have moved recorded paths (fact kind, scope kind, resume
+  kind, command `ok`).
+- **Bridges kept for phase E** (decision 9). `frozenSchema` is a local adapter
+  over `handParser` that refuses a parser's `null` and keeps its normalized
+  value. It wraps `parseWorkThread`, `parseWorkThreadLink`,
+  `parseWorkThreadEvent`, `parseCheckoutStatusObservation`,
+  `parsePullRequestObservation`, `parseJiraIssueObservation`, the local
+  `apiValue` over `parseApiPriceMeasurement`, and `parseWorkThreadCommand`
+  (packet C4 converts that one).
+- **Malformed input refused differently.** Each of these cases is marked
+  "Effect Schema" in the tables. Unknown keys are all reported, where valibot
+  stopped at the first. An array is refused at the root, where valibot read it
+  as an object; the attention input even accepted `[]` as `{}`. A domain parser
+  that throws, instead of answering `null`, is now one issue rather than an
+  exception. No other recorded case changed.
+- **First load** (`bun bundle/closure-delta.ts` against a build of
+  `7df7484b`): gzip went from 344,228 B to 344,280 B (+52 B) and brotli
+  from 300,983 B to 301,045 B (+62 B). No `Bundle-Growth:` line was needed.
