@@ -1,0 +1,301 @@
+/** The `usageRows` family of `compare-stored-guards.ts`: the stored usage rows, through every guard that reads them. */
+import { Database } from 'bun:sqlite';
+import { isSerializedMergeRow, migrateLegacySerializedMergeRow } from '@ai-usage/report-core/merge-bundle';
+import { MAX_PORTABLE_USAGE_BYTES } from '@ai-usage/report-core/portable-usage';
+import { parseUsageSnapshot } from '@ai-usage/report-core/snapshot';
+import { queryReportRows } from '@ai-usage/usage-store/reader';
+import { Effect } from 'effect';
+import { nonEmptyString, sha256 } from './compare-stored-guards-shared';
+
+export interface GuardCensus {
+  readonly accepted: number;
+  readonly rejected: number;
+  /** sha256 of the rejected row keys, sorted and joined with `\n`; the digest of the empty text when none. */
+  readonly rejectedRowKeysSha256: string;
+}
+
+/** Rows set aside from a census, by count and the sha256 of their sorted row keys. */
+export interface NotProbedRows {
+  readonly rowKeysSha256: string;
+  readonly rows: number;
+}
+
+export interface ReportRowsCount {
+  readonly rows: number;
+  /** sha256 of the returned rows as JSON, in the order the read returns them. */
+  readonly rowsSha256: string;
+  readonly skipped: number;
+}
+
+export interface UsageRowsComparison {
+  readonly census: {
+    readonly legacyV2Migration: GuardCensus;
+    readonly mergeRow: GuardCensus;
+    /** Rows whose text is not JSON; they enter no guard below. */
+    readonly notJson: number;
+    readonly rows: number;
+    /** The stored row without its four merge keys, as a one-row v3 snapshot. */
+    readonly snapshotRow: GuardCensus;
+    /**
+     * Rows whose snapshot row (the stored row without its four merge keys) the envelope cannot carry
+     * unchanged, so `snapshotRow` does not count them: a number JSON cannot write back (an overflow read as an
+     * infinity, or -0), or an envelope past the snapshot byte limit.
+     */
+    readonly snapshotRowNotProbed: NotProbedRows;
+  };
+  readonly reportRows: ReportRowsCount;
+  readonly reportRowsEveryStatus: ReportRowsCount;
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const MERGE_KEYS = new Set(['contentHash', 'rowKey', 'sourceFingerprint', 'status']);
+const CENSUS_MACHINE = { id: 'census', label: 'census' };
+
+/**
+ * Containers nested at most this deep are written by `JSON.stringify` itself, which recurses once per level
+ * and overflows the call stack somewhere past 10,000 levels; deeper values go through `writeParsedJson`. Both
+ * write the same text, so the bound changes only how the text is built, never an outcome.
+ */
+const NATIVE_WRITE_DEPTH = 1000;
+
+/**
+ * Whether the value holds a number `JSON.stringify` would not write back as itself, and, when it does not,
+ * how deep its containers nest. Iterative, with its own stack: a stored row nests as deep as `JSON.parse`
+ * accepts, far deeper than the call stack allows.
+ */
+const scanParsedJson = (root: unknown): { readonly depth: number; readonly unwritableNumber: boolean } => {
+  // Two parallel stacks rather than one object per member: a very wide row stays cheap to scan.
+  const values: unknown[] = [root];
+  const depths: number[] = [0];
+  let depth = 0;
+  while (values.length > 0) {
+    const value = values.pop();
+    const level = (depths.pop() ?? 0) + 1;
+    if (typeof value === 'number' && (!Number.isFinite(value) || Object.is(value, -0))) {
+      return { depth, unwritableNumber: true };
+    }
+    if (typeof value === 'object' && value !== null) {
+      depth = Math.max(depth, level);
+      for (const child of Object.values(value)) {
+        values.push(child);
+        depths.push(level);
+      }
+    }
+  }
+  return { depth, unwritableNumber: false };
+};
+
+/** One open container being written: its members (array items or object keys) and the next one to write. */
+type WriteFrame =
+  | { readonly items: readonly unknown[]; index: number }
+  | { readonly keys: readonly string[]; readonly record: Readonly<Record<string, unknown>>; index: number };
+
+const WRITE_CHUNK_PIECES = 4096;
+
+/** Joins the written pieces into chunks as it goes, so they can be collected, and reports past `maxLength`. */
+class WriteSink {
+  private readonly chunks: string[] = [];
+  private pieces: string[] = [];
+  private length = 0;
+  readonly maxLength: number;
+
+  constructor(maxLength: number) {
+    this.maxLength = maxLength;
+  }
+
+  /** False once the text written so far is longer than `maxLength`. */
+  write(piece: string): boolean {
+    this.pieces.push(piece);
+    this.length += piece.length;
+    if (this.pieces.length >= WRITE_CHUNK_PIECES) {
+      this.chunks.push(this.pieces.join(''));
+      this.pieces = [];
+    }
+    return this.length <= this.maxLength;
+  }
+
+  text(): string {
+    this.chunks.push(this.pieces.join(''));
+    this.pieces = [];
+    return this.chunks.join('');
+  }
+}
+
+/** Writes a leaf, or the opening text of a container and pushes its frame. False once past the length. */
+const writeValue = (sink: WriteSink, stack: WriteFrame[], value: unknown): boolean => {
+  if (value === null || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+    return sink.write(JSON.stringify(value));
+  }
+  if (Array.isArray(value)) {
+    stack.push({ index: 0, items: value });
+    return sink.write('[');
+  }
+  if (isRecord(value)) {
+    stack.push({ index: 0, keys: Object.keys(value), record: value });
+    return sink.write('{');
+  }
+  throw new TypeError(`writeParsedJson: not a parsed JSON value (${typeof value})`);
+};
+
+/** Writes the next member of the innermost open container, or closes it. False once past the length. */
+const writeNextMember = (sink: WriteSink, stack: WriteFrame[]): boolean => {
+  const frame = stack.at(-1);
+  if (frame === undefined) {
+    return true;
+  }
+  const isArray = 'items' in frame;
+  const size = isArray ? frame.items.length : frame.keys.length;
+  if (frame.index >= size) {
+    stack.pop();
+    return sink.write(isArray ? ']' : '}');
+  }
+  const index = frame.index;
+  frame.index += 1;
+  if (index > 0 && !sink.write(',')) {
+    return false;
+  }
+  if (isArray) {
+    return writeValue(sink, stack, frame.items[index]);
+  }
+  const key = frame.keys[index] ?? '';
+  return sink.write(`${JSON.stringify(key)}:`) && writeValue(sink, stack, frame.record[key]);
+};
+
+/**
+ * `JSON.stringify` for a parsed JSON value (objects, arrays, strings, finite numbers, booleans, null), with
+ * the same text, but iterative: `JSON.stringify` recurses once per level and overflows the call stack on a
+ * row `JSON.parse` accepted. It walks each container with a cursor and keeps the text in large chunks, so a
+ * very wide value costs about what `JSON.stringify` costs. `undefined` once the text is longer than
+ * `maxLength` (in UTF-16 code units); it stops writing there. Any other value is a defect of the caller and
+ * throws.
+ */
+export const writeParsedJson = (root: unknown, maxLength = Number.POSITIVE_INFINITY): string | undefined => {
+  const sink = new WriteSink(maxLength);
+  const stack: WriteFrame[] = [];
+  let withinLength = writeValue(sink, stack, root);
+  while (withinLength && stack.length > 0) {
+    withinLength = writeNextMember(sink, stack);
+  }
+  return withinLength ? sink.text() : undefined;
+};
+
+/**
+ * The snapshot-row guard is private to `snapshot.ts`; a one-row v3 snapshot reaches it through the public
+ * parser. Its machine copies the row's own, so the machine checks pass whenever the row guard does.
+ * `not-probed` when the envelope text would not carry the snapshot row unchanged (the stored row without its
+ * merge keys) or would pass the byte limit: the parser would then judge a different value, or refuse the text
+ * before any row guard. Depth alone never sets a row aside: a deep envelope is written iteratively.
+ */
+const snapshotRowOutcome = (parsed: unknown): 'accepted' | 'not-probed' | 'rejected' => {
+  const row = isRecord(parsed)
+    ? Object.fromEntries(Object.entries(parsed).filter(([key]) => !MERGE_KEYS.has(key)))
+    : parsed;
+  const scan = scanParsedJson(row);
+  if (scan.unwritableNumber) {
+    return 'not-probed';
+  }
+  const source = isRecord(row) && isRecord(row.source) ? row.source : {};
+  const machine =
+    nonEmptyString(source.machineId) && typeof source.machineLabel === 'string'
+      ? { id: source.machineId, label: source.machineLabel }
+      : CENSUS_MACHINE;
+  const envelope = {
+    generatedAt: '2026-01-01T00:00:00.000Z',
+    machine,
+    rows: [row],
+    schemaVersion: 3,
+    snapshotId: 'census',
+    source: { appVersion: null, platform: 'linux' },
+  };
+  // A UTF-8 text is never shorter in bytes than in UTF-16 code units, so a text cut off past the byte limit
+  // as a length would also pass it in bytes: the outcome is the one the whole text would give.
+  const text =
+    scan.depth <= NATIVE_WRITE_DEPTH ? JSON.stringify(envelope) : writeParsedJson(envelope, MAX_PORTABLE_USAGE_BYTES);
+  if (text === undefined || Buffer.byteLength(text, 'utf8') > MAX_PORTABLE_USAGE_BYTES) {
+    return 'not-probed';
+  }
+  try {
+    parseUsageSnapshot(text);
+    return 'accepted';
+  } catch {
+    return 'rejected';
+  }
+};
+
+class CensusCounter {
+  accepted = 0;
+  readonly rejectedKeys: string[] = [];
+
+  record(accepted: boolean, rowKey: string): void {
+    if (accepted) {
+      this.accepted += 1;
+    } else {
+      this.rejectedKeys.push(rowKey);
+    }
+  }
+
+  result(): GuardCensus {
+    return {
+      accepted: this.accepted,
+      rejected: this.rejectedKeys.length,
+      rejectedRowKeysSha256: sha256([...this.rejectedKeys].sort().join('\n')),
+    };
+  }
+}
+
+export const censusUsageRows = (dbPath: string): UsageRowsComparison['census'] => {
+  const db = new Database(dbPath, { readonly: true, strict: true });
+  try {
+    db.run('PRAGMA query_only = ON');
+    const merge = new CensusCounter();
+    const legacy = new CensusCounter();
+    const snapshot = new CensusCounter();
+    const notProbedKeys: string[] = [];
+    let rows = 0;
+    let notJson = 0;
+    const records = db.query<{ row_json: unknown; row_key: string }, []>(
+      'SELECT row_key, row_json FROM usage_rows ORDER BY row_key',
+    );
+    for (const record of records.iterate()) {
+      rows += 1;
+      let parsed: unknown;
+      try {
+        parsed = typeof record.row_json === 'string' ? (JSON.parse(record.row_json) as unknown) : undefined;
+      } catch {
+        parsed = undefined;
+      }
+      if (parsed === undefined) {
+        notJson += 1;
+        continue;
+      }
+      merge.record(isSerializedMergeRow(parsed), record.row_key);
+      legacy.record(migrateLegacySerializedMergeRow(parsed) !== null, record.row_key);
+      const outcome = snapshotRowOutcome(parsed);
+      if (outcome === 'not-probed') {
+        notProbedKeys.push(record.row_key);
+      } else {
+        snapshot.record(outcome === 'accepted', record.row_key);
+      }
+    }
+    return {
+      legacyV2Migration: legacy.result(),
+      mergeRow: merge.result(),
+      notJson,
+      rows,
+      snapshotRow: snapshot.result(),
+      snapshotRowNotProbed: { rowKeysSha256: sha256(notProbedKeys.sort().join('\n')), rows: notProbedKeys.length },
+    };
+  } finally {
+    db.close();
+  }
+};
+
+export const countReportRows = async (
+  dbPath: string,
+  statuses?: ('active' | 'deleted' | 'superseded')[],
+): Promise<ReportRowsCount> => {
+  const result = await Effect.runPromise(queryReportRows(statuses === undefined ? { dbPath } : { dbPath, statuses }));
+  return { rows: result.rows.length, rowsSha256: sha256(JSON.stringify(result.rows)), skipped: result.skipped };
+};
