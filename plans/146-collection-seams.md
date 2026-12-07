@@ -1217,3 +1217,98 @@ detail projection facts identical across the session_v2 and legacy schemas"
 to its module rather than into `opencode-session-analysis.test.ts`, which already holds the
 analysis-level proof. Both `legacy, plan 127` complexity suppressions on the two readers are still
 needed (checked by removing each: Biome reports the function again).
+
+### 2026-12-07 — Packet A: interface decision and execution
+
+Executed on branch `plan-146-data-claude-session-reading` from `f9f963c1`. Packet status: A DONE
+(this note stands in for the status table, which stays as planned). Packets C1, C2 and F follow on
+the same branch; F must fold its Claude cache change into version 28 rather than raise it again.
+
+**Decided interface.** `LM/claude-session-analysis.ts` owns the one Claude reading:
+
+```ts
+export interface ClaudeSessionReading extends ClaudeSessionCopy {
+  readonly lines: number;
+  readonly oversizedLines: number;
+  readonly unparseableLines: number;
+  readonly parse: ClaudeTranscriptParseResult;
+  readonly sidecars: ClaudeSessionSidecars; // childSourceSessionIds, fingerprint, unreadable
+  readonly skillExtraction: SkillObservationExtraction;
+}
+export const readClaudeSessionFile: (
+  filePath: string,
+  options: { resolveRepository: (sourcePath: string) => SessionVcsRepository | null },
+) => Effect.Effect<ClaudeSessionReading, LocalHistoryError, LocalHistoryStorageService>;
+export const orderClaudeSessionCopies / pickClaudeSessionCopy; // the one copy rule
+export const readClaudeSidecarFingerprint / claudeSidecarFingerprintFrom; // the cache key part
+```
+
+The reading lists the session's sidecars, reads the transcript once within the history budgets,
+reads the sidecars (an unsafe id, an unreadable or invalid sidecar is counted, never fatal) and
+calls `parseClaudeTranscript` once with them; the repository is resolved inside that parse
+(`collectClaudeMetadata` takes a resolver, decision 5). The collector and the session detail both
+call it; the collector keeps launch evidence (ADR 0111), withholding (ADR 0095) and lineage
+reconciliation. The collector's copy ordering now delegates to `orderClaudeSessionCopies`, keyed
+from a stored row by `claudeRowCopyUsage`, so one rule picks the copy in both places (a test checks
+the key from a parse equals the key from the row). The detail reads every copy and fails when one
+cannot be read, instead of reporting the session ambiguous.
+
+Sidecar evidence is weaker than the transcript's: a sidecar links a child only when the child
+records no direct parent and no parent declares it, never contradicting stronger evidence. The
+census found sidecar ids duplicated under several sessions (copies of whole session directories), so
+a sidecar id named by two parents links neither and raises `claude.lineage-conflict`. Rows carry
+`sidecarChildSourceSessionIds` and `sidecarFingerprint` in the cache (version 28); the fingerprint
+hashes the sidecars' names, sizes and modification times plus the budget and unreadable counts, and
+is checked against the directory listings the newest-files walk already made, so a warm pass lists
+nothing twice.
+
+Loss counts: lines too large to read and lines that are not JSON both become the detail's grouping
+coverage reason `record-oversized` with the lost-line count. The write scope allowed two reasons,
+so unparseable lines fold under it with a broader label; a follow-up should split them into their
+own reason. `thread-metadata-unreadable` is added to `sessionDetailCoverageReasons` and labelled,
+but no Claude reader emits it: it is reserved for packet C1.
+
+**Second reader.** An independent reader (a different model, read-only) answered "approve with
+changes": fail the detail on a copy read failure, restrict declared children to retained ones,
+derive the copy key from the row instead of persisting it, and record the sidecar-check cost. All
+four were applied. It preferred a third coverage reason for unparseable lines; that is the
+follow-up above.
+
+**Row changes on the fixtures** (`LC/claude-history.test.ts`, characterized first, then updated):
+a Workflow fan-out child and a Task child whose result was not recorded gain their parent, the
+parent's `claude.lineage-partial` warning drops to the one child no sidecar names, and its launch
+capture becomes complete; a transcript copied under two parents now gives the detail the same
+session the report shows instead of an ambiguity failure; a torn line shows in the detail as one
+omitted record with `record-oversized`. Token, cost, call and round totals are identical on every
+fixture.
+
+**Benchmark** (`collectClaudeResult` timed directly, a temporary real home, 2,000 synthetic root
+transcripts, half with a `subagents` directory holding one agent transcript and its sidecar; one cold
+pass, then the median of five warm passes; base and branch interleaved, three pairs per variant (five
+for the stress one), the table gives their means; load average 8 to 11):
+
+| Variant | Base warm | Branch warm | Change | Base cold | Branch cold |
+| --- | --- | --- | --- | --- | --- |
+| No Workflow run (the plan's case) | 49.1 ms | 55.3 ms | +13 % | 340 ms | 383 ms |
+| One session in fifty with a Workflow run | 48.3 ms | 57.4 ms | +19 % | 317 ms | 432 ms |
+| Every such session with a Workflow run (stress) | 67 ms | 99 ms | +48 % (+17 to +109 % per pair, noisy) | 380 ms | 600 ms |
+
+The plan's case stays under the +20 % STOP. The stress variant, where every sub-agent session also
+holds a Workflow run directory, exceeds it; real history holds Workflow runs in a few percent of
+sessions with sub-agents, close to the middle row. The first version, which listed sidecars through
+the storage, cost +50 % on the plan's case; replaying the walk's listings brought it down.
+
+**Census before the first start** (a read-only copy of the usage store, deleted afterwards, and the
+names and sizes of the Claude history files, never their content): about three quarters of the
+active Claude rows already carry a parent; well under one percent of the parent coverage rows are
+partial; about one spawn edge in twenty has no child. About three in ten sessions have sidecars,
+Workflow runs appear in a few percent of those, about a quarter of agent transcripts have no
+sidecar, and a small share of sidecar ids sits under several sessions. A very small number of
+sessions exceed the sidecar or run budget, which the fingerprint counts.
+
+**Kept as is.** The prompt-history fallback in `LC/collectors/claude.ts` still reads its own lines:
+it reads `history.jsonl`, not a transcript.
+
+**Operator.** Back up the usage store before the first start (`docs/local-store-upgrade.md`,
+"Claude sub-agent sidecars"); the start re-reads every Claude transcript once and rewrites the
+rows whose lineage changes.

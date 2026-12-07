@@ -604,6 +604,37 @@ the `/sync` preview shows as `superseded`. There is no downgrade path: back up
 the usage store first (see [Backup](#backup)). These changes were validated on
 disposable stores only.
 
+## Claude sub-agent sidecars (2026-12-07, plan 146 packet A)
+
+Collection and the session detail now read a Claude transcript the same way:
+one parse, given the `agent-<id>.meta.json` sidecars of the session's
+sub-agents (its `subagents` directory and each `workflows/<run>/` directory).
+Usage stays at version 5: no table, column, row key or merge bundle change, so
+no migration and no pre-migration snapshot. The first start does three things:
+
+1. **One re-read of every Claude transcript.** The Claude collector cache
+   version rises to 28, so the first Claude pass parses every transcript still
+   on disk once, as the raise to 27 did. A later pass re-reads a transcript
+   when a sidecar of its session is added, changed or removed.
+2. **Child rows gain their parent where only a sidecar proves it.** A
+   sub-agent launched by a Workflow fan-out, or by a call whose result was not
+   recorded, gains its parent session, and the parent's lineage warnings drop
+   accordingly. Those rows are rewritten as `updated`, which gives one
+   publication. A sidecar never overrides a parent the child's own transcript
+   records or a launch the parent declares; a sidecar copied under a second
+   session links nothing and is reported as a lineage conflict.
+3. **More launch evidence.** Launch edges gain the children the sidecars name,
+   and coverage rows of parents whose capture becomes complete flip from
+   partial to complete. Edges are still never deleted.
+
+Tokens, cost, calls and rounds do not change, and no other harness is touched.
+
+Rollback: an older binary ignores cache version 28 and re-reads every
+transcript. It stores the rows again without the sidecar links and loses no
+usage; the launch edges already stored stay. Back up the usage store first
+(see [Backup](#backup)). These changes were validated on disposable stores
+only.
+
 ## Backup
 
 1. Back up before updating the checkout, with the revision that last wrote the
