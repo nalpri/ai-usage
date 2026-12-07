@@ -16,7 +16,7 @@ import type {
   DelegationUsage,
   FrozenDelegationScope,
 } from './delegation-contracts';
-import { acceptedBy, BoundedText, parseDelegationSelection } from './delegation-request';
+import { acceptedBy, BoundedList, BoundedText, parseDelegationSelection } from './delegation-request';
 import { DELEGATION_RESULT_BOUNDS, parseDelegationReviewResult } from './delegation-result';
 import {
   DELEGATION_ACCEPTANCE_VERDICTS,
@@ -588,9 +588,15 @@ export type DelegationEvaluationInputResult =
 
 const EVALUATION_INPUT_KEYS: ReadonlySet<string> = new Set(['checks', 'kind', 'note', 'verdict']);
 
+/** The wire form of `checks`: C3's `BoundedList` counts the entries before reading any (`decodeOwned` decodes it). */
+const EvaluationInputChecks = BoundedList(
+  LineText(DELEGATION_BOUNDS.maxEvaluationCheckCharacters),
+  DELEGATION_BOUNDS.maxEvaluationChecks,
+);
+
 const isEvaluationKind = acceptedBy(EvaluationKind);
 const isEvaluationInputNote = acceptedBy(Schema.NullOr(EvaluationNote));
-const isEvaluationInputChecks = acceptedBy(EvaluationChecks);
+const isEvaluationInputChecks = acceptedBy(EvaluationInputChecks);
 
 /**
  * A caller's evaluation payload, decoded with unknown keys refused (`decodeOwned`). It decides acceptance;
@@ -598,13 +604,13 @@ const isEvaluationInputChecks = acceptedBy(EvaluationChecks);
  */
 const DelegationEvaluationInputSchema = Schema.Union([
   Schema.Struct({
-    checks: Schema.optional(EvaluationChecks),
+    checks: Schema.optional(EvaluationInputChecks),
     kind: Schema.Literal('verification'),
     note: Schema.optional(Schema.NullOr(EvaluationNote)),
     verdict: Schema.Literals(DELEGATION_VERIFICATION_VERDICTS),
   }),
   Schema.Struct({
-    checks: Schema.optional(EvaluationChecks),
+    checks: Schema.optional(EvaluationInputChecks),
     kind: Schema.Literal('acceptance'),
     note: Schema.optional(Schema.NullOr(EvaluationNote)),
     verdict: Schema.Literals(DELEGATION_ACCEPTANCE_VERDICTS),
