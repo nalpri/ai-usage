@@ -230,6 +230,11 @@
           data-work-attempt-unreadable={unreadable.attemptId}
         >
           <p class={workMuted}>{unreadableLine(unreadable)}</p>
+          {#if unreadable.state === 'lost'}
+            <p class={workMuted} data-work-attempt-reservation={unreadable.reservationHeld ? 'held' : 'released'}>
+              {unreadable.reservationHeld ? 'It still reserves this target.' : 'Reservation released.'}
+            </p>
+          {/if}
           {#if unreadable.state === 'lost' && unreadable.reservationHeld && onRelease}
             {@render releaseControl(unreadable.attemptId)}
           {/if}

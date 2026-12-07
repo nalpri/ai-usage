@@ -296,6 +296,12 @@ describe('Work attempts Svelte rendering', () => {
     expect(body).toContain('Attempt unreadable-released could not be read; contact lost at 2026-10-22T10:01:00.000Z.');
     expect(body).toContain('Attempt unreadable-refused could not be read; its state is refused.');
     expect(body).toContain('Attempt unreadable-running could not be read; its state is running.');
+    // A lost row says whether it still reserves, so a release shows once the list is read again.
+    expect(body.match(/data-work-attempt-reservation="[^"]*"[^>]*>[^<]*/gu)).toEqual([
+      'data-work-attempt-reservation="held">It still reserves this target.',
+      'data-work-attempt-reservation="held">It still reserves this target.',
+      'data-work-attempt-reservation="released">Reservation released.',
+    ]);
     // The same control as a parsed held attempt, on the held lost rows only.
     expect(body.match(/data-work-attempt-release="[^"]*"/gu)).toEqual([
       'data-work-attempt-release="unreadable-held"',
