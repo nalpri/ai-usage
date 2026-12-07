@@ -24,14 +24,21 @@ const nominal: WorkAttentionCoverage = {
   window: { excludedRoots: 0, sinceDays: 30 },
 };
 
-const attentionKeys = (coverage: WorkAttentionCoverage, checkoutsUnread: string | null = null): readonly string[] =>
-  workCoverageItems(coverage, checkoutsUnread)
+// The nominal read shows every Codex campaign in its window.
+const NOMINAL_CODEX_ROOTS_SHOWN = 3;
+
+const attentionKeys = (
+  coverage: WorkAttentionCoverage,
+  checkoutsUnread: string | null = null,
+  codexRootsShown = NOMINAL_CODEX_ROOTS_SHOWN,
+): readonly string[] =>
+  workCoverageItems(coverage, checkoutsUnread, codexRootsShown)
     .filter(({ attention }) => attention)
     .map(({ key }) => key);
 
 describe('Work coverage items', () => {
   test('lists every source in a stable order and needs no attention when each one read normally', () => {
-    const items = workCoverageItems(nominal, null);
+    const items = workCoverageItems(nominal, null, NOMINAL_CODEX_ROOTS_SHOWN);
     expect(items.map(({ key }) => key)).toEqual([
       'claude-desktop',
       'codex',
@@ -47,7 +54,9 @@ describe('Work coverage items', () => {
   test('a Jira failure is the only item that needs attention', () => {
     const coverage = { ...nominal, jira: { ...nominal.jira, failed: 1 } };
     expect(attentionKeys(coverage)).toEqual(['jira']);
-    expect(workCoverageSummary(workCoverageItems(coverage, null))).toBe('Coverage · 4 sources read normally');
+    expect(workCoverageSummary(workCoverageItems(coverage, null, NOMINAL_CODEX_ROOTS_SHOWN))).toBe(
+      'Coverage · 4 sources read normally',
+    );
   });
 
   test('an unobserved or partly read Desktop registry needs attention', () => {
@@ -92,6 +101,16 @@ describe('Work coverage items', () => {
     expect(attentionKeys({ ...nominal, codexSessions: { campaignsInWindow: 5, campaignsRead: 3 } })).toEqual(['codex']);
   });
 
+  test('Codex needs attention when the page limit left read campaigns off the page', () => {
+    // Every campaign in the window was read, but the page shows none or only some of them.
+    expect(attentionKeys(nominal, null, 0)).toEqual(['codex']);
+    expect(attentionKeys(nominal, null, 2)).toEqual(['codex']);
+    // No campaign in the window: nothing is missing from the page.
+    expect(attentionKeys({ ...nominal, codexSessions: { campaignsInWindow: 0, campaignsRead: 0 } }, null, 0)).toEqual(
+      [],
+    );
+  });
+
   test('counts one source in the singular, and never the harnesses it does not read', () => {
     const coverage: WorkAttentionCoverage = {
       ...nominal,
@@ -100,6 +119,8 @@ describe('Work coverage items', () => {
       jira: { ...nominal.jira, failed: 1 },
       pullRequests: { ...nominal.pullRequests, failed: 1 },
     };
-    expect(workCoverageSummary(workCoverageItems(coverage, null))).toBe('Coverage · 1 source read normally');
+    expect(workCoverageSummary(workCoverageItems(coverage, null, NOMINAL_CODEX_ROOTS_SHOWN))).toBe(
+      'Coverage · 1 source read normally',
+    );
   });
 });

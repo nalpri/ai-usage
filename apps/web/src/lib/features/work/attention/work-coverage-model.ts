@@ -29,19 +29,24 @@ const desktopNeedsAttention = ({ desktopSessions: desktop }: WorkAttentionCovera
   desktop.truncated ||
   desktop.refusedRows > 0;
 
-const codexNeedsAttention = ({ codexSessions, sessions }: WorkAttentionCoverage): boolean =>
-  sessions.revision === null || codexSessions.campaignsRead < codexSessions.campaignsInWindow;
+// The read bound (ADR 0059) and the page limit both leave Codex campaigns out; either is a partial read.
+const codexNeedsAttention = ({ codexSessions, sessions }: WorkAttentionCoverage, rootsShown: number): boolean =>
+  sessions.revision === null ||
+  codexSessions.campaignsRead < codexSessions.campaignsInWindow ||
+  rootsShown < codexSessions.campaignsInWindow;
 
 /**
  * The sources in the order the line has always stated them. `checkoutsUnread` is the summary of the
  * shown roots' checkouts the read could not report on (`workCheckoutUnreadSummary`), `null` when none.
+ * `codexRootsShown` counts the Codex roots the page shows.
  */
 export const workCoverageItems = (
   coverage: WorkAttentionCoverage,
   checkoutsUnread: string | null,
+  codexRootsShown: number,
 ): readonly WorkCoverageItem[] => [
   { attention: desktopNeedsAttention(coverage), key: 'claude-desktop' },
-  { attention: codexNeedsAttention(coverage), key: 'codex' },
+  { attention: codexNeedsAttention(coverage, codexRootsShown), key: 'codex' },
   // A standing statement of scope, not a read that can go wrong.
   { attention: false, key: 'other' },
   {

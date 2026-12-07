@@ -40,7 +40,8 @@
       ? ` · ${desktop.refusedRows} stored ${desktop.refusedRows === 1 ? 'row' : 'rows'} refused on read`
       : '',
   );
-  const items = $derived(workCoverageItems(coverage, checkoutsUnread));
+  const codexRootsShown = $derived(roots.filter((root) => root.key.harness === 'codex').length);
+  const items = $derived(workCoverageItems(coverage, checkoutsUnread, codexRootsShown));
   const attentionItems = $derived(items.filter(({ attention }) => attention));
   const normalItems = $derived(items.filter(({ attention }) => !attention));
   const summary = $derived(workCoverageSummary(items));
