@@ -463,7 +463,10 @@ describe('session row text selection guard', () => {
     readonly inRow?: boolean;
     readonly node?: Node;
   }
-  const selection = (text: string, options: SelectionShape = {}): Parameters<typeof isTextSelectionGesture>[0] => ({
+  const selection = (
+    text: string,
+    options: SelectionShape = {},
+  ): NonNullable<Parameters<typeof isTextSelectionGesture>[0]> => ({
     anchorNode: options.node ?? firstTitle,
     anchorOffset: 0,
     containsNode: (node) => node === row && (options.inRow ?? true),
