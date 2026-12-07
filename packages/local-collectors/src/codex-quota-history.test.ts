@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { appendFileSync, mkdirSync, mkdtempSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { HISTORY_LINE_MAX_BYTES } from '@ai-usage/local-machine/history-budgets';
@@ -600,6 +600,9 @@ describe('the two Codex rate-limit readers', () => {
   });
 });
 
+// Cells that need only the validators. The sequences through the real store (import, committed cursor,
+// second refresh) live in `usage-engine-runtime/src/codex-quota-backfill.integration.test.ts`, because
+// this package does not depend on the store.
 describe('what the two Codex rate-limit readers emit is what their consumers accept', () => {
   const at = '2026-07-15T10:10:00.000Z';
   const neighbourAt = '2026-07-15T10:11:00.000Z';
@@ -710,9 +713,9 @@ describe('what the two Codex rate-limit readers emit is what their consumers acc
     return filePath;
   };
 
-  const collect = (home: string, cursors: Record<string, unknown> = {}) =>
+  const collect = (home: string) =>
     Effect.runPromise(
-      collectCodexRolloutQuotaBatch({ cursors, from, machineId }).pipe(
+      collectCodexRolloutQuotaBatch({ from, machineId }).pipe(
         Effect.provideService(LocalHistoryStorage, createLocalHistoryStorage(home)),
       ),
     );
@@ -726,9 +729,6 @@ describe('what the two Codex rate-limit readers emit is what their consumers acc
     batch.observations.filter(
       (observation) => parseProviderQuotaObservation(observation) === null || observation.windows.length > 256,
     );
-
-  const cursorsOf = (batch: ProviderQuotaBatch): Record<string, unknown> =>
-    Object.fromEntries(batch.checkpoints.map(({ key, value }) => [key, value]));
 
   const offsetsOf = (batch: ProviderQuotaBatch): unknown[] =>
     batch.checkpoints.map(({ value }) => (value as { offset?: unknown }).offset);
@@ -782,69 +782,6 @@ describe('what the two Codex rate-limit readers emit is what their consumers acc
       }
     } finally {
       rmSync(root, { force: true, recursive: true });
-    }
-  });
-
-  test('a poison line between two valid lines lets the backfill advance across two refresh cycles', async () => {
-    const home = mkdtempSync(path.join(tmpdir(), 'ai-usage-codex-emitted-values-sequence-'));
-    try {
-      const first = rolloutLine({ primary: { resets_at: resetsAt, used_percent: 10, window_minutes: 300 } }, at);
-      const poisonAt = '2026-07-15T10:10:30.000Z';
-      const poison = rolloutLine(
-        {
-          credits: -5,
-          primary: { resets_at: '+275760-09-13T00:00:00Z', used_percent: '   ', window_minutes: 1e308 },
-          secondary: { reset_at: 300_000_000_000, used_percent: '\t', window_minutes: '1e400' },
-        },
-        poisonAt,
-      );
-      const filePath = writeRollout(home, `${first}\n${poison}\n`);
-
-      const firstCycle = await collect(home);
-      expect(storeRefusals(firstCycle)).toEqual([]);
-      expect(firstCycle.observations.map(({ observedAt }) => observedAt)).toEqual([at, poisonAt]);
-      expect(
-        firstCycle.observations[1]?.windows.map(({ limitSeconds, resetsAt: reset, usedPercent }) => [
-          limitSeconds,
-          reset,
-          usedPercent,
-        ]),
-      ).toEqual([
-        [null, null, null],
-        [null, null, null],
-      ]);
-      expect(offsetsOf(firstCycle)).toEqual([Buffer.byteLength(`${first}\n${poison}\n`)]);
-
-      // The next refresh resumes from the checkpoint the first one committed.
-      appendFileSync(filePath, `${neighbourLine}\n`);
-      const secondCycle = await collect(home, cursorsOf(firstCycle));
-      expect(storeRefusals(secondCycle)).toEqual([]);
-      expect(secondCycle.observations.map(({ observedAt }) => observedAt)).toEqual([neighbourAt]);
-      expect(offsetsOf(secondCycle)).toEqual([Buffer.byteLength(`${first}\n${poison}\n${neighbourLine}\n`)]);
-    } finally {
-      rmSync(home, { force: true, recursive: true });
-    }
-  });
-
-  test('a line with more windows than the store keeps per observation is left out, and its neighbour kept', async () => {
-    const home = mkdtempSync(path.join(tmpdir(), 'ai-usage-codex-emitted-values-windows-'));
-    try {
-      const additional = Array.from({ length: 129 }, (_, index) => ({
-        limit_name: `model-${index}`,
-        rate_limit: {
-          primary_window: { limit_window_seconds: 18_000, used_percent: 1 },
-          secondary_window: { limit_window_seconds: 604_800, used_percent: 1 },
-        },
-      }));
-      const wide = rolloutLine({ additional_rate_limits: additional }, at);
-      const text = `${wide}\n${neighbourLine}\n`;
-      writeRollout(home, text);
-      const batch = await collect(home);
-      expect(storeRefusals(batch)).toEqual([]);
-      expect(batch.observations.map(({ observedAt }) => observedAt)).toEqual([neighbourAt]);
-      expect(offsetsOf(batch)).toEqual([Buffer.byteLength(text)]);
-    } finally {
-      rmSync(home, { force: true, recursive: true });
     }
   });
 });
