@@ -23,8 +23,8 @@ export interface ReportEmptyStateInput {
   /** Sessions the current request matches. */
   readonly matchingSessionCount: number;
   /**
-   * The active period as the period control states it (`reportRangeProjection(...).summary`), so a
-   * filtered-zero view says which period it searched.
+   * The period the shown result's own query searched (`periodSearchedSummary`), so a filtered-zero
+   * view says which period it searched.
    */
   readonly periodSummary?: string;
   /** Sessions in the whole served revision, before filters. */

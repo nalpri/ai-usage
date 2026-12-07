@@ -1,8 +1,17 @@
 import { describe, expect, test } from 'bun:test';
-import { dashboardSearchDefaultsFor } from '../../../foundation/dashboard/dashboard-search';
+import {
+  type DashboardDateRangeSearch,
+  dashboardSearchDefaultsFor,
+} from '../../../foundation/dashboard/dashboard-search';
 import { reportRangeProjection } from '../range/report-range-model';
+import { reportEmptyStateFor } from '../report-empty-state';
 import { INITIAL_REPORT_TIMELINE } from './report-destination';
-import { initialReportTimelineFor, rangeSearchForQuery, reportDestinationForSearch } from './report-search';
+import {
+  initialReportTimelineFor,
+  periodSearchedSummary,
+  rangeSearchForQuery,
+  reportDestinationForSearch,
+} from './report-search';
 
 describe('report destination URL projection', () => {
   test('keeps preset hydration on the seeded timeline and resolves long custom periods automatically', () => {
@@ -103,6 +112,84 @@ describe('the period a committed destination read', () => {
       expect(reportRangeProjection(rangeSearchForQuery(read), new Date(generatedAt), domain).summary).toBe(
         reportRangeProjection(range, new Date(generatedAt), domain).summary,
       );
+    }
+  });
+
+  test('names the period a filtered-zero result searched, never a date its query did not ask for', () => {
+    // Noon local time, so every calendar date below holds in any time zone.
+    const generatedAt = new Date(2026, 7, 12, 12).toISOString();
+    const recorded = { first: '2026-05-01', last: '2026-08-12' };
+    const newerRequest = { mode: '7d' as const };
+    const rows = [
+      {
+        control: { recorded: 'Jul 13 → Aug 12, 2026 · 31 days', unrecorded: 'Jul 13 → Aug 12, 2026 · 31 days' },
+        kind: 'preset',
+        range: { mode: '30d' as const },
+        searched: 'Jul 13 → Aug 12, 2026 · 31 days',
+      },
+      {
+        control: { recorded: 'Aug 1 → Aug 02, 2026 · 2 days', unrecorded: 'Aug 1 → Aug 02, 2026 · 2 days' },
+        kind: 'custom range',
+        range: { from: '2026-08-01', mode: 'custom' as const, to: '2026-08-02' },
+        searched: 'Aug 1 → Aug 02, 2026 · 2 days',
+      },
+      {
+        control: { recorded: 'May 1 → Jun 30, 2026 · 61 days', unrecorded: 'Until Jun 30, 2026' },
+        kind: 'open start',
+        range: { mode: 'custom' as const, to: '2026-06-30' },
+        searched: 'Until Jun 30, 2026',
+      },
+      {
+        control: { recorded: 'Jul 1 → Aug 12, 2026 · 43 days', unrecorded: 'Jul 1 → Aug 12, 2026 · 43 days' },
+        kind: 'open end',
+        range: { from: '2026-07-01', mode: 'custom' as const },
+        searched: 'Jul 1 → Aug 12, 2026 · 43 days',
+      },
+      {
+        control: { recorded: 'May 1 → Aug 12, 2026 · 104 days', unrecorded: 'All time' },
+        kind: 'all time',
+        range: { mode: 'all' as const },
+        searched: 'All time',
+      },
+    ];
+    const results = [
+      { domain: recorded, key: 'recorded' as const },
+      { domain: null, key: 'unrecorded' as const },
+    ];
+    const queryRangeFor = (range: DashboardDateRangeSearch) => {
+      const focused = reportDestinationForSearch(
+        { ...dashboardSearchDefaultsFor('date'), range },
+        generatedAt,
+        INITIAL_REPORT_TIMELINE,
+      ).focused;
+      if (focused === null) {
+        throw new Error('A focused destination carries the range it reads');
+      }
+      return focused.query.range;
+    };
+    for (const row of rows) {
+      for (const { domain, key } of results) {
+        // The period control states the URL's selection over the result's recorded dates; on an
+        // unbounded start with no recorded date it names no start date.
+        expect(reportRangeProjection(row.range, new Date(generatedAt), domain).summary, `${row.kind}, ${key}`).toBe(
+          row.control[key],
+        );
+        for (const shown of ['current', 'retained'] as const) {
+          // A retained result is still on screen while a newer request for another period loads or
+          // after it failed: the title names the result's own query, never the newer request.
+          const answered = queryRangeFor(row.range);
+          const requested = queryRangeFor(shown === 'current' ? row.range : newerRequest);
+          expect(shown === 'current' || answered.from !== requested.from).toBe(true);
+          expect(
+            reportEmptyStateFor({
+              matchingSessionCount: 0,
+              periodSummary: periodSearchedSummary(answered, generatedAt),
+              totalSessionCount: 4,
+            })?.title,
+            `${row.kind}, ${key} result, ${shown}`,
+          ).toBe(`No sessions match these filters · ${row.searched}`);
+        }
+      }
     }
   });
 });

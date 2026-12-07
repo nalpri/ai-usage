@@ -99,7 +99,7 @@
   import { overviewResultScope } from '../overview/overview-result-scope';
   import { buildProjectGroupReferenceCommand } from '../project-group-control';
   import { buildProviderStatusViews, providerHistoryAvailable } from '../provider-status-model';
-  import { reportRangeProjection, type TimelineGranularityPreference } from '../range/report-range-model';
+  import type { TimelineGranularityPreference } from '../range/report-range-model';
   import { reportEmptyStateFor } from '../report-empty-state';
   import type { WebReportPayloadWithoutRows } from '../web-report-payload';
   import { activeTimelineSeriesKeys } from './active-timeline-series';
@@ -116,8 +116,8 @@
   import { reportRegionStaleness, reportVisibleRequestPending } from './report-region-staleness';
   import {
     initialReportTimelineFor,
+    periodSearchedSummary,
     queryForDescriptor,
-    rangeSearchForQuery,
     reportDestinationForSearch,
   } from './report-search';
   import {
@@ -526,11 +526,7 @@
           matchingSessionCount: commit.overview.summary.sessionCount,
           // The period this result read, so a filtered-zero view says which one it searched, even while
           // a newer search for another period is loading or has failed.
-          periodSummary: reportRangeProjection(
-            rangeSearchForQuery(commit.destination.query.range),
-            new Date(bootstrap.support.generatedAt),
-            commit.overview.dateDomain,
-          ).summary,
+          periodSummary: periodSearchedSummary(commit.destination.query.range, commit.overview.metadata.generatedAt),
           totalSessionCount: totalSessions,
         })
       : null,

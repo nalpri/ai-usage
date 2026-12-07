@@ -77,7 +77,7 @@
   import { E2E_PROVIDER_QUOTA_FIXTURE_POINT_COUNT } from './provider-quota-e2e-fixture';
   import ReportDestinationPresentation from './report-destination-presentation.svelte';
   import { reportRegionStaleness } from './report-region-staleness';
-  import { reportDestinationForSearch } from './report-search';
+  import { periodSearchedSummary, reportDestinationForSearch } from './report-search';
 
   import SessionIdentityPublisher from './session-identity-publisher.svelte';
 
@@ -299,12 +299,8 @@
   const reportEmptyState = $derived(
     reportEmptyStateFor({
       matchingSessionCount: overview.summary.sessionCount,
-      // The same period the period control states, so a filtered-zero view says which one it searched.
-      periodSummary: reportRangeProjection(
-        renderedSearch.range,
-        new Date(reportSupport.generatedAt),
-        overview.dateDomain,
-      ).summary,
+      // The period this result's own query searched, named as the live destination names it.
+      periodSummary: periodSearchedSummary(focusedQuery.range, overview.metadata.generatedAt),
       totalSessionCount,
     }),
   );

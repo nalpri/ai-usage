@@ -65,6 +65,15 @@ export const rangeSearchForQuery = (range: FocusedQuerySnapshot['range']): Dashb
   };
 };
 
+/**
+ * The period a result's own query searched, as an empty state names it: the query's dates, closed at
+ * the result's generation instant when its end is open, and "All time" (or "Until <date>") when its
+ * start is open. Recorded dates never stand in for a bound the query did not set. The live and the
+ * synthetic destinations both name a filtered-zero result with it.
+ */
+export const periodSearchedSummary = (range: FocusedQuerySnapshot['range'], generatedAt: string): string =>
+  reportRangeProjection(rangeSearchForQuery(range), new Date(generatedAt), null).summary;
+
 const scopesForSearch = (
   search: DashboardSearch,
   generatedAt: string,
