@@ -4163,6 +4163,50 @@ describe('source run branches (plan 127 characterization)', () => {
     }
   });
 
+  test('a run whose store cannot tell its generations fails', async () => {
+    const home = mkdtempSync(path.join(tmpdir(), 'engine-store-generations-unread-'));
+    try {
+      const dbPath = usageStorePath(home);
+      writeClaudeSession(home);
+      await Effect.runPromise(initializeUsageStore({ dbPath }));
+      const { Database } = await import('bun:sqlite');
+      const writable = new Database(dbPath);
+      try {
+        writable.exec("DELETE FROM usage_store_metadata WHERE key = 'generation'");
+      } finally {
+        writable.close();
+      }
+      const source = createSessionSource({
+        adapter: () => Effect.succeed(HARNESS_ADAPTERS.claude),
+        dbPath,
+        detect: Effect.succeed({ availability: 'detected', reason: { code: 'none' } } satisfies SourceDetectionResult),
+        id: 'claude.sessions',
+        label: 'Claude sessions',
+        machine,
+        now: () => new Date('2026-07-16T10:00:00.000Z'),
+        storage: createLocalHistoryStorage(home),
+      });
+
+      const exit = await Effect.runPromiseExit(source.run(progressContext([])));
+
+      // Only a store that does not exist yet reads as zero generations; any other read failure fails the run.
+      const failure = Exit.isFailure(exit) ? exit.cause.reasons.find((reason) => reason._tag === 'Fail') : undefined;
+      expect(failure?._tag === 'Fail' ? failure.error : exit).toMatchObject({
+        _tag: 'SourceRunError',
+        cause: expect.objectContaining({ operation: 'queryUsageStoreGenerations', reason: 'storage-failure' }),
+        sourceId: 'claude.sessions',
+      });
+      const store = new Database(dbPath, { readonly: true });
+      try {
+        expect(store.query('SELECT COUNT(*) AS count FROM usage_rows').get()).toEqual({ count: 0 });
+      } finally {
+        store.close();
+      }
+    } finally {
+      rmSync(home, { force: true, recursive: true });
+    }
+  });
+
   test('a run whose store was replaced by a fresh one reports a change', async () => {
     const home = mkdtempSync(path.join(tmpdir(), 'engine-store-replaced-'));
     try {
