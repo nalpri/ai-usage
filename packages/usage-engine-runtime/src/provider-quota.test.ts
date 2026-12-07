@@ -119,6 +119,15 @@ const joinerAbortController = () => {
   return { controller, waiting };
 };
 
+// The ceiling of every wait on the code under test in the ordering tests, well under the test limit:
+// a regression fails the assertion that names the step that did not happen instead of hanging the
+// test to its limit. A correct run reaches each step at once and never waits for the ceiling.
+const withinBound = <A, E, R>(effect: Effect.Effect<A, E, R>) => effect.pipe(Effect.timeoutOption('1 second'));
+const completes = (deferred: Deferred.Deferred<void>) =>
+  withinBound(Deferred.await(deferred)).pipe(Effect.map(Option.isSome));
+const settles = <A, E>(fiber: Fiber.Fiber<A, E>) => withinBound(Fiber.await(fiber));
+const settlesPromise = <A>(promise: Promise<A>) => Effect.runPromise(withinBound(Effect.promise(() => promise)));
+
 describe('provider quota orchestration', () => {
   test('resumes rollout history beyond 1000 checkpoints and revisits appended files', async () => {
     const home = mkdtempSync(path.join(tmpdir(), 'quota-lifetime-checkpoints-'));
@@ -473,16 +482,28 @@ describe('provider quota orchestration', () => {
         const controller = new AbortController();
         const input = refreshInput({ signal: controller.signal });
         const owner = yield* Effect.forkChild(refresh(input));
-        yield* Deferred.await(entered);
-        const joiner = yield* Effect.forkChild(refresh(refreshInput()));
-        yield* Effect.yieldNow;
+        expect(yield* completes(entered), 'the owner reached its blocked write').toBe(true);
+        const { controller: joinerController, waiting } = joinerAbortController();
+        const joiner = yield* Effect.forkChild(refresh(refreshInput({ signal: joinerController.signal })));
+        expect(yield* completes(waiting), 'the joiner registered its abort listener').toBe(true);
         controller.abort();
-        const ownerExit = yield* Fiber.await(owner);
-        const joinerExit = yield* Fiber.await(joiner);
+        // Awaited before `release` completes: an owner that ignores its abort stays blocked on the write.
+        const ownerSettled = yield* settles(owner);
+        expect(Option.isSome(ownerSettled), 'the aborted owner settled').toBe(true);
+        // Released before the joiner is awaited: a joiner that wrongly started its own flight then
+        // completes and fails the assertions below instead of blocking the test on `release`.
         yield* Deferred.succeed(release, undefined);
+        const joinerSettled = yield* settles(joiner);
+        expect(Option.isSome(joinerSettled), 'the joiner settled').toBe(true);
         yield* Ref.set(blockWrite, false);
-        const retry = yield* refresh(refreshInput());
-        return { committed: yield* Ref.get(committed), joinerExit, ownerExit, retry };
+        const retrySettled = yield* withinBound(refresh(refreshInput()));
+        expect(Option.isSome(retrySettled), 'the retry settled').toBe(true);
+        return {
+          committed: yield* Ref.get(committed),
+          joinerExit: Option.getOrThrow(joinerSettled),
+          ownerExit: Option.getOrThrow(ownerSettled),
+          retry: Option.getOrThrow(retrySettled),
+        };
       }),
     );
 
@@ -502,6 +523,12 @@ describe('provider quota orchestration', () => {
     const runExit = <A, E>(effect: Effect.Effect<A, E, typeof LocalHistoryStorage.Service>) =>
       Effect.runPromiseExit(effect.pipe(Effect.provideService(LocalHistoryStorage, createLocalHistoryStorage(home))));
     let calls = 0;
+    let markListening: () => void = () => undefined;
+    // Resolves once the first collect has registered its abort listener, so the abort below lands
+    // inside the live collect, not before the refresh reaches it.
+    const firstCollectListening = new Promise<void>((resolve) => {
+      markListening = resolve;
+    });
     const liveSource: ProviderQuotaBatchSource = {
       collect: (request) =>
         Effect.tryPromise({
@@ -522,6 +549,7 @@ describe('provider quota orchestration', () => {
                 reject(new Error('aborted'));
               };
               request.signal?.addEventListener('abort', onAbort, { once: true });
+              markListening();
             }),
           catch: (error) => error,
         }),
@@ -539,9 +567,15 @@ describe('provider quota orchestration', () => {
       signal: controller.signal,
     } as const;
     const aborted = runExit(refreshLocalProviderQuotas(input));
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    const reachedCollect = await settlesPromise(
+      Promise.race([firstCollectListening.then(() => true), aborted.then(() => false)]),
+    );
+    expect(Option.isSome(reachedCollect), 'the refresh reached the live collect or settled').toBe(true);
+    expect(Option.getOrThrow(reachedCollect), 'the refresh reached the live collect before it settled').toBe(true);
     controller.abort();
-    const abortedExit = await aborted;
+    const abortedSettled = await settlesPromise(aborted);
+    expect(Option.isSome(abortedSettled), 'the aborted refresh settled').toBe(true);
+    const abortedExit = Option.getOrThrow(abortedSettled);
     expect(Exit.isFailure(abortedExit)).toBe(true);
     const failure = Exit.isFailure(abortedExit)
       ? Option.getOrUndefined(Cause.findErrorOption(abortedExit.cause))
@@ -559,7 +593,9 @@ describe('provider quota orchestration', () => {
     ).toHaveLength(0);
 
     const { signal: _signal, ...retryInput } = input;
-    const retried = await run(refreshLocalProviderQuotas(retryInput));
+    const retrySettled = await run(withinBound(refreshLocalProviderQuotas(retryInput)));
+    expect(Option.isSome(retrySettled), 'the retry settled').toBe(true);
+    const retried = Option.getOrThrow(retrySettled);
     expect(retried.live).toBe('refreshed');
     expect(calls).toBe(2);
   });
@@ -630,12 +666,15 @@ describe('provider quota orchestration', () => {
     await Effect.runPromise(
       Effect.gen(function* () {
         const owner = yield* Effect.forkChild(runBoundaryEffect({ boundary: 'test.owner' }, refresh(input)));
-        yield* Deferred.await(entered);
-        const joiner = yield* Effect.forkChild(runBoundaryEffect({ boundary: 'test.joiner' }, refresh(input)));
-        yield* Effect.yieldNow;
+        expect(yield* completes(entered), 'the owner reached its blocked write').toBe(true);
+        const { controller: joinerController, waiting } = joinerAbortController();
+        const joiner = yield* Effect.forkChild(
+          runBoundaryEffect({ boundary: 'test.joiner' }, refresh({ ...input, signal: joinerController.signal })),
+        );
+        expect(yield* completes(waiting), 'the joiner registered its abort listener').toBe(true);
         yield* Deferred.succeed(release, undefined);
-        yield* Fiber.await(owner);
-        yield* Fiber.await(joiner);
+        expect(Option.isSome(yield* settles(owner)), 'the owner settled').toBe(true);
+        expect(Option.isSome(yield* settles(joiner)), 'the joiner settled').toBe(true);
       }).pipe(Effect.provide(makeTestWideEventSinkLayer(sink))),
     );
 
@@ -884,14 +923,23 @@ describe('provider quota orchestration', () => {
     await Effect.runPromise(
       Effect.gen(function* () {
         const codex = yield* Effect.forkChild(refresh(refreshInput({ liveSource: blockingSource('codex') })));
-        yield* Deferred.await(entered);
+        expect(yield* completes(entered), 'the Codex refresh reached its blocked collect').toBe(true);
+        // Both the owner and the joiner path register an abort listener once they have selected their
+        // flight, so `waiting` means Claude chose while the Codex flight was still open.
+        const { controller: claudeController, waiting } = joinerAbortController();
         const claude = yield* Effect.forkChild(
-          refresh(refreshInput({ identity: claudeIdentity, liveSource: blockingSource('claude') })),
+          refresh(
+            refreshInput({
+              identity: claudeIdentity,
+              liveSource: blockingSource('claude'),
+              signal: claudeController.signal,
+            }),
+          ),
         );
-        yield* Effect.sleep('5 millis');
+        expect(yield* completes(waiting), 'the Claude refresh registered its abort listener').toBe(true);
         yield* Deferred.succeed(release, undefined);
-        yield* Fiber.await(codex);
-        yield* Fiber.await(claude);
+        expect(Option.isSome(yield* settles(codex)), 'the Codex refresh settled').toBe(true);
+        expect(Option.isSome(yield* settles(claude)), 'the Claude refresh settled').toBe(true);
       }),
     );
 

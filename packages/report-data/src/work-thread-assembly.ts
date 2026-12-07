@@ -44,18 +44,13 @@ import type {
   WorkThreadSessionEvidence,
 } from '@ai-usage/usage-store/reader';
 import type { WorkThreadNativeRequestsRead } from './work-thread-requests';
+import { keyOf, workThreadSessionTallyOf } from './work-thread-session-tally';
 
 const DAY_MS = 86_400_000;
 const text = (value: string | null | undefined): string | null =>
   value?.slice(0, WORK_THREAD_VIEW_BOUNDS.maxEpisodeText) ?? null;
 const titleText = (value: string | null | undefined): string | null => text(value?.trim()) || null;
 const quote = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`;
-const keyOf = (session: WorkThreadSessionEvidence['sessions'][number]): string =>
-  sessionLinkKey({
-    harness: session.harness,
-    machineId: session.member.machineId,
-    sessionId: session.member.sourceSessionId,
-  });
 const parentKeyOf = (session: WorkThreadSessionEvidence['sessions'][number]): string | null =>
   session.member.parentSourceSessionId === null
     ? null
@@ -341,26 +336,6 @@ export const checkoutPathsOf = (evidence: WorkThreadSessionEvidence) => {
 const branchRef = (branch: string | null | undefined): string | null => {
   const ref = branch?.startsWith('refs/heads/') ? branch.slice('refs/heads/'.length) : branch;
   return ref == null || ref.length === 0 ? null : ref;
-};
-
-const sessionCountsOf = (
-  episodes: readonly WorkThreadEpisode[],
-  links: readonly WorkThreadLink[],
-  delegatedKeys: ReadonlySet<string>,
-) => {
-  const linked = new Set(links.filter((link) => link.kind === 'session').map((link) => link.key));
-  const resolved = new Set<string>();
-  const pending = [...episodes];
-  while (pending.length > 0) {
-    const episode = pending.pop();
-    if (episode === undefined || resolved.has(episode.linkKey)) {
-      continue;
-    }
-    resolved.add(episode.linkKey);
-    pending.push(...episode.children);
-  }
-  const sessionCount = [...resolved].filter((key) => linked.has(key) && !delegatedKeys.has(key)).length;
-  return { sessionCount, delegatedSessionCount: resolved.size - sessionCount };
 };
 
 /** One task as gathered for its row: every record the assembly reads about it except the source facts. */
@@ -818,7 +793,7 @@ const readRow = (
       marks,
       // Neither stored session family carries native lifecycle evidence; recency is not a running state.
       runningSessions: 0,
-      ...sessionCountsOf(episodes, sessionLinks, delegatedKeys),
+      ...workThreadSessionTallyOf({ delegatedKeys, episodes, evidence, links: sessionLinks, omitted }),
       thread,
     },
   };

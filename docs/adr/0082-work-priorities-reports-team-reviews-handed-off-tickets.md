@@ -2,7 +2,7 @@
 
 - **Status**: Accepted
 - **Date**: 2026-10-27
-- **Amends**: 0063, 0078
+- **Amends**: 0063, 0078; 0056 by the dated note of 2026-12-07 (plan 137)
 
 ## Context
 
@@ -35,6 +35,15 @@ tasks in "To resume" that were not the operator's move:
   merged, a ticket in a handed-off status is a wait (`jira-after-merge`), not
   "Ticket not done". An unlisted status, including "In Progress", stays the
   operator's move. No status name is built in.
+
+## Note 2026-12-07: the Session intake board reads a request the same way
+
+Plan 137 (operator decision 1 (a), 2026-12-05) applies the first decision above
+to the Session intake board and `work.context` as well, which until then read
+every `review_ready` declaration as a review request. That amends ADR 0056 (its
+dated amendment of the same day). One predicate in `report-core`,
+`isWorkRequestDeclaration`, now decides for Work threads, the board and
+`work.context`.
 
 ## Consequences
 

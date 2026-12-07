@@ -120,11 +120,13 @@ describe('work attention e2e fixture', () => {
     const jiraFactsOf = (root: WorkRoot | undefined) =>
       (root?.facts ?? []).flatMap((fact) => (fact.kind === 'jira-issue' ? [fact] : []));
 
-    // A reply six hours ago on the ticket the review-ready root wrote in a branch; the family
-    // was last active eleven hours ago: a request for the operator, without claiming it is unread.
+    // The review-ready root declares no action, so its declaration is a report, not a request
+    // (plan 137 decision 1 (a), ADR 0082). It is still a request for the operator only because a
+    // reply arrived six hours ago on the ticket it wrote in a branch, after the family was last
+    // active eleven hours ago; the view does not claim the reply is unread.
     const reviewReady = byId.get(ids.reviewReadyRoot);
     expect(reviewReady?.attention).toBe('human-request');
-    expect(kindsOf(reviewReady)).toEqual(['review-ready', 'jira-reply-arrived']);
+    expect(kindsOf(reviewReady)).toEqual(['jira-reply-arrived']);
     expect(jiraFactsOf(reviewReady)).toMatchObject([
       {
         key: WORK_ATTENTION_E2E_JIRA_REPLY_KEY,
@@ -133,10 +135,10 @@ describe('work attention e2e fixture', () => {
         outcome: 'observed',
       },
     ]);
-    expect(reviewReady?.interpretations[1]?.text).toBe(
+    expect(reviewReady?.interpretations[0]?.text).toBe(
       `1 comment arrived on ${WORK_ATTENTION_E2E_JIRA_REPLY_KEY} after this session family's last activity (${hoursBefore(11)}); no resumption observed.`,
     );
-    expect(reviewReady?.interpretations[1]?.uncertainty).toContain(
+    expect(reviewReady?.interpretations[0]?.uncertainty).toContain(
       'You may have read them in Jira; this view cannot tell.',
     );
 
