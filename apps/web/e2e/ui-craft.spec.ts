@@ -1,3 +1,4 @@
+import type { Locator } from '@playwright/test';
 import { expect, openHydratedReport, test } from './browser-test';
 
 const FILTER_TOGGLE = /^Filters/;
@@ -95,3 +96,36 @@ for (const viewport of [
     await expect(editor).not.toHaveValue('# alpha-skill\n\nUnsaved UI regression draft.');
   });
 }
+
+test('a pressed control changes colour while the pointer is down', async ({ page }) => {
+  // Reduced motion shortens every colour transition to 0.01ms, so each reading is the settled
+  // colour of its state; the pressed state is colour only and needs no motion.
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await openHydratedReport(page);
+  const background = (control: Locator): Promise<string> =>
+    control.evaluate((element) => getComputedStyle(element).backgroundColor);
+  const unselectedPresets = page.getByRole('group', { name: 'Activity metric' }).locator('button[data-active="false"]');
+  await expect(unselectedPresets.nth(1)).toBeVisible();
+  // Panda's `_active` would also match `data-active="false"`: two unselected presets at rest must
+  // share one background, so neither looks pressed.
+  expect(await background(unselectedPresets.first())).toBe(await background(unselectedPresets.nth(1)));
+
+  const controls = [page.getByRole('link', { name: 'Open Analysis → Models' }), unselectedPresets.first()];
+  for (const control of controls) {
+    await control.scrollIntoViewIfNeeded();
+    const resting = await background(control);
+    const box = await control.boundingBox();
+    if (!box) {
+      throw new Error('The control must expose geometry');
+    }
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    const hovered = await background(control);
+    await page.mouse.down();
+    await expect.poll(() => background(control)).not.toBe(hovered);
+    expect(await background(control)).not.toBe(resting);
+    // Release off the control so the press does not activate it.
+    await page.mouse.move(0, 0);
+    await page.mouse.up();
+    await expect.poll(() => background(control)).toBe(resting);
+  }
+});

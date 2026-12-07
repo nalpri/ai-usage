@@ -115,7 +115,12 @@
   import ReportDestinationPresentation from './report-destination-presentation.svelte';
   import { createReportDetailLookup } from './report-detail-lookup.svelte';
   import { reportRegionStaleness, reportVisibleRequestPending } from './report-region-staleness';
-  import { initialReportTimelineFor, queryForDescriptor, reportDestinationForSearch } from './report-search';
+  import {
+    initialReportTimelineFor,
+    periodSearchedSummary,
+    queryForDescriptor,
+    reportDestinationForSearch,
+  } from './report-search';
   import {
     reportPreservesSessionRevision,
     reportSessionIntentFor,
@@ -483,6 +488,9 @@
     commit
       ? reportEmptyStateFor({
           matchingSessionCount: commit.overview.summary.sessionCount,
+          // The period this result read, so a filtered-zero view says which one it searched, even while
+          // a newer search for another period is loading or has failed.
+          periodSummary: periodSearchedSummary(commit.destination.query.range, commit.overview.metadata.generatedAt),
           totalSessionCount: totalSessions,
         })
       : null,
@@ -590,10 +598,12 @@
     detailContext = { revision, rows: [row] };
     changeSelection({ revision, row, target: sessionAnalysisTargetForSession(row) });
   };
-  const selectDay = (date: string): void =>
+  const selectDay = (date: string): void => {
     navigate((current) => ({ ...current, range: { from: date, mode: 'custom', to: date }, tab: 'sessions' }));
-  const selectTimeCell = (cell: LocalTimeCell): void =>
+  };
+  const selectTimeCell = (cell: LocalTimeCell): void => {
     navigate((current) => ({ ...current, timeCell: serializeDashboardTimeCell(cell) }));
+  };
   const updateOverviewOptions = (options: {
     dimension: TimelineDimension;
     granularity: TimelineGranularityPreference;

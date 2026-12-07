@@ -306,3 +306,33 @@ test('Work preserves disclosures opened by keyboard before hydration', async ({ 
     await page.unrouteAll({ behavior: 'wait' });
   }
 });
+
+test('history traversal before the deadline drops the Work query draft', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  // Paused page timers: the 150 ms query delay elapses only when the test advances the clock.
+  await page.clock.install();
+  await page.goto('/work/sessions');
+  await waitForHydratedWork(page);
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000);
+  const listUrl = page.url();
+  const main = page.getByRole('main');
+  const search = page.getByRole('searchbox');
+
+  // Opening a root pushes an entry; the query then replaces it in place.
+  await rowNamed(page, BLOCKED_TITLE).click();
+  await expect.poll(() => new URL(page.url()).searchParams.get('root')).toBe('desk-mobile-nav');
+  await search.click();
+  await search.pressSequentially('mobile');
+  await page.clock.runFor(150);
+  await expect.poll(() => new URL(page.url()).searchParams.get('q')).toBe('mobile');
+
+  // Back inside the delay restores the list address; the pending draft must not write over it.
+  await search.pressSequentially(' navigation');
+  await page.goBack();
+  await expect.poll(() => page.url()).toBe(listUrl);
+  await page.clock.runFor(400);
+  await page.waitForTimeout(300);
+  expect(page.url()).toBe(listUrl);
+  await expect(search).toHaveValue('');
+  await expect(main.getByRole('status').filter({ hasText: `${SYNTHETIC_ROOTS} roots shown` })).toBeVisible();
+});
