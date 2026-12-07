@@ -29,6 +29,7 @@
     mobileNavigationFor,
     navigationTypeForScroll,
     reportDestinationUrl,
+    reportExtraDestinations,
     reportTabs,
     shellManagementDestinations,
     shouldPreserveReportScroll,
@@ -534,21 +535,16 @@
         preserveScroll
       />
     {/each}
-    <NavigationLink
-      active={page.url.pathname === '/campaigns'}
-      class={linkClass(page.url.pathname === '/campaigns')}
-      href={`/campaigns${page.url.search}`}
-      icon="campaigns"
-      indicator
-      label="Campaigns"
-    />
-    <NavigationLink
-      active={page.url.pathname === '/observatory'}
-      class={linkClass(page.url.pathname === '/observatory')}
-      href={`/observatory${page.url.search}`}
-      icon="overview"
-      label="Observatory"
-    />
+    {#each reportExtraDestinations as destination (destination.href)}
+      <NavigationLink
+        active={page.url.pathname === destination.href}
+        class={linkClass(page.url.pathname === destination.href)}
+        href={`${destination.href}${page.url.search}`}
+        icon={destination.icon}
+        indicator
+        label={destination.label}
+      />
+    {/each}
   </nav>
   {#if showManagement}
     <nav aria-label="Manage destinations" class={cx(navigationGroup, navigationGroupDivider)}>

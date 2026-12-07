@@ -1,9 +1,10 @@
 <script lang="ts">
   import { css, cx } from '@ai-usage/design-system/css';
+  import { ProvenanceMarker } from '@ai-usage/design-system/svelte';
   import type { UsageReportProjectGroup } from '@ai-usage/report-core/report-data';
   import type { ProjectGroup } from '../../../foundation/dashboard/dashboard-analytics';
   import { fmtCompact, fmtNum } from '../../../foundation/presentation/format';
-  import { apiValuePresentation } from '../../../foundation/presentation/report-value';
+  import { apiValueMarkerFacts, apiValuePresentation } from '../../../foundation/presentation/report-value';
   import {
     projectDataQualityLabel,
     projectIdentityPresentation,
@@ -73,8 +74,14 @@
     showMachines?: boolean;
   } = $props();
 
-  const valueFor = (project: ProjectGroup) =>
-    apiValuePresentation({ costApprox: project.cost, costKnown: project.priced === project.sessions });
+  const priceOf = (project: ProjectGroup) => ({
+    costApprox: project.cost,
+    costKnown: project.priced === project.sessions,
+  });
+  const valueFor = (project: ProjectGroup) => apiValuePresentation(priceOf(project));
+  const valueFactsFor = (project: ProjectGroup) => apiValueMarkerFacts(priceOf(project));
+  /** A non-exact value keeps its provenance marker on the same line. */
+  const valueWithMarker = css({ alignItems: 'center', display: 'inline-flex', gap: '4px' });
 </script>
 
 <div class={modelTableViewport}>
@@ -141,7 +148,9 @@
             <td class={cx(modelTableCell, modelNumericCell)} title={fmtNum(project.cache)}>
               {fmtCompact(project.cache)}
             </td>
-            <td class={cx(modelTableCell, modelNumericCell)}><span title={value.title}>{value.label}</span></td>
+            <td class={cx(modelTableCell, modelNumericCell)}>
+              <span class={valueWithMarker}>{value.label}<ProvenanceMarker facts={valueFactsFor(project)} /></span>
+            </td>
             <td class={cx(modelTableCell, modelNumericCell)} data-project-lines={lines.status}>
               <span title={lines.title}>{lines.label}</span>
               {#if lines.coverage}
@@ -196,7 +205,8 @@
             {/if}
           </div>
           <div class={projectSummaryHeadline}>
-            <span class={projectSummaryCost} title={value.title}>{value.label}</span
+            <span class={cx(projectSummaryCost, valueWithMarker)}
+              >{value.label}<ProvenanceMarker facts={valueFactsFor(project)} /></span
             ><span class={projectSummarySessions}>{fmtNum(project.sessions)} sessions</span>
           </div>
         </header>

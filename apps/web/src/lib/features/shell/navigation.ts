@@ -13,12 +13,13 @@ import {
   parseDashboardSearchUrl,
 } from '../../foundation/navigation/svelte/dashboard-url';
 import type { RuntimeMode } from '../../foundation/runtime-mode';
-import { isReportPathname } from '../sessions/detail/session-route';
+import { isReportPathname, sessionRouteFor } from '../sessions/detail/session-route';
 
 export type ShellIconName =
   | 'breakdown'
   | 'campaigns'
   | 'delegation'
+  | 'observatory'
   | 'overview'
   | 'sessions'
   | 'skills'
@@ -45,6 +46,12 @@ export const shellManagementDestinations = [
   { href: '/sync', icon: 'sync', label: 'Sync' },
   { href: '/sources', icon: 'sources', label: 'Sources' },
   { href: '/delegation', icon: 'delegation', label: 'Delegation' },
+] as const satisfies readonly ShellDestination[];
+
+/** The report destinations beside the three report tabs; their links keep the report filters. */
+export const reportExtraDestinations = [
+  { href: '/campaigns', icon: 'campaigns', label: 'Campaigns' },
+  { href: '/observatory', icon: 'observatory', label: 'Observatory' },
 ] as const satisfies readonly ShellDestination[];
 
 export const dashboardSearchCodec: DashboardSearchCodec<DashboardSearch> = {
@@ -103,13 +110,11 @@ export const mobileNavigationFor = (url: URL, runtimeMode: RuntimeMode) => {
     })),
   ];
   const overflow: readonly MobileDestination[] = [
-    { href: `/campaigns${url.search}`, icon: 'campaigns', label: 'Campaigns', active: url.pathname === '/campaigns' },
-    {
-      href: `/observatory${url.search}`,
-      icon: 'overview',
-      label: 'Observatory',
-      active: url.pathname === '/observatory',
-    },
+    ...reportExtraDestinations.map((destination) => ({
+      ...destination,
+      href: `${destination.href}${url.search}`,
+      active: url.pathname === destination.href,
+    })),
     ...(runtimeMode === 'demo'
       ? []
       : shellManagementDestinations.map((destination) => ({
@@ -119,6 +124,55 @@ export const mobileNavigationFor = (url: URL, runtimeMode: RuntimeMode) => {
   ];
   return { primary, overflow, manageActive: overflow.some((destination) => destination.active) };
 };
+
+/** Where the reader is: the breadcrumb segments after the product name, and the browser tab title. */
+export interface ShellLocation {
+  readonly breadcrumb: readonly string[];
+  readonly documentTitle: string;
+}
+
+export const PRODUCT_NAME = 'ai-usage';
+const SESSION_INTAKE_LABEL = 'Session intake';
+const SKILLS_HREF = '/skills';
+// The route shapes under `src/routes/skills`; any other address below Skills is a not-found page.
+const SKILLS_ROUTE = /^\/skills(?:\/(?:matrix|global(?:\/[^/]+)?|projects\/[^/]+(?:\/[^/]+)?))?$/;
+
+const locationOf = (...breadcrumb: readonly [string, ...string[]]): ShellLocation => ({
+  breadcrumb,
+  documentTitle: `${breadcrumb.at(-1)} · ${PRODUCT_NAME}`,
+});
+
+/**
+ * One name per destination: the breadcrumb and the tab title use the navigation label, so the rail,
+ * the header and the browser tab agree (the `h1` keeps `reportDestinationHeading`). An address no
+ * destination owns is named by the product alone, never by a generic placeholder.
+ */
+export const shellLocationFor = (url: Pick<URL, 'pathname' | 'search'>): ShellLocation => {
+  const { pathname } = url;
+  if (pathname === '/') {
+    const tab = activeReportTab(new URL(`/${url.search}`, 'http://localhost'));
+    return locationOf(reportTabs.find((destination) => destination.tab === tab)?.label ?? reportTabs[0].label);
+  }
+  const detail = sessionRouteFor(pathname);
+  if (detail !== null) {
+    return detail.kind === 'session' ? locationOf('Sessions', 'Session') : locationOf('Campaigns', 'Campaign');
+  }
+  if (pathname === workDestination.href) {
+    return locationOf(workDestination.label);
+  }
+  if (pathname === `${workDestination.href}/sessions`) {
+    return locationOf(workDestination.label, SESSION_INTAKE_LABEL);
+  }
+  // Only Skills has child routes, and only its route shapes take its name; any other address below a
+  // destination is a not-found page and must not take that destination's name.
+  const owner = [...reportExtraDestinations, ...shellManagementDestinations].find(({ href }) =>
+    href === SKILLS_HREF ? SKILLS_ROUTE.test(pathname) : pathname === href,
+  );
+  return owner === undefined ? { breadcrumb: [PRODUCT_NAME], documentTitle: PRODUCT_NAME } : locationOf(owner.label);
+};
+
+export const errorDocumentTitle = (status: number): string =>
+  `${status === 404 ? 'Not found' : 'Error'} · ${PRODUCT_NAME}`;
 
 export const navigationTypeForScroll = (type: string): 'enter' | 'form' | 'goto' | 'leave' | 'link' | 'popstate' => {
   if (type === 'enter' || type === 'form' || type === 'goto' || type === 'leave' || type === 'popstate') {

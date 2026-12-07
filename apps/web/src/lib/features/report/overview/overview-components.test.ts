@@ -16,13 +16,15 @@ interface SvelteServerModule {
 
 const TAG_PATTERN = /<[^>]*>/g;
 const MONEY_CLAIM_PATTERN = /\b(?:actual spend|bill|billed|billing|invoice|invoiced|saving|savings|ROI)\b/i;
-const RECORD_DISCLOSURE_PATTERN = /aria-hidden="true" class="[^"]+">↗<\/span>/;
+// An in-app disclosure (drawer or day jump) uses `→`; `↗` is reserved for links that leave the app.
+const RECORD_DISCLOSURE_PATTERN = /aria-hidden="true" class="[^"]+">→<\/span>/;
 const ACTIVITY_METRIC_FIELDSET_PATTERN = /<fieldset aria-label="Activity metric"[\s\S]*?<\/fieldset>/;
 const ARIA_PRESSED_PATTERN = /aria-pressed="(?:true|false)"/g;
 const HERO_VALUE_PATTERN = /<strong class="[^"]*white-space_nowrap[^"]*"[^>]*style="[^"]*--hero-chars:\s*\d+/;
 /** The share `<span>` and value `<strong>` of one "API value by harness" row. */
 const HARNESS_GROUP_SHARE_PATTERN = />([\d.]+%|—)<\/span> <strong/u;
-const HARNESS_GROUP_VALUE_PATTERN = /<strong[^>]*>([^<]+)<\/strong>/u;
+// The value text runs up to the next tag: a non-exact value is followed by its provenance marker.
+const HARNESS_GROUP_VALUE_PATTERN = /<strong[^>]*>([^<]+)</u;
 const PROCESSED_TOKENS_DELTA_PATTERN = /<dt[^>]*>Processed tokens<\/dt>[\s\S]*?<dd[^>]*data-period-delta[\s\S]*?<\/dd>/;
 const SIGNED_DELTA_PATTERN = />\s*[+−][\d.]+%\s+vs previous period\s*</;
 /**
@@ -33,6 +35,8 @@ const PRIMARY_MARKER_LABEL = 'aria-label="About the API-equivalent value compari
 const DELTA_MARKER_LABEL = 'aria-label="About the processed tokens comparison"';
 const SINGLE_SESSION_FIRST_PATTERN = / — 1 session · /;
 const SESSION_FIRST_PATTERN = / — [\d,]+ sessions? · /;
+const PARTIALLY_MEASURED_MARKER_PATTERN = /<button[^>]*aria-label="Partially measured"/;
+const HERO_VALUE_TITLE_PATTERN = /<strong[^>]*title=/;
 
 const componentFrom = (loaded: unknown): Component => {
   if (typeof loaded !== 'object' || loaded === null || !('default' in loaded) || typeof loaded.default !== 'function') {
@@ -107,6 +111,36 @@ describe('decision-first Overview Svelte surfaces', () => {
 
     expect(body).toContain('· 1 session<');
     expect(body).not.toContain('1 sessions');
+  });
+
+  test('explains a non-exact Top session value inside its button instead of nesting a marker', () => {
+    const item = (rowId: string, costKnown: boolean) => ({
+      costApprox: 2,
+      costKnown,
+      durationMs: 60_000,
+      harness: 'Codex',
+      kind: 'session',
+      label: `Synthetic session ${rowId}`,
+      row: { date: '2026-08-04T00:00:00.000Z', projectLabel: 'synthetic-project', rowId },
+      sessionCount: 1,
+    });
+    const body = render(records, {
+      props: {
+        records: { busiest: null, longest: null, streak: 0, streakEnd: null, topCost: item('top', false) },
+        topSessions: [item('first', false), item('second', true)],
+      },
+    }).body;
+    const buttons = body.split('<button').slice(1);
+    expect(buttons).toHaveLength(3);
+    for (const button of buttons) {
+      const markup = button.slice(0, button.indexOf('</button>'));
+      expect(markup).not.toContain('title=');
+      expect(markup).not.toContain('data-scope="popover"');
+    }
+    const explanation = 'This is a known subtotal; one or more model prices are unavailable.';
+    expect(buttons[0]).toContain(explanation);
+    expect(buttons[1]).toContain(explanation);
+    expect(buttons[2]).not.toContain(explanation);
   });
 
   test('renders exact ISO guidance on both custom period fields', () => {
@@ -258,6 +292,7 @@ describe('decision-first Overview Svelte surfaces', () => {
     expect(body).toContain('Open activity for');
     expect(body).not.toContain('aria-label="Open details for');
     expect(body).toMatch(RECORD_DISCLOSURE_PATTERN);
+    expect(body).not.toContain('↗');
 
     // "Longest session" is a recorded duration whose meaning is harness-specific and,
     // for a campaign, root-session only (plan 052). The card must say which.
@@ -544,7 +579,7 @@ describe('U02 — one API-value total per harness across Overview and Analysis',
   // The audit symptom: a harness whose sessions are partly priced showed a larger total on
   // Overview than in Harnesses & providers, because the breakdown counted only fully priced
   // sessions. Both surfaces must render the same known subtotal and the same share.
-  const partiallyPricedFixture = () => {
+  const partiallyPricedFixture = (includePartial = true) => {
     const { rows: _rows, tableRows: _tableRows, ...support } = demoReportPayload;
     const base = {
       activeDate: '2026-06-05T10:00:00.000Z',
@@ -565,7 +600,7 @@ describe('U02 — one API-value total per harness across Overview and Analysis',
       tools: 1,
       turns: 1,
     };
-    const rows = [
+    const allRows = [
       {
         ...base,
         costActual: 3,
@@ -641,6 +676,7 @@ describe('U02 — one API-value total per harness across Overview and Analysis',
         tokenTotal: 100,
       },
     ];
+    const rows = includePartial ? allRows : allRows.filter((row) => row.costKnown);
     const query = {
       filters: { fields: {}, harness: [], machine: [], origin: [], query: '' },
       range: { from: null, to: null },
@@ -708,5 +744,30 @@ describe('U02 — one API-value total per harness across Overview and Analysis',
     expect(overviewHarness.share).toBe('50%');
     expect(codexRow).toContain('50%');
     expect(codexRow).not.toContain('38%');
+  });
+
+  /** The markup of one "API value by harness" row. */
+  const harnessRow = (body: string, harness: string): string =>
+    body
+      .slice(body.indexOf('API value by harness'))
+      .split('<li')
+      .find((fragment) => fragment.includes(`>${harness}<`) && fragment.includes('<strong')) ?? '';
+  const heroMarkup = (body: string): string => {
+    const start = body.indexOf('data-executive-kpi');
+    return body.slice(start, body.indexOf('</section>', start));
+  };
+
+  test('puts a reachable provenance marker beside a non-exact API value and none beside an exact one', () => {
+    const partial = render(fixture, { props: { result: partiallyPricedFixture().overview } }).body;
+    expect(heroMarkup(partial)).toMatch(PARTIALLY_MEASURED_MARKER_PATTERN);
+    expect(heroMarkup(partial)).not.toMatch(HERO_VALUE_TITLE_PATTERN);
+    expect(harnessRow(partial, 'Codex')).toMatch(PARTIALLY_MEASURED_MARKER_PATTERN);
+    expect(harnessRow(partial, 'Codex')).not.toContain('title=');
+    expect(harnessRow(partial, 'Claude')).not.toMatch(PARTIALLY_MEASURED_MARKER_PATTERN);
+    expect(harnessRow(partial, 'Claude')).not.toContain('title=');
+
+    const exact = render(fixture, { props: { result: partiallyPricedFixture(false).overview } }).body;
+    expect(heroMarkup(exact)).not.toMatch(PARTIALLY_MEASURED_MARKER_PATTERN);
+    expect(heroMarkup(exact)).not.toMatch(HERO_VALUE_TITLE_PATTERN);
   });
 });

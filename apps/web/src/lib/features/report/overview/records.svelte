@@ -20,7 +20,7 @@
   import { HarnessBadge } from '@ai-usage/design-system/svelte';
   import type { FocusedOverviewRecords, FocusedOverviewSessionItem } from '@ai-usage/report-core/focused-report-query';
   import { fmtCount, fmtDateOnly, fmtDuration, fmtMoney, fmtNum } from '../../../foundation/presentation/format';
-  import { apiValuePresentation } from '../../../foundation/presentation/report-value';
+  import { apiValueMarkerFacts, apiValuePresentation } from '../../../foundation/presentation/report-value';
   import { sessionDurationSemantics } from '../../../foundation/session/session-analysis-model';
 
   const recordActionLabel = css({
@@ -81,6 +81,12 @@
         )
       : null,
   );
+  // A marker cannot sit inside these buttons, so a non-exact value's explanation joins the button's
+  // hidden text; the visible ≥ or — keeps signalling it and the drawer the button opens repeats it.
+  const valueExplanation = (item: FocusedOverviewSessionItem): string =>
+    apiValueMarkerFacts(item)
+      .map(({ description, label }) => `${label}: ${description} `)
+      .join('');
   const presentedTopSessions = $derived(topSessions.map(presentSessionItem));
   const topCostRepeatsFirstSession = $derived.by((): boolean => {
     const topCost = presentedRecords?.topCost;
@@ -105,13 +111,14 @@
   <div class={recordCount === 3 ? recordsGridTriple : recordsGrid} data-record-count={recordCount} data-records-grid>
     {#if presentedRecords.topCost !== null && !topCostRepeatsFirstSession}
       <button class={recordCard} onclick={() => onSelectSession(presentedRecords.topCost!)} type="button">
-        <span class={srOnly}>Open details for top session {presentedRecords.topCost.label}. </span>
+        <span class={srOnly}
+          >Open details for top session {presentedRecords.topCost.label}.
+          {valueExplanation(presentedRecords.topCost)}</span
+        >
         <span class={cx(recordLabel, recordActionLabel)}
-          >Top session <span aria-hidden="true" class={disclosureIcon}>↗</span></span
+          >Top session <span aria-hidden="true" class={disclosureIcon}>→</span></span
         >
-        <span class={recordValue} title={apiValuePresentation(presentedRecords.topCost).title}
-          >{apiValuePresentation(presentedRecords.topCost).label}</span
-        >
+        <span class={recordValue}>{apiValuePresentation(presentedRecords.topCost).label}</span>
         <span class={recordSub}>{presentedRecords.topCost.label}</span>
       </button>
     {/if}
@@ -121,7 +128,7 @@
           >Open details for longest session {presentedRecords.longest.label} ({longestSemantics?.metricLabel}).
         </span>
         <span class={cx(recordLabel, recordActionLabel)}
-          >Longest session <span aria-hidden="true" class={disclosureIcon}>↗</span></span
+          >Longest session <span aria-hidden="true" class={disclosureIcon}>→</span></span
         >
         <span class={recordValue}>{fmtDuration(presentedRecords.longest.durationMs)}</span>
         <span class={recordSub} data-longest-session-semantic title={longestSemantics?.metricHint}
@@ -134,7 +141,7 @@
       <button class={recordCard} onclick={() => onSelectDay(presentedRecords.busiest!.date)} type="button">
         <span class={srOnly}>Open activity for {fmtDateOnly(presentedRecords.busiest.date)}. </span>
         <span class={cx(recordLabel, recordActionLabel)}
-          >Busiest day <span aria-hidden="true" class={disclosureIcon}>↗</span></span
+          >Busiest day <span aria-hidden="true" class={disclosureIcon}>→</span></span
         >
         <span class={recordValue}>{fmtMoney(presentedRecords.busiest.cost)}</span>
         <span class={recordSub}
@@ -147,7 +154,7 @@
       <button class={recordCard} onclick={() => onSelectDay(presentedRecords.streakEnd!)} type="button">
         <span class={srOnly}>Open activity for streak ending {fmtDateOnly(presentedRecords.streakEnd)}. </span>
         <span class={cx(recordLabel, recordActionLabel)}
-          >Streak <span aria-hidden="true" class={disclosureIcon}>↗</span></span
+          >Streak <span aria-hidden="true" class={disclosureIcon}>→</span></span
         >
         <span class={recordValue}
           >{fmtNum(presentedRecords.streak)} {presentedRecords.streak === 1 ? 'day' : 'days'}</span
@@ -169,7 +176,7 @@
     <div class={topList}>
       {#each presentedTopSessions as item, index (item.row.rowId)}
         <button class={topRow} onclick={() => onSelectSession(item)} type="button">
-          <span class={srOnly}>Open details for {item.label}. </span>
+          <span class={srOnly}>Open details for {item.label}. {valueExplanation(item)}</span>
           <span class={topRank}>{index + 1}</span>
           <span class={topTitle}>
             {item.label}
@@ -182,8 +189,8 @@
             {/if}
           </span>
           <HarnessBadge name={item.harness} />
-          <span class={topMoney} title={apiValuePresentation(item).title}
-            >{apiValuePresentation(item).label} <span aria-hidden="true" class={disclosureIcon}>↗</span></span
+          <span class={topMoney}
+            >{apiValuePresentation(item).label} <span aria-hidden="true" class={disclosureIcon}>→</span></span
           >
         </button>
       {/each}

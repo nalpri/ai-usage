@@ -843,7 +843,7 @@ test('opens a session from Overview without leaving the current analysis', async
   const sessionTrigger = overviewTopSessionTrigger(page);
   await expect(sessionTrigger).toHaveAccessibleName(OPEN_BUILD_REPORT_UI_ACCESSIBLE_NAME_PATTERN);
   await expect(page.getByRole('button', { name: OPEN_BUILD_REPORT_UI_PATTERN })).toHaveCount(1);
-  await expect(sessionTrigger.locator('span[aria-hidden="true"]', { hasText: '↗' })).toHaveCount(1);
+  await expect(sessionTrigger.locator('span[aria-hidden="true"]', { hasText: '→' })).toHaveCount(1);
   await sessionTrigger.click();
 
   await expect(page.getByRole('dialog')).toBeVisible();

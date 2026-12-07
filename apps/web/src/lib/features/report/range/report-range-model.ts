@@ -160,6 +160,12 @@ export const reportPeriodInProgress = (range: DashboardDateRangeSearch, generate
   return to !== null && to.getTime() > generatedAt.getTime();
 };
 
+const UNSTATED = new Date(Number.NaN);
+
+/** An open-start period in the period control's words: "All time", or "Until <last day>". */
+const openStartSummary = (to: Date | null): string =>
+  to === null ? 'All time' : `Until ${summaryEndFormatter.format(startOfDay(to))}`;
+
 export const reportRangeProjection = (
   range: DashboardDateRangeSearch,
   generatedAt: Date,
@@ -188,6 +194,9 @@ export const reportRangeProjection = (
   const fromIndex = Math.max(0, Math.min(maxIndex, dateIndexFrom(from, domainFirst)));
   const toIndex = Math.max(fromIndex, Math.min(maxIndex, dateIndexFrom(to, domainFirst)));
   const days = Math.round((to.getTime() - from.getTime()) / DAY_MS) + 1;
+  // An open start with no recorded date has no start to state: the fallback window above only
+  // places the brush, so the summary names the open period instead of inventing its first day.
+  const startUnstated = bounds.from === null && validDomainDate(domain?.first, UNSTATED) === UNSTATED;
   return {
     dayCount: days,
     displayFrom: inputDateFormatter.format(from),
@@ -196,7 +205,9 @@ export const reportRangeProjection = (
     domainLast,
     maxIndex,
     selectionIndexes: [fromIndex, toIndex],
-    summary: `${summaryDayFormatter.format(from)} → ${summaryEndFormatter.format(to)} · ${days} ${days === 1 ? 'day' : 'days'}`,
+    summary: startUnstated
+      ? openStartSummary(bounds.to)
+      : `${summaryDayFormatter.format(from)} → ${summaryEndFormatter.format(to)} · ${days} ${days === 1 ? 'day' : 'days'}`,
   };
 };
 

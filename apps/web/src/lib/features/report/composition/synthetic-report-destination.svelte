@@ -77,7 +77,7 @@
   import { E2E_PROVIDER_QUOTA_FIXTURE_POINT_COUNT } from './provider-quota-e2e-fixture';
   import ReportDestinationPresentation from './report-destination-presentation.svelte';
   import { reportRegionStaleness } from './report-region-staleness';
-  import { reportDestinationForSearch } from './report-search';
+  import { periodSearchedSummary, reportDestinationForSearch } from './report-search';
 
   import SessionIdentityPublisher from './session-identity-publisher.svelte';
 
@@ -297,7 +297,12 @@
   );
   const breakdown = $derived(projectFocusedBreakdown(serializedRows, reportSupport, { query: focusedQuery }));
   const reportEmptyState = $derived(
-    reportEmptyStateFor({ matchingSessionCount: overview.summary.sessionCount, totalSessionCount }),
+    reportEmptyStateFor({
+      matchingSessionCount: overview.summary.sessionCount,
+      // The period this result's own query searched, named as the live destination names it.
+      periodSummary: periodSearchedSummary(focusedQuery.range, overview.metadata.generatedAt),
+      totalSessionCount,
+    }),
   );
   const primary = $derived(primaryDashboardTabFor(renderedSearch.tab));
   $effect(() => {

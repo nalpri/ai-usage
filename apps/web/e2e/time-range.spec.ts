@@ -14,6 +14,7 @@ const CHART_VIEW_PATTERN = /Chart view:/;
 const DELEGATED_LEGEND_PATTERN = /^Delegated\b/;
 const HUMAN_LEGEND_PATTERN = /^Human\b/;
 const API_VALUE_BUCKET_PATTERN = /API value: \$/;
+const PARTIALLY_MEASURED_BUCKET_PATTERN = /Partially measured\.$/;
 const PROCESSED_TOKEN_BUCKET_PATTERN = /Processed tokens: [0-9,]+ tokens$/;
 const PUNCHCARD_CELL_BUTTON_PATTERN = /^Filter report to /;
 const PUNCHCARD_CELL_LABEL_PATTERN =
@@ -1624,4 +1625,174 @@ test('announces each brush handle as a slider over the day it selects', async ({
 
   await brush.getByRole('slider', { name: 'Start date' }).press('ArrowRight');
   await expect(brush.getByRole('slider', { name: 'Start date' })).toHaveAttribute('aria-valuetext', 'May 13, 2026');
+});
+
+// Hovers the fixture's one partially priced day and returns its readout, the readout's marker, and
+// the pointer column of an exactly measured day.
+const inspectPartiallyMeasuredDay = async (page: Page) => {
+  // The fixture's one partially priced day lies outside the default 30-day range.
+  await openHydratedReport(page, '/?range=all');
+  await waitForFocusedReportSettled(page);
+  const activity = activityFor(page);
+  const chart = activity.locator('[data-report-range-part="chart"]');
+  await expect(chart.getByRole('img', { name: PARTIALLY_MEASURED_BUCKET_PATTERN })).toHaveCount(1);
+  const bars = await chart
+    .getByRole('img')
+    .evaluateAll((elements) => elements.map((element) => element.getAttribute('aria-label') ?? ''));
+  const partialIndex = bars.findIndex((label) => PARTIALLY_MEASURED_BUCKET_PATTERN.test(label));
+  const exactIndex = bars.findIndex((label) => API_VALUE_BUCKET_PATTERN.test(label));
+  const hoverLayer = activity.getByRole('button', {
+    name: 'Inspect activity timeline. Use arrow keys to inspect days.',
+  });
+  await hoverLayer.scrollIntoViewIfNeeded();
+  const layerBox = await hoverLayer.boundingBox();
+  if (!layerBox || exactIndex < 0) {
+    throw new Error('The inspection layer must expose geometry, and the fixture an exactly priced day');
+  }
+  const columnX = (index: number): number => layerBox.x + (layerBox.width * (index + 0.5)) / bars.length;
+  const layerY = layerBox.y + layerBox.height / 2;
+  // Its value is unknown, so the bar has no height: inspection follows the pointer's column.
+  await page.mouse.move(columnX(partialIndex), layerY);
+  const readout = activity.locator('[data-timeline-readout]');
+  const marker = readout.getByRole('button', { exact: true, name: 'Partially measured' });
+  await expect(marker).toBeVisible();
+  return {
+    chart,
+    exactColumn: { x: columnX(exactIndex), y: layerY },
+    explanation: page.getByRole('dialog', { name: 'Partially measured' }),
+    hoverLayer,
+    marker,
+    partialColumnX: columnX(partialIndex),
+    partialIndex,
+    readout,
+  };
+};
+
+test('keeps a partially measured day inspected while the pointer reaches its provenance marker', async ({ page }) => {
+  const { explanation, marker, partialColumnX, readout } = await inspectPartiallyMeasuredDay(page);
+  const [readoutBox, markerBox] = await Promise.all([readout.boundingBox(), marker.boundingBox()]);
+  if (!(readoutBox && markerBox)) {
+    throw new Error('The readout and its marker must expose geometry');
+  }
+  // Straight down out of the chart, across the axis rows, then along the readout to its marker: the
+  // inspected day survives the trip.
+  await page.mouse.move(partialColumnX, readoutBox.y + readoutBox.height / 2, { steps: 5 });
+  await page.mouse.move(markerBox.x + markerBox.width / 2, markerBox.y + markerBox.height / 2, { steps: 5 });
+  await marker.click();
+  await expect(explanation).toContainText('come from models with no published price');
+  // The explanation states its label once.
+  await expect(explanation).not.toContainText('Partially measured: Partially measured');
+  // An open explanation holds the inspection after the pointer leaves the chart; an outside click
+  // closes it and, with neither pointer nor focus left on the chart, ends the inspection.
+  await page.mouse.move(2, 2, { steps: 5 });
+  await expect(explanation).toBeVisible();
+  await expect(readout).toHaveCount(1);
+  await page.mouse.click(2, 2);
+  await expect(explanation).toHaveCount(0);
+  await expect(readout).toHaveCount(0);
+});
+
+test('keeps keyboard focus on the readout marker when the pointer leaves or moves across the chart', async ({
+  page,
+}) => {
+  const { exactColumn, explanation, marker, readout } = await inspectPartiallyMeasuredDay(page);
+  await marker.focus();
+  await page.mouse.move(2, 2, { steps: 5 });
+  await expect(readout).toHaveCount(1);
+  await expect(marker).toBeFocused();
+
+  // With its explanation open, hovering an exactly measured day does not unmount the focused marker.
+  await page.keyboard.press('Enter');
+  await expect(explanation).toBeVisible();
+  await page.mouse.move(exactColumn.x, exactColumn.y, { steps: 5 });
+  await expect(explanation).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(explanation).toHaveCount(0);
+  await expect(marker).toBeFocused();
+});
+
+test('ends the inspection when the pointer and focus leave the readout marker popover', async ({ page }) => {
+  const { explanation, marker, readout } = await inspectPartiallyMeasuredDay(page);
+  await marker.focus();
+  await page.keyboard.press('Enter');
+  await expect(explanation).toBeVisible();
+  const explanationBox = await explanation.boundingBox();
+  if (!explanationBox) {
+    throw new Error('The explanation must expose geometry');
+  }
+  // Into the portalled popover, then out of it to the page, then focus elsewhere on the page.
+  await page.mouse.move(explanationBox.x + explanationBox.width / 2, explanationBox.y + explanationBox.height / 2, {
+    steps: 5,
+  });
+  await page.mouse.move(2, 2, { steps: 5 });
+  await expect(readout).toHaveCount(1);
+  await reportViewsFor(page).getByRole('link', { exact: true, name: 'Overview' }).focus();
+  await expect(explanation).toHaveCount(0);
+  await expect(readout).toHaveCount(0);
+});
+
+test('keeps the inspected day while keyboard focus moves between the inspection layer and the readout marker', async ({
+  page,
+}) => {
+  const { chart, hoverLayer, marker, partialIndex, readout } = await inspectPartiallyMeasuredDay(page);
+  // From here on the keyboard drives: focus the layer on the inspected day, then take the pointer away.
+  await hoverLayer.focus();
+  await page.mouse.move(2, 2, { steps: 5 });
+  await expect(readout).toHaveCount(1);
+  await expect(chart).toHaveAttribute('data-bucket-index', String(partialIndex));
+
+  await page.keyboard.press('Tab');
+  await expect(marker).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  await expect(hoverLayer).toBeFocused();
+  // The release is judged one frame after focus settles; give it that frame before asserting.
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await expect(readout).toHaveCount(1);
+  await expect(chart).toHaveAttribute('data-bucket-index', String(partialIndex));
+  await expect(marker).toBeVisible();
+  // The next arrow key continues from the inspected day.
+  await page.keyboard.press('ArrowRight');
+  await expect(chart).toHaveAttribute('data-bucket-index', String(partialIndex + 1));
+});
+
+test('inspects the chart under the pointer while an unrelated explanation holds focus', async ({ page }) => {
+  const { hoverLayer, readout } = await inspectPartiallyMeasuredDay(page);
+  await page.mouse.move(2, 2, { steps: 5 });
+  await expect(readout).toHaveCount(0);
+  // A visible popover trigger above the activity region (its explanation opens away from the chart),
+  // so the explanation it opens is not the readout's.
+  const triggers = page.locator('main [data-scope="popover"][data-part="trigger"]');
+  const activityTop = (await activityFor(page).boundingBox())?.y ?? 0;
+  const unrelatedIndex = await triggers.evaluateAll(
+    (elements, top) =>
+      elements.findIndex((element) => {
+        const box = element.getBoundingClientRect();
+        return box.width > 0 && box.bottom + window.scrollY < top;
+      }),
+    activityTop + (await page.evaluate(() => window.scrollY)),
+  );
+  expect(unrelatedIndex).toBeGreaterThanOrEqual(0);
+  const trigger = triggers.nth(unrelatedIndex);
+  await trigger.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('[data-scope="popover"][data-part="content"][data-state="open"]')).toBeVisible();
+  await expect
+    .poll(() =>
+      page.evaluate(() => document.activeElement?.closest('[data-scope="popover"][data-part="content"]') !== null),
+    )
+    .toBe(true);
+
+  // The pointer still inspects the chart while that unrelated explanation holds focus.
+  await hoverLayer.scrollIntoViewIfNeeded();
+  const layerBox = await hoverLayer.boundingBox();
+  if (!layerBox) {
+    throw new Error('The inspection layer must expose geometry');
+  }
+  await page.mouse.move(layerBox.x + layerBox.width / 2, layerBox.y + layerBox.height / 2, { steps: 5 });
+  await expect(readout).toHaveCount(1);
+  // The explanation stayed open with focus inside it the whole time.
+  await expect(page.locator('[data-scope="popover"][data-part="content"][data-state="open"]')).toBeVisible();
+  expect(
+    await page.evaluate(() => document.activeElement?.closest('[data-scope="popover"][data-part="content"]') !== null),
+  ).toBe(true);
 });
