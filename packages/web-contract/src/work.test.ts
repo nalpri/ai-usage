@@ -421,4 +421,66 @@ describe('Work attention contract characterization', () => {
       'Use an exact project label.',
     ]);
   });
+
+  // Every object of an accepted value refuses a key it does not declare, at that key's path.
+  const codexQuestion: WorkFactWire = {
+    id: 'codex-question',
+    kind: 'codex-user-request',
+    provenance: { coverage: 'complete', machineId: 'machine-a', observedAt: AT, source: 'codex-rollout' },
+    request: {
+      acknowledgedAt: AT,
+      askedAt: AT,
+      callId: 'call-1',
+      questions: [{ answeredAt: null, id: null, text: 'Keep the current branch?', textTruncated: false }],
+      rejectedAt: null,
+      tool: 'request_user_input_async',
+    },
+    sourceSessionId: 'native-thread',
+  };
+  const walked: readonly (readonly [
+    string,
+    typeof workAttentionOutputSchema | typeof workAttentionInputSchema,
+    unknown,
+  ])[] = [
+    ['output', workAttentionOutputSchema, dataset([root({ facts: [...root().facts, codexQuestion] })])],
+    [
+      'input with checkouts',
+      workAttentionInputSchema,
+      { limit: 200, machineId: null, scope: checkouts, sinceDays: 30 },
+    ],
+    ['input with a project label', workAttentionInputSchema, { scope: { kind: 'project-label', projectLabel: 'p' } }],
+  ];
+  test.each(walked)('%s: every object refuses an undeclared key at its path', (_name, schema, value) => {
+    expect(standardValidate(schema, value).ok).toBe(true);
+    const answers = objectPaths(value).map((path) => {
+      const result = standardValidate(schema, withExtraKey(value, path));
+      return [path.join('.'), result.ok ? 'accepted' : result.paths] as const;
+    });
+    expect(answers.length).toBeGreaterThan(1);
+    expect<unknown>(answers).toEqual(answers.map(([at]) => [at, [at === '' ? 'zz' : `${at}.zz`]]));
+  });
 });
+
+type ObjectPath = readonly (string | number)[];
+/** Every plain-object path of a JSON value, the root included (`[]`). */
+const objectPaths = (value: unknown, path: ObjectPath = []): ObjectPath[] => {
+  if (typeof value !== 'object' || value === null) {
+    return [];
+  }
+  if (Array.isArray(value)) {
+    return value.flatMap((item, index) => objectPaths(item, [...path, index]));
+  }
+  return [path, ...Object.entries(value).flatMap(([key, item]) => objectPaths(item, [...path, key]))];
+};
+/** A copy of `value` whose object at `path` carries the undeclared key `zz`. */
+const withExtraKey = (value: unknown, path: ObjectPath): unknown => {
+  const [head, ...rest] = path;
+  if (head === undefined) {
+    return { ...(value as object), zz: 1 };
+  }
+  if (Array.isArray(value)) {
+    return value.map((item: unknown, index) => (index === head ? withExtraKey(item, rest) : item));
+  }
+  const record = value as Record<string, unknown>;
+  return { ...record, [head]: withExtraKey(record[head], rest) };
+};

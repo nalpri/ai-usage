@@ -977,4 +977,126 @@ describe('Work thread contract characterization', () => {
   test.each(detailInputCases)('detail input: %s', (_name, value, expected) => {
     expect<unknown>(standardValidate(workThreadsDetailInputSchema, value)).toEqual(expected);
   });
+
+  // Every object of an accepted answer refuses a key it does not declare, at that key's path. The
+  // values the frozen domain parsers and the episode walk own are read whole: their answer is pinned
+  // per path (an observation drops an unknown key, a stored row and an episode refuse it whole).
+  const nativeRequest = {
+    answeredAt: null,
+    askedAt: at,
+    callId: null,
+    detail: 'Asked in the session.',
+    evidence: 'codex-request-user-input',
+    harness: 'codex',
+    key: 'request:test/codex/one/1',
+    machineId: 'test',
+    observedAt: at,
+    questionId: null,
+    sessionKey: 'session:test/codex/one',
+    sourceSessionId: 'one',
+    state: 'open',
+    text: 'Keep the current branch?',
+  };
+  const walkedRow = {
+    ...fullRowOf(
+      normalizedThread,
+      normalizedLink,
+      markersOf(normalizedCheckout, normalizedPullRequest, normalizedJira),
+    ),
+    afterDone: { count: 1, latestAt: at },
+    marks: [
+      {
+        at,
+        fact: 'pull-request-opened',
+        harness: null,
+        kind: 'event',
+        label: 'PR #12 opened',
+        source: { key: 'github.com/acme/app#12', label: 'PR #12' },
+      },
+    ],
+    nativeRequests: [nativeRequest],
+  };
+  const walkedList = { ...normalizedList, rows: [walkedRow] };
+  const walkedDetail = {
+    ...emptyDetail,
+    combinedInto: { threadId: id, title: 'Synthetic analysis' },
+    detachedLinks: [normalizedLink],
+    episodes: [
+      {
+        ...episode,
+        children: [episode],
+        launchedBy: { harness: 'codex', title: null },
+        nativeRequests: [nativeRequest],
+      },
+    ],
+    events: [normalizedEvent],
+    factEvents: [
+      { actor: null, at, key: 'github.com/acme/app#12', kind: 'pull-request-opened', label: 'PR #12', title: null },
+    ],
+    row: walkedRow,
+    sources: [{ lastRunAt: null, message: null, source: 'sessions', state: 'ok' }],
+  };
+  const walked: readonly (readonly [string, StandardSchemaLike, unknown])[] = [
+    ['list output', workThreadsListOutputSchema, walkedList],
+    ['detail output', workThreadsDetailOutputSchema, walkedDetail],
+    ['applied command output', workThreadsCommandOutputSchema, applied],
+    ['failed command output', workThreadsCommandOutputSchema, failed],
+  ];
+  test.each(walked)('%s: every object refuses an undeclared key at its path', (_name, schema, value) => {
+    expect(standardValidate(schema, value).ok).toBe(true);
+    const answers = objectPaths(value).map((path) => extraKeyAnswer(schema, value, path));
+    expect(answers.length).toBeGreaterThan(0);
+    expect(answers).toEqual(answers.map((answer) => expectedAnswer(answer.split(' ')[0] ?? '')));
+  });
 });
+
+type ObjectPath = readonly (string | number)[];
+/** `<path> refused at <paths>` or `<path> accepted`, for an undeclared key added at `path`. */
+const extraKeyAnswer = (schema: StandardSchemaLike, value: unknown, path: ObjectPath): string => {
+  const result = standardValidate(schema, withExtraKey(value, path));
+  const where = path.length === 0 ? '<root>' : path.join('.');
+  return result.ok ? `${where} accepted` : `${where} refused at ${result.paths.join(', ')}`;
+};
+const EPISODE_PATH = /^episodes\.\d+/;
+const OBSERVATION_PATH = /(^|\.)(issue|latest|latestSuccessful)$/;
+const STORED_ROW_PATH = /(^|\.)(thread|links\.\d+|detachedLinks\.\d+|events\.\d+|apiValue)$/;
+/**
+ * What an undeclared key at `where` answers: refused at its own path, except inside a value a domain
+ * parser or the episode walk owns. An observation's parser drops the key; a stored row's parser and
+ * the episode walk refuse the whole value.
+ */
+const expectedAnswer = (where: string): string => {
+  const episodePath = EPISODE_PATH.exec(where)?.[0];
+  if (episodePath !== undefined) {
+    return `${where} refused at ${episodePath}`;
+  }
+  if (OBSERVATION_PATH.test(where)) {
+    return `${where} accepted`;
+  }
+  if (STORED_ROW_PATH.test(where)) {
+    return `${where} refused at ${where}`;
+  }
+  return `${where} refused at ${where === '<root>' ? 'zz' : `${where}.zz`}`;
+};
+/** Every plain-object path of a JSON value, the root included (`[]`). */
+const objectPaths = (value: unknown, path: ObjectPath = []): ObjectPath[] => {
+  if (typeof value !== 'object' || value === null) {
+    return [];
+  }
+  if (Array.isArray(value)) {
+    return value.flatMap((item, index) => objectPaths(item, [...path, index]));
+  }
+  return [path, ...Object.entries(value).flatMap(([key, item]) => objectPaths(item, [...path, key]))];
+};
+/** A copy of `value` whose object at `path` carries the undeclared key `zz`. */
+const withExtraKey = (value: unknown, path: ObjectPath): unknown => {
+  const [head, ...rest] = path;
+  if (head === undefined) {
+    return { ...(value as object), zz: 1 };
+  }
+  if (Array.isArray(value)) {
+    return value.map((item: unknown, index) => (index === head ? withExtraKey(item, rest) : item));
+  }
+  const record = value as Record<string, unknown>;
+  return { ...record, [head]: withExtraKey(record[head], rest) };
+};
