@@ -1,5 +1,5 @@
 import AxeBuilder from '@axe-core/playwright';
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import { expect, test } from './browser-test';
 
 // Stable seeds of the process fixture; journeys in other specs add their own tasks beside them.
@@ -30,9 +30,17 @@ const TO_TIDY_BAND = /^To tidy\b/;
 const openPilot = async (page: Page): Promise<void> => {
   await page.goto('/work?view=pilot');
   await expect(page.locator('[data-work-threads][data-work-hydrated="true"]')).toBeVisible({ timeout: 15_000 });
-  await expect(page.getByRole('heading', { level: 1, name: 'My work', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1, name: 'Work', exact: true })).toBeVisible();
 };
 const row = (page: Page, threadId: string) => page.locator(`li[data-work-thread="${threadId}"]`);
+// The two head links stay in the app: their visible text ends in → and a screen reader hears only the label.
+const expectInAppHeadLinks = async (head: Locator): Promise<void> => {
+  for (const name of ['Session intake', 'Delegation results']) {
+    const link = head.getByRole('link', { name, exact: true });
+    await expect(link).toHaveText(`${name} →`);
+    await expect(link.locator('span[aria-hidden="true"]')).toHaveText('→');
+  }
+};
 const documentOverflow = (): number => document.documentElement.scrollWidth - document.documentElement.clientWidth;
 
 for (const { label, media } of MEDIA) {
@@ -169,7 +177,25 @@ test('the lanes view stays the default and links to the Pilot view', async ({ pa
   await expect(page.getByRole('heading', { level: 1, name: 'One thread per task.' })).toBeVisible();
   const views = page.getByRole('navigation', { name: 'Work views' });
   await expect(views.getByRole('link', { name: 'Lanes', exact: true })).toHaveAttribute('aria-current', 'page');
+  const lanesHead = page.locator('header.wt-page-head');
+  await expect(lanesHead.locator('.wt-eyebrow')).toHaveText('Work');
+  await expectInAppHeadLinks(lanesHead);
   await views.getByRole('link', { name: 'Pilot', exact: true }).click();
   await expect(page).toHaveURL(PILOT_VIEW_URL);
-  await expect(page.getByRole('heading', { level: 1, name: 'My work', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1, name: 'Work', exact: true })).toBeVisible();
+  await expectInAppHeadLinks(page.locator('header.wt-pilot-head'));
+});
+
+test('the tab names the open task and goes back to Work when ← Work leaves it', async ({ page }) => {
+  await openPilot(page);
+  await expect(page).toHaveTitle('Work · ai-usage');
+  await row(page, ids.payments).getByRole('link').click();
+  const pane = page.getByRole('complementary', { name: 'Task detail', exact: true });
+  await pane.getByRole('link', { name: 'Open full page', exact: true }).click();
+  await expect(page.getByRole('heading', { level: 1, name: 'Prevent duplicate payments' })).toBeVisible();
+  await expect(page).toHaveTitle('Prevent duplicate payments · ai-usage');
+  await page.getByRole('link', { name: '← Work', exact: true }).click();
+  await expect(page).not.toHaveURL(TASK_URL);
+  await expect(page.getByRole('heading', { level: 1, name: 'Work', exact: true })).toBeVisible();
+  await expect(page).toHaveTitle('Work · ai-usage');
 });

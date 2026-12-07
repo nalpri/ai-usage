@@ -20,7 +20,7 @@ const OTHER_REPOSITORY_CHECKOUT = '/synthetic/ai-usage';
 
 const LENSES = [
   { view: 'lanes', label: 'Lanes', heading: 'One thread per task.' },
-  { view: 'pilot', label: 'Pilot', heading: 'My work' },
+  { view: 'pilot', label: 'Pilot', heading: 'Work' },
   { view: 'timeline', label: 'Timeline', heading: 'One thread per task.' },
   { view: 'disk', label: 'Disk', heading: 'Checkouts on this machine' },
 ] as const;
@@ -182,7 +182,7 @@ test('the Timeline lens draws project lanes and answers the keyboard', async ({ 
   await expect(pane(page)).toHaveCount(0);
   expect(param(page, 'view')).toBe('timeline');
   expect(param(page, 'detail')).toBeNull();
-  await page.getByRole('link', { name: '← My work', exact: true }).click();
+  await page.getByRole('link', { name: '← Work', exact: true }).click();
   await expect(board).toBeVisible();
   await expect(title).toBeFocused();
   await expect(toggle).toHaveAttribute('aria-expanded', 'true');
@@ -278,7 +278,7 @@ test('the Disk lens lists each checkout once, in a table read by row and column'
   await expect(pane(page)).toHaveCount(0);
   expect(param(page, 'task')).toBe(ids.uploads);
   expect(param(page, 'view')).toBe('disk');
-  await page.getByRole('link', { name: '← My work', exact: true }).click();
+  await page.getByRole('link', { name: '← Work', exact: true }).click();
   await expect(page.getByRole('heading', { level: 1, name: 'Checkouts on this machine', exact: true })).toBeVisible();
   await expect(checkouts).toHaveCount(3);
   await expect(lensLink(page, 'Disk')).toHaveAttribute('aria-current', 'page');

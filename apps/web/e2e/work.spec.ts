@@ -72,7 +72,7 @@ test('desktop arrival is informative, searchable, keyboard-navigable and keeps t
   await page.goto('/work/sessions');
   await waitForHydratedWork(page);
   const main = page.getByRole('main');
-  await expect(main.getByRole('heading', { level: 1, name: 'Work', exact: true })).toBeVisible();
+  await expect(main.getByRole('heading', { level: 1, name: 'Session intake', exact: true })).toBeVisible();
   await expect(main.locator('[data-work-coverage]')).toContainText('39 of 41 files parsed');
   await expect(main.locator('[data-work-coverage] [data-work-harness-coverage="codex"]')).toHaveText(
     'Codex · sessions only, no declared waits: 1 of 1 Codex campaign shown, active in the last 30 days (served report)',
@@ -214,7 +214,7 @@ test('mobile keeps the list readable and opens the detail as a drawer without ho
   await page.goto('/work/sessions');
   await waitForHydratedWork(page);
   const main = page.getByRole('main');
-  await expect(main.getByRole('heading', { level: 1, name: 'Work', exact: true })).toBeVisible();
+  await expect(main.getByRole('heading', { level: 1, name: 'Session intake', exact: true })).toBeVisible();
   await expect(
     page.locator('[data-app-navigation="mobile"]').getByRole('link', { name: 'Work', exact: true }),
   ).toBeVisible();
