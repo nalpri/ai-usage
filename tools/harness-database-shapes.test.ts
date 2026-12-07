@@ -328,7 +328,8 @@ const writeCursorDatabase = (databasePath: string): void => {
     );
     insert.run(
       `bubbleId:${composer}:bubble-reply-2`,
-      JSON.stringify({ tokenCount: { cacheWriteTokens: 3, inputTokens: 4, outputTokens: 1 }, type: 2 }),
+      // A zero instant moves with the others but does not anchor the shift.
+      JSON.stringify({ createdAt: 0, tokenCount: { cacheWriteTokens: 3, inputTokens: 4, outputTokens: 1 }, type: 2 }),
     );
     insert.run('composerData:other-composer', JSON.stringify({ createdAt: 0, name: 'Other private title' }));
     insert.run('bubbleId:other-composer:x', JSON.stringify({ text: 'other private text', type: 1 }));
@@ -365,6 +366,7 @@ describe('Cursor database shapes', () => {
       expect(scrubbed.rows[0]?.model).toBe('gpt-5');
       expect(scrubbed.rows[0]?.models).toEqual(['gpt-5', 'model-1']);
       expect(scrubbed.rows[0]?.source?.sourceSessionId).toBe('s1');
+      expect(scrubbed.rows[0]?.date?.toISOString()).toBe('2026-02-01T00:00:00.000Z');
       expect(script).toContain("'composerData:s1'");
       expect(script).toContain("'bubbleId:s1:s4'");
       for (const secret of [
@@ -405,10 +407,14 @@ describe('Cursor database shapes', () => {
 const CSV_HEADER =
   'Date,User,Kind,Model,Max Mode,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Cost,Project';
 const CSV_ROWS = [
+  // A blank user stays blank, so it never takes the placeholder the operator's rows are read with.
+  '2026-03-09T09:00:00.000Z,,Included,gpt-5,No,0,500,0,500,0.50,',
   `2026-03-09T10:00:00.000Z,${OPERATOR_ADDRESS},Included,gpt-5,No,"1,200",300,"4,000",250,$0.12,${PRIVATE_HOME_PATH}`,
   `2026-03-09T10:02:30.000Z,${OPERATOR_ADDRESS},On-Demand,${UNCATALOGUED_MODEL},Yes,0,80,100,40,0.03,${PRIVATE_HOME_PATH}`,
   `2026-03-09T14:00:00.000Z,${OPERATOR_ADDRESS},"Errored, No Charge",gpt-5,No,0,10,0,5,0,${PRIVATE_HOME_PATH}`,
   `2026-03-09T14:01:00.000Z,${OTHER_ADDRESS},Included,gpt-5,No,0,999,0,999,1.00,/Users/someone/else`,
+  // An instant before any history moves too, without anchoring the shift.
+  `1970-01-01T00:00:00.000Z,${OTHER_ADDRESS},Included,gpt-5,No,0,1,0,1,0,`,
 ];
 const ORIGINAL_DATES = CSV_ROWS.map((row) => row.slice(0, 'yyyy-mm-ddThh:mm:ss'.length));
 
@@ -461,11 +467,11 @@ describe('Cursor usage CSV shapes', () => {
     ]) {
       expect(scrubbed).not.toContain(secret);
     }
-    const [header, first] = scrubbed.split('\n');
+    const [header, , first] = scrubbed.split('\n');
     expect(header).toBe(
       'Date,User,Kind,Model,k1,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Cost,k2',
     );
-    expect(first).toBe('2026-03-01T00:00:00.000Z,user-1,Included,gpt-5,s1,"1,200",300,"4,000",250,$0.12,s2');
+    expect(first).toBe('2026-03-01T01:00:00.000Z,user-1,Included,gpt-5,s1,"1,200",300,"4,000",250,$0.12,s2');
   });
 
   test('a cell that is not a number in a counted column prints as a placeholder', () => {

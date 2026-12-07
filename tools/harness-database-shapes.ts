@@ -35,7 +35,7 @@ import {
  * A selection the database does not hold fails the run without naming the selection.
  *
  * What a CSV sample holds: the nine columns the reader requires keep their names, any other prints
- * as `k<n>` and its cells as `s<n>`; `User` prints as `user-<n>`; `Date` moves by the time shift;
+ * as `k<n>` and its cells as `s<n>`; a non-blank `User` prints as `user-<n>`; `Date` moves by the time shift;
  * `Model` stays only when the price catalogue knows it; `Kind` stays only as `On-Demand` or
  * `Included`; the token and `Cost` cells stay when they are numbers the reader accepts; every other
  * cell prints as `s<n>`, and a blank cell stays blank.
@@ -273,14 +273,25 @@ const jsonValueOf = (value: SqliteValue): JsonValue => {
   return typeof value === 'bigint' ? Number(value) : value;
 };
 
+/**
+ * Before this instant no harness history exists: a smaller value at a time path (a zero
+ * placeholder, a missing date) moves with the others but never anchors the shift, which would
+ * otherwise come out near zero and leave every real day and hour in place.
+ */
+const EARLIEST_PLAUSIBLE_INSTANT_MS = Date.UTC(2000, 0, 1);
+
+/** An instant that may anchor the shift, or infinity. */
+const anchorInstant = (ms: number): number =>
+  Number.isFinite(ms) && ms >= EARLIEST_PLAUSIBLE_INSTANT_MS ? ms : Number.POSITIVE_INFINITY;
+
 /** The earliest instant at a time path of the rules: epoch milliseconds, or an ISO string there. */
 const earliestRuleInstant = (value: JsonValue, path: string, rules: ShapeRules): number => {
   if (typeof value === 'number') {
-    return rules.epochMillis.has(path) && Number.isFinite(value) ? value : Number.POSITIVE_INFINITY;
+    return rules.epochMillis.has(path) ? anchorInstant(value) : Number.POSITIVE_INFINITY;
   }
   if (typeof value === 'string') {
     if (rules.epochMillis.has(path) && isIsoTimestamp(value)) {
-      return Date.parse(value);
+      return anchorInstant(Date.parse(value));
     }
     const encoded = rules.jsonStrings.has(path) ? parseJsonObject(value) : null;
     return encoded ? earliestRuleInstant(encoded, path, rules) : Number.POSITIVE_INFINITY;
@@ -424,7 +435,10 @@ export const scrubCursorUsageCsv = (text: string): string => {
   }
   const rows = rowLines.map(parseCsvLine);
   const dateIndex = headers.indexOf('Date');
-  const earliest = Math.min(...rows.map((row) => csvDateMs(row[dateIndex] ?? '')).filter((ms) => Number.isFinite(ms)));
+  const earliest = rows.reduce(
+    (first, row) => Math.min(first, anchorInstant(csvDateMs(row[dateIndex] ?? ''))),
+    Number.POSITIVE_INFINITY,
+  );
   const shiftMs = monthStartShiftMs(earliest);
   const columnPlaceholder = placeholders('k');
   const cellPlaceholder = placeholders('s');
@@ -432,11 +446,11 @@ export const scrubCursorUsageCsv = (text: string): string => {
   const required = new Set<string>(CSV_REQUIRED_HEADERS);
 
   const scrubCell = (header: string, value: string): string => {
-    if (header === 'User') {
-      return userPlaceholder(value);
-    }
     if (value.trim() === '') {
       return value;
+    }
+    if (header === 'User') {
+      return userPlaceholder(value);
     }
     const kept =
       (header === 'Date' && Number.isFinite(csvDateMs(value))) ||
