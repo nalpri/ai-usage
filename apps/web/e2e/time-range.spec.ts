@@ -828,6 +828,7 @@ const expectBothEditsAcrossAnIntervalChange = async (page: Page, crossing: Inter
   await page.mouse.down();
   // The press settled the series: its range lands, with the other interval, while the drag is under way.
   await expect.poll(() => reportRangeValue(page)).not.toBe(startRange);
+  const seriesRange = reportRangeValue(page);
   await expect(explorer.getByRole('radio', { exact: true, name: `Auto (${crossing.crossedTo})` })).toBeChecked();
   const inwards = draggedHandle === 'Start date' ? 30 : -30;
   await page.mouse.move(box.x + box.width / 2 + inwards, box.y + box.height / 2, { steps: 4 });
@@ -841,7 +842,8 @@ const expectBothEditsAcrossAnIntervalChange = async (page: Page, crossing: Inter
     });
   });
   await page.mouse.up();
-  await page.waitForTimeout(500);
+  // The drag's own range lands after the series' one.
+  await expect.poll(() => reportRangeValue(page)).not.toBe(seriesRange);
   const afterDrag = reportRangeValue(page);
   await page.clock.runFor(1000);
   await page.waitForTimeout(500);
@@ -907,6 +909,77 @@ test('an Activity keyboard series that turns Auto from weeks to days keeps a dra
     keyedHandle: 'Start date',
     startUrl: '/?range=2026-01-20..2026-05-25',
   });
+});
+
+test('a drag released before the series it settled has landed keeps both edits', async ({ page }) => {
+  await page.clock.install();
+  await openHydratedReport(page, '/?range=2026-01-20..2026-05-15');
+  await waitForFocusedReportSettled(page);
+  const explorer = await openActivityExplorer(page);
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000);
+  const startRange = reportRangeValue(page);
+  const periodBrush = reportPeriodFor(page).locator('[data-report-range-part="period-brush"]');
+  await expect(periodBrush).toBeVisible();
+  const keyed = periodBrush.getByRole('slider', { name: 'End date' });
+  await keyed.focus();
+  for (let press = 0; press < 10; press += 1) {
+    await page.keyboard.press('ArrowRight');
+  }
+  const keyedValue = await keyed.getAttribute('aria-valuetext');
+  const dragged = explorer.getByRole('slider', { name: 'Start date' });
+  await dragged.scrollIntoViewIfNeeded();
+  const draggedBefore = await dragged.getAttribute('aria-valuetext');
+  // Press, move and release in one task: no navigation can land before the release, so the drag's
+  // own range is queued behind the series' range it adopted at the press.
+  await dragged.evaluate((element) => {
+    const shown: (string | null)[] = [];
+    Reflect.set(globalThis, '__shownDragged', shown);
+    new MutationObserver(() => shown.push(element.getAttribute('aria-valuetext'))).observe(element, {
+      attributeFilter: ['aria-valuetext'],
+    });
+    const box = element.getBoundingClientRect();
+    const clientY = box.top + box.height / 2;
+    const pointer = (type: string, clientX: number): PointerEvent =>
+      new PointerEvent(type, {
+        bubbles: true,
+        button: 0,
+        buttons: type === 'pointerup' ? 0 : 1,
+        cancelable: true,
+        clientX,
+        clientY,
+        isPrimary: true,
+        pointerId: 1,
+        pointerType: 'mouse',
+      });
+    const startX = box.left + box.width / 2;
+    element.dispatchEvent(pointer('pointerdown', startX));
+    for (let step = 1; step <= 4; step += 1) {
+      element.dispatchEvent(pointer('pointermove', startX + step * 10));
+    }
+    element.dispatchEvent(pointer('pointerup', startX + 40));
+  });
+  await expect.poll(() => reportRangeValue(page)).not.toBe(startRange);
+  await waitForFocusedReportSettled(page);
+  const draggedValue = await dragged.getAttribute('aria-valuetext');
+  expect(draggedValue).not.toBe(draggedBefore);
+  const landed = reportRangeValue(page);
+  // Past the settle deadline: nothing commits over the drag after it.
+  await page.clock.runFor(1000);
+  await page.waitForTimeout(500);
+  expect(reportRangeValue(page)).toBe(landed);
+  for (const brush of [periodBrush, explorer]) {
+    await expect(brush.getByRole('slider', { name: 'End date' })).toHaveAttribute('aria-valuetext', keyedValue ?? '');
+    await expect(brush.getByRole('slider', { name: 'Start date' })).toHaveAttribute(
+      'aria-valuetext',
+      draggedValue ?? '',
+    );
+  }
+  // From the release on, the dragged handle shows the dragged day only.
+  const otherShownValues = await page.evaluate((expected) => {
+    const shown: unknown = Reflect.get(globalThis, '__shownDragged');
+    return Array.isArray(shown) ? shown.filter((value) => value !== expected) : ['no record'];
+  }, draggedValue);
+  expect(otherShownValues).toEqual([]);
 });
 
 test('commits preset, text, keyboard, and pointer report ranges to the URL', async ({ page }) => {
