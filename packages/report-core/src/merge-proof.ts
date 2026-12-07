@@ -1,3 +1,10 @@
+import * as Exit from 'effect/Exit';
+import * as Result from 'effect/Result';
+import * as Schema from 'effect/Schema';
+import * as SchemaIssue from 'effect/SchemaIssue';
+import { isRecord } from './datasets';
+import { decodeOwned } from './schema-boundary';
+
 declare const mergeDocumentDigestBrand: unique symbol;
 declare const mergeConfirmationTokenBrand: unique symbol;
 
@@ -37,17 +44,71 @@ export const parseMergeConfirmationToken = (value: unknown): MergeConfirmationTo
   return value;
 };
 
+const MERGE_PREVIEW_PROOF_TYPE = 'Merge preview proof must be an object';
+const MERGE_PREVIEW_PROOF_SHAPE = 'Merge preview proof contains unknown or missing fields';
+
+const MergeConfirmationTokenSchema = Schema.declare(isMergeConfirmationToken, {
+  message: 'Merge confirmation token must be a supported canonical token',
+});
+const MergeDocumentDigestSchema = Schema.declare(isMergeDocumentDigest, {
+  message: 'Merge document digest must be a lowercase SHA-256 digest',
+});
+const decodeConfirmationToken = Schema.decodeUnknownResult(MergeConfirmationTokenSchema);
+const decodeDocumentDigest = Schema.decodeUnknownResult(MergeDocumentDigestSchema);
+
+/**
+ * Exactly the two keys, counted as the hand parser counted them: `Object.keys` (own, enumerable,
+ * string) for the count, `Object.hasOwn` for each name. A struct schema would also refuse an extra
+ * symbol key, or an extra key beside a non-enumerable declared one, which this format accepts.
+ */
+const hasExactProofFields = (
+  value: Record<string, unknown>,
+): value is { readonly confirmationToken: unknown; readonly documentDigest: unknown } =>
+  Object.keys(value).length === 2 &&
+  Object.hasOwn(value, 'confirmationToken') &&
+  Object.hasOwn(value, 'documentDigest');
+
+/**
+ * The proof the manual merge preview hands back with its confirmation: an object (not an array), then
+ * exactly its two keys, then the token, then the digest. With every issue collected, both values are
+ * reported, the token's first. The parser freezes the decoded proof.
+ */
+const MergePreviewProofSchema = Schema.declareConstructor<MergePreviewProof>()([], () => (input, ast, options) => {
+  if (!isRecord(input)) {
+    return Exit.fail(new SchemaIssue.InvalidValue({ message: MERGE_PREVIEW_PROOF_TYPE }));
+  }
+  if (!hasExactProofFields(input)) {
+    return Exit.fail(new SchemaIssue.InvalidValue({ message: MERGE_PREVIEW_PROOF_SHAPE }));
+  }
+  const confirmationToken = decodeConfirmationToken(input.confirmationToken, options);
+  if (Result.isFailure(confirmationToken) && options.errors !== 'all') {
+    return Exit.fail(new SchemaIssue.Pointer(['confirmationToken'], confirmationToken.failure.issue));
+  }
+  const documentDigest = decodeDocumentDigest(input.documentDigest, options);
+  if (Result.isSuccess(confirmationToken) && Result.isSuccess(documentDigest)) {
+    return Exit.succeed({ confirmationToken: confirmationToken.success, documentDigest: documentDigest.success });
+  }
+  const issues: SchemaIssue.Issue[] = [];
+  if (Result.isFailure(confirmationToken)) {
+    issues.push(new SchemaIssue.Pointer(['confirmationToken'], confirmationToken.failure.issue));
+  }
+  if (Result.isFailure(documentDigest)) {
+    issues.push(new SchemaIssue.Pointer(['documentDigest'], documentDigest.failure.issue));
+  }
+  const [first, second] = issues;
+  if (first === undefined || second === undefined) {
+    return Exit.fail(first ?? new SchemaIssue.InvalidValue({ message: MERGE_PREVIEW_PROOF_SHAPE }));
+  }
+  return Exit.fail(new SchemaIssue.Composite(ast, [first, second], input, options));
+});
+
+const decodeMergePreviewProof = decodeOwned(MergePreviewProofSchema);
+
 export const parseMergePreviewProof = (value: unknown): MergePreviewProof => {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw new Error('Merge preview proof must be an object');
+  const decoded = decodeMergePreviewProof(value);
+  if (Result.isFailure(decoded)) {
+    // Every issue this schema raises carries one of the messages above.
+    throw new Error(decoded.failure[0]?.message ?? MERGE_PREVIEW_PROOF_TYPE);
   }
-  const record = value as Record<string, unknown>;
-  const keys = Object.keys(record);
-  if (keys.length !== 2 || !Object.hasOwn(record, 'confirmationToken') || !Object.hasOwn(record, 'documentDigest')) {
-    throw new Error('Merge preview proof contains unknown or missing fields');
-  }
-  return Object.freeze({
-    confirmationToken: parseMergeConfirmationToken(record.confirmationToken),
-    documentDigest: parseMergeDocumentDigest(record.documentDigest),
-  });
+  return Object.freeze(decoded.success);
 };
