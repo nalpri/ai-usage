@@ -484,7 +484,7 @@ const isConsistentSessionVcsContext = (context: SessionVcsContext): boolean => {
  * A session's source-control context (unknown keys refused at every level), within its byte and item
  * budgets, with URLs that agree with its repository. Request-independent: stored usage rows carry it.
  */
-const SessionVcsContextSchema = Schema.Struct({
+export const SessionVcsContextSchema = Schema.Struct({
   branches: Schema.Array(SessionVcsBranchSchema).check(Schema.isMaxLength(MAX_SESSION_VCS_BRANCHES)),
   headCommit: Schema.NullOr(SessionVcsCommitSchema),
   partial: Schema.Boolean,
