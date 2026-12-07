@@ -307,6 +307,9 @@ const StoredInstant = Schema.Unknown.check(
 const StoredOptionalInstant = Schema.optional(Schema.NullOr(StoredInstant));
 const StoredOptionalLiteral = <const Values extends readonly string[]>(values: Values) =>
   Schema.optional(Schema.NullOr(Schema.Literals(values)));
+/** A list of at most `maximum` items; absent or `null` reads as empty, a hole or an invalid item refuses it. */
+const StoredList = <Item extends Schema.Top>(item: Item, maximum: number) =>
+  Schema.optional(Schema.NullOr(Schema.Array(item).check(Schema.isMaxLength(maximum))));
 
 /** The normalized spelling of an instant the schema already accepted (a refusal there is a defect, not data). */
 const storedInstant = (value: unknown): CanonicalInstant => {
@@ -1037,90 +1040,77 @@ export const jiraBrowseUrl = (value: unknown, key: string): string | null => {
   }
 };
 
-const jiraKey = (value: unknown): string | null =>
-  typeof value === 'string' && value.length <= maxShortText && JIRA_ISSUE_KEY_PATTERN.test(value) ? value : null;
+const JiraKey = Schema.String.check(
+  Schema.makeFilter((value: string) => value.length <= maxShortText && JIRA_ISSUE_KEY_PATTERN.test(value), {
+    expected: 'a Jira issue key',
+  }),
+);
 
 /** A person label the store may keep: non-empty, bounded, and never an e-mail address. */
-const personLabel = (value: unknown): string | null | undefined => {
-  const parsed = optionalText(value, maxJiraAuthorLabel);
-  if (parsed === null || parsed === undefined) {
-    return parsed;
-  }
-  return parsed.trim().length === 0 || parsed.includes('@') ? undefined : parsed;
-};
+const JiraPersonLabel = Schema.String.check(
+  Schema.makeFilter(
+    (value: string) => value.length <= maxJiraAuthorLabel && value.trim().length > 0 && !value.includes('@'),
+    { expected: `a non-blank person label of at most ${maxJiraAuthorLabel} characters, never an address` },
+  ),
+);
 
-const parseJiraIssueComment = (value: unknown): JiraIssueComment | null => {
-  if (!isRecord(value)) {
-    return null;
-  }
-  const id = requiredText(value.id, maxId);
-  const authorLabel = personLabel(value.authorLabel);
-  const createdAt = normalizeIsoTimestamp(value.createdAt);
-  const excerpt = text(value.excerpt, maxJiraCommentExcerpt);
-  if (id === null || authorLabel === null || authorLabel === undefined || createdAt === null || excerpt === null) {
-    return null;
-  }
-  return { authorLabel, createdAt, excerpt, id };
-};
+const JiraIssueCommentSchema = Stored({
+  authorLabel: JiraPersonLabel,
+  createdAt: StoredInstant,
+  excerpt: StoredText(maxJiraCommentExcerpt),
+  id: StoredRequiredText(maxId),
+});
+
+const JiraIssueObservationSchema = Stored({
+  assigneeLabel: Schema.optional(Schema.NullOr(JiraPersonLabel)),
+  commentCount: Schema.optional(Schema.NullOr(StoredCount)),
+  comments: StoredList(JiraIssueCommentSchema, maxJiraComments),
+  handedOff: Schema.optional(Schema.Literal(true)),
+  key: JiraKey,
+  machineId: StoredRequiredText(maxId),
+  observedAt: StoredInstant,
+  outcome: Schema.Literals(JIRA_ISSUE_OBSERVATION_OUTCOMES),
+  outcomeMessage: StoredOptionalText(maxDetailText),
+  parentKey: Schema.optional(Schema.NullOr(JiraKey)),
+  sprint: StoredOptionalText(maxShortText),
+  status: StoredOptionalText(maxShortText),
+  statusCategory: StoredOptionalLiteral(JIRA_STATUS_CATEGORIES),
+  summary: StoredOptionalText(maxShortText),
+  updatedAt: StoredOptionalInstant,
+  /** Any value: only a link `jiraBrowseUrl` derives from it is kept. */
+  url: Schema.optional(Schema.Unknown),
+});
+
+const isStoredJiraIssueObservation = storedGuard(JiraIssueObservationSchema);
 
 export const parseJiraIssueObservation = (value: unknown): JiraIssueObservation | null => {
-  if (!isRecord(value)) {
+  if (!isStoredJiraIssueObservation(value)) {
     return null;
   }
-  const machineId = requiredText(value.machineId, maxId);
-  const key = jiraKey(value.key);
-  const observedAt = normalizeIsoTimestamp(value.observedAt);
-  const outcome = oneOf(JIRA_ISSUE_OBSERVATION_OUTCOMES, value.outcome);
-  const outcomeMessage = optionalText(value.outcomeMessage, maxDetailText);
-  const status = optionalText(value.status, maxShortText);
-  const statusCategory =
-    value.statusCategory === null || value.statusCategory === undefined
-      ? null
-      : oneOf(JIRA_STATUS_CATEGORIES, value.statusCategory);
-  const summary = optionalText(value.summary, maxShortText);
-  const updatedAt = optionalInstant(value.updatedAt);
-  const assigneeLabel = personLabel(value.assigneeLabel);
-  const sprint = optionalText(value.sprint, maxShortText);
-  const parentKey =
-    value.parentKey === null || value.parentKey === undefined ? null : (jiraKey(value.parentKey) ?? undefined);
-  const commentCount = optionalCount(value.commentCount);
-  const comments = list(value.comments, maxJiraComments, parseJiraIssueComment);
-  if (
-    machineId === null ||
-    key === null ||
-    observedAt === null ||
-    outcome === undefined ||
-    outcomeMessage === undefined ||
-    status === undefined ||
-    statusCategory === undefined ||
-    summary === undefined ||
-    updatedAt === undefined ||
-    assigneeLabel === undefined ||
-    sprint === undefined ||
-    parentKey === undefined ||
-    commentCount === undefined ||
-    comments === undefined ||
-    (value.handedOff !== undefined && value.handedOff !== true)
-  ) {
-    return null;
-  }
+  const { key } = value;
+  const url = jiraBrowseUrl(value.url, key);
   return {
-    assigneeLabel,
-    commentCount,
-    comments,
+    assigneeLabel: value.assigneeLabel ?? null,
+    commentCount: value.commentCount ?? null,
+    comments: (value.comments ?? []).map((comment) => ({
+      authorLabel: comment.authorLabel,
+      createdAt: storedInstant(comment.createdAt),
+      excerpt: comment.excerpt,
+      id: comment.id,
+    })),
     ...(value.handedOff === true ? { handedOff: true as const } : {}),
     key,
-    machineId,
-    observedAt,
-    outcome,
-    outcomeMessage,
-    parentKey,
-    sprint,
-    status,
-    statusCategory,
-    summary,
-    updatedAt,
-    ...(jiraBrowseUrl(value.url, key) ? { url: jiraBrowseUrl(value.url, key)! } : {}),
+    machineId: value.machineId,
+    observedAt: storedInstant(value.observedAt),
+    outcome: value.outcome,
+    outcomeMessage: value.outcomeMessage ?? null,
+    parentKey: value.parentKey ?? null,
+    sprint: value.sprint ?? null,
+    status: value.status ?? null,
+    statusCategory: value.statusCategory ?? null,
+    summary: value.summary ?? null,
+    updatedAt: storedOptionalInstant(value.updatedAt),
+    ...(url ? { url } : {}),
   };
 };
 
