@@ -1133,3 +1133,34 @@ before it touches the store, with `startupReason=log-level-invalid`,
 web server fails every request with it. `tools/start-production.ts` no longer
 judges the log directory, so one refusal (the engine's) covers every launch.
 No workspace-wide env module was added.
+
+Correction after review (2026-12-07):
+
+- **Names the first list left out, all (b):** `CODEX_HOME`
+  (`apps/mcp/src/register.ts`, refused when not absolute; passed through
+  unchanged by `local-collectors/src/codex-app-server-client.ts`),
+  `OPENCODE_CONFIG_DIR` and `XDG_CONFIG_HOME` (`apps/mcp/src/register.ts`, the
+  resolved directory refused when not absolute), and `AI_USAGE_ROOT_DIR` in
+  `apps/mcp/src/main.ts` (`delegationConfigCwd`, refused when not absolute).
+- **STOP met, not converted: the web runtime mode is a (b) whose resolver does
+  not check its vocabulary.** `parseRuntimeMode`
+  (`apps/web/src/lib/foundation/runtime-mode.ts`) compares
+  `VITE_AI_USAGE_DEMO` and `VITE_AI_USAGE_E2E` with `'1'`, so `true`, `yes`,
+  ` 1` or `''` silently mean off. Off is the live mode, which reads the real
+  history, so this is not fail-closed. Follow-up: a literal schema (`'0'` or
+  `'1'`, unset meaning `'0'`) with a typed error naming the variable. The
+  launchers set only `'0'` or `'1'` today (`tools/start-production.ts`,
+  `tools/run-web-demo.ts`, `tools/check-web-dev-build-isolation.ts`, the two
+  Playwright configs).
+- **Web startup:** the web server does not refuse to start on a refused log
+  setting; it starts and fails every request. Follow-up: call the three
+  readers from `apps/web/src/hooks.server.ts` `init`, as `AI_USAGE_PERF` is.
+- **Layer error types:** the CLI file sink layer now declares
+  `LogEnvironmentError`. The engine and web process layer still fails with it
+  as a defect, because the engine runtime (`usage-engine-runtime/src/live.ts`)
+  and the web read observability declare a layer that cannot fail; the engine
+  names the reason anyway because `apps/usage-engine/src/main.ts` reads the
+  three values first.
+- **`bun run dev`:** turbo's strict environment mode does not pass `LOG_LEVEL`
+  or `LOG_FORMAT` to the dev tasks (`turbo.json` `passThroughEnv`), so under it
+  they are neither honoured nor refused. Follow-up: add them to both dev tasks.

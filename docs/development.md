@@ -55,7 +55,10 @@ Paths must be absolute. The engine, web, CLI and MCP server refuse a relative va
 or empty `AI_USAGE_LOG_DIR`, a `LOG_LEVEL` other than `debug`, `info`, `warn` or `error`, and a
 `LOG_FORMAT` other than `json` or `pretty` fail with `LogEnvironmentError`, which names the
 variable: the engine refuses to start (`startupReason=log-dir-invalid`, `log-level-invalid` or
-`log-format-invalid`), the CLI exits with the error, and the web server fails every request with it.
+`log-format-invalid`), the CLI exits with the error, and the web server starts but fails every request
+with it. `bun run dev` passes `AI_USAGE_LOG_DIR` through to the engine and the web server but not
+`LOG_LEVEL` or `LOG_FORMAT` (turbo runs its dev tasks in strict environment mode), so under it those
+two are neither honoured nor refused.
 
 Operator settings:
 
