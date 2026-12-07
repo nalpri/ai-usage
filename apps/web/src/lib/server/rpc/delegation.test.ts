@@ -129,6 +129,8 @@ describe('Delegation RPC server adapter', () => {
       expect(error.code).toBe('Unavailable');
       expect(error.message).not.toContain(privatePath);
       expect(JSON.stringify(error.data)).not.toContain(privatePath);
+      // The rejection or the schema refusal travels as the server-only cause the wide event projects.
+      expect(error.cause).toBeInstanceOf(Error);
     }
   });
 

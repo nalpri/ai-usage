@@ -79,6 +79,7 @@ export const createSyncRpcRouter = (dependencies: SyncRpcDependencies) => {
           throw error;
         }
         throw errors.Unavailable({
+          cause: error,
           data: { reason: 'sync-fleet-unavailable' },
           message: 'Sync fleet data could not be read safely.',
         });
@@ -111,6 +112,7 @@ export const createSyncRpcRouter = (dependencies: SyncRpcDependencies) => {
           throw error;
         }
         throw errors.EngineUnavailable({
+          cause: error,
           data: { reason: 'machine-label-unavailable' },
           message: 'The machine could not be renamed.',
         });

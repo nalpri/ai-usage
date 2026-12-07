@@ -70,7 +70,11 @@ export interface DelegationRpcDependencies {
   ) => Promise<DelegationOutcome<unknown>>;
 }
 
-type ErrorConstructor<Data> = (options: { readonly data: Data; readonly message: string }) => Error;
+type ErrorConstructor<Data> = (options: {
+  readonly cause?: unknown;
+  readonly data: Data;
+  readonly message: string;
+}) => Error;
 interface ReasonData {
   readonly reason?: string;
 }
@@ -164,15 +168,15 @@ const relay = async <Schema extends BaseSchema<unknown, unknown, BaseIssue<unkno
     if (isAbortError(error, signal)) {
       throw error;
     }
-    throw errors.Unavailable({ data: { reason: unavailable.reason }, message: unavailable.message });
+    throw errors.Unavailable({ cause: error, data: { reason: unavailable.reason }, message: unavailable.message });
   }
   if (outcome.kind !== 'ok') {
     throw delegationFailureError(errors, defined, outcome);
   }
   try {
     return parse(schema, outcome.data);
-  } catch {
-    throw errors.Unavailable({ data: { reason: unavailable.reason }, message: unavailable.message });
+  } catch (error) {
+    throw errors.Unavailable({ cause: error, data: { reason: unavailable.reason }, message: unavailable.message });
   }
 };
 
