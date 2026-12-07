@@ -1,4 +1,5 @@
 // biome-ignore-all lint/style/noExcessiveLinesPerFile: legacy, plan 127
+import * as Schema from 'effect/Schema';
 import { isRecord } from './datasets';
 import type {
   DelegationEvaluation,
@@ -14,7 +15,7 @@ import type {
   DelegationUsage,
   FrozenDelegationScope,
 } from './delegation-contracts';
-import { parseDelegationSelection } from './delegation-request';
+import { BoundedText, parseDelegationSelection } from './delegation-request';
 import { DELEGATION_RESULT_BOUNDS, parseDelegationReviewResult } from './delegation-result';
 import {
   DELEGATION_ACCEPTANCE_VERDICTS,
@@ -42,6 +43,7 @@ import {
   isLiveDelegationState,
 } from './delegation-vocabulary';
 import { normalizeIsoTimestamp } from './provider-status';
+import { storedGuard } from './schema-boundary';
 import { isPrintableSkillObservationText } from './skill-observation';
 
 /**
@@ -316,167 +318,149 @@ const parseStoredSelection = (value: unknown): DelegationSelection | null => {
   return parsed.kind === 'ok' ? parsed.selection : null;
 };
 
-const FROZEN_SCOPE_KEYS: ReadonlySet<string> = new Set([
-  'base',
-  'baseRef',
-  'baseSha',
-  'commitCount',
-  'headRef',
-  'headSha',
-  'kind',
-]);
+// Stored-fact schemas (plan 148 decision 6): each one is a yes or no through `storedGuard`, accepting exactly
+// what the hand guard it replaced accepted; the parsers build their results from the original values.
+
+/** Renderable text, non-blank, at most `maximum` UTF-16 units: the stored line check. */
+const LineText = BoundedText;
+/** Renderable text that may span lines (tab, line feed and carriage return allowed), possibly empty. */
+const MultilineText = (maximum: number) =>
+  Schema.String.check(Schema.isMaxLength(maximum), Schema.makeFilter(isRenderableMultilineText));
+/**
+ * At most `maxEntries` entries, each decoded with `entry` (a hole reads as `undefined`). Not C3's `BoundedList`:
+ * its bound sits on the encoded side, which `storedGuard` does not decode.
+ */
+const StoredList = <Entry extends Schema.Top>(entry: Entry, maxEntries: number) =>
+  Schema.Array(entry).check(Schema.isMaxLength(maxEntries));
+const LineList = (maxEntries: number, maxCharacters: number) => StoredList(LineText(maxCharacters), maxEntries);
+/** A safe integer, zero or more. */
+const Count = Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0));
+/** A safe integer above zero. */
+const PositiveCount = Schema.Number.check(Schema.isInt(), Schema.isGreaterThan(0));
+
+const FrozenDelegationScopeSchema = Schema.Struct({
+  base: Schema.Literals(['empty-tree', 'first-parent', 'range-base']),
+  baseRef: Schema.NullOr(LineText(DELEGATION_BOUNDS.maxRevisionCharacters)),
+  baseSha: Schema.String.check(Schema.isPattern(OBJECT_ID)),
+  commitCount: PositiveCount,
+  headRef: LineText(DELEGATION_BOUNDS.maxRevisionCharacters),
+  headSha: Schema.String.check(Schema.isPattern(OBJECT_ID)),
+  kind: Schema.Literals(DELEGATION_SCOPE_KINDS),
+}).check(
+  Schema.makeFilter(
+    (scope) =>
+      (scope.kind === 'commit' ? scope.base !== 'range-base' : scope.base === 'range-base') &&
+      scope.baseSha.length === scope.headSha.length,
+  ),
+);
+const isFrozenDelegationScope = storedGuard(FrozenDelegationScopeSchema);
 
 /** Strict re-validation of a frozen scope: object ids of one format, a base consistent with the kind. */
 export const parseFrozenDelegationScope = (value: unknown): FrozenDelegationScope | null => {
-  if (!(isRecord(value) && hasExactKeys(value, FROZEN_SCOPE_KEYS))) {
+  if (!isFrozenDelegationScope(value)) {
     return null;
   }
   const { base, baseRef, baseSha, commitCount, headRef, headSha, kind } = value;
-  const baseConsistent =
-    kind === 'commit' ? base === 'empty-tree' || base === 'first-parent' : kind === 'range' && base === 'range-base';
-  const parsedBaseRef = optionalLine(baseRef, DELEGATION_BOUNDS.maxRevisionCharacters);
-  if (
-    !(
-      isOneOf(DELEGATION_SCOPE_KINDS, kind) &&
-      baseConsistent &&
-      typeof baseSha === 'string' &&
-      OBJECT_ID.test(baseSha) &&
-      typeof headSha === 'string' &&
-      OBJECT_ID.test(headSha) &&
-      baseSha.length === headSha.length &&
-      isPositiveInteger(commitCount) &&
-      isLineText(headRef, DELEGATION_BOUNDS.maxRevisionCharacters)
-    ) ||
-    parsedBaseRef === undefined
-  ) {
-    return null;
-  }
-  return {
-    base: base as FrozenDelegationScope['base'],
-    baseRef: parsedBaseRef,
-    baseSha,
-    commitCount,
-    headRef,
-    headSha,
-    kind,
-  };
+  return { base, baseRef, baseSha, commitCount, headRef, headSha, kind };
 };
 
-const EXECUTED_SCOPE_KEYS: ReadonlySet<string> = new Set([
-  'fileCount',
-  'files',
-  'includedBytes',
-  'patchBytes',
-  'patchSha256',
-  'truncated',
-  'workingTreeDirty',
-]);
-const EXECUTED_FILE_KEYS: ReadonlySet<string> = new Set(['coverage', 'path']);
 const FILE_COVERAGES = ['binary', 'complete', 'omitted', 'partial'] as const;
+
+const DelegationExecutedScopeSchema = Schema.Struct({
+  fileCount: Count,
+  files: StoredList(
+    Schema.Struct({
+      coverage: Schema.Literals(FILE_COVERAGES),
+      path: LineText(DELEGATION_JOB_BOUNDS.maxScopePathCharacters),
+    }),
+    DELEGATION_JOB_BOUNDS.maxScopeFiles,
+  ),
+  includedBytes: Count,
+  patchBytes: Count,
+  patchSha256: Schema.String.check(Schema.isPattern(SHA256_HEX)),
+  truncated: Schema.Boolean,
+  workingTreeDirty: Schema.Boolean,
+}).check(
+  Schema.makeFilter(
+    (scope) =>
+      scope.includedBytes <= scope.patchBytes &&
+      (scope.includedBytes === scope.patchBytes || scope.truncated) &&
+      scope.files.length <= scope.fileCount,
+  ),
+);
+const isDelegationExecutedScope = storedGuard(DelegationExecutedScopeSchema);
 
 /** Strict re-validation of the scope a worker actually received; a patch cut short is always declared truncated. */
 export const parseDelegationExecutedScope = (value: unknown): DelegationExecutedScope | null => {
-  if (!(isRecord(value) && hasExactKeys(value, EXECUTED_SCOPE_KEYS))) {
+  if (!isDelegationExecutedScope(value)) {
     return null;
   }
   const { fileCount, files, includedBytes, patchBytes, patchSha256, truncated, workingTreeDirty } = value;
-  if (
-    !(
-      isNonNegativeInteger(fileCount) &&
-      isNonNegativeInteger(includedBytes) &&
-      isNonNegativeInteger(patchBytes) &&
-      includedBytes <= patchBytes &&
-      typeof truncated === 'boolean' &&
-      (includedBytes === patchBytes || truncated) &&
-      typeof workingTreeDirty === 'boolean' &&
-      typeof patchSha256 === 'string' &&
-      SHA256_HEX.test(patchSha256) &&
-      Array.isArray(files) &&
-      files.length <= DELEGATION_JOB_BOUNDS.maxScopeFiles &&
-      files.length <= fileCount
-    )
-  ) {
-    return null;
-  }
-  const parsedFiles: { coverage: DelegationExecutedScope['files'][number]['coverage']; path: string }[] = [];
-  for (const entry of files) {
-    if (
-      !(
-        isRecord(entry) &&
-        hasExactKeys(entry, EXECUTED_FILE_KEYS) &&
-        isOneOf(FILE_COVERAGES, entry.coverage) &&
-        isLineText(entry.path, DELEGATION_JOB_BOUNDS.maxScopePathCharacters)
-      )
-    ) {
-      return null;
-    }
-    parsedFiles.push({ coverage: entry.coverage, path: entry.path });
-  }
-  return { fileCount, files: parsedFiles, includedBytes, patchBytes, patchSha256, truncated, workingTreeDirty };
+  return {
+    fileCount,
+    files: files.map((entry) => ({ coverage: entry.coverage, path: entry.path })),
+    includedBytes,
+    patchBytes,
+    patchSha256,
+    truncated,
+    workingTreeDirty,
+  };
 };
 
-const GUARANTEE_KEYS: ReadonlySet<string> = new Set(['cliVersion', 'controls', 'effort', 'harness', 'limits', 'model']);
+const DelegationHarnessGuaranteeSchema = Schema.Struct({
+  cliVersion: LineText(DELEGATION_JOB_BOUNDS.maxTextCharacters),
+  controls: LineList(DELEGATION_JOB_BOUNDS.maxGuaranteeEntries, DELEGATION_JOB_BOUNDS.maxGuaranteeEntryCharacters),
+  effort: Schema.NullOr(LineText(DELEGATION_JOB_BOUNDS.maxTextCharacters)),
+  harness: Schema.Literals(DELEGATION_EXECUTOR_HARNESSES),
+  limits: LineList(DELEGATION_JOB_BOUNDS.maxGuaranteeEntries, DELEGATION_JOB_BOUNDS.maxGuaranteeEntryCharacters),
+  model: Schema.NullOr(LineText(DELEGATION_JOB_BOUNDS.maxTextCharacters)),
+});
+const isDelegationHarnessGuarantee = storedGuard(DelegationHarnessGuaranteeSchema);
 
 /** Strict re-validation of the launched harness's guarantee: what it was allowed to do, and what that does not cover. */
 export const parseDelegationHarnessGuarantee = (value: unknown): DelegationHarnessGuarantee | null => {
-  if (!(isRecord(value) && hasExactKeys(value, GUARANTEE_KEYS))) {
+  if (!isDelegationHarnessGuarantee(value)) {
     return null;
   }
-  const controls = parseLineList(
-    value.controls,
-    DELEGATION_JOB_BOUNDS.maxGuaranteeEntries,
-    DELEGATION_JOB_BOUNDS.maxGuaranteeEntryCharacters,
-  );
-  const limits = parseLineList(
-    value.limits,
-    DELEGATION_JOB_BOUNDS.maxGuaranteeEntries,
-    DELEGATION_JOB_BOUNDS.maxGuaranteeEntryCharacters,
-  );
-  const effort = optionalLine(value.effort, DELEGATION_JOB_BOUNDS.maxTextCharacters);
-  const model = optionalLine(value.model, DELEGATION_JOB_BOUNDS.maxTextCharacters);
-  if (
-    !(
-      isLineText(value.cliVersion, DELEGATION_JOB_BOUNDS.maxTextCharacters) &&
-      isOneOf(DELEGATION_EXECUTOR_HARNESSES, value.harness)
-    ) ||
-    controls === null ||
-    limits === null ||
-    effort === undefined ||
-    model === undefined
-  ) {
-    return null;
-  }
-  return { cliVersion: value.cliVersion, controls, effort, harness: value.harness, limits, model };
+  const { cliVersion, controls, effort, harness, limits, model } = value;
+  return { cliVersion, controls: [...controls], effort, harness, limits: [...limits], model };
 };
 
-const USAGE_KEYS: ReadonlySet<string> = new Set(['cachedInputTokens', 'inputTokens', 'outputTokens', 'source']);
+const DelegationUsageSchema = Schema.Struct({
+  cachedInputTokens: Schema.NullOr(Count),
+  inputTokens: Schema.NullOr(Count),
+  outputTokens: Schema.NullOr(Count),
+  source: Schema.Literal('harness-reported'),
+});
+const isDelegationUsage = storedGuard(DelegationUsageSchema);
 
 const parseDelegationUsage = (value: unknown): DelegationUsage | null => {
-  if (!(isRecord(value) && hasExactKeys(value, USAGE_KEYS)) || value.source !== 'harness-reported') {
+  if (!isDelegationUsage(value)) {
     return null;
   }
-  const cachedInputTokens = optionalCount(value.cachedInputTokens);
-  const inputTokens = optionalCount(value.inputTokens);
-  const outputTokens = optionalCount(value.outputTokens);
-  if (cachedInputTokens === undefined || inputTokens === undefined || outputTokens === undefined) {
-    return null;
-  }
+  const { cachedInputTokens, inputTokens, outputTokens } = value;
   return { cachedInputTokens, inputTokens, outputTokens, source: 'harness-reported' };
 };
 
-const RESULT_KEYS: ReadonlySet<string> = new Set(['excerpt', 'kind', 'review']);
+/** C3's review parser, embedded as it is: a stored review is re-read with the parser that admitted it. */
+const DelegationReviewResultSchema = Schema.declare(
+  (value: unknown): value is DelegationReviewResult => parseDelegationReviewResult(value) !== null,
+);
+
+const DelegationJobResultSchema = Schema.Struct({
+  excerpt: Schema.NullOr(MultilineText(DELEGATION_RESULT_BOUNDS.maxExcerptCharacters)),
+  kind: Schema.Literals(DELEGATION_RESULT_KINDS),
+  review: Schema.NullOr(DelegationReviewResultSchema),
+}).check(Schema.makeFilter((result) => (result.kind === 'review') === (result.review !== null)));
+const isDelegationJobResult = storedGuard(DelegationJobResultSchema);
 
 /** Strict re-validation of a stored result: a `review` kind carries the parsed review, every other kind carries none. */
 export const parseDelegationJobResult = (value: unknown): DelegationJobResult | null => {
-  if (!(isRecord(value) && hasExactKeys(value, RESULT_KEYS) && isOneOf(DELEGATION_RESULT_KINDS, value.kind))) {
+  if (!isDelegationJobResult(value)) {
     return null;
   }
-  const excerpt = optionalMultiline(value.excerpt, DELEGATION_RESULT_BOUNDS.maxExcerptCharacters);
-  const review = optionalParsed(value.review, parseDelegationReviewResult);
-  if (excerpt === undefined || review === undefined || (value.kind === 'review') !== (review !== null)) {
-    return null;
-  }
-  return { excerpt, kind: value.kind, review };
+  const { excerpt, kind, review } = value;
+  return { excerpt, kind, review: review === null ? null : parseDelegationReviewResult(review) };
 };
 
 // ---------------------------------------------------------------------------------------------
