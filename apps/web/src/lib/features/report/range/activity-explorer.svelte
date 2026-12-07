@@ -87,6 +87,7 @@
     isFocusedTimelineDimension,
   } from '@ai-usage/report-core/focused-report-query';
   import { untrack } from 'svelte';
+  import { afterNavigate } from '$app/navigation';
   import type { DashboardDateRangeSearch, DashboardSearch } from '../../../foundation/dashboard/dashboard-search';
   import { dateFromIndex } from '../../../foundation/date-range';
   import { createDebouncedCommit } from '../../../foundation/navigation/debounced-commit';
@@ -122,6 +123,7 @@
     brushAxisTicks,
     customRangeFromIndexes,
     decideReportBrushAddress,
+    decideReportBrushLanding,
     type ReportBrushAddress,
     type ReportRangeProjection,
     reportBrushPendingAfter,
@@ -244,6 +246,25 @@
     }
     pendingRangeKeys = [];
     showAddressRange();
+  });
+
+  // Every landing, whatever it changed: a navigation that is not this brush's own may abort a range
+  // on its way and land on the address this brush already synchronized. SvelteKit runs this after
+  // the landed address has reached the effect above.
+  afterNavigate(() => {
+    const address = currentAddress();
+    const decision = decideReportBrushLanding(
+      { ...synchronizedAddress, gesture: controlState.interaction.type !== 'idle', pendingRangeKeys, traversed },
+      address,
+    );
+    if (decision.type === 'none') {
+      return;
+    }
+    pendingRangeKeys = [];
+    if (decision.type === 'replace') {
+      synchronizedAddress = address;
+      showAddressRange();
+    }
   });
 
   $effect(() => {

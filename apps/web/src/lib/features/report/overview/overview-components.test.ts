@@ -53,12 +53,14 @@ const rendererFrom = (loaded: unknown): SvelteServerModule => {
 };
 
 const repositoryDirectory = new URL('../../../../../../../', import.meta.url).pathname;
+// The range brushes listen to SvelteKit landings; outside SvelteKit they render without one.
+const navigationFixture = new URL('../core/report-ssr-navigation.fixture.ts', import.meta.url).pathname;
 const viteServer = await createServer({
   appType: 'custom',
   configFile: false,
   optimizeDeps: { exclude: ['svelte'], noDiscovery: true },
   plugins: [...svelte()],
-  resolve: { conditions: ['svelte'], dedupe: ['svelte'] },
+  resolve: { alias: { '$app/navigation': navigationFixture }, conditions: ['svelte'], dedupe: ['svelte'] },
   root: repositoryDirectory,
   server: { hmr: false, middlewareMode: true, watch: null, ws: false },
   ssr: { noExternal: true },

@@ -4,6 +4,7 @@ import {
   customRangeFromIndexes,
   customRangeFromInputs,
   decideReportBrushAddress,
+  decideReportBrushLanding,
   escapedRangeDraft,
   type ReportBrushAddressDecision,
   type ReportBrushHolding,
@@ -454,6 +455,65 @@ describe('the address decision of a range brush', () => {
           { optionsKey: '', rangeKey: sent.rangeKey },
         ),
       ).toEqual(acknowledge([]));
+    });
+  });
+
+  describe('a landing aborts every pending range it does not name', () => {
+    // Any navigation that lands was the last one started: a link, a sort or a filter built from the
+    // address before a brush range landed aborted that range, and lands on a range none of them names.
+    const holding = (overrides: Partial<ReportBrushHolding>): ReportBrushHolding => ({
+      gesture: false,
+      optionsKey: WEEK,
+      pendingRangeKeys: [R1],
+      rangeKey: R0,
+      traversed: false,
+      ...overrides,
+    });
+
+    test('nothing pending: nothing to abort', () => {
+      expect(decideReportBrushLanding(holding({ pendingRangeKeys: [] }), { optionsKey: WEEK, rangeKey: R0 })).toEqual({
+        type: 'none',
+      });
+    });
+
+    test('the landing names a pending range: the address decision acknowledges it', () => {
+      expect(
+        decideReportBrushLanding(holding({ pendingRangeKeys: [R1, R2] }), { optionsKey: WEEK, rangeKey: R2 }),
+      ).toEqual({ type: 'none' });
+      expect(
+        decideReportBrushLanding(holding({ gesture: true, pendingRangeKeys: [R1, R2] }), {
+          optionsKey: WEEK,
+          rangeKey: R1,
+        }),
+      ).toEqual({ type: 'none' });
+    });
+
+    test('idle: a landing on the synchronized range and options shows the address', () => {
+      expect(decideReportBrushLanding(holding({}), { optionsKey: WEEK, rangeKey: R0 })).toEqual({ type: 'replace' });
+    });
+
+    test('idle: a landing on the synchronized range with other options shows the address', () => {
+      expect(decideReportBrushLanding(holding({}), { optionsKey: DAY, rangeKey: R0 })).toEqual({ type: 'replace' });
+    });
+
+    test('idle: a landing on a range neither synchronized nor pending shows the address', () => {
+      expect(
+        decideReportBrushLanding(holding({ pendingRangeKeys: [R1, R2] }), { optionsKey: WEEK, rangeKey: RX }),
+      ).toEqual({ type: 'replace' });
+    });
+
+    test('during a gesture: the aborted ranges are no longer waited for and the gesture goes on', () => {
+      expect(decideReportBrushLanding(holding({ gesture: true }), { optionsKey: WEEK, rangeKey: R0 })).toEqual({
+        type: 'drop-pending',
+      });
+    });
+
+    test('after the landing, nothing is pending and the address decision has nothing left to replace', () => {
+      // A drop during a gesture keeps what the brush synchronized: the gesture's own commit is then
+      // the only range on its way, and the address it left behind is not a change.
+      expect(decideReportBrushAddress(holding({ pendingRangeKeys: [R2] }), { optionsKey: WEEK, rangeKey: R0 })).toEqual(
+        { type: 'none' },
+      );
     });
   });
 

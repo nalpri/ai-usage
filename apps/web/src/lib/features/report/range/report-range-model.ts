@@ -95,7 +95,9 @@ export type ReportBrushAddressDecision =
  * | range neither synchronized nor pending (Back, a link, ...) | replace            | wait    |
  *
  * A later navigation aborts an earlier one that has not landed, so the address reaching a pending
- * range supersedes every range committed or adopted before it: the last match is the one.
+ * range supersedes every range committed or adopted before it: the last match is the one. A landing
+ * that names none of the pending ranges aborted them all, even when the address names what the brush
+ * synchronized: `decideReportBrushLanding` answers it.
  */
 export const decideReportBrushAddress = (
   held: ReportBrushHolding,
@@ -118,6 +120,31 @@ export const decideReportBrushAddress = (
     return { type: 'apply-options' };
   }
   return { type: 'replace' };
+};
+
+export type ReportBrushLandingDecision =
+  /** Nothing was aborted, or the address decision answers the landing. */
+  | { readonly type: 'none' }
+  /** A gesture is under way: no pending range is waited for any more; the gesture goes on. */
+  | { readonly type: 'drop-pending' }
+  /** Every pending range was aborted: nothing is waited for and the brush shows the address. */
+  | { readonly type: 'replace' };
+
+/**
+ * What a range brush does when a navigation lands, whatever the address says. The navigation that
+ * lands is the last one started, so it aborted every navigation sent before it that had not landed.
+ * A landing on a range none of the pending entries names (a link, a sort or a filter built from the
+ * address while a brush range was on its way, which may change neither the range nor the options)
+ * leaves nothing on its way. A landing on a pending range is the address decision's to acknowledge.
+ */
+export const decideReportBrushLanding = (
+  held: ReportBrushHolding,
+  address: ReportBrushAddress,
+): ReportBrushLandingDecision => {
+  if (held.pendingRangeKeys.length === 0 || held.pendingRangeKeys.includes(address.rangeKey)) {
+    return { type: 'none' };
+  }
+  return held.gesture ? { type: 'drop-pending' } : { type: 'replace' };
 };
 
 /**
