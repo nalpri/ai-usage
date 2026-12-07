@@ -3295,6 +3295,8 @@ describe('Work list page scope before derived activity (characterization)', () =
     thread(10, 'Plain', 'fixture/alpha', 2, 'done');
     thread(11, 'Needle member', 'fixture/beta', 7);
     link(11, 'pull-request', 'github.com/fixture/alpha#11');
+    // Unobserved: the kept task 12 matches a search only through this member link, with no activity or project.
+    link(11, 'pull-request', 'github.com/fixture/needle#11');
     pullRequest('fixture/alpha', 11, 8);
     thread(12, 'Plain kept', 'fixture/beta', 1);
     db.query(
@@ -3304,6 +3306,17 @@ describe('Work list page scope before derived activity (characterization)', () =
     thread(13, 'Needle tie A', 'fixture/alpha', 3);
     thread(14, 'Needle tie B', 'fixture/alpha', 3);
     thread(15, 'Needle done tie', 'fixture/alpha', 4, 'done');
+    // A separated combination: the former member lists again on its own, and its links, activity and project
+    // no longer reach the former kept task.
+    thread(16, 'Needle separated', 'fixture/beta', 2);
+    link(16, 'pull-request', 'github.com/fixture/alpha#16');
+    link(16, 'pull-request', 'github.com/fixture/needle#16');
+    pullRequest('fixture/alpha', 16, 9);
+    thread(17, 'Plain was kept', 'fixture/beta', 1);
+    db.query(
+      `INSERT INTO work_thread_combinations (member_thread_id,kept_thread_id,ticket_key,combined_at,combine_command_id,separated_at,separate_command_id)
+        VALUES (?,?,'SHOP-2',?,?,?,?)`,
+    ).run(id(16), id(17), hour(2), randomUUID(), hour(3), randomUUID());
     return fixture;
   };
 
@@ -3340,22 +3353,26 @@ describe('Work list page scope before derived activity (characterization)', () =
       { project: null, search: null, tab: 'open' },
       [
         [
-          [6, 12],
-          [8, 12],
+          [6, 16],
+          [9, 16],
         ],
         [
-          [4, 5],
-          [5, 5],
+          [12, 4],
+          [6, 4],
         ],
         [
-          [2, 3],
-          [3, 3],
+          [5, 2],
+          [3, 2],
         ],
         [
-          [7, 13],
-          [3, 13],
+          [3, 7],
+          [3, 7],
         ],
-        [[14, 1], null],
+        [
+          [13, 14],
+          [3, 14],
+        ],
+        [[1, 17], null],
       ],
     ],
     [
@@ -3374,18 +3391,22 @@ describe('Work list page scope before derived activity (characterization)', () =
       { project: 'fixture/alpha', search: null, tab: 'open' },
       [
         [
-          [12, 4],
-          [6, 4],
+          [16, 12],
+          [8, 12],
         ],
         [
-          [5, 2],
-          [3, 2],
+          [4, 5],
+          [5, 5],
         ],
         [
-          [7, 13],
-          [3, 13],
+          [2, 7],
+          [3, 7],
         ],
-        [[14, 1], null],
+        [
+          [13, 14],
+          [3, 14],
+        ],
+        [[1], null],
       ],
     ],
     [
@@ -3393,7 +3414,11 @@ describe('Work list page scope before derived activity (characterization)', () =
       { project: null, search: 'needle', tab: 'open' },
       [
         [
-          [6, 5],
+          [6, 16],
+          [9, 16],
+        ],
+        [
+          [12, 5],
           [5, 5],
         ],
         [
@@ -3408,6 +3433,10 @@ describe('Work list page scope before derived activity (characterization)', () =
       { project: 'fixture/alpha', search: 'needle', tab: 'open' },
       [
         [
+          [16, 12],
+          [8, 12],
+        ],
+        [
           [5, 7],
           [3, 7],
         ],
@@ -3418,6 +3447,7 @@ describe('Work list page scope before derived activity (characterization)', () =
         [[1], null],
       ],
     ],
+    ['done tab and search', { project: null, search: 'needle', tab: 'done' }, [[[8, 15], null]]],
     ['done tab, project and search', { project: 'fixture/alpha', search: 'needle', tab: 'done' }, [[[8, 15], null]]],
   ];
 
