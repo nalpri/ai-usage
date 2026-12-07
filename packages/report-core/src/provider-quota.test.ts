@@ -292,6 +292,21 @@ const observation = (observedAt: string): ProviderQuotaObservation => ({
   ],
 });
 
+test('refuses an observation that repeats a window id, as the store key does, and accepts unique ids', () => {
+  const valid = observation('2026-07-15T10:00:00.000Z');
+  const [primary] = valid.windows;
+  if (!primary) {
+    throw new Error('the fixture holds one window');
+  }
+  const secondary = { ...primary, id: 'codex:secondary', group: 'weekly', limitSeconds: 604_800 };
+  expect(parseProviderQuotaObservation({ ...valid, windows: [primary, secondary] })).toEqual({
+    ...valid,
+    windows: [primary, secondary],
+  });
+  expect(parseProviderQuotaObservation({ ...valid, windows: [primary, { ...primary, usedPercent: 50 }] })).toBeNull();
+  expect(parseProviderQuotaObservation({ ...valid, windows: [primary, secondary, { ...primary }] })).toBeNull();
+});
+
 test('strictly parses observations and history request bounds', () => {
   const valid = observation('2026-07-15T10:00:00.000Z');
   expect(parseProviderQuotaObservation(valid)).toEqual(valid);

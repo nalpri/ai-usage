@@ -253,6 +253,63 @@ describe('provider status', () => {
     expect([' 30 ', '0', 0, -5, 150, '1e400'].map(clampPercent)).toEqual([30, 0, 0, 0, 100, null]);
   });
 
+  // The reading order is the top-level primary and secondary windows, then each additional limit under the
+  // record the windows come from (index order, primary before secondary), then the additional limits at the
+  // payload root when that record is nested under `rate_limit`. The first window that claims an id is kept.
+  const repeatedWindowIds: ReadonlyArray<{ id: string; name: string; rateLimits: Record<string, unknown> }> = [
+    {
+      name: 'a limit name and a model name that are the same (the named item, index 0, is first)',
+      id: 'm:primary',
+      rateLimits: {
+        additional_rate_limits: [
+          { limit_name: 'm', primary: { used_percent: 11, window_minutes: 300 } },
+          { model: 'm', primary: { used_percent: 22, window_minutes: 300 } },
+        ],
+      },
+    },
+    {
+      name: 'two items with the same limit name (index 0 is first)',
+      id: 'm:primary',
+      rateLimits: {
+        additional_rate_limits: [
+          { limit_name: 'm', primary: { used_percent: 11, window_minutes: 300 } },
+          { limit_name: 'm', primary: { used_percent: 22, window_minutes: 300 } },
+        ],
+      },
+    },
+    {
+      name: 'a limit named like the fallback of an unnamed item (the named item, index 0, is first)',
+      id: 'additional-2:primary',
+      rateLimits: {
+        additional_rate_limits: [
+          { limit_name: 'additional-2', primary: { used_percent: 11, window_minutes: 300 } },
+          { primary: { used_percent: 22, window_minutes: 300 } },
+        ],
+      },
+    },
+    {
+      name: 'one limit under the nested rate_limit and at the payload root (the nested one is first)',
+      id: 'm:primary',
+      rateLimits: {
+        rate_limit: {
+          additional_rate_limits: [{ limit_name: 'm', primary: { used_percent: 11, window_minutes: 300 } }],
+        },
+        additional_rate_limits: [{ limit_name: 'm', primary: { used_percent: 22, window_minutes: 300 } }],
+      },
+    },
+  ];
+
+  test.each(repeatedWindowIds)('keeps the first Codex window that claims an id: $name', ({ id, rateLimits }) => {
+    const status = normalizeCodexRateLimitStatus({
+      generatedAt: '2026-01-01T00:00:00.000Z',
+      source: 'local-history',
+      rateLimits,
+    });
+
+    // Exactly one window holds the id, and it is the first one read (used 11), not the later one (used 22).
+    expect(status?.windows.map((window) => [window.id, window.usedPercent])).toEqual([[id, 11]]);
+  });
+
   test('normalizes nested reset credit payloads', () => {
     const credits = normalizeProviderResetCredits(
       {

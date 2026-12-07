@@ -56,6 +56,51 @@ const lines: ReadonlyArray<{ name: string; stored: boolean; text: string }> = [
     text: rolloutLine({ additional_rate_limits: modelLimits(256) }, lineAt),
   },
   { name: '257 windows', stored: false, text: rolloutLine({ additional_rate_limits: modelLimits(257) }, lineAt) },
+  // Lines whose additional limits name one window id twice; the store's key is (observation, window id).
+  {
+    name: 'a limit name and a model name that are the same',
+    stored: true,
+    text: '{"timestamp":"2026-07-15T10:05:00.000Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"additional_rate_limits":[{"limit_name":"m","primary":{"used_percent":1,"window_minutes":300}},{"model":"m","primary":{"used_percent":1,"window_minutes":300}}]}}}',
+  },
+  {
+    name: 'two items with the same limit name',
+    stored: true,
+    text: rolloutLine(
+      {
+        additional_rate_limits: [
+          { limit_name: 'm', primary: { used_percent: 1, window_minutes: 300 } },
+          { limit_name: 'm', primary: { used_percent: 2, window_minutes: 300 } },
+        ],
+      },
+      lineAt,
+    ),
+  },
+  {
+    name: 'a limit named like the fallback id of an unnamed item',
+    stored: true,
+    text: rolloutLine(
+      {
+        additional_rate_limits: [
+          { limit_name: 'additional-2', primary: { used_percent: 1, window_minutes: 300 } },
+          { primary: { used_percent: 2, window_minutes: 300 } },
+        ],
+      },
+      lineAt,
+    ),
+  },
+  {
+    name: 'one named limit under the nested rate_limit and at the payload root',
+    stored: true,
+    text: rolloutLine(
+      {
+        additional_rate_limits: [{ limit_name: 'm', primary: { used_percent: 2, window_minutes: 300 } }],
+        rate_limit: {
+          additional_rate_limits: [{ limit_name: 'm', primary: { used_percent: 1, window_minutes: 300 } }],
+        },
+      },
+      lineAt,
+    ),
+  },
 ];
 
 const homes: string[] = [];

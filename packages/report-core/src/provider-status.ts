@@ -339,6 +339,21 @@ const rootRateLimitRecord = (payload: unknown): Record<string, unknown> | null =
   return isRecord(payload.rate_limit) ? payload.rate_limit : payload;
 };
 
+/**
+ * The windows in reading order, each id once: the first window that claims an id is kept and later ones
+ * are left out, because the quota store keys a window by its observation and its id.
+ */
+const firstWindowPerId = (windows: ReadonlyArray<ProviderLimitWindow | null>): ProviderLimitWindow[] => {
+  const ids = new Set<string>();
+  return windows.filter((window): window is ProviderLimitWindow => {
+    if (window === null || ids.has(window.id)) {
+      return false;
+    }
+    ids.add(window.id);
+    return true;
+  });
+};
+
 const deriveState = (windows: ProviderLimitWindow[], warnings: string[] = []): ProviderStatusState => {
   if (warnings.length && !windows.length) {
     return 'partial';
@@ -376,12 +391,12 @@ export const normalizeCodexRateLimitStatus = (input: CodexRateLimitStatusInput):
     'global',
     blocked,
   );
-  const windows = [
+  const windows = firstWindowPerId([
     primary,
     secondary,
     ...additionalRateLimits(rateLimits),
     ...(payload && payload !== rateLimits ? additionalRateLimits(payload) : []),
-  ].filter((window) => window !== null);
+  ]);
   const creditsValue = creditCount(rateLimits.credits);
   const warnings = windows.length ? [] : ['No quota windows were present in the latest Codex rate limit payload.'];
   const status: ProviderStatus = {

@@ -746,6 +746,8 @@ export const parseProviderQuotaObservation = (value: unknown): ProviderQuotaObse
       STATUS_STATES.has(String(value.state))
     ) ||
     windows.some((window) => window === null) ||
+    // The store keys a window by its observation and its id: what this accepts, that key accepts.
+    new Set(windows.map((window) => window?.id)).size !== windows.length ||
     (value.accountScope !== null && typeof value.accountScope !== 'string') ||
     (value.machineLabel !== null && typeof value.machineLabel !== 'string') ||
     (value.plan !== null && typeof value.plan !== 'string') ||
