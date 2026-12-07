@@ -1,4 +1,5 @@
 import { Database } from 'bun:sqlite';
+import { closeSync, openSync, readSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import {
   createShapeScrubber,
@@ -23,7 +24,8 @@ import {
  *   bun tools/harness-database-shapes.ts --harness opencode --session <id> <opencode.db>
  *   bun tools/harness-database-shapes.ts --harness cursor --composer <id> <state.vscdb>
  *   bun tools/harness-database-shapes.ts --harness cursor --csv <export.csv>
- * The database is opened read-only; the tool writes only to stdout.
+ * The database is opened read-only and must not be in WAL mode (run the tool on a `VACUUM INTO`
+ * copy); the tool writes only to stdout.
  *
  * What a database sample holds:
  * - only the tables the collectors read (OpenCode: `session`/`message`/`part` and
@@ -369,12 +371,36 @@ const scriptOf = (tables: readonly SelectedTable[], rules: ShapeRules): string =
   return `${statements.join('\n')}\n`;
 };
 
+// The SQLite header's file format write and read versions (bytes 18 and 19): 2 means WAL mode.
+const SQLITE_HEADER_VERSION_OFFSET = 18;
+const SQLITE_WAL_VERSION = 2;
+
+/**
+ * Refuses a database in WAL mode: even a read-only connection creates `-wal` and `-shm` files beside
+ * it. Opening it as immutable would avoid that but silently skip what a live `-wal` file still holds.
+ */
+const assertRollbackJournal = (databasePath: string): void => {
+  const versions = new Uint8Array(2);
+  const descriptor = openSync(databasePath, 'r');
+  try {
+    readSync(descriptor, versions, 0, versions.length, SQLITE_HEADER_VERSION_OFFSET);
+  } finally {
+    closeSync(descriptor);
+  }
+  if (versions.includes(SQLITE_WAL_VERSION)) {
+    throw new Error(
+      'The database is in WAL mode, and opening it would write -wal and -shm files beside it. Run the tool on a copy made with VACUUM INTO.',
+    );
+  }
+};
+
 /** One session (OpenCode) or composer (Cursor) of a harness database, scrubbed, as a SQL script. */
 export const scrubHarnessDatabase = (
   harness: DatabaseShapeHarness,
   databasePath: string,
   selection: string,
 ): string => {
+  assertRollbackJournal(databasePath);
   const database = new Database(databasePath, { readonly: true });
   try {
     return harness === 'opencode'

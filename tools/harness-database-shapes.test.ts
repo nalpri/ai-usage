@@ -1,6 +1,6 @@
 import { Database } from 'bun:sqlite';
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { HARNESS_ADAPTERS, selectedHarnessAdapters } from '@ai-usage/local-collectors/collectors';
@@ -321,6 +321,25 @@ describe('OpenCode database shapes', () => {
       expect(() => scrubHarnessDatabase('opencode', databasePath, 'ses_missing')).toThrow(
         'The selected session is in none of the session tables.',
       );
+    },
+    DATABASE_TEST_TIMEOUT_MS,
+  );
+
+  test(
+    'refuses a database in WAL mode without writing a file beside it',
+    async () => {
+      const root = await makeRoot();
+      const databasePath = path.join(root, 'opencode.db');
+      writeLegacyOpenCodeDatabase(databasePath);
+      const writer = new Database(databasePath);
+      writer.exec('PRAGMA journal_mode = wal');
+      writer.close();
+      const before = await readdir(root);
+
+      expect(() => scrubHarnessDatabase('opencode', databasePath, 'ses_private')).toThrow(
+        'The database is in WAL mode',
+      );
+      expect(await readdir(root)).toEqual(before);
     },
     DATABASE_TEST_TIMEOUT_MS,
   );
