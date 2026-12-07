@@ -1,7 +1,10 @@
+import * as Result from 'effect/Result';
+import * as Schema from 'effect/Schema';
 import { isCanonicalInstant } from './canonical-instant';
 import { isRecord } from './datasets';
 import type { HarnessKey } from './harness-metadata';
 import { MAX_PORTABLE_USAGE_ROWS } from './portable-usage';
+import { decodeOwned, utf8MaxBytes } from './schema-boundary';
 import { isServedRevision } from './served-revision';
 
 export const collectionSourceIds = [
@@ -277,41 +280,49 @@ export type SourceControlCommand =
   | { readonly command: 'run-all' }
   | { readonly command: 'detect-all' };
 
-const commandHasExactKeys = (record: Record<string, unknown>, expected: readonly string[]): boolean => {
-  const keys = Object.keys(record).sort();
-  return keys.length === expected.length && keys.every((key, index) => key === expected[index]);
+/** A source id of the catalogue. Shared with the control plane, whose commands name sources too. */
+export const CollectionSourceIdSchema = Schema.declare(isCollectionSourceId, { expected: 'a collection source ID' });
+
+/** The command the Sources page sends. Exported for the web contract's command schema. */
+export const SourceControlCommandSchema = Schema.Union([
+  Schema.Struct({
+    command: Schema.Literal('set-enabled'),
+    enabled: Schema.Boolean,
+    sourceId: CollectionSourceIdSchema,
+  }),
+  Schema.Struct({ command: Schema.Literal('run-now'), sourceId: CollectionSourceIdSchema }),
+  Schema.Struct({ command: Schema.Literals(['run-all', 'detect-all']) }),
+]);
+
+const decodeSourceControlCommand = decodeOwned(SourceControlCommandSchema);
+
+/**
+ * The message of a refused command, chosen by the command it names: the page shows it, so it keeps the
+ * hand parser's text. This picks a message only; the schema has already refused the value.
+ */
+const commandFailureMessage = (value: unknown): string => {
+  if (!isRecord(value) || typeof value.command !== 'string') {
+    return 'Source control command must be an object.';
+  }
+  switch (value.command) {
+    case 'run-all':
+    case 'detect-all':
+      return 'Source control command contains unknown fields.';
+    case 'run-now':
+      return 'Run-now requires one known source ID.';
+    case 'set-enabled':
+      return 'Set-enabled requires one known source ID and a boolean policy.';
+    default:
+      return 'Unknown source control command.';
+  }
 };
 
 export const parseSourceControlCommand = (value: unknown): SourceControlCommand => {
-  if (!isRecord(value) || typeof value.command !== 'string') {
-    throw new Error('Source control command must be an object.');
+  const decoded = decodeSourceControlCommand(value);
+  if (Result.isFailure(decoded)) {
+    throw new Error(commandFailureMessage(value));
   }
-  if (value.command === 'run-all' || value.command === 'detect-all') {
-    if (!commandHasExactKeys(value, ['command'])) {
-      throw new Error('Source control command contains unknown fields.');
-    }
-    return { command: value.command };
-  }
-  if (value.command === 'run-now') {
-    if (!(commandHasExactKeys(value, ['command', 'sourceId']) && isCollectionSourceId(value.sourceId))) {
-      throw new Error('Run-now requires one known source ID.');
-    }
-    return { command: value.command, sourceId: value.sourceId };
-  }
-  if (value.command === 'set-enabled') {
-    if (
-      !(commandHasExactKeys(value, ['command', 'enabled', 'sourceId']) && isCollectionSourceId(value.sourceId)) ||
-      typeof value.enabled !== 'boolean'
-    ) {
-      throw new Error('Set-enabled requires one known source ID and a boolean policy.');
-    }
-    return {
-      command: value.command,
-      enabled: value.enabled,
-      sourceId: value.sourceId,
-    };
-  }
-  throw new Error('Unknown source control command.');
+  return { ...decoded.success };
 };
 
 export type SourcePolicyState = 'enabled' | 'disabled';
@@ -477,27 +488,6 @@ export class SourceControlParseError extends Error {
   override readonly name = 'SourceControlParseError';
 }
 
-const sourcePolicyStates = new Set<SourcePolicyState>(['enabled', 'disabled']);
-const sourceAvailabilities = new Set<SourceAvailability>(['detected', 'not-detected', 'unsupported', 'misconfigured']);
-const sourceLifecycles = new Set<SourceLifecycle>(['dormant', 'scheduled', 'queued', 'running', 'pausing']);
-const sourceOutcomes = new Set<SourceLastOutcome>(['not-run', 'success', 'warning', 'failed', 'skipped', 'timed-out']);
-const sourceReasonCodes = new Set<SourceReasonCode>([
-  'none',
-  'input-missing',
-  'input-unreadable',
-  'unsupported-platform',
-  'misconfigured',
-  'policy-disabled',
-  'stale-policy',
-  'already-pending',
-  'run-unavailable',
-  'run-failed',
-  'timed-out',
-  'shutting-down',
-  'partial-results',
-]);
-const progressPhases = new Set<SourceProgressPhase>(['discovering', 'reading', 'normalizing', 'importing']);
-const publicationOutcomes = new Set<SourcePublicationView['lastOutcome']>(['not-run', 'success', 'failed']);
 const boundedCodePattern = /^[a-zA-Z0-9._-]{1,64}$/;
 const unsafeWarningCodeCharacterPattern = /[^a-zA-Z0-9._-]/g;
 
@@ -516,109 +506,81 @@ const parseFailure = (message: string): never => {
   throw new SourceControlParseError(message);
 };
 
-const hasOnlyRecordKeys = (record: Record<string, unknown>, allowed: readonly string[]): boolean => {
-  const allowedKeys = new Set(allowed);
-  return Object.keys(record).every((key) => allowedKeys.has(key));
+const textEncoder = new TextEncoder();
+
+const serializedBytes = (value: unknown): number => textEncoder.encode(JSON.stringify(value)).byteLength;
+
+const assertSerializedBound = (value: unknown, maximumBytes: number, label: string): void => {
+  let serialized = '';
+  try {
+    serialized = JSON.stringify(value);
+  } catch {
+    parseFailure(`${label} is not serializable.`);
+  }
+  if (textEncoder.encode(serialized).byteLength > maximumBytes) {
+    parseFailure(`${label} exceeds its size limit.`);
+  }
 };
 
-const isBoundedString = (value: unknown, maximum: number = sourceControlBounds.maxMessageLength): value is string =>
-  typeof value === 'string' && value.length > 0 && new TextEncoder().encode(value).byteLength <= maximum;
-
-const isNonNegativeSafeInteger = (value: unknown): value is number =>
-  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
-
-const isBoundedNonNegativeInteger = (value: unknown, maximum: number): value is number =>
-  isNonNegativeSafeInteger(value) && value <= maximum;
-
-const isIsoTimestamp = (value: unknown): value is string => isCanonicalInstant(value);
-
-const isOptionalIsoTimestamp = (value: unknown): value is string | undefined =>
-  value === undefined || isIsoTimestamp(value);
-
-const isOptionalBoundedInteger = (value: unknown, maximum: number): value is number | undefined =>
-  value === undefined || isBoundedNonNegativeInteger(value, maximum);
-
-const isReason = (value: unknown): value is SourceReason => {
-  if (!(isRecord(value) && hasOnlyRecordKeys(value, ['code', 'message']))) {
-    return false;
-  }
-  return (
-    sourceReasonCodes.has(value.code as SourceReasonCode) &&
-    (value.message === undefined || isBoundedString(value.message))
+/**
+ * The serialized size bound as a check, for the exported schemas that Standard Schema consumers run
+ * whole. The parsers run `assertSerializedBound` before decoding instead: it bounds the work on hostile
+ * input and owns the size and serialization messages.
+ */
+const serializedWithin = <T>(maximumBytes: number) =>
+  Schema.makeFilter<T>(
+    (value) => serializedBytes(value) <= maximumBytes || `Expected at most ${maximumBytes} serialized bytes`,
   );
-};
 
-const isWarning = (value: unknown): value is SourceWarning =>
-  isRecord(value) &&
-  hasOnlyRecordKeys(value, ['code', 'message']) &&
-  typeof value.code === 'string' &&
-  boundedCodePattern.test(value.code) &&
-  (value.message === undefined || isBoundedString(value.message));
+/** A non-empty string of at most `maximumBytes` UTF-8 bytes. */
+const BoundedText = (maximumBytes: number = sourceControlBounds.maxMessageLength) =>
+  Schema.String.check(Schema.isMinLength(1), utf8MaxBytes(maximumBytes));
+/** A non-negative safe integer of at most `maximum` (`isInt` accepts only safe integers). */
+const BoundedCount = (maximum: number) =>
+  Schema.Number.check(Schema.isInt(), Schema.isBetween({ maximum, minimum: 0 }));
+const NonNegativeSafeInteger = Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0));
+const Generation = BoundedCount(sourceControlBounds.maxGeneration);
+const IsoTimestamp = Schema.declare(isCanonicalInstant, { expected: 'a canonical ISO timestamp' });
+const PublicationRevision = Schema.declare(isServedRevision, { expected: 'a canonical opaque identifier' });
+const BoundedCode = Schema.String.check(Schema.isPattern(boundedCodePattern));
+const InstanceId = BoundedText(160);
 
-const isProgress = (value: unknown): value is SourceProgress =>
-  isRecord(value) &&
-  hasOnlyRecordKeys(value, ['completed', 'message', 'phase', 'total']) &&
-  progressPhases.has(value.phase as SourceProgressPhase) &&
-  isOptionalBoundedInteger(value.completed, sourceControlBounds.maxCount) &&
-  isOptionalBoundedInteger(value.total, sourceControlBounds.maxCount) &&
-  (value.message === undefined || isBoundedString(value.message));
+const SourceReasonSchema = Schema.Struct({
+  code: Schema.Literals([
+    'none',
+    'input-missing',
+    'input-unreadable',
+    'unsupported-platform',
+    'misconfigured',
+    'policy-disabled',
+    'stale-policy',
+    'already-pending',
+    'run-unavailable',
+    'run-failed',
+    'timed-out',
+    'shutting-down',
+    'partial-results',
+  ]),
+  message: Schema.optional(BoundedText()),
+});
 
-const isSourceEntry = (value: unknown): value is SourceControlEntryView => {
-  if (
-    !(
-      isRecord(value) &&
-      hasOnlyRecordKeys(value, [
-        'availability',
-        'cadenceMs',
-        'durationMs',
-        'id',
-        'inputCount',
-        'label',
-        'lastFinishedAt',
-        'lastOutcome',
-        'lastStartedAt',
-        'lastSuccessAt',
-        'lifecycle',
-        'nextDueAt',
-        'outputCount',
-        'policy',
-        'progress',
-        'queueDelayMs',
-        'reason',
-        'warnings',
-      ])
-    )
-  ) {
-    return false;
-  }
-  if (!isCollectionSourceId(value.id)) {
-    return false;
-  }
-  const definition = getCollectionSourceDefinition(value.id);
-  return (
-    value.label === definition.label &&
-    sourcePolicyStates.has(value.policy as SourcePolicyState) &&
-    sourceAvailabilities.has(value.availability as SourceAvailability) &&
-    sourceLifecycles.has(value.lifecycle as SourceLifecycle) &&
-    sourceOutcomes.has(value.lastOutcome as SourceLastOutcome) &&
-    value.cadenceMs === definition.cadenceMs &&
-    isOptionalBoundedInteger(value.durationMs, sourceControlBounds.maxDurationMs) &&
-    isOptionalBoundedInteger(value.inputCount, sourceControlBounds.maxCount) &&
-    isOptionalBoundedInteger(value.outputCount, sourceControlBounds.maxCount) &&
-    isOptionalBoundedInteger(value.queueDelayMs, sourceControlBounds.maxQueueDelayMs) &&
-    isOptionalIsoTimestamp(value.lastFinishedAt) &&
-    isOptionalIsoTimestamp(value.lastStartedAt) &&
-    isOptionalIsoTimestamp(value.lastSuccessAt) &&
-    isOptionalIsoTimestamp(value.nextDueAt) &&
-    isReason(value.reason) &&
-    (value.progress === undefined || isProgress(value.progress)) &&
-    Array.isArray(value.warnings) &&
-    value.warnings.length <= sourceControlBounds.maxWarningsPerSource &&
-    value.warnings.every(isWarning)
-  );
-};
+const SourceWarningSchema = Schema.Struct({ code: BoundedCode, message: Schema.optional(BoundedText()) });
 
-const isSourceLifecycleConsistent = (source: SourceControlEntryView): boolean => {
+const SourceProgressSchema = Schema.Struct({
+  completed: Schema.optional(BoundedCount(sourceControlBounds.maxCount)),
+  message: Schema.optional(BoundedText()),
+  phase: Schema.Literals(['discovering', 'reading', 'normalizing', 'importing']),
+  total: Schema.optional(BoundedCount(sourceControlBounds.maxCount)),
+});
+
+interface SourceLifecycleFacts {
+  readonly availability: SourceAvailability;
+  readonly lifecycle: SourceLifecycle;
+  readonly policy: SourcePolicyState;
+  readonly progress?: unknown;
+}
+
+const isSourceLifecycleConsistent = (source: SourceLifecycleFacts): boolean => {
   if (source.progress !== undefined && source.lifecycle !== 'running' && source.lifecycle !== 'pausing') {
     return false;
   }
@@ -634,70 +596,182 @@ const isSourceLifecycleConsistent = (source: SourceControlEntryView): boolean =>
   return true;
 };
 
-const isPublication = (value: unknown): value is SourcePublicationView => {
-  if (
-    !(
-      isRecord(value) &&
-      hasOnlyRecordKeys(value, [
-        'acknowledgedRequestGeneration',
-        'dirty',
-        'dirtyGeneration',
-        'lastDurationMs',
-        'lastOutcome',
-        'lastPublishedAt',
-        'pendingDemand',
-        'publishedGeneration',
-        'queued',
-        'requestedGeneration',
-        'revision',
-        'rtkCompletedGeneration',
-        'rtkRequiredGeneration',
-        'running',
-      ])
-    )
-  ) {
-    return false;
-  }
-  return (
-    typeof value.dirty === 'boolean' &&
-    typeof value.pendingDemand === 'boolean' &&
-    typeof value.queued === 'boolean' &&
-    typeof value.running === 'boolean' &&
-    publicationOutcomes.has(value.lastOutcome as SourcePublicationView['lastOutcome']) &&
-    isBoundedNonNegativeInteger(value.acknowledgedRequestGeneration, sourceControlBounds.maxGeneration) &&
-    isBoundedNonNegativeInteger(value.dirtyGeneration, sourceControlBounds.maxGeneration) &&
-    isBoundedNonNegativeInteger(value.publishedGeneration, sourceControlBounds.maxGeneration) &&
-    isBoundedNonNegativeInteger(value.requestedGeneration, sourceControlBounds.maxGeneration) &&
-    isBoundedNonNegativeInteger(value.rtkCompletedGeneration, sourceControlBounds.maxGeneration) &&
-    isBoundedNonNegativeInteger(value.rtkRequiredGeneration, sourceControlBounds.maxGeneration) &&
-    isOptionalBoundedInteger(value.lastDurationMs, sourceControlBounds.maxDurationMs) &&
-    isOptionalIsoTimestamp(value.lastPublishedAt) &&
-    (value.revision === undefined || isServedRevision(value.revision)) &&
-    value.acknowledgedRequestGeneration <= value.requestedGeneration &&
-    value.publishedGeneration <= value.dirtyGeneration &&
-    value.rtkCompletedGeneration <= value.rtkRequiredGeneration &&
-    value.rtkRequiredGeneration <= value.dirtyGeneration &&
-    !(value.queued && value.running) &&
-    value.dirty === value.dirtyGeneration > value.publishedGeneration &&
-    value.pendingDemand ===
-      (value.requestedGeneration > value.acknowledgedRequestGeneration ||
-        value.dirtyGeneration > value.publishedGeneration)
-  );
-};
+const SourceEntrySchema = Schema.Struct({
+  availability: Schema.Literals(['detected', 'not-detected', 'unsupported', 'misconfigured']),
+  cadenceMs: Schema.Number,
+  durationMs: Schema.optional(BoundedCount(sourceControlBounds.maxDurationMs)),
+  id: CollectionSourceIdSchema,
+  inputCount: Schema.optional(BoundedCount(sourceControlBounds.maxCount)),
+  label: Schema.String,
+  lastFinishedAt: Schema.optional(IsoTimestamp),
+  lastOutcome: Schema.Literals(['not-run', 'success', 'warning', 'failed', 'skipped', 'timed-out']),
+  lastStartedAt: Schema.optional(IsoTimestamp),
+  lastSuccessAt: Schema.optional(IsoTimestamp),
+  lifecycle: Schema.Literals(['dormant', 'scheduled', 'queued', 'running', 'pausing']),
+  nextDueAt: Schema.optional(IsoTimestamp),
+  outputCount: Schema.optional(BoundedCount(sourceControlBounds.maxCount)),
+  policy: Schema.Literals(['enabled', 'disabled']),
+  progress: Schema.optional(SourceProgressSchema),
+  queueDelayMs: Schema.optional(BoundedCount(sourceControlBounds.maxQueueDelayMs)),
+  reason: SourceReasonSchema,
+  warnings: Schema.Array(SourceWarningSchema).check(Schema.isMaxLength(sourceControlBounds.maxWarningsPerSource)),
+}).check(
+  Schema.makeFilter((source) => {
+    const definition = getCollectionSourceDefinition(source.id);
+    return [
+      ...(source.label === definition.label ? [] : [{ issue: 'Expected the label of the source', path: ['label'] }]),
+      ...(source.cadenceMs === definition.cadenceMs
+        ? []
+        : [{ issue: 'Expected the cadence of the source', path: ['cadenceMs'] }]),
+      ...(isSourceLifecycleConsistent(source)
+        ? []
+        : [
+            {
+              issue: 'Expected a lifecycle consistent with the policy, availability and progress',
+              path: ['lifecycle'],
+            },
+          ]),
+    ];
+  }),
+);
 
-const assertSerializedBound = (value: unknown, maximumBytes: number, label: string): void => {
-  let serialized = '';
-  try {
-    serialized = JSON.stringify(value);
-  } catch {
-    parseFailure(`${label} is not serializable.`);
-  }
-  if (new TextEncoder().encode(serialized).byteLength > maximumBytes) {
-    parseFailure(`${label} exceeds its size limit.`);
-  }
-};
+type DecodedSourceEntry = typeof SourceEntrySchema.Type;
 
-const copySourceControlEntry = (source: SourceControlEntryView): SourceControlEntryView => ({
+const SourcePublicationSchema = Schema.Struct({
+  acknowledgedRequestGeneration: Generation,
+  dirty: Schema.Boolean,
+  dirtyGeneration: Generation,
+  lastDurationMs: Schema.optional(BoundedCount(sourceControlBounds.maxDurationMs)),
+  lastOutcome: Schema.Literals(['not-run', 'success', 'failed']),
+  lastPublishedAt: Schema.optional(IsoTimestamp),
+  pendingDemand: Schema.Boolean,
+  publishedGeneration: Generation,
+  queued: Schema.Boolean,
+  requestedGeneration: Generation,
+  revision: Schema.optional(PublicationRevision),
+  rtkCompletedGeneration: Generation,
+  rtkRequiredGeneration: Generation,
+  running: Schema.Boolean,
+}).check(
+  Schema.makeFilter((publication) => [
+    ...(publication.acknowledgedRequestGeneration <= publication.requestedGeneration
+      ? []
+      : [{ issue: 'Expected no acknowledgement past the request', path: ['acknowledgedRequestGeneration'] }]),
+    ...(publication.publishedGeneration <= publication.dirtyGeneration
+      ? []
+      : [{ issue: 'Expected no publication past the dirty generation', path: ['publishedGeneration'] }]),
+    ...(publication.rtkCompletedGeneration <= publication.rtkRequiredGeneration
+      ? []
+      : [{ issue: 'Expected no RTK completion past its requirement', path: ['rtkCompletedGeneration'] }]),
+    ...(publication.rtkRequiredGeneration <= publication.dirtyGeneration
+      ? []
+      : [{ issue: 'Expected no RTK requirement past the dirty generation', path: ['rtkRequiredGeneration'] }]),
+    ...(publication.queued && publication.running
+      ? [{ issue: 'Expected a publication queued or running, not both', path: ['queued'] }]
+      : []),
+    ...(publication.dirty === publication.dirtyGeneration > publication.publishedGeneration
+      ? []
+      : [{ issue: 'Expected dirty exactly when the dirty generation is unpublished', path: ['dirty'] }]),
+    ...(publication.pendingDemand ===
+    (publication.requestedGeneration > publication.acknowledgedRequestGeneration ||
+      publication.dirtyGeneration > publication.publishedGeneration)
+      ? []
+      : [
+          {
+            issue: 'Expected pending demand exactly when a request or a change is outstanding',
+            path: ['pendingDemand'],
+          },
+        ]),
+  ]),
+);
+
+type DecodedPublication = typeof SourcePublicationSchema.Type;
+
+const SourceControlSnapshotSchema = Schema.Struct({
+  generatedAt: IsoTimestamp,
+  generation: Generation,
+  instanceId: InstanceId,
+  publication: SourcePublicationSchema,
+  queueDepth: BoundedCount(sourceControlBounds.maxQueueDepth),
+  runningCount: BoundedCount(sourceControlBounds.maxRunningCount),
+  sources: Schema.Array(SourceEntrySchema),
+}).check(
+  Schema.makeFilter(({ publication, queueDepth, runningCount, sources }) => {
+    const sourceIds = new Set(sources.map(({ id }) => id));
+    const activeCount = sources.filter(({ lifecycle }) => lifecycle === 'running' || lifecycle === 'pausing').length;
+    const visiblyQueuedCount = sources.filter(({ lifecycle }) => lifecycle === 'queued').length;
+    const completeCatalogue =
+      sources.length === collectionSourceDefinitions.length &&
+      sourceIds.size === collectionSourceDefinitions.length &&
+      collectionSourceIds.every((sourceId) => sourceIds.has(sourceId));
+    return [
+      ...(completeCatalogue
+        ? []
+        : [{ issue: 'Expected every source of the catalogue exactly once', path: ['sources'] }]),
+      ...(runningCount === activeCount
+        ? []
+        : [{ issue: 'Expected the count of running and pausing sources', path: ['runningCount'] }]),
+      ...(activeCount + (publication.running ? 1 : 0) <= sourceControlBounds.maxRunningCount
+        ? []
+        : [{ issue: 'Expected no more running work than the running limit', path: ['runningCount'] }]),
+      ...(queueDepth >= visiblyQueuedCount + (publication.queued ? 1 : 0)
+        ? []
+        : [{ issue: 'Expected a queue depth covering the queued work', path: ['queueDepth'] }]),
+    ];
+  }),
+);
+
+type DecodedSnapshot = typeof SourceControlSnapshotSchema.Type;
+
+const SourceControlCommandErrorSchema = Schema.Struct({
+  message: BoundedText(),
+  reason: BoundedCode,
+  tag: Schema.Literal('SourceControlCommandError'),
+});
+
+/** The command response around `snapshot`: one shape, two uses (the parser's envelope, the export). */
+const commandResponseSchema = <S extends Schema.Top>(snapshot: S) =>
+  Schema.Union([
+    Schema.Struct({
+      accepted: Schema.Union([Schema.Boolean, BoundedCount(collectionSourceIds.length)]),
+      ok: Schema.Literal(true),
+      snapshot,
+    }),
+    Schema.Struct({ error: SourceControlCommandErrorSchema, ok: Schema.Literal(false) }),
+  ]);
+
+/**
+ * The parser's envelope: the snapshot is left to `parseSourceControlSnapshot`, which carries its own
+ * size bound and messages (a refused snapshot is reported as such, not as a refused response).
+ */
+const SourceControlCommandResponseEnvelope = commandResponseSchema(Schema.optional(Schema.Unknown));
+
+/**
+ * The whole command response, the snapshot and its serialized bound included. Exported for the web
+ * contract's response schema, which validates through Standard Schema rather than through the parser.
+ * The parser's bound on the whole response needs no check here: around a snapshot within its own
+ * bound, the envelope's bounded fields cannot reach it.
+ */
+export const SourceControlCommandResponseSchema = commandResponseSchema(
+  SourceControlSnapshotSchema.check(serializedWithin(sourceControlBounds.maxSnapshotBytes)),
+);
+
+const ReportPublishedEventSchema = Schema.Struct({
+  instanceId: InstanceId,
+  publishedAt: IsoTimestamp,
+  revision: PublicationRevision,
+  sourceControlGeneration: NonNegativeSafeInteger,
+});
+
+const decodeSourceEntry = decodeOwned(SourceEntrySchema);
+const decodeSnapshot = decodeOwned(SourceControlSnapshotSchema);
+const decodeCommandResponseEnvelope = decodeOwned(SourceControlCommandResponseEnvelope);
+const decodeReportPublishedEvent = decodeOwned(ReportPublishedEventSchema);
+
+// The nested reason, warnings and progress are copied with every key the input held, as the hand
+// parser did: an optional key holding `undefined` stays (the characterization table pins it), which
+// the exact optional types of the views do not describe, hence the assertions on these three copies.
+const copySourceControlEntry = (source: DecodedSourceEntry): SourceControlEntryView => ({
   availability: source.availability,
   cadenceMs: source.cadenceMs,
   id: source.id,
@@ -705,8 +779,8 @@ const copySourceControlEntry = (source: SourceControlEntryView): SourceControlEn
   lastOutcome: source.lastOutcome,
   lifecycle: source.lifecycle,
   policy: source.policy,
-  reason: { ...source.reason },
-  warnings: source.warnings.map((warning) => ({ ...warning })),
+  reason: { ...source.reason } as SourceReason,
+  warnings: source.warnings.map((warning) => ({ ...warning }) as SourceWarning),
   ...(source.durationMs === undefined ? {} : { durationMs: source.durationMs }),
   ...(source.inputCount === undefined ? {} : { inputCount: source.inputCount }),
   ...(source.lastFinishedAt === undefined ? {} : { lastFinishedAt: source.lastFinishedAt }),
@@ -714,91 +788,53 @@ const copySourceControlEntry = (source: SourceControlEntryView): SourceControlEn
   ...(source.lastSuccessAt === undefined ? {} : { lastSuccessAt: source.lastSuccessAt }),
   ...(source.nextDueAt === undefined ? {} : { nextDueAt: source.nextDueAt }),
   ...(source.outputCount === undefined ? {} : { outputCount: source.outputCount }),
-  ...(source.progress === undefined ? {} : { progress: { ...source.progress } }),
+  ...(source.progress === undefined ? {} : { progress: { ...source.progress } as SourceProgress }),
   ...(source.queueDelayMs === undefined ? {} : { queueDelayMs: source.queueDelayMs }),
+});
+
+const copyPublication = (publication: DecodedPublication): SourcePublicationView => ({
+  acknowledgedRequestGeneration: publication.acknowledgedRequestGeneration,
+  dirty: publication.dirty,
+  dirtyGeneration: publication.dirtyGeneration,
+  lastOutcome: publication.lastOutcome,
+  pendingDemand: publication.pendingDemand,
+  publishedGeneration: publication.publishedGeneration,
+  queued: publication.queued,
+  requestedGeneration: publication.requestedGeneration,
+  rtkCompletedGeneration: publication.rtkCompletedGeneration,
+  rtkRequiredGeneration: publication.rtkRequiredGeneration,
+  running: publication.running,
+  ...(publication.lastDurationMs === undefined ? {} : { lastDurationMs: publication.lastDurationMs }),
+  ...(publication.lastPublishedAt === undefined ? {} : { lastPublishedAt: publication.lastPublishedAt }),
+  ...(publication.revision === undefined ? {} : { revision: publication.revision }),
+});
+
+const copySnapshot = (snapshot: DecodedSnapshot): SourceControlView => ({
+  generatedAt: snapshot.generatedAt,
+  generation: snapshot.generation,
+  instanceId: snapshot.instanceId,
+  publication: copyPublication(snapshot.publication),
+  queueDepth: snapshot.queueDepth,
+  runningCount: snapshot.runningCount,
+  sources: snapshot.sources.map(copySourceControlEntry),
 });
 
 export const parseSourceControlEntryView = (value: unknown): SourceControlEntryView => {
   assertSerializedBound(value, sourceControlBounds.maxEventBytes, 'Source control entry');
-  if (!(isSourceEntry(value) && isSourceLifecycleConsistent(value))) {
+  const decoded = decodeSourceEntry(value);
+  if (Result.isFailure(decoded)) {
     return parseFailure('Source control entry is invalid.');
   }
-  return copySourceControlEntry(value);
+  return copySourceControlEntry(decoded.success);
 };
 
 export const parseSourceControlSnapshot = (value: unknown): SourceControlView => {
   assertSerializedBound(value, sourceControlBounds.maxSnapshotBytes, 'Source control snapshot');
-  if (
-    !(
-      isRecord(value) &&
-      hasOnlyRecordKeys(value, [
-        'generatedAt',
-        'generation',
-        'instanceId',
-        'publication',
-        'queueDepth',
-        'runningCount',
-        'sources',
-      ]) &&
-      isIsoTimestamp(value.generatedAt) &&
-      isBoundedNonNegativeInteger(value.generation, sourceControlBounds.maxGeneration) &&
-      isBoundedString(value.instanceId, 160) &&
-      isBoundedNonNegativeInteger(value.queueDepth, sourceControlBounds.maxQueueDepth) &&
-      isBoundedNonNegativeInteger(value.runningCount, sourceControlBounds.maxRunningCount) &&
-      isPublication(value.publication) &&
-      Array.isArray(value.sources)
-    )
-  ) {
+  const decoded = decodeSnapshot(value);
+  if (Result.isFailure(decoded)) {
     return parseFailure('Source control snapshot is invalid.');
   }
-  const sources: SourceControlEntryView[] = [];
-  for (const source of value.sources) {
-    if (!isSourceEntry(source)) {
-      return parseFailure('Source control snapshot is invalid.');
-    }
-    sources.push(copySourceControlEntry(source));
-  }
-  const sourceIds = new Set(sources.map(({ id }) => id));
-  const runningCount = sources.filter(({ lifecycle }) => lifecycle === 'running' || lifecycle === 'pausing').length;
-  const visiblyQueuedCount = sources.filter(({ lifecycle }) => lifecycle === 'queued').length;
-  const completeCatalogue =
-    sources.length === collectionSourceDefinitions.length &&
-    sourceIds.size === collectionSourceDefinitions.length &&
-    collectionSourceIds.every((sourceId) => sourceIds.has(sourceId));
-  const operationallyConsistent =
-    completeCatalogue &&
-    sources.every(isSourceLifecycleConsistent) &&
-    value.runningCount === runningCount &&
-    runningCount + (value.publication.running ? 1 : 0) <= sourceControlBounds.maxRunningCount &&
-    value.queueDepth >= visiblyQueuedCount + (value.publication.queued ? 1 : 0);
-  if (!operationallyConsistent) {
-    return parseFailure('Source control snapshot is invalid.');
-  }
-  const publication: SourcePublicationView = {
-    acknowledgedRequestGeneration: value.publication.acknowledgedRequestGeneration,
-    dirty: value.publication.dirty,
-    dirtyGeneration: value.publication.dirtyGeneration,
-    lastOutcome: value.publication.lastOutcome,
-    pendingDemand: value.publication.pendingDemand,
-    publishedGeneration: value.publication.publishedGeneration,
-    queued: value.publication.queued,
-    requestedGeneration: value.publication.requestedGeneration,
-    rtkCompletedGeneration: value.publication.rtkCompletedGeneration,
-    rtkRequiredGeneration: value.publication.rtkRequiredGeneration,
-    running: value.publication.running,
-    ...(value.publication.lastDurationMs === undefined ? {} : { lastDurationMs: value.publication.lastDurationMs }),
-    ...(value.publication.lastPublishedAt === undefined ? {} : { lastPublishedAt: value.publication.lastPublishedAt }),
-    ...(value.publication.revision === undefined ? {} : { revision: value.publication.revision }),
-  };
-  return {
-    generatedAt: value.generatedAt,
-    generation: value.generation,
-    instanceId: value.instanceId,
-    publication,
-    queueDepth: value.queueDepth,
-    runningCount: value.runningCount,
-    sources,
-  };
+  return copySnapshot(decoded.success);
 };
 
 export const chooseNewestSourceControlSnapshot = (
@@ -817,58 +853,30 @@ export const parseSourceControlCommandResponse = (value: unknown): SourceControl
     sourceControlBounds.maxSnapshotBytes + sourceControlBounds.maxEventBytes,
     'Command response',
   );
-  if (!isRecord(value) || typeof value.ok !== 'boolean') {
+  const decoded = decodeCommandResponseEnvelope(value);
+  if (Result.isFailure(decoded)) {
     return parseFailure('Source control command response is invalid.');
   }
-  if (value.ok) {
-    if (
-      !(
-        hasOnlyRecordKeys(value, ['accepted', 'ok', 'snapshot']) &&
-        (typeof value.accepted === 'boolean' ||
-          (isNonNegativeSafeInteger(value.accepted) && value.accepted <= collectionSourceIds.length))
-      )
-    ) {
-      return parseFailure('Source control command response is invalid.');
-    }
-    return { accepted: value.accepted, ok: true, snapshot: parseSourceControlSnapshot(value.snapshot) };
-  }
-  const error = value.error;
-  if (
-    !(
-      hasOnlyRecordKeys(value, ['error', 'ok']) &&
-      isRecord(error) &&
-      hasOnlyRecordKeys(error, ['message', 'reason', 'tag'])
-    ) ||
-    error.tag !== 'SourceControlCommandError' ||
-    !isBoundedString(error.message) ||
-    !(typeof error.reason === 'string' && boundedCodePattern.test(error.reason))
-  ) {
-    return parseFailure('Source control command response is invalid.');
+  const response = decoded.success;
+  if (response.ok) {
+    return { accepted: response.accepted, ok: true, snapshot: parseSourceControlSnapshot(response.snapshot) };
   }
   return {
-    error: { message: error.message, reason: error.reason, tag: error.tag },
+    error: { message: response.error.message, reason: response.error.reason, tag: response.error.tag },
     ok: false,
   };
 };
 
 export const parseReportPublishedEvent = (value: unknown): ReportPublishedEvent => {
   assertSerializedBound(value, sourceControlBounds.maxEventBytes, 'Report publication event');
-  if (
-    !(
-      isRecord(value) &&
-      hasOnlyRecordKeys(value, ['instanceId', 'publishedAt', 'revision', 'sourceControlGeneration']) &&
-      isBoundedString(value.instanceId, 160) &&
-      isIsoTimestamp(value.publishedAt) &&
-      isServedRevision(value.revision) &&
-      isNonNegativeSafeInteger(value.sourceControlGeneration)
-    )
-  ) {
+  const decoded = decodeReportPublishedEvent(value);
+  if (Result.isFailure(decoded)) {
     return parseFailure('Report publication event is invalid.');
   }
   return {
-    instanceId: value.instanceId,
-    publishedAt: value.publishedAt,
-    revision: value.revision,
-    sourceControlGeneration: value.sourceControlGeneration,
+    instanceId: decoded.success.instanceId,
+    publishedAt: decoded.success.publishedAt,
+    revision: decoded.success.revision,
+    sourceControlGeneration: decoded.success.sourceControlGeneration,
   };
 };
