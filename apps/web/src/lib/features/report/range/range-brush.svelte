@@ -21,19 +21,25 @@
   import { untrack } from 'svelte';
   import type { DashboardDateRangeSearch, DashboardSearch } from '../../../foundation/dashboard/dashboard-search';
   import { dateFromIndex } from '../../../foundation/date-range';
+  import { createDebouncedCommit } from '../../../foundation/navigation/debounced-commit';
   import type { SearchNavigationIntent, SearchNavigationOptions } from '../../../foundation/navigation/search-intent';
   import { createSearchEditRun } from '../../../foundation/navigation/svelte/dashboard-url';
   import { fmtDateOnly } from '../../../foundation/presentation/format';
   import {
     createTimeRangeControlState,
+    KEYBOARD_RANGE_SETTLE_MS,
     type TimeRangeControlState,
     type TimeRangeSelectionIndexes,
     transitionTimeRangeControl,
   } from '../../../foundation/time-range-control-state';
+  import { type ReportRangeInput, reportRangeInputs } from './report-range-inputs';
   import {
     brushAxisTicks,
     customRangeFromIndexes,
+    decideReportBrushAddress,
+    type ReportBrushAddress,
     type ReportRangeProjection,
+    reportBrushRangeKey,
     reportRangeEditKey,
     reportRangePointerFinishType,
     reportRangeProjection,
@@ -62,31 +68,57 @@
     });
   let controlState = $state<TimeRangeControlState>(initialControlState());
   const editRun = createSearchEditRun(untrack(() => reportRangeEditKey(range)));
-  const currentControlKey = (): string =>
-    JSON.stringify({
-      maximumIndex: projection.maxIndex,
-      range,
-      selectionIndexes: projection.selectionIndexes,
-    });
-  const initialControlKey = (): string => currentControlKey();
-  let synchronizedControlKey = $state(initialControlKey());
+  // This brush has no chart options: its options key never changes.
+  const OPTIONS_KEY = '';
+  const currentAddress = (): ReportBrushAddress => ({
+    optionsKey: OPTIONS_KEY,
+    rangeKey: reportBrushRangeKey(range, projection),
+  });
+  const initialAddress = (): ReportBrushAddress => currentAddress();
+  let synchronizedAddress = $state<ReportBrushAddress>(initialAddress());
+  // Ranges committed here or adopted from the other brush whose navigation has not landed yet.
+  let pendingRangeKeys: readonly string[] = [];
+  // A history traversal this brush has not answered yet: the address is shown again, whatever it says.
+  let traversed = $state(false);
 
-  $effect(() => {
-    const key = currentControlKey();
-    if (key === synchronizedControlKey || controlState.interaction.type !== 'idle') {
-      return;
-    }
+  const showAddressRange = (): void => {
     controlState = createTimeRangeControlState({
       context: { selectionMaxIndex: projection.maxIndex },
       options: inertOptions,
       selectionIndexes: projection.selectionIndexes,
     });
-    editRun.synchronize(reportRangeEditKey(range));
-    synchronizedControlKey = key;
+    pinnedProjection = null;
+  };
+
+  $effect(() => {
+    const address = currentAddress();
+    const decision = decideReportBrushAddress(
+      { ...synchronizedAddress, gesture: controlState.interaction.type !== 'idle', pendingRangeKeys, traversed },
+      address,
+    );
+    if (decision.type === 'none' || decision.type === 'wait') {
+      return;
+    }
+    synchronizedAddress = address;
+    traversed = false;
+    if (decision.type === 'acknowledge') {
+      pendingRangeKeys = decision.pendingRangeKeys;
+      // With nothing left on its way, the selection is the address range: express it on the address scale.
+      if (pendingRangeKeys.length === 0) {
+        showAddressRange();
+      }
+      return;
+    }
+    if (decision.type === 'replace') {
+      pendingRangeKeys = [];
+      showAddressRange();
+      editRun.synchronize(reportRangeEditKey(range));
+    }
   });
 
   // Dragging pins the projection so the index origin — and with it the scale — cannot move
-  // underneath the pointer when the committed range starts before the data.
+  // underneath the pointer when the committed range starts before the data. The pin stays while a
+  // range of this brush is on its way, because the selection indexes are expressed on it.
   let pinnedProjection = $state<ReportRangeProjection | null>(null);
   let axisWidth = $state<number | undefined>();
   const activeProjection = $derived(pinnedProjection ?? projection);
@@ -118,13 +150,49 @@
     onRangeChange(next);
   };
 
+  // The other range brush of the page: a range committed here reaches it before the address does.
+  let rangeInput: ReportRangeInput | null = null;
+
   const commitSelection = (next: DashboardDateRangeSearch): void => {
     const options = editRun.next(reportRangeEditKey(next));
     if (!options) {
       return;
     }
     commitRange(next, options);
+    pendingRangeKeys = [
+      ...pendingRangeKeys,
+      reportBrushRangeKey(next, reportRangeProjection(next, generatedDate, dateDomain)),
+    ];
+    // A range committed after a traversal is again one this brush waits for.
+    traversed = false;
+    rangeInput?.announce(next);
   };
+
+  // A range the other brush committed becomes this brush's basis at once, so a gesture that starts
+  // before that commit lands cannot write the older range back over it.
+  const adoptRange = (next: DashboardDateRangeSearch): void => {
+    if (controlState.interaction.type !== 'idle') {
+      return;
+    }
+    const adopted = reportRangeProjection(next, generatedDate, dateDomain);
+    controlState = createTimeRangeControlState({
+      context: { selectionMaxIndex: adopted.maxIndex },
+      options: inertOptions,
+      selectionIndexes: adopted.selectionIndexes,
+    });
+    pinnedProjection = adopted;
+    editRun.synchronize(reportRangeEditKey(next));
+    pendingRangeKeys = [...pendingRangeKeys, reportBrushRangeKey(next, adopted)];
+    traversed = false;
+  };
+  $effect(() => {
+    const input = reportRangeInputs.register(adoptRange);
+    rangeInput = input;
+    return () => {
+      input.unregister();
+      rangeInput = null;
+    };
+  });
 
   let uncommittedPointerRange: DashboardDateRangeSearch | undefined;
 
@@ -148,8 +216,8 @@
       return false;
     }
     controlState = transition.state;
-    pinnedProjection = controlState.interaction.type === 'idle' ? null : basis;
     const dragging = controlState.interaction.type !== 'idle';
+    rangeInput?.holdPointer(dragging && controlState.interaction.type !== 'keyboard-run');
     for (const command of transition.commands) {
       if (command.type === 'setSelectionIndexes') {
         synchronizeSelection(command.indexes, basis, dragging);
@@ -161,7 +229,34 @@
         editRun.commit();
       }
     }
+    pinnedProjection = dragging || pendingRangeKeys.length > 0 ? basis : null;
     return true;
+  };
+
+  // A keyboard series commits once, after its last key settles; blur and a pointer press settle it
+  // at once, and an unmounted brush leaves no commit behind.
+  const keyboardSettle = createDebouncedCommit(() => {
+    applyTransition({ type: 'keyboardSettle' });
+  }, KEYBOARD_RANGE_SETTLE_MS);
+  $effect(() => () => keyboardSettle.cancel());
+  // A history traversal restores another address: the series is dropped, not committed over it.
+  // The shell blurs the focused handle during the traversal, so this runs before that blur flushes.
+  // The traversal also aborts any range still on its way, so the brush shows the address it lands on.
+  const dropKeyboardSeries = (): void => {
+    keyboardSettle.cancel();
+    pendingRangeKeys = [];
+    traversed = true;
+    if (controlState.interaction.type === 'keyboard-run') {
+      uncommittedPointerRange = undefined;
+      applyTransition({ type: 'keyboardCancel' });
+    }
+  };
+
+  // Any press on the page settles a pending series before the press acts, even when it does not
+  // move focus: a pointer gesture on the other range brush of the page must not be overwritten by
+  // this series settling after it.
+  const settleKeyboardSeriesOnPress = (): void => {
+    keyboardSettle.flush();
   };
 
   const captureHandledPointer = (event: PointerEvent, handled: boolean): void => {
@@ -224,7 +319,9 @@
   };
 
   const onHandleKeydown = (event: KeyboardEvent, edge: 'end' | 'start'): void => {
+    // One input at a time across the page: a pointer drag on the other brush owns the range.
     if (
+      rangeInput?.blockedByOtherPointer() ||
       !applyTransition({
         axis: 'selection',
         handle: edge,
@@ -237,8 +334,11 @@
     }
     event.preventDefault();
     event.stopPropagation();
+    keyboardSettle.schedule(undefined);
   };
 </script>
+
+<svelte:window onpointerdowncapture={settleKeyboardSeriesOnPress} onpopstate={dropKeyboardSeries} />
 
 <div class={timeSliderBrushColumn} data-report-range-part="period-brush">
   <div
@@ -274,6 +374,7 @@
         aria-valuenow={index}
         aria-valuetext={handleValueText(edge)}
         class={timeSliderThumb}
+        onblur={() => keyboardSettle.flush()}
         onkeydown={(event) => onHandleKeydown(event, edge)}
         onlostpointercapture={finishPointer}
         onpointercancel={finishPointer}

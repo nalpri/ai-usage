@@ -4,6 +4,7 @@
   import { searchInput } from '@ai-usage/design-system/svelte';
   import type { WorkAttentionDataset, WorkAttentionKind } from '@ai-usage/report-core/work-attention';
   import { onMount, tick, untrack } from 'svelte';
+  import { createDebouncedCommit } from '../../../foundation/navigation/debounced-commit';
   import {
     filterWorkRoots,
     groupWorkRoots,
@@ -57,7 +58,10 @@
   let host = $state<HTMLElement>();
   let queryDraft = $state(untrack(() => search.query));
   let lastSubmittedQuery = untrack(() => search.query);
-  let queryTimer: ReturnType<typeof setTimeout> | undefined;
+  const queryCommit = createDebouncedCommit((value: string) => {
+    lastSubmittedQuery = value.trim();
+    onSearch({ query: value });
+  }, QUERY_DEBOUNCE_MS);
   let expandedSections = $state<ReadonlySet<WorkAttentionKind>>(new Set());
   let focusedId = $state<string | null>(null);
   const options = $derived(workFilterOptions(dataset.roots));
@@ -70,15 +74,24 @@
   );
   const filtered = $derived(hasWorkAttentionFilters(search));
   // The address is the source of truth for the query, except while our own debounced write is in
-  // flight: an external change (history traversal, a shared link) replaces the draft, our own echo
-  // never clobbers characters typed after it was submitted.
+  // flight: an external change (history traversal, a shared link) drops that pending write and
+  // replaces the draft, our own echo never clobbers characters typed after it was submitted.
   const syncDraft = (value: string): void => {
     if (value !== lastSubmittedQuery) {
+      queryCommit.cancel();
       lastSubmittedQuery = value;
       queryDraft = value;
     }
   };
   $effect(() => syncDraft(search.query));
+  $effect(() => () => queryCommit.cancel());
+  // A history traversal restores another entry: a pending write must not land on it, and the
+  // draft goes back to the last committed query until the sync rule adopts the restored one.
+  // It runs before the shell's traversal blur, which would otherwise flush the pending write.
+  const dropPendingQuery = (): void => {
+    queryCommit.cancel();
+    queryDraft = lastSubmittedQuery;
+  };
   const rowsShown = (kind: WorkAttentionKind, count: number): number => {
     const limit = workAttentionSectionFor(kind).collapseBeyond;
     if (limit === null || expandedSections.has(kind) || count <= limit) {
@@ -95,11 +108,7 @@
   };
   const submitQuery = (value: string): void => {
     queryDraft = value;
-    clearTimeout(queryTimer);
-    queryTimer = setTimeout(() => {
-      lastSubmittedQuery = value.trim();
-      onSearch({ query: value });
-    }, QUERY_DEBOUNCE_MS);
+    queryCommit.schedule(value);
   };
   const rowButton = (id: string): HTMLButtonElement | null =>
     host?.querySelector<HTMLButtonElement>(`[data-work-root="${CSS.escape(id)}"]`) ?? null;
@@ -155,12 +164,13 @@
     element.addEventListener('keydown', keydown);
     element.addEventListener('focusin', focusin);
     return () => {
-      clearTimeout(queryTimer);
       element.removeEventListener('keydown', keydown);
       element.removeEventListener('focusin', focusin);
     };
   });
 </script>
+
+<svelte:window onpopstate={dropPendingQuery} />
 
 <div class={workStack} data-work-board>
   <search class={workFilterBar}>

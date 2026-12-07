@@ -78,7 +78,13 @@
   } from './session-cell-projection';
   import { sessionTableColumns, visibleSessionTableColumns } from './session-columns';
   import { captureSessionTableAnchor, restoreSessionTableAnchor } from './session-table-anchor';
-  import { createSessionTableModel, toggleSessionRowExpanded } from './session-table-model';
+  import {
+    createSessionTableModel,
+    isTextSelectionGesture,
+    type SelectionSnapshot,
+    snapshotSelection,
+    toggleSessionRowExpanded,
+  } from './session-table-model';
   import { mobileSessionSummaryHeader, popoverGrid, popoverHeader } from './session-table-styles';
   import {
     isSessionPagePrefetchRequired,
@@ -446,6 +452,14 @@
     }
   };
 
+  // The selection when a row press began: a click that only ends a drag selection copies text, it
+  // does not open the row (see isTextSelectionGesture).
+  let selectedAtRowPress: SelectionSnapshot | null = null;
+  const onRowClick = (event: MouseEvent & { currentTarget: HTMLElement }, row: SessionPresentationRow): void => {
+    if (!isTextSelectionGesture(window.getSelection(), event.currentTarget, selectedAtRowPress)) {
+      onSelect(row);
+    }
+  };
   const onRowKeydown = (event: KeyboardEvent, row: SessionPresentationRow, index: number, activate = true): void => {
     if (shouldSelectSessionRowForKey(event.key, !activate)) {
       event.preventDefault();
@@ -630,8 +644,11 @@
                 data-selected={selectedRowId === virtualRow.row.id}
                 data-session-index={virtualRow.index}
                 data-session-row-id={virtualRow.row.id}
-                onclick={() => onSelect(virtualRow.row.original)}
+                onclick={(event) => onRowClick(event, virtualRow.row.original)}
                 onkeydown={(event) => onRowKeydown(event, virtualRow.row.original, virtualRow.index)}
+                onpointerdown={() => {
+                  selectedAtRowPress = snapshotSelection(window.getSelection());
+                }}
                 tabindex="0"
               >
                 {#each visibleColumns as entry (entry.id)}

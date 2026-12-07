@@ -146,7 +146,11 @@ test('locks definitive output while a focused filter response is pending', async
       await page.locator('[data-workspace-topbar]').evaluate((element) => element.getBoundingClientRect().height),
     ).toBe(topbarHeight);
     await expect(changedRegion).toHaveCSS('transition-delay', '0.18s');
+    // The bar waits the same 180 ms as the dimming before it shows, and keeps the wait under
+    // reduced motion: a delay is not motion.
+    await expect(page.locator('[data-report-progress]')).toHaveCSS('animation-delay', '0.18s');
     await page.emulateMedia({ reducedMotion: 'reduce' });
+    await expect(page.locator('[data-report-progress]')).toHaveCSS('animation-delay', '0.18s');
     expect(
       await page
         .locator('[data-report-progress]')
@@ -788,6 +792,49 @@ test('updates the date range and opens a session drawer', async ({ page }) => {
   await expect(page.getByRole('dialog')).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(page.getByRole('dialog')).toHaveCount(0);
+});
+
+test('selecting a session title does not open the detail', async ({ page }) => {
+  await openHydratedReport(page, '/?tab=sessions');
+  // `evaluateAll` does not wait: the table must be rendered before its headers are read.
+  await expect(page.locator('tbody tr').first()).toBeVisible();
+  const sessionColumn = await page
+    .locator('thead th')
+    .evaluateAll((headers) => headers.findIndex((header) => header.textContent?.trim().startsWith('Session')));
+  expect(sessionColumn).toBeGreaterThanOrEqual(0);
+  const titleCell = page.locator('tbody tr').first().locator('td').nth(sessionColumn);
+  await expect(titleCell).toBeVisible();
+  // The box of the title's first text run, so the drag starts and ends on text.
+  const textBox = await titleCell.evaluate((cell) => {
+    const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT, {
+      acceptNode: (node) =>
+        (node.textContent ?? '').trim().length > 3 ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP,
+    });
+    const text = walker.nextNode();
+    if (!text) {
+      return null;
+    }
+    const range = document.createRange();
+    range.selectNodeContents(text);
+    const { bottom, left, right, top } = range.getClientRects()[0] ?? range.getBoundingClientRect();
+    return { bottom, left, right, top };
+  });
+  if (!textBox) {
+    throw new Error('The first session row must render a title');
+  }
+  const y = (textBox.top + textBox.bottom) / 2;
+  await page.mouse.move(textBox.left + 1, y);
+  await page.mouse.down();
+  await page.mouse.move(textBox.right - 1, y, { steps: 6 });
+  await page.mouse.up();
+
+  expect((await page.evaluate(() => window.getSelection()?.toString() ?? '')).trim()).not.toBe('');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page).toHaveURL(LIST_URL_PATTERN);
+
+  // A plain click, which collapses the selection first, still opens the detail.
+  await titleCell.click();
+  await expect(page.getByRole('dialog')).toBeVisible();
 });
 
 test('opens a session from Overview without leaving the current analysis', async ({ page }) => {
