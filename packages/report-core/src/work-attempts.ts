@@ -366,10 +366,7 @@ const toHex = (bytes: Uint8Array): string => {
 
 /** `sha256(machineId|action|harness|sourceSessionId|checkoutPath)` as lowercase hex; Web Crypto, so it runs anywhere. */
 export const reviewAttemptIdempotencyKey = async (parts: ReviewAttemptIdentityParts): Promise<string> => {
-  const digest = await globalThis.crypto.subtle.digest(
-    'SHA-256',
-    new TextEncoder().encode(reviewAttemptIdentity(parts)),
-  );
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(reviewAttemptIdentity(parts)));
   return toHex(new Uint8Array(digest));
 };
 

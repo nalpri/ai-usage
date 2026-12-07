@@ -1,3 +1,4 @@
+import os from 'node:os';
 import { parseReportDatasets, withoutRetiredCursorFacet } from '@ai-usage/report-core/datasets';
 import type { FocusedReportSupport } from '@ai-usage/report-core/focused-report-query';
 import { type HarnessKey, isHarnessKey } from '@ai-usage/report-core/harness-metadata';
@@ -15,7 +16,13 @@ import {
   type UsageReportProjectGroup,
   type UsageReportWarning,
 } from '@ai-usage/report-core/report-data';
-import { createUsageSnapshot, type UsageMachine, type UsageSnapshot } from '@ai-usage/report-core/snapshot';
+import {
+  createUsageSnapshot,
+  snapshotPlatform,
+  type UsageMachine,
+  type UsageSnapshot,
+  type UsageSnapshotSource,
+} from '@ai-usage/report-core/snapshot';
 import type { CollectionSourceId, SourceControlEntryView } from '@ai-usage/report-core/source-control';
 import type { Row } from '@ai-usage/report-core/types';
 import {
@@ -185,10 +192,17 @@ export const createServedUsageReport = (input: {
   };
 };
 
+/** The host facts a snapshot records, read here because report-core reads no host state. */
+export const hostSnapshotSource = (): Required<Pick<UsageSnapshotSource, 'hostname' | 'platform'>> => ({
+  hostname: os.hostname(),
+  platform: snapshotPlatform(process.platform),
+});
+
 export const createServedUsageSnapshot = (input: {
   readonly machine: UsageMachine;
   readonly rows: readonly SerializedRow[];
   readonly selection: UsageSelection;
+  readonly source: Required<Pick<UsageSnapshotSource, 'hostname' | 'platform'>>;
   readonly support: FocusedReportSupport;
   readonly warnings?: readonly UsageReportWarning[];
 }): UsageSnapshot => {
@@ -203,6 +217,7 @@ export const createServedUsageSnapshot = (input: {
     generatedAt: new Date(input.support.generatedAt),
     machine: input.machine,
     rows,
+    source: input.source,
     warnings,
     ...(datasets === undefined ? {} : { datasets }),
     ...(facets === undefined ? {} : { facets }),
@@ -252,6 +267,7 @@ export const readServedLocalUsageSnapshot = async (input: {
       machine: served.machine,
       rows: served.rows,
       selection: input.selection,
+      source: hostSnapshotSource(),
       support: served.support,
       ...(input.warnings === undefined ? {} : { warnings: input.warnings }),
     }),

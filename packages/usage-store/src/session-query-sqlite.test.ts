@@ -17,6 +17,7 @@ import {
   projectSessionNeighbors,
   projectSessionPage,
   type SessionPresentationRow,
+  SessionQueryCursorError,
   type SessionQueryRequest,
   sessionCampaignIdentityForRow,
   sessionRowIdentity,
@@ -26,6 +27,7 @@ import {
 import { localTimeRowFields } from '@ai-usage/report-core/test-fixtures/local-time-row';
 import { Effect } from 'effect';
 import { queryServedRevisionData } from './reader';
+import { parseServedRevisionQuery } from './served-query-catalog';
 import { createServedRevisionQueryDatabase, type SqliteQueryBinding } from './served-revision';
 import {
   assertSessionQueryDatabase,
@@ -793,6 +795,48 @@ describe('durable session query SQLite projections', () => {
       expect(first.requestFingerprint).toBe('session-query-v1:bef0d894deedc5fe');
       expect(first.nextCursor).toBe('sq1.83cc64a7ad3e96cc.2');
       expect(projectSessionPage(rows, request).nextCursor).toBe('sq1.83cc64a7ad3e96cc.2');
+    } finally {
+      database.close();
+    }
+  });
+
+  // Recorded from the implementation before plan 144 packet C, when usage-store still carried its own
+  // copy of the cursor codec; the store now issues and checks cursors with report-core's codec.
+  test('follows its literal cursors and refuses a cursor issued for another revision or query', async () => {
+    const { database } = await openFixtureDatabase();
+    const expectRefused = (run: () => unknown): void => {
+      expect(run).toThrow(SessionQueryCursorError);
+      expect(run).toThrow('Session query cursor does not match the requested revision and query');
+    };
+    try {
+      const request = queryRequest();
+      const cursor = 'sq1.83cc64a7ad3e96cc.2';
+      const second = executeMaterializedSessionQuery(database, 'sessions', { ...request, cursor });
+      expect(second).toEqual(projectSessionPage(rows, { ...request, cursor }));
+      expect(second.items.length).toBeGreaterThan(0);
+
+      const otherRevision = { ...request, cursor, revision: 'revision-b' };
+      expectRefused(() => executeMaterializedSessionQuery(database, 'sessions', otherRevision));
+      expectRefused(() => parseServedRevisionQuery('sessions', otherRevision));
+      const otherSort = { ...request, cursor, sort: [{ desc: false, id: 'total' as const }] };
+      expectRefused(() => executeMaterializedSessionQuery(database, 'sessions', otherSort));
+
+      const campaignKey = 'machine-a:codex:campaign-root';
+      const childQuery = queryRequest({ pageSize: 1, sort: [{ desc: false, id: 'session' }] });
+      const members = executeMaterializedSessionQuery(database, 'campaign-children', {
+        campaignKey,
+        query: childQuery,
+      });
+      expect(members.nextCursor).toBe('sq1.84192fb673e4050f.1');
+      expect(projectSessionCampaignChildren(rows, { campaignKey, query: childQuery }).nextCursor).toBe(
+        'sq1.84192fb673e4050f.1',
+      );
+      const otherChildren = {
+        campaignKey: 'machine-a:codex:other-campaign',
+        query: { ...childQuery, cursor: members.nextCursor },
+      };
+      expectRefused(() => executeMaterializedSessionQuery(database, 'campaign-children', otherChildren));
+      expectRefused(() => parseServedRevisionQuery('campaign-children', otherChildren));
     } finally {
       database.close();
     }

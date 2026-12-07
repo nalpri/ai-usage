@@ -33,6 +33,8 @@ import {
   sessionLookupFingerprint,
   sessionNeighborFingerprint,
   sessionQueryFingerprint,
+  sessionQueryNextCursor,
+  sessionQueryPageOffset,
 } from '@ai-usage/report-core/session-query';
 import { parseSessionVcsContext, type SessionVcsContext } from '@ai-usage/report-core/session-vcs';
 import { SERVED_REPORT_PROJECTION_SCHEMA_VERSION, type SqliteQueryBinding } from './served-revision';
@@ -59,7 +61,6 @@ export interface SessionQuerySqliteDatabase {
 
 export type SessionQuerySqliteTrace = (query: { params: readonly SqliteQueryBinding[]; sql: string }) => void;
 
-const CURSOR_PATTERN = /^sq1\.([0-9a-f]{16})\.([0-9a-z]+)$/;
 const CAMPAIGN_EXACT_COST_SORT_FIELDS = new Set<SessionSortField>(['actual', 'cost', 'quota']);
 const withoutSource = (row: Record<string, unknown>): Record<string, unknown> => {
   const { source: _source, ...projectionRow } = row;
@@ -174,46 +175,6 @@ const executeGet = <RecordType>(
 ): RecordType | null => {
   trace?.({ params, sql });
   return (database.query(sql).get(...params) as RecordType | null) ?? null;
-};
-
-const fnv1a64 = (value: string): string => {
-  let hash = 0xcbf29ce484222325n;
-  for (const character of value) {
-    // FNV-1a is deliberately defined in terms of an XOR step.
-    // biome-ignore lint/suspicious/noBitwiseOperators: The bitwise operation is intrinsic to this hash.
-    hash ^= BigInt(character.codePointAt(0) ?? 0);
-    hash = BigInt.asUintN(64, hash * 0x100000001b3n);
-  }
-  return hash.toString(16).padStart(16, '0');
-};
-
-const cursorScopeHash = (revision: string, requestFingerprint: string): string =>
-  fnv1a64(`${revision}\n${requestFingerprint}`);
-
-const createPageCursor = (revision: string, requestFingerprint: string, offset: number): string =>
-  `sq1.${cursorScopeHash(revision, requestFingerprint)}.${offset.toString(36)}`;
-
-const offsetFromCursor = (cursor: string | null, revision: string, requestFingerprint: string): number => {
-  if (cursor === null) {
-    return 0;
-  }
-  const match = CURSOR_PATTERN.exec(cursor);
-  if (!match || match[1] !== cursorScopeHash(revision, requestFingerprint)) {
-    throw new Error('Session query cursor does not match the requested revision and query');
-  }
-  const offset = Number.parseInt(match[2] ?? '', 36);
-  if (!Number.isSafeInteger(offset) || offset < 0) {
-    throw new Error('Session query cursor contains an invalid offset');
-  }
-  return offset;
-};
-
-export const assertSessionQueryCursorScope = (
-  cursor: string | null,
-  revision: string,
-  requestFingerprint: string,
-): void => {
-  offsetFromCursor(cursor, revision, requestFingerprint);
 };
 
 export const buildSessionQuerySqlFilter = (request: SessionQueryRequest, alias = 'session_rows') => {
@@ -757,7 +718,7 @@ const runSessionPage = (
 ): SessionPageResult => {
   const request = parseSessionQueryRequest(input);
   const requestFingerprint = sessionQueryFingerprint(request);
-  const offset = offsetFromCursor(request.cursor, request.revision, requestFingerprint);
+  const offset = sessionQueryPageOffset(request, requestFingerprint);
   const filter = buildSessionQuerySqlFilter(request);
   const identity = sessionQueryPageIdentity(database, request.revision, requestFingerprint, trace);
   const counts = resolveSessionQueryTotals(database, request, identity, filter, trace);
@@ -787,7 +748,7 @@ const runSessionPage = (
   return {
     itemCount: counts.itemCount,
     items,
-    nextCursor: hasMore ? createPageCursor(request.revision, requestFingerprint, offset + request.pageSize) : null,
+    nextCursor: hasMore ? sessionQueryNextCursor(request, requestFingerprint, offset + request.pageSize) : null,
     requestFingerprint,
     revision: request.revision,
     sessionCount: counts.sessionCount,
@@ -801,7 +762,7 @@ const runCampaignChildren = (
 ): SessionCampaignChildrenResult => {
   const request = parseSessionCampaignChildrenRequest(input);
   const requestFingerprint = sessionCampaignChildrenFingerprint(request);
-  const offset = offsetFromCursor(request.query.cursor, request.query.revision, requestFingerprint);
+  const offset = sessionQueryPageOffset(request.query, requestFingerprint);
   const filter = buildSessionQuerySqlFilter(request.query);
   const matchedWhere = `(${filter.where}) AND session_rows.campaign_key = ? AND session_rows.campaign_root = 0`;
   const rollupWhere = `session_rows.campaign_key = ? AND session_rows.campaign_root = 0
@@ -833,7 +794,7 @@ const runCampaignChildren = (
     itemCount: count.item_count,
     items: rows.slice(0, request.query.pageSize).map(({ row_json }) => parsePresentationRow(row_json)),
     nextCursor: hasMore
-      ? createPageCursor(request.query.revision, requestFingerprint, offset + request.query.pageSize)
+      ? sessionQueryNextCursor(request.query, requestFingerprint, offset + request.query.pageSize)
       : null,
     requestFingerprint,
     revision: request.query.revision,

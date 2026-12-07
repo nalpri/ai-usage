@@ -513,6 +513,32 @@ test('fingerprints normalized content independently of observation time and prop
   expect(providerQuotaObservationFingerprintInput(first)).toBe(providerQuotaObservationFingerprintInput(second));
 });
 
+// Recorded once from the implementation at plan 144 and pasted as a literal. The usage store keeps
+// the sha256 of this text as the dedup key of each quota observation, so the text must not move:
+// keys in code-unit order at every depth, windows ordered by id with `localeCompare`.
+test('keeps the literal fingerprint input of a fixed observation', () => {
+  const fixed: ProviderQuotaObservation = {
+    ...observation('2026-07-15T10:00:00.000Z'),
+    windows: [
+      {
+        blocked: true,
+        group: null,
+        id: 'codex:Weekly',
+        label: 'Week',
+        limitSeconds: null,
+        remainingPercent: null,
+        resetsAt: null,
+        scope: 'provider',
+        usedPercent: 100,
+      },
+      ...observation('2026-07-15T10:00:00.000Z').windows,
+    ],
+  };
+  expect(providerQuotaObservationFingerprintInput(fixed)).toBe(
+    '{"plan":"plus","providerKey":"codex","source":{"confidence":"authoritative","key":"codex-app-server","mode":"poll"},"state":"ok","windows":[{"blocked":false,"group":"5h","id":"codex:primary","label":"5h","limitSeconds":18000,"remainingPercent":75,"resetsAt":"2026-07-15T12:00:00.000Z","scope":"provider","usedPercent":25},{"blocked":true,"group":null,"id":"codex:Weekly","label":"Week","limitSeconds":null,"remainingPercent":null,"resetsAt":null,"scope":"provider","usedPercent":100}]}',
+  );
+});
+
 const point = (
   minute: number,
   usedPercent: number,

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { PerfFlagError } from '@ai-usage/report-core/perf-flag';
 import {
   measureSessionQueryPerfPhase,
   recordSessionQueryPerfCounter,
@@ -29,6 +30,12 @@ describe('session query perf attribution', () => {
     expect(sessionQueryPerfEnabled()).toBe(false);
     expect(measureSessionQueryPerfPhase('count', () => 41)).toBe(41);
     expect(snapshotSessionQueryPerf().samples).toBe(0);
+  });
+
+  test('fails with the typed flag error when AI_USAGE_PERF holds an unrecognised value', () => {
+    process.env.AI_USAGE_PERF = 'yes';
+    expect(() => sessionQueryPerfEnabled()).toThrow(PerfFlagError);
+    expect(() => measureSessionQueryPerfPhase('count', () => 41)).toThrow(PerfFlagError);
   });
 
   test('aggregates phase timings when AI_USAGE_PERF is enabled', () => {

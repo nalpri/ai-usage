@@ -554,6 +554,27 @@ describe('stored reporting', () => {
     }
   });
 
+  // Recorded once from the implementation before plan 144 packet C and pasted as a literal: the
+  // config fingerprint is stored with each capture, so its canonical JSON (keys in code-unit order,
+  // `undefined` members dropped) must not move. `delegation` is free-form, which lets the fixture
+  // carry keys whose code-unit order differs from `localeCompare` order and an `undefined` member.
+  test('keeps the literal config fingerprint', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'plan144-report-config-fingerprint-'));
+    try {
+      const dbPath = usageStorePath(root);
+      await Effect.runPromise(initializeUsageStore({ dbPath }));
+      const config = {
+        delegation: { a: [2, { e: 'x', Z: null }], B: 1, skipped: undefined, é: 'golden \u{1F600}' },
+        projectAliases: [{ match: ['/work/raw'], name: 'Raw Project' }],
+        projectGroups: [],
+      };
+      const fingerprint = await Effect.runPromise(readStoredReportSourceFingerprint({ config, dbPath }));
+      expect(fingerprint.configFingerprint).toBe('776ee7871b66ca50ebdced0dcb37c4a36afc5984382336b8241beda44d649c03');
+    } finally {
+      rmSync(root, { force: true, recursive: true });
+    }
+  });
+
   test('fingerprints the exact stored generation and semantic config', async () => {
     const root = mkdtempSync(path.join(tmpdir(), 'plan052-report-source-fingerprint-'));
     try {
@@ -714,6 +735,7 @@ describe('portable reporting', () => {
       new Date('2026-01-01T00:00:00.000Z'),
     );
     const snapshot = createUsageSnapshot({
+      source: { hostname: 'host-test', platform: 'linux' },
       datasets: { providerStatus: remoteStatus },
       machine: { id: 'peer-machine', label: 'Peer Machine' },
       rows: [makeSourcedRow({ project: 'peer-project', sessionId: 'peer-parent', sourcePath: '/work/peer' })],
@@ -737,6 +759,7 @@ describe('portable reporting', () => {
   test('keeps portable Claude worktree-looking paths opaque', () => {
     const parentPath = '/Users/example/projects/github/Meridian2';
     const snapshot = createUsageSnapshot({
+      source: { hostname: 'host-test', platform: 'linux' },
       machine: testMachine,
       rows: [
         makeSourcedRow({
@@ -773,6 +796,7 @@ describe('portable reporting', () => {
 
   test('drops duplicate snapshots and applies injected aliases after merge', () => {
     const older = createUsageSnapshot({
+      source: { hostname: 'host-test', platform: 'linux' },
       generatedAt: new Date('2026-01-01T00:00:00.000Z'),
       machine: testMachine,
       rows: [
@@ -786,6 +810,7 @@ describe('portable reporting', () => {
       ],
     });
     const newer = createUsageSnapshot({
+      source: { hostname: 'host-test', platform: 'linux' },
       generatedAt: new Date('2026-01-02T00:00:00.000Z'),
       machine: testMachine,
       rows: [
@@ -825,6 +850,7 @@ describe('portable reporting', () => {
 
   test('assembles injected durable project groups without local services', () => {
     const snapshot = createUsageSnapshot({
+      source: { hostname: 'host-test', platform: 'linux' },
       machine: testMachine,
       rows: [makeSourcedRow({ project: 'raw', sessionId: 'session-1', sourcePath: '/work/raw' })],
     });
@@ -844,6 +870,7 @@ describe('portable reporting', () => {
   test('does not inspect project metadata declared by portable snapshots', () => {
     const projectPath = '/portable/repository';
     const snapshot = createUsageSnapshot({
+      source: { hostname: 'host-test', platform: 'linux' },
       machine: testMachine,
       rows: [
         makeSourcedRow({ project: 'repo', sessionId: 'session-1', sourcePath: projectPath }),

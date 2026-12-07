@@ -22,6 +22,7 @@ import { Effect } from 'effect';
 import { withUsageStoreReader, withUsageStoreWriter } from './connections';
 import { UsageStoreError, usageStoreError, usageStoreReadError } from './errors';
 import type { ServedRevisionQueryTrace } from './served-revision';
+import { booleanColumn, booleanFromColumn } from './sqlite-database';
 
 export interface ImportSkillObservationsInput {
   /**
@@ -219,20 +220,6 @@ interface SkillObservationCollectionStateRecord {
   invocation_truncated: number;
   machine_id: string;
 }
-
-const booleanColumn = (value: boolean | null): number | null => {
-  if (value === null) {
-    return null;
-  }
-  return value ? 1 : 0;
-};
-
-const booleanFromColumn = (value: number | null): boolean | null => {
-  if (value === null) {
-    return null;
-  }
-  return value === 1;
-};
 
 /** The read's documented order, applied across tier-group pages rather than by SQL alone. */
 const byRecencyDescending = (left: SkillObservationRecord, right: SkillObservationRecord): number => {

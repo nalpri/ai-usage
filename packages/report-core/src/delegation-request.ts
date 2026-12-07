@@ -364,7 +364,7 @@ const toHex = (bytes: Uint8Array): string => {
 
 /** Lowercase hexadecimal SHA-256 of a text; Web Crypto, so it runs in the engine, the CLI and a browser. */
 export const sha256Hex = async (text: string): Promise<string> => {
-  const digest = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
   return toHex(new Uint8Array(digest));
 };
 

@@ -1252,3 +1252,110 @@ the load function's return value).
 - Reviewers should check A's keep list for seams deleted by mistake and B's
   `reviewedPackageExports` change, which is the one deliberate public-surface
   decision of this plan.
+
+## Execution note — packet C (2026-12-07)
+
+Scope ran without the `isAbortError` step, which waits for plan 148 B4 and
+plan 137 D (they rewrite the five `apps/web/src/lib/server/rpc/*` files).
+Corrections against the tree at `7f0918ea`:
+
+- `packages/report-core/src/fnv1a64.ts` already existed (plan 143 E, with
+  its vectors), so C did not create it. `focused-report-query.ts` and
+  `session-detail-request.ts` now import it; `fnv1a64.ts` has no imports, so
+  the light module stays light.
+- usage-store's `fnv1a64`, `CURSOR_PATTERN`, `cursorScopeHash`,
+  `createPageCursor`, `offsetFromCursor` and `assertSessionQueryCursorScope`
+  are deleted. The store issues cursors with `sessionQueryNextCursor`, and the
+  store, `served-query-catalog.ts` and report-data `served-revision-query.ts`
+  check them with `sessionQueryPageOffset` directly (no wrapper kept). A
+  refused cursor now throws `SessionQueryCursorError` with the same message;
+  no caller branches on the class.
+- Proof that nothing moved: plan 142's literals (`report-fingerprints.test.ts`,
+  the `sq1.83cc64a7ad3e96cc.2` cursor in `session-query-sqlite.test.ts`) plus
+  new literals recorded before the move: the campaign-children cursor, the
+  report-data capture and assembly-input fingerprints, the config fingerprint,
+  the provider-quota fingerprint input and the peer-merge canonical text and
+  digest.
+- `report-assembly.ts` uses `canonicalReportJson`; `report-data/src/index.ts`
+  uses `canonicalJson` from `delegation-request`. `peer-merge.ts` keeps its
+  function as `canonicalBundleJson`, exported for its golden test only.
+- A sixth canonical JSON helper, `canonicalize` in
+  `report-core/src/provider-quota.ts`, feeds the stored sha256 dedup key of
+  quota observations, and the browser imports that module: it stays, with a
+  comment and a golden vector. A seventh, `stableJson` in
+  `apps/web/src/lib/features/delegation/delegation-rebase.ts`, is in memory
+  only and stays as it is.
+- `booleanColumn`/`booleanFromColumn` live in `sqlite-database.ts`, imported
+  by the three stores.
+
+## Execution notes
+
+### Packet D (2026-12-07)
+
+- `createUsageSnapshot` requires `source: { platform, hostname }`;
+  `snapshotPlatform(nodePlatform)` is a pure mapping. The CLI reads the host in
+  `hostSnapshotSource()` (`apps/cli/src/usage-read-model.ts`), passed by
+  `readServedLocalUsageSnapshot`; `createServedUsageSnapshot` takes `source`.
+- `createStoredUsageSnapshot` survived (packet A has not run), so
+  `StoredUsageSnapshotRequest` gained a required `source`; its integration test
+  passes a fixed one.
+- Deleted `localRowsToSnapshot` (snapshot.ts): no caller anywhere, already on
+  A's never-referenced list, and it would otherwise have needed a host-facts
+  parameter nobody passes. Packet A skips it.
+- Biome: the report-core override now restricts `node:os`, `os`, `node:fs`,
+  `node:fs/promises`, `fs`, `fs/promises`, `node:child_process`,
+  `child_process`, `node:process`, `process` (as `paths`, next to plan 148
+  phase A's Effect paths) and denies the `process` global. It also adds
+  `@ai-usage/*/**` to the workspace group: `@ai-usage/*` did not match a
+  subpath such as `@ai-usage/usage-store/reader`, which only
+  `noUndeclaredDependencies` and the package-boundary checker caught.
+- Both proofs re-run on one probe file: `node:os`, `node:fs`, a workspace
+  subpath, the `process` global and a bare `effect` import each fail with their
+  rule; `effect/Schema`, `node:crypto`, `node:path` and `Date.now()` pass.
+- Docs: phase A's Effect clause kept in `docs/public-package-interfaces.md`.
+- Review round 1: the override also denies the `Bun` global. Two gaps stay
+  open and are written in the docs: lint does not catch `globalThis.process`
+  (no GritQL plugin exists in the repository), and `systemReportTimeZone`
+  (`packages/report-core/src/time-zone.ts`) still reads the host zone through
+  `Intl`, falling back to `UTC` without saying so. A follow-up can make its
+  callers (CLI `report.ts`, report-data) pass the zone in.
+- Integration (2026-12-07): one probe per form established the gaps. The
+  override now also rejects `bun` and every `bun:` module except `bun:test`.
+  Lint still cannot catch a read through `globalThis` (`globalThis.process`,
+  `globalThis.Bun`), `import.meta.env`, or an `import()` whose specifier is
+  not a string literal; `docs/public-package-interfaces.md` and
+  `docs/architecture.md` list exactly these.
+- Integration review round 1 (2026-12-07): more probes showed that `global`,
+  `module.require`, a `require` of a `bun:` module or with a variable
+  specifier, `createRequire` from `node:module`, other `node:` modules
+  (`node:worker_threads`, `node:tty`, `node:v8`, `node:dns`, `node:inspector`,
+  `node:net`) and browser globals also passed, and that Biome can reject
+  `globalThis`. The override now rejects every `node:` module except
+  `node:crypto` and `node:path`, and denies `globalThis`, `global`, `module`,
+  `require`, `exports` and the browser globals `window`, `self`, `document`,
+  `navigator`, `location`, `localStorage`, `sessionStorage` and `indexedDB`;
+  the two `globalThis.crypto` reads became `crypto`. Lint still does not catch
+  `import.meta`, an `import()` whose specifier is not a string literal, or a
+  global the override does not name; both documents list exactly these.
+- Integration review round 2 (2026-12-07): probes showed that more globals
+  that reach the host still passed, `fetch` among them (under Bun it reads the
+  filesystem through `file:` URLs). The override now also denies `Function`,
+  `fetch`, `XMLHttpRequest`, `WebSocket`, `EventSource`, `Worker`,
+  `SharedWorker`, `BroadcastChannel`, `importScripts` and the browser globals
+  `top`, `parent`, `opener`, `frames`, `origin`, `history` and `caches`.
+  `performance` stays allowed as a clock. Both documents name `Intl` and
+  `performance` as examples of globals the override leaves out.
+- Integration review round 3 (2026-12-07): browser globals such as `screen`
+  and `matchMedia` still passed. The documents now describe the override as a
+  deny list whose list is `biome.json`, name unlisted globals only as examples,
+  and leave what it does not name to review; the remainders the bullets above
+  give as exact were not complete.
+- Integration review round 3, second part (2026-12-07): the `node:*` and
+  `bun:*` patterns did not cover subpaths, because a Biome glob `*` does not
+  match across `/`; `node:fs/promises` was rejected only because it was listed
+  by name, and `node:dns/promises`, `node:stream/web`, `node:util/types` or
+  `node:path/posix` passed. Until this commit the claim above that every
+  `node:` module except `node:crypto` and `node:path` is rejected was false
+  for subpaths. The override now adds `node:*/**` and `bun:*/**`, so every
+  `node:` and `bun:` specifier at any depth is rejected except exactly
+  `node:crypto`, `node:path` and `bun:test`.

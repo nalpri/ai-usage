@@ -22,9 +22,10 @@ import {
 // implementation at plan 142 and pasted as literals; nothing here calls the implementation to compute
 // an expectation. `sessionRowIdentity` is the `rowId` of every Sessions row: deep links, session detail
 // requests and the SQLite projection key rows by it, so moving it re-identifies every session. The
-// query fingerprints and the page cursors built on them are compared across the four FNV copies
-// (`session-query.ts`, `focused-report-query.ts`, `session-detail-request.ts`, usage-store's
-// `session-query-sqlite.ts`); a reimplementation must stay bit-identical on these values. Do not
+// query fingerprints and the page cursors built on them all come from the one FNV implementation,
+// `fnv1a64.ts` (plan 144 packet C merged the copies in `focused-report-query.ts`,
+// `session-detail-request.ts` and usage-store's `session-query-sqlite.ts`, which now issues cursors
+// with this package's codec); a reimplementation must stay bit-identical on these values. Do not
 // update a value to make a test pass: an intentional identity change states which session ids move
 // (`docs/local-store-upgrade.md`, ADR 0089 collector-declared row retirement; plan 129 owns row keys).
 // Several inputs carry U+1F600, outside the Basic Multilingual Plane: the hashes iterate code points,

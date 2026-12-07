@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { PerfFlagError } from '@ai-usage/report-core/perf-flag';
 import type { DehydratedState } from '@tanstack/svelte-query';
 import {
   recordReportHydrationBytes,
@@ -54,6 +55,23 @@ describe('session query perf route', () => {
     expect(handleSessionQueryPerfSnapshot(new Request(PERF_URL), capture)).toBeUndefined();
     expect(handleSessionQueryPerfSnapshot(new Request(PERF_URL, { method: 'DELETE' }), capture)).toBeUndefined();
     expect(capture.resets()).toBe(0);
+  });
+
+  test('fails the hydration capture with the typed flag error when AI_USAGE_PERF holds an unrecognised value', () => {
+    process.env.AI_USAGE_PERF = 'yes';
+
+    expect(recordOneHydratedQuery).toThrow(PerfFlagError);
+  });
+
+  test('never reads the perf flag for another path', () => {
+    const capture: SessionQueryPerfCapture = {
+      ...fakeCapture(),
+      isEnabled: () => {
+        throw new PerfFlagError([]);
+      },
+    };
+
+    expect(handleSessionQueryPerfSnapshot(new Request('http://127.0.0.1:3000/'), capture)).toBeUndefined();
   });
 
   test('answers nothing for another path', () => {

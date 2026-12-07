@@ -3,7 +3,7 @@ import {
   readSessionQueryPerformanceCapture,
   resetSessionQueryPerformanceCapture,
 } from '@ai-usage/usage-store/performance-testing';
-import { type Handle, type HandleServerError, sequence } from '@sveltejs/kit/hooks';
+import { type Handle, type HandleServerError, type ServerInit, sequence } from '@sveltejs/kit/hooks';
 import { demoRouteDecision } from '#lib/features/shell/demo-policy.server.ts';
 import { webReadObservabilityLifecycle } from '#lib/server/observability/web-read-lifecycle.server.ts';
 import {
@@ -30,6 +30,15 @@ const sessionQueryPerfCapture: SessionQueryPerfCapture = {
   isEnabled: isSessionQueryPerformanceCaptureEnabled,
   read: readSessionQueryPerformanceCapture,
   reset: resetSessionQueryPerformanceCapture,
+};
+
+/**
+ * Reads `AI_USAGE_PERF` once before the first request: under the production adapter an unrecognised
+ * value stops the server with the typed `PerfFlagError`. The Vite dev server catches an `init`
+ * failure itself and answers every request with it instead.
+ */
+export const init: ServerInit = () => {
+  isSessionQueryPerformanceCaptureEnabled();
 };
 
 process.once('sveltekit:shutdown', async () => {

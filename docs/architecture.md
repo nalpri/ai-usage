@@ -450,8 +450,17 @@ execution even when bounded workers are long-lived.
 Owns pure domain data and deterministic calculations: usage rows, provenance,
 pricing, analytics, project grouping, report/query contracts, provider status
 and quota contracts, session detail/VCS contracts, portable snapshots, merge
-bundles, and serialization. It reads no filesystem, SQLite database, browser
-global, or app runtime state.
+bundles, and serialization. It reads no filesystem, SQLite database, host
+identity, process environment, browser global, or app runtime state: callers
+pass host facts in, such as the platform and host name a snapshot records. It
+may hash, manipulate paths as strings, generate identifiers, default a clock
+that callers can pass, and default the report time zone to the host's
+(`systemReportTimeZone`). A Biome override in `biome.json` guards these
+properties against an accidental host read: it rejects host modules and denies
+host, network, worker and browser globals. It is a deny list, not a proof: what
+it does not name passes lint and is kept out by review
+([public package interfaces](public-package-interfaces.md#ai-usagereport-core)
+says which command reports what).
 
 ### `@ai-usage/mcp-adapter`
 

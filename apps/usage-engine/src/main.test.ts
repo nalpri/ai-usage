@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import { PerfFlagError } from '@ai-usage/report-core/perf-flag';
 import { UsageEngineStartupError } from '@ai-usage/usage-engine-runtime';
 import { SourceControlStartupError } from '@ai-usage/usage-engine-runtime/source-control';
 import { UsageStoreError } from '@ai-usage/usage-store/reader';
@@ -111,6 +112,16 @@ test('names a failure after runtime startup a command failure, with only a close
   for (const diagnostic of [nested, plain, lookalike].map(usageEngineStartupDiagnostic)) {
     expect(JSON.stringify(diagnostic)).not.toContain('/');
   }
+});
+
+test('names an unrecognised AI_USAGE_PERF value with its own closed reason', () => {
+  const refused = new PerfFlagError([{ message: 'Expected "1"', path: '' }]);
+
+  expect(usageEngineStartupDiagnostic(refused)).toEqual({ kind: 'startup-failure', reason: 'perf-flag-invalid' });
+  expect(usageEngineStartupDiagnostic(new AggregateError([refused], 'x'))).toEqual({
+    kind: 'startup-failure',
+    reason: 'perf-flag-invalid',
+  });
 });
 
 test('stops at a bounded, cycle-safe cause depth', () => {

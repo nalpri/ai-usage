@@ -39,6 +39,8 @@ This package imports no other `@ai-usage/*` package.
 - `./harness-metadata`: harness keys, labels, and metadata.
 - `./merge-bundle`: portable merge-bundle contracts.
 - `./model-identity`: model-family/provider identity.
+- `./perf-flag`: the one typed reader of the `AI_USAGE_PERF` benchmark flag,
+  over an environment its caller passes in.
 - `./portable-usage`: portable usage helpers.
 - `./pricing`: pricing and cost approximation.
 - `./project-alias`: legacy project-alias configuration.
@@ -76,9 +78,35 @@ This package imports no other `@ai-usage/*` package.
 - `./types`: usage-row and provenance types.
 - `./usage-row`: usage-row derivations.
 
-`report-core` is pure: no filesystem, SQLite, Effect runtime, browser, or app
-state; it may use the validation modules `effect/Schema`, `effect/SchemaIssue`,
-`effect/SchemaAST`, `effect/Exit` and `effect/Result` (ADR 0106).
+`report-core` is pure: no filesystem, SQLite, host identity, process
+environment, Effect runtime, browser, or app state; it may use the validation
+modules `effect/Schema`, `effect/SchemaIssue`, `effect/SchemaAST`, `effect/Exit`
+and `effect/Result` (ADR 0106). Its callers read host facts and pass them in
+(the snapshot's platform and host name come from the CLI). It may hash
+(`node:crypto` `createHash`, Web Crypto), manipulate paths as strings
+(`node:path`), generate identifiers, default a clock that callers can pass, and
+default the report time zone to the host's (`systemReportTimeZone`, which reads
+`Intl` and so follows `TZ`). A Biome override for the package guards against
+an accidental host read. It is a deny list, and `biome.json` (the report-core
+override) is the list. It rejects host modules: every `node:` and `bun:`
+specifier, subpaths such as `node:dns/promises` or `node:path/posix` included,
+except exactly `node:crypto`, `node:path` and `bun:test` (`bun run lint`
+reports imports, re-exports and literal `import()` of these; a bare built-in
+name such as `net` fails `bun run check` through `useNodejsImportProtocol`),
+and it denies
+host, network, worker and browser globals, with `Function`, which can rebuild
+them from a string (`bun run check` reports these). Because `require`,
+`globalThis` and `global` are denied, a `require` or a read through
+`globalThis` or `global` is rejected. The package boundary check separately
+keeps `bun:sqlite` to the storage packages (`sqliteDriverPackages` in
+`tools/package-boundary-reviewed-rules.ts`). A deny list is not a proof:
+anything it does not name passes lint and is kept out by review. Forms it does
+not catch include, for example, `import.meta`, an `import()` whose specifier is
+not a string literal, an expression that reaches a denied global without
+naming it (`(() => 0).constructor` is `Function`), and a global the list does
+not name, such as `Intl`, which `systemReportTimeZone` reads on purpose,
+`performance`, left allowed as a clock like `Date`, or a browser global such as
+`screen`.
 
 ## `@ai-usage/local-machine`
 

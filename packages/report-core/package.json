@@ -34,6 +34,7 @@
     "./quota-window-duration": "./src/quota-window-duration.ts",
     "./merge-bundle": "./src/merge-bundle.ts",
     "./merge-proof": "./src/merge-proof.ts",
+    "./perf-flag": "./src/perf-flag.ts",
     "./report-data": "./src/report-data.ts",
     "./report-budgets": "./src/report-budgets.ts",
     "./report-capture-fingerprint": "./src/report-capture-fingerprint.ts",

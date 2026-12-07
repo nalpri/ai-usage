@@ -17,6 +17,7 @@ import { WORK_THREAD_VIEW_BOUNDS } from '@ai-usage/report-core/work-thread-view'
 import { Effect } from 'effect';
 import { withUsageStoreReader, withUsageStoreWriter } from './connections';
 import { type UsageStoreError, usageStoreError, usageStoreReadError } from './errors';
+import { booleanColumn, booleanFromColumn } from './sqlite-database';
 import { anyJsonValue, decodeNullableStoredJson, decodeStoredJson } from './stored-json';
 
 export interface ImportPullRequestObservationsInput {
@@ -309,20 +310,6 @@ interface RunStateRecord {
   ran_at: string;
   source_id: string;
 }
-
-const booleanColumn = (value: boolean | null): number | null => {
-  if (value === null) {
-    return null;
-  }
-  return value ? 1 : 0;
-};
-
-const booleanFromColumn = (value: number | null): boolean | null => {
-  if (value === null) {
-    return null;
-  }
-  return value === 1;
-};
 
 const pullRequestValue = (record: PullRequestRecord, history: unknown): unknown => ({
   accountLabel: record.account_label,
