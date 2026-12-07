@@ -1365,6 +1365,29 @@ const inspectSurveyedStaleLock = async (
   }
 };
 
+/**
+ * Removes the abandoned claims that no longer name the lock at the canonical path and returns the claims that do. A
+ * detached claim whose owner may still be alive is a peer between publishing its new lock and removing its claim, so
+ * this start is refused as contended. An abandoned one that cannot be removed unchanged is preserved.
+ */
+const removeAbandonedDetachedClaims = async (
+  lockPath: string,
+  claims: readonly RecoveryClaim[],
+  finalStats: Stats,
+): Promise<RecoveryClaim[]> => {
+  for (const detached of claims.filter((listedClaim) => !sameIdentity(listedClaim.identity, finalStats))) {
+    if (!(await recoveryOwnerIsAbandoned(detached.owner))) {
+      throw new UsageEngineWriterLockContendedError(
+        `Usage engine lock recovery is owned by live PID ${detached.owner.pid}: ${lockPath}`,
+      );
+    }
+    if (!(await removePrivateFileIfUnchanged(detached.path, detached.identity))) {
+      throw new Error(`Usage engine detached recovery claim was preserved: ${detached.path}`);
+    }
+  }
+  return claims.filter((listedClaim) => sameIdentity(listedClaim.identity, finalStats));
+};
+
 const recoverStaleLock = async (
   lockPath: string,
   directory: ValidatedStateDirectory,
@@ -1378,19 +1401,7 @@ const recoverStaleLock = async (
   let claims = await listRecoveryClaims(lockPath, directory, databasePath, atStep);
   await atStep?.('surveyed', lockPath);
   if (finalStats) {
-    const observedFinalStats = finalStats;
-    const detachedClaims = claims.filter((listedClaim) => !sameIdentity(listedClaim.identity, observedFinalStats));
-    for (const detached of detachedClaims) {
-      if (
-        !(
-          (await recoveryOwnerIsAbandoned(detached.owner)) &&
-          (await removePrivateFileIfUnchanged(detached.path, detached.identity))
-        )
-      ) {
-        throw new Error(`Usage engine detached recovery claim was preserved: ${detached.path}`);
-      }
-    }
-    claims = claims.filter((listedClaim) => sameIdentity(listedClaim.identity, observedFinalStats));
+    claims = await removeAbandonedDetachedClaims(lockPath, claims, finalStats);
   }
 
   let claim: RecoveryClaim | undefined;

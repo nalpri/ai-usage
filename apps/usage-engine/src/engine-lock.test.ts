@@ -1377,6 +1377,27 @@ describe('usage engine writer lock', () => {
         }
         expect(await otherArtifactsIn(storeDirectory)).toEqual([]);
       });
+
+      test('a start that recovers after a peer published its lock, before the peer removed its claim, is refused as contended', async () => {
+        const { lockPath, stateDirectory, storeDirectory } = await staleStore();
+        let loserFailure: unknown;
+
+        const lease = await acquireUsageEngineLock({
+          afterRecoveredLockLinked: async () => {
+            loserFailure = await failureOf(acquireLock(stateDirectory));
+          },
+          databasePath: databasePathFor(stateDirectory),
+          instanceId: OTHER_INSTANCE_ID,
+          stateDirectory,
+        });
+
+        expect(loserFailure).toBeInstanceOf(UsageEngineWriterLockContendedError);
+        expect(JSON.parse(await readFile(lockPath, 'utf8')).instanceId).toBe(OTHER_INSTANCE_ID);
+        expect((await lstat(lockPath)).nlink).toBe(1);
+        expect(await claimsIn(storeDirectory)).toEqual([]);
+        expect(await otherArtifactsIn(storeDirectory)).toEqual([]);
+        await lease.release();
+      });
     });
 
     describe('a claim that is there and wrong stays refused and preserved', () => {
