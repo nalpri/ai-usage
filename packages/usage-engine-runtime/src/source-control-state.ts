@@ -363,9 +363,7 @@ export const sourceControlView = (state: InternalControlState): SourceControlVie
     dirty: state.publication.dirtyGeneration > state.publication.publishedGeneration,
     dirtyGeneration: state.publication.dirtyGeneration,
     lastOutcome: state.publication.lastOutcome,
-    pendingDemand:
-      state.publication.requestedGeneration > state.publication.acknowledgedRequestGeneration ||
-      state.publication.dirtyGeneration > state.publication.publishedGeneration,
+    pendingDemand: publicationDemandPending(state.publication),
     publishedGeneration: state.publication.publishedGeneration,
     queued: state.publication.queued,
     requestedGeneration: state.publication.requestedGeneration,
@@ -936,9 +934,11 @@ export const finishPublicationJobTransition = (
   const acknowledgedRequestGeneration = result
     ? Math.max(state.publication.acknowledgedRequestGeneration, requestTarget)
     : state.publication.acknowledgedRequestGeneration;
-  const pending =
-    state.publication.dirtyGeneration > publishedGeneration ||
-    state.publication.requestedGeneration > acknowledgedRequestGeneration;
+  const pending = publicationDemandPending({
+    ...state.publication,
+    acknowledgedRequestGeneration,
+    publishedGeneration,
+  });
   const followUp: PublicationFinishDecision = result
     ? { requeue: pending ? 'now' : 'none' }
     : failedPublicationFollowUp(state.publication, pending, policy);
