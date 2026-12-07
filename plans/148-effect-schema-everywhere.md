@@ -1177,3 +1177,80 @@ changed.
   `7df7484b`; `parseDelegationConfig` reaches the browser through the
   delegation settings model): gzip 344,228 B to 344,333 B (+105 B), brotli
   300,983 B to 301,152 B (+169 B). No `Bundle-Growth:` line was needed.
+
+## Execution note (2026-12-07): packet E2, stored delegation jobs and evaluations
+
+Executed on `plan-148-e2-delegation-stored-rows`, on top of `190282c6`, as
+item `r8-148-E2-delegation` of the 2026-12-06 campaign. Plan 133's seam is
+in place: the delegation store decodes each JSON column with `anyJsonValue`
+under fail-read and hands the record to report-core's parsers, so the
+conversion lives in `report-core/src/delegation-job.ts`, not in the store.
+`delegation-store.ts` is unchanged.
+
+- **Converted** to schemas used as yes or no stored guards (`storedGuard`,
+  decision 6): `parseFrozenDelegationScope`, `parseDelegationExecutedScope`,
+  `parseDelegationHarnessGuarantee`, the usage, `parseDelegationJobResult`,
+  `parseDelegationJob` with its stored request, qualification snapshot and
+  selection, `unreadableDelegationJobFromColumns`,
+  `isDelegationVerdictForKind` and `parseDelegationEvaluation`. The wire
+  parser `parseDelegationEvaluationInput` decides acceptance with one
+  schema through `decodeOwned` and names its issues with the same field
+  schemas, same text and order. Each stored parser builds its result from
+  the original values, in the same key order, instants normalized as
+  before. The stored request, its checkout, scope and client keep reading
+  keys this version does not know (a rest record) and the parser still
+  drops them; the qualification snapshot is still checked for its version
+  and id only and kept as stored.
+- **Failure policies unchanged**: unparseable text fails the read as
+  `corrupt` (the store's seam), a row of the wrong shape is skipped and
+  counted, and a refused job is still offered for release through the same
+  `unreadable` tuple. The plan's "delegation jobs … null" text was stale.
+- **Oracle first, on unchanged code**:
+  `packages/report-core/src/delegation-job.characterization.test.ts`, 3,610
+  cases through the job and evaluation parsers, the four nested parsers,
+  the release columns, the verdict predicate and the evaluation input (with
+  each edge label form), accepted ones with the digest of their exact
+  output; four store cases in `delegation-store.test.ts` through
+  `queryDelegationJobs` (a result kind that disagrees with its review, an
+  extra key in a strict nested fact, a qualification with only version and
+  id, a request with an unknown key). The table passes unchanged after
+  every conversion commit.
+- **One Effect behaviour matched explicitly**: C3's `BoundedList` puts its
+  length bound on the encoded side, which `storedGuard` does not decode
+  (it decodes `Schema.toType`), so the stored lists use
+  `Schema.Array(entry).check(Schema.isMaxLength(n))`. The table caught it
+  (lists one past their bound read as accepted).
+- **ES-03 (qualification half-checked)**: resolved by the engine's full
+  re-check (`parseDelegationQualification` on the record
+  `readDelegationQualification` returns), not by a stricter store read: a
+  full check in the store would refuse rows it accepts today (ADR 0075
+  rule 3, decision 6). The store's check of version, id and purpose is
+  left as it is.
+- **Store-copy comparison**: the delegation family of
+  `tools/compare-stored-guards.ts` now also digests the release tuples
+  (they were counted by id only, and this packet rewrites how they are
+  built). On a `VACUUM INTO` copy of the real store, the branch and a
+  detached worktree of `190282c6` with the tool copied in gave
+  byte-identical outputs. The copy and the worktree were deleted.
+- **Suppressions**: the complexity suppression of
+  `parseDelegationEvaluationInput` is removed (Biome reports it as having
+  no effect once the issue list is a separate function); the file size
+  suppression and the view's complexity suppression stay. None added.
+- **Hand guards still embedded**: C3's `parseDelegationReviewResult` and
+  `parseDelegationSelection` through `Schema.declare` (C3 exported no
+  schema), `isPrintableSkillObservationText` through C3's `BoundedText`,
+  `isRenderableMultilineText` and `normalizeIsoTimestamp` through
+  `Schema.makeFilter`.
+- **Residual difference outside JSON**: as in C3, the strict decode refuses
+  an object with a symbol key, which the hand guards ignored; no stored
+  column can hold one.
+- **First load**: not the expected 0 B. `bun bundle/closure-delta.ts`
+  against a build of `190282c6` reports +55 B gzip (+55 B brotli, +229 B
+  raw, verdict "reported", far under the tripwire). The browser reaches
+  `delegation-job.ts` through `DELEGATION_JOB_BOUNDS`
+  (`web-contract/src/delegation.ts`), and the module's top-level
+  `storedGuard(...)` calls are not tree-shaken, so the delegation route
+  chunk (outside the report first load) carries the new schemas, and
+  `storedGuard` itself now lands in the shared `schema-boundary` chunk,
+  which is in the first load: that helper is the +55 B. No
+  `Bundle-Growth:` line is needed.
