@@ -8,7 +8,7 @@
     type ManualTransferOperation,
     type ManualUploadProgress,
   } from './manual-transfer-client';
-  import { formatManualImportSummary, formatTransferBytes } from './manual-transfer-model';
+  import { formatManualImportSummary, formatTransferBytes, mergeReactivationNotice } from './manual-transfer-model';
   import ManualTransferProgress from './manual-transfer-progress.svelte';
   import { actionRow, ghostButton, panelHeader, strongCell } from './styles';
 
@@ -327,6 +327,7 @@
     </button>
   </div>
   {#if preview}
+    {@const reactivationNotice = mergeReactivationNotice(preview.data.result.reactivated)}
     <div class={css(operationPanelStyle, previewPanel)} data-merge-import-preview role="status">
       <div class={strongCell}>Review merge import</div>
       <div>
@@ -344,6 +345,9 @@
         {preview.data.result.deleted}
         deleted
       </div>
+      {#if reactivationNotice !== null}
+        <div>{reactivationNotice}</div>
+      {/if}
       {#if preview.data.warningCount === 0}
         <div>0 warnings</div>
       {:else}

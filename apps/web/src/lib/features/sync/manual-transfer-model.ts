@@ -64,6 +64,19 @@ export const formatManualImportSummary = (result: UsageEngineMergePreviewOutput)
   return `Imported usage: ${changed.toLocaleString()} changed, ${result.result.unchanged.toLocaleString()} unchanged.`;
 };
 
+/**
+ * Before confirmation, names the updated rows the merge brings back to active (ADR 0089 "Known limit"):
+ * an older bundle merged after a newer one undoes its retirements. `null` when there are none.
+ */
+export const mergeReactivationNotice = (reactivated: number): string | null => {
+  if (reactivated === 0) {
+    return null;
+  }
+  const become =
+    reactivated === 1 ? 'was retired or superseded here and becomes' : 'were retired or superseded here and become';
+  return `${reactivated.toLocaleString()} of the updated rows ${become} active again. If this bundle is older than one you already merged, cancel.`;
+};
+
 export interface ManualTransferMutationAvailability {
   readonly available: boolean;
   readonly message: string | null;
