@@ -190,14 +190,27 @@ type Step =
   | readonly ['add' | 'answer' | 'drop' | 'fail' | 'focus', string]
   | readonly ['leave' | 'press' | 'publish']
   | readonly ['answerThenUnrelatedUpdate', string, number]
+  | readonly ['answerThenPress', string, number]
   | readonly ['switchRead', 'replace' | 'retarget', string, string]
   | readonly [
       'expect',
-      { readonly requests: Record<string, number>; readonly retry: boolean | 'busy'; readonly aborted?: number },
+      {
+        readonly requests: Record<string, number>;
+        readonly retry: boolean | 'busy' | 'not pressed';
+        readonly aborted?: number;
+      },
     ];
 
 const run = async (surface: Surface, step: Exclude<Step, readonly ['expect', unknown]>): Promise<void> => {
   switch (step[0]) {
+    case 'answerThenPress':
+      // The read's request answers and Retry is pressed `step[2]` microtasks later, with no flush between.
+      surface.answer(step[1]);
+      for (let tick = 0; tick < step[2]; tick += 1) {
+        await Promise.resolve();
+      }
+      surface.press();
+      return;
     case 'answerThenUnrelatedUpdate':
       await surface.answerThenUnrelatedUpdate(step[1], step[2]);
       return;
@@ -344,6 +357,21 @@ const rows: readonly { readonly name: string; readonly steps: readonly Step[] }[
       ['expect', { aborted: 0, requests: { a: 2 }, retry: true }],
     ],
   },
+  // A failed read's refetch is in flight; its request answers and Retry is pressed 0 or 1 microtask later.
+  // Either way the ask joins that request (no new one) while the answer is still on its way. With 0, the
+  // answer lands after the Retry's wait has subscribed; with 1, it lands after the ask and before the wait
+  // subscribes, so no cache event reaches the wait and only its first look sees every read idle.
+  ...[0, 1].map((microtasks) => ({
+    name: `a refetch in flight that answers ${microtasks} microtasks before Retry is pressed is joined and ends the Retry as answered`,
+    steps: [
+      ['add', 'a'],
+      ['fail', 'a'],
+      ['focus', 'a'],
+      ['expect', { requests: { a: 2 }, retry: 'not pressed' }],
+      ['answerThenPress', 'a', microtasks],
+      ['expect', { aborted: 0, requests: { a: 2 }, retry: true }],
+    ] satisfies readonly Step[],
+  })),
   // A page's answer and another query's cache update in one turn, the update up to four microtasks
   // after the answer: the Retry must see the answer on whichever side of its wait it lands.
   ...Array.from({ length: 5 }, (_, microtasks) => ({

@@ -61,13 +61,13 @@ const observedReadsTurn = (cache: QueryCache, observed: () => readonly ObservedR
 };
 
 /**
- * The observed reads once every one is idle, or once the owner has left. It subscribes first and keeps
- * that one subscription until it settles, so no change of a read (a request starts or ends, an observer
- * comes or goes) is lost. It never decides inside a cache notification: each change, and the start of
- * the wait, schedules one look at the reads on a later task. A surface names a new read (its options)
- * before its effects build that read's observer, and the observer adds the query to the cache before it
- * fetches it; a look taken inside that notification, or in the same turn, would see the new read idle
- * or missing and end the Retry before its request is sent. By the next task those effects have run.
+ * The observed reads once a look finds every one idle, or once the owner has left. It subscribes first
+ * and keeps that one subscription until it settles, so a change of a read after the subscription (a
+ * request starts or ends, an observer comes or goes) is not lost. Its first look, scheduled when the wait
+ * starts, sees an answer that landed after the ask and before the subscription, which no cache event
+ * then reports. Looks are not taken inside a cache notification: each change schedules one look on a
+ * timer (`setTimeout(…, 0)`, one pending at a time), so a read the surface names in place of another,
+ * whose observer is moved or built a microtask later, is waited for rather than seen idle or missing.
  */
 const observedReadsIdle = (
   cache: QueryCache,
@@ -106,8 +106,9 @@ const observedReadsIdle = (
  * was pressed, so a page the surface stopped observing is never asked or joined again and a page it
  * started observing is waited for. It asks each observed read once: a read already being fetched (a focus
  * refresh, a publication) is joined, never cancelled and asked again. It is busy while any observed read
- * is being fetched, and ends in the first turn where every one is idle, saying whether none holds an
- * error; it never sends a request after that first ask, it only waits. It also ends, as not answered,
+ * is being fetched, and ends once a look finds every one idle, saying whether none holds an error; it
+ * never sends a request after that first ask, it only waits. When no observed read is in the cache yet,
+ * the ask asks nothing and decides at once, with no wait: not answered. It also ends, as not answered,
  * once `owner` aborts (the surface that holds the queries is gone). One loop: `askUntilReadEnds`, over
  * the observed reads seen as one read.
  */
