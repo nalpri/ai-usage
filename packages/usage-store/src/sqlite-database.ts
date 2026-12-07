@@ -57,6 +57,23 @@ export const createTrackedSqliteDatabase = (database: RawSqliteDatabase): Sqlite
   };
 };
 
+/**
+ * One `BEGIN IMMEDIATE` write transaction: every check the work runs comes before `COMMIT`, so a failure rolls back
+ * with the transaction still open and leaves with its own cause (a `ROLLBACK` after `COMMIT` would throw "no
+ * transaction is active" in its place and keep the row committed).
+ */
+export const inTransaction = <Value>(db: SqliteDatabase, work: () => Value): Value => {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const value = work();
+    db.exec('COMMIT');
+    return value;
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+};
+
 /** Encodes a nullable boolean for an INTEGER column: `1`, `0` or `NULL`. */
 export const booleanColumn = (value: boolean | null): number | null => {
   if (value === null) {

@@ -32,7 +32,7 @@ import {
   readReviewReservationHolders,
   reviewTargetReservationHolder,
 } from './review-reservations';
-import { tableColumns } from './sqlite-database';
+import { inTransaction, tableColumns } from './sqlite-database';
 import { anyJsonValue, decodeNullableStoredJson, storedJsonOrFail } from './stored-json';
 
 /**
@@ -467,23 +467,6 @@ const requestedRowRefusal = (attempt: Extract<NewReviewAttempt, { readonly state
     return 'a requested review attempt must name the checkout whose revision its reservation holds';
   }
   return null;
-};
-
-/**
- * One write transaction: every check runs before `COMMIT`, so a failure rolls back with the
- * transaction still open and leaves with its own cause (a `ROLLBACK` after `COMMIT` would throw
- * "no transaction is active" in its place and keep the row committed).
- */
-const inTransaction = <Value>(db: SqliteDatabase, work: () => Value): Value => {
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    const value = work();
-    db.exec('COMMIT');
-    return value;
-  } catch (error) {
-    db.exec('ROLLBACK');
-    throw error;
-  }
 };
 
 /** The reservation target a `requested` row checks, in the shared rule's terms. */

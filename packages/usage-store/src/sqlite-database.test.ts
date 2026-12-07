@@ -4,6 +4,7 @@ import {
   booleanColumn,
   booleanFromColumn,
   createTrackedSqliteDatabase,
+  inTransaction,
   missingTables,
   type RawSqliteDatabase,
   type SqliteDatabase,
@@ -94,6 +95,47 @@ describe('table and column probes', () => {
       expect(tableExists(database, 'odd name); DROP TABLE kept; --')).toBe(true);
       expect(tableColumns(database, 'odd name); DROP TABLE kept; --')).toEqual(['first', 'second col']);
       expect(tableExists(database, 'kept')).toBe(true);
+    });
+  });
+});
+
+describe('inTransaction', () => {
+  const withTable = (run: (database: SqliteDatabase) => void): void => {
+    const database = createTrackedSqliteDatabase(new Database(':memory:') as unknown as RawSqliteDatabase);
+    try {
+      database.exec('CREATE TABLE rows (id TEXT PRIMARY KEY)');
+      run(database);
+    } finally {
+      database.close();
+    }
+  };
+  const ids = (database: SqliteDatabase): unknown[] => database.query('SELECT id FROM rows ORDER BY id').all();
+
+  test('commits the work and returns its value', () => {
+    withTable((database) => {
+      const value = inTransaction(database, () => {
+        database.query("INSERT INTO rows (id) VALUES ('kept')").run();
+        return 'done';
+      });
+
+      expect(value).toBe('done');
+      expect(database.inTransaction).toBe(false);
+      expect(ids(database)).toEqual([{ id: 'kept' }]);
+    });
+  });
+
+  test('a failure inside the work rolls back and leaves with its own cause', () => {
+    withTable((database) => {
+      const cause = new Error('the check refused the row');
+
+      expect(() =>
+        inTransaction(database, () => {
+          database.query("INSERT INTO rows (id) VALUES ('dropped')").run();
+          throw cause;
+        }),
+      ).toThrow(cause);
+      expect(database.inTransaction).toBe(false);
+      expect(ids(database)).toEqual([]);
     });
   });
 });

@@ -43,7 +43,7 @@ import {
   type ReviewReservationHolder,
   readReviewReservationHolders,
 } from './review-reservations';
-import { missingTables } from './sqlite-database';
+import { inTransaction, missingTables } from './sqlite-database';
 import { anyJsonValue, decodeNullableStoredJson, decodeStoredJson, storedJsonOrFail } from './stored-json';
 
 /**
@@ -633,18 +633,6 @@ const appendPatch = (
             review: result.review,
           }),
     );
-  }
-};
-
-const inTransaction = <Value>(db: SqliteDatabase, work: () => Value): Value => {
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    const value = work();
-    db.exec('COMMIT');
-    return value;
-  } catch (error) {
-    db.exec('ROLLBACK');
-    throw error;
   }
 };
 
