@@ -75,6 +75,10 @@ export const delegationSettingsQueryOptions = (
     enabled: context.browser && context.enabled,
     queryFn: ({ signal }) => client.settings({ signal }),
     queryKey: delegationSettingsKey(),
+    // A failed read is an answer too: the page that mounts after a navigation prefetch failed shows that
+    // failure and its Retry instead of saying it is loading and asking again. Retry, a navigation, an
+    // invalidation and a save still ask again.
+    retryOnMount: false,
   });
 
 /**
