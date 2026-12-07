@@ -257,11 +257,28 @@ test('updates Overview automatically and resumes after closing a preserved detai
   );
   // Nothing is announced on the first render or at hydration.
   await expect(updateAnnouncement).toBeEmpty();
+  // Every sentence written into the region, in order: two updates whose time shows the same minute
+  // must still each change the region, or the second one is not announced.
+  await updateAnnouncement.evaluate((region) => {
+    const written: string[] = [];
+    Object.assign(window, { reportUpdateAnnouncements: written });
+    new MutationObserver(() => {
+      const text = region.textContent ?? '';
+      if (text !== '') {
+        written.push(text);
+      }
+    }).observe(region, { characterData: true, childList: true, subtree: true });
+  });
+  const announcementsWritten = () =>
+    page.evaluate(
+      () => (window as unknown as { reportUpdateAnnouncements: string[] }).reportUpdateAnnouncements.length,
+    );
   const originalRevision = await reportRevision(page);
   await publishRevision(request, baseURL!, 'freshness-overview-auto');
   await expect.poll(() => reportRevision(page)).not.toBe(originalRevision);
   await expect(freshness).toHaveAttribute('data-freshness-revision', await reportRevision(page));
   await expect(updateAnnouncement).toContainText('Report updated');
+  await expect.poll(announcementsWritten).toBe(1);
   await expect(page.locator('[data-session-revision-update]')).toHaveCount(0);
   await freezeSessionScrollCollectionSources(request, baseURL!);
   await expect(page.locator('[data-source-summary]')).toHaveAttribute(
@@ -282,6 +299,8 @@ test('updates Overview automatically and resumes after closing a preserved detai
   await expect.poll(() => reportRevision(page)).not.toBe(inspectedRevision);
   await expect(page.locator('[data-session-revision-update]')).toHaveCount(0);
   await expect(freshness).toHaveAttribute('data-freshness-revision', await reportRevision(page));
+  await expect(updateAnnouncement).toContainText('Report updated');
+  await expect.poll(announcementsWritten).toBe(2);
 });
 
 test('keeps a deeply acquired Sessions surface and anchor through Rounds, Back and Forward', async ({ page }) => {
