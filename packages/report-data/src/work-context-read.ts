@@ -2,6 +2,7 @@ import path from 'node:path';
 import type { CanonicalInstant } from '@ai-usage/report-core/canonical-instant';
 import {
   WORK_ATTENTION_BOUNDS,
+  WORK_SETTLING_INTERPRETATION_KINDS,
   type WorkAttentionCoverage,
   type WorkAttentionDataset,
   type WorkFact,
@@ -82,14 +83,12 @@ export const WORK_CONTEXT_BOUNDS = {
   maxWaits: 20,
 } as const;
 
-/** The interpretations that name a dated, explicit native record that a request stopped waiting (ADR 0056). */
-export const WORK_CONTEXT_DECISION_KINDS = [
-  'request-answered',
-  'request-handled-elsewhere',
-  'request-archived',
-  'earlier-request-answered',
-  'earlier-request-superseded',
-] as const satisfies readonly WorkInterpretationKind[];
+/**
+ * The interpretations that name a dated, explicit native record that a request stopped waiting (ADR 0056):
+ * every kind of `WORK_SETTLING_INTERPRETATION_KINDS`, in its order. It omits none: each settles a
+ * request, the current one or an earlier one, and `work.context` lists each as a decision (ADR 0058).
+ */
+export const WORK_CONTEXT_DECISION_KINDS = WORK_SETTLING_INTERPRETATION_KINDS;
 export type WorkContextDecisionKind = (typeof WORK_CONTEXT_DECISION_KINDS)[number];
 
 /** What the context does not cover, stated with every answer so a consumer never reads absence as "nothing". */
