@@ -81,6 +81,20 @@ const readBrushGeometry = (element: Element): BrushGeometry => {
 };
 
 const reportRangeValue = (page: Page): string | null => new URL(page.url()).searchParams.get('range');
+const brushMonths = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const brushHandleDay = /^([A-Z][a-z]{2}) (\d{2}), (\d{4})$/;
+// The ISO day a brush handle names in its `aria-valuetext` ("May 25, 2026" → "2026-05-25").
+const isoDayOfHandleText = (text: string | null): string => {
+  const match = brushHandleDay.exec(text ?? '');
+  const month = match ? brushMonths.indexOf(match[1] ?? '') + 1 : 0;
+  if (!match || month === 0) {
+    throw new Error(`A brush handle names no day: ${text}`);
+  }
+  return `${match[3]}-${String(month).padStart(2, '0')}-${match[2]}`;
+};
+// The custom range parameter that holds both endpoints a test expects.
+const customRangeOf = (start: string | null, end: string | null): string =>
+  `${isoDayOfHandleText(start)}..${isoDayOfHandleText(end)}`;
 const ninetyDayReportUrl = (): string => `/?${new URLSearchParams({ range: JSON.stringify({ mode: '90d' }) })}`;
 
 // SvelteKit 3 keeps `page.state` devalue-serialised in `history.state['sveltekit:metadata'].state`:
@@ -842,8 +856,13 @@ const expectBothEditsAcrossAnIntervalChange = async (page: Page, crossing: Inter
     });
   });
   await page.mouse.up();
-  // The drag's own range lands after the series' one.
-  await expect.poll(() => reportRangeValue(page)).not.toBe(seriesRange);
+  // The drag's own range lands after the series' one, and the address holds both edits.
+  const bothEdits =
+    crossing.keyedHandle === 'End date'
+      ? customRangeOf(draggedValue, keyedValue)
+      : customRangeOf(keyedValue, draggedValue);
+  expect(bothEdits).not.toBe(seriesRange);
+  await expect.poll(() => reportRangeValue(page)).toBe(bothEdits);
   const afterDrag = reportRangeValue(page);
   await page.clock.runFor(1000);
   await page.waitForTimeout(500);
@@ -958,10 +977,14 @@ test('a drag released before the series it settled has landed keeps both edits',
     }
     element.dispatchEvent(pointer('pointerup', startX + 40));
   });
-  await expect.poll(() => reportRangeValue(page)).not.toBe(startRange);
-  await waitForFocusedReportSettled(page);
   const draggedValue = await dragged.getAttribute('aria-valuetext');
   expect(draggedValue).not.toBe(draggedBefore);
+  // The address ends on both edits: the series' end day and the dragged start day. Waiting for that
+  // exact range also refuses an intermediate address that holds the series' range only.
+  const bothEdits = customRangeOf(draggedValue, keyedValue);
+  expect(bothEdits).not.toBe(startRange);
+  await expect.poll(() => reportRangeValue(page)).toBe(bothEdits);
+  await waitForFocusedReportSettled(page);
   const landed = reportRangeValue(page);
   // Past the settle deadline: nothing commits over the drag after it.
   await page.clock.runFor(1000);
