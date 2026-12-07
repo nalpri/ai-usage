@@ -4212,6 +4212,8 @@ describe('source run branches (plan 127 characterization)', () => {
     try {
       writeClaudeSession(home);
       let adapterCalls = 0;
+      // The detection writes into the progress list, so the order of the phase and the detection shows.
+      const progress: unknown[] = [];
       const source = createSessionSource({
         adapter: () =>
           Effect.sync(() => {
@@ -4219,17 +4221,19 @@ describe('source run branches (plan 127 characterization)', () => {
             return HARNESS_ADAPTERS.claude;
           }),
         dbPath: usageStorePath(home),
-        detect: Effect.succeed({
-          availability: 'not-detected',
-          reason: { code: 'input-missing', message: 'Gone.' },
-        } satisfies SourceDetectionResult),
+        detect: Effect.sync(() => {
+          progress.push('detect');
+          return {
+            availability: 'not-detected',
+            reason: { code: 'input-missing', message: 'Gone.' },
+          } satisfies SourceDetectionResult;
+        }),
         id: 'claude.sessions',
         label: 'Claude sessions',
         machine,
         now: () => new Date('2026-07-16T10:00:00.000Z'),
         storage: createLocalHistoryStorage(home),
       });
-      const progress: unknown[] = [];
 
       const result = await Effect.runPromise(source.run(progressContext(progress)));
 
@@ -4242,7 +4246,176 @@ describe('source run branches (plan 127 characterization)', () => {
         warnings: [],
       });
       expect(adapterCalls).toBe(0);
+      expect(progress).toEqual([{ phase: 'reading' }, 'detect']);
+    } finally {
+      rmSync(home, { force: true, recursive: true });
+    }
+  });
+
+  test('a Codex pass whose detection no longer finds the input still marks the last collection incomplete', async () => {
+    const home = mkdtempSync(path.join(tmpdir(), 'engine-codex-unavailable-start-'));
+    try {
+      const dbPath = usageStorePath(home);
+      const observation: CodexWorkObservation = {
+        forkedFromId: null,
+        format: 'codex-work-v1',
+        lastEventAt: parseCanonicalInstant('2026-07-16T09:00:00.000Z'),
+        latestUserMessageAt: null,
+        omittedRequests: 0,
+        originator: null,
+        rejectedRecords: 0,
+        requests: [],
+        source: null,
+        sourceSessionId: 'unavailable-start-session',
+        threadSource: null,
+      };
+      const adapter: HarnessAdapter = {
+        collectResult: Effect.succeed({ rows: [], warnings: [], workObservations: [observation] }),
+        metadata: HARNESS_METADATA.codex,
+      };
+      let availability: SourceDetectionResult = { availability: 'detected', reason: { code: 'none' } };
+      const source = createSessionSource({
+        adapter: () => Effect.succeed(adapter),
+        dbPath,
+        detect: Effect.sync(() => availability),
+        id: 'codex.sessions',
+        label: 'Codex sessions',
+        machine,
+        now: () => new Date('2026-07-16T10:00:00.000Z'),
+        storage: createLocalHistoryStorage(home),
+      });
+      const coverage = async () =>
+        (
+          await Effect.runPromise(
+            queryCodexWorkObservations({
+              dbPath,
+              machineId: machine.id,
+              sourceSessionIds: [observation.sourceSessionId],
+            }),
+          )
+        ).incompleteSessionIds;
+      await Effect.runPromise(source.run(progressContext([])));
+      expect(await coverage()).toEqual([]);
+
+      availability = { availability: 'not-detected', reason: { code: 'input-missing', message: 'Gone.' } };
+      const progress: unknown[] = [];
+      const result = await Effect.runPromise(source.run(progressContext(progress)));
+
+      expect(result.unavailable?.code).toBe('run-unavailable');
       expect(progress).toEqual([{ phase: 'reading' }]);
+      // The pass opened a new collection before its detection, so the older complete one no longer reads as current.
+      expect(await coverage()).toEqual([observation.sourceSessionId]);
+    } finally {
+      rmSync(home, { force: true, recursive: true });
+    }
+  });
+
+  test('a Claude Desktop run whose registry is gone still records its sweep as truncated', async () => {
+    const home = mkdtempSync(path.join(tmpdir(), 'engine-desktop-unavailable-sweep-'));
+    try {
+      writeClaudeDesktopRegistry(home);
+      let now = new Date('2026-10-20T12:00:00.000Z');
+      const registry = await createRegistry(home, { codexLiveAvailable: () => false, now: () => now });
+      const source = registry.get('claude.desktop-sessions');
+      const { Database } = await import('bun:sqlite');
+      // The store exports no read of the sweep record to this package; read its row directly.
+      const sweep = () => {
+        const db = new Database(usageStorePath(home), { readonly: true });
+        try {
+          return db
+            .query(
+              'SELECT machine_id, collected_at, files_seen, files_parsed, truncated FROM claude_desktop_collection_state',
+            )
+            .all();
+        } finally {
+          db.close();
+        }
+      };
+      await Effect.runPromise(source?.run(progressContext([])) ?? Effect.die('missing source'));
+      expect(sweep()).toMatchObject([{ truncated: 0 }]);
+
+      rmSync(path.join(home, '.config', 'Claude'), { force: true, recursive: true });
+      now = new Date('2026-10-20T12:05:00.000Z');
+      const progress: unknown[] = [];
+      const result = await Effect.runPromise(source?.run(progressContext(progress)) ?? Effect.die('missing source'));
+
+      expect(result.unavailable?.code).toBe('run-unavailable');
+      expect(progress).toEqual([{ phase: 'reading' }]);
+      expect(sweep()).toEqual([
+        { collected_at: now.toISOString(), files_parsed: 0, files_seen: 0, machine_id: machine.id, truncated: 1 },
+      ]);
+    } finally {
+      rmSync(home, { force: true, recursive: true });
+    }
+  });
+
+  test('a Jira run whose detection no longer finds acli records a disabled run and names the reason', async () => {
+    const home = mkdtempSync(path.join(tmpdir(), 'engine-jira-unavailable-'));
+    try {
+      const calls: BoundedProcessOptions[] = [];
+      const registry = await createRegistry(home, {
+        acliAvailable: () => false,
+        workFactProcessRunner: fakeJiraRunner(calls),
+      });
+      const source = registry.get('jira.issues');
+      const detection = await Effect.runPromise(source?.detect ?? Effect.die('missing source'));
+      const progress: unknown[] = [];
+
+      const result = await Effect.runPromise(source?.run(progressContext(progress)) ?? Effect.die('missing source'));
+
+      expect(detection.availability).toBe('not-detected');
+      expect(result).toEqual({
+        changed: false,
+        inputCount: 0,
+        outputCount: 0,
+        unavailable: detection.reason,
+        warnings: [],
+      });
+      expect(calls).toEqual([]);
+      expect(progress).toEqual([{ phase: 'discovering' }]);
+      const { runs } = await Effect.runPromise(queryWorkFactRunStates({ dbPath: usageStorePath(home) }));
+      expect(runs).toEqual([
+        expect.objectContaining({ disabled: true, message: 'acli not installed', sourceId: 'jira.issues' }),
+      ]);
+    } finally {
+      rmSync(home, { force: true, recursive: true });
+    }
+  });
+
+  test('a Work fact run whose detection answers misconfigured collects nothing and records no run', async () => {
+    const home = mkdtempSync(path.join(tmpdir(), 'engine-work-fact-misconfigured-'));
+    try {
+      const dbPath = usageStorePath(home);
+      await Effect.runPromise(initializeUsageStore({ dbPath }));
+      writeHomeConfig(home, { github: { enabled: 'yes' }, jira: { enabled: 'yes' } });
+      const calls: BoundedProcessOptions[] = [];
+      const registry = await createRegistry(home, {
+        acliAvailable: () => true,
+        ghAvailable: () => true,
+        workFactProcessRunner: fakeJiraRunner(calls),
+      });
+      for (const [id, expected] of [
+        ['jira.issues', (reason: unknown) => reason],
+        ['github.pull-requests', () => ({ code: 'run-unavailable' })],
+      ] as const) {
+        const source = registry.get(id);
+        const detection = await Effect.runPromise(source?.detect ?? Effect.die('missing source'));
+        const progress: unknown[] = [];
+
+        const result = await Effect.runPromise(source?.run(progressContext(progress)) ?? Effect.die('missing source'));
+
+        expect(detection.availability).toBe('misconfigured');
+        expect(result).toMatchObject({
+          changed: false,
+          inputCount: 0,
+          outputCount: 0,
+          unavailable: expected(detection.reason),
+          warnings: [],
+        });
+        expect(progress).toEqual([{ phase: 'discovering' }]);
+      }
+      expect(calls).toEqual([]);
+      expect((await Effect.runPromise(queryWorkFactRunStates({ dbPath }))).runs).toEqual([]);
     } finally {
       rmSync(home, { force: true, recursive: true });
     }
