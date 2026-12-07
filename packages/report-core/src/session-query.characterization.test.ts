@@ -58,6 +58,8 @@ const SESSION_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
   'parseSessionQueryRequest | query at 512': 'accepted 28d0ee59c16a3c6cfaba4745',
   'parseSessionQueryRequest | query at 513':
     'refused SessionQueryValidationError: filters.query must be a bounded string',
+  // recorded on 0df382d8 (the parsers of 0833f005), 2026-12-07, after review round 1
+  'parseSessionQueryRequest | a query that lengthens when lower-cased': 'accepted cd46d86364596a70b1c57fba',
   'parseSessionQueryRequest | query of astral characters': 'accepted 4974180181af1caafe35bd6c',
   'parseSessionQueryRequest | pageSize 1': 'accepted 337ebbb32781c0b9a8b08262',
   'parseSessionQueryRequest | pageSize 200': 'accepted 04ec1f85c35c4a89d0e6fb35',
@@ -1399,6 +1401,8 @@ const SESSION_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused SessionQueryValidationError: campaignKey must be a non-empty trimmed string',
   'parseSessionCampaignChildrenRequest | a bad key and a bad query':
     'refused SessionQueryValidationError: campaignKey must be a non-empty trimmed string',
+  // recorded on 0df382d8 (the parsers of 0833f005), 2026-12-07, after review round 1
+  'parseSessionCampaignChildrenRequest | a query that lengthens when lower-cased': 'accepted c140803e57a7aba72dd2f21b',
   'parseSessionCampaignChildrenRequest | children request: (root) = null':
     'refused SessionQueryValidationError: campaign children request must be an object',
   'parseSessionCampaignChildrenRequest | children request: (root) = undefined':
@@ -1766,6 +1770,8 @@ const SESSION_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused SessionQueryValidationError: rowId must be a non-empty trimmed string',
   'parseSessionNeighborRequest | a bad query and a bad rowId':
     'refused SessionQueryValidationError: session query request must be an object',
+  // recorded on 0df382d8 (the parsers of 0833f005), 2026-12-07, after review round 1
+  'parseSessionNeighborRequest | a query that lengthens when lower-cased': 'accepted aa177c4d7363497ba1190c36',
   'parseSessionNeighborRequest | neighbor request: (root) = null':
     'refused SessionQueryValidationError: session neighbor request must be an object',
   'parseSessionNeighborRequest | neighbor request: (root) = undefined':

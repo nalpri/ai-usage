@@ -132,6 +132,9 @@ const plainRequest: SessionQueryRequest = {
   sort: [{ desc: true, id: 'date' }],
 };
 
+/** A query of 300 units of U+0130: within its bound as sent, 600 units once lower-cased by the parser. */
+const lengtheningQueryRequest = (): unknown => at(plainRequest, ['filters', 'query'], 'İ'.repeat(300));
+
 const requestInputs = (): Input[] => [
   ['the full request', fullRequest],
   ['the plain request', plainRequest],
@@ -200,6 +203,7 @@ const requestInputs = (): Input[] => [
   ['localTimeCell keys reversed', at(fullRequest, ['filters', 'localTimeCell'], { weekday: 1, hour: 2 })],
   ['query at 512', at(plainRequest, ['filters', 'query'], 'A'.repeat(512))],
   ['query at 513', at(plainRequest, ['filters', 'query'], 'A'.repeat(513))],
+  ['a query that lengthens when lower-cased', lengtheningQueryRequest()],
   ['query of astral characters', at(plainRequest, ['filters', 'query'], '😀'.repeat(256))],
   ['pageSize 1', at(plainRequest, ['pageSize'], 1)],
   ['pageSize 200', at(plainRequest, ['pageSize'], 200)],
@@ -288,6 +292,7 @@ const childrenInputs = (): Input[] => {
     ['campaignKey at 512', { ...valid, campaignKey: 'k'.repeat(512) }],
     ['campaignKey at 513', { ...valid, campaignKey: 'k'.repeat(513) }],
     ['a bad key and a bad query', { campaignKey: '', query: null }],
+    ['a query that lengthens when lower-cased', { ...valid, query: lengtheningQueryRequest() }],
     ...singleFaults('children request', valid, { maxDepth: 2 }),
     ...pairedFaults('children request', valid),
   ];
@@ -301,6 +306,7 @@ const neighborInputs = (): Input[] => {
     ['rowId at 4097', { ...valid, rowId: 'r'.repeat(4097) }],
     ['rowId padded', { ...valid, rowId: ' r ' }],
     ['a bad query and a bad rowId', { query: null, rowId: '' }],
+    ['a query that lengthens when lower-cased', { ...valid, query: lengtheningQueryRequest() }],
     ...singleFaults('neighbor request', valid, { maxDepth: 2 }),
     ...pairedFaults('neighbor request', valid),
   ];

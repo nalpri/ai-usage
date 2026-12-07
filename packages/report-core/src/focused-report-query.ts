@@ -38,6 +38,7 @@ import {
   canonicalSessionQueryFilters,
   enrichSessionPresentationRow,
   localTimeCellForTimestamp,
+  NormalizedSessionQueryFiltersSchema,
   parseSessionPresentationRow,
   parseSessionQueryRequest,
   type SessionPresentationRow,
@@ -514,12 +515,21 @@ const buildFocusedReportQueryScope = (scope: FocusedReportQueryScopeInput): Focu
   return { filters: parsed.filters, range: parsed.range, revision: parsed.revision };
 };
 
+/** A scope once normalized: its query carries no bound, as a normalized Session query's does not. */
+const NormalizedFocusedReportQueryScopeSchema = Schema.Struct({
+  ...FocusedReportQueryScopeInputSchema.fields,
+  filters: NormalizedSessionQueryFiltersSchema,
+});
+
+const decodeNormalizedFocusedReportQueryScope = decodeOwned(NormalizedFocusedReportQueryScopeSchema);
+
 /** The scope as `parseFocusedReportQueryScope` returns it: decided by the same schema, normalized by the same build. */
 const FocusedReportQueryScopeSchema = FocusedReportQueryScopeInputSchema.pipe(
   Schema.decodeTo(
-    // A normalized scope is itself a valid scope.
+    // A normalized scope has the shape of a scope, its query unbounded.
     Schema.declare(
-      (value: unknown): value is FocusedReportQueryScope => Result.isSuccess(decodeFocusedReportQueryScope(value)),
+      (value: unknown): value is FocusedReportQueryScope =>
+        Result.isSuccess(decodeNormalizedFocusedReportQueryScope(value)),
       { expected: 'a normalized focused report scope' },
     ),
     SchemaTransformation.transform<FocusedReportQueryScope, FocusedReportQueryScopeInput>({
@@ -605,6 +615,10 @@ type FocusedBreakdownRequestInput = (typeof FocusedBreakdownRequestInputSchema)[
 
 const decodeFocusedBreakdownRequest = decodeOwned(FocusedBreakdownRequestInputSchema);
 
+const decodeNormalizedFocusedBreakdownRequest = decodeOwned(
+  Schema.Struct({ ...FocusedBreakdownRequestInputSchema.fields, query: NormalizedFocusedReportQueryScopeSchema }),
+);
+
 const buildFocusedBreakdownRequest = (request: FocusedBreakdownRequestInput): FocusedBreakdownRequest => ({
   query: buildFocusedReportQueryScope(request.query),
   ...(request.includeObservatory === true ? { includeObservatory: true } : {}),
@@ -613,9 +627,10 @@ const buildFocusedBreakdownRequest = (request: FocusedBreakdownRequestInput): Fo
 /** A breakdown request as `parseFocusedBreakdownRequest` returns it. Exported for the web contract. */
 export const FocusedBreakdownRequestSchema = FocusedBreakdownRequestInputSchema.pipe(
   Schema.decodeTo(
-    // A normalized request is itself a valid request.
+    // A normalized request has the shape of a request, its query unbounded.
     Schema.declare(
-      (value: unknown): value is FocusedBreakdownRequest => Result.isSuccess(decodeFocusedBreakdownRequest(value)),
+      (value: unknown): value is FocusedBreakdownRequest =>
+        Result.isSuccess(decodeNormalizedFocusedBreakdownRequest(value)),
       { expected: 'a normalized breakdown request' },
     ),
     SchemaTransformation.transform<FocusedBreakdownRequest, FocusedBreakdownRequestInput>({

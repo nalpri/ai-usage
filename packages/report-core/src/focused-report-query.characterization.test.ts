@@ -11,6 +11,8 @@ import { outcomesOf } from './parser-characterization.test-fixture';
 // recorded on 0833f005, 2026-12-07
 const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
   'parseFocusedReportQueryScope | the scope': 'accepted 6abac87310521b7530512fe5',
+  // recorded on 0df382d8 (the parsers of 0833f005), 2026-12-07, after review round 1
+  'parseFocusedReportQueryScope | a query that lengthens when lower-cased': 'accepted ac66a79daf412bca052991a8',
   'parseFocusedReportQueryScope | the full scope': 'accepted 1300832b3b7c01524fd743ca',
   'parseFocusedReportQueryScope | keys in another order': 'accepted f7b08d957c34c0139e5aceb6',
   'parseFocusedReportQueryScope | an extra key': 'refused Error: focused report query has unknown or missing fields',
@@ -758,6 +760,8 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused SessionQueryValidationError: revision must be a canonical opaque identifier',
   'parseFocusedOverviewRequest | the request': 'accepted ec457fbdf56c400ef79ff790',
   'parseFocusedOverviewRequest | with the full scope': 'accepted f25e89913e04035156d58e2d',
+  // recorded on 0df382d8 (the parsers of 0833f005), 2026-12-07, after review round 1
+  'parseFocusedOverviewRequest | a query that lengthens when lower-cased': 'accepted d33f37e2e1c4e1051add9691',
   'parseFocusedOverviewRequest | every dimension and granularity': 'accepted ec457fbdf56c400ef79ff790',
   'parseFocusedOverviewRequest | timeline harness/day': 'accepted 2b7ad64f4f4481bb3e23a619',
   'parseFocusedOverviewRequest | timeline harness/week': 'accepted d88a46a19fd0f20c9a689c4b',
@@ -1133,6 +1137,8 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
   'parseFocusedBreakdownRequest | includeObservatory undefined': 'accepted 2f61d09908417abf91d5c712',
   'parseFocusedBreakdownRequest | includeObservatory false': 'refused Error: Invalid observatory request',
   'parseFocusedBreakdownRequest | includeObservatory first': 'accepted b0373e54dceabeb53b379247',
+  // recorded on 0df382d8 (the parsers of 0833f005), 2026-12-07, after review round 1
+  'parseFocusedBreakdownRequest | a query that lengthens when lower-cased': 'accepted b61e7254157bc81da9c4fec0',
   'parseFocusedBreakdownRequest | request: (root) = null': 'refused Error: breakdown request must be an object',
   'parseFocusedBreakdownRequest | request: (root) = undefined': 'refused Error: breakdown request must be an object',
   'parseFocusedBreakdownRequest | request: (root) = true': 'refused Error: breakdown request must be an object',

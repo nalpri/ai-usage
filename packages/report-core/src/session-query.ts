@@ -718,14 +718,27 @@ const buildSessionQueryRequest = (request: SessionQueryRequestInput): SessionQue
 };
 
 /**
+ * The filters once normalized. The query carries no bound: lower-casing can lengthen a query that was
+ * within its bound as sent (U+0130 becomes two units), and the parser has always accepted it.
+ */
+export const NormalizedSessionQueryFiltersSchema = Schema.Struct({
+  ...SessionQueryFiltersSchema.fields,
+  query: Schema.String,
+});
+
+const decodeNormalizedSessionQueryRequest = decodeOwned(
+  Schema.Struct({ ...SessionQueryRequestInputSchema.fields, filters: NormalizedSessionQueryFiltersSchema }),
+);
+
+/**
  * A Session query request as `parseSessionQueryRequest` returns it: decided by the same schema, then
  * normalized by the same build. Exported for the web contract's input schemas.
  */
 export const SessionQueryRequestSchema = SessionQueryRequestInputSchema.pipe(
   Schema.decodeTo(
-    // A normalized request is itself a valid request.
+    // A normalized request has the shape of a request, its query unbounded.
     Schema.declare(
-      (value: unknown): value is SessionQueryRequest => Result.isSuccess(decodeSessionQueryRequest(value)),
+      (value: unknown): value is SessionQueryRequest => Result.isSuccess(decodeNormalizedSessionQueryRequest(value)),
       { expected: 'a normalized Session query request' },
     ),
     SchemaTransformation.transform<SessionQueryRequest, SessionQueryRequestInput>({

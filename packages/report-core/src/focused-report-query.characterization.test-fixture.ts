@@ -139,8 +139,12 @@ const breakdownRequest: FocusedBreakdownRequest = { query: scope };
 const observatoryRequest: FocusedBreakdownRequest = { includeObservatory: true, query: scope };
 const revisionRequest: FocusedRevisionRequest = { revision: 'revision-a' };
 
+/** A query of 300 units of U+0130: within its bound as sent, 600 units once lower-cased by the parser. */
+const lengtheningQueryScope = (): unknown => at(scope, ['filters', 'query'], 'İ'.repeat(300));
+
 const scopeInputs = (): Input[] => [
   ['the scope', scope],
+  ['a query that lengthens when lower-cased', lengtheningQueryScope()],
   ['the full scope', fullScope],
   ['keys in another order', { revision: 'revision-a', range: { to: null, from: null }, filters: scope.filters }],
   ['an extra key', { ...scope, pageSize: 1 }],
@@ -152,6 +156,7 @@ const scopeInputs = (): Input[] => [
 const overviewRequestInputs = (): Input[] => [
   ['the request', overviewRequest],
   ['with the full scope', { ...overviewRequest, query: fullScope }],
+  ['a query that lengthens when lower-cased', { ...overviewRequest, query: lengtheningQueryScope() }],
   ['every dimension and granularity', overviewRequest],
   ...['harness', 'model', 'provider', 'project', 'machine', 'origin', 'nonexistent'].flatMap((dimension) =>
     ['day', 'week', 'month', 'year'].map(
@@ -173,6 +178,7 @@ const breakdownRequestInputs = (): Input[] => [
   ['includeObservatory undefined', { ...breakdownRequest, includeObservatory: undefined }],
   ['includeObservatory false', { ...breakdownRequest, includeObservatory: false }],
   ['includeObservatory first', { includeObservatory: true, query: scope }],
+  ['a query that lengthens when lower-cased', { ...observatoryRequest, query: lengtheningQueryScope() }],
   ...singleFaults('request', observatoryRequest, { maxDepth: 2 }),
   ...pairedFaults('request', observatoryRequest),
 ];
