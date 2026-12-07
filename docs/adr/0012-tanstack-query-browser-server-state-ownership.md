@@ -13,6 +13,13 @@
 - **Amended by**: [0037](0037-current-producers-and-durable-skill-invocations.md)
   (time-bounded skill-observation producer proof)
 
+> Amended 2026-12-07 (network mode): the server and engine are on loopback, so
+> no read and no write of the web client waits for the browser to report a
+> network. The shared defaults of the web query client set
+> `networkMode: 'always'` for queries and mutations alike, no policy or option
+> sets its own, and no read is ever paused. ADR 0076 carries the rest of this
+> record unchanged, and states this rule in its own 2026-12-07 amendment.
+
 ## Context
 
 The SvelteKit migration installed TanStack Query and oRPC but left several

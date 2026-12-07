@@ -119,7 +119,7 @@ const viteServer = await createServer({
 });
 afterAll(() => viteServer.close());
 const [componentModule, serverModule] = await Promise.all([
-  viteServer.ssrLoadModule('/apps/web/src/lib/features/report/breakdown/projects-panel.svelte'),
+  viteServer.ssrLoadModule('/apps/web/src/lib/features/report/breakdown/projects-panel.fixture.svelte'),
   viteServer.ssrLoadModule('svelte/server'),
 ]);
 const component = componentFrom(componentModule);

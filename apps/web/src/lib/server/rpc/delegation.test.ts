@@ -129,6 +129,8 @@ describe('Delegation RPC server adapter', () => {
       expect(error.code).toBe('Unavailable');
       expect(error.message).not.toContain(privatePath);
       expect(JSON.stringify(error.data)).not.toContain(privatePath);
+      // The rejection or the schema refusal travels as the server-only cause the wide event projects.
+      expect(error.cause).toBeInstanceOf(Error);
     }
   });
 
@@ -150,6 +152,7 @@ describe('Delegation RPC server adapter', () => {
     expect(error.defined).toBe(true);
     expect(error.data).toEqual({ reason: 'delegation-save-unavailable' });
     expect(error.message).toBe('The delegation settings could not be written.');
+    expect(error.cause).toBeInstanceOf(Error);
   });
 
   test('propagates cancellation instead of reporting it as unavailable', async () => {

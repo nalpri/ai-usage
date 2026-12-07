@@ -201,16 +201,13 @@ const waitForCollectedWork = async (request: APIRequestContext): Promise<void> =
           return { status: response.status() };
         }
         const output = parseWorkAttentionOutput(decodeRpcResponseBody(await response.text()));
-        if (!output.ok) {
-          return { error: output.error.tag };
-        }
-        const { coverage } = output.data;
+        const { coverage } = output;
         return {
           checkoutsObserved: coverage.checkouts.lastRunAt !== null && coverage.checkouts.observed >= 1,
           collected: coverage.desktopSessions.collectedAt !== null,
           joined: coverage.sessions.revision !== null,
           pullRequestsObserved: coverage.pullRequests.observed >= DECLARED_PULL_REQUESTS,
-          roots: output.data.roots.length >= MINIMUM_ROOTS,
+          roots: output.roots.length >= MINIMUM_ROOTS,
         };
       },
       {
@@ -452,15 +449,13 @@ test('shows the collected Codex sessions apart, wait unknown, each opening its o
     data: encodeRpcResponseBody({ limit: PAGE_LIMIT, machineId: null }),
     headers: { 'content-type': 'application/json' },
   });
+  expect(response.status()).toBe(200);
   const output = parseWorkAttentionOutput(decodeRpcResponseBody(await response.text()));
-  if (!output.ok) {
-    throw new Error(`work.attention answered ${output.error.tag}: ${output.error.message}`);
-  }
   // From the native rollouts through the collector, the store and the served revision: one root per
   // Codex family, after every Desktop root, with nothing declared and its served Session attached.
-  const codex = output.data.roots.filter((root) => root.key.harness === 'codex');
+  const codex = output.roots.filter((root) => root.key.harness === 'codex');
   expect(codex).toHaveLength(CODEX_ROOTS_SHOWN);
-  expect(output.data.roots.slice(DESKTOP_ROOTS_SHOWN)).toEqual(codex);
+  expect(output.roots.slice(DESKTOP_ROOTS_SHOWN)).toEqual(codex);
   expect(
     codex.every(
       (root) =>
@@ -471,8 +466,8 @@ test('shows the collected Codex sessions apart, wait unknown, each opening its o
         root.project.label === CODEX_PROJECT_LABEL,
     ),
   ).toBe(true);
-  expect(output.data.totalRoots).toBe(DESKTOP_ROOTS + CODEX_FAMILIES);
-  expect(output.data.truncated).toBe(true);
+  expect(output.totalRoots).toBe(DESKTOP_ROOTS + CODEX_FAMILIES);
+  expect(output.truncated).toBe(true);
 
   await page.goto('/work/sessions');
   await waitForHydratedWork(page);

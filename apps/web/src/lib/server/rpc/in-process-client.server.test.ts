@@ -158,13 +158,15 @@ describe('in-process Web RPC client', () => {
     await withLoggedErrors(async (logged) => {
       const inProcess = await failureOf(() => demo.runtime.reportPerfEnabled({}));
       const overHttp = await failureOf(() => httpClient(routerDependencies, 'demo').runtime.reportPerfEnabled({}));
-      // A synthetic-only procedure still runs; its service failure is its own typed envelope.
-      const tasks = await demo.workThreads.list({ cursor: null, limit: 50, project: null, search: null, tab: 'open' });
+      // A synthetic-only procedure still runs; its service failure is its own defined error.
+      const tasks = await failureOf(() =>
+        demo.workThreads.list({ cursor: null, limit: 50, project: null, search: null, tab: 'open' }),
+      );
 
       expect(shapeOf(inProcess)).toEqual({ code: 'NOT_FOUND', defined: false, status: 404 });
       expect(shapeOf(overHttp)).toEqual(shapeOf(inProcess));
       expect(liveReads).toBe(0);
-      expect(tasks).toMatchObject({ ok: false });
+      expect(tasks).toMatchObject({ code: 'Unavailable', defined: true });
       expect(logged.mock.calls.map(([message]) => message)).toEqual(['Work threads read failed']);
     });
   });

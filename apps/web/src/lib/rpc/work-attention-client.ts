@@ -33,10 +33,10 @@ import { ORPCError } from '@orpc/client';
 import { parse } from 'valibot';
 
 /**
- * Browser-side mirror of the `work.attention` oRPC envelope. The procedure is produced in
- * parallel with this view, so the client narrows an `unknown` response against the shared
- * report-core contract instead of trusting a transport type: an unexpected shape is a typed
- * `MalformedResponse` failure, never a partially rendered dataset.
+ * Browser-side reader of `work.attention`. The client narrows an `unknown` response against the
+ * shared report-core contract instead of trusting a transport type: an unexpected shape is a typed
+ * `MalformedResponse` failure, never a partially rendered dataset. Every failure rejects with a
+ * `WorkAttentionQueryError`, so Query owns it (ADR 0076).
  */
 export type WorkAttentionRequest = WorkAttentionInput;
 
@@ -46,20 +46,19 @@ export interface WorkAttentionClientCallOptions {
 
 export type WorkAttentionErrorTag = 'ForbiddenDemo' | 'IncompatibleStore' | 'MalformedResponse' | 'Unavailable';
 
-export interface WorkAttentionClientError {
-  readonly message: string;
+/** A failed `work.attention` read, typed by the declared error it came from (or `MalformedResponse`). */
+export class WorkAttentionQueryError extends Error {
+  override readonly name = 'WorkAttentionQueryError';
   readonly tag: WorkAttentionErrorTag;
+
+  constructor(error: { readonly message: string; readonly tag: WorkAttentionErrorTag }, options?: ErrorOptions) {
+    super(error.message, options);
+    this.tag = error.tag;
+  }
 }
 
-export type WorkAttentionClientResult =
-  | { readonly data: WorkAttentionDataset; readonly ok: true }
-  | { readonly error: WorkAttentionClientError; readonly ok: false };
-
 export interface WorkAttentionClient {
-  attention: (
-    input: WorkAttentionRequest,
-    options?: WorkAttentionClientCallOptions,
-  ) => Promise<WorkAttentionClientResult>;
+  attention: (input: WorkAttentionRequest, options?: WorkAttentionClientCallOptions) => Promise<WorkAttentionDataset>;
 }
 
 /** The minimal structural shape of the oRPC client; the integrator binds the generated contract type. */
@@ -71,16 +70,10 @@ export interface WorkAttentionRpc {
 
 export const WORK_ATTENTION_LIMIT_BOUNDS = { max: WORK_ATTENTION_BOUNDS.maxRoots, min: 1 } as const;
 
-const ENVELOPE_ERROR_TAGS = new Set<WorkAttentionErrorTag>(['ForbiddenDemo', 'IncompatibleStore', 'Unavailable']);
+const DECLARED_ERROR_TAGS = new Set<WorkAttentionErrorTag>(['ForbiddenDemo', 'IncompatibleStore', 'Unavailable']);
 
-const unavailableError: WorkAttentionClientError = {
-  message: 'Work attention observations are unavailable.',
-  tag: 'Unavailable',
-};
-const malformedError: WorkAttentionClientError = {
-  message: 'The Work attention response did not match the shared contract.',
-  tag: 'MalformedResponse',
-};
+const UNAVAILABLE_MESSAGE = 'Work attention observations are unavailable.';
+const MALFORMED_MESSAGE = 'The Work attention response did not match the shared contract.';
 
 const {
   maxChildrenTitles,
@@ -717,24 +710,8 @@ export const parseWorkAttentionDataset = (value: unknown): WorkAttentionDataset 
   return { coverage, generatedAt, machineId, roots, totalRoots, truncated };
 };
 
-const parseEnvelope = (value: unknown): WorkAttentionClientResult => {
-  if (!isRecord(value) || typeof value.ok !== 'boolean') {
-    return { error: malformedError, ok: false };
-  }
-  if (value.ok) {
-    const data = parseWorkAttentionDataset(value.data);
-    return data === undefined ? { error: malformedError, ok: false } : { data, ok: true };
-  }
-  if (!isRecord(value.error)) {
-    return { error: malformedError, ok: false };
-  }
-  const tag = typeof value.error.tag === 'string' ? value.error.tag : '';
-  const message = text(value.error.message, maxDetailText);
-  if (!ENVELOPE_ERROR_TAGS.has(tag as WorkAttentionErrorTag) || message === undefined) {
-    return { error: malformedError, ok: false };
-  }
-  return { error: { message, tag: tag as WorkAttentionErrorTag }, ok: false };
-};
+const isDeclaredErrorTag = (code: string): code is WorkAttentionErrorTag =>
+  DECLARED_ERROR_TAGS.has(code as WorkAttentionErrorTag);
 
 const normalizeRequest = (input: WorkAttentionRequest): WorkAttentionRequest => {
   const limit = input.limit;
@@ -754,24 +731,25 @@ const normalizeRequest = (input: WorkAttentionRequest): WorkAttentionRequest => 
 export const createWorkAttentionClient = (rpc: WorkAttentionRpc): WorkAttentionClient => ({
   attention: async (input, options = {}) => {
     const request = normalizeRequest(input);
+    let response: unknown;
     try {
       options.signal?.throwIfAborted();
-      const response = await rpc.work.attention(request, options);
+      response = await rpc.work.attention(request, options);
       options.signal?.throwIfAborted();
-      return parseEnvelope(response);
     } catch (error) {
       options.signal?.throwIfAborted();
-      if (error instanceof ORPCError && error.defined && ENVELOPE_ERROR_TAGS.has(error.code as WorkAttentionErrorTag)) {
-        return { error: { message: error.message, tag: error.code as WorkAttentionErrorTag }, ok: false };
+      // A declared error keeps its tag and message; anything else is one generic unavailability.
+      if (error instanceof ORPCError && error.defined && isDeclaredErrorTag(error.code)) {
+        throw new WorkAttentionQueryError({ message: error.message, tag: error.code }, { cause: error });
       }
-      return { error: unavailableError, ok: false };
+      throw new WorkAttentionQueryError({ message: UNAVAILABLE_MESSAGE, tag: 'Unavailable' }, { cause: error });
     }
+    const data = parseWorkAttentionDataset(response);
+    if (data === undefined) {
+      throw new WorkAttentionQueryError({ message: MALFORMED_MESSAGE, tag: 'MalformedResponse' });
+    }
+    return data;
   },
-});
-
-/** A client that answers every call with one typed `Unavailable` failure and never touches a transport. */
-export const unavailableWorkAttentionClient = (message: string): WorkAttentionClient => ({
-  attention: () => Promise.resolve({ error: { message, tag: 'Unavailable' }, ok: false }),
 });
 
 /**
