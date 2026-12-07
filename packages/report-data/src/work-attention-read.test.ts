@@ -67,6 +67,9 @@ interface SessionSpec {
   readonly writtenBranches?: readonly string[];
 }
 
+/** A review-ready declaration is a request only when it names an action (ADR 0082). */
+const REVIEW_ACTION = 'Review the change.';
+
 const session = (spec: SessionSpec): ClaudeDesktopSessionObservation => {
   const lastActivityAt = hoursAgo(spec.lastActivityHoursAgo);
   const parsed = parseClaudeDesktopSessionObservation({
@@ -187,12 +190,19 @@ const sessions: readonly ClaudeDesktopSessionObservation[] = [
   session({
     id: 'e',
     lastActivityHoursAgo: 8,
+    needsAction: REVIEW_ACTION,
     spawnedFromId: 'local_missing-parent',
     status: 'review_ready',
     title: 'Fixture: E orphan',
   }),
   session({ id: 'f', lastActivityHoursAgo: 45 * 24, status: 'completed', title: 'Fixture: F outside the window' }),
-  session({ id: 'g', lastActivityHoursAgo: 1, status: 'review_ready', title: 'Fixture: G review ready' }),
+  session({
+    id: 'g',
+    lastActivityHoursAgo: 1,
+    needsAction: REVIEW_ACTION,
+    status: 'review_ready',
+    title: 'Fixture: G review ready',
+  }),
 ];
 
 const createStore = async (observations: readonly ClaudeDesktopSessionObservation[] = sessions): Promise<string> => {
@@ -442,7 +452,13 @@ describe('queryWorkAttention', () => {
         status: 'blocked',
         title: 'Old question',
       }),
-      session({ id: 'oldr', lastActivityHoursAgo: 35 * 24, status: 'review_ready', title: 'Old review' }),
+      session({
+        id: 'oldr',
+        lastActivityHoursAgo: 35 * 24,
+        needsAction: REVIEW_ACTION,
+        status: 'review_ready',
+        title: 'Old review',
+      }),
       session({ id: 'olddone', lastActivityHoursAgo: 45 * 24, status: 'completed', title: 'Old completed' }),
       session({ id: 'recent', lastActivityHoursAgo: 1, status: 'completed', title: 'Recent completed' }),
     ];
@@ -692,6 +708,27 @@ const rootOf = (dataset: ReturnType<typeof assemble>, desktopSessionId: string) 
   }
   return root;
 };
+
+// Operator decision 1 (a) of plan 137: the ADR 0082 reading of a request on the Session intake board.
+describe('assembleWorkAttention: a review-ready root is a request only when it names an action', () => {
+  test('without an action it is a report; with one it is a human request', () => {
+    const roots = [
+      session({ id: 'report', lastActivityHoursAgo: 1, status: 'review_ready', title: 'Fixture: CI running' }),
+      session({
+        id: 'asks',
+        lastActivityHoursAgo: 2,
+        needsAction: REVIEW_ACTION,
+        status: 'review_ready',
+        title: 'Fixture: review asked',
+      }),
+    ];
+    const dataset = assemble(NO_EXTERNAL_FACTS, roots);
+    expect(rootOf(dataset, 'local_report').attention).toBe('none');
+    expect(rootOf(dataset, 'local_report').interpretations).toEqual([]);
+    expect(rootOf(dataset, 'local_asks').attention).toBe('human-request');
+    expect(rootOf(dataset, 'local_asks').interpretations.map(({ kind }) => kind)).toEqual(['review-ready']);
+  });
+});
 
 describe('assembleWorkAttention with external facts', () => {
   test('attaches a pull request only to the roots whose family declared it, never by branch', () => {
@@ -1735,8 +1772,20 @@ describe('assembleWorkAttention: requests nothing touched for more than a week (
         status: 'blocked',
         title: 'Quiet',
       }),
-      session({ id: 'six', lastActivityHoursAgo: days(6), status: 'review_ready', title: 'Six days' }),
-      session({ id: 'eight', lastActivityHoursAgo: days(8), status: 'review_ready', title: 'Eight days' }),
+      session({
+        id: 'six',
+        lastActivityHoursAgo: days(6),
+        needsAction: REVIEW_ACTION,
+        status: 'review_ready',
+        title: 'Six days',
+      }),
+      session({
+        id: 'eight',
+        lastActivityHoursAgo: days(8),
+        needsAction: REVIEW_ACTION,
+        status: 'review_ready',
+        title: 'Eight days',
+      }),
       session({
         id: 'busy',
         lastActivityHoursAgo: days(12),
