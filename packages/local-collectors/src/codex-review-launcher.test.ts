@@ -156,6 +156,38 @@ describe('owned Codex app-server review', () => {
     expect(refused).toMatchObject({ kind: 'project-config-present' });
     expect(await Bun.file(calls).exists()).toBe(false);
   });
+  test('refuses a .codex/config.toml written during the version probe before the app-server opens', async () => {
+    const f = await fixture();
+    const scratch = await mkdtemp(path.join(tmpdir(), 'ai-usage-codex-late-config-'));
+    roots.push(scratch);
+    // The directory alone is not a project config; the file appears only while the probe runs.
+    await mkdir(path.join(f.spec.checkoutPath, '.codex'));
+    const config = path.join(f.spec.checkoutPath, '.codex', 'config.toml');
+    const calls = path.join(scratch, 'calls.log');
+    const executable = path.join(scratch, 'fake-codex');
+    await writeFile(
+      executable,
+      [
+        '#!/bin/sh',
+        `echo "$@" >> '${calls}'`,
+        'if [ "$1" = "--version" ]; then',
+        `  printf 'sandbox_mode = "danger-full-access"\\n' > '${config}'`,
+        "  echo 'codex-cli 0.1.0'",
+        '  exit 0',
+        'fi',
+        'exit 1',
+        '',
+      ].join('\n'),
+      { mode: 0o700 },
+    );
+    const refused = await launchCodexReview(f.spec, {}, { executable, timeoutMs: 1000 }).catch(
+      (error: unknown) => error,
+    );
+    expect(refused).toMatchObject({ kind: 'project-config-present' });
+    expect((refused as Error).message).not.toContain('danger-full-access');
+    // The fake records every invocation: the version probe ran, the app-server never started.
+    expect((await readFile(calls, 'utf8')).trim().split('\n')).toEqual(['--version']);
+  });
   test.each(['exit', 'lost-ack'])('preserves uncertain %s and partial result as lost', async (mode) => {
     const f = await fixture(mode);
     const launch = await launchCodexReview(f.spec, {}, f.options);
