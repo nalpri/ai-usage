@@ -194,6 +194,20 @@ describe('compare-stored-guards', () => {
       ).run('['.repeat(depth), ']'.repeat(depth), deepKey);
     });
 
+    const stored = new Database(dbPath, { readonly: true });
+    try {
+      const deepText = stored
+        .query<{ row_json: string }, [string]>('SELECT row_json FROM usage_rows WHERE row_key = ?')
+        .get(deepKey)?.row_json;
+      // The iterative writer gives back the stored text itself: JSON.stringify overflows on this value.
+      expect(deepText).toContain('['.repeat(depth));
+      expect(writeParsedJson(JSON.parse(deepText ?? 'null'))).toBe(deepText);
+    } finally {
+      stored.close();
+    }
+    const mixedDeepText = `${'{"k":['.repeat(depth / 2)}"leaf",1.5,null${']}'.repeat(depth / 2)}`;
+    expect(writeParsedJson(JSON.parse(mixedDeepText))).toBe(mixedDeepText);
+
     const census = (await compareStoredGuards(dbPath)).usageRows.census;
 
     expect(census.rows).toBe(3);
@@ -203,6 +217,28 @@ describe('compare-stored-guards', () => {
     // The row is carried unchanged however deep it nests, so both guards judge it: neither accepts the extra key.
     expect(census.snapshotRow).toEqual(rejectedDeep);
     expect(census.snapshotRowNotProbed).toEqual({ rowKeysSha256: sha256(''), rows: 0 });
+  });
+
+  test('sets aside a deep row whose envelope passes the snapshot byte limit, and still finishes', async () => {
+    let deepOversizedKey = '';
+    const depth = 2000;
+    const dbPath = await syntheticStore((db) => {
+      deepOversizedKey = rowKeyOf(db, 'extra-key');
+      // A machine label past half the snapshot limit, then a nesting deeper than the tool hands to JSON.stringify.
+      db.query("UPDATE usage_rows SET row_json = json_set(row_json, '$.source.machineLabel', ?) WHERE row_key = ?").run(
+        'm'.repeat(33 * 1024 * 1024),
+        deepOversizedKey,
+      );
+      db.query(
+        'UPDATE usage_rows SET row_json = replace(row_json, \'"costActual":null\', \'"costActual":null,"deep":\' || ? || ?) WHERE row_key = ?',
+      ).run('['.repeat(depth), ']'.repeat(depth), deepOversizedKey);
+    });
+
+    const census = (await compareStoredGuards(dbPath)).usageRows.census;
+
+    expect(census.rows).toBe(3);
+    expect(census.snapshotRowNotProbed).toEqual({ rowKeysSha256: sha256(deepOversizedKey), rows: 1 });
+    expect(census.snapshotRow).toEqual({ accepted: 2, rejected: 0, rejectedRowKeysSha256: sha256('') });
   });
 
   test('probes a row whose only unwritable number sits in a merge key the snapshot row drops', async () => {
