@@ -300,7 +300,7 @@ const modifyControlState = <Decision>(
 
 /** Settles the waiter of a source no job owns any more (cancelled, or a refused stale requeue). */
 const dropIdleRun = (runtime: SourceControlRuntime, next: InternalControlState, sourceId: CollectionSourceId) =>
-  next.sources[sourceId].queued || next.sources[sourceId].running ? Effect.void : runtime.requests.cancelRun(sourceId);
+  next.sources[sourceId].job === 'none' ? runtime.requests.cancelRun(sourceId) : Effect.void;
 
 const createSourceControlScheduler = (runtime: SourceControlRuntime) => {
   /** Admits a job or joins the queued or running one; returns its waiter when attached. */
@@ -317,7 +317,7 @@ const createSourceControlScheduler = (runtime: SourceControlRuntime) => {
             ? admitSourceJob(state, sourceId, runtime.options.sources.has(sourceId), queuedAt, trigger)
             : { decision: undefined, state },
         (job, next) => {
-          const owned = next.sources[sourceId].queued || next.sources[sourceId].running;
+          const owned = next.sources[sourceId].job !== 'none';
           const waiter = owned && admission.attach ? runtime.requests.attachRun(sourceId) : undefined;
           return [{ job, waiter }, dropIdleRun(runtime, next, sourceId)] as const;
         },
@@ -851,7 +851,7 @@ const createSourceControlCommands = (
           }),
         );
       }
-      if (!(current.queued || current.running)) {
+      if (current.job === 'none') {
         yield* FiberMap.remove(runtime.timers, sourceId);
       }
       return yield* awaitRun(yield* scheduler.admitOrJoin(sourceId, 'manual', COMMAND_ADMISSION), CANCELLED_RUN);
@@ -861,7 +861,7 @@ const createSourceControlCommands = (
     const waiters = new Map<CollectionSourceId, SourceRunWaiter>();
     for (const sourceId of runtime.sourceIds) {
       const state = (yield* SubscriptionRef.get(runtime.stateRef)).sources[sourceId];
-      if (!(state.queued || state.running)) {
+      if (state.job === 'none') {
         if (!(state.enabled && state.availability === 'detected')) {
           continue;
         }
@@ -897,7 +897,7 @@ const createSourceControlCommands = (
           yield* FiberMap.remove(runtime.timers, sourceId);
           return;
         }
-        if (previous.queued && rollbackDecision.shouldQueue) {
+        if (previous.job === 'queued' && rollbackDecision.shouldQueue) {
           yield* scheduler.enqueueSource(sourceId, 'manual');
           return;
         }

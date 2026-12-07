@@ -1088,6 +1088,23 @@ design-system browser fixture is its accepted exception.
 - Reviewers of B should check that no brush can leave a pending settle after
   unmount (cancel on destroy) and that blur flushes.
 
+## Execution notes
+
+- 2026-12-07, packet B follow-up (after pull request #163): the navigation
+  heading and the two range brushes now order navigations by when they started,
+  never by comparing addresses, which removes the two known limits #163
+  declared. The heading recognises the router navigation that was on its way
+  when it sent its own target by that navigation's target object (SvelteKit
+  makes one per navigation it starts: link, `goto`, history traversal), so a
+  Back to an entry whose address equals that older navigation is the heading
+  (`navigation.test.ts`, `navigation-owner-context.test.ts`). A brush that drops
+  its pending ranges during a gesture now holds the range that landed, so a
+  range sent at the release is waited for alone and the address range is not
+  drawn in between (`time-range.spec.ts`, the traversal rows "… sends the range
+  it ends on", period and Activity; the link variant never had the redraw). The
+  Back sequence stays at the model seam: holding a traversal on its way in the
+  browser needs control over when the report's prefetch resolves.
+
 ## Execution note — packet E, part a (2026-12-07)
 
 Done on `plan-139-e-a-notices-rename-focus-freshness`, base `c6e3590b`:

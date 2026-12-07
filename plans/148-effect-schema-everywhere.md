@@ -1099,3 +1099,134 @@ The table passes unchanged after the conversion.
 - **First load.** Initial closure, gzip, measured with `closure-delta.ts`
   against a build of `f9f963c1`: 341,510 B before, 341,559 B after, +49 B
   (brotli -95 B). No `Bundle-Growth:` line was needed.
+
+## Execution note (2026-12-07): packet C3, delegation vocabularies
+
+Executed on `plan-148-c3-delegation-schemas`, on top of `7df7484b`, as item
+`r8-148-C3` of the 2026-12-06 campaign. Converted: `parseDelegationReviewResult`
+and `parseDelegationWorkerOutput` (`delegation-result.ts`),
+`parseDelegationRequest` and `parseDelegationSelection` (`delegation-request.ts`),
+`parseDelegationQualification` (`delegation-qualification.ts`),
+`parseDelegationConfig` and `isDelegationConfigShape` (`delegation-policy.ts`).
+`isDelegationUuid` and `isDelegationIdempotencyKey` stay scalar predicates.
+`delegation-vocabulary.ts` and `delegation-contracts.ts` hold no parser and
+are unchanged. No `handParser(` use names a delegation parser, so no contract
+changed.
+
+- **Classification** (phase rule of phase C, by what the parser reads):
+  - wire only: `parseDelegationRequest`, `parseDelegationWorkerOutput`;
+  - wire with stored reach: `parseDelegationSelection` (the stored
+    `selection_json`, through `delegation-job.ts` `parseStoredSelection`),
+    `parseDelegationReviewResult` (the stored `result_json`, through
+    `parseDelegationJobResult`), `parseDelegationQualification` (the engine
+    re-checks a stored qualification read by `readDelegationQualification`);
+  - persisted config, not the store: `parseDelegationConfig` and
+    `isDelegationConfigShape` (the routing config and the home config
+    reader, which embeds the shape guard since E3).
+- **Oracles first, on unchanged code.** One characterization table per
+  module, recorded on the hand parsers and committed before its conversion:
+  `delegation-result` (529 cases, including stored `result_json` through
+  `parseDelegationJobResult`), `delegation-request` (1,060 cases, including
+  stored selections), `delegation-qualification` (2,959 cases, including
+  stored shapes), `delegation-policy` (1,932 cases, each the shape answer,
+  a digest of the config and the full issue list with paths, reasons and
+  order). The cases cover every key, the step past each bound (the
+  qualification's byte bound exactly at it and one byte past it), unknown
+  keys at each level, wrong types, holes, integers past `MAX_SAFE_INTEGER`,
+  every pair of the listed request, selection and config faults, and every
+  pair of faults inside one entry (config defaults, route, rule with its
+  match and selector, requirements, preferences and model; the request's
+  client, checkout and range scope). Every table passes unchanged after
+  every conversion; the cases added after review were recorded on the base
+  commit's hand parsers too.
+- **How the schemas are used.** Each parser keeps its own flow: field schemas
+  (through `acceptedBy`) locate the issue the hand parser reported, and one
+  schema decoded with `decodeOwned` decides acceptance. The result is built
+  in the same key order from the original values (the qualification keeps
+  the stored text lists themselves). The tolerant config parser keeps its
+  per-entry issues, kept defaults and first-wins duplicates. Three helpers
+  shared by the four modules are exported from `delegation-request.ts`,
+  which the other three already import: `acceptedBy`, `BoundedText`,
+  `BoundedList` (a length check before any entry is read, as the hand
+  parsers did).
+- **Store-copy comparison.** `tools/compare-stored-guards.ts` gained a
+  `delegation` family (jobs through `queryDelegationJobs`, evaluations
+  through `queryDelegationEvaluations`, qualifications through
+  `readDelegationQualification` then `parseDelegationQualification`; counts
+  and sorted-id digests only). On a `VACUUM INTO` copy of the real store, the
+  branch and a detached worktree of `7df7484b` gave byte-identical outputs.
+  The copy and the worktree were deleted.
+- **Hand guards still embedded** through `Schema.makeFilter` or
+  `Schema.declare`: `isPrintableSkillObservationText`,
+  `isRenderableMultilineText`, `normalizeCheckoutPath`, `isRoutingId`,
+  `isDelegationUuid`, `isCanonicalInstant`, `isExecutorAccountFingerprint`,
+  `parseDeclaredAt`, `isRecord`; in the qualification, the serialized byte
+  bound and the cross-field invariants (`holdsInvariants`) still run beside
+  the schema.
+- **Suppressions**: all kept and still reported as needed by Biome: the file
+  size suppressions of `delegation-policy.ts` (1,108 to 1,151 lines) and
+  `delegation-qualification.ts` (1,305 to 1,238 lines), and the three
+  `legacy, plan 127` complexity suppressions (policy one, qualification two).
+  None added.
+- **Residual difference outside JSON.** The strict decode refuses an object
+  with a symbol key, which the hand parsers ignored (they read
+  `Object.keys`); the qualification schema may read an inherited key that
+  the hand parser refused. Neither shape can come from `JSON.parse`, a
+  stored column or a config file.
+- **First load** (`bun bundle/closure-delta.ts` against a build of
+  `7df7484b`; `parseDelegationConfig` reaches the browser through the
+  delegation settings model): gzip 344,228 B to 344,333 B (+105 B), brotli
+  300,983 B to 301,152 B (+169 B). No `Bundle-Growth:` line was needed.
+
+## Execution note (2026-12-07): packet E2, review attempts
+
+Executed on `plan-148-e2-review-attempt-stored-rows`, on top of `a4dc942d`,
+as item `r8-148-E2-review` of the 2026-12-06 campaign. The review attempt
+family is not in the E2 list above; the seam inventory names it
+(`review_attempts.*`).
+
+- **Oracle first, on unchanged code** (`51654a28`):
+  `packages/report-core/src/work-attempts-characterization.test.ts`, 1,882
+  stored shapes fed through `parseReviewAttempt`, `parseReviewAttemptScope`,
+  `parseReviewHarnessGuarantee` and `unreadableReviewAttemptFromColumns`, each
+  result pinned whole (refused, or the sha256 of the exact output with key
+  order, holes and `-0` included): every state, result kind, acceptance and
+  release evidence, each optional column absent and present, scope files at
+  and over the bound, each file status and coverage, repository prefixes,
+  one over each bound, extra keys at each level, array holes, unsafe
+  integers, a declaration absent and present. Store cases in
+  `review-attempt-store.test.ts` read planted columns through
+  `queryReviewAttempts`. All passed on `a4dc942d` before any conversion.
+- **Conversion** (`264c383c` scope, `2b329d89` guarantee, `c768078a`
+  attempt): each parser checks its input with one `storedGuard` (unknown keys
+  refused at every level, the scope and guarantee schemas nested in the
+  attempt schema) and builds its result from the original values, with the
+  same normalization (instants, checkout path). The leaf checks reuse the
+  predicates the hand guards used and the cross-field rules are filters, so
+  acceptance is unchanged; the table passes unchanged. The setting source
+  and tool lists keep their hand check as a declared guard, because
+  `Array.prototype.every` skips holes and an element-wise array schema would
+  refuse them. One known difference outside JSON: an own symbol key, which
+  `Object.keys` ignored and the schema refuses; no caller can produce one (the
+  store builds the attempt as an object literal from columns and
+  `JSON.parse` output, the collector builds the scope as a literal). The
+  failure policies stay in the store (a JSON column that does not decode
+  fails the read as `corrupt`; a refused row is skipped, counted and listed
+  by `unreadableReviewAttemptFromColumns`, unchanged).
+- **Hand guards still embedded**: `parseExecutorDeclarations` (the store
+  re-parses the stored declaration with it first; the attempt schema checks
+  only an object or `null`), and `unreadableReviewAttemptFromColumns`, kept as
+  it was so the release tuple of a refused row cannot move.
+- **Store-copy comparison** (operator answer of 2026-12-05):
+  `tools/compare-stored-guards.ts` gained a `reviewAttempts` family
+  (`64d00ce5`) that reads every stored attempt through `queryReviewAttempts`,
+  one read per (machine, target, state) partition. On a `VACUUM INTO` copy of
+  the real store, the outputs of the branch and of a detached worktree of
+  `a4dc942d` were byte-identical (no truncated read, no stored row newly
+  rejected). The characterization table remains the evidence for shapes a
+  store copy does not hold. The copy and the worktree were deleted.
+- **First load**: the converted parsers stay out of it. They sit in a lazy
+  chunk two route nodes share; the initial closure grew by 120 B gzip (brotli
+  +111 B), one more export of the shared Effect Schema chunk and the chunk
+  renames it causes (`bun bundle/closure-delta.ts` against a build of
+  `a4dc942d`).

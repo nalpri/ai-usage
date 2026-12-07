@@ -64,7 +64,8 @@ const MAX_CURSOR_WORKSPACES = 512;
 // Rows include calculated costs; invalidate them when newly priced models land.
 // Bumped to 9: the shared cache entry now carries the (always empty for Cursor) retirement list
 // and an entry without it is rejected on read; the bump makes that one-time re-parse explicit.
-const CURSOR_DB_CACHE_VERSION = 9;
+// Bumped to 10: GPT-6.2 Sol now has a price, and an entry written by version 9 holds its rows unpriced.
+const CURSOR_DB_CACHE_VERSION = 10;
 const CURSOR_DB_CACHE_FILE = 'cursor-db-cache.json';
 
 export type CursorCsvIngestionOptions = Partial<CursorCsvOptions> & {
