@@ -1039,6 +1039,35 @@ The 2026-12-05 operator answer replaced the A1 approval gate: the executor decid
 
 **Step 0** (its own commit, test-only). The cause, as measured: every store write opens a connection, commits and closes it, and the close of the last connection checkpoints the WAL and syncs it to disk. The multi-pass tests now hold one read-only connection per store, opened after their first pass and closed before their directory is removed. Per-test times from `--reporter=junit`, the base file and the new file run alternately (load 9.7 to 12.3): "stores the rows and skill observations…" 3.20 / 3.23 / 3.57 / 3.44 s → 0.90 / 1.23 / 1.32 / 1.44 s; "leaves the store exactly as…" 0.93 / 1.34 / 1.46 / 1.39 s → 0.36 / 0.44 / 0.42 / 0.49 s; "reads only the rows whose content changed…" 1.67 / 1.65 / 1.98 / 1.82 s → 0.68 / 0.90 / 0.97 / 0.98 s; the codex and opencode last-seen tests (two passes each, above 0.5 s) 0.62 to 0.71 s → 0.46 to 0.68 s. File: 12 tests before and after, all assertions unchanged.
 
+## Execution note (2026-12-07, packet C)
+
+**Current state superseded.** The packet's "Current state" was written before #122: `lifecycleAfterDetection`, `lifecycleAfterPolicyChange` and `lifecycleForIdleSource` all went through `lifecycleAtRest`, so a queued source whose detection or policy made it ineligible already read `dormant` while still queued. It no longer "kept `queued` across a detection change", and the premise of C1 (a), "`lifecycle` carries history the job field does not", was gone.
+
+**C2 (characterize, test-only commit).** `source-control-state.test.ts` wraps every transition it calls, and `initialSourceControlState`, with a check on the returned state for every source. The check covers the three weak implications (`running` ⇔ `lifecycle ∈ {running, pausing}`, neither ⇒ `{scheduled, dormant}`, `queued` ⇒ `{queued, dormant}`, never `queued && running`) and the strong form (`lifecycle` equals `running ? (enabled ? 'running' : 'pausing') : !(enabled && detected) ? 'dormant' : queued ? 'queued' : 'scheduled'`). Result: 103 tests, 1,298 states checked, no exception. A throwaway run of the same check after every step of the seeded walk (`source-control-state.walk.test.ts`, 200 seeds × 200 steps × 4 walks) checked 2,080,000 source states, also with no exception. That run was not committed. The strong form holds everywhere, so the stored `lifecycle` carried no history.
+
+**C1 (decided with a second reader).** A fresh Claude Opus session, given read-only tools, reviewed the proposal and edited nothing. Verdict: "accept with changes".
+- Source half: `job: 'none' | 'queued' | 'running'` replaces both booleans. `lifecycle` is no longer stored; `sourceLifecycle(source)` derives it and the view projects it. `lifecycleAtRest`, `lifecycleForIdleSource`, `lifecycleAfterDetection` and `lifecycleAfterPolicyChange` are deleted. The reader confirmed that each of the eight writers of `lifecycle` reproduced the formula, that the projection was the only reader, and that nothing outside the two files reads the internal fields. Accepted as proposed.
+- Tables: `DELEGATION_JOB_TRANSITIONS` sits in `delegation-vocabulary.ts`, which stays import-free. `REVIEW_ATTEMPT_TRANSITIONS` sits in `work-attempts.ts` beside `REVIEW_ATTEMPT_LIVE_STATES`, so the browser's first-load vocabulary does not grow. Both are `as const satisfies Record<State, readonly State[]>` (the reader's preference, accepted): a missing state does not compile. `delegationJobStatesReaching(target)` and `reviewAttemptStatesReaching(target)` derive the source states.
+- Reader point "drop the explicit `fromStates`": rejected. The two `['requested']` call sites are in `delegation.ts` and `review-attempts.ts` outside the `transition` helpers (packet D's scope), and two store tests pass it and must stay unchanged. Reader point "refuse rather than intersect": accepted. An explicit `fromStates` outside the table's set for the target fails with a typed `UsageStoreError` `invalid-input`, before the store opens. A silent intersection would answer `applied: false`, which callers read as "the row left the live states without this engine", and that would make a caller bug look like a lost row. Reader point "pin the self-loop": done in both store tests.
+- Store derivation: with `patch.state`, `fromStates` is the set of states that reach it in the table, narrowed to an explicit subset when given; an empty set answers `{ applied: false }` as before. A patch without `state` keeps `fromStates ?? live`.
+
+**Tables** (each pair taken from a runtime call site or an existing test, together with its effective `fromStates`; none contradicts ADR 0053, 0055 or 0077):
+
+| From | Delegation job may go to | Review attempt may go to |
+|---|---|---|
+| requested | starting, running, finished, failed, cancelled | starting, running, finished, failed, lost |
+| starting | running, finished, failed, cancelled | running, finished, failed, lost |
+| running | running, finished, failed, cancelled | running, finished, failed, lost |
+| any other state | nothing | nothing |
+
+`requested → running` exists because the harness may report its init before the `starting` write lands (the comments at both `starting` call sites). `running → running` exists because the runtime's `running` write uses the live default. A review attempt reaches `lost` through a transition when a Codex launch outcome is `kind: 'lost'`; `released_at` stays null, so the attempt keeps its reservation (ADR 0055). A delegation job reaches `lost` only through `markDelegationJobsLost`: no runtime site and no test sends it there through a transition. `refused` and `abstained` are written only at insertion.
+
+**C4 base failure.** The two store tests "refuses a target state the transition table does not reach from the row, leaving the row unchanged" were run against the base store code and failed on the first refused target (`running → requested`): `expected { applied: false }, received { applied: true }` (`delegation-store.test.ts`, `review-attempt-store.test.ts`). They pass after C5. Every existing expectation is unchanged.
+
+**Commits.** `a37a3f87` (C2, test-only), `1768b1e1` (C3), `bab32679` (C4 tables and table tests), `a6f2022d` (C5 derivation, store refusal tests, `transition` helper comments). The refusal tests went into C5 rather than C4 so that no commit carries a failing test.
+
+**Field mapping in tests (C3).** `source-control-state.test.ts` and `source-control-state.walk.test.ts` read `job` where they read `queued`/`running`, with the same meaning. Assertions on an internal source's `lifecycle` read it through `sourceLifecycle` and keep their expected values. `source-control.test.ts` and `live.test.ts` read only publication fields and are untouched.
+
 ## Execution note (2026-12-07, packet B)
 
 The 2026-12-05 operator answer replaced the B1 approval gate: the executor decided the interface with an independent second reader (a fresh Claude Sonnet session, read-only tools, no edits). OD-2 (a): a failed Work fact run still records nothing. DD-8 holds: no schema, migration, cache version, `exports` map or source-control change.

@@ -5,6 +5,7 @@ import {
   combineApiPriceMeasurements,
   PARTIALLY_MEASURED_LABEL,
   partiallyMeasuredApiPriceDescription,
+  provenanceForMetric,
 } from '@ai-usage/report-core/provenance';
 import { enrichSessionPresentationRow, type SessionPresentationRow } from '@ai-usage/report-core/session-query';
 import { usageRowApiPriceMeasurement } from '@ai-usage/report-core/usage-row';
@@ -69,6 +70,31 @@ export const aggregateApiPriceProvenance = (measurement: ApiPriceMeasurement) =>
         severity: 'warning' as const,
       }
     : null;
+
+/** A marker-shaped provenance fact, the shape the design system's `ProvenanceMarker` reads. */
+export interface ApiValueMarkerFact {
+  readonly description: string;
+  readonly label: string;
+  readonly severity: 'info' | 'warning';
+}
+
+/** The marker facts of an aggregate API value: none when it is exact, so an exact value carries no marker. */
+export const aggregateApiValueMarkerFacts = (measurement: ApiPriceMeasurement): readonly ApiValueMarkerFact[] => {
+  const fact = aggregateApiPriceProvenance(measurement);
+  return fact === null ? [] : [fact];
+};
+
+/**
+ * The marker facts of a session-shaped API value: its own `api-value` provenance ("Partial API value",
+ * "Unknown API price"), none when it is exact. Only the price fields decide those facts; the actual
+ * cost the provenance input also requires is not one of them.
+ */
+export const apiValueMarkerFacts = (value: { costApprox: number; costKnown: boolean }): readonly ApiValueMarkerFact[] =>
+  provenanceForMetric({ ...value, costActual: null }, 'api-value').map(({ description, label, severity }) => ({
+    description,
+    label,
+    severity,
+  }));
 
 export const enrichReportRow = enrichSessionPresentationRow;
 

@@ -44,7 +44,11 @@ import type {
   FrozenDelegationScope,
   ResolvedDelegationCheckout,
 } from '@ai-usage/report-core/delegation-contracts';
-import { DELEGATION_JOB_BOUNDS, parseDelegationEvaluationInput } from '@ai-usage/report-core/delegation-job';
+import {
+  DELEGATION_JOB_BOUNDS,
+  parseDelegationEvaluationInput,
+  type UnreadableDelegationJob,
+} from '@ai-usage/report-core/delegation-job';
 import { delegationPolicyRevision, parseDelegationConfig } from '@ai-usage/report-core/delegation-policy';
 import {
   DELEGATION_QUALIFICATION_BOUNDS,
@@ -326,6 +330,13 @@ const OUTPUT_CHECK_LABEL = 'engine output-contract check';
 const OUTPUT_CHECK_LINE = 'parsed the final message against the review output contract (structure only)';
 /** Reserving jobs read per decision; the store's own transaction is the authority beyond this bound. */
 const RESERVATION_READ_LIMIT = DELEGATION_STORE_BOUNDS.maxListLimit;
+
+/**
+ * The key a process scan looks for, or `null` when the job can never be looked for (no valid launch
+ * marker). One rule for parsed and unreadable rows alike.
+ */
+const delegationScanKey = (job: Pick<UnreadableDelegationJob, 'launchMarker'>): string | null => job.launchMarker;
+
 const SHORT_TEXT = DELEGATION_QUALIFICATION_BOUNDS.maxText;
 
 const unknownFact = <Value>(source: string): DelegationFact<Value> => ({ provenance: 'unknown', source, value: null });
@@ -479,7 +490,11 @@ export const createDelegationService = (options: DelegationServiceOptions): Dele
     await rm(privateDirectoryFor(jobId), { force: true, recursive: true }).catch(() => undefined);
   };
 
-  /** Applies a patch from the live states, or from `fromStates` only when given; `false` when the row was elsewhere. */
+  /**
+   * Applies a patch: with a target state, from the states the transition table lets reach it
+   * (narrowed to `fromStates` when given); without one, from the live states. `false` when the row
+   * was elsewhere.
+   */
   const transition = async (
     jobId: string,
     patch: DelegationJobPatch,
@@ -511,8 +526,12 @@ export const createDelegationService = (options: DelegationServiceOptions): Dele
    * found, or a listing that cannot prove an absence keeps it held: nothing this engine does not
    * track is ever signalled.
    */
-  const settleLostDelegationJob = async (job: DelegationJob, signal?: AbortSignal): Promise<'held' | 'released'> => {
-    const scan = job.launchMarker === null ? null : await findProcesses(job.launchMarker);
+  const settleLostDelegationJob = async (
+    job: Pick<UnreadableDelegationJob, 'jobId' | 'launchMarker'>,
+    signal?: AbortSignal,
+  ): Promise<'held' | 'released'> => {
+    const scanKey = delegationScanKey(job);
+    const scan = scanKey === null ? null : await findProcesses(scanKey);
     if (scan?.kind !== 'absent') {
       return 'held';
     }
@@ -536,6 +555,7 @@ export const createDelegationService = (options: DelegationServiceOptions): Dele
    * Settles this machine's lost delegation jobs that still hold a reservation, so an admission
    * decides on what evidence released ("a new start on the target settles lost reservations first",
    * ADR 0055). A job this engine still tracks is skipped: its pipe is open and its end releases it.
+   * A row that no longer parses is settled from its cleaned plain columns by the same rule.
    */
   const settleLostDelegationJobs = async (machineId: string, signal?: AbortSignal): Promise<void> => {
     const held = await Effect.runPromise(
@@ -547,7 +567,7 @@ export const createDelegationService = (options: DelegationServiceOptions): Dele
         states: ['lost'],
       }),
     );
-    for (const job of held.jobs) {
+    for (const job of [...held.jobs, ...held.unreadable]) {
       if (job.releasedAt === null && !runs.has(job.jobId)) {
         signal?.throwIfAborted();
         await settleLostDelegationJob(job, signal);
@@ -1533,27 +1553,27 @@ export const createDelegationService = (options: DelegationServiceOptions): Dele
   // Lifecycle
   // -------------------------------------------------------------------------------------------
 
-  const liveJobs = async (machineId: string): Promise<readonly DelegationJob[]> =>
-    (
-      await Effect.runPromise(
-        queryDelegationJobs({
-          dbPath: options.dbPath,
-          limit: RESERVATION_READ_LIMIT,
-          machineId,
-          states: DELEGATION_LIVE_STATES,
-        }),
-      )
-    ).jobs;
+  const liveJobs = (machineId: string) =>
+    Effect.runPromise(
+      queryDelegationJobs({
+        dbPath: options.dbPath,
+        limit: RESERVATION_READ_LIMIT,
+        machineId,
+        states: DELEGATION_LIVE_STATES,
+      }),
+    );
 
   const recoverLost: DelegationService['recoverLost'] = async () => {
     const at = now().toISOString();
     const machineId = options.machine().id;
     const live = await liveJobs(machineId);
-    // Look for each process before recording the loss, so the reason says what was found.
+    // Look for each process before recording the loss, so the reason says what was found. A live
+    // row that no longer parses is looked for from its cleaned plain columns by the same rule.
     const scans = new Map<string, Awaited<ReturnType<FindReviewProcesses>>>();
-    for (const job of live) {
-      if (job.launchMarker !== null) {
-        scans.set(job.jobId, await findProcesses(job.launchMarker));
+    for (const job of [...live.jobs, ...live.unreadable]) {
+      const scanKey = delegationScanKey(job);
+      if (scanKey !== null) {
+        scans.set(job.jobId, await findProcesses(scanKey));
       }
     }
     const describe = (jobId: string): string => {
@@ -1605,7 +1625,7 @@ export const createDelegationService = (options: DelegationServiceOptions): Dele
       run.launch.terminate('shutdown');
     }
     await Promise.all(tracked.map((run) => run.settled));
-    const remaining = await liveJobs(options.machine().id);
+    const remaining = (await liveJobs(options.machine().id)).jobs;
     if (remaining.length === 0) {
       if (tracked.length > 0) {
         report(`usage-engine delegation=stopped count=${tracked.length} phase=shutdown`);

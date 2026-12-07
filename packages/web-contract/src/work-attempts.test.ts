@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { REVIEW_ATTEMPT_BOUNDS } from '@ai-usage/report-core/work-attempts';
 import { parse } from 'valibot';
 import {
   parseWorkAttemptsListOutput,
@@ -87,6 +88,7 @@ const listData: WorkAttemptsListData = {
     sourceSessionId: 'session-a',
   },
   truncated: false,
+  unreadable: [],
 };
 
 describe('Work attempts Web contract', () => {
@@ -229,6 +231,30 @@ describe('Work attempts Web contract', () => {
     ).toThrow();
     expect(() =>
       parseWorkAttemptsStartOutput({ error: { message: 'x', tag: 'IncompatibleStore' }, ok: false }),
+    ).toThrow();
+  });
+
+  test('lists the attempts that no longer parse by id, state, end instant and held reservation, strictly', () => {
+    const unreadable = {
+      attemptId: 'attempt-unreadable',
+      endedAt: '2026-10-22T10:01:00.000Z',
+      reservationHeld: true,
+      state: 'lost',
+    } as const;
+    const output = { data: { ...listData, unreadable: [unreadable, { ...unreadable, endedAt: null }] }, ok: true };
+    expect(parseWorkAttemptsListOutput(output)).toEqual(output as never);
+    const refused = (data: unknown) => () => parseWorkAttemptsListOutput({ data, ok: true });
+    const { unreadable: _omitted, ...withoutList } = listData;
+    expect(refused(withoutList)).toThrow();
+    expect(refused({ ...listData, unreadable: [{ ...unreadable, launchSessionId: 'x' }] })).toThrow();
+    expect(refused({ ...listData, unreadable: [{ ...unreadable, endedAt: '2026-10-22T11:01:00+01:00' }] })).toThrow();
+    expect(refused({ ...listData, unreadable: [{ ...unreadable, state: 'unknown' }] })).toThrow();
+    expect(refused({ ...listData, unreadable: [{ ...unreadable, attemptId: '' }] })).toThrow();
+    expect(
+      refused({
+        ...listData,
+        unreadable: Array.from({ length: REVIEW_ATTEMPT_BOUNDS.maxListLimit + 1 }, () => unreadable),
+      }),
     ).toThrow();
   });
 

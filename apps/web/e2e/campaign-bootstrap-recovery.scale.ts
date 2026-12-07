@@ -880,3 +880,105 @@ test('keeps the latest bootstrap refusal of the Work sessions list through a hel
     bootstrap.release();
   }
 });
+
+const SESSION_PAGE_GLOB = '**/rpc/session/page**';
+const SESSION_PAGE_FAILURE = 'The session page read failed in this test.';
+
+/**
+ * The browser's session page reads, answered by the server or refused as a failed query of the exact
+ * revision and request they asked; a held read waits for `release`.
+ */
+const installSteppedSessionPages = async (page: Page) => {
+  let failing = false;
+  let gate: PromiseWithResolvers<void> | null = null;
+  let started = 0;
+  await page.route(SESSION_PAGE_GLOB, async (route) => {
+    started += 1;
+    await gate?.promise;
+    const refuse = failing;
+    try {
+      const response = await route.fetch();
+      if (!refuse) {
+        await route.fulfill({ response });
+        return;
+      }
+      const body = await response.text();
+      const revision = rpcStringFieldValues(body, 'revision')[0];
+      const requestFingerprint = rpcStringFieldValues(body, 'requestFingerprint')[0];
+      await route.fulfill({
+        body: encodeRpcResponseBody({
+          error: { message: SESSION_PAGE_FAILURE, revision, tag: 'QueryFailed' },
+          ok: false,
+          requestFingerprint,
+          revision,
+        }),
+        contentType: 'application/json',
+        status: 200,
+      });
+    } catch {
+      // A read the page cancelled while it was held can no longer be answered.
+    }
+  });
+  return {
+    fail: () => {
+      failing = true;
+    },
+    hold: () => {
+      gate = Promise.withResolvers<void>();
+    },
+    pass: () => {
+      failing = false;
+    },
+    release: () => {
+      gate?.resolve();
+      gate = null;
+    },
+    started: () => started,
+  };
+};
+
+test('keeps a refused Work sessions read and its focused Retry through a held Retry, then lists the sessions', async ({
+  page,
+}) => {
+  const sessionPages = await installSteppedSessionPages(page);
+  try {
+    // Entered by client navigation, so the browser's own sessions read is the first one: no server
+    // render has read it, and the list has nothing to keep while it is refused.
+    sessionPages.fail();
+    await page.goto('/sources?range=all&q=Continuity');
+    await waitForHydratedNavigation(page);
+    await expect(page.getByRole('button', { name: 'Detect all', exact: true })).toBeEnabled();
+    await page.locator('[data-app-navigation="desktop"]').getByRole('link', { name: 'Work', exact: true }).click();
+    await page.getByRole('link', { name: SESSION_INTAKE }).first().click();
+    const main = page.locator('main[data-route-shell="work"]');
+    await expect(main).toBeVisible();
+    const served = main.locator('details[data-work-served-roots]');
+    await served.locator('> summary').click();
+    const alerts = served.getByRole('alert');
+    const retry = served.getByRole('button', { name: 'Retry stored observations', exact: true });
+
+    // 1. The sessions read is refused: the list is unavailable beside its Retry.
+    await expect(alerts).toHaveCount(1);
+    await expect(alerts).toContainText('Session observations are unavailable');
+
+    // 2. A held Retry that will answer: the refusal, its region and its focused Retry stay while it asks.
+    sessionPages.pass();
+    sessionPages.hold();
+    const readsBeforeRetry = sessionPages.started();
+    await markRetry(retry);
+    await retry.click();
+    await expect.poll(sessionPages.started).toBeGreaterThan(readsBeforeRetry);
+    // A bounded quiescence interval lets the pending Retry settle into the page.
+    await page.waitForTimeout(350);
+    await expect(alerts).toHaveCount(1);
+    await expectMarkedRetryFocused(page, served);
+
+    // 3. The Retry answers: no alert is left, and the served session roots are listed.
+    sessionPages.release();
+    await expect(alerts).toHaveCount(0);
+    await expect(retry).toHaveCount(0);
+    await expect(served.locator('> summary')).not.toContainText('of unknown loaded');
+  } finally {
+    sessionPages.release();
+  }
+});

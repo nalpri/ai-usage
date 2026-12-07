@@ -33,6 +33,7 @@ import {
   resolveReviewCheckoutPath,
   reviewAttemptIdempotencyKey,
   SUPPORTED_REVIEW_EXECUTOR,
+  type UnreadableReviewAttempt,
   type UnresolvedReviewReservation,
 } from '@ai-usage/report-core/work-attempts';
 import type { ReviewTarget } from '@ai-usage/report-core/work-routing';
@@ -177,6 +178,18 @@ const outcomeFields = (
   validations: [],
 });
 
+/** What settling a reservation reads of an attempt, parsed or unreadable (its plain columns, already cleaned). */
+type ReservationAttempt = Pick<ReviewAttempt, 'attemptId' | 'endedAt' | 'launchSessionId'> &
+  Pick<UnreadableReviewAttempt, 'executorHarness'>;
+
+/**
+ * The key a process scan looks for, or `null` when the attempt can never be looked for: a Codex
+ * attempt carries no independently verifiable process marker, and a row without a valid launch
+ * session id has none. One rule for parsed and unreadable rows alike.
+ */
+const reviewScanKey = (attempt: Pick<ReservationAttempt, 'executorHarness' | 'launchSessionId'>): string | null =>
+  attempt.executorHarness === 'codex' ? null : attempt.launchSessionId;
+
 const launchFailureReason = (error: unknown): string => {
   if (error instanceof CodexReviewLaunchError) {
     return `${error.kind}: ${error.message}`;
@@ -210,7 +223,11 @@ export const createReviewAttemptService = (options: ReviewAttemptServiceOptions)
   const gated = <Value>(operation: () => Promise<Value>, signal?: AbortSignal): Promise<Value> =>
     runWithWriter(operation, signal);
 
-  /** Applies a patch from the live states, or from `fromStates` only when given; `false` when the row was elsewhere. */
+  /**
+   * Applies a patch: with a target state, from the states the transition table lets reach it
+   * (narrowed to `fromStates` when given); without one, from the live states. `false` when the row
+   * was elsewhere.
+   */
   const transition = async (
     attemptId: string,
     patch: ReviewAttemptPatch,
@@ -262,16 +279,17 @@ export const createReviewAttemptService = (options: ReviewAttemptServiceOptions)
    * process carries the launch session id); otherwise what keeps it held, for the refusal.
    */
   const settleLostReservation = async (
-    attempt: ReviewAttempt,
+    attempt: ReservationAttempt,
     write: <Value>(operation: () => Promise<Value>) => Promise<Value>,
   ): Promise<UnresolvedReviewReservation | null> => {
+    const scanKey = reviewScanKey(attempt);
     const unresolved = (
       evidence: UnresolvedReviewReservation['evidence'],
       pids: readonly number[] = [],
     ): UnresolvedReviewReservation => ({
       attemptId: attempt.attemptId,
       evidence,
-      launchSessionId: attempt.executorHarness === 'codex' ? null : attempt.launchSessionId,
+      launchSessionId: scanKey,
       lostAt: attempt.endedAt,
       pids,
     });
@@ -279,10 +297,10 @@ export const createReviewAttemptService = (options: ReviewAttemptServiceOptions)
       // This engine still holds the pipe; the process is its own and alive.
       return unresolved('process-running', [runs.get(attempt.attemptId)?.launch.pid ?? 0]);
     }
-    if (attempt.executorHarness === 'codex' || attempt.launchSessionId === null) {
+    if (scanKey === null) {
       return unresolved('process-evidence-unavailable');
     }
-    const scan = await findProcesses(attempt.launchSessionId);
+    const scan = await findProcesses(scanKey);
     if (scan.kind === 'found') {
       return unresolved('process-running', scan.pids);
     }
@@ -466,9 +484,13 @@ export const createReviewAttemptService = (options: ReviewAttemptServiceOptions)
       };
     }
     // A lost attempt on this target keeps its reservation until the process it started is shown
-    // gone; the first one still held is the refusal's subject.
+    // gone; the first one still held is the refusal's subject. A row that no longer parses is
+    // settled from its cleaned plain columns by the same rule.
     let unresolvedAttempt: UnresolvedReviewReservation | null = null;
-    for (const lost of reservingForTarget.attempts.filter((entry) => entry.state === 'lost')) {
+    const lostForTarget = [...reservingForTarget.attempts, ...reservingForTarget.unreadable].filter(
+      (entry) => entry.state === 'lost',
+    );
+    for (const lost of lostForTarget) {
       const held = await settleLostReservation(lost, (operation) => gated(operation, signal));
       unresolvedAttempt ??= held;
     }
@@ -697,11 +719,13 @@ export const createReviewAttemptService = (options: ReviewAttemptServiceOptions)
     const live = await Effect.runPromise(
       queryReviewAttempts({ dbPath: options.dbPath, machineId, states: REVIEW_ATTEMPT_LIVE_STATES }),
     );
-    // Look for each process before recording the loss, so the reason says what was found.
+    // Look for each process before recording the loss, so the reason says what was found. A live
+    // row that no longer parses is looked for from its cleaned plain columns by the same rule.
     const scans = new Map<string, Awaited<ReturnType<FindReviewProcesses>>>();
-    for (const attempt of live.attempts) {
-      if (attempt.executorHarness !== 'codex' && attempt.launchSessionId !== null) {
-        scans.set(attempt.attemptId, await findProcesses(attempt.launchSessionId));
+    for (const attempt of [...live.attempts, ...live.unreadable]) {
+      const scanKey = reviewScanKey(attempt);
+      if (scanKey !== null) {
+        scans.set(attempt.attemptId, await findProcesses(scanKey));
       }
     }
     const describe = (attemptId: string): string => {
@@ -804,7 +828,10 @@ export const createReviewAttemptService = (options: ReviewAttemptServiceOptions)
       queryReviewAttempts({ dbPath: options.dbPath, machineId: options.machine().id, reserving: true }),
     );
     signal?.throwIfAborted();
-    const attempt = held.attempts.find((row) => row.attemptId === command.attemptId && row.state === 'lost');
+    // A held row that no longer parses is found among its cleaned plain columns.
+    const attempt = [...held.attempts, ...held.unreadable].find(
+      (row) => row.attemptId === command.attemptId && row.state === 'lost',
+    );
     if (attempt === undefined) {
       return answer('not-held');
     }
@@ -813,8 +840,9 @@ export const createReviewAttemptService = (options: ReviewAttemptServiceOptions)
       return answer('process-found', { pids: [tracked.launch.pid] });
     }
     let evidence: 'operator-declared-ended' | 'process-absent' = 'operator-declared-ended';
-    if (attempt.executorHarness !== 'codex' && attempt.launchSessionId !== null) {
-      const scan = await findProcesses(attempt.launchSessionId);
+    const scanKey = reviewScanKey(attempt);
+    if (scanKey !== null) {
+      const scan = await findProcesses(scanKey);
       if (scan.kind === 'found') {
         return answer('process-found', { pids: scan.pids.slice(0, 16) });
       }

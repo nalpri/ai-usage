@@ -11,6 +11,9 @@ import {
   type ReviewAttemptTarget,
   type ReviewHarnessGuarantee,
   type ReviewReservationReleaseEvidence,
+  reviewAttemptStatesReaching,
+  type UnreadableReviewAttempt,
+  unreadableReviewAttemptFromColumns,
 } from '@ai-usage/report-core/work-attempts';
 import {
   type ExecutorDeclaration,
@@ -27,6 +30,7 @@ import {
   type ReviewReservationHolder,
   readReviewReservationHolders,
 } from './review-reservations';
+import { tableColumns } from './sqlite-database';
 import { anyJsonValue, decodeNullableStoredJson, storedJsonOrFail } from './stored-json';
 
 /**
@@ -139,7 +143,11 @@ export interface TransitionReviewAttemptInput {
   readonly at: string;
   readonly attemptId: string;
   readonly dbPath: string;
-  /** The transition applies only when the row is in one of these states; defaults to the live states. */
+  /**
+   * With a target `patch.state`, the transition applies only from a state the transition table lets
+   * reach it, narrowed to these states when given (a state outside the table's is invalid input).
+   * Without one, it applies only from these states, by default the live states.
+   */
   readonly fromStates?: readonly ReviewAttemptState[];
   readonly patch: ReviewAttemptPatch;
 }
@@ -181,6 +189,12 @@ export interface QueryReviewAttemptsResult {
   /** Persisted rows that no longer pass validation. Never silently omitted. */
   readonly skipped: number;
   readonly truncated: boolean;
+  /**
+   * The skipped rows whose reservation can still be released, as their cleaned plain columns
+   * (`unreadableReviewAttemptFromColumns`); a skipped row whose id, state or release instant fails
+   * is counted in `skipped` only.
+   */
+  readonly unreadable: readonly UnreadableReviewAttempt[];
 }
 
 export interface QueryReviewReservationsInput {
@@ -287,9 +301,7 @@ const SELECTED_COLUMN_NAMES = SELECT_COLUMNS.split(',').map((name) => name.trim(
  * columns (ADR 0055) is reported as typed `schema-too-old`, never as a raw storage failure.
  */
 const missingReviewAttemptColumns = (db: { query: (sql: string) => { all: () => unknown[] } }): readonly string[] => {
-  const present = new Set(
-    (db.query('PRAGMA table_info(review_attempts)').all() as { name?: unknown }[]).map((column) => column.name),
-  );
+  const present = new Set(tableColumns(db, 'review_attempts'));
   return SELECTED_COLUMN_NAMES.filter((name) => !present.has(name));
 };
 
@@ -354,6 +366,17 @@ const attemptFromRecord = (record: ReviewAttemptRecord): ReviewAttempt | null =>
     validations: validations === undefined ? null : validations,
   });
 };
+
+/** A row `attemptFromRecord` refused, reduced to what its release needs, cleaned by the parser's own checks. */
+const unreadableAttemptFromRecord = (record: ReviewAttemptRecord): UnreadableReviewAttempt | null =>
+  unreadableReviewAttemptFromColumns({
+    attemptId: record.attempt_id,
+    endedAt: record.ended_at,
+    executorHarness: record.executor_harness,
+    launchSessionId: record.launch_session_id,
+    releasedAt: record.released_at,
+    state: record.state,
+  });
 
 const boundedOrNull = (value: string | null | undefined, maximum: number): string | null =>
   value === null || value === undefined ? null : value.slice(0, maximum);
@@ -531,13 +554,38 @@ export const requestReviewAttempt = (
   );
 };
 
+/** The states a transition may leave (`REVIEW_ATTEMPT_TRANSITIONS`); `undefined` when `fromStates` widens them. */
+const reviewAttemptTransitionSources = ({
+  fromStates,
+  patch,
+}: TransitionReviewAttemptInput): readonly ReviewAttemptState[] | undefined => {
+  if (patch.state === undefined) {
+    return fromStates ?? REVIEW_ATTEMPT_LIVE_STATES;
+  }
+  const reaching = reviewAttemptStatesReaching(patch.state);
+  if (fromStates === undefined) {
+    return reaching;
+  }
+  return fromStates.every((state) => reaching.includes(state)) ? fromStates : undefined;
+};
+
 export const transitionReviewAttempt = (
   input: TransitionReviewAttemptInput,
-): Effect.Effect<TransitionReviewAttemptResult, UsageStoreError> =>
-  withUsageStoreWriter(input.dbPath, (db) =>
+): Effect.Effect<TransitionReviewAttemptResult, UsageStoreError> => {
+  const fromStates = reviewAttemptTransitionSources(input);
+  if (fromStates === undefined) {
+    return Effect.fail(
+      usageStoreError(
+        'transitionReviewAttempt',
+        input.dbPath,
+        `The states ${input.fromStates?.join(', ')} include one the transition table does not let reach ${input.patch.state}.`,
+        'invalid-input',
+      ),
+    );
+  }
+  return withUsageStoreWriter(input.dbPath, (db) =>
     Effect.try({
       try: () => {
-        const fromStates = input.fromStates ?? REVIEW_ATTEMPT_LIVE_STATES;
         if (fromStates.length === 0) {
           return { applied: false };
         }
@@ -561,6 +609,7 @@ export const transitionReviewAttempt = (
       catch: (cause) => usageStoreError('transitionReviewAttempt', input.dbPath, cause, 'storage-failure'),
     }),
   );
+};
 
 export const markReviewAttemptsLost = (
   input: MarkReviewAttemptsLostInput,
@@ -602,7 +651,10 @@ export const markReviewAttemptsLost = (
 /**
  * Releases a lost attempt's reservation with the evidence that ended it, and records the outcome
  * the launching engine observed when one arrived late. Applies only to a `lost` row; the state
- * stays `lost` (contact was lost, that is history) and the first evidence recorded stands.
+ * stays `lost` (contact was lost, that is history) and the row is left with a complete release pair:
+ * a complete stored pair stands (the first release recorded), a stored instant without evidence keeps
+ * its instant and receives this evidence, and an evidence stored without its instant is replaced by
+ * this release's evidence and instant.
  */
 export const releaseReviewAttemptReservation = (
   input: ReleaseReviewAttemptReservationInput,
@@ -613,7 +665,7 @@ export const releaseReviewAttemptReservation = (
         const assignments = [
           'updated_at = ?',
           'released_at = COALESCE(released_at, ?)',
-          'release_evidence = COALESCE(release_evidence, ?)',
+          'release_evidence = CASE WHEN released_at IS NULL OR release_evidence IS NULL THEN ? ELSE release_evidence END',
         ];
         const values: unknown[] = [input.at, input.at, input.evidence];
         const outcome: ReviewAttemptPatch = input.outcome ?? {};
@@ -688,16 +740,21 @@ export const queryReviewAttempts = (
             `)
           .all(...params, limit + 1) as ReviewAttemptRecord[];
         const attempts: ReviewAttempt[] = [];
+        const unreadable: UnreadableReviewAttempt[] = [];
         let skipped = 0;
         for (const row of rows.slice(0, limit)) {
           const attempt = attemptFromRecord(row);
           if (attempt) {
             attempts.push(attempt);
-          } else {
-            skipped++;
+            continue;
+          }
+          skipped++;
+          const tuple = unreadableAttemptFromRecord(row);
+          if (tuple !== null) {
+            unreadable.push(tuple);
           }
         }
-        return { attempts, skipped, truncated: rows.length > limit };
+        return { attempts, skipped, truncated: rows.length > limit, unreadable };
       },
       catch: (cause) => usageStoreReadError('queryReviewAttempts', input.dbPath, cause),
     }),

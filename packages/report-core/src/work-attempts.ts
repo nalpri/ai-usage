@@ -60,6 +60,30 @@ export const isLiveReviewAttemptState = (state: ReviewAttemptState): boolean =>
   (REVIEW_ATTEMPT_LIVE_STATES as readonly string[]).includes(state);
 
 /**
+ * The target states a transition may move a review attempt to, by the state it leaves (ADR 0053:
+ * `requested → starting → running → finished | failed`, plus `lost`). `requested → running` and
+ * `running → running` are kept because the harness may report its init before the `starting`
+ * write lands, or on a row already running. A live attempt reaches `lost` through a transition when
+ * a Codex launch reports its process lost; it keeps its reservation (ADR 0055). `refused` is
+ * written only at insertion. A new state needs an entry here.
+ */
+export const REVIEW_ATTEMPT_TRANSITIONS = {
+  requested: ['starting', 'running', 'finished', 'failed', 'lost'],
+  starting: ['running', 'finished', 'failed', 'lost'],
+  running: ['running', 'finished', 'failed', 'lost'],
+  finished: [],
+  failed: [],
+  refused: [],
+  lost: [],
+} as const satisfies Record<ReviewAttemptState, readonly ReviewAttemptState[]>;
+
+/** The states from which a transition may move a review attempt to `target`, in state order. */
+export const reviewAttemptStatesReaching = (target: ReviewAttemptState): readonly ReviewAttemptState[] =>
+  REVIEW_ATTEMPT_STATES.filter((state) =>
+    (REVIEW_ATTEMPT_TRANSITIONS[state] as readonly ReviewAttemptState[]).includes(target),
+  );
+
+/**
  * States in which an attempt may hold its identity's reservation (ADR 0055): the live states, and
  * `lost` until the reservation is released with evidence. Losing contact with a process proves
  * nothing about its end, so a lost attempt keeps blocking a second launch on the same identity.
@@ -892,6 +916,56 @@ const optionalParsed = <Value>(value: unknown, parse: (input: unknown) => Value 
     return null;
   }
   return parse(value) ?? undefined;
+};
+
+/** What the release of a stored attempt that no longer parses needs, each field cleaned by the parser's own check. */
+export interface UnreadableReviewAttempt {
+  readonly attemptId: string;
+  /** The `lostAt` a held reservation's refusal names; `null` when absent or not a valid instant. */
+  readonly endedAt: string | null;
+  readonly executorHarness: ExecutorHarness | null;
+  /** `null` when absent, when it fails the UUID check, or when the harness is unknown: such an attempt is never scanned. */
+  readonly launchSessionId: string | null;
+  readonly releasedAt: string | null;
+  readonly state: ReviewAttemptState;
+}
+
+/**
+ * The plain columns of a stored attempt that `parseReviewAttempt` refuses, as its reservation's
+ * release needs them. Each field passes the check the parser applies to it, or is `null`; `null`
+ * for the whole row when its id, its state or its release instant fails, or when it carries a
+ * release instant off a lost row (the parser's own row check). No raw column leaves through this tuple.
+ */
+export const unreadableReviewAttemptFromColumns = (columns: {
+  readonly attemptId: unknown;
+  readonly endedAt: unknown;
+  readonly executorHarness: unknown;
+  readonly launchSessionId: unknown;
+  readonly releasedAt: unknown;
+  readonly state: unknown;
+}): UnreadableReviewAttempt | null => {
+  const { attemptId, state } = columns;
+  const releasedAt = optionalInstant(columns.releasedAt);
+  if (
+    !(isBoundedText(attemptId, REVIEW_ATTEMPT_BOUNDS.maxId) && isOneOf(REVIEW_ATTEMPT_STATES, state)) ||
+    releasedAt === undefined ||
+    (releasedAt !== null && state !== 'lost')
+  ) {
+    return null;
+  }
+  const executorHarness = isOneOf(EXECUTOR_HARNESSES, columns.executorHarness) ? columns.executorHarness : null;
+  const launchSessionId =
+    executorHarness !== null && typeof columns.launchSessionId === 'string' && UUID.test(columns.launchSessionId)
+      ? columns.launchSessionId
+      : null;
+  return {
+    attemptId,
+    endedAt: optionalInstant(columns.endedAt) ?? null,
+    executorHarness,
+    launchSessionId,
+    releasedAt,
+    state,
+  };
 };
 
 /**
