@@ -613,9 +613,10 @@ describe('machine config', () => {
     // The merged reader reads the repository config again when it merges: the module must not run then.
     const mergedModules: ReadonlyArray<readonly [string, string, 'fail' | 'success']> = [
       [
+        // Only the supported fields are read, by name, so listing the export's keys is never needed.
         'an export whose own keys cannot be listed',
         "export default new Proxy({}, { ownKeys() { throw new Error('fixture trap'); } });",
-        'fail',
+        'success',
       ],
       [
         'a field whose getter throws on its second read',
@@ -652,6 +653,104 @@ describe('machine config', () => {
           expect(failure.operation).toBe('importAiUsageConfig');
           expect(failure.path).toBe(filePath);
           expect(failure.message).toBe(shapeMessage(filePath));
+        }
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+        rmSync(cwd, { recursive: true, force: true });
+      }
+    });
+
+    // Reading the export once must neither drop a supported field it validates nor refuse an export
+    // for a value under a field the config does not define.
+    type MergedExpectation =
+      | { readonly outcome: 'success'; readonly config: Record<string, unknown> }
+      | { readonly outcome: 'fail'; readonly kind: 'shape' | 'home-only' };
+    const homeCursor = { user: 'fixture-user' };
+    const mergedValues: ReadonlyArray<readonly [string, string, MergedExpectation]> = [
+      [
+        'a non-enumerable cursor of the wrong type',
+        "export default Object.defineProperty({}, 'cursor', { value: 7 });",
+        { outcome: 'fail', kind: 'shape' },
+      ],
+      [
+        'a non-enumerable valid cursor',
+        "export default Object.defineProperty({}, 'cursor', { value: { usageExportDir: 'exports' } });",
+        { outcome: 'success', config: { cursor: { ...homeCursor, usageExportDir: 'exports' } } },
+      ],
+      [
+        'an inherited valid cursor',
+        "export default Object.create({ cursor: { usageExportDir: 'exports' } });",
+        { outcome: 'success', config: { cursor: { ...homeCursor, usageExportDir: 'exports' } } },
+      ],
+      [
+        'a non-enumerable cursor field of the wrong type',
+        "export default { cursor: Object.defineProperty({}, 'usageExportDir', { value: 1 }) };",
+        { outcome: 'fail', kind: 'shape' },
+      ],
+      [
+        'a non-enumerable home-only section',
+        "export default Object.defineProperty({}, 'routing', { value: { executors: [] } });",
+        { outcome: 'fail', kind: 'home-only' },
+      ],
+      [
+        'an inherited home-only section',
+        'export default Object.create({ routing: { executors: [] } });',
+        { outcome: 'fail', kind: 'home-only' },
+      ],
+      [
+        'a function-valued field the config does not define',
+        "export default { cursor: { usageExportDir: 'exports' }, describe() { return 'x'; } };",
+        { outcome: 'success', config: { cursor: { ...homeCursor, usageExportDir: 'exports' } } },
+      ],
+      [
+        'a function-valued extra key inside cursor',
+        "export default { cursor: { usageExportDir: 'exports', helper: () => 1 } };",
+        { outcome: 'success', config: { cursor: { ...homeCursor, usageExportDir: 'exports' } } },
+      ],
+      [
+        'a symbol-valued field the config does not define',
+        "export default { cursor: { usageExportDir: 'exports' }, tag: Symbol('fixture') };",
+        { outcome: 'success', config: { cursor: { ...homeCursor, usageExportDir: 'exports' } } },
+      ],
+      [
+        'a transparent Proxy around a valid config',
+        "export default new Proxy({ projectAliases: [{ name: 'one', match: ['one'] }] }, {});",
+        { outcome: 'success', config: { cursor: homeCursor, projectAliases: [{ name: 'one', match: ['one'] }] } },
+      ],
+      [
+        'a Promise default export',
+        'export default Promise.resolve(7);',
+        { outcome: 'success', config: { cursor: homeCursor } },
+      ],
+    ];
+
+    test.each(mergedValues)('merged config keeps what the export declares: %s', async (_case, source, expected) => {
+      const home = await mkdtemp('ai-usage-machine-config-merged-values-home-');
+      const cwd = await mkdtemp('ai-usage-machine-config-merged-values-repo-');
+      try {
+        const storage = createLocalHistoryStorage(home);
+        mkdirSync(path.dirname(aiUsageConfigPath(storage)), { recursive: true });
+        writeFileSync(aiUsageConfigPath(storage), JSON.stringify({ cursor: homeCursor }), { mode: 0o600 });
+        const filePath = repoAiUsageConfigPath(cwd);
+        writeFileSync(filePath, source);
+
+        const exit = await Effect.runPromiseExit(
+          readMergedAiUsageConfigFrom(cwd).pipe(Effect.provideService(LocalHistoryStorage, storage)),
+        );
+
+        expect(outcomeOf(exit).outcome).toBe(expected.outcome);
+        if (expected.outcome === 'success') {
+          expect(Exit.isSuccess(exit) ? exit.value : undefined).toMatchObject(expected.config);
+        } else {
+          const failure = typedFailureOf(exit);
+          expect(failure).toBeInstanceOf(LocalHistoryError);
+          expect(failure.operation).toBe('importAiUsageConfig');
+          expect(failure.path).toBe(filePath);
+          if (expected.kind === 'shape') {
+            expect(failure.message).toBe(shapeMessage(filePath));
+          } else {
+            expect(formatLocalHistoryError(failure)).toContain('may only be configured in the user home config');
+          }
         }
       } finally {
         rmSync(home, { recursive: true, force: true });
