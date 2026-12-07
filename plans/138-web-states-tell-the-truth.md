@@ -1612,3 +1612,27 @@ lifted for this read, as it was for the settings.
   surfaces (`WorkReadFailure` takes no `recoveredFocus`; not changed here).
 - Left unread: one job's detail (client `job`, `delegationJobQueryOptions`, `delegationJobIsLive`) has no
   reader in `apps/web/src` outside tests; it was not converted (a dead-code item, not this one).
+
+## Execution note — 2026-12-07, the unavailable region states only what it knows
+
+Note (a) of the retry reviews: the shared unavailable region said "<label> is temporarily unavailable."
+whatever the failure. It is given no failure kind and shows a server refusal, an unreadable or incompatible
+store, a failed chunk import and a render error alike; a render error repeats with the same data and an
+incompatible store does not pass on its own, so "temporarily" was a promise the region cannot keep.
+
+- Rule: the shared region says "<label> is unavailable." and, after a failed Retry, "<label> is unavailable.
+  Retry failed. Try again." (`shell/unavailable-region-retry.ts`, `unavailableRegionStatus`). The render
+  failure status of `shell/recoverable-region.svelte` and the compact Retry's tooltip of
+  `shell/unavailable-region.svelte` ("<label> is unavailable. Retry.") use the same base sentence. New copy,
+  offered for the operator's reading.
+- No caller passes or owns a failure kind (Skills, Machine fleet, Provider quota, Report view, Delegation
+  settings, the Work reads, the render boundary), so none relies on the word.
+- Left unchanged, same words but owned by a site that names its failure or by the server: the report request
+  refusal, `report/core/report-errors.ts` ("Report data is temporarily unavailable."),
+  `report/actions/quota-history-owner.svelte`, `sessions/detail/session-detail-chunk-retry.svelte`, and the
+  server messages of `lib/server/rpc/report.ts` and `lib/server/rpc/handler.server.ts`.
+- Tests: `shell/unavailable-region-retry.test.ts` (new: the sentence with and without a failed Retry),
+  `shell/unavailable-region.ssr.test.ts` (new: the rendered status and the compact tooltip); the expected
+  sentence updated in `destination-modules.surface.test.ts`, `work-delegations.ssr.test.ts`,
+  `e2e/region-recovery.spec.ts`, `e2e/report-module-retry.spec.ts`, `e2e/dashboard.spec.ts`,
+  `e2e/delegation.spec.ts` and `e2e/work.spec.ts`.

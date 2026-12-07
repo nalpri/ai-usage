@@ -391,9 +391,7 @@ test.describe('a delegation jobs read that fails', () => {
     const delegations = delegationsOf(page);
     const failure = delegations.locator('[data-work-read-failure]');
     await expect(failure.getByRole('alert')).toHaveText(JOBS_FAILURE_ALERT);
-    await expect(failure.getByRole('region', { name: 'Delegations' })).toContainText(
-      'Delegations is temporarily unavailable.',
-    );
+    await expect(failure.getByRole('region', { name: 'Delegations' })).toContainText('Delegations is unavailable.');
     // A read that failed is never said to be reading, and no list stands in for it.
     await expect(delegations.getByText('Reading delegations…')).toHaveCount(0);
     await expect(delegations.locator('[data-work-delegation]')).toHaveCount(0);
