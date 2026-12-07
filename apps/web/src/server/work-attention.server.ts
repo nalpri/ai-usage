@@ -1,22 +1,20 @@
 import type { WorkAttentionDataset } from '@ai-usage/report-core/work-attention';
 import { queryWorkAttention } from '@ai-usage/report-data/work-attention-read';
 import { usageStoreErrorReasonFrom } from '@ai-usage/usage-store/reader';
-import type { WorkAttentionErrorTag, WorkAttentionInput } from '@ai-usage/web-contract/work';
+import type { WorkAttentionInput } from '@ai-usage/web-contract/work';
 import { Effect, type Result } from 'effect';
 import type { RuntimeMode } from '../lib/foundation/runtime-mode';
+import { WorkAttentionReadError } from '../lib/server/rpc/work';
 import { getServerRuntimeMode } from './runtime-mode.server';
 import { resolveUsageWebRuntimePaths } from './usage-runtime-paths.server';
 
 /**
  * The server side of `work.attention` (ADR 0050). Live mode reads the usage store read-only
  * through the one read model in `report-data`; e2e mode serves the same read model over a
- * disposable store seeded once per process; demo mode exposes nothing. Failures become the
- * envelope the contract declares, with a public message that never carries a path.
+ * disposable store seeded once per process; demo mode exposes nothing. A failure throws a
+ * `WorkAttentionReadError` naming one of the procedure's declared errors, with a public message that
+ * never carries a path; the store's failure stays its cause.
  */
-
-export type WorkAttentionServerResult =
-  | { readonly data: WorkAttentionDataset; readonly ok: true }
-  | { readonly error: { readonly message: string; readonly tag: WorkAttentionErrorTag }; readonly ok: false };
 
 export interface WorkAttentionServerOptions {
   /** Overrides the runtime database path; tests point it at a disposable store. */
@@ -28,17 +26,12 @@ export interface WorkAttentionServerOptions {
 
 const INCOMPATIBLE_STORE_REASONS = new Set(['corrupt', 'schema-too-new', 'schema-too-old']);
 
-const failure = (tag: WorkAttentionErrorTag, message: string): WorkAttentionServerResult => ({
-  error: { message, tag },
-  ok: false,
-});
-
 export const readWorkAttentionFromStore = async (input: {
   readonly dbPath: string;
   readonly now?: () => Date;
   readonly request: WorkAttentionInput;
   readonly signal?: AbortSignal;
-}): Promise<WorkAttentionServerResult> => {
+}): Promise<WorkAttentionDataset> => {
   input.signal?.throwIfAborted();
   let result: Result.Result<WorkAttentionDataset, unknown>;
   try {
@@ -63,28 +56,34 @@ export const readWorkAttentionFromStore = async (input: {
   }
   input.signal?.throwIfAborted();
   if (result._tag === 'Success') {
-    return { data: result.success, ok: true };
+    return result.success;
   }
+  const cause = { cause: result.failure };
   const reason = usageStoreErrorReasonFrom(result.failure);
   if (reason === 'schema-too-old') {
-    return failure(
+    throw new WorkAttentionReadError(
       'IncompatibleStore',
       'The usage store has not been upgraded for this version yet; the engine upgrades it when it next starts.',
+      cause,
     );
   }
   if (reason !== undefined && INCOMPATIBLE_STORE_REASONS.has(reason)) {
-    return failure('IncompatibleStore', 'The usage store is not compatible with this version of the application.');
+    throw new WorkAttentionReadError(
+      'IncompatibleStore',
+      'The usage store is not compatible with this version of the application.',
+      cause,
+    );
   }
-  return failure('Unavailable', 'Work attention could not be read from the usage store.');
+  throw new WorkAttentionReadError('Unavailable', 'Work attention could not be read from the usage store.', cause);
 };
 
 export const readWorkAttentionForServer = async (
   request: WorkAttentionInput,
   options: WorkAttentionServerOptions = {},
-): Promise<WorkAttentionServerResult> => {
+): Promise<WorkAttentionDataset> => {
   const mode = options.mode ?? getServerRuntimeMode();
   if (mode === 'demo') {
-    return failure('ForbiddenDemo', 'Work attention is unavailable in demo mode.');
+    throw new WorkAttentionReadError('ForbiddenDemo', 'Work attention is unavailable in demo mode.');
   }
   if (mode === 'e2e') {
     const fixture = await import('./work-attention-e2e-fixture.server');

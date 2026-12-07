@@ -305,47 +305,70 @@ test('times out and reaps a foreground command that never completes', async () =
   const fixture = await createForegroundFixture();
   const entrypoint = path.join(fixture.root, 'stalled-engine.ts');
   const pidPath = path.join(fixture.root, 'stalled.pid');
+  const signalsPath = path.join(fixture.root, 'stalled.signals');
+  // The pid file is written only after both handlers are installed, so a deadline ended after it
+  // exists always meets a child that ignores SIGTERM and has to be escalated to SIGKILL. Each handler
+  // records its signal first, so the test sees that the graceful signal came before the kill.
   await writeFile(
     entrypoint,
     `
-process.on('SIGINT', () => undefined);
-process.on('SIGTERM', () => undefined);
+import { appendFileSync } from 'node:fs';
+process.on('SIGINT', () => appendFileSync(${JSON.stringify(signalsPath)}, 'SIGINT\\n'));
+process.on('SIGTERM', () => appendFileSync(${JSON.stringify(signalsPath)}, 'SIGTERM\\n'));
 await Bun.write(${JSON.stringify(pidPath)}, String(process.pid));
 setInterval(() => undefined, 1000);
 `,
   );
+  let endDeadline: () => void = () => undefined;
+  const deadlinePassed = new Promise<void>((resolve) => {
+    endDeadline = resolve;
+  });
   const engine = createLiveCliUsageEngine({
     engineEntrypoint: entrypoint,
-    foregroundDeadlineMs: 20,
-    foregroundTerminationGraceMs: 10,
+    foregroundDeadlineWait: () => deadlinePassed,
+    // Long enough for the idle child to run its SIGTERM handler before the escalation; only a
+    // regression that skips the graceful signal can leave the record empty.
+    foregroundTerminationGraceMs: 500,
     paths: fixture.paths,
     writeDiagnostics: () => Promise.resolve(),
   });
   let childPid: number | undefined;
   try {
-    const outcome = engine.execute({ command: 'publish' });
-    for (let attempt = 0; attempt < 200; attempt++) {
-      if (await Bun.file(pidPath).exists()) {
-        childPid = Number(await Bun.file(pidPath).text());
-        break;
+    // Observed from the start, so an early settlement is an assertion failure, not an unhandled rejection.
+    let outcomeSettled = false;
+    const outcome = engine.execute({ command: 'publish' }).then(
+      () => {
+        outcomeSettled = true;
+        return { kind: 'resolved' as const };
+      },
+      (error: unknown) => {
+        outcomeSettled = true;
+        return { error, kind: 'rejected' as const };
+      },
+    );
+    for (let attempt = 0; attempt < 400 && !outcomeSettled && childPid === undefined; attempt++) {
+      const written = (await Bun.file(pidPath).exists()) ? Number(await Bun.file(pidPath).text()) : Number.NaN;
+      if (Number.isSafeInteger(written) && written > 0) {
+        childPid = written;
+      } else {
+        await Bun.sleep(5);
       }
-      await Bun.sleep(5);
     }
+    expect(outcomeSettled).toBe(false);
     expect(childPid).toBeInteger();
-    await expect(outcome).rejects.toMatchObject({ code: 'timeout' });
+    const pid = childPid as number;
 
-    let childAlive = true;
-    for (let attempt = 0; attempt < 100; attempt++) {
-      try {
-        process.kill(childPid!, 0);
-      } catch {
-        childAlive = false;
-        break;
-      }
-      await Bun.sleep(5);
-    }
-    expect(childAlive).toBe(false);
+    endDeadline();
+    const settled = await Promise.race([outcome, Bun.sleep(2500).then(() => ({ kind: 'unsettled' as const }))]);
+    expect(settled).toMatchObject({ error: { code: 'timeout' }, kind: 'rejected' });
+    // The engine reports the timeout only after it has reaped the child: no polling here.
+    expect(() => process.kill(pid, 0)).toThrow();
+    // The deadline sent the graceful SIGTERM first; the child ignored it and was escalated to SIGKILL.
+    expect(await Bun.file(signalsPath).exists()).toBe(true);
+    expect(await Bun.file(signalsPath).text()).toBe('SIGTERM\n');
   } finally {
+    // Ends the deadline on every exit path, so the engine reaps a child whose pid was never read.
+    endDeadline();
     if (childPid !== undefined) {
       try {
         process.kill(childPid, 'SIGKILL');
@@ -353,6 +376,25 @@ setInterval(() => undefined, 1000);
         // The deadline path already reaped the isolated fixture process.
       }
     }
+    await rm(fixture.root, { force: true, recursive: true });
+  }
+});
+
+test('times out a foreground command on the default deadline timer', async () => {
+  const fixture = await createForegroundFixture();
+  const entrypoint = path.join(fixture.root, 'idle-engine.ts');
+  // No signal handler: whenever the deadline lands, the default SIGTERM action ends this child.
+  await writeFile(entrypoint, 'setInterval(() => undefined, 1000);\n');
+  try {
+    const engine = createLiveCliUsageEngine({
+      engineEntrypoint: entrypoint,
+      foregroundDeadlineMs: 20,
+      paths: fixture.paths,
+      writeDiagnostics: () => Promise.resolve(),
+    });
+
+    await expect(engine.execute({ command: 'publish' })).rejects.toMatchObject({ code: 'timeout' });
+  } finally {
     await rm(fixture.root, { force: true, recursive: true });
   }
 });

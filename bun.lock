@@ -179,6 +179,9 @@
     "packages/skills": {
       "name": "@ai-usage/skills",
       "version": "0.1.0",
+      "dependencies": {
+        "effect": "^4.0.5",
+      },
     },
     "packages/usage-engine-control": {
       "name": "@ai-usage/usage-engine-control",

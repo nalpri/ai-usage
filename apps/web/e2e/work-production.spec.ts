@@ -61,16 +61,19 @@ const CODEX_COVERAGE = `Codex · sessions only, no declared waits: ${CODEX_ROOTS
 const CODEX_CHIP_PATTERN = new RegExp(`^Codex\\s*${CODEX_ROOTS_SHOWN}$`);
 const MINIMUM_ROOTS = 20;
 /**
- * Seven current blocks and five older declarations to reconsider: two something later may have
- * answered, three untouched for more than a week (ADR 0056 age tier). A single sweep sees only the
- * final registry files: the replied root, whose reply only an earlier sweep can date, stays a
+ * Five current blocks and six older declarations to reconsider: something later may have answered
+ * some, the others are untouched for more than a week (ADR 0056 age tier). A single sweep sees only
+ * the final registry files: the replied root, whose reply only an earlier sweep can date, stays a
  * current block here (ADR 0056); the e2e fixture and the history chain test replay the earlier sweep.
+ * The review-ready root and the orphan child declare `review_ready` without an action: reports, not
+ * requests (plan 137 decision 1 (a), ADR 0082). No Jira reply is read in this composition, so both rest.
  */
-const NEEDS_YOU_ROOTS = 13;
+const NEEDS_YOU_ROOTS = 11;
 const RECONSIDER_ROOTS = 6;
 const WAITING_ROOTS = 1;
 const LEAD_ROOTS = 2;
 const FOLDED_ROOTS = 10;
+/** Includes the two `review_ready` reports without an action (plan 137 decision 1 (a), ADR 0082). */
 const RESTING_ROOTS = DESKTOP_ROOTS_SHOWN - NEEDS_YOU_ROOTS - WAITING_ROOTS - LEAD_ROOTS;
 const RESTING_TITLE = 'Recent · no pending declaration read';
 /** The registry declares four distinct pull requests (#117, #118, #90, #131); the fixture gh answers each. */
@@ -201,16 +204,13 @@ const waitForCollectedWork = async (request: APIRequestContext): Promise<void> =
           return { status: response.status() };
         }
         const output = parseWorkAttentionOutput(decodeRpcResponseBody(await response.text()));
-        if (!output.ok) {
-          return { error: output.error.tag };
-        }
-        const { coverage } = output.data;
+        const { coverage } = output;
         return {
           checkoutsObserved: coverage.checkouts.lastRunAt !== null && coverage.checkouts.observed >= 1,
           collected: coverage.desktopSessions.collectedAt !== null,
           joined: coverage.sessions.revision !== null,
           pullRequestsObserved: coverage.pullRequests.observed >= DECLARED_PULL_REQUESTS,
-          roots: output.data.roots.length >= MINIMUM_ROOTS,
+          roots: output.roots.length >= MINIMUM_ROOTS,
         };
       },
       {
@@ -452,15 +452,13 @@ test('shows the collected Codex sessions apart, wait unknown, each opening its o
     data: encodeRpcResponseBody({ limit: PAGE_LIMIT, machineId: null }),
     headers: { 'content-type': 'application/json' },
   });
+  expect(response.status()).toBe(200);
   const output = parseWorkAttentionOutput(decodeRpcResponseBody(await response.text()));
-  if (!output.ok) {
-    throw new Error(`work.attention answered ${output.error.tag}: ${output.error.message}`);
-  }
   // From the native rollouts through the collector, the store and the served revision: one root per
   // Codex family, after every Desktop root, with nothing declared and its served Session attached.
-  const codex = output.data.roots.filter((root) => root.key.harness === 'codex');
+  const codex = output.roots.filter((root) => root.key.harness === 'codex');
   expect(codex).toHaveLength(CODEX_ROOTS_SHOWN);
-  expect(output.data.roots.slice(DESKTOP_ROOTS_SHOWN)).toEqual(codex);
+  expect(output.roots.slice(DESKTOP_ROOTS_SHOWN)).toEqual(codex);
   expect(
     codex.every(
       (root) =>
@@ -471,8 +469,8 @@ test('shows the collected Codex sessions apart, wait unknown, each opening its o
         root.project.label === CODEX_PROJECT_LABEL,
     ),
   ).toBe(true);
-  expect(output.data.totalRoots).toBe(DESKTOP_ROOTS + CODEX_FAMILIES);
-  expect(output.data.truncated).toBe(true);
+  expect(output.totalRoots).toBe(DESKTOP_ROOTS + CODEX_FAMILIES);
+  expect(output.truncated).toBe(true);
 
   await page.goto('/work/sessions');
   await waitForHydratedWork(page);

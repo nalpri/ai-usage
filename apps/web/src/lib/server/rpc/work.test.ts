@@ -1,7 +1,8 @@
 import { describe, expect, test } from 'bun:test';
 import type { WorkAttentionDatasetWire } from '@ai-usage/web-contract/work';
+import { ORPCError } from '@orpc/client';
 import { call } from '@orpc/server';
-import { createWorkRpcRouter } from './work';
+import { createWorkRpcRouter, WorkAttentionReadError } from './work';
 
 const AT = '2026-10-20T12:00:00.000Z';
 
@@ -31,46 +32,77 @@ const dataset: WorkAttentionDatasetWire = {
   truncated: false,
 };
 
+const rejection = async (operation: Promise<unknown>): Promise<ORPCError<string, unknown>> => {
+  try {
+    await operation;
+  } catch (error) {
+    if (error instanceof ORPCError) {
+      return error;
+    }
+    throw error;
+  }
+  throw new Error('Expected the read to reject.');
+};
+
 describe('work rpc router', () => {
-  test('passes the input through and returns the validated envelope', async () => {
+  test('passes the input through and answers the validated dataset itself', async () => {
     const inputs: unknown[] = [];
     const router = createWorkRpcRouter({
       readAttention: (input) => {
         inputs.push(input);
-        return Promise.resolve({ data: dataset, ok: true });
+        return Promise.resolve(dataset);
       },
     });
     const result = await call(router.attention, { limit: 25, machineId: 'machine-a' }, { context: {} });
-    expect(result).toEqual({ data: dataset, ok: true });
+    expect(result).toEqual(dataset);
     expect(inputs).toEqual([{ limit: 25, machineId: 'machine-a' }]);
   });
 
-  test('relays a failure envelope untouched', async () => {
-    const router = createWorkRpcRouter({
-      readAttention: () =>
-        Promise.resolve({
-          error: { message: 'Work attention is unavailable in demo mode.', tag: 'ForbiddenDemo' },
-          ok: false,
-        }),
-    });
-    expect(await call(router.attention, {}, { context: {} })).toEqual({
-      error: { message: 'Work attention is unavailable in demo mode.', tag: 'ForbiddenDemo' },
-      ok: false,
-    });
+  test('a worded failure rejects as the declared error of its tag, with its message and cause', async () => {
+    for (const tag of ['ForbiddenDemo', 'IncompatibleStore', 'Unavailable'] as const) {
+      const failure = new WorkAttentionReadError(tag, `Work attention: ${tag}.`, { cause: new Error('/private/db') });
+      const router = createWorkRpcRouter({ readAttention: () => Promise.reject(failure) });
+      const error = await rejection(call(router.attention, {}, { context: {} }));
+      expect(error.code).toBe(tag);
+      expect(error.defined).toBe(true);
+      expect(error.message).toBe(`Work attention: ${tag}.`);
+      expect(error.cause).toBe(failure);
+      expect(error.toJSON()).toMatchObject({ code: tag, data: {}, defined: true });
+      expect(JSON.stringify(error.toJSON())).not.toContain('/private');
+    }
   });
 
-  test('answers unavailable when the dependency throws or returns a shape outside the contract', async () => {
+  test('answers Unavailable when the dependency throws or returns a shape outside the contract', async () => {
     const throwing = createWorkRpcRouter({ readAttention: () => Promise.reject(new Error('/private/path leaked')) });
-    const thrown = await call(throwing.attention, {}, { context: {} });
-    expect(thrown).toEqual({ error: { message: 'Work attention is unavailable.', tag: 'Unavailable' }, ok: false });
-    expect(JSON.stringify(thrown)).not.toContain('/private');
+    const thrown = await rejection(call(throwing.attention, {}, { context: {} }));
+    expect(thrown.code).toBe('Unavailable');
+    expect(thrown.defined).toBe(true);
+    expect(thrown.message).toBe('Work attention is unavailable.');
+    expect(JSON.stringify(thrown.toJSON())).not.toContain('/private');
 
-    const malformed = createWorkRpcRouter({
-      readAttention: () => Promise.resolve({ data: { ...dataset, roots: [{ bogus: true }] }, ok: true }),
+    for (const answer of [
+      { ...dataset, roots: [{ bogus: true }] },
+      { data: dataset, ok: true },
+    ]) {
+      const malformed = createWorkRpcRouter({ readAttention: () => Promise.resolve(answer) });
+      const refused = await rejection(call(malformed.attention, {}, { context: {} }));
+      expect(refused.code).toBe('Unavailable');
+      expect(refused.message).toBe('Work attention is unavailable.');
+    }
+  });
+
+  test('propagates an abort instead of answering a failure', async () => {
+    const controller = new AbortController();
+    const router = createWorkRpcRouter({
+      readAttention: () => {
+        controller.abort();
+        return Promise.reject(new DOMException('Aborted', 'AbortError'));
+      },
     });
-    expect(await call(malformed.attention, {}, { context: {} })).toEqual({
-      error: { message: 'Work attention is unavailable.', tag: 'Unavailable' },
-      ok: false,
+    const pending = call(router.attention, {}, { context: {}, signal: controller.signal });
+    await expect(pending).rejects.toThrow();
+    await pending.catch((error: unknown) => {
+      expect(error instanceof ORPCError && error.code === 'Unavailable').toBe(false);
     });
   });
 
@@ -79,11 +111,11 @@ describe('work rpc router', () => {
     const router = createWorkRpcRouter({
       readAttention: (input) => {
         inputs.push(input);
-        return Promise.resolve({ data: dataset, ok: true });
+        return Promise.resolve(dataset);
       },
     });
     for (const sinceDays of [1, 3650]) {
-      expect(await call(router.attention, { sinceDays }, { context: {} })).toEqual({ data: dataset, ok: true });
+      expect(await call(router.attention, { sinceDays }, { context: {} })).toEqual(dataset);
     }
     expect(inputs).toEqual([{ sinceDays: 1 }, { sinceDays: 3650 }]);
   });
@@ -93,7 +125,7 @@ describe('work rpc router', () => {
     const router = createWorkRpcRouter({
       readAttention: () => {
         reached = true;
-        return Promise.resolve({ data: dataset, ok: true });
+        return Promise.resolve(dataset);
       },
     });
     await expect(call(router.attention, { limit: 0 }, { context: {} })).rejects.toThrow();

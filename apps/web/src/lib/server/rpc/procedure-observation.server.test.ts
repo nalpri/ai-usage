@@ -52,9 +52,9 @@ interface RecordedResponse {
 }
 
 /** The browser's path: the real RPCLink against the real `/rpc` handler, recording each raw answer. */
-const httpClient = (routerDependencies: WebRpcRouterDependencies) => {
+const httpClientWith = (createDependencies: () => Promise<WebRpcRouterDependencies>) => {
   const responses: RecordedResponse[] = [];
-  const handler = createWebRpcHttpHandler({ createDependencies: () => Promise.resolve(routerDependencies) });
+  const handler = createWebRpcHttpHandler({ createDependencies });
   const client = createWebRpcClient({
     fetch: async (request) => {
       const headers = new Headers(request.headers);
@@ -69,6 +69,9 @@ const httpClient = (routerDependencies: WebRpcRouterDependencies) => {
   });
   return { client, responses };
 };
+
+const httpClient = (routerDependencies: WebRpcRouterDependencies) =>
+  httpClientWith(() => Promise.resolve(routerDependencies));
 
 const inProcessClient = (routerDependencies: WebRpcRouterDependencies) =>
   createInProcessWebRpcClient(new Request('http://127.0.0.1:3000/', { headers: { host: '127.0.0.1:3000' } }), {
@@ -204,6 +207,61 @@ describe('web.rpc procedure events', () => {
       expect(leakedPrivateText(events())).toEqual([]);
     });
   });
+
+  const storeRejectedReads: readonly {
+    readonly body: string;
+    readonly call: (client: ReturnType<typeof httpClient>['client']) => Promise<unknown>;
+    readonly dependencies: Partial<WebRpcRouterDependencies>;
+    readonly name: string;
+    readonly procedure: string;
+  }[] = [
+    {
+      body: '{"json":{"defined":true,"code":"Unavailable","status":500,"message":"Session detail could not be read safely.","data":{"reason":"session-detail-unavailable"}}}',
+      call: (client) => client.session.detail({ revision: 'revision-1', rowId: 'row-1' }),
+      dependencies: { session: services({ getDetail: () => Promise.reject(storeRejection()) }) },
+      name: 'session detail',
+      procedure: '/session/detail',
+    },
+    {
+      body: '{"json":{"defined":true,"code":"Unavailable","status":500,"message":"Sync fleet data could not be read safely.","data":{"reason":"sync-fleet-unavailable"}}}',
+      call: (client) => client.sync.fleet({}),
+      dependencies: { sync: services({ getFleet: () => Promise.reject(storeRejection()) }) },
+      name: 'sync fleet',
+      procedure: '/sync/fleet',
+    },
+    {
+      body: '{"json":{"defined":true,"code":"Unavailable","status":500,"message":"Delegation settings could not be read safely.","data":{"reason":"delegation-settings-unavailable"}}}',
+      call: (client) => client.delegation.settings({}),
+      dependencies: { delegation: services({ readSettings: () => Promise.reject(storeRejection()) }) },
+      name: 'delegation settings',
+      procedure: '/delegation/settings',
+    },
+  ];
+
+  for (const read of storeRejectedReads) {
+    test(`a ${read.name} read the store refuses keeps its response bytes and carries the projected cause`, async () => {
+      const routerDependencies = dependencies(read.dependencies);
+      const unobserved = httpClient(routerDependencies);
+      await settle(() => read.call(unobserved.client));
+
+      await withProcessEvents(async (events) => {
+        const observed = httpClient(routerDependencies);
+        await settle(() => read.call(observed.client));
+
+        const expected = { body: read.body, status: 500 };
+        expect(unobserved.responses).toEqual([expected]);
+        expect(observed.responses).toEqual([expected]);
+        expect(events()).toHaveLength(1);
+        expect(events()[0]).toMatchObject({
+          annotations: { caller: 'http', procedure: read.procedure, rpcErrorCode: 'Unavailable', status: 500 },
+          boundary: 'web.rpc',
+          error: { code: 'busy', operation: 'readServedRevision', tag: 'UsageStoreError' },
+          outcome: 'degraded',
+        });
+        expect(leakedPrivateText(events())).toEqual([]);
+      });
+    });
+  }
 
   test('a declared error thrown without a cause names its code and public reason', async () => {
     const routerDependencies = dependencies({ workRouting: services({ isDemo: () => Promise.resolve(true) }) });
@@ -386,6 +444,42 @@ describe('web.unexpected-error events', () => {
       ]);
       expect(leakedPrivateText(events())).toEqual([]);
       expect(JSON.stringify(events())).not.toContain('private-session');
+    });
+  });
+
+  test('a request whose router dependencies cannot be created answers 500 as before and emits one event', async () => {
+    const failingSetup = () => Promise.reject(storeRejection());
+    await withLoggedErrors(async (logged) => {
+      const unobserved = httpClientWith(failingSetup);
+      await settle(() => unobserved.client.report.revisionManifest({}));
+
+      await withProcessEvents(async (events) => {
+        const observed = httpClientWith(failingSetup);
+        await settle(() => observed.client.report.revisionManifest({}));
+
+        const expected = {
+          body: '{"error":{"message":"The RPC operation is temporarily unavailable.","tag":"Unavailable"},"ok":false}',
+          status: 500,
+        };
+        expect(unobserved.responses).toEqual([expected]);
+        expect(observed.responses).toEqual([expected]);
+        expect(
+          events().map(({ annotations, boundary, error, outcome }) => ({ annotations, boundary, error, outcome })),
+        ).toEqual([
+          {
+            annotations: { method: 'GET', routeId: '/rpc/[...rest]', status: 500 },
+            boundary: 'web.unexpected-error',
+            error: { code: 'busy', operation: 'readServedRevision', tag: 'UsageStoreError' },
+            outcome: 'failure',
+          },
+        ]);
+        expect(leakedPrivateText(events())).toEqual([]);
+      });
+      // The server-output line that names the cause is unchanged.
+      expect(logged.mock.calls.map(([message]) => message)).toEqual([
+        'RPC request failed before it could answer',
+        'RPC request failed before it could answer',
+      ]);
     });
   });
 

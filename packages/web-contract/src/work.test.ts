@@ -134,39 +134,28 @@ describe('Work contract', () => {
         questions: [{ id: null, text: 'Keep the current branch?', textTruncated: false, answeredAt: null }],
       },
     };
-    const value: Extract<WorkAttentionOutput, { ok: true }> = {
-      data: dataset([root({ declared: null, desktopSessionId: null, facts: [fact] })]),
-      ok: true,
-    };
+    const value: WorkAttentionOutput = dataset([root({ declared: null, desktopSessionId: null, facts: [fact] })]);
     expect(parseWorkAttentionOutput(value)).toEqual(value);
     expect(
       safeParse(workAttentionOutputSchema, {
         ...value,
-        data: {
-          ...value.data,
-          roots: [
-            { ...value.data.roots[0], facts: [{ ...fact, request: { ...fact.request, answer: 'private content' } }] },
-          ],
-        },
+        roots: [{ ...value.roots[0], facts: [{ ...fact, request: { ...fact.request, answer: 'private content' } }] }],
       }).success,
     ).toBe(false);
     expect(
       safeParse(workAttentionOutputSchema, {
         ...value,
-        data: {
-          ...value.data,
-          roots: [
-            {
-              ...value.data.roots[0],
-              facts: [
-                {
-                  ...fact,
-                  request: { ...fact.request, questions: Array.from({ length: 4 }, () => fact.request.questions[0]) },
-                },
-              ],
-            },
-          ],
-        },
+        roots: [
+          {
+            ...value.roots[0],
+            facts: [
+              {
+                ...fact,
+                request: { ...fact.request, questions: Array.from({ length: 4 }, () => fact.request.questions[0]) },
+              },
+            ],
+          },
+        ],
       }).success,
     ).toBe(false);
   });
@@ -193,39 +182,32 @@ describe('Work contract', () => {
     expect(workContract.attention['~orpc'].route).toEqual({ method: 'POST', path: '/work/attention' });
   });
 
-  test('accepts the exact dataset envelope and both failure tags', () => {
-    const ok = { data: dataset(), ok: true as const };
-    expect(parseWorkAttentionOutput(ok)).toEqual(ok);
+  test('answers the dataset only: a failure envelope is not an answer, failures are declared errors', () => {
+    expect(parseWorkAttentionOutput(dataset())).toEqual(dataset());
     for (const tag of ['ForbiddenDemo', 'IncompatibleStore', 'Unavailable'] as const) {
-      const failure = { error: { message: 'Work attention is unavailable.', tag }, ok: false as const };
-      expect(parseWorkAttentionOutput(failure)).toEqual(failure);
+      const failure = { error: { message: 'Work attention is unavailable.', tag }, ok: false };
+      expect(safeParse(workAttentionOutputSchema, failure).success).toBe(false);
+      expect(Object.keys(workContract.attention['~orpc'].errorMap)).toContain(tag);
     }
-    expect(safeParse(workAttentionOutputSchema, { error: { message: 'x', tag: 'Conflict' }, ok: false }).success).toBe(
-      false,
-    );
-    expect(
-      safeParse(workAttentionOutputSchema, { error: { message: '', tag: 'Unavailable' }, ok: false }).success,
-    ).toBe(false);
+    expect(safeParse(workAttentionOutputSchema, { data: dataset(), ok: true }).success).toBe(false);
   });
 
   test('carries a Codex root whose attention is not observable and the Codex campaign counts (ADR 0059)', () => {
     const codex = root({ attention: 'not-observable', declared: null, desktopSessionId: null });
     const base = dataset([codex]);
     const ok = {
-      data: { ...base, coverage: { ...base.coverage, codexSessions: { campaignsInWindow: 204, campaignsRead: 20 } } },
-      ok: true as const,
+      ...base,
+      coverage: { ...base.coverage, codexSessions: { campaignsInWindow: 204, campaignsRead: 20 } },
     };
     expect(parseWorkAttentionOutput(ok)).toEqual(ok);
-    const unknownKind = { data: dataset([{ ...codex, attention: 'unknown' as never }]), ok: true as const };
+    const unknownKind = dataset([{ ...codex, attention: 'unknown' as never }]);
     expect(safeParse(workAttentionOutputSchema, unknownKind).success).toBe(false);
     const { codexSessions: _codexSessions, ...withoutCodex } = base.coverage;
-    expect(safeParse(workAttentionOutputSchema, { data: { ...base, coverage: withoutCodex }, ok: true }).success).toBe(
-      false,
-    );
+    expect(safeParse(workAttentionOutputSchema, { ...base, coverage: withoutCodex }).success).toBe(false);
   });
 
   test('refuses unknown keys, non-canonical instants and out-of-bound collections', () => {
-    const accepts = (value: unknown) => safeParse(workAttentionOutputSchema, { data: value, ok: true }).success;
+    const accepts = (value: unknown) => safeParse(workAttentionOutputSchema, value).success;
     expect(accepts(dataset())).toBe(true);
     expect(accepts({ ...dataset(), extra: 1 })).toBe(false);
     expect(accepts(dataset([root({ generatedAt: AT } as never)]))).toBe(false);
@@ -252,7 +234,7 @@ describe('Work contract', () => {
   });
 
   test('a Jira fact needs an issue key, a known outcome and a null url; coverage needs its jira section', () => {
-    const accepts = (value: unknown) => safeParse(workAttentionOutputSchema, { data: value, ok: true }).success;
+    const accepts = (value: unknown) => safeParse(workAttentionOutputSchema, value).success;
     const jira = root().facts.find((fact) => fact.kind === 'jira-issue');
     if (jira === undefined || jira.kind !== 'jira-issue') {
       throw new Error('fixture root must carry a Jira fact');

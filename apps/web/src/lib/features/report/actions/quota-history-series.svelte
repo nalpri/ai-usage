@@ -1,6 +1,6 @@
 <script lang="ts">
   import { css } from '@ai-usage/design-system/css';
-  import { fmtDate, fmtPct } from '../../../foundation/presentation/format';
+  import { fmtDate, fmtMeasuredDuration, fmtPct } from '../../../foundation/presentation/format';
   import { muted, panel, table, tableCell } from '../breakdown/styles';
   import type { ProviderQuotaHistorySeries, ProviderQuotaHistoryWindow } from '../provider-quota-history-model';
 
@@ -20,8 +20,6 @@
   const axisRow = css({ display: 'flex', justifyContent: 'space-between', color: 'muted', fontSize: '11px' });
   const tableWrap = css({ overflowX: 'auto' });
   const srOnly = css({ srOnly: true });
-  const MILLISECONDS_PER_MINUTE = 60_000;
-  const MINUTES_PER_HOUR = 60;
   const CHART_WIDTH = 600;
   const CHART_HEIGHT = 200;
   const CHART_LEFT = 20;
@@ -45,10 +43,6 @@
 
   let { series, window }: { series: ProviderQuotaHistorySeries; window: ProviderQuotaHistoryWindow } = $props();
 
-  const largestGapLabel = (milliseconds: number): string => {
-    const minutes = Math.round(milliseconds / MILLISECONDS_PER_MINUTE);
-    return minutes < MINUTES_PER_HOUR ? `${minutes}m` : `${(minutes / MINUTES_PER_HOUR).toFixed(1)}h`;
-  };
   const clamp01 = (value: number): number => Math.min(1, Math.max(0, value));
   const seriesX = (observedAt: string): number => {
     const from = Date.parse(window.from);
@@ -108,7 +102,7 @@
   <p class={muted}>{series.providerLabel} · {series.machineLabel ?? series.machineId}</p>
   <p class={muted}>
     {series.summary}
-    · largest gap {largestGapLabel(series.largestGapMs)} · {series.sourceKey} ({series.sourceConfidence})
+    · largest gap {fmtMeasuredDuration(series.largestGapMs)} · {series.sourceKey} ({series.sourceConfidence})
   </p>
   <svg aria-hidden="true" class={chart} data-quota-chart viewBox={`0 0 ${CHART_WIDTH} ${CHART_HEIGHT}`}>
     <title>{series.label} quota observation chart</title>

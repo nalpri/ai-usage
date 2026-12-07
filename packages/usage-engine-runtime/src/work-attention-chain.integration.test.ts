@@ -173,7 +173,9 @@ describe('work attention chain', () => {
     expect(proposal?.attention).toBe('optional-lead');
     expect(proposal?.interpretations.map(({ kind }) => kind)).toEqual(['proposal-open', 'proposal-resolved']);
 
-    expect(byId.get(ids.reviewReadyRoot ?? '')?.attention).toBe('human-request');
+    // Operator decision 1 (a), the ADR 0082 reading: a `review_ready` declaration without an action
+    // is a report, not a request. No Jira reply is read in this chain, so the root rests.
+    expect(byId.get(ids.reviewReadyRoot ?? '')?.attention).toBe('none');
     // Forty days without activity (ADR 0056, age tier): an older declaration to reconsider, still a request.
     expect(byId.get(ids.staleRoot ?? '')?.reconsidered).toBe(true);
     expect(byId.get(ids.staleRoot ?? '')?.interpretations.map(({ kind }) => kind)).toEqual([
@@ -183,10 +185,8 @@ describe('work attention chain', () => {
     ]);
     expect(byId.get(ids.archivedRoot ?? '')?.archived).toBe(true);
     expect(byId.get(ids.unsupported)?.interpretations.map(({ kind }) => kind)).toEqual(['coverage-gap']);
-    expect(byId.get(ids.orphanChild ?? '')?.interpretations.map(({ kind }) => kind)).toEqual([
-      'review-ready',
-      'coverage-gap',
-    ]);
+    // Same decision: the orphan child's `review_ready` declaration names no action, so no request reading.
+    expect(byId.get(ids.orphanChild ?? '')?.interpretations.map(({ kind }) => kind)).toEqual(['coverage-gap']);
 
     // Ranking: every human request precedes every other group, the reconsidered ones last among them.
     const attentions = dataset.roots.map((root) => root.attention);

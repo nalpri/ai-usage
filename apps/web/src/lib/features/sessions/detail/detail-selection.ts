@@ -1,4 +1,11 @@
-import type { SessionPageItem, SessionPresentationRow, SessionQueryRequest } from '@ai-usage/report-core/session-query';
+import {
+  type SessionLookupRequest,
+  type SessionLookupSource,
+  type SessionPageItem,
+  type SessionPresentationRow,
+  type SessionQueryRequest,
+  sessionLookupSourceFor,
+} from '@ai-usage/report-core/session-query';
 import {
   sessionAnalysisTargetForOverviewRow,
   sessionAnalysisTargetForPageItem,
@@ -203,4 +210,85 @@ export const routeForSelection = (
     return { campaignKey: rootItem.campaignKey, kind: 'campaign' };
   }
   return { kind: 'session', rowId: selection.row.rowId };
+};
+
+/** The source session a row reads, or null when the row does not carry a whole source identity. */
+export const sessionSourceIdentity = (row: SessionPresentationRow): SessionLookupSource | null =>
+  sessionLookupSourceFor(row);
+
+/** The session a session route last showed, kept so a newer revision can find it again. */
+export interface OpenedSession {
+  readonly revision: string;
+  readonly rowId: string;
+  readonly source: SessionLookupSource;
+}
+
+const selectionRevision = (selection: SessionSelectionInput, revision: string | undefined): string | undefined =>
+  selection.query?.revision ?? selection.revision ?? revision;
+
+/**
+ * Keeps the session the route shows. The previous answer stays while the route no longer resolves (a
+ * newer revision moved its row identity), and is replaced only when the route shows its own row again.
+ */
+export const rememberOpenedSession = (
+  previous: OpenedSession | null,
+  input: {
+    readonly revision: string | undefined;
+    readonly route: SessionRoute | null;
+    readonly state: DetailSelectionState;
+  },
+): OpenedSession | null => {
+  const { route, state } = input;
+  if (route?.kind !== 'session' || state.kind !== 'open' || state.selection.row.rowId !== route.rowId) {
+    return previous;
+  }
+  const source = sessionSourceIdentity(state.selection.row);
+  const revision = selectionRevision(state.selection, input.revision);
+  if (source === null || revision === undefined) {
+    return previous;
+  }
+  return previous?.rowId === route.rowId && previous.revision === revision
+    ? previous
+    : { revision, rowId: route.rowId, source };
+};
+
+/**
+ * The lookup that finds an open session again after a newer revision moved its row identity: asked only
+ * when the exact lookup answered missing for the row this route showed at another revision. Without a
+ * remembered identity (a reload, a bookmark) nothing is asked and the route stays missing.
+ */
+export const sessionReresolveRequest = (input: {
+  readonly exactRow: SessionPresentationRow | null | undefined;
+  readonly opened: OpenedSession | null;
+  readonly revision: string | undefined;
+  readonly route: SessionRoute | null;
+}): SessionLookupRequest | undefined => {
+  const { opened, revision, route } = input;
+  if (
+    route?.kind !== 'session' ||
+    input.exactRow !== null ||
+    opened === null ||
+    opened.rowId !== route.rowId ||
+    revision === undefined ||
+    revision === opened.revision
+  ) {
+    return;
+  }
+  return { revision, rowId: route.rowId, source: opened.source };
+};
+
+/** The lookup row the selection resolves from: the exact answer, then the re-resolved one while it is asked. */
+export const sessionLookupRowWithReresolve = (
+  exactRow: SessionPresentationRow | null | undefined,
+  reresolve: { readonly asked: boolean; readonly row: SessionPresentationRow | null | undefined },
+): SessionPresentationRow | null | undefined => (exactRow === null && reresolve.asked ? reresolve.row : exactRow);
+
+/** What a missing detail route says. A session whose identity is unknown may only have a new link. */
+export const missingDetailRouteMessage = (route: SessionRoute, identityKnown: boolean): string => {
+  if (route.kind === 'campaign') {
+    return 'This campaign is not part of the current report revision.';
+  }
+  return identityKnown
+    ? 'This session is not part of the current report revision.'
+    : 'This session is not part of the current report revision. A running or renamed session gets a new link at each update; open it again from the list.';
 };

@@ -32,20 +32,17 @@ export interface WorkTimelineDataset {
    */
   readonly sources: readonly WorkThreadSourceStatus[];
 }
-export type WorkTimelineResult =
-  | { readonly ok: true; readonly data: WorkTimelineDataset }
-  | { readonly ok: false; readonly error: { readonly message: string } };
-
 /**
  * Follows `nextCursor` through the existing list read for the `open` then the `done` tab. Any
- * failed page fails the whole read (a partial timeline would read as "nothing happened").
+ * failed page fails the whole read with that page's error (a partial timeline would read as "nothing
+ * happened").
  */
 export const readWorkTimeline = async (
   client: Pick<WorkThreadsClient, 'list'>,
   filter: { readonly project: string | null; readonly search: string | null },
   options: { readonly signal?: AbortSignal } = {},
   // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
-): Promise<WorkTimelineResult> => {
+): Promise<WorkTimelineDataset> => {
   const rows = new Map<string, WorkThreadRow>();
   const rowSources = new Map<string, readonly WorkThreadSourceStatus[]>();
   const sources = new Map<WorkThreadSourceStatus['source'], WorkThreadSourceStatus>();
@@ -57,14 +54,10 @@ export const readWorkTimeline = async (
     for (let page = 0; page < TIMELINE_MAX_PAGES; page++) {
       // An abandoned read stops following cursors instead of finishing twenty requests for nobody.
       options.signal?.throwIfAborted();
-      const result = await client.list(
+      const data = await client.list(
         { cursor, limit: WORK_THREAD_VIEW_BOUNDS.maxPageSize, project: filter.project, search: filter.search, tab },
         options,
       );
-      if (!result.ok) {
-        return { ok: false, error: { message: result.error.message } };
-      }
-      const { data } = result;
       first ??= { counts: data.counts, generatedAt: data.generatedAt, projects: data.projects };
       for (const row of data.rows) {
         if (!rows.has(row.thread.threadId)) {
@@ -91,8 +84,43 @@ export const readWorkTimeline = async (
   if (first === null) {
     throw new RangeError('The task timeline read no page.');
   }
-  return {
-    ok: true,
-    data: { ...first, complete, loaded, rows: [...rows.values()], rowSources, sources: [...sources.values()] },
-  };
+  return { ...first, complete, loaded, rows: [...rows.values()], rowSources, sources: [...sources.values()] };
+};
+
+/**
+ * Hour resolution: where the detail reads of the tasks that may have sessions that day stand, one
+ * bucket per task. `read` answered with no failure since; `kept` answered once, then a refresh
+ * failed, so the spans drawn are the last ones read; `failed` has no spans to draw (its read failed
+ * before any answer, or the task is gone since the list was read). A task still being read is in
+ * none of them.
+ */
+export interface TimelineDetailProgress {
+  readonly failed: number;
+  readonly kept: number;
+  readonly read: number;
+  /** Not read at all (`TIMELINE_DETAIL_MAX`). */
+  readonly skipped: number;
+  readonly targets: number;
+}
+
+/** `TimelineDetailProgress` of the detail queries (`data` is `undefined` until a first answer). */
+export const timelineDetailProgress = (
+  results: readonly { readonly data: unknown; readonly error: Error | null }[],
+  skipped: number,
+): TimelineDetailProgress => {
+  let failed = 0;
+  let kept = 0;
+  let read = 0;
+  for (const result of results) {
+    if (result.data !== undefined && result.data !== null) {
+      if (result.error === null) {
+        read += 1;
+      } else {
+        kept += 1;
+      }
+    } else if (result.error !== null || result.data === null) {
+      failed += 1;
+    }
+  }
+  return { failed, kept, read, skipped, targets: results.length + skipped };
 };

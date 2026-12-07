@@ -32,6 +32,7 @@
     workFactInstant,
     workFactSummary,
     workHarnessLabel,
+    workRootDeclaredRequest,
     workRootId,
     workRootLastDecision,
     workRootNativeRequests,
@@ -112,9 +113,7 @@
   const nativeRequests = $derived(workRootNativeRequests(root));
   const activity = $derived(workRootObservedActivity(root));
   const next = $derived(workRootNextAction(root));
-  const request = $derived(
-    root.declared?.needsAction ?? (root.declared?.status === 'review_ready' ? 'Review requested' : null),
-  );
+  const request = $derived(workRootDeclaredRequest(root));
   const resetChildren = (_id: string): void => {
     childrenOpen = false;
   };
@@ -279,6 +278,10 @@
         {/if}
       </div>
       <p class={workDetailText}>{root.declared.detail}</p>
+      {#if !request && root.declared.needsAction?.trim()}
+        <!-- ADR 0082: not a request, so no question wording, but the words the session declared stay on the page. -->
+        <p class={workDetailText}>Also named by the session: {root.declared.needsAction}</p>
+      {/if}
       <p class={workMuted}>
         Declared by the session at {formatExactInstant(root.declared.at)}; its current state is unobserved.
       </p>

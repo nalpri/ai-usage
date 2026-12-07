@@ -1,4 +1,5 @@
 import { type CanonicalInstant, isCanonicalInstant } from '@ai-usage/report-core/canonical-instant';
+import { type ApiPriceMeasurement, parseApiPriceMeasurement } from '@ai-usage/report-core/provenance';
 import {
   parseCheckoutStatusObservation,
   parseJiraIssueObservation,
@@ -133,6 +134,14 @@ const nativeRequest = strictObject({
   detail: publicMessageSchema,
 });
 const nativeRequests = pipe(array(nativeRequest), maxLength(WORK_THREAD_VIEW_BOUNDS.maxNativeRequests));
+/** The domain parser stays the authority on a measurement; a refused one is `null` for `frozenSchema`. */
+const apiValue = (value: unknown): ApiPriceMeasurement | null => {
+  try {
+    return parseApiPriceMeasurement(value);
+  } catch {
+    return null;
+  }
+};
 const reference = strictObject({
   threadId: id,
   title: pipe(string(), minLength(1), maxLength(WORK_THREAD_BOUNDS.maxTitle)),
@@ -163,6 +172,13 @@ export const workThreadRowSchema = strictObject({
   runningSessions: count,
   sessionCount: count,
   thread,
+  volume: strictObject({
+    apiValue: frozenSchema(apiValue),
+    coverage: picklist(['complete', 'partial']),
+    measuredSessions: count,
+    rootOwnedSessions: count,
+    unmeasuredSessions: count,
+  }),
 });
 export const workThreadsListInputSchema = strictObject({
   cursor: nullable(pipe(string(), minLength(1), maxLength(4096))),
@@ -290,17 +306,15 @@ export const workThreadsDetailDataSchema = strictObject({
   skippedEvents: count,
   sources: pipe(array(source), maxLength(4)),
 });
-const readError = strictObject({
-  ok: literal(false),
-  error: strictObject({ tag: picklist(['Unavailable', 'NotFound']), message: publicMessageSchema }),
-});
+// A read answers its data only; a failure travels as the procedure's declared `Unavailable` error
+// (ADR 0076). An unknown task is an answer, not a failure: its detail is `null`.
 export const workThreadsListOutputSchema = pipe(
   custom<unknown>(isJsonWireValue, 'Expected a finite JSON value.'),
-  variant('ok', [strictObject({ ok: literal(true), data: workThreadsListDataSchema }), readError]),
+  workThreadsListDataSchema,
 );
 export const workThreadsDetailOutputSchema = pipe(
   custom<unknown>(isJsonWireValue, 'Expected a finite JSON value.'),
-  variant('ok', [strictObject({ ok: literal(true), data: workThreadsDetailDataSchema }), readError]),
+  nullable(workThreadsDetailDataSchema),
 );
 export const workThreadsCommandInputSchema = frozenSchema(parseWorkThreadCommand);
 export const workThreadsCommandOutputSchema = pipe(

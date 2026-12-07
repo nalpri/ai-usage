@@ -37,12 +37,19 @@ export interface WebQueryPolicy {
   readonly staleTime: number;
 }
 
+/**
+ * Local-only: the server and engine are on loopback, so neither a read nor a write of the web client
+ * waits for the browser to report a network (`networkMode: 'always'` in both halves). No read is
+ * ever paused; no policy, options builder or mutation sets a network mode of its own.
+ */
 export const webQueryClientDefaultOptions = Object.freeze({
   mutations: Object.freeze({
+    networkMode: 'always',
     retry: false,
   }),
   queries: Object.freeze({
     gcTime: DEFAULT_BOUNDED_GC_TIME_MS,
+    networkMode: 'always',
     refetchOnReconnect: false,
     refetchOnWindowFocus: false,
     retry: false,
