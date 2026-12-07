@@ -909,7 +909,8 @@ export const markDelegationJobsLost = (
 /**
  * Releases a lost job's reservation with the evidence that ended it, and records the outcome the
  * launching engine observed when one arrived late. Applies only to a `lost` row; the state stays
- * `lost` (contact was lost, that is history) and the first evidence recorded stands.
+ * `lost` (contact was lost, that is history) and the first release recorded stands. An evidence stored
+ * without its release instant is replaced, so the written instant and evidence always agree.
  */
 export const releaseDelegationJobReservation = (
   input: ReleaseDelegationJobReservationInput,
@@ -920,7 +921,7 @@ export const releaseDelegationJobReservation = (
         const assignments = [
           'updated_at = ?',
           'released_at = COALESCE(released_at, ?)',
-          'release_evidence = COALESCE(release_evidence, ?)',
+          'release_evidence = CASE WHEN released_at IS NULL THEN ? ELSE release_evidence END',
         ];
         const values: unknown[] = [input.at, input.at, input.evidence];
         appendPatch(

@@ -844,6 +844,34 @@ describe('a stored job that decodes but fails its shape check', () => {
       });
     });
   }
+
+  test('a release writes its own evidence over an orphaned one, so the release instant and its evidence agree', async () => {
+    const dbPath = await createStore();
+    await request(dbPath, { jobId: 'job-1', launchMarker: MARKER });
+    await run(transitionDelegationJob({ at: LATER, dbPath, jobId: 'job-1', patch: { pid: 77, state: 'running' } }));
+    await run(markDelegationJobsLost({ at: END, dbPath, machineId: MACHINE, reason: 'engine restarted' }));
+    const raw = new Database(dbPath);
+    try {
+      raw
+        .query("UPDATE delegation_jobs SET release_evidence = 'operator-declared-ended' WHERE job_id = ?")
+        .run('job-1');
+    } finally {
+      raw.close();
+    }
+    // The orphaned evidence alone makes the row unreadable; it still reserves.
+    expect((await run(queryDelegationJobs({ dbPath, machineId: MACHINE }))).unreadable).toEqual([
+      listed({ state: 'lost' }),
+    ]);
+
+    expect(
+      await run(releaseDelegationJobReservation({ at: RELEASED, dbPath, evidence: 'process-absent', jobId: 'job-1' })),
+    ).toEqual({ applied: true });
+    const after = await run(queryDelegationJobs({ dbPath, machineId: MACHINE }));
+    expect(after.jobs).toMatchObject([
+      { jobId: 'job-1', releaseEvidence: 'process-absent', releasedAt: RELEASED, state: 'lost' },
+    ]);
+    expect(after.unreadable).toEqual([]);
+  });
 });
 
 describe('evaluations', () => {

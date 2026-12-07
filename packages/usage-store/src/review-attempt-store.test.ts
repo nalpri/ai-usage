@@ -1315,4 +1315,37 @@ describe('a stored review attempt that decodes but fails its shape check', () =>
       });
     });
   }
+
+  test('a release writes its own evidence over an orphaned one, so the release instant and its evidence agree', async () => {
+    const dbPath = await createStore();
+    await run(
+      requestReviewAttempt({ attempt: newAttempt({ attemptId: 'attempt-1', launchSessionId: SESSION }), dbPath }),
+    );
+    await run(markReviewAttemptsLost({ at: LATER, dbPath, machineId: MACHINE, reason: () => 'engine restarted' }));
+    const raw = new Database(dbPath);
+    try {
+      raw.query("UPDATE review_attempts SET release_evidence = 'process-absent' WHERE attempt_id = ?").run('attempt-1');
+    } finally {
+      raw.close();
+    }
+    // The orphaned evidence alone makes the row unreadable; it still reserves.
+    const before = await run(queryReviewAttempts({ dbPath, machineId: MACHINE }));
+    expect(before.unreadable).toEqual([listed({ endedAt: LATER, state: 'lost' })]);
+
+    expect(
+      await run(
+        releaseReviewAttemptReservation({
+          at: RELEASED,
+          attemptId: 'attempt-1',
+          dbPath,
+          evidence: 'operator-declared-ended',
+        }),
+      ),
+    ).toEqual({ applied: true });
+    const after = await run(queryReviewAttempts({ dbPath, machineId: MACHINE }));
+    expect(after.attempts).toMatchObject([
+      { attemptId: 'attempt-1', releaseEvidence: 'operator-declared-ended', releasedAt: RELEASED, state: 'lost' },
+    ]);
+    expect(after.unreadable).toEqual([]);
+  });
 });
