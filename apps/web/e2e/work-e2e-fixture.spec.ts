@@ -671,6 +671,33 @@ test("one history window's failed declared outcomes are not shown while another 
   await expect(failure).toHaveCount(0);
 });
 
+test("the server's declared-outcomes failure is not shown while the browser reads another window", async ({ page }) => {
+  // A document load whose history window is out of bounds: the server load hands the page its failure.
+  await page.goto('/work/sessions?context-days=0');
+  await waitForHydratedWork(page);
+  const main = page.getByRole('main');
+  const serverMessage = 'Choose a history window from 1 to 3650 days.';
+  await expect(main.getByText('Declared outcomes are unavailable', { exact: true })).toBeVisible();
+  let releaseNext: (() => void) | undefined;
+  const nextHeld = new Promise<void>((resolve) => {
+    releaseNext = resolve;
+  });
+  await page.route(`**${WORK_ATTENTION_PATH}`, async (route) => {
+    await nextHeld;
+    await route.continue();
+  });
+  await main.locator('[data-work-project-context] > summary').click();
+  await main.getByRole('combobox', { name: 'History window' }).selectOption('180');
+  await main.getByRole('button', { name: 'Read project context', exact: true }).click();
+  // The 180-day window is being read in the browser: the server's failure named another request.
+  await expect(main.getByText('Reading declared outcomes…', { exact: true })).toBeVisible();
+  await expect(main.getByText('Declared outcomes are unavailable', { exact: true })).toHaveCount(0);
+  await expect(main.getByText(serverMessage)).toHaveCount(0);
+  releaseNext?.();
+  await expect(rowNamed(page, BLOCKED_TITLE)).toHaveCount(1);
+  await expect(main.getByText(serverMessage)).toHaveCount(0);
+});
+
 test('a declared-outcomes refresh that fails while the root drawer is open is said in the drawer, with its Retry', async ({
   page,
 }) => {
