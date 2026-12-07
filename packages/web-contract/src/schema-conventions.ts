@@ -1,3 +1,5 @@
+import { EmptyObject } from '@ai-usage/report-core/schema-boundary';
+import * as Schema from 'effect/Schema';
 import { custom, maxLength, minLength, pipe, regex, strictObject, string } from 'valibot';
 
 const MAX_PUBLIC_MESSAGE_CHARACTERS = 512;
@@ -85,4 +87,28 @@ export const publicReasonSchema = pipe(
   minLength(1, 'Public error reasons must not be empty.'),
   maxLength(MAX_PUBLIC_REASON_CHARACTERS, 'Public error reasons exceed the character limit.'),
   regex(SAFE_PUBLIC_REASON_PATTERN, 'Public error reasons must be stable lowercase tokens.'),
+);
+
+// Effect Schema twins (ADR 0106). The valibot schemas above stay until every family is converted
+// (plan 148 packet B5); nested sub-schemas are raw, only exported contract schemas go through
+// `contractSchema`.
+
+const JSON_WIRE_VALUE_MESSAGE =
+  'Expected a finite, acyclic JSON value without files, streams, dates, class instances, or accessors.';
+
+/** A finite, acyclic JSON value: the custom check, wrapped as a schema. */
+export const JsonWireValue = Schema.declare(isJsonWireValue, { message: JSON_WIRE_VALUE_MESSAGE });
+
+/** The input of a procedure that takes none: `{}` and nothing else. */
+export const EmptyInput = EmptyObject;
+
+export const PublicMessage = Schema.String.check(
+  Schema.isMinLength(1, { message: 'Public error messages must not be empty.' }),
+  Schema.isMaxLength(MAX_PUBLIC_MESSAGE_CHARACTERS, { message: 'Public error messages exceed the character limit.' }),
+);
+
+export const PublicReason = Schema.String.check(
+  Schema.isMinLength(1, { message: 'Public error reasons must not be empty.' }),
+  Schema.isMaxLength(MAX_PUBLIC_REASON_CHARACTERS, { message: 'Public error reasons exceed the character limit.' }),
+  Schema.isPattern(SAFE_PUBLIC_REASON_PATTERN, { message: 'Public error reasons must be stable lowercase tokens.' }),
 );

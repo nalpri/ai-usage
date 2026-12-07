@@ -496,6 +496,138 @@ describe('Web RPC HTTP convergence', () => {
   });
 });
 
+/**
+ * The public answer of one RPC call, independent of the schema library behind the contract: the
+ * status, the error's code, `defined` flag, message and data, with input-validation issues reduced
+ * to their paths (each library words and decorates its issues its own way; `''` is the root).
+ */
+const publicAnswer = async (response: Response) => {
+  const body = (await response.json()) as { readonly json?: unknown };
+  const error = isPlainObject(body.json) ? body.json : {};
+  const { data } = error;
+  const issuePaths =
+    isPlainObject(data) && Array.isArray(data.issues) && error.code === 'BAD_REQUEST'
+      ? data.issues.map((issue: unknown) =>
+          isPlainObject(issue) && Array.isArray(issue.path)
+            ? issue.path.map((segment: unknown) => String(isPlainObject(segment) ? segment.key : segment)).join('.')
+            : '',
+        )
+      : undefined;
+  return {
+    code: error.code,
+    data: issuePaths === undefined ? data : { issuePaths },
+    defined: error.defined,
+    message: error.message,
+    status: response.status,
+  };
+};
+
+const isPlainObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const rpcPost = (path: string, input: unknown) =>
+  new Request(`http://127.0.0.1:3000/rpc${path}`, {
+    body: JSON.stringify({ json: input }),
+    headers: { 'content-type': 'application/json' },
+    method: 'POST',
+  });
+
+const SYNTHETIC_JOB_ID = '0f2c2b0e-6b1a-4c3e-9f1d-2a7b8c9d0e1f';
+
+describe('public answers to refused inputs and refused error data', () => {
+  test('a mutation body with an undeclared key is refused before the service runs', async () => {
+    let serviceCalls = 0;
+    const counted = () => {
+      serviceCalls += 1;
+      return unavailable();
+    };
+    const handler = createWebRpcHttpHandler({
+      createDependencies: () =>
+        Promise.resolve({
+          ...dependencies(),
+          delegation: unavailableServices<WebRpcRouterDependencies['delegation']>({ recordAcceptance: counted }),
+          report: unavailableServices<WebRpcRouterDependencies['report']>({ setCampaignLabelOverride: counted }),
+        }),
+    });
+    const send = async (path: string, input: unknown) =>
+      await publicAnswer(await trustedHandlerFetch(handler)(rpcPost(path, input)));
+
+    expect(await send('/campaign/setLabelOverride', { campaignKey: 'campaign-a', label: 'Alpha', zzExtra: 1 })).toEqual(
+      {
+        code: 'BAD_REQUEST',
+        data: { issuePaths: [''] },
+        defined: false,
+        message: 'Input validation failed',
+        status: 400,
+      },
+    );
+    expect(
+      await send('/delegation/recordAcceptance', { jobId: SYNTHETIC_JOB_ID, verdict: 'accepted', zzExtra: 1 }),
+    ).toEqual({
+      code: 'BAD_REQUEST',
+      data: { issuePaths: ['zzExtra'] },
+      defined: false,
+      message: 'Input validation failed',
+      status: 400,
+    });
+    expect(serviceCalls).toBe(0);
+  });
+
+  test('an error whose data the error map refuses is answered as an undefined error', async () => {
+    const handler = createWebRpcHttpHandler({
+      createDependencies: () =>
+        Promise.resolve({
+          ...dependencies(),
+          delegation: unavailableServices<WebRpcRouterDependencies['delegation']>({
+            // `reason` is not a stable lowercase token: the shared public error data refuses it.
+            readJobs: () =>
+              Promise.resolve({ kind: 'unavailable', message: 'Jobs are unavailable.', reason: 'Not A Token' }),
+            // The same failure with a token the data accepts stays a defined error.
+            readSettings: () =>
+              Promise.resolve({ kind: 'unavailable', message: 'Settings are unavailable.', reason: 'settings-busy' }),
+            // An issue with an undeclared key: the invalid-input data refuses it.
+            recordAcceptance: () =>
+              Promise.resolve({
+                issues: [{ path: 'verdict', reason: 'refused', zzExtra: 1 }],
+                kind: 'invalid-input',
+                message: 'The acceptance is invalid.',
+                reason: 'invalid-acceptance',
+              }),
+          }),
+        }),
+    });
+    const send = async (request: Request) => await publicAnswer(await trustedHandlerFetch(handler)(request));
+
+    expect(
+      await send(new Request('http://127.0.0.1:3000/rpc/delegation/settings?data=%7B%22json%22%3A%7B%7D%7D')),
+    ).toEqual({
+      code: 'Unavailable',
+      data: { reason: 'settings-busy' },
+      defined: true,
+      message: 'Settings are unavailable.',
+      status: 500,
+    });
+    expect(await send(new Request('http://127.0.0.1:3000/rpc/delegation/jobs?data=%7B%22json%22%3A%7B%7D%7D'))).toEqual(
+      {
+        code: 'Unavailable',
+        data: { reason: 'Not A Token' },
+        defined: false,
+        message: 'Jobs are unavailable.',
+        status: 500,
+      },
+    );
+    expect(
+      await send(rpcPost('/delegation/recordAcceptance', { jobId: SYNTHETIC_JOB_ID, verdict: 'accepted' })),
+    ).toEqual({
+      code: 'InvalidInput',
+      data: { issues: [{ path: 'verdict', reason: 'refused', zzExtra: 1 }], reason: 'invalid-acceptance' },
+      defined: false,
+      message: 'The acceptance is invalid.',
+      status: 500,
+    });
+  });
+});
+
 describe('synthetic Work thread RPC boundary', () => {
   test('admits only synthetic thread procedures in demo and retains method, trust, and CSRF checks', async () => {
     for (const path of ['list', 'detail', 'command']) {
