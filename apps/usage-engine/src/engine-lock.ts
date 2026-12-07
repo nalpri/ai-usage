@@ -88,7 +88,7 @@ export interface UsageEngineLock {
   readonly release: () => Promise<void>;
 }
 
-type RecoveryClaimStep = 'adopted' | 'created' | 'elected' | 'listed' | 'opened' | 'surveyed';
+type RecoveryClaimStep = 'adopted' | 'created' | 'elected' | 'listed' | 'opened' | 'surveyed' | 'unlinked';
 type RecoveryClaimStepHook = ((step: RecoveryClaimStep, claimPath: string) => Promise<void>) | undefined;
 
 export interface AcquireUsageEngineLockOptions {
@@ -1063,6 +1063,7 @@ const drainOrYieldRecoveryClaim = async (
   return false;
 };
 
+/** Unlinks the canonical lock while it is still the claimed stale lock; the caller then validates what remains. */
 const removeClaimedStaleFinal = async (lockPath: string, claim: RecoveryClaim): Promise<void> => {
   const [currentFinal, currentClaim] = await Promise.all([
     lstat(lockPath).catch(() => undefined),
@@ -1083,15 +1084,17 @@ const removeClaimedStaleFinal = async (lockPath: string, claim: RecoveryClaim): 
     throw new Error(`Usage engine stale lock changed after recovery claim: ${lockPath}`);
   }
   await unlink(lockPath);
-  const remainingClaim = await lstat(claim.path).catch(() => undefined);
-  if (
-    !remainingClaim?.isFile() ||
-    remainingClaim.isSymbolicLink() ||
-    remainingClaim.nlink !== 1 ||
-    !sameIdentity(remainingClaim, claim.identity)
-  ) {
-    throw new Error(`Usage engine stale lock removal could not be validated: ${lockPath}`);
-  }
+};
+
+/** Whether this start's claim is now the stale lock's only name, as a takeover requires. */
+const claimHoldsStaleLockAlone = async (claim: RecoveryClaim): Promise<boolean> => {
+  const currentClaim = await lstat(claim.path).catch(() => undefined);
+  return Boolean(
+    currentClaim?.isFile() &&
+      !currentClaim.isSymbolicLink() &&
+      currentClaim.nlink === 1 &&
+      sameIdentity(currentClaim, claim.identity),
+  );
 };
 
 /** Links the claim back at the canonical lock path when that path is empty, proves it is there, then removes the claim. */
@@ -1594,17 +1597,14 @@ const recoverStaleLock = async (
     }
     if (finalStats) {
       await removeClaimedStaleFinal(lockPath, claim);
+      // Set before any later check, so that every failure from here on links the stale lock back.
       finalWasRemoved = true;
-    } else {
-      const currentClaim = await lstat(claim.path).catch(() => undefined);
-      if (
-        !currentClaim?.isFile() ||
-        currentClaim.isSymbolicLink() ||
-        currentClaim.nlink !== 1 ||
-        !sameIdentity(currentClaim, claim.identity)
-      ) {
-        throw new Error(`Usage engine detached recovery claim changed before takeover: ${claim.path}`);
+      await atStep?.('unlinked', claim.path);
+      if (!(await claimHoldsStaleLockAlone(claim))) {
+        throw new Error(`Usage engine stale lock removal could not be validated: ${lockPath}`);
       }
+    } else if (!(await claimHoldsStaleLockAlone(claim))) {
+      throw new Error(`Usage engine detached recovery claim changed before takeover: ${claim.path}`);
     }
     const staleStateDirectory = await inspectPrivateStateDirectory(claim.metadata.stateDirectory);
     if (staleStateDirectory) {

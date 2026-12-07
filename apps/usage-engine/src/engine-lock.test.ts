@@ -1125,7 +1125,7 @@ describe('usage engine writer lock', () => {
     const LIVE_PEER_PID = 1;
     /** A claim name with this PID sorts after any real start's claim. */
     const LATE_PEER_PID = 999_999_999_999;
-    type ClaimStep = 'adopted' | 'created' | 'elected' | 'listed' | 'opened' | 'surveyed';
+    type ClaimStep = 'adopted' | 'created' | 'elected' | 'listed' | 'opened' | 'surveyed' | 'unlinked';
     type ClaimStepHook = (step: ClaimStep, claimPath: string) => Promise<void>;
 
     const STALE_PID = 2_147_483_647;
@@ -1499,6 +1499,55 @@ describe('usage engine writer lock', () => {
         expect(await claimsIn(storeDirectory)).toEqual([]);
         expect(await otherArtifactsIn(storeDirectory)).toEqual([]);
         await lease.release();
+      });
+    });
+
+    describe('a recovery that fails after it unlinked the stale lock links the stale lock back', () => {
+      test('a failure right after the unlink restores the stale lock and leaves no claim', async () => {
+        const { lockPath, stateDirectory, staleText, storeDirectory } = await staleStore();
+
+        const failure = await failureOf(
+          acquireWithSteps(stateDirectory, (step) => {
+            if (step === 'unlinked') {
+              return Promise.reject(new Error('injected failure after the stale lock was unlinked'));
+            }
+            return Promise.resolve();
+          }),
+        );
+
+        expect(failure).toMatchObject({ message: 'injected failure after the stale lock was unlinked' });
+        expect(await readFile(lockPath, 'utf8')).toBe(staleText);
+        expect((await lstat(lockPath)).nlink).toBe(1);
+        expect(await claimsIn(storeDirectory)).toEqual([]);
+        expect(await otherArtifactsIn(storeDirectory)).toEqual([]);
+      });
+
+      test("a peer's claim linked to the stale lock before the unlink keeps this start's claim and says the restore was not proven", async () => {
+        const { lockPath, stateDirectory, staleText, storeDirectory } = await staleStore();
+        const peerClaimPath = recoveryClaimPathFor(lockPath, LATE_PEER_PID);
+        let ownClaimPath: string | undefined;
+
+        const failure = await failureOf(
+          acquireWithSteps(stateDirectory, async (step, claimPath) => {
+            if (step === 'unlinked') {
+              // The peer linked the stale lock between this start's link-count check and its unlink.
+              ownClaimPath = claimPath;
+              await link(claimPath, peerClaimPath);
+            }
+          }),
+        );
+
+        expect(failure).toBeInstanceOf(AggregateError);
+        expect(failure).not.toBeInstanceOf(UsageEngineWriterLockContendedError);
+        expect((failure as AggregateError).errors).toEqual([
+          expect.objectContaining({ message: expect.stringContaining('stale lock removal could not be validated') }),
+          expect.objectContaining({ name: 'UnprovenPublishedLockRollbackError' }),
+        ]);
+        expect(ownClaimPath).toBeDefined();
+        expect(await readFile(lockPath, 'utf8')).toBe(staleText);
+        expect((await lstat(lockPath)).nlink).toBe(3);
+        expect(await claimsIn(storeDirectory)).toEqual([ownClaimPath as string, peerClaimPath].sort());
+        expect(await otherArtifactsIn(storeDirectory)).toEqual([]);
       });
     });
 
