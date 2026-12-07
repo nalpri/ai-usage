@@ -132,12 +132,6 @@ test('isolates the synthetic demo from every local data and control capability',
   await expect.poll(() => new URL(page.url()).searchParams.get('q')).toBe('Build report UI');
   await expect(page.getByText('1 / 6 sessions', { exact: true })).toBeVisible();
   await filter.fill('');
-  // Known regression of plan 139 packet B, kept visible here, not a synchronisation detail: the
-  // filter commits on blur, and a row pressed before that commit lands opens its detail with a
-  // navigation built from the address that still holds the query, which replaces the clearing one
-  // (the cleared filter comes back). Waiting for the cleared query is the workaround until the
-  // navigation layer builds a navigation from the one already on its way; then click at once again.
-  await expect.poll(() => new URL(page.url()).searchParams.get('q')).toBeNull();
 
   await page.getByRole('button', { name: OPEN_BUILD_REPORT_UI_PATTERN }).click();
   const drawer = page.getByRole('dialog', { name: 'Session details' });

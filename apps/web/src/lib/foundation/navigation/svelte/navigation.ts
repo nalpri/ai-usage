@@ -7,9 +7,77 @@ export interface NavigationIntent {
 
 export interface NavigationPort {
   readonly currentUrl: () => URL;
+  /**
+   * The address the page is heading to: the target of the navigation on its way when it stays on
+   * this page, else the current address. `null` while a navigation on its way leaves this page.
+   * A request is built on this address and skipped only when it names it.
+   */
+  readonly headingUrl: () => URL | null;
   readonly navigate: (intent: NavigationIntent) => Promise<void>;
   readonly traverse: (delta: number) => void;
 }
+
+type TrackedGoto<Options> = (url: string | URL, options?: Options) => Promise<void>;
+
+export interface NavigationHeading {
+  /** See `NavigationPort.headingUrl`. */
+  readonly headingUrl: () => URL | null;
+  /** The same `goto`, whose target is the heading address from the call until its navigation settles. */
+  readonly track: <Options>(goto: TrackedGoto<Options>) => TrackedGoto<Options>;
+}
+
+/**
+ * Where the page is heading. The router reports a navigation only once it has resolved its route,
+ * a few microtasks after `goto` was called, so a second request made in the same task would not
+ * see the first one there. This layer therefore remembers the last target it sent until that
+ * navigation settles (landed, aborted or failed). A navigation the router reports that is neither
+ * that target nor the one it reported when the target was sent started later (a link, a history
+ * traversal), and the last navigation started is the one that lands: its target wins.
+ */
+export const createNavigationHeading = (source: {
+  readonly currentUrl: () => URL;
+  /** The target of the navigation the router has on its way, or `null`. */
+  readonly navigatingUrl: () => URL | null;
+  /** Called whenever the target this layer remembers changes, so a rendered address can follow. */
+  readonly onChange?: () => void;
+  /** Whether a navigation to `url` keeps this page: another page means the page is leaving. */
+  readonly staysOnPage: (url: URL) => boolean;
+}): NavigationHeading => {
+  let sent: { readonly identity: symbol; readonly routerAtSend: string | null; readonly url: URL } | null = null;
+  const target = (): URL | null => {
+    const router = source.navigatingUrl();
+    if (sent && (router === null || router.href === sent.url.href || router.href === sent.routerAtSend)) {
+      return sent.url;
+    }
+    return router;
+  };
+  return {
+    headingUrl: () => {
+      const heading = target();
+      if (heading === null) {
+        return new URL(source.currentUrl());
+      }
+      return source.staysOnPage(heading) ? new URL(heading) : null;
+    },
+    track: (goto) => async (url, options) => {
+      const identity = Symbol('navigation');
+      sent = {
+        identity,
+        routerAtSend: source.navigatingUrl()?.href ?? null,
+        url: new URL(url, source.currentUrl()),
+      };
+      source.onChange?.();
+      try {
+        await goto(url, options);
+      } finally {
+        if (sent?.identity === identity) {
+          sent = null;
+          source.onChange?.();
+        }
+      }
+    },
+  };
+};
 
 /**
  * SvelteKit 3 `goto` options plus the one SvelteKit 2 behaviour it dropped. `reset: false` keeps
@@ -197,10 +265,13 @@ export const drawerCommandForKey = (key: string): 'close' | 'next' | 'previous' 
 export const createSvelteNavigationPort = (dependencies: {
   readonly getCurrentUrl: () => URL;
   readonly goto: (url: string | URL, options?: SvelteGotoOptions) => Promise<void>;
+  /** `NavigationHeading.headingUrl` when the owner tracks one; the current address otherwise. */
+  readonly headingUrl?: () => URL | null;
   readonly history: Pick<History, 'go'>;
   readonly onFailure?: (failure: NavigationFailure) => void;
 }): NavigationPort => ({
   currentUrl: () => new URL(dependencies.getCurrentUrl()),
+  headingUrl: dependencies.headingUrl ?? (() => new URL(dependencies.getCurrentUrl())),
   navigate: async (intent) => {
     try {
       await dependencies.goto(intent.url, svelteGotoOptionsFor(intent));
@@ -226,6 +297,8 @@ export const createMemoryNavigationPort = (initialUrl: string | URL): MemoryNavi
   let currentIndex = 0;
   return {
     currentUrl: () => new URL(history[currentIndex] as URL),
+    // Every navigation lands at once: nothing is ever on its way.
+    headingUrl: () => new URL(history[currentIndex] as URL),
     entries: () => history.map((url) => new URL(url)),
     index: () => currentIndex,
     navigate: (intent) => {

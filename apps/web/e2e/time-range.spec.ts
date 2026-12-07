@@ -1007,16 +1007,19 @@ test('a drag released before the series it settled has landed keeps both edits',
 });
 
 for (const keyed of ['period', 'Activity'] as const) {
-  test(`the ${keyed} brush draws the address once a commit back to it was not sent`, async ({ page }) => {
+  test(`a ${keyed} commit back to the address before the first commit landed ends on that address`, async ({
+    page,
+  }) => {
     await openHydratedReport(page, '/?range=2026-01-20..2026-05-15');
     await waitForFocusedReportSettled(page);
     const explorer = await openActivityExplorer(page);
     const periodBrush = reportPeriodFor(page).locator('[data-report-range-part="period-brush"]');
     await expect(periodBrush).toBeVisible();
     const brush = keyed === 'period' ? periodBrush : explorer;
+    const entriesBefore = await page.evaluate(() => window.history.length);
     // Two series in one task, each settled by its blur: the first commits May 18, the second commits
-    // May 15 again before May 18 can land. The address still names May 15 then, so the navigation
-    // layer sends nothing for the second commit.
+    // May 15 again before May 18 can land. The page is heading to May 18 then, so the second commit
+    // is sent, and it aborts the first.
     await brush.getByRole('slider', { name: 'End date' }).evaluate((element: HTMLElement) => {
       for (const key of ['ArrowRight', 'ArrowLeft']) {
         element.focus();
@@ -1026,25 +1029,25 @@ for (const keyed of ['period', 'Activity'] as const) {
         element.blur();
       }
     });
-    await expect.poll(() => reportRangeValue(page)).toBe('2026-01-20..2026-05-18');
+    // Only the commit that was not aborted adds a history entry.
+    await expect.poll(() => page.evaluate(() => window.history.length)).toBe(entriesBefore + 1);
     await waitForFocusedReportSettled(page);
-    // Nothing of either brush is on its way any more: both draw the range the address names.
+    expect(reportRangeValue(page)).toBe('2026-01-20..2026-05-15');
     for (const shown of [periodBrush, explorer]) {
-      await expect(shown.getByRole('slider', { name: 'End date' })).toHaveAttribute('aria-valuetext', 'May 18, 2026');
+      await expect(shown.getByRole('slider', { name: 'End date' })).toHaveAttribute('aria-valuetext', 'May 15, 2026');
     }
-    expect(reportRangeValue(page)).toBe('2026-01-20..2026-05-18');
-    // The range that was not sent is a new edit once the address moved on: the address follows it.
+    // The aborted range is a new edit: committing it again is sent and lands.
     await brush.getByRole('slider', { name: 'End date' }).evaluate((element: HTMLElement) => {
       element.focus();
       for (let press = 0; press < 3; press += 1) {
-        element.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowLeft' }));
+        element.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowRight' }));
       }
       element.blur();
     });
-    await expect.poll(() => reportRangeValue(page)).toBe('2026-01-20..2026-05-15');
+    await expect.poll(() => reportRangeValue(page)).toBe('2026-01-20..2026-05-18');
     await waitForFocusedReportSettled(page);
     for (const shown of [periodBrush, explorer]) {
-      await expect(shown.getByRole('slider', { name: 'End date' })).toHaveAttribute('aria-valuetext', 'May 15, 2026');
+      await expect(shown.getByRole('slider', { name: 'End date' })).toHaveAttribute('aria-valuetext', 'May 18, 2026');
     }
   });
 }
@@ -1062,9 +1065,9 @@ for (const [written, address] of [
     const period = reportPeriodFor(page);
     const periodBrush = period.locator('[data-report-range-part="period-brush"]');
     await expect(periodBrush).toBeVisible();
-    // All in one task, before anything lands: May 18, then May 15 again (the address is not written
-    // the way the navigation layer writes it, so this one is sent), then May 21, then May 18 typed
-    // in the To field. Each navigation aborts the one before it, so the address lands on May 18.
+    // All in one task, before anything lands: May 18, then May 15 again (the page is heading to May
+    // 18, so this one is sent), then May 21, then May 18 typed in the To field. Each navigation
+    // aborts the one before it, so the address lands on May 18.
     await period.evaluate((root: HTMLElement) => {
       const end = root.querySelector<HTMLElement>('[data-report-range-part="period-brush"] [aria-label="End date"]');
       const to = root.querySelector<HTMLInputElement>('#report-period-to');

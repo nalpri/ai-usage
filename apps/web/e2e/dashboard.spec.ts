@@ -858,6 +858,31 @@ test('opens a session from Overview without leaving the current analysis', async
   );
 });
 
+test('a session row pressed before the typed filter landed keeps the filter', async ({ page }) => {
+  await openHydratedReport(page);
+  const search = page.getByRole('textbox', {
+    name: 'Filter sessions by title, project, model, provider, or harness',
+  });
+  const sessionTrigger = page.getByRole('button', { name: OPEN_BUILD_REPORT_UI_PATTERN });
+  await expect(sessionTrigger).toHaveCount(1);
+  // One task: the typed query is committed by the box's blur, and the row opens its detail before
+  // that query can land.
+  await search.evaluate(
+    (input: HTMLInputElement, trigger) => {
+      input.focus();
+      input.value = 'Build';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.blur();
+      (trigger as HTMLElement).click();
+    },
+    await sessionTrigger.elementHandle(),
+  );
+  await expect(page.getByRole('dialog', { name: 'Session details' })).toBeVisible();
+  await expect.poll(() => new URL(page.url()).pathname).not.toBe('/');
+  expect(new URL(page.url()).searchParams.get('q')).toBe('Build');
+  await expect(search).toHaveValue('Build');
+});
+
 test('navigates and closes the selected session with drawer keyboard commands', async ({ page }) => {
   await openHydratedReport(page);
   const sessionTrigger = overviewTopSessionTrigger(page);

@@ -76,10 +76,15 @@ export const createDashboardSearchNavigation =
     reportFailure: (failure: DashboardNavigationFailure) => void,
   ): SearchNavigationIntent<Search> =>
   (update, options) => {
-    const currentUrl = port.currentUrl();
-    const nextSearch = update(parseDashboardSearchUrl(currentUrl, codec));
-    const url = dashboardUrlFor(currentUrl, nextSearch, codec);
-    if (url.href === currentUrl.href) {
+    // Built on the address the page is heading to, so a request made while another one is on its
+    // way keeps that one's change; skipped only when the page is already there or going there.
+    const headingUrl = port.headingUrl();
+    if (headingUrl === null) {
+      return false;
+    }
+    const nextSearch = update(parseDashboardSearchUrl(headingUrl, codec));
+    const url = dashboardUrlFor(headingUrl, nextSearch, codec);
+    if (url.href === headingUrl.href) {
       return false;
     }
     port
