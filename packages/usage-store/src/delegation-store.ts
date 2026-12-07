@@ -733,7 +733,14 @@ export const requestDelegationJob = (
             }
             const parsed = jobFromRecord(existing);
             if (parsed === null) {
-              throw new Error(`Delegation job ${existing.job_id} does not satisfy its own contract`);
+              // Typed, never a storage failure: the key is unique over every state, so no new row can
+              // take it, and the job is named so it can be found and released by its own evidence.
+              throw usageStoreError(
+                'requestDelegationJob',
+                input.dbPath,
+                `Delegation job ${existing.job_id} holds this request's key and digests but does not satisfy its own contract`,
+                'corrupt',
+              );
             }
             return { job: parsed, kind: 'reused' };
           }
