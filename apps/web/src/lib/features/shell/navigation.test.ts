@@ -171,6 +171,11 @@ describe('shell location', () => {
     ['/delegation', ['Delegation'], 'Delegation · ai-usage'],
     ['/unknown', ['ai-usage'], 'ai-usage'],
     ['/campaigns-copy', ['ai-usage'], 'ai-usage'],
+    // A destination without child routes does not name an address below it (a not-found page).
+    ['/observatory/x', ['ai-usage'], 'ai-usage'],
+    ['/sync/x', ['ai-usage'], 'ai-usage'],
+    ['/sources/x', ['ai-usage'], 'ai-usage'],
+    ['/delegation/x', ['ai-usage'], 'ai-usage'],
   ] as const)('names %s by its destination', (path, breadcrumb, documentTitle) => {
     expect(locationFor(path)).toEqual({ breadcrumb, documentTitle });
   });
