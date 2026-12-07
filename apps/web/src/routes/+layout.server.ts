@@ -8,7 +8,7 @@ const emptyQueryState: WebQueryHydrationState = { dehydratedState: { mutations: 
 
 export const load: LayoutServerLoad = async ({ depends, isDataRequest, locals, request }) => {
   depends('ai-usage:provider-quota');
-  const runtimeMode = locals.runtimeMode ?? 'live';
+  const runtimeMode = locals.runtimeMode;
   if (isDataRequest || runtimeMode === 'demo') {
     return { quotaQueryState: emptyQueryState, runtimeMode };
   }

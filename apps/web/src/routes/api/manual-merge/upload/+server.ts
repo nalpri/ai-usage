@@ -2,4 +2,4 @@ import { handleManualMergeUploadEndpoint } from '#lib/features/sync/server/manua
 import type { RequestHandler } from './$types';
 
 export const POST: RequestHandler = async ({ locals, request }) =>
-  await handleManualMergeUploadEndpoint(request, locals.runtimeMode ?? 'live');
+  await handleManualMergeUploadEndpoint(request, locals.runtimeMode);
