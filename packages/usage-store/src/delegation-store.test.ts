@@ -845,32 +845,110 @@ describe('a stored job that decodes but fails its shape check', () => {
     });
   }
 
-  test('a release writes its own evidence over an orphaned one, so the release instant and its evidence agree', async () => {
-    const dbPath = await createStore();
-    await request(dbPath, { jobId: 'job-1', launchMarker: MARKER });
-    await run(transitionDelegationJob({ at: LATER, dbPath, jobId: 'job-1', patch: { pid: 77, state: 'running' } }));
-    await run(markDelegationJobsLost({ at: END, dbPath, machineId: MACHINE, reason: 'engine restarted' }));
-    const raw = new Database(dbPath);
-    try {
-      raw
-        .query("UPDATE delegation_jobs SET release_evidence = 'operator-declared-ended' WHERE job_id = ?")
-        .run('job-1');
-    } finally {
-      raw.close();
+  describe('a release leaves a complete release pair: a complete stored pair stands, an incomplete one is completed', () => {
+    const EARLIER = '2026-10-25T11:00:00.000Z';
+    interface StoredRelease {
+      readonly releasedAt: string | null;
+      readonly releaseEvidence: string | null;
+      readonly state: string;
+      readonly updatedAt: string;
     }
-    // The orphaned evidence alone makes the row unreadable; it still reserves.
-    expect((await run(queryDelegationJobs({ dbPath, machineId: MACHINE }))).unreadable).toEqual([
-      listed({ state: 'lost' }),
-    ]);
+    const readStored = (dbPath: string): StoredRelease => {
+      const raw = new Database(dbPath, { readonly: true });
+      try {
+        return raw
+          .query(
+            `SELECT state, released_at AS releasedAt, release_evidence AS releaseEvidence, updated_at AS updatedAt
+               FROM delegation_jobs WHERE job_id = 'job-1'`,
+          )
+          .get() as StoredRelease;
+      } finally {
+        raw.close();
+      }
+    };
+    const cells: readonly {
+      readonly after: Omit<StoredRelease, 'state'> & { readonly read: 'parsed' | 'unreadable' };
+      readonly applied: boolean;
+      readonly before: 'parsed' | 'unreadable';
+      readonly name: string;
+      readonly planted: { readonly releaseEvidence: string | null; readonly releasedAt: string | null };
+      readonly state: 'lost' | 'running';
+    }[] = [
+      {
+        after: { read: 'parsed', releaseEvidence: 'process-absent', releasedAt: RELEASED, updatedAt: RELEASED },
+        applied: true,
+        before: 'parsed',
+        name: 'no instant and no evidence: both written',
+        planted: { releaseEvidence: null, releasedAt: null },
+        state: 'lost',
+      },
+      {
+        after: { read: 'parsed', releaseEvidence: 'process-absent', releasedAt: RELEASED, updatedAt: RELEASED },
+        applied: true,
+        before: 'unreadable',
+        name: 'an evidence without instant: replaced by this release with its instant',
+        planted: { releaseEvidence: 'operator-declared-ended', releasedAt: null },
+        state: 'lost',
+      },
+      {
+        after: { read: 'parsed', releaseEvidence: 'process-absent', releasedAt: EARLIER, updatedAt: RELEASED },
+        applied: true,
+        before: 'unreadable',
+        name: 'an instant without evidence: the instant stands and receives this evidence',
+        planted: { releaseEvidence: null, releasedAt: EARLIER },
+        state: 'lost',
+      },
+      {
+        after: { read: 'parsed', releaseEvidence: 'outcome-recorded-late', releasedAt: EARLIER, updatedAt: RELEASED },
+        applied: true,
+        before: 'parsed',
+        name: 'a complete pair: never rewritten',
+        planted: { releaseEvidence: 'outcome-recorded-late', releasedAt: EARLIER },
+        state: 'lost',
+      },
+      {
+        after: { read: 'parsed', releaseEvidence: null, releasedAt: null, updatedAt: LATER },
+        applied: false,
+        before: 'parsed',
+        name: 'a running row: not touched',
+        planted: { releaseEvidence: null, releasedAt: null },
+        state: 'running',
+      },
+    ];
+    for (const cell of cells) {
+      test(cell.name, async () => {
+        const dbPath = await createStore();
+        await request(dbPath, { jobId: 'job-1', launchMarker: MARKER });
+        await run(transitionDelegationJob({ at: LATER, dbPath, jobId: 'job-1', patch: { pid: 77, state: 'running' } }));
+        if (cell.state === 'lost') {
+          await run(markDelegationJobsLost({ at: END, dbPath, machineId: MACHINE, reason: 'engine restarted' }));
+          const raw = new Database(dbPath);
+          try {
+            raw
+              .query(
+                'UPDATE delegation_jobs SET released_at = ?, release_evidence = ?, updated_at = ? WHERE job_id = ?',
+              )
+              .run(cell.planted.releasedAt, cell.planted.releaseEvidence, LATER, 'job-1');
+          } finally {
+            raw.close();
+          }
+        }
+        const readOf = (result: { jobs: readonly unknown[]; unreadable: readonly unknown[] }) =>
+          result.jobs.length === 1 && result.unreadable.length === 0 ? 'parsed' : 'unreadable';
+        expect(readOf(await run(queryDelegationJobs({ dbPath, machineId: MACHINE })))).toBe(cell.before);
 
-    expect(
-      await run(releaseDelegationJobReservation({ at: RELEASED, dbPath, evidence: 'process-absent', jobId: 'job-1' })),
-    ).toEqual({ applied: true });
-    const after = await run(queryDelegationJobs({ dbPath, machineId: MACHINE }));
-    expect(after.jobs).toMatchObject([
-      { jobId: 'job-1', releaseEvidence: 'process-absent', releasedAt: RELEASED, state: 'lost' },
-    ]);
-    expect(after.unreadable).toEqual([]);
+        expect(
+          await run(
+            releaseDelegationJobReservation({ at: RELEASED, dbPath, evidence: 'process-absent', jobId: 'job-1' }),
+          ),
+        ).toEqual({ applied: cell.applied });
+        const { read, ...stored } = cell.after;
+        expect(readStored(dbPath)).toEqual({ ...stored, state: cell.state });
+        const after = await run(queryDelegationJobs({ dbPath, machineId: MACHINE }));
+        expect(readOf(after)).toBe(read);
+        expect(after.skipped).toBe(0);
+      });
+    }
   });
 });
 

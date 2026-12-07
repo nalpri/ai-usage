@@ -1316,36 +1316,114 @@ describe('a stored review attempt that decodes but fails its shape check', () =>
     });
   }
 
-  test('a release writes its own evidence over an orphaned one, so the release instant and its evidence agree', async () => {
-    const dbPath = await createStore();
-    await run(
-      requestReviewAttempt({ attempt: newAttempt({ attemptId: 'attempt-1', launchSessionId: SESSION }), dbPath }),
-    );
-    await run(markReviewAttemptsLost({ at: LATER, dbPath, machineId: MACHINE, reason: () => 'engine restarted' }));
-    const raw = new Database(dbPath);
-    try {
-      raw.query("UPDATE review_attempts SET release_evidence = 'process-absent' WHERE attempt_id = ?").run('attempt-1');
-    } finally {
-      raw.close();
+  describe('a release leaves a complete release pair: a complete stored pair stands, an incomplete one is completed', () => {
+    const EARLIER = '2026-10-22T11:00:00.000Z';
+    interface StoredRelease {
+      readonly releasedAt: string | null;
+      readonly releaseEvidence: string | null;
+      readonly state: string;
+      readonly updatedAt: string;
     }
-    // The orphaned evidence alone makes the row unreadable; it still reserves.
-    const before = await run(queryReviewAttempts({ dbPath, machineId: MACHINE }));
-    expect(before.unreadable).toEqual([listed({ endedAt: LATER, state: 'lost' })]);
+    const readStored = (dbPath: string): StoredRelease => {
+      const raw = new Database(dbPath, { readonly: true });
+      try {
+        return raw
+          .query(
+            `SELECT state, released_at AS releasedAt, release_evidence AS releaseEvidence, updated_at AS updatedAt
+               FROM review_attempts WHERE attempt_id = 'attempt-1'`,
+          )
+          .get() as StoredRelease;
+      } finally {
+        raw.close();
+      }
+    };
+    const DECLARED = 'operator-declared-ended';
+    const cells: readonly {
+      readonly after: Omit<StoredRelease, 'state'> & { readonly read: 'parsed' | 'unreadable' };
+      readonly applied: boolean;
+      readonly before: 'parsed' | 'unreadable';
+      readonly name: string;
+      readonly planted: { readonly releaseEvidence: string | null; readonly releasedAt: string | null };
+      readonly state: 'lost' | 'running';
+    }[] = [
+      {
+        after: { read: 'parsed', releaseEvidence: DECLARED, releasedAt: RELEASED, updatedAt: RELEASED },
+        applied: true,
+        before: 'parsed',
+        name: 'no instant and no evidence: both written',
+        planted: { releaseEvidence: null, releasedAt: null },
+        state: 'lost',
+      },
+      {
+        after: { read: 'parsed', releaseEvidence: DECLARED, releasedAt: RELEASED, updatedAt: RELEASED },
+        applied: true,
+        before: 'unreadable',
+        name: 'an evidence without instant: replaced by this release with its instant',
+        planted: { releaseEvidence: 'process-absent', releasedAt: null },
+        state: 'lost',
+      },
+      {
+        after: { read: 'parsed', releaseEvidence: DECLARED, releasedAt: EARLIER, updatedAt: RELEASED },
+        applied: true,
+        before: 'unreadable',
+        name: 'an instant without evidence: the instant stands and receives this evidence',
+        planted: { releaseEvidence: null, releasedAt: EARLIER },
+        state: 'lost',
+      },
+      {
+        after: { read: 'parsed', releaseEvidence: 'outcome-recorded-late', releasedAt: EARLIER, updatedAt: RELEASED },
+        applied: true,
+        before: 'parsed',
+        name: 'a complete pair: never rewritten',
+        planted: { releaseEvidence: 'outcome-recorded-late', releasedAt: EARLIER },
+        state: 'lost',
+      },
+      {
+        after: { read: 'parsed', releaseEvidence: null, releasedAt: null, updatedAt: LATER },
+        applied: false,
+        before: 'parsed',
+        name: 'a running row: not touched',
+        planted: { releaseEvidence: null, releasedAt: null },
+        state: 'running',
+      },
+    ];
+    for (const cell of cells) {
+      test(cell.name, async () => {
+        const dbPath = await createStore();
+        await run(
+          requestReviewAttempt({ attempt: newAttempt({ attemptId: 'attempt-1', launchSessionId: SESSION }), dbPath }),
+        );
+        await run(transitionReviewAttempt({ at: LATER, attemptId: 'attempt-1', dbPath, patch: { state: 'running' } }));
+        if (cell.state === 'lost') {
+          await run(
+            markReviewAttemptsLost({ at: LATER, dbPath, machineId: MACHINE, reason: () => 'engine restarted' }),
+          );
+          const raw = new Database(dbPath);
+          try {
+            raw
+              .query(
+                'UPDATE review_attempts SET released_at = ?, release_evidence = ?, updated_at = ? WHERE attempt_id = ?',
+              )
+              .run(cell.planted.releasedAt, cell.planted.releaseEvidence, LATER, 'attempt-1');
+          } finally {
+            raw.close();
+          }
+        }
+        const readOf = (result: { attempts: readonly unknown[]; unreadable: readonly unknown[] }) =>
+          result.attempts.length === 1 && result.unreadable.length === 0 ? 'parsed' : 'unreadable';
+        expect(readOf(await run(queryReviewAttempts({ dbPath, machineId: MACHINE })))).toBe(cell.before);
 
-    expect(
-      await run(
-        releaseReviewAttemptReservation({
-          at: RELEASED,
-          attemptId: 'attempt-1',
-          dbPath,
-          evidence: 'operator-declared-ended',
-        }),
-      ),
-    ).toEqual({ applied: true });
-    const after = await run(queryReviewAttempts({ dbPath, machineId: MACHINE }));
-    expect(after.attempts).toMatchObject([
-      { attemptId: 'attempt-1', releaseEvidence: 'operator-declared-ended', releasedAt: RELEASED, state: 'lost' },
-    ]);
-    expect(after.unreadable).toEqual([]);
+        expect(
+          await run(
+            releaseReviewAttemptReservation({ at: RELEASED, attemptId: 'attempt-1', dbPath, evidence: DECLARED }),
+          ),
+        ).toEqual({ applied: cell.applied });
+        const { read, ...stored } = cell.after;
+        expect(readStored(dbPath)).toEqual({ ...stored, state: cell.state });
+        const after = await run(queryReviewAttempts({ dbPath, machineId: MACHINE }));
+        expect(readOf(after)).toBe(read);
+        expect(after.skipped).toBe(0);
+      });
+    }
   });
 });
