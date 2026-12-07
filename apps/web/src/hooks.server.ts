@@ -33,8 +33,9 @@ const sessionQueryPerfCapture: SessionQueryPerfCapture = {
 };
 
 /**
- * Reads `AI_USAGE_PERF` once before the first request: an unrecognised value stops the server with
- * the typed `PerfFlagError` instead of failing each request that reads it.
+ * Reads `AI_USAGE_PERF` once before the first request: under the production adapter an unrecognised
+ * value stops the server with the typed `PerfFlagError`. The Vite dev server catches an `init`
+ * failure itself and answers every request with it instead.
  */
 export const init: ServerInit = () => {
   isSessionQueryPerformanceCaptureEnabled();
