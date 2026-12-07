@@ -1099,3 +1099,45 @@ The table passes unchanged after the conversion.
 - **First load.** Initial closure, gzip, measured with `closure-delta.ts`
   against a build of `f9f963c1`: 341,510 B before, 341,559 B after, +49 B
   (brotli -95 B). No `Bundle-Growth:` line was needed.
+
+## Execution note (2026-12-07): packet E2, stored work facts
+
+Executed on `plan-148-e2-work-fact-stored-rows`, on top of `d147103e`, as item
+`r9-148-E2-work-facts` of the 2026-12-06 campaign.
+
+- **Oracles first, on unchanged code** (`076fcb3c`).
+  `packages/report-core/src/work-attention-characterization.test.ts`: 4,256
+  stored shapes fed through the five parsers, each result pinned whole
+  (refused, or the sha256 of the exact output with key order, holes and `-0`).
+  In usage-store, the Jira synchronization checkpoint through
+  `queryJiraSyncState` (58 stored states) and `recordJiraSyncState` (66
+  states, including the holes only an in-process caller can pass), and rows
+  the guards refuse read back through the five readers, counted in `skipped`.
+  All recorded on `d147103e`; all pass unchanged on the converted code.
+- **Conversion**, one commit per family: pull requests (`39bb3557`), checkout
+  status (`d9e75cb9`), Jira issues and the sync checkpoint (`f99b0bb3`),
+  Claude Desktop sessions and turn declarations (`dad5ac38`). Each parser
+  checks the stored value with one `storedGuard` and builds its result from
+  the original values, with the normalization it always applied. These facts
+  have always tolerated unknown keys at every level, so each object is a
+  `StructWithRest` with a `Record(String, Unknown)` rest: `storedGuard` would
+  refuse unknown keys otherwise (decision 6, widen only). Instants are
+  `Schema.Unknown` filtered by `normalizeIsoTimestamp`, which reads numbers
+  and `Date` values as before. `validJiraSyncState` stays in usage-store (the
+  type is store-local) as a `storedGuard` over a local schema; its key lists
+  are a `Schema.declare` because the hand guard's `every` skipped an array
+  hole that `Schema.Array` would refuse. Names, signatures and failure
+  policies are unchanged; these parsers still return `null` for a refused value.
+- **Hand guard still embedded**: the Jira sync key list predicate inside its
+  `Schema.declare`. No `handParser` use was added.
+- **Store-copy comparison** (operator answer of 2026-12-05):
+  `tools/compare-stored-guards.ts` gained a `workFacts` family (`333c1c9b`),
+  run on a `VACUUM INTO` copy of the real store, on the branch and on a
+  detached worktree of `d147103e`: byte-identical outputs, no truncated read.
+  The copy and the worktree were deleted.
+- **First load**, measured with `closure-delta.ts` against a build of
+  `d147103e`: gzip 347,550 B before, 347,608 B after, +58 B (brotli +36 B): the
+  `schema-boundary` chunk grows by 68 B, other chunks move by a few bytes. No
+  `Bundle-Growth:` line was needed.
+- `work-attention.ts` is still above the 1,000-line cap, so its legacy
+  suppression stays.
