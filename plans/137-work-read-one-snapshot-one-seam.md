@@ -1171,14 +1171,18 @@ the per-session volume and campaign columns #159 added to the evidence read each
 - Characterization: `packages/usage-store/src/work-thread-store.test.ts`, "Work list page scope
   before derived activity (characterization)": open, waiting and done tasks, a combination whose
   member carries a pull request (the kept task derives its project and activity from it, the
-  member is hidden even though its title matches), stored and derived project labels, search
-  matches in a title, a link key, a served session title and a Desktop session title, and five
-  tasks tied on one instant. Six scopes (open tab, done tab, project, search, project and search,
-  done tab with project and search), each followed through every page of 2 rows by cursor, assert
-  the exact ids per page and every decoded `nextCursor`. Written and passing on `c6e3590b` before
-  the change, passing after it. A mutant that binds the parameters in the old order (project, then
-  search, then cursor) fails three of the six cases (search, project and search, done tab with
-  project and search).
+  member is hidden even though its title matches), a search that reaches a kept task only through
+  the link of its combined member, a separated combination whose former member lists on its own,
+  stored and derived project labels, search matches in a title, a link key, a served session title
+  and a Desktop session title, and five tasks tied on one instant. Seven scopes ("open tab";
+  "done tab"; "project"; "search"; "project and search"; "done tab and search"; "done tab,
+  project and search"), each followed through every page of 2 rows by cursor, assert the exact
+  ids per page and every decoded `nextCursor`. Written and passing on `c6e3590b` before the
+  change, passing after it. A mutant that binds the derived parameters before the scope
+  parameters (project, then cursor, then search) fails three of the seven cases ("search";
+  "project and search"; "done tab, project and search"); one that binds them in the old order
+  (project, then search, then cursor) fails two ("project and search"; "done tab, project and
+  search").
 - Verdict on steps 2 and 3: (b) is far above 300 ms before and after step 1, so by the rule of this
   packet they would be worth doing; they were not done here (they change
   `web-contract/work-threads.ts`, report-core `work-thread-view.ts` and the synthetic fixture,
