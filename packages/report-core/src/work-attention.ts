@@ -1,8 +1,10 @@
 // biome-ignore-all lint/style/noExcessiveLinesPerFile: legacy, plan 127
+import * as Schema from 'effect/Schema';
 import type { CanonicalInstant } from './canonical-instant';
 import type { CodexWorkRequest } from './codex-work-observation';
 import { isRecord } from './datasets';
 import { normalizeIsoTimestamp } from './provider-status';
+import { storedGuard } from './schema-boundary';
 
 /**
  * Work attention: the shared contract between the collectors that observe what a Session
@@ -263,6 +265,59 @@ const {
   maxShortText,
   maxSideSessionNotes,
 } = WORK_ATTENTION_BOUNDS;
+
+// The stored-fact schemas of the work facts (plan 148 packet E2, decision 6). Each one is a yes/no guard
+// (`storedGuard`) that accepts exactly what the hand guard it replaced accepted, pinned by
+// `work-attention-characterization.test.ts`; the parser then builds its result from the original values, with
+// the normalization it always applied. These facts have always tolerated unknown keys at every level, so each
+// object is a `Stored` struct whose rest record admits them; an optional field may be absent, `undefined` or
+// `null`, and a list or record may be absent or `null` (read as empty), as before.
+
+/** A struct that also admits unknown keys: `storedGuard` refuses them otherwise. */
+const Stored = <const Fields extends Schema.Struct.Fields>(fields: Fields) =>
+  Schema.StructWithRest(Schema.Struct(fields), [Schema.Record(Schema.String, Schema.Unknown)]);
+const StoredText = (maximum: number) =>
+  Schema.String.check(
+    Schema.makeFilter((value: string) => value.length <= maximum, {
+      expected: `a string of at most ${maximum} characters`,
+    }),
+  );
+const StoredRequiredText = (maximum: number) =>
+  Schema.String.check(
+    Schema.makeFilter((value: string) => value.length <= maximum && value.trim().length > 0, {
+      expected: `a non-blank string of at most ${maximum} characters`,
+    }),
+  );
+const StoredOptionalText = (maximum: number) => Schema.optional(Schema.NullOr(StoredText(maximum)));
+const StoredOptionalBoolean = Schema.optional(Schema.NullOr(Schema.Boolean));
+const StoredCount = Schema.Number.check(
+  Schema.makeFilter((value: number) => Number.isSafeInteger(value) && value >= 0, {
+    expected: 'a non-negative safe integer',
+  }),
+);
+const StoredPositiveInteger = Schema.Number.check(
+  Schema.makeFilter((value: number) => Number.isSafeInteger(value) && value > 0, {
+    expected: 'a positive safe integer',
+  }),
+);
+/** Any value `normalizeIsoTimestamp` reads: an instant text, a number of milliseconds or a `Date`. */
+const StoredInstant = Schema.Unknown.check(
+  Schema.makeFilter((value: unknown) => normalizeIsoTimestamp(value) !== null, { expected: 'a readable instant' }),
+);
+const StoredOptionalInstant = Schema.optional(Schema.NullOr(StoredInstant));
+const StoredOptionalLiteral = <const Values extends readonly string[]>(values: Values) =>
+  Schema.optional(Schema.NullOr(Schema.Literals(values)));
+
+/** The normalized spelling of an instant the schema already accepted (a refusal there is a defect, not data). */
+const storedInstant = (value: unknown): CanonicalInstant => {
+  const normalized = normalizeIsoTimestamp(value);
+  if (normalized === null) {
+    throw new TypeError('A work-fact instant the stored guard accepted does not read');
+  }
+  return normalized;
+};
+const storedOptionalInstant = (value: unknown): CanonicalInstant | null =>
+  value === null || value === undefined ? null : storedInstant(value);
 
 const parseTurnSummary = (value: unknown): ClaudeDesktopTurnSummary | null | undefined => {
   if (value === null || value === undefined) {
@@ -675,150 +730,95 @@ export interface PullRequestObservation {
 }
 
 /** New GitHub dates accept UTC ISO strings only; older persisted instant fields keep their existing parser. */
-const optionalPullRequestLifecycleInstant = (value: unknown): CanonicalInstant | null | undefined => {
-  if (value === null || value === undefined) {
-    return null;
-  }
-  if (typeof value !== 'string') {
-    return undefined;
-  }
+const isPullRequestLifecycleInstant = (value: string): boolean => {
   const normalized = normalizeIsoTimestamp(value);
-  return normalized !== null && (normalized === value || normalized.replace('.000Z', 'Z') === value)
-    ? normalized
-    : undefined;
+  return normalized !== null && (normalized === value || normalized.replace('.000Z', 'Z') === value);
 };
+const PullRequestLifecycleInstant = Schema.String.check(
+  Schema.makeFilter(isPullRequestLifecycleInstant, { expected: 'a UTC instant as GitHub writes it' }),
+);
+const StoredOptionalLifecycleInstant = Schema.optional(Schema.NullOr(PullRequestLifecycleInstant));
 
-const parsePullRequestMilestone = (value: unknown): PullRequestMilestone | null => {
-  if (!isRecord(value)) {
-    return null;
-  }
-  const kind = oneOf(PULL_REQUEST_MILESTONE_KINDS, value.kind);
-  const at = optionalPullRequestLifecycleInstant(value.at);
-  const actor = optionalText(value.actor, maxShortText);
-  return kind === undefined || at === undefined || at === null || actor === undefined ? null : { actor, at, kind };
-};
+const PullRequestMilestoneSchema = Stored({
+  actor: StoredOptionalText(maxShortText),
+  at: PullRequestLifecycleInstant,
+  kind: Schema.Literals(PULL_REQUEST_MILESTONE_KINDS),
+});
 
-/** `undefined` rejects the observation; `null` is a history this read did not establish. */
-const optionalPullRequestHistory = (value: unknown): PullRequestHistory | null | undefined => {
-  if (value === null || value === undefined) {
-    return null;
-  }
-  if (
-    !isRecord(value) ||
-    typeof value.complete !== 'boolean' ||
-    !Array.isArray(value.items) ||
-    value.items.length > maxHistoryItems
-  ) {
-    return undefined;
-  }
-  const items: PullRequestMilestone[] = [];
-  for (const candidate of value.items) {
-    const item = parsePullRequestMilestone(candidate);
-    if (item === null) {
-      return undefined;
-    }
-    items.push(item);
-  }
-  return { complete: value.complete, items };
-};
+/** Absent or `null` is a history this read did not establish. */
+const PullRequestHistorySchema = Stored({
+  complete: Schema.Boolean,
+  items: Schema.Array(PullRequestMilestoneSchema).check(Schema.isMaxLength(maxHistoryItems)),
+});
+
+const PullRequestObservationSchema = Stored({
+  accountLabel: StoredOptionalText(maxShortText),
+  baseRef: StoredOptionalText(maxShortText),
+  checksRollup: StoredOptionalLiteral(PULL_REQUEST_CHECK_ROLLUPS),
+  closedAt: StoredOptionalLifecycleInstant,
+  createdAt: StoredOptionalLifecycleInstant,
+  crossRepository: Schema.optional(Schema.Boolean),
+  discoveryRole: StoredOptionalLiteral(['author', 'review-requested', 'team-review-requested']),
+  draft: StoredOptionalBoolean,
+  headRef: StoredOptionalText(maxShortText),
+  history: Schema.optional(Schema.NullOr(PullRequestHistorySchema)),
+  host: StoredRequiredText(maxShortText),
+  machineId: StoredRequiredText(maxId),
+  mergeable: StoredOptionalLiteral(['MERGEABLE', 'CONFLICTING', 'UNKNOWN']),
+  mergedAt: StoredOptionalInstant,
+  mergeStateStatus: StoredOptionalText(maxShortText),
+  number: StoredPositiveInteger,
+  observedAt: StoredInstant,
+  outcome: Schema.Literals(PULL_REQUEST_OBSERVATION_OUTCOMES),
+  outcomeMessage: StoredOptionalText(maxDetailText),
+  repository: StoredRequiredText(maxShortText),
+  reviewDecision: StoredOptionalText(maxShortText),
+  state: StoredOptionalLiteral(PULL_REQUEST_STATES),
+  title: StoredOptionalText(maxShortText),
+  unresolvedReviewThreads: Schema.optional(Schema.NullOr(StoredCount)),
+  updatedAt: StoredOptionalInstant,
+  url: StoredOptionalText(maxPath),
+});
+
+const isStoredPullRequestObservation = storedGuard(PullRequestObservationSchema);
+
+const pullRequestHistoryFrom = (history: typeof PullRequestHistorySchema.Type): PullRequestHistory => ({
+  complete: history.complete,
+  items: history.items.map((item) => ({ actor: item.actor ?? null, at: storedInstant(item.at), kind: item.kind })),
+});
 
 export const parsePullRequestObservation = (value: unknown): PullRequestObservation | null => {
-  if (!isRecord(value)) {
+  if (!isStoredPullRequestObservation(value)) {
     return null;
   }
-  const machineId = requiredText(value.machineId, maxId);
-  const host = requiredText(value.host, maxShortText);
-  const repository = requiredText(value.repository, maxShortText);
-  const number = value.number;
-  const observedAt = normalizeIsoTimestamp(value.observedAt);
-  const outcome = oneOf(PULL_REQUEST_OBSERVATION_OUTCOMES, value.outcome);
-  const outcomeMessage = optionalText(value.outcomeMessage, maxDetailText);
-  const accountLabel = optionalText(value.accountLabel, maxShortText);
-  const discoveryRole =
-    value.discoveryRole === null || value.discoveryRole === undefined
-      ? null
-      : oneOf(['author', 'review-requested', 'team-review-requested'] as const, value.discoveryRole);
-  const mergeable =
-    value.mergeable === null || value.mergeable === undefined
-      ? null
-      : oneOf(['MERGEABLE', 'CONFLICTING', 'UNKNOWN'] as const, value.mergeable);
-  const mergeStateStatus = optionalText(value.mergeStateStatus, maxShortText);
-  const state = value.state === null || value.state === undefined ? null : oneOf(PULL_REQUEST_STATES, value.state);
-  const draft = optionalBoolean(value.draft);
-  const reviewDecision = optionalText(value.reviewDecision, maxShortText);
-  const createdAt = optionalPullRequestLifecycleInstant(value.createdAt);
-  const closedAt = optionalPullRequestLifecycleInstant(value.closedAt);
-  const unresolvedReviewThreads = optionalCount(value.unresolvedReviewThreads);
-  const history = optionalPullRequestHistory(value.history);
-  const mergedAt = optionalInstant(value.mergedAt);
-  const updatedAt = optionalInstant(value.updatedAt);
-  const title = optionalText(value.title, maxShortText);
-  const url = optionalText(value.url, maxPath);
-  const headRef = optionalText(value.headRef, maxShortText);
-  const baseRef = optionalText(value.baseRef, maxShortText);
-  const checksRollup =
-    value.checksRollup === null || value.checksRollup === undefined
-      ? null
-      : oneOf(PULL_REQUEST_CHECK_ROLLUPS, value.checksRollup);
-  if (
-    machineId === null ||
-    host === null ||
-    repository === null ||
-    typeof number !== 'number' ||
-    !Number.isSafeInteger(number) ||
-    number <= 0 ||
-    observedAt === null ||
-    outcome === undefined ||
-    outcomeMessage === undefined ||
-    accountLabel === undefined ||
-    discoveryRole === undefined ||
-    mergeable === undefined ||
-    mergeStateStatus === undefined ||
-    state === undefined ||
-    draft === undefined ||
-    reviewDecision === undefined ||
-    createdAt === undefined ||
-    closedAt === undefined ||
-    unresolvedReviewThreads === undefined ||
-    history === undefined ||
-    mergedAt === undefined ||
-    updatedAt === undefined ||
-    title === undefined ||
-    url === undefined ||
-    headRef === undefined ||
-    baseRef === undefined ||
-    checksRollup === undefined ||
-    (value.crossRepository !== undefined && typeof value.crossRepository !== 'boolean')
-  ) {
-    return null;
-  }
+  const history = value.history ?? null;
   return {
-    accountLabel,
-    baseRef,
-    checksRollup,
-    closedAt,
-    createdAt,
+    accountLabel: value.accountLabel ?? null,
+    baseRef: value.baseRef ?? null,
+    checksRollup: value.checksRollup ?? null,
+    closedAt: storedOptionalInstant(value.closedAt),
+    createdAt: storedOptionalInstant(value.createdAt),
     ...(typeof value.crossRepository === 'boolean' ? { crossRepository: value.crossRepository } : {}),
-    discoveryRole,
-    draft,
-    headRef,
-    ...(history === null ? {} : { history }),
-    host,
-    machineId,
-    mergeable,
-    mergeStateStatus,
-    mergedAt,
-    number,
-    observedAt,
-    outcome,
-    outcomeMessage,
-    repository,
-    reviewDecision,
-    state,
-    title,
-    unresolvedReviewThreads,
-    updatedAt,
-    url,
+    discoveryRole: value.discoveryRole ?? null,
+    draft: value.draft ?? null,
+    headRef: value.headRef ?? null,
+    ...(history === null ? {} : { history: pullRequestHistoryFrom(history) }),
+    host: value.host,
+    machineId: value.machineId,
+    mergeable: value.mergeable ?? null,
+    mergeStateStatus: value.mergeStateStatus ?? null,
+    mergedAt: storedOptionalInstant(value.mergedAt),
+    number: value.number,
+    observedAt: storedInstant(value.observedAt),
+    outcome: value.outcome,
+    outcomeMessage: value.outcomeMessage ?? null,
+    repository: value.repository,
+    reviewDecision: value.reviewDecision ?? null,
+    state: value.state ?? null,
+    title: value.title ?? null,
+    unresolvedReviewThreads: value.unresolvedReviewThreads ?? null,
+    updatedAt: storedOptionalInstant(value.updatedAt),
+    url: value.url ?? null,
   };
 };
 
