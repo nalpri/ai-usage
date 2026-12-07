@@ -3,12 +3,30 @@ import { parseCanonicalInstant } from './canonical-instant';
 import type { CheckoutStatusObservation, JiraIssueObservation, PullRequestObservation } from './work-attention';
 import type { WorkThread, WorkThreadLink } from './work-thread';
 import {
+  deriveWorkThreadBand,
   deriveWorkThreadSituation,
+  deriveWorkThreadWaitSince,
   isUnreadRemainder,
+  readWorkThread,
   settledPullRequests,
+  WORK_THREAD_BANDS,
+  WORK_THREAD_REMAINDER_KINDS,
+  WORK_THREAD_REMAINDER_SOURCES,
+  WORK_THREAD_SITUATION_ACTIONS,
+  WORK_THREAD_SITUATION_HINTS,
+  WORK_THREAD_SITUATION_REASONS,
+  WORK_THREAD_WAIT_BASES,
   type WorkThreadRemainder,
+  type WorkThreadSituation,
 } from './work-thread-situation';
-import type { WorkThreadLocalMarker, WorkThreadPullRequestMarker, WorkThreadRow } from './work-thread-view';
+import type {
+  WorkThreadAssembledRow,
+  WorkThreadLocalMarker,
+  WorkThreadMark,
+  WorkThreadNativeRequest,
+  WorkThreadPullRequestMarker,
+  WorkThreadSourceStatus,
+} from './work-thread-view';
 
 const at = parseCanonicalInstant('2026-10-24T10:00:00.000Z');
 const older = parseCanonicalInstant('2026-10-01T10:00:00.000Z');
@@ -32,7 +50,7 @@ const thread: WorkThread = {
   waitingFor: null,
   waitingOn: null,
 };
-const row = (patch: Partial<WorkThreadRow> = {}): WorkThreadRow => ({
+const row = (patch: Partial<WorkThreadAssembledRow> = {}): WorkThreadAssembledRow => ({
   nativeRequests: [],
   nativeRequestCoverage: 'complete',
   afterDone: null,
@@ -115,7 +133,7 @@ const jira = (patch: Partial<JiraIssueObservation> = {}): JiraIssueObservation =
 const withPr = (
   fact: PullRequestObservation,
   markerPatch: Partial<Pick<WorkThreadPullRequestMarker, 'mergeable' | 'mergeStateStatus' | 'role'>> = {},
-): WorkThreadRow =>
+): WorkThreadAssembledRow =>
   row({
     markers: {
       local: [],
@@ -133,7 +151,7 @@ const withPr = (
       ],
     },
   });
-const kinds = (value: WorkThreadRow) =>
+const kinds = (value: WorkThreadAssembledRow) =>
   deriveWorkThreadSituation(value, at).remainders.map((remainder) => remainder.kind);
 
 describe('Work thread situation', () => {
@@ -748,7 +766,10 @@ const localMarker = (
   latest: CheckoutStatusObservation | null,
   latestSuccessful: CheckoutStatusObservation | null = latest?.outcome === 'observed' ? latest : null,
 ): WorkThreadLocalMarker => ({ ...localRead, key: 'checkout', via: 'session-checkout', latest, latestSuccessful });
-const withLocal = (value: WorkThreadRow, ...markers: readonly WorkThreadLocalMarker[]): WorkThreadRow => ({
+const withLocal = (
+  value: WorkThreadAssembledRow,
+  ...markers: readonly WorkThreadLocalMarker[]
+): WorkThreadAssembledRow => ({
   ...value,
   markers: { ...value.markers, local: markers },
 });
@@ -977,7 +998,7 @@ describe('unread sources never rank a task that a known fact ranks', () => {
     });
   });
   test('beside a merged PR, a closed one settles only on a current read', () => {
-    const mixed = (closed: PullRequestObservation): WorkThreadRow => {
+    const mixed = (closed: PullRequestObservation): WorkThreadAssembledRow => {
       const value = merged();
       return {
         ...value,
@@ -1172,7 +1193,7 @@ describe('settled pull requests', () => {
     mergeStateStatus: null,
     role: null,
   });
-  const withMarkers = (...pullRequests: readonly WorkThreadPullRequestMarker[]): WorkThreadRow =>
+  const withMarkers = (...pullRequests: readonly WorkThreadPullRequestMarker[]): WorkThreadAssembledRow =>
     row({ markers: { local: [], jiraIssues: [], pullRequests } });
   test('no pull request settles nothing', () => {
     expect(settledPullRequests(row())).toBeNull();
@@ -1231,5 +1252,345 @@ describe('settled pull requests', () => {
     expect(settledPullRequests({ ...value, links: [link('branch', 'branch:github.com/test/repo@topic')] })).toBe(
       'merged',
     );
+  });
+});
+
+// Moved from the web model's tests (plan 137 packet F): the band, the wait start and the sessions
+// source are read here now, by `readWorkThread`, with unchanged expectations.
+describe('a reading: the sessions source, the band and the wait start', () => {
+  const NOW = at;
+  const HOUR = 3_600_000;
+  const DAY = 24 * HOUR;
+  const instant = (offsetMs: number) => parseCanonicalInstant(new Date(Date.parse(NOW) + offsetMs).toISOString());
+  const sessionLink = link('session', 'session:test/claude/one');
+  const branchLink = link('branch', 'branch:github.com/test/repo@topic');
+  const current: readonly WorkThreadSourceStatus[] = [
+    { source: 'sessions', state: 'ok', lastRunAt: NOW, message: null },
+  ];
+  /** A task with one linked session read in full and only the given artifacts. */
+  const task = (
+    markers: Partial<WorkThreadAssembledRow['markers']> = {},
+    patch: Partial<WorkThreadAssembledRow> = {},
+  ): WorkThreadAssembledRow =>
+    row({
+      links: [sessionLink],
+      sessionCount: 1,
+      markers: { local: [], jiraIssues: [], pullRequests: [], ...markers },
+      ...patch,
+    });
+  const readingOf = (value: WorkThreadAssembledRow, sources: readonly WorkThreadSourceStatus[] = current) =>
+    readWorkThread(value, sources, NOW);
+  const situationOf = (value: WorkThreadAssembledRow) => readingOf(value).situation;
+  /** An open, green, mergeable pull request of the operator unless patched. */
+  const pullRequest = (
+    patch: Partial<PullRequestObservation> = {},
+    marker: Partial<Pick<WorkThreadPullRequestMarker, 'mergeable' | 'mergeStateStatus' | 'role'>> = {},
+  ): WorkThreadPullRequestMarker => {
+    const latest = pr({ reviewDecision: null, unresolvedReviewThreads: 0, ...patch });
+    return {
+      key: `github.com/test/repo#${latest.number}`,
+      latest,
+      latestSuccessful: latest.outcome === 'observed' ? latest : null,
+      mergeable: 'mergeable',
+      mergeStateStatus: 'CLEAN',
+      role: null,
+      ...marker,
+    };
+  };
+  const MERGED = { state: 'MERGED', mergedAt: instant(-DAY) } as const;
+  const CLOSED = { state: 'CLOSED', closedAt: instant(-2 * DAY) } as const;
+  /** A clean, pushed checkout observed on disk unless patched. */
+  const checkout = (patch: Partial<CheckoutStatusObservation> = {}): WorkThreadLocalMarker => localMarker(local(patch));
+  const neverReadCheckout = localMarker(null);
+  const ticket = (statusCategory: 'todo' | 'in-progress' | 'done' | 'unknown') => {
+    const latest = jira({ statusCategory });
+    return { key: 'jira:default/TEST-1', latest, latestSuccessful: latest };
+  };
+  const nativeRequest = (patch: Partial<WorkThreadNativeRequest> = {}): WorkThreadNativeRequest => ({
+    key: 'request',
+    sessionKey: sessionLink.key,
+    machineId: 'test',
+    harness: 'codex',
+    sourceSessionId: 'one',
+    callId: 'call',
+    questionId: 'q',
+    askedAt: instant(-2 * HOUR),
+    answeredAt: null,
+    observedAt: NOW,
+    text: 'Ship the retry guard as is?',
+    state: 'open',
+    evidence: 'codex-request-user-input',
+    detail: 'No attributable answer.',
+    ...patch,
+  });
+  const situation = (
+    hint: WorkThreadSituation['hint'],
+    reason: WorkThreadSituation['reason'],
+  ): Pick<WorkThreadSituation, 'hint' | 'reason' | 'remainders'> => ({ hint, reason, remainders: [] });
+  const fresh = task();
+  const stale = task({}, { lastActivityAt: instant(-8 * DAY) });
+  const delivered = task({ pullRequests: [pullRequest(MERGED)] });
+  const abandoned = task({ pullRequests: [pullRequest(CLOSED)] });
+
+  describe('the sessions source of the page', () => {
+    const analysis = task({}, { thread: { ...thread, intent: 'analysis' } });
+    const failed: readonly WorkThreadSourceStatus[] = [
+      { source: 'sessions', state: 'failed', lastRunAt: NOW, message: 'Collection failed' },
+    ];
+    const staleRead: readonly WorkThreadSourceStatus[] = [
+      { source: 'sessions', state: 'ok', lastRunAt: older, message: null },
+    ];
+    test('a current read leaves an analysis with a read session ready to close', () => {
+      expect(readingOf(analysis).situation).toMatchObject({ hint: 'ready-to-close', reason: 'no-remainder' });
+    });
+    test('failed or stale linked-session reads require acknowledgement before ending an analysis', () => {
+      expect(readingOf(analysis, failed).situation).toMatchObject({ hint: 'undecided', action: 'copy-context' });
+      expect(readingOf(analysis, failed).situation.remainders).toEqual([
+        { key: sessionLink.key, source: 'sessions', observedAt: NOW, kind: 'source-unavailable', outcome: 'failed' },
+      ]);
+      expect(readingOf(analysis, staleRead).situation.remainders).toEqual([
+        { key: sessionLink.key, source: 'sessions', observedAt: older, kind: 'source-stale' },
+      ]);
+      // No sessions source on the page: what the sessions hold is unknown.
+      expect(readingOf(analysis, []).situation.remainders).toEqual([
+        { key: sessionLink.key, source: 'sessions', observedAt: null, kind: 'source-unknown' },
+      ]);
+      // A read with no date is not current either.
+      expect(
+        readingOf(analysis, [{ source: 'sessions', state: 'ok', lastRunAt: null, message: null }]).situation.remainders,
+      ).toEqual([{ key: sessionLink.key, source: 'sessions', observedAt: null, kind: 'source-unknown' }]);
+    });
+    test('a task without a linked or counted session is not concerned by the sessions source', () => {
+      const noSessions = { ...analysis, links: [], sessionCount: 0, delegatedSessionCount: 0 };
+      expect(readingOf(noSessions, failed).situation.remainders).toEqual([]);
+      expect(readingOf(noSessions, []).situation.remainders).toEqual([]);
+      // A delegated session alone concerns it, keyed by the task when no session is linked.
+      expect(readingOf({ ...noSessions, delegatedSessionCount: 1 }, failed).situation.remainders).toEqual([
+        { key: id, source: 'sessions', observedAt: NOW, kind: 'source-unavailable', outcome: 'failed' },
+      ]);
+    });
+    test('the reading is the situation of the row with the sessions remainder of the page', () => {
+      expect(readingOf(analysis, failed).situation).toEqual(
+        deriveWorkThreadSituation(analysis, NOW, [
+          { key: sessionLink.key, source: 'sessions', observedAt: NOW, kind: 'source-unavailable', outcome: 'failed' },
+        ]),
+      );
+    });
+  });
+
+  test('an ended follow-up is done, however old', () => {
+    expect(deriveWorkThreadBand(stale, situation('done', 'follow-up-ended'), NOW)).toBe('done');
+    expect(deriveWorkThreadBand(fresh, situation('done', 'follow-up-ended'), NOW)).toBe('done');
+  });
+  test('a task ready to close is to tidy, however old', () => {
+    expect(deriveWorkThreadBand(delivered, situation('ready-to-close', 'merged-complete'), NOW)).toBe('to-tidy');
+    expect(deriveWorkThreadBand(stale, situation('ready-to-close', 'no-remainder'), NOW)).toBe('to-tidy');
+  });
+  test('a delivered or closed task with files, a ticket or no recent activity left is to tidy', () => {
+    for (const value of [delivered, abandoned]) {
+      expect(deriveWorkThreadBand(value, situation('to-resume', 'local-files'), NOW)).toBe('to-tidy');
+      expect(deriveWorkThreadBand(value, situation('to-resume', 'jira-open'), NOW)).toBe('to-tidy');
+      // Another known step on a delivered task is still the operator's move while it is recent.
+      expect(deriveWorkThreadBand(value, situation('to-resume', 'native-request'), NOW)).toBe('yours');
+      expect(deriveWorkThreadBand(value, situation('to-resume', 'unpushed-commits'), NOW)).toBe('yours');
+      const old = { ...value, lastActivityAt: instant(-8 * DAY) };
+      expect(deriveWorkThreadBand(old, situation('to-resume', 'native-request'), NOW)).toBe('to-tidy');
+      expect(deriveWorkThreadBand(old, situation('waiting', 'jira-after-merge'), NOW)).toBe('to-tidy');
+    }
+    // Without a settled pull request, local files are ordinary work.
+    expect(deriveWorkThreadBand(fresh, situation('to-resume', 'local-files'), NOW)).toBe('yours');
+  });
+  test('an undelivered task without activity for more than seven days is dormant, whatever its hint', () => {
+    for (const [hint, reason] of [
+      ['to-resume', 'failing-checks'],
+      ['undecided', 'source-unknown'],
+      ['waiting', 'awaiting-review'],
+      ['waiting', 'explicit-wait'],
+      ['in-progress', 'running-session'],
+    ] as const) {
+      expect(deriveWorkThreadBand(stale, situation(hint, reason), NOW)).toBe('dormant');
+    }
+  });
+  test('recent work that does not wait on the operator is in flight, a task to decide included', () => {
+    expect(deriveWorkThreadBand(fresh, situation('in-progress', 'running-session'), NOW)).toBe('in-flight');
+    expect(deriveWorkThreadBand(fresh, situation('waiting', 'pending-checks'), NOW)).toBe('in-flight');
+    expect(deriveWorkThreadBand(fresh, situation('waiting', 'explicit-wait'), NOW)).toBe('in-flight');
+    // Nothing known waits on the operator: an unread source or an optional team review is not a step owed.
+    for (const reason of ['source-unknown', 'source-stale', 'next-step', 'team-review-requested'] as const) {
+      expect(deriveWorkThreadBand(fresh, situation('undecided', reason), NOW)).toBe('in-flight');
+    }
+  });
+  test('yours holds only recent work with a step that waits on the operator', () => {
+    for (const reason of ['failing-checks', 'native-request', 'ready-to-merge', 'unpushed-commits'] as const) {
+      expect(deriveWorkThreadBand(fresh, situation('to-resume', reason), NOW)).toBe('yours');
+    }
+  });
+  test('a commit made today keeps a task out of dormant, whatever the age of its last session', () => {
+    const silent = { lastActivityAt: instant(-8 * DAY) };
+    const committed = task({ local: [checkout({ ahead: 2, lastCommitAt: instant(-HOUR) })] }, silent);
+    expect(readingOf(committed)).toMatchObject({
+      situation: { reason: 'unpushed-commits' },
+      waitSince: { at: instant(-HOUR), basis: 'last-commit' },
+      band: 'yours',
+    });
+    // The same task whose last commit is as old as its last session is dormant.
+    const idle = task({ local: [checkout({ ahead: 2, lastCommitAt: instant(-9 * DAY) })] }, silent);
+    expect(readingOf(idle).band).toBe('dormant');
+    // The later of the two dates counts: an old commit does not age a task with a recent session.
+    const active = task({ local: [checkout({ ahead: 2, lastCommitAt: instant(-9 * DAY) })] });
+    expect(readingOf(active).band).toBe('yours');
+    // A delivered task with a fresh commit is not left behind by silence alone.
+    const resumed = task(
+      { pullRequests: [pullRequest(MERGED)], local: [checkout({ ahead: 1, lastCommitAt: instant(-HOUR) })] },
+      silent,
+    );
+    expect(readingOf(resumed)).toMatchObject({ situation: { reason: 'unpushed-commits' }, band: 'yours' });
+  });
+  test('seven days exactly is not yet dormant; one millisecond more is', () => {
+    const resume = situation('to-resume', 'failing-checks');
+    expect(deriveWorkThreadBand(task({}, { lastActivityAt: instant(-7 * DAY) }), resume, NOW)).toBe('yours');
+    expect(deriveWorkThreadBand(task({}, { lastActivityAt: instant(-7 * DAY - 1) }), resume, NOW)).toBe('dormant');
+    expect(() => deriveWorkThreadBand(fresh, resume, 'not a date')).toThrow(RangeError);
+    expect(() => readWorkThread(fresh, current, 'not a date')).toThrow(RangeError);
+  });
+  test('derived situations land in the expected bands', () => {
+    const bandOf = (value: WorkThreadAssembledRow) => readingOf(value).band;
+    expect(bandOf(task({ pullRequests: [pullRequest({ checksRollup: 'failure' })] }))).toBe('yours');
+    expect(bandOf(task({}, { runningSessions: 1 }))).toBe('in-flight');
+    expect(bandOf(task({}, { thread: { ...thread, followState: 'done', doneAt: NOW } }))).toBe('done');
+    expect(bandOf(task({ pullRequests: [pullRequest({ checksRollup: 'pending' })] }))).toBe('in-flight');
+    // A delivered task whose checkout was not read is tidying, though no end is suggested for it.
+    const unreadCheckout = task({ pullRequests: [pullRequest(MERGED)] }, { links: [sessionLink, branchLink] });
+    expect(readingOf(unreadCheckout)).toMatchObject({
+      situation: { hint: 'undecided', reason: 'unread-checkout' },
+      band: 'to-tidy',
+      waitSince: { at: MERGED.mergedAt, basis: 'merged' },
+    });
+    expect(
+      bandOf(task({ pullRequests: [pullRequest(MERGED)], local: [checkout({ dirty: true, untrackedCount: 1 })] })),
+    ).toBe('to-tidy');
+    expect(bandOf(task({ pullRequests: [pullRequest(MERGED)], jiraIssues: [ticket('in-progress')] }))).toBe('to-tidy');
+    // A task ranked only by an unread source owes the operator no known step.
+    expect(situationOf(task({ local: [neverReadCheckout] })).hint).toBe('undecided');
+    expect(bandOf(task({ local: [neverReadCheckout] }))).toBe('in-flight');
+    expect(bandOf(task())).toBe('in-flight');
+  });
+
+  describe('a wait is dated by its source, never by a collection', () => {
+    const waitOf = (value: WorkThreadAssembledRow) => readingOf(value).waitSince;
+    const milestone = (when: WorkThreadMark['at'], fact: WorkThreadMark['fact'], number = 42): WorkThreadMark => ({
+      at: when,
+      fact,
+      harness: null,
+      kind: 'event',
+      label: null,
+      source: { key: `github.com/test/repo#${number}`, label: `PR #${number}` },
+    });
+    test('an agent question dates the wait from the earliest question still asked', () => {
+      const value = task(
+        {},
+        {
+          nativeRequests: [
+            nativeRequest({ key: 'late', askedAt: instant(-2 * HOUR) }),
+            nativeRequest({ key: 'early', askedAt: instant(-5 * HOUR) }),
+            nativeRequest({ key: 'undated', askedAt: null }),
+          ],
+        },
+      );
+      expect(waitOf(value)).toEqual({ at: instant(-5 * HOUR), basis: 'asked' });
+      expect(waitOf({ ...value, nativeRequests: [nativeRequest({ askedAt: null })] })).toEqual({
+        at: value.lastActivityAt,
+        basis: 'activity',
+      });
+    });
+    test('a delivered task waits since its latest merge', () => {
+      const value = task({
+        pullRequests: [
+          pullRequest({ ...MERGED, mergedAt: instant(-3 * DAY) }),
+          pullRequest({ ...MERGED, mergedAt: instant(-DAY), number: 43 }),
+          pullRequest({ ...CLOSED, closedAt: instant(-HOUR), number: 44 }),
+        ],
+      });
+      expect(situationOf(value).reason).toBe('merged-complete');
+      expect(waitOf(value)).toEqual({ at: instant(-DAY), basis: 'merged' });
+      expect(waitOf(task({ pullRequests: [pullRequest({ ...MERGED, mergedAt: null })] }))).toEqual({
+        at: fresh.lastActivityAt,
+        basis: 'activity',
+      });
+    });
+    test('a task closed without merge waits since its latest closing', () => {
+      const value = task({
+        pullRequests: [
+          pullRequest({ ...CLOSED, closedAt: instant(-4 * DAY) }),
+          pullRequest({ ...CLOSED, closedAt: instant(-2 * DAY), number: 43 }),
+        ],
+      });
+      expect(waitOf(value)).toEqual({ at: instant(-2 * DAY), basis: 'closed' });
+      expect(waitOf(task({ pullRequests: [pullRequest({ state: 'CLOSED', closedAt: null })] })).basis).toBe('activity');
+    });
+    test('a checkout to look at after a closing waits since the latest closing', () => {
+      const value = task({ pullRequests: [pullRequest(CLOSED)] }, { links: [sessionLink, branchLink] });
+      expect(situationOf(value).reason).toBe('unread-checkout');
+      expect(waitOf(value)).toEqual({ at: CLOSED.closedAt, basis: 'closed' });
+    });
+    test('a pull request step waits since its latest milestone, else since the pull request opened', () => {
+      const failing = pullRequest({ checksRollup: 'failure', createdAt: instant(-6 * DAY) });
+      const marks: readonly WorkThreadMark[] = [
+        milestone(instant(-6 * DAY), 'pull-request-opened'),
+        milestone(instant(-2 * DAY), 'pull-request-approved'),
+        // Another pull request and a session are not milestones of this one.
+        milestone(instant(-DAY), 'pull-request-merged', 43),
+        { at: instant(-HOUR), fact: null, harness: 'claude', kind: 'session', label: null, source: null },
+      ];
+      const value = task({ pullRequests: [failing] }, { marks });
+      expect(situationOf(value).reason).toBe('failing-checks');
+      expect(waitOf(value)).toEqual({ at: instant(-2 * DAY), basis: 'pull-request' });
+      expect(waitOf({ ...value, marks: [] })).toEqual({ at: instant(-6 * DAY), basis: 'pull-request' });
+      // The observation date of the pull request is never the start of a wait.
+      expect(failing.latest?.observedAt).toBe(NOW);
+      expect(waitOf(task({ pullRequests: [pullRequest({ checksRollup: 'failure', createdAt: null })] }))).toEqual({
+        at: fresh.lastActivityAt,
+        basis: 'activity',
+      });
+    });
+    test('local work waits since the last commit of its checkout', () => {
+      const dirty = task({ local: [checkout({ dirty: true, modifiedCount: 2, lastCommitAt: instant(-4 * DAY) })] });
+      expect(situationOf(dirty).reason).toBe('local-files');
+      expect(waitOf(dirty)).toEqual({ at: instant(-4 * DAY), basis: 'last-commit' });
+      const unpushed = task({ local: [checkout({ ahead: 2, lastCommitAt: instant(-3 * DAY) })] });
+      expect(situationOf(unpushed).reason).toBe('unpushed-commits');
+      expect(waitOf(unpushed)).toEqual({ at: instant(-3 * DAY), basis: 'last-commit' });
+      expect(waitOf(task({ local: [checkout({ ahead: 2, lastCommitAt: null })] })).basis).toBe('activity');
+    });
+    test('any other reason waits since the last activity', () => {
+      const open = task({ jiraIssues: [ticket('in-progress')] });
+      expect(situationOf(open).reason).toBe('jira-open');
+      expect(waitOf(open)).toEqual({ at: open.lastActivityAt, basis: 'activity' });
+      expect(waitOf(task())).toEqual({ at: fresh.lastActivityAt, basis: 'activity' });
+      const running = task({}, { runningSessions: 1 });
+      expect(waitOf(running)).toEqual({ at: running.lastActivityAt, basis: 'activity' });
+    });
+    test('the wait start of a hand-made situation follows its reason and remainders', () => {
+      expect(deriveWorkThreadWaitSince(fresh, { reason: 'next-step', remainders: [] })).toEqual({
+        at: fresh.lastActivityAt,
+        basis: 'activity',
+      });
+    });
+  });
+
+  test('the vocabularies list every value a reading can carry, once', () => {
+    for (const list of [
+      WORK_THREAD_REMAINDER_KINDS,
+      WORK_THREAD_SITUATION_REASONS,
+      WORK_THREAD_SITUATION_HINTS,
+      WORK_THREAD_SITUATION_ACTIONS,
+      WORK_THREAD_BANDS,
+      WORK_THREAD_WAIT_BASES,
+      WORK_THREAD_REMAINDER_SOURCES,
+    ]) {
+      expect(new Set(list).size).toBe(list.length);
+    }
+    expect(WORK_THREAD_BANDS).toEqual(['yours', 'in-flight', 'to-tidy', 'dormant', 'done']);
+    expect(WORK_THREAD_REMAINDER_KINDS).toHaveLength(21);
   });
 });

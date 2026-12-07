@@ -1,5 +1,11 @@
 import { describe, expect, test } from 'bun:test';
-import { parseWorkThreadCommand } from '@ai-usage/report-core/work-thread';
+import { parseWorkThreadCommand, WORK_THREAD_BOUNDS } from '@ai-usage/report-core/work-thread';
+import {
+  WORK_THREAD_PLAIN_REMAINDER_KINDS,
+  WORK_THREAD_REMAINDER_KINDS,
+  type WorkThreadRemainder,
+} from '@ai-usage/report-core/work-thread-situation';
+import { WORK_THREAD_VIEW_BOUNDS } from '@ai-usage/report-core/work-thread-view';
 import { parse, safeParse } from 'valibot';
 import {
   workThreadEpisodeSchema,
@@ -61,6 +67,16 @@ const row = {
   links: [],
   markers: { jiraIssues: [], local: [], pullRequests: [] },
   marks: [],
+  reading: {
+    band: 'in-flight',
+    situation: {
+      action: 'copy-context',
+      hint: 'undecided',
+      reason: 'source-unknown',
+      remainders: [{ key: id, observedAt: null, source: 'sessions', kind: 'source-unknown' }],
+    },
+    waitSince: { at, basis: 'activity' },
+  },
   runningSessions: 0,
   sessionCount: 1,
   thread: {
@@ -112,6 +128,74 @@ describe('Work thread wire contract', () => {
     ]) {
       expect(safeParse(workThreadRowSchema, { ...row, delegatedSessionCount }).success).toBe(false);
     }
+  });
+  test('a reading is required and strict, with one shape per remainder kind', () => {
+    const evidence = { key: 'github.com/test/repo#42', observedAt: at, source: 'github' } as const;
+    const request = {
+      key: 'request',
+      sessionKey: 'session:test/codex/one',
+      machineId: 'test',
+      harness: 'codex',
+      sourceSessionId: 'one',
+      callId: null,
+      questionId: null,
+      askedAt: at,
+      answeredAt: null,
+      observedAt: at,
+      text: 'Choose?',
+      state: 'open',
+      evidence: 'codex-request-user-input',
+      detail: 'No attributable answer.',
+    } as const;
+    const every: readonly WorkThreadRemainder[] = [
+      { ...evidence, source: 'sessions', kind: 'native-request', request },
+      { ...evidence, source: 'local', kind: 'local-files', modified: 1, staged: null, untracked: 0 },
+      { ...evidence, kind: 'unpushed-commits', count: 2 },
+      { ...evidence, kind: 'running-session', count: 1 },
+      { ...evidence, kind: 'unresolved-review-threads', count: 3 },
+      { ...evidence, kind: 'merge-conflict', baseRef: 'main' },
+      { ...evidence, kind: 'behind-base', baseRef: null },
+      { ...evidence, kind: 'source-unavailable', outcome: 'network' },
+      ...WORK_THREAD_PLAIN_REMAINDER_KINDS.map((kind) => ({ ...evidence, kind })),
+    ];
+    expect(new Set(every.map((item) => item.kind))).toEqual(new Set(WORK_THREAD_REMAINDER_KINDS));
+    const withRemainders = (remainders: readonly unknown[]) => ({
+      ...row,
+      reading: { ...row.reading, situation: { ...row.reading.situation, remainders } },
+    });
+    expect(parse(workThreadRowSchema, withRemainders(every)).reading.situation.remainders).toEqual(every);
+    const { reading: _omitted, ...missingReading } = row;
+    expect(safeParse(workThreadRowSchema, missingReading).success).toBe(false);
+    for (const reading of [
+      { ...row.reading, extra: true },
+      { ...row.reading, band: 'later' },
+      { ...row.reading, waitSince: { at, basis: 'observed' } },
+      { ...row.reading, waitSince: { at: 'yesterday', basis: 'activity' } },
+      { ...row.reading, situation: { ...row.reading.situation, hint: 'blocked' } },
+      { ...row.reading, situation: { ...row.reading.situation, reason: 'nothing' } },
+      { ...row.reading, situation: { ...row.reading.situation, action: 'merge' } },
+    ]) {
+      expect(safeParse(workThreadRowSchema, { ...row, reading }).success).toBe(false);
+    }
+    for (const remainder of [
+      { ...evidence, kind: 'unknown-kind' },
+      { ...evidence, kind: 'open-pr', count: 1 },
+      { ...evidence, kind: 'unpushed-commits' },
+      { ...evidence, kind: 'unpushed-commits', count: -1 },
+      { ...evidence, kind: 'merge-conflict' },
+      { ...evidence, kind: 'source-unavailable', outcome: '' },
+      { ...evidence, kind: 'native-request', request: { ...request, extra: true } },
+      { ...evidence, source: 'disk', kind: 'open-pr' },
+      { ...evidence, key: '', kind: 'open-pr' },
+    ]) {
+      expect(safeParse(workThreadRowSchema, withRemainders([remainder])).success).toBe(false);
+    }
+    // The bound holds what a row can produce: its native requests, every marker list and link, the task's own.
+    const bound =
+      WORK_THREAD_VIEW_BOUNDS.maxNativeRequests + (5 + 9 + 3 + 1) * WORK_THREAD_BOUNDS.maxLinksPerThread + 4;
+    const many = Array.from({ length: bound }, () => ({ ...evidence, kind: 'source-unknown' }));
+    expect(safeParse(workThreadRowSchema, withRemainders(many)).success).toBe(true);
+    expect(safeParse(workThreadRowSchema, withRemainders([...many, many[0]])).success).toBe(false);
   });
   test('a task volume is required, exact, and its API value obeys the domain measurement', () => {
     expect(row.volume).toEqual(parse(workThreadRowSchema, row).volume);

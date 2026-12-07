@@ -109,7 +109,6 @@
           now: data.generatedAt,
           rows: data.rows,
           scale: frame.scale,
-          sourcesOf: (threadId) => data.rowSources.get(threadId) ?? data.sources,
         })
       : [],
   );

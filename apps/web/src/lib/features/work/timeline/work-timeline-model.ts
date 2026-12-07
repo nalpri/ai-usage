@@ -7,7 +7,6 @@ import {
   type WorkThreadFactEventKind,
   type WorkThreadPullRequestMarker,
   type WorkThreadRow,
-  type WorkThreadSourceStatus,
 } from '@ai-usage/report-core/work-thread-view';
 import {
   harnessName,
@@ -877,13 +876,12 @@ export const timelineLanes = (input: {
   readonly now: string;
   readonly rows: readonly WorkThreadRow[];
   readonly scale: TimelineScale;
-  /** The source statuses of the read a task came from: its hint is qualified by them alone. */
-  readonly sourcesOf: (threadId: string) => readonly WorkThreadSourceStatus[];
 }): readonly TimelineLane[] => {
-  const { grouping, now, rows, scale, sourcesOf } = input;
+  const { grouping, now, rows, scale } = input;
   const columnIndexes = new Map(scale.columns.map((column, index) => [column.key, index]));
   const drafts = rows.map((row): TaskDraft => {
-    const situation = threadSituationCopy(row, now, sourcesOf(row.thread.threadId), scale.timeZone);
+    // The hint is the row's served reading, read with the sources and the time of its own page.
+    const situation = threadSituationCopy(row, scale.timeZone);
     const parts = taskTrackParts(row, scale, columnIndexes, now);
     return {
       parts,

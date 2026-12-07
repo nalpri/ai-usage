@@ -19,6 +19,17 @@ import {
   type WorkThreadCommandResult,
 } from '@ai-usage/report-core/work-thread';
 import {
+  WORK_THREAD_BANDS,
+  WORK_THREAD_BASE_REMAINDER_KINDS,
+  WORK_THREAD_COUNTED_REMAINDER_KINDS,
+  WORK_THREAD_PLAIN_REMAINDER_KINDS,
+  WORK_THREAD_REMAINDER_SOURCES,
+  WORK_THREAD_SITUATION_ACTIONS,
+  WORK_THREAD_SITUATION_HINTS,
+  WORK_THREAD_SITUATION_REASONS,
+  WORK_THREAD_WAIT_BASES,
+} from '@ai-usage/report-core/work-thread-situation';
+import {
   WORK_THREAD_FACT_EVENT_KINDS,
   WORK_THREAD_SOURCE_STATES,
   WORK_THREAD_TABS,
@@ -142,6 +153,51 @@ const apiValue = (value: unknown): ApiPriceMeasurement | null => {
     return null;
   }
 };
+/*
+ * The most remainders one row can produce (`deriveWorkThreadSituation` plus the page's sessions
+ * remainder): one per native request it serves; per linked or reached source, at most 5 for a
+ * checkout (unread or failed, stale, files, commits, unknown counts), 9 for a pull request (unread
+ * or failed, stale, then changes requested, checks, conflict, behind base, unresolved threads,
+ * awaiting review, draft or ready to merge) and 3 for a ticket, each marker list bounded by the
+ * link bound, plus one per link with no marker at all; and 4 for the task (partial native-request
+ * coverage, sessions not all read, a running session, the page's sessions source).
+ */
+const MAX_REMAINDERS_PER_ROW =
+  WORK_THREAD_VIEW_BOUNDS.maxNativeRequests + (5 + 9 + 3 + 1) * WORK_THREAD_BOUNDS.maxLinksPerThread + 4;
+const remainderEvidence = {
+  key: pipe(string(), minLength(1), maxLength(4096)),
+  observedAt: nullable(instant),
+  source: picklist(WORK_THREAD_REMAINDER_SOURCES),
+} as const;
+const remainder = variant('kind', [
+  strictObject({ ...remainderEvidence, kind: literal('native-request'), request: nativeRequest }),
+  strictObject({
+    ...remainderEvidence,
+    kind: literal('local-files'),
+    modified: nullable(count),
+    staged: nullable(count),
+    untracked: nullable(count),
+  }),
+  strictObject({ ...remainderEvidence, kind: picklist(WORK_THREAD_COUNTED_REMAINDER_KINDS), count }),
+  strictObject({
+    ...remainderEvidence,
+    kind: picklist(WORK_THREAD_BASE_REMAINDER_KINDS),
+    baseRef: nullable(pipe(string(), maxLength(WORK_THREAD_BOUNDS.maxKey))),
+  }),
+  strictObject({ ...remainderEvidence, kind: literal('source-unavailable'), outcome: text }),
+  strictObject({ ...remainderEvidence, kind: picklist(WORK_THREAD_PLAIN_REMAINDER_KINDS) }),
+]);
+/** A task's reading, computed per read by report-core; the browser words it and never derives it. */
+const reading = strictObject({
+  band: picklist(WORK_THREAD_BANDS),
+  situation: strictObject({
+    action: picklist(WORK_THREAD_SITUATION_ACTIONS),
+    hint: picklist(WORK_THREAD_SITUATION_HINTS),
+    reason: picklist(WORK_THREAD_SITUATION_REASONS),
+    remainders: pipe(array(remainder), maxLength(MAX_REMAINDERS_PER_ROW)),
+  }),
+  waitSince: strictObject({ at: instant, basis: picklist(WORK_THREAD_WAIT_BASES) }),
+});
 const reference = strictObject({
   threadId: id,
   title: pipe(string(), minLength(1), maxLength(WORK_THREAD_BOUNDS.maxTitle)),
@@ -169,6 +225,7 @@ export const workThreadRowSchema = strictObject({
     ),
     maxLength(WORK_THREAD_VIEW_BOUNDS.maxMarksPerRow),
   ),
+  reading,
   runningSessions: count,
   sessionCount: count,
   thread,

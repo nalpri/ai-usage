@@ -2,12 +2,13 @@
 import { harnessDisplayLabel } from '@ai-usage/report-core/harness-metadata';
 import { parseWorkThreadLinkKey, WORK_THREAD_BOUNDS, type WorkThreadEvent } from '@ai-usage/report-core/work-thread';
 import {
-  deriveWorkThreadSituation,
   isUnreadRemainder,
   settledPullRequests,
   WORK_THREAD_STALE_AFTER_MS,
+  type WorkThreadBand,
   type WorkThreadRemainder,
   type WorkThreadSituation,
+  type WorkThreadWaitSince,
 } from '@ai-usage/report-core/work-thread-situation';
 import {
   WORK_THREAD_VIEW_BOUNDS,
@@ -775,31 +776,6 @@ export const remainderEvidenceCopy = (remainder: WorkThreadRemainder, timeZone: 
   ' · ' +
   (remainder.observedAt === null ? 'date unknown' : threadDate(remainder.observedAt, timeZone));
 
-const sessionSourceRemainder = (
-  row: WorkThreadRow,
-  sources: readonly WorkThreadSourceStatus[],
-  now: string,
-): WorkThreadRemainder | null => {
-  const link = row.links.find((item) => item.kind === 'session' && item.detachedAt === null);
-  if (!link && row.sessionCount === 0 && row.delegatedSessionCount === 0) {
-    return null;
-  }
-  const source = sources.find((item) => item.source === 'sessions');
-  if (!source) {
-    return { key: link?.key ?? row.thread.threadId, source: 'sessions', observedAt: null, kind: 'source-unknown' };
-  }
-  const evidence = { key: link?.key ?? row.thread.threadId, source: 'sessions' as const, observedAt: source.lastRunAt };
-  if (source.state !== 'ok') {
-    return { ...evidence, kind: 'source-unavailable', outcome: source.state };
-  }
-  if (source.lastRunAt === null) {
-    return { ...evidence, kind: 'source-unknown' };
-  }
-  return Date.parse(now) - Date.parse(source.lastRunAt) > WORK_THREAD_STALE_AFTER_MS
-    ? { ...evidence, kind: 'source-stale' }
-    : null;
-};
-
 /** The pull requests last known in one end state, in words; nothing when there is none. */
 const settledPullRequestsCopy = (row: WorkThreadRow, state: 'MERGED' | 'CLOSED'): string | null => {
   const numbers = row.markers.pullRequests.flatMap((marker) => {
@@ -950,7 +926,7 @@ const situationWords = (
       const primary = situation.remainders.find((remainder) => remainder.kind === situation.reason);
       if (primary === undefined) {
         // A running session always carries its own remainder: without one the situation is not
-        // the one `deriveWorkThreadSituation` produced, and no copy is invented for it.
+        // the one the server read, and no copy is invented for it.
         if (situation.reason === 'running-session') {
           throw new Error('A running-session situation carries no running-session remainder.');
         }
@@ -979,14 +955,9 @@ const situationWords = (
   }
 };
 
-export const threadSituationCopy = (
-  row: WorkThreadRow,
-  now: string,
-  sources: readonly WorkThreadSourceStatus[],
-  timeZone = 'UTC',
-) => {
-  const sessionRemainder = sessionSourceRemainder(row, sources, now);
-  const situation = deriveWorkThreadSituation(row, now, sessionRemainder ? [sessionRemainder] : []);
+/** The words of a task's served situation; the situation itself is read on the server (`row.reading`). */
+export const threadSituationCopy = (row: WorkThreadRow, timeZone = 'UTC') => {
+  const { situation } = row.reading;
   const label = {
     'to-resume': 'To resume',
     'in-progress': 'In progress',
@@ -1054,14 +1025,15 @@ export const threadRowMeta = (row: WorkThreadRow): string => {
   return parts.join(' · ');
 };
 
+/** The words of each band the server reads (`row.reading.band`), in band order. */
 export const THREAD_BANDS = [
   { band: 'yours', label: 'Yours', note: 'An answer, a fix or a merge waits on you' },
   { band: 'in-flight', label: 'In flight', note: 'Recent activity, nothing waits on you' },
   { band: 'to-tidy', label: 'To tidy', note: 'Delivered, closed or finished: tidy up and end the follow-up' },
   { band: 'dormant', label: 'Dormant', note: 'No activity for 7 days or more' },
   { band: 'done', label: 'Done', note: 'Follow-up ended' },
-] as const;
-export type ThreadBand = (typeof THREAD_BANDS)[number]['band'];
+] as const satisfies readonly { readonly band: WorkThreadBand; readonly label: string; readonly note: string }[];
+export type ThreadBand = WorkThreadBand;
 
 /** The band the URL filters on; an unknown value filters nothing. */
 export const threadBandFilter = (search: URLSearchParams): ThreadBand | null => {
@@ -1077,136 +1049,7 @@ const elapsedBetween = (at: string, now: string): number => {
   return elapsed;
 };
 
-/**
- * Whose move it is, first match first: an end, something left behind, silence, a step that waits
- * on the operator. Any other recent task is in flight: nothing known waits on the operator.
- */
-export const threadBand = (
-  row: WorkThreadRow,
-  situation: Pick<WorkThreadSituation, 'hint' | 'reason' | 'remainders'>,
-  now: string,
-): ThreadBand => {
-  if (situation.hint === 'done') {
-    return 'done';
-  }
-  if (situation.hint === 'ready-to-close') {
-    return 'to-tidy';
-  }
-  // Silence is measured from the later of the last session activity and the source's own date
-  // for the current wait: a commit made today is activity, whatever the age of the last session.
-  const since = threadWaitSince(row, situation).at;
-  const lastMove = Date.parse(since) > Date.parse(row.lastActivityAt) ? since : row.lastActivityAt;
-  const stale = elapsedBetween(lastMove, now) > WORK_THREAD_STALE_AFTER_MS;
-  // A delivered task whose checkout was not read is tidying too: the checkout is what is left to look at.
-  const leftBehind =
-    situation.reason === 'local-files' ||
-    situation.reason === 'jira-open' ||
-    situation.reason === 'unread-checkout' ||
-    stale;
-  if (leftBehind && settledPullRequests(row) !== null) {
-    return 'to-tidy';
-  }
-  if (stale) {
-    return 'dormant';
-  }
-  return situation.hint === 'to-resume' ? 'yours' : 'in-flight';
-};
-
-export interface ThreadWaitSince {
-  readonly at: string;
-  readonly basis: 'asked' | 'pull-request' | 'merged' | 'closed' | 'last-commit' | 'activity';
-}
-
-const instantAtEdge = (
-  instants: readonly (string | null | undefined)[],
-  edge: 'earliest' | 'latest',
-): string | null => {
-  const direction = edge === 'latest' ? 1 : -1;
-  let found: string | null = null;
-  for (const at of instants) {
-    if (typeof at === 'string' && (found === null || direction * (Date.parse(at) - Date.parse(found)) > 0)) {
-      found = at;
-    }
-  }
-  return found;
-};
-
-const sourceWaitStart = (
-  row: WorkThreadRow,
-  { reason, remainders }: Pick<WorkThreadSituation, 'reason' | 'remainders'>,
-): { readonly at: string | null; readonly basis: ThreadWaitSince['basis'] } | null => {
-  const pullRequests = row.markers.pullRequests.flatMap((marker) => {
-    const fact = lastKnownFact(marker);
-    return fact === null ? [] : [{ key: marker.key, fact }];
-  });
-  if (reason === 'native-request') {
-    const asked = remainders.flatMap((item) => (item.kind === 'native-request' ? [item.request.askedAt] : []));
-    return { at: instantAtEdge(asked, 'earliest'), basis: 'asked' };
-  }
-  if (reason === 'merged-complete') {
-    return {
-      at: instantAtEdge(
-        pullRequests.map(({ fact }) => fact.mergedAt),
-        'latest',
-      ),
-      basis: 'merged',
-    };
-  }
-  if (reason === 'closed-unmerged') {
-    return {
-      at: instantAtEdge(
-        pullRequests.map(({ fact }) => fact.closedAt),
-        'latest',
-      ),
-      basis: 'closed',
-    };
-  }
-  if (reason === 'unread-checkout') {
-    // The checkout has waited to be looked at since the pull requests settled.
-    const merged = instantAtEdge(
-      pullRequests.map(({ fact }) => fact.mergedAt),
-      'latest',
-    );
-    return merged === null
-      ? {
-          at: instantAtEdge(
-            pullRequests.map(({ fact }) => fact.closedAt),
-            'latest',
-          ),
-          basis: 'closed',
-        }
-      : { at: merged, basis: 'merged' };
-  }
-  const primary = remainders.find((item) => item.kind === reason);
-  if (primary?.source === 'github') {
-    const milestones = row.marks.flatMap((mark) =>
-      mark.fact !== null && mark.source?.key === primary.key ? [mark.at] : [],
-    );
-    const created = pullRequests.find(({ key }) => key === primary.key)?.fact.createdAt;
-    return { at: instantAtEdge(milestones, 'latest') ?? created ?? null, basis: 'pull-request' };
-  }
-  if (primary !== undefined && (reason === 'local-files' || reason === 'unpushed-commits')) {
-    const commits = row.markers.local.flatMap((marker) =>
-      marker.key === primary.key && marker.latest?.outcome === 'observed' ? [marker.latest.lastCommitAt] : [],
-    );
-    return { at: instantAtEdge(commits, 'latest'), basis: 'last-commit' };
-  }
-  return null;
-};
-
-/**
- * When the current wait began, from the sources' own dates (a question asked, a merge, a milestone,
- * a commit), never from the date the product observed them. Without one, the last activity.
- */
-export const threadWaitSince = (
-  row: WorkThreadRow,
-  situation: Pick<WorkThreadSituation, 'reason' | 'remainders'>,
-): ThreadWaitSince => {
-  const start = sourceWaitStart(row, situation);
-  return start === null || start.at === null
-    ? { at: row.lastActivityAt, basis: 'activity' }
-    : { at: start.at, basis: start.basis };
-};
+export type ThreadWaitSince = WorkThreadWaitSince;
 
 const WAIT_SINCE_LABELS = {
   asked: 'Asked',
