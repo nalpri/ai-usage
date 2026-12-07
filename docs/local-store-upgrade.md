@@ -610,7 +610,7 @@ Collection and the session detail now read a Claude transcript the same way:
 one parse, given the `agent-<id>.meta.json` sidecars of the session's
 sub-agents (its `subagents` directory and each `workflows/<run>/` directory).
 Usage stays at version 5: no table, column, row key or merge bundle change, so
-no migration and no pre-migration snapshot. The first start does four things:
+no migration and no pre-migration snapshot. The first start does five things:
 
 1. **One re-read of every Claude transcript.** The Claude collector cache
    version rises to 28, so the first Claude pass parses every transcript still
@@ -649,9 +649,17 @@ no migration and no pre-migration snapshot. The first start does four things:
    session takes its parent's subscription and usage ownership from the kept
    copy, so its row may be rewritten once with it. No other Codex row changes,
    and the Codex row count does not change.
+5. **One re-read of every OpenCode and Cursor database** (packet F). The
+   OpenCode and Cursor collector caches move to one entry layout (OpenCode
+   cache version 19, Cursor 10), so the first start reads every OpenCode and
+   Cursor database once more; the Claude cache change rides the re-read
+   version 28 already announces. A pass that reuses the cache now reports the
+   same warnings as the pass that read the files (a Cursor pass served from its
+   cache used to drop them). No OpenCode or Cursor row changes.
 
 Claude's tokens, cost, calls and rounds do not change; Codex totals change only
-on the rows of point 4 and their children. OpenCode and Cursor are not touched.
+on the rows of point 4 and their children; OpenCode and Cursor rows do not
+change.
 
 Rollback: an older binary ignores cache version 28 and re-reads every
 transcript. It stores the rows again without the sidecar links and loses no
@@ -659,7 +667,8 @@ usage; the launch edges already stored stay. Coverage rows return to what the
 older reading finds: those the sidecars completed flip back to partial, and
 those an unread sidecar made partial flip back to complete. An older binary
 emits the last Codex copy in session order again and rewrites the rows of
-point 4 back once; no usage is lost. Back up the usage
+point 4 back once; no usage is lost. It ignores the new OpenCode and Cursor
+cache files and reads those databases once more. Back up the usage
 store first (see [Backup](#backup)). These changes were validated on
 disposable stores only.
 
