@@ -393,7 +393,7 @@ const writeCursorDatabase = (
     );
     insert.run(
       `bubbleId:${composer}:bubble-reply-2`,
-      // A zero instant moves with the others but does not anchor the shift.
+      // A zero instant stays zero and does not anchor the shift.
       JSON.stringify({ createdAt: 0, tokenCount: { cacheWriteTokens: 3, inputTokens: 4, outputTokens: 1 }, type: 2 }),
     );
     insert.run('composerData:other-composer', JSON.stringify({ createdAt: 0, name: 'Other private title' }));
