@@ -95,6 +95,18 @@ describe('Session contract', () => {
     expect(standardValidate(sessionLookupRequestSchema, { revision: 'revision-1', rowId: 'row-1', extra: 1 }).ok).toBe(
       false,
     );
+    // A source identity is asked as stored: surrounding whitespace passes, an empty value does not.
+    const lookupSource = { harness: 'Codex ', machineId: ' machine-1', sourceSessionId: 'session-1 ' };
+    expect(
+      safeParse(sessionLookupRequestSchema, { revision: 'revision-1', rowId: 'row-1', source: lookupSource }).success,
+    ).toBe(true);
+    expect(
+      safeParse(sessionLookupRequestSchema, {
+        revision: 'revision-1',
+        rowId: 'row-1',
+        source: { ...lookupSource, sourceSessionId: '' },
+      }).success,
+    ).toBe(false);
     expect(
       standardValidate(sessionNeighborRequestSchema, {
         query: queryRequest,

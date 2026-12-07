@@ -1002,6 +1002,34 @@ interface LookupRecord {
 }
 
 /**
+ * The one plain session row of the requested source session, when the row identity matched nothing.
+ * The facets index narrows to the revision, harness and machine before `row_json` is read; zero or
+ * several rows answer nothing (never a guess), as `projectSessionLookup` does.
+ */
+const lookupBySourceSession = (
+  database: SessionQuerySqliteDatabase,
+  request: SessionLookupRequest,
+  trace?: SessionQuerySqliteTrace,
+): LookupRecord | undefined => {
+  if (request.source === undefined) {
+    return;
+  }
+  const records = executeAll<LookupRecord>(
+    database,
+    `SELECT row_json
+    FROM session_rows
+    WHERE harness = ?
+      AND machine_id = ?
+      AND json_extract(row_json, '$.source.sourceSessionId') = ?
+      AND COALESCE(json_extract(row_json, '$.campaignTotalCount'), 1) <= 1
+    LIMIT 2`,
+    [request.source.harness, request.source.machineId, request.source.sourceSessionId],
+    trace,
+  );
+  return records.length === 1 ? records[0] : undefined;
+};
+
+/**
  * One row by its stable identity. A deep link names a row the current window
  * may not have loaded; the served projection already stores the presentation
  * row, so this is a single indexed read, never a re-aggregation.
@@ -1025,7 +1053,7 @@ const runSessionLookup = (
   if (records.length > 1) {
     throw new Error('Report revision session row identity is not unique');
   }
-  const record = records[0];
+  const record = records[0] ?? lookupBySourceSession(database, request, trace);
   const row = record ? parsePresentationRow(record.row_json) : null;
   return {
     found: row !== null,

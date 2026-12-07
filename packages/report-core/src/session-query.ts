@@ -165,10 +165,23 @@ export interface SessionNeighborRequest {
   rowId: string;
 }
 
-/** One presentation row by its stable identity at an exact revision, for a deep-linked detail. */
+/** The source session a presentation row reads, which outlives a row identity that hashes changing fields. */
+export interface SessionLookupSource {
+  harness: string;
+  machineId: string;
+  sourceSessionId: string;
+}
+
+/**
+ * One presentation row by its identity at an exact revision, for a deep-linked detail. The row identity
+ * hashes fields that change while a session runs or is retitled, so a detail opened at an older revision
+ * may also name its `source`: when no row has `rowId`, the one plain session row of that source session
+ * answers, and zero or several such rows answer missing (never a guess).
+ */
 export interface SessionLookupRequest {
   revision: string;
   rowId: string;
+  source?: SessionLookupSource;
 }
 
 export class SessionQueryValidationError extends Error {
@@ -599,14 +612,61 @@ export const parseSessionNeighborRequest = (value: unknown): SessionNeighborRequ
   };
 };
 
+// A source identity is asked as the store holds it and compared byte for byte, so
+// surrounding whitespace is part of the value, never a reason to reject it.
+const requireSourceIdentityString = (value: unknown, label: string): string => {
+  if (typeof value !== 'string' || value.length === 0 || value.length > MAX_CURSOR_LENGTH) {
+    throw new SessionQueryValidationError(`${label} must be a non-empty string of at most ${MAX_CURSOR_LENGTH}`);
+  }
+  return value;
+};
+
+const parseSessionLookupSource = (value: unknown): SessionLookupSource => {
+  const record = requireRecord(value, 'session lookup request.source');
+  assertExactKeys(record, ['harness', 'machineId', 'sourceSessionId'], 'session lookup request.source');
+  return {
+    harness: requireSourceIdentityString(record.harness, 'source.harness'),
+    machineId: requireSourceIdentityString(record.machineId, 'source.machineId'),
+    sourceSessionId: requireSourceIdentityString(record.sourceSessionId, 'source.sourceSessionId'),
+  };
+};
+
 export const parseSessionLookupRequest = (value: unknown): SessionLookupRequest => {
   const record = requireRecord(value, 'session lookup request');
-  assertExactKeys(record, ['revision', 'rowId'], 'session lookup request');
+  assertExactKeys(
+    record,
+    record.source === undefined ? ['revision', 'rowId'] : ['revision', 'rowId', 'source'],
+    'session lookup request',
+  );
   return {
     revision: requireTrimmedString(record.revision, 'revision', MAX_CURSOR_LENGTH),
     rowId: requireTrimmedString(record.rowId, 'rowId', MAX_CURSOR_LENGTH),
+    ...(record.source === undefined ? {} : { source: parseSessionLookupSource(record.source) }),
   };
 };
+
+/** The source identity a lookup can name for this row, or null when the row does not carry a whole one. */
+export const sessionLookupSourceFor = (row: SerializedRow): SessionLookupSource | null => {
+  try {
+    return parseSessionLookupSource({
+      harness: row.harness,
+      machineId: row.source?.machineId,
+      sourceSessionId: row.source?.sourceSessionId,
+    });
+  } catch (cause) {
+    if (cause instanceof SessionQueryValidationError) {
+      return null;
+    }
+    throw cause;
+  }
+};
+
+/** True when the row reads the named source session and is a plain session row, never a campaign aggregate. */
+export const sessionRowMatchesLookupSource = (row: SessionPresentationRow, source: SessionLookupSource): boolean =>
+  (row.campaignTotalCount ?? 1) <= 1 &&
+  row.harness === source.harness &&
+  row.source?.machineId === source.machineId &&
+  row.source?.sourceSessionId === source.sourceSessionId;
 
 const canonicalQueryScope = (request: SessionQueryRequest): string =>
   JSON.stringify({
@@ -644,7 +704,19 @@ export const sessionNeighborFingerprint = (request: SessionNeighborRequest): str
 
 export const sessionLookupFingerprint = (request: SessionLookupRequest): string => {
   const validated = parseSessionLookupRequest(request);
-  return `session-lookup-v1:${fnv1a64(validated.rowId)}`;
+  // A request without `source` keeps the fingerprint plan 142 froze. A request with
+  // one has its own namespace: a row id may spell the JSON text hashed below, and the
+  // two lookups answer differently.
+  return validated.source === undefined
+    ? `session-lookup-v1:${fnv1a64(validated.rowId)}`
+    : `session-lookup-source-v1:${fnv1a64(
+        JSON.stringify([
+          validated.rowId,
+          validated.source.machineId,
+          validated.source.harness,
+          validated.source.sourceSessionId,
+        ]),
+      )}`;
 };
 
 const requireNonNegativeSafeInteger = (value: unknown, label: string): number => {
@@ -1024,7 +1096,11 @@ export const parseSessionLookupResult = (value: unknown, input: SessionLookupReq
   if (record.found !== (row !== null)) {
     throw new SessionQueryValidationError('session lookup result.found must match the presence of its row');
   }
-  if (row !== null && row.rowId !== request.rowId) {
+  if (
+    row !== null &&
+    row.rowId !== request.rowId &&
+    !(request.source !== undefined && sessionRowMatchesLookupSource(row, request.source))
+  ) {
     throw new SessionQueryValidationError('session lookup result.row does not match the requested identity');
   }
   return { found: record.found, requestFingerprint, revision: request.revision, row };
@@ -1770,7 +1846,14 @@ export const projectSessionCampaignChildren = (
 
 export const projectSessionLookup = (rows: SerializedRow[], input: SessionLookupRequest): SessionLookupResult => {
   const request = parseSessionLookupRequest(input);
-  const row = rows.map(enrichSessionPresentationRow).find((candidate) => candidate.rowId === request.rowId) ?? null;
+  const presentationRows = rows.map(enrichSessionPresentationRow);
+  const exact = presentationRows.find((candidate) => candidate.rowId === request.rowId);
+  const { source } = request;
+  const bySource =
+    exact === undefined && source !== undefined
+      ? presentationRows.filter((candidate) => sessionRowMatchesLookupSource(candidate, source))
+      : [];
+  const row = exact ?? (bySource.length === 1 ? (bySource[0] ?? null) : null);
   return {
     found: row !== null,
     requestFingerprint: sessionLookupFingerprint(request),
