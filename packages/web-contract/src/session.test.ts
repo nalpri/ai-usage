@@ -1,5 +1,4 @@
 import { describe, expect, test } from 'bun:test';
-import { safeParse } from 'valibot';
 import {
   sessionCampaignChildrenRequestSchema,
   sessionContract,
@@ -12,6 +11,7 @@ import {
   sessionVcsResolveRequestSchema,
   sessionVcsResolveResponseSchema,
 } from './session';
+import { standardValidate } from './test-fixtures/standard-schema';
 
 const queryRequest = {
   cursor: null,
@@ -56,72 +56,72 @@ describe('Session contract', () => {
   });
 
   test('preserves canonical page input parsing and rejects unknown or invalid fields', () => {
-    const parsed = safeParse(sessionQueryRequestSchema, queryRequest);
-    expect(parsed.success).toBe(true);
-    if (parsed.success) {
-      expect(parsed.output.filters.harness).toEqual(['claude', 'codex']);
-      expect(parsed.output.filters.origin).toEqual([]);
-      expect(parsed.output.filters.query).toBe('search');
+    const parsed = standardValidate(sessionQueryRequestSchema, queryRequest);
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.value.filters.harness).toEqual(['claude', 'codex']);
+      expect(parsed.value.filters.origin).toEqual([]);
+      expect(parsed.value.filters.query).toBe('search');
     }
 
     expect(
-      safeParse(sessionQueryRequestSchema, { ...queryRequest, privatePath: '/private/store.sqlite' }).success,
+      standardValidate(sessionQueryRequestSchema, { ...queryRequest, privatePath: '/private/store.sqlite' }).ok,
     ).toBe(false);
-    expect(safeParse(sessionQueryRequestSchema, { ...queryRequest, pageSize: 0 }).success).toBe(false);
+    expect(standardValidate(sessionQueryRequestSchema, { ...queryRequest, pageSize: 0 }).ok).toBe(false);
     expect(
-      safeParse(sessionQueryRequestSchema, {
+      standardValidate(sessionQueryRequestSchema, {
         ...queryRequest,
         revision: ' revision-1 ',
-      }).success,
+      }).ok,
     ).toBe(false);
   });
 
   test('validates campaign, neighbor, detail, and VCS request identities exactly', () => {
     expect(
-      safeParse(sessionCampaignChildrenRequestSchema, {
+      standardValidate(sessionCampaignChildrenRequestSchema, {
         campaignKey: 'campaign-1',
         query: queryRequest,
-      }).success,
+      }).ok,
     ).toBe(true);
     expect(
-      safeParse(sessionCampaignChildrenRequestSchema, {
+      standardValidate(sessionCampaignChildrenRequestSchema, {
         campaignKey: 'campaign-1',
         extra: true,
         query: queryRequest,
-      }).success,
+      }).ok,
     ).toBe(false);
-    expect(safeParse(sessionNeighborRequestSchema, { query: queryRequest, rowId: 'row-1' }).success).toBe(true);
-    expect(safeParse(sessionLookupRequestSchema, { revision: 'revision-1', rowId: 'row-1' }).success).toBe(true);
-    expect(safeParse(sessionLookupRequestSchema, { revision: 'revision-1', rowId: 'row-1', extra: 1 }).success).toBe(
+    expect(standardValidate(sessionNeighborRequestSchema, { query: queryRequest, rowId: 'row-1' }).ok).toBe(true);
+    expect(standardValidate(sessionLookupRequestSchema, { revision: 'revision-1', rowId: 'row-1' }).ok).toBe(true);
+    expect(standardValidate(sessionLookupRequestSchema, { revision: 'revision-1', rowId: 'row-1', extra: 1 }).ok).toBe(
       false,
     );
     expect(
-      safeParse(sessionNeighborRequestSchema, {
+      standardValidate(sessionNeighborRequestSchema, {
         query: queryRequest,
         rowId: '',
-      }).success,
+      }).ok,
     ).toBe(false);
-    expect(safeParse(sessionDetailRequestSchema, { revision: 'revision-1', rowId: 'row-1' }).success).toBe(true);
+    expect(standardValidate(sessionDetailRequestSchema, { revision: 'revision-1', rowId: 'row-1' }).ok).toBe(true);
     expect(
-      safeParse(sessionDetailRequestSchema, {
+      standardValidate(sessionDetailRequestSchema, {
         revision: 'revision-1',
         rowId: 'row-1',
         token: 'secret',
-      }).success,
+      }).ok,
     ).toBe(false);
-    expect(safeParse(sessionVcsResolveRequestSchema, { revision: 'revision-1', rowId: 'row-1' }).success).toBe(true);
+    expect(standardValidate(sessionVcsResolveRequestSchema, { revision: 'revision-1', rowId: 'row-1' }).ok).toBe(true);
     expect(
-      safeParse(sessionVcsResolveRequestSchema, {
+      standardValidate(sessionVcsResolveRequestSchema, {
         revision: 'revision-1',
         rowId: 'row-1',
         repositoryPath: '/private/repository',
-      }).success,
+      }).ok,
     ).toBe(false);
   });
 
   test('keeps exact-query envelopes JSON-only and validates detail/VCS outputs deeply', () => {
     expect(
-      safeParse(sessionPageOutputSchema, {
+      standardValidate(sessionPageOutputSchema, {
         data: {
           itemCount: 0,
           items: [],
@@ -133,19 +133,19 @@ describe('Session contract', () => {
         ok: true,
         requestFingerprint: 'fingerprint',
         revision: 'revision-1',
-      }).success,
+      }).ok,
     ).toBe(true);
     expect(
-      safeParse(sessionPageOutputSchema, {
+      standardValidate(sessionPageOutputSchema, {
         data: new Date(),
         ok: true,
         requestFingerprint: 'fingerprint',
         revision: 'revision-1',
-      }).success,
+      }).ok,
     ).toBe(false);
 
     expect(
-      safeParse(sessionPageOutputSchema, {
+      standardValidate(sessionPageOutputSchema, {
         data: {
           itemCount: 0,
           items: [],
@@ -158,10 +158,10 @@ describe('Session contract', () => {
         privatePath: '/private/store.sqlite',
         requestFingerprint: 'fingerprint',
         revision: 'revision-1',
-      }).success,
+      }).ok,
     ).toBe(false);
     expect(
-      safeParse(sessionPageOutputSchema, {
+      standardValidate(sessionPageOutputSchema, {
         error: {
           message: 'The revision expired.',
           privateReason: '/private/store.sqlite',
@@ -171,60 +171,60 @@ describe('Session contract', () => {
         ok: false,
         requestFingerprint: 'fingerprint',
         revision: 'revision-1',
-      }).success,
+      }).ok,
     ).toBe(false);
     expect(
-      safeParse(sessionPageOutputSchema, {
+      standardValidate(sessionPageOutputSchema, {
         ok: true,
         requestFingerprint: 'fingerprint',
         revision: 'revision-1',
-      }).success,
+      }).ok,
     ).toBe(false);
 
     expect(
-      safeParse(sessionDetailResponseSchema, {
+      standardValidate(sessionDetailResponseSchema, {
         message: 'Local history is unavailable.',
         reason: 'history-unavailable',
         status: 'unavailable',
-      }).success,
+      }).ok,
     ).toBe(true);
     expect(
-      safeParse(sessionDetailResponseSchema, {
+      standardValidate(sessionDetailResponseSchema, {
         message: 'Local history is unavailable.',
         privatePath: '/private/history.jsonl',
         reason: 'history-unavailable',
         status: 'unavailable',
-      }).success,
+      }).ok,
     ).toBe(false);
     expect(
-      safeParse(sessionDetailResponseSchema, {
+      standardValidate(sessionDetailResponseSchema, {
         lastReadFromLocalHistoryAt: '2026-07-29T11:00:00.000Z',
         message: 'Local history is no longer available.',
         reason: 'not-found',
         status: 'unavailable',
-      }).success,
+      }).ok,
     ).toBe(true);
     expect(
-      safeParse(sessionDetailResponseSchema, {
+      standardValidate(sessionDetailResponseSchema, {
         lastReadFromLocalHistoryAt: '2026-07-29T11:00:00.000Z',
         message: 'Local history is unavailable.',
         reason: 'history-unavailable',
         status: 'unavailable',
-      }).success,
+      }).ok,
     ).toBe(false);
 
     expect(
-      safeParse(sessionVcsResolveResponseSchema, {
+      standardValidate(sessionVcsResolveResponseSchema, {
         reason: 'not-local',
         status: 'unavailable',
-      }).success,
+      }).ok,
     ).toBe(true);
     expect(
-      safeParse(sessionVcsResolveResponseSchema, {
+      standardValidate(sessionVcsResolveResponseSchema, {
         pullRequests: [],
         repositoryUrl: 'file:///private/repository',
         status: 'available',
-      }).success,
+      }).ok,
     ).toBe(false);
   });
 
@@ -239,6 +239,20 @@ describe('Session contract', () => {
       get: () => ({ privatePath: '/private/store.sqlite' }),
     });
 
-    expect(safeParse(sessionPageOutputSchema, output).success).toBe(false);
+    expect(standardValidate(sessionPageOutputSchema, output).ok).toBe(false);
+  });
+
+  test('an envelope with an undeclared key names that key', () => {
+    const failure = {
+      error: { message: 'Revision expired.', revision: 'revision-a', tag: 'RevisionExpired' },
+      ok: false,
+      requestFingerprint: 'fingerprint-a',
+      revision: 'revision-a',
+    };
+    expect<unknown>(standardValidate(sessionPageOutputSchema, failure)).toEqual({ ok: true, value: failure });
+    expect(standardValidate(sessionPageOutputSchema, { ...failure, zzExtra: 1 })).toEqual({
+      ok: false,
+      paths: ['zzExtra'],
+    });
   });
 });

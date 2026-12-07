@@ -973,3 +973,22 @@ store, browser); no source-text matching; no `.only`/`.skip`.
 - Plan 149 cannot import `schema-boundary.ts` (mcp-adapter may depend only on
   skills, `tools/check-package-boundaries.ts:185-186`); it reuses the
   conventions, not the module. Deferred: Operator decision 1 option B (E4).
+
+## Execution note (2026-12-07): phase B first-load bytes
+
+The commit bodies of packets B1 (`b9206c08`) and B2 (`cd8507c0`) say their
+browser first-load numbers are "in the plan 148 phase B report". That report
+is a working note outside the repository; the measured numbers are recorded
+here instead. Initial closure, gzip, against base `7f0918ea` at 315,061 B
+(`bun bundle/closure-delta.ts`, with `test:web-bundle` and
+`test:web-client-manifest` passing at each commit):
+
+| Packet | Commit | First load (gzip) | Against base | Against previous packet |
+|---|---|---:|---:|---:|
+| B1 | `b9206c08` | 341,830 B | +26,769 B (brotli +23,171 B) | +26,769 B |
+| B2 | `cd8507c0` | 341,881 B | +26,820 B | +51 B |
+| B3 | `8b5d2616` | 341,737 B | +26,676 B (brotli +23,225 B) | -144 B |
+
+All of the growth is in the `publication` chunk, where Effect Schema's core
+enters with the shared error map in B1 (its `Bundle-Growth:` line, ADR 0106).
+The B3 commit body carries the same figures.

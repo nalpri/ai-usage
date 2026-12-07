@@ -1,12 +1,11 @@
 import {
+  parseWorkRoutingContext,
+  parseWorkRoutingQualifyOutput,
   type WorkRoutingQualifyInput,
   type WorkRoutingQualifyOutput,
-  workRoutingContextSchema,
   workRoutingContract,
-  workRoutingQualifyOutputSchema,
 } from '@ai-usage/web-contract/work-routing';
 import { implement } from '@orpc/server';
-import { parse } from 'valibot';
 
 export interface WorkRoutingRpcDependencies {
   readonly isDemo: (signal: AbortSignal | undefined) => Promise<boolean>;
@@ -34,7 +33,7 @@ export const createWorkRoutingRpcRouter = (dependencies: WorkRoutingRpcDependenc
         });
       }
       try {
-        return parse(workRoutingContextSchema, await dependencies.readContext(signal));
+        return parseWorkRoutingContext(await dependencies.readContext(signal));
       } catch (error) {
         signal?.throwIfAborted();
         if (isAbortError(error, signal)) {
@@ -51,7 +50,7 @@ export const createWorkRoutingRpcRouter = (dependencies: WorkRoutingRpcDependenc
     // `ok: false` rather than a transport error. Aborts still propagate.
     qualify: workRouting.qualify.handler(async ({ input, signal }): Promise<WorkRoutingQualifyOutput> => {
       try {
-        return parse(workRoutingQualifyOutputSchema, await dependencies.qualify(input, signal));
+        return parseWorkRoutingQualifyOutput(await dependencies.qualify(input, signal));
       } catch (error) {
         signal?.throwIfAborted();
         if (isAbortError(error, signal)) {

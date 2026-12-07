@@ -31,13 +31,14 @@ import {
   MAX_OVERVIEW_REFRESH_BYTES,
   MAX_SERVED_BOOTSTRAP_BYTES,
 } from '@ai-usage/report-core/report-budgets';
+import { contractSchema } from '@ai-usage/report-core/schema-boundary';
 import { parseServedRevision } from '@ai-usage/report-core/served-revision';
 import type { SessionQueryServerResult } from '@ai-usage/report-core/session-query';
 import type { ContractRouterClient } from '@orpc/contract';
-import { boolean, literal, pipe, rawTransform, strictObject, unknown as unknownSchema } from 'valibot';
+import * as Schema from 'effect/Schema';
 import { publicErrorMap } from './errors';
 import { rpcProcedure } from './rpc-procedure';
-import { emptyInputSchema, isJsonWireValue } from './schema-conventions';
+import { EmptyInput, handParserContract, isJsonWireValue } from './schema-conventions';
 
 const PROJECT_SOURCE_REFERENCE_PATTERN = /^project-source:[a-f0-9]{64}$/u;
 const REPORT_MANIFEST_FINGERPRINT = 'report-manifest:v1:{}';
@@ -72,18 +73,9 @@ const assertBoundedJson = (value: unknown, maximumBytes: number, label: string):
   }
 };
 
+/** A contract schema over a hand parser not converted yet: one issue, `Invalid <label>.` */
 const parsedSchema = <Output>(label: string, parser: (value: unknown) => Output) =>
-  pipe(
-    unknownSchema(),
-    rawTransform<unknown, Output>(({ dataset, addIssue, NEVER }) => {
-      try {
-        return parser(dataset.value);
-      } catch {
-        addIssue({ message: `Invalid ${label}.` });
-        return NEVER;
-      }
-    }),
-  );
+  handParserContract(parser, `Invalid ${label}.`);
 
 const parseNonEmptyText = (value: unknown, label: string, maximum = MAX_PROJECT_GROUP_TEXT_CHARACTERS): string => {
   if (typeof value !== 'string' || value.length === 0 || value.length > maximum) {
@@ -436,7 +428,9 @@ const campaignOverridesResultSchema = parsedSchema<CampaignLabelOverridesResult>
   },
 );
 const saveProjectGroupsInputSchema = parsedSchema('project group command', parseSaveProjectGroupsInput);
-const acceptedOutputSchema = strictObject({ accepted: literal(true) });
+const acceptedOutputSchema = contractSchema(Schema.Struct({ accepted: Schema.Literal(true) }));
+// A copy of `Schema.Boolean`: `contractSchema` writes onto its argument, never onto the shared primitive.
+const reportPerfEnabledOutputSchema = contractSchema(Schema.Boolean.annotate({}));
 const providerQuotaRequestSchema = parsedSchema<CoreProviderQuotaHistoryRequest>(
   'provider quota history request',
   parseProviderQuotaHistoryRequest,
@@ -484,7 +478,7 @@ export const reportContract = {
       responseSize: 'bounded-json',
       transport: 'query',
     })
-      .input(emptyInputSchema)
+      .input(EmptyInput)
       .output(campaignOverridesResultSchema),
     setLabelOverride: rpcProcedure({
       errors: {
@@ -544,10 +538,10 @@ export const reportContract = {
       .input(focusedRevisionRequestSchema)
       .output(focusedSupportOutputSchema),
     revisionBootstrap: rpcProcedure({ ...currentReportRead, errors: reportReadErrors })
-      .input(emptyInputSchema)
+      .input(EmptyInput)
       .output(parsedSchema('report bootstrap result', parseReportRevisionBootstrapResult)),
     revisionManifest: rpcProcedure({ ...currentReportRead, errors: reportReadErrors })
-      .input(emptyInputSchema)
+      .input(EmptyInput)
       .output(parsedSchema('report manifest result', parseReportRevisionManifestResult)),
   },
   runtime: {
@@ -558,8 +552,8 @@ export const reportContract = {
       responseSize: 'bounded-json',
       transport: 'query',
     })
-      .input(emptyInputSchema)
-      .output(boolean()),
+      .input(EmptyInput)
+      .output(reportPerfEnabledOutputSchema),
   },
 } as const;
 

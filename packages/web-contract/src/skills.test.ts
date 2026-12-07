@@ -1,5 +1,4 @@
 import { describe, expect, test } from 'bun:test';
-import { safeParse } from 'valibot';
 import {
   knownSkillProjectPathsSchema,
   projectSkillInventoriesSchema,
@@ -17,6 +16,7 @@ import {
   skillsErrorMap,
   skillsProcedureIntents,
 } from './skills';
+import { standardValidate } from './test-fixtures/standard-schema';
 
 const emptySnapshot = {
   config: { sourceRepoPath: '/synthetic/source' },
@@ -112,12 +112,12 @@ describe('Skills oRPC contract', () => {
   });
 
   test('validates a complete synthetic snapshot and rejects unknown wire fields', () => {
-    expect(safeParse(skillManagementSnapshotSchema, emptySnapshot).success).toBe(true);
+    expect(standardValidate(skillManagementSnapshotSchema, emptySnapshot).ok).toBe(true);
     expect(
-      safeParse(skillManagementSnapshotSchema, {
+      standardValidate(skillManagementSnapshotSchema, {
         ...emptySnapshot,
         privatePath: '/real/user/state',
-      }).success,
+      }).ok,
     ).toBe(false);
   });
 
@@ -139,7 +139,7 @@ describe('Skills oRPC contract', () => {
     });
 
     for (const accepted of ['.system', 'Legacy_Skill', 'skill.backup', 'réviseur']) {
-      expect(safeParse(skillManagementSnapshotSchema, withDiscoveredEntry(accepted)).success).toBe(true);
+      expect(standardValidate(skillManagementSnapshotSchema, withDiscoveredEntry(accepted)).ok).toBe(true);
     }
 
     for (const rejected of [
@@ -153,15 +153,15 @@ describe('Skills oRPC contract', () => {
       'application-command\u009f',
       'a'.repeat(256),
     ]) {
-      expect(safeParse(skillManagementSnapshotSchema, withDiscoveredEntry(rejected)).success).toBe(false);
+      expect(standardValidate(skillManagementSnapshotSchema, withDiscoveredEntry(rejected)).ok).toBe(false);
     }
 
     // Managed projections keep the strict identifier pattern.
     expect(
-      safeParse(skillManagementSnapshotSchema, {
+      standardValidate(skillManagementSnapshotSchema, {
         ...emptySnapshot,
         projections: withDiscoveredEntry('.system').unmanagedEntries,
-      }).success,
+      }).ok,
     ).toBe(false);
   });
 
@@ -175,7 +175,7 @@ describe('Skills oRPC contract', () => {
         return 'valid-skill';
       },
     });
-    expect(safeParse(skillNameInputSchema, rootAccessor).success).toBe(false);
+    expect(standardValidate(skillNameInputSchema, rootAccessor).ok).toBe(false);
 
     const nestedAccessor: Record<string, unknown> = {};
     Object.defineProperty(nestedAccessor, 'sourceRepoPath', {
@@ -186,20 +186,22 @@ describe('Skills oRPC contract', () => {
       },
     });
     expect(
-      safeParse(skillManagementSnapshotSchema, {
+      standardValidate(skillManagementSnapshotSchema, {
         ...emptySnapshot,
         config: nestedAccessor,
-      }).success,
+      }).ok,
     ).toBe(false);
     expect(reads).toBe(0);
 
-    expect(safeParse(skillManagementConfigSchema, { nested: { value: Number.POSITIVE_INFINITY } }).success).toBe(false);
-    expect(safeParse(skillManagementConfigSchema, { nested: new Date(0) }).success).toBe(false);
-    expect(safeParse(skillManagementConfigSchema, { nested: new Blob(['synthetic']) }).success).toBe(false);
+    expect(standardValidate(skillManagementConfigSchema, { nested: { value: Number.POSITIVE_INFINITY } }).ok).toBe(
+      false,
+    );
+    expect(standardValidate(skillManagementConfigSchema, { nested: new Date(0) }).ok).toBe(false);
+    expect(standardValidate(skillManagementConfigSchema, { nested: new Blob(['synthetic']) }).ok).toBe(false);
   });
 
   test('uses the authoritative pure Skills config parser and bounded config collections', () => {
-    const parsed = safeParse(skillManagementConfigSchema, {
+    const parsed = standardValidate(skillManagementConfigSchema, {
       connectors: {
         'agents-project': { consumesTargets: ['codex', 'claude'], enabled: true },
       },
@@ -221,30 +223,30 @@ describe('Skills oRPC contract', () => {
         totalSkill: { high: 2, warn: 1 },
       },
     });
-    expect(parsed.success).toBe(true);
-    expect(safeParse(skillManagementConfigSchema, { sourceRepoPath: '   ' }).success).toBe(false);
+    expect(parsed.ok).toBe(true);
+    expect(standardValidate(skillManagementConfigSchema, { sourceRepoPath: '   ' }).ok).toBe(false);
     expect(
-      safeParse(skillManagementConfigSchema, {
+      standardValidate(skillManagementConfigSchema, {
         connectors: { 'Bad Connector': { consumesTargets: [], enabled: true } },
-      }).success,
+      }).ok,
     ).toBe(false);
     expect(
-      safeParse(skillManagementConfigSchema, {
+      standardValidate(skillManagementConfigSchema, {
         connectors: { valid: { consumesTargets: ['bad/target'], enabled: true } },
-      }).success,
+      }).ok,
     ).toBe(false);
     expect(
-      safeParse(skillManagementConfigSchema, {
+      standardValidate(skillManagementConfigSchema, {
         targets: {
           valid: { enabled: true, kind: 'custom', path: ' ', scope: 'project' },
         },
-      }).success,
+      }).ok,
     ).toBe(false);
-    expect(safeParse(skillManagementConfigSchema, { sourceRepoPath: `/${'a'.repeat(4096)}` }).success).toBe(false);
+    expect(standardValidate(skillManagementConfigSchema, { sourceRepoPath: `/${'a'.repeat(4096)}` }).ok).toBe(false);
     expect(
-      safeParse(skillManagementConfigSchema, {
+      standardValidate(skillManagementConfigSchema, {
         ignoredTargetFindings: Array.from({ length: 4097 }, () => 'synthetic'),
-      }).success,
+      }).ok,
     ).toBe(false);
   });
 
@@ -256,57 +258,61 @@ describe('Skills oRPC contract', () => {
       sessions: 1,
     };
     expect(
-      safeParse(
+      standardValidate(
         knownSkillProjectPathsSchema,
         Array.from({ length: 4097 }, () => knownPath),
-      ).success,
+      ).ok,
     ).toBe(false);
     expect(
-      safeParse(
+      standardValidate(
         knownSkillProjectPathsSchema,
         Array.from({ length: 2050 }, () => ({ ...knownPath, path: `/${'a'.repeat(4095)}` })),
-      ).success,
+      ).ok,
     ).toBe(false);
 
     const inventory = { diagnostics: [], observations: [], projectPath: '/synthetic/project' };
     expect(
-      safeParse(
+      standardValidate(
         projectSkillInventoriesSchema,
         Array.from({ length: 4097 }, () => inventory),
-      ).success,
+      ).ok,
     ).toBe(false);
     expect(
-      safeParse(skillManagementSnapshotSchema, {
+      standardValidate(skillManagementSnapshotSchema, {
         ...emptySnapshot,
         diagnostics: Array.from({ length: 4096 }, () => ({
           code: 'synthetic',
           message: 'a'.repeat(2050),
           severity: 'warning',
         })),
-      }).success,
+      }).ok,
     ).toBe(false);
   });
 
   test('uses strict validated names and project markdown inputs', () => {
-    expect(safeParse(skillNameInputSchema, { skillName: 'valid-skill' }).success).toBe(true);
-    expect(safeParse(skillNameInputSchema, { skillName: '../escape' }).success).toBe(false);
-    expect(safeParse(skillNameInputSchema, { extra: true, skillName: 'valid-skill' }).success).toBe(false);
+    expect(standardValidate(skillNameInputSchema, { skillName: 'valid-skill' }).ok).toBe(true);
+    expect(standardValidate(skillNameInputSchema, { skillName: '../escape' }).ok).toBe(false);
+    expect(standardValidate(skillNameInputSchema, { extra: true, skillName: 'valid-skill' })).toEqual({
+      ok: false,
+      paths: ['extra'],
+    });
+    expect(standardValidate(skillNameInputSchema, ['valid-skill'])).toEqual({ ok: false, paths: [''] });
 
-    const parsed = safeParse(projectSkillMarkdownInputSchema, {
+    const parsed = standardValidate(projectSkillMarkdownInputSchema, {
       projectPath: '  /synthetic/project  ',
       runtimeDirId: 'agents-project',
       skillName: 'valid-skill',
     });
-    expect(parsed.success).toBe(true);
-    if (parsed.success) {
-      expect(parsed.output.projectPath).toBe('/synthetic/project');
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.value.projectPath).toBe('/synthetic/project');
     }
     expect(
-      safeParse(projectSkillMarkdownInputSchema, {
+      standardValidate(projectSkillMarkdownInputSchema, {
         projectPath: ' ',
         runtimeDirId: 'agents-project',
         skillName: 'valid-skill',
-      }).success,
+      }).ok,
     ).toBe(false);
   });
 
@@ -328,51 +334,51 @@ describe('Skills oRPC contract', () => {
       ],
     });
     expect(
-      safeParse(saveSkillMarkdownInputSchema, {
+      standardValidate(saveSkillMarkdownInputSchema, {
         baseSha256,
         content: 'a'.repeat(262_144),
         skillName: 'valid-skill',
-      }).success,
+      }).ok,
     ).toBe(true);
     expect(
-      safeParse(saveSkillMarkdownInputSchema, {
+      standardValidate(saveSkillMarkdownInputSchema, {
         baseSha256,
         content: 'é'.repeat(131_073),
         skillName: 'valid-skill',
-      }).success,
+      }).ok,
     ).toBe(false);
     expect(
-      safeParse(saveSkillMarkdownInputSchema, {
+      standardValidate(saveSkillMarkdownInputSchema, {
         baseSha256: 'A'.repeat(64),
         content: '',
         skillName: 'valid-skill',
-      }).success,
+      }).ok,
     ).toBe(false);
 
     expect(
-      safeParse(skillMarkdownDocumentSchema, {
+      standardValidate(skillMarkdownDocumentSchema, {
         content: 'é'.repeat(131_073),
         path: '/synthetic/source/valid-skill/SKILL.md',
         sha256: baseSha256,
         skillName: 'valid-skill',
-      }).success,
+      }).ok,
     ).toBe(false);
     expect(
-      safeParse(projectSkillMarkdownDocumentSchema, {
+      standardValidate(projectSkillMarkdownDocumentSchema, {
         content: 'é'.repeat(32_769),
         path: '/synthetic/project/.agents/skills/valid-skill/SKILL.md',
         skillName: 'valid-skill',
         truncated: true,
-      }).success,
+      }).ok,
     ).toBe(false);
 
-    expect(safeParse(skillManagementSnapshotSchema, snapshotWithManifestMarkdown('a'.repeat(262_144))).success).toBe(
+    expect(standardValidate(skillManagementSnapshotSchema, snapshotWithManifestMarkdown('a'.repeat(262_144))).ok).toBe(
       true,
     );
-    expect(safeParse(skillManagementSnapshotSchema, snapshotWithManifestMarkdown('a'.repeat(262_145))).success).toBe(
+    expect(standardValidate(skillManagementSnapshotSchema, snapshotWithManifestMarkdown('a'.repeat(262_145))).ok).toBe(
       false,
     );
-    expect(safeParse(skillManagementSnapshotSchema, snapshotWithManifestMarkdown('é'.repeat(131_073))).success).toBe(
+    expect(standardValidate(skillManagementSnapshotSchema, snapshotWithManifestMarkdown('é'.repeat(131_073))).ok).toBe(
       false,
     );
   });
@@ -435,10 +441,10 @@ describe('Skills oRPC contract', () => {
       skipped: 0,
     };
 
-    expect(safeParse(skillObservationsSchema, observations).success).toBe(true);
+    expect(standardValidate(skillObservationsSchema, observations).ok).toBe(true);
     // A tally without its tier, or without its harness, is not a thing this wire shape can carry.
     expect(
-      safeParse(skillObservationsSchema, {
+      standardValidate(skillObservationsSchema, {
         ...observations,
         skills: [
           {
@@ -446,16 +452,16 @@ describe('Skills oRPC contract', () => {
             tallies: [{ count: 3, harnessLabel: 'Claude Code', lastObservedAt: '2026-08-01T09:00:00.000Z' }],
           },
         ],
-      }).success,
+      }).ok,
     ).toBe(false);
     // And there is no field a sum of declared and inferred could be written into.
     expect(
-      safeParse(skillObservationsSchema, {
+      standardValidate(skillObservationsSchema, {
         ...observations,
         skills: [{ ...observations.skills[0], total: 7 }],
-      }).success,
+      }).ok,
     ).toBe(false);
-    expect(safeParse(skillObservationsSchema, { ...observations, total: 7 }).success).toBe(false);
+    expect(standardValidate(skillObservationsSchema, { ...observations, total: 7 }).ok).toBe(false);
   });
 
   test('carries invocation, pooled, and producer-completeness state separately and requires each', () => {
@@ -477,22 +483,24 @@ describe('Skills oRPC contract', () => {
 
     // The ordinary state of a real store: the exposure catalogue outran the read budget while every
     // recorded invocation is present. One flag cannot express that, which is why there are two.
-    expect(safeParse(skillObservationsSchema, base).success).toBe(true);
-    expect(safeParse(skillObservationsSchema, { ...base, invocationLowerBound: true }).success).toBe(true);
+    expect(standardValidate(skillObservationsSchema, base).ok).toBe(true);
+    expect(standardValidate(skillObservationsSchema, { ...base, invocationLowerBound: true }).ok).toBe(true);
 
     // Required, not optional: a producer that omitted it would leave a consumer guessing whether an
     // absence verdict is safe, and the safe guess and the useful guess are opposites.
     const { invocationLowerBound, ...withoutInvocationBound } = base;
     expect(invocationLowerBound).toBe(false);
-    expect(safeParse(skillObservationsSchema, withoutInvocationBound).success).toBe(false);
+    expect(standardValidate(skillObservationsSchema, withoutInvocationBound).ok).toBe(false);
     const { producerCompletenessMissing, ...withoutProducerState } = base;
     expect(producerCompletenessMissing).toBe(false);
-    expect(safeParse(skillObservationsSchema, withoutProducerState).success).toBe(false);
+    expect(standardValidate(skillObservationsSchema, withoutProducerState).ok).toBe(false);
     const { producerProofValidUntil, ...withoutProducerProofDeadline } = base;
     expect(producerProofValidUntil).toBe('2026-08-01T10:01:00.000Z');
-    expect(safeParse(skillObservationsSchema, withoutProducerProofDeadline).success).toBe(false);
-    expect(safeParse(skillObservationsSchema, { ...base, producerProofValidUntil: null }).success).toBe(true);
-    expect(safeParse(skillObservationsSchema, { ...base, producerProofValidUntil: '2026-08-01' }).success).toBe(false);
+    expect(standardValidate(skillObservationsSchema, withoutProducerProofDeadline).ok).toBe(false);
+    expect(standardValidate(skillObservationsSchema, { ...base, producerProofValidUntil: null }).ok).toBe(true);
+    expect(standardValidate(skillObservationsSchema, { ...base, producerProofValidUntil: '2026-08-01' }).ok).toBe(
+      false,
+    );
   });
 
   test('carries the verdict the server decided, and only the verdicts it may decide', () => {
@@ -528,15 +536,15 @@ describe('Skills oRPC contract', () => {
       skipped: 0,
     };
 
-    expect(safeParse(skillObservationsSchema, base).success).toBe(true);
+    expect(standardValidate(skillObservationsSchema, base).ok).toBe(true);
     for (const verdict of skillObservationVerdicts) {
-      expect(safeParse(skillObservationsSchema, { ...base, skills: [{ ...base.skills[0], verdict }] }).success).toBe(
+      expect(standardValidate(skillObservationsSchema, { ...base, skills: [{ ...base.skills[0], verdict }] }).ok).toBe(
         true,
       );
     }
     // "observed" is not a verdict: it does not distinguish being used from being offered.
     for (const verdict of ['observed', 'unmanaged', 'exposed']) {
-      expect(safeParse(skillObservationsSchema, { ...base, skills: [{ ...base.skills[0], verdict }] }).success).toBe(
+      expect(standardValidate(skillObservationsSchema, { ...base, skills: [{ ...base.skills[0], verdict }] }).ok).toBe(
         false,
       );
     }
@@ -544,7 +552,7 @@ describe('Skills oRPC contract', () => {
     // rests on an incomplete read.
     const { verdictProvisional, ...withoutProvisional } = base.skills[0] as Record<string, unknown>;
     expect(verdictProvisional).toBe(false);
-    expect(safeParse(skillObservationsSchema, { ...base, skills: [withoutProvisional] }).success).toBe(false);
+    expect(standardValidate(skillObservationsSchema, { ...base, skills: [withoutProvisional] }).ok).toBe(false);
   });
 
   test('carries the residence of an unmanaged name, and only the residences the join may decide', () => {
@@ -580,19 +588,19 @@ describe('Skills oRPC contract', () => {
 
     for (const unmanagedResidence of ['runtime-installed', 'project-owned', 'external', null]) {
       expect(
-        safeParse(skillObservationsSchema, { ...base, skills: [{ ...base.skills[0], unmanagedResidence }] }).success,
+        standardValidate(skillObservationsSchema, { ...base, skills: [{ ...base.skills[0], unmanagedResidence }] }).ok,
       ).toBe(true);
     }
     // Required, and a closed vocabulary: a producer cannot invent a fourth population, and cannot
     // silently omit the classification the adoption surface segments by.
     for (const unmanagedResidence of ['bundled', 'unknown', 'managed']) {
       expect(
-        safeParse(skillObservationsSchema, { ...base, skills: [{ ...base.skills[0], unmanagedResidence }] }).success,
+        standardValidate(skillObservationsSchema, { ...base, skills: [{ ...base.skills[0], unmanagedResidence }] }).ok,
       ).toBe(false);
     }
     const { unmanagedResidence, ...withoutResidence } = base.skills[0] as Record<string, unknown>;
     expect(unmanagedResidence).toBe('runtime-installed');
-    expect(safeParse(skillObservationsSchema, { ...base, skills: [withoutResidence] }).success).toBe(false);
+    expect(standardValidate(skillObservationsSchema, { ...base, skills: [withoutResidence] }).ok).toBe(false);
   });
 
   test('accepts an unresolved observation and refuses to lose it to the managed-name pattern', () => {
@@ -636,23 +644,23 @@ describe('Skills oRPC contract', () => {
       skipped: 0,
     };
 
-    expect(safeParse(skillObservationsSchema, unresolved).success).toBe(true);
+    expect(standardValidate(skillObservationsSchema, unresolved).ok).toBe(true);
     // Names the managed pattern would reject are still valid observed names.
     for (const skillName of ['Artifact_Design', 'plugin:code-review', 'skill.with.dots', 'ünïcødé']) {
       expect(
-        safeParse(skillObservationsSchema, { ...unresolved, skills: [{ ...unresolved.skills[0], skillName }] }),
-      ).toMatchObject({ success: true });
+        standardValidate(skillObservationsSchema, { ...unresolved, skills: [{ ...unresolved.skills[0], skillName }] }),
+      ).toMatchObject({ ok: true });
     }
     // Control characters are the one class that cannot be rendered as text.
     expect(
-      safeParse(skillObservationsSchema, {
+      standardValidate(skillObservationsSchema, {
         ...unresolved,
         skills: [{ ...unresolved.skills[0], skillName: `bad${String.fromCodePoint(7)}name` }],
-      }).success,
+      }).ok,
     ).toBe(false);
     expect(
-      safeParse(skillObservationsSchema, { ...unresolved, skills: [{ ...unresolved.skills[0], skillName: '' }] })
-        .success,
+      standardValidate(skillObservationsSchema, { ...unresolved, skills: [{ ...unresolved.skills[0], skillName: '' }] })
+        .ok,
     ).toBe(false);
   });
 
@@ -673,17 +681,17 @@ describe('Skills oRPC contract', () => {
       skipped: 2,
     };
 
-    expect(safeParse(skillObservationsSchema, base).success).toBe(true);
+    expect(standardValidate(skillObservationsSchema, base).ok).toBe(true);
     // An empty roster would leave a consumer unable to tell "cannot observe" from "observed nothing".
-    expect(safeParse(skillObservationsSchema, { ...base, harnesses: [] }).success).toBe(false);
+    expect(standardValidate(skillObservationsSchema, { ...base, harnesses: [] }).ok).toBe(false);
     expect(
-      safeParse(skillObservationsSchema, {
+      standardValidate(skillObservationsSchema, {
         ...base,
         harnesses: [{ harnessKey: 'cursor', label: 'Cursor', observability: 'partial' }],
-      }).success,
+      }).ok,
     ).toBe(false);
     expect(
-      safeParse(skillObservationsSchema, {
+      standardValidate(skillObservationsSchema, {
         ...base,
         skills: [
           {
@@ -708,18 +716,18 @@ describe('Skills oRPC contract', () => {
             verdictProvisional: false,
           },
         ],
-      }).success,
+      }).ok,
     ).toBe(false);
-    expect(safeParse(skillObservationsSchema, { ...base, skipped: -1 }).success).toBe(false);
+    expect(standardValidate(skillObservationsSchema, { ...base, skipped: -1 }).ok).toBe(false);
   });
 
   test('keeps dirty-draft save outcomes in the successful output channel', () => {
     for (const reason of ['conflict', 'not-found', 'too-large'] as const) {
-      expect(safeParse(skillMarkdownSaveResultSchema, { reason }).success).toBe(true);
+      expect(standardValidate(skillMarkdownSaveResultSchema, { reason }).ok).toBe(true);
     }
-    expect(safeParse(skillMarkdownSaveResultSchema, { reason: 'raw-filesystem-error' }).success).toBe(false);
+    expect(standardValidate(skillMarkdownSaveResultSchema, { reason: 'raw-filesystem-error' }).ok).toBe(false);
     expect(
-      safeParse(skillMarkdownSaveResultSchema, {
+      standardValidate(skillMarkdownSaveResultSchema, {
         document: {
           content: '# Skill',
           path: '/synthetic/source/valid-skill/SKILL.md',
@@ -727,7 +735,7 @@ describe('Skills oRPC contract', () => {
           skillName: 'valid-skill',
         },
         snapshot: emptySnapshot,
-      }).success,
+      }).ok,
     ).toBe(true);
   });
 });

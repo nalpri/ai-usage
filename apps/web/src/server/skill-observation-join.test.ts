@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { decodeOwned } from '@ai-usage/report-core/schema-boundary';
 import type { SkillObservation } from '@ai-usage/report-core/skill-observation';
 import {
   applySkillObservationEvidenceLoss,
@@ -14,7 +15,7 @@ import {
   type SkillObservations,
   skillObservationsSchema,
 } from '@ai-usage/web-contract/skills';
-import { safeParse } from 'valibot';
+import { isSuccess } from 'effect/Result';
 import {
   clampSkillObservationsResponse,
   joinSkillObservations,
@@ -54,7 +55,7 @@ describe('skill observation join', () => {
     });
 
     expect(result.producerProofValidUntil).toBe('2026-08-01T10:01:00.000Z');
-    expect(safeParse(skillObservationsSchema, result).success).toBe(true);
+    expect(isSuccess(decodeOwned(skillObservationsSchema)(result))).toBe(true);
   });
 
   test('carries per-harness incompleteness through without touching the cross-harness verdicts', () => {
@@ -87,7 +88,7 @@ describe('skill observation join', () => {
     // it provisional even though Claude Code's own counts are exact.
     expect(skillNamed(result, 'unused')).toMatchObject({ deletionCandidate: true, verdictProvisional: true });
     expect(result.invocationLowerBound).toBe(true);
-    expect(safeParse(skillObservationsSchema, result).success).toBe(true);
+    expect(isSuccess(decodeOwned(skillObservationsSchema)(result))).toBe(true);
   });
 
   test('an unknown harness key carrying observations travels without breaking the wire shape', () => {
@@ -111,7 +112,7 @@ describe('skill observation join', () => {
     expect(result.harnesses.at(-1)?.harnessKey).toBe('future-harness');
     expect(result.harnessIncompleteness.exposure).toEqual(['future-harness']);
     expect(result.invocationLowerBound).toBe(false);
-    expect(safeParse(skillObservationsSchema, result).success).toBe(true);
+    expect(isSuccess(decodeOwned(skillObservationsSchema)(result))).toBe(true);
   });
 
   test('an exposed-only skill is never an adoption candidate', () => {
@@ -479,7 +480,7 @@ describe('skill observation response bounds', () => {
 
     expect(result.skills).toHaveLength(MAX_SKILL_OBSERVATION_SKILLS);
     expect(result.lowerBound).toBe(false);
-    expect(safeParse(skillObservationsSchema, result).success).toBe(true);
+    expect(isSuccess(decodeOwned(skillObservationsSchema)(result))).toBe(true);
   });
 
   test('one managed skill past the row cap is clamped and says so rather than failing the contract', () => {
@@ -492,7 +493,7 @@ describe('skill observation response bounds', () => {
     // These inventory-only rows carried no observation evidence. The response is shorter, but its
     // invocation evidence remains complete.
     expect(result.invocationLowerBound).toBe(false);
-    expect(safeParse(skillObservationsSchema, result).success).toBe(true);
+    expect(isSuccess(decodeOwned(skillObservationsSchema)(result))).toBe(true);
   });
 
   test('a whole-row clamp keeps exposure-only loss out of the invocation bound', () => {
@@ -523,7 +524,7 @@ describe('skill observation response bounds', () => {
 
     expect(result.harnesses).toHaveLength(MAX_SKILL_OBSERVATION_HARNESS_ROSTER);
     expect(result.lowerBound).toBe(false);
-    expect(safeParse(skillObservationsSchema, result).success).toBe(true);
+    expect(isSuccess(decodeOwned(skillObservationsSchema)(result))).toBe(true);
   });
 
   test('one harness key past the roster cap is clamped, and no unrenderable tally is shipped', () => {
@@ -537,7 +538,7 @@ describe('skill observation response bounds', () => {
     for (const tally of result.skills.flatMap(({ tallies }) => tallies)) {
       expect(rosterKeys.has(tally.harnessKey)).toBe(true);
     }
-    expect(safeParse(skillObservationsSchema, result).success).toBe(true);
+    expect(isSuccess(decodeOwned(skillObservationsSchema)(result))).toBe(true);
   });
 
   test('a roster clamp that drops a declared tally reports the invocation bound, not just the pooled one', () => {
@@ -549,7 +550,7 @@ describe('skill observation response bounds', () => {
     // have asserted completeness of the very evidence the clamp threw away.
     expect(result.lowerBound).toBe(true);
     expect(result.invocationLowerBound).toBe(true);
-    expect(safeParse(skillObservationsSchema, result).success).toBe(true);
+    expect(isSuccess(decodeOwned(skillObservationsSchema)(result))).toBe(true);
   });
 
   test('a roster clamp attributes the loss to the keys it dropped', () => {
@@ -562,7 +563,7 @@ describe('skill observation response bounds', () => {
       expect(rosterKeys.has(harnessKey)).toBe(false);
     }
     expect(result.harnessIncompleteness.invocationUnattributed).toBe(false);
-    expect(safeParse(skillObservationsSchema, result).success).toBe(true);
+    expect(isSuccess(decodeOwned(skillObservationsSchema)(result))).toBe(true);
   });
 
   test('a roster clamp that drops only exposed tallies leaves the invocation bound alone', () => {
@@ -572,7 +573,7 @@ describe('skill observation response bounds', () => {
     // invocation bound here would hedge every absence verdict for a reason none of them rest on.
     expect(result.lowerBound).toBe(true);
     expect(result.invocationLowerBound).toBe(false);
-    expect(safeParse(skillObservationsSchema, result).success).toBe(true);
+    expect(isSuccess(decodeOwned(skillObservationsSchema)(result))).toBe(true);
   });
 
   test('the per-skill tally cap obeys the same rule as the roster cap', () => {
@@ -648,7 +649,7 @@ describe('skill observation response bounds', () => {
 
     expect(result.skills[0]?.tallies).toHaveLength(MAX_SKILL_OBSERVATION_SKILL_TALLIES);
     expect(result.lowerBound).toBe(false);
-    expect(safeParse(skillObservationsSchema, result).success).toBe(true);
+    expect(isSuccess(decodeOwned(skillObservationsSchema)(result))).toBe(true);
   });
 
   test('one tally past the cap is clamped rather than rejected — harness × tier can outgrow it', () => {
@@ -656,7 +657,7 @@ describe('skill observation response bounds', () => {
 
     expect(result.skills[0]?.tallies).toHaveLength(MAX_SKILL_OBSERVATION_SKILL_TALLIES);
     expect(result.lowerBound).toBe(true);
-    expect(safeParse(skillObservationsSchema, result).success).toBe(true);
+    expect(isSuccess(decodeOwned(skillObservationsSchema)(result))).toBe(true);
   });
 
   // Long names, because a byte budget is not a row count: names and resolved paths are
@@ -686,7 +687,7 @@ describe('skill observation response bounds', () => {
     // The row cap is not what is being tested here, so it must not be the bound that binds.
     expect(atBudget.skills.length).toBeLessThan(MAX_SKILL_OBSERVATION_SKILLS);
     expect(clampSkillObservationsResponse(atBudget)).toEqual(atBudget);
-    expect(safeParse(skillObservationsSchema, atBudget).success).toBe(true);
+    expect(isSuccess(decodeOwned(skillObservationsSchema)(atBudget))).toBe(true);
   });
 
   test('one row past the byte budget is trimmed until it fits and reports the bound', () => {
@@ -699,7 +700,7 @@ describe('skill observation response bounds', () => {
     expect(clamped.skills.length).toBeGreaterThan(0);
     expect(clamped.lowerBound).toBe(true);
     expect(clamped.invocationLowerBound).toBe(false);
-    expect(safeParse(skillObservationsSchema, clamped).success).toBe(true);
+    expect(isSuccess(decodeOwned(skillObservationsSchema)(clamped))).toBe(true);
   });
 
   test('the reviewer repro — a full observation read joined against a full inventory — still answers', () => {
@@ -718,6 +719,6 @@ describe('skill observation response bounds', () => {
     expect(result.skills.length).toBeLessThanOrEqual(MAX_SKILL_OBSERVATION_SKILLS);
     expect(result.lowerBound).toBe(true);
     expect(result.invocationLowerBound).toBe(true);
-    expect(safeParse(skillObservationsSchema, result).success).toBe(true);
+    expect(isSuccess(decodeOwned(skillObservationsSchema)(result))).toBe(true);
   });
 });

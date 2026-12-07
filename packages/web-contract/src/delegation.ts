@@ -28,44 +28,24 @@ import {
   DELEGATION_TASK_CATEGORIES,
   DELEGATION_VERIFICATION_VERDICTS,
 } from '@ai-usage/report-core/delegation-vocabulary';
+import { contractSchema } from '@ai-usage/report-core/schema-boundary';
 import { REVIEW_ATTEMPT_BOUNDS } from '@ai-usage/report-core/work-attempts';
 import { EXECUTOR_BOUNDS } from '@ai-usage/report-core/work-executors';
 import { CANDIDATE_IDENTITY_STATES } from '@ai-usage/report-core/work-routing-vocabulary';
 import type { ContractRouterClient } from '@orpc/contract';
-import {
-  array,
-  type BaseIssue,
-  type BaseSchema,
-  boolean,
-  check,
-  custom,
-  type InferOutput,
-  literal,
-  maxLength,
-  maxValue,
-  minLength,
-  minValue,
-  nullable,
-  number,
-  optional,
-  parse,
-  picklist,
-  pipe,
-  record,
-  regex,
-  safeInteger,
-  strictObject,
-  string,
-  variant,
-} from 'valibot';
+import * as Schema from 'effect/Schema';
 import { publicErrorMap } from './errors';
 import { rpcProcedure } from './rpc-procedure';
 import {
-  emptyInputSchema,
-  isJsonWireValue,
+  boundedArray,
+  boundedText,
+  EmptyInput,
   type JsonWireValue,
-  jsonWireValueSchema,
-  publicReasonSchema,
+  JsonWireValue as JsonWireValueSchema,
+  jsonWire,
+  jsonWithinBytes,
+  ownedParser,
+  PublicReason,
 } from './schema-conventions';
 import { executorDeclarationSchema } from './work-routing';
 
@@ -113,60 +93,62 @@ const isStrictIsoTimestamp = (value: unknown): value is string => {
   return Number.isFinite(parsed.getTime()) && parsed.toISOString() === value;
 };
 
-const serializedBytes = (value: unknown): number => new TextEncoder().encode(JSON.stringify(value)).byteLength;
-
-const timestampSchema = custom<string>(isStrictIsoTimestamp, 'Expected a canonical ISO timestamp.');
-const countSchema = pipe(number(), safeInteger(), minValue(0));
-const positiveCountSchema = pipe(number(), safeInteger(), minValue(1));
-const percentSchema = pipe(number(), minValue(0), maxValue(100));
+const timestampSchema = Schema.declare(isStrictIsoTimestamp, { message: 'Expected a canonical ISO timestamp.' });
+const countSchema = Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0));
+const positiveCountSchema = Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1));
+const percentSchema = Schema.Number.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(100));
 /** Lowercase RFC 4122 text, the form `crypto.randomUUID()` produces. */
-const uuidSchema = pipe(
-  string(),
-  regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u, 'Expected a lowercase UUID.'),
+const uuidSchema = Schema.String.check(
+  Schema.isPattern(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u, {
+    message: 'Expected a lowercase UUID.',
+  }),
 );
-const idSchema = pipe(string(), minLength(1), maxLength(DELEGATION_JOB_BOUNDS.maxIdCharacters));
-const textSchema = pipe(string(), minLength(1), maxLength(DELEGATION_JOB_BOUNDS.maxTextCharacters));
-const configTextSchema = pipe(string(), minLength(1), maxLength(DELEGATION_CONFIG_BOUNDS.maxText));
-const configLongTextSchema = pipe(string(), minLength(1), maxLength(DELEGATION_CONFIG_BOUNDS.maxLongText));
-const pathSchema = pipe(string(), minLength(1), maxLength(DELEGATION_BOUNDS.maxCheckoutPathCharacters));
-const absolutePathSchema = pipe(pathSchema, regex(/^\//u, 'Expected an absolute path.'));
-const revisionSchema = pipe(string(), minLength(1), maxLength(DELEGATION_WEB_BOUNDS.maxRevisionCharacters));
-const messageSchema = pipe(string(), minLength(1), maxLength(DELEGATION_WEB_BOUNDS.maxMessageCharacters));
-const objectIdSchema = pipe(string(), regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u, 'Expected a git object id.'));
-const sha256Schema = pipe(string(), regex(/^[0-9a-f]{64}$/u, 'Expected a SHA-256 digest.'));
+const idSchema = boundedText(1, DELEGATION_JOB_BOUNDS.maxIdCharacters);
+const textSchema = boundedText(1, DELEGATION_JOB_BOUNDS.maxTextCharacters);
+const configTextSchema = boundedText(1, DELEGATION_CONFIG_BOUNDS.maxText);
+const configLongTextSchema = boundedText(1, DELEGATION_CONFIG_BOUNDS.maxLongText);
+const pathSchema = boundedText(1, DELEGATION_BOUNDS.maxCheckoutPathCharacters);
+const absolutePathSchema = pathSchema.check(Schema.isPattern(/^\//u, { message: 'Expected an absolute path.' }));
+const revisionSchema = boundedText(1, DELEGATION_WEB_BOUNDS.maxRevisionCharacters);
+const messageSchema = boundedText(1, DELEGATION_WEB_BOUNDS.maxMessageCharacters);
+const objectIdSchema = Schema.String.check(
+  Schema.isPattern(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u, { message: 'Expected a git object id.' }),
+);
+const sha256Schema = Schema.String.check(
+  Schema.isPattern(/^[0-9a-f]{64}$/u, { message: 'Expected a SHA-256 digest.' }),
+);
 /** A Git revision the engine resolves itself; never an option. */
-const gitRevisionSchema = pipe(
-  string(),
-  regex(DELEGATION_REVISION_PATTERN, 'Expected a git revision.'),
-  check((value) => !value.startsWith('-'), 'A revision must not start with a dash.'),
+const gitRevisionSchema = Schema.String.check(
+  Schema.isPattern(DELEGATION_REVISION_PATTERN, { message: 'Expected a git revision.' }),
+  Schema.makeFilter((value) => !value.startsWith('-'), { message: 'A revision must not start with a dash.' }),
 );
-const qualificationTextSchema = pipe(string(), minLength(1), maxLength(DELEGATION_QUALIFICATION_BOUNDS.maxText));
-const qualificationListSchema = pipe(
-  array(qualificationTextSchema),
-  maxLength(DELEGATION_QUALIFICATION_BOUNDS.maxEntries),
-);
-const lineList = (maxEntries: number, maxCharacters: number) =>
-  pipe(array(pipe(string(), minLength(1), maxLength(maxCharacters))), maxLength(maxEntries));
+const qualificationTextSchema = boundedText(1, DELEGATION_QUALIFICATION_BOUNDS.maxText);
+const qualificationListSchema = boundedArray(qualificationTextSchema, DELEGATION_QUALIFICATION_BOUNDS.maxEntries);
+const lineList = (maxEntries: number, maxCharacters: number) => boundedArray(boundedText(1, maxCharacters), maxEntries);
 const rangeSchema = (bounds: { readonly max: number; readonly min: number }) =>
-  pipe(number(), safeInteger(), minValue(bounds.min), maxValue(bounds.max));
+  Schema.Number.check(
+    Schema.isInt(),
+    Schema.isGreaterThanOrEqualTo(bounds.min),
+    Schema.isLessThanOrEqualTo(bounds.max),
+  );
 
-const executorHarnessSchema = picklist(DELEGATION_EXECUTOR_HARNESSES);
-const providerSchema = picklist(DELEGATION_PROVIDERS);
-const contextSchema = picklist(DELEGATION_CONTEXTS);
-const identityEvidenceSchema = picklist(DELEGATION_IDENTITY_EVIDENCE);
-const taskCategorySchema = picklist(DELEGATION_TASK_CATEGORIES);
-const provenanceSchema = picklist(['observed-now', 'stale', 'unknown']);
+const executorHarnessSchema = Schema.Literals(DELEGATION_EXECUTOR_HARNESSES);
+const providerSchema = Schema.Literals(DELEGATION_PROVIDERS);
+const contextSchema = Schema.Literals(DELEGATION_CONTEXTS);
+const identityEvidenceSchema = Schema.Literals(DELEGATION_IDENTITY_EVIDENCE);
+const taskCategorySchema = Schema.Literals(DELEGATION_TASK_CATEGORIES);
+const provenanceSchema = Schema.Literals(['observed-now', 'stale', 'unknown']);
 
 /** A config path and a reason, never the offending value. */
-export const delegationIssueSchema = strictObject({
-  path: pipe(string(), minLength(1), maxLength(512)),
-  reason: pipe(string(), minLength(1), maxLength(512)),
+export const delegationIssueSchema = Schema.Struct({
+  path: boundedText(1, 512),
+  reason: boundedText(1, 512),
 });
-const issuesSchema = pipe(array(delegationIssueSchema), maxLength(DELEGATION_WEB_BOUNDS.maxIssues));
+const issuesSchema = boundedArray(delegationIssueSchema, DELEGATION_WEB_BOUNDS.maxIssues);
 
-export const delegationScopeRequestSchema = variant('kind', [
-  strictObject({ commit: gitRevisionSchema, kind: literal('commit') }),
-  strictObject({ base: gitRevisionSchema, head: gitRevisionSchema, kind: literal('range') }),
+export const delegationScopeRequestSchema = Schema.Union([
+  Schema.Struct({ commit: gitRevisionSchema, kind: Schema.Literal('commit') }),
+  Schema.Struct({ base: gitRevisionSchema, head: gitRevisionSchema, kind: Schema.Literal('range') }),
 ]);
 
 // ---------------------------------------------------------------------------------------------
@@ -175,7 +157,7 @@ export const delegationScopeRequestSchema = variant('kind', [
 
 const configRange = DELEGATION_CONFIG_BOUNDS.range;
 
-export const delegationDefaultsSchema = strictObject({
+export const delegationDefaultsSchema = Schema.Struct({
   identityEvidence: identityEvidenceSchema,
   maxAttempts: rangeSchema(configRange.maxAttempts),
   maxConcurrentPerPool: rangeSchema(configRange.maxConcurrent),
@@ -183,71 +165,76 @@ export const delegationDefaultsSchema = strictObject({
   reservePercent: rangeSchema(configRange.reservePercent),
 });
 
-export const delegationRouteAnnotationSchema = strictObject({
+export const delegationRouteAnnotationSchema = Schema.Struct({
   accountScope: configTextSchema,
   context: contextSchema,
   harness: executorHarnessSchema,
-  label: optional(configTextSchema),
-  machineId: optional(configTextSchema),
-  maxConcurrent: optional(rangeSchema(configRange.maxConcurrent)),
-  reservePercent: optional(rangeSchema(configRange.reservePercent)),
+  label: Schema.optional(configTextSchema),
+  machineId: Schema.optional(configTextSchema),
+  maxConcurrent: Schema.optional(rangeSchema(configRange.maxConcurrent)),
+  reservePercent: Schema.optional(rangeSchema(configRange.reservePercent)),
 });
 
-export const delegationRuleSchema = strictObject({
-  description: optional(configLongTextSchema),
-  effect: picklist(DELEGATION_RULE_EFFECTS),
-  id: pipe(string(), regex(DELEGATION_RULE_ID_PATTERN, 'Expected a rule id.')),
-  match: strictObject({
-    checkoutPath: optional(absolutePathSchema),
-    gitAuthorEmail: optional(configTextSchema),
-    githubAccount: optional(configTextSchema),
-    githubOwner: optional(configTextSchema),
-    repository: optional(configTextSchema),
+export const delegationRuleSchema = Schema.Struct({
+  description: Schema.optional(configLongTextSchema),
+  effect: Schema.Literals(DELEGATION_RULE_EFFECTS),
+  id: Schema.String.check(Schema.isPattern(DELEGATION_RULE_ID_PATTERN, { message: 'Expected a rule id.' })),
+  match: Schema.Struct({
+    checkoutPath: Schema.optional(absolutePathSchema),
+    gitAuthorEmail: Schema.optional(configTextSchema),
+    githubAccount: Schema.optional(configTextSchema),
+    githubOwner: Schema.optional(configTextSchema),
+    repository: Schema.optional(configTextSchema),
   }),
-  require: optional(
-    strictObject({
-      identityEvidence: optional(identityEvidenceSchema),
-      maxAttempts: optional(rangeSchema(configRange.maxAttempts)),
-      maxConcurrent: optional(rangeSchema(configRange.maxConcurrent)),
-      reservePercent: optional(rangeSchema(configRange.reservePercent)),
+  require: Schema.optional(
+    Schema.Struct({
+      identityEvidence: Schema.optional(identityEvidenceSchema),
+      maxAttempts: Schema.optional(rangeSchema(configRange.maxAttempts)),
+      maxConcurrent: Schema.optional(rangeSchema(configRange.maxConcurrent)),
+      reservePercent: Schema.optional(rangeSchema(configRange.reservePercent)),
     }),
   ),
-  routes: optional(
-    strictObject({
-      accountScopes: optional(pipe(array(configTextSchema), maxLength(DELEGATION_CONFIG_BOUNDS.maxListEntries))),
-      contexts: optional(pipe(array(contextSchema), maxLength(DELEGATION_CONTEXTS.length))),
-      harnesses: optional(pipe(array(executorHarnessSchema), maxLength(DELEGATION_EXECUTOR_HARNESSES.length))),
-      providers: optional(pipe(array(providerSchema), maxLength(DELEGATION_PROVIDERS.length))),
+  routes: Schema.optional(
+    Schema.Struct({
+      accountScopes: Schema.optional(boundedArray(configTextSchema, DELEGATION_CONFIG_BOUNDS.maxListEntries)),
+      contexts: Schema.optional(boundedArray(contextSchema, DELEGATION_CONTEXTS.length)),
+      harnesses: Schema.optional(boundedArray(executorHarnessSchema, DELEGATION_EXECUTOR_HARNESSES.length)),
+      providers: Schema.optional(boundedArray(providerSchema, DELEGATION_PROVIDERS.length)),
     }),
   ),
 });
 
-export const delegationPreferencesSchema = strictObject({
-  harnesses: pipe(array(executorHarnessSchema), maxLength(DELEGATION_EXECUTOR_HARNESSES.length)),
-  models: pipe(array(configTextSchema), maxLength(DELEGATION_CONFIG_BOUNDS.maxListEntries)),
-  nearResetMinutes: nullable(pipe(number(), minValue(0), maxValue(DELEGATION_CONFIG_BOUNDS.maxNearResetMinutes))),
+export const delegationPreferencesSchema = Schema.Struct({
+  harnesses: boundedArray(executorHarnessSchema, DELEGATION_EXECUTOR_HARNESSES.length),
+  models: boundedArray(configTextSchema, DELEGATION_CONFIG_BOUNDS.maxListEntries),
+  nearResetMinutes: Schema.NullOr(
+    Schema.Number.check(
+      Schema.isGreaterThanOrEqualTo(0),
+      Schema.isLessThanOrEqualTo(DELEGATION_CONFIG_BOUNDS.maxNearResetMinutes),
+    ),
+  ),
 });
 
 /** An operator's declaration about a model; never a measured performance. */
-export const delegationModelEntrySchema = strictObject({
-  alias: nullable(configTextSchema),
+export const delegationModelEntrySchema = Schema.Struct({
+  alias: Schema.NullOr(configTextSchema),
   declaredAt: timestampSchema,
-  discouragedFor: pipe(array(taskCategorySchema), maxLength(DELEGATION_TASK_CATEGORIES.length)),
-  harnesses: pipe(array(executorHarnessSchema), maxLength(DELEGATION_EXECUTOR_HARNESSES.length)),
+  discouragedFor: boundedArray(taskCategorySchema, DELEGATION_TASK_CATEGORIES.length),
+  harnesses: boundedArray(executorHarnessSchema, DELEGATION_EXECUTOR_HARNESSES.length),
   id: configTextSchema,
   nativeId: configTextSchema,
-  note: nullable(configLongTextSchema),
+  note: Schema.NullOr(configLongTextSchema),
   provider: providerSchema,
-  recommendedFor: pipe(array(taskCategorySchema), maxLength(DELEGATION_TASK_CATEGORIES.length)),
-  resolvedVersion: nullable(configTextSchema),
+  recommendedFor: boundedArray(taskCategorySchema, DELEGATION_TASK_CATEGORIES.length),
+  resolvedVersion: Schema.NullOr(configTextSchema),
 });
 
-export const delegationConfigSchema = strictObject({
+export const delegationConfigSchema = Schema.Struct({
   defaults: delegationDefaultsSchema,
-  models: pipe(array(delegationModelEntrySchema), maxLength(DELEGATION_CONFIG_BOUNDS.maxModels)),
+  models: boundedArray(delegationModelEntrySchema, DELEGATION_CONFIG_BOUNDS.maxModels),
   preferences: delegationPreferencesSchema,
-  routes: pipe(array(delegationRouteAnnotationSchema), maxLength(DELEGATION_CONFIG_BOUNDS.maxRoutes)),
-  rules: pipe(array(delegationRuleSchema), maxLength(DELEGATION_CONFIG_BOUNDS.maxRules)),
+  routes: boundedArray(delegationRouteAnnotationSchema, DELEGATION_CONFIG_BOUNDS.maxRoutes),
+  rules: boundedArray(delegationRuleSchema, DELEGATION_CONFIG_BOUNDS.maxRules),
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -259,111 +246,109 @@ export const delegationConfigSchema = strictObject({
  * `qualifyReviewCandidates` (no target) and annotated by `delegation.routes[]`. Nothing here is a
  * decision for a task; it is the standing of the route and what is missing to decide.
  */
-export const delegationRouteStatusSchema = strictObject({
+export const delegationRouteStatusSchema = Schema.Struct({
   accountScope: textSchema,
-  availability: strictObject({
-    authMethod: nullable(pipe(string(), minLength(1), maxLength(EXECUTOR_BOUNDS.maxAuthMethod))),
-    authState: nullable(picklist(['logged-in', 'logged-out', 'unknown'])),
-    observedAt: nullable(timestampSchema),
+  availability: Schema.Struct({
+    authMethod: Schema.NullOr(boundedText(1, EXECUTOR_BOUNDS.maxAuthMethod)),
+    authState: Schema.NullOr(Schema.Literals(['logged-in', 'logged-out', 'unknown'])),
+    observedAt: Schema.NullOr(timestampSchema),
     provenance: provenanceSchema,
-    state: picklist(['available', 'unavailable', 'unknown']),
-    version: nullable(textSchema),
+    state: Schema.Literals(['available', 'unavailable', 'unknown']),
+    version: Schema.NullOr(textSchema),
   }),
-  context: nullable(contextSchema),
-  effort: nullable(textSchema),
+  context: Schema.NullOr(contextSchema),
+  effort: Schema.NullOr(textSchema),
   harness: executorHarnessSchema,
-  identity: strictObject({
-    declared: nullable(textSchema),
-    observed: nullable(textSchema),
-    observedAt: nullable(timestampSchema),
-    state: picklist(CANDIDATE_IDENTITY_STATES),
+  identity: Schema.Struct({
+    declared: Schema.NullOr(textSchema),
+    observed: Schema.NullOr(textSchema),
+    observedAt: Schema.NullOr(timestampSchema),
+    state: Schema.Literals(CANDIDATE_IDENTITY_STATES),
   }),
   label: textSchema,
   /** Latest executor observation time for this route's harness; `null` when never observed. */
-  lastCheckedAt: nullable(timestampSchema),
+  lastCheckedAt: Schema.NullOr(timestampSchema),
   /** The candidate's qualification actions: precise steps that would supply what is missing. */
   missing: qualificationListSchema,
-  model: nullable(textSchema),
+  model: Schema.NullOr(textSchema),
   poolId: idSchema,
   provider: providerSchema,
-  quota: strictObject({
-    observedAt: nullable(timestampSchema),
+  quota: Schema.Struct({
+    observedAt: Schema.NullOr(timestampSchema),
     provenance: provenanceSchema,
-    windows: pipe(
-      array(
-        strictObject({
-          label: qualificationTextSchema,
-          remainingPercent: nullable(percentSchema),
-          resetsAt: nullable(timestampSchema),
-          scope: picklist(['account', 'model', 'unknown']),
-        }),
-      ),
-      maxLength(DELEGATION_QUALIFICATION_BOUNDS.maxEntries),
+    windows: boundedArray(
+      Schema.Struct({
+        label: qualificationTextSchema,
+        remainingPercent: Schema.NullOr(percentSchema),
+        resetsAt: Schema.NullOr(timestampSchema),
+        scope: Schema.Literals(['account', 'model', 'unknown']),
+      }),
+      DELEGATION_QUALIFICATION_BOUNDS.maxEntries,
     ),
   }),
   routeId: idSchema,
   /** Declared, or `api` when an observed API-key sign-in contradicts the declaration. */
-  subscription: picklist(['verified', 'api', 'unverified']),
+  subscription: Schema.Literals(['verified', 'api', 'unverified']),
 });
 
-export const delegationHarnessSupportSchema = strictObject({
+export const delegationHarnessSupportSchema = Schema.Struct({
   /** Any MCP client can describe and follow a delegation; the caller is never the executor. */
   caller: textSchema,
-  executor: picklist(['supported', 'not-supported']),
-  harness: picklist(DELEGATION_CATALOGED_HARNESSES),
-  reason: pipe(string(), minLength(1), maxLength(DELEGATION_WEB_BOUNDS.maxNoteCharacters)),
+  executor: Schema.Literals(['supported', 'not-supported']),
+  harness: Schema.Literals(DELEGATION_CATALOGED_HARNESSES),
+  reason: boundedText(1, DELEGATION_WEB_BOUNDS.maxNoteCharacters),
 });
 
-const observedModelSchema = strictObject({
+const observedModelSchema = Schema.Struct({
   jobs: positiveCountSchema,
   lastSeenAt: timestampSchema,
   modelResolved: textSchema,
 });
 
-export const delegationSettingsViewSchema = strictObject({
-  catalogRevision: revisionSchema,
-  /** The home config path, so the operator knows which file the engine writes; never its content. */
-  configPath: pathSchema,
-  delegation: strictObject({ config: delegationConfigSchema, issues: issuesSchema }),
-  executors: strictObject({
-    declarations: pipe(array(executorDeclarationSchema), maxLength(EXECUTOR_BOUNDS.maxDeclarations)),
-    issues: issuesSchema,
-  }),
-  githubAccounts: pipe(
-    array(strictObject({ ghUser: configTextSchema, owner: configTextSchema })),
-    maxLength(DELEGATION_CONFIG_BOUNDS.maxListEntries),
-  ),
-  harnesses: pipe(array(delegationHarnessSupportSchema), maxLength(DELEGATION_CATALOGED_HARNESSES.length)),
-  machineId: nullable(textSchema),
-  /** The declared catalog beside what jobs reported for each entry; `null` when no job ran it. */
-  models: pipe(
-    array(strictObject({ entry: delegationModelEntrySchema, observed: nullable(observedModelSchema) })),
-    maxLength(DELEGATION_CONFIG_BOUNDS.maxModels),
-  ),
-  /** Models jobs requested and what the harness reported running, counted; deterministic order, never a ranking. */
-  observedModels: pipe(
-    array(
-      strictObject({
+export const delegationSettingsViewSchema = contractSchema(
+  Schema.Struct({
+    catalogRevision: revisionSchema,
+    /** The home config path, so the operator knows which file the engine writes; never its content. */
+    configPath: pathSchema,
+    delegation: Schema.Struct({ config: delegationConfigSchema, issues: issuesSchema }),
+    executors: Schema.Struct({
+      declarations: boundedArray(executorDeclarationSchema, EXECUTOR_BOUNDS.maxDeclarations),
+      issues: issuesSchema,
+    }),
+    githubAccounts: boundedArray(
+      Schema.Struct({ ghUser: configTextSchema, owner: configTextSchema }),
+      DELEGATION_CONFIG_BOUNDS.maxListEntries,
+    ),
+    harnesses: boundedArray(delegationHarnessSupportSchema, DELEGATION_CATALOGED_HARNESSES.length),
+    machineId: Schema.NullOr(textSchema),
+    /** The declared catalog beside what jobs reported for each entry; `null` when no job ran it. */
+    models: boundedArray(
+      Schema.Struct({ entry: delegationModelEntrySchema, observed: Schema.NullOr(observedModelSchema) }),
+      DELEGATION_CONFIG_BOUNDS.maxModels,
+    ),
+    /** Models jobs requested and what the harness reported running, counted; deterministic order, never a ranking. */
+    observedModels: boundedArray(
+      Schema.Struct({
         harness: executorHarnessSchema,
         jobs: positiveCountSchema,
         lastSeenAt: timestampSchema,
         modelRequested: textSchema,
-        modelResolved: nullable(textSchema),
+        modelResolved: Schema.NullOr(textSchema),
       }),
+      DELEGATION_WEB_BOUNDS.maxListLimit,
     ),
-    maxLength(DELEGATION_WEB_BOUNDS.maxListLimit),
-  ),
-  reviewTargets: strictObject({
-    issues: issuesSchema,
-    targets: pipe(
-      array(strictObject({ checkoutPath: pathSchema, label: nullable(textSchema) })),
-      maxLength(REVIEW_ATTEMPT_BOUNDS.maxReviewTargets),
-    ),
+    reviewTargets: Schema.Struct({
+      issues: issuesSchema,
+      targets: boundedArray(
+        Schema.Struct({ checkoutPath: pathSchema, label: Schema.NullOr(textSchema) }),
+        REVIEW_ATTEMPT_BOUNDS.maxReviewTargets,
+      ),
+    }),
+    /** The policy revision; `expectedRevision` of the next save. */
+    revision: revisionSchema,
+    routes: boundedArray(delegationRouteStatusSchema, DELEGATION_QUALIFICATION_BOUNDS.maxRoutes),
   }),
-  /** The policy revision; `expectedRevision` of the next save. */
-  revision: revisionSchema,
-  routes: pipe(array(delegationRouteStatusSchema), maxLength(DELEGATION_QUALIFICATION_BOUNDS.maxRoutes)),
-});
+);
 
 // ---------------------------------------------------------------------------------------------
 // Qualification (delegation.simulate)
@@ -373,124 +358,122 @@ export const delegationSettingsViewSchema = strictObject({
 const SCALAR_FACT_PROVENANCES = ['declared', 'observed', 'unknown'] as const;
 const LIST_FACT_PROVENANCES = ['declared', 'observed', 'partial', 'unknown'] as const;
 
-const factSchema = <Value extends BaseSchema<unknown, unknown, BaseIssue<unknown>>>(
+const factSchema = <Value extends Schema.Top>(
   value: Value,
   provenances: typeof LIST_FACT_PROVENANCES | typeof SCALAR_FACT_PROVENANCES,
 ) =>
-  strictObject({
-    provenance: picklist(provenances),
+  Schema.Struct({
+    provenance: Schema.Literals(provenances),
     source: qualificationTextSchema,
-    value: nullable(value),
+    value: Schema.NullOr(value),
   });
 
-export const delegationFrozenScopeSchema = strictObject({
-  base: picklist(['empty-tree', 'first-parent', 'range-base']),
-  baseRef: nullable(gitRevisionSchema),
+export const delegationFrozenScopeSchema = Schema.Struct({
+  base: Schema.Literals(['empty-tree', 'first-parent', 'range-base']),
+  baseRef: Schema.NullOr(gitRevisionSchema),
   baseSha: objectIdSchema,
   commitCount: countSchema,
   headRef: gitRevisionSchema,
   headSha: objectIdSchema,
-  kind: picklist(DELEGATION_SCOPE_KINDS),
+  kind: Schema.Literals(DELEGATION_SCOPE_KINDS),
 });
 
-export const delegationRouteRequirementsSchema = strictObject({
+export const delegationRouteRequirementsSchema = Schema.Struct({
   identityEvidence: identityEvidenceSchema,
   maxAttempts: rangeSchema(configRange.maxAttempts),
   maxConcurrent: rangeSchema(configRange.maxConcurrent),
   reservePercent: rangeSchema(configRange.reservePercent),
 });
 
-export const delegationQualifiedRouteSchema = strictObject({
-  accountScope: nullable(textSchema),
-  admissible: boolean(),
+export const delegationQualifiedRouteSchema = Schema.Struct({
+  accountScope: Schema.NullOr(textSchema),
+  admissible: Schema.Boolean,
   advantages: qualificationListSchema,
-  blockers: pipe(array(picklist(DELEGATION_ROUTE_BLOCKERS)), maxLength(DELEGATION_ROUTE_BLOCKERS.length)),
-  context: nullable(contextSchema),
-  effort: nullable(textSchema),
+  blockers: boundedArray(Schema.Literals(DELEGATION_ROUTE_BLOCKERS), DELEGATION_ROUTE_BLOCKERS.length),
+  context: Schema.NullOr(contextSchema),
+  effort: Schema.NullOr(textSchema),
   exclusions: qualificationListSchema,
   harness: executorHarnessSchema,
-  identity: nullable(
-    strictObject({ declared: nullable(textSchema), observed: nullable(textSchema), state: qualificationTextSchema }),
+  identity: Schema.NullOr(
+    Schema.Struct({
+      declared: Schema.NullOr(textSchema),
+      observed: Schema.NullOr(textSchema),
+      state: qualificationTextSchema,
+    }),
   ),
   label: qualificationTextSchema,
   limits: qualificationListSchema,
   liveJobsInPool: countSchema,
   missing: qualificationListSchema,
-  model: nullable(textSchema),
+  model: Schema.NullOr(textSchema),
   /** Deterministic tie-break among admissible routes; `null` when excluded; never a judgment of the task. */
-  orderHint: nullable(countSchema),
+  orderHint: Schema.NullOr(countSchema),
   poolId: idSchema,
   provider: providerSchema,
-  quota: pipe(
-    array(
-      strictObject({
-        label: qualificationTextSchema,
-        observedAt: nullable(timestampSchema),
-        remainingPercent: nullable(percentSchema),
-        resetsAt: nullable(timestampSchema),
-        scope: picklist(['account', 'model', 'unknown']),
-      }),
-    ),
-    maxLength(DELEGATION_QUALIFICATION_BOUNDS.maxEntries),
+  quota: boundedArray(
+    Schema.Struct({
+      label: qualificationTextSchema,
+      observedAt: Schema.NullOr(timestampSchema),
+      remainingPercent: Schema.NullOr(percentSchema),
+      resetsAt: Schema.NullOr(timestampSchema),
+      scope: Schema.Literals(['account', 'model', 'unknown']),
+    }),
+    DELEGATION_QUALIFICATION_BOUNDS.maxEntries,
   ),
   requirements: delegationRouteRequirementsSchema,
   routeId: idSchema,
 });
 
-export const delegationQualificationSchema = pipe(
-  strictObject({
-    admissibleRouteIds: pipe(array(idSchema), maxLength(DELEGATION_QUALIFICATION_BOUNDS.maxRoutes)),
-    appliedRules: pipe(
-      array(
-        strictObject({
-          applies: picklist(['assumed', 'yes']),
-          effect: picklist(DELEGATION_RULE_EFFECTS),
-          id: pipe(string(), regex(DELEGATION_RULE_ID_PATTERN, 'Expected a rule id.')),
-          reason: qualificationTextSchema,
-        }),
-      ),
-      maxLength(DELEGATION_QUALIFICATION_BOUNDS.maxAppliedRules),
+export const delegationQualificationSchema = contractSchema(
+  Schema.Struct({
+    admissibleRouteIds: boundedArray(idSchema, DELEGATION_QUALIFICATION_BOUNDS.maxRoutes),
+    appliedRules: boundedArray(
+      Schema.Struct({
+        applies: Schema.Literals(['assumed', 'yes']),
+        effect: Schema.Literals(DELEGATION_RULE_EFFECTS),
+        id: Schema.String.check(Schema.isPattern(DELEGATION_RULE_ID_PATTERN, { message: 'Expected a rule id.' })),
+        reason: qualificationTextSchema,
+      }),
+      DELEGATION_QUALIFICATION_BOUNDS.maxAppliedRules,
     ),
-    assumptions: pipe(array(qualificationTextSchema), maxLength(DELEGATION_QUALIFICATION_BOUNDS.maxAssumptions)),
-    checkout: nullable(
-      strictObject({ admittedBy: nullable(pathSchema), path: absolutePathSchema, projectLabel: textSchema }),
+    assumptions: boundedArray(qualificationTextSchema, DELEGATION_QUALIFICATION_BOUNDS.maxAssumptions),
+    checkout: Schema.NullOr(
+      Schema.Struct({ admittedBy: Schema.NullOr(pathSchema), path: absolutePathSchema, projectLabel: textSchema }),
     ),
-    checkoutFacts: nullable(
-      strictObject({
+    checkoutFacts: Schema.NullOr(
+      Schema.Struct({
         gitAuthorEmail: factSchema(textSchema, SCALAR_FACT_PROVENANCES),
         githubAccount: factSchema(textSchema, SCALAR_FACT_PROVENANCES),
         githubOwners: factSchema(
-          pipe(array(textSchema), maxLength(DELEGATION_QUALIFICATION_BOUNDS.maxEntries)),
+          boundedArray(textSchema, DELEGATION_QUALIFICATION_BOUNDS.maxEntries),
           LIST_FACT_PROVENANCES,
         ),
         repositories: factSchema(
-          pipe(array(textSchema), maxLength(DELEGATION_QUALIFICATION_BOUNDS.maxEntries)),
+          boundedArray(textSchema, DELEGATION_QUALIFICATION_BOUNDS.maxEntries),
           LIST_FACT_PROVENANCES,
         ),
       }),
     ),
     omittedRoutes: countSchema,
-    outcome: picklist(DELEGATION_QUALIFICATION_OUTCOMES),
-    purpose: picklist(DELEGATION_QUALIFICATION_PURPOSES),
+    outcome: Schema.Literals(DELEGATION_QUALIFICATION_OUTCOMES),
+    purpose: Schema.Literals(DELEGATION_QUALIFICATION_PURPOSES),
     qualificationId: uuidSchema,
     qualifiedAt: timestampSchema,
-    refusal: nullable(strictObject({ message: messageSchema, reason: picklist(DELEGATION_REFUSAL_REASONS) })),
-    request: strictObject({ action: textSchema, digest: sha256Schema, taskCategory: textSchema }),
-    routes: pipe(array(delegationQualifiedRouteSchema), maxLength(DELEGATION_QUALIFICATION_BOUNDS.maxRoutes)),
-    schemaVersion: literal(1),
-    scope: nullable(delegationFrozenScopeSchema),
+    refusal: Schema.NullOr(
+      Schema.Struct({ message: messageSchema, reason: Schema.Literals(DELEGATION_REFUSAL_REASONS) }),
+    ),
+    request: Schema.Struct({ action: textSchema, digest: sha256Schema, taskCategory: textSchema }),
+    routes: boundedArray(delegationQualifiedRouteSchema, DELEGATION_QUALIFICATION_BOUNDS.maxRoutes),
+    schemaVersion: Schema.Literal(1),
+    scope: Schema.NullOr(delegationFrozenScopeSchema),
     validUntil: timestampSchema,
-    versions: strictObject({
+    versions: Schema.Struct({
       catalogRevision: revisionSchema,
       policyRevision: revisionSchema,
       qualifier: textSchema,
       selectorContract: textSchema,
     }),
-  }),
-  check(
-    (value) => serializedBytes(value) <= DELEGATION_QUALIFICATION_BOUNDS.maxBytes,
-    'The qualification exceeds its byte bound.',
-  ),
+  }).check(jsonWithinBytes(DELEGATION_QUALIFICATION_BOUNDS.maxBytes, 'The qualification exceeds its byte bound.')),
 );
 
 // ---------------------------------------------------------------------------------------------
@@ -498,111 +481,104 @@ export const delegationQualificationSchema = pipe(
 // plus the web-only `nativeSessionRowId`
 // ---------------------------------------------------------------------------------------------
 
-export const delegationEvaluationViewSchema = strictObject({
-  author: picklist(DELEGATION_EVALUATION_AUTHORS),
-  authorLabel: nullable(textSchema),
+export const delegationEvaluationViewSchema = Schema.Struct({
+  author: Schema.Literals(DELEGATION_EVALUATION_AUTHORS),
+  authorLabel: Schema.NullOr(textSchema),
   checks: lineList(DELEGATION_BOUNDS.maxEvaluationChecks, DELEGATION_BOUNDS.maxEvaluationCheckCharacters),
   evaluationId: idSchema,
-  kind: picklist(DELEGATION_EVALUATION_KINDS),
-  note: nullable(pipe(string(), maxLength(DELEGATION_BOUNDS.maxEvaluationNoteCharacters))),
+  kind: Schema.Literals(DELEGATION_EVALUATION_KINDS),
+  note: Schema.NullOr(Schema.String.check(Schema.isMaxLength(DELEGATION_BOUNDS.maxEvaluationNoteCharacters))),
   recordedAt: timestampSchema,
-  verdict: picklist([...DELEGATION_ACCEPTANCE_VERDICTS, ...DELEGATION_VERIFICATION_VERDICTS]),
+  verdict: Schema.Literals([...DELEGATION_ACCEPTANCE_VERDICTS, ...DELEGATION_VERIFICATION_VERDICTS]),
 });
-const evaluationsSchema = pipe(
-  array(delegationEvaluationViewSchema),
-  maxLength(DELEGATION_JOB_BOUNDS.maxEvaluationsInView),
-);
+const evaluationsSchema = boundedArray(delegationEvaluationViewSchema, DELEGATION_JOB_BOUNDS.maxEvaluationsInView);
 
-export const delegationExecutedScopeSchema = strictObject({
+export const delegationExecutedScopeSchema = Schema.Struct({
   fileCount: countSchema,
-  files: pipe(
-    array(
-      strictObject({
-        coverage: picklist(['binary', 'complete', 'omitted', 'partial']),
-        path: pipe(string(), minLength(1), maxLength(DELEGATION_JOB_BOUNDS.maxScopePathCharacters)),
-      }),
-    ),
-    maxLength(DELEGATION_JOB_BOUNDS.maxScopeFiles),
+  files: boundedArray(
+    Schema.Struct({
+      coverage: Schema.Literals(['binary', 'complete', 'omitted', 'partial']),
+      path: boundedText(1, DELEGATION_JOB_BOUNDS.maxScopePathCharacters),
+    }),
+    DELEGATION_JOB_BOUNDS.maxScopeFiles,
   ),
   includedBytes: countSchema,
   patchBytes: countSchema,
   patchSha256: sha256Schema,
-  truncated: boolean(),
-  workingTreeDirty: boolean(),
+  truncated: Schema.Boolean,
+  workingTreeDirty: Schema.Boolean,
 });
 
 /** What the harness was allowed to do, as launched; "read-only" rests on these controls. */
-export const delegationGuaranteeSchema = strictObject({
+export const delegationGuaranteeSchema = Schema.Struct({
   cliVersion: textSchema,
   controls: lineList(DELEGATION_JOB_BOUNDS.maxGuaranteeEntries, DELEGATION_JOB_BOUNDS.maxGuaranteeEntryCharacters),
-  effort: nullable(textSchema),
+  effort: Schema.NullOr(textSchema),
   harness: executorHarnessSchema,
   limits: lineList(DELEGATION_JOB_BOUNDS.maxGuaranteeEntries, DELEGATION_JOB_BOUNDS.maxGuaranteeEntryCharacters),
-  model: nullable(textSchema),
+  model: Schema.NullOr(textSchema),
 });
 
 /** Tokens as the harness reported them; never converted to a budget. */
-export const delegationUsageSchema = strictObject({
-  cachedInputTokens: nullable(countSchema),
-  inputTokens: nullable(countSchema),
-  outputTokens: nullable(countSchema),
-  source: literal('harness-reported'),
+export const delegationUsageSchema = Schema.Struct({
+  cachedInputTokens: Schema.NullOr(countSchema),
+  inputTokens: Schema.NullOr(countSchema),
+  outputTokens: Schema.NullOr(countSchema),
+  source: Schema.Literal('harness-reported'),
 });
 
-export const delegationFindingSchema = strictObject({
-  detail: pipe(string(), minLength(1), maxLength(DELEGATION_RESULT_BOUNDS.maxDetailCharacters)),
-  evidence: pipe(
-    array(
-      strictObject({
-        line: nullable(positiveCountSchema),
-        path: pipe(string(), minLength(1), maxLength(DELEGATION_RESULT_BOUNDS.maxPathCharacters)),
-      }),
-    ),
-    maxLength(DELEGATION_RESULT_BOUNDS.maxEvidencePerFinding),
+export const delegationFindingSchema = Schema.Struct({
+  detail: boundedText(1, DELEGATION_RESULT_BOUNDS.maxDetailCharacters),
+  evidence: boundedArray(
+    Schema.Struct({
+      line: Schema.NullOr(positiveCountSchema),
+      path: boundedText(1, DELEGATION_RESULT_BOUNDS.maxPathCharacters),
+    }),
+    DELEGATION_RESULT_BOUNDS.maxEvidencePerFinding,
   ),
-  severity: picklist(DELEGATION_FINDING_SEVERITIES),
-  title: pipe(string(), minLength(1), maxLength(DELEGATION_RESULT_BOUNDS.maxTitleCharacters)),
+  severity: Schema.Literals(DELEGATION_FINDING_SEVERITIES),
+  title: boundedText(1, DELEGATION_RESULT_BOUNDS.maxTitleCharacters),
 });
 
-export const delegationResultViewSchema = strictObject({
+export const delegationResultViewSchema = Schema.Struct({
   checks: lineList(DELEGATION_RESULT_BOUNDS.maxChecks, DELEGATION_RESULT_BOUNDS.maxCheckCharacters),
-  coverage: nullable(
-    strictObject({
+  coverage: Schema.NullOr(
+    Schema.Struct({
       notReviewed: lineList(
         DELEGATION_RESULT_BOUNDS.maxCoverageNotReviewed,
         DELEGATION_RESULT_BOUNDS.maxCoverageNotReviewedCharacters,
       ),
-      reviewed: pipe(string(), minLength(1), maxLength(DELEGATION_RESULT_BOUNDS.maxCoverageReviewedCharacters)),
+      reviewed: boundedText(1, DELEGATION_RESULT_BOUNDS.maxCoverageReviewedCharacters),
     }),
   ),
   /** The worker's final text when it did not satisfy the contract, bounded; else `null`. */
-  excerpt: nullable(pipe(string(), minLength(1), maxLength(DELEGATION_RESULT_BOUNDS.maxExcerptCharacters))),
-  findings: pipe(array(delegationFindingSchema), maxLength(DELEGATION_RESULT_BOUNDS.maxFindings)),
-  kind: picklist(DELEGATION_RESULT_KINDS),
+  excerpt: Schema.NullOr(boundedText(1, DELEGATION_RESULT_BOUNDS.maxExcerptCharacters)),
+  findings: boundedArray(delegationFindingSchema, DELEGATION_RESULT_BOUNDS.maxFindings),
+  kind: Schema.Literals(DELEGATION_RESULT_KINDS),
   limits: lineList(DELEGATION_RESULT_BOUNDS.maxLimits, DELEGATION_RESULT_BOUNDS.maxLimitCharacters),
-  summary: nullable(pipe(string(), minLength(1), maxLength(DELEGATION_RESULT_BOUNDS.maxSummaryCharacters))),
+  summary: Schema.NullOr(boundedText(1, DELEGATION_RESULT_BOUNDS.maxSummaryCharacters)),
 });
 
-const selectorVersionSchema = pipe(string(), minLength(1), maxLength(DELEGATION_BOUNDS.maxSelectorVersionCharacters));
+const selectorVersionSchema = boundedText(1, DELEGATION_BOUNDS.maxSelectorVersionCharacters);
 
 /** The selector's statement: a choice with its stated rationale and confidence, or an abstention. */
-export const delegationSelectionSchema = variant('kind', [
-  strictObject({
+export const delegationSelectionSchema = Schema.Union([
+  Schema.Struct({
     /** Self-reported by the selector; never a measured probability that the task succeeds. */
-    confidence: optional(pipe(number(), minValue(0), maxValue(1))),
-    kind: literal('choice'),
+    confidence: Schema.optional(Schema.Number.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(1))),
+    kind: Schema.Literal('choice'),
     qualificationId: uuidSchema,
-    rationale: optional(
+    rationale: Schema.optional(
       lineList(DELEGATION_BOUNDS.maxSelectionRationale, DELEGATION_BOUNDS.maxSelectionRationaleCharacters),
     ),
     routeId: idSchema,
     selectorVersion: selectorVersionSchema,
   }),
-  strictObject({
-    kind: literal('abstain'),
-    note: optional(pipe(string(), minLength(1), maxLength(DELEGATION_JOB_BOUNDS.maxSelectionNoteCharacters))),
+  Schema.Struct({
+    kind: Schema.Literal('abstain'),
+    note: Schema.optional(boundedText(1, DELEGATION_JOB_BOUNDS.maxSelectionNoteCharacters)),
     qualificationId: uuidSchema,
-    reason: picklist(DELEGATION_ABSTENTION_REASONS),
+    reason: Schema.Literals(DELEGATION_ABSTENTION_REASONS),
     selectorVersion: selectorVersionSchema,
   }),
 ]);
@@ -616,99 +592,97 @@ export const delegationExecutionStatuses = [
   'unknown',
 ] as const;
 
-export const delegationJobViewSchema = pipe(
-  strictObject({
+export const delegationJobViewSchema = contractSchema(
+  Schema.Struct({
     attemptNumber: positiveCountSchema,
-    cancelRequestedAt: nullable(timestampSchema),
-    endedAt: nullable(timestampSchema),
-    evaluations: strictObject({
+    cancelRequestedAt: Schema.NullOr(timestampSchema),
+    endedAt: Schema.NullOr(timestampSchema),
+    evaluations: Schema.Struct({
       /** The latest acceptance recorded by the operator; a model's acceptance is its statement, listed below. */
-      acceptance: nullable(delegationEvaluationViewSchema),
+      acceptance: Schema.NullOr(delegationEvaluationViewSchema),
       acceptances: evaluationsSchema,
       automatedChecks: evaluationsSchema,
       verifications: evaluationsSchema,
     }),
-    executedScope: nullable(delegationExecutedScopeSchema),
+    executedScope: Schema.NullOr(delegationExecutedScopeSchema),
     /** The failure recorded on a job that was not refused; a refusal's message is under `refusal`. */
-    failure: nullable(pipe(string(), maxLength(DELEGATION_JOB_BOUNDS.maxFailureReasonCharacters))),
+    failure: Schema.NullOr(Schema.String.check(Schema.isMaxLength(DELEGATION_JOB_BOUNDS.maxFailureReasonCharacters))),
     /** The scope the engine froze when it admitted the job, as recorded; `null` when none was. Never re-resolved. */
-    frozenScope: nullable(delegationFrozenScopeSchema),
-    guarantee: nullable(delegationGuaranteeSchema),
-    heartbeatAgeSeconds: nullable(countSchema),
+    frozenScope: Schema.NullOr(delegationFrozenScopeSchema),
+    guarantee: Schema.NullOr(delegationGuaranteeSchema),
+    heartbeatAgeSeconds: Schema.NullOr(countSchema),
     jobId: uuidSchema,
-    live: boolean(),
+    live: Schema.Boolean,
     machineId: textSchema,
-    nativeSessionId: nullable(idSchema),
+    nativeSessionId: Schema.NullOr(idSchema),
     /** The served Session row for the native session once the report collected it; the link target of "Open session detail". */
-    nativeSessionRowId: nullable(idSchema),
+    nativeSessionRowId: Schema.NullOr(idSchema),
     notes: lineList(DELEGATION_WEB_BOUNDS.maxNotes, DELEGATION_WEB_BOUNDS.maxNoteCharacters),
-    qualification: nullable(
-      strictObject({
+    qualification: Schema.NullOr(
+      Schema.Struct({
         admissibleRoutes: countSchema,
-        catalogRevision: nullable(revisionSchema),
-        excludedRoutes: pipe(
-          array(
-            strictObject({
-              blockers: pipe(array(picklist(DELEGATION_ROUTE_BLOCKERS)), maxLength(DELEGATION_ROUTE_BLOCKERS.length)),
-              routeId: idSchema,
-            }),
-          ),
-          maxLength(DELEGATION_JOB_BOUNDS.maxExcludedRoutesInView),
+        catalogRevision: Schema.NullOr(revisionSchema),
+        excludedRoutes: boundedArray(
+          Schema.Struct({
+            blockers: boundedArray(Schema.Literals(DELEGATION_ROUTE_BLOCKERS), DELEGATION_ROUTE_BLOCKERS.length),
+            routeId: idSchema,
+          }),
+          DELEGATION_JOB_BOUNDS.maxExcludedRoutesInView,
         ),
         omittedExcludedRoutes: countSchema,
-        policyRevision: nullable(revisionSchema),
+        policyRevision: Schema.NullOr(revisionSchema),
         qualificationId: idSchema,
-        qualifiedAt: nullable(timestampSchema),
+        qualifiedAt: Schema.NullOr(timestampSchema),
       }),
     ),
-    refusal: nullable(
-      strictObject({
-        message: pipe(string(), minLength(1), maxLength(DELEGATION_JOB_BOUNDS.maxFailureReasonCharacters)),
-        reason: picklist(DELEGATION_REFUSAL_REASONS),
+    refusal: Schema.NullOr(
+      Schema.Struct({
+        message: boundedText(1, DELEGATION_JOB_BOUNDS.maxFailureReasonCharacters),
+        reason: Schema.Literals(DELEGATION_REFUSAL_REASONS),
       }),
     ),
-    request: strictObject({
+    request: Schema.Struct({
       action: textSchema,
       checkoutPath: absolutePathSchema,
       constraints: lineList(DELEGATION_BOUNDS.maxConstraints, DELEGATION_BOUNDS.maxConstraintCharacters),
       criteria: lineList(DELEGATION_BOUNDS.maxCriteria, DELEGATION_BOUNDS.maxCriterionCharacters),
-      objective: pipe(string(), minLength(1), maxLength(DELEGATION_BOUNDS.maxObjectiveCharacters)),
+      objective: boundedText(1, DELEGATION_BOUNDS.maxObjectiveCharacters),
       scope: delegationScopeRequestSchema,
       taskCategory: textSchema,
     }),
     requestedAt: timestampSchema,
-    reservation: strictObject({
-      evidence: nullable(picklist(DELEGATION_RELEASE_EVIDENCE)),
-      held: boolean(),
-      releasedAt: nullable(timestampSchema),
+    reservation: Schema.Struct({
+      evidence: Schema.NullOr(Schema.Literals(DELEGATION_RELEASE_EVIDENCE)),
+      held: Schema.Boolean,
+      releasedAt: Schema.NullOr(timestampSchema),
     }),
-    result: nullable(delegationResultViewSchema),
-    retryOf: nullable(idSchema),
-    route: nullable(
-      strictObject({
-        accountScope: nullable(textSchema),
-        context: nullable(contextSchema),
-        effort: nullable(textSchema),
-        harness: nullable(executorHarnessSchema),
-        harnessVersion: nullable(textSchema),
-        modelRequested: nullable(textSchema),
+    result: Schema.NullOr(delegationResultViewSchema),
+    retryOf: Schema.NullOr(idSchema),
+    route: Schema.NullOr(
+      Schema.Struct({
+        accountScope: Schema.NullOr(textSchema),
+        context: Schema.NullOr(contextSchema),
+        effort: Schema.NullOr(textSchema),
+        harness: Schema.NullOr(executorHarnessSchema),
+        harnessVersion: Schema.NullOr(textSchema),
+        modelRequested: Schema.NullOr(textSchema),
         /** `unknown` when the harness did not report the model it ran. */
         modelResolved: textSchema,
-        poolId: nullable(idSchema),
+        poolId: Schema.NullOr(idSchema),
         routeId: idSchema,
       }),
     ),
-    selection: nullable(delegationSelectionSchema),
-    startedAt: nullable(timestampSchema),
-    state: picklist(DELEGATION_JOB_STATES),
+    selection: Schema.NullOr(delegationSelectionSchema),
+    startedAt: Schema.NullOr(timestampSchema),
+    state: Schema.Literals(DELEGATION_JOB_STATES),
     /** Three different facts: what ran, what a verification found, what the operator recorded. */
-    status: strictObject({
-      accepted: picklist(['pending', ...DELEGATION_ACCEPTANCE_VERDICTS]),
-      executed: picklist(delegationExecutionStatuses),
-      verified: picklist(['not-verified', ...DELEGATION_VERIFICATION_VERDICTS]),
+    status: Schema.Struct({
+      accepted: Schema.Literals(['pending', ...DELEGATION_ACCEPTANCE_VERDICTS]),
+      executed: Schema.Literals(delegationExecutionStatuses),
+      verified: Schema.Literals(['not-verified', ...DELEGATION_VERIFICATION_VERDICTS]),
     }),
     /** What the byte bound cut from this view, entry counts per list and free-text characters; the store keeps the whole record. */
-    truncation: strictObject({
+    truncation: Schema.Struct({
       automatedChecks: countSchema,
       characters: countSchema,
       constraints: countSchema,
@@ -726,9 +700,8 @@ export const delegationJobViewSchema = pipe(
       scopeFiles: countSchema,
     }),
     updatedAt: timestampSchema,
-    usage: nullable(delegationUsageSchema),
-  }),
-  check((value) => serializedBytes(value) <= DELEGATION_BOUNDS.maxJobViewBytes, 'The job view exceeds its byte bound.'),
+    usage: Schema.NullOr(delegationUsageSchema),
+  }).check(jsonWithinBytes(DELEGATION_BOUNDS.maxJobViewBytes, 'The job view exceeds its byte bound.')),
 );
 
 // ---------------------------------------------------------------------------------------------
@@ -736,94 +709,111 @@ export const delegationJobViewSchema = pipe(
 // ---------------------------------------------------------------------------------------------
 
 /** A JSON object the engine parses: a raw config section as the operator writes it. */
-const jsonRecordSchema = pipe(
-  record(string(), jsonWireValueSchema),
-  check((value) => isJsonWireValue(value), 'Expected a finite, acyclic JSON object.'),
-);
+const jsonRecordSchema = jsonWire(Schema.Record(Schema.String, JsonWireValueSchema));
 
 /**
  * The sections are the raw home-config sections (`routing.executors[]`, `routing.reviewTargets[]`,
  * `delegation`), bounded here and parsed strictly by the engine, which answers `invalid` with the
  * issues located by config path: the page shows why an entry was refused instead of a 400.
  */
-export const delegationSaveSettingsInputSchema = pipe(
-  strictObject({
-    delegation: optional(jsonRecordSchema),
-    executors: optional(pipe(array(jsonRecordSchema), maxLength(EXECUTOR_BOUNDS.maxDeclarations))),
+export const delegationSaveSettingsInputSchema = contractSchema(
+  Schema.Struct({
+    delegation: Schema.optional(jsonRecordSchema),
+    executors: Schema.optional(boundedArray(jsonRecordSchema, EXECUTOR_BOUNDS.maxDeclarations)),
     expectedRevision: revisionSchema,
-    reviewTargets: optional(pipe(array(jsonRecordSchema), maxLength(REVIEW_ATTEMPT_BOUNDS.maxReviewTargets))),
-  }),
-  check(
-    (value) => value.delegation !== undefined || value.executors !== undefined || value.reviewTargets !== undefined,
-    'A save names at least one section.',
-  ),
-  check(
-    (value) => serializedBytes(value) <= DELEGATION_WEB_BOUNDS.maxSaveInputBytes,
-    'The settings exceed their byte bound.',
+    reviewTargets: Schema.optional(boundedArray(jsonRecordSchema, REVIEW_ATTEMPT_BOUNDS.maxReviewTargets)),
+  }).check(
+    Schema.makeFilter(
+      (value) => value.delegation !== undefined || value.executors !== undefined || value.reviewTargets !== undefined,
+      { message: 'A save names at least one section.' },
+    ),
+    jsonWithinBytes(DELEGATION_WEB_BOUNDS.maxSaveInputBytes, 'The settings exceed their byte bound.'),
   ),
 );
 
-export const delegationSaveSettingsOutputSchema = strictObject({
-  /** Always empty on a write; an `invalid` answer travels as `InvalidInput` with its issues. */
-  issues: issuesSchema,
-  result: literal('written'),
-  revision: revisionSchema,
-});
+export const delegationSaveSettingsOutputSchema = contractSchema(
+  Schema.Struct({
+    /** Always empty on a write; an `invalid` answer travels as `InvalidInput` with its issues. */
+    issues: issuesSchema,
+    result: Schema.Literal('written'),
+    revision: revisionSchema,
+  }),
+);
 
-export const delegationSimulateInputSchema = strictObject({
-  checkoutPath: absolutePathSchema,
-  objective: optional(pipe(string(), minLength(1), maxLength(DELEGATION_BOUNDS.maxObjectiveCharacters))),
-  scope: delegationScopeRequestSchema,
-  taskCategory: taskCategorySchema,
-});
+export const delegationSimulateInputSchema = contractSchema(
+  Schema.Struct({
+    checkoutPath: absolutePathSchema,
+    objective: Schema.optional(boundedText(1, DELEGATION_BOUNDS.maxObjectiveCharacters)),
+    scope: delegationScopeRequestSchema,
+    taskCategory: taskCategorySchema,
+  }),
+);
 
-export const delegationJobsInputSchema = strictObject({
-  limit: optional(pipe(number(), safeInteger(), minValue(1), maxValue(DELEGATION_WEB_BOUNDS.maxListLimit))),
-  liveOnly: optional(boolean()),
-});
+export const delegationJobsInputSchema = contractSchema(
+  Schema.Struct({
+    limit: Schema.optional(
+      Schema.Number.check(
+        Schema.isInt(),
+        Schema.isGreaterThanOrEqualTo(1),
+        Schema.isLessThanOrEqualTo(DELEGATION_WEB_BOUNDS.maxListLimit),
+      ),
+    ),
+    liveOnly: Schema.optional(Schema.Boolean),
+  }),
+);
 
-export const delegationJobsOutputSchema = strictObject({
-  jobs: pipe(array(delegationJobViewSchema), maxLength(DELEGATION_WEB_BOUNDS.maxListLimit)),
-  /** Trailing (older) jobs the server dropped to keep the answer under `maxJobsListBytes`; counted, never silent. */
-  omitted: countSchema,
-  /** Stored rows the reader refused on re-validation; never silently omitted. */
-  skipped: countSchema,
-});
+export const delegationJobsOutputSchema = contractSchema(
+  Schema.Struct({
+    jobs: boundedArray(delegationJobViewSchema, DELEGATION_WEB_BOUNDS.maxListLimit),
+    /** Trailing (older) jobs the server dropped to keep the answer under `maxJobsListBytes`; counted, never silent. */
+    omitted: countSchema,
+    /** Stored rows the reader refused on re-validation; never silently omitted. */
+    skipped: countSchema,
+  }),
+);
 
-export const delegationJobInputSchema = strictObject({ jobId: uuidSchema });
+export const delegationJobInputSchema = contractSchema(Schema.Struct({ jobId: uuidSchema }));
 
-export const delegationCancelInputSchema = strictObject({ jobId: uuidSchema });
+export const delegationCancelInputSchema = contractSchema(Schema.Struct({ jobId: uuidSchema }));
 
-export const delegationCancelOutputSchema = strictObject({
-  jobId: uuidSchema,
-  result: picklist(DELEGATION_CANCEL_RESULTS),
-  state: nullable(picklist(DELEGATION_JOB_STATES)),
-});
+export const delegationCancelOutputSchema = contractSchema(
+  Schema.Struct({
+    jobId: uuidSchema,
+    result: Schema.Literals(DELEGATION_CANCEL_RESULTS),
+    state: Schema.NullOr(Schema.Literals(DELEGATION_JOB_STATES)),
+  }),
+);
 
 /** The operator's acceptance; the author is this edge's (`operator`), never part of the input. */
-export const delegationRecordAcceptanceInputSchema = strictObject({
-  jobId: uuidSchema,
-  note: optional(pipe(string(), minLength(1), maxLength(DELEGATION_BOUNDS.maxEvaluationNoteCharacters))),
-  verdict: picklist(DELEGATION_ACCEPTANCE_VERDICTS),
-});
+export const delegationRecordAcceptanceInputSchema = contractSchema(
+  Schema.Struct({
+    jobId: uuidSchema,
+    note: Schema.optional(boundedText(1, DELEGATION_BOUNDS.maxEvaluationNoteCharacters)),
+    verdict: Schema.Literals(DELEGATION_ACCEPTANCE_VERDICTS),
+  }),
+);
 
-export const delegationRecordAcceptanceOutputSchema = strictObject({ evaluationId: idSchema });
+export const delegationRecordAcceptanceOutputSchema = contractSchema(Schema.Struct({ evaluationId: idSchema }));
 
 // ---------------------------------------------------------------------------------------------
 // Errors
 // ---------------------------------------------------------------------------------------------
 
 /** A revision conflict carries the current revision so the page can re-read and retry. */
-export const delegationConflictDataSchema = strictObject({
-  reason: optional(publicReasonSchema),
-  revision: optional(revisionSchema),
-});
+export const delegationConflictDataSchema = contractSchema(
+  Schema.Struct({
+    reason: Schema.optional(PublicReason),
+    revision: Schema.optional(revisionSchema),
+  }),
+);
 
 /** An invalid write carries the engine's issues by config path; a refused evaluation its reason. */
-export const delegationInvalidInputDataSchema = strictObject({
-  issues: optional(issuesSchema),
-  reason: optional(publicReasonSchema),
-});
+export const delegationInvalidInputDataSchema = contractSchema(
+  Schema.Struct({
+    issues: Schema.optional(issuesSchema),
+    reason: Schema.optional(PublicReason),
+  }),
+);
 
 const readErrors = {
   ForbiddenDemo: publicErrorMap.ForbiddenDemo,
@@ -872,50 +862,65 @@ export const DELEGATION_JOB_NOT_FOUND_REASON = 'job-not-found' as const;
 // Types, parsers, contract
 // ---------------------------------------------------------------------------------------------
 
-export type DelegationIssueWire = InferOutput<typeof delegationIssueSchema>;
-export type DelegationScopeRequestWire = InferOutput<typeof delegationScopeRequestSchema>;
-export type DelegationConfigWire = InferOutput<typeof delegationConfigSchema>;
-export type DelegationModelEntryWire = InferOutput<typeof delegationModelEntrySchema>;
-export type DelegationRuleWire = InferOutput<typeof delegationRuleSchema>;
-export type DelegationRouteAnnotationWire = InferOutput<typeof delegationRouteAnnotationSchema>;
-export type DelegationRouteStatus = InferOutput<typeof delegationRouteStatusSchema>;
-export type DelegationHarnessSupport = InferOutput<typeof delegationHarnessSupportSchema>;
-export type DelegationSettingsView = InferOutput<typeof delegationSettingsViewSchema>;
-export type DelegationQualificationWire = InferOutput<typeof delegationQualificationSchema>;
-export type DelegationQualifiedRouteWire = InferOutput<typeof delegationQualifiedRouteSchema>;
-export type DelegationEvaluationViewWire = InferOutput<typeof delegationEvaluationViewSchema>;
-export type DelegationResultViewWire = InferOutput<typeof delegationResultViewSchema>;
-export type DelegationFindingWire = InferOutput<typeof delegationFindingSchema>;
-export type DelegationGuaranteeWire = InferOutput<typeof delegationGuaranteeSchema>;
-export type DelegationSelectionWire = InferOutput<typeof delegationSelectionSchema>;
-export type DelegationJobViewWire = InferOutput<typeof delegationJobViewSchema>;
-export type DelegationSaveSettingsInput = InferOutput<typeof delegationSaveSettingsInputSchema>;
-export type DelegationSaveSettingsOutput = InferOutput<typeof delegationSaveSettingsOutputSchema>;
-export type DelegationSimulateInput = InferOutput<typeof delegationSimulateInputSchema>;
-export type DelegationJobsInput = InferOutput<typeof delegationJobsInputSchema>;
-export type DelegationJobsOutput = InferOutput<typeof delegationJobsOutputSchema>;
-export type DelegationJobInput = InferOutput<typeof delegationJobInputSchema>;
-export type DelegationCancelInput = InferOutput<typeof delegationCancelInputSchema>;
-export type DelegationCancelOutput = InferOutput<typeof delegationCancelOutputSchema>;
-export type DelegationRecordAcceptanceInput = InferOutput<typeof delegationRecordAcceptanceInputSchema>;
-export type DelegationRecordAcceptanceOutput = InferOutput<typeof delegationRecordAcceptanceOutputSchema>;
-export type DelegationConflictData = InferOutput<typeof delegationConflictDataSchema>;
-export type DelegationInvalidInputData = InferOutput<typeof delegationInvalidInputDataSchema>;
+export type DelegationIssueWire = typeof delegationIssueSchema.Type;
+export type DelegationScopeRequestWire = typeof delegationScopeRequestSchema.Type;
+export type DelegationConfigWire = typeof delegationConfigSchema.Type;
+export type DelegationModelEntryWire = typeof delegationModelEntrySchema.Type;
+export type DelegationRuleWire = typeof delegationRuleSchema.Type;
+export type DelegationRouteAnnotationWire = typeof delegationRouteAnnotationSchema.Type;
+export type DelegationRouteStatus = typeof delegationRouteStatusSchema.Type;
+export type DelegationHarnessSupport = typeof delegationHarnessSupportSchema.Type;
+export type DelegationSettingsView = typeof delegationSettingsViewSchema.Type;
+export type DelegationQualificationWire = typeof delegationQualificationSchema.Type;
+export type DelegationQualifiedRouteWire = typeof delegationQualifiedRouteSchema.Type;
+export type DelegationEvaluationViewWire = typeof delegationEvaluationViewSchema.Type;
+export type DelegationResultViewWire = typeof delegationResultViewSchema.Type;
+export type DelegationFindingWire = typeof delegationFindingSchema.Type;
+export type DelegationGuaranteeWire = typeof delegationGuaranteeSchema.Type;
+export type DelegationSelectionWire = typeof delegationSelectionSchema.Type;
+export type DelegationJobViewWire = typeof delegationJobViewSchema.Type;
+export type DelegationSaveSettingsInput = typeof delegationSaveSettingsInputSchema.Type;
+export type DelegationSaveSettingsOutput = typeof delegationSaveSettingsOutputSchema.Type;
+export type DelegationSimulateInput = typeof delegationSimulateInputSchema.Type;
+export type DelegationJobsInput = typeof delegationJobsInputSchema.Type;
+export type DelegationJobsOutput = typeof delegationJobsOutputSchema.Type;
+export type DelegationJobInput = typeof delegationJobInputSchema.Type;
+export type DelegationCancelInput = typeof delegationCancelInputSchema.Type;
+export type DelegationCancelOutput = typeof delegationCancelOutputSchema.Type;
+export type DelegationRecordAcceptanceInput = typeof delegationRecordAcceptanceInputSchema.Type;
+export type DelegationRecordAcceptanceOutput = typeof delegationRecordAcceptanceOutputSchema.Type;
+export type DelegationConflictData = typeof delegationConflictDataSchema.Type;
+export type DelegationInvalidInputData = typeof delegationInvalidInputDataSchema.Type;
 export type DelegationSaveSection = JsonWireValue;
 
-export const parseDelegationSettingsView = (value: unknown): DelegationSettingsView =>
-  parse(delegationSettingsViewSchema, value);
-export const parseDelegationSaveSettingsOutput = (value: unknown): DelegationSaveSettingsOutput =>
-  parse(delegationSaveSettingsOutputSchema, value);
-export const parseDelegationQualificationWire = (value: unknown): DelegationQualificationWire =>
-  parse(delegationQualificationSchema, value);
-export const parseDelegationJobsOutput = (value: unknown): DelegationJobsOutput =>
-  parse(delegationJobsOutputSchema, value);
-export const parseDelegationJobView = (value: unknown): DelegationJobViewWire => parse(delegationJobViewSchema, value);
-export const parseDelegationCancelOutput = (value: unknown): DelegationCancelOutput =>
-  parse(delegationCancelOutputSchema, value);
-export const parseDelegationRecordAcceptanceOutput = (value: unknown): DelegationRecordAcceptanceOutput =>
-  parse(delegationRecordAcceptanceOutputSchema, value);
+export const parseDelegationSettingsView: (value: unknown) => DelegationSettingsView = ownedParser(
+  delegationSettingsViewSchema,
+  'Delegation settings view',
+);
+export const parseDelegationSaveSettingsOutput: (value: unknown) => DelegationSaveSettingsOutput = ownedParser(
+  delegationSaveSettingsOutputSchema,
+  'Delegation settings save',
+);
+export const parseDelegationQualificationWire: (value: unknown) => DelegationQualificationWire = ownedParser(
+  delegationQualificationSchema,
+  'Delegation qualification',
+);
+export const parseDelegationJobsOutput: (value: unknown) => DelegationJobsOutput = ownedParser(
+  delegationJobsOutputSchema,
+  'Delegation jobs',
+);
+export const parseDelegationJobView: (value: unknown) => DelegationJobViewWire = ownedParser(
+  delegationJobViewSchema,
+  'Delegation job view',
+);
+export const parseDelegationCancelOutput: (value: unknown) => DelegationCancelOutput = ownedParser(
+  delegationCancelOutputSchema,
+  'Delegation cancellation',
+);
+export const parseDelegationRecordAcceptanceOutput: (value: unknown) => DelegationRecordAcceptanceOutput = ownedParser(
+  delegationRecordAcceptanceOutputSchema,
+  'Delegation acceptance',
+);
 
 export const delegationContract = {
   settings: rpcProcedure({
@@ -926,7 +931,7 @@ export const delegationContract = {
     responseSize: 'bounded-json',
     transport: 'query',
   })
-    .input(emptyInputSchema)
+    .input(EmptyInput)
     .output(delegationSettingsViewSchema),
   saveSettings: rpcProcedure({
     errors: saveSettingsErrors,

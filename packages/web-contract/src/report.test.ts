@@ -6,7 +6,6 @@ import {
   focusedOverviewFingerprint,
   focusedRevisionFingerprint,
 } from '@ai-usage/report-core/focused-report-query';
-import { safeParse } from 'valibot';
 import {
   parseFocusedBreakdownServerResult,
   parseFocusedOverviewServerResult,
@@ -14,6 +13,7 @@ import {
   reportContract,
   reportUnavailableReasons,
 } from './report';
+import { standardValidate } from './test-fixtures/standard-schema';
 
 const query: FocusedOverviewRequest['query'] = {
   filters: { fields: {}, harness: [], machine: [], origin: [], query: '' },
@@ -96,30 +96,30 @@ describe('report contract', () => {
 
   test('normalizes campaign and quota inputs while rejecting unknown keys', () => {
     const campaignSchema = reportContract.campaign.setLabelOverride['~orpc'].inputSchema!;
-    const campaign = safeParse(campaignSchema, { campaignKey: 'campaign-a', label: '  Alpha  ' });
-    expect(campaign.success).toBe(true);
-    if (campaign.success) {
-      expect(campaign.output).toEqual({ campaignKey: 'campaign-a', label: 'Alpha' });
+    const campaign = standardValidate(campaignSchema, { campaignKey: 'campaign-a', label: '  Alpha  ' });
+    expect(campaign.ok).toBe(true);
+    if (campaign.ok) {
+      expect(campaign.value).toEqual({ campaignKey: 'campaign-a', label: 'Alpha' });
     }
     expect(
-      safeParse(campaignSchema, { campaignKey: 'campaign-a', label: 'Alpha', privatePath: '/tmp/x' }).success,
+      standardValidate(campaignSchema, { campaignKey: 'campaign-a', label: 'Alpha', privatePath: '/tmp/x' }).ok,
     ).toBe(false);
 
     const quotaSchema = reportContract.quota.history['~orpc'].inputSchema!;
-    const quota = safeParse(quotaSchema, {
+    const quota = standardValidate(quotaSchema, {
       from: '2026-08-01T00:00:00.000Z',
       to: '2026-08-02T00:00:00.000Z',
     });
-    expect(quota.success).toBe(true);
-    if (quota.success) {
-      expect(quota.output.maximumPoints).toBe(1000);
+    expect(quota.ok).toBe(true);
+    if (quota.ok) {
+      expect(quota.value.maximumPoints).toBe(1000);
     }
     expect(
-      safeParse(quotaSchema, {
+      standardValidate(quotaSchema, {
         from: '2026-08-01T00:00:00.000Z',
         privatePath: '/tmp/x',
         to: '2026-08-02T00:00:00.000Z',
-      }).success,
+      }).ok,
     ).toBe(false);
   });
 
@@ -131,18 +131,18 @@ describe('report contract', () => {
       projectGroups: [{ id: 'group-a', name: 'Group A', sources: [source] }],
       revision: 'publication-a',
     };
-    expect(safeParse(schema, input).success).toBe(true);
+    expect(standardValidate(schema, input).ok).toBe(true);
     expect(
-      safeParse(schema, {
+      standardValidate(schema, {
         ...input,
         projectGroups: [{ id: 'group-a', name: 'Group A', sources: ['/private/history.jsonl'] }],
-      }).success,
+      }).ok,
     ).toBe(false);
     expect(
-      safeParse(schema, {
+      standardValidate(schema, {
         ...input,
         projectGroups: [{ id: 'group-a', name: 'Group A', sources: [source, source] }],
-      }).success,
+      }).ok,
     ).toBe(false);
   });
 
@@ -200,19 +200,19 @@ describe('report contract', () => {
       },
     });
 
-    expect(safeParse(outputSchema, { campaignLabelOverrides: [accessor] }).success).toBe(false);
-    expect(safeParse(outputSchema, { campaignLabelOverrides: Number.POSITIVE_INFINITY }).success).toBe(false);
-    expect(safeParse(outputSchema, { campaignLabelOverrides: [new Blob(['private'])] }).success).toBe(false);
+    expect(standardValidate(outputSchema, { campaignLabelOverrides: [accessor] }).ok).toBe(false);
+    expect(standardValidate(outputSchema, { campaignLabelOverrides: Number.POSITIVE_INFINITY }).ok).toBe(false);
+    expect(standardValidate(outputSchema, { campaignLabelOverrides: [new Blob(['private'])] }).ok).toBe(false);
     expect(reads).toBe(0);
   });
 
   test('keeps no-input procedures closed and validates revision manifests', () => {
-    expect(safeParse(reportContract.report.revisionManifest['~orpc'].inputSchema!, {}).success).toBe(true);
-    expect(safeParse(reportContract.report.revisionManifest['~orpc'].inputSchema!, { ignored: true }).success).toBe(
+    expect(standardValidate(reportContract.report.revisionManifest['~orpc'].inputSchema!, {}).ok).toBe(true);
+    expect(standardValidate(reportContract.report.revisionManifest['~orpc'].inputSchema!, { ignored: true }).ok).toBe(
       false,
     );
     expect(
-      safeParse(reportContract.report.revisionManifest['~orpc'].outputSchema!, {
+      standardValidate(reportContract.report.revisionManifest['~orpc'].outputSchema!, {
         manifest: {
           captureFingerprint: 'capture-a',
           expiresAt: 2,
@@ -224,7 +224,7 @@ describe('report contract', () => {
         },
         ok: true,
         requestFingerprint: 'report-manifest:v1:{}',
-      }).success,
+      }).ok,
     ).toBe(true);
   });
 
@@ -237,14 +237,24 @@ describe('report contract', () => {
       requestFingerprint: 'report-manifest:v1:{}',
     });
     for (const reason of reportUnavailableReasons) {
-      const bootstrap = safeParse(bootstrapOutput, unavailable(reason));
-      expect(bootstrap.success).toBe(true);
-      expect(bootstrap.output).toEqual(unavailable(reason));
-      expect(safeParse(manifestOutput, unavailable(reason)).success).toBe(true);
+      const bootstrap = standardValidate(bootstrapOutput, unavailable(reason));
+      expect<unknown>(bootstrap).toEqual({ ok: true, value: unavailable(reason) });
+      expect(standardValidate(manifestOutput, unavailable(reason)).ok).toBe(true);
     }
-    expect(safeParse(bootstrapOutput, unavailable('store-missing')).success).toBe(false);
-    expect(safeParse(manifestOutput, unavailable('unknown')).success).toBe(false);
+    expect(standardValidate(bootstrapOutput, unavailable('store-missing')).ok).toBe(false);
+    expect(standardValidate(manifestOutput, unavailable('unknown')).ok).toBe(false);
     const { reason: _reason, ...withoutReason } = unavailable('read-failed').error;
-    expect(safeParse(bootstrapOutput, { ...unavailable('read-failed'), error: withoutReason }).success).toBe(false);
+    expect(standardValidate(bootstrapOutput, { ...unavailable('read-failed'), error: withoutReason }).ok).toBe(false);
+  });
+
+  test('the perf flag output is a boolean and nothing else', () => {
+    const outputSchema = reportContract.runtime.reportPerfEnabled['~orpc'].outputSchema!;
+    expect(standardValidate(outputSchema, true)).toEqual({ ok: true, value: true });
+    expect(standardValidate(outputSchema, false)).toEqual({ ok: true, value: false });
+    expect(standardValidate(outputSchema, 'true').ok).toBe(false);
+    expect(standardValidate(reportContract.projectGroup.save['~orpc'].outputSchema!, { accepted: true }).ok).toBe(true);
+    expect(standardValidate(reportContract.projectGroup.save['~orpc'].outputSchema!, { accepted: false }).ok).toBe(
+      false,
+    );
   });
 });

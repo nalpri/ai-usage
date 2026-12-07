@@ -1,4 +1,5 @@
 import { isRecord } from '@ai-usage/report-core/datasets';
+import { decodeOwned } from '@ai-usage/report-core/schema-boundary';
 import {
   type DelegationCancelInput,
   type DelegationCancelOutput,
@@ -25,7 +26,7 @@ import {
   parseDelegationSettingsView,
 } from '@ai-usage/web-contract/delegation';
 import { ORPCError } from '@orpc/client';
-import { safeParse } from 'valibot';
+import { isSuccess } from 'effect/Result';
 
 export type DelegationRpcTransport = Pick<
   DelegationContractClient,
@@ -95,6 +96,8 @@ export interface DelegationClient {
 const isDelegationErrorTag = (value: unknown): value is DelegationErrorTag =>
   typeof value === 'string' && (delegationErrorTags as readonly string[]).includes(value);
 
+const decodeDelegationIssue = decodeOwned(delegationIssueSchema);
+
 /** What a defined error attached, read defensively: only the shapes the contract declares survive. */
 const errorDetail = (data: unknown): Pick<DelegationClientError, 'issues' | 'reason' | 'revision'> => {
   if (!isRecord(data)) {
@@ -102,8 +105,8 @@ const errorDetail = (data: unknown): Pick<DelegationClientError, 'issues' | 'rea
   }
   const issues = Array.isArray(data.issues)
     ? data.issues.flatMap((issue) => {
-        const parsed = safeParse(delegationIssueSchema, issue);
-        return parsed.success ? [parsed.output] : [];
+        const parsed = decodeDelegationIssue(issue);
+        return isSuccess(parsed) ? [parsed.success] : [];
       })
     : undefined;
   return {
