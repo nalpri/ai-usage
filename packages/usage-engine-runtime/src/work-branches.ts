@@ -19,10 +19,13 @@ export const reconcileWorkBranchesFromHome = (
     readonly home: string;
     readonly machineId: string;
     readonly now: Date;
-  } & ({ readonly dbPath: string } | { readonly store: UsageStoreWriteTarget }),
+  } & (
+    | { readonly dbPath: string; readonly store?: never }
+    | { readonly dbPath?: never; readonly store: UsageStoreWriteTarget }
+  ),
 ): Effect.Effect<ReconcileWorkBranchesResult, UsageStoreError> =>
   reconcileWorkBranches({
-    ...('store' in input ? { store: input.store } : { dbPath: input.dbPath }),
+    ...(input.store === undefined ? { dbPath: input.dbPath } : { store: input.store }),
     defaultBranchOf: readLocalDefaultBranch,
     hostAliases: { ...readSshHostAliases(input.home), ...input.config.github?.hostAliases },
     machineId: input.machineId,
