@@ -2,10 +2,13 @@ import { describe, expect, test } from 'bun:test';
 import type { Row } from '@ai-usage/report-core/types';
 import type { Args } from './cli';
 import { setColor } from './render/colors';
+import { renderTable } from './render/table';
 import { prepareUsageReport, renderUsageReport, renderWarningsForStderr } from './report';
 
 /** A `$API` cell holding only `?` right before the session label. */
 const UNPRICED_COST_CELL_PATTERN = / \? +no known price$/;
+/** A dollar figure cut by the column's ellipsis. */
+const TRUNCATED_COST_PATTERN = /\$[\d.]*…/;
 
 const args = (overrides: Partial<Args> = {}): Args => ({
   since: null,
@@ -185,6 +188,34 @@ describe('Usage row report lifecycle', () => {
     expect(sessionLine('no known price')).not.toContain('$');
     expect(sessionLine('history-only')).toContain('n/a');
     expect(sessionLine('history-only')).not.toContain('$');
+  });
+
+  test('terminal session table keeps every digit of a large known subtotal', () => {
+    setColor(false);
+    const partial = (name: string, knownCost: number) =>
+      row(name, {
+        costActual: null,
+        costApprox: knownCost,
+        costKnown: false,
+        model: 'gpt-5.4-high',
+        modelSegments: [
+          { costApprox: knownCost, costKnown: true, model: 'gpt-5.4-high', tokCr: 0, tokCw: 0, tokIn: 10, tokOut: 0 },
+          { costApprox: 0, costKnown: false, model: 'gpt-5.4-fast', tokCr: 0, tokCw: 0, tokIn: 0, tokOut: 5 },
+        ],
+        models: ['gpt-5.4-high', 'gpt-5.4-fast'],
+      });
+    const output = renderTable([
+      partial('ten thousand', 10_000.45),
+      partial('a million', 1_234_567.89),
+      row('exact', { costApprox: 2_345_678.9 }),
+    ]);
+    const lines = output.split('\n');
+
+    expect(output).toContain('≥ $10000.45');
+    expect(output).toContain('≥ $1234567.89');
+    expect(output).toContain('$2345678.90');
+    expect(output).not.toMatch(TRUNCATED_COST_PATTERN);
+    expect(new Set(lines.map((line) => line.length)).size).toBe(1);
   });
 
   test('normalizes lineage before CLI filtering and serialization', () => {
