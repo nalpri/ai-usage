@@ -7,6 +7,7 @@
     projectSourceSelectorsEqual,
   } from '@ai-usage/report-core/project-group';
   import type { UsageReportProjectSource } from '@ai-usage/report-core/report-data';
+  import { createMutation, useQueryClient } from '@tanstack/svelte-query';
   import { untrack } from 'svelte';
   import { button, field, item, list, muted, panel, panelHeader, row, stack, title } from '../breakdown/styles';
   import { moveProjectSourcesToGroup } from '../project-group-actions';
@@ -29,7 +30,16 @@
   let selectedIds = $state<string[]>([]);
   let draftName = $state('');
   let renames = $state<Record<string, string>>({});
-  let saving = $state(false);
+  const queryClient = useQueryClient();
+  const saveKey = ['web', 'mutation', 'project-group-editor'];
+  const save = createMutation(() => ({
+    mutationFn: async (next: readonly ProjectGroupConfig[]) => await onSave(next),
+    mutationKey: saveKey,
+    retry: false,
+  }));
+  const saving = $derived(save.isPending);
+  /** Query's count is current the moment a save starts; `saving` reaches this component a task later. */
+  const saveInFlight = (): boolean => queryClient.isMutating({ exact: true, mutationKey: saveKey }) > 0;
   let status = $state<string | null>(null);
   $effect(() => {
     configs = [...initialGroups];
@@ -49,19 +59,16 @@
     selectedIds = checked ? [...new Set([...selectedIds, id])] : selectedIds.filter((value) => value !== id);
   };
   const persist = async (next: readonly ProjectGroupConfig[], message: string): Promise<void> => {
-    if (saving) {
+    if (saveInFlight()) {
       return;
     }
-    saving = true;
     status = null;
     try {
-      await onSave(next);
+      await save.mutateAsync(next);
       configs = [...next];
       status = message;
     } catch (error) {
       status = error instanceof Error ? error.message : 'Project groups could not be saved.';
-    } finally {
-      saving = false;
     }
   };
   const createOrExtend = async (): Promise<void> => {
