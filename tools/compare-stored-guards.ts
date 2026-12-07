@@ -71,36 +71,100 @@ const CENSUS_MACHINE = { id: 'census', label: 'census' };
 
 const nonEmptyString = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
 
-/** True when the value holds a number `JSON.stringify` would not write back as itself. */
-const holdsUnwritableNumber = (value: unknown): boolean => {
-  if (typeof value === 'number') {
-    return !Number.isFinite(value) || Object.is(value, -0);
-  }
-  if (typeof value === 'object' && value !== null) {
-    return Object.values(value).some(holdsUnwritableNumber);
+/**
+ * True when the value holds a number `JSON.stringify` would not write back as itself. Iterative, with its own
+ * stack: a stored row nests as deep as `JSON.parse` accepts, far deeper than the call stack allows.
+ */
+const holdsUnwritableNumber = (root: unknown): boolean => {
+  const pending: unknown[] = [root];
+  while (pending.length > 0) {
+    const value = pending.pop();
+    if (typeof value === 'number' && (!Number.isFinite(value) || Object.is(value, -0))) {
+      return true;
+    }
+    if (typeof value === 'object' && value !== null) {
+      for (const child of Object.values(value)) {
+        pending.push(child);
+      }
+    }
   }
   return false;
+};
+
+type WriteStep = { readonly text: string } | { readonly value: unknown };
+
+/** Queues a container's opening text, its members separated by commas, and its closing text, in write order. */
+const queueContainer = (pending: WriteStep[], open: string, members: WriteStep[][], close: string): void => {
+  pending.push({ text: close });
+  for (let index = members.length - 1; index >= 0; index -= 1) {
+    const member = members[index] ?? [];
+    for (let part = member.length - 1; part >= 0; part -= 1) {
+      pending.push(member[part] ?? { text: '' });
+    }
+    if (index > 0) {
+      pending.push({ text: ',' });
+    }
+  }
+  pending.push({ text: open });
+};
+
+/**
+ * `JSON.stringify` for a parsed JSON value (objects, arrays, strings, finite numbers, booleans, null), with
+ * the same text, but iterative: `JSON.stringify` recurses once per level and overflows the call stack on a
+ * row `JSON.parse` accepted. Any other value is a defect of the caller and throws.
+ */
+export const writeParsedJson = (root: unknown): string => {
+  const out: string[] = [];
+  const pending: WriteStep[] = [{ value: root }];
+  for (let step = pending.pop(); step !== undefined; step = pending.pop()) {
+    if ('text' in step) {
+      out.push(step.text);
+      continue;
+    }
+    const { value } = step;
+    if (value === null || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+      out.push(JSON.stringify(value));
+    } else if (Array.isArray(value)) {
+      queueContainer(
+        pending,
+        '[',
+        value.map((member: unknown) => [{ value: member }]),
+        ']',
+      );
+    } else if (isRecord(value)) {
+      queueContainer(
+        pending,
+        '{',
+        Object.entries(value).map(([key, member]) => [{ text: `${JSON.stringify(key)}:` }, { value: member }]),
+        '}',
+      );
+    } else {
+      throw new TypeError(`writeParsedJson: not a parsed JSON value (${typeof value})`);
+    }
+  }
+  return out.join('');
 };
 
 /**
  * The snapshot-row guard is private to `snapshot.ts`; a one-row v3 snapshot reaches it through the public
  * parser. Its machine copies the row's own, so the machine checks pass whenever the row guard does.
- * `not-probed` when the envelope text would not carry the parsed row unchanged or would pass the byte limit:
- * the parser would then judge a different value, or refuse the text before any row guard.
+ * `not-probed` when the envelope text would not carry the snapshot row unchanged (the stored row without its
+ * merge keys) or would pass the byte limit: the parser would then judge a different value, or refuse the text
+ * before any row guard. Depth alone never sets a row aside: the envelope is written iteratively.
  */
 const snapshotRowOutcome = (parsed: unknown): 'accepted' | 'not-probed' | 'rejected' => {
-  if (holdsUnwritableNumber(parsed)) {
-    return 'not-probed';
-  }
   const row = isRecord(parsed)
     ? Object.fromEntries(Object.entries(parsed).filter(([key]) => !MERGE_KEYS.has(key)))
     : parsed;
+  if (holdsUnwritableNumber(row)) {
+    return 'not-probed';
+  }
   const source = isRecord(row) && isRecord(row.source) ? row.source : {};
   const machine =
     nonEmptyString(source.machineId) && typeof source.machineLabel === 'string'
       ? { id: source.machineId, label: source.machineLabel }
       : CENSUS_MACHINE;
-  const text = JSON.stringify({
+  const text = writeParsedJson({
     generatedAt: '2026-01-01T00:00:00.000Z',
     machine,
     rows: [row],

@@ -7,7 +7,7 @@ import path from 'node:path';
 import { actualCost, normalizeUsageRow } from '@ai-usage/report-core/usage-row';
 import { importLocalRows, usageStorePath } from '@ai-usage/usage-store/testing';
 import { Effect } from 'effect';
-import { compareStoredGuards } from './compare-stored-guards';
+import { compareStoredGuards, writeParsedJson } from './compare-stored-guards';
 
 const machine = { id: 'synthetic-machine', label: 'Synthetic machine' };
 const homes: string[] = [];
@@ -151,6 +151,66 @@ describe('compare-stored-guards', () => {
     expect(census.snapshotRow).toEqual({ accepted: 1, rejected: 0, rejectedRowKeysSha256: sha256('') });
     expect(census.snapshotRowNotProbed).toEqual({ rows: 2, rowKeysSha256: sha256(notProbedKeys.sort().join('\n')) });
     expect(census.rows).toBe(3);
+  });
+
+  test('writes a parsed JSON value as JSON.stringify does', () => {
+    const texts = [
+      JSON.stringify(syntheticRow('kept')),
+      '{"b":1,"a":[],"2":{},"10":"x","__proto__":{"k":null},"esc":"\\"\\\\\\n\\u2028é\\ud83d\\ude00","n":[1e21,-1.5,0,5e-7,true,false]}',
+      '[[[{}]],"",[]]',
+      '"text"',
+      '12',
+      'null',
+    ];
+    for (const text of texts) {
+      const value: unknown = JSON.parse(text);
+      expect(writeParsedJson(value)).toBe(JSON.stringify(value));
+    }
+    expect(() => writeParsedJson({ missing: undefined })).toThrow(TypeError);
+  });
+
+  test('finishes on a stored row nested deeper than the call stack, with an outcome for every row', async () => {
+    let deepKey = '';
+    const depth = 100_000;
+    const dbPath = await syntheticStore((db) => {
+      deepKey = rowKeyOf(db, 'extra-key');
+      // JSON.parse accepts this nesting; a scan that recurses once per level overflows the stack on it.
+      db.query(
+        'UPDATE usage_rows SET row_json = replace(row_json, \'"costActual":null\', \'"costActual":null,"deep":\' || ? || ?) WHERE row_key = ?',
+      ).run('['.repeat(depth), ']'.repeat(depth), deepKey);
+    });
+
+    const census = (await compareStoredGuards(dbPath)).usageRows.census;
+
+    expect(census.rows).toBe(3);
+    expect(census.notJson).toBe(0);
+    const rejectedDeep = { accepted: 2, rejected: 1, rejectedRowKeysSha256: sha256(deepKey) };
+    expect(census.mergeRow).toEqual(rejectedDeep);
+    // The row is carried unchanged however deep it nests, so both guards judge it: neither accepts the extra key.
+    expect(census.snapshotRow).toEqual(rejectedDeep);
+    expect(census.snapshotRowNotProbed).toEqual({ rowKeysSha256: sha256(''), rows: 0 });
+  });
+
+  test('probes a row whose only unwritable number sits in a merge key the snapshot row drops', async () => {
+    const dbPath = await syntheticStore((db) => {
+      const overflowInMergeKey = rowKeyOf(db, 'extra-key');
+      // The four merge keys are removed before the snapshot row is built, so this overflow never reaches it.
+      db.query(
+        'UPDATE usage_rows SET row_json = replace(row_json, \'"status":"active"\', \'"status":1e400\') WHERE row_key = ?',
+      ).run(overflowInMergeKey);
+    });
+    const stored = new Database(dbPath, { readonly: true });
+    try {
+      const texts = stored.query<{ row_json: string }, []>('SELECT row_json FROM usage_rows').all();
+      expect(texts.filter((text) => text.row_json.includes('"status":1e400'))).toHaveLength(1);
+    } finally {
+      stored.close();
+    }
+
+    const census = (await compareStoredGuards(dbPath)).usageRows.census;
+
+    expect(census.snapshotRowNotProbed).toEqual({ rowKeysSha256: sha256(''), rows: 0 });
+    expect(census.snapshotRow).toEqual({ accepted: 3, rejected: 0, rejectedRowKeysSha256: sha256('') });
   });
 
   test('reports a failure by its tag and reason, never by a message that carries the store path', async () => {
