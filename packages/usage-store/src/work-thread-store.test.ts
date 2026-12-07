@@ -3228,3 +3228,213 @@ describe('combined tasks (ADR 0080)', () => {
     expect(sessions.every((link) => link.detachedAt !== null)).toBe(true);
   });
 });
+
+describe('Work list page scope before derived activity (characterization)', () => {
+  const id = (index: number) => `00000000-0000-4000-8000-${index.toString(16).padStart(12, '0')}`;
+  const hour = (value: number) => `2026-10-24T${String(value).padStart(2, '0')}:00:00.000Z`;
+
+  /**
+   * Open, waiting and done tasks; a combination whose member carries a pull request; stored and derived
+   * project labels; search matches in titles, link keys, served and Desktop session titles; tied instants.
+   */
+  const characterizationStore = async () => {
+    const fixture = await evidenceFixture();
+    const { db, addSession, addDesktop } = fixture;
+    const insertThread = db.query(
+      `INSERT INTO work_threads (thread_id,machine_id,title,objective,project_label,intent,origin,origin_key,follow_state,follow_revision,waiting_for,waiting_on_json,done_at,done_reason,note,created_at,updated_at,last_activity_at) VALUES (?,?,?,NULL,?,NULL,'user',NULL,?,1,?,NULL,?,NULL,NULL,?,?,?)`,
+    );
+    const thread = (
+      index: number,
+      title: string,
+      project: string,
+      created: number,
+      state: 'following' | 'waiting' | 'done' = 'following',
+    ) => {
+      const at = hour(created);
+      insertThread.run(
+        id(index),
+        MACHINE,
+        title,
+        project,
+        state,
+        state === 'waiting' ? 'reply' : null,
+        state === 'done' ? at : null,
+        at,
+        at,
+        at,
+      );
+    };
+    const link = (index: number, kind: 'pull-request' | 'session', key: string) =>
+      db
+        .query(`INSERT INTO work_thread_links VALUES (?,?,?,?,'user',?,NULL)`)
+        .run(randomUUID(), id(index), kind, key, hour(0));
+    const pullRequest = (repository: string, number: number, updated: number) =>
+      db
+        .query(
+          `INSERT INTO pull_request_observations (machine_id,host,repository,number,observed_at,outcome,state,updated_at,title,url)
+            VALUES (?,'github.com',?,?,?,'observed','OPEN',?,'Fixture PR',?)`,
+        )
+        .run(MACHINE, repository, number, hour(9), hour(updated), `https://github.com/${repository}/pull/${number}`);
+    thread(1, 'Needle in title', 'fixture/alpha', 1);
+    thread(2, 'Plain', 'fixture/alpha', 3);
+    thread(3, 'Plain', 'fixture/beta', 3, 'waiting');
+    thread(4, 'Plain', 'fixture/beta', 2);
+    link(4, 'pull-request', 'github.com/fixture/alpha#5');
+    pullRequest('fixture/alpha', 5, 6);
+    thread(5, 'Plain', 'fixture/alpha', 2);
+    addSession('needle-served', 'A needle session');
+    db.query('UPDATE served_report_rows SET active_time = ?').run(Date.parse(hour(5)));
+    link(5, 'session', `session:${MACHINE}/codex/needle-served`);
+    thread(6, 'Plain', 'fixture/beta', 1);
+    addDesktop('needle-desktop', 'Needle desktop title');
+    link(6, 'session', `session:${MACHINE}/claude/needle-desktop`);
+    thread(7, 'Plain', 'fixture/alpha', 3);
+    link(7, 'pull-request', 'github.com/fixture/needle#9');
+    thread(8, 'Needle done', 'fixture/alpha', 4, 'done');
+    thread(9, 'Plain', 'fixture/beta', 4, 'done');
+    thread(10, 'Plain', 'fixture/alpha', 2, 'done');
+    thread(11, 'Needle member', 'fixture/beta', 7);
+    link(11, 'pull-request', 'github.com/fixture/alpha#11');
+    pullRequest('fixture/alpha', 11, 8);
+    thread(12, 'Plain kept', 'fixture/beta', 1);
+    db.query(
+      `INSERT INTO work_thread_combinations (member_thread_id,kept_thread_id,ticket_key,combined_at,combine_command_id)
+        VALUES (?,?,'SHOP-1',?,?)`,
+    ).run(id(11), id(12), hour(7), randomUUID());
+    thread(13, 'Needle tie A', 'fixture/alpha', 3);
+    thread(14, 'Needle tie B', 'fixture/alpha', 3);
+    thread(15, 'Needle done tie', 'fixture/alpha', 4, 'done');
+    return fixture;
+  };
+
+  /** Every page of one scope by cursor: the ids of each page and the cursor it hands on, decoded. */
+  const walk = async (
+    fixture: Awaited<ReturnType<typeof characterizationStore>>,
+    scope: Pick<WorkThreadListQuery, 'project' | 'search' | 'tab'>,
+  ) => {
+    const pages: { ids: string[]; next: unknown }[] = [];
+    let cursor: string | null = null;
+    do {
+      const result = await run(
+        fixture.store.queryWorkThreadsPage({ dbPath: fixture.dbPath, query: { ...scope, cursor, limit: 2 } }),
+      );
+      cursor = result.nextCursor;
+      pages.push({
+        ids: result.rows.map((row) => row.thread.threadId),
+        next: cursor === null ? null : JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')),
+      });
+    } while (cursor !== null && pages.length < 20);
+    return pages;
+  };
+
+  type Scope = Pick<WorkThreadListQuery, 'project' | 'search' | 'tab'>;
+  /** Per page: the task numbers it shows, then the hour and task number its cursor hands on (null on the last). */
+  type Pages = [number[], [number, number] | null][];
+  const cases: [string, Scope, Pages][] = [
+    [
+      'open tab',
+      { project: null, search: null, tab: 'open' },
+      [
+        [
+          [6, 12],
+          [8, 12],
+        ],
+        [
+          [4, 5],
+          [5, 5],
+        ],
+        [
+          [2, 3],
+          [3, 3],
+        ],
+        [
+          [7, 13],
+          [3, 13],
+        ],
+        [[14, 1], null],
+      ],
+    ],
+    [
+      'done tab',
+      { project: null, search: null, tab: 'done' },
+      [
+        [
+          [8, 9],
+          [4, 9],
+        ],
+        [[15, 10], null],
+      ],
+    ],
+    [
+      'project',
+      { project: 'fixture/alpha', search: null, tab: 'open' },
+      [
+        [
+          [12, 4],
+          [6, 4],
+        ],
+        [
+          [5, 2],
+          [3, 2],
+        ],
+        [
+          [7, 13],
+          [3, 13],
+        ],
+        [[14, 1], null],
+      ],
+    ],
+    [
+      'search',
+      { project: null, search: 'needle', tab: 'open' },
+      [
+        [
+          [6, 5],
+          [5, 5],
+        ],
+        [
+          [7, 13],
+          [3, 13],
+        ],
+        [[14, 1], null],
+      ],
+    ],
+    [
+      'project and search',
+      { project: 'fixture/alpha', search: 'needle', tab: 'open' },
+      [
+        [
+          [5, 7],
+          [3, 7],
+        ],
+        [
+          [13, 14],
+          [3, 14],
+        ],
+        [[1], null],
+      ],
+    ],
+    ['done tab, project and search', { project: 'fixture/alpha', search: 'needle', tab: 'done' }, [[[8, 15], null]]],
+  ];
+
+  test.each(cases)('%s: every page by cursor keeps its rows and cursors', async (_name, scope, expected) => {
+    const fixture = await characterizationStore();
+    try {
+      expect(await walk(fixture, scope)).toEqual(
+        expected.map(([ids, next]) => ({
+          ids: ids.map(id),
+          next:
+            next === null
+              ? null
+              : {
+                  at: hour(next[0]),
+                  scope: JSON.stringify([scope.tab, scope.project, scope.search]),
+                  threadId: id(next[1]),
+                },
+        })),
+      );
+    } finally {
+      fixture.db.close();
+    }
+  });
+});
