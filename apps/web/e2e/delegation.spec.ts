@@ -806,6 +806,19 @@ const enterDelegationFromTheRail = async (page: Page): Promise<void> => {
   await expect(page).toHaveURL('/delegation');
 };
 
+/** Records, from now on in this document, whether the page ever said it is loading the settings. */
+const watchForLoadingSentence = async (page: Page): Promise<() => Promise<boolean>> => {
+  await page.evaluate(() => {
+    const seen = () => document.body.textContent?.includes('Loading delegation settings…') === true;
+    const record = globalThis as { delegationLoadingSeen?: boolean };
+    record.delegationLoadingSeen = seen();
+    new MutationObserver(() => {
+      record.delegationLoadingSeen ||= seen();
+    }).observe(document.body, { characterData: true, childList: true, subtree: true });
+  });
+  return () => page.evaluate(() => (globalThis as { delegationLoadingSeen?: boolean }).delegationLoadingSeen === true);
+};
+
 const expectSettingsFailure = async (page: Page): Promise<Locator> => {
   const failure = page.locator('[data-delegation-settings-failure]');
   await expect(failure).toContainText(`Delegation settings could not be read: ${SETTINGS_FAILURE_MESSAGE}`);
@@ -818,12 +831,21 @@ test.describe('a settings read that fails', () => {
   test('a first read that fails offers a Retry that reaches the server and shows the workbench', async ({ page }) => {
     await page.setViewportSize({ width: 1600, height: 1000 });
     const outage = await failSettingsReadsUntilReleased(page);
-    await enterDelegationFromTheRail(page);
+    await page.goto('/sources');
+    await waitForHydratedNavigation(page);
+    const sawLoading = await watchForLoadingSentence(page);
+    await page
+      .getByRole('complementary', { name: 'Application navigation' })
+      .getByRole('link', { name: 'Delegation', exact: true })
+      .click();
+    await expect(page).toHaveURL('/delegation');
     const region = await expectSettingsFailure(page);
     await expect(page.getByText('Loading delegation settings…')).toHaveCount(0);
     await expect(page.locator('[data-delegation-workbench]')).toHaveCount(0);
     await expectNoAxeViolations(page);
-    expect(outage.failures()).toBeGreaterThan(0);
+    // The page shows the failed read as it mounts: it never says it is loading, and it does not ask again.
+    expect(await sawLoading()).toBe(false);
+    expect(outage.failures()).toBe(1);
 
     outage.release();
     await region.getByRole('button', { name: 'Retry', exact: true }).click();
