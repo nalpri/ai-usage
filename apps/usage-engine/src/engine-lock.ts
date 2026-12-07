@@ -1097,6 +1097,34 @@ const claimHoldsStaleLockAlone = async (claim: RecoveryClaim): Promise<boolean> 
   );
 };
 
+/**
+ * Undoes a failed recovery from what is on disk now, never from what the survey saw. While the lock path still names
+ * the stale lock, withdrawing this claim leaves that name: the lock path loses it only to a start that unlinks it
+ * through its own claim, and that claim stays a name until its start publishes a lock or links the stale lock back.
+ * Otherwise this claim may be the stale lock's last name, so it is linked back at the lock path and removed only once
+ * that is proven, and kept when it cannot be. Returns the failure to throw.
+ */
+const undoFailedRecovery = async (lockPath: string, claim: RecoveryClaim, error: unknown): Promise<unknown> => {
+  let atLockPath: Stats | undefined;
+  try {
+    atLockPath = await lstatUnlessAbsent(lockPath);
+  } catch (inspectionError) {
+    return new AggregateError(
+      [error, new Error(`Usage engine lock could not be inspected: ${lockPath}`, { cause: inspectionError })],
+      'Usage engine lock recovery failed and its claim was not withdrawn.',
+    );
+  }
+  if (atLockPath?.isFile() && !atLockPath.isSymbolicLink() && sameIdentity(atLockPath, claim.identity)) {
+    return await withdrawFailedRecoveryClaim(claim, error);
+  }
+  try {
+    await rollBackRecoveryClaim(lockPath, claim);
+  } catch (rollbackError) {
+    return new AggregateError([error, rollbackError], 'Usage engine stale-lock recovery rollback failed.');
+  }
+  return error;
+};
+
 /** Links the claim back at the canonical lock path when that path is empty, proves it is there, then removes the claim. */
 const rollBackRecoveryClaim = async (lockPath: string, claim: RecoveryClaim): Promise<void> => {
   try {
@@ -1542,7 +1570,7 @@ const recoverStaleLock = async (
   atStep: RecoveryClaimStepHook,
   // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
 ): Promise<RecoveryClaim | undefined> => {
-  let finalStats = await lstat(lockPath).catch(() => undefined);
+  const finalStats = await lstat(lockPath).catch(() => undefined);
   let claims = await listRecoveryClaims(lockPath, directory, databasePath, atStep);
   await atStep?.('surveyed', lockPath);
   if (finalStats) {
@@ -1584,21 +1612,21 @@ const recoverStaleLock = async (
     if (!(claim && (await electOrWithdrawRecoveryClaim(lockPath, directory, databasePath, claim, atStep)))) {
       return;
     }
-    finalStats = await lstat(lockPath).catch(() => undefined);
   }
 
-  let finalWasRemoved = !finalStats;
   try {
     await atStep?.('elected', claim.path);
+    // Read again now that the claim is this start's: a start that died after it unlinked the lock path may have left
+    // the claim this start adopted as the stale lock's only name, whatever the survey saw.
+    const atLockPath = await lstatUnlessAbsent(lockPath);
+    const staleLockLinked = atLockPath !== undefined && sameIdentity(atLockPath, claim.identity);
     if (
-      !(await drainOrYieldRecoveryClaim(lockPath, directory, databasePath, ownIntent, claim, !finalWasRemoved, atStep))
+      !(await drainOrYieldRecoveryClaim(lockPath, directory, databasePath, ownIntent, claim, staleLockLinked, atStep))
     ) {
       return;
     }
-    if (finalStats) {
+    if (staleLockLinked) {
       await removeClaimedStaleFinal(lockPath, claim);
-      // Set before any later check, so that every failure from here on links the stale lock back.
-      finalWasRemoved = true;
       await atStep?.('unlinked', claim.path);
       if (!(await claimHoldsStaleLockAlone(claim))) {
         throw new Error(`Usage engine stale lock removal could not be validated: ${lockPath}`);
@@ -1611,17 +1639,7 @@ const recoverStaleLock = async (
       await removeValidatedStaleRendezvous(staleStateDirectory, claim.metadata.instanceId, claim.metadata.pid);
     }
   } catch (error) {
-    if (!finalWasRemoved) {
-      // The canonical lock was never touched, so withdrawing this start's claim is the whole undo, whatever links
-      // peers added to the stale lock meanwhile.
-      throw await withdrawFailedRecoveryClaim(claim, error);
-    }
-    try {
-      await rollBackRecoveryClaim(lockPath, claim);
-    } catch (rollbackError) {
-      throw new AggregateError([error, rollbackError], 'Usage engine stale-lock recovery rollback failed.');
-    }
-    throw error;
+    throw await undoFailedRecovery(lockPath, claim, error);
   }
   return claim;
 };

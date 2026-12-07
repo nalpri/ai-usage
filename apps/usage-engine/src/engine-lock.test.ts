@@ -2125,6 +2125,284 @@ describe('usage engine writer lock', () => {
         await lease.release();
         expect(await lockArtefactsIn(storeDirectory)).toEqual([]);
       });
+
+      /**
+       * The invariant these sequences test: until a new writer's lock is published, the stale lock keeps a name a later
+       * start recovers from (the lock path or a recovery claim). So after any one failure or death of a start, at any
+       * step of its recovery, the next start with no engine alive acquires, and never two writers at once.
+       *
+       * Start A is scripted: its files are named after a live child process, it takes the steps of a recovery on disk,
+       * and it dies (the child is killed) right after one of them. Start B is a real acquisition driven through its step
+       * seam: it may see A take its last step at one of B's points, or fail or die at any of its own points. Start C is
+       * the next real acquisition, once neither A nor B is alive.
+       */
+      describe('after a start failed or died at any step of a recovery, the next start acquires', () => {
+        const deadStart: Owner = { pid: DEAD_PID, provenDead: true, startTimeTicks: '4242' };
+        const A_FILE_ID = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+
+        interface SequenceStore {
+          readonly a: Owner;
+          readonly claimPath: string;
+          readonly intentPath: string;
+          readonly lockPath: string;
+          readonly rendezvousPath: string;
+          readonly stateDirectory: string;
+          readonly storeDirectory: string;
+          readonly temporaryPath: string;
+        }
+
+        /** The files a recovering start leaves, step by step, in the protocol's order. */
+        const RECOVERY_STEPS: readonly {
+          readonly name: string;
+          readonly take: (store: SequenceStore) => Promise<void>;
+        }[] = [
+          {
+            name: 'created its intent',
+            take: ({ intentPath }) => writeFile(intentPath, '', { flag: 'wx', mode: 0o600 }),
+          },
+          { name: 'linked its claim to the stale lock', take: ({ claimPath, lockPath }) => link(lockPath, claimPath) },
+          { name: 'unlinked the stale lock', take: ({ lockPath }) => unlink(lockPath) },
+          { name: 'removed the stale rendezvous', take: ({ rendezvousPath }) => unlink(rendezvousPath) },
+          {
+            name: 'wrote its new lock',
+            take: async ({ a, stateDirectory, temporaryPath }) =>
+              writeFile(
+                temporaryPath,
+                `${JSON.stringify(await lockMetadata(stateDirectory, a.pid, a.startTimeTicks))}\n`,
+                { flag: 'wx', mode: 0o600 },
+              ),
+          },
+          { name: 'linked its new lock', take: ({ lockPath, temporaryPath }) => link(temporaryPath, lockPath) },
+          { name: 'removed its temporary lock file', take: ({ temporaryPath }) => unlink(temporaryPath) },
+          { name: 'removed its claim', take: ({ claimPath }) => unlink(claimPath) },
+        ];
+        const NO_STEP = -1;
+        const aStates = [NO_STEP, ...RECOVERY_STEPS.keys()];
+        const aStateName = (diesAfter: number): string =>
+          diesAfter === NO_STEP ? 'no earlier start' : `A died after it ${RECOVERY_STEPS[diesAfter]?.name}`;
+
+        const sequenceStore = async (a: Owner): Promise<SequenceStore> => {
+          const { lockPath, stateDirectory, storeDirectory } = await staleStore();
+          const rendezvous = await publishUsageEngineRendezvous({
+            instanceId: INSTANCE_ID,
+            port: 41_052,
+            stateDirectory,
+            targetId: targetIdFor(stateDirectory),
+            token: TOKEN,
+          });
+          return {
+            a,
+            claimPath: ownerFilePath(lockPath, 'recovery', a, A_FILE_ID),
+            intentPath: ownerFilePath(lockPath, 'acquire', a, A_FILE_ID),
+            lockPath,
+            rendezvousPath: rendezvous.path,
+            stateDirectory,
+            storeDirectory,
+            temporaryPath: path.join(storeDirectory, `.ai-usage-engine-lock-${a.pid}-${A_FILE_ID}.tmp`),
+          };
+        };
+
+        /** A start's process ended: its files stay exactly as they are, named after a PID no process has. */
+        const endThisStartsProcess = async (storeDirectory: string): Promise<void> => {
+          const ownStartTime = (await ownerIn('alive')).startTimeTicks;
+          for (const entry of await readdir(storeDirectory)) {
+            const renamed = entry
+              .replace(`-${process.pid}-${ownStartTime}-`, `-${deadStart.pid}-${deadStart.startTimeTicks}-`)
+              .replace(`-lock-${process.pid}-`, `-lock-${deadStart.pid}-`);
+            if (renamed !== entry) {
+              await rename(path.join(storeDirectory, entry), path.join(storeDirectory, renamed));
+            }
+          }
+        };
+
+        type BPoint = string;
+        /** B's death after its lock is linked is a writer's death: the stale-lock rows of A cover it. */
+        const LINKED_POINT = 'after its lock was linked';
+
+        interface Sequence {
+          readonly aDiesAfter: number;
+          /** A takes its next step at this point of B (after B's survey, by default for the rows), then dies. */
+          readonly aStepsAt?: BPoint;
+          readonly bFault?: { readonly at: BPoint; readonly kind: 'dies' | 'fails' };
+        }
+
+        /** Runs A, B and C and returns B's trace of points and every way the sequence broke the invariant. */
+        interface SequenceRun {
+          /** Whether A's step at `aStepsAt` was taken, or could not be (its files no longer allow it). */
+          readonly aStep: 'impossible' | 'not reached' | 'taken' | undefined;
+          readonly trace: BPoint[];
+          readonly violations: string[];
+        }
+
+        const runSequence = async (sequence: Sequence): Promise<SequenceRun> => {
+          const aProcess = Bun.spawn(['sleep', '600'], { stderr: 'ignore', stdout: 'ignore' });
+          const killA = async (): Promise<void> => {
+            aProcess.kill('SIGKILL');
+            await aProcess.exited;
+          };
+          try {
+            return await runSequenceWithA(sequence, aProcess.pid, killA);
+          } finally {
+            await killA();
+          }
+        };
+
+        const runSequenceWithA = async (
+          sequence: Sequence,
+          aPid: number,
+          killA: () => Promise<void>,
+        ): Promise<SequenceRun> => {
+          const store = await sequenceStore({
+            pid: aPid,
+            provenDead: false,
+            startTimeTicks: await readProcessStartTimeTicks(aPid),
+          });
+          for (const step of RECOVERY_STEPS.slice(0, sequence.aDiesAfter + 1)) {
+            await step.take(store);
+          }
+          if (!sequence.aStepsAt) {
+            await killA();
+          }
+          const trace: BPoint[] = [];
+          const counts = new Map<string, number>();
+          const aNextStep = sequence.aStepsAt ? RECOVERY_STEPS[sequence.aDiesAfter + 1] : undefined;
+          let aStep: SequenceRun['aStep'] = aNextStep ? 'not reached' : undefined;
+          let announceDeath: (() => void) | undefined;
+          const death = new Promise<'died'>((resolve) => {
+            announceDeath = () => resolve('died');
+          });
+          let bury: ((reason: Error) => void) | undefined;
+          const at = async (point: string): Promise<void> => {
+            const occurrence = (counts.get(point) ?? 0) + 1;
+            counts.set(point, occurrence);
+            const label = `${point} #${occurrence}`;
+            trace.push(label);
+            if (label === sequence.aStepsAt && aNextStep) {
+              aStep = await aNextStep.take(store).then(
+                () => 'taken',
+                () => 'impossible',
+              );
+              await killA();
+            }
+            if (sequence.bFault?.at !== label) {
+              return;
+            }
+            if (sequence.bFault.kind === 'fails') {
+              throw new Error('injected failure of start B');
+            }
+            await endThisStartsProcess(store.storeDirectory);
+            announceDeath?.();
+            // A dead start takes no further step. Once its store is gone it is let go, so that it closes what it holds.
+            await new Promise<never>((_resolve, reject) => {
+              bury = reject;
+            });
+          };
+
+          const bAttempt = acquireUsageEngineLock({
+            afterRecoveredLockLinked: () => at(LINKED_POINT),
+            atRecoveryClaimStep: (step) => at(step),
+            beforeRecoveredLockPublication: () => at('before its lock is published'),
+            databasePath: databasePathFor(store.stateDirectory),
+            instanceId: OTHER_INSTANCE_ID,
+            stateDirectory: store.stateDirectory,
+          }).then(
+            (lease) => ({ lease }),
+            (error: unknown) => ({ error }),
+          );
+          try {
+            const b = await Promise.race([bAttempt, death]);
+            await killA();
+            return { aStep, trace, violations: await thenBAndC(store, trace, b) };
+          } finally {
+            await rm(store.stateDirectory, { force: true, recursive: true });
+            bury?.(new Error('start B is dead'));
+            await bAttempt;
+          }
+        };
+
+        /** B's outcome is checked, then C starts with no engine alive. */
+        const thenBAndC = async (
+          store: SequenceStore,
+          trace: BPoint[],
+          b: 'died' | { readonly error: unknown } | { readonly lease: Awaited<ReturnType<typeof acquireLock>> },
+        ): Promise<string[]> => {
+          const violations: string[] = [];
+          if (b !== 'died' && 'lease' in b) {
+            const whileBHolds = await failureOf(acquireLock(store.stateDirectory));
+            if (!(whileBHolds instanceof UsageEngineWriterLockContendedError)) {
+              violations.push(`a start while B held the lock was not refused as contended: ${String(whileBHolds)}`);
+            }
+            await b.lease.release();
+          } else if (b !== 'died') {
+            trace.push(`B failed: ${b.error instanceof Error ? b.error.message : String(b.error)}`);
+            await endThisStartsProcess(store.storeDirectory);
+          }
+
+          const c = await acquireLock(store.stateDirectory).then(
+            (lease) => ({ lease }),
+            (error: unknown) => ({ error }),
+          );
+          if ('error' in c) {
+            violations.push(`C was refused: ${c.error instanceof Error ? c.error.message : String(c.error)}`);
+            return violations;
+          }
+          const lock = await lstat(store.lockPath);
+          if (lock.nlink !== 1 || JSON.parse(await readFile(store.lockPath, 'utf8')).instanceId !== INSTANCE_ID) {
+            violations.push("the lock C acquired is not C's alone");
+          }
+          if (await Bun.file(store.rendezvousPath).exists()) {
+            violations.push('the stale rendezvous was left');
+          }
+          const leftover = await lockArtefactsIn(store.storeDirectory);
+          if (leftover.length > 0) {
+            violations.push(`files of a recovery were left: ${leftover.join(', ')}`);
+          }
+          await c.lease.release();
+          return violations;
+        };
+
+        test.each(aStates.map((aDiesAfter) => ({ aDiesAfter, name: aStateName(aDiesAfter) })))(
+          '$name, then B and C start: both acquire in turn',
+          async ({ aDiesAfter }) => {
+            const { trace, violations } = await runSequence({ aDiesAfter });
+            expect(violations).toEqual([]);
+            expect(trace.filter((point) => point.startsWith('B failed'))).toEqual([]);
+          },
+        );
+
+        test.each(RECOVERY_STEPS.map((step, index) => ({ aDiesAfter: index - 1, name: step.name })))(
+          'A $name after B surveyed, then died: B goes on, then C acquires',
+          async ({ aDiesAfter }) => {
+            const { aStep, violations } = await runSequence({ aDiesAfter, aStepsAt: 'surveyed #1' });
+            expect(aStep).toBe('taken');
+            expect(violations).toEqual([]);
+          },
+        );
+
+        test.each(
+          aStates.flatMap((aDiesAfter) =>
+            (['fails', 'dies'] as const).map((kind) => ({ aDiesAfter, kind, name: aStateName(aDiesAfter) })),
+          ),
+        )(
+          '$name, B $kind at each of its steps: C acquires',
+          async ({ aDiesAfter, kind }) => {
+            const { trace, violations: cleanRun } = await runSequence({ aDiesAfter });
+            expect(cleanRun).toEqual([]);
+            const points = trace.filter((point) => !(kind === 'dies' && point.startsWith(LINKED_POINT)));
+            expect(points.length).toBeGreaterThan(0);
+            const violations: string[] = [];
+            for (const at of points) {
+              const run = await runSequence({ aDiesAfter, bFault: { at, kind } });
+              if (!run.trace.includes(at)) {
+                violations.push(`${at}: B never reached it`);
+              }
+              violations.push(...run.violations.map((violation) => `${at}: ${violation}`));
+            }
+            expect(violations).toEqual([]);
+          },
+          60_000,
+        );
+      });
     });
   });
 
