@@ -323,14 +323,11 @@
         releaseUnlessHeld();
       }
     };
-    // Focus leaving the readout, popover or inspection layer may land nowhere (an outside click on the
-    // page body), so the decision waits for the focus to settle. An element losing focus no longer
-    // matches `:focus-visible` during its focusout, so leaving the layer always schedules the check,
-    // and the settled focus decides.
+    // Focus leaving the readout or popover may land nowhere (an outside click on the page body), so
+    // the decision waits for the focus to settle.
     let frame = 0;
     const onFocusOut = (event: FocusEvent): void => {
-      const leavesHolder = focusPins(event.target) || event.target === hoverLayerElement;
-      if (leavesHolder && !focusPins(event.relatedTarget)) {
+      if (focusHolds(event.target) && !focusHolds(event.relatedTarget)) {
         cancelAnimationFrame(frame);
         frame = requestAnimationFrame(releaseUnlessHeld);
       }
