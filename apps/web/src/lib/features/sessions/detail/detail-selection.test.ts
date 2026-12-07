@@ -385,7 +385,7 @@ describe('an open session detail across a newer revision', () => {
   });
 });
 
-describe('the steps the live destination takes when Apply moves an open session', () => {
+describe('the steps the live destination takes when a newer revision moves the session of a detail link', () => {
   test('re-resolves the session, keeps it open, and follows it to its new identity', () => {
     const source = { harness: 'Codex', machineId: 'machine-a', sourceSessionId: 'session-a' };
     const shown = (rowId: string) => row(rowId, { harness: 'Codex', source: { harnessKey: 'codex', ...source } });
@@ -415,7 +415,8 @@ describe('the steps the live destination takes when Apply moves an open session'
     });
     const opened = rememberOpenedSession(null, { revision: 'revision-a', route: oldRoute, state: atA });
 
-    // Apply serves revision B, where the exact lookup of the old identity answers missing.
+    // The detail holds its revision while open; revision B is served once it is closed, and the reader comes
+    // back to the old link through history. The exact lookup of the old identity answers missing.
     const missingAtB = resolve({ contextRows: [], lookupRow: null, revision: 'revision-b', routeRowId: 'row-old' });
     expect(missingAtB.kind).toBe('missing');
     const stillOpened = rememberOpenedSession(opened, { revision: 'revision-b', route: oldRoute, state: missingAtB });
