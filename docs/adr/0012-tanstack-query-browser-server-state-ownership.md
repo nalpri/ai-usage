@@ -18,7 +18,7 @@
 > network. The shared defaults of the web query client set
 > `networkMode: 'always'` for queries and mutations alike, no policy or option
 > sets its own, and no read is ever paused. ADR 0076 carries the rest of this
-> record unchanged.
+> record unchanged, and states this rule in its own 2026-12-07 amendment.
 
 ## Context
 
