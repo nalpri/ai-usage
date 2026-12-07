@@ -1123,3 +1123,42 @@ Branch `plan-137-b-work-rows-assembled-at-one-seam`, from `aae2afbb`.
   the page passes the query's raw error instead of the kept failure. Not covered in a browser: the
   page's `$effect.pre` step that drops the server's failure (the server reads in-process, so a spec
   cannot refuse that read) and a Retry over the previous revision's list (unit-tested only).
+
+### Packet F execution note (2026-12-07)
+
+- **Decision 2 (a).** `deriveWorkThreadSituation` suggests `ready-to-close` for an analysis or review
+  task with no remainder only when the task has read evidence: a linked or delegated session, or a
+  linked source whose marker was read (`latest.outcome === 'observed'` or a `latestSuccessful`).
+  Without evidence it reads `undecided` / `next-step` / `copy-context` ("Choose the next step").
+  ADR 0092 point 5 is amended (dated "Amended 2026-12-07" line), no new ADR. The test at `:739`
+  keeps `ready-to-close`: its checkout's earlier successful read is evidence (now said in a comment).
+  The former "can finish with no technical artifacts" case is replaced by four: the zero-link task, a
+  linked or delegated session, a source read that succeeded, and a linked source never read.
+- **Moved functions.** `sessionSourceRemainder`, `threadBand` (now `deriveWorkThreadBand`),
+  `sourceWaitStart` and `threadWaitSince` (now `deriveWorkThreadWaitSince`) live in
+  `packages/report-core/src/work-thread-situation.ts` (465 → 726 lines, so no sibling module), with
+  `readWorkThread(row, sources, now): WorkThreadReading` and the exported runtime vocabularies the
+  contract reads (remainder sources and kinds, hints, actions, reasons, bands, wait bases). The
+  assembled row type is `WorkThreadAssembledRow`; `WorkThreadRow` extends it with `reading`. The web
+  model keeps the words: the moved functions, `rowSources` and the timeline's `sourcesOf` are
+  deleted; `threadSituationCopy` words `row.reading.situation`.
+- **Page function.** `assembleWorkThreadPage(runStates, scope, machineId, generatedAt)` in
+  `work-thread-assembly.ts` is the one list path, used by `readWorkThreadList` and the E2E fixture's
+  `readList`: (1) the rows are assembled without a reading, (2) the page's sources are computed from
+  them, (3) each row is served with `readWorkThread(row, sources, generatedAt)`. A test pins that the
+  sources are equal with and without step 3. The detail computes its sources after the
+  omitted-detached-source adjustment, then serves its row from those sources.
+- **Per-page reading rule.** A row is read with its own page's sources and `generatedAt`; the
+  timeline's merged pages keep each row's reading as served (the earlier worst-of-all-pages
+  `rowSources` merge is gone, its unit assertion is replaced by "each task keeps the reading of the
+  page it was read from").
+- **Contract.** `reading` is a strict valibot object; each remainder kind has its own strict shape;
+  remainders are bounded by `maxNativeRequests + (5 + 9 + 3 + 1) × maxLinksPerThread + 4` = 1,220
+  (derivation in the schema comment).
+- **E2E.** `work-pilot.spec.ts`, `work-threads.spec.ts`, `work-lenses.spec.ts`, the pagination suite,
+  `test:e2e-demo` and the production Work spec pass with no assertion changed.
+- **Bundle.** `bun run test:web-bundle` passes. Against base `a4dc942d`
+  (`apps/web/bundle/closure-delta.ts`), the report first load changes by -2 B gzip (344,231 to
+  344,229 B; brotli +9 B; raw 0). All client JavaScript together shrinks by 7,149 B raw and 1,417 B
+  gzip (2,152,337 to 2,145,188 B raw): the band, wait-start and sessions-source logic left the Work
+  chunks.
