@@ -530,7 +530,7 @@
         caveat="This does not establish that the task is gone."
         label="This task"
         message={detailFailure.current.message}
-        onRetry={async () => (await detailQuery.refetch()).error === null}
+        onRetry={() => refetchAll([detailQuery])}
       />
       {@render leaveTask(presentation)}
     </div>

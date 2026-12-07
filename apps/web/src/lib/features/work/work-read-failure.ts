@@ -30,10 +30,16 @@ export const combinedReadObservation = (reads: readonly ReadObservation[]): Quer
   return { error, fetchStatus, status };
 };
 
-/** Asks every page again and says whether all of them answered: a Retry that failed stays named. */
+/**
+ * The Retry of a Work read (one query or every page of one): asks each again and says whether all of
+ * them answered, so a Retry that failed stays named. A request already in flight (a focus refresh, a
+ * publication) is joined, never cancelled and sent again.
+ */
 export const refetchAll = async (
-  reads: readonly { readonly refetch: () => Promise<{ readonly error: Error | null }> }[],
+  reads: readonly {
+    readonly refetch: (options: { readonly cancelRefetch: false }) => Promise<{ readonly error: Error | null }>;
+  }[],
 ): Promise<boolean> => {
-  const results = await Promise.all(reads.map((read) => read.refetch()));
+  const results = await Promise.all(reads.map((read) => read.refetch({ cancelRefetch: false })));
   return results.every((result) => result.error === null);
 };

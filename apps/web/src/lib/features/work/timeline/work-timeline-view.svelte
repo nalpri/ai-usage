@@ -6,6 +6,7 @@
   import { workThreadDetailQueryOptions, workThreadTimelineQueryOptions } from '../../../query/options/work-threads';
   import { createRetainedQueryFailure } from '../../../query/retained-failure.svelte';
   import type { WorkThreadsClient } from '../../../rpc/work-threads-client';
+  import { refetchAll } from '../work-read-failure';
   import WorkReadFailure from '../work-read-failure.svelte';
   import WorkTimelineBoard from './work-timeline-board.svelte';
   import type { WorkTimelineDataset } from './work-timeline-load';
@@ -160,7 +161,7 @@
     caveat="This does not establish that nothing happened."
     label="The task timeline"
     message={readError}
-    onRetry={async () => (await timeline.refetch()).error === null}
+    onRetry={() => refetchAll([timeline])}
   />
 {/if}
 {#if data && domain && frame}

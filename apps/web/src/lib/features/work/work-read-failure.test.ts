@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { QueryClient, QueryObserver } from '@tanstack/svelte-query';
 import { retainedQueryFailure } from '../../query/retained-failure.svelte';
 import { combinedReadObservation, refetchAll } from './work-read-failure';
 
@@ -63,5 +64,32 @@ describe('asking every page again', () => {
     expect(await refetchAll([page('a', null), page('b', null)])).toBe(true);
     expect(await refetchAll([page('c', null), page('d', new Error('still failing'))])).toBe(false);
     expect(asked).toEqual(['a', 'b', 'c', 'd']);
+  });
+
+  test('joins a read already in flight instead of cancelling it and asking again', async () => {
+    const requests: { readonly resolve: (value: string) => void; readonly signal: AbortSignal }[] = [];
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 0 } } });
+    const observer = new QueryObserver(client, {
+      queryFn: ({ signal }) =>
+        new Promise<string>((resolve) => {
+          requests.push({ resolve, signal });
+        }),
+      queryKey: ['work-read'],
+    });
+    const unsubscribe = observer.subscribe(() => undefined);
+    await Promise.resolve();
+    requests[0]?.resolve('first answer');
+    await observer.refetch({ cancelRefetch: false });
+    // A focus or publication refresh of a read that answered once is running when Retry is pressed.
+    observer.refetch().catch(() => undefined);
+    expect(requests).toHaveLength(2);
+    const retried = refetchAll([observer]);
+    await Promise.resolve();
+    expect(requests).toHaveLength(2);
+    expect(requests[1]?.signal.aborted).toBe(false);
+    requests[1]?.resolve('answered');
+    expect(await retried).toBe(true);
+    expect(requests).toHaveLength(2);
+    unsubscribe();
   });
 });

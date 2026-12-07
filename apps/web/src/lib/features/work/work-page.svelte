@@ -47,6 +47,7 @@
     writeWorkAttentionSearch,
   } from './work-attention-model';
   import type { WorkPageData } from './work-load';
+  import { refetchAll } from './work-read-failure';
   import WorkReadFailure from './work-read-failure.svelte';
   import WorkSources from './work-sources.svelte';
   import {
@@ -414,7 +415,7 @@
               class={workMuted}
               label="Declared outcomes"
               message={attentionError}
-              onRetry={async () => (await attentionQuery.refetch()).error === null}
+              onRetry={() => refetchAll([attentionQuery])}
             />
           {:else}
             <!-- No read was asked: nothing to retry until the context is corrected (announced above). -->
