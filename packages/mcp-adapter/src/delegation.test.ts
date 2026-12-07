@@ -685,6 +685,25 @@ describe('delegation MCP tools: evaluate', () => {
     }
   });
 
+  test('labels the verification with the name the request envelope declares before the connection name', async () => {
+    const recording = recordingPort();
+    const fixture = await connected(recording.port, { clientName: 'fixture-client' });
+    try {
+      // Protocol revision 2026-07-28 carries the client's identity on each request, in `_meta`.
+      const result = await fixture.client.callTool({
+        _meta: { 'io.modelcontextprotocol/clientInfo': { name: 'envelope-client', version: '1.0.0' } },
+        arguments: { evaluation: { kind: 'verification', verdict: 'confirmed' }, jobId: JOB_ID },
+        name: 'delegation.evaluate',
+      });
+      expect(result.isError).not.toBe(true);
+      expect(recording.calls).toEqual([
+        expect.objectContaining({ input: expect.objectContaining({ authorLabel: 'envelope-client' }) }),
+      ]);
+    } finally {
+      await fixture.close();
+    }
+  });
+
   test('cannot carry an acceptance, an author or an operator verdict: refused before the port, values never echoed', async () => {
     const recording = recordingPort();
     const fixture = await connected(recording.port);
