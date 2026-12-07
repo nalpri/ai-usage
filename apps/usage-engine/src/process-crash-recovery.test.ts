@@ -6,7 +6,11 @@ import path from 'node:path';
 import { createCuratedPath, FIXTURE_GIT_ENVIRONMENT } from '@ai-usage/local-machine/testing/curated-path';
 import { seedHarnessHome } from '@ai-usage/local-machine/testing/harness-home';
 import { USAGE_ENGINE_PROTOCOL_VERSION } from '@ai-usage/usage-engine-control';
-import { queryCurrentServedReportRevision, queryReportRows } from '@ai-usage/usage-store/reader';
+import {
+  isUsageStoreErrorReason,
+  queryCurrentServedReportRevision,
+  queryReportRows,
+} from '@ai-usage/usage-store/reader';
 import { Effect } from 'effect';
 
 /**
@@ -203,6 +207,20 @@ const ulimitUnitBytes = async (engine: EngineHome): Promise<number> => {
   return written / 4;
 };
 
+const DIAGNOSTIC_LINE = /^usage-engine startupFailureKind=(\S+)(?: startupPhase=(\S+))?(?: startupReason=(\S+))?$/;
+
+/** The engine's one machine-readable failure line: its kind, and whether its reason (if any) is a closed store reason. */
+const commandFailureDiagnostic = (stderr: string) => {
+  const lines = stderr.split('\n').filter((line) => line.startsWith('usage-engine startupFailureKind='));
+  const match = DIAGNOSTIC_LINE.exec(lines[0] ?? '');
+  const reason = match?.[3];
+  return {
+    kind: match?.[2] === undefined ? match?.[1] : `${match[1]} startupPhase=${match[2]}`,
+    lines: lines.length,
+    reasonIsClosed: reason === undefined || isUsageStoreErrorReason(reason),
+  };
+};
+
 describe('usage engine crash recovery', () => {
   test(
     'a run killed at seeded points leaves a store the next run completes, matching an uninterrupted run',
@@ -269,6 +287,12 @@ describe('usage engine crash recovery', () => {
       }
       expect({ failedInTime: limited.durationMs < LIMITED_RUN_BOUND_MS, limitReport }).toEqual({
         failedInTime: true,
+        limitReport,
+      });
+      // The runtime started; the limit is crossed while the command runs or while it releases the store.
+      const diagnostic = commandFailureDiagnostic(limited.stderr);
+      expect({ diagnostic, limitReport }).toEqual({
+        diagnostic: { kind: 'command-failure', lines: 1, reasonIsClosed: true },
         limitReport,
       });
 

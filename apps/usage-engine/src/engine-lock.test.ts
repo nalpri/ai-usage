@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
+import { closeSync, fsyncSync, mkdtempSync, openSync, rmSync, writeFileSync } from 'node:fs';
 import {
   chmod,
   link,
@@ -143,6 +144,114 @@ describe('usage engine writer lock', () => {
     await first.release();
   });
 
+  test.each([
+    ['absent', false],
+    ['present', true],
+  ] as const)(
+    'takes the lock and database paths under the validated directory when the database is %s',
+    async (_database, present) => {
+      const fixture = await realpath(await createFixture());
+      const databaseDirectory = path.join(fixture, 'canonical-store');
+      const aliasDirectory = path.join(fixture, 'store-alias');
+      await mkdir(databaseDirectory, { mode: 0o700 });
+      await symlink(databaseDirectory, aliasDirectory, 'dir');
+      if (present) {
+        await writeFile(path.join(databaseDirectory, 'usage.sqlite'), '', { mode: 0o600 });
+      }
+      const databasePath = path.join(databaseDirectory, 'usage.sqlite');
+
+      const lock = await acquireUsageEngineLock({
+        databasePath: path.join(aliasDirectory, 'usage.sqlite'),
+        instanceId: INSTANCE_ID,
+        stateDirectory: path.join(fixture, 'state'),
+      });
+
+      expect(lock.path).toBe(usageEngineLockPath(databasePath));
+      expect(JSON.parse(await readFile(lock.path, 'utf8'))).toMatchObject({ databasePath });
+      expect(await inspectUsageEngineLock(path.join(aliasDirectory, 'usage.sqlite'))).toMatchObject({
+        path: usageEngineLockPath(databasePath),
+        state: 'live',
+      });
+      await lock.release();
+    },
+  );
+
+  // A case-folding directory answers to several spellings of one database file. Linux expresses it without privileges
+  // in a user and mount namespace with a casefold tmpfs (kernel 6.13 or later, unprivileged user namespaces allowed);
+  // where the probe cannot build one, the row is left out, as the root-only rows are.
+  const CASE_FOLDING_SETUP =
+    'mount -t tmpfs -o casefold,mode=700 tmpfs "$1" && mkdir -m 700 "$1/folded" && chattr +F "$1/folded" || exit 77';
+  const runInCaseFoldingDirectory = (mountPoint: string, then: string, args: readonly string[] = []) =>
+    Bun.spawnSync(['unshare', '-rm', 'sh', '-c', `${CASE_FOLDING_SETUP}; ${then}`, 'sh', mountPoint, ...args], {
+      stderr: 'pipe',
+      stdout: 'pipe',
+    });
+  const caseFoldingDirectoryAvailable = ((): boolean => {
+    const mountPoint = mkdtempSync(path.join(tmpdir(), 'plan159-casefold-probe-'));
+    try {
+      return runInCaseFoldingDirectory(mountPoint, 'exit 0').exitCode === 0;
+    } catch {
+      return false;
+    } finally {
+      rmSync(mountPoint, { force: true, recursive: true });
+    }
+  })();
+  const CASE_FOLDING_CHILD = `
+    const [directory, modulePath] = process.argv.slice(-2);
+    const { mkdir, writeFile } = await import('node:fs/promises');
+    const { acquireUsageEngineLock, inspectUsageEngineLock, usageEngineLockPath } = await import(modulePath);
+    const store = directory + '/store';
+    await mkdir(store, { mode: 0o700 });
+    await writeFile(store + '/usage.sqlite', '', { mode: 0o600 });
+    const first = await acquireUsageEngineLock({
+      databasePath: store + '/usage.sqlite',
+      instanceId: '${INSTANCE_ID}',
+      stateDirectory: directory + '/state-first',
+    });
+    const second = await acquireUsageEngineLock({
+      databasePath: store + '/USAGE.sqlite',
+      instanceId: '${OTHER_INSTANCE_ID}',
+      stateDirectory: directory + '/state-second',
+    }).then(
+      async (lock) => { await lock.release(); return { name: 'acquired', path: lock.path }; },
+      (error) => ({ message: error.message, name: error.name }),
+    );
+    const inspection = await inspectUsageEngineLock(store + '/USAGE.sqlite');
+    await first.release();
+    console.log(JSON.stringify({
+      first: first.path,
+      helper: usageEngineLockPath(store + '/usage.sqlite'),
+      inspection: { path: inspection.path, state: inspection.state },
+      second,
+    }));
+  `;
+
+  test.each(caseFoldingDirectoryAvailable ? (['a case-folding directory'] as const) : [])(
+    'gives two spellings of an existing database one lock path in %s',
+    async () => {
+      const mountPoint = await createFixture();
+      const run = runInCaseFoldingDirectory(mountPoint, 'exec "$2" -e "$3" "$1/folded" "$4"', [
+        process.execPath,
+        CASE_FOLDING_CHILD,
+        path.join(import.meta.dir, 'engine-lock.ts'),
+      ]);
+
+      expect({ exitCode: run.exitCode, stderr: run.stderr.toString() }).toEqual({ exitCode: 0, stderr: '' });
+      const result = JSON.parse(run.stdout.toString());
+      const lockPath = usageEngineLockPath(path.join(mountPoint, 'folded', 'store', 'usage.sqlite'));
+      expect(result).toEqual({
+        first: lockPath,
+        helper: lockPath,
+        inspection: { path: lockPath, state: 'live' },
+        second: {
+          message: expect.stringContaining(lockPath),
+          name: 'UsageEngineWriterLockContendedError',
+        },
+      });
+    },
+    30_000,
+  );
+
   test('rejects a shared database parent without changing its mode', async () => {
     const fixture = await createFixture();
     const sharedDirectory = path.join(fixture, 'shared-store');
@@ -158,6 +267,771 @@ describe('usage engine writer lock', () => {
       }),
     ).rejects.toThrow('must be an owned directory');
     expect((await lstat(sharedDirectory)).mode % 0o1000).toBe(modeBefore);
+  });
+
+  describe('store directory durability', () => {
+    const nestedDatabasePathFor = (stateDirectory: string): string =>
+      path.join(stateDirectory, 'config', 'store', 'usage.sqlite');
+    const acquireRecordingSyncs = (stateDirectory: string, syncDirectory: (directory: string) => void) =>
+      acquireUsageEngineLock({
+        databasePath: nestedDatabasePathFor(stateDirectory),
+        instanceId: INSTANCE_ID,
+        stateDirectory,
+        syncDirectory,
+      });
+    const failingSync = (directory: string): void => {
+      throw new Error(`fsync failed: ${directory}`);
+    };
+
+    test('syncs the parent of every store directory a first acquisition creates', async () => {
+      const stateDirectory = await createFixture();
+      const synced: string[] = [];
+
+      const lock = await acquireRecordingSyncs(stateDirectory, (directory) => synced.push(directory));
+
+      expect(synced).toEqual([path.join(stateDirectory, 'config'), stateDirectory]);
+      await lock.release();
+    });
+
+    test('syncs nothing when the store directory already exists', async () => {
+      const stateDirectory = await createFixture();
+      await mkdir(path.dirname(nestedDatabasePathFor(stateDirectory)), { mode: 0o700, recursive: true });
+      const synced: string[] = [];
+
+      const lock = await acquireRecordingSyncs(stateDirectory, (directory) => synced.push(directory));
+
+      expect(synced).toEqual([]);
+      await lock.release();
+    });
+
+    test('starts an established store whose parent can be traversed but not read', async () => {
+      const stateDirectory = await createFixture();
+      const parent = path.join(stateDirectory, 'config');
+      await mkdir(path.join(parent, 'store'), { mode: 0o700, recursive: true });
+      await chmod(parent, 0o300);
+      try {
+        const lock = await acquireUsageEngineLock({
+          databasePath: nestedDatabasePathFor(stateDirectory),
+          instanceId: INSTANCE_ID,
+          stateDirectory,
+        });
+        await lock.release();
+      } finally {
+        await chmod(parent, 0o700);
+      }
+    });
+
+    test('rejects a failed store directory sync by name, holds no lock and removes what it created', async () => {
+      const stateDirectory = await createFixture();
+      const databasePath = nestedDatabasePathFor(stateDirectory);
+
+      const failure = await acquireRecordingSyncs(stateDirectory, failingSync).catch((error: unknown) => error);
+
+      expect(failure).toBeInstanceOf(Error);
+      expect(failure).toMatchObject({ name: 'UsageEngineStoreDirectorySyncError' });
+      expect(await inspectUsageEngineLock(databasePath)).toEqual({
+        path: usageEngineLockPath(databasePath),
+        state: 'absent',
+      });
+      expect(await readdir(stateDirectory)).toEqual([]);
+    });
+
+    test('syncs every created parent again on the start after the sync of the higher ancestor failed', async () => {
+      const stateDirectory = await createFixture();
+      const failingOnStateDirectory = (directory: string): void => {
+        if (directory === stateDirectory) {
+          failingSync(directory);
+        }
+      };
+      await expect(acquireRecordingSyncs(stateDirectory, failingOnStateDirectory)).rejects.toMatchObject({
+        name: 'UsageEngineStoreDirectorySyncError',
+      });
+      const synced: string[] = [];
+
+      const lock = await acquireRecordingSyncs(stateDirectory, (directory) => synced.push(directory));
+
+      expect(synced).toEqual([path.join(stateDirectory, 'config'), stateDirectory]);
+      await lock.release();
+    });
+
+    test('names both failures when the directories a failed sync created cannot be removed', async () => {
+      const stateDirectory = await createFixture();
+      const storeDirectory = path.dirname(nestedDatabasePathFor(stateDirectory));
+      const syncAfterAConcurrentWrite = (directory: string): void => {
+        writeFileSync(path.join(storeDirectory, 'concurrent-starter.intent'), '');
+        failingSync(directory);
+      };
+
+      const failure = await acquireRecordingSyncs(stateDirectory, syncAfterAConcurrentWrite).catch(
+        (error: unknown) => error,
+      );
+
+      expect(failure).toMatchObject({ name: 'UsageEngineStoreDirectorySyncError' });
+      expect((failure as Error).message).toBe(
+        `Usage engine store directory could not be synced to disk: ${storeDirectory}`,
+      );
+      expect((failure as Error).cause).toBeInstanceOf(AggregateError);
+      expect(((failure as Error).cause as AggregateError).errors).toHaveLength(2);
+    });
+
+    test.each([
+      ['the created parent', 'nothing'],
+      ['the existing parent', 'parent'],
+    ] as const)(
+      'removes nothing it no longer recognises when %s is swapped for a symlink',
+      async (_swapped, existing) => {
+        const fixture = await realpath(await createFixture());
+        const base = path.join(fixture, 'base');
+        const parent = path.join(base, 'config');
+        const parked = path.join(base, 'parked');
+        const foreign = path.join(fixture, 'other');
+        const foreignStore = path.join(foreign, 'store');
+        await mkdir(base, { mode: 0o700 });
+        if (existing === 'parent') {
+          await mkdir(parent, { mode: 0o700 });
+        }
+        await mkdir(foreignStore, { mode: 0o700, recursive: true });
+        await chmod(foreignStore, 0o755);
+        const swapParentForSymlink = async (): Promise<void> => {
+          await rename(parent, parked);
+          await symlink(foreign, parent);
+        };
+
+        const failure = await acquireUsageEngineLock({
+          afterStoreDirectoryCreated: swapParentForSymlink,
+          databasePath: path.join(parent, 'store', 'usage.sqlite'),
+          instanceId: INSTANCE_ID,
+          stateDirectory: path.join(fixture, 'state'),
+        }).catch((error: unknown) => error);
+
+        expect(failure).toBeInstanceOf(Error);
+        expect((failure as Error).message).toBe(
+          `Usage engine state directory must be an owned directory: ${foreignStore}`,
+        );
+        expect(String((failure as Error).cause)).toContain('changed during start');
+        expect((await lstat(foreignStore)).isDirectory()).toBe(true);
+        expect((await lstat(path.join(parked, 'store'))).isDirectory()).toBe(true);
+      },
+    );
+
+    test.each([
+      ['a private', 0o700],
+      ['an unsafe', 0o755],
+    ] as const)(
+      'refuses, keeps the safety rejection first and says the directories remain when the created parent is swapped for a symlink to %s store before it is recorded',
+      async (_foreign, foreignMode) => {
+        const fixture = await realpath(await createFixture());
+        const base = path.join(fixture, 'base');
+        const parent = path.join(base, 'config');
+        const parked = path.join(base, 'parked');
+        const foreignStore = path.join(fixture, 'other', 'store');
+        await mkdir(base, { mode: 0o700 });
+        await mkdir(foreignStore, { mode: 0o700, recursive: true });
+        await chmod(foreignStore, foreignMode);
+        const synced: string[] = [];
+
+        const failure = await acquireUsageEngineLock({
+          beforeCreatedDirectoriesRecorded: async (directory) => {
+            if (directory !== path.join(parent, 'store')) {
+              return;
+            }
+            await rename(parent, parked);
+            await symlink(path.dirname(foreignStore), parent);
+          },
+          databasePath: path.join(parent, 'store', 'usage.sqlite'),
+          instanceId: INSTANCE_ID,
+          stateDirectory: path.join(fixture, 'state'),
+          syncDirectory: (directory) => synced.push(directory),
+        }).catch((error: unknown) => error);
+
+        const unrecorded = `Usage engine store directories this start created could not be recorded; they remain: ${path.join(parent, 'store')}`;
+        expect(failure).toBeInstanceOf(Error);
+        if (foreignMode === 0o700) {
+          expect((failure as Error).message).toBe(unrecorded);
+          expect(String((failure as Error).cause)).toContain('changed during start');
+        } else {
+          expect((failure as Error).message).toBe(
+            `Usage engine state directory must be an owned directory: ${foreignStore}`,
+          );
+          expect((failure as Error).cause).toMatchObject({ message: unrecorded });
+        }
+        expect(synced).toEqual([]);
+        expect((await lstat(foreignStore)).isDirectory()).toBe(true);
+        expect((await lstat(path.join(parked, 'store'))).isDirectory()).toBe(true);
+      },
+    );
+
+    test('refuses, syncs nothing and removes what it created when an ancestor symlink is repointed to another store', async () => {
+      const fixture = await realpath(await createFixture());
+      const base = path.join(fixture, 'base');
+      const ancestor = path.join(base, 'link');
+      const created = path.join(fixture, 'created');
+      const otherStore = path.join(fixture, 'other', 'config', 'store');
+      await mkdir(base, { mode: 0o700 });
+      await mkdir(created, { mode: 0o700 });
+      await mkdir(otherStore, { mode: 0o700, recursive: true });
+      await symlink(created, ancestor);
+      const storeDirectory = path.join(ancestor, 'config', 'store');
+      const synced: string[] = [];
+
+      const failure = await acquireUsageEngineLock({
+        afterStoreDirectoryCreated: async () => {
+          await unlink(ancestor);
+          await symlink(path.join(fixture, 'other'), ancestor);
+        },
+        databasePath: path.join(storeDirectory, 'usage.sqlite'),
+        instanceId: INSTANCE_ID,
+        stateDirectory: path.join(fixture, 'state'),
+        syncDirectory: (directory) => synced.push(directory),
+      }).catch((error: unknown) => error);
+
+      expect(failure).toBeInstanceOf(Error);
+      expect((failure as Error).message).toBe(
+        `Usage engine store directory was replaced during start: ${storeDirectory}`,
+      );
+      expect((failure as Error).cause).toBeUndefined();
+      expect(synced).toEqual([]);
+      expect(await readdir(created)).toEqual([]);
+      expect(await readdir(otherStore)).toEqual([]);
+    });
+
+    // Two honest first starts on the same missing chain: the second creates the store directory while the first is
+    // between its own `mkdir` calls, resolves and stops; the first is then refused. The table's model is one start,
+    // so this sequence sits beside it.
+    test.each([
+      ['a failed sync', 'sync'],
+      ['a safety rejection', 'safety'],
+    ] as const)(
+      'a start refused by %s after a concurrent start created the store directory removes only what its own mkdir created',
+      async (_refusal, refusal) => {
+        const fixture = await realpath(await createFixture());
+        const base = path.join(fixture, 'base');
+        const parent = path.join(base, 'config');
+        const store = path.join(parent, 'store');
+        const database = path.join(store, 'usage.sqlite');
+        await mkdir(base, { mode: 0o700 });
+        const secondSynced: string[] = [];
+        let second: { readonly resolved: boolean } | undefined;
+        const runSecondStart = async (): Promise<void> => {
+          if (second) {
+            return;
+          }
+          second = await acquireUsageEngineLock({
+            databasePath: database,
+            instanceId: OTHER_INSTANCE_ID,
+            stateDirectory: path.join(fixture, 'state-b'),
+            syncDirectory: (directory) => secondSynced.push(directory),
+          }).then(
+            async (lock) => {
+              await lock.release();
+              return { resolved: true };
+            },
+            () => ({ resolved: false }),
+          );
+        };
+
+        const failure = await acquireUsageEngineLock({
+          afterStoreDirectoryCreated: async () => {
+            if (refusal === 'safety') {
+              await chmod(store, 0o755);
+            }
+          },
+          beforeCreatedDirectoriesRecorded: runSecondStart,
+          databasePath: database,
+          instanceId: INSTANCE_ID,
+          stateDirectory: path.join(fixture, 'state-a'),
+          syncDirectory: (directory) => {
+            if (refusal === 'sync' && directory === base) {
+              throw Object.assign(new Error(`EIO: fsync ${directory}`), { code: 'EIO', syscall: 'fsync' });
+            }
+          },
+        }).catch((error: unknown) => error);
+
+        expect(second).toEqual({ resolved: true });
+        expect(secondSynced).toEqual([parent]);
+        expect(failure).toBeInstanceOf(Error);
+        expect((failure as Error).message).toBe(
+          refusal === 'sync'
+            ? `Usage engine store directory could not be synced to disk: ${store}`
+            : `Usage engine state directory must be an owned directory: ${store}`,
+        );
+        const removalFailure =
+          refusal === 'sync' ? ((failure as Error).cause as AggregateError).errors[1] : (failure as Error).cause;
+        expect(removalFailure).toMatchObject({ code: 'ENOTEMPTY', path: parent });
+        expect((await lstat(store)).isDirectory()).toBe(true);
+        expect((await lstat(parent)).isDirectory()).toBe(true);
+      },
+    );
+
+    test('refuses and removes nothing when a parent another start created is swapped for a symlink before this start records its directory', async () => {
+      const fixture = await realpath(await createFixture());
+      const base = path.join(fixture, 'base');
+      const parent = path.join(base, 'config');
+      const profile = path.join(parent, 'profile');
+      const store = path.join(profile, 'store');
+      const parked = path.join(parent, 'parked');
+      const foreignStore = path.join(fixture, 'other', 'store');
+      await mkdir(base, { mode: 0o700 });
+      await mkdir(foreignStore, { mode: 0o700, recursive: true });
+      const synced: string[] = [];
+
+      const failure = await acquireUsageEngineLock({
+        beforeCreatedDirectoriesRecorded: async (directory) => {
+          if (directory === parent) {
+            // Another start creates the next directory down while this one is between its own `mkdir` calls.
+            await mkdir(profile, { mode: 0o700 });
+          } else if (directory === store) {
+            await rename(profile, parked);
+            await symlink(path.dirname(foreignStore), profile);
+          }
+        },
+        databasePath: path.join(store, 'usage.sqlite'),
+        instanceId: INSTANCE_ID,
+        stateDirectory: path.join(fixture, 'state'),
+        syncDirectory: (directory) => {
+          synced.push(directory);
+          failingSync(directory);
+        },
+      }).catch((error: unknown) => error);
+
+      expect(failure).toBeInstanceOf(Error);
+      expect((failure as Error).message).toBe(
+        `Usage engine store directories this start created could not be recorded; they remain: ${store}`,
+      );
+      expect(String((failure as Error).cause)).toContain('changed during start');
+      expect(synced).toEqual([]);
+      expect((await lstat(foreignStore)).isDirectory()).toBe(true);
+      expect((await lstat(path.join(parked, 'store'))).isDirectory()).toBe(true);
+    });
+
+    // A later component's own `mkdir` fails after this start created the directory above it: the creation's error
+    // refuses the start and the created directory is removed, or kept with the removal failure as the cause. Root
+    // ignores the read-only mode, so that row runs only for another user.
+    const mkdirFailureRunsAsRoot = typeof process.getuid === 'function' && process.getuid() === 0;
+    test.each(
+      (
+        [
+          ['its parent turned read-only', 'read-only'],
+          ['a file in its place', 'obstructed'],
+        ] as const
+      ).filter(([, cause]) => !(mkdirFailureRunsAsRoot && cause === 'read-only')),
+    )(
+      'a start whose mkdir fails below a directory it created, because of %s, refuses with the mkdir error',
+      async (_cause, cause) => {
+        const fixture = await realpath(await createFixture());
+        const base = path.join(fixture, 'base');
+        const parent = path.join(base, 'config');
+        const store = path.join(parent, 'store');
+        await mkdir(base, { mode: 0o700 });
+        await writeFile(path.join(base, 'existing'), '');
+
+        const failure = await acquireUsageEngineLock({
+          beforeCreatedDirectoriesRecorded: async (directory) => {
+            if (directory !== parent) {
+              return;
+            }
+            if (cause === 'read-only') {
+              await chmod(parent, 0o500);
+            } else {
+              await writeFile(store, '');
+            }
+          },
+          databasePath: path.join(store, 'usage.sqlite'),
+          instanceId: INSTANCE_ID,
+          stateDirectory: path.join(fixture, 'state'),
+        }).catch((error: unknown) => error);
+
+        expect(failure).toBeInstanceOf(Error);
+        if (cause === 'read-only') {
+          expect(failure).toMatchObject({ code: 'EACCES', syscall: 'mkdir' });
+          expect((failure as Error).cause).toBeUndefined();
+          expect(await readdir(base)).toEqual(['existing']);
+        } else {
+          expect(failure).toMatchObject({ code: 'EEXIST', syscall: 'mkdir' });
+          expect((failure as Error).cause).toMatchObject({ code: 'ENOTEMPTY', path: parent });
+          expect((await readdir(base)).sort()).toEqual(['config', 'existing']);
+          expect(await readdir(parent)).toEqual(['store']);
+        }
+      },
+    );
+
+    // An existing entry on the store path that is not a directory: the start creates nothing and removes nothing;
+    // the lock target's own checks refuse an entry at the store path, the lookup of the path refuses a file in
+    // place of an ancestor (ENOTDIR).
+    test.each([
+      ['a regular file at the store path', 'file'],
+      ['a symlink to a file at the store path', 'file-symlink'],
+      ['a dangling symlink at the store path', 'dangling-symlink'],
+      ['a regular file in place of an ancestor', 'file-ancestor'],
+    ] as const)('refuses %s and creates nothing', async (_obstruction, obstruction) => {
+      const fixture = await realpath(await createFixture());
+      const base = path.join(fixture, 'base');
+      const parent = path.join(base, 'config');
+      const store = path.join(parent, 'store');
+      const target = path.join(fixture, 'target');
+      await mkdir(parent, { mode: 0o700, recursive: true });
+      if (obstruction === 'file') {
+        await writeFile(store, '');
+      } else if (obstruction === 'file-symlink') {
+        await writeFile(target, '');
+        await symlink(target, store);
+      } else if (obstruction === 'dangling-symlink') {
+        await symlink(target, store);
+      } else {
+        await rm(parent, { recursive: true });
+        await writeFile(parent, '');
+      }
+      const synced: string[] = [];
+
+      const failure = await acquireUsageEngineLock({
+        databasePath: path.join(store, 'usage.sqlite'),
+        instanceId: INSTANCE_ID,
+        stateDirectory: path.join(fixture, 'state'),
+        syncDirectory: (directory) => synced.push(directory),
+      }).catch((error: unknown) => error);
+
+      expect(failure).toBeInstanceOf(Error);
+      if (obstruction === 'file' || obstruction === 'file-symlink') {
+        expect((failure as Error).message).toBe(
+          `Usage engine state directory must be an owned directory: ${obstruction === 'file' ? store : target}`,
+        );
+      } else if (obstruction === 'dangling-symlink') {
+        expect(failure).toMatchObject({ code: 'ENOENT' });
+      } else {
+        expect(failure).toMatchObject({ code: 'ENOTDIR', path: store, syscall: 'lstat' });
+      }
+      expect(synced).toEqual([]);
+      expect((await lstat(obstruction === 'file-ancestor' ? parent : store)).isDirectory()).toBe(false);
+      expect(await readdir(base)).toEqual(['config']);
+      expect((await readdir(fixture)).includes('target')).toBe(obstruction === 'file-symlink');
+    });
+
+    describe('the creation rule', () => {
+      // One acquisition that creates directories either resolves with the parent of every directory it created
+      // synced (or not permitted to be opened), or rejects with its first error and removes what it created.
+      // An acquisition that creates nothing syncs nothing and removes nothing.
+      type Existing = 'nothing' | 'parent' | 'store';
+      type Permission = 'readable' | 'write-traverse';
+      type Safety = 'safe' | 'store-directory-unsafe' | 'database-unsafe';
+      type SyncOutcome = 'succeeds' | 'io-error' | 'cannot-open' | 'real';
+      // `not-empty` obstructs the store directory, `parent-not-empty` only the created directory above it.
+      type Removal = 'succeeds' | 'not-empty' | 'parent-not-empty' | 'not-attempted';
+      interface Row {
+        readonly existing: Existing;
+        readonly permission: Permission;
+        readonly removal: Removal;
+        readonly safety: Safety;
+        readonly sync: SyncOutcome;
+      }
+      interface Layout {
+        readonly base: string;
+        readonly database: string;
+        readonly parent: string;
+        readonly state: string;
+        readonly store: string;
+      }
+      interface Expected {
+        readonly cause: 'none' | 'io-error' | 'not-empty' | 'io-error-and-not-empty';
+        readonly message: string | undefined;
+        readonly name: string | undefined;
+        readonly remaining: readonly string[];
+        readonly synced: readonly string[];
+      }
+
+      // The second acquisition of a rejected row: no injected fault, the real sync.
+      const normalRow: Row = {
+        existing: 'nothing',
+        permission: 'readable',
+        removal: 'not-attempted',
+        safety: 'safe',
+        sync: 'succeeds',
+      };
+      const runningAsRoot = typeof process.getuid === 'function' && process.getuid() === 0;
+      const FOREIGN_FILE = 'concurrent-starter.intent';
+
+      const createdBy = (row: Row, layout: Layout): readonly string[] => {
+        if (row.existing === 'nothing') {
+          return [layout.store, layout.parent];
+        }
+        return row.existing === 'parent' ? [layout.store] : [];
+      };
+      // The existing directory the acquisition creates under: the one whose permission the row sets.
+      const nearestExisting = (row: Row, layout: Layout): string =>
+        row.existing === 'nothing' ? layout.base : layout.parent;
+      const parentsToSync = (created: readonly string[]): readonly string[] =>
+        created.map((directory) => path.dirname(directory));
+      const unopenable = (row: Row, layout: Layout): string | undefined =>
+        row.permission === 'write-traverse' || row.sync === 'cannot-open' ? nearestExisting(row, layout) : undefined;
+
+      const safetyFailure = (row: Row, layout: Layout): Pick<Expected, 'message' | 'name'> | undefined => {
+        if (row.safety === 'store-directory-unsafe') {
+          return { message: `Usage engine state directory must be an owned directory: ${layout.store}`, name: 'Error' };
+        }
+        if (row.safety === 'database-unsafe') {
+          return { message: `Usage engine database path is unsafe: ${layout.database}`, name: 'Error' };
+        }
+      };
+
+      const expectedFor = (row: Row, layout: Layout): Expected => {
+        const created = createdBy(row, layout);
+        const skipped = unopenable(row, layout);
+        const synced: string[] = [];
+        let failure = safetyFailure(row, layout);
+        let primaryCause: 'none' | 'io-error' = 'none';
+        if (!failure && created.length > 0) {
+          for (const directory of parentsToSync(created)) {
+            if (row.sync === 'io-error' && directory === nearestExisting(row, layout)) {
+              failure = {
+                message: `Usage engine store directory could not be synced to disk: ${layout.store}`,
+                name: 'UsageEngineStoreDirectorySyncError',
+              };
+              primaryCause = 'io-error';
+              break;
+            }
+            if (directory !== skipped) {
+              synced.push(directory);
+            }
+          }
+        }
+        if (!failure) {
+          return { cause: 'none', message: undefined, name: undefined, remaining: created, synced };
+        }
+        // The removal stops at the first directory it cannot remove: that one and every created one above it stay.
+        let remaining: readonly string[] = [];
+        if (created.length > 0 && row.removal === 'not-empty') {
+          remaining = created;
+        }
+        if (created.length > 0 && row.removal === 'parent-not-empty') {
+          remaining = [layout.parent];
+        }
+        let cause: Expected['cause'] = primaryCause;
+        if (remaining.length > 0) {
+          cause = primaryCause === 'io-error' ? 'io-error-and-not-empty' : 'not-empty';
+        }
+        return { cause, ...failure, remaining, synced };
+      };
+
+      const allRows = (): Row[] => {
+        const rows: Row[] = [];
+        for (const existing of ['nothing', 'parent', 'store'] as const) {
+          for (const permission of ['readable', 'write-traverse'] as const) {
+            for (const safety of ['safe', 'store-directory-unsafe', 'database-unsafe'] as const) {
+              const syncs: readonly SyncOutcome[] =
+                permission === 'readable' ? ['succeeds', 'io-error', 'cannot-open'] : ['real'];
+              for (const sync of syncs) {
+                for (const removal of ['succeeds', 'not-empty', 'parent-not-empty'] as const) {
+                  rows.push({ existing, permission, removal, safety, sync });
+                }
+              }
+            }
+          }
+        }
+        return rows;
+      };
+
+      // Rows that cannot exist, or that collapse into another row:
+      // - nothing created: no sync and no removal is attempted, so only one sync and removal outcome remains;
+      // - a safety rejection comes before the sync, so only one sync outcome remains for it;
+      // - a resolving acquisition attempts no removal;
+      // - an unsafe database inside a directory this acquisition created is itself an entry of that directory,
+      //   so the removal of a creating start always finds it not empty;
+      // - only a start that creates both directories has a created parent to obstruct, and an unsafe database
+      //   obstructs the store directory itself;
+      // - a write-and-traverse-only directory is real, so its sync is the real one;
+      // - a process running as root opens any directory, so the write-and-traverse-only rows are left out there.
+      const canExist = (row: Row): boolean => {
+        const creates = row.existing !== 'store';
+        if (!creates) {
+          return row.sync === (row.permission === 'readable' ? 'succeeds' : 'real') && row.removal === 'succeeds';
+        }
+        if (row.safety !== 'safe' && row.sync !== (row.permission === 'readable' ? 'succeeds' : 'real')) {
+          return false;
+        }
+        const rejects = row.safety !== 'safe' || row.sync === 'io-error';
+        if (!rejects) {
+          return row.removal === 'succeeds';
+        }
+        if (row.removal === 'parent-not-empty' && (row.existing !== 'nothing' || row.safety === 'database-unsafe')) {
+          return false;
+        }
+        return !(row.safety === 'database-unsafe' && row.removal === 'succeeds');
+      };
+      const rows = allRows()
+        .filter(canExist)
+        .filter((row) => !(runningAsRoot && row.permission === 'write-traverse'))
+        .map((row): Row => {
+          const creates = row.existing !== 'store';
+          const rejects = row.safety !== 'safe' || row.sync === 'io-error';
+          return creates && rejects ? row : { ...row, removal: 'not-attempted' };
+        });
+
+      const layoutFor = async (): Promise<Layout> => {
+        const fixture = await realpath(await createFixture());
+        const base = path.join(fixture, 'base');
+        const parent = path.join(base, 'config');
+        const store = path.join(parent, 'store');
+        return { base, database: path.join(store, 'usage.sqlite'), parent, state: path.join(fixture, 'state'), store };
+      };
+
+      const exists = async (directory: string): Promise<boolean> =>
+        (await lstat(directory).catch(() => undefined)) !== undefined;
+
+      const realSync = (directory: string): void => {
+        const descriptor = openSync(directory, 'r');
+        try {
+          fsyncSync(descriptor);
+        } finally {
+          closeSync(descriptor);
+        }
+      };
+      const errnoError = (code: string, syscall: string, directory: string): Error =>
+        Object.assign(new Error(`${code}: ${syscall} ${directory}`), { code, syscall });
+
+      const recordingSync =
+        (row: Row, layout: Layout, synced: string[]) =>
+        (directory: string): void => {
+          if (directory === nearestExisting(row, layout)) {
+            if (row.sync === 'io-error') {
+              throw errnoError('EIO', 'fsync', directory);
+            }
+            if (row.sync === 'cannot-open') {
+              throw errnoError('EACCES', 'open', directory);
+            }
+          }
+          realSync(directory);
+          synced.push(directory);
+        };
+
+      const arrange = async (row: Row, layout: Layout): Promise<void> => {
+        await mkdir(layout.base, { mode: 0o700 });
+        if (row.existing !== 'nothing') {
+          await mkdir(layout.parent, { mode: 0o700 });
+        }
+        if (row.existing === 'store') {
+          await mkdir(layout.store, { mode: 0o700 });
+          await faultAfterCreation(row, layout);
+        }
+        if (row.permission === 'write-traverse') {
+          await chmod(nearestExisting(row, layout), 0o300);
+        }
+      };
+
+      // Something the acquisition does not create: a concurrent actor between the creation and the checks.
+      const faultAfterCreation = async (row: Row, layout: Layout): Promise<void> => {
+        if (row.safety === 'store-directory-unsafe') {
+          await chmod(layout.store, 0o755);
+        }
+        if (row.safety === 'database-unsafe') {
+          const elsewhere = path.join(path.dirname(layout.state), 'elsewhere.sqlite');
+          await writeFile(elsewhere, '', { mode: 0o600 });
+          await symlink(elsewhere, layout.database);
+        }
+        if (row.removal === 'not-empty') {
+          await writeFile(path.join(layout.store, FOREIGN_FILE), '', { mode: 0o600 });
+        }
+        if (row.removal === 'parent-not-empty') {
+          await writeFile(path.join(layout.parent, FOREIGN_FILE), '', { mode: 0o600 });
+        }
+      };
+
+      const restoreNormalConditions = async (layout: Layout): Promise<void> => {
+        await rm(layout.database, { force: true });
+        await rm(path.join(layout.store, FOREIGN_FILE), { force: true });
+        await rm(path.join(layout.parent, FOREIGN_FILE), { force: true });
+        if (await exists(layout.store)) {
+          await chmod(layout.store, 0o700);
+        }
+      };
+
+      // 'none' only for an absent cause: any cause the model does not name is reported as itself, so the row fails.
+      const causeOf = (failure: unknown): Expected['cause'] | `unexpected: ${string}` => {
+        const cause = failure instanceof Error ? failure.cause : undefined;
+        if (cause === undefined) {
+          return 'none';
+        }
+        const codeOf = (error: unknown): unknown => (error as { code?: unknown } | null)?.code;
+        if (cause instanceof AggregateError) {
+          const codes = cause.errors.map(codeOf);
+          if (codes.length === 2 && codes[0] === 'EIO' && codes[1] === 'ENOTEMPTY') {
+            return 'io-error-and-not-empty';
+          }
+        } else if (codeOf(cause) === 'EIO') {
+          return 'io-error';
+        } else if (codeOf(cause) === 'ENOTEMPTY') {
+          return 'not-empty';
+        }
+        return `unexpected: ${String(cause)}`;
+      };
+
+      const acquireIn = (layout: Layout, row: Row | undefined, synced: string[]) =>
+        acquireUsageEngineLock({
+          ...(row === undefined ? {} : { afterStoreDirectoryCreated: () => faultAfterCreation(row, layout) }),
+          databasePath: layout.database,
+          instanceId: INSTANCE_ID,
+          stateDirectory: layout.state,
+          syncDirectory: recordingSync(row ?? normalRow, layout, synced),
+        });
+
+      const acquireAndObserve = async (row: Row, layout: Layout) => {
+        const synced: string[] = [];
+        const outcome = await acquireIn(layout, row, synced).then(
+          async (lock) => {
+            await lock.release();
+            return { failure: undefined, resolved: true };
+          },
+          (failure: unknown) => ({ failure, resolved: false }),
+        );
+        const remaining: string[] = [];
+        for (const directory of createdBy(row, layout)) {
+          if (await exists(directory)) {
+            remaining.push(directory);
+          }
+        }
+        return { ...outcome, remaining, synced };
+      };
+
+      const retryUnderNormalConditions = async (row: Row, layout: Layout, remaining: readonly string[]) => {
+        await restoreNormalConditions(layout);
+        const synced: string[] = [];
+        const lock = await acquireIn(layout, undefined, synced);
+        await lock.release();
+        const recreated = createdBy(row, layout).filter((directory) => !remaining.includes(directory));
+        const skipped = row.permission === 'write-traverse' ? nearestExisting(row, layout) : undefined;
+        return { expected: parentsToSync(recreated).filter((directory) => directory !== skipped), synced };
+      };
+
+      for (const row of rows) {
+        const name = `${row.existing} exists, ${row.permission} parent, ${row.safety}, sync ${row.sync}, removal ${row.removal}`;
+        test(name, async () => {
+          const layout = await layoutFor();
+          await arrange(row, layout);
+          try {
+            const expected = expectedFor(row, layout);
+            const observed = await acquireAndObserve(row, layout);
+
+            expect({
+              cause: causeOf(observed.failure),
+              message: observed.failure instanceof Error ? observed.failure.message : undefined,
+              name: observed.failure instanceof Error ? observed.failure.name : undefined,
+              remaining: observed.remaining,
+              resolved: observed.resolved,
+              synced: observed.synced,
+            }).toEqual({
+              ...expected,
+              remaining: [...expected.remaining],
+              resolved: expected.name === undefined,
+              synced: [...expected.synced],
+            });
+            if (!observed.resolved) {
+              const retry = await retryUnderNormalConditions(row, layout, observed.remaining);
+              expect(retry.synced).toEqual(retry.expected);
+            }
+          } finally {
+            await chmod(nearestExisting(row, layout), 0o700).catch(() => undefined);
+          }
+        });
+      }
+    });
   });
 
   test('recovers a validated dead owner and a reused live PID without weakening permissions', async () => {
