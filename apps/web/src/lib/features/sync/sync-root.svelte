@@ -66,8 +66,9 @@
       heading="Sync"
     />
     <div class={pageStack}>
+      <!-- Mounted before the fleet arrives, so its live containers are on the page when the message shows. -->
+      <Notice data-sync-engine-notice message={fleet ? mutation.message : null} tone="info" />
       {#if fleet}
-        <Notice message={mutation.message} tone="info" />
         <MachineFleet
           {machines}
           now={data.renderedAt}

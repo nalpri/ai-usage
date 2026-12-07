@@ -5,7 +5,7 @@ import { svelte } from '@sveltejs/vite-plugin-svelte';
 import type { Component } from 'svelte';
 import { createServer } from 'vite';
 import { createWebRpcClient } from '../../rpc/client';
-import { loadSyncPageData } from './sync-load';
+import { deferredSyncPageData, loadSyncPageData } from './sync-load';
 
 interface SvelteServerModule {
   render: (component: Component, options?: { props?: Record<string, unknown> }) => { body: string };
@@ -29,6 +29,8 @@ const rendererFrom = (loaded: unknown): SvelteServerModule => {
 // representation keeps saying so after the duplicate comparison surfaces are removed (U03/U27).
 const STORED_SESSIONS_FACT_PATTERN = /<span[^>]*>\s*Stored sessions\s*<\/span>/u;
 const BARE_SESSIONS_LABEL_PATTERN = /<(dt|span|th)[^>]*>\s*Sessions\s*<\/\1>/u;
+const SYNC_ENGINE_NOTICE_PATTERN =
+  /<div[^>]*data-sync-engine-notice[^>]*>\s*<div[^>]*>\s*<p aria-live="polite"[^>]*role="status"[^>]*><\/p>\s*<p[^>]*role="alert"[^>]*><\/p>/u;
 
 const fleet: SyncFleet = {
   currentMachine: { id: 'machine-a', label: 'Laptop' },
@@ -115,6 +117,14 @@ describe('Sync rendered SSR parity', () => {
     expect(body).toContain('Import a Cursor usage CSV');
     expect(body).toContain('accept=".csv,text/csv"');
     expect(body).not.toContain('Loading machine fleet');
+  });
+
+  it('keeps the engine-availability notice mounted, empty, while the fleet is not loaded', () => {
+    // A live region inserted together with its text is announced unreliably, so the notice's live
+    // containers must already be on the page before the fleet arrives and the message can show.
+    const { body } = render(syncRoot, { props: { data: deferredSyncPageData(() => 0) } });
+    expect(body).not.toContain('Laptop');
+    expect(body).toMatch(SYNC_ENGINE_NOTICE_PATTERN);
   });
 
   it('renders accessible byte progress and processing elapsed time', () => {
