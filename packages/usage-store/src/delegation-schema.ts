@@ -14,6 +14,7 @@ import {
   DELEGATION_RESULT_KINDS,
   DELEGATION_VERIFICATION_VERDICTS,
 } from '@ai-usage/report-core/delegation-vocabulary';
+import { tableExists } from './sqlite-database';
 
 export const DELEGATION_TABLES = ['delegation_jobs', 'delegation_evaluations', 'delegation_qualifications'] as const;
 
@@ -118,16 +119,13 @@ interface MigrationDatabase {
   query: (sql: string) => { all: (...params: unknown[]) => unknown[]; get: (...params: unknown[]) => unknown };
 }
 
-export const tableMissing = (db: MigrationDatabase, table: string): boolean =>
-  db.query("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?").get(table) === null;
-
 /**
  * Creates the three tables and their indexes inside the caller's migration transaction when they
  * are absent (ADR 0075: additive tables under usage `user_version` 4, presence is the signal);
  * `true` when something was created. Idempotent: a second open finds them and changes nothing.
  */
 export const migrateDelegationSchema = (db: MigrationDatabase): boolean => {
-  const missing = DELEGATION_TABLES.some((table) => tableMissing(db, table));
+  const missing = DELEGATION_TABLES.some((table) => !tableExists(db, table));
   db.exec(delegationSchemaSql);
   return missing;
 };

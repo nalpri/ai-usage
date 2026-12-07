@@ -1,6 +1,10 @@
 import { describe, expect, test } from 'bun:test';
 import { canonicalInstantFromDate } from '@ai-usage/report-core/canonical-instant';
-import type { WorkRoot } from '@ai-usage/report-core/work-attention';
+import {
+  WORK_SETTLING_INTERPRETATION_KINDS,
+  type WorkInterpretationKind,
+  type WorkRoot,
+} from '@ai-usage/report-core/work-attention';
 import { syntheticWorkAttentionDataset } from './attention/work-attention-synthetic';
 import { nativeQuestionRoot } from './attention/work-native.fixture';
 import {
@@ -16,10 +20,12 @@ import {
   sortWorkRoots,
   toggleListValue,
   WORK_ATTENTION_SECTIONS,
+  type WorkRootStanding,
   workCheckoutUnreadSummary,
   workCodexCoverage,
   workFactSummary,
   workFilterOptions,
+  workRootDeclaredRequest,
   workRootDormantNote,
   workRootFactChips,
   workRootId,
@@ -507,6 +513,94 @@ describe('Work attention standing, last decision and next action (ADR 0056)', ()
     expect(workRootStanding(rootNamed('Toolbar refresh'))).toBe('reconsider');
     expect(workRootStanding(rootNamed('Release checklist'))).toBe('reconsider');
     expect(workRootStanding(rootNamed('Viz lineage exploration'))).toBe('none');
+  });
+
+  test('reads each settling kind to the same standing and last decision, in the one list order', () => {
+    const resting = rootNamed('Viz lineage exploration');
+    const settled = (kinds: readonly WorkInterpretationKind[]): WorkRoot => ({
+      ...resting,
+      interpretations: kinds.map((kind) => ({ evidence: [], kind, text: kind, uncertainty: '' })),
+    });
+    // Only the current request's own settling kinds close its standing; an earlier declaration's do not.
+    const expected: Record<
+      (typeof WORK_SETTLING_INTERPRETATION_KINDS)[number],
+      readonly [WorkRootStanding, WorkInterpretationKind | null]
+    > = {
+      'earlier-request-answered': ['none', 'earlier-request-answered'],
+      'earlier-request-superseded': ['none', null],
+      'request-answered': ['answered', 'request-answered'],
+      'request-archived': ['archived', 'request-archived'],
+      'request-handled-elsewhere': ['handled', 'request-handled-elsewhere'],
+    };
+    for (const kind of WORK_SETTLING_INTERPRETATION_KINDS) {
+      const root = settled([kind]);
+      const [standing, decision] = expected[kind];
+      expect(workRootStanding(root)).toBe(standing);
+      expect(workRootLastDecision(root)?.kind ?? null).toBe(decision);
+    }
+    // All five, listed backwards: the standing follows the interpretations' own order, the last
+    // decision the list's order.
+    const all = settled([...WORK_SETTLING_INTERPRETATION_KINDS].reverse());
+    expect(workRootStanding(all)).toBe('archived');
+    expect(workRootLastDecision(all)?.kind).toBe('request-answered');
+    const earlierOnly = settled(['earlier-request-superseded', 'earlier-request-answered']);
+    expect(workRootLastDecision(earlierOnly)?.kind).toBe('earlier-request-answered');
+  });
+
+  test('the request line and the next action follow the reading of the declaration, never its raw status (ADR 0082)', () => {
+    const resting = rootNamed('Viz lineage exploration');
+    const at = canonicalInstantFromDate(new Date(WORK_DEMO_TIME));
+    const reading = (kind: WorkInterpretationKind) => ({ evidence: [], kind, text: kind, uncertainty: '' });
+    const rootWith = (
+      declared: WorkRoot['declared'],
+      attention: WorkRoot['attention'],
+      kinds: readonly WorkInterpretationKind[],
+    ): WorkRoot => ({ ...resting, attention, declared, interpretations: kinds.map(reading), reconsidered: false });
+    const declaration = (
+      status: 'blocked' | 'completed' | 'review_ready',
+      needsAction: string | null,
+    ): WorkRoot['declared'] => ({ at, detail: 'Declared detail.', needsAction, status });
+    const answer = 'Answer in Claude Desktop.';
+    const review = 'Review the change, then tell the session in Claude Desktop.';
+    const jira = 'Read the new Jira reply, then resume the session.';
+    // [case, root as the read assembles it, request line, next action]
+    const table: readonly (readonly [string, WorkRoot, string | null, string | null])[] = [
+      [
+        'blocked with an action',
+        rootWith(declaration('blocked', 'Pick a layout?'), 'human-request', ['request-open']),
+        'Pick a layout?',
+        answer,
+      ],
+      [
+        'review_ready with an action',
+        rootWith(declaration('review_ready', 'Review the migration.'), 'human-request', ['review-ready']),
+        'Review the migration.',
+        review,
+      ],
+      [
+        'review_ready without an action, nothing else',
+        rootWith(declaration('review_ready', null), 'none', []),
+        null,
+        null,
+      ],
+      [
+        'review_ready without an action, kept by a Jira reply',
+        rootWith(declaration('review_ready', null), 'human-request', ['jira-reply-arrived']),
+        null,
+        jira,
+      ],
+      [
+        'blocked with an action, also kept by a Jira reply',
+        rootWith(declaration('blocked', 'Pick a layout?'), 'human-request', ['request-open', 'jira-reply-arrived']),
+        'Pick a layout?',
+        answer,
+      ],
+      ['completed', rootWith(declaration('completed', 'Merge it.'), 'none', []), null, null],
+      ['no declaration', rootWith(null, 'none', []), null, null],
+    ];
+    expect(table.map(([name, root]) => [name, workRootDeclaredRequest(root), workRootNextAction(root)])).toEqual(
+      table.map(([name, , request, next]) => [name, request, next]),
+    );
   });
 
   test('an earlier question replaced by a later declaration stays dated without an inferred answer, dated by its own fact', () => {

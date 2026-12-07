@@ -111,6 +111,7 @@
   const rangeTotal = css({ fontWeight: 600, textStyle: 'numeric', mr: '4px' });
   const readout = css({ display: 'grid', gap: '5px', p: '9px', borderRadius: 'md', bg: 'track', fontSize: '11px' });
   const readoutRow = css({ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: '8px' });
+  const valueWithMarker = css({ alignItems: 'center', display: 'inline-flex', flexWrap: 'wrap', gap: '4px' });
   const empty = css({
     display: 'grid',
     placeItems: 'center',
@@ -276,10 +277,71 @@
     inspectedIndex = index;
     onInspect(index);
   };
+  let chartElement: HTMLDivElement | undefined = $state();
+  let legendElement: HTMLUListElement | undefined = $state();
+  let readoutElement: HTMLDivElement | undefined = $state();
+  let hoverLayerElement: HTMLButtonElement | undefined = $state();
+  // The readout carries the marker that explains a non-exact value. The inspected day is held while
+  // the pointer is over the chart (but not its legend) or the readout marker's popover, or while
+  // focus is on the inspection layer, in the readout or in that popover: releasing it would unmount
+  // the focused marker and drop focus to the page. The popover is portalled out of the chart, so
+  // both signals are read at the document, and a popover counts only when the readout's own marker
+  // controls it: an unrelated explanation elsewhere on the page neither holds nor freezes the chart.
+  const inMarkerPopover = (target: EventTarget | null): boolean => {
+    const content = target instanceof Element ? target.closest('[data-scope="popover"][data-part="content"]') : null;
+    if (!(content?.id && readoutElement)) {
+      return false;
+    }
+    return [...readoutElement.querySelectorAll('[aria-controls]')].some(
+      (trigger) => trigger.getAttribute('aria-controls') === content.id,
+    );
+  };
+  const pointerHolds = (target: EventTarget | null): boolean =>
+    inMarkerPopover(target) ||
+    (target instanceof Element && chartElement?.contains(target) === true && legendElement?.contains(target) !== true);
+  // Focus in the readout or its marker's popover pins the inspected day: the pointer does not move it.
+  const focusPins = (target: EventTarget | null): boolean =>
+    inMarkerPopover(target) || (target instanceof Node && readoutElement?.contains(target) === true);
+  // Focus on the inspection layer holds the inspection too, but the pointer still moves it there.
+  const focusHolds = (target: EventTarget | null): boolean =>
+    focusPins(target) || (hoverLayerElement !== undefined && target === hoverLayerElement);
+  let pointerInside = false;
+  const releaseUnlessHeld = (): void => {
+    if (!(pointerInside || focusHolds(document.activeElement))) {
+      inspectedIndex = null;
+    }
+  };
+  $effect(() => {
+    const onMouseOut = (event: MouseEvent): void => {
+      const wasInside = pointerInside;
+      pointerInside = pointerHolds(event.relatedTarget);
+      if (wasInside && !pointerInside) {
+        releaseUnlessHeld();
+      }
+    };
+    // Focus leaving the readout or popover may land nowhere (an outside click on the page body), so
+    // the decision waits for the focus to settle.
+    let frame = 0;
+    const onFocusOut = (event: FocusEvent): void => {
+      if (focusHolds(event.target) && !focusHolds(event.relatedTarget)) {
+        cancelAnimationFrame(frame);
+        frame = requestAnimationFrame(releaseUnlessHeld);
+      }
+    };
+    document.addEventListener('mouseout', onMouseOut);
+    document.addEventListener('focusout', onFocusOut);
+    return () => {
+      cancelAnimationFrame(frame);
+      document.removeEventListener('mouseout', onMouseOut);
+      document.removeEventListener('focusout', onFocusOut);
+    };
+  });
   // Pointer and keyboard address the buckets actually drawn, so inspection can
-  // never land on a day the report range excluded.
+  // never land on a day the report range excluded. While focus is in the readout or its marker's
+  // popover, the pointer does not move the inspection out from under that focus.
   const inspectFromPointer = (event: MouseEvent): void => {
-    if (bars.length === 0) {
+    pointerInside = true;
+    if (bars.length === 0 || focusPins(document.activeElement)) {
       return;
     }
     const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
@@ -396,6 +458,7 @@
   class={chart}
   data-timeline-labels-settled={retainedTickIds === null ? 'false' : 'true'}
   data-timeline-metric={metric}
+  bind:this={chartElement}
 >
   {#if timeline && timeline.buckets.length > 0}
     <ul
@@ -403,13 +466,14 @@
       aria-label={`${timeline.dimension} timeline legend`}
       class={legend}
       data-report-range-part="total-legend"
+      bind:this={legendElement}
     >
       <!-- Only the session count earns a slot here. In value mode this restated the hero verbatim,
            and in share mode it was a constant 100%; the per-series shares below carry the split. -->
       {#if value !== 'share' && metric !== 'cost'}
         {@const summaryValue = presentedAmount(summary.total, summary.total, summary.priceMeasurement)}
         {@const rangeTotalLabel = lowerBoundWindowLabel(summaryValue.label, summary.total, summary.lowerBound)}
-        <li class={rangeTotal} data-report-range-total title={summaryValue.title ?? undefined}>{rangeTotalLabel}</li>
+        <li class={rangeTotal} data-report-range-total>{rangeTotalLabel}</li>
       {/if}
       {#each legendSeries as series (series.key)}
         {@const total = legendSummary.totalsByKey.get(series.key) ?? 0}
@@ -545,10 +609,10 @@
         class={timelineHoverLayer}
         onfocus={() => inspect(inspectedIndex ?? bars[0]?.index ?? 0)}
         onkeydown={onChartKeydown}
-        onmouseleave={() => (inspectedIndex = null)}
         onmousemove={inspectFromPointer}
         title="Inspect activity in the selected report range"
         type="button"
+        bind:this={hoverLayerElement}
       ></button>
       {#if inspectedIndex !== null}
         <span
@@ -582,21 +646,27 @@
     {/if}
     {#if readoutData}
       {@const readoutValue = presentedAmount(readoutData.total, readoutData.total, readoutData.bucket.priceMeasurement)}
-      <div aria-live="polite" class={readout} data-timeline-readout role="status">
+      <div aria-live="polite" class={readout} data-timeline-readout role="status" bind:this={readoutElement}>
         <div class={readoutRow}>
           <strong>{fmtDateOnly(readoutData.bucket.date)}</strong>
-          <span title={readoutValue.title ?? undefined}>{metricLabel}: {readoutValue.label}</span>
-          {#if readoutValue.provenance}
-            <span title={readoutValue.provenance.description}>{readoutValue.provenance.label}</span>
-          {/if}
+          <span class={valueWithMarker}
+            >{metricLabel}: {readoutValue.label}
+            {#if readoutValue.provenance}
+              <span>{readoutValue.provenance.label}</span>
+              <ProvenanceMarker facts={[readoutValue.provenance]} />
+            {/if}
+          </span>
         </div>
         {#each readoutData.rows as row (row.key)}
           {@const showTrend = readoutData.hasPrevious && timelineTrendIsVisible(row.delta)}
           {@const rowValue = presentedAmount(row.value, readoutData.total, row.priceMeasurement)}
           <div class={readoutRow} data-active={hoveredKey === row.key ? 'true' : 'false'}>
             <span>{row.label}</span>
-            <span title={rowValue.title ?? undefined}>
+            <span class={valueWithMarker}>
               {rowValue.label}
+              {#if rowValue.provenance}
+                <ProvenanceMarker facts={[rowValue.provenance]} />
+              {/if}
               · {fmtPct(timelineSharePercent(row.value, readoutData.total))}
               {#if showTrend}
                 {@const rose = (row.delta ?? 0) >= 0}
@@ -615,7 +685,12 @@
           )}
           <div class={readoutRow} title={originGapDescription(readoutData.bucket.unclassified)}>
             <span>Not classified</span>
-            <span title={gapValue.title ?? undefined}>{gapValue.label}</span>
+            <span class={valueWithMarker}
+              >{gapValue.label}
+              {#if gapValue.provenance}
+                <ProvenanceMarker facts={[gapValue.provenance]} />
+              {/if}</span
+            >
           </div>
         {/if}
       </div>

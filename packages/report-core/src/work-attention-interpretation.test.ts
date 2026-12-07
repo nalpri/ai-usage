@@ -1,8 +1,9 @@
 import { describe, expect, test } from 'bun:test';
 import { canonicalInstantFromDate } from './canonical-instant';
-import type { WorkFact, WorkFactProvenance, WorkRootDeclaration } from './work-attention';
+import type { ClaudeDesktopTurnStatus, WorkFact, WorkFactProvenance, WorkRootDeclaration } from './work-attention';
 import {
   interpretWorkRoot,
+  isWorkRequestDeclaration,
   NO_HARNESS_CONTEXT,
   WORK_REQUEST_DORMANT_AFTER_MS,
   type WorkLinkedSession,
@@ -112,6 +113,30 @@ const interpret = (
 const kinds = (result: ReturnType<typeof interpretWorkRoot>) => result.interpretations.map(({ kind }) => kind);
 
 const STAYS_YOURS = 'This does not prove it is the same work; the question stays yours until you confirm.';
+/** A review-ready declaration is a request only when it names an action (ADR 0082). */
+const REVIEW_ACTION = 'Review the store migration.';
+
+describe('isWorkRequestDeclaration', () => {
+  const actions: readonly [string, string | null | undefined, boolean][] = [
+    ['absent (null)', null, false],
+    ['absent (undefined)', undefined, false],
+    ['blank', '', false],
+    ['whitespace', ' \t\n ', false],
+    ['text', REVIEW_ACTION, true],
+  ];
+  const statuses: readonly [ClaudeDesktopTurnStatus, boolean][] = [
+    ['blocked', true],
+    ['review_ready', true],
+    ['completed', false],
+  ];
+  for (const [status, statusAsks] of statuses) {
+    for (const [label, needsAction, named] of actions) {
+      test(`${status} with an action ${label} is ${statusAsks && named ? '' : 'not '}a request`, () => {
+        expect(isWorkRequestDeclaration(status, needsAction)).toBe(statusAsks && named);
+      });
+    }
+  }
+});
 
 describe('interpretWorkRoot', () => {
   test('a blocked declaration with a question is an open request', () => {
@@ -125,11 +150,46 @@ describe('interpretWorkRoot', () => {
     expect(result.interpretations[0]?.uncertainty).toContain('nothing observed since says it was answered');
   });
 
-  test('a review-ready declaration is a human request', () => {
-    const result = interpret({ at: iso(1), detail: 'Ready.', needsAction: null, status: 'review_ready' });
+  test('a review-ready declaration that names an action is a human request', () => {
+    const result = interpret({ at: iso(1), detail: 'Ready.', needsAction: REVIEW_ACTION, status: 'review_ready' });
     expect(result.attention).toBe('human-request');
     expect(result.reconsidered).toBe(false);
     expect(kinds(result)).toEqual(['review-ready']);
+  });
+
+  // Operator decision 1 (a) of plan 137: the ADR 0082 reading on the Session intake board too.
+  test('a review-ready declaration without an action is a report, not a request', () => {
+    for (const needsAction of [null, '', '   ']) {
+      expect(interpret({ at: iso(1), detail: 'CI running.', needsAction, status: 'review_ready' })).toEqual({
+        attention: 'none',
+        interpretations: [],
+        reconsidered: false,
+      });
+    }
+  });
+
+  test('a replaced review-ready declaration without an action is not restated as an earlier request', () => {
+    const current = blocked('Delete checkout 3 now?', 3);
+    const earlier = (needsAction: string | null) => ({
+      declaredAt: iso(6),
+      factId: 'local_root:declared-turn:earlier',
+      needsAction,
+      repliedAt: null,
+      status: 'review_ready' as const,
+      supersededAt: iso(3),
+    });
+    const read = (needsAction: string | null) =>
+      kinds(
+        interpretWorkRoot({
+          coverage: covered,
+          declaration: current,
+          facts: [declaredTurn(current)],
+          harness: { ...NO_HARNESS_CONTEXT, earlierDeclarations: [earlier(needsAction)] },
+          now: NOW,
+        }),
+      );
+    expect(read(null)).toEqual(['request-open']);
+    expect(read(REVIEW_ACTION)).toEqual(['request-open', 'earlier-request-superseded']);
   });
 
   test('a completed declaration or none asks nothing', () => {
@@ -366,7 +426,7 @@ describe('interpretWorkRoot', () => {
     expect(unjoined.interpretations[0]?.text).toContain('No collected Session');
 
     const orphan = interpret(
-      { at: iso(4), detail: 'Ready.', needsAction: null, status: 'review_ready' },
+      { at: iso(4), detail: 'Ready.', needsAction: REVIEW_ACTION, status: 'review_ready' },
       [
         {
           desktopSessionId: 'local_missing',
@@ -530,7 +590,12 @@ describe('interpretWorkRoot against what the harness recorded after the request 
   });
 
   test('a later message leaves a review request open; archival does not claim delivery', () => {
-    const review: WorkRootDeclaration = { at: iso(5), detail: 'Ready.', needsAction: null, status: 'review_ready' };
+    const review: WorkRootDeclaration = {
+      at: iso(5),
+      detail: 'Ready.',
+      needsAction: REVIEW_ACTION,
+      status: 'review_ready',
+    };
     expect(kinds(withHarness(review, { latestUserFrameAt: iso(4) }))).toEqual([
       'review-ready',
       'request-message-observed',
@@ -787,7 +852,7 @@ describe('a request nothing has touched for more than a week (ADR 0056, age tier
     const review: WorkRootDeclaration = {
       at: iso(8 * DAY_HOURS),
       detail: 'Ready.',
-      needsAction: null,
+      needsAction: REVIEW_ACTION,
       status: 'review_ready',
     };
     const result = tiered(review);

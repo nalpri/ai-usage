@@ -1343,6 +1343,58 @@ describe('work thread store', () => {
     }
   });
 
+  test('a store without the session branch table reads branch-linked evidence as schema-too-old', async () => {
+    const { db, dbPath, store, addSession, createThread } = await evidenceFixture();
+    try {
+      addSession('branch-session', 'Branch match', { repository: 'fixture/repo', branch: 'feature' });
+      addSession('plain-session', 'Plain session');
+      const branchThread = await createThread([{ kind: 'session', key: `session:${MACHINE}/codex/branch-session` }]);
+      const plainThread = await createThread([{ kind: 'session', key: `session:${MACHINE}/codex/plain-session` }]);
+      await run(
+        store.applyWorkThreadCommand({
+          dbPath,
+          machineId: MACHINE,
+          now: NOW,
+          command: {
+            op: 'link',
+            commandId: randomUUID(),
+            threadId: branchThread,
+            kind: 'branch',
+            key: 'branch:github.com/fixture/repo@feature',
+          },
+        }),
+      );
+      const activeLinks = async (threadId: string) =>
+        (await run(store.queryWorkThreadLinks({ dbPath, threadIds: [threadId] }))).filter(
+          (link) => link.detachedAt === null,
+        );
+      const branchLinks = await activeLinks(branchThread);
+      const plainLinks = await activeLinks(plainThread);
+      expect(branchLinks.some((link) => link.kind === 'branch')).toBe(true);
+
+      // The query-only readers meet stores the engine has not reopened since the table was added.
+      const dropping = new Database(dbPath, { create: false, readwrite: true });
+      dropping.exec('DROP TABLE work_session_branches');
+      dropping.close(true);
+
+      const missing = await Effect.runPromise(
+        Effect.result(store.queryWorkThreadSessionEvidence({ dbPath, links: branchLinks, machineId: MACHINE })),
+      );
+      expect(missing._tag).toBe('Failure');
+      if (missing._tag === 'Failure') {
+        expect(missing.failure._tag).toBe('UsageStoreError');
+        expect(missing.failure.reason).toBe('schema-too-old');
+        expect(missing.failure.message).toContain(
+          'The engine must migrate the work thread tables before they can be read',
+        );
+      }
+      const plain = await run(store.queryWorkThreadSessionEvidence({ dbPath, links: plainLinks, machineId: MACHINE }));
+      expect(plain.sessions.map((entry) => entry.member.sourceSessionId)).toEqual(['plain-session']);
+    } finally {
+      db.close();
+    }
+  });
+
   test('returns bounded distinct active PR and Jira links of non-Done local threads', async () => {
     const { db, dbPath, store } = await evidenceFixture();
     try {

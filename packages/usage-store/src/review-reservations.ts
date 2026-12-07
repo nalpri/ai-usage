@@ -1,6 +1,7 @@
 import { DELEGATION_LIVE_STATES } from '@ai-usage/report-core/delegation-vocabulary';
 import { REVIEW_ATTEMPT_LIVE_STATES } from '@ai-usage/report-core/work-attempts';
 import { executorDeclarationKey, parseExecutorDeclarations } from '@ai-usage/report-core/work-executors';
+import { tableColumns, tableExists } from './sqlite-database';
 import { anyJsonValue, decodeNullableStoredJson } from './stored-json';
 
 /**
@@ -113,16 +114,6 @@ const DELEGATION_RESERVING_SQL = `(state IN ${sqlList(DELEGATION_LIVE_STATES)} O
 /** The only action either family executes; a legacy row carries it by its column check. */
 const REVIEW_ACTION = 'read-only-review';
 
-const hasTable = (db: SqliteDatabase, table: string): boolean =>
-  db.query("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?").get(table) !== null;
-
-const columnsOf = (db: SqliteDatabase, table: string): ReadonlySet<string> =>
-  new Set(
-    (db.query(`PRAGMA table_info(${table})`).all() as { name?: unknown }[])
-      .map((column) => column.name)
-      .filter((name): name is string => typeof name === 'string'),
-  );
-
 const isObjectId = (value: unknown): value is string => typeof value === 'string' && OBJECT_ID.test(value);
 
 /**
@@ -184,7 +175,7 @@ const scopeOf = (
  */
 export const readReviewReservationHolders = (db: SqliteDatabase, machineId: string): ReviewReservationHolder[] => {
   const holders: ReviewReservationHolder[] = [];
-  const legacyColumns = columnsOf(db, 'review_attempts');
+  const legacyColumns = new Set(tableColumns(db, 'review_attempts'));
   const frozen = legacyColumns.has('base_sha') && legacyColumns.has('head_sha');
   const legacyRows = db
     .query(`
@@ -206,7 +197,7 @@ export const readReviewReservationHolders = (db: SqliteDatabase, machineId: stri
       state: row.state,
     });
   }
-  if (hasTable(db, 'delegation_jobs')) {
+  if (tableExists(db, 'delegation_jobs')) {
     const jobRows = db
       .query(`
         SELECT job_id, state, action, executor_harness, pool_id, checkout_path, base_sha, head_sha

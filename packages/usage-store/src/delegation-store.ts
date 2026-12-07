@@ -17,6 +17,8 @@ import {
   type DelegationEvaluationInput,
   parseDelegationEvaluation,
   parseDelegationJob,
+  type UnreadableDelegationJob,
+  unreadableDelegationJobFromColumns,
 } from '@ai-usage/report-core/delegation-job';
 import { DELEGATION_RESULT_BOUNDS } from '@ai-usage/report-core/delegation-result';
 import {
@@ -33,13 +35,14 @@ import {
 } from '@ai-usage/report-core/delegation-vocabulary';
 import { Effect } from 'effect';
 import { withUsageStoreReader, withUsageStoreWriter } from './connections';
-import { DELEGATION_TABLES, LIVE_SQL, RESERVING_SQL, tableMissing } from './delegation-schema';
+import { DELEGATION_TABLES, LIVE_SQL, RESERVING_SQL } from './delegation-schema';
 import { UsageStoreError, type UsageStoreErrorReason, usageStoreError, usageStoreReadError } from './errors';
 import {
   checkReviewReservations,
   type ReviewReservationHolder,
   readReviewReservationHolders,
 } from './review-reservations';
+import { missingTables } from './sqlite-database';
 import { anyJsonValue, decodeNullableStoredJson, decodeStoredJson, storedJsonOrFail } from './stored-json';
 
 /**
@@ -269,6 +272,12 @@ export interface QueryDelegationJobsResult {
   /** Persisted rows that no longer pass validation. Never silently omitted. */
   readonly skipped: number;
   readonly truncated: boolean;
+  /**
+   * The skipped rows whose reservation can still be released, as their cleaned plain columns
+   * (`unreadableDelegationJobFromColumns`); a skipped row whose id, state or release instant fails is
+   * counted in `skipped` only.
+   */
+  readonly unreadable: readonly UnreadableDelegationJob[];
 }
 
 export interface QueryDelegationEvaluationsInput {
@@ -512,6 +521,15 @@ const jobFromRecord = (record: DelegationJobRecord): DelegationJob | null => {
   });
 };
 
+/** A row `jobFromRecord` refused, reduced to what its release needs, cleaned by the parser's own checks. */
+const unreadableJobFromRecord = (record: DelegationJobRecord): UnreadableDelegationJob | null =>
+  unreadableDelegationJobFromColumns({
+    jobId: record.job_id,
+    launchMarker: record.launch_marker,
+    releasedAt: record.released_at,
+    state: record.state,
+  });
+
 const evaluationFromRecord = (record: DelegationEvaluationRecord): DelegationEvaluation | null =>
   parseDelegationEvaluation({
     author: record.author,
@@ -543,7 +561,7 @@ const changes = (db: SqliteDatabase): number =>
 
 /** The query-only readers cannot migrate: an absent table is a typed `schema-too-old`, never a raw failure. */
 export const assertDelegationTables = (db: SqliteDatabase, fail: (message: string) => UsageStoreError): void => {
-  const missing = DELEGATION_TABLES.filter((table) => tableMissing(db, table));
+  const missing = missingTables(db, DELEGATION_TABLES);
   if (missing.length > 0) {
     throw fail(
       `The usage store has not been upgraded for delegation yet (missing ${missing.join(', ')}); it is upgraded at the next engine start`,
@@ -892,7 +910,10 @@ export const markDelegationJobsLost = (
 /**
  * Releases a lost job's reservation with the evidence that ended it, and records the outcome the
  * launching engine observed when one arrived late. Applies only to a `lost` row; the state stays
- * `lost` (contact was lost, that is history) and the first evidence recorded stands.
+ * `lost` (contact was lost, that is history) and the row is left with a complete release pair: a
+ * complete stored pair stands (the first release recorded), a stored instant without evidence keeps
+ * its instant and receives this evidence, and an evidence stored without its instant is replaced by
+ * this release's evidence and instant.
  */
 export const releaseDelegationJobReservation = (
   input: ReleaseDelegationJobReservationInput,
@@ -903,7 +924,7 @@ export const releaseDelegationJobReservation = (
         const assignments = [
           'updated_at = ?',
           'released_at = COALESCE(released_at, ?)',
-          'release_evidence = COALESCE(release_evidence, ?)',
+          'release_evidence = CASE WHEN released_at IS NULL OR release_evidence IS NULL THEN ? ELSE release_evidence END',
         ];
         const values: unknown[] = [input.at, input.at, input.evidence];
         appendPatch(
@@ -1166,16 +1187,21 @@ export const queryDelegationJobs = (
             `)
           .all(...params, limit + 1) as DelegationJobRecord[];
         const jobs: DelegationJob[] = [];
+        const unreadable: UnreadableDelegationJob[] = [];
         let skipped = 0;
         for (const row of rows.slice(0, limit)) {
           const job = jobFromRecord(row);
           if (job) {
             jobs.push(job);
-          } else {
-            skipped++;
+            continue;
+          }
+          skipped++;
+          const tuple = unreadableJobFromRecord(row);
+          if (tuple !== null) {
+            unreadable.push(tuple);
           }
         }
-        return { jobs, skipped, truncated: rows.length > limit };
+        return { jobs, skipped, truncated: rows.length > limit, unreadable };
       },
       catch: (cause) => usageStoreReadError('queryDelegationJobs', input.dbPath, cause),
     }),

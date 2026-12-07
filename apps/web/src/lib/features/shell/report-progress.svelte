@@ -17,6 +17,15 @@
     height: 2px;
     overflow: hidden;
     pointer-events: none;
+    /* Hidden for its first 180 ms, the delay the dimmed report region also waits, so a fast
+       request does not flash the bar. A delay is not motion: reduced motion keeps it. */
+    opacity: 0;
+    animation: report-progress-reveal 0s linear 180ms forwards;
+  }
+  @keyframes report-progress-reveal {
+    to {
+      opacity: 1;
+    }
   }
   .report-progress::after {
     display: block;

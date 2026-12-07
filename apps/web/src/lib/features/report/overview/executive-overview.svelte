@@ -103,6 +103,8 @@
   const emptyState = css({ alignContent: 'center', display: 'grid', justifyItems: 'start', minH: '180px' });
   const emptyTitle = css({ fontSize: '20px', fontWeight: 650, m: 0 });
   const srOnly = css({ srOnly: true });
+  /** A non-exact API value keeps its provenance marker on the same line. */
+  const valueWithMarker = css({ alignItems: 'center', display: 'inline-flex', gap: '6px' });
 </script>
 
 <script lang="ts">
@@ -115,9 +117,10 @@
     numericDisplay,
     sectionDivider,
   } from '@ai-usage/design-system/report';
-  import { HarnessBadge, Popover, provenanceMarkerClass } from '@ai-usage/design-system/svelte';
+  import { HarnessBadge, Popover, ProvenanceMarker, provenanceMarkerClass } from '@ai-usage/design-system/svelte';
   import type { ComponentProps } from 'svelte';
   import { fmtMoney } from '../../../foundation/presentation/format';
+  import { aggregateApiValueMarkerFacts } from '../../../foundation/presentation/report-value';
   import ActivityExplorer from '../range/activity-explorer.svelte';
   import type { ExecutiveOverviewModel } from './executive-overview-model';
   import { explanationWithCaveat } from './period-comparison-presentation';
@@ -208,9 +211,10 @@
       <section aria-label="Estimated API-equivalent value" class={answer} data-executive-kpi>
         <div class={answerHeading} {...previewAttributes}>
           <span class={executiveEssentialLabel}>Estimated API-equivalent value</span>
-          <strong class={numericDisplay} title={model.primary.value.title} style:--hero-chars={displayedValue.length}
-            >{displayedValue}</strong
-          >
+          <span class={valueWithMarker}>
+            <strong class={numericDisplay} style:--hero-chars={displayedValue.length}>{displayedValue}</strong>
+            <ProvenanceMarker facts={model.primary.provenance === null ? [] : [model.primary.provenance]} />
+          </span>
           <p class={qualification}>{primaryQualification}</p>
           <p
             class={cx(primaryComparison.figure ? comparison : qualification, balancedLines)}
@@ -273,7 +277,11 @@
             <li class={groupRow}>
               <span class={groupName}><HarnessBadge name={harness.group.label} /></span>
               <span class={groupShare}>{harness.shareLabel}</span>
-              <strong class={groupValue} title={harness.value.title}>{harness.value.label}</strong>
+              <strong class={cx(groupValue, valueWithMarker)}
+                >{harness.value.label}<ProvenanceMarker
+                  facts={aggregateApiValueMarkerFacts(harness.group.priceMeasurement)}
+                /></strong
+              >
             </li>
           {/each}
         </ul>
@@ -291,7 +299,11 @@
             <li class={groupRow}>
               <span class={groupName}>{modelGroup.group.label}</span>
               <span class={groupShare}>{modelGroup.processedTokensLabel} tokens</span>
-              <strong class={groupValue} title={modelGroup.value.title}>{modelGroup.value.label}</strong>
+              <strong class={cx(groupValue, valueWithMarker)}
+                >{modelGroup.value.label}<ProvenanceMarker
+                  facts={aggregateApiValueMarkerFacts(modelGroup.group.priceMeasurement)}
+                /></strong
+              >
             </li>
           {/each}
         </ul>
