@@ -1002,3 +1002,4 @@ them here.
 
 - `initializeUsageStore` now maps a `user_version` that is not `USAGE_STORE_SCHEMA_VERSION` after the open to a typed `UsageStoreError` (operation `initializeUsageStore`, reason `migration-failure`) through `Effect.try`, instead of dying with a plain `Error`.
 - Test: `connections.test.ts` "store initialization version check" (a writer fixture at `user_version` 0 fails in the typed channel with no defect; one at the expected version resolves to it).
+- Review fix: lock contention (`SQLITE_BUSY`/`SQLITE_LOCKED`) met by the version check keeps `storage-failure`, like the other writer open paths (test: "lock contention while reading the schema version keeps the storage-failure reason").

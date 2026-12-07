@@ -567,4 +567,28 @@ describe('store initialization version check', () => {
     const exit = await initializeWithUserVersion(USAGE_STORE_SCHEMA_VERSION);
     expect(exit).toEqual(Exit.succeed(USAGE_STORE_SCHEMA_VERSION));
   });
+
+  test('lock contention while reading the schema version keeps the storage-failure reason', async () => {
+    const dbPath = '/fixture/initialize-user-version-busy.sqlite';
+    const busyDatabase = {
+      query: () => {
+        throw Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' });
+      },
+    };
+    const dispose = setUsageStoreConnectionsForTesting(dbPath, {
+      withUsageStoreWriter: (_path, use) => use(busyDatabase as unknown as Parameters<typeof use>[0]),
+    });
+    try {
+      const exit = await Effect.runPromiseExit(initializeUsageStore({ dbPath }));
+      if (!Exit.isFailure(exit)) {
+        throw new Error('Expected the initialization to fail.');
+      }
+      expect(exit.cause.reasons.some(Cause.isDieReason)).toBe(false);
+      const error = exit.cause.reasons.find(Cause.isFailReason)?.error;
+      expect(error).toBeInstanceOf(UsageStoreError);
+      expect(error).toMatchObject({ operation: 'initializeUsageStore', reason: 'storage-failure' });
+    } finally {
+      dispose();
+    }
+  });
 });

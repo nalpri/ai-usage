@@ -662,7 +662,15 @@ export const initializeUsageStore = (input: InitializeUsageStoreInput): Effect.E
         }
         return USAGE_STORE_SCHEMA_VERSION;
       },
-      catch: (cause) => usageStoreError('initializeUsageStore', input.dbPath, cause, 'migration-failure'),
+      // A wrong version (or any other failure of the check) is a `migration-failure`; lock contention keeps
+      // `storage-failure`, as on every other writer open path.
+      catch: (cause) =>
+        usageStoreError(
+          'initializeUsageStore',
+          input.dbPath,
+          cause,
+          isBusyStoreCause(cause) ? 'storage-failure' : 'migration-failure',
+        ),
     }),
   );
 
