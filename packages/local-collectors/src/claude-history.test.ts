@@ -772,6 +772,68 @@ describe('one Claude reading for collection and detail (plan 146 packet A charac
     ]);
   });
 
+  test('a sidecar collection cannot read leaves its parent partial, never usage', async () => {
+    const home = await makeHome();
+    await keepHistory(home);
+    await stageFile(
+      home,
+      'fixture/unread-sidecars.jsonl',
+      lines([userPrompt('unread-sidecars', 0), reply('unread-sidecars', 1, 'unread-sidecars-user-0')]),
+    );
+    // One sidecar is JSON but not an object, the other is torn.
+    await stageFile(home, 'fixture/unread-sidecars/subagents/agent-s1.meta.json', '[1,2]');
+    await stageFile(home, 'fixture/unread-sidecars/subagents/agent-s2.meta.json', '{"agentType":');
+    const result = await runCollection(home);
+    // Changed by packet A (before: complete, no warning): a child may hide behind an unread sidecar.
+    expect(result.launchEvidence).toEqual([{ complete: false, edges: [], parentSourceSessionId: 'unread-sidecars' }]);
+    expect(result.warnings).toEqual([
+      expect.objectContaining({ affectedSessions: 1, operation: 'claude.lineage-partial' }),
+    ]);
+    expect(usageTotals(rowFor(result.rows, 'unread-sidecars'))).toEqual({
+      calls: 1,
+      costApprox: 0.000_236_4,
+      tokCr: 3,
+      tokCw: 2,
+      tokIn: 41,
+      tokOut: 7,
+      turns: 1,
+    });
+  });
+
+  test('sidecars past the budget leave their parent partial and name children absent from history', async () => {
+    const home = await makeHome();
+    await keepHistory(home);
+    await stageFile(
+      home,
+      'fixture/many-sidecars.jsonl',
+      lines([userPrompt('many-sidecars', 0), reply('many-sidecars', 1, 'many-sidecars-user-0')]),
+    );
+    // One sidecar past the budget of 512; no agent transcript is on disk.
+    for (let index = 0; index < 513; index += 1) {
+      await stageFile(
+        home,
+        `fixture/many-sidecars/subagents/agent-s${String(index).padStart(3, '0')}.meta.json`,
+        JSON.stringify({ agentType: 'Explore' }),
+      );
+    }
+    const result = await runCollection(home);
+    // Changed by packet A (before: complete, no warning).
+    expect(result.launchEvidence).toEqual([{ complete: false, edges: [], parentSourceSessionId: 'many-sidecars' }]);
+    expect(result.warnings).toEqual([
+      expect.objectContaining({ affectedSessions: 1, operation: 'claude.lineage-partial' }),
+      expect.objectContaining({ affectedSessions: 512, operation: 'claude.lineage-unresolved' }),
+    ]);
+    expect(usageTotals(rowFor(result.rows, 'many-sidecars'))).toEqual({
+      calls: 1,
+      costApprox: 0.000_236_4,
+      tokCr: 3,
+      tokCw: 2,
+      tokIn: 41,
+      tokOut: 7,
+      turns: 1,
+    });
+  });
+
   test('the copy rule reads the same key from a parse as from the row a cache hit holds', async () => {
     const home = await makeHome();
     await keepHistory(home);

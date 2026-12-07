@@ -618,22 +618,34 @@ no migration and no pre-migration snapshot. The first start does three things:
    when a sidecar of its session is added, changed or removed.
 2. **Child rows gain their parent where only a sidecar proves it.** A
    sub-agent launched by a Workflow fan-out, or by a call whose result was not
-   recorded, gains its parent session, and the parent's lineage warnings drop
-   accordingly. Those rows are rewritten as `updated`, which gives one
-   publication. A sidecar never overrides a parent the child's own transcript
-   records or a launch the parent declares; a sidecar copied under a second
-   session links nothing and is reported as a lineage conflict.
-3. **More launch evidence.** Launch edges gain the children the sidecars name,
-   and coverage rows of parents whose capture becomes complete flip from
-   partial to complete. Edges are still never deleted.
+   recorded, gains its parent session, and the parent's `claude.lineage-partial`
+   warning drops accordingly. Those rows are rewritten as `updated`, which
+   gives one publication. A sidecar never overrides a parent the child's own
+   transcript records or a launch the parent declares; a sidecar copied under
+   a second session links nothing and is reported as a lineage conflict
+   (`claude.lineage-conflict`), a warning the older collector never raised.
+3. **Launch evidence changes in both directions.** A launch call whose result
+   was not recorded gains its child when a sidecar's `toolUseId` names it; a
+   child only a sidecar names (a Workflow fan-out's agents) gets its parent
+   link but no launch edge, since edges come from the parent's own calls. A
+   parent's coverage row flips from partial to complete when the sidecars
+   complete its capture. It can also flip from complete to partial: a sidecar
+   collection cannot read (not a JSON object, unreadable, a directory it cannot
+   list) or past the budget (512 sidecars, 64 Workflow runs per session) may
+   hide a child, so the capture is partial and the parent raises
+   `claude.lineage-partial`. A child named by such a sidecar whose transcript
+   is not on disk raises `claude.lineage-unresolved`. Edges are still never
+   deleted.
 
 Tokens, cost, calls and rounds do not change, and no other harness is touched.
 
 Rollback: an older binary ignores cache version 28 and re-reads every
 transcript. It stores the rows again without the sidecar links and loses no
-usage; the launch edges already stored stay. Back up the usage store first
-(see [Backup](#backup)). These changes were validated on disposable stores
-only.
+usage; the launch edges already stored stay. Coverage rows return to what the
+older reading finds: those the sidecars completed flip back to partial, and
+those an unread sidecar made partial flip back to complete. Back up the usage
+store first (see [Backup](#backup)). These changes were validated on
+disposable stores only.
 
 ## Backup
 

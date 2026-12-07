@@ -465,7 +465,8 @@ type ClaudeLineageEvidence = Pick<
  * The parents whose own `subagents` sidecars name each collected child, by child identity. Weaker
  * than an explicit launch: a forked or resumed parent may hold a copy of its origin's sidecars, so
  * this evidence is used only for a child with neither a recorded direct parent nor an explicit
- * launch, and never makes a conflict on its own. A child it names that was not collected is unresolved.
+ * launch, and never contests either. A child that only sidecars name, under two parents, is a
+ * conflict and gets no parent. A child it names that was not collected is unresolved.
  */
 const claudeSidecarDeclarations = (
   declaredChildren: ReadonlyMap<CollectorRow, ClaudeLineageEvidence>,
