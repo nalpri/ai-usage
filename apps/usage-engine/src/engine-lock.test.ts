@@ -1320,16 +1320,23 @@ describe('usage engine writer lock', () => {
         await link(lockPath, recoveryClaimPathFor(lockPath, STALE_PID));
         let adoptedPath: string | undefined;
 
+        const parkedStoreDirectory = `${storeDirectory}.parked`;
+
         const failure = await failureOf(
           acquireWithSteps(stateDirectory, async (step, claimPath) => {
             if (step === 'adopted' && adoptedPath === undefined) {
               adoptedPath = claimPath;
-              // The store directory loses its search permission: nothing in it can be inspected any more.
-              await chmod(storeDirectory, 0o600);
+              // A regular file takes the store directory's place: nothing under that path can be inspected any more,
+              // whatever the user the test runs as (a permission change would not stop root).
+              await rename(storeDirectory, parkedStoreDirectory);
+              await writeFile(storeDirectory, '', { mode: 0o600 });
               throw new Error('injected failure after the claim was adopted');
             }
           }),
-        ).finally(() => chmod(storeDirectory, 0o700));
+        );
+        expect(adoptedPath).toBeDefined();
+        await unlink(storeDirectory);
+        await rename(parkedStoreDirectory, storeDirectory);
 
         // The start's own intent cannot be removed either, so the whole failure is an aggregate of both.
         expect(failure).toBeInstanceOf(AggregateError);
@@ -1341,7 +1348,7 @@ describe('usage engine writer lock', () => {
         expect((acquisitionFailure as AggregateError).errors).toEqual([
           expect.objectContaining({ message: 'injected failure after the claim was adopted' }),
           expect.objectContaining({
-            cause: expect.objectContaining({ code: 'EACCES' }),
+            cause: expect.objectContaining({ code: 'ENOTDIR' }),
             message: expect.stringContaining('could not be inspected'),
           }),
         ]);
