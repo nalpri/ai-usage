@@ -4,6 +4,7 @@ import path from 'node:path';
 import { isMissingHistoryFileError, type LocalHistoryError } from '@ai-usage/local-machine/errors';
 import {
   CODEX_DETAIL_MAX_PHASES,
+  type CodexRecordedRateLimits,
   type CodexRolloutFileList,
   type CodexSession,
   type CodexSessionPhase,
@@ -101,8 +102,8 @@ export interface CodexProviderStatusOptions {
   recentFileLimit?: number;
 }
 
-interface RawCodexRateLimitSnapshot {
-  rateLimits: Record<string, unknown>;
+interface CodexStatusReading {
+  status: ProviderStatus;
   ts: Date;
 }
 
@@ -1651,25 +1652,33 @@ export const readCodexUsageSessions: Effect.Effect<
   LocalHistoryStorageService
 > = readCodexUsageSessionsResult.pipe(Effect.map((result) => result.sessions));
 
-const findLatestRawCodexRateLimits = (
-  recentFileLimit = 40,
-): Effect.Effect<RawCodexRateLimitSnapshot | null, LocalHistoryError, LocalHistoryStorageService> =>
+/**
+ * The status of the latest line, in the newest rollout, that gives one. A line the normalizer leaves out
+ * (as the backfill does) is passed over for the line before it, never read as "no status".
+ */
+const findLatestCodexStatusReading = (
+  recentFileLimit: number,
+  toStatus: (record: CodexRecordedRateLimits) => ProviderStatus | null,
+): Effect.Effect<CodexStatusReading | null, LocalHistoryError, LocalHistoryStorageService> =>
   Effect.gen(function* () {
     const storage = yield* LocalHistoryStorage;
-    let latest: RawCodexRateLimitSnapshot | null = null;
+    let latest: CodexStatusReading | null = null;
     const list = yield* listCodexSessionFilesForCollection();
     const listFailure = codexRolloutListFailure(list);
     const skippedFailures: LocalHistoryError[] = listFailure ? [listFailure] : [];
 
     for (const filePath of [...list.files].sort().slice(-recentFileLimit).reverse()) {
-      let candidate: RawCodexRateLimitSnapshot | null = null;
+      let candidate: CodexStatusReading | null = null;
       const read = yield* Effect.result(
         readCodexRolloutWithFallback(storage, filePath, (candidatePath) => {
           candidate = null;
           return storage.readLines(candidatePath, (line) => {
             const record = decodeCodexRateLimitLine(line);
             if (record && (!candidate || record.observedAt > candidate.ts)) {
-              candidate = { ts: record.observedAt, rateLimits: record.rateLimits };
+              const status = toStatus(record);
+              if (status) {
+                candidate = { status, ts: record.observedAt };
+              }
             }
           });
         }),
@@ -1733,18 +1742,17 @@ export const findLatestCodexProviderStatus = (
   options: CodexProviderStatusOptions = {},
 ): Effect.Effect<ProviderStatus | null, LocalHistoryError, LocalHistoryStorageService> =>
   Effect.gen(function* () {
-    const latest = yield* findLatestRawCodexRateLimits(options.recentFileLimit ?? 40);
-    if (!latest) {
-      return null;
-    }
-    return normalizeCodexRateLimitStatus({
-      rateLimits: latest.rateLimits,
-      // The ISO string, as the backfill passes it: a `Date` is read back through `String()`, which drops the
-      // milliseconds and reads a year 0000 to 0099 as 19xx or 20xx.
-      generatedAt: latest.ts.toISOString(),
-      source: 'local-history',
-      ...(options.accountId === undefined ? {} : { accountId: options.accountId }),
-      ...(options.machineId === undefined ? {} : { machineId: options.machineId }),
-      ...(options.machineLabel === undefined ? {} : { machineLabel: options.machineLabel }),
-    });
+    const latest = yield* findLatestCodexStatusReading(options.recentFileLimit ?? 40, (record) =>
+      normalizeCodexRateLimitStatus({
+        rateLimits: record.rateLimits,
+        // The ISO string, as the backfill passes it: a `Date` is read back through `String()`, which drops
+        // the milliseconds and reads a year 0000 to 0099 as 19xx or 20xx.
+        generatedAt: record.observedAt.toISOString(),
+        source: 'local-history',
+        ...(options.accountId === undefined ? {} : { accountId: options.accountId }),
+        ...(options.machineId === undefined ? {} : { machineId: options.machineId }),
+        ...(options.machineLabel === undefined ? {} : { machineLabel: options.machineLabel }),
+      }),
+    );
+    return latest?.status ?? null;
   });

@@ -907,3 +907,58 @@ describe('the instant of a Codex rate-limit line', () => {
     },
   );
 });
+
+describe('one window bound for both Codex rate-limit readers', () => {
+  const validAt = '2026-07-15T10:00:00.000Z';
+  const wideAt = '2026-07-15T10:10:00.000Z';
+  /** A line with `count` model windows: one additional limit carries a primary and a secondary window. */
+  const wideLine = (count: number) =>
+    JSON.stringify({
+      payload: {
+        rate_limits: {
+          additional_rate_limits: Array.from({ length: Math.ceil(count / 2) }, (_, index) => ({
+            limit_name: `model-${index}`,
+            rate_limit: {
+              primary_window: { limit_window_seconds: 18_000, used_percent: 1 },
+              ...(2 * index + 1 < count
+                ? { secondary_window: { limit_window_seconds: 604_800, used_percent: 1 } }
+                : {}),
+            },
+          })),
+        },
+        type: 'token_count',
+      },
+      timestamp: wideAt,
+      type: 'event_msg',
+    });
+
+  test.each([
+    { accepted: true, count: 256 },
+    { accepted: false, count: 257 },
+  ])('a line with $count windows after a valid line', async ({ accepted, count }) => {
+    const home = mkdtempSync(path.join(tmpdir(), 'ai-usage-codex-window-bound-'));
+    try {
+      const sessions = path.join(home, '.codex', 'sessions', '2026', '07', '15');
+      mkdirSync(sessions, { recursive: true });
+      writeFileSync(path.join(sessions, 'rollout.jsonl'), `${event(validAt, 20)}\n${wideLine(count)}\n`);
+      const storage = createLocalHistoryStorage(home);
+      const backfill = await Effect.runPromise(
+        collectCodexRolloutQuotaBatch({ from: new Date('2026-07-01T00:00:00.000Z'), machineId: 'machine-1' }).pipe(
+          Effect.provideService(LocalHistoryStorage, storage),
+        ),
+      );
+      const latest = await Effect.runPromise(
+        findLatestCodexProviderStatus().pipe(Effect.provideService(LocalHistoryStorage, storage)),
+      );
+
+      expect(backfill.observations.map(({ observedAt }) => observedAt)).toEqual(
+        accepted ? [validAt, wideAt] : [validAt],
+      );
+      // The latest status is the wide line when both readers accept it, and the valid line when both leave it out.
+      expect(latest?.generatedAt).toBe(accepted ? wideAt : validAt);
+      expect(latest?.windows).toEqual(backfill.observations.at(-1)?.windows);
+    } finally {
+      rmSync(home, { force: true, recursive: true });
+    }
+  });
+});

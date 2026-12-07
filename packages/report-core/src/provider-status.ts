@@ -342,6 +342,9 @@ const rootRateLimitRecord = (payload: unknown): Record<string, unknown> | null =
   return isRecord(payload.rate_limit) ? payload.rate_limit : payload;
 };
 
+/** The windows the quota store keeps per observation (`provider-quota-store.ts`); past it a line is left out. */
+const MAX_CODEX_STATUS_WINDOWS = 256;
+
 /**
  * The windows in reading order, each id once: the first window that claims an id is kept and later ones
  * are left out, because the quota store keys a window by its observation and its id.
@@ -404,6 +407,10 @@ export const normalizeCodexRateLimitStatus = (input: CodexRateLimitStatusInput):
     ...additionalRateLimits(rateLimits),
     ...(payload && payload !== rateLimits ? additionalRateLimits(payload) : []),
   ]);
+  // One bound for both readers: a line with more windows than the store keeps per observation is left out.
+  if (windows.length > MAX_CODEX_STATUS_WINDOWS) {
+    return null;
+  }
   const creditsValue = creditCount(rateLimits.credits);
   const warnings = windows.length ? [] : ['No quota windows were present in the latest Codex rate limit payload.'];
   const status: ProviderStatus = {

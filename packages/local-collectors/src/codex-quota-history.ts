@@ -25,8 +25,6 @@ const DEFAULT_HISTORY_DAYS = 35;
 const CODEX_ARCHIVE_SUFFIX = '.zst';
 /** The store refuses a quota batch with more observations (`provider-quota-store.ts`). */
 const MAX_BATCH_OBSERVATIONS = 10_000;
-/** The store refuses a quota batch holding an observation with more windows (`provider-quota-store.ts`). */
-const MAX_OBSERVATION_WINDOWS = 256;
 
 interface RolloutCursor {
   awaitingAppend?: boolean;
@@ -102,11 +100,9 @@ const normalizeRolloutObservation = (
     state: status.state,
     windows: status.windows,
   };
-  // The store refuses a whole batch, its checkpoints included, for one observation its validator or its
-  // window budget refuses; such a line is left out here instead, and the cursor passes it.
-  return isExpiredReplay(observation) || observation.windows.length > MAX_OBSERVATION_WINDOWS
-    ? null
-    : parseProviderQuotaObservation(observation);
+  // The store refuses a whole batch, its checkpoints included, for one observation its validator refuses;
+  // such a line is left out here instead, and the cursor passes it. The window budget is the normalizer's.
+  return isExpiredReplay(observation) ? null : parseProviderQuotaObservation(observation);
 };
 
 const completeText = (text: string, reachedEnd: boolean): string => {
