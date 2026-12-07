@@ -258,7 +258,10 @@ describe('database fingerprint', () => {
     fs.writeFileSync(`${dbPath}-wal`, 'wal');
     expect(await fingerprint()).not.toBe(replaced);
     fs.rmSync(`${dbPath}-wal`);
+    // A dangling symlink holds nothing SQLite can read: absent. Once it has a target, it is refused.
     fs.symlinkSync(path.join(home, 'elsewhere'), `${dbPath}-wal`);
+    expect(await fingerprint()).toBe(replaced);
+    fs.writeFileSync(path.join(home, 'elsewhere'), 'wal');
     expect(await fingerprint()).toBeNull();
   });
 
@@ -285,5 +288,24 @@ describe('database fingerprint', () => {
     storage.writeText('history.db-wal', 'wal-bytes');
     storage.setMtime('history.db-wal', 2000);
     expect(fingerprint()).not.toBe(withWal);
+  });
+
+  test('asks for no metadata of a -wal that is not there', () => {
+    const failedReads: string[] = [];
+    class CountingStorage extends TestMemoryStorage {
+      override readFileMetadata(filePath: string) {
+        return super.readFileMetadata(filePath).pipe(
+          Effect.tapError(() =>
+            Effect.sync(() => {
+              failedReads.push(path.basename(filePath));
+            }),
+          ),
+        );
+      }
+    }
+    const storage = new CountingStorage();
+    storage.writeDatabaseRows('history.db', 'SELECT 1', [{ value: 1 }]);
+    expect(Effect.runSync(databaseFingerprint(storage, path.join(storage.home, 'history.db')))).not.toBeNull();
+    expect(failedReads).toEqual([]);
   });
 });

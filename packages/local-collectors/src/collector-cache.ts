@@ -1,6 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { isMissingHistoryFileError, type LocalHistoryWarning } from '@ai-usage/local-machine/errors';
+import {
+  isMissingHistoryFileError,
+  type LocalHistoryError,
+  type LocalHistoryWarning,
+} from '@ai-usage/local-machine/errors';
 import type { LocalHistoryFileMetadata, LocalHistoryStorage } from '@ai-usage/local-machine/local-history';
 import { isRecord } from '@ai-usage/report-core/datasets';
 import { isSessionVcsContext } from '@ai-usage/report-core/session-vcs';
@@ -391,6 +395,24 @@ export const reviveCollectedDatabaseReading = (value: unknown): CollectedDatabas
 };
 
 /**
+ * The metadata of a database's `-wal` file, null when there is none. Asking `exists` first keeps the common
+ * case, a database without a `-wal`, free of a failed read; a `-wal` removed between the two calls is absent too.
+ * A dangling symlink reads as absent: it holds nothing SQLite can read, and once it has a target `exists` sees
+ * it and the metadata read refuses it.
+ */
+const walFileMetadata = (
+  storage: LocalHistoryStorage,
+  walPath: string,
+): Effect.Effect<LocalHistoryFileMetadata | null, LocalHistoryError> =>
+  Effect.flatMap(storage.exists(walPath), (present) =>
+    present
+      ? storage
+          .readFileMetadata(walPath)
+          .pipe(Effect.catch((error) => (isMissingHistoryFileError(error) ? Effect.succeed(null) : Effect.fail(error))))
+      : Effect.succeed(null),
+  );
+
+/**
  * The fingerprint of a harness database: the identity, size and modification time of the database file and
  * of its `-wal` file (absent is a value). `null` when either is not a regular file, or the database cannot be
  * inspected: its reading is then served but never stored. A `-shm` file is coordination, not content.
@@ -401,9 +423,7 @@ export const databaseFingerprint = (
 ): Effect.Effect<string | null, never, never> =>
   storage.readFileMetadata(dbPath).pipe(
     Effect.flatMap((main) =>
-      storage.readFileMetadata(`${dbPath}-wal`).pipe(
-        Effect.map((wal): LocalHistoryFileMetadata | null => wal),
-        Effect.catch((error) => (isMissingHistoryFileError(error) ? Effect.succeed(null) : Effect.fail(error))),
+      walFileMetadata(storage, `${dbPath}-wal`).pipe(
         Effect.map((wal) =>
           JSON.stringify([
             main.dev,
