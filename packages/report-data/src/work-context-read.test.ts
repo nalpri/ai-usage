@@ -1195,9 +1195,10 @@ describe('candidate Work threads (plan 151)', () => {
     });
   });
 
-  test('a scope that fits the bound alone but not with its coverage fails the same way after the read', async () => {
+  test('a scope that fits the bound alone but not with its coverage fails the same way', async () => {
     const dbPath = await threadStore();
-    // The longest quoted paths whose scope alone still fits: the uncuttable coverage then pushes it over.
+    // The longest quoted paths whose scope alone still fits: the coverage every answer carries pushes it over, so
+    // it is refused before the store opens (the refusal table covers the edge and the overflow after the read).
     const pathsOf = (count: number) =>
       Array.from({ length: 10 }, (_value, index) => `/fixture/${String(index)}${'"'.repeat(count)}`);
     const scopeBytes = (count: number) =>

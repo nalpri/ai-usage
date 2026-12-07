@@ -8,18 +8,33 @@ import { WORK_ATTENTION_BOUNDS } from '@ai-usage/report-core/work-attention';
 import type { WorkThreadListQuery } from '@ai-usage/report-core/work-thread-view';
 import { UsageStoreError, usageStoreErrorReasonFrom } from '@ai-usage/usage-store/reader';
 import { initializeUsageStore, setUsageStoreConnectionsForTesting } from '@ai-usage/usage-store/testing';
-import { Effect } from 'effect';
-import { checkWorkAttentionBounds, queryWorkAttention, readWorkAttention } from './work-attention-read';
-import { queryWorkContext, workContextFailureOf } from './work-context-read';
+import { Effect, type Result } from 'effect';
+import {
+  assembleWorkAttention,
+  checkWorkAttentionBounds,
+  NO_EXTERNAL_FACTS,
+  NO_SERVED_REVISION,
+  queryWorkAttention,
+  readWorkAttention,
+} from './work-attention-read';
+import {
+  projectWorkContext,
+  queryWorkContext,
+  WORK_CONTEXT_BOUNDS,
+  WorkContextOverBoundError,
+  type WorkContextScope,
+  type WorkContextThreadRead,
+  workContextFailureOf,
+} from './work-context-read';
 import { queryWorkThreadDetail, queryWorkThreadList } from './work-thread-read';
 
 /**
  * The rule for every exported Work read that runs on one store snapshot: an input the caller supplies and the
- * read checks itself (the instant, the attention window, limit and staleness, the Work context scope and its
- * encoded size) is refused when the read runs and before the store opens. It fails as the read's own
- * `invalid-input` whether the store exists or not, opens no reader and creates no store file. The checks that
- * live in the store package (the task list page query, the attention scope, an empty machine id) still run
- * after the store opens; this table does not cover them.
+ * read checks itself (the instant, the attention window, limit and staleness, the Work context scope and the
+ * encoded size of its smallest answer) is refused when the read runs and before the store opens. It fails as the
+ * read's own `invalid-input` whether the store exists or not, opens no reader and creates no store file. The
+ * checks that live in the store package (the task list page query, the attention scope, an empty machine id)
+ * still run after the store opens; this table does not cover them.
  */
 
 const roots: string[] = [];
@@ -298,5 +313,139 @@ describe('a Work context scope too large for the output bound', () => {
       Effect.result(queryWorkContext({ dbPath, scope: { checkoutPaths: OVERSIZED_CHECKOUTS, kind: 'checkouts' } })),
     );
     expect(result._tag === 'Failure' ? workContextFailureOf(result.failure).code : 'succeeded').toBe('scope-too-large');
+  });
+});
+
+const EDGE_NOW = new Date('2026-01-01T00:00:00.000Z');
+// The room a path keeps after `/fixture/<index>` under the path bound; a quote encodes as two bytes.
+const QUOTE_ROOM = WORK_ATTENTION_BOUNDS.maxPath - '/fixture/0'.length;
+const MAX_QUOTES = WORK_CONTEXT_BOUNDS.maxScopeCheckouts * QUOTE_ROOM;
+
+/** The most checkout paths a scope takes, holding `quotes` quotes in all, filled in order. */
+const grownScope = (quotes: number): WorkContextScope => ({
+  checkoutPaths: Array.from(
+    { length: WORK_CONTEXT_BOUNDS.maxScopeCheckouts },
+    (_value, index) =>
+      `/fixture/${String(index)}${'"'.repeat(Math.min(QUOTE_ROOM, Math.max(0, quotes - index * QUOTE_ROOM)))}`,
+  ),
+  kind: 'checkouts',
+});
+
+/** Whether the smallest answer of the scope fits: no root, linked fact, thread or resolution, every count at zero. */
+const smallestAnswerFits = (scope: WorkContextScope): boolean => {
+  const empty = assembleWorkAttention({
+    collectionStates: [],
+    externalFacts: NO_EXTERNAL_FACTS,
+    now: EDGE_NOW,
+    observations: [],
+    sessions: NO_SERVED_REVISION,
+  });
+  const noThread: WorkContextThreadRead = {
+    omitted: 0,
+    threads: { applicability: 'checkout-scope', index: { builtAt: null, state: 'built' }, items: [], resolutions: [] },
+  };
+  try {
+    projectWorkContext(empty, scope, 'already-scoped', noThread);
+    return true;
+  } catch (error) {
+    if (error instanceof WorkContextOverBoundError) {
+      return false;
+    }
+    throw error;
+  }
+};
+
+/** The largest grown scope whose smallest answer fits, and the next one, whose smallest answer does not. */
+const edgeScopes = (): { readonly fits: WorkContextScope; readonly overflows: WorkContextScope } => {
+  let fits = 0;
+  let overflows = MAX_QUOTES;
+  if (!smallestAnswerFits(grownScope(fits)) || smallestAnswerFits(grownScope(overflows))) {
+    throw new Error('the grown scopes must start inside the bound and end outside it');
+  }
+  while (overflows - fits > 1) {
+    const middle = Math.floor((fits + overflows) / 2);
+    if (smallestAnswerFits(grownScope(middle))) {
+      fits = middle;
+    } else {
+      overflows = middle;
+    }
+  }
+  return { fits: grownScope(fits), overflows: grownScope(overflows) };
+};
+
+/** The failure of a scope too large for its answer, the same before the store opens and after the read. */
+const SCOPE_TOO_LARGE = {
+  causeIsOverBound: true,
+  code: 'scope-too-large',
+  message: 'queryWorkContext: the scope does not fit the output bound',
+  reason: 'invalid-input',
+  tagged: true,
+} as const;
+const scopeFailureOf = (result: Result.Result<unknown, UsageStoreError>) =>
+  result._tag === 'Failure'
+    ? {
+        causeIsOverBound: result.failure.cause instanceof WorkContextOverBoundError,
+        code: workContextFailureOf(result.failure).code,
+        message: result.failure.message,
+        reason: usageStoreErrorReasonFrom(result.failure),
+        tagged: result.failure instanceof UsageStoreError,
+      }
+    : 'succeeded';
+
+const readEdge = (dbPath: string, scope: WorkContextScope) =>
+  Effect.runPromise(Effect.result(queryWorkContext({ dbPath, now: EDGE_NOW, scope })));
+
+describe('a Work context scope at the edge of the output bound', () => {
+  test('whose smallest answer does not fit is refused before a missing store opens', async () => {
+    const { overflows } = edgeScopes();
+    const dbPath = path.join(await temporaryRoot(), 'never-created', 'usage-store.sqlite');
+    const { counter, dispose } = countReaderOpens(dbPath, false);
+    try {
+      expect(scopeFailureOf(await readEdge(dbPath, overflows))).toEqual(SCOPE_TOO_LARGE);
+      expect(counter.opens).toBe(0);
+    } finally {
+      dispose();
+    }
+    expect(scopeFailureOf(await readEdge(dbPath, overflows))).toEqual(SCOPE_TOO_LARGE);
+    expect(await Bun.file(dbPath).exists()).toBe(false);
+  });
+
+  test('whose smallest answer does not fit is refused before a present store opens', async () => {
+    const { overflows } = edgeScopes();
+    const dbPath = path.join(await temporaryRoot(), 'usage-store.sqlite');
+    await Effect.runPromise(initializeUsageStore({ dbPath }));
+    const { counter, dispose } = countReaderOpens(dbPath, true);
+    try {
+      expect(scopeFailureOf(await readEdge(dbPath, overflows))).toEqual(SCOPE_TOO_LARGE);
+      expect(counter.opens).toBe(0);
+    } finally {
+      dispose();
+    }
+  });
+
+  test('whose smallest answer fits is read on a missing store', async () => {
+    const { fits } = edgeScopes();
+    const dbPath = path.join(await temporaryRoot(), 'never-created', 'usage-store.sqlite');
+    const { counter, dispose } = countReaderOpens(dbPath, false);
+    try {
+      expect(await failureReason(queryWorkContext({ dbPath, now: EDGE_NOW, scope: fits }))).toBe('store-missing');
+      expect(counter.opens).toBe(1);
+    } finally {
+      dispose();
+    }
+  });
+
+  test('whose smallest answer fits is read on a present store, which can still push it over', async () => {
+    const { fits } = edgeScopes();
+    const dbPath = path.join(await temporaryRoot(), 'usage-store.sqlite');
+    await Effect.runPromise(initializeUsageStore({ dbPath }));
+    const { counter, dispose } = countReaderOpens(dbPath, true);
+    try {
+      // The store answers one resolution per scope path: the answer outgrows its smallest form after the read.
+      expect(scopeFailureOf(await readEdge(dbPath, fits))).toEqual(SCOPE_TOO_LARGE);
+      expect(counter.opens).toBe(1);
+    } finally {
+      dispose();
+    }
   });
 });
