@@ -53,6 +53,7 @@ const mergeResultFor = (rows: number) => ({
   deleted: 0,
   fleetChanged: rows > 0,
   inserted: rows,
+  reactivated: 0,
   superseded: 0,
   unchanged: 0,
   updated: 0,
