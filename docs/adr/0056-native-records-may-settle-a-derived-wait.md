@@ -71,15 +71,17 @@ never ages a request.
 
 ADR 0082 decided, for Work threads, that a Claude Desktop declaration is a
 request only when it names an action (`needs_action`), whether its status is
-`blocked` or `review_ready`. The Session intake board and `work.context`
-still read every `review_ready` declaration as a review request. Plan 137
+`blocked` or `review_ready`. Until this amendment, the Session intake board and
+`work.context` read every `review_ready` declaration as a review request. Plan 137
 (operator decision 1 (a), 2026-12-05) applies the ADR 0082 reading here too:
 "a review request" in the decision above is a `review_ready` declaration that
 names an action. One without an action is a report: its root asks nothing of
 the person, is not listed as waiting, and a replaced one is not restated as an
-earlier request. One predicate in `report-core`
-(`isWorkRequestDeclaration`) serves the board, `work.context` and Work
-threads.
+earlier request. Such a report is not pending, so the 30-day window no longer
+keeps its root: once older than the window it leaves the board and
+`work.context` like any resting root, where it used to stay at any age. One
+predicate in `report-core` (`isWorkRequestDeclaration`) serves the board,
+`work.context` and Work threads.
 
 ## Consequences
 

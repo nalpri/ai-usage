@@ -116,7 +116,7 @@ was deleted.
 | [0079](0079-ticket-routing-and-jira-intake.md) | One delivery task per ticket, and a Jira intake instead of automatic tasks | 2026-10-26 | Accepted; amends 0063, 0078 |
 | [0080](0080-combined-work-threads.md) | Combine the tasks of one ticket through a reversible membership | 2026-10-26 | Accepted; amends 0063, 0079 |
 | [0081](0081-work-branch-evidence.md) | Sessions join tasks through the branch their harness recorded | 2026-10-27 | Accepted; amends 0063, 0078, 0079 |
-| [0082](0082-work-priorities-reports-team-reviews-handed-off-tickets.md) | Reports, team reviews and handed-off tickets do not rank as the operator's move | 2026-10-27 | Accepted; amends 0056, 0063, 0078 |
+| [0082](0082-work-priorities-reports-team-reviews-handed-off-tickets.md) | Reports, team reviews and handed-off tickets do not rank as the operator's move | 2026-10-27 | Accepted; amends 0063, 0078; amends 0056 since 2026-12-07 (plan 137: the Session intake board reads a request the same way) |
 | [0083](0083-pull-request-status-history-milestones.md) | A task's timeline shows its pull request milestones, dated by GitHub | 2026-10-27 | Accepted; amends 0051, 0063 |
 | [0084](0084-retire-memory-checkout-resolution-and-replication.md) | Retire accepted Memory, Checkout resolution and replication; the engine opens one store | 2026-10-27 | Accepted; executes 0074 phase B; retires 0024, 0026, 0028, 0029, 0038, 0044; amends 0027, 0042, 0043, 0049, 0075 |
 | [0085](0085-superseded-unscoped-quota-heads.md) | A superseded unscoped quota head is omitted at the latest read | 2026-10-27 | Accepted; amends 0045; extends 0057, 0062 |

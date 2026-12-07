@@ -990,7 +990,23 @@ decision 2 (a).
   three request predicates; ADR 0056 is amended by ADR 0082. "Needs you" counts
   on the shared fixture: production composition 11 (was 13: the orphan child
   and the review-ready root rest), e2e fixture 12 (was 13: the orphan child
-  rests; the review-ready root stays for its Jira reply). Also moved with the
-  decision: the review-ready root's readings in
-  `work-attention-e2e-fixture.server.test.ts` and both roots in
-  `packages/usage-engine-runtime/src/work-attention-chain.integration.test.ts`.
+  rests; the review-ready root stays for its Jira reply). Test files whose
+  inputs or assertions changed for the decision: `apps/web/e2e/work-e2e-fixture.spec.ts`
+  and `apps/web/e2e/work-production.spec.ts` (the "Needs you" counts);
+  `apps/web/src/server/work-attention-e2e-fixture.server.test.ts` (the
+  review-ready root's readings);
+  `packages/usage-engine-runtime/src/work-attention-chain.integration.test.ts`
+  (both roots); `packages/report-core/src/work-attention-interpretation.test.ts`
+  (the review-request cases now name an action, plus the new report cases);
+  `packages/report-data/src/work-attention-read.test.ts` (sessions `e` and `g`
+  of the shared fixture, `oldr` of the window test and `six` and `eight` of the
+  age-tier test gained an action, plus the new report cases); and
+  `packages/report-data/src/work-context-read.test.ts` (a review-ready root
+  without an action is not waiting).
+- Fix pass after the reviews (same day): the row, the detail and the next
+  action of the board read a root's declaration as the interpretation read it
+  (`workRootDeclaredRequest` in the Work attention model): a review-ready
+  report shows its declared status without "Review requested", and a
+  review-ready root kept in "Needs you" only by a Jira reply is told to read the
+  reply. Such a report older than the 30-day window leaves the board, now
+  pinned by a test and stated in the ADR 0056 amendment.
