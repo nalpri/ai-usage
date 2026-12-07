@@ -4,7 +4,7 @@ import {
   parseSessionQueryRequest,
   sessionQueryFingerprint,
 } from '@ai-usage/report-core/session-query';
-import { QueryObserver } from '@tanstack/svelte-query';
+import { MutationObserver, onlineManager, QueryObserver } from '@tanstack/svelte-query';
 import {
   countDehydratedSessionPagePayloads,
   createHydratedWebQueryClient,
@@ -110,9 +110,29 @@ describe('request-scoped Web QueryClient', () => {
       refetchOnWindowFocus: false,
       retry: false,
     });
-    expect(defaults.mutations).toMatchObject({ retry: false });
+    expect(defaults.mutations).toMatchObject({ networkMode: 'always', retry: false });
     expect(Object.hasOwn(defaults.queries ?? {}, 'staleTime')).toBe(false);
     expect(Number.isFinite(defaults.queries?.gcTime)).toBe(true);
+  });
+
+  test('a mutation that sets no network mode runs while the browser reports itself offline', async () => {
+    // The server and engine are on loopback: the browser's online state says nothing about them.
+    let calls = 0;
+    const mutation = new MutationObserver(createWebQueryClient(), {
+      mutationFn: () => {
+        calls += 1;
+        return Promise.resolve('written');
+      },
+    });
+    onlineManager.setOnline(false);
+    try {
+      const run = mutation.mutate(undefined);
+      await Bun.sleep(0);
+      expect(calls).toBe(1);
+      expect(await run).toBe('written');
+    } finally {
+      onlineManager.setOnline(true);
+    }
   });
 
   test('QUERY-CORE-HYDRATION-TIMESTAMP: preserves authoritative time and avoids a duplicate query', async () => {

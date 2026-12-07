@@ -38,8 +38,6 @@ export const createProjectGroupSave = (options: {
       const observer = new MutationObserver(options.queryClient, {
         mutationFn: options.onSave,
         mutationKey: [...PROJECT_GROUP_SAVE_KEY],
-        // The engine is on loopback: the browser's online state says nothing about whether it answers.
-        networkMode: 'always',
         retry: false,
       });
       try {

@@ -39,6 +39,9 @@ export interface WebQueryPolicy {
 
 export const webQueryClientDefaultOptions = Object.freeze({
   mutations: Object.freeze({
+    // Local-only: the server and engine are on loopback, so no write waits for the browser to
+    // report a network. Every mutation of the web client follows this; none sets its own.
+    networkMode: 'always',
     retry: false,
   }),
   queries: Object.freeze({

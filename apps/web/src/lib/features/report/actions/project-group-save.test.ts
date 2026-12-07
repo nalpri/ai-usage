@@ -1,7 +1,9 @@
 import { describe, expect, test } from 'bun:test';
 import type { ProjectGroupConfig } from '@ai-usage/report-core/project-group';
-import { onlineManager } from '@tanstack/svelte-query';
+import type { SaveProjectGroupsInput } from '@ai-usage/web-contract/report';
+import { MutationObserver, onlineManager } from '@tanstack/svelte-query';
 import { createWebQueryClient } from '../../../query/client';
+import { saveProjectGroupsMutationOptions } from '../../../query/options/report';
 import { createProjectGroupSave } from './project-group-save';
 
 const groups: readonly ProjectGroupConfig[] = [{ id: 'group-1', name: 'Fixture group', sources: [] }];
@@ -85,17 +87,40 @@ describe('createProjectGroupSave', () => {
     expect(queryClient.getMutationCache().findAll({ exact: true, mutationKey })).toHaveLength(0);
   });
 
-  // Only the editor's own mutation: the live report's onSave runs a second mutation that sends the RPC.
-  test('the editor-level save mutation calls onSave while the browser reports itself offline', async () => {
-    const held = heldSave();
-    const save = createProjectGroupSave({ onSave: held.onSave, queryClient: createWebQueryClient() });
+  test('a save reaches the transport and settles while the browser reports itself offline', async () => {
+    // As the live report composes it: the editor's save runs the report's project group mutation.
+    const queryClient = createWebQueryClient();
+    const sent: SaveProjectGroupsInput[] = [];
+    const transport = new MutationObserver(
+      queryClient,
+      saveProjectGroupsMutationOptions(
+        {
+          saveProjectGroups: (input) => {
+            sent.push(input);
+            return Promise.resolve({ accepted: true });
+          },
+        },
+        queryClient,
+      ),
+    );
+    const command: SaveProjectGroupsInput = {
+      command: 'replace-project-groups-by-reference',
+      projectGroups: [],
+      revision: 'revision-1',
+    };
+    const save = createProjectGroupSave({
+      onSave: async () => {
+        await transport.mutate(command);
+      },
+      queryClient,
+    });
     onlineManager.setOnline(false);
     try {
       const run = save.save(groups);
       await Bun.sleep(0);
-      expect(held.calls).toBe(1);
-      held.resolve(0);
+      expect(sent).toEqual([command]);
       expect(await run).toEqual({ kind: 'saved' });
+      expect(save.saving).toBe(false);
     } finally {
       onlineManager.setOnline(true);
     }
