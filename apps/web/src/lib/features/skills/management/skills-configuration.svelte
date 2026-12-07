@@ -1,6 +1,7 @@
 <script lang="ts">
   import { css, cx } from '@ai-usage/design-system/css';
   import { skillsDisclosurePanel, skillsDisclosureSummary } from '@ai-usage/design-system/report';
+  import { Notice } from '@ai-usage/design-system/svelte';
   import type { SkillManagementSnapshot } from '@ai-usage/skills';
   import { untrack } from 'svelte';
   import type { SkillsShellSlotContext } from '../shell/slot-context';
@@ -11,17 +12,7 @@
     sourceRepositoryDraftFrom,
     syncSourceRepositoryDraft,
   } from './model';
-  import {
-    button,
-    buttonStyle,
-    compactStack,
-    errorNotice,
-    heading,
-    muted,
-    notice,
-    pathText,
-    primaryButton,
-  } from './styles';
+  import { button, buttonStyle, compactStack, heading, muted, pathText, primaryButton } from './styles';
 
   let { context }: { context: SkillsShellSlotContext } = $props();
 
@@ -289,8 +280,4 @@
   </div>
 </details>
 
-{#if operationNotice?.tone === 'error'}
-  <p class={cx(notice, errorNotice)} role="alert">{operationNotice.message}</p>
-{:else if operationNotice}
-  <p aria-live="polite" class={notice} role="status">{operationNotice.message}</p>
-{/if}
+<Notice message={operationNotice?.message ?? null} tone={operationNotice?.tone ?? 'success'} />

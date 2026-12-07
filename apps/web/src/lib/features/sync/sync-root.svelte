@@ -1,6 +1,5 @@
 <script lang="ts">
-  import { css } from '@ai-usage/design-system/css';
-  import { page, shell } from '@ai-usage/design-system/svelte';
+  import { Notice, page, shell } from '@ai-usage/design-system/svelte';
   import { useQueryClient } from '@tanstack/svelte-query';
   import { browser } from '$app/env';
   import type { SourceControlConnectionState } from '../../foundation/source-control-client';
@@ -57,15 +56,6 @@
       return null;
     }
   };
-  const operationPanel = css({
-    bg: 'surfaceMuted',
-    border: '1px solid token(colors.line)',
-    borderRadius: 'sm',
-    display: 'grid',
-    fontSize: '13px',
-    gap: '4px',
-    p: '10px 12px',
-  });
 </script>
 
 <div class={shell}>
@@ -77,9 +67,7 @@
     />
     <div class={pageStack}>
       {#if fleet}
-        {#if mutation.message}
-          <div class={operationPanel} role="status">{mutation.message}</div>
-        {/if}
+        <Notice message={mutation.message} tone="info" />
         <MachineFleet
           {machines}
           now={data.renderedAt}

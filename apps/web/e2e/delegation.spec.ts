@@ -293,7 +293,7 @@ test.describe('settings writes', () => {
     await label.fill('Claude personal (conflicting edit)');
     await form.getByRole('button', { name: 'Save route contexts' }).click();
     const conflict = form.locator('[data-delegation-conflict]');
-    await expect(conflict).toHaveAttribute('role', 'alert');
+    await expect(conflict.getByRole('alert')).toContainText('The configuration changed elsewhere (revision');
     await expect(conflict).toContainText('The configuration changed elsewhere (revision');
     await expect(conflict).toContainText(
       'Your edits are kept below and cannot be saved over it: discard them or re-apply them to the latest.',
@@ -334,7 +334,7 @@ test.describe('settings writes', () => {
 
       await models.getByRole('button', { name: 'Save models' }).click();
       const conflict = models.locator('[data-delegation-conflict]');
-      await expect(conflict).toHaveAttribute('role', 'alert');
+      await expect(conflict.getByRole('alert')).toContainText('The configuration changed elsewhere (revision');
       await expect(conflict).toContainText(
         `The configuration changed elsewhere (revision ${revisionB}). Your edits are kept below and cannot be saved over it: discard them or re-apply them to the latest.`,
       );
@@ -343,7 +343,7 @@ test.describe('settings writes', () => {
 
       await conflict.getByRole('button', { name: 'Re-apply my edits to the latest' }).click();
       const reapplied = models.locator('[data-delegation-reapplied]');
-      await expect(reapplied).toHaveAttribute('role', 'status');
+      await expect(reapplied.getByRole('status')).toContainText('Your edits were re-applied to revision');
       await expect(reapplied).toContainText(
         `Your edits were re-applied to revision ${revisionB}. Review them and save.`,
       );
@@ -392,7 +392,7 @@ test.describe('settings writes', () => {
 
       // Both changed the same field: the notice names it with both values and the form keeps the latest.
       const reapplied = models.locator('[data-delegation-reapplied]');
-      await expect(reapplied).toHaveAttribute('role', 'alert');
+      await expect(reapplied.getByRole('alert')).toContainText('Your edits were re-applied to revision');
       await expect(reapplied).toContainText(
         `Your edits were re-applied to revision ${revisionB}, except 1 field also changed elsewhere, which keeps the latest value until you enter yours again:`,
       );
@@ -452,7 +452,7 @@ test.describe('settings writes', () => {
       // still shown, and no save can carry it.
       await tabs.getByRole('tab', { name: 'Models' }).click();
       const conflict = models.locator('[data-delegation-conflict]');
-      await expect(conflict).toHaveAttribute('role', 'alert');
+      await expect(conflict.getByRole('alert')).toContainText('The configuration changed elsewhere (revision');
       await expect(conflict).toContainText(`(revision ${revisionB})`);
       await expect(models.getByRole('button', { name: 'Save models' })).toBeDisabled();
       await expect(aliasOf(models, 0)).toHaveValue(`mine-${stamp}`);
