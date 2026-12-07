@@ -4,7 +4,7 @@ import fs, { type BigIntStats, type PathLike, type StatOptions, type Stats } fro
 import os from 'node:os';
 import path from 'node:path';
 import { constants as zlibConstants, zstdCompressSync } from 'node:zlib';
-import { LocalHistoryError } from '@ai-usage/local-machine/errors';
+import { isMissingHistoryFileError, LocalHistoryError } from '@ai-usage/local-machine/errors';
 import {
   HISTORY_ARCHIVE_MAX_DECOMPRESSED_BYTES,
   HISTORY_JSONL_MAX_BYTES,
@@ -12,6 +12,7 @@ import {
 import {
   createBoundedLineEmitter,
   createLocalHistoryStorage,
+  type LocalHistoryStorage as LocalHistoryStorageService,
   readConfigFileText,
   readRegularFileText,
   walkFiles,
@@ -495,6 +496,81 @@ test('TestMemoryStorage lists the modification time a fixture was given, 0 other
   const newest = await Effect.runPromise(walkNewestFiles(storage, root, isHistory, sessionKey, { maxFiles: 2 }));
   expect(newest.files.map((file) => path.basename(file)).sort()).toEqual(['middle.jsonl', 'new.jsonl']);
   expect([...newest.omittedKeys].sort()).toEqual(['old', 'undated']);
+});
+
+/** Reads the same fixture through the real adapter and the test double, so a fixture behaves as a file would. */
+const withRealAndMemoryFixture = async (
+  files: Record<string, string | Uint8Array>,
+  run: (reader: LocalHistoryStorageService, at: (name: string) => string, kind: 'memory' | 'real') => Promise<void>,
+) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'local-history-parity-'));
+  try {
+    const memory = new TestMemoryStorage();
+    for (const [name, content] of Object.entries(files)) {
+      fs.writeFileSync(path.join(root, name), content);
+      if (typeof content === 'string') {
+        memory.writeText(name, content);
+      } else {
+        memory.writeBytes(name, content);
+      }
+    }
+    await run(createLocalHistoryStorage(root), (name) => path.join(root, name), 'real');
+    await run(memory, (name) => path.join(memory.home, name), 'memory');
+  } finally {
+    fs.rmSync(root, { force: true, recursive: true });
+  }
+};
+
+const failureOf = (effect: Effect.Effect<unknown, LocalHistoryError>): Promise<LocalHistoryError> =>
+  Effect.runPromise(Effect.flip(effect));
+
+test('readFileMetadata gives the size and modification time of a file, and fails a missing one as missing', async () => {
+  await withRealAndMemoryFixture({ 'rollout.jsonl': 'é\nline\n' }, async (reader, at, kind) => {
+    const memoryMtime = 1_700_000_000_000;
+    if (reader instanceof TestMemoryStorage) {
+      reader.setMtime('rollout.jsonl', memoryMtime);
+    }
+    const metadata = await Effect.runPromise(reader.readFileMetadata(at('rollout.jsonl')));
+    expect(metadata.size).toBe(Buffer.byteLength('é\nline\n'));
+    expect(metadata.mtimeMs).toBe(kind === 'memory' ? memoryMtime : fs.statSync(at('rollout.jsonl')).mtimeMs);
+
+    const missing = await failureOf(reader.readFileMetadata(at('gone.jsonl')));
+    expect(missing.operation).toBe('readFileMetadata');
+    expect(isMissingHistoryFileError(missing)).toBe(true);
+  });
+});
+
+test('readTextRange reads a bounded byte range without decompressing, holding back a split code point', async () => {
+  const archived = Bun.zstdCompressSync('compressed\n');
+  await withRealAndMemoryFixture(
+    { 'rollout.jsonl': 'abé\ndef\n', 'rollout.jsonl.zst': archived, 'invalid.jsonl': Uint8Array.from([0x61, 0xff]) },
+    async (reader, at) => {
+      expect(await Effect.runPromise(reader.readTextRange(at('rollout.jsonl'), 1, 3))).toEqual({
+        bytesRead: 3,
+        text: 'bé',
+      });
+      // The range ends between the two bytes of `é`: the incomplete code point is not decoded.
+      expect(await Effect.runPromise(reader.readTextRange(at('rollout.jsonl'), 0, 3))).toEqual({
+        bytesRead: 3,
+        text: 'ab',
+      });
+      expect(await Effect.runPromise(reader.readTextRange(at('rollout.jsonl'), 6, 100))).toEqual({
+        bytesRead: 3,
+        text: 'ef\n',
+      });
+      expect(await Effect.runPromise(reader.readTextRange(at('rollout.jsonl'), 50, 10))).toEqual({
+        bytesRead: 0,
+        text: '',
+      });
+      // The archive's own bytes are read, and its frame magic (0x28 0xb5 …) is not UTF-8 text.
+      expect((await failureOf(reader.readTextRange(at('rollout.jsonl.zst'), 0, 4))).operation).toBe('readTextRange');
+      expect((await failureOf(reader.readTextRange(at('invalid.jsonl'), 0, 2))).operation).toBe('readTextRange');
+      expect((await failureOf(reader.readTextRange(at('rollout.jsonl'), -1, 2))).operation).toBe('readTextRange');
+      const missing = await failureOf(reader.readTextRange(at('gone.jsonl'), 0, 2));
+      expect(missing.operation).toBe('readTextRange');
+      expect(isMissingHistoryFileError(missing)).toBe(true);
+    },
+  );
 });
 
 test('discovers large streaming histories without treating total bytes as resident memory', async () => {

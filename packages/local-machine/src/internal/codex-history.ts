@@ -239,6 +239,76 @@ export const resolveCodexRolloutFiles = (files: readonly string[], sessionsDir: 
   return [...keptByStem.values()].sort();
 };
 
+/** One rate-limit snapshot a rollout line recorded, with the time the line was written. */
+export interface CodexRecordedRateLimits {
+  readonly observedAt: Date;
+  readonly rateLimits: Record<string, unknown>;
+}
+
+/**
+ * The instants an RFC 3339 timestamp spells with a four-digit year. Past them `toISOString` writes an
+ * extended year (`+275760-…`) that neither reader's consumer accepts as an observation time.
+ */
+const EARLIEST_RECORDED_MS = Date.parse('0000-01-01T00:00:00.000Z');
+const LATEST_RECORDED_MS = Date.parse('9999-12-31T23:59:59.999Z');
+
+const recordedTimestamp = (value: unknown): Date | null => {
+  if (typeof value !== 'string' && typeof value !== 'number') {
+    return null;
+  }
+  const date = new Date(value);
+  const time = date.getTime();
+  return time >= EARLIEST_RECORDED_MS && time <= LATEST_RECORDED_MS ? date : null;
+};
+
+/**
+ * The rate-limit snapshot one parsed rollout line carries, or `null`: the
+ * line's `payload.rate_limits`, else its `payload.info.rate_limits`, when that
+ * is an object, and a `timestamp` (string or number) that reads as a date in years 0000 to 9999.
+ * The payload type is not checked. Pure and total; `normalizeCodexRateLimitStatus`
+ * (report-core) stays the validation of the windows inside.
+ */
+export const decodeCodexRateLimitRecord = (record: unknown): CodexRecordedRateLimits | null => {
+  if (!(isRecord(record) && isRecord(record.payload))) {
+    return null;
+  }
+  const observedAt = recordedTimestamp(record.timestamp);
+  if (!observedAt) {
+    return null;
+  }
+  const { payload } = record;
+  const info = isRecord(payload.info) ? payload.info : null;
+  let rateLimits: Record<string, unknown> | null = null;
+  if (isRecord(payload.rate_limits)) {
+    rateLimits = payload.rate_limits;
+  } else if (isRecord(info?.rate_limits)) {
+    rateLimits = info.rate_limits;
+  }
+  return rateLimits ? { observedAt, rateLimits } : null;
+};
+
+/** A JSON `\u` escape of one of the characters of `rate_limits`, in either hex case. */
+const ESCAPED_RATE_LIMITS_CHARACTER = /[\x5c]u00(?:5f|6[159cd]|7[234])/i;
+
+/**
+ * Whether a raw rollout line may hold a record `decodeCodexRateLimitRecord`
+ * accepts: such a record has a `rate_limits` key, which the line spells either
+ * literally or with at least one of its characters as a `\u` escape. Never
+ * false for a line the decoder accepts; true for some lines it refuses, which
+ * then cost one parse each (a line that names the field in a string, or
+ * escapes one of those characters elsewhere).
+ */
+const mayHoldCodexRateLimitRecord = (line: string): boolean =>
+  line.includes('rate_limits') || ESCAPED_RATE_LIMITS_CHARACTER.test(line);
+
+/**
+ * `decodeCodexRateLimitRecord` of one raw rollout line, parsing only a line
+ * that may hold one: the one line decoder of both Codex rate-limit readers.
+ * Malformed JSON is `null`.
+ */
+export const decodeCodexRateLimitLine = (line: string): CodexRecordedRateLimits | null =>
+  mayHoldCodexRateLimitRecord(line) ? decodeCodexRateLimitRecord(safeJSON(line)) : null;
+
 export interface CodexRolloutFileList {
   /**
    * Why `archived_sessions` contributed no files: its walk failed (a symlink,

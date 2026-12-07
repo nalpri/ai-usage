@@ -94,7 +94,6 @@ interface FixtureState {
 
 const createFixtureSource = (home: string, state: FixtureState, sourceMachine = machine) => {
   const adapter: HarnessAdapter = {
-    collect: Effect.sync(() => state.collection.rows),
     collectResult: Effect.suspend(() =>
       state.fail
         ? Effect.fail(new LocalHistoryError({ cause: new Error('fixture'), operation: 'fixture', path: home }))
@@ -466,7 +465,6 @@ describe('incremental collectors behind a session source', () => {
     const requests: boolean[] = [];
     const script: { fail?: boolean; observations: SkillObservation[]; scope?: 'changed' }[] = [];
     const adapter: HarnessAdapter = {
-      collect: Effect.succeed([]),
       createIncrementalCollector: () => (request) =>
         Effect.suspend(() => {
           requests.push(request.complete);
@@ -484,6 +482,7 @@ describe('incremental collectors behind a session source', () => {
             warnings: [],
           });
         }),
+      collectResult: Effect.die(new Error('the incremental collector serves every pass')),
       metadata: HARNESS_METADATA.codex,
     };
     const dbPath = usageStorePath(home);
@@ -589,7 +588,6 @@ describe('store-side observation rejections under an incremental collector', () 
     const requests: boolean[] = [];
     let pass = 0;
     const adapter: HarnessAdapter = {
-      collect: Effect.succeed([]),
       createIncrementalCollector: () => (request) =>
         Effect.sync(() => {
           requests.push(request.complete);
@@ -604,6 +602,7 @@ describe('store-side observation rejections under an incremental collector', () 
           }
           return { ...base, observationScope: 'changed' as const, observations: pass === 2 ? [refused] : [] };
         }),
+      collectResult: Effect.die(new Error('the incremental collector serves every pass')),
       metadata: HARNESS_METADATA.codex,
     };
     const dbPath = usageStorePath(home);

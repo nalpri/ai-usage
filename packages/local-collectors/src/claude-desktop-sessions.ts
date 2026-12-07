@@ -119,16 +119,6 @@ export const collectClaudeDesktopSessions = (
     if (root === null) {
       return emptyCollection();
     }
-    const readMetadata = storage.readFileMetadata?.bind(storage);
-    if (readMetadata === undefined) {
-      return yield* Effect.fail(
-        new LocalHistoryError({
-          cause: new Error('The local history storage does not expose file metadata.'),
-          operation: 'readFileMetadata',
-          path: root,
-        }),
-      );
-    }
     const observedAt = (options.now ?? (() => new Date()))().toISOString();
     const observations: ClaudeDesktopSessionObservation[] = [];
     const warnings: LocalHistoryWarning[] = [];
@@ -178,7 +168,7 @@ export const collectClaudeDesktopSessions = (
             continue;
           }
           const read = yield* Effect.all({
-            metadata: readMetadata(filePath),
+            metadata: storage.readFileMetadata(filePath),
             text: storage.readText(filePath, maximumFileBytes),
           }).pipe(Effect.result);
           if (read._tag === 'Failure') {

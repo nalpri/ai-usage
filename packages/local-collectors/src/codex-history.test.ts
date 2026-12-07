@@ -42,7 +42,7 @@ import {
   readCodexUsageSessionsResultWith,
 } from './codex-history';
 import { sessionToUsageRow } from './collected-session';
-import { collectCodex, collectCodexResult, collectCodexResultWith } from './collectors/codex';
+import { collectCodexResult, collectCodexResultWith } from './collectors/codex';
 
 const SIMULATED_LARGE_SESSION_BYTES = 600 * 1024 * 1024;
 
@@ -123,6 +123,8 @@ const jsonl = (...events: unknown[]) => `${events.map((event) => JSON.stringify(
 // a synchronous test with an AsyncFiberException.
 const runWithStorage = <A, E>(effect: Effect.Effect<A, E, LocalHistoryStorage>, storage: TestMemoryStorage) =>
   Effect.runPromise(effect.pipe(Effect.provideService(LocalHistoryStorage, storage)));
+/** The rows of one Codex collection pass. */
+const collectCodexRows = collectCodexResult.pipe(Effect.map((result) => result.rows));
 /** One Codex session with one turn and its token count, enough for one collected row. */
 const writeMinimalCodexSession = (home: string): void => {
   const sessionPath = path.join(home, '.codex', 'sessions', '2026', 'minimal.jsonl');
@@ -268,6 +270,22 @@ describe('Codex local history', () => {
         Effect.fail(
           new LocalHistoryError({
             operation: 'readConfigText',
+            path: filePath,
+            cause: new Error('Unexpected fixture read'),
+          }),
+        ),
+      readFileMetadata: (filePath) =>
+        Effect.fail(
+          new LocalHistoryError({
+            operation: 'readFileMetadata',
+            path: filePath,
+            cause: new Error('Unexpected fixture read'),
+          }),
+        ),
+      readTextRange: (filePath) =>
+        Effect.fail(
+          new LocalHistoryError({
+            operation: 'readTextRange',
             path: filePath,
             cause: new Error('Unexpected fixture read'),
           }),
@@ -439,7 +457,7 @@ Preserve the existing aggregation semantics.`,
     });
     expect(status?.windows[0]).toMatchObject({ id: 'primary', label: '5h', usedPercent: 50, limitSeconds: 18_000 });
 
-    const rows = await runWithStorage(collectCodex, storage);
+    const rows = await runWithStorage(collectCodexRows, storage);
     expect(rows).toHaveLength(2);
     expect(rows[0]?.name).toBe('Build the report.');
     expect(rows[0]?.origin).toBeUndefined();
@@ -576,7 +594,7 @@ Preserve the existing aggregation semantics.`,
     }
 
     const collectedById = new Map(
-      (await runWithStorage(collectCodex, storage)).map((row) => [row.source?.sourceSessionId, row]),
+      (await runWithStorage(collectCodexRows, storage)).map((row) => [row.source?.sourceSessionId, row]),
     );
     expect(collectedById.get('guardian-classifier')?.origin).toBe('classifier');
     expect(collectedById.get('guardian-classifier')?.source?.rootSourceSessionId).toBe(classifierParentId);
@@ -1351,7 +1369,7 @@ Preserve the existing aggregation semantics.`,
       );
     }
 
-    const rows = await runWithStorage(collectCodex, storage);
+    const rows = await runWithStorage(collectCodexRows, storage);
 
     expect(rows).toHaveLength(4);
     expect(rows.map((row) => row.source?.sourceSessionId).sort()).toEqual(sessionIds.sort());
@@ -1804,7 +1822,7 @@ Preserve the existing aggregation semantics.`,
     );
 
     const [session] = await runWithStorage(readCodexUsageSessions, storage);
-    const [row] = await runWithStorage(collectCodex, storage);
+    const [row] = await runWithStorage(collectCodexRows, storage);
 
     expect(session?.modelSegments).toMatchObject([
       {
@@ -1883,7 +1901,7 @@ Preserve the existing aggregation semantics.`,
     );
 
     const [session] = await runWithStorage(readCodexUsageSessions, storage);
-    const [row] = await runWithStorage(collectCodex, storage);
+    const [row] = await runWithStorage(collectCodexRows, storage);
 
     expect(session?.tokens).toEqual({ cr: 2, cw: 0, in: 8, out: 5 });
     expect(session?.modelSegments).toEqual([
@@ -2186,7 +2204,7 @@ Preserve the existing aggregation semantics.`,
 
     const session = (await runWithStorage(readCodexUsageSessions, storage))[0];
     const detail = await runWithStorage(readCodexDetailForTest('open-thread'), storage);
-    const row = (await runWithStorage(collectCodex, storage))[0];
+    const row = (await runWithStorage(collectCodexRows, storage))[0];
 
     const validDetail = requireSessionDetail(detail);
     expect(parseSessionDetail(validDetail)).toEqual(validDetail);
@@ -3750,6 +3768,30 @@ describe('Codex compressed rollouts', () => {
       expect(read.failure).toMatchObject({ operation: 'readLines' });
       expect(read.failure.path?.endsWith('rollout-2026-09-02-denied.jsonl')).toBe(true);
     }
+  });
+
+  test('reads the latest quota snapshot recorded under info, of any payload type, with a numeric timestamp', async () => {
+    const storage = new TestMemoryStorage();
+    const limits = { plan_type: 'pro', primary: { used_percent: 37, window_minutes: 300 } };
+    storage.writeText(
+      '.codex/sessions/2026/09/01/rollout-2026-09-01-quota.jsonl',
+      jsonl(
+        {
+          timestamp: '2026-09-01T08:05:00.000Z',
+          type: 'event_msg',
+          payload: { type: 'token_count', rate_limits: limits },
+        },
+        {
+          timestamp: Date.parse('2026-09-01T08:10:00.000Z'),
+          type: 'event_msg',
+          payload: { type: 'other_event', info: { rate_limits: { ...limits, primary: { used_percent: 41 } } } },
+        },
+      ),
+    );
+
+    const status = await runWithStorage(findLatestCodexProviderStatus(), storage);
+    expect(status?.generatedAt).toBe('2026-09-01T08:10:00.000Z');
+    expect(status?.windows.find((window) => window.id === 'primary')?.usedPercent).toBe(41);
   });
 
   test('reads the session detail of a rollout that exists only as an archive', async () => {

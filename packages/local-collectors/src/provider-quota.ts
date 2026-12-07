@@ -28,6 +28,13 @@ export interface ProviderQuotaBatch {
   hasMore: boolean;
   observations: ProviderQuotaObservation[];
   sourceEvents: ProviderQuotaSourceEvent[];
+  /**
+   * History files the source would have read that the listing budget left out of this batch and of
+   * every later one (ADR 0095): one per history left out, never a copy the source would not have read
+   * anyway. The history read is incomplete even when `hasMore` is false. A source that lists no files
+   * omits it.
+   */
+  unlistedFiles?: number;
 }
 
 export interface ProviderQuotaBatchSource<Error = unknown> {
