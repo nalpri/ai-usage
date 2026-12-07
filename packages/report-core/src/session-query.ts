@@ -1,4 +1,6 @@
 // biome-ignore-all lint/style/noExcessiveLinesPerFile: legacy, plan 127
+import * as Result from 'effect/Result';
+import * as Schema from 'effect/Schema';
 import { buildCampaignChronology, type CampaignChronology } from './campaign-chronology';
 import { rtkSavingsPct } from './csv';
 import { isRecord } from './datasets';
@@ -8,15 +10,16 @@ import { normalizeProjectIdentity } from './project-group';
 import { type ApiPriceMeasurement, combineApiPriceMeasurements, parseApiPriceMeasurement } from './provenance';
 import { MAX_SESSION_QUERY_PAGE_SIZE, MAX_SESSION_QUERY_RESULT_BYTES } from './report-budgets';
 import type { SerializedRow } from './report-data';
+import { type BoundaryIssue, boundaryFailureMessage, decodeOwned } from './schema-boundary';
 import {
   hasValidSerializedUsageDerivedFields,
   isSerializedUsageRowShape,
   isStrictIsoTimestamp,
   SERIALIZED_USAGE_ROW_KEYS,
 } from './serialized-usage-validation';
-import { parseServedRevision } from './served-revision';
+import { isServedRevision, parseServedRevision } from './served-revision';
 import { zonedWeekdayHourForTimestamp } from './time-zone';
-import { isSessionOrigin, type SessionOrigin } from './types';
+import { isSessionOrigin, type SessionOrigin, sessionOrigins } from './types';
 import { usageRowApiPriceMeasurement, usageRowModelContributions } from './usage-row';
 
 export {
@@ -573,7 +576,143 @@ const parseSessionRevision = (value: unknown): string => {
   }
 };
 
-export const parseSessionQueryRequest = (value: unknown): SessionQueryRequest => {
+// ---------------------------------------------------------------------------------------------------
+// Request schemas. They decide whether a request is valid; the parsers then build the request from the
+// value they were given. A refused request keeps its message: the `refuse*` functions below run the checks
+// in the order they have always run and throw the first fault (the fallback, never reached while the two
+// agree, names the first schema issue).
+// ---------------------------------------------------------------------------------------------------
+
+const trimmedText = (maxLength: number) =>
+  Schema.String.check(
+    Schema.makeFilter((value: string) => value.length > 0 && value.length <= maxLength && value === value.trim(), {
+      expected: `a non-empty trimmed string of at most ${maxLength} characters`,
+    }),
+  );
+
+const sourceIdentityText = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(MAX_CURSOR_LENGTH));
+
+const isFilterListEntry = (value: string): boolean => {
+  const normalized = value.trim();
+  return normalized.length > 0 && normalized.length <= MAX_STRING_LENGTH;
+};
+
+/** A filter list as it arrives: entries are trimmed, de-duplicated and sorted after decoding. */
+const FilterListSchema = Schema.Array(
+  Schema.String.check(Schema.makeFilter(isFilterListEntry, { expected: 'a string that is not blank once trimmed' })),
+).check(Schema.isMaxLength(MAX_FILTER_LIST_LENGTH));
+
+const OriginListSchema = Schema.Array(
+  Schema.String.check(
+    Schema.makeFilter((value: string) => isSessionOrigin(value.trim()), { expected: 'a session origin' }),
+  ),
+).check(Schema.isMaxLength(MAX_FILTER_LIST_LENGTH));
+
+const SessionFieldFiltersSchema = Schema.Struct({
+  campaign: Schema.optionalKey(trimmedText(MAX_STRING_LENGTH)),
+  model: Schema.optionalKey(trimmedText(MAX_STRING_LENGTH)),
+  project: Schema.optionalKey(trimmedText(MAX_STRING_LENGTH)),
+  provider: Schema.optionalKey(trimmedText(MAX_STRING_LENGTH)),
+});
+
+const LocalTimeCellSchema = Schema.Struct({
+  hour: Schema.Number.check(Schema.makeFilter(isLocalTimeHour, { expected: 'an hour from 0 to 23' })),
+  weekday: Schema.Number.check(Schema.makeFilter(isLocalTimeWeekday, { expected: 'a weekday from 0 to 6' })),
+});
+
+const SessionQueryFiltersSchema = Schema.Struct({
+  fields: SessionFieldFiltersSchema,
+  harness: FilterListSchema,
+  localTimeCell: Schema.optionalKey(LocalTimeCellSchema),
+  machine: FilterListSchema,
+  origin: Schema.optionalKey(OriginListSchema),
+  query: Schema.String.check(Schema.isMaxLength(MAX_STRING_LENGTH)),
+});
+
+const IsoTimestampSchema = Schema.declare(isStrictIsoTimestamp, { expected: 'a canonical ISO timestamp' });
+
+const SessionQueryRangeSchema = Schema.Struct({
+  from: Schema.NullOr(IsoTimestampSchema),
+  to: Schema.NullOr(IsoTimestampSchema),
+}).check(
+  Schema.makeFilter(({ from, to }) => !(from && to && from > to), {
+    expected: 'a range whose start is not after its end',
+  }),
+);
+
+const SessionQuerySortEntrySchema = Schema.Struct({ desc: Schema.Boolean, id: Schema.Literals(sessionSortFields) });
+const decodeSortEntry = decodeOwned(SessionQuerySortEntrySchema);
+
+/**
+ * A non-empty, bounded sort with each field once. A declared array rather than `Schema.Array`: the request
+ * has always skipped holes (and kept them), so only the present entries are read.
+ */
+const isSessionQuerySort = (value: unknown): value is readonly SessionQuerySort[] => {
+  if (!Array.isArray(value) || value.length === 0 || value.length > sessionSortFields.length) {
+    return false;
+  }
+  const seen = new Set<string>();
+  return value.every((entry) => {
+    if (Result.isFailure(decodeSortEntry(entry))) {
+      return false;
+    }
+    const { id } = entry as SessionQuerySort;
+    const unique = !seen.has(id);
+    seen.add(id);
+    return unique;
+  });
+};
+
+const SessionQuerySortSchema = Schema.declare(isSessionQuerySort, {
+  expected: 'a non-empty bounded sort with each field once',
+});
+
+const SessionQueryRequestSchema = Schema.Struct({
+  cursor: Schema.NullOr(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(MAX_CURSOR_LENGTH))),
+  filters: SessionQueryFiltersSchema,
+  pageSize: Schema.Number.check(
+    Schema.makeFilter(
+      (value: number) => Number.isSafeInteger(value) && value >= 1 && value <= MAX_SESSION_QUERY_PAGE_SIZE,
+      { expected: `an integer from 1 to ${MAX_SESSION_QUERY_PAGE_SIZE}` },
+    ),
+  ),
+  range: SessionQueryRangeSchema,
+  revision: Schema.declare(isServedRevision, { expected: 'a canonical opaque identifier' }),
+  sort: SessionQuerySortSchema,
+});
+
+type SessionQueryRequestInput = (typeof SessionQueryRequestSchema)['Type'];
+
+const decodeSessionQueryRequest = decodeOwned(SessionQueryRequestSchema);
+
+const normalizedStringList = (list: readonly string[]): string[] =>
+  [...new Set(list.map((entry) => entry.trim()))].sort(compareSessionIdentityValues);
+
+/** The request a valid input reads as: lists trimmed, de-duplicated and sorted, the query lower-cased. */
+const buildSessionQueryRequest = (request: SessionQueryRequestInput): SessionQueryRequest => {
+  const { fields, localTimeCell } = request.filters;
+  return {
+    cursor: request.cursor,
+    filters: {
+      fields: Object.fromEntries(
+        sessionFieldFilterKeys.flatMap((key) => (fields[key] === undefined ? [] : [[key, fields[key]]])),
+      ),
+      harness: normalizedStringList(request.filters.harness),
+      ...(localTimeCell === undefined
+        ? {}
+        : { localTimeCell: { hour: localTimeCell.hour, weekday: localTimeCell.weekday } as LocalTimeCell }),
+      machine: normalizedStringList(request.filters.machine),
+      origin: normalizedStringList(request.filters.origin ?? []) as SessionOrigin[],
+      query: request.filters.query.trim().toLowerCase(),
+    },
+    pageSize: request.pageSize,
+    range: { from: request.range.from, to: request.range.to },
+    revision: request.revision,
+    sort: request.sort.map((entry) => ({ desc: entry.desc, id: entry.id })),
+  };
+};
+
+const refuseSessionQueryRequest = (value: unknown, issues: readonly BoundaryIssue[]): never => {
   const record = requireRecord(value, 'session query request');
   assertExactKeys(record, ['cursor', 'filters', 'pageSize', 'range', 'revision', 'sort'], 'request');
   if (
@@ -584,36 +723,72 @@ export const parseSessionQueryRequest = (value: unknown): SessionQueryRequest =>
   ) {
     throw new SessionQueryValidationError(`pageSize must be between 1 and ${MAX_SESSION_QUERY_PAGE_SIZE}`);
   }
-  return {
-    cursor: parseCursor(record.cursor),
-    filters: parseFilters(record.filters),
-    pageSize: record.pageSize,
-    range: parseRange(record.range),
-    revision: parseSessionRevision(record.revision),
-    sort: parseSort(record.sort),
-  };
+  parseCursor(record.cursor);
+  parseFilters(record.filters);
+  parseRange(record.range);
+  parseSessionRevision(record.revision);
+  parseSort(record.sort);
+  throw new SessionQueryValidationError(boundaryFailureMessage('session query request', issues));
 };
+
+export const parseSessionQueryRequest = (value: unknown): SessionQueryRequest => {
+  const decoded = decodeSessionQueryRequest(value);
+  if (Result.isFailure(decoded)) {
+    return refuseSessionQueryRequest(value, decoded.failure);
+  }
+  return buildSessionQueryRequest(value as SessionQueryRequestInput);
+};
+
+const SessionCampaignChildrenRequestSchema = Schema.Struct({
+  campaignKey: trimmedText(MAX_STRING_LENGTH),
+  query: SessionQueryRequestSchema,
+});
+
+const decodeSessionCampaignChildrenRequest = decodeOwned(SessionCampaignChildrenRequestSchema);
 
 export const parseSessionCampaignChildrenRequest = (value: unknown): SessionCampaignChildrenRequest => {
-  const record = requireRecord(value, 'campaign children request');
-  assertExactKeys(record, ['campaignKey', 'query'], 'campaign children request');
-  return {
-    campaignKey: requireTrimmedString(record.campaignKey, 'campaignKey'),
-    query: parseSessionQueryRequest(record.query),
-  };
+  const decoded = decodeSessionCampaignChildrenRequest(value);
+  if (Result.isFailure(decoded)) {
+    const record = requireRecord(value, 'campaign children request');
+    assertExactKeys(record, ['campaignKey', 'query'], 'campaign children request');
+    requireTrimmedString(record.campaignKey, 'campaignKey');
+    parseSessionQueryRequest(record.query);
+    throw new SessionQueryValidationError(boundaryFailureMessage('campaign children request', decoded.failure));
+  }
+  const request = value as (typeof SessionCampaignChildrenRequestSchema)['Type'];
+  return { campaignKey: request.campaignKey, query: buildSessionQueryRequest(request.query) };
 };
 
+const SessionNeighborRequestSchema = Schema.Struct({
+  query: SessionQueryRequestSchema,
+  rowId: trimmedText(MAX_CURSOR_LENGTH),
+});
+
+const decodeSessionNeighborRequest = decodeOwned(SessionNeighborRequestSchema);
+
 export const parseSessionNeighborRequest = (value: unknown): SessionNeighborRequest => {
-  const record = requireRecord(value, 'session neighbor request');
-  assertExactKeys(record, ['query', 'rowId'], 'session neighbor request');
-  return {
-    query: parseSessionQueryRequest(record.query),
-    rowId: requireTrimmedString(record.rowId, 'rowId', MAX_CURSOR_LENGTH),
-  };
+  const decoded = decodeSessionNeighborRequest(value);
+  if (Result.isFailure(decoded)) {
+    const record = requireRecord(value, 'session neighbor request');
+    assertExactKeys(record, ['query', 'rowId'], 'session neighbor request');
+    parseSessionQueryRequest(record.query);
+    requireTrimmedString(record.rowId, 'rowId', MAX_CURSOR_LENGTH);
+    throw new SessionQueryValidationError(boundaryFailureMessage('session neighbor request', decoded.failure));
+  }
+  const request = value as (typeof SessionNeighborRequestSchema)['Type'];
+  return { query: buildSessionQueryRequest(request.query), rowId: request.rowId };
 };
 
 // A source identity is asked as the store holds it and compared byte for byte, so
 // surrounding whitespace is part of the value, never a reason to reject it.
+const SessionLookupSourceSchema = Schema.Struct({
+  harness: sourceIdentityText,
+  machineId: sourceIdentityText,
+  sourceSessionId: sourceIdentityText,
+});
+
+const decodeSessionLookupSource = decodeOwned(SessionLookupSourceSchema);
+
 const requireSourceIdentityString = (value: unknown, label: string): string => {
   if (typeof value !== 'string' || value.length === 0 || value.length > MAX_CURSOR_LENGTH) {
     throw new SessionQueryValidationError(`${label} must be a non-empty string of at most ${MAX_CURSOR_LENGTH}`);
@@ -621,44 +796,70 @@ const requireSourceIdentityString = (value: unknown, label: string): string => {
   return value;
 };
 
-const parseSessionLookupSource = (value: unknown): SessionLookupSource => {
+const refuseSessionLookupSource = (value: unknown, issues: readonly BoundaryIssue[]): never => {
   const record = requireRecord(value, 'session lookup request.source');
   assertExactKeys(record, ['harness', 'machineId', 'sourceSessionId'], 'session lookup request.source');
-  return {
-    harness: requireSourceIdentityString(record.harness, 'source.harness'),
-    machineId: requireSourceIdentityString(record.machineId, 'source.machineId'),
-    sourceSessionId: requireSourceIdentityString(record.sourceSessionId, 'source.sourceSessionId'),
-  };
+  requireSourceIdentityString(record.harness, 'source.harness');
+  requireSourceIdentityString(record.machineId, 'source.machineId');
+  requireSourceIdentityString(record.sourceSessionId, 'source.sourceSessionId');
+  throw new SessionQueryValidationError(boundaryFailureMessage('session lookup request.source', issues));
 };
 
-export const parseSessionLookupRequest = (value: unknown): SessionLookupRequest => {
+const buildSessionLookupSource = (source: SessionLookupSource): SessionLookupSource => ({
+  harness: source.harness,
+  machineId: source.machineId,
+  sourceSessionId: source.sourceSessionId,
+});
+
+const SessionLookupRequestSchema = Schema.Struct({
+  revision: trimmedText(MAX_CURSOR_LENGTH),
+  rowId: trimmedText(MAX_CURSOR_LENGTH),
+  source: Schema.optionalKey(SessionLookupSourceSchema),
+});
+
+const decodeSessionLookupRequest = decodeOwned(SessionLookupRequestSchema);
+
+const refuseSessionLookupRequest = (value: unknown, issues: readonly BoundaryIssue[]): never => {
   const record = requireRecord(value, 'session lookup request');
   assertExactKeys(
     record,
     record.source === undefined ? ['revision', 'rowId'] : ['revision', 'rowId', 'source'],
     'session lookup request',
   );
+  requireTrimmedString(record.revision, 'revision', MAX_CURSOR_LENGTH);
+  requireTrimmedString(record.rowId, 'rowId', MAX_CURSOR_LENGTH);
+  if (record.source !== undefined) {
+    const source = decodeSessionLookupSource(record.source);
+    if (Result.isFailure(source)) {
+      refuseSessionLookupSource(record.source, source.failure);
+    }
+  }
+  throw new SessionQueryValidationError(boundaryFailureMessage('session lookup request', issues));
+};
+
+export const parseSessionLookupRequest = (value: unknown): SessionLookupRequest => {
+  const decoded = decodeSessionLookupRequest(value);
+  if (Result.isFailure(decoded)) {
+    return refuseSessionLookupRequest(value, decoded.failure);
+  }
+  const request = value as (typeof SessionLookupRequestSchema)['Type'];
   return {
-    revision: requireTrimmedString(record.revision, 'revision', MAX_CURSOR_LENGTH),
-    rowId: requireTrimmedString(record.rowId, 'rowId', MAX_CURSOR_LENGTH),
-    ...(record.source === undefined ? {} : { source: parseSessionLookupSource(record.source) }),
+    revision: request.revision,
+    rowId: request.rowId,
+    ...(request.source === undefined ? {} : { source: buildSessionLookupSource(request.source) }),
   };
 };
 
 /** The source identity a lookup can name for this row, or null when the row does not carry a whole one. */
 export const sessionLookupSourceFor = (row: SerializedRow): SessionLookupSource | null => {
-  try {
-    return parseSessionLookupSource({
-      harness: row.harness,
-      machineId: row.source?.machineId,
-      sourceSessionId: row.source?.sourceSessionId,
-    });
-  } catch (cause) {
-    if (cause instanceof SessionQueryValidationError) {
-      return null;
-    }
-    throw cause;
-  }
+  const candidate = {
+    harness: row.harness,
+    machineId: row.source?.machineId,
+    sourceSessionId: row.source?.sourceSessionId,
+  };
+  return Result.isSuccess(decodeSessionLookupSource(candidate))
+    ? buildSessionLookupSource(candidate as SessionLookupSource)
+    : null;
 };
 
 /** True when the row reads the named source session and is a plain session row, never a campaign aggregate. */
@@ -725,6 +926,313 @@ export const sessionLookupFingerprint = (request: SessionLookupRequest): string 
       )}`;
 };
 
+// ---------------------------------------------------------------------------------------------------
+// Result schemas: request-independent structure (what any answer must be). The parsers add the checks
+// that tie an answer to its request (identity, page size, campaign key, looked-up row), then build the
+// result from the value they were given. Refused answers keep the message of the first fault in the
+// order the checks have always run.
+// ---------------------------------------------------------------------------------------------------
+
+const NonNegativeSafeIntegerSchema = Schema.Number.check(
+  Schema.makeFilter((value: number) => Number.isSafeInteger(value) && value >= 0, {
+    expected: 'a non-negative safe integer',
+  }),
+);
+const PositiveSafeIntegerSchema = Schema.Number.check(
+  Schema.makeFilter((value: number) => Number.isSafeInteger(value) && value >= 1, {
+    expected: 'a positive safe integer',
+  }),
+);
+const FiniteNumberSchema = Schema.Number.check(Schema.makeFilter(Number.isFinite, { expected: 'a finite number' }));
+
+const isApiPriceMeasurement = (value: unknown): value is ApiPriceMeasurement => {
+  try {
+    parseApiPriceMeasurement(value);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/** The fields a presentation row adds to its serialized usage row. */
+const SessionPresentationFieldsSchema = Schema.Struct({
+  activeTime: Schema.NullOr(FiniteNumberSchema),
+  campaignActualUnknownCount: Schema.optional(PositiveSafeIntegerSchema),
+  campaignClassifierCount: Schema.optional(NonNegativeSafeIntegerSchema),
+  campaignClassifierFreshTokens: Schema.optional(NonNegativeSafeIntegerSchema),
+  campaignKey: Schema.optional(trimmedText(MAX_CURSOR_LENGTH)),
+  campaignQuotaUnknownCount: Schema.optional(PositiveSafeIntegerSchema),
+  campaignTotalCount: Schema.optional(NonNegativeSafeIntegerSchema),
+  campaignVisibleCount: Schema.optional(NonNegativeSafeIntegerSchema),
+  modelKey: Schema.String,
+  modelLabel: Schema.String,
+  origin: Schema.optional(Schema.Literals(sessionOrigins)),
+  priceMeasurement: Schema.optional(Schema.declare(isApiPriceMeasurement, { expected: 'an API price measurement' })),
+  projectKey: Schema.String,
+  projectLabel: Schema.String,
+  providerDisplay: Schema.String,
+  rowId: Schema.String.check(Schema.isMinLength(1)),
+  searchText: Schema.String,
+  sortDate: FiniteNumberSchema,
+  sortHarness: Schema.String,
+  sortMachine: Schema.String,
+  sortModel: Schema.String,
+  sortProject: Schema.String,
+  sortProvider: Schema.String,
+  sortSession: Schema.String,
+});
+
+const SESSION_PRESENTATION_FIELD_KEYS = Object.keys(SessionPresentationFieldsSchema.fields);
+const decodeSessionPresentationFields = decodeOwned(SessionPresentationFieldsSchema);
+
+/** The presentation fields a row holds, read apart from the serialized usage fields beside them. */
+const presentationFieldsOf = (row: Record<string, unknown>): Record<string, unknown> =>
+  Object.fromEntries(
+    SESSION_PRESENTATION_FIELD_KEYS.filter((key) => Object.hasOwn(row, key)).map((key) => [key, row[key]]),
+  );
+
+const isPresentationRowShape = (value: unknown): value is SessionPresentationRow =>
+  isRecord(value) && isSerializedUsageRowShape(value, SESSION_PRESENTATION_ROW_KEYS);
+
+const fieldsOf = (row: SessionPresentationRow): Record<string, unknown> => row as unknown as Record<string, unknown>;
+
+const hasKnownSubtotal = (
+  row: Record<string, unknown>,
+  countKey: 'campaignActualUnknownCount' | 'campaignQuotaUnknownCount',
+  valueKey: 'costActual' | 'costQuota',
+): boolean => row[countKey] === undefined || (row[valueKey] !== null && row[valueKey] !== undefined);
+
+const priceMeasurementMatchesRow = (row: Record<string, unknown>): boolean => {
+  const { priceMeasurement } = row;
+  if (priceMeasurement === undefined) {
+    return row.campaignVisibleCount === undefined;
+  }
+  return (
+    isApiPriceMeasurement(priceMeasurement) &&
+    priceMeasurement.knownCost === row.costApprox &&
+    row.costKnown === (priceMeasurement.state !== 'partially measured')
+  );
+};
+
+/**
+ * One presentation row: a serialized usage row (read by its own guards, with the presentation keys allowed)
+ * whose totals agree unless it is a campaign aggregate, plus valid presentation fields. A campaign's
+ * unknown-member count sits beside a known subtotal, and a campaign row's API value has its measurement.
+ */
+const SessionPresentationRowSchema = Schema.declare(isPresentationRowShape, {
+  expected: 'a serialized usage row with presentation fields',
+}).check(
+  Schema.makeFilter(
+    (row: SessionPresentationRow) =>
+      row.campaignKey !== undefined || hasValidSerializedUsageDerivedFields(fieldsOf(row)),
+    { expected: 'consistent serialized usage totals' },
+  ),
+  Schema.makeFilter(
+    (row: SessionPresentationRow) =>
+      Result.isSuccess(decodeSessionPresentationFields(presentationFieldsOf(fieldsOf(row)))),
+    { expected: 'valid presentation fields' },
+  ),
+  Schema.makeFilter(
+    (row: SessionPresentationRow) =>
+      hasKnownSubtotal(fieldsOf(row), 'campaignActualUnknownCount', 'costActual') &&
+      hasKnownSubtotal(fieldsOf(row), 'campaignQuotaUnknownCount', 'costQuota'),
+    { expected: 'unknown-member counts beside known subtotals' },
+  ),
+  Schema.makeFilter((row: SessionPresentationRow) => priceMeasurementMatchesRow(fieldsOf(row)), {
+    expected: 'an API price measurement that matches the row',
+  }),
+);
+
+const decodeSessionPresentationRow = decodeOwned(SessionPresentationRowSchema);
+
+/** A declared list rather than `Schema.Array`: the result has always skipped holes (and kept them). */
+const presentList = <T>(decode: (value: unknown) => Result.Result<unknown, unknown>, expected: string) =>
+  Schema.declare(
+    (value: unknown): value is readonly T[] =>
+      Array.isArray(value) &&
+      value.length <= MAX_SESSION_QUERY_PAGE_SIZE &&
+      value.every((entry) => Result.isSuccess(decode(entry))),
+    { expected },
+  );
+
+const CampaignInstantSchema = Schema.NullOr(IsoTimestampSchema);
+
+const isCoherentCampaignChronology = (chronology: CampaignChronology): boolean => {
+  const { endedAt, observedFrom, observedTo, sessionCount, startedAt, timedSessionCount } = chronology;
+  if (sessionCount < 1 || timedSessionCount > sessionCount || (observedFrom === null) !== (observedTo === null)) {
+    return false;
+  }
+  if (observedFrom !== null && observedTo !== null && Date.parse(observedFrom) > Date.parse(observedTo)) {
+    return false;
+  }
+  if ((startedAt === null && observedTo !== endedAt) || (endedAt === null && observedFrom !== startedAt)) {
+    return false;
+  }
+  const insideEnvelope = [startedAt, endedAt].every(
+    (bound) =>
+      bound === null ||
+      (observedFrom !== null &&
+        observedTo !== null &&
+        Date.parse(bound) >= Date.parse(observedFrom) &&
+        Date.parse(bound) <= Date.parse(observedTo)),
+  );
+  if (!insideEnvelope) {
+    return false;
+  }
+  if (
+    timedSessionCount > 0 &&
+    (startedAt === null || endedAt === null || Date.parse(startedAt) > Date.parse(endedAt))
+  ) {
+    return false;
+  }
+  return !(timedSessionCount === sessionCount && (observedFrom !== startedAt || observedTo !== endedAt));
+};
+
+/** The observed chronology of a campaign's members, with counts and bounds that agree. */
+const CampaignChronologySchema = Schema.Struct({
+  endedAt: CampaignInstantSchema,
+  observedFrom: CampaignInstantSchema,
+  observedTo: CampaignInstantSchema,
+  sessionCount: NonNegativeSafeIntegerSchema,
+  startedAt: CampaignInstantSchema,
+  timedSessionCount: NonNegativeSafeIntegerSchema,
+}).check(Schema.makeFilter(isCoherentCampaignChronology, { expected: 'a coherent campaign chronology' }));
+
+const decodeCampaignChronology = decodeOwned(CampaignChronologySchema);
+
+const campaignChronologyFrom = (chronology: CampaignChronology): CampaignChronology => ({
+  endedAt: chronology.endedAt,
+  observedFrom: chronology.observedFrom,
+  observedTo: chronology.observedTo,
+  sessionCount: chronology.sessionCount,
+  startedAt: chronology.startedAt,
+  timedSessionCount: chronology.timedSessionCount,
+});
+
+const SessionPageItemSchema = Schema.Struct({
+  campaignKey: trimmedText(MAX_CURSOR_LENGTH),
+  chronology: CampaignChronologySchema,
+  kind: Schema.Literal('campaign'),
+  row: SessionPresentationRowSchema,
+}).check(
+  Schema.makeFilter(
+    ({ chronology, row }) => row.campaignTotalCount === undefined || chronology.sessionCount === row.campaignTotalCount,
+    { expected: 'a chronology that matches its campaign member count' },
+  ),
+);
+
+const decodeSessionPageItem = decodeOwned(SessionPageItemSchema);
+
+const sessionPageItemFrom = (item: SessionPageItem): SessionPageItem => ({
+  campaignKey: item.campaignKey,
+  chronology: campaignChronologyFrom(item.chronology),
+  kind: 'campaign',
+  row: item.row,
+});
+
+const ResultCursorSchema = Schema.NullOr(
+  Schema.String.check(Schema.isMaxLength(MAX_CURSOR_LENGTH), Schema.isPattern(CURSOR_PATTERN)),
+);
+
+const resultBytes = (value: unknown): number | null => {
+  try {
+    return new TextEncoder().encode(JSON.stringify(value)).byteLength;
+  } catch {
+    return null;
+  }
+};
+
+const withinResultBudget = Schema.makeFilter(
+  (value: unknown) => {
+    const bytes = resultBytes(value);
+    return bytes !== null && bytes <= MAX_SESSION_QUERY_RESULT_BYTES;
+  },
+  { expected: `a JSON value of at most ${MAX_SESSION_QUERY_RESULT_BYTES} bytes` },
+);
+
+const countsCoverPage = Schema.makeFilter(
+  (result: { readonly itemCount: number; readonly items: readonly unknown[]; readonly sessionCount: number }) =>
+    result.itemCount >= result.items.length && result.sessionCount >= result.items.length,
+  { expected: 'counts at least as large as the returned page' },
+);
+
+const SessionPageResultSchema = Schema.Struct({
+  itemCount: NonNegativeSafeIntegerSchema,
+  items: presentList<SessionPageItem>(decodeSessionPageItem, 'a bounded list of session page items'),
+  nextCursor: ResultCursorSchema,
+  requestFingerprint: Schema.String,
+  revision: Schema.String,
+  sessionCount: NonNegativeSafeIntegerSchema,
+}).check(countsCoverPage, withinResultBudget);
+
+const decodeSessionPageResult = decodeOwned(SessionPageResultSchema);
+
+const SessionCampaignChildrenResultSchema = Schema.Struct({
+  campaignKey: Schema.String,
+  itemCount: NonNegativeSafeIntegerSchema,
+  items: presentList<SessionPresentationRow>(decodeSessionPresentationRow, 'a bounded list of presentation rows'),
+  nextCursor: ResultCursorSchema,
+  requestFingerprint: Schema.String,
+  revision: Schema.String,
+  root: Schema.NullOr(SessionPresentationRowSchema),
+  sessionCount: NonNegativeSafeIntegerSchema,
+}).check(countsCoverPage, withinResultBudget);
+
+const decodeSessionCampaignChildrenResult = decodeOwned(SessionCampaignChildrenResultSchema);
+
+const SessionNeighborResultSchema = Schema.Struct({
+  found: Schema.Boolean,
+  next: Schema.NullOr(SessionPresentationRowSchema),
+  previous: Schema.NullOr(SessionPresentationRowSchema),
+  requestFingerprint: Schema.String,
+  revision: Schema.String,
+}).check(
+  Schema.makeFilter(({ found, next, previous }) => found || (next === null && previous === null), {
+    expected: 'no neighbors when the row is missing',
+  }),
+  withinResultBudget,
+);
+
+const decodeSessionNeighborResult = decodeOwned(SessionNeighborResultSchema);
+
+const SessionLookupResultSchema = Schema.Struct({
+  found: Schema.Boolean,
+  requestFingerprint: Schema.String,
+  revision: Schema.String,
+  row: Schema.NullOr(SessionPresentationRowSchema),
+}).check(
+  Schema.makeFilter(({ found, row }) => found === (row !== null), { expected: 'found exactly when a row is present' }),
+  withinResultBudget,
+);
+
+const decodeSessionLookupResult = decodeOwned(SessionLookupResultSchema);
+
+/** The envelope of a server answer; its data is read by the parser of the answer it carries. */
+const SessionQueryServerEnvelopeSchema = Schema.Union([
+  Schema.Struct({
+    data: Schema.Unknown,
+    ok: Schema.Literal(true),
+    requestFingerprint: Schema.String,
+    revision: Schema.String,
+  }),
+  Schema.Struct({
+    error: Schema.Struct({
+      message: Schema.String.check(Schema.isMinLength(1)),
+      revision: Schema.String,
+      tag: Schema.Literals(['QueryFailed', 'RevisionExpired']),
+    }),
+    ok: Schema.Literal(false),
+    requestFingerprint: Schema.String,
+    revision: Schema.String,
+  }),
+]).check(withinResultBudget);
+
+const decodeSessionQueryServerEnvelope = decodeOwned(SessionQueryServerEnvelopeSchema);
+
+// ---------------------------------------------------------------------------------------------------
+// Refusal messages of the answers, in the order the checks have always run.
+// ---------------------------------------------------------------------------------------------------
+
 const requireNonNegativeSafeInteger = (value: unknown, label: string): number => {
   if (!Number.isSafeInteger(value) || Number(value) < 0) {
     throw new SessionQueryValidationError(`${label} must be a non-negative safe integer`);
@@ -762,7 +1270,7 @@ const requireCampaignUnknownCount = (
 };
 
 // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
-export const parseSessionPresentationRow = (value: unknown, label: string): SessionPresentationRow => {
+const refuseSessionPresentationRow = (value: unknown, label: string, issues: readonly BoundaryIssue[]): never => {
   const record = requireRecord(value, label);
   if (!isSerializedUsageRowShape(record, SESSION_PRESENTATION_ROW_KEYS)) {
     throw new SessionQueryValidationError(`${label} contains an invalid serialized usage row`);
@@ -831,6 +1339,15 @@ export const parseSessionPresentationRow = (value: unknown, label: string): Sess
   if (record.campaignVisibleCount !== undefined && record.priceMeasurement === undefined) {
     throw new SessionQueryValidationError(`${label}.priceMeasurement is required for campaign rows`);
   }
+  throw new SessionQueryValidationError(boundaryFailureMessage(label, issues));
+};
+
+/** Returns the row itself once `SessionPresentationRowSchema` accepts it. */
+export const parseSessionPresentationRow = (value: unknown, label: string): SessionPresentationRow => {
+  const decoded = decodeSessionPresentationRow(value);
+  if (Result.isFailure(decoded)) {
+    return refuseSessionPresentationRow(value, label, decoded.failure);
+  }
   return value as SessionPresentationRow;
 };
 
@@ -844,7 +1361,7 @@ const parseResultCursor = (value: unknown, label: string): string | null => {
   return value;
 };
 
-const parseCampaignChronology = (value: unknown, label: string): CampaignChronology => {
+const refuseCampaignChronology = (value: unknown, label: string, issues: readonly BoundaryIssue[]): never => {
   const record = requireRecord(value, label);
   assertExactKeys(
     record,
@@ -858,15 +1375,12 @@ const parseCampaignChronology = (value: unknown, label: string): CampaignChronol
     }
     throw new SessionQueryValidationError(`${label}.${key} must be a canonical timestamp or null`);
   };
-  const chronology = {
-    endedAt: instant('endedAt'),
-    observedFrom: instant('observedFrom'),
-    observedTo: instant('observedTo'),
-    sessionCount: requireNonNegativeSafeInteger(record.sessionCount, `${label}.sessionCount`),
-    startedAt: instant('startedAt'),
-    timedSessionCount: requireNonNegativeSafeInteger(record.timedSessionCount, `${label}.timedSessionCount`),
-  };
-  const { endedAt, observedFrom, observedTo, sessionCount, startedAt, timedSessionCount } = chronology;
+  const endedAt = instant('endedAt');
+  const observedFrom = instant('observedFrom');
+  const observedTo = instant('observedTo');
+  const sessionCount = requireNonNegativeSafeInteger(record.sessionCount, `${label}.sessionCount`);
+  const startedAt = instant('startedAt');
+  const timedSessionCount = requireNonNegativeSafeInteger(record.timedSessionCount, `${label}.timedSessionCount`);
   if (sessionCount < 1 || timedSessionCount > sessionCount) {
     throw new SessionQueryValidationError(`${label} contains inconsistent member counts`);
   }
@@ -899,26 +1413,38 @@ const parseCampaignChronology = (value: unknown, label: string): CampaignChronol
   if (timedSessionCount === sessionCount && (observedFrom !== startedAt || observedTo !== endedAt)) {
     throw new SessionQueryValidationError(`${label} contains inconsistent complete interval bounds`);
   }
-  return chronology;
+  throw new SessionQueryValidationError(boundaryFailureMessage(label, issues));
+};
+
+const parseCampaignChronology = (value: unknown, label: string): CampaignChronology => {
+  const decoded = decodeCampaignChronology(value);
+  if (Result.isFailure(decoded)) {
+    return refuseCampaignChronology(value, label, decoded.failure);
+  }
+  return campaignChronologyFrom(value as CampaignChronology);
+};
+
+const refuseSessionPageItem = (value: unknown, label: string, issues: readonly BoundaryIssue[]): never => {
+  const record = requireRecord(value, label);
+  if (record.kind !== 'campaign') {
+    throw new SessionQueryValidationError(`${label}.kind is invalid`);
+  }
+  assertExactKeys(record, ['campaignKey', 'chronology', 'kind', 'row'], label);
+  const row = parseSessionPresentationRow(record.row, `${label}.row`);
+  const chronology = parseCampaignChronology(record.chronology, `${label}.chronology`);
+  if (row.campaignTotalCount !== undefined && chronology.sessionCount !== row.campaignTotalCount) {
+    throw new SessionQueryValidationError(`${label}.chronology does not match its campaign member count`);
+  }
+  requireTrimmedString(record.campaignKey, `${label}.campaignKey`, MAX_CURSOR_LENGTH);
+  throw new SessionQueryValidationError(boundaryFailureMessage(label, issues));
 };
 
 const parseSessionPageItem = (value: unknown, label: string): SessionPageItem => {
-  const record = requireRecord(value, label);
-  if (record.kind === 'campaign') {
-    assertExactKeys(record, ['campaignKey', 'chronology', 'kind', 'row'], label);
-    const row = parseSessionPresentationRow(record.row, `${label}.row`);
-    const chronology = parseCampaignChronology(record.chronology, `${label}.chronology`);
-    if (row.campaignTotalCount !== undefined && chronology.sessionCount !== row.campaignTotalCount) {
-      throw new SessionQueryValidationError(`${label}.chronology does not match its campaign member count`);
-    }
-    return {
-      campaignKey: requireTrimmedString(record.campaignKey, `${label}.campaignKey`, MAX_CURSOR_LENGTH),
-      chronology,
-      kind: 'campaign',
-      row,
-    };
+  const decoded = decodeSessionPageItem(value);
+  if (Result.isFailure(decoded)) {
+    return refuseSessionPageItem(value, label, decoded.failure);
   }
-  throw new SessionQueryValidationError(`${label}.kind is invalid`);
+  return sessionPageItemFrom(value as SessionPageItem);
 };
 
 const assertResultIdentity = (
@@ -932,9 +1458,21 @@ const assertResultIdentity = (
   }
 };
 
-export const parseSessionPageResult = (value: unknown, input: SessionQueryRequest): SessionPageResult => {
-  const request = parseSessionQueryRequest(input);
-  const requestFingerprint = sessionQueryFingerprint(request);
+const answersRequest = (
+  result: { readonly requestFingerprint: string; readonly revision: string },
+  revision: string,
+  requestFingerprint: string,
+): boolean => result.revision === revision && result.requestFingerprint === requestFingerprint;
+
+/** The issue of an answer the schema accepts but that answers another request (never a message on its own). */
+const UNANSWERED_REQUEST: readonly BoundaryIssue[] = [{ message: 'does not answer its request', path: '' }];
+
+const refuseSessionPageResult = (
+  value: unknown,
+  request: SessionQueryRequest,
+  requestFingerprint: string,
+  issues: readonly BoundaryIssue[],
+): never => {
   assertSessionQueryResultSize(value, 'session page result');
   const record = requireRecord(value, 'session page result');
   assertExactKeys(
@@ -951,22 +1489,41 @@ export const parseSessionPageResult = (value: unknown, input: SessionQueryReques
   if (itemCount < record.items.length || sessionCount < record.items.length) {
     throw new SessionQueryValidationError('session page result counts are smaller than the returned page');
   }
+  record.items.map((item, index) => parseSessionPageItem(item, `session page result.items[${index}]`));
+  parseResultCursor(record.nextCursor, 'session page result.nextCursor');
+  throw new SessionQueryValidationError(boundaryFailureMessage('session page result', issues));
+};
+
+export const parseSessionPageResult = (value: unknown, input: SessionQueryRequest): SessionPageResult => {
+  const request = parseSessionQueryRequest(input);
+  const requestFingerprint = sessionQueryFingerprint(request);
+  const decoded = decodeSessionPageResult(value);
+  if (Result.isFailure(decoded)) {
+    return refuseSessionPageResult(value, request, requestFingerprint, decoded.failure);
+  }
+  if (
+    !answersRequest(decoded.success, request.revision, requestFingerprint) ||
+    decoded.success.items.length > request.pageSize
+  ) {
+    return refuseSessionPageResult(value, request, requestFingerprint, UNANSWERED_REQUEST);
+  }
+  const result = value as SessionPageResult;
   return {
-    itemCount,
-    items: record.items.map((item, index) => parseSessionPageItem(item, `session page result.items[${index}]`)),
-    nextCursor: parseResultCursor(record.nextCursor, 'session page result.nextCursor'),
+    itemCount: result.itemCount,
+    items: result.items.map(sessionPageItemFrom),
+    nextCursor: result.nextCursor,
     requestFingerprint,
     revision: request.revision,
-    sessionCount,
+    sessionCount: result.sessionCount,
   };
 };
 
-export const parseSessionCampaignChildrenResult = (
+const refuseSessionCampaignChildrenResult = (
   value: unknown,
-  input: SessionCampaignChildrenRequest,
-): SessionCampaignChildrenResult => {
-  const request = parseSessionCampaignChildrenRequest(input);
-  const requestFingerprint = sessionCampaignChildrenFingerprint(request);
+  request: SessionCampaignChildrenRequest,
+  requestFingerprint: string,
+  issues: readonly BoundaryIssue[],
+): never => {
   assertSessionQueryResultSize(value, 'campaign children result');
   const record = requireRecord(value, 'campaign children result');
   assertExactKeys(
@@ -990,23 +1547,49 @@ export const parseSessionCampaignChildrenResult = (
   if (root && sessionCampaignIdentityForRow(root).campaignKey !== request.campaignKey) {
     throw new SessionQueryValidationError('campaign children result root has a mismatched campaign key');
   }
+  record.items.map((item, index) => parseSessionPresentationRow(item, `campaign children result.items[${index}]`));
+  parseResultCursor(record.nextCursor, 'campaign children result.nextCursor');
+  throw new SessionQueryValidationError(boundaryFailureMessage('campaign children result', issues));
+};
+
+export const parseSessionCampaignChildrenResult = (
+  value: unknown,
+  input: SessionCampaignChildrenRequest,
+): SessionCampaignChildrenResult => {
+  const request = parseSessionCampaignChildrenRequest(input);
+  const requestFingerprint = sessionCampaignChildrenFingerprint(request);
+  const decoded = decodeSessionCampaignChildrenResult(value);
+  if (Result.isFailure(decoded)) {
+    return refuseSessionCampaignChildrenResult(value, request, requestFingerprint, decoded.failure);
+  }
+  const { root } = decoded.success;
+  if (
+    !answersRequest(decoded.success, request.query.revision, requestFingerprint) ||
+    decoded.success.campaignKey !== request.campaignKey ||
+    decoded.success.items.length > request.query.pageSize ||
+    (root !== null && sessionCampaignIdentityForRow(root).campaignKey !== request.campaignKey)
+  ) {
+    return refuseSessionCampaignChildrenResult(value, request, requestFingerprint, UNANSWERED_REQUEST);
+  }
+  const result = value as SessionCampaignChildrenResult;
   return {
     campaignKey: request.campaignKey,
-    itemCount,
-    items: record.items.map((item, index) =>
-      parseSessionPresentationRow(item, `campaign children result.items[${index}]`),
-    ),
-    nextCursor: parseResultCursor(record.nextCursor, 'campaign children result.nextCursor'),
+    itemCount: result.itemCount,
+    items: result.items.map((item) => item),
+    nextCursor: result.nextCursor,
     requestFingerprint,
     revision: request.query.revision,
-    root,
-    sessionCount,
+    root: result.root,
+    sessionCount: result.sessionCount,
   };
 };
 
-export const parseSessionNeighborResult = (value: unknown, input: SessionNeighborRequest): SessionNeighborResult => {
-  const request = parseSessionNeighborRequest(input);
-  const requestFingerprint = sessionNeighborFingerprint(request);
+const refuseSessionNeighborResult = (
+  value: unknown,
+  request: SessionNeighborRequest,
+  requestFingerprint: string,
+  issues: readonly BoundaryIssue[],
+): never => {
   assertSessionQueryResultSize(value, 'session neighbor result');
   const record = requireRecord(value, 'session neighbor result');
   assertExactKeys(record, ['found', 'next', 'previous', 'requestFingerprint', 'revision'], 'session neighbor result');
@@ -1020,27 +1603,41 @@ export const parseSessionNeighborResult = (value: unknown, input: SessionNeighbo
   if (!record.found && (next !== null || previous !== null)) {
     throw new SessionQueryValidationError('a missing session neighbor result cannot contain neighbors');
   }
+  throw new SessionQueryValidationError(boundaryFailureMessage('session neighbor result', issues));
+};
+
+export const parseSessionNeighborResult = (value: unknown, input: SessionNeighborRequest): SessionNeighborResult => {
+  const request = parseSessionNeighborRequest(input);
+  const requestFingerprint = sessionNeighborFingerprint(request);
+  const decoded = decodeSessionNeighborResult(value);
+  if (Result.isFailure(decoded)) {
+    return refuseSessionNeighborResult(value, request, requestFingerprint, decoded.failure);
+  }
+  if (!answersRequest(decoded.success, request.query.revision, requestFingerprint)) {
+    return refuseSessionNeighborResult(value, request, requestFingerprint, UNANSWERED_REQUEST);
+  }
+  const result = value as SessionNeighborResult;
   return {
-    found: record.found,
-    next,
-    previous,
+    found: result.found,
+    next: result.next,
+    previous: result.previous,
     requestFingerprint,
     revision: request.query.revision,
   };
 };
 
-const parseSessionQueryServerResult = <Result>(
+const refuseSessionQueryServerResult = (
   value: unknown,
   revision: string,
   requestFingerprint: string,
-  parseData: (data: unknown) => Result,
-): SessionQueryServerResult<Result> => {
+  issues: readonly BoundaryIssue[],
+): never => {
   assertSessionQueryResultSize(value, 'session query server result');
   const record = requireRecord(value, 'session query server result');
   if (record.ok === true) {
     assertExactKeys(record, ['data', 'ok', 'requestFingerprint', 'revision'], 'session query server result');
     assertResultIdentity(record, revision, requestFingerprint, 'session query server result');
-    return { data: parseData(record.data), ok: true, requestFingerprint, revision };
+    throw new SessionQueryValidationError(boundaryFailureMessage('session query server result', issues));
   }
   if (record.ok !== false) {
     throw new SessionQueryValidationError('session query server result.ok must be a boolean');
@@ -1057,6 +1654,30 @@ const parseSessionQueryServerResult = <Result>(
   ) {
     throw new SessionQueryValidationError('session query server result.error is invalid');
   }
+  throw new SessionQueryValidationError(boundaryFailureMessage('session query server result', issues));
+};
+
+const parseSessionQueryServerResult = <Data>(
+  value: unknown,
+  revision: string,
+  requestFingerprint: string,
+  parseData: (data: unknown) => Data,
+): SessionQueryServerResult<Data> => {
+  const decoded = decodeSessionQueryServerEnvelope(value);
+  if (Result.isFailure(decoded)) {
+    return refuseSessionQueryServerResult(value, revision, requestFingerprint, decoded.failure);
+  }
+  const envelope = decoded.success;
+  if (
+    !answersRequest(envelope, revision, requestFingerprint) ||
+    (!envelope.ok && envelope.error.revision !== revision)
+  ) {
+    return refuseSessionQueryServerResult(value, revision, requestFingerprint, UNANSWERED_REQUEST);
+  }
+  if (envelope.ok) {
+    return { data: parseData((value as { data: unknown }).data), ok: true, requestFingerprint, revision };
+  }
+  const { error } = value as { error: SessionQueryProtocolError };
   return {
     error: { message: error.message, revision, tag: error.tag },
     ok: false,
@@ -1088,9 +1709,12 @@ export const parseSessionCampaignChildrenServerResult = (
   );
 };
 
-export const parseSessionLookupResult = (value: unknown, input: SessionLookupRequest): SessionLookupResult => {
-  const request = parseSessionLookupRequest(input);
-  const requestFingerprint = sessionLookupFingerprint(request);
+const refuseSessionLookupResult = (
+  value: unknown,
+  request: SessionLookupRequest,
+  requestFingerprint: string,
+  issues: readonly BoundaryIssue[],
+): never => {
   assertSessionQueryResultSize(value, 'session lookup result');
   const record = requireRecord(value, 'session lookup result');
   assertExactKeys(record, ['found', 'requestFingerprint', 'revision', 'row'], 'session lookup result');
@@ -1102,14 +1726,31 @@ export const parseSessionLookupResult = (value: unknown, input: SessionLookupReq
   if (record.found !== (row !== null)) {
     throw new SessionQueryValidationError('session lookup result.found must match the presence of its row');
   }
-  if (
-    row !== null &&
-    row.rowId !== request.rowId &&
-    !(request.source !== undefined && sessionRowMatchesLookupSource(row, request.source))
-  ) {
+  if (row !== null && !lookupRowMatchesRequest(row, request)) {
     throw new SessionQueryValidationError('session lookup result.row does not match the requested identity');
   }
-  return { found: record.found, requestFingerprint, revision: request.revision, row };
+  throw new SessionQueryValidationError(boundaryFailureMessage('session lookup result', issues));
+};
+
+const lookupRowMatchesRequest = (row: SessionPresentationRow, request: SessionLookupRequest): boolean =>
+  row.rowId === request.rowId || (request.source !== undefined && sessionRowMatchesLookupSource(row, request.source));
+
+export const parseSessionLookupResult = (value: unknown, input: SessionLookupRequest): SessionLookupResult => {
+  const request = parseSessionLookupRequest(input);
+  const requestFingerprint = sessionLookupFingerprint(request);
+  const decoded = decodeSessionLookupResult(value);
+  if (Result.isFailure(decoded)) {
+    return refuseSessionLookupResult(value, request, requestFingerprint, decoded.failure);
+  }
+  const { row } = decoded.success;
+  if (
+    !answersRequest(decoded.success, request.revision, requestFingerprint) ||
+    (row !== null && !lookupRowMatchesRequest(row, request))
+  ) {
+    return refuseSessionLookupResult(value, request, requestFingerprint, UNANSWERED_REQUEST);
+  }
+  const result = value as SessionLookupResult;
+  return { found: result.found, requestFingerprint, revision: request.revision, row: result.row };
 };
 
 export const parseSessionLookupServerResult = (
