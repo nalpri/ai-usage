@@ -724,12 +724,12 @@ test('session intake creates a task through the inline form and opens its linked
   expect(saved.episodes[0]?.sourceSessionId).toBe('campaign-root');
 });
 
-test('list and task layouts are accessible without overflow at desktop, tablet and mobile widths', async ({
-  page,
-  request,
-}, testInfo) => {
-  const longTitle = (await detail(request, ids.longTitle)).row.thread.title;
-  for (const width of [1440, 1024, 768, 375]) {
+for (const width of [1440, 1024, 768, 375]) {
+  test(`list and task layouts are accessible without overflow at ${width} px wide`, async ({
+    page,
+    request,
+  }, testInfo) => {
+    const longTitle = (await detail(request, ids.longTitle)).row.thread.title;
     await page.setViewportSize({ width, height: 1000 });
     await open(page);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
@@ -764,10 +764,13 @@ test('list and task layouts are accessible without overflow at desktop, tablet a
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     await assertAxe(page);
     await page.screenshot({ path: testInfo.outputPath(`work-task-${width}.png`), fullPage: true });
-  }
-  await page.emulateMedia({ colorScheme: 'dark' });
-  await assertAxe(page);
-});
+    if (width === 375) {
+      // The dark scheme is scanned once, on the narrowest task page, where the loop used to end.
+      await page.emulateMedia({ colorScheme: 'dark' });
+      await assertAxe(page);
+    }
+  });
+}
 
 test('work exposes artifact links and independent states, with a global recent view and reversible chronology order', async ({
   page,

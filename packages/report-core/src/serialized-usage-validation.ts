@@ -258,7 +258,6 @@ const isTitleSource = (value: unknown): boolean =>
 
 const hasValidSerializedUsageFields = (
   value: Record<string, unknown>,
-  requireSource: boolean,
 ): value is Record<string, unknown> & SerializedUsageRowWithSource =>
   isNullableIsoTimestamp(value.activeDate) &&
   isOptionalBoolean(value.ambiguous) &&
@@ -304,7 +303,7 @@ const hasValidSerializedUsageFields = (
   isNonNegativeSafeInteger(value.tools) &&
   isNonNegativeSafeInteger(value.turns) &&
   isOptionalBoolean(value.usageUnavailable) &&
-  (value.source === undefined ? !requireSource : isSerializedUsageRowSource(value.source));
+  (value.source === undefined || isSerializedUsageRowSource(value.source));
 
 const legacySessionLabel = (value: Record<string, unknown>): string =>
   `${String(value.name)}${value.partial === true ? ' ~' : ''}${value.subagent === true ? ' ↳' : ''}${
@@ -413,19 +412,10 @@ export const hasValidSerializedUsageDerivedFields = (value: Record<string, unkno
   );
 };
 
-export const isSerializedUsageRowWithSource = (
-  value: unknown,
-  allowedKeys: ReadonlySet<string> = SERIALIZED_USAGE_ROW_KEYS,
-): value is Record<string, unknown> & SerializedUsageRowWithSource =>
-  isRecord(value) &&
-  hasOnlyKeys(value, allowedKeys) &&
-  hasValidSerializedUsageFields(value, true) &&
-  hasValidSerializedUsageDerivedFields(value);
-
 export const isSerializedUsageRowShape = (
   value: unknown,
   allowedKeys: ReadonlySet<string> = SERIALIZED_USAGE_ROW_KEYS,
-): boolean => isRecord(value) && hasOnlyKeys(value, allowedKeys) && hasValidSerializedUsageFields(value, false);
+): boolean => isRecord(value) && hasOnlyKeys(value, allowedKeys) && hasValidSerializedUsageFields(value);
 
 export const isSerializedUsageRow = (
   value: unknown,
@@ -433,7 +423,7 @@ export const isSerializedUsageRow = (
 ): value is SerializedUsageRow =>
   isRecord(value) &&
   hasOnlyKeys(value, allowedKeys) &&
-  hasValidSerializedUsageFields(value, false) &&
+  hasValidSerializedUsageFields(value) &&
   hasValidSerializedUsageDerivedFields(value);
 
 export const isJsonSafeValue = (value: unknown): value is JsonValue => {
