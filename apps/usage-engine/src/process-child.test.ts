@@ -151,6 +151,22 @@ const statusRequest = (rendezvous: UsageEngineRendezvous, token?: string): Promi
   });
 
 describe('usage engine real process lifecycle', () => {
+  test('refuses to start with an unrecognised AI_USAGE_PERF before it touches the store', async () => {
+    const fixture = await createFixture();
+    const refused = await finishChild(
+      spawnEngine({ ...fixture, env: { ...fixture.env, AI_USAGE_PERF: 'yes' } }, ['serve', '--port', '0']),
+    );
+
+    expect(refused.exitCode).toBe(1);
+    expect(refused.stderr.trimEnd().split('\n').slice(-2)).toEqual([
+      'Usage engine failed to start or complete its command.',
+      'usage-engine startupFailureKind=startup-failure startupReason=perf-flag-invalid',
+    ]);
+    expect(refused.stderr).not.toContain('yes');
+    await expect(lstat(fixture.databasePath)).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(lstat(fixture.stateDirectory)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
   test('serves authenticated status, rejects a second writer, and cleans up on SIGTERM', async () => {
     const fixture = await createFixture();
     const primary = spawnEngine(fixture, ['serve', '--port', '0']);

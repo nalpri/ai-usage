@@ -3,6 +3,7 @@ import { writeSync } from 'node:fs';
 import { makeAiUsageWideEventResource } from '@ai-usage/effect-runtime';
 import { makeEngineWideEventSinkLayer, resolveWideEventLogDirectory } from '@ai-usage/effect-runtime/node';
 import { createLocalHistoryStorage } from '@ai-usage/local-machine/local-history';
+import { PerfFlagError, perfEnabled } from '@ai-usage/report-core/perf-flag';
 import { parseUsageEngineInstanceId, type UsageEngineInstanceId } from '@ai-usage/usage-engine-control';
 import { createUsageEngineBearerToken } from '@ai-usage/usage-engine-control/node';
 import { UsageEngineStartupError, type UsageEngineStartupPhase } from '@ai-usage/usage-engine-runtime';
@@ -112,6 +113,9 @@ export const runUsageEngineMain = async (
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<number> => {
   const mode = parseUsageEngineProcessArguments(args);
+  // Every perf span reads the flag again when it runs; an unrecognised value is refused here, before the
+  // store is touched, instead of failing inside a running collection.
+  perfEnabled(env);
   const paths = resolveUsageEngineProcessPaths({ env });
   const logDirectory = await resolveWideEventLogDirectory(env);
   const termination = createUsageEngineTermination(process, (signal) => {
@@ -132,6 +136,9 @@ export const runUsageEngineMain = async (
 
 /** `command-failure`: a `once` run whose runtime started, then failed (design decision 9 of plan 159). */
 export type UsageEngineStartupFailureKind = 'command-failure' | 'startup-failure' | 'writer-lock-contended';
+
+/** The one reason `main` names itself: `AI_USAGE_PERF` holds a value outside its vocabulary (no phase, nothing started). */
+const PERF_FLAG_INVALID_REASON = 'perf-flag-invalid';
 
 export interface UsageEngineStartupDiagnostic {
   readonly kind: UsageEngineStartupFailureKind;
@@ -179,6 +186,7 @@ const isStartupError = (value: unknown): value is UsageEngineStartupError => val
 const isWriterLockContended = (value: unknown): value is UsageEngineWriterLockContendedError =>
   value instanceof UsageEngineWriterLockContendedError;
 const isCommandError = (value: unknown): value is UsageEngineCommandError => value instanceof UsageEngineCommandError;
+const isPerfFlagError = (value: unknown): value is PerfFlagError => value instanceof PerfFlagError;
 const isReasonedStoreError = (value: unknown): value is UsageStoreError =>
   value instanceof UsageStoreError && usageStoreErrorReasonFrom(value) !== undefined;
 
@@ -193,7 +201,8 @@ export const usageEngineStartupFailureKind = (error: unknown): UsageEngineStartu
 
 /**
  * The phase comes from the closed `UsageEngineStartupPhase` union; the reason only from the usage
- * store's closed reason list or the source-control startup error's own closed reason. A command
+ * store's closed reason list, the source-control startup error's own closed reason, or
+ * `perf-flag-invalid` for a run refused before any phase. A command
  * failure has no phase (startup finished) and takes the first usage store error's closed reason.
  */
 export const usageEngineStartupDiagnostic = (error: unknown): UsageEngineStartupDiagnostic => {
@@ -204,7 +213,9 @@ export const usageEngineStartupDiagnostic = (error: unknown): UsageEngineStartup
   }
   const startupError = findStartupCause(error, isStartupError);
   if (startupError === undefined) {
-    return { kind };
+    return findStartupCause(error, isPerfFlagError) === undefined
+      ? { kind }
+      : { kind, reason: PERF_FLAG_INVALID_REASON };
   }
   const cause = startupError.cause;
   const reason = cause instanceof SourceControlStartupError ? cause.reason : usageStoreErrorReasonFrom(cause);
