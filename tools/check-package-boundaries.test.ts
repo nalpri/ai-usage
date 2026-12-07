@@ -877,6 +877,60 @@ describe('package boundary guard', () => {
     expect(violations).not.toContainEqual(expect.objectContaining({ specifier: '@ai-usage/skills' }));
   });
 
+  test('lets only the MCP adapter import the MCP SDK v2 packages', async () => {
+    const root = await createFixture();
+    await writePackage(
+      root,
+      'packages',
+      'mcp-adapter',
+      { name: '@ai-usage/mcp-adapter' },
+      "import '@modelcontextprotocol/server';\nimport '@modelcontextprotocol/server/stdio';\nimport '@modelcontextprotocol/client';\n",
+    );
+    await writePackage(
+      root,
+      'packages',
+      'report-data',
+      { name: '@ai-usage/report-data' },
+      "import '@modelcontextprotocol/server';\nimport '@modelcontextprotocol/core';\n",
+    );
+
+    const violations = await collectFixtureViolations(root);
+    expect(violations).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          file: 'packages/report-data/src/index.ts',
+          packageName: '@ai-usage/report-data',
+          specifier: '@modelcontextprotocol/server',
+        }),
+        expect.objectContaining({
+          file: 'packages/report-data/src/index.ts',
+          packageName: '@ai-usage/report-data',
+          specifier: '@modelcontextprotocol/core',
+        }),
+      ]),
+    );
+    expect(violations).not.toContainEqual(expect.objectContaining({ packageName: '@ai-usage/mcp-adapter' }));
+  });
+
+  test('refuses the MCP SDK v1 everywhere, the MCP adapter included', async () => {
+    const root = await createFixture();
+    await writePackage(
+      root,
+      'packages',
+      'mcp-adapter',
+      { name: '@ai-usage/mcp-adapter' },
+      "import '@modelcontextprotocol/sdk/server/mcp.js';\n",
+    );
+
+    expect(await collectFixtureViolations(root)).toContainEqual(
+      expect.objectContaining({
+        file: 'packages/mcp-adapter/src/index.ts',
+        packageName: '@ai-usage/mcp-adapter',
+        specifier: '@modelcontextprotocol/sdk/server/mcp.js',
+      }),
+    );
+  });
+
   test('keeps Web foundation production modules from importing features', async () => {
     const root = await createFixture();
     await writePackage(root, 'apps', 'web', { name: '@ai-usage/web' });
