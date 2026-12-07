@@ -106,6 +106,17 @@ const createSurface = () => {
       observed = [...observed, read];
     },
     answer: (read: string) => latest(read).resolve(`${read} answered`),
+    /**
+     * This page answers, then another query updates the cache `microtasks` later, with no flush between:
+     * the cache event and the answer land in one turn, on either side of the Retry's wait.
+     */
+    answerThenUnrelatedUpdate: async (read: string, microtasks: number) => {
+      latest(read).resolve(`${read} answered`);
+      for (let tick = 0; tick < microtasks; tick += 1) {
+        await Promise.resolve();
+      }
+      client.setQueryData(['unrelated'], microtasks);
+    },
     /** The surface stops observing a page: its observer is destroyed, as a rewritten page chain does. */
     drop: (read: string) => {
       observers.get(read)?.leave();
@@ -159,13 +170,17 @@ type Surface = ReturnType<typeof createSurface>;
 type Step =
   | readonly ['add' | 'answer' | 'drop' | 'fail' | 'focus', string]
   | readonly ['leave' | 'press' | 'publish']
+  | readonly ['answerThenUnrelatedUpdate', string, number]
   | readonly [
       'expect',
       { readonly requests: Record<string, number>; readonly retry: boolean | 'busy'; readonly aborted?: number },
     ];
 
-const run = (surface: Surface, step: Exclude<Step, readonly ['expect', unknown]>): void => {
+const run = async (surface: Surface, step: Exclude<Step, readonly ['expect', unknown]>): Promise<void> => {
   switch (step[0]) {
+    case 'answerThenUnrelatedUpdate':
+      await surface.answerThenUnrelatedUpdate(step[1], step[2]);
+      return;
     case 'add':
     case 'answer':
     case 'drop':
@@ -306,6 +321,22 @@ const rows: readonly { readonly name: string; readonly steps: readonly Step[] }[
       ['expect', { aborted: 0, requests: { a: 2 }, retry: true }],
     ],
   },
+  // A page's answer and another query's cache update in one turn, the update up to four microtasks
+  // after the answer: the Retry must see the answer on whichever side of its wait it lands.
+  ...Array.from({ length: 5 }, (_, microtasks) => ({
+    name: `a page that answers ${microtasks} microtasks before an unrelated cache update still ends the Retry`,
+    steps: [
+      ['add', 'a'],
+      ['add', 'b'],
+      ['fail', 'a'],
+      ['fail', 'b'],
+      ['press'],
+      ['fail', 'a'],
+      ['expect', { requests: { a: 2, b: 2 }, retry: 'busy' }],
+      ['answerThenUnrelatedUpdate', 'b', microtasks],
+      ['expect', { requests: { a: 2, b: 2 }, retry: false }],
+    ] satisfies readonly Step[],
+  })),
 ];
 
 describe('the Retry of a Work surface (rule A)', () => {
@@ -321,7 +352,7 @@ describe('the Retry of a Work surface (rule A)', () => {
             expect(Object.values(aborted).reduce((total, count) => total + count, 0)).toBe(step[1].aborted);
           }
         } else {
-          run(surface, step);
+          await run(surface, step);
           await flush();
         }
       }

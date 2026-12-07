@@ -59,20 +59,28 @@ const observedReadsTurn = (cache: QueryCache, observed: () => readonly ObservedR
   };
 };
 
-/** Settles at the next change of any read (a request starts or ends, an observer comes or goes) or when the owner leaves. */
-const nextCacheChange = (cache: QueryCache, owner: AbortSignal): Promise<void> =>
+/**
+ * The observed reads once they may have moved: at once when every one is already idle (or the owner has
+ * left), else at the next change of any read (a request starts or ends, an observer comes or goes) or
+ * when the owner leaves. It subscribes before it reads the reads, so a change made between the previous
+ * turn and this wait is seen by the read, and one made after it reaches the subscription: none is lost.
+ */
+const nextObservedReadsTurn = (
+  cache: QueryCache,
+  observed: () => readonly ObservedRead[],
+  owner: AbortSignal,
+): Promise<ObservedReadsTurn> =>
   new Promise((resolve) => {
-    if (owner.aborted) {
-      resolve();
-      return;
-    }
     const settle = () => {
       unsubscribe();
       owner.removeEventListener('abort', settle);
-      resolve();
+      resolve(observedReadsTurn(cache, observed));
     };
     const unsubscribe = cache.subscribe(settle);
     owner.addEventListener('abort', settle, { once: true });
+    if (owner.aborted || observedReadsTurn(cache, observed).fetchStatus === 'idle') {
+      settle();
+    }
   });
 
 /**
@@ -98,10 +106,7 @@ export const refetchAll = async (
     }
     return Promise.resolve(observedReadsTurn(cache, observed));
   };
-  const join = async () => {
-    await nextCacheChange(cache, owner);
-    return observedReadsTurn(cache, observed);
-  };
+  const join = () => nextObservedReadsTurn(cache, observed, owner);
   const ended = await askUntilReadEnds(ask, join, () => !owner.aborted);
   return !owner.aborted && ended.fetchStatus === 'idle' && ended.answered;
 };
