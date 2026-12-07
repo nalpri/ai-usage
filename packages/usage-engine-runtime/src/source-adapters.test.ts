@@ -4482,7 +4482,7 @@ describe('source run branches (plan 127 characterization)', () => {
     }
   });
 
-  test('a Work fact run whose detection answers misconfigured collects nothing and records no run', async () => {
+  test('a Work fact run whose detection answers misconfigured fails as a config failure, collects nothing and records no run', async () => {
     const home = mkdtempSync(path.join(tmpdir(), 'engine-work-fact-misconfigured-'));
     try {
       const dbPath = usageStorePath(home);
@@ -4494,23 +4494,21 @@ describe('source run branches (plan 127 characterization)', () => {
         ghAvailable: () => true,
         workFactProcessRunner: fakeJiraRunner(calls),
       });
-      for (const [id, expected] of [
-        ['jira.issues', (reason: unknown) => reason],
-        ['github.pull-requests', () => ({ code: 'run-unavailable' })],
-      ] as const) {
+      for (const id of ['jira.issues', 'github.pull-requests'] as const) {
         const source = registry.get(id);
         const detection = await Effect.runPromise(source?.detect ?? Effect.die('missing source'));
         const progress: unknown[] = [];
 
-        const result = await Effect.runPromise(source?.run(progressContext(progress)) ?? Effect.die('missing source'));
+        const exit = await Effect.runPromiseExit(
+          source?.run(progressContext(progress)) ?? Effect.die('missing source'),
+        );
 
         expect(detection.availability).toBe('misconfigured');
-        expect(result).toMatchObject({
-          changed: false,
-          inputCount: 0,
-          outputCount: 0,
-          unavailable: expected(detection.reason),
-          warnings: [],
+        const failure = Exit.isFailure(exit) ? exit.cause.reasons.find((reason) => reason._tag === 'Fail') : undefined;
+        expect(failure?._tag === 'Fail' ? failure.error : exit).toMatchObject({
+          _tag: 'SourceRunError',
+          kind: 'config-invalid',
+          sourceId: id,
         });
         expect(progress).toEqual([{ phase: 'discovering' }]);
       }

@@ -3,6 +3,12 @@ import type { BoundedRun } from '@ai-usage/local-collectors/executor-observation
 import type { PullRequestLink } from '@ai-usage/local-collectors/github-pull-requests';
 import type { BoundedProcessRunner } from '@ai-usage/local-machine/bounded-process';
 import { LocalHistoryError } from '@ai-usage/local-machine/errors';
+import {
+  LocalHistoryStorage,
+  type LocalHistoryStorage as LocalHistoryStorageService,
+} from '@ai-usage/local-machine/local-history';
+import { readMergedAiUsageConfigFrom } from '@ai-usage/local-machine/machine-config';
+import type { AiUsageConfig } from '@ai-usage/report-core/project-alias';
 import type { UsageMachine } from '@ai-usage/report-core/snapshot';
 import type {
   CollectionSourceId,
@@ -126,6 +132,18 @@ export const configFailure = (sourceId: CollectionSourceId, cause: unknown): Sou
       })
     : sourceFailure(sourceId, cause);
 
+/** A run's read of the merged ai-usage config; a config it cannot use fails as `configFailure`. */
+export const readAiUsageConfigForRun = (
+  sourceId: CollectionSourceId,
+  storage: LocalHistoryStorageService,
+  configCwd: string | undefined,
+): Effect.Effect<AiUsageConfig, SourceRunError> =>
+  readMergedAiUsageConfigFrom(configCwd).pipe(
+    Effect.provideService(LocalHistoryStorage, storage),
+    Effect.catchDefect((cause: unknown) => Effect.fail(cause)),
+    Effect.mapError((cause) => configFailure(sourceId, cause)),
+  );
+
 /** What a Collection source's run supplies: everything but the change answer, which the store gives. */
 export type SourceCollectionResult = Omit<SourceRunResult, 'changed' | 'servedProjectionChanged'>;
 
@@ -134,9 +152,13 @@ type CollectionRun = Effect.Effect<SourceCollectionResult, SourceRunError>;
 interface CollectionSourceCommon {
   readonly dbPath: string;
   readonly detect: Effect.Effect<SourceDetectionResult>;
-  /** The detection a run repeats before it collects: `detect`, unless the source first retries a broken input. */
-  readonly detectForRun?: Effect.Effect<SourceDetectionResult, SourceRunError>;
   readonly id: CollectionSourceId;
+  /**
+   * The read whose failure makes `detect` report `misconfigured` (the ai-usage config, for one), failing with
+   * its cause. A run whose detection reports `misconfigured` reads it again (`detectForRun`), so the run fails
+   * with that cause instead of reading as a missing input.
+   */
+  readonly misconfiguredRead?: Effect.Effect<unknown, SourceRunError>;
   /** The progress phase a run reports before its detection. */
   readonly phase: 'reading' | 'discovering';
   /**
@@ -177,6 +199,30 @@ const prepareCollection = <Prepared>(
 };
 
 /**
+ * The detection a run repeats before it collects. When it reports `misconfigured` and the source names
+ * the read behind it, the run reads that again and fails with its cause. When it reads, it was repaired
+ * since: detect again. When that detection finds it broken again, the run fails with the cause of the
+ * next read, or as a source failure when that read succeeds: it changed while the run read it.
+ */
+const detectForRun = (input: CollectionSourceCommon): Effect.Effect<SourceDetectionResult, SourceRunError> =>
+  Effect.gen(function* () {
+    const availability = yield* input.detect;
+    const read = input.misconfiguredRead;
+    if (availability.availability !== 'misconfigured' || read === undefined) {
+      return availability;
+    }
+    yield* read;
+    const again = yield* input.detect;
+    if (again.availability !== 'misconfigured') {
+      return again;
+    }
+    yield* read;
+    return yield* Effect.fail(
+      sourceFailure(input.id, new Error('The source configuration changed while the run read it.')),
+    );
+  });
+
+/**
  * One run of a source between its two generation reads: the write before detection, the phase,
  * the detection again (the input may have gone since the scheduler's), then the unavailable answer
  * or the collection.
@@ -185,7 +231,7 @@ const collectOnce = <Prepared>(input: CollectionSourceInput<Prepared>, context: 
   Effect.gen(function* () {
     const collect = yield* prepareCollection(input, context);
     yield* reportProgress(context, { phase: input.phase });
-    const availability = yield* input.detectForRun ?? input.detect;
+    const availability = yield* detectForRun(input);
     if (availability.availability !== 'detected') {
       return yield* input.unavailable?.(availability) ?? Effect.succeed(sourceUnavailableResult());
     }
