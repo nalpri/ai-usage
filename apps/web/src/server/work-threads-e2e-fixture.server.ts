@@ -663,14 +663,24 @@ const seedRecords = (
   return records;
 };
 
-/** A campaign root counts its served members except classifiers, as the store's evidence read does. */
-const withShownMembers = (sessions: ReadonlyMap<string, ServedSession>, session: ServedSession): ServedSession => {
+/**
+ * A campaign root counts its served members except classifiers and the members the task detached, as the
+ * store's evidence read does.
+ */
+const withShownMembers = (
+  sessions: ReadonlyMap<string, ServedSession>,
+  vetoed: ReadonlySet<string>,
+  session: ServedSession,
+): ServedSession => {
   const { campaign } = session;
   if (campaign?.root !== true) {
     return session;
   }
   const shownMembers = [...sessions.values()].filter(
-    (candidate) => candidate.campaign?.key === campaign.key && candidate.member.origin !== 'classifier',
+    (candidate) =>
+      candidate.campaign?.key === campaign.key &&
+      candidate.member.origin !== 'classifier' &&
+      !vetoed.has(sessionKeyOf(candidate)),
   ).length;
   return { ...session, campaign: { ...campaign, shownMembers } };
 };
@@ -731,7 +741,7 @@ const sessionEvidence = (
     branchSessionLinks: [],
     generatedAt: WORK_THREADS_SYNTHETIC_NOW,
     revision: SYNTHETIC_REVISION,
-    sessions: [...selected.values()].map((session) => withShownMembers(sessions, session)),
+    sessions: [...selected.values()].map((session) => withShownMembers(sessions, vetoed, session)),
     truncated,
   };
 };

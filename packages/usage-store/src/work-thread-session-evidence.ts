@@ -171,12 +171,7 @@ const EVIDENCE_MEMBER_DETAILS = `
   metadata.tok_cr AS volume_tok_cr, metadata.tok_cw AS volume_tok_cw,
   metadata.usage_unavailable AS volume_usage_unavailable, metadata.sort_partial AS volume_sort_partial,
   json_type(metadata.source_row_json, '$.modelSegments') IS NULL AS volume_no_model_segments,
-  metadata.campaign_key AS volume_campaign_key,
-  CASE WHEN metadata.campaign_root = 1 THEN (
-    SELECT COUNT(*) FROM served_report_rows campaign_member
-    WHERE campaign_member.revision = metadata.revision AND campaign_member.campaign_key = metadata.campaign_key
-      AND (campaign_member.origin IS NULL OR campaign_member.origin <> 'classifier')
-  ) END AS campaign_shown_members`;
+  metadata.campaign_key AS volume_campaign_key`;
 
 const servedFlag = (value: unknown): boolean | null => {
   if (value === 0 || value === 1) {
@@ -228,10 +223,19 @@ const sessionVolumeOf = (row: Record<string, unknown>, harness: string): WorkThr
   }
 };
 
-/** The served campaign a session belongs to; `shownMembers` counts the root's non-classifier members. */
-const sessionCampaignOf = (row: Record<string, unknown>): WorkThreadSessionEvidenceCampaign | null => {
+const campaignMembersKey = (threadId: string, campaignKey: unknown): string => JSON.stringify([threadId, campaignKey]);
+
+/**
+ * The served campaign a session belongs to; a root's `shownMembers` counts the campaign's non-classifier
+ * members the task has not detached, read per task (`campaignMembers`, keyed by `campaignMembersKey`).
+ */
+const sessionCampaignOf = (
+  row: Record<string, unknown>,
+  campaignMembers: ReadonlyMap<string, unknown>,
+  threadId: string,
+): WorkThreadSessionEvidenceCampaign | null => {
   const root = servedFlag(row.campaign_root);
-  const shown = row.campaign_shown_members;
+  const shown = campaignMembers.get(campaignMembersKey(threadId, row.volume_campaign_key));
   if (typeof row.volume_campaign_key !== 'string' || row.volume_campaign_key.length === 0 || root === null) {
     return null;
   }
@@ -247,6 +251,8 @@ const evidenceOptionalText = (value: unknown, maximum = 4096): string | null =>
 
 interface SessionEvidencePage {
   readonly branches: ReadonlyMap<string, readonly Record<string, unknown>[]>;
+  /** Per task and campaign root read: the campaign's non-classifier members the task has not detached. */
+  readonly campaignMembers: ReadonlyMap<string, unknown>;
   readonly children: ReadonlyMap<string, readonly Record<string, unknown>[]>;
   readonly desktops: ReadonlyMap<string, Record<string, unknown>>;
   readonly generatedAt: CanonicalInstant | null;
@@ -277,6 +283,56 @@ const groupEvidenceRecords = (values: readonly unknown[]): Map<string, Record<st
     grouped.set(key, group);
   }
   return grouped;
+};
+
+/**
+ * One read for every campaign root the page holds: per task, the campaign's non-classifier served members
+ * that task has not detached. A member the task detached is an intentional exclusion (ADR 0080, 0081), as
+ * in the children read, so it is not a member the task failed to read.
+ */
+const readCampaignMembers = (
+  db: SqliteDatabase,
+  revision: string,
+  scopes: readonly Omit<QueryWorkThreadSessionEvidenceInput, 'dbPath'>[],
+  evidence: Pick<SessionEvidencePage, 'children' | 'roots'>,
+): ReadonlyMap<string, unknown> => {
+  const requests = new Map<string, readonly string[]>();
+  for (const link of scopes.flatMap((scope) => scope.links)) {
+    const rows = [
+      ...(evidence.roots.get(link.key) ?? []),
+      ...(evidence.children.get(JSON.stringify([link.threadId, link.key])) ?? []),
+    ];
+    for (const row of rows) {
+      if (link.detachedAt === null && row.campaign_root === 1 && typeof row.volume_campaign_key === 'string') {
+        const key = campaignMembersKey(link.threadId, row.volume_campaign_key);
+        requests.set(key, [key, link.threadId, row.volume_campaign_key]);
+      }
+    }
+  }
+  if (requests.size === 0) {
+    return new Map();
+  }
+  return new Map(
+    db
+      .query(`WITH requested AS MATERIALIZED (
+      SELECT json_extract(value, '$[0]') AS request_key, json_extract(value, '$[1]') AS thread_id,
+        json_extract(value, '$[2]') AS campaign_key FROM json_each(?)
+    ) SELECT requested.request_key, (
+      SELECT COUNT(*) FROM served_report_rows campaign_member
+      WHERE campaign_member.revision = ? AND campaign_member.campaign_key = requested.campaign_key
+        AND (campaign_member.origin IS NULL OR campaign_member.origin <> 'classifier')
+        AND ${nonDetachedSessionSql(
+          'campaign_member.machine_id',
+          "json_extract(campaign_member.source_row_json, '$.source.harnessKey')",
+          "json_extract(campaign_member.source_row_json, '$.source.sourceSessionId')",
+        )}
+    ) AS shown_members FROM requested`)
+      .all(JSON.stringify([...requests.values()]), revision)
+      .map((value) => {
+        const row = record(value);
+        return [validated(evidenceText(row.request_key), 'campaign request key'), row.shown_members] as const;
+      }),
+  );
 };
 
 /** All page evidence uses one snapshot and a fixed number of identity-scoped SQL reads. */
@@ -333,6 +389,7 @@ const readSessionEvidencePage = (
       desktops: new Map(),
       branches: new Map(),
       nativeRoots,
+      campaignMembers: new Map(),
     };
   }
   const current = record(currentValue);
@@ -530,7 +587,8 @@ const readSessionEvidencePage = (
     ) SELECT * FROM ranked WHERE rank <= ? ORDER BY request_key, rank`)
           .all(JSON.stringify([...branchRequests.values()]), revision, WORK_THREAD_VIEW_BOUNDS.maxEpisodeChildren + 1),
   );
-  return { revision, generatedAt, roots, children, desktops, branches, nativeRoots };
+  const campaignMembers = readCampaignMembers(db, revision, scopes, { roots, children });
+  return { revision, generatedAt, roots, children, desktops, branches, nativeRoots, campaignMembers };
 };
 
 const readThreadSessionEvidence = (
@@ -573,7 +631,7 @@ const readThreadSessionEvidence = (
       },
     };
   };
-  const add = (raw: unknown, harness: string, declaredParent?: string) => {
+  const add = (raw: unknown, harness: string, threadId: string, declaredParent?: string) => {
     const row = record(raw);
     const machineId = validated(evidenceText(row.machine_id, 512), 'session machine');
     const sourceSessionId = validated(evidenceText(row.source_session_id, 512), 'session identity');
@@ -614,7 +672,7 @@ const readThreadSessionEvidence = (
         title: validated(evidenceText(row.title), 'session title'),
       },
       volume: sessionVolumeOf(row, harness),
-      campaign: sessionCampaignOf(row),
+      campaign: sessionCampaignOf(row, page.campaignMembers, threadId),
     };
     sessions.set(JSON.stringify([machineId, harness, sourceSessionId]), entry);
     return desktop?.desktopSessionId ?? null;
@@ -654,7 +712,7 @@ const readThreadSessionEvidence = (
           campaign: null,
         });
       } else if (roots.length === 1) {
-        add(roots[0], parsed.harness);
+        add(roots[0], parsed.harness, link.threadId);
       } else {
         truncated = true;
         continue;
@@ -669,7 +727,7 @@ const readThreadSessionEvidence = (
           continue;
         }
         const childHarness = validated(evidenceText(child.harness_key, 512), 'child harness');
-        add(child, childHarness, childHarness === parsed.harness ? parsed.sessionId : undefined);
+        add(child, childHarness, link.threadId, childHarness === parsed.harness ? parsed.sessionId : undefined);
       }
     } else if (parsed?.kind === 'branch') {
       const paths = page.branches.get(JSON.stringify([link.threadId, input.machineId, link.key])) ?? [];

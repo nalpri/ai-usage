@@ -35,7 +35,7 @@ import { applyWorkThreadCommand } from './work-thread-commands';
 import type { WorkThreadCombineSuggestionEntry } from './work-thread-reads';
 import { workThreadSchemaSql } from './work-thread-schema';
 import { seedWorkThreads, type WorkThreadSeed } from './work-thread-seeding';
-import { queryWorkThreadSessionEvidence } from './work-thread-session-evidence';
+import { queryWorkThreadSessionEvidence, type WorkThreadSessionEvidence } from './work-thread-session-evidence';
 import {
   applyWorkThreadWaitObservations,
   attachDeclaredWorkThreadSessions,
@@ -973,6 +973,79 @@ describe('work thread store', () => {
         state: 'zero',
         unpricedFreshTokens: 0,
       });
+    } finally {
+      db.close();
+    }
+  });
+
+  test('a campaign member detached from one task leaves that task shown members, not the other task', async () => {
+    const fixture = await evidenceFixture();
+    const { db, dbPath, store, addSession, createThread } = fixture;
+    try {
+      addSession('detach-root', 'Root');
+      addSession('detach-child', 'Child', { parent: 'detach-root' });
+      setServed(db, 1, { campaign_key: 'campaign-detach' });
+      setServed(db, 2, { campaign_key: 'campaign-detach' });
+      const first = await createThread([
+        { kind: 'session', key: `session:${MACHINE}/codex/detach-root` },
+        { kind: 'session', key: `session:${MACHINE}/codex/detach-child` },
+      ]);
+      const second = await createThread([{ kind: 'session', key: `session:${MACHINE}/codex/detach-root` }]);
+      const links = async (threadId: string) =>
+        (await run(store.queryWorkThreadLinks({ dbPath, threadIds: [threadId] }))).filter(
+          (link) => link.detachedAt === null,
+        );
+      const child = (await links(first)).find((link) => link.key.endsWith('/detach-child'));
+      if (!child) {
+        throw new Error('Expected child link');
+      }
+      await run(
+        store.applyWorkThreadCommand({
+          dbPath,
+          machineId: MACHINE,
+          now: LATER,
+          command: { commandId: randomUUID(), op: 'detach-link', threadId: first, linkId: child.linkId },
+        }),
+      );
+      const rootCampaign = (evidence: WorkThreadSessionEvidence) =>
+        evidence.sessions.find((entry) => entry.member.sourceSessionId === 'detach-root')?.campaign;
+      const batch = await run(
+        store.queryWorkThreadSessionEvidence({
+          dbPath,
+          threads: [
+            { threadId: first, machineId: MACHINE, links: await links(first) },
+            { threadId: second, machineId: MACHINE, links: await links(second) },
+          ],
+        }),
+      );
+      expect(batch[0]?.evidence.sessions.map((entry) => entry.member.sourceSessionId)).toEqual(['detach-root']);
+      // The detached child is an intentional exclusion of the first task, never a member it failed to read.
+      expect(batch[0] && rootCampaign(batch[0].evidence)).toEqual({
+        key: 'campaign-detach',
+        root: true,
+        shownMembers: 1,
+      });
+      expect(batch[1] && rootCampaign(batch[1].evidence)).toEqual({
+        key: 'campaign-detach',
+        root: true,
+        shownMembers: 2,
+      });
+      const single = await run(
+        store.queryWorkThreadSessionEvidence({ dbPath, machineId: MACHINE, links: await links(first) }),
+      );
+      expect(rootCampaign(single)?.shownMembers).toBe(1);
+      await run(
+        store.applyWorkThreadCommand({
+          dbPath,
+          machineId: MACHINE,
+          now: LATER,
+          command: { commandId: randomUUID(), op: 'link', threadId: first, kind: 'session', key: child.key },
+        }),
+      );
+      const relinked = await run(
+        store.queryWorkThreadSessionEvidence({ dbPath, machineId: MACHINE, links: await links(first) }),
+      );
+      expect(rootCampaign(relinked)?.shownMembers).toBe(2);
     } finally {
       db.close();
     }

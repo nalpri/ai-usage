@@ -3758,5 +3758,33 @@ describe('Work thread volume evidence (characterization)', () => {
         expect({ threadId, volume: listed?.volume }).toEqual({ threadId, volume: (await detail(threadId)).row.volume });
       }
     });
+
+    test('a campaign member the task detached is an intentional exclusion: the task stays complete', async () => {
+      const { dbPath, tasks, detail } = await seededVolumes();
+      const threadId = await create(
+        dbPath,
+        [sessionLink('volume-complete-root'), sessionLink('volume-complete-child')],
+        'A family with a detached child',
+      );
+      const links = await run(queryWorkThreadLinks({ dbPath, threadIds: [threadId] }));
+      const child = links.find((link) => link.key === sessionLink('volume-complete-child').key);
+      if (child === undefined) {
+        throw new Error('Missing the child link');
+      }
+      await command(dbPath, { commandId: randomUUID(), op: 'detach-link', threadId, linkId: child.linkId });
+      const { row } = await detail(threadId);
+      expect(row).toMatchObject({ sessionCount: 1, delegatedSessionCount: 0 });
+      expect(row.volume).toEqual({
+        apiValue: usageRowApiPriceMeasurement(extraRows.completeRoot),
+        coverage: 'complete',
+        measuredSessions: 1,
+        rootOwnedSessions: 0,
+        unmeasuredSessions: 0,
+      });
+      // The task that keeps the child still reads the whole campaign.
+      expect((await detail(tasks.complete)).row.volume).toMatchObject({ coverage: 'complete', measuredSessions: 2 });
+      const list = await run(queryWorkThreadList({ dbPath, query: QUERY, now: NOW }));
+      expect(list.rows.find((listed) => listed.thread.threadId === threadId)?.volume).toEqual(row.volume);
+    });
   });
 });
