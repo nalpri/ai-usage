@@ -1,6 +1,5 @@
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
-import * as SchemaTransformation from 'effect/SchemaTransformation';
 import { isRecord } from './datasets';
 import type {
   DelegationExecutedScope,
@@ -9,6 +8,7 @@ import type {
   DelegationReviewResult,
   FrozenDelegationScope,
 } from './delegation-contracts';
+import { BoundedList } from './delegation-request';
 import {
   DELEGATION_BOUNDS,
   DELEGATION_FINDING_SEVERITIES,
@@ -77,15 +77,6 @@ const MultilineText = (maximum: number, allowEmpty = false) =>
     ...(allowEmpty ? [] : [nonBlank]),
     Schema.makeFilter(isRenderableMultilineText),
   );
-
-/**
- * At most `maxItems` entries, counted before any entry is read; a hole reads as `undefined`, which no entry
- * schema here accepts.
- */
-const BoundedList = <Entry extends Schema.Top>(entry: Entry, maxItems: number) =>
-  Schema.declare(
-    (value: unknown): value is readonly unknown[] => Array.isArray(value) && value.length <= maxItems,
-  ).pipe(Schema.decodeTo(Schema.Array(entry), SchemaTransformation.passthroughSupertype()));
 
 const LineList = (maxItems: number, maxCharacters: number) => BoundedList(LineText(maxCharacters), maxItems);
 
