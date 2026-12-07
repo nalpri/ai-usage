@@ -1,4 +1,5 @@
 // biome-ignore-all lint/style/noExcessiveLinesPerFile: legacy, plan 127
+import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
 import { isRecord } from './datasets';
 import type {
@@ -15,7 +16,7 @@ import type {
   DelegationUsage,
   FrozenDelegationScope,
 } from './delegation-contracts';
-import { BoundedText, parseDelegationSelection } from './delegation-request';
+import { acceptedBy, BoundedText, parseDelegationSelection } from './delegation-request';
 import { DELEGATION_RESULT_BOUNDS, parseDelegationReviewResult } from './delegation-result';
 import {
   DELEGATION_ACCEPTANCE_VERDICTS,
@@ -43,8 +44,7 @@ import {
   isLiveDelegationState,
 } from './delegation-vocabulary';
 import { normalizeIsoTimestamp } from './provider-status';
-import { storedGuard } from './schema-boundary';
-import { isPrintableSkillObservationText } from './skill-observation';
+import { decodeOwned, storedGuard } from './schema-boundary';
 
 /**
  * The stored delegation job and its evaluations: strict re-validation on the way out of the store
@@ -74,9 +74,6 @@ export const DELEGATION_JOB_BOUNDS = {
 const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
 const SHA256_HEX = /^[0-9a-f]{64}$/u;
 
-const isOneOf = <const Values extends readonly string[]>(values: Values, value: unknown): value is Values[number] =>
-  typeof value === 'string' && (values as readonly string[]).includes(value);
-
 const isRenderableMultilineText = (value: string): boolean => {
   for (const character of value) {
     const codePoint = character.codePointAt(0) ?? 0;
@@ -88,32 +85,6 @@ const isRenderableMultilineText = (value: string): boolean => {
     }
   }
   return true;
-};
-
-const isLineText = (value: unknown, maximum: number): value is string =>
-  typeof value === 'string' &&
-  value.trim().length > 0 &&
-  value.length <= maximum &&
-  isPrintableSkillObservationText(value);
-
-const optionalMultiline = (value: unknown, maximum: number): string | null | undefined => {
-  if (value === null) {
-    return null;
-  }
-  return typeof value === 'string' && value.length <= maximum && isRenderableMultilineText(value) ? value : undefined;
-};
-const parseLineList = (value: unknown, maxItems: number, maxCharacters: number): readonly string[] | null => {
-  if (!Array.isArray(value) || value.length > maxItems) {
-    return null;
-  }
-  const entries: string[] = [];
-  for (const entry of value) {
-    if (!isLineText(entry, maxCharacters)) {
-      return null;
-    }
-    entries.push(entry);
-  }
-  return entries;
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -617,19 +588,32 @@ export type DelegationEvaluationInputResult =
 
 const EVALUATION_INPUT_KEYS: ReadonlySet<string> = new Set(['checks', 'kind', 'note', 'verdict']);
 
+const isEvaluationKind = acceptedBy(EvaluationKind);
+const isEvaluationInputNote = acceptedBy(Schema.NullOr(EvaluationNote));
+const isEvaluationInputChecks = acceptedBy(EvaluationChecks);
+
 /**
- * Validates a caller's evaluation payload (`kind`, `verdict`, optional `note` and `checks`). The
- * author and its label come from the edge that received the payload, never from the payload: a
- * payload naming an author is invalid, so a model cannot record an acceptance as the operator's.
+ * A caller's evaluation payload, decoded with unknown keys refused (`decodeOwned`). It decides acceptance;
+ * `evaluationInputIssues` names every issue with the same field schemas.
  */
-export const parseDelegationEvaluationInput = (
-  value: unknown,
-  edge: { readonly author: DelegationEvaluationAuthor; readonly authorLabel: string | null },
-  // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
-): DelegationEvaluationInputResult => {
-  if (!isRecord(value)) {
-    return { issues: ['evaluation must be an object with kind and verdict'], kind: 'invalid' };
-  }
+const DelegationEvaluationInputSchema = Schema.Union([
+  Schema.Struct({
+    checks: Schema.optional(EvaluationChecks),
+    kind: Schema.Literal('verification'),
+    note: Schema.optional(Schema.NullOr(EvaluationNote)),
+    verdict: Schema.Literals(DELEGATION_VERIFICATION_VERDICTS),
+  }),
+  Schema.Struct({
+    checks: Schema.optional(EvaluationChecks),
+    kind: Schema.Literal('acceptance'),
+    note: Schema.optional(Schema.NullOr(EvaluationNote)),
+    verdict: Schema.Literals(DELEGATION_ACCEPTANCE_VERDICTS),
+  }),
+]);
+const decodeEvaluationInput = decodeOwned(DelegationEvaluationInputSchema);
+
+/** Every issue of an evaluation payload, in a fixed order; values are never echoed. */
+const evaluationInputIssues = (value: Record<string, unknown>): string[] => {
   const issues: string[] = [];
   for (const key of Object.keys(value)) {
     if (key === 'author' || key === 'authorLabel') {
@@ -639,36 +623,49 @@ export const parseDelegationEvaluationInput = (
     }
   }
   const { checks, kind, note, verdict } = value;
-  if (!isOneOf(DELEGATION_EVALUATION_KINDS, kind)) {
+  if (!isEvaluationKind(kind)) {
     issues.push(`kind must be one of ${DELEGATION_EVALUATION_KINDS.join(', ')}`);
   } else if (!isDelegationVerdictForKind(kind, verdict)) {
     const verdicts = kind === 'verification' ? DELEGATION_VERIFICATION_VERDICTS : DELEGATION_ACCEPTANCE_VERDICTS;
     issues.push(`verdict must be one of ${verdicts.join(', ')} for a ${kind}`);
   }
-  const parsedNote = note === undefined ? null : optionalMultiline(note, DELEGATION_BOUNDS.maxEvaluationNoteCharacters);
-  if (parsedNote === undefined) {
+  if (note !== undefined && !isEvaluationInputNote(note)) {
     issues.push(`note must be text of at most ${DELEGATION_BOUNDS.maxEvaluationNoteCharacters} characters`);
   }
-  const parsedChecks =
-    checks === undefined
-      ? []
-      : parseLineList(checks, DELEGATION_BOUNDS.maxEvaluationChecks, DELEGATION_BOUNDS.maxEvaluationCheckCharacters);
-  if (parsedChecks === null) {
+  if (checks !== undefined && !isEvaluationInputChecks(checks)) {
     issues.push(
       `checks must be at most ${DELEGATION_BOUNDS.maxEvaluationChecks} lines of at most ${DELEGATION_BOUNDS.maxEvaluationCheckCharacters} characters`,
     );
   }
-  if (issues.length > 0 || !isOneOf(DELEGATION_EVALUATION_KINDS, kind) || !isDelegationVerdictForKind(kind, verdict)) {
+  return issues;
+};
+
+/**
+ * Validates a caller's evaluation payload (`kind`, `verdict`, optional `note` and `checks`). The
+ * author and its label come from the edge that received the payload, never from the payload: a
+ * payload naming an author is invalid, so a model cannot record an acceptance as the operator's.
+ */
+export const parseDelegationEvaluationInput = (
+  value: unknown,
+  edge: { readonly author: DelegationEvaluationAuthor; readonly authorLabel: string | null },
+): DelegationEvaluationInputResult => {
+  if (!isRecord(value)) {
+    return { issues: ['evaluation must be an object with kind and verdict'], kind: 'invalid' };
+  }
+  const issues = evaluationInputIssues(value);
+  const decoded = decodeEvaluationInput(value);
+  if (issues.length > 0 || Result.isFailure(decoded)) {
     return { issues, kind: 'invalid' };
   }
+  const { checks, kind, note, verdict } = decoded.success;
   const label = edge.authorLabel?.replace(/\s+/gu, ' ').trim() ?? '';
   return {
     evaluation: {
       author: edge.author,
       authorLabel: label.length === 0 ? null : label.slice(0, DELEGATION_JOB_BOUNDS.maxTextCharacters),
-      checks: parsedChecks ?? [],
+      checks: checks === undefined ? [] : [...checks],
       kind,
-      note: parsedNote ?? null,
+      note: note ?? null,
       verdict,
     },
     kind: 'ok',
