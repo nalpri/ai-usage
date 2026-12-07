@@ -16,7 +16,6 @@ import {
   type InternalControlState,
   type InternalSourceState,
   initialSourceControlState as initialSourceControlStateUnchecked,
-  lifecycleAfterPolicyChange,
   outcomeAfterRun,
   type PublicationJob,
   publicationRetryDelayMs,
@@ -29,34 +28,38 @@ import {
   scheduleSourceTransition as scheduleSourceTransitionUnchecked,
   setSourcePolicyTransition as setSourcePolicyTransitionUnchecked,
   sourceControlView,
+  sourceLifecycle,
   startPublicationJobTransition as startPublicationJobTransitionUnchecked,
   startSourceJobTransition as startSourceJobTransitionUnchecked,
 } from './source-control-state';
 
-/** The lifecycle a source's job, policy and availability imply (plan 145 C2). */
+/**
+ * The lifecycle a source's job, policy and availability imply (plan 145 C2), written here apart
+ * from `sourceLifecycle` so the projection is checked against the rule, not against itself.
+ */
 const impliedLifecycle = (source: InternalSourceState): SourceLifecycle => {
-  if (source.running) {
+  if (source.job === 'running') {
     return source.enabled ? 'running' : 'pausing';
   }
   if (!(source.enabled && source.availability === 'detected')) {
     return 'dormant';
   }
-  return source.queued ? 'queued' : 'scheduled';
+  return source.job === 'queued' ? 'queued' : 'scheduled';
 };
 
-/** What breaks "a source says once whether a job is queued or running" in `source`, if anything. */
-const incoherence = (source: InternalSourceState): string | undefined => {
-  const { lifecycle, queued, running } = source;
-  if (queued && running) {
-    return 'queued and running at once';
+/** A source with the lifecycle it shows, for assertions on the internal state. */
+const withLifecycle = (source: InternalSourceState) => ({ ...source, lifecycle: sourceLifecycle(source) });
+
+/** What breaks "the lifecycle a source shows follows from its one job" in `source`, if anything. */
+const incoherence = (source: InternalSourceState, lifecycle: SourceLifecycle): string | undefined => {
+  const { job } = source;
+  if ((job === 'running') !== (lifecycle === 'running' || lifecycle === 'pausing')) {
+    return `job ${job} with lifecycle ${lifecycle}`;
   }
-  if (running !== (lifecycle === 'running' || lifecycle === 'pausing')) {
-    return `running ${running} with lifecycle ${lifecycle}`;
-  }
-  if (!(queued || running || lifecycle === 'scheduled' || lifecycle === 'dormant')) {
+  if (job === 'none' && !(lifecycle === 'scheduled' || lifecycle === 'dormant')) {
     return `no job with lifecycle ${lifecycle}`;
   }
-  if (queued && !(lifecycle === 'queued' || lifecycle === 'dormant')) {
+  if (job === 'queued' && !(lifecycle === 'queued' || lifecycle === 'dormant')) {
     return `queued with lifecycle ${lifecycle}`;
   }
   const implied = impliedLifecycle(source);
@@ -65,13 +68,18 @@ const incoherence = (source: InternalSourceState): string | undefined => {
     : `lifecycle ${lifecycle} where the job, policy and availability imply ${implied}`;
 };
 
-/** Throws when a source of `state` is incoherent (an assertion helper outside `test()`, as the walk does). */
+/** Throws when the view of `state` is incoherent with its sources' jobs (an assertion helper outside `test()`, as the walk does). */
 const expectCoherent = (state: InternalControlState): InternalControlState => {
-  for (const { id } of collectionSourceDefinitions) {
-    const broken = incoherence(state.sources[id]);
+  const view = sourceControlView(state);
+  for (const entry of view.sources) {
+    const broken = incoherence(state.sources[entry.id], entry.lifecycle);
     if (broken !== undefined) {
-      throw new Error(`${id}: ${broken}`);
+      throw new Error(`${entry.id}: ${broken}`);
     }
+  }
+  const running = collectionSourceDefinitions.filter(({ id }) => state.sources[id].job === 'running').length;
+  if (view.runningCount !== running) {
+    throw new Error(`runningCount ${view.runningCount} with ${running} running jobs`);
   }
   return state;
 };
@@ -178,7 +186,7 @@ describe('source control state transitions', () => {
           ...initial.sources['cursor.sessions'],
           lastOutcome: 'success',
           lastFinishedAt: '2026-07-16T10:00:00.000Z',
-          running: true,
+          job: 'running',
         },
       },
     };
@@ -217,13 +225,13 @@ describe('source control state transitions', () => {
     const timedOut = { _tag: 'timed-out', failureKind: 'source-timeout' } as const;
     expect(outcomeAfterRun(timedOut, undefined, 0)).toBe('timed-out');
     expect(reasonAfterCompletion(timedOut, undefined, true).code).toBe('timed-out');
-    expect(lifecycleAfterPolicyChange({ ...source, availability: 'not-detected' }, true)).toBe('dormant');
+    expect(sourceLifecycle({ ...source, availability: 'not-detected', enabled: true })).toBe('dormant');
     expect(reasonForAvailability('not-detected').code).toBe('input-missing');
   });
 
   test('keeps a picked run in pausing when policy is disabled', () => {
     const source = initialSourceControlState('instance-a', ['claude.sessions'], {}, 0).sources['claude.sessions'];
-    expect(lifecycleAfterPolicyChange({ ...source, lifecycle: 'running', running: true }, false)).toBe('pausing');
+    expect(sourceLifecycle({ ...source, enabled: false, job: 'running' })).toBe('pausing');
   });
 
   test('balances queue depth for accepted, rejected, stale, and completed source jobs', () => {
@@ -235,7 +243,7 @@ describe('source control state transitions', () => {
     expect(rejected.state).toBe(accepted.state);
 
     const disabled = setSourcePolicyTransition(accepted.state, 'claude.sessions', false, 12);
-    expect(disabled.state.sources['claude.sessions'].queued).toBe(true);
+    expect(disabled.state.sources['claude.sessions'].job === 'queued').toBe(true);
     const stale = startSourceJobTransition(disabled.state, accepted.decision!, 13);
     expect(stale.decision.run).toBe(false);
     expect(stale.state.queueDepth).toBe(0);
@@ -253,7 +261,7 @@ describe('source control state transitions', () => {
     );
     expect(started.state.queueDepth).toBe(0);
     expect(finished.state.queueDepth).toBe(0);
-    expect(finished.state.sources['claude.sessions'].running).toBe(false);
+    expect(finished.state.sources['claude.sessions'].job === 'running').toBe(false);
   });
 
   test('preserves disable-after-pick and re-enables unavailable sources with an availability reason', () => {
@@ -261,7 +269,7 @@ describe('source control state transitions', () => {
     const queued = admitSourceJob(initial, 'claude.sessions', true, 10, 'detection');
     const started = startSourceJobTransition(queued.state, queued.decision!, 11);
     const disabled = setSourcePolicyTransition(started.state, 'claude.sessions', false, 12);
-    expect(disabled.state.sources['claude.sessions'].lifecycle).toBe('pausing');
+    expect(sourceLifecycle(disabled.state.sources['claude.sessions'])).toBe('pausing');
     const finished = finishSourceJobTransition(
       disabled.state,
       queued.decision!,
@@ -270,7 +278,7 @@ describe('source control state transitions', () => {
       { _tag: 'success', result: { changed: false, inputCount: 0, outputCount: 0, warnings: [] } },
       13,
     );
-    expect(finished.state.sources['claude.sessions']).toMatchObject({
+    expect(withLifecycle(finished.state.sources['claude.sessions'])).toMatchObject({
       enabled: false,
       lifecycle: 'dormant',
       reason: { code: 'policy-disabled' },
@@ -283,7 +291,7 @@ describe('source control state transitions', () => {
       14,
     ).state;
     const reEnabled = setSourcePolicyTransition(unavailable, 'claude.sessions', true, 15).state;
-    expect(reEnabled.sources['claude.sessions']).toMatchObject({
+    expect(withLifecycle(reEnabled.sources['claude.sessions'])).toMatchObject({
       lifecycle: 'dormant',
       reason: { code: 'input-missing' },
     });
@@ -300,7 +308,11 @@ describe('source control state transitions', () => {
         11,
       ).state;
       // The job is still in the queue and still owes its waiter an outcome; only the projection changes.
-      expect(lost.sources['claude.sessions']).toMatchObject({ availability, lifecycle: 'dormant', queued: true });
+      expect(withLifecycle(lost.sources['claude.sessions'])).toMatchObject({
+        availability,
+        job: 'queued',
+        lifecycle: 'dormant',
+      });
       expect(lost.queueDepth).toBe(1);
       const lostView = parseSourceControlSnapshot(sourceControlView(lost));
       expect(lostView.sources.find(({ id }) => id === 'claude.sessions')?.lifecycle).toBe('dormant');
@@ -309,18 +321,21 @@ describe('source control state transitions', () => {
       const skipped = startSourceJobTransition(lost, queued.decision!, 12);
       expect(skipped.decision).toMatchObject({ run: false });
       expect(skipped.decision.requeuedJob).toBeUndefined();
-      expect(skipped.state.sources['claude.sessions']).toMatchObject({
+      expect(withLifecycle(skipped.state.sources['claude.sessions'])).toMatchObject({
         lastOutcome: 'skipped',
         lifecycle: 'dormant',
-        queued: false,
         reason: reasonForAvailability(availability),
       });
+      expect(skipped.state.sources['claude.sessions'].job === 'queued').toBe(false);
       expect(skipped.state.queueDepth).toBe(0);
 
       // Detection finding the input again before the job starts makes the same job runnable again.
       const found = applyDetectionTransition(lost, 'claude.sessions', detected, 12);
       expect(found.decision.shouldQueue).toBe(false);
-      expect(found.state.sources['claude.sessions']).toMatchObject({ lifecycle: 'queued', queued: true });
+      expect(withLifecycle(found.state.sources['claude.sessions'])).toMatchObject({
+        job: 'queued',
+        lifecycle: 'queued',
+      });
       const foundView = parseSourceControlSnapshot(sourceControlView(found.state));
       expect(foundView.sources.find(({ id }) => id === 'claude.sessions')?.lifecycle).toBe('queued');
       expect(startSourceJobTransition(found.state, queued.decision!, 13).decision.run).toBe(true);
@@ -331,18 +346,25 @@ describe('source control state transitions', () => {
     const queued = admitSourceJob(detectedState('claude.sessions'), 'claude.sessions', true, 10, 'detection');
     const disabled = setSourcePolicyTransition(queued.state, 'claude.sessions', false, 11).state;
     const redetected = applyDetectionTransition(disabled, 'claude.sessions', detected, 12).state;
-    expect(redetected.sources['claude.sessions']).toMatchObject({ enabled: false, lifecycle: 'dormant', queued: true });
+    expect(withLifecycle(redetected.sources['claude.sessions'])).toMatchObject({
+      enabled: false,
+      job: 'queued',
+      lifecycle: 'dormant',
+    });
     expect(() => parseSourceControlSnapshot(sourceControlView(redetected))).not.toThrow();
   });
 
   test('shows a queued source re-enabled before its job started as queued, since that job is requeued', () => {
     const queued = admitSourceJob(detectedState('claude.sessions'), 'claude.sessions', true, 10, 'detection');
     const disabled = setSourcePolicyTransition(queued.state, 'claude.sessions', false, 11).state;
-    expect(disabled.sources['claude.sessions']).toMatchObject({ lifecycle: 'dormant', queued: true });
+    expect(withLifecycle(disabled.sources['claude.sessions'])).toMatchObject({ job: 'queued', lifecycle: 'dormant' });
 
     const reEnabled = setSourcePolicyTransition(disabled, 'claude.sessions', true, 12);
     expect(reEnabled.decision.shouldQueue).toBe(false);
-    expect(reEnabled.state.sources['claude.sessions']).toMatchObject({ lifecycle: 'queued', queued: true });
+    expect(withLifecycle(reEnabled.state.sources['claude.sessions'])).toMatchObject({
+      job: 'queued',
+      lifecycle: 'queued',
+    });
     const view = parseSourceControlSnapshot(sourceControlView(reEnabled.state));
     expect(view.sources.find(({ id }) => id === 'claude.sessions')?.lifecycle).toBe('queued');
 
@@ -350,10 +372,10 @@ describe('source control state transitions', () => {
     // at the current revision, so a run follows and the source never shows as idle in between.
     const started = startSourceJobTransition(reEnabled.state, queued.decision!, 13);
     expect(started.decision).toMatchObject({ requeuedJob: { policyRevision: 2, trigger: 'detection' }, run: false });
-    expect(started.state.sources['claude.sessions']).toMatchObject({
+    expect(withLifecycle(started.state.sources['claude.sessions'])).toMatchObject({
+      job: 'queued',
       lastOutcome: 'skipped',
       lifecycle: 'queued',
-      queued: true,
       reason: { code: 'none' },
     });
     expect(started.state.queueDepth).toBe(1);
@@ -364,12 +386,12 @@ describe('source control state transitions', () => {
       { availability: 'not-detected', reason: reasonForAvailability('not-detected') },
       12,
     ).state;
-    expect(setSourcePolicyTransition(lost, 'claude.sessions', true, 13).state.sources['claude.sessions']).toMatchObject(
-      {
-        lifecycle: 'dormant',
-        queued: true,
-      },
-    );
+    expect(
+      withLifecycle(setSourcePolicyTransition(lost, 'claude.sessions', true, 13).state.sources['claude.sessions']),
+    ).toMatchObject({
+      job: 'queued',
+      lifecycle: 'dormant',
+    });
   });
 
   test.each(completionCases)('classifies %s source completion', (_label, completion, outcome, reason) => {
@@ -451,7 +473,7 @@ describe('source control state transitions', () => {
 
     // The finish queued the RTK dependency in the same step.
     const rtkJob = producerFinish.decision.rtkJob!;
-    expect(state.sources['rtk.savings'].queued).toBe(true);
+    expect(state.sources['rtk.savings'].job === 'queued').toBe(true);
     const rtkStart = startSourceJobTransition(state, rtkJob, 14);
     const rtkFinish = finishSourceJobTransition(
       rtkStart.state,
@@ -1840,7 +1862,7 @@ describe('the end of an RTK hold', () => {
     // RTK comes back still behind with its job still queued: it holds again, but nothing is owed,
     // so losing it again wakes nothing.
     const back = applyDetectionTransition(published, 'rtk.savings', detected, 16).state;
-    expect(back.sources['rtk.savings']).toMatchObject({ availability: 'detected', queued: true });
+    expect(back.sources['rtk.savings']).toMatchObject({ availability: 'detected', job: 'queued' });
     expect(applyDetectionTransition(back, 'rtk.savings', undetected, 17).decision.wakePublication).toBe(false);
   });
 
@@ -1927,7 +1949,7 @@ describe('the end of an RTK hold', () => {
     // No step between the finish and the start: the publication job already queued is held.
     expect(startPublicationJobTransition(finished.state, 13).decision.ready).toBe(false);
     expect(finished.decision.rtkJob).toMatchObject({ sourceId: 'rtk.savings', trigger: 'dependency' });
-    expect(finished.state.sources['rtk.savings'].queued).toBe(true);
+    expect(finished.state.sources['rtk.savings'].job === 'queued').toBe(true);
   });
 
   test('an RTK rerun is queued by the finish, so a detection dropping RTK right after it wakes the publication', () => {
@@ -1985,7 +2007,7 @@ describe('the end of an RTK hold', () => {
       15,
     );
     expect(finished.decision.rtkJob).toBeUndefined();
-    expect(finished.state.sources['rtk.savings'].queued).toBe(false);
+    expect(finished.state.sources['rtk.savings'].job === 'queued').toBe(false);
     expect(finished.decision.needsPublicationWake).toBe(true);
   });
 
@@ -2015,7 +2037,7 @@ describe('the end of an RTK hold', () => {
       requeuedJob: { policyRevision: 2, sourceId: 'rtk.savings', trigger: 'dependency' },
       run: false,
     });
-    expect(skipped.state.sources['rtk.savings']).toMatchObject({ lifecycle: 'queued', queued: true });
+    expect(withLifecycle(skipped.state.sources['rtk.savings'])).toMatchObject({ job: 'queued', lifecycle: 'queued' });
     expect(skipped.state.queueDepth).toBe(reEnabled.queueDepth);
     // No step between the skip and the requeue: another worker's publication start stays held, and a
     // detection dropping RTK right after the skip ends that hold and wakes the publication.
@@ -2203,7 +2225,7 @@ describe('publication settling', () => {
       ...queued,
       sources: {
         ...queued.sources,
-        'claude.sessions': { ...queued.sources['claude.sessions'], enabled: false, queued: true },
+        'claude.sessions': { ...queued.sources['claude.sessions'], enabled: false, job: 'queued' as const },
         'codex.sessions': {
           ...queued.sources['codex.sessions'],
           availability: 'not-detected' as const,
