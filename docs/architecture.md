@@ -453,8 +453,9 @@ and quota contracts, session detail/VCS contracts, portable snapshots, merge
 bundles, and serialization. It reads no filesystem, SQLite database, host
 identity, process environment, browser global, or app runtime state: callers
 pass host facts in, such as the platform and host name a snapshot records. It
-may hash, manipulate paths as strings, generate identifiers, and default a
-clock that callers can pass.
+may hash, manipulate paths as strings, generate identifiers, default a clock
+that callers can pass, and default the report time zone to the host's
+(`systemReportTimeZone`).
 
 ### `@ai-usage/mcp-adapter`
 

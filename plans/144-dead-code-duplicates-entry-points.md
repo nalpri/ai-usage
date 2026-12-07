@@ -1278,3 +1278,9 @@ the load function's return value).
   subpath, the `process` global and a bare `effect` import each fail with their
   rule; `effect/Schema`, `node:crypto`, `node:path` and `Date.now()` pass.
 - Docs: phase A's Effect clause kept in `docs/public-package-interfaces.md`.
+- Review round 1: the override also denies the `Bun` global. Two gaps stay
+  open and are written in the docs: lint does not catch `globalThis.process`
+  (no GritQL plugin exists in the repository), and `systemReportTimeZone`
+  (`packages/report-core/src/time-zone.ts`) still reads the host zone through
+  `Intl`, falling back to `UTC` without saying so. A follow-up can make its
+  callers (CLI `report.ts`, report-data) pass the zone in.

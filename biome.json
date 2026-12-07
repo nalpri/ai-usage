@@ -148,6 +148,7 @@
               "level": "error",
               "options": {
                 "deniedGlobals": {
+                  "Bun": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
                   "process": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in."
                 }
               }
