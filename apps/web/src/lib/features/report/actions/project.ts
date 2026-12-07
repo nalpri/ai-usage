@@ -6,7 +6,8 @@ export type SaveProjectGroups = (groups: readonly ProjectGroupConfig[], revision
 /**
  * What the report says about the project groups it shows: the revision they were read at, or that
  * the report was invalidated (by a save, a new publication or a failed read) and has not been read
- * again, so its groups may predate a write the engine already accepted.
+ * again, or that an open session detail keeps it at a revision older than the current publication,
+ * so its groups may predate a write the engine already accepted.
  */
 export type ReportGroupsRead =
   | { readonly kind: 'read'; readonly revision: string }

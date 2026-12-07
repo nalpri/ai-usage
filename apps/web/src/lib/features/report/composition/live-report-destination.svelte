@@ -646,9 +646,10 @@
   };
   const currentRevision = (): string => commit?.descriptor.revision ?? initialDescriptor.revision;
   // Until the destination is read again after an invalidation, its project groups may predate a
-  // write the engine accepted.
+  // write the engine accepted. So may a read an open session detail kept at an older revision than
+  // the current publication: a save publishes before it completes, so it is past that revision.
   const readRevision = (): ReportGroupsRead =>
-    reportDestinationReadSinceInvalidation(queryClient)
+    reportDestinationReadSinceInvalidation(queryClient) && !newerSessionRevision
       ? { kind: 'read', revision: currentRevision() }
       : { kind: 'not-read-again' };
   const persistProjectGroups = async (

@@ -142,6 +142,9 @@ describe('createProjectGroupSave', () => {
    * mutation (real options) while the report destination query (real key and policy) is mounted.
    * The mutation's success invalidates the current report aliases, the family of that query, and
    * waits for it to be read again. Each destination read answers at once, unless the test holds it.
+   * Each accepted save publishes a new revision, as the engine does before it completes the command.
+   * A destination read answers at that publication, or at the revision shown while an open session
+   * detail preserves it.
    */
   const liveReport = () => {
     const queryClient = createWebQueryClient();
@@ -150,12 +153,15 @@ describe('createProjectGroupSave', () => {
     const reads: { reject: (error: Error) => void; resolve: (value: DestinationRead) => void }[] = [];
     let hold = false;
     let failNext = false;
+    let preserve = false;
+    let publication = 1;
     const transport = new MutationObserver(
       queryClient,
       saveProjectGroupsMutationOptions(
         {
           saveProjectGroups: (input) => {
             sent.push(input);
+            publication += 1;
             return Promise.resolve({ accepted: true });
           },
         },
@@ -163,6 +169,7 @@ describe('createProjectGroupSave', () => {
       ),
     );
     queryClient.setQueryData<DestinationRead>(reportDestinationKey(), { revision: 'revision-1' });
+    const answer = (): DestinationRead => ({ revision: preserve ? currentRevision() : `revision-${publication}` });
     const destination = new QueryObserver<DestinationRead>(queryClient, {
       ...queryPolicy('current-alias-swr'),
       queryFn: () =>
@@ -172,16 +179,20 @@ describe('createProjectGroupSave', () => {
             failNext = false;
             reject(new Error('the report could not be read'));
           } else if (!hold) {
-            resolve({ revision: 'revision-1' });
+            resolve(answer());
           }
         }),
       queryKey: reportDestinationKey(),
     });
     const unsubscribe = destination.subscribe(() => undefined);
     const currentRevision = (): string => destination.getCurrentResult().data?.revision ?? 'revision-1';
-    // The report's probe, as the component writes it: not read again while the destination is invalidated.
+    // The component's `newerSessionRevision`: a preserved read answers at a revision the engine has
+    // published past.
+    const newerSessionRevision = (): boolean => preserve && currentRevision() !== `revision-${publication}`;
+    // The report's probe, as the component writes it: not read again while the destination is
+    // invalidated, or while an open session detail keeps it at a revision older than the publication.
     const readRevision = (): ReportGroupsRead =>
-      reportDestinationReadSinceInvalidation(queryClient)
+      reportDestinationReadSinceInvalidation(queryClient) && !newerSessionRevision()
         ? { kind: 'read', revision: currentRevision() }
         : { kind: 'not-read-again' };
     /** The report's `persistProjectGroups`, shared by the editor and the warning cleanup. */
@@ -220,6 +231,10 @@ describe('createProjectGroupSave', () => {
       failNextRead: () => {
         failNext = true;
       },
+      /** A session detail opens (`true`) or closes (`false`): reads keep the shown revision while open. */
+      preserveRevision: (next: boolean) => {
+        preserve = next;
+      },
       /** Destination reads from now on wait for `release`. */
       holdReads: () => {
         hold = true;
@@ -227,7 +242,7 @@ describe('createProjectGroupSave', () => {
       queryClient,
       release: (index: number) => {
         hold = false;
-        reads[index]?.resolve({ revision: 'revision-1' });
+        reads[index]?.resolve(answer());
       },
       sentGroupIds: () => sent.map((input) => input.projectGroups.map((group) => group.id)),
     };
@@ -323,6 +338,22 @@ describe('createProjectGroupSave', () => {
         };
       },
       name: 'the destination was invalidated by a new publication and is in flight',
+      refused: { cleanup: notReadAgain, editor: notReadAgain },
+    },
+    {
+      act: async (live) => {
+        live.preserveRevision(true);
+        await savedA(live);
+        if (live.destination.getCurrentResult().data?.revision !== 'revision-1') {
+          throw new Error('The read after save A did not keep the preserved revision.');
+        }
+        return async () => {
+          // The detail closes: the report reads its destination at the current publication.
+          live.preserveRevision(false);
+          await live.destination.refetch();
+        };
+      },
+      name: 'an open session detail kept the read at the revision shown before it',
       refused: { cleanup: notReadAgain, editor: notReadAgain },
     },
   ];
