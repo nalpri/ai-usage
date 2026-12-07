@@ -395,6 +395,34 @@ describe('Work thread situation', () => {
       remainders: [],
     });
   });
+  test.each(['analysis', 'review'] as const)('%s with only a pull request read can finish', (intent) => {
+    for (const state of ['MERGED', 'CLOSED'] as const) {
+      const value = { ...withPr(pr({ state })), thread: { ...thread, intent } };
+      expect(deriveWorkThreadSituation(value, at)).toMatchObject({
+        hint: 'ready-to-close',
+        reason: 'no-remainder',
+        action: 'end-follow-up',
+        remainders: [],
+      });
+    }
+  });
+  test.each(['analysis', 'review'] as const)('%s with only a Jira issue read as done can finish', (intent) => {
+    const fact = jira();
+    const value = row({
+      thread: { ...thread, intent },
+      markers: {
+        local: [],
+        jiraIssues: [{ key: 'jira:default/TEST-1', latest: fact, latestSuccessful: fact }],
+        pullRequests: [],
+      },
+    });
+    expect(deriveWorkThreadSituation(value, at)).toMatchObject({
+      hint: 'ready-to-close',
+      reason: 'no-remainder',
+      action: 'end-follow-up',
+      remainders: [],
+    });
+  });
   test.each(['analysis', 'review'] as const)('%s with a linked source never read is not ready to close', (intent) => {
     const value = row({ thread: { ...thread, intent }, links: [link('jira-issue', 'jira:default/TEST-1')] });
     expect(deriveWorkThreadSituation(value, at)).toMatchObject({ hint: 'undecided', reason: 'source-unknown' });
@@ -1362,8 +1390,13 @@ describe('a reading: the sessions source, the band and the wait start', () => {
     });
     test('a task without a linked or counted session is not concerned by the sessions source', () => {
       const noSessions = { ...analysis, links: [], sessionCount: 0, delegatedSessionCount: 0 };
-      expect(readingOf(noSessions, failed).situation.remainders).toEqual([]);
-      expect(readingOf(noSessions, []).situation.remainders).toEqual([]);
+      // With nothing read at all, the analysis has no evidence to end on (ADR 0092 point 5).
+      for (const sources of [failed, []]) {
+        expect(readingOf(noSessions, sources)).toMatchObject({
+          band: 'in-flight',
+          situation: { hint: 'undecided', reason: 'next-step', action: 'copy-context', remainders: [] },
+        });
+      }
       // A delegated session alone concerns it, keyed by the task when no session is linked.
       expect(readingOf({ ...noSessions, delegatedSessionCount: 1 }, failed).situation.remainders).toEqual([
         { key: id, source: 'sessions', observedAt: NOW, kind: 'source-unavailable', outcome: 'failed' },
