@@ -9,6 +9,7 @@
     "./claude-session-analysis": "./src/claude-session-analysis.ts",
     "./claude-session-facts": "./src/claude-session-facts.ts",
     "./codex-session-analysis": "./src/codex-session-analysis.ts",
+    "./codex-session-reading": "./src/codex-session-reading.ts",
     "./codex-skill-observation": "./src/codex-skill-observation.ts",
     "./errors": "./src/errors.ts",
     "./history-budgets": "./src/history-budgets.ts",

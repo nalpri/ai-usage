@@ -1333,6 +1333,135 @@ launch matched by a sidecar's `toolUseId` gains a launch edge. The upgrade secti
 fixtures pin it with usage unchanged. (4) The sidecar-declarations docstring now matches the conflict
 it raises.
 
+### 2026-12-07 — Packet C1: interface decision and execution
+
+Executed on branch `plan-146-c1-codex-session-reading`, cut from the data branch at `92d1215b` (packet A
+plus main `7df7484b`). Packet status: C1 DONE (this note stands in for the status table, which stays as
+planned). Packets C2 and F follow on the same branch.
+
+**Drift check.** Every cited symbol exists with the excerpt's meaning; only lines moved:
+`CODEX_DETAIL_MAX_LINE_BYTES` and the 128 MiB total (`LM/codex-session-analysis.ts:51-53`), the detail's
+index and first-match loop (`:112-171`), its four swallows (`:95`, `:110`, `:211`, `:246`) and ownership
+walk (`:193-235`); `readCodexThreadMetadata` with its retry (`LC/codex-history.ts:257-328`),
+`codexSessionsById` (`:1393`, strict `<`), `lastEmittedCodexSessions` (`:1490`). Packet E had already
+shared the rollout list and the rate-limit decoder, and packet A had added both coverage reasons.
+
+**Decided interface.** A new module `LM/codex-session-reading.ts`, exported as
+`@ai-usage/local-machine/codex-session-reading`: `LM/internal/codex-history.ts` carries a file-wide size
+suppression and must not grow, and `LM/codex-session-analysis.ts` is the detail entry point, so neither
+fits (design decision 11).
+
+```ts
+export interface CodexRolloutReading {
+  readonly filePath: string;   // the listed path, the copy rule's tie key
+  readonly path: string;       // where it was read (after compression or archiving): cache admission
+  readonly session: CodexSession; // finished, oversizedLines set, no thread metadata merged
+  readonly bytes, lines, parsedLines, skippedLines, rejectedMetricRecords, parseMs, oversizedLines, malformedLines: number;
+  readonly analysis: ((ownership: CodexUsageOwnership, links?: CodexChildLinks) => LocalSessionAnalysis | null) | null; // captureDetail only
+}
+export const readCodexRollout: (filePath: string, options: { captureDetail: boolean; maxBytes?: number })
+  => Effect.Effect<CodexRolloutReading, LocalHistoryError, LocalHistoryStorage>;
+export const pickCodexReading: <T extends { filePath: string; session: CodexSession }>(readings: readonly T[]) => T | undefined;
+export const pickCodexReadingsById: <T extends { filePath: string; session: CodexSession }>(readings: Iterable<T>) => Map<string, T>;
+export type CodexStateDatabase = { kind: 'absent' } | { kind: 'unreadable'; failure: LocalHistoryError } | { kind: 'open'; database: LocalHistoryDatabase };
+export const withCodexStateDatabase: <A, E, R>(use: (state: CodexStateDatabase) => Effect.Effect<A, E, R>) => Effect.Effect<A, E, R | LocalHistoryStorage>;
+export const readCodexThreadMetadata: Effect.Effect<CodexThreadMetadataRead, never, LocalHistoryStorage>; // collection: { failure, metadata }
+export const readCodexThreadMetadataForId: (database, sessionId) => Effect.Effect<CodexThreadMetadata | null, LocalHistoryError>;
+export const readCodexChildLinks: (database, sessionId) => Effect.Effect<CodexChildLinks, LocalHistoryError>;
+export const codexChildLinksUnreadable: () => CodexChildLinks; // 'thread-metadata-unreadable', status 'unavailable'
+export const decideCodexUsageOwnership: (session, byId, isUnreadable) => 'deferred' | 'root' | 'session';
+```
+
+- `readCodexRollout` reads with `HISTORY_JSONL_MAX_BYTES` and `HISTORY_LINE_MAX_BYTES` (the storage
+  defaults collection already used); only the detail's ancestors pass a smaller total. Its `analysis`
+  adds the read's oversized and malformed lines to the grouping coverage as `record-oversized` (packet
+  A's rule).
+- The copy rule: the larger `maxTotal`, then the later rollout stem (the file name without `.jsonl` or
+  `.jsonl.zst`), then the whole path; an imported transcript (ADR 0091) is never a copy. Order
+  independent.
+- `withCodexStateDatabase` opens with the collector's retry (three attempts, 100 ms apart, on
+  `sqlite.identityChanged` only). `openDatabase` is the only place that raises it, so retrying the open
+  equals today's retry of the whole read. An absent database stays "no metadata"; a database that
+  exists but fails to open or to answer a query is a typed failure: collection's warning as before,
+  and in the detail `childDiscovery` says `thread-metadata-unreadable` instead of
+  `harness-no-child-evidence` (`codex-session-analysis.ts`, `codexDetailMetadata().childLinks`).
+- `decideCodexUsageOwnership` is the one decision: `deferred` (collection leaves the session out, the
+  detail says `unknown`), else `root`, else `session`.
+
+Collection keeps the cache, the resident index, the withholding (ADR 0095), the retirement of imports
+(ADR 0091) and the conversion, and calls `readCodexRollout` on a cache miss. Pass sessions carry their
+listed file; `pickCodexReadingsById` gives the ownership map, and only the picked copy of an id is
+emitted (`codexSessionsById` and `lastEmittedCodexSessions` are deleted). Observations, work
+observations, children and metric warnings still use every copy, as before. `ownershipDeferredSessions`
+now counts one copy per id. The detail reads every listed copy of its session at collection budgets
+(a copy that fails to read fails the detail, as packet A decided for Claude), picks with the same rule,
+reads ancestors the same way within 128 MiB that start after the session itself, and decides ownership
+with the shared function. The collector keeps the outer perf span `aiUsage.collect.codex.threadMetadata`;
+the inner `.open`, `.threads` and `.edges` spans are gone (no test read them).
+
+**Second reader.** A fresh read-only reader on another model (Claude Sonnet) answered "approve with
+changes". Applied: (1) imported transcripts are excluded inside the copy rule, so the detail cannot pick
+an import that collection drops; (2, Q2) ties break on the rollout stem, not the whole path, because
+archiving moves a file to `archived_sessions` (which sorts before `sessions`) and compression changes
+its suffix, and either would have switched an equal-counter row once; this reads design decision 4's
+"sorted path order" as the order of rollout names; (4) the picked copy is checked before withholding and
+deferral, and the count change is stated; (5) the cached copy is still cloned before the metadata
+merge (probe below); (Q3) a database the detail cannot read does not make ownership `unknown`: both
+readers decide on the rollouts, as collection already does when it warns. Not applied: (2) restricting
+copies to files whose name carries the id would change which copy collection keeps, a row change
+operator decision 2 does not cover; the census below found one such id (see residual); (3) a separate
+`record-budget` reason for an ancestor past the detail budget: the projection is then `unknown`, which
+the product shows as "cannot compare", so the loss is visible; the coverage model has no lineage fact
+for it.
+
+**Row changes on the fixtures** (`LC/codex-history.test.ts`, characterized first on unchanged code,
+then updated): resumed thread (earlier rollout with the larger counter) goes from 120 in, 60 out, one
+turn ("differs from report") to 360 in, 180 out, two turns, "matches report"; equal counters go from the
+copy `a` (one turn) to `b` (two turns), tokens and cost unchanged. Plain, compressed, archived, forked
+child and a child only the state database links keep every total. Every fixture compares
+`matches-report`. Also pinned: the choice survives archiving and compression of one copy; an import
+beside a native copy with no usage; lost lines in the detail's grouping coverage; a session past the
+former 128 MiB detail budget; the retry, an unopenable and an unqueryable state database; a complete,
+an incremental and a repeated pass emit the same copy while one copy changes (`LC/codex-incremental-collection.test.ts`).
+Two older tests encoded the old behaviour and were updated: the incremental test that expected the
+later copy, and the lineage-budget test (the root now exceeds the 128 MiB ancestor budget on its own).
+
+**Drawer cost of decision 2** (`readLocalSessionAnalysis`, a synthetic 537 MB plain rollout of 1 MiB lines
+in a temporary home, a separate Bun process, RSS sampled every 5 ms, three runs each, machine load 10):
+half the lines parsed, 384 to 398 ms and 155 to 198 MiB RSS growth; every line parsed, 428 to 437 ms
+and 179 to 209 MiB. Under 10 s and 256 MiB: decision 2 kept, no fallback.
+
+**Cache.** `CODEX_SESSION_CACHE_VERSION` stays 30: the choice of copy, the metadata merge and the
+ownership decision happen after the cache, and the read keeps its budgets. Probe (a synthetic real home,
+eight rollouts: plain, compressed, archived, resumed, child, equal counters): the base wrote the cache,
+then the head ran on the same home; every cache row, `updated_at` included, stayed byte-identical (all
+hits, nothing rewritten), and on a fresh home the head writes the same `session_json` as the base.
+
+**Census before the first start** (names and sizes of the Codex rollout files, a read-only copy of the
+usage store and of the Codex collector cache, both deleted afterwards): no session id is carried by two
+rollout file names; by parsed id, one session has two rollouts, and its kept copy does not change under
+the new rule, so no stored Codex row is expected to change on this machine today. No rollout exceeds
+128 MiB. Residual: in that one session the kept copy's file name does not carry the id, so the detail,
+which finds copies by file name, cannot read it (as before C1); reading every rollout per drawer click
+was not considered, and a follow-up should decide whether such a file is a copy at all.
+
+**Operator.** Back up the usage store before the first start on this change
+(`docs/local-store-upgrade.md`, "Claude sub-agent sidecars", point 4 and Rollback).
+
+**Review fixes, round 1.** (1) The detail held the parsed detail of every copy until the pick, so its
+memory grew with the number of copies: with several listed copies it now reads each for its counter
+alone, picks, and reads only the kept copy again with every line (one listed copy is still read once).
+Re-measured with the bench above, every line parsed, three runs each: two equal copies of 1,000 MiB
+went from 3.9 to 4.2 s and 412 to 418 MiB RSS growth before the fix to 2.0 to 2.4 s and 230 to 260 MiB
+after it, which is what one 1,000 MiB copy alone costs (1.7 to 1.9 s, 212 to 255 MiB); two copies of
+512 MiB: 1.3 to 1.8 s, 155 to 161 MiB. At the plan's 512 MiB size decision 2 stays well within its
+bounds; at the 1 GiB per-file collection bound one copy already sits at the 256 MiB line, whatever the
+number of copies. (2) A session whose other copy the file budget left out now fails the detail with the
+list's failure, as collection holds its row back (ADR 0095), instead of showing the listed copy.
+(3) A child session of an id with equal copies follows its parent's kept copy for subscription and
+ownership, so its row may change once too (fixture added; the upgrade document says so). (4) The
+detail's per-line bound is now pinned by a test.
+
 ### 2026-12-07 — Packet F, first half (F0 for all four collectors; F1 and F2 for Claude, OpenCode, Cursor)
 
 Executed on branch `plan-146-f-collection-cache-contract` from `92d1215b` (the data branch after packet A

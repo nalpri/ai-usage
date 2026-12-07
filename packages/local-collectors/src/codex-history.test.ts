@@ -1256,8 +1256,10 @@ Preserve the existing aggregation semantics.`,
         },
       ),
     );
+    // The child is read as collection reads it; its ancestors share the detail's 128 MiB, which the
+    // root's rollout alone exceeds (before plan 146 C1 the child's own bytes counted against it too).
     storage.setSimulatedBytes(childPath, 100 * 1024 * 1024);
-    storage.setSimulatedBytes(rootPath, 64 * 1024 * 1024);
+    storage.setSimulatedBytes(rootPath, 129 * 1024 * 1024);
 
     const session = (await runWithStorage(readCodexUsageSessions, storage)).find(
       (candidate) => candidate.source.sourceSessionId === 'budget-child',
@@ -3969,6 +3971,26 @@ describe('Codex compressed rollouts', () => {
       expect(cut.warnings).toEqual([expect.objectContaining({ operation: 'historyFileBudget', rejectedRecords: 1 })]);
       expect(cut.warnings[0]?.message).toContain('1 session(s) with a copy among them were held back');
     });
+
+    test('fails the detail of a session whose other copy was left out, as collection holds its row back', async () => {
+      const storage = new TestMemoryStorage();
+      for (let index = 0; index < HISTORY_SCAN_MAX_FILES - 1; index++) {
+        storage.writeText(rollout(`kept-${index}`), '');
+        storage.setMtime(rollout(`kept-${index}`), 2000);
+      }
+      const fuller = `${day}/rollout-2026-09-01T07-00-00-resumed-thread.jsonl`;
+      const shorter = `${day}/rollout-2026-09-01T09-00-00-resumed-thread.jsonl`;
+      storage.writeText(fuller, jsonl(...rolloutEvents('resumed-thread', 3)));
+      storage.writeText(shorter, jsonl(...rolloutEvents('resumed-thread', 1)));
+      storage.setMtime(fuller, 1000);
+      storage.setMtime(shorter, 3000);
+
+      const omitted = await runWithStorage(Effect.result(readCodexDetailForTest('resumed-thread')), storage);
+      expect(omitted._tag).toBe('Failure');
+      if (omitted._tag === 'Failure') {
+        expect(omitted.failure).toMatchObject({ operation: 'walkFiles.completenessLimit' });
+      }
+    });
   });
 
   test('aggregates several unreadable rollouts into one warning that keeps the typed list', async () => {
@@ -4739,5 +4761,558 @@ describe('Codex fork_context copies', () => {
     expect(child?.turns).toBe(1);
     expect(child?.partial).toBe(false);
     expect(parent?.tokens).toEqual({ cr: 180, cw: 0, in: 60, out: 60 });
+  });
+});
+
+describe('Codex collection and session detail read one session the same way (plan 146 C1)', () => {
+  const parityModel = 'gpt-5.6-sol';
+  /** One rollout: its session_meta, then one native turn per cumulative total. */
+  const parityRollout = (input: {
+    readonly id: string;
+    readonly meta?: Record<string, unknown>;
+    readonly minute: number;
+    readonly totals: readonly number[];
+  }) => {
+    const at = (second: number) =>
+      `2026-01-01T00:${String(input.minute).padStart(2, '0')}:${String(second).padStart(2, '0')}.000Z`;
+    const turns = input.totals.flatMap((total, index) => {
+      const turnId = `${input.id}-turn-${index + 1}`;
+      const second = 1 + index * 10;
+      return [
+        { timestamp: at(second), type: 'event_msg', payload: { type: 'task_started', turn_id: turnId } },
+        { timestamp: at(second + 1), type: 'turn_context', payload: { model: parityModel, turn_id: turnId } },
+        {
+          timestamp: at(second + 2),
+          type: 'event_msg',
+          payload: {
+            type: 'token_count',
+            info: {
+              total_token_usage: {
+                total_tokens: total,
+                input_tokens: total * 0.8,
+                cached_input_tokens: total * 0.4,
+                output_tokens: total * 0.2,
+              },
+            },
+          },
+        },
+        { timestamp: at(second + 3), type: 'event_msg', payload: { type: 'task_complete', turn_id: turnId } },
+      ];
+    });
+    return jsonl(
+      { timestamp: at(0), type: 'session_meta', payload: { id: input.id, cwd: '/work/parity', ...input.meta } },
+      ...turns,
+    );
+  };
+
+  const collectedTotals = (totals: {
+    readonly costApprox: number;
+    readonly tokCr: number;
+    readonly tokIn: number;
+    readonly tokOut: number;
+    readonly turns: number;
+  }) => ({ calls: 1, rows: 1, tokCw: 0, ...totals });
+
+  /** The collected row of one session id, its analysis projection and how the product compares them. */
+  const parityOf = async (storage: TestMemoryStorage, sourceSessionId: string) => {
+    const rows = (await runWithStorage(collectCodexRows, storage)).filter(
+      (candidate) => candidate.source?.sourceSessionId === sourceSessionId,
+    );
+    const analysis = await runWithStorage(readCodexSessionAnalysis(sourceSessionId), storage);
+    const row = rows[0];
+    if (!(row && analysis)) {
+      throw new Error(`Expected a collected row and an analysis for ${sourceSessionId}`);
+    }
+    const { projectPath: _projectPath, source: _source, ...serializedInput } = row;
+    const reportProjection = sessionProjectionFactsForSerializedRow(serializeUsageRow(serializedInput));
+    return {
+      analysis,
+      collected: {
+        calls: row.calls,
+        costApprox: row.costApprox,
+        rows: rows.length,
+        tokCr: row.tokCr,
+        tokCw: row.tokCw,
+        tokIn: row.tokIn,
+        tokOut: row.tokOut,
+        turns: row.turns,
+      },
+      local: { tokens: analysis.projection.tokens?.total ?? null, turns: analysis.projection.turns },
+      reportProjection,
+      status: compareSessionProjectionFacts(reportProjection, analysis.projection).status,
+    };
+  };
+
+  test('a plain rollout', async () => {
+    const storage = new TestMemoryStorage();
+    storage.writeText(
+      '.codex/sessions/2026/01/01/rollout-2026-01-01T00-01-00-plain-thread.jsonl',
+      parityRollout({ id: 'plain-thread', minute: 1, totals: [100, 250] }),
+    );
+    const parity = await parityOf(storage, 'plain-thread');
+
+    expect(parity.collected).toEqual(
+      collectedTotals({ costApprox: 0.002_05, tokCr: 100, tokIn: 100, tokOut: 50, turns: 2 }),
+    );
+    expect(parity.local).toEqual({ tokens: 250, turns: 2 });
+    expect(parity.analysis.projection).toEqual(parity.reportProjection);
+    expect(parity.status).toBe('matches-report');
+    // No state database: the detail keeps saying Codex left no child evidence, and no line was lost.
+    expect(parity.analysis.detail.coverage.childDiscovery.reasons).toEqual(['harness-no-child-evidence']);
+    expect(parity.analysis.detail.coverage.grouping.status).toBe('complete');
+  });
+
+  test('a compressed rollout', async () => {
+    const storage = new TestMemoryStorage();
+    storage.writeBytes(
+      '.codex/sessions/2026/01/01/rollout-2026-01-01T00-02-00-zst-thread.jsonl.zst',
+      Bun.zstdCompressSync(parityRollout({ id: 'zst-thread', minute: 2, totals: [120] })),
+    );
+    const parity = await parityOf(storage, 'zst-thread');
+
+    expect(parity.collected).toEqual(
+      collectedTotals({ costApprox: 0.000_984, tokCr: 48, tokIn: 48, tokOut: 24, turns: 1 }),
+    );
+    expect(parity.local).toEqual({ tokens: 120, turns: 1 });
+    expect(parity.analysis.projection).toEqual(parity.reportProjection);
+    expect(parity.status).toBe('matches-report');
+  });
+
+  test('a resumed thread whose earlier rollout holds the larger counter', async () => {
+    const storage = new TestMemoryStorage();
+    storage.writeText(
+      '.codex/sessions/2026/01/01/a-resumed-thread.jsonl',
+      parityRollout({ id: 'resumed-thread', minute: 1, totals: [400, 900] }),
+    );
+    storage.writeText(
+      '.codex/sessions/2026/01/01/b-resumed-thread.jsonl',
+      parityRollout({ id: 'resumed-thread', minute: 9, totals: [300] }),
+    );
+    const parity = await parityOf(storage, 'resumed-thread');
+
+    // Changed by C1: collection emitted the later, smaller copy (last in session order: 120 tokens in,
+    // one turn) while the detail read the first listed one, so the product reported drift that was
+    // none. Both now keep the copy with the larger cumulative counter.
+    expect(parity.collected).toEqual(
+      collectedTotals({ costApprox: 0.007_38, tokCr: 360, tokIn: 360, tokOut: 180, turns: 2 }),
+    );
+    expect(parity.local).toEqual({ tokens: 900, turns: 2 });
+    expect(parity.analysis.projection).toEqual(parity.reportProjection);
+    expect(parity.status).toBe('matches-report');
+  });
+
+  test('two rollouts of one id with equal counters', async () => {
+    const storage = new TestMemoryStorage();
+    storage.writeText(
+      '.codex/sessions/2026/01/01/a-equal-thread.jsonl',
+      parityRollout({ id: 'equal-thread', minute: 7, totals: [400] }),
+    );
+    storage.writeText(
+      '.codex/sessions/2026/01/01/b-equal-thread.jsonl',
+      parityRollout({ id: 'equal-thread', minute: 6, totals: [150, 400] }),
+    );
+    const parity = await parityOf(storage, 'equal-thread');
+
+    // Changed by C1: on equal counters collection emitted the last copy in session order and the
+    // detail the first listed, both `a` here (one turn). Both now keep the last rollout in name order, `b`.
+    expect(parity.collected).toEqual(
+      collectedTotals({ costApprox: 0.003_28, tokCr: 160, tokIn: 160, tokOut: 80, turns: 2 }),
+    );
+    expect(parity.local).toEqual({ tokens: 400, turns: 2 });
+    expect(parity.analysis.projection).toEqual(parity.reportProjection);
+    expect(parity.status).toBe('matches-report');
+  });
+
+  test('the child of a session with equal copies follows the copy kept for its parent', async () => {
+    const storage = new TestMemoryStorage();
+    storage.writeText(
+      '.codex/sessions/2026/01/01/a-equal-parent.jsonl',
+      parityRollout({ id: 'equal-parent', minute: 6, totals: [400] }),
+    );
+    // Only the later copy, by name and by start, saw Codex's rate limits, so only it says the parent
+    // ran on a subscription. Before C1 the ownership map kept the copy that started first, `a`.
+    storage.writeText(
+      '.codex/sessions/2026/01/01/b-equal-parent.jsonl',
+      `${parityRollout({ id: 'equal-parent', minute: 7, totals: [150, 400] })}${jsonl({
+        timestamp: '2026-01-01T00:07:30.000Z',
+        type: 'event_msg',
+        payload: { type: 'token_count', info: null, rate_limits: {} },
+      })}`,
+    );
+    storage.writeText(
+      '.codex/sessions/2026/01/01/rollout-equal-child.jsonl',
+      parityRollout({
+        id: 'equal-child',
+        meta: { source: { subagent: { thread_spawn: { parent_thread_id: 'equal-parent' } } } },
+        minute: 8,
+        totals: [100],
+      }),
+    );
+    const rows = await runWithStorage(collectCodexRows, storage);
+    const child = rows.find((row) => row.source?.sourceSessionId === 'equal-child');
+
+    // Changed by C1: the parent's kept copy moved from `a` to `b`, so the child's row, whose own
+    // rollout is single, takes the subscription from `b` once.
+    expect(child?.provider).toBe('Codex sub');
+    expect((await parityOf(storage, 'equal-child')).status).toBe('matches-report');
+  });
+
+  test('the detail parses one copy of a session with every line at a time', async () => {
+    class RecordingStorage extends TestMemoryStorage {
+      readonly reads: string[] = [];
+
+      override readLines(
+        filePath: string,
+        visit: (line: string) => void,
+        limits: { maxBytes?: number; maxLineBytes?: number } = {},
+      ) {
+        this.reads.push(path.basename(filePath));
+        return super.readLines(filePath, visit, limits);
+      }
+    }
+    const storage = new RecordingStorage();
+    storage.writeText(
+      '.codex/sessions/2026/01/01/a-resumed-thread.jsonl',
+      parityRollout({ id: 'resumed-thread', minute: 1, totals: [400, 900] }),
+    );
+    storage.writeText(
+      '.codex/sessions/2026/01/01/b-resumed-thread.jsonl',
+      parityRollout({ id: 'resumed-thread', minute: 9, totals: [300] }),
+    );
+    storage.writeText(
+      '.codex/sessions/2026/01/01/rollout-single-thread.jsonl',
+      parityRollout({ id: 'single-thread', minute: 2, totals: [100] }),
+    );
+
+    // Every copy is read for its counter alone, then only the kept copy is read again for its detail,
+    // so the drawer never holds the detail of two large copies at once.
+    const resumed = await runWithStorage(readCodexSessionAnalysis('resumed-thread'), storage);
+    expect(storage.reads).toEqual(['a-resumed-thread.jsonl', 'b-resumed-thread.jsonl', 'a-resumed-thread.jsonl']);
+    expect(resumed?.projection.tokens?.total).toBe(900);
+
+    storage.reads.length = 0;
+    await runWithStorage(readCodexSessionAnalysis('single-thread'), storage);
+    expect(storage.reads).toEqual(['rollout-single-thread.jsonl']);
+  });
+
+  test('a forked child', async () => {
+    const storage = new TestMemoryStorage();
+    storage.writeText(
+      '.codex/sessions/2026/01/01/rollout-fork-parent.jsonl',
+      parityRollout({ id: 'fork-parent', minute: 1, totals: [300] }),
+    );
+    // A fork_context child (Codex <= 0.147): the parent's turn is copied first, stamped when the child
+    // was written, then the child's own turn follows with its delta recorded.
+    const written = '2026-01-01T00:03:00.000Z';
+    const usage = (total: number) => ({
+      total_tokens: total,
+      input_tokens: total * 0.8,
+      cached_input_tokens: total * 0.4,
+      output_tokens: total * 0.2,
+    });
+    const event = (type: string, payload: Record<string, unknown>, timestamp = written) => ({
+      timestamp,
+      type,
+      payload,
+    });
+    storage.writeText(
+      '.codex/sessions/2026/01/01/rollout-fork-child.jsonl',
+      jsonl(
+        event('session_meta', {
+          id: 'fork-child',
+          timestamp: '2026-01-01T00:02:59.000Z',
+          cwd: '/work/parity',
+          forked_from_id: 'fork-parent',
+          source: { subagent: { thread_spawn: { parent_thread_id: 'fork-parent', agent_nickname: 'Scout' } } },
+          thread_source: 'subagent',
+        }),
+        event('event_msg', { type: 'task_started', turn_id: 'fork-parent-turn-1' }),
+        event('turn_context', { model: parityModel, turn_id: 'fork-parent-turn-1' }),
+        event('event_msg', {
+          type: 'token_count',
+          info: { total_token_usage: usage(300), last_token_usage: usage(300) },
+        }),
+        event('event_msg', { type: 'task_complete', turn_id: 'fork-parent-turn-1' }),
+        event(
+          'event_msg',
+          { type: 'task_started', turn_id: 'fork-child-turn', started_at: 1_767_225_790 },
+          '2026-01-01T00:03:10.000Z',
+        ),
+        event('turn_context', { model: parityModel, turn_id: 'fork-child-turn' }, '2026-01-01T00:03:11.000Z'),
+        event(
+          'event_msg',
+          { type: 'token_count', info: { total_token_usage: usage(360), last_token_usage: usage(60) } },
+          '2026-01-01T00:03:12.000Z',
+        ),
+        event(
+          'event_msg',
+          { type: 'task_complete', turn_id: 'fork-child-turn', started_at: 1_767_225_790, completed_at: 1_767_225_793 },
+          '2026-01-01T00:03:13.000Z',
+        ),
+      ),
+    );
+    const parity = await parityOf(storage, 'fork-child');
+
+    expect(parity.collected).toEqual(
+      collectedTotals({ costApprox: 0.000_492, tokCr: 24, tokIn: 24, tokOut: 12, turns: 1 }),
+    );
+    expect(parity.local).toEqual({ tokens: 60, turns: 1 });
+    expect(parity.analysis.projection).toEqual(parity.reportProjection);
+    expect(parity.status).toBe('matches-report');
+  });
+
+  test('a child only the state database links to its parent', async () => {
+    const storage = new TestMemoryStorage();
+    storage.writeText(
+      '.codex/sessions/2026/01/01/rollout-edge-parent.jsonl',
+      parityRollout({ id: 'edge-parent', minute: 1, totals: [500] }),
+    );
+    storage.writeText(
+      '.codex/sessions/2026/01/01/rollout-edge-child.jsonl',
+      parityRollout({ id: 'edge-child', minute: 4, totals: [80] }),
+    );
+    const thread = (id: string) => ({
+      createdAt: null,
+      cwd: '/work/parity',
+      firstUser: null,
+      id,
+      model: null,
+      source: null,
+      threadSource: null,
+      updatedAt: null,
+    });
+    const edge = { child: 'edge-child', parent: 'edge-parent' };
+    const db = '.codex/state_5.sqlite';
+    storage.writeDatabaseRows(db, { includes: ['from threads'] }, [thread('edge-parent'), thread('edge-child')]);
+    storage.writeDatabaseRows(db, { includes: ['from thread_spawn_edges'] }, [edge]);
+    for (const id of ['edge-parent', 'edge-child']) {
+      storage.writeDatabaseRows(db, { includes: ['from threads', 'where id = ?'] }, [thread(id)], [id]);
+    }
+    storage.writeDatabaseRows(db, { includes: ['where child_thread_id = ?'] }, [edge], ['edge-child']);
+    storage.writeDatabaseRows(db, { includes: ['where child_thread_id = ?'] }, [], ['edge-parent']);
+    storage.writeDatabaseRows(db, { includes: ['where parent_thread_id = ?'] }, [edge], ['edge-parent']);
+    storage.writeDatabaseRows(db, { includes: ['where parent_thread_id = ?'] }, [], ['edge-child']);
+
+    const child = await parityOf(storage, 'edge-child');
+    const parent = await runWithStorage(readCodexSessionAnalysis('edge-parent'), storage);
+    expect(child.collected).toEqual(
+      collectedTotals({ costApprox: 0.000_656, tokCr: 32, tokIn: 32, tokOut: 16, turns: 1 }),
+    );
+    expect(child.local).toEqual({ tokens: 80, turns: 1 });
+    expect(child.analysis.projection).toEqual(child.reportProjection);
+    expect(child.status).toBe('matches-report');
+    expect(parent?.detail.children.map((link) => [link.sourceSessionId, link.evidence])).toEqual([
+      ['edge-child', 'codex-thread-edge'],
+    ]);
+  });
+
+  test('an archived rollout', async () => {
+    const storage = new TestMemoryStorage();
+    // Codex always has its active directory; the archived one sits beside it.
+    storage.writeText(
+      '.codex/sessions/2026/01/01/rollout-2026-01-01T00-06-00-active-thread.jsonl',
+      parityRollout({ id: 'active-thread', minute: 6, totals: [90] }),
+    );
+    storage.writeText(
+      '.codex/archived_sessions/rollout-2026-01-01T00-05-00-archived-thread.jsonl',
+      parityRollout({ id: 'archived-thread', minute: 5, totals: [70] }),
+    );
+    const parity = await parityOf(storage, 'archived-thread');
+
+    expect(parity.collected).toEqual(
+      collectedTotals({ costApprox: 0.000_574, tokCr: 28, tokIn: 28, tokOut: 14, turns: 1 }),
+    );
+    expect(parity.local).toEqual({ tokens: 70, turns: 1 });
+    expect(parity.analysis.projection).toEqual(parity.reportProjection);
+    expect(parity.status).toBe('matches-report');
+  });
+
+  test('equal copies keep the same copy when Codex archives or compresses one of them', async () => {
+    const storage = new TestMemoryStorage();
+    const first = parityRollout({ id: 'moved-thread', minute: 7, totals: [400] });
+    const second = parityRollout({ id: 'moved-thread', minute: 6, totals: [150, 400] });
+    storage.writeText('.codex/sessions/2026/01/01/rollout-a-moved-thread.jsonl', first);
+    storage.writeText('.codex/sessions/2026/01/01/rollout-b-moved-thread.jsonl', second);
+    const keptTurns = async () => {
+      const parity = await parityOf(storage, 'moved-thread');
+      expect(parity.status).toBe('matches-report');
+      return [parity.collected.turns, parity.local.turns];
+    };
+
+    expect(await keptTurns()).toEqual([2, 2]);
+    // Archived: `archived_sessions` sorts before `sessions`, so a whole-path tie would switch copies.
+    storage.remove('.codex/sessions/2026/01/01/rollout-b-moved-thread.jsonl');
+    storage.writeText('.codex/archived_sessions/rollout-b-moved-thread.jsonl', second);
+    expect(await keptTurns()).toEqual([2, 2]);
+    // Compressed in place: `.jsonl.zst` sorts after `.jsonl`.
+    storage.remove('.codex/sessions/2026/01/01/rollout-a-moved-thread.jsonl');
+    storage.writeBytes('.codex/sessions/2026/01/01/rollout-a-moved-thread.jsonl.zst', Bun.zstdCompressSync(first));
+    expect(await keptTurns()).toEqual([2, 2]);
+  });
+
+  test('an imported transcript sharing an id with a native copy is never the copy kept', async () => {
+    const storage = new TestMemoryStorage();
+    const at = (second: number) => `2026-01-01T00:05:${String(second).padStart(2, '0')}.000Z`;
+    // A native thread with one turn and no recorded usage yet: its counter is 0, like the import's.
+    storage.writeText(
+      '.codex/sessions/2026/01/01/rollout-a-imported-thread.jsonl',
+      jsonl(
+        { timestamp: at(0), type: 'session_meta', payload: { id: 'imported-thread', cwd: '/work/parity' } },
+        { timestamp: at(1), type: 'event_msg', payload: { type: 'task_started', turn_id: 'native-turn' } },
+        { timestamp: at(2), type: 'turn_context', payload: { model: parityModel, turn_id: 'native-turn' } },
+        { timestamp: at(3), type: 'event_msg', payload: { type: 'task_complete', turn_id: 'native-turn' } },
+      ),
+    );
+    storage.writeText(
+      '.codex/sessions/2026/01/01/rollout-b-imported-thread.jsonl',
+      jsonl(
+        { timestamp: at(10), type: 'session_meta', payload: { id: 'imported-thread', cwd: '/work/parity' } },
+        { timestamp: at(11), type: 'event_msg', payload: { type: 'task_started', turn_id: 'external-import-turn-1' } },
+        { timestamp: at(12), type: 'event_msg', payload: { type: 'user_message', message: 'Imported prompt' } },
+        { timestamp: at(13), type: 'event_msg', payload: { type: 'task_complete', turn_id: 'external-import-turn-1' } },
+      ),
+    );
+
+    const parity = await parityOf(storage, 'imported-thread');
+
+    expect(parity.collected.turns).toBe(1);
+    expect(parity.local.turns).toBe(1);
+    expect(parity.analysis.projection).toEqual(parity.reportProjection);
+  });
+
+  test('the detail counts lines it could not read in its grouping coverage, as collection warns', async () => {
+    const storage = new NarrowLineBudgetCodexStorage();
+    const rollout = parityRollout({ id: 'lossy-thread', minute: 1, totals: [100] }).split('\n');
+    rollout.splice(
+      2,
+      0,
+      JSON.stringify({
+        timestamp: '2026-01-01T00:01:01.500Z',
+        type: 'response_item',
+        payload: { type: 'message', role: 'user', content: [{ type: 'input_image', image_url: 'A'.repeat(2048) }] },
+      }),
+      '{"timestamp":"2026-01-01T00:01:01.600Z","type":"event_msg","payload":{"type":"user_message","message":"tor',
+    );
+    storage.writeText('.codex/sessions/2026/01/01/rollout-lossy-thread.jsonl', rollout.join('\n'));
+
+    const parity = await parityOf(storage, 'lossy-thread');
+    const result = await runWithStorage(collectCodexResult, storage);
+
+    expect(parity.status).toBe('matches-report');
+    expect(parity.analysis.detail.coverage.grouping).toEqual({
+      omittedCount: 2,
+      reasons: ['record-oversized'],
+      status: 'partial',
+    });
+    expect(result.warnings.map(({ operation }) => operation).sort()).toEqual([
+      'malformedHistoryLine',
+      'oversizedHistoryLine',
+    ]);
+  });
+
+  test('the detail reads its session past the former 128 MiB detail budget, as collection does', async () => {
+    const storage = new SimulatedBudgetCodexStorage();
+    const rolloutPath = '.codex/sessions/2026/01/01/rollout-large-thread.jsonl';
+    storage.writeText(rolloutPath, parityRollout({ id: 'large-thread', minute: 1, totals: [100] }));
+    storage.setSimulatedBytes(rolloutPath, 200 * 1024 * 1024);
+
+    const parity = await parityOf(storage, 'large-thread');
+
+    expect(parity.status).toBe('matches-report');
+  });
+
+  describe('the state database', () => {
+    const thread = (id: string) => ({
+      createdAt: null,
+      cwd: '/work/from-state',
+      firstUser: null,
+      id,
+      model: null,
+      source: null,
+      threadSource: 'user',
+      updatedAt: null,
+    });
+    const stateDb = '.codex/state_5.sqlite';
+    /** A storage holding one session whose state rows every reader query finds. */
+    const withStateRows = <S extends TestMemoryStorage>(storage: S): S => {
+      storage.writeText(
+        '.codex/sessions/2026/01/01/rollout-state-thread.jsonl',
+        parityRollout({ id: 'state-thread', minute: 1, totals: [100] }),
+      );
+      storage.writeDatabaseRows(stateDb, { includes: ['from threads'] }, [thread('state-thread')]);
+      storage.writeDatabaseRows(stateDb, { includes: ['from thread_spawn_edges'] }, []);
+      storage.writeDatabaseRows(
+        stateDb,
+        { includes: ['from threads', 'where id = ?'] },
+        [thread('state-thread')],
+        ['state-thread'],
+      );
+      storage.writeDatabaseRows(stateDb, { includes: ['where child_thread_id = ?'] }, [], ['state-thread']);
+      storage.writeDatabaseRows(stateDb, { includes: ['where parent_thread_id = ?'] }, [], ['state-thread']);
+      return storage;
+    };
+
+    class FailingOpenStorage extends TestMemoryStorage {
+      failuresLeft: number;
+      opens = 0;
+      readonly operation: string;
+
+      constructor(failures: number, operation: string) {
+        super();
+        this.failuresLeft = failures;
+        this.operation = operation;
+      }
+
+      override openDatabase(dbPath: string) {
+        this.opens++;
+        if (this.failuresLeft > 0) {
+          this.failuresLeft--;
+          return Effect.fail(
+            new LocalHistoryError({ cause: new Error('fixture'), operation: this.operation, path: dbPath }),
+          );
+        }
+        return super.openDatabase(dbPath);
+      }
+    }
+
+    test('is retried for the detail while its identity moves, as collection retries it', async () => {
+      const storage = withStateRows(new FailingOpenStorage(2, 'sqlite.identityChanged'));
+
+      const analysis = await runWithStorage(readCodexSessionAnalysis('state-thread'), storage);
+
+      expect(storage.opens).toBe(3);
+      expect(analysis?.detail.coverage.childDiscovery).toEqual({ omittedCount: 0, reasons: [], status: 'complete' });
+    });
+
+    test('that cannot be opened is said in the detail, not shown as no child evidence', async () => {
+      const storage = withStateRows(new FailingOpenStorage(1, 'openDatabase'));
+
+      const analysis = await runWithStorage(readCodexSessionAnalysis('state-thread'), storage);
+
+      // Any failure other than a moving identity is not retried.
+      expect(storage.opens).toBe(1);
+      expect(analysis?.detail.coverage.childDiscovery).toEqual({
+        omittedCount: null,
+        reasons: ['thread-metadata-unreadable'],
+        status: 'unavailable',
+      });
+    });
+
+    test('that cannot be queried is said in the detail, and both readers decide on the rollout alone', async () => {
+      const storage = new TestMemoryStorage();
+      storage.writeText(
+        '.codex/sessions/2026/01/01/rollout-state-thread.jsonl',
+        parityRollout({ id: 'state-thread', minute: 1, totals: [100] }),
+      );
+      // The database exists, but no query of either reader finds rows: each query fails.
+      storage.writeDatabaseRows(stateDb, 'select 1', []);
+
+      const parity = await parityOf(storage, 'state-thread');
+      const result = await runWithStorage(collectCodexResult, storage);
+
+      expect(parity.analysis.detail.coverage.childDiscovery.reasons).toEqual(['thread-metadata-unreadable']);
+      expect(parity.status).toBe('matches-report');
+      expect(result.warnings.map(({ operation }) => operation)).toEqual(['codex.threadMetadata']);
+    });
   });
 });
