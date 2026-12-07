@@ -41,7 +41,7 @@ import {
   type DelegationRefusalReason,
   type DelegationRouteBlocker,
 } from './delegation-vocabulary';
-import type { ProviderLimitWindow, ProviderStatus } from './provider-status';
+import { limitWindowRemainingPercent, type ProviderLimitWindow, type ProviderStatus } from './provider-status';
 import { normalizeCheckoutPath } from './work-attempts';
 import type { ExecutorDeclaration, ExecutorHarness, ExecutorObservation } from './work-executors';
 import {
@@ -210,9 +210,6 @@ const blockerForExclusion = (reason: string, identityState: string | undefined):
 // Facts about one route
 // ---------------------------------------------------------------------------------------------
 
-const remainingOf = (window: ProviderLimitWindow): number | null =>
-  window.remainingPercent ?? (window.usedPercent === null ? null : 100 - window.usedPercent);
-
 const windowScope = (window: ProviderLimitWindow): DelegationQuotaWindowFact['scope'] => {
   if (window.scope === 'model') {
     return 'model';
@@ -229,7 +226,7 @@ const quotaFacts = (candidate: ReviewCandidate): DelegationQuotaWindowFact[] =>
     .map((window) => ({
       label: boundedText(window.label),
       observedAt: candidate.quota?.generatedAt ?? null,
-      remainingPercent: remainingOf(window),
+      remainingPercent: limitWindowRemainingPercent(window),
       resetsAt: window.resetsAt,
       scope: windowScope(window),
     }));
@@ -444,7 +441,7 @@ const declaredDraft = (context: RouteContext): RouteDraft => {
   }
   const windows = applicableWindows(candidate);
   for (const window of windows) {
-    const remaining = remainingOf(window);
+    const remaining = limitWindowRemainingPercent(window);
     if (remaining !== null && remaining < requirements.reservePercent) {
       block(
         'reserve',
