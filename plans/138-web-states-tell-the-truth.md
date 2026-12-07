@@ -1494,6 +1494,71 @@ editor) landed earlier in #155 and is unchanged.
     busy sentence shows in that ticket's status line. Before the closing fix that refusal was shown
     nowhere.
 
+## Execution note (2026-12-07): Packet E, step E2, the Delegation part
+
+The 138 wave stopped this part on the packet's STOP (the settings failure was a value in `data`). This item
+converts the settings read only, the recipe plan 137 D1 applied to the Work reads.
+
+- Client (`apps/web/src/lib/rpc/delegation-client.ts`): `settings` answers the view and rejects every
+  failure with `DelegationSettingsReadError` (tag, message, and the defined error's `reason`); a defined
+  error keeps the server's message, anything else (an undefined error, a transport failure, an answer the
+  contract refuses) keeps the fixed text "Delegation settings are unavailable." under the tag
+  `Unavailable`; an abort is re-thrown as itself. The error is an `ORPCError`, so the shell's classifier
+  of expected read failures (`isExpectedPrefetchFailure`, unchanged) judges it by its oRPC code: a defined
+  error's code is its tag; a fallback's code is `Unavailable` only when the classifier expects its cause
+  (a transport failure), and `UNEXPECTED` otherwise, so a defect behind the fixed text is still reported.
+  The page shows the client's message as {message} below; "Delegation settings are unavailable." existed
+  before this change.
+- Query: `delegationSettingsQueryOptions` and `createHydratedDelegationSettingsQuery` take the view as data
+  and the failure as the query's error. The options set `retryOnMount: false`: a page that mounts after a
+  navigation prefetch failed shows that failure instead of saying it is loading and asking again; Retry, a
+  navigation, an invalidation and a save still ask again.
+- Load (`features/delegation/delegation-load.ts`): the document load carries a failed settings read as page
+  data (`settingsFailure`: tag and message) and dehydrates nothing for it, instead of throwing. The browser
+  navigation prefetch leaves the failure to Query, unchanged.
+- Decision (`features/delegation/delegation-settings-failure.svelte.ts`): what the page shows for a
+  settings failure is one decision over the served failure and the state of the browser read. The browser's
+  failure wins, kept through a pending Retry (`createRetainedQueryFailure`); the served failure is shown
+  only while the browser read is pending (`retainedServerFailureFor`) and is dropped for good once that read
+  answers or fails. A failure of a re-read goes once a later read answers, with or without a Retry. Why a
+  new module: `delegation-query.svelte.ts` only builds the settings query and the page client and knows
+  neither the page data nor the page's wording, and `retained-failure.svelte.ts` is shared by every
+  surface; holding this decision there would make the shared query layer import the Delegation client's
+  error class and the page's fallback text. Both helpers are reused unchanged instead.
+  `shownDelegationSettingsFailure` is exported for the table test, and the fixture
+  (`delegation-settings-failure.fixture.svelte.ts`, a test-only module) for the sequence test. Every
+  table row could be driven through the fixture instead, so `shownDelegationSettingsFailure` need not be
+  part of the module's public surface; it was left as it is.
+- Page (`features/delegation/delegation-page.svelte`, `settings-read-failure.svelte`): the failure block
+  says "Delegation settings could not be read: {message}" in the page's one alert, above
+  `UnavailableRegion label="Delegation settings"` with `announce={false}` (as a Work read failure does) and a
+  Retry that asks the settings read again. {message} is the server's message for a defined error, the
+  client's "Delegation settings are unavailable.", or "The request did not complete." for a browser error
+  that is not a `DelegationSettingsReadError`. The region says "Delegation settings is temporarily
+  unavailable." After a failed Retry the alert appends " Retry failed." (Work's sentence, announced) and the
+  region shows "Delegation settings is temporarily unavailable. Retry failed. Try again." (shown, not
+  announced, as the region has `announce={false}`). The alert's lead sentence, "Delegation settings are
+  unavailable." and "The request did not complete." existed on this page before; the region's two sentences
+  and " Retry failed." are new on it. Why a new component rather than `work-read-failure.svelte`: that one
+  is tied to Work's reads (its Retry runs `refetchAll` over the `ObservedRead`s it is given), requires a
+  `caveat`, and takes neither an `onRetry` nor a `recoveredFocus`; extending it would add a second Retry
+  path and optional props to a Work component. When a Retry that held the focus answers, the focus goes to
+  the workbench's selected section tab. A failed re-read keeps the settings and every draft on screen and
+  shows the failure above them. The loading branch stays for a read that has neither answered nor failed.
+- Tests: `rpc/delegation-client.test.ts` (settings read cases, a defect behind the fallback stays
+  observable), `query/options/delegation.test.ts` (a failing read is the query error; a page that mounts
+  after it failed does not ask again), a new `features/delegation/delegation-load.test.ts`, a new
+  `features/delegation/delegation-settings-failure.test.ts` (the decision as a table, and over the sequence
+  of browser read states through the page's own rune module), `features/delegation/delegation-render.test.ts`
+  (a served failure renders the message and a Retry, not the loading sentence, with one live region), and
+  three cases appended to `e2e/delegation.spec.ts` (first read fails then Retry; a failed re-read keeps the
+  workbench and the draft; a Retry that fails again keeps its region and focus and the alert says so).
+- Limit: the page's wiring of the decision (one call of `createDelegationSettingsFailure` over its settings
+  query) has no test of its own: the server render test and the browser cases reach it, and the hand-over
+  from a served failure to the hydrated browser read is covered by reading.
+- Left as a follow-up: the jobs reads (`jobs`, `job`, used by `features/work/delegations/**`) and the
+  mutations still answer `DelegationClientResult`; converting the jobs read is its own item.
+
 ## Execution note (2026-12-07): project groups compare-and-swap in the engine
 
 The later packet recorded by the reviews of packet H ("project groups

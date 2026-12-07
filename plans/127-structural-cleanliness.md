@@ -1329,3 +1329,24 @@ its root. Nothing was pushed and nothing was merged into `main`.
 Not done by this plan, by design: the open operator decision on synthetic
 data in the browser closure, the operator actions (local mailmap, empty
 leftover directories), and the 264 remaining suppressed functions.
+
+### 2026-12-07 — Follow-up: the writer lock split under the file-length cap
+
+Not a packet of this plan: one of its recorded debts. `apps/usage-engine/src/engine-lock.ts`
+had grown to 2,038 lines under a file-level `noExcessiveLinesPerFile: legacy, plan 127`
+suppression. It is now split, as a pure move, into four modules of the same directory:
+
+| Module | Lines | Holds |
+| --- | --- | --- |
+| `engine-lock.ts` | 485 | the public types and the three exports, the lock publication |
+| `engine-lock-files.ts` | 488 | constants, record types, state directory, database lock target, owners, lock metadata, unchanged-file removal, acquisition intents |
+| `engine-lock-claims.ts` | 686 | recovery claims: inspect, scan, list, create, elect, withdraw, adopt, roll back, drain |
+| `engine-lock-recovery.ts` | 528 | abandoned temporaries, interrupted lock and rendezvous publication, existing-lock inspection, stale-lock recovery |
+
+The imports run one way (`files` <- `claims` <- `recovery` <- `engine-lock`), so there is no
+cycle. `./engine-lock` exports the same seven names as before;
+`UsageEngineWriterLockContendedError` is now defined in `engine-lock-files.ts` and re-exported,
+so it stays one class. A scripted comparison of the 83 top-level declarations found 81
+byte-identical apart from the added `export` keyword and two re-wrapped by the formatter after
+that keyword, with no other difference. The three function-level complexity suppressions moved
+with their functions. File-length suppressions outside `plans/`: 31 files before, 30 after.
