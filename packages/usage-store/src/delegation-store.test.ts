@@ -8,6 +8,7 @@ import type {
   DelegationReviewResult,
   FrozenDelegationScope,
 } from '@ai-usage/report-core/delegation-contracts';
+import { DELEGATION_JOB_BOUNDS, type UnreadableDelegationJob } from '@ai-usage/report-core/delegation-job';
 import { Effect } from 'effect';
 import { DELEGATION_STORE_BOUNDS, type NewDelegationJob } from './delegation-store';
 import type { UsageStoreError } from './errors';
@@ -211,7 +212,12 @@ describe('delegation store schema', () => {
     } finally {
       after.close();
     }
-    expect(await run(queryDelegationJobs({ dbPath }))).toEqual({ jobs: [], skipped: 0, truncated: false });
+    expect(await run(queryDelegationJobs({ dbPath }))).toEqual({
+      jobs: [],
+      skipped: 0,
+      truncated: false,
+      unreadable: [],
+    });
   });
 
   test('a store the engine has not upgraded answers a typed schema-too-old, and the edge read says not upgraded', async () => {
@@ -354,7 +360,12 @@ describe('requestDelegationJob', () => {
     await expect(
       run(requestDelegationJob({ dbPath, job: newJob(), limits: { maxAttempts: 0, maxConcurrent: 1 } })),
     ).rejects.toMatchObject({ reason: 'invalid-input' });
-    expect(await run(queryDelegationJobs({ dbPath }))).toEqual({ jobs: [], skipped: 0, truncated: false });
+    expect(await run(queryDelegationJobs({ dbPath }))).toEqual({
+      jobs: [],
+      skipped: 0,
+      truncated: false,
+      unreadable: [],
+    });
   });
 
   test('counts the retry chain: attempt numbers follow the links and the limit stops the chain', async () => {
@@ -726,6 +737,236 @@ describe('a stored JSON column that no longer parses', () => {
     );
     expect(qualificationRead).toMatchObject({ reason: 'corrupt' });
     expect(qualificationRead.message).toContain('delegation_qualifications.qualification_json');
+  });
+});
+
+describe('a stored job that decodes but fails its shape check', () => {
+  const MARKER = '2f6a0c4e-5d7b-4a9c-8e1f-2b3c4d5e6f70';
+  const RELEASED = '2026-12-06T09:00:00.000Z';
+
+  /** A running job whose request JSON is valid JSON of the wrong shape, then the planted plain columns. */
+  const plantUnreadableJob = async (assignments: readonly string[], values: readonly string[]): Promise<string> => {
+    const dbPath = await createStore();
+    await request(dbPath, { jobId: 'job-1', launchMarker: MARKER });
+    await run(transitionDelegationJob({ at: LATER, dbPath, jobId: 'job-1', patch: { pid: 77, state: 'running' } }));
+    const raw = new Database(dbPath);
+    try {
+      raw.exec('PRAGMA ignore_check_constraints = ON');
+      raw
+        .query(
+          `UPDATE delegation_jobs SET ${['request_json = \'{"x":1}\'', ...assignments].join(', ')} WHERE job_id = ?`,
+        )
+        .run(...values, 'job-1');
+    } finally {
+      raw.close();
+    }
+    return dbPath;
+  };
+
+  test('is counted in skipped and listed with the plain columns its release needs', async () => {
+    const dbPath = await plantUnreadableJob([], []);
+    expect(await run(queryDelegationJobs({ dbPath, machineId: MACHINE }))).toEqual({
+      jobs: [],
+      skipped: 1,
+      truncated: false,
+      unreadable: [{ jobId: 'job-1', launchMarker: MARKER, releasedAt: null, state: 'running' }],
+    });
+    // The reserving filter reaches it too: it still holds its target.
+    expect((await run(queryDelegationJobs({ dbPath, reserving: true }))).unreadable).toHaveLength(1);
+  });
+
+  const listed = (fields: Partial<UnreadableDelegationJob>): UnreadableDelegationJob => ({
+    jobId: 'job-1',
+    launchMarker: MARKER,
+    releasedAt: null,
+    state: 'running',
+    ...fields,
+  });
+  const cases: readonly {
+    readonly assignments: readonly string[];
+    readonly expected: UnreadableDelegationJob | null;
+    readonly name: string;
+    readonly values: readonly string[];
+  }[] = [
+    { assignments: ['job_id = ?'], expected: null, name: 'U+0001 inside the id', values: ['job-\u00011'] },
+    {
+      assignments: ['job_id = ?'],
+      expected: null,
+      name: 'an id one character over its bound',
+      values: ['j'.repeat(DELEGATION_JOB_BOUNDS.maxIdCharacters + 1)],
+    },
+    {
+      assignments: ['launch_marker = ?'],
+      expected: listed({ launchMarker: null }),
+      name: 'U+0001 inside the launch marker',
+      values: [`${MARKER}\u0001`],
+    },
+    {
+      assignments: ['launch_marker = ?'],
+      expected: listed({ launchMarker: null }),
+      name: 'a line break inside the launch marker',
+      values: ['broken\nmarker'],
+    },
+    {
+      assignments: ['launch_marker = ?'],
+      expected: listed({ launchMarker: null }),
+      name: 'a launch marker one character over its bound',
+      values: ['m'.repeat(DELEGATION_JOB_BOUNDS.maxIdCharacters + 1)],
+    },
+    { assignments: ['state = ?'], expected: null, name: 'a state outside the list', values: ['unknown'] },
+    {
+      assignments: ["state = 'lost'", 'released_at = ?'],
+      expected: null,
+      name: 'an invalid release instant on a lost row',
+      values: ['not a time'],
+    },
+    {
+      assignments: ['released_at = ?'],
+      expected: null,
+      name: 'a valid release instant on a running row',
+      values: [RELEASED],
+    },
+    {
+      assignments: ["state = 'lost'", 'released_at = ?'],
+      expected: listed({ releasedAt: RELEASED, state: 'lost' }),
+      name: 'a valid release instant on a lost row',
+      values: [RELEASED],
+    },
+  ];
+  for (const entry of cases) {
+    test(`with ${entry.name}: ${entry.expected === null ? 'left out' : 'listed'} and counted in skipped`, async () => {
+      const dbPath = await plantUnreadableJob(entry.assignments, entry.values);
+      expect(await run(queryDelegationJobs({ dbPath, machineId: MACHINE }))).toEqual({
+        jobs: [],
+        skipped: 1,
+        truncated: false,
+        unreadable: entry.expected === null ? [] : [entry.expected],
+      });
+    });
+  }
+
+  describe('a release leaves a complete release pair: a complete stored pair stands, an incomplete one is completed', () => {
+    const EARLIER = '2026-10-25T11:00:00.000Z';
+    interface StoredRelease {
+      readonly releasedAt: string | null;
+      readonly releaseEvidence: string | null;
+      readonly state: string;
+      readonly updatedAt: string;
+    }
+    const readStored = (dbPath: string): StoredRelease => {
+      const raw = new Database(dbPath, { readonly: true });
+      try {
+        return raw
+          .query(
+            `SELECT state, released_at AS releasedAt, release_evidence AS releaseEvidence, updated_at AS updatedAt
+               FROM delegation_jobs WHERE job_id = 'job-1'`,
+          )
+          .get() as StoredRelease;
+      } finally {
+        raw.close();
+      }
+    };
+    const cells: readonly {
+      readonly after: Omit<StoredRelease, 'state'> & { readonly read: 'parsed' | 'unreadable' };
+      readonly applied: boolean;
+      readonly before: 'parsed' | 'unreadable';
+      readonly name: string;
+      readonly planted: { readonly releaseEvidence: string | null; readonly releasedAt: string | null };
+      readonly state: 'lost' | 'running';
+    }[] = [
+      {
+        after: { read: 'parsed', releaseEvidence: 'process-absent', releasedAt: RELEASED, updatedAt: RELEASED },
+        applied: true,
+        before: 'parsed',
+        name: 'no instant and no evidence: both written',
+        planted: { releaseEvidence: null, releasedAt: null },
+        state: 'lost',
+      },
+      {
+        after: { read: 'parsed', releaseEvidence: 'process-absent', releasedAt: RELEASED, updatedAt: RELEASED },
+        applied: true,
+        before: 'unreadable',
+        name: 'an evidence without instant: replaced by this release with its instant',
+        planted: { releaseEvidence: 'operator-declared-ended', releasedAt: null },
+        state: 'lost',
+      },
+      {
+        after: { read: 'parsed', releaseEvidence: 'process-absent', releasedAt: EARLIER, updatedAt: RELEASED },
+        applied: true,
+        before: 'unreadable',
+        name: 'an instant without evidence: the instant stands and receives this evidence',
+        planted: { releaseEvidence: null, releasedAt: EARLIER },
+        state: 'lost',
+      },
+      {
+        after: { read: 'parsed', releaseEvidence: 'outcome-recorded-late', releasedAt: EARLIER, updatedAt: RELEASED },
+        applied: true,
+        before: 'parsed',
+        name: 'a complete pair: never rewritten',
+        planted: { releaseEvidence: 'outcome-recorded-late', releasedAt: EARLIER },
+        state: 'lost',
+      },
+      {
+        after: { read: 'parsed', releaseEvidence: null, releasedAt: null, updatedAt: LATER },
+        applied: false,
+        before: 'parsed',
+        name: 'a running row: not touched',
+        planted: { releaseEvidence: null, releasedAt: null },
+        state: 'running',
+      },
+    ];
+    for (const cell of cells) {
+      test(cell.name, async () => {
+        const dbPath = await createStore();
+        await request(dbPath, { jobId: 'job-1', launchMarker: MARKER });
+        await run(transitionDelegationJob({ at: LATER, dbPath, jobId: 'job-1', patch: { pid: 77, state: 'running' } }));
+        if (cell.state === 'lost') {
+          await run(markDelegationJobsLost({ at: END, dbPath, machineId: MACHINE, reason: 'engine restarted' }));
+          const raw = new Database(dbPath);
+          try {
+            raw
+              .query(
+                'UPDATE delegation_jobs SET released_at = ?, release_evidence = ?, updated_at = ? WHERE job_id = ?',
+              )
+              .run(cell.planted.releasedAt, cell.planted.releaseEvidence, LATER, 'job-1');
+          } finally {
+            raw.close();
+          }
+        }
+        // Parsed: the one row, with its own release fields. Unreadable: listed by its plain columns, not skipped by
+        // every list (the engine could not release a row in that state).
+        const expectRead = async (
+          expected: 'parsed' | 'unreadable',
+          pair: { readonly releaseEvidence: string | null; readonly releasedAt: string | null },
+        ) => {
+          const result = await run(queryDelegationJobs({ dbPath, machineId: MACHINE }));
+          if (expected === 'parsed') {
+            expect(result).toMatchObject({
+              jobs: [{ jobId: 'job-1', ...pair, state: cell.state }],
+              skipped: 0,
+              unreadable: [],
+            });
+          } else {
+            expect(result).toEqual({
+              jobs: [],
+              skipped: 1,
+              truncated: false,
+              unreadable: [listed({ releasedAt: pair.releasedAt, state: 'lost' })],
+            });
+          }
+        };
+        await expectRead(cell.before, cell.planted);
+
+        expect(
+          await run(
+            releaseDelegationJobReservation({ at: RELEASED, dbPath, evidence: 'process-absent', jobId: 'job-1' }),
+          ),
+        ).toEqual({ applied: cell.applied });
+        const { read, ...stored } = cell.after;
+        expect(readStored(dbPath)).toEqual({ ...stored, state: cell.state });
+        await expectRead(read, { releaseEvidence: stored.releaseEvidence, releasedAt: stored.releasedAt });
+      });
+    }
   });
 });
 

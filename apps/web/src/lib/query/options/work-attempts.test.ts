@@ -50,6 +50,7 @@ const output = (states: readonly WorkAttemptWire['state'][]): WorkAttemptsListOu
     skipped: 0,
     target: null,
     truncated: false,
+    unreadable: [],
   },
   ok: true,
 });

@@ -67,6 +67,9 @@ interface SessionSpec {
   readonly writtenBranches?: readonly string[];
 }
 
+/** A review-ready declaration is a request only when it names an action (ADR 0082). */
+const REVIEW_ACTION = 'Review the change.';
+
 const session = (spec: SessionSpec): ClaudeDesktopSessionObservation => {
   const lastActivityAt = hoursAgo(spec.lastActivityHoursAgo);
   const parsed = parseClaudeDesktopSessionObservation({
@@ -187,12 +190,19 @@ const sessions: readonly ClaudeDesktopSessionObservation[] = [
   session({
     id: 'e',
     lastActivityHoursAgo: 8,
+    needsAction: REVIEW_ACTION,
     spawnedFromId: 'local_missing-parent',
     status: 'review_ready',
     title: 'Fixture: E orphan',
   }),
   session({ id: 'f', lastActivityHoursAgo: 45 * 24, status: 'completed', title: 'Fixture: F outside the window' }),
-  session({ id: 'g', lastActivityHoursAgo: 1, status: 'review_ready', title: 'Fixture: G review ready' }),
+  session({
+    id: 'g',
+    lastActivityHoursAgo: 1,
+    needsAction: REVIEW_ACTION,
+    status: 'review_ready',
+    title: 'Fixture: G review ready',
+  }),
 ];
 
 const createStore = async (observations: readonly ClaudeDesktopSessionObservation[] = sessions): Promise<string> => {
@@ -442,7 +452,13 @@ describe('queryWorkAttention', () => {
         status: 'blocked',
         title: 'Old question',
       }),
-      session({ id: 'oldr', lastActivityHoursAgo: 35 * 24, status: 'review_ready', title: 'Old review' }),
+      session({
+        id: 'oldr',
+        lastActivityHoursAgo: 35 * 24,
+        needsAction: REVIEW_ACTION,
+        status: 'review_ready',
+        title: 'Old review',
+      }),
       session({ id: 'olddone', lastActivityHoursAgo: 45 * 24, status: 'completed', title: 'Old completed' }),
       session({ id: 'recent', lastActivityHoursAgo: 1, status: 'completed', title: 'Recent completed' }),
     ];
@@ -692,6 +708,83 @@ const rootOf = (dataset: ReturnType<typeof assemble>, desktopSessionId: string) 
   }
   return root;
 };
+
+// Operator decision 1 (a) of plan 137: the ADR 0082 reading of a request on the Session intake board.
+describe('assembleWorkAttention: a review-ready root is a request only when it names an action', () => {
+  test('without an action it is a report; with one it is a human request', () => {
+    const roots = [
+      session({ id: 'report', lastActivityHoursAgo: 1, status: 'review_ready', title: 'Fixture: CI running' }),
+      session({
+        id: 'asks',
+        lastActivityHoursAgo: 2,
+        needsAction: REVIEW_ACTION,
+        status: 'review_ready',
+        title: 'Fixture: review asked',
+      }),
+    ];
+    const dataset = assemble(NO_EXTERNAL_FACTS, roots);
+    expect(rootOf(dataset, 'local_report').attention).toBe('none');
+    expect(rootOf(dataset, 'local_report').interpretations).toEqual([]);
+    expect(rootOf(dataset, 'local_asks').attention).toBe('human-request');
+    expect(rootOf(dataset, 'local_asks').interpretations.map(({ kind }) => kind)).toEqual(['review-ready']);
+  });
+
+  test('past the window a report leaves the board like any resting root; a review request stays', () => {
+    // Before decision 1 a review-ready root without an action was pending and stayed at any age.
+    const old = (id: string, needsAction?: string) =>
+      session({
+        id,
+        lastActivityHoursAgo: 40 * 24,
+        status: 'review_ready',
+        title: `Fixture: old ${id}`,
+        ...(needsAction === undefined ? {} : { needsAction }),
+      });
+    const dataset = assemble(NO_EXTERNAL_FACTS, [old('report'), old('asks', REVIEW_ACTION)]);
+    expect(dataset.roots.map((root) => [root.desktopSessionId, root.attention])).toEqual([
+      ['local_asks', 'human-request'],
+    ]);
+    expect(dataset.coverage.window).toEqual({ excludedRoots: 1, sinceDays: 30 });
+  });
+
+  test('a replaced report never takes the slot of an earlier request in the bounded earlier declarations', () => {
+    const replaced = (hours: number, status: 'blocked' | 'review_ready', needsAction: string | null) => ({
+      declarationKey: `key-${hours}`,
+      declaredAt: hoursAgo(hours),
+      desktopSessionId: 'local_many',
+      detail: `Declared ${status}.`,
+      firstObservedAt: hoursAgo(hours),
+      machineId: MACHINE,
+      needsAction,
+      repliedAt: null,
+      status,
+      supersededAt: hoursAgo(hours - 0.5),
+      supersededByKey: `key-${hours - 1}`,
+    });
+    // Three replaced questions, then a replaced report, the latest of the four.
+    const declarations = [
+      replaced(6, 'blocked', 'Q1: keep checkout 3?'),
+      replaced(5, 'blocked', 'Q2: delete branch b?'),
+      replaced(4, 'blocked', 'Q3: rebase now?'),
+      replaced(3, 'review_ready', null),
+    ];
+    const dataset = assembleWorkAttention({
+      collectionStates: [],
+      declarations,
+      externalFacts: NO_EXTERNAL_FACTS,
+      machineId: MACHINE,
+      now: NOW,
+      observations: [
+        session({ id: 'many', lastActivityHoursAgo: 1, needsAction: 'Q4: ship it?', status: 'blocked', title: 'Many' }),
+      ],
+      sessions: NO_SERVED_REVISION,
+    });
+    const root = rootOf(dataset, 'local_many');
+    const earlier = root.facts.flatMap((fact) =>
+      fact.kind === 'declared-turn' && fact.declaredAt !== root.declared?.at ? [fact.needsAction] : [],
+    );
+    expect(earlier).toEqual(['Q1: keep checkout 3?', 'Q2: delete branch b?', 'Q3: rebase now?']);
+  });
+});
 
 describe('assembleWorkAttention with external facts', () => {
   test('attaches a pull request only to the roots whose family declared it, never by branch', () => {
@@ -1735,8 +1828,20 @@ describe('assembleWorkAttention: requests nothing touched for more than a week (
         status: 'blocked',
         title: 'Quiet',
       }),
-      session({ id: 'six', lastActivityHoursAgo: days(6), status: 'review_ready', title: 'Six days' }),
-      session({ id: 'eight', lastActivityHoursAgo: days(8), status: 'review_ready', title: 'Eight days' }),
+      session({
+        id: 'six',
+        lastActivityHoursAgo: days(6),
+        needsAction: REVIEW_ACTION,
+        status: 'review_ready',
+        title: 'Six days',
+      }),
+      session({
+        id: 'eight',
+        lastActivityHoursAgo: days(8),
+        needsAction: REVIEW_ACTION,
+        status: 'review_ready',
+        title: 'Eight days',
+      }),
       session({
         id: 'busy',
         lastActivityHoursAgo: days(12),

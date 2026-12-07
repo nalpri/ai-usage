@@ -1015,3 +1015,87 @@ parsers and passes unchanged on the converted ones (`a6f2eb22`).
   it belongs to phase E (E3).
 - First load, against a build of `f9f963c1`: gzip went from 341,510 B to 341,980 B (+470 B) and
   brotli from 298,319 B to 299,178 B (+859 B). No `Bundle-Growth:` line was needed.
+
+## Execution note (2026-12-07): packet E3, merge bundles, snapshots and the home config
+
+Executed on `plan-148-e3-portable-documents-and-config-schemas`, on top of
+`f9f963c1`, as item `r5-148-E3` of the 2026-12-06 campaign.
+
+- **Oracles first, on unchanged code.** `packages/report-core/src/portable-document-corpus.test.ts`
+  (new, append-only samples): six frozen document texts (merge bundles
+  version 1, 2 and 3, the legacy rows with their genuine pre-VCS hashes;
+  snapshots at schema versions 1, 2 and 3) read through `parseUsageMergeBundle`
+  and `parseUsageSnapshot` with their parsed results pinned whole, and an
+  envelope characterization table per document kind (92 merge bundle cases,
+  162 snapshot cases, every pair of non-overlapping faults included), each
+  case accepted with a digest of its exact output or refused with its exact
+  message. In `packages/local-machine/src/machine-config.test.ts`: unknown
+  keys at every tolerant level kept through reads, updates and writes, a
+  `machine.json` with an extra key, unknown keys refused in `github`, its
+  accounts and `jira`, `null` refused for each optional section, a repository
+  module with an unknown key, and the bounds of each section. All passed on
+  `f9f963c1` before any conversion.
+- **Conversion.** The envelopes are decoded version first (decision 4), then
+  strictly, with the row guards of E1 unchanged and the shared hand guards
+  embedded through `Schema.declare`; the config reader decodes the document,
+  alias entries, `cursor` and `machine.json` tolerantly and `github`, its
+  accounts and `jira` strictly inside their own guard. Every schema is used
+  as a yes or no: each parser returns new envelopes over the original values,
+  and the config readers return and write back the value they were given.
+  Messages are byte-identical; the ten characterization rows that changed are
+  the decision 4 rows (a present, unsupported version with an unknown key),
+  five per document kind, each named in its commit. Two Effect defaults
+  differ from the hand guards and were matched explicitly: `Schema.isInt` is
+  a safe-integer check (cursor durations use `Number.isInteger`), and
+  `Schema.Array` reads holes as `undefined` (config arrays skip holes as
+  `Array.prototype.every` did).
+- **Store-copy comparison** (operator answer of 2026-12-06):
+  `tools/compare-stored-guards.ts` on a `VACUUM INTO` copy of the real store,
+  on the branch and on a detached worktree of `f9f963c1`: byte-identical
+  outputs. The copy and the worktree were deleted.
+- **First load**: 341,510 B gzip on base and head, 0 B change
+  (`bun bundle/closure-delta.ts`); the browser imports only a type from
+  `snapshot.ts`.
+- **Residual hand guards** embedded, not converted: `isUsageMachine`,
+  `isStrictIsoTimestamp`, `isUsageReportWarnings`, `isJsonSafeObject`
+  (report-core `serialized-usage-validation.ts`), `parseProviderStatusDataset`;
+  in the config, `isCampaignLabelOverrides` and `isProjectGroupConfigArray`
+  (C5), `isSourcePolicyOverrides` (phase E guard), `isRoutingConfigShape`
+  (C4), `isDelegationConfigShape` (C3), `parseSkillConfigInput` (C6).
+
+## Execution note (2026-12-07): packet C6, skills inputs
+
+Packet C6 converted the skills input parsers to Effect Schema on
+`plan-148-c6-skills-input-schemas`, on top of `f9f963c1`. The parsers are
+`parseSkillConfigInput`, `parseSkillMutationInput`, `parseSkillToggleInput`,
+`parseSkillTargetDirectoryInput`, `parseSkillName`, `parseTargetId` and
+`parseSkillMarkdownWriteInput`. The commits:
+
+- `a9e134e2` and `f099468a`: a 309-row characterization table
+  (`packages/skills/src/input-parsers.characterization.test.ts`), recorded
+  on the hand parsers first.
+- `b349f4a0`: `effect` added to `packages/skills/package.json`.
+- `f7a741ab`: the conversion.
+
+The table passes unchanged after the conversion.
+
+- **Decision 2 does not apply inside skills.** Every skills parser has always
+  dropped unknown keys at every level, not only the config reader. So
+  `packages/skills/src/validation.ts` keeps its own copy of `foreignFormat`
+  only (errors `all`, unknown keys ignored). It is a deliberate duplicate of
+  `report-core/src/schema-boundary.ts`, because skills may import no
+  workspace package.
+- **Decision 7 does not apply.** Messages keep their exact text. Each message
+  is built from the first issue, the same way the hand parsers wrote it.
+- **Two custom schemas keep acceptance unchanged.** Target- and
+  connector-keyed records use `Schema.declareConstructor`: each entry's id
+  is checked, then its value, in key order. With unknown keys ignored,
+  `Schema.Record` silently drops a key that fails its key schema. String
+  arrays use `Schema.declare`: `Schema.Array` refuses a hole that the hand
+  parser skipped.
+- **Bridge left for phase E.** `web-contract/src/skills.ts:110` keeps
+  `handParser(parseBoundedSkillConfig, …)`. `parseSkillConfigInput` reads
+  persisted config, so its bridge goes at the end of phase E.
+- **First load.** Initial closure, gzip, measured with `closure-delta.ts`
+  against a build of `f9f963c1`: 341,510 B before, 341,559 B after, +49 B
+  (brotli -95 B). No `Bundle-Growth:` line was needed.

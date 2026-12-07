@@ -31,6 +31,7 @@ import {
 } from '@ai-usage/report-core/work-attention-facts';
 import {
   interpretWorkRoot,
+  isWorkRequestDeclaration,
   type WorkEarlierDeclaration,
   type WorkLinkedSession,
   type WorkRootHarnessInput,
@@ -228,9 +229,6 @@ const declarationOf = (
   };
 };
 
-const isRequestDeclaration = (status: ClaudeDesktopTurnDeclaration['status'], needsAction: string | null): boolean =>
-  status === 'review_ready' || (status === 'blocked' && needsAction !== null && needsAction.trim().length > 0);
-
 /** Earlier declarations restated per root; the store keeps more, the view needs the latest few. */
 const MAX_EARLIER_DECLARATION_FACTS = 3;
 
@@ -245,7 +243,7 @@ const earlierDeclarationsOf = (
   const facts: WorkFact[] = [];
   const inputs: WorkEarlierDeclaration[] = [];
   const replaced = historyOf(history, root)
-    .filter((row) => row.supersededAt !== null && isRequestDeclaration(row.status, row.needsAction))
+    .filter((row) => row.supersededAt !== null && isWorkRequestDeclaration(row.status, row.needsAction))
     .slice(-MAX_EARLIER_DECLARATION_FACTS);
   for (const row of replaced) {
     if (row.supersededAt === null) {

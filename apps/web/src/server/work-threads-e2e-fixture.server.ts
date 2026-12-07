@@ -4,6 +4,7 @@ import {
   canonicalInstantFromDate,
   parseCanonicalInstant,
 } from '@ai-usage/report-core/canonical-instant';
+import { apiPriceMeasurement } from '@ai-usage/report-core/provenance';
 import type {
   CheckoutStatusObservation,
   JiraIssueObservation,
@@ -30,6 +31,7 @@ import {
   type WorkThreadDetailDataset,
   type WorkThreadListDataset,
   type WorkThreadListQuery,
+  type WorkThreadSessionVolume,
 } from '@ai-usage/report-core/work-thread-view';
 import {
   assembleWorkThreadDetail,
@@ -165,27 +167,51 @@ interface SessionSeed {
   readonly parent?: string | null;
   readonly projectLabel?: string;
   readonly startedAt?: CanonicalInstant;
+  /** The session's volume as its served row carries it; `null` when the row has none to read. */
+  readonly volume?: WorkThreadSessionVolume | null;
 }
+
+/** A fictional, fully priced session volume. */
+const pricedVolume = (
+  knownCost: number,
+  overrides: Partial<WorkThreadSessionVolume> = {},
+): WorkThreadSessionVolume => ({
+  apiValue: apiPriceMeasurement({ costKnown: true, freshTokens: 0, knownCost }),
+  partial: false,
+  rootOwnedCandidate: false,
+  usageUnavailable: false,
+  ...overrides,
+});
 
 /** A served session as the store's evidence read returns it: the harness's row, no Desktop record. */
 const makeSession = (id: string, title: string, day: number, seed: SessionSeed = {}): ServedSession => {
   const endedAt = seed.endedAt === undefined ? at(day, '09:44') : seed.endedAt;
+  const harness = seed.harness ?? 'claude';
+  const parent = seed.parent ?? null;
   return {
+    // The served campaign key names the machine, the harness and the root; the root's shown member count
+    // is the store's to count, so `sessionEvidence` adds it as the store reads it.
+    campaign: {
+      key: [seed.machine ?? machineId, harness, parent ?? id].join(':'),
+      root: parent === null,
+      shownMembers: null,
+    },
+    volume: seed.volume === undefined ? pricedVolume(0.42) : seed.volume,
     desktop: null,
     // The store returns a first prompt only for a first-prompt title; these titles declare none.
     firstPrompt: null,
-    harness: seed.harness ?? 'claude',
+    harness,
     member: {
       activeAt: endedAt === null ? null : Date.parse(endedAt),
       branch: null,
-      campaignRoot: (seed.parent ?? null) === null,
+      campaignRoot: parent === null,
       checkoutPath: null,
       delegatedSessions: (seed.delegated ?? []).map((sourceSessionId) => ({ harness: 'codex', sourceSessionId })),
       delegatedSessionsTruncated: false,
       durationMs: seed.durationMs === undefined ? 24 * 60_000 : seed.durationMs,
       machineId: seed.machine ?? machineId,
       origin: seed.origin === undefined ? 'human' : seed.origin,
-      parentSourceSessionId: seed.parent ?? null,
+      parentSourceSessionId: parent,
       projectLabel: seed.projectLabel ?? 'Example shop',
       rowId: `synthetic-row-${id}`,
       sourceSessionId: id,
@@ -413,7 +439,8 @@ const seedRecords = (
             durationMs: 14 * 60_000,
             endedAt: at(22, '13:33'),
           }),
-          makeSession('payment-logs', 'Confirm the cause in the logs', 20),
+          // Its served row could not be read: the task's value is a lower bound.
+          makeSession('payment-logs', 'Confirm the cause in the logs', 20, { volume: null }),
           makeSession('payment-guard', 'Add the duplicate payment guard', 22, { delegated: ['payment-tests'] }),
           makeSession('payment-review', 'Respond to the review', 24, { harness: 'codex' }),
           makeSession('payment-tests', 'Check the retry invariant', 22, { harness: 'codex', origin: 'delegated' }),
@@ -465,8 +492,11 @@ const seedRecords = (
         }),
       ],
       sessions: [
-        makeSession('upload-fix', 'Repair upload validation', 20),
-        makeSession('upload-check', 'Check the file upload fix', 21),
+        // A measured zero beside a session without usage counters: a lower bound whose known part is zero.
+        makeSession('upload-fix', 'Repair upload validation', 20, { volume: pricedVolume(0) }),
+        makeSession('upload-check', 'Check the file upload fix', 21, {
+          volume: pricedVolume(0, { usageUnavailable: true }),
+        }),
       ],
     }),
     record(
@@ -633,6 +663,28 @@ const seedRecords = (
   return records;
 };
 
+/**
+ * A campaign root counts its served members except classifiers and the members the task detached, as the
+ * store's evidence read does.
+ */
+const withShownMembers = (
+  sessions: ReadonlyMap<string, ServedSession>,
+  vetoed: ReadonlySet<string>,
+  session: ServedSession,
+): ServedSession => {
+  const { campaign } = session;
+  if (campaign?.root !== true) {
+    return session;
+  }
+  const shownMembers = [...sessions.values()].filter(
+    (candidate) =>
+      candidate.campaign?.key === campaign.key &&
+      candidate.member.origin !== 'classifier' &&
+      !vetoed.has(sessionKeyOf(candidate)),
+  ).length;
+  return { ...session, campaign: { ...campaign, shownMembers } };
+};
+
 /** The sessions a task's active links read, as the store selects them; `truncated` when one is missing. */
 const sessionEvidence = (
   sessions: ReadonlyMap<string, ServedSession>,
@@ -689,7 +741,7 @@ const sessionEvidence = (
     branchSessionLinks: [],
     generatedAt: WORK_THREADS_SYNTHETIC_NOW,
     revision: SYNTHETIC_REVISION,
-    sessions: [...selected.values()],
+    sessions: [...selected.values()].map((session) => withShownMembers(sessions, vetoed, session)),
     truncated,
   };
 };
