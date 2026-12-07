@@ -280,17 +280,31 @@
   let chartElement: HTMLDivElement | undefined = $state();
   let legendElement: HTMLUListElement | undefined = $state();
   let readoutElement: HTMLDivElement | undefined = $state();
+  let hoverLayerElement: HTMLButtonElement | undefined = $state();
   // The readout carries the marker that explains a non-exact value. The inspected day is held while
-  // the pointer is over the chart (but not its legend) or a marker's popover, or while focus is in
-  // the readout or that popover: releasing it would unmount the focused marker and drop focus to the
-  // page. The popover is portalled out of the chart, so both signals are read at the document.
-  const inMarkerPopover = (target: EventTarget | null): boolean =>
-    target instanceof Element && target.closest('[data-scope="popover"][data-part="content"]') !== null;
+  // the pointer is over the chart (but not its legend) or the readout marker's popover, or while
+  // focus is on the inspection layer, in the readout or in that popover: releasing it would unmount
+  // the focused marker and drop focus to the page. The popover is portalled out of the chart, so
+  // both signals are read at the document, and a popover counts only when the readout's own marker
+  // controls it: an unrelated explanation elsewhere on the page neither holds nor freezes the chart.
+  const inMarkerPopover = (target: EventTarget | null): boolean => {
+    const content = target instanceof Element ? target.closest('[data-scope="popover"][data-part="content"]') : null;
+    if (!(content?.id && readoutElement)) {
+      return false;
+    }
+    return [...readoutElement.querySelectorAll('[aria-controls]')].some(
+      (trigger) => trigger.getAttribute('aria-controls') === content.id,
+    );
+  };
   const pointerHolds = (target: EventTarget | null): boolean =>
     inMarkerPopover(target) ||
     (target instanceof Element && chartElement?.contains(target) === true && legendElement?.contains(target) !== true);
-  const focusHolds = (target: EventTarget | null): boolean =>
+  // Focus in the readout or its marker's popover pins the inspected day: the pointer does not move it.
+  const focusPins = (target: EventTarget | null): boolean =>
     inMarkerPopover(target) || (target instanceof Node && readoutElement?.contains(target) === true);
+  // Focus on the inspection layer holds the inspection too, but the pointer still moves it there.
+  const focusHolds = (target: EventTarget | null): boolean =>
+    focusPins(target) || (hoverLayerElement !== undefined && target === hoverLayerElement);
   let pointerInside = false;
   const releaseUnlessHeld = (): void => {
     if (!(pointerInside || focusHolds(document.activeElement))) {
@@ -327,7 +341,7 @@
   // popover, the pointer does not move the inspection out from under that focus.
   const inspectFromPointer = (event: MouseEvent): void => {
     pointerInside = true;
-    if (bars.length === 0 || focusHolds(document.activeElement)) {
+    if (bars.length === 0 || focusPins(document.activeElement)) {
       return;
     }
     const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
@@ -598,6 +612,7 @@
         onmousemove={inspectFromPointer}
         title="Inspect activity in the selected report range"
         type="button"
+        bind:this={hoverLayerElement}
       ></button>
       {#if inspectedIndex !== null}
         <span

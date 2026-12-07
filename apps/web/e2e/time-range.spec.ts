@@ -1229,10 +1229,13 @@ const inspectPartiallyMeasuredDay = async (page: Page) => {
   const marker = readout.getByRole('button', { exact: true, name: 'Partially measured' });
   await expect(marker).toBeVisible();
   return {
+    chart,
     exactColumn: { x: columnX(exactIndex), y: layerY },
     explanation: page.getByRole('dialog', { name: 'Partially measured' }),
+    hoverLayer,
     marker,
     partialColumnX: columnX(partialIndex),
+    partialIndex,
     readout,
   };
 };
@@ -1298,4 +1301,70 @@ test('ends the inspection when the pointer and focus leave the readout marker po
   await reportViewsFor(page).getByRole('link', { exact: true, name: 'Overview' }).focus();
   await expect(explanation).toHaveCount(0);
   await expect(readout).toHaveCount(0);
+});
+
+test('keeps the inspected day while keyboard focus moves between the inspection layer and the readout marker', async ({
+  page,
+}) => {
+  const { chart, hoverLayer, marker, partialIndex, readout } = await inspectPartiallyMeasuredDay(page);
+  // From here on the keyboard drives: focus the layer on the inspected day, then take the pointer away.
+  await hoverLayer.focus();
+  await page.mouse.move(2, 2, { steps: 5 });
+  await expect(readout).toHaveCount(1);
+  await expect(chart).toHaveAttribute('data-bucket-index', String(partialIndex));
+
+  await page.keyboard.press('Tab');
+  await expect(marker).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  await expect(hoverLayer).toBeFocused();
+  // The release is judged one frame after focus settles; give it that frame before asserting.
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await expect(readout).toHaveCount(1);
+  await expect(chart).toHaveAttribute('data-bucket-index', String(partialIndex));
+  await expect(marker).toBeVisible();
+  // The next arrow key continues from the inspected day.
+  await page.keyboard.press('ArrowRight');
+  await expect(chart).toHaveAttribute('data-bucket-index', String(partialIndex + 1));
+});
+
+test('inspects the chart under the pointer while an unrelated explanation holds focus', async ({ page }) => {
+  const { hoverLayer, readout } = await inspectPartiallyMeasuredDay(page);
+  await page.mouse.move(2, 2, { steps: 5 });
+  await expect(readout).toHaveCount(0);
+  // A visible popover trigger above the activity region (its explanation opens away from the chart),
+  // so the explanation it opens is not the readout's.
+  const triggers = page.locator('main [data-scope="popover"][data-part="trigger"]');
+  const activityTop = (await activityFor(page).boundingBox())?.y ?? 0;
+  const unrelatedIndex = await triggers.evaluateAll(
+    (elements, top) =>
+      elements.findIndex((element) => {
+        const box = element.getBoundingClientRect();
+        return box.width > 0 && box.bottom + window.scrollY < top;
+      }),
+    activityTop + (await page.evaluate(() => window.scrollY)),
+  );
+  expect(unrelatedIndex).toBeGreaterThanOrEqual(0);
+  const trigger = triggers.nth(unrelatedIndex);
+  await trigger.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('[data-scope="popover"][data-part="content"][data-state="open"]')).toBeVisible();
+  await expect
+    .poll(() =>
+      page.evaluate(() => document.activeElement?.closest('[data-scope="popover"][data-part="content"]') !== null),
+    )
+    .toBe(true);
+
+  // The pointer still inspects the chart while that unrelated explanation holds focus.
+  await hoverLayer.scrollIntoViewIfNeeded();
+  const layerBox = await hoverLayer.boundingBox();
+  if (!layerBox) {
+    throw new Error('The inspection layer must expose geometry');
+  }
+  await page.mouse.move(layerBox.x + layerBox.width / 2, layerBox.y + layerBox.height / 2, { steps: 5 });
+  await expect(readout).toHaveCount(1);
+  // The explanation stayed open with focus inside it the whole time.
+  await expect(page.locator('[data-scope="popover"][data-part="content"][data-state="open"]')).toBeVisible();
+  expect(
+    await page.evaluate(() => document.activeElement?.closest('[data-scope="popover"][data-part="content"]') !== null),
+  ).toBe(true);
 });
