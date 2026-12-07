@@ -199,6 +199,7 @@
         importModule: () => import('./sessions-destination.svelte'),
         target: 'sessions',
       }),
+    shown: () => visiblePrimary,
   });
   const sourceControl = useSourceControl();
   const defaultSessionWindowIntent = initialSessionWindowIntent();

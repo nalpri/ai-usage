@@ -127,6 +127,7 @@
         importModule: () => import('../../sessions/table/session-table.svelte'),
         target: 'sessions',
       }),
+    shown: () => primary,
   });
   let responseGeneration = 0;
   const acquireSearch = async (requestedSearch: DashboardSearch, requestedKey: string): Promise<void> => {

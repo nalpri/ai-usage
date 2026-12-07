@@ -145,3 +145,48 @@ describe('a report destination whose module and reads can fail', () => {
     }
   });
 });
+
+// While a destination commits, the view on screen is still the previous one: a failed module that blocks
+// it is shown with its Retry, whichever view the reader asked for since.
+const viewSwitches = [
+  { asked: 'sessions', breakdown: 'keeps failing', retried: { breakdown: 1, sessions: 0 }, sessions: 'loaded' },
+  {
+    asked: 'sessions',
+    breakdown: 'keeps failing',
+    retried: { breakdown: 1, sessions: 1 },
+    sessions: 'keeps failing',
+  },
+  { asked: 'overview', breakdown: 'keeps failing', retried: { breakdown: 1, sessions: 0 }, sessions: 'loaded' },
+  { asked: 'sessions', breakdown: 'loaded', retried: { breakdown: 0, sessions: 1 }, sessions: 'keeps failing' },
+] as const;
+
+describe('a report destination switching views while a module fails', () => {
+  for (const cell of viewSwitches) {
+    test(`Analysis on screen with its module ${cell.breakdown}, the reader asks ${cell.asked} (Sessions module ${cell.sessions})`, async () => {
+      const surface = await mountDestinationSurface({
+        bootstrap: null,
+        destination: null,
+        module: cell.breakdown,
+        sessionsModule: cell.sessions,
+      });
+      try {
+        await surface.navigate({ requested: cell.asked, shown: 'breakdown' });
+        // The module failure is shown: the one the reader asked for first, else the one on screen.
+        const askedFails = cell.asked === 'sessions' && cell.sessions === 'keeps failing';
+        expect(surface.shown.module).toBe(askedFails ? 'sessions' : 'breakdown');
+        const before = { breakdown: surface.asked.module, sessions: surface.askedSessions };
+        expect(await surface.press('module')).toBe(true);
+        // One press asks again every failed module the region stands for, and never a read.
+        expect({
+          breakdown: surface.asked.module - before.breakdown,
+          sessions: surface.askedSessions - before.sessions,
+        }).toEqual(cell.retried);
+        expect(surface.asked.destination).toBe(0);
+        // They keep failing: the region stays at every render.
+        expect(surface.renders.every((render) => render.module !== null)).toBe(true);
+      } finally {
+        surface.dispose();
+      }
+    });
+  }
+});

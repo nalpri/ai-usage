@@ -15,11 +15,16 @@ export const createDestinationModules = <Breakdown, Sessions>(options: {
   /** The view the reader asked for; its module starts loading as soon as it is asked. */
   readonly requested: () => 'overview' | LazyDestinationView;
   readonly sessions: () => Promise<Sessions>;
+  /** The view on screen: the previous one while the requested destination commits. */
+  readonly shown: () => 'overview' | LazyDestinationView;
 }): {
   readonly breakdown: Breakdown | undefined;
-  /** The requested view when its module failed to load, decided while the surface renders. */
+  /**
+   * A view whose module failed to load, decided while the surface renders: the requested view first, else
+   * the view on screen (a failed module there still blocks what the reader sees).
+   */
   readonly failure: LazyDestinationView | null;
-  /** Asks the module of the failure shown again; settles when that load ends. It never asks a read. */
+  /** Asks every failed module the failure stands for again; settles when those loads end. Never a read. */
   readonly retry: () => Promise<void>;
   readonly sessions: Sessions | undefined;
 } => {
@@ -55,15 +60,11 @@ export const createDestinationModules = <Breakdown, Sessions>(options: {
       },
     }),
   };
-  const failure = $derived.by((): LazyDestinationView | null => {
-    const requested = options.requested();
-    if (requested === 'breakdown') {
-      return breakdownFailed ? 'breakdown' : null;
-    }
-    if (requested === 'sessions') {
-      return sessionsFailed ? 'sessions' : null;
-    }
-    return null;
+  const moduleFailed = (view: 'overview' | LazyDestinationView): view is LazyDestinationView =>
+    (view === 'breakdown' && breakdownFailed) || (view === 'sessions' && sessionsFailed);
+  const failures = $derived.by((): readonly LazyDestinationView[] => {
+    const views = [options.requested(), options.shown()].filter(moduleFailed);
+    return [...new Set(views)];
   });
   $effect(() => {
     const requested = options.requested();
@@ -78,13 +79,10 @@ export const createDestinationModules = <Breakdown, Sessions>(options: {
       return breakdown;
     },
     get failure() {
-      return failure;
+      return failures[0] ?? null;
     },
     retry: async () => {
-      const view = failure;
-      if (view !== null) {
-        await loaders[view].retry();
-      }
+      await Promise.all(failures.map((view) => loaders[view].retry()));
     },
     get sessions() {
       return sessions;

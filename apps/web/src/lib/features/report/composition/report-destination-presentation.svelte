@@ -44,7 +44,7 @@
     breakdownReady: boolean;
     filters: ComponentProps<typeof FilterBar>;
     hasOutput: boolean;
-    /** The requested view's module failed to load: a failure of its own, beside any read failure. */
+    /** The requested or the shown view's module failed to load: a failure of its own, beside any read failure. */
     moduleFailed: boolean;
     /** Asks the read again (the data Retry); never a module. */
     onRetry: () => Promise<void>;

@@ -13,6 +13,12 @@ export interface DestinationSurfaceRender {
   readonly refusal: Error | null;
 }
 
+/** The view the reader asked for, and the view on screen until the asked one commits. */
+export interface DestinationSurfaceView {
+  readonly requested: 'overview' | 'breakdown' | 'sessions';
+  readonly shown: 'overview' | 'breakdown' | 'sessions';
+}
+
 /**
  * A live report surface over a bootstrap, a destination read and the destination's lazy module, wired as
  * the components are (tests): the owner's one refusal region over the bootstrap and the destination read
@@ -24,6 +30,8 @@ export const mountDestinationSurface = async (options: {
   readonly bootstrap: Error | null;
   readonly destination: Error | null;
   readonly module: 'failed' | 'keeps failing' | 'loaded';
+  /** The Sessions module: loaded unless it fails to load at every attempt. */
+  readonly sessionsModule?: 'keeps failing' | 'loaded';
 }) => {
   const bootstrapObserved = $state.raw<QueryFailureObservation>(
     options.bootstrap
@@ -37,6 +45,9 @@ export const mountDestinationSurface = async (options: {
   );
   const asked = { bootstrap: 0, destination: 0, module: 0 };
   let failuresLeft = { failed: 1, 'keeps failing': Number.POSITIVE_INFINITY, loaded: 0 }[options.module];
+  let askedSessions = 0;
+  // The view the reader asked for and the view on screen: they differ while a destination commits.
+  let view = $state<DestinationSurfaceView>({ requested: 'breakdown', shown: 'breakdown' });
   const renders: DestinationSurfaceRender[] = [];
   let mounted = true;
   let surface:
@@ -63,8 +74,14 @@ export const mountDestinationSurface = async (options: {
         }
         return Promise.resolve('breakdown module');
       },
-      requested: () => 'breakdown',
-      sessions: () => Promise.resolve('sessions module'),
+      requested: () => view.requested,
+      sessions: () => {
+        askedSessions += 1;
+        return options.sessionsModule === 'keeps failing'
+          ? Promise.reject(new Error('the sessions module failed to load'))
+          : Promise.resolve('sessions module');
+      },
+      shown: () => view.shown,
     });
     const destinationRead = reportSurfaceRead({
       ownedByOwner: () => false,
@@ -106,6 +123,10 @@ export const mountDestinationSurface = async (options: {
     get asked(): Readonly<typeof asked> {
       return { ...asked };
     },
+    /** How many times the Sessions module was asked since mounting. */
+    get askedSessions(): number {
+      return askedSessions;
+    },
     dispose(): void {
       mounted = false;
       dispose();
@@ -113,6 +134,14 @@ export const mountDestinationSurface = async (options: {
     },
     get loadedBreakdown(): string | undefined {
       return current().modules.breakdown;
+    },
+    /** The reader asks a view while `shown` is still on screen; resolves once the asked module settled. */
+    async navigate(next: DestinationSurfaceView): Promise<void> {
+      view = next;
+      flushSync();
+      await Promise.resolve();
+      await Promise.resolve();
+      flushSync();
     },
     /** The renders since the last press (or since mounting). */
     get renders(): readonly DestinationSurfaceRender[] {
