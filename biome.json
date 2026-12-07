@@ -123,9 +123,14 @@
                   "node:child_process": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
                   "child_process": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
                   "node:process": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
-                  "process": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in."
+                  "process": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "bun": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in."
                 },
                 "patterns": [
+                  {
+                    "group": ["bun:*", "!bun:test"],
+                    "message": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in."
+                  },
                   {
                     "group": [
                       "@ai-usage/*",

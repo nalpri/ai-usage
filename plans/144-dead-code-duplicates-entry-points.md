@@ -1319,3 +1319,9 @@ Corrections against the tree at `7f0918ea`:
   (`packages/report-core/src/time-zone.ts`) still reads the host zone through
   `Intl`, falling back to `UTC` without saying so. A follow-up can make its
   callers (CLI `report.ts`, report-data) pass the zone in.
+- Integration (2026-12-07): one probe per form established the gaps. The
+  override now also rejects `bun` and every `bun:` module except `bun:test`.
+  Lint still cannot catch a read through `globalThis` (`globalThis.process`,
+  `globalThis.Bun`), `import.meta.env`, or an `import()` whose specifier is
+  not a string literal; `docs/public-package-interfaces.md` and
+  `docs/architecture.md` list exactly these.

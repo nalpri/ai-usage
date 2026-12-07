@@ -86,9 +86,16 @@ and `effect/Result` (ADR 0106). Its callers read host facts and pass them in
 (`node:crypto` `createHash`, Web Crypto), manipulate paths as strings
 (`node:path`), generate identifiers, default a clock that callers can pass, and
 default the report time zone to the host's (`systemReportTimeZone`, which reads
-`Intl` and so follows `TZ`). The report-core Biome override rejects imports of
-`os`, `fs`, `child_process` and `process` (bare or `node:`) and the `process` and
-`Bun` globals; it does not catch a read through `globalThis.process`.
+`Intl` and so follows `TZ`). The report-core Biome override rejects every
+import, re-export, literal `import()` and `require` of `os`, `fs`,
+`fs/promises`, `child_process` and `process` (bare or `node:`), of `bun`, and of
+every `bun:` module except `bun:test` (`bun run lint` reports these), and the
+bare `process` and `Bun` globals (`bun run check` reports these). The package
+boundary check separately keeps `bun:sqlite` to the storage packages
+(`sqliteDriverPackages` in `tools/package-boundary-reviewed-rules.ts`). Biome
+cannot express the remaining forms, so lint does not catch a read through
+`globalThis` (`globalThis.process`, `globalThis.Bun`), `import.meta.env`, or an
+`import()` whose specifier is not a string literal.
 
 ## `@ai-usage/local-machine`
 
