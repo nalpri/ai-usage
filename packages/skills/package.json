@@ -15,5 +15,8 @@
     "format": "biome format --write .",
     "lint": "biome check .",
     "test": "bun test"
+  },
+  "dependencies": {
+    "effect": "^4.0.5"
   }
 }
