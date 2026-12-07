@@ -77,21 +77,6 @@ const SHA256_HEX = /^[0-9a-f]{64}$/u;
 const isOneOf = <const Values extends readonly string[]>(values: Values, value: unknown): value is Values[number] =>
   typeof value === 'string' && (values as readonly string[]).includes(value);
 
-const hasOnlyKeys = (record: Record<string, unknown>, keys: ReadonlySet<string>): boolean =>
-  Object.keys(record).every((key) => keys.has(key));
-
-const hasEveryKey = (record: Record<string, unknown>, keys: ReadonlySet<string>): boolean => {
-  for (const key of keys) {
-    if (!(key in record)) {
-      return false;
-    }
-  }
-  return true;
-};
-
-const hasExactKeys = (record: Record<string, unknown>, keys: ReadonlySet<string>): boolean =>
-  hasOnlyKeys(record, keys) && hasEveryKey(record, keys);
-
 const isRenderableMultilineText = (value: string): boolean => {
   for (const character of value) {
     const codePoint = character.codePointAt(0) ?? 0;
@@ -111,25 +96,11 @@ const isLineText = (value: unknown, maximum: number): value is string =>
   value.length <= maximum &&
   isPrintableSkillObservationText(value);
 
-/** `undefined` marks an invalid value; `null` is a valid absence. */
-const optionalLine = (value: unknown, maximum: number): string | null | undefined => {
-  if (value === null) {
-    return null;
-  }
-  return isLineText(value, maximum) ? value : undefined;
-};
 const optionalMultiline = (value: unknown, maximum: number): string | null | undefined => {
   if (value === null) {
     return null;
   }
   return typeof value === 'string' && value.length <= maximum && isRenderableMultilineText(value) ? value : undefined;
-};
-const optionalInstant = (value: unknown): string | null | undefined => {
-  if (value === null) {
-    return null;
-  }
-  const instant = typeof value === 'string' ? normalizeIsoTimestamp(value) : null;
-  return instant === null ? undefined : instant;
 };
 const parseLineList = (value: unknown, maxItems: number, maxCharacters: number): readonly string[] | null => {
   if (!Array.isArray(value) || value.length > maxItems) {
@@ -586,68 +557,48 @@ export const parseDelegationJob = (value: unknown): DelegationJob | null => {
 // Evaluations
 // ---------------------------------------------------------------------------------------------
 
-const EVALUATION_KEYS: ReadonlySet<string> = new Set([
-  'author',
-  'authorLabel',
-  'checks',
-  'evaluationId',
-  'jobId',
-  'kind',
-  'note',
-  'recordedAt',
-  'verdict',
-]);
+const isVerificationVerdict = storedGuard(Schema.Literals(DELEGATION_VERIFICATION_VERDICTS));
+const isAcceptanceVerdict = storedGuard(Schema.Literals(DELEGATION_ACCEPTANCE_VERDICTS));
 
 /** A verification verdict only with `verification`, an acceptance verdict only with `acceptance`. */
 export const isDelegationVerdictForKind = (
   kind: DelegationEvaluationKind,
   verdict: unknown,
 ): verdict is DelegationEvaluation['verdict'] =>
-  kind === 'verification'
-    ? isOneOf(DELEGATION_VERIFICATION_VERDICTS, verdict)
-    : isOneOf(DELEGATION_ACCEPTANCE_VERDICTS, verdict);
+  kind === 'verification' ? isVerificationVerdict(verdict) : isAcceptanceVerdict(verdict);
+
+const EvaluationChecks = LineList(
+  DELEGATION_BOUNDS.maxEvaluationChecks,
+  DELEGATION_BOUNDS.maxEvaluationCheckCharacters,
+);
+const EvaluationNote = MultilineText(DELEGATION_BOUNDS.maxEvaluationNoteCharacters);
+const EvaluationKind = Schema.Literals(DELEGATION_EVALUATION_KINDS);
+const EvaluationVerdict = Schema.Literals([...DELEGATION_VERIFICATION_VERDICTS, ...DELEGATION_ACCEPTANCE_VERDICTS]);
+
+const DelegationEvaluationSchema = Schema.Struct({
+  author: Schema.Literals(DELEGATION_EVALUATION_AUTHORS),
+  authorLabel: NullableText,
+  checks: EvaluationChecks,
+  evaluationId: LineText(DELEGATION_JOB_BOUNDS.maxIdCharacters),
+  jobId: JobId,
+  kind: EvaluationKind,
+  note: Schema.NullOr(EvaluationNote),
+  recordedAt: InstantText,
+  verdict: EvaluationVerdict,
+}).check(Schema.makeFilter((evaluation) => isDelegationVerdictForKind(evaluation.kind, evaluation.verdict)));
+const isDelegationEvaluation = storedGuard(DelegationEvaluationSchema);
 
 /** Strict re-validation of one stored evaluation. */
 export const parseDelegationEvaluation = (value: unknown): DelegationEvaluation | null => {
-  if (!(isRecord(value) && hasExactKeys(value, EVALUATION_KEYS))) {
+  if (!isDelegationEvaluation(value)) {
     return null;
   }
-  const { author, authorLabel: label, checks, evaluationId, jobId, kind, note, recordedAt, verdict } = value;
-  const authorLabel = optionalLine(label, DELEGATION_JOB_BOUNDS.maxTextCharacters);
-  const parsedNote = optionalMultiline(note, DELEGATION_BOUNDS.maxEvaluationNoteCharacters);
-  const parsedChecks = parseLineList(
-    checks,
-    DELEGATION_BOUNDS.maxEvaluationChecks,
-    DELEGATION_BOUNDS.maxEvaluationCheckCharacters,
-  );
-  const instant = optionalInstant(recordedAt);
-  if (
-    !(
-      isOneOf(DELEGATION_EVALUATION_AUTHORS, author) &&
-      isOneOf(DELEGATION_EVALUATION_KINDS, kind) &&
-      isDelegationVerdictForKind(kind, verdict) &&
-      isLineText(evaluationId, DELEGATION_JOB_BOUNDS.maxIdCharacters) &&
-      isLineText(jobId, DELEGATION_JOB_BOUNDS.maxIdCharacters)
-    ) ||
-    authorLabel === undefined ||
-    parsedNote === undefined ||
-    parsedChecks === null ||
-    instant === null ||
-    instant === undefined
-  ) {
+  const { author, authorLabel, checks, evaluationId, jobId, kind, note, verdict } = value;
+  const recordedAt = normalizeIsoTimestamp(value.recordedAt);
+  if (recordedAt === null) {
     return null;
   }
-  return {
-    author,
-    authorLabel,
-    checks: parsedChecks,
-    evaluationId,
-    jobId,
-    kind,
-    note: parsedNote,
-    recordedAt: instant,
-    verdict,
-  };
+  return { author, authorLabel, checks: [...checks], evaluationId, jobId, kind, note, recordedAt, verdict };
 };
 
 /** What an edge records for a job: the payload's judgment, the edge's author. */
