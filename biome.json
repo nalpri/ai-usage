@@ -171,7 +171,23 @@
                   "location": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
                   "localStorage": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
                   "sessionStorage": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
-                  "indexedDB": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in."
+                  "indexedDB": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "caches": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "history": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "origin": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "top": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "parent": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "opener": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "frames": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "fetch": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "XMLHttpRequest": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "WebSocket": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "EventSource": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "Worker": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "SharedWorker": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "BroadcastChannel": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "importScripts": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "Function": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in."
                 }
               }
             }

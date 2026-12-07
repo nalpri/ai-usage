@@ -93,15 +93,22 @@ import, re-export and literal `import()` of `os`, `fs`, `fs/promises`,
 lint` reports these). It also denies these globals, which `bun run check`
 reports: the host globals `process`, `Bun`, `global`, `globalThis`, `module`,
 `require` and `exports` (so every `require`, `module.require` and read through
-`globalThis` or `global` is rejected), and the browser globals `window`, `self`,
-`document`, `navigator`, `location`, `localStorage`, `sessionStorage` and
-`indexedDB`. A bare built-in name such as `tty` fails `bun run check` through
+`globalThis` or `global` is rejected), `Function` (which can rebuild any of
+them from a string), the network and worker globals `fetch` (which reads the
+filesystem through `file:` URLs under Bun), `XMLHttpRequest`, `WebSocket`,
+`EventSource`, `Worker`, `SharedWorker`, `BroadcastChannel` and
+`importScripts`, and the browser globals `window`, `self`, `top`, `parent`,
+`opener`, `frames`, `document`, `navigator`, `location`, `origin`, `history`,
+`localStorage`, `sessionStorage`, `indexedDB` and `caches`. `eval`, `alert`,
+`confirm` and `prompt` already fail `bun run check` through `noGlobalEval` and
+`noAlert`. A bare built-in name such as `tty` fails `bun run check` through
 `useNodejsImportProtocol`. The package boundary check separately keeps
 `bun:sqlite` to the storage packages (`sqliteDriverPackages` in
 `tools/package-boundary-reviewed-rules.ts`). Lint does not catch
 `import.meta` (`import.meta.env`), an `import()` whose specifier is not a string
-literal, or a global the override does not name (such as `Intl`, which
-`systemReportTimeZone` reads on purpose).
+literal, or a global the override does not name: the known ones are `Intl`,
+which `systemReportTimeZone` reads on purpose, and `performance`, left allowed
+as a clock like `Date`.
 
 ## `@ai-usage/local-machine`
 

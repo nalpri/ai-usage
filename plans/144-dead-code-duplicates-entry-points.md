@@ -1337,3 +1337,11 @@ Corrections against the tree at `7f0918ea`:
   the two `globalThis.crypto` reads became `crypto`. Lint still does not catch
   `import.meta`, an `import()` whose specifier is not a string literal, or a
   global the override does not name; both documents list exactly these.
+- Integration review round 2 (2026-12-07): probes showed that more globals
+  that reach the host still passed, `fetch` among them (under Bun it reads the
+  filesystem through `file:` URLs). The override now also denies `Function`,
+  `fetch`, `XMLHttpRequest`, `WebSocket`, `EventSource`, `Worker`,
+  `SharedWorker`, `BroadcastChannel`, `importScripts` and the browser globals
+  `top`, `parent`, `opener`, `frames`, `origin`, `history` and `caches`.
+  `performance` stays allowed as a clock. Both documents name `Intl` and
+  `performance` as the known globals the override leaves out.
