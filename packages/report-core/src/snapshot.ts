@@ -3,10 +3,10 @@ import { isRecord, parseReportDatasets, type ReportDatasets, withoutRetiredCurso
 import { assertPortableUsageByteLength, assertPortableUsageRowCount, MAX_PORTABLE_USAGE_BYTES } from './portable-usage';
 import { mergeProviderStatusDatasets, type ProviderStatusDataset, parseProviderStatusDataset } from './provider-status';
 import { type SerializedUsageRow, serializeUsageRow, type UsageReportWarning } from './report-data';
+import { isSerializedUsageRowWithSource } from './serialized-usage-row-schema';
 import {
   hasOnlyKeys,
   isJsonSafeObject,
-  isSerializedUsageRowWithSource,
   isStrictIsoTimestamp,
   isUsageMachine,
   isUsageReportWarnings,
