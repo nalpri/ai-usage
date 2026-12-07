@@ -933,9 +933,29 @@ describe('a stored job that decodes but fails its shape check', () => {
             raw.close();
           }
         }
-        const readOf = (result: { jobs: readonly unknown[]; unreadable: readonly unknown[] }) =>
-          result.jobs.length === 1 && result.unreadable.length === 0 ? 'parsed' : 'unreadable';
-        expect(readOf(await run(queryDelegationJobs({ dbPath, machineId: MACHINE })))).toBe(cell.before);
+        // Parsed: the one row, with its own release fields. Unreadable: listed by its plain columns, not skipped by
+        // every list (the engine could not release a row in that state).
+        const expectRead = async (
+          expected: 'parsed' | 'unreadable',
+          pair: { readonly releaseEvidence: string | null; readonly releasedAt: string | null },
+        ) => {
+          const result = await run(queryDelegationJobs({ dbPath, machineId: MACHINE }));
+          if (expected === 'parsed') {
+            expect(result).toMatchObject({
+              jobs: [{ jobId: 'job-1', ...pair, state: cell.state }],
+              skipped: 0,
+              unreadable: [],
+            });
+          } else {
+            expect(result).toEqual({
+              jobs: [],
+              skipped: 1,
+              truncated: false,
+              unreadable: [listed({ releasedAt: pair.releasedAt, state: 'lost' })],
+            });
+          }
+        };
+        await expectRead(cell.before, cell.planted);
 
         expect(
           await run(
@@ -944,9 +964,7 @@ describe('a stored job that decodes but fails its shape check', () => {
         ).toEqual({ applied: cell.applied });
         const { read, ...stored } = cell.after;
         expect(readStored(dbPath)).toEqual({ ...stored, state: cell.state });
-        const after = await run(queryDelegationJobs({ dbPath, machineId: MACHINE }));
-        expect(readOf(after)).toBe(read);
-        expect(after.skipped).toBe(0);
+        await expectRead(read, { releaseEvidence: stored.releaseEvidence, releasedAt: stored.releasedAt });
       });
     }
   });
