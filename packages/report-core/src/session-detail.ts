@@ -206,6 +206,8 @@ export const sessionDetailCoverageReasons = [
   'prompt-body-budget',
   'prompt-budget',
   'record-budget',
+  'record-oversized',
+  'thread-metadata-unreadable',
   'timing-not-recorded',
   'timing-rejected',
   'turn-budget',

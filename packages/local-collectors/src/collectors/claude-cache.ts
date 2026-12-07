@@ -22,7 +22,10 @@ export interface FileFingerprint {
 export type ClaudeProvider = 'Claude sub' | 'Claude API';
 
 export interface ClaudeFileResult {
-  /** Explicit launches only: a SendMessage recipient does not establish parentage. */
+  /**
+   * Explicit launches only, each naming its child by the tool result or a sidecar's `toolUseId`: a
+   * SendMessage recipient does not establish parentage.
+   */
   declaredChildSourceSessionIds: string[];
   /**
    * The dated launches and messages of a transcript the parser read (ADR 0111); null when it yielded no
@@ -60,6 +63,16 @@ export interface ClaudeFileResult {
   repositoryKey: string | null;
   repositorySourcePath: string | null;
   rows: CollectorRow[];
+  /**
+   * The other children this session's own `subagents` sidecars name (a Workflow fan-out's agents, a
+   * child only messaged): weaker evidence, used only for a child with no other parent evidence.
+   */
+  sidecarChildSourceSessionIds: string[];
+  /**
+   * The session's sub-agent sidecars are outside the transcript's size+mtime key: a hit re-lists
+   * them (`readClaudeSidecarFingerprint`) and re-parses when they changed. `''` for none.
+   */
+  sidecarFingerprint: string;
   /** The session's distinct working folders in order of first observation; the first is the launch folder. */
   sourcePaths: string[];
   /** Records of a type the parser does not know; cached so a warm pass reports the same warning. */
@@ -115,9 +128,16 @@ interface ClaudeCache {
 //   `entrypoint` declares; version 26 entries hold no Claude `launchMode`.
 // - Launch evidence (plan 154, ADR 0111): an entry holds the session's `launchEvidence`; an entry
 //   without it is not revived, so its transcript is parsed once more.
-const CLAUDE_CACHE_VERSION = 27;
+// 28: one reading for collection and the session detail (plan 146 packet A). Each transcript is
+// parsed once, with its `subagents` sidecars (`agent-*.meta.json`): a launch whose result was lost
+// names its child through a sidecar's `toolUseId`, the agents a Workflow fan-out's sidecars list no
+// longer mark the parent's lineage partial, and the children only a sidecar names are kept apart
+// (`sidecarChildSourceSessionIds`) as evidence weaker than a recorded parent or an explicit launch.
+// An entry holds the `sidecarFingerprint` its hit is checked against; an entry without it is not revived.
+const CLAUDE_CACHE_VERSION = 28;
 const MAX_DECLARED_CLAUDE_CHILDREN = 512;
 const UNRECOGNIZED_TYPE_NAME = /^[a-zA-Z0-9._-]{1,64}$/;
+const SIDECAR_FINGERPRINT = /^(?:[0-9a-f]{64})?$/;
 const claudeCachePath = (storage: LocalHistoryStorage) => collectorCachePath(storage, 'claude-cache.json');
 
 export const readClaudeCache = (storage: LocalHistoryStorage): ClaudeCache | null => {
@@ -158,7 +178,8 @@ export const reviveClaudeCacheEntry = (value: unknown, provider: ClaudeProvider)
   const rejectedMetricRecords = parseNonNegativeSafeInteger(value.rejectedMetricRecords);
   const rejectedObservations = parseNonNegativeSafeInteger(value.rejectedObservations);
   const unrecognizedRecords = parseNonNegativeSafeInteger(value.unrecognizedRecords);
-  const { projectRoot, repositoryKey, repositorySourcePath, sourcePaths, unrecognizedTypes } = value;
+  const { projectRoot, repositoryKey, repositorySourcePath, sidecarFingerprint, sourcePaths, unrecognizedTypes } =
+    value;
   if (
     !(
       size.ok &&
@@ -184,12 +205,17 @@ export const reviveClaudeCacheEntry = (value: unknown, provider: ClaudeProvider)
       Array.isArray(value.declaredChildSourceSessionIds) &&
       value.declaredChildSourceSessionIds.length <= MAX_DECLARED_CLAUDE_CHILDREN &&
       value.declaredChildSourceSessionIds.every((id: unknown) => typeof id === 'string' && id.length > 0) &&
+      Array.isArray(value.sidecarChildSourceSessionIds) &&
+      value.sidecarChildSourceSessionIds.length <= MAX_DECLARED_CLAUDE_CHILDREN &&
+      value.sidecarChildSourceSessionIds.every((id: unknown) => typeof id === 'string' && id.length > 0) &&
       typeof value.lineageIncomplete === 'boolean' &&
       (value.launchEvidence === null || launchEvidence !== null) &&
       observations.valid &&
       typeof value.observationsTruncated === 'boolean' &&
       (repositoryKey === null || typeof repositoryKey === 'string') &&
-      (repositorySourcePath === null || typeof repositorySourcePath === 'string')
+      (repositorySourcePath === null || typeof repositorySourcePath === 'string') &&
+      typeof sidecarFingerprint === 'string' &&
+      SIDECAR_FINGERPRINT.test(sidecarFingerprint)
     )
   ) {
     return null;
@@ -211,6 +237,8 @@ export const reviveClaudeCacheEntry = (value: unknown, provider: ClaudeProvider)
     repositoryKey,
     repositorySourcePath,
     rows: revived.rows,
+    sidecarChildSourceSessionIds: value.sidecarChildSourceSessionIds,
+    sidecarFingerprint,
     sourcePaths,
     unrecognizedRecords: unrecognizedRecords.value,
     unrecognizedTypes,

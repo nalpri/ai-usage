@@ -116,6 +116,8 @@ const reasonTexts: Record<SessionDetailCoverageReason, string> = {
   'prompt-body-budget': 'some prompt bodies exceeded the text budget',
   'prompt-budget': 'more prompts than the panel can list',
   'record-budget': 'the transcript exceeded the record budget',
+  'record-oversized': 'some transcript lines were too large or malformed to read',
+  'thread-metadata-unreadable': 'the session metadata could not be read',
   'timing-not-recorded': 'the harness did not record active time',
   'timing-rejected': 'some recorded timings were rejected as inconsistent',
   'turn-budget': 'more rounds than the panel can list',

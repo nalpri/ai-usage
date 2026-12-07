@@ -236,7 +236,7 @@ describe('Claude per-file collector cache', () => {
     }
     await writeFile(cachePath, JSON.stringify(cache));
     expect(await run()).toEqual(cold);
-    expect((await readCache(cachePath)).version).toBe(27);
+    expect((await readCache(cachePath)).version).toBe(28);
     expect(reads).toEqual(
       new Map([
         [alpha, 2],
@@ -310,7 +310,7 @@ describe('Claude per-file collector cache', () => {
         { harness: 'codex', sourceSessionId: delegatedId(0) },
       ]);
       const cache = await readCache(cachePath);
-      expect(cache.version).toBe(27);
+      expect(cache.version).toBe(28);
       cache.version = version;
       const cachedRows = record(cache.files[alpha]).rows;
       if (!Array.isArray(cachedRows)) {
@@ -327,7 +327,7 @@ describe('Claude per-file collector cache', () => {
           [beta, 2],
         ]),
       );
-      expect((await readCache(cachePath)).version).toBe(27);
+      expect((await readCache(cachePath)).version).toBe(28);
       expect(await run()).toEqual(cold);
       expect(await run()).toEqual(cold);
       expect(reads).toEqual(
@@ -398,7 +398,7 @@ describe('Claude per-file collector cache', () => {
     reads.clear();
     expect(await run()).toEqual(cold);
     expect([...reads.keys()].sort()).toEqual([alpha, beta, child].sort());
-    expect((await readCache(cachePath)).version).toBe(27);
+    expect((await readCache(cachePath)).version).toBe(28);
   });
 
   test('keeps competing declarations unresolved on cold and warm scans, then rechecks the remaining evidence', async () => {
@@ -537,7 +537,7 @@ describe('Claude per-file collector cache', () => {
     );
     expect(result.rows).toHaveLength(2);
     const cache = await readCache(cachePath);
-    expect(cache.version).toBe(27);
+    expect(cache.version).toBe(28);
     expect(cache.provider).toBe('Claude sub');
     expect(Object.keys(cache.files)).toEqual([...reads.keys()]);
     expect(result.rows.map((row) => row.source?.sourceSessionId)).toEqual(
@@ -658,7 +658,7 @@ describe('Claude per-file collector cache', () => {
     expect(Object.keys((await readCache(cachePath)).files)).toEqual([beta]);
   });
 
-  test('ignores version 14 caches and rewrites them as version 27 after a full parse', async () => {
+  test('ignores version 14 caches and rewrites them as version 28 after a full parse', async () => {
     const { alpha, beta, cachePath, reads, run } = await fixture();
     const cold = await run();
     await writeFile(
@@ -674,7 +674,7 @@ describe('Claude per-file collector cache', () => {
       ]),
     );
     const cache = await readCache(cachePath);
-    expect(cache.version).toBe(27);
+    expect(cache.version).toBe(28);
     expect(Object.keys(cache.files)).toEqual([...reads.keys()]);
   });
 
@@ -740,6 +740,9 @@ describe('Claude per-file collector cache', () => {
     { field: 'launchEvidence', value: undefined },
     { field: 'size', value: -1 },
     { field: 'mtimeMs', value: 'invalid' },
+    { field: 'sidecarChildSourceSessionIds', value: [null] },
+    { field: 'sidecarFingerprint', value: undefined },
+    { field: 'sidecarFingerprint', value: 'not a fingerprint' },
   ])('re-parses only the entry with invalid $field', async ({ field, value }) => {
     const { alpha, cachePath, reads, run } = await fixture();
     const cold = await run();
@@ -749,6 +752,72 @@ describe('Claude per-file collector cache', () => {
     reads.clear();
     expect(await run()).toEqual(cold);
     expect(reads).toEqual(new Map([[alpha, 1]]));
+  });
+
+  describe('sub-agent sidecars (plan 146 packet A)', () => {
+    /** A Task launch whose tool result was dropped: only a sidecar naming its `toolUseId` names the agent. */
+    const unresolvedLaunch = (parent: string) => {
+      const event = assistant(parent);
+      return {
+        ...event,
+        message: {
+          ...event.message,
+          content: [
+            { type: 'tool_use', id: `toolu-${parent}`, name: 'Task', input: { description: 'Review fixture' } },
+          ],
+        },
+      };
+    };
+    const childRow = (result: Awaited<ReturnType<Awaited<ReturnType<typeof fixture>>['run']>>) =>
+      result.rows.find((row) => row.source?.sourceSessionId === 'agent-kid');
+
+    test('re-parses an unchanged transcript once a sidecar is added, changed or removed, and nothing else', async () => {
+      const { alpha, beta, directory, reads, run } = await fixture();
+      const subagents = path.join(directory, 'alpha', 'subagents');
+      const child = path.join(subagents, 'agent-kid.jsonl');
+      const sidecar = path.join(subagents, 'agent-kid.meta.json');
+      await writeFile(alpha, jsonl(unresolvedLaunch('alpha')));
+      await mkdir(subagents, { recursive: true });
+      await writeFile(child, jsonl(assistant('kid')));
+      const cold = await run();
+      expect(childRow(cold)?.source?.parentSourceSessionId).toBeUndefined();
+      expect(cold.warnings).toEqual([expect.objectContaining({ operation: 'claude.lineage-partial' })]);
+      reads.clear();
+      expect(await run()).toEqual(cold);
+      expect(reads.size).toBe(0);
+
+      await writeFile(sidecar, JSON.stringify({ agentType: 'Explore', toolUseId: 'toolu-alpha' }));
+      const linked = await run();
+      // Only the parent whose sidecars changed is read again; its transcript did not change.
+      expect(reads).toEqual(new Map([[alpha, 1]]));
+      expect(childRow(linked)?.source?.parentSourceSessionId).toBe('alpha');
+      expect(linked.warnings).toEqual([]);
+      reads.clear();
+      expect(await run()).toEqual(linked);
+      expect(reads.size).toBe(0);
+
+      await writeFile(sidecar, JSON.stringify({ agentType: 'Explore', toolUseId: 'toolu-elsewhere' }));
+      await run();
+      expect(reads).toEqual(new Map([[alpha, 1]]));
+      reads.clear();
+      await rm(sidecar);
+      expect(await run()).toEqual(cold);
+      expect(reads).toEqual(new Map([[alpha, 1]]));
+      expect(reads.has(beta)).toBe(false);
+    });
+
+    test('re-parses a parent once a Workflow run directory gains a sidecar', async () => {
+      const { alpha, directory, reads, run } = await fixture();
+      const run1 = path.join(directory, 'alpha', 'subagents', 'workflows', 'run-1');
+      await mkdir(run1, { recursive: true });
+      await writeFile(path.join(run1, 'agent-kid.jsonl'), jsonl(assistant('kid')));
+      const cold = await run();
+      expect(childRow(cold)?.source?.parentSourceSessionId).toBeUndefined();
+      reads.clear();
+      await writeFile(path.join(run1, 'agent-kid.meta.json'), JSON.stringify({ agentType: 'Reviewer' }));
+      expect(childRow(await run())?.source?.parentSourceSessionId).toBe('alpha');
+      expect(reads).toEqual(new Map([[alpha, 1]]));
+    });
   });
 
   describe('launch evidence', () => {

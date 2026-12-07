@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { appendFile, mkdtemp, rm, symlink } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { readClaudeSessionAnalysis } from '@ai-usage/local-machine/claude-session-analysis';
+import { readClaudeSessionAnalysis, readClaudeSessionFile } from '@ai-usage/local-machine/claude-session-analysis';
 import { createLocalHistoryStorage, LocalHistoryStorage } from '@ai-usage/local-machine/local-history';
 import { HARNESS_FIXTURE_PRIVATE_PROMPT_SENTINEL, seedHarnessHome } from '@ai-usage/local-machine/testing/harness-home';
 import { serializeUsageRow } from '@ai-usage/report-core/report-data';
@@ -13,6 +13,7 @@ import {
 } from '@ai-usage/report-core/session-detail';
 import { Effect } from 'effect';
 import { collectClaudeResult } from './collectors/claude';
+import { claudeRowCopyUsage } from './collectors/claude-copies';
 
 /** The rows of one Claude collection pass. */
 const collectClaudeRows = collectClaudeResult.pipe(Effect.map((result) => result.rows));
@@ -159,7 +160,7 @@ describe('readClaudeSessionAnalysis', () => {
     // for these unchanged files.
     await Bun.write(cachePath, JSON.stringify(withLegacyRows(cache, legacyRows, 12)));
     expect(await run(collectClaudeRows, home)).toEqual(freshRows);
-    expect((await Bun.file(cachePath).json()).version).toBe(27);
+    expect((await Bun.file(cachePath).json()).version).toBe(28);
     expect(await run(collectClaudeRows, home)).toEqual(freshRows);
   });
 
@@ -196,7 +197,7 @@ describe('readClaudeSessionAnalysis', () => {
     // these unchanged files.
     await Bun.write(cachePath, JSON.stringify(withLegacyRows(cache, legacyRows, 13)));
     expect(await run(collectClaudeRows, home)).toEqual(freshRows);
-    expect((await Bun.file(cachePath).json()).version).toBe(27);
+    expect((await Bun.file(cachePath).json()).version).toBe(28);
   });
 
   test('surfaces a typed failure for a no-follow unsafe transcript', async () => {
@@ -334,7 +335,7 @@ describe('readClaudeSessionAnalysis', () => {
       // Current fingerprints, inflated rows: what a version 26 cache holds for the unchanged files.
       await Bun.write(cachePath, JSON.stringify(withLegacyRows(cache, legacyRows, 26)));
       expect(await collectOnce(home)).toEqual(freshRows);
-      expect((await Bun.file(cachePath).json()).version).toBe(27);
+      expect((await Bun.file(cachePath).json()).version).toBe(28);
     });
 
     test("matches the fork's report row and reads only its own round", async () => {
@@ -539,14 +540,16 @@ describe('one Claude reading for collection and detail (plan 146 packet A charac
     const result = await runCollection(home);
     const workflowChild = rowFor(result.rows, 'agent-w1');
     const taskChild = rowFor(result.rows, 'agent-t1');
-    // Changed by packet A: the sidecars prove both parents.
-    expect(workflowChild.source?.parentSourceSessionId).toBeUndefined();
-    expect(taskChild.source?.parentSourceSessionId).toBeUndefined();
-    // Changed by packet A: the Task parent's launch is attributed through its sidecar.
+    // Changed by packet A (before: no parent on either child): the sidecars prove both parents.
+    expect(workflowChild.source?.parentSourceSessionId).toBe('workflow-parent');
+    expect(taskChild.source?.parentSourceSessionId).toBe('task-parent');
+    // Changed by packet A (before: 2 sessions): the Task parent's launch is attributed through its
+    // sidecar; the Workflow parent stays partial, since its result never named the run.
     expect(result.warnings).toEqual([
-      expect.objectContaining({ affectedSessions: 2, operation: 'claude.lineage-partial' }),
+      expect.objectContaining({ affectedSessions: 1, operation: 'claude.lineage-partial' }),
     ]);
-    // Changed by packet A: the Task launch names its child and its capture becomes complete.
+    // Changed by packet A (before: the Task edge had no child and an incomplete capture): the Task
+    // launch names its child and its capture is complete.
     expect(
       result.launchEvidence.toSorted((left, right) =>
         left.parentSourceSessionId.localeCompare(right.parentSourceSessionId),
@@ -555,8 +558,8 @@ describe('one Claude reading for collection and detail (plan 146 packet A charac
       { complete: true, edges: [], parentSourceSessionId: 'agent-t1' },
       { complete: true, edges: [], parentSourceSessionId: 'agent-w1' },
       {
-        complete: false,
-        edges: [expect.objectContaining({ childSourceSessionId: null, launchKey: 'toolu_task', kind: 'spawn' })],
+        complete: true,
+        edges: [expect.objectContaining({ childSourceSessionId: 'agent-t1', launchKey: 'toolu_task', kind: 'spawn' })],
         parentSourceSessionId: 'task-parent',
       },
       {
@@ -634,14 +637,11 @@ describe('one Claude reading for collection and detail (plan 146 packet A charac
       tokOut: 14,
       turns: 0,
     });
-    // Changed by packet A: the detail applies the same copy rule instead of failing as ambiguous.
-    const exit = await Effect.runPromiseExit(
-      readClaudeSessionAnalysis('agent-c1').pipe(
-        Effect.provideService(LocalHistoryStorage, createLocalHistoryStorage(home)),
-      ),
-    );
-    expect(exit._tag).toBe('Failure');
-    expect(JSON.stringify(exit)).toContain('readClaudeSessionAnalysis.ambiguous');
+    // Changed by packet A (before: the detail failed with `readClaudeSessionAnalysis.ambiguous`): the
+    // detail applies the same copy rule and shows the copy collection kept.
+    const { analysis, status } = await analyzeAgainstReport(home, row, 'agent-c1');
+    expect(status).toBe('matches-report');
+    expect(analysis.projection).toMatchObject({ calls: 2 });
   });
 
   test('fixture 4: a transcript with one unparseable line', async () => {
@@ -670,8 +670,121 @@ describe('one Claude reading for collection and detail (plan 146 packet A charac
     });
     const { analysis, status } = await analyzeAgainstReport(home, row, 'torn-line');
     expect(status).toBe('matches-report');
-    // Changed by packet A: the detail reports the line it could not read.
-    expect(analysis.detail.coverage.grouping.status).toBe('complete');
+    // Changed by packet A (before: complete, the line dropped silently): the detail reports the line
+    // it could not read, and its projection still equals the row.
+    expect(analysis.detail.coverage.grouping).toEqual({
+      omittedCount: 1,
+      reasons: ['record-oversized'],
+      status: 'partial',
+    });
+  });
+
+  test('a child its parent only messaged is linked when a sidecar names it, and a messaged name alone is not', async () => {
+    const home = await makeHome();
+    await keepHistory(home);
+    await stageFile(
+      home,
+      'fixture/message-parent.jsonl',
+      lines([
+        userPrompt('message-parent', 0),
+        reply('message-parent', 1, 'message-parent-user-0', [
+          {
+            type: 'tool_use',
+            id: 'toolu_message_agent',
+            name: 'SendMessage',
+            input: { to: 'm1', summary: 'Continue' },
+          },
+          {
+            type: 'tool_use',
+            id: 'toolu_message_name',
+            name: 'SendMessage',
+            input: { to: 'researcher', summary: 'Hello' },
+          },
+        ]),
+      ]),
+    );
+    await stageFile(
+      home,
+      'fixture/message-parent/subagents/agent-m1.meta.json',
+      JSON.stringify({ agentType: 'Explore' }),
+    );
+    await stageFile(
+      home,
+      'fixture/message-parent/subagents/agent-m1.jsonl',
+      lines([reply('agent-m1', 4, null, [], { isSidechain: true })]),
+    );
+    const result = await runCollection(home);
+    expect(rowFor(result.rows, 'agent-m1').source?.parentSourceSessionId).toBe('message-parent');
+    // The messaged name `researcher` is no declared child, so it names no absent session.
+    expect(result.warnings).toEqual([]);
+  });
+
+  test('a sidecar copied under a second parent never contests a recorded parent or an explicit launch', async () => {
+    const home = await makeHome();
+    await keepHistory(home);
+    await stageFile(
+      home,
+      'fixture/origin.jsonl',
+      lines([
+        userPrompt('origin', 0),
+        reply('origin', 1, 'origin-user-0', [
+          { type: 'tool_use', id: 'toolu_origin_z', name: 'Task', input: { description: 'Synthetic task' } },
+        ]),
+        {
+          type: 'user',
+          timestamp: at(2),
+          uuid: 'origin-result-2',
+          parentUuid: 'origin-assistant-1',
+          toolUseResult: { agentId: 'z' },
+          message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_origin_z', content: 'Launched' }] },
+        },
+      ]),
+    );
+    await stageFile(home, 'fixture/fork.jsonl', lines([userPrompt('fork', 0), reply('fork', 1, 'fork-user-0')]));
+    // Each parent holds a copy of three agents and their sidecars: x records origin as its parent,
+    // z is origin's explicit launch, y has no other evidence.
+    for (const parent of ['origin', 'fork']) {
+      for (const agent of ['x', 'y', 'z']) {
+        await stageFile(
+          home,
+          `fixture/${parent}/subagents/agent-${agent}.meta.json`,
+          JSON.stringify({ agentType: 'Explore' }),
+        );
+        await stageFile(
+          home,
+          `fixture/${parent}/subagents/agent-${agent}.jsonl`,
+          lines([
+            reply(`agent-${agent}`, 5, null, [], {
+              isSidechain: true,
+              ...(agent === 'x' ? { sessionId: 'origin' } : {}),
+            }),
+          ]),
+        );
+      }
+    }
+    const result = await runCollection(home);
+    expect(rowFor(result.rows, 'agent-x').source?.parentSourceSessionId).toBe('origin');
+    expect(rowFor(result.rows, 'agent-z').source?.parentSourceSessionId).toBe('origin');
+    // Two parents' sidecars and nothing else: ambiguous, so no parent is added.
+    expect(rowFor(result.rows, 'agent-y').source?.parentSourceSessionId).toBeUndefined();
+    expect(result.warnings).toEqual([
+      expect.objectContaining({ affectedSessions: 1, operation: 'claude.lineage-conflict' }),
+    ]);
+  });
+
+  test('the copy rule reads the same key from a parse as from the row a cache hit holds', async () => {
+    const home = await makeHome();
+    await keepHistory(home);
+    await stageFile(home, 'fixture/keyed.jsonl', lines([userPrompt('keyed', 0), reply('keyed', 1, 'keyed-user-0')]));
+    const reading = await run(
+      readClaudeSessionFile(path.join(home, '.claude', 'projects', 'fixture', 'keyed.jsonl'), {
+        resolveRepository: () => null,
+      }),
+      home,
+    );
+    const row = rowFor((await runCollection(home)).rows, 'keyed');
+    expect(reading.usage).toEqual({ endedAtMs: Date.parse(at(1)), tokens: 53 });
+    expect(claudeRowCopyUsage(row)).toEqual(reading.usage);
   });
 
   test('fixture 5: a root transcript whose first entrypoint declares its launch mode', async () => {
