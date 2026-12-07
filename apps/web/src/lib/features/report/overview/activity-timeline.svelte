@@ -279,32 +279,55 @@
   };
   let chartElement: HTMLDivElement | undefined = $state();
   let legendElement: HTMLUListElement | undefined = $state();
-  // The readout carries the marker that explains a non-exact value, so the inspected day survives a
-  // pointer travelling from the chart down to it, and a focus moving into it or into the marker's
-  // popover. Leaving the chart, or moving onto the legend, ends the inspection.
-  const keepsInspection = (target: EventTarget | null): boolean =>
-    target instanceof Element &&
-    ((chartElement?.contains(target) === true && legendElement?.contains(target) !== true) ||
-      target.closest('[data-scope="popover"][data-part="content"]') !== null);
-  const releaseInspection = (event: FocusEvent | MouseEvent): void => {
-    if (!keepsInspection(event.relatedTarget)) {
+  let readoutElement: HTMLDivElement | undefined = $state();
+  // The readout carries the marker that explains a non-exact value. The inspected day is held while
+  // the pointer is over the chart (but not its legend) or a marker's popover, or while focus is in
+  // the readout or that popover: releasing it would unmount the focused marker and drop focus to the
+  // page. The popover is portalled out of the chart, so both signals are read at the document.
+  const inMarkerPopover = (target: EventTarget | null): boolean =>
+    target instanceof Element && target.closest('[data-scope="popover"][data-part="content"]') !== null;
+  const pointerHolds = (target: EventTarget | null): boolean =>
+    inMarkerPopover(target) ||
+    (target instanceof Element && chartElement?.contains(target) === true && legendElement?.contains(target) !== true);
+  const focusHolds = (target: EventTarget | null): boolean =>
+    inMarkerPopover(target) || (target instanceof Node && readoutElement?.contains(target) === true);
+  let pointerInside = false;
+  const releaseUnlessHeld = (): void => {
+    if (!(pointerInside || focusHolds(document.activeElement))) {
       inspectedIndex = null;
     }
   };
-  // Leaving the whole chart is a pointer-only signal on a non-interactive container; keyboard focus
-  // leaving the readout is handled by its own `focusout`.
   $effect(() => {
-    const element = chartElement;
-    if (!element) {
-      return;
-    }
-    element.addEventListener('mouseleave', releaseInspection);
-    return () => element.removeEventListener('mouseleave', releaseInspection);
+    const onMouseOut = (event: MouseEvent): void => {
+      const wasInside = pointerInside;
+      pointerInside = pointerHolds(event.relatedTarget);
+      if (wasInside && !pointerInside) {
+        releaseUnlessHeld();
+      }
+    };
+    // Focus leaving the readout or popover may land nowhere (an outside click on the page body), so
+    // the decision waits for the focus to settle.
+    let frame = 0;
+    const onFocusOut = (event: FocusEvent): void => {
+      if (focusHolds(event.target) && !focusHolds(event.relatedTarget)) {
+        cancelAnimationFrame(frame);
+        frame = requestAnimationFrame(releaseUnlessHeld);
+      }
+    };
+    document.addEventListener('mouseout', onMouseOut);
+    document.addEventListener('focusout', onFocusOut);
+    return () => {
+      cancelAnimationFrame(frame);
+      document.removeEventListener('mouseout', onMouseOut);
+      document.removeEventListener('focusout', onFocusOut);
+    };
   });
   // Pointer and keyboard address the buckets actually drawn, so inspection can
-  // never land on a day the report range excluded.
+  // never land on a day the report range excluded. While focus is in the readout or its marker's
+  // popover, the pointer does not move the inspection out from under that focus.
   const inspectFromPointer = (event: MouseEvent): void => {
-    if (bars.length === 0) {
+    pointerInside = true;
+    if (bars.length === 0 || focusHolds(document.activeElement)) {
       return;
     }
     const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
@@ -572,7 +595,6 @@
         class={timelineHoverLayer}
         onfocus={() => inspect(inspectedIndex ?? bars[0]?.index ?? 0)}
         onkeydown={onChartKeydown}
-        onmouseleave={releaseInspection}
         onmousemove={inspectFromPointer}
         title="Inspect activity in the selected report range"
         type="button"
@@ -609,7 +631,7 @@
     {/if}
     {#if readoutData}
       {@const readoutValue = presentedAmount(readoutData.total, readoutData.total, readoutData.bucket.priceMeasurement)}
-      <div aria-live="polite" class={readout} data-timeline-readout onfocusout={releaseInspection} role="status">
+      <div aria-live="polite" class={readout} data-timeline-readout role="status" bind:this={readoutElement}>
         <div class={readoutRow}>
           <strong>{fmtDateOnly(readoutData.bucket.date)}</strong>
           <span class={valueWithMarker}

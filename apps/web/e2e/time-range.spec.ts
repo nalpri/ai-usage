@@ -1199,7 +1199,9 @@ test('announces each brush handle as a slider over the day it selects', async ({
   await expect(brush.getByRole('slider', { name: 'Start date' })).toHaveAttribute('aria-valuetext', 'May 13, 2026');
 });
 
-test('keeps a partially measured day inspected while the pointer reaches its provenance marker', async ({ page }) => {
+// Hovers the fixture's one partially priced day and returns its readout, the readout's marker, and
+// the pointer column of an exactly measured day.
+const inspectPartiallyMeasuredDay = async (page: Page) => {
   // The fixture's one partially priced day lies outside the default 30-day range.
   await openHydratedReport(page, '/?range=all');
   await waitForFocusedReportSettled(page);
@@ -1210,34 +1212,90 @@ test('keeps a partially measured day inspected while the pointer reaches its pro
     .getByRole('img')
     .evaluateAll((elements) => elements.map((element) => element.getAttribute('aria-label') ?? ''));
   const partialIndex = bars.findIndex((label) => PARTIALLY_MEASURED_BUCKET_PATTERN.test(label));
+  const exactIndex = bars.findIndex((label) => API_VALUE_BUCKET_PATTERN.test(label));
   const hoverLayer = activity.getByRole('button', {
     name: 'Inspect activity timeline. Use arrow keys to inspect days.',
   });
   await hoverLayer.scrollIntoViewIfNeeded();
   const layerBox = await hoverLayer.boundingBox();
-  if (!layerBox) {
-    throw new Error('The inspection layer must expose geometry');
+  if (!layerBox || exactIndex < 0) {
+    throw new Error('The inspection layer must expose geometry, and the fixture an exactly priced day');
   }
+  const columnX = (index: number): number => layerBox.x + (layerBox.width * (index + 0.5)) / bars.length;
+  const layerY = layerBox.y + layerBox.height / 2;
   // Its value is unknown, so the bar has no height: inspection follows the pointer's column.
-  const columnX = layerBox.x + (layerBox.width * (partialIndex + 0.5)) / bars.length;
-  await page.mouse.move(columnX, layerBox.y + layerBox.height / 2);
+  await page.mouse.move(columnX(partialIndex), layerY);
   const readout = activity.locator('[data-timeline-readout]');
   const marker = readout.getByRole('button', { exact: true, name: 'Partially measured' });
   await expect(marker).toBeVisible();
+  return {
+    exactColumn: { x: columnX(exactIndex), y: layerY },
+    explanation: page.getByRole('dialog', { name: 'Partially measured' }),
+    marker,
+    partialColumnX: columnX(partialIndex),
+    readout,
+  };
+};
+
+test('keeps a partially measured day inspected while the pointer reaches its provenance marker', async ({ page }) => {
+  const { explanation, marker, partialColumnX, readout } = await inspectPartiallyMeasuredDay(page);
   const [readoutBox, markerBox] = await Promise.all([readout.boundingBox(), marker.boundingBox()]);
   if (!(readoutBox && markerBox)) {
     throw new Error('The readout and its marker must expose geometry');
   }
   // Straight down out of the chart, across the axis rows, then along the readout to its marker: the
   // inspected day survives the trip.
-  await page.mouse.move(columnX, readoutBox.y + readoutBox.height / 2, { steps: 5 });
+  await page.mouse.move(partialColumnX, readoutBox.y + readoutBox.height / 2, { steps: 5 });
   await page.mouse.move(markerBox.x + markerBox.width / 2, markerBox.y + markerBox.height / 2, { steps: 5 });
   await marker.click();
-  await expect(page.getByRole('dialog', { name: 'Partially measured' })).toContainText(
-    'come from models with no published price',
-  );
-  // Leaving the chart ends the inspection, and the marker's explanation with it.
+  await expect(explanation).toContainText('come from models with no published price');
+  // The explanation states its label once.
+  await expect(explanation).not.toContainText('Partially measured: Partially measured');
+  // An open explanation holds the inspection after the pointer leaves the chart; an outside click
+  // closes it and, with neither pointer nor focus left on the chart, ends the inspection.
   await page.mouse.move(2, 2, { steps: 5 });
+  await expect(explanation).toBeVisible();
+  await expect(readout).toHaveCount(1);
+  await page.mouse.click(2, 2);
+  await expect(explanation).toHaveCount(0);
   await expect(readout).toHaveCount(0);
-  await expect(page.getByRole('dialog', { name: 'Partially measured' })).toHaveCount(0);
+});
+
+test('keeps keyboard focus on the readout marker when the pointer leaves or moves across the chart', async ({
+  page,
+}) => {
+  const { exactColumn, explanation, marker, readout } = await inspectPartiallyMeasuredDay(page);
+  await marker.focus();
+  await page.mouse.move(2, 2, { steps: 5 });
+  await expect(readout).toHaveCount(1);
+  await expect(marker).toBeFocused();
+
+  // With its explanation open, hovering an exactly measured day does not unmount the focused marker.
+  await page.keyboard.press('Enter');
+  await expect(explanation).toBeVisible();
+  await page.mouse.move(exactColumn.x, exactColumn.y, { steps: 5 });
+  await expect(explanation).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(explanation).toHaveCount(0);
+  await expect(marker).toBeFocused();
+});
+
+test('ends the inspection when the pointer and focus leave the readout marker popover', async ({ page }) => {
+  const { explanation, marker, readout } = await inspectPartiallyMeasuredDay(page);
+  await marker.focus();
+  await page.keyboard.press('Enter');
+  await expect(explanation).toBeVisible();
+  const explanationBox = await explanation.boundingBox();
+  if (!explanationBox) {
+    throw new Error('The explanation must expose geometry');
+  }
+  // Into the portalled popover, then out of it to the page, then focus elsewhere on the page.
+  await page.mouse.move(explanationBox.x + explanationBox.width / 2, explanationBox.y + explanationBox.height / 2, {
+    steps: 5,
+  });
+  await page.mouse.move(2, 2, { steps: 5 });
+  await expect(readout).toHaveCount(1);
+  await reportViewsFor(page).getByRole('link', { exact: true, name: 'Overview' }).focus();
+  await expect(explanation).toHaveCount(0);
+  await expect(readout).toHaveCount(0);
 });
