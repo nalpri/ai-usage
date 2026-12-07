@@ -305,7 +305,10 @@ const journalReadIsUnchanged = async (
   );
 };
 
-/** Recovery syncs the SKILL.md directory through `sync` before it clears a publication. */
+/**
+ * Recovery syncs the SKILL.md directory through `sync` before it clears a publication or a restore: the name
+ * SKILL.md stands under is durable before the journal, the temporary file or the claim that could recover it goes.
+ */
 type SkillMarkdownRecovery = (
   paths: SkillMarkdownRecoveryPaths,
   sync?: (directory: string) => Promise<void>,
@@ -334,6 +337,8 @@ export const recoverSkillMarkdownWrite: SkillMarkdownRecovery = async (paths, sy
     if (!sameFileIdentity(currentMarkdownStat, markdownRead.identity)) {
       return 'blocked';
     }
+    // An earlier restore may have stopped before its sync; the claim is the last copy that could recover SKILL.md.
+    await sync(path.dirname(paths.markdownPath));
     return (await removeArtifactWithIdentity(paths.claimPath, claimRead.identity)) ? 'ready' : 'blocked';
   }
   const { journal } = journalRead;
@@ -381,8 +386,12 @@ export const recoverSkillMarkdownWrite: SkillMarkdownRecovery = async (paths, sy
     ) {
       return 'blocked';
     }
-    const restored = await linkClaimedMarkdownNoClobber(paths.claimPath, paths.markdownPath);
-    if (!(restored && (await cleanupValidatedSkillMarkdownJournal(paths, journal, cleanupExpected)))) {
+    if (!(await linkClaimedMarkdownNoClobber(paths.claimPath, paths.markdownPath))) {
+      return 'blocked';
+    }
+    // A failing sync rejects and leaves the journal, the temporary file and the claim for the next attempt.
+    await sync(path.dirname(paths.markdownPath));
+    if (!(await cleanupValidatedSkillMarkdownJournal(paths, journal, cleanupExpected))) {
       return 'blocked';
     }
     return (await removeArtifactWithIdentity(paths.claimPath, claimValidation.identity)) ? 'ready' : 'blocked';
@@ -405,6 +414,8 @@ export const recoverSkillMarkdownWrite: SkillMarkdownRecovery = async (paths, sy
     return 'blocked';
   }
   if (isRollback) {
+    // The restoring link may not be durable yet: an earlier restore can have failed at its sync.
+    await sync(path.dirname(paths.markdownPath));
     if (!(await cleanupValidatedSkillMarkdownJournal(paths, journal, cleanupExpected))) {
       return 'blocked';
     }
@@ -438,6 +449,7 @@ const restoreClaimAndCleanupJournal = async (
   paths: SkillMarkdownRecoveryPaths,
   journal: SkillMarkdownWriteJournal,
   reason: 'conflict' | 'not-found' | 'too-large',
+  sync: (directory: string) => Promise<void>,
 ): Promise<SkillMarkdownWriteResult> => {
   const journalRead = await readSkillMarkdownWriteJournal(paths.journalPath);
   const tempValidation = await validateRecoveryArtifact(
@@ -460,20 +472,38 @@ const restoreClaimAndCleanupJournal = async (
   ) {
     return { ok: false, reason: 'conflict' };
   }
-  const restored = await linkClaimedMarkdownNoClobber(paths.claimPath, paths.markdownPath);
+  if (!(await linkClaimedMarkdownNoClobber(paths.claimPath, paths.markdownPath))) {
+    return { ok: false, reason: 'conflict' };
+  }
+  // The restored name is durable before the journal, the temporary file and the claim go. A failing sync rejects
+  // with all three in place; the next recovery finds the rollback, syncs again and only then cleans up.
+  await sync(path.dirname(paths.markdownPath));
   if (
     !(
-      restored &&
       (await cleanupValidatedSkillMarkdownJournal(paths, journal, {
         journalIdentity: journalRead.identity,
         tempValidation,
-      })) &&
-      (await removeArtifactWithIdentity(paths.claimPath, claimValidation.identity))
+      })) && (await removeArtifactWithIdentity(paths.claimPath, claimValidation.identity))
     )
   ) {
     return { ok: false, reason: 'conflict' };
   }
   return { ok: false, reason };
+};
+
+/** Restores the claim after a failed change step, then rethrows that failure; a failed restore is reported beside it. */
+const restoreClaimAndRethrow = async (
+  paths: SkillMarkdownRecoveryPaths,
+  journal: SkillMarkdownWriteJournal,
+  sync: (directory: string) => Promise<void>,
+  failure: unknown,
+): Promise<never> => {
+  try {
+    await restoreClaimAndCleanupJournal(paths, journal, 'conflict', sync);
+  } catch (restoreFailure) {
+    throw new AggregateError([failure, restoreFailure], 'skill markdown change failed and its restore did not finish');
+  }
+  throw failure;
 };
 
 export const writeSkillMarkdownWithHooks = async (
@@ -533,21 +563,20 @@ export const writeSkillMarkdownWithHooks = async (
     await writeSkillMarkdownJournal(recoveryPaths.journalPath, journal);
     const claimedRead = await readBoundedRegularFile(recoveryPaths.claimPath, maxSkillMarkdownBytes);
     if (claimedRead.kind === 'too-large') {
-      return await restoreClaimAndCleanupJournal(recoveryPaths, journal, 'too-large');
+      return await restoreClaimAndCleanupJournal(recoveryPaths, journal, 'too-large', publish.syncDirectory);
     }
     if (claimedRead.kind !== 'ok') {
-      return await restoreClaimAndCleanupJournal(recoveryPaths, journal, 'not-found');
+      return await restoreClaimAndCleanupJournal(recoveryPaths, journal, 'not-found', publish.syncDirectory);
     }
     if (sha256(claimedRead.buffer) !== input.baseSha256) {
-      return await restoreClaimAndCleanupJournal(recoveryPaths, journal, 'conflict');
+      return await restoreClaimAndCleanupJournal(recoveryPaths, journal, 'conflict', publish.syncDirectory);
     }
     const temporaryPath = path.join(path.dirname(location.markdownPath), journal.tempName);
     try {
       const mode = await existingRegularFileMode(recoveryPaths.claimPath, 0o600);
       await writeExclusiveFile(temporaryPath, input.content, mode);
     } catch (error) {
-      await restoreClaimAndCleanupJournal(recoveryPaths, journal, 'conflict');
-      throw error;
+      return await restoreClaimAndRethrow(recoveryPaths, journal, publish.syncDirectory, error);
     }
     try {
       await publish.link(temporaryPath, location.markdownPath);
@@ -556,8 +585,7 @@ export const writeSkillMarkdownWithHooks = async (
         await cleanupValidatedSkillMarkdownJournal(recoveryPaths, journal);
         return { ok: false, reason: 'conflict' };
       }
-      await restoreClaimAndCleanupJournal(recoveryPaths, journal, 'conflict');
-      throw error;
+      return await restoreClaimAndRethrow(recoveryPaths, journal, publish.syncDirectory, error);
     }
     // The new name is durable only once its directory is synced. A failing sync rejects with the journal still
     // `claimed`; the next read, write or scan finds the publication complete, syncs the directory again and only

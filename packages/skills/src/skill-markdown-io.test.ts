@@ -35,6 +35,8 @@ const writeSourceSkill = async (sourceRepoPath: string, skillName: string, conte
   await writeFile(path.join(skillPath, 'SKILL.md'), content, 'utf8');
 };
 
+const temporaryNamePattern = /^\.SKILL\.md\.ai-usage\.[a-z0-9-]+\.tmp$/;
+
 const markdownSha256 = (content: string): string => createHash('sha256').update(content).digest('hex');
 
 describe('skill markdown IO', () => {
@@ -951,6 +953,234 @@ describe('skill markdown IO', () => {
     } finally {
       await rm(sourceRepoPath, { recursive: true, force: true });
     }
+  });
+
+  describe('a restored SKILL.md is durable before its recovery artifacts go', () => {
+    const baseContent = '# Original\n';
+    const editedContent = '# Edited\n';
+    const claimName = '.SKILL.md.ai-usage.claim';
+    const journalName = '.SKILL.md.ai-usage.journal.json';
+    const recoveryTempName = '.SKILL.md.ai-usage.restore-operation.tmp';
+
+    interface RestoreFixture {
+      markdownPath: string;
+      skillPath: string;
+      sourceRepoPath: string;
+    }
+
+    type DirectorySync = (directory: string) => Promise<void>;
+
+    const journalFor = (phase: 'claimed' | 'prepared') =>
+      JSON.stringify({
+        baseSha256: markdownSha256(baseContent),
+        newSha256: markdownSha256(editedContent),
+        operationId: 'restore-operation',
+        phase,
+        tempName: recoveryTempName,
+        version: 1,
+      });
+
+    /** The directory as a sync sees it: temporary names share one label, and SKILL.md says whether it is the claim. */
+    const describeDirectory = async (fixture: RestoreFixture): Promise<string[]> => {
+      // The mutation lease a change holds while it runs is not a recovery artifact.
+      const names = (await readdir(fixture.skillPath)).filter((name) => name !== 'SKILL.md.ai-usage.lock');
+      const claimInode = names.includes(claimName) ? (await stat(path.join(fixture.skillPath, claimName))).ino : -1;
+      const labels = await Promise.all(
+        names.map(async (name) => {
+          if (temporaryNamePattern.test(name)) {
+            return 'temporary';
+          }
+          if (name !== 'SKILL.md') {
+            return name;
+          }
+          return (await stat(fixture.markdownPath)).ino === claimInode ? 'SKILL.md (linked to the claim)' : 'SKILL.md';
+        }),
+      );
+      return labels.sort();
+    };
+
+    const linkFailure = () => Object.assign(new Error('publishing link failed'), { code: 'EIO' });
+
+    interface RestoreSite {
+      /** The artifacts the sync must still see, with SKILL.md restored. */
+      atSync: string[];
+      name: string;
+      /** A failed change keeps its own error beside the sync failure of its restore. */
+      rejectsWith: 'the sync failure' | 'the change failure and the sync failure';
+      run: (fixture: RestoreFixture, sync: DirectorySync) => Promise<unknown>;
+      setUp: (fixture: RestoreFixture) => Promise<void>;
+    }
+
+    const recover = (fixture: RestoreFixture, sync: DirectorySync) =>
+      recoverSkillMarkdownWrite(recoveryPathsForMarkdown(fixture.markdownPath), sync);
+
+    const sites: RestoreSite[] = [
+      {
+        atSync: [claimName, journalName, 'SKILL.md (linked to the claim)', 'temporary'],
+        name: 'recovery of an interrupted change (SKILL.md missing, claim and journal left)',
+        rejectsWith: 'the sync failure',
+        run: recover,
+        setUp: async ({ markdownPath, skillPath }) => {
+          await rename(markdownPath, path.join(skillPath, claimName));
+          await writeFile(path.join(skillPath, recoveryTempName), editedContent, { mode: 0o600 });
+          await writeFile(path.join(skillPath, journalName), journalFor('claimed'), { mode: 0o600 });
+        },
+      },
+      {
+        atSync: [claimName, journalName, 'SKILL.md (linked to the claim)', 'temporary'],
+        name: 'restore after a failed change (the publishing link fails)',
+        rejectsWith: 'the change failure and the sync failure',
+        run: async ({ sourceRepoPath }, sync) =>
+          await writeSkillMarkdownWithHooks(
+            {
+              baseSha256: markdownSha256(baseContent),
+              content: editedContent,
+              skillName: 'example-skill',
+              sourceRepoPath,
+            },
+            { publish: { link: () => Promise.reject(linkFailure()), syncDirectory: sync } },
+          ),
+        setUp: async () => undefined,
+      },
+      {
+        atSync: [claimName, journalName, 'SKILL.md (linked to the claim)'],
+        name: 'recovery after an earlier restore linked SKILL.md and kept the journal',
+        rejectsWith: 'the sync failure',
+        run: recover,
+        setUp: async ({ markdownPath, skillPath }) => {
+          await link(markdownPath, path.join(skillPath, claimName));
+          await writeFile(path.join(skillPath, journalName), journalFor('claimed'), { mode: 0o600 });
+        },
+      },
+      {
+        atSync: [claimName, 'SKILL.md (linked to the claim)'],
+        name: 'recovery after an earlier restore removed the journal and kept the claim',
+        rejectsWith: 'the sync failure',
+        run: recover,
+        setUp: async ({ markdownPath, skillPath }) => {
+          await link(markdownPath, path.join(skillPath, claimName));
+        },
+      },
+    ];
+
+    const withRestoreFixture = async (body: (fixture: RestoreFixture) => Promise<void>) => {
+      const sourceRepoPath = await mkdtemp(path.join(tmpdir(), 'ai-usage-skill-md-restore-sync-'));
+      try {
+        await writeSourceSkill(sourceRepoPath, 'example-skill', baseContent);
+        const skillPath = await realpath(path.join(sourceRepoPath, 'skills', 'example-skill'));
+        await body({ markdownPath: path.join(skillPath, 'SKILL.md'), skillPath, sourceRepoPath });
+      } finally {
+        await rm(sourceRepoPath, { recursive: true, force: true });
+      }
+    };
+
+    for (const site of sites) {
+      test(`${site.name}: the link, then a sync of the SKILL.md directory, then the removals`, async () => {
+        await withRestoreFixture(async (fixture) => {
+          await site.setUp(fixture);
+          const syncs: { directory: string; seen: string[] }[] = [];
+
+          const outcome = await site
+            .run(fixture, async (directory) => {
+              syncs.push({ directory, seen: await describeDirectory(fixture) });
+              await syncDirectory(directory);
+            })
+            .then(
+              (value) => ({ resolved: value }),
+              (error: unknown) => ({ rejected: error }),
+            );
+
+          expect(outcome).toEqual(
+            site.rejectsWith === 'the sync failure'
+              ? { resolved: 'ready' }
+              : { rejected: expect.objectContaining({ code: 'EIO', message: 'publishing link failed' }) },
+          );
+          expect(syncs).toEqual([{ directory: fixture.skillPath, seen: site.atSync }]);
+          expect(await readdir(fixture.skillPath)).toEqual(['SKILL.md']);
+          await expect(readFile(fixture.markdownPath, 'utf8')).resolves.toBe(baseContent);
+        });
+      });
+
+      test(`${site.name}: a failing sync rejects, keeps every recovery artifact, and the next recovery finishes`, async () => {
+        await withRestoreFixture(async (fixture) => {
+          await site.setUp(fixture);
+          const syncFailure = Object.assign(new Error('directory sync failed'), { code: 'EIO' });
+
+          const rejection = await site
+            .run(fixture, () => Promise.reject(syncFailure))
+            .then(
+              (value) => ({ resolved: value }),
+              (error: unknown) => ({ rejected: error }),
+            );
+
+          if (site.rejectsWith === 'the sync failure') {
+            expect(rejection).toEqual({ rejected: syncFailure });
+          } else {
+            expect(rejection).toEqual({ rejected: expect.any(AggregateError) });
+            const { errors } = (rejection as { rejected: AggregateError }).rejected;
+            expect(errors).toEqual([
+              expect.objectContaining({ code: 'EIO', message: 'publishing link failed' }),
+              syncFailure,
+            ]);
+          }
+          expect(await describeDirectory(fixture)).toEqual(site.atSync);
+          await expect(readFile(fixture.markdownPath, 'utf8')).resolves.toBe(baseContent);
+
+          const synced: string[] = [];
+          await expect(
+            recover(fixture, async (directory) => {
+              synced.push(directory);
+              await syncDirectory(directory);
+            }),
+          ).resolves.toBe('ready');
+          expect(synced).toEqual([fixture.skillPath]);
+          expect(await readdir(fixture.skillPath)).toEqual(['SKILL.md']);
+          await expect(readFile(fixture.markdownPath, 'utf8')).resolves.toBe(baseContent);
+        });
+      });
+    }
+
+    test('a restoring link that finds SKILL.md already there removes nothing; the next recovery syncs first', async () => {
+      await withRestoreFixture(async (fixture) => {
+        // The publishing link took effect but reported a failure, so the restoring link meets an existing SKILL.md.
+        const failure = linkFailure();
+        const syncs: string[][] = [];
+        const recordingSync: DirectorySync = async (directory) => {
+          syncs.push(await describeDirectory(fixture));
+          await syncDirectory(directory);
+        };
+
+        await expect(
+          writeSkillMarkdownWithHooks(
+            {
+              baseSha256: markdownSha256(baseContent),
+              content: editedContent,
+              skillName: 'example-skill',
+              sourceRepoPath: fixture.sourceRepoPath,
+            },
+            {
+              publish: {
+                link: async (existingPath, newPath) => {
+                  await link(existingPath, newPath);
+                  throw failure;
+                },
+                syncDirectory: recordingSync,
+              },
+            },
+          ),
+        ).rejects.toBe(failure);
+
+        expect(syncs).toEqual([]);
+        const leftBehind = [claimName, journalName, 'SKILL.md', 'temporary'];
+        expect(await describeDirectory(fixture)).toEqual(leftBehind);
+        await expect(readFile(fixture.markdownPath, 'utf8')).resolves.toBe(editedContent);
+
+        await expect(recover(fixture, recordingSync)).resolves.toBe('ready');
+        expect(syncs).toEqual([leftBehind]);
+        expect(await readdir(fixture.skillPath)).toEqual(['SKILL.md']);
+        await expect(readFile(fixture.markdownPath, 'utf8')).resolves.toBe(editedContent);
+      });
+    });
   });
 
   test('preserves existing markdown permissions through an atomic save', async () => {
