@@ -589,6 +589,12 @@ describe('Work attention standing, last decision and next action (ADR 0056)', ()
         null,
         jira,
       ],
+      [
+        'blocked with an action, also kept by a Jira reply',
+        rootWith(declaration('blocked', 'Pick a layout?'), 'human-request', ['request-open', 'jira-reply-arrived']),
+        'Pick a layout?',
+        answer,
+      ],
       ['completed', rootWith(declaration('completed', 'Merge it.'), 'none', []), null, null],
       ['no declaration', rootWith(null, 'none', []), null, null],
     ];
