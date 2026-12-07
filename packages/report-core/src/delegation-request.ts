@@ -88,11 +88,14 @@ const isOneOf = <const Values extends readonly string[]>(values: Values, value: 
 
 /**
  * A yes or no from `schema`, decoded with unknown keys refused (`decodeOwned`). The parsers of the delegation
- * vocabularies build their own issue lists and results; a schema only decides what is valid.
+ * vocabularies build their own issue lists and results; a schema only decides what is valid. The narrowing
+ * holds for the schemas given here, none of which transforms its input.
  */
-export const acceptedBy = <S extends Schema.ConstraintDecoder<unknown>>(schema: S): ((value: unknown) => boolean) => {
+export const acceptedBy = <S extends Schema.ConstraintDecoder<unknown>>(
+  schema: S,
+): ((value: unknown) => value is S['Type']) => {
   const decode = decodeOwned(schema);
-  return (value) => Result.isSuccess(decode(value));
+  return (value): value is S['Type'] => Result.isSuccess(decode(value));
 };
 
 const nonBlank = Schema.makeFilter((value: string) => value.trim().length > 0);
