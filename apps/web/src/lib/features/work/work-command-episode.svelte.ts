@@ -58,7 +58,8 @@ export const createWorkCommandEpisode = <Variables, Result>(options: {
       });
       try {
         const settled = observer.mutate(variables);
-        // The mutation turned pending inside `mutate`; mirror it now, not one task later.
+        // The mutation turned pending inside `mutate`; read it from the observer itself, so the
+        // mirror does not depend on how observer updates reach listeners.
         observed = observer.getCurrentResult();
         return { kind: 'settled', result: await settled };
       } finally {
