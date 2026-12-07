@@ -36,10 +36,11 @@ import {
  * finished only while the walk holds it, a publication is finished only while it runs. Jobs enter
  * the queue through `admitSourceJob` and `admitPublicationJob` whenever a transition's decision
  * says the runtime would queue one (a finish that needs RTK admits that job itself, in the same
- * step; the policy command requests a publication). A publication wake can arrive late, in a later
- * `deliverLateWake` step, as the runtime admits a wake after the step that computed it. After every
- * step the invariants below must hold; a failure names its walk, seed and step, so
- * `walk(seed, sourceIds)` replays it exactly.
+ * step; the policy command requests a publication). In the late-wake walks a publication wake can
+ * also arrive late, in a later `deliverLateWake` step, as the runtime admits a wake after the step
+ * that computed it; the other walks admit every wake in its own step, so a lost wake is caught there
+ * with no wake in flight to cover it. After every step the invariants below must hold; a failure
+ * names its walk, seed and step, so `walk(seed, sourceIds, lateWakes)` replays it exactly.
  */
 
 const SEEDS = 200;
@@ -517,7 +518,7 @@ const unownedPublicationDemand = (runtime: WalkRuntime): string | undefined => {
     `retryDueAt ${publication.retryDueAt ?? 'none'}, consecutiveFailures ${publication.consecutiveFailures}`
   );
 };
-const newRuntime = (seed: number, sourceIds: readonly CollectionSourceId[]): WalkRuntime => ({
+const newRuntime = (seed: number, sourceIds: readonly CollectionSourceId[], lateWakes: boolean): WalkRuntime => ({
   lastFailedAttempt: undefined,
   lateWakes: [],
   lateWakesWithNothingOwed: 0,
@@ -534,22 +535,30 @@ const newRuntime = (seed: number, sourceIds: readonly CollectionSourceId[]): Wal
   runningSourceJobs: [],
   sourceIds,
   state: initialSourceControlState(`walk-${seed}`, SOURCE_IDS, {}, 1000),
-  wakeArrivesLate: (
-    (lateness: Random) => () =>
-      lateness() < 0.3
-  )(mulberry32(seed + 0x27_d4_eb_2f)),
+  wakeArrivesLate: lateWakes
+    ? (
+        (lateness: Random) => () =>
+          lateness() < 0.3
+      )(mulberry32(seed + 0x27_d4_eb_2f))
+    : () => false,
 });
 
-/** The walks: over every source, and over the RTK focus, whose steps reach the RTK holds far more often. */
+/**
+ * The walks: over every source, and over the RTK focus, whose steps reach the RTK holds far more
+ * often. Each runs once with every wake admitted in its own step, so no wake in flight ever covers
+ * owed demand, and once with late wakes, which reach the admission after other attempts ran.
+ */
 const WALKS = [
-  { name: 'all sources', sourceIds: SOURCE_IDS },
-  { name: 'RTK focus', sourceIds: RTK_FOCUS_SOURCE_IDS },
+  { lateWakes: false, name: 'all sources', sourceIds: SOURCE_IDS },
+  { lateWakes: false, name: 'RTK focus', sourceIds: RTK_FOCUS_SOURCE_IDS },
+  { lateWakes: true, name: 'all sources, late wakes', sourceIds: SOURCE_IDS },
+  { lateWakes: true, name: 'RTK focus, late wakes', sourceIds: RTK_FOCUS_SOURCE_IDS },
 ] as const;
 
 /** Walks `STEPS` steps from the initial state; returns the first broken invariants with their step, and the runtime. */
-const walk = (seed: number, sourceIds: readonly CollectionSourceId[]) => {
+const walk = (seed: number, sourceIds: readonly CollectionSourceId[], lateWakes: boolean) => {
   const random = mulberry32(seed);
-  const runtime = newRuntime(seed, sourceIds);
+  const runtime = newRuntime(seed, sourceIds, lateWakes);
   for (let index = 0; index < STEPS; index += 1) {
     runtime.now += integerBelow(random, 1000) + 1;
     const before = runtime.state;
@@ -573,14 +582,15 @@ describe('source control state seeded walk', () => {
     const failures: string[] = [];
     const focusHoldsEnded = { detection: 0, policy: 0, skippedStart: 0 };
     let lateWakesWithNothingOwed = 0;
-    for (const { name, sourceIds } of WALKS) {
+    for (const { lateWakes, name, sourceIds } of WALKS) {
       for (let seed = 1; seed <= SEEDS; seed += 1) {
-        const { failure, runtime } = walk(seed, sourceIds);
+        const { failure, runtime } = walk(seed, sourceIds, lateWakes);
         if (failure) {
           failures.push(`${name}: ${failure}`);
         }
         lateWakesWithNothingOwed += runtime.lateWakesWithNothingOwed;
-        if (sourceIds === RTK_FOCUS_SOURCE_IDS) {
+        // Counted where every wake is admitted in its own step, so no wake in flight hides a lost one.
+        if (sourceIds === RTK_FOCUS_SOURCE_IDS && !lateWakes) {
           focusHoldsEnded.detection += runtime.rtkHoldsEnded.detection;
           focusHoldsEnded.skippedStart += runtime.rtkHoldsEnded.skippedStart;
           focusHoldsEnded.policy += runtime.rtkHoldsEnded.policy;
@@ -589,23 +599,24 @@ describe('source control state seeded walk', () => {
     }
 
     expect(failures).toEqual([]);
-    // The owed-attempt invariant is exercised where it matters: the RTK focus reaches holds that a
-    // detection, a skipped RTK start and a policy change ended with an attempt owed (a few seeds each).
+    // The owed-attempt invariant is exercised where it matters: the RTK focus without late wakes
+    // reaches holds that a detection, a skipped RTK start and a policy change ended with an attempt
+    // owed (a few seeds each).
     expect(focusHoldsEnded.detection).toBeGreaterThan(0);
     expect(focusHoldsEnded.skippedStart).toBeGreaterThan(0);
     expect(focusHoldsEnded.policy).toBeGreaterThan(0);
     // And it reaches wakes that arrive after another attempt served their demand.
     expect(lateWakesWithNothingOwed).toBeGreaterThan(0);
-    // A fixed amount of pure computation (2 × SEEDS × STEPS steps): about 3 s alone, more on a CI
+    // A fixed amount of pure computation (4 × SEEDS × STEPS steps): about 6 s alone, more on a CI
     // runner that runs every package's tests at once. The budget only catches a hang.
-  }, 30_000);
+  }, 60_000);
 
   test('reaches every transition and a queued source detection lost, so the walk exercises more than the always-valid steps', () => {
     const reached = new Set<StepName>();
     let queuedUndetectedStates = 0;
     for (let seed = 1; seed <= 20; seed += 1) {
       const random = mulberry32(seed);
-      const runtime = newRuntime(seed, SOURCE_IDS);
+      const runtime = newRuntime(seed, SOURCE_IDS, true);
       for (let index = 0; index < STEPS; index += 1) {
         runtime.now += integerBelow(random, 1000) + 1;
         fireDueRetryTimer(runtime);
