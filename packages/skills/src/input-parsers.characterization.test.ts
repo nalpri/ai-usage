@@ -47,6 +47,10 @@ const fullConfig = {
   tokenThresholds: thresholds,
 } as const;
 
+class ConfigFields {
+  readonly sourceRepoPath = '/repo';
+}
+
 const notAnObject: readonly [string, unknown][] = [
   ['null', null],
   ['an array', []],
@@ -334,6 +338,11 @@ const configRows: readonly Row[] = [
     refuses('target id must be lowercase kebab-case'),
   ],
   [
+    'a bad target id before a later bad target value',
+    { targets: { Bad: target, good: { ...target, path: '' } } },
+    refuses('target id must be lowercase kebab-case'),
+  ],
+  [
     'target kind before scope and enabled',
     { targets: { t: { enabled: 'x', kind: 'x', path: '', scope: 'x' } } },
     refuses('targets.t.kind must be a supported target kind'),
@@ -369,6 +378,16 @@ const configRows: readonly Row[] = [
     refuses('target id must be lowercase kebab-case'),
   ],
   [
+    'a bad connector value before a later bad connector id',
+    { connectors: { good: { ...connector, enabled: 1 }, Bad: connector } },
+    refuses('connectors.good.enabled must be a boolean'),
+  ],
+  [
+    'a bad connector id before a later bad connector value',
+    { connectors: { Bad: connector, good: { ...connector, enabled: 1 } } },
+    refuses('target id must be lowercase kebab-case'),
+  ],
+  [
     'tokenThresholds entries in order',
     { tokenThresholds: { referenceFile: { ...threshold, high: 0 }, skillMd: 1, totalSkill: 1 } },
     refuses('tokenThresholds.referenceFile.high must be a positive number'),
@@ -388,6 +407,21 @@ const configRows: readonly Row[] = [
     { extra: 1, ignoredTargetFindings: 1 },
     refuses('ignoredTargetFindings must be an array of strings'),
   ],
+  // Values only code in the same process can build; JSON never produces them.
+  ['a class instance is an object', new ConfigFields(), accepts({ sourceRepoPath: '/repo' })],
+  ['inherited fields are read', Object.create({ sourceRepoPath: '/repo' }), accepts({ sourceRepoPath: '/repo' })],
+  [
+    'inherited and non-enumerable target entries are ignored',
+    {
+      targets: Object.defineProperty(Object.create({ inherited: target }), 'hidden', {
+        enumerable: false,
+        value: null,
+      }),
+    },
+    accepts({ targets: {} }),
+  ],
+  // biome-ignore lint/suspicious/noSparseArray: a hole is the case under test.
+  ['a hole in projectPaths is skipped', { projectPaths: [, '/a'] }, accepts({ projectPaths: [, '/a'] })],
 ];
 
 const mutation = { skillName: 'example-skill', targetId: 'standard-agents' } as const;
