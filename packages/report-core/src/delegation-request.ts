@@ -1,10 +1,8 @@
+import * as Result from 'effect/Result';
+import * as Schema from 'effect/Schema';
+import * as SchemaTransformation from 'effect/SchemaTransformation';
 import { isRecord } from './datasets';
-import type {
-  DelegationClientInfo,
-  DelegationRequest,
-  DelegationScopeRequest,
-  DelegationSelection,
-} from './delegation-contracts';
+import type { DelegationClientInfo, DelegationRequest, DelegationSelection } from './delegation-contracts';
 import {
   DELEGATION_ABSTENTION_REASONS,
   DELEGATION_ACTIONS,
@@ -17,6 +15,7 @@ import {
   DELEGATION_SCOPE_KINDS,
   DELEGATION_TASK_CATEGORIES,
 } from './delegation-vocabulary';
+import { decodeOwned } from './schema-boundary';
 import { isPrintableSkillObservationText } from './skill-observation';
 import { normalizeCheckoutPath } from './work-attempts';
 import { isRoutingId } from './work-routing-vocabulary';
@@ -83,156 +82,254 @@ export const isDelegationIdempotencyKey = (value: unknown): value is string =>
 const isOneOf = <const Values extends readonly string[]>(values: Values, value: unknown): value is Values[number] =>
   typeof value === 'string' && (values as readonly string[]).includes(value);
 
-/** Renderable text (no C0/C1 control characters), non-blank, within the bound. */
-const isBoundedText = (value: unknown, maximum: number): value is string =>
-  typeof value === 'string' &&
-  value.trim().length > 0 &&
-  value.length <= maximum &&
-  isPrintableSkillObservationText(value);
+// ---------------------------------------------------------------------------------------------
+// Schemas shared by the delegation vocabularies
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * A yes or no from `schema`, decoded with unknown keys refused (`decodeOwned`). The parsers of the delegation
+ * vocabularies build their own issue lists and results; a schema only decides what is valid. The narrowing
+ * holds for the schemas given here, none of which transforms its input.
+ */
+export const acceptedBy = <S extends Schema.ConstraintDecoder<unknown>>(
+  schema: S,
+): ((value: unknown) => value is S['Type']) => {
+  const decode = decodeOwned(schema);
+  return (value): value is S['Type'] => Result.isSuccess(decode(value));
+};
+
+const nonBlank = Schema.makeFilter((value: string) => value.trim().length > 0);
+
+/** Renderable text (no C0/C1 control characters), non-blank, at most `maximum` UTF-16 units. */
+export const BoundedText = (maximum: number) =>
+  Schema.String.check(nonBlank, Schema.isMaxLength(maximum), Schema.makeFilter(isPrintableSkillObservationText));
+
+/**
+ * At most `maxEntries` entries, counted before any entry is read; then every entry is decoded with `entry`
+ * (a hole reads as `undefined`).
+ */
+export const BoundedList = <Entry extends Schema.Top>(entry: Entry, maxEntries: number) =>
+  Schema.declare(
+    (value: unknown): value is readonly unknown[] => Array.isArray(value) && value.length <= maxEntries,
+  ).pipe(Schema.decodeTo(Schema.Array(entry), SchemaTransformation.passthroughSupertype()));
 
 const textReason = (maximum: number): string => `must be a non-blank printable string of at most ${maximum} characters`;
 
 const unknownKeys = (record: Record<string, unknown>, keys: ReadonlySet<string>): string[] =>
   Object.keys(record).filter((key) => !keys.has(key));
 
+// ---------------------------------------------------------------------------------------------
+// Request
+// ---------------------------------------------------------------------------------------------
+
 /** A Git revision the engine passes after `--end-of-options`; still never an option by shape. */
-const isRevision = (value: unknown): value is string =>
-  typeof value === 'string' && DELEGATION_REVISION_PATTERN.test(value) && !value.startsWith('-');
+const RevisionSchema = Schema.String.check(
+  Schema.isPattern(DELEGATION_REVISION_PATTERN),
+  Schema.makeFilter((value: string) => !value.startsWith('-')),
+);
+const isRevision = acceptedBy(RevisionSchema);
 
 const REVISION_REASON = `must be a Git revision of at most ${DELEGATION_BOUNDS.maxRevisionCharacters} characters (letters, digits, ._/@{}^~+-) not starting with '-'`;
 
+const UuidSchema = Schema.String.check(Schema.makeFilter(isDelegationUuid));
+
+const CheckoutPathSchema = Schema.String.check(
+  Schema.isMaxLength(DELEGATION_BOUNDS.maxCheckoutPathCharacters),
+  Schema.makeFilter((value: string) => normalizeCheckoutPath(value) !== null),
+);
+const isCheckoutPath = acceptedBy(CheckoutPathSchema);
+
+const ObjectiveSchema = BoundedText(DELEGATION_BOUNDS.maxObjectiveCharacters);
+const isObjective = acceptedBy(ObjectiveSchema);
+
+/** A bounded list of bounded texts: its schema, and the check of one entry the parsers locate issues with. */
+const textList = (maxCharacters: number, maxEntries: number) => {
+  const entry = BoundedText(maxCharacters);
+  return { isEntry: acceptedBy(entry), maxCharacters, maxEntries, schema: BoundedList(entry, maxEntries) };
+};
+type TextList = ReturnType<typeof textList>;
+
+const CRITERIA = textList(DELEGATION_BOUNDS.maxCriterionCharacters, DELEGATION_BOUNDS.maxCriteria);
+const CONSTRAINTS = textList(DELEGATION_BOUNDS.maxConstraintCharacters, DELEGATION_BOUNDS.maxConstraints);
+const RATIONALE = textList(DELEGATION_BOUNDS.maxSelectionRationaleCharacters, DELEGATION_BOUNDS.maxSelectionRationale);
+
+const clientField = <const Key extends keyof DelegationClientInfo>(key: Key, maximum: number) => {
+  const schema = BoundedText(maximum);
+  return { isValid: acceptedBy(schema), key, maximum, schema };
+};
+const CLIENT_FIELDS = [
+  clientField('correlationId', DELEGATION_BOUNDS.maxClientCorrelationCharacters),
+  clientField('name', DELEGATION_BOUNDS.maxClientNameCharacters),
+  clientField('sessionRef', DELEGATION_BOUNDS.maxClientSessionRefCharacters),
+] as const;
+
+const ClientSchema = Schema.Struct({
+  correlationId: Schema.optional(CLIENT_FIELDS[0].schema),
+  name: Schema.optional(CLIENT_FIELDS[1].schema),
+  sessionRef: Schema.optional(CLIENT_FIELDS[2].schema),
+});
+
+/**
+ * The request a caller sends, decoded with unknown keys refused at every level. It decides acceptance;
+ * `parseDelegationRequest` locates every issue with the same field schemas.
+ */
+const DelegationRequestSchema = Schema.Struct({
+  action: Schema.Literals(DELEGATION_ACTIONS),
+  checkout: Schema.Struct({ path: CheckoutPathSchema }),
+  client: Schema.optional(ClientSchema),
+  constraints: CONSTRAINTS.schema,
+  criteria: CRITERIA.schema,
+  objective: ObjectiveSchema,
+  retryOf: Schema.optional(UuidSchema),
+  schemaVersion: Schema.Literal(DELEGATION_SCHEMA_VERSION),
+  scope: Schema.Union([
+    Schema.Struct({ commit: RevisionSchema, kind: Schema.Literal('commit') }),
+    Schema.Struct({ base: RevisionSchema, head: RevisionSchema, kind: Schema.Literal('range') }),
+  ]),
+  taskCategory: Schema.Literals(DELEGATION_TASK_CATEGORIES),
+});
+const decodeRequest = decodeOwned(DelegationRequestSchema);
+
 /**
  * Bounded string list: the length is judged before any element, so an oversize array is refused
- * without walking it.
+ * without walking it. Only the first refused entry is located.
  */
-const parseTextList = (
-  value: unknown,
-  path: string,
-  bounds: { readonly maxEntries: number; readonly maxCharacters: number },
-  issues: DelegationRequestIssue[],
-): readonly string[] | null => {
+const checkTextList = (value: unknown, path: string, bounds: TextList, issues: DelegationRequestIssue[]): void => {
   if (!Array.isArray(value)) {
     issues.push({ path, reason: 'must be an array of strings' });
-    return null;
+    return;
   }
   if (value.length > bounds.maxEntries) {
     issues.push({ path, reason: `must list at most ${bounds.maxEntries} entries` });
-    return null;
+    return;
   }
-  const entries: string[] = [];
   for (const [index, entry] of value.entries()) {
-    if (!isBoundedText(entry, bounds.maxCharacters)) {
+    if (!bounds.isEntry(entry)) {
       issues.push({ path: `${path}[${index}]`, reason: textReason(bounds.maxCharacters) });
-      return null;
+      return;
     }
-    entries.push(entry);
   }
-  return entries;
 };
 
-const parseCheckout = (value: unknown, issues: DelegationRequestIssue[]): { readonly path: string } | null => {
+const checkCheckout = (value: unknown, issues: DelegationRequestIssue[]): void => {
   if (!isRecord(value)) {
     issues.push({ path: 'checkout', reason: 'must be an object with a path' });
-    return null;
+    return;
   }
   const extra = unknownKeys(value, new Set(['path']));
   if (extra.length > 0) {
     issues.push({ path: 'checkout', reason: `unknown field(s): ${extra.join(', ')}` });
-    return null;
+    return;
   }
-  const path =
-    typeof value.path === 'string' && value.path.length <= DELEGATION_BOUNDS.maxCheckoutPathCharacters
-      ? normalizeCheckoutPath(value.path)
-      : null;
-  if (path === null) {
+  if (!isCheckoutPath(value.path)) {
     issues.push({
       path: 'checkout.path',
       reason: `must be an absolute path of at most ${DELEGATION_BOUNDS.maxCheckoutPathCharacters} characters without . or .. segments`,
     });
-    return null;
   }
-  return { path };
 };
 
-const parseScope = (
-  value: Record<string, unknown>,
-  issues: DelegationRequestIssue[],
-): DelegationScopeRequest | null => {
+const checkScope = (value: Record<string, unknown>, issues: DelegationRequestIssue[]): void => {
   if (value.kind === 'commit') {
     const extra = unknownKeys(value, new Set(['commit', 'kind']));
     if (extra.length > 0) {
       issues.push({ path: 'scope', reason: `unknown field(s) for a commit scope: ${extra.join(', ')}` });
-      return null;
-    }
-    if (!isRevision(value.commit)) {
+    } else if (!isRevision(value.commit)) {
       issues.push({ path: 'scope.commit', reason: REVISION_REASON });
-      return null;
     }
-    return { commit: value.commit, kind: 'commit' };
+    return;
   }
   if (value.kind === 'range') {
     const extra = unknownKeys(value, new Set(['base', 'head', 'kind']));
     if (extra.length > 0) {
       issues.push({ path: 'scope', reason: `unknown field(s) for a range scope: ${extra.join(', ')}` });
-      return null;
+      return;
     }
-    const before = issues.length;
     if (!isRevision(value.base)) {
       issues.push({ path: 'scope.base', reason: REVISION_REASON });
     }
     if (!isRevision(value.head)) {
       issues.push({ path: 'scope.head', reason: REVISION_REASON });
     }
-    return issues.length === before && isRevision(value.base) && isRevision(value.head)
-      ? { base: value.base, head: value.head, kind: 'range' }
-      : null;
+    return;
   }
   issues.push({
     path: 'scope.kind',
     reason: `must be one of ${DELEGATION_SCOPE_KINDS.map((kind) => `'${kind}'`).join(', ')}`,
   });
-  return null;
 };
 
-const parseClient = (
-  value: unknown,
-  issues: DelegationRequestIssue[],
-): { readonly ok: boolean; readonly client: DelegationClientInfo | undefined } => {
+const checkClient = (value: unknown, issues: DelegationRequestIssue[]): void => {
   if (value === undefined) {
-    return { client: undefined, ok: true };
+    return;
   }
   if (!isRecord(value)) {
     issues.push({ path: 'client', reason: 'must be an object' });
-    return { client: undefined, ok: false };
+    return;
   }
   const extra = unknownKeys(value, CLIENT_KEYS);
   if (extra.length > 0) {
     issues.push({ path: 'client', reason: `unknown field(s): ${extra.join(', ')}` });
-    return { client: undefined, ok: false };
+    return;
   }
-  const before = issues.length;
-  const fields: readonly (readonly [keyof DelegationClientInfo, number])[] = [
-    ['correlationId', DELEGATION_BOUNDS.maxClientCorrelationCharacters],
-    ['name', DELEGATION_BOUNDS.maxClientNameCharacters],
-    ['sessionRef', DELEGATION_BOUNDS.maxClientSessionRefCharacters],
-  ];
-  const client: { -readonly [Key in keyof DelegationClientInfo]?: string } = {};
-  for (const [key, maximum] of fields) {
-    const field = value[key];
-    if (field === undefined) {
-      continue;
-    }
-    if (!isBoundedText(field, maximum)) {
+  for (const { isValid, key, maximum } of CLIENT_FIELDS) {
+    if (value[key] !== undefined && !isValid(value[key])) {
       issues.push({ path: `client.${key}`, reason: textReason(maximum) });
-      continue;
     }
-    client[key] = field;
   }
-  return { client, ok: issues.length === before };
+};
+
+/** The fields of the client block that are present, in a fixed order; `undefined` members are left out. */
+const presentClient = (client: typeof ClientSchema.Type): DelegationClientInfo => {
+  const kept: { -readonly [Key in keyof DelegationClientInfo]?: string } = {};
+  for (const { key } of CLIENT_FIELDS) {
+    const field = client[key];
+    if (field !== undefined) {
+      kept[key] = field;
+    }
+  }
+  return kept;
 };
 
 const supportedActions = DELEGATION_ACTIONS.map((action) => `'${action}'`).join(', ');
 const supportedScopes = DELEGATION_SCOPE_KINDS.map((kind) => `'${kind}'`).join(', ');
+
+/** Every issue of a request that is not `unsupported`, located by path, in a fixed order. */
+const requestIssues = (value: Record<string, unknown>): DelegationRequestIssue[] => {
+  const issues: DelegationRequestIssue[] = [];
+  const extra = unknownKeys(value, REQUEST_KEYS);
+  if (extra.length > 0) {
+    issues.push({ path: '', reason: `unknown field(s): ${extra.join(', ')}` });
+  }
+  if (value.schemaVersion !== DELEGATION_SCHEMA_VERSION) {
+    issues.push({ path: 'schemaVersion', reason: `must be ${DELEGATION_SCHEMA_VERSION}` });
+  }
+  if (!isOneOf(DELEGATION_ACTIONS, value.action)) {
+    issues.push({ path: 'action', reason: `must be ${supportedActions}` });
+  }
+  if (!isOneOf(DELEGATION_TASK_CATEGORIES, value.taskCategory)) {
+    issues.push({
+      path: 'taskCategory',
+      reason: `must be one of ${DELEGATION_TASK_CATEGORIES.map((category) => `'${category}'`).join(', ')}`,
+    });
+  }
+  if (!isObjective(value.objective)) {
+    issues.push({ path: 'objective', reason: textReason(DELEGATION_BOUNDS.maxObjectiveCharacters) });
+  }
+  checkCheckout(value.checkout, issues);
+  if (isRecord(value.scope)) {
+    checkScope(value.scope, issues);
+  } else {
+    issues.push({ path: 'scope', reason: 'must be an object with a kind' });
+  }
+  checkTextList(value.criteria, 'criteria', CRITERIA, issues);
+  checkTextList(value.constraints, 'constraints', CONSTRAINTS, issues);
+  if (value.retryOf !== undefined && !isDelegationUuid(value.retryOf)) {
+    issues.push({ path: 'retryOf', reason: 'must be the lowercase UUID of an earlier job' });
+  }
+  checkClient(value.client, issues);
+  return issues;
+};
 
 /**
  * Strict, bounded parsing of a caller's request. A reserved action or scope kind is answered as
@@ -257,75 +354,29 @@ export const parseDelegationRequest = (value: unknown): DelegationRequestParseRe
       reason: 'scope-unsupported',
     };
   }
-  const issues: DelegationRequestIssue[] = [];
-  const extra = unknownKeys(value, REQUEST_KEYS);
-  if (extra.length > 0) {
-    issues.push({ path: '', reason: `unknown field(s): ${extra.join(', ')}` });
-  }
-  if (value.schemaVersion !== DELEGATION_SCHEMA_VERSION) {
-    issues.push({ path: 'schemaVersion', reason: `must be ${DELEGATION_SCHEMA_VERSION}` });
-  }
-  if (!isOneOf(DELEGATION_ACTIONS, value.action)) {
-    issues.push({ path: 'action', reason: `must be ${supportedActions}` });
-  }
-  if (!isOneOf(DELEGATION_TASK_CATEGORIES, value.taskCategory)) {
-    issues.push({
-      path: 'taskCategory',
-      reason: `must be one of ${DELEGATION_TASK_CATEGORIES.map((category) => `'${category}'`).join(', ')}`,
-    });
-  }
-  if (!isBoundedText(value.objective, DELEGATION_BOUNDS.maxObjectiveCharacters)) {
-    issues.push({ path: 'objective', reason: textReason(DELEGATION_BOUNDS.maxObjectiveCharacters) });
-  }
-  const checkout = parseCheckout(value.checkout, issues);
-  let scope: DelegationScopeRequest | null = null;
-  if (isRecord(value.scope)) {
-    scope = parseScope(value.scope, issues);
-  } else {
-    issues.push({ path: 'scope', reason: 'must be an object with a kind' });
-  }
-  const criteria = parseTextList(
-    value.criteria,
-    'criteria',
-    { maxCharacters: DELEGATION_BOUNDS.maxCriterionCharacters, maxEntries: DELEGATION_BOUNDS.maxCriteria },
-    issues,
-  );
-  const constraints = parseTextList(
-    value.constraints,
-    'constraints',
-    { maxCharacters: DELEGATION_BOUNDS.maxConstraintCharacters, maxEntries: DELEGATION_BOUNDS.maxConstraints },
-    issues,
-  );
-  if (value.retryOf !== undefined && !isDelegationUuid(value.retryOf)) {
-    issues.push({ path: 'retryOf', reason: 'must be the lowercase UUID of an earlier job' });
-  }
-  const client = parseClient(value.client, issues);
-  if (
-    issues.length > 0 ||
-    !isOneOf(DELEGATION_ACTIONS, value.action) ||
-    !isOneOf(DELEGATION_TASK_CATEGORIES, value.taskCategory) ||
-    !isBoundedText(value.objective, DELEGATION_BOUNDS.maxObjectiveCharacters) ||
-    checkout === null ||
-    scope === null ||
-    criteria === null ||
-    constraints === null ||
-    !client.ok
-  ) {
+  const issues = requestIssues(value);
+  const decoded = decodeRequest(value);
+  const checkoutPath = Result.isSuccess(decoded) ? normalizeCheckoutPath(decoded.success.checkout.path) : null;
+  if (issues.length > 0 || Result.isFailure(decoded) || checkoutPath === null) {
     return { issues, kind: 'invalid' };
   }
+  const request = decoded.success;
   return {
     kind: 'ok',
     request: {
-      action: value.action,
-      checkout,
-      ...(client.client === undefined ? {} : { client: client.client }),
-      constraints,
-      criteria,
-      objective: value.objective,
-      ...(isDelegationUuid(value.retryOf) ? { retryOf: value.retryOf } : {}),
+      action: request.action,
+      checkout: { path: checkoutPath },
+      ...(request.client === undefined ? {} : { client: presentClient(request.client) }),
+      constraints: [...request.constraints],
+      criteria: [...request.criteria],
+      objective: request.objective,
+      ...(request.retryOf === undefined ? {} : { retryOf: request.retryOf }),
       schemaVersion: DELEGATION_SCHEMA_VERSION,
-      scope,
-      taskCategory: value.taskCategory,
+      scope:
+        request.scope.kind === 'commit'
+          ? { commit: request.scope.commit, kind: 'commit' }
+          : { base: request.scope.base, head: request.scope.head, kind: 'range' },
+      taskCategory: request.taskCategory,
     },
   };
 };
@@ -388,103 +439,105 @@ export const delegationSelectionDigest = (selection: DelegationSelection): Promi
 // Selection
 // ---------------------------------------------------------------------------------------------
 
-const parseSelectionCommon = (
-  value: Record<string, unknown>,
-  issues: DelegationRequestIssue[],
-): { readonly qualificationId: string; readonly selectorVersion: string } | null => {
-  const before = issues.length;
+const SelectorVersionSchema = BoundedText(DELEGATION_BOUNDS.maxSelectorVersionCharacters);
+/** A routing id (non-blank, bounded) of printable text; whether the qualification offers it is checked elsewhere. */
+const RouteIdSchema = Schema.String.check(
+  Schema.makeFilter((value: string) => isRoutingId(value)),
+  Schema.makeFilter(isPrintableSkillObservationText),
+);
+const ConfidenceSchema = Schema.Finite.check(Schema.isBetween({ maximum: 1, minimum: 0 }));
+const AbstentionNoteSchema = BoundedText(MAX_ABSTENTION_NOTE_CHARACTERS);
+const isSelectorVersion = acceptedBy(SelectorVersionSchema);
+const isRouteId = acceptedBy(RouteIdSchema);
+const isConfidence = acceptedBy(ConfidenceSchema);
+const isAbstentionNote = acceptedBy(AbstentionNoteSchema);
+
+/**
+ * A selector's answer, decoded with unknown keys refused. It decides acceptance; `parseDelegationSelection`
+ * locates every issue with the same field schemas.
+ */
+const DelegationSelectionSchema = Schema.Union([
+  Schema.Struct({
+    confidence: Schema.optional(ConfidenceSchema),
+    kind: Schema.Literal('choice'),
+    qualificationId: UuidSchema,
+    rationale: Schema.optional(RATIONALE.schema),
+    routeId: RouteIdSchema,
+    selectorVersion: SelectorVersionSchema,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal('abstain'),
+    note: Schema.optional(AbstentionNoteSchema),
+    qualificationId: UuidSchema,
+    reason: Schema.Literals(DELEGATION_ABSTENTION_REASONS),
+    selectorVersion: SelectorVersionSchema,
+  }),
+]);
+const decodeSelection = decodeOwned(DelegationSelectionSchema);
+
+const checkSelectionCommon = (value: Record<string, unknown>, issues: DelegationRequestIssue[]): void => {
   if (!isDelegationUuid(value.qualificationId)) {
     issues.push({ path: 'qualificationId', reason: 'must be the lowercase UUID of a qualification' });
   }
-  if (!isBoundedText(value.selectorVersion, DELEGATION_BOUNDS.maxSelectorVersionCharacters)) {
+  if (!isSelectorVersion(value.selectorVersion)) {
     issues.push({ path: 'selectorVersion', reason: textReason(DELEGATION_BOUNDS.maxSelectorVersionCharacters) });
   }
-  return issues.length === before &&
-    isDelegationUuid(value.qualificationId) &&
-    typeof value.selectorVersion === 'string'
-    ? { qualificationId: value.qualificationId, selectorVersion: value.selectorVersion }
-    : null;
 };
 
-const parseChoice = (value: Record<string, unknown>, issues: DelegationRequestIssue[]): DelegationSelection | null => {
+const checkChoice = (value: Record<string, unknown>, issues: DelegationRequestIssue[]): void => {
   const extra = unknownKeys(value, CHOICE_KEYS);
   if (extra.length > 0) {
     issues.push({ path: '', reason: `unknown field(s) for a choice: ${extra.join(', ')}` });
-    return null;
+    return;
   }
-  const common = parseSelectionCommon(value, issues);
-  const routeId = typeof value.routeId === 'string' && isRoutingId(value.routeId) ? value.routeId : null;
-  if (routeId === null || !isPrintableSkillObservationText(routeId)) {
+  checkSelectionCommon(value, issues);
+  if (!isRouteId(value.routeId)) {
     issues.push({ path: 'routeId', reason: 'must be a route id offered by the qualification' });
   }
-  let confidence: number | undefined;
-  if (value.confidence !== undefined) {
-    if (
-      typeof value.confidence === 'number' &&
-      Number.isFinite(value.confidence) &&
-      value.confidence >= 0 &&
-      value.confidence <= 1
-    ) {
-      confidence = value.confidence;
-    } else {
-      issues.push({ path: 'confidence', reason: 'must be a finite number between 0 and 1' });
-    }
+  if (value.confidence !== undefined && !isConfidence(value.confidence)) {
+    issues.push({ path: 'confidence', reason: 'must be a finite number between 0 and 1' });
   }
-  const rationale =
-    value.rationale === undefined
-      ? undefined
-      : parseTextList(
-          value.rationale,
-          'rationale',
-          {
-            maxCharacters: DELEGATION_BOUNDS.maxSelectionRationaleCharacters,
-            maxEntries: DELEGATION_BOUNDS.maxSelectionRationale,
-          },
-          issues,
-        );
-  if (common === null || routeId === null || issues.length > 0 || rationale === null) {
-    return null;
+  if (value.rationale !== undefined) {
+    checkTextList(value.rationale, 'rationale', RATIONALE, issues);
   }
-  return {
-    ...(confidence === undefined ? {} : { confidence }),
-    kind: 'choice',
-    qualificationId: common.qualificationId,
-    ...(rationale === undefined ? {} : { rationale }),
-    routeId,
-    selectorVersion: common.selectorVersion,
-  };
 };
 
-const parseAbstention = (
-  value: Record<string, unknown>,
-  issues: DelegationRequestIssue[],
-): DelegationSelection | null => {
+const checkAbstention = (value: Record<string, unknown>, issues: DelegationRequestIssue[]): void => {
   const extra = unknownKeys(value, ABSTAIN_KEYS);
   if (extra.length > 0) {
     issues.push({ path: '', reason: `unknown field(s) for an abstention: ${extra.join(', ')}` });
-    return null;
+    return;
   }
-  const common = parseSelectionCommon(value, issues);
+  checkSelectionCommon(value, issues);
   if (!isOneOf(DELEGATION_ABSTENTION_REASONS, value.reason)) {
     issues.push({
       path: 'reason',
       reason: `must be one of ${DELEGATION_ABSTENTION_REASONS.map((reason) => `'${reason}'`).join(', ')}`,
     });
   }
-  if (value.note !== undefined && !isBoundedText(value.note, MAX_ABSTENTION_NOTE_CHARACTERS)) {
+  if (value.note !== undefined && !isAbstentionNote(value.note)) {
     issues.push({ path: 'note', reason: textReason(MAX_ABSTENTION_NOTE_CHARACTERS) });
   }
-  if (common === null || issues.length > 0 || !isOneOf(DELEGATION_ABSTENTION_REASONS, value.reason)) {
-    return null;
-  }
-  return {
-    kind: 'abstain',
-    ...(typeof value.note === 'string' ? { note: value.note } : {}),
-    qualificationId: common.qualificationId,
-    reason: value.reason,
-    selectorVersion: common.selectorVersion,
-  };
 };
+
+/** The selection as the contract types list it, rebuilt in a fixed key order without `undefined` members. */
+const selectionOf = (selection: typeof DelegationSelectionSchema.Type): DelegationSelection =>
+  selection.kind === 'choice'
+    ? {
+        ...(selection.confidence === undefined ? {} : { confidence: selection.confidence }),
+        kind: 'choice',
+        qualificationId: selection.qualificationId,
+        ...(selection.rationale === undefined ? {} : { rationale: [...selection.rationale] }),
+        routeId: selection.routeId,
+        selectorVersion: selection.selectorVersion,
+      }
+    : {
+        kind: 'abstain',
+        ...(selection.note === undefined ? {} : { note: selection.note }),
+        qualificationId: selection.qualificationId,
+        reason: selection.reason,
+        selectorVersion: selection.selectorVersion,
+      };
 
 /** Strict parsing of a selector's answer; the route id is checked against the qualification elsewhere. */
 export const parseDelegationSelection = (value: unknown): DelegationSelectionParseResult => {
@@ -492,13 +545,15 @@ export const parseDelegationSelection = (value: unknown): DelegationSelectionPar
     return { issues: [{ path: '', reason: 'must be an object' }], kind: 'invalid' };
   }
   const issues: DelegationRequestIssue[] = [];
-  let selection: DelegationSelection | null = null;
   if (value.kind === 'choice') {
-    selection = parseChoice(value, issues);
+    checkChoice(value, issues);
   } else if (value.kind === 'abstain') {
-    selection = parseAbstention(value, issues);
+    checkAbstention(value, issues);
   } else {
     issues.push({ path: 'kind', reason: "must be 'choice' or 'abstain'" });
   }
-  return selection === null ? { issues, kind: 'invalid' } : { kind: 'ok', selection };
+  const decoded = decodeSelection(value);
+  return issues.length > 0 || Result.isFailure(decoded)
+    ? { issues, kind: 'invalid' }
+    : { kind: 'ok', selection: selectionOf(decoded.success) };
 };

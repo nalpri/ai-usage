@@ -1143,7 +1143,12 @@ const pressHeldWhileACommitIsAborted = async (
   page: Page,
   keyed: 'Activity' | 'period',
   abort: 'link' | 'traversal',
-): Promise<{ readonly brush: Locator; readonly release: (move: boolean) => Promise<void> }> => {
+): Promise<{
+  readonly brush: Locator;
+  readonly release: (move: boolean) => Promise<void>;
+  /** Every End date the brush showed from the release on. */
+  readonly shownEndDates: () => Promise<unknown>;
+}> => {
   await openHydratedReport(page, '/?range=2026-01-20..2026-05-15');
   await waitForFocusedReportSettled(page);
   const explorer = await openActivityExplorer(page);
@@ -1208,30 +1213,41 @@ const pressHeldWhileACommitIsAborted = async (
   }
   expect(reportRangeValue(page)).toBe('2026-01-20..2026-05-15');
   await expect(end).toHaveAttribute('aria-valuetext', 'May 18, 2026');
+  const endElement = await end.elementHandle();
   return {
     brush,
     release: (move) =>
-      start.evaluate((element: HTMLElement, withMove) => {
-        const box = element.getBoundingClientRect();
-        const pointer = (type: string, clientX: number): PointerEvent =>
-          new PointerEvent(type, {
-            bubbles: true,
-            button: 0,
-            buttons: type === 'pointerup' ? 0 : 1,
-            cancelable: true,
-            clientX,
-            clientY: box.top + box.height / 2,
-            isPrimary: true,
-            pointerId: 1,
-            pointerType: 'mouse',
+      start.evaluate(
+        (element: HTMLElement, { endHandle, withMove }) => {
+          const shown: (string | null)[] = [];
+          Reflect.set(globalThis, '__shownEndDates', shown);
+          const endDate = endHandle as HTMLElement;
+          new MutationObserver(() => shown.push(endDate.getAttribute('aria-valuetext'))).observe(endDate, {
+            attributeFilter: ['aria-valuetext'],
           });
-        const x = box.left + box.width / 2;
-        if (withMove) {
-          element.dispatchEvent(pointer('pointermove', x + 40));
-          element.dispatchEvent(pointer('pointermove', x));
-        }
-        element.dispatchEvent(pointer('pointerup', x));
-      }, move),
+          const box = element.getBoundingClientRect();
+          const pointer = (type: string, clientX: number): PointerEvent =>
+            new PointerEvent(type, {
+              bubbles: true,
+              button: 0,
+              buttons: type === 'pointerup' ? 0 : 1,
+              cancelable: true,
+              clientX,
+              clientY: box.top + box.height / 2,
+              isPrimary: true,
+              pointerId: 1,
+              pointerType: 'mouse',
+            });
+          const x = box.left + box.width / 2;
+          if (withMove) {
+            element.dispatchEvent(pointer('pointermove', x + 40));
+            element.dispatchEvent(pointer('pointermove', x));
+          }
+          element.dispatchEvent(pointer('pointerup', x));
+        },
+        { endHandle: endElement, withMove: move },
+      ),
+    shownEndDates: () => page.evaluate(() => Reflect.get(globalThis, '__shownEndDates')),
   };
 };
 
@@ -1251,11 +1267,14 @@ for (const [keyed, abort] of [
   });
 
   test(`a press held while a ${abort} aborts a ${keyed} commit sends the range it ends on`, async ({ page }) => {
-    const { brush, release } = await pressHeldWhileACommitIsAborted(page, keyed, abort);
+    const { brush, release, shownEndDates } = await pressHeldWhileACommitIsAborted(page, keyed, abort);
     await release(true);
     await expect.poll(() => reportRangeValue(page)).toBe('2026-01-20..2026-05-18');
     await waitForFocusedReportSettled(page);
     await expect(brush.getByRole('slider', { name: 'End date' })).toHaveAttribute('aria-valuetext', 'May 18, 2026');
+    // The range sent at the release is waited for alone: the address range is never drawn meanwhile.
+    const shown = await shownEndDates();
+    expect(Array.isArray(shown) ? shown.filter((value) => value !== 'May 18, 2026') : ['no record']).toEqual([]);
   });
 }
 

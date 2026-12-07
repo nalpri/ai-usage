@@ -9,14 +9,12 @@
   import { browser } from '$app/env';
   import type { RuntimeMode } from '../../../foundation/runtime-mode';
   import { createDelegationMutations, delegationJobsQueryOptions } from '../../../query/options/delegation';
+  import { createRetainedQueryFailure } from '../../../query/retained-failure.svelte';
   import { useOptionalWebQueryRpcContext } from '../../../query/rpc-context.svelte';
-  import {
-    createDelegationClient,
-    type DelegationClient,
-    type DelegationClientResult,
-  } from '../../../rpc/delegation-client';
+  import { createDelegationClient, type DelegationClient } from '../../../rpc/delegation-client';
   import { sessionRoutePathname } from '../../sessions/detail/session-route';
   import { formatExactInstant, formatRelativeAge } from '../work-attention-model';
+  import WorkReadFailure from '../work-read-failure.svelte';
   import {
     workButton,
     workExcerpt,
@@ -37,6 +35,8 @@
     CANCEL_DELEGATION_LABEL,
     cancelOutcome,
     coverageText,
+    DELEGATIONS_FAILURE_CAVEAT,
+    DELEGATIONS_READ_LABEL,
     DEMO_DELEGATION_TEXT,
     type DelegationActionOutcome,
     delegationStateLabel,
@@ -58,6 +58,7 @@
     verifiedLabel,
     WORK_DELEGATIONS_LIMIT,
     WORKER_SESSION_NOT_IN_REPORT_TEXT,
+    workDelegationsShown,
   } from './work-delegations-model';
 
   let {
@@ -68,10 +69,10 @@
     reference,
   }: {
     /**
-     * The jobs result. Omit it and the component reads the recent jobs itself in live mode; pass a
-     * result to render it, or `null` to state that the jobs are unavailable.
+     * A list to render (tests). Omit it and the component reads the recent jobs itself in live mode; a
+     * failure of that read is the query's and is shown with its Retry.
      */
-    jobs?: DelegationClientResult<DelegationJobsOutput> | null;
+    jobs?: DelegationJobsOutput;
     mode: RuntimeMode;
     /** Records the operator's acceptance; omit it to use the engine through the RPC client. */
     onAcceptance?: (input: DelegationRecordAcceptanceInput) => Promise<DelegationActionOutcome>;
@@ -97,25 +98,23 @@
         } satisfies DelegationClient),
   );
   const mutations = untrack(() => createDelegationMutations(queryClient, client));
-  const query = createQuery(() =>
+  const jobsOptions = $derived(
     delegationJobsQueryOptions(
       client,
       { limit: WORK_DELEGATIONS_LIMIT },
       { browser, enabled: mode !== 'demo' && jobs === undefined },
     ),
   );
-  const resolved = $derived.by<DelegationClientResult<DelegationJobsOutput> | null>(() => {
-    if (jobs !== undefined) {
-      return jobs;
-    }
-    if (query.data) {
-      return query.data;
-    }
-    // A transport failure carries no safe detail for the page; the tag is enough to act on.
-    return query.error ? { error: { message: 'The request did not complete.', tag: 'Unavailable' }, ok: false } : null;
-  });
-  const pending = $derived(jobs === undefined && mode !== 'demo' && query.isPending);
-  const referenceTime = $derived(reference ?? (resolved === null ? '' : new Date().toISOString()));
+  const query = createQuery(() => jobsOptions);
+  // Kept through a Retry and through the poll's re-reads, so the region and its focused Retry stay until a
+  // read answers; the section shows it above the list Query keeps.
+  const retained = createRetainedQueryFailure(() => ({
+    error: query.error,
+    fetchStatus: query.fetchStatus,
+    status: query.status,
+  }));
+  const shown = $derived(workDelegationsShown({ failure: retained.current, jobs: jobs ?? query.data }));
+  const referenceTime = $derived(reference ?? (shown.jobs === null ? '' : new Date().toISOString()));
   const detailHref = (rowId: string) => `${sessionRoutePathname({ kind: 'session', rowId })}?tab=sessions&range=all`;
   const when = (instant: string): string =>
     `${formatRelativeAge(instant, referenceTime)} (${formatExactInstant(instant)})`;
@@ -151,23 +150,28 @@
 
 <section aria-labelledby="work-delegations-heading" class={workStack} data-work-delegations>
   <h2 class={workHeading} id="work-delegations-heading">Delegations</h2>
+  {#if shown.failure}
+    <WorkReadFailure
+      caveat={DELEGATIONS_FAILURE_CAVEAT}
+      class={workMuted}
+      label={DELEGATIONS_READ_LABEL}
+      message={shown.failure}
+      reads={() => [jobsOptions]}
+    />
+  {/if}
   {#if mode === 'demo'}
     <p class={workMuted}>{DEMO_DELEGATION_TEXT}</p>
-  {:else if pending}
+  {:else if shown.reading}
     <p class={workMuted} role="status">Reading delegations…</p>
-  {:else if resolved === null}
-    <p class={workMuted} role="status">Delegations are unavailable.</p>
-  {:else if !resolved.ok}
-    <p class={workMuted} role="status">Delegations unavailable ({resolved.error.tag}: {resolved.error.message}).</p>
-  {:else if resolved.data.jobs.length === 0}
+  {:else if shown.jobs !== null && shown.jobs.jobs.length === 0}
     <p class={workMuted}>{EMPTY_DELEGATION_TEXT}</p>
-  {:else}
+  {:else if shown.jobs !== null}
     <p class={workMuted}>
       Read-only reviews handed to AI Usage by an MCP client or the CLI; the Web starts none. Execution, verification and
       acceptance are three different facts.
     </p>
     <ul class={workFactList}>
-      {#each resolved.data.jobs as job (job.jobId)}
+      {#each shown.jobs.jobs as job (job.jobId)}
         {@const ended = isEndedDelegationState(job.state)}
         {@const problem = refusalOrFailureText(job)}
         {@const action = actions[job.jobId]}
@@ -390,12 +394,12 @@
         </li>
       {/each}
     </ul>
-    {#if resolved.data.skipped > 0}
-      <p class={workMuted}>{resolved.data.skipped} stored job(s) refused on re-validation are not shown.</p>
+    {#if shown.jobs.skipped > 0}
+      <p class={workMuted}>{shown.jobs.skipped} stored job(s) refused on re-validation are not shown.</p>
     {/if}
-    {#if resolved.data.omitted > 0}
+    {#if shown.jobs.omitted > 0}
       <p class={workMuted} data-work-delegations-omitted>
-        {resolved.data.omitted}
+        {shown.jobs.omitted}
         older job(s) not shown; the list stays under its size bound.
       </p>
     {/if}

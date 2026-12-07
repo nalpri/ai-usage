@@ -1377,3 +1377,128 @@ Corrections against the tree at `7f0918ea`:
 - Behaviour is unchanged: the per-mode cases pass with the fallbacks too,
   because `?? 'live'` kept a given mode; only the type check tells the two
   trees apart.
+
+### Packet E (2026-12-07)
+
+- Helpers in `packages/usage-store/src/sqlite-database.ts`: `tableExists(db,
+  table)` (`sqlite_schema`, `type = 'table'`, bound name), `missingTables(db,
+  tables)` (absent names in the order given) and `tableColumns(db, table)`
+  (`SELECT name FROM pragma_table_info(?) ORDER BY cid`, bound name, empty
+  list for an absent table). Their parameter is the narrowest shape a caller
+  satisfies: a `query` whose statement offers `get` (existence) or `all`
+  (columns), so the migration-local database interfaces of
+  `delegation-schema.ts`, `review-attempt-schema.ts` and
+  `source-turn-schema.ts` fit unchanged. `sqlite-database.test.ts` covers a
+  table, an absent name, a view of the same name, the order of
+  `missingTables`, declaration order after an `ALTER TABLE ADD COLUMN`, an
+  absent table, and a table name that needs quoting.
+- Switched, table existence: both `tableMissing` exports
+  (`delegation-schema.ts`, `executor-observation-schema.ts`) and
+  `review-reservations.ts` `hasTable` are deleted; their callers
+  (`migrateDelegationSchema`, `assertDelegationTables`,
+  `migrateExecutorAccountChangeSchema`, `queryExecutorAccountChanges`,
+  `readReviewReservationHolders`) use the helpers. Also
+  `codex-work-store.ts` (observations and coverage tables),
+  `claude-desktop-session-store.ts` (turn declarations),
+  `work-thread-rows.ts` `read`, `work-thread-session-evidence.ts`
+  `branchSessionLinks`, `source-turn-schema.ts`,
+  `session-launch-edge-store.ts`, `connections.ts` `migrationDataState`, and
+  in `migration.ts` `familyTablesMissing` and the six probes of `probeStore`.
+- Switched, column names: `review-reservations.ts` `columnsOf` is deleted
+  (its interpolated table name is gone with it); `review-attempt-store.ts`
+  `missingReviewAttemptColumns`, `review-attempt-schema.ts` (the rebuild and
+  the added-column check), `work-fact-schema.ts` (the loop over tables and
+  the rebuild), `executor-observation-store.ts` `fingerprintColumn`, and in
+  `migration.ts` `migrateExecutorObservations`, `addClaudeDesktopMessageTime`
+  and `addUsageRowColumns`. Callers that ask for several names build a `Set`;
+  `fingerprintColumn` asks for one and uses `includes`. The two rebuilds join
+  the names in declaration order, as before.
+- Kept as they are, because they read more than existence or names:
+  `migration.ts` `storeHasTables` (whether any table exists at all, `LIMIT
+  1`), the stored-DDL reads (`migration.ts` `usage_local_machine`,
+  `review-attempt-schema.ts` `rebuildForReleaseEvidence`, `work-fact-schema.ts`
+  `rebuildWorkFactRunStateForOutcomeCode`), the index probe
+  `review-attempt-schema.ts` `hasIndex`, the whole-schema reads of
+  `peer-merge.ts` and `backup.ts`, the typed column comparison
+  `connections.ts` `assertUsageLocalMachineSchema`, and `served-revision.ts`
+  (plan 143, K15).
+- Kept non-throwing answers, each with a comment at the call:
+  `codex-work-store.ts` (coverage table absent: every session reads
+  incomplete), `executor-observation-store.ts` `fingerprintColumn` (column
+  absent: `NULL`) and `queryExecutorAccountChanges` (table absent:
+  `persisted: false`). `review-reservations.ts` keeps its documented
+  widen-only reads (columns absent read as `NULL`, an absent
+  `delegation_jobs` holds no job). Every typed `schema-too-old` site keeps
+  its message.
+- The one changed answer: `branchSessionLinks` on a store without
+  `work_session_branches` now throws `schema-too-old` with the Work thread
+  rows' message ("The engine must migrate the work thread tables before they
+  can be read"), after the early return for a scope without branch links. It
+  needs the store path, so `withBranchSessions` and its two call sites pass
+  `input.dbPath`. Test: `work-thread-store.test.ts`, "a store without the
+  session branch table reads branch-linked evidence as schema-too-old"; on
+  the tree before the change its first assertion failed (`Success` instead of
+  `Failure`). A thread without branch links on the same store still reads.
+- One test hooked the old probe text: the barrier of `index.test.ts`
+  "serializes concurrent legacy fleet metadata upgrades before inspecting
+  columns" matched `PRAGMA table_info(usage_rows)`; it now matches
+  `pragma_table_info(?)` with the bound name `usage_rows`. Its assertions are
+  unchanged.
+- No SQL `migration.ts` executes changed:
+  `git diff 7df7484b -- packages/usage-store/src/migration.ts | rg
+  "^[+-].*(CREATE|ALTER|DROP|INSERT|UPDATE)"` finds nothing.
+
+### Packet B without B3 (2026-12-07)
+
+- Scope: steps B0, B1, B2 and B4. Step B3 (trimming `usage-store`
+  `writer.ts` and `reader.ts`) moved to a later item that runs after the rest
+  of this plan.
+- B0: plan 135's trust model is option 1 (ADR 0102, "the web listener trusts
+  every local process"), and `safeTokenEqual` had no importer, so
+  `packages/report-core/src/auth.ts` is deleted with its `./auth` key (it had
+  no test).
+- B1, on `b9546b58`: the loop printed five specifiers, not seven. Removed
+  keys: `@ai-usage/local-collectors/datasets`, `@ai-usage/report-core/auth`,
+  `@ai-usage/report-core/quota-window-duration`,
+  `@ai-usage/web-contract/rpc-procedure`, each from its `package.json` and
+  from `docs/public-package-interfaces.md` where it was listed. The modules
+  behind them stay where siblings import them relatively (`datasets.ts` is
+  reached only by its own test now; packet A deletes it).
+  `@ai-usage/local-collectors/codex-history` stays: the fixture strings of
+  `tools/check-package-boundaries.test.ts` import it. Design decision 5 had
+  nothing to do: `@ai-usage/usage-engine-runtime/recovery` and
+  `/source-control` gained importers since the plan was written
+  (`apps/usage-engine/src/main.ts`, `process.ts`, `process-backup.ts`), so
+  they stay and `tools/package-boundary-reviewed-rules.ts` is unchanged.
+- The report-core facade (`src/index.ts`, its `.` key and the "stable
+  pure-domain facade" line of the doc) is deleted (decision 4). Its one
+  importer, `apps/web/e2e/production-report.spec.ts`, imports
+  `collectionSourceDefinitions` from `@ai-usage/report-core/source-control`.
+- B2: `packages/local-collectors/src/index.ts` re-exports by name exactly
+  what other packages import from `@ai-usage/local-collectors`, all in
+  `packages/usage-engine-runtime/src/`: `createClaudeAgentSdkBatchSource`,
+  `ClaudeQuotaCollectionError`, type `ClaudeAgentSdkSourceOptions`,
+  `createCodexAppServerBatchSource`, `collectCodexRolloutQuotaBatch`,
+  `createOpenCodeUsageLimitsBatchSource`, `OpenCodeQuotaCollectionError`,
+  types `ProviderQuotaBatch` and `ProviderQuotaBatchSource`.
+- B4: `tools/check-public-package-exports.ts` stays a script (run by
+  `bun run lint`) and now also fails on an export key whose target is a file
+  under `./src/` and that no file other than its target imports (tests
+  count): `Export <key> of <package> is imported by no file; remove it or
+  import it.` Targets outside `./src/` and wildcard keys are not checked. The
+  importer scan reads the same files with the same exclusions as the import
+  scan (Stryker sandboxes and worktrees under `.claude` included). One
+  addition the plan did not foresee: a `Bun.resolveSync('@ai-usage/…')`
+  counts as an importer, because `tools/check-theme-token-references.ts`
+  locates `@ai-usage/design-system/preset` that way and nothing imports that
+  key; it is not held to the declared-key rule, because
+  `packages/design-system/src/design-entrypoints.test.ts` resolves an
+  undeclared key on purpose to assert that it fails. No exception list.
+  `tools/check-public-package-exports.test.ts` (fixture workspaces, run as a
+  script) gained eight cases: an unimported source key, a key imported only
+  by a test, a key imported only by its own target, a key outside `./src/`,
+  importers in a sandbox or nested worktree not counting, a `Bun.resolveSync`
+  importer, a `Bun.resolveSync` of an undeclared key, and the real
+  repository. On the base tree with the new rule, the real repository failed
+  on the four removed keys (plus `./preset` before the resolution form was
+  counted).

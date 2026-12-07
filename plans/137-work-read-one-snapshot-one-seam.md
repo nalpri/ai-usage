@@ -1123,3 +1123,25 @@ Branch `plan-137-b-work-rows-assembled-at-one-seam`, from `aae2afbb`.
   the page passes the query's raw error instead of the kept failure. Not covered in a browser: the
   page's `$effect.pre` step that drops the server's failure (the server reads in-process, so a spec
   cannot refuse that read) and a Retry over the previous revision's list (unit-tested only).
+
+### Packet E later items execution note (2026-12-07)
+
+- The request standing of a Work root now names the session's own request alone: `workRootStanding`
+  reads `current` or `reconsider` only when the request predicate (ADR 0082) finds a declared request
+  and `attention` is `human-request`. A root kept in "Needs you" only by a Jira reply (no declaration,
+  or a `review_ready` declaration without an action) is headed "Request · Nothing asked" instead of
+  "Request · Current block". A root of a harness that declares no turn status kept by a Jira reply
+  stays `not-declared`: only Claude Desktop declares turns (ADR 0059), so "Nothing asked" would claim
+  a certainty. The Codex branch and the closing interpretations keep their order.
+- `workRootNextAction`: a root whose `attention` is `human-request` without a current request or one
+  to reconsider names the Jira reply ("Read the new Jira reply, then resume the session."). An
+  archived, answered or handled request that a Jira reply brings back now says so, instead of no next
+  action or "Nothing asked of you". The served `attention` and interpretations are unchanged; the
+  read relies on `attention`, not on finding `jira-reply-arrived` in the cut interpretation list.
+- Tests: a table in `work-attention-model.test.ts` (standing, heading label and next action per
+  case), two server-rendered cases in `work-attention.ssr.test.ts` (the report kept by a Jira reply
+  and an archived request kept by one), and one detail row in `e2e/work-e2e-fixture.spec.ts` on the
+  review-ready root kept by a Jira reply. The keyboard row of the same spec started from the last
+  `data-work-standing="current"` row, which was that root; it now starts from the last row above the
+  roots to reconsider, by position, and names it. The synthetic demo dataset has no root kept by a Jira reply
+  alone (its Jira root names an action), so it shows no visible change.

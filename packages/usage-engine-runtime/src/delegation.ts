@@ -135,6 +135,7 @@ import {
 import { Effect } from 'effect';
 import { createProcessTableScanner, type FindReviewProcesses } from './review-attempts-process';
 import type { UsageEngineDelegationPort } from './runtime';
+import { createTrackedWorkerRuns } from './tracked-worker-runs';
 
 /**
  * The engine side of a delegation (ADR 0077), modelled on the review attempt service (ADR 0053,
@@ -246,11 +247,6 @@ export interface DelegationService extends UsageEngineDelegationPort {
    * their reservation. Called before the store is quiesced.
    */
   readonly shutdown: () => Promise<void>;
-}
-
-interface TrackedRun {
-  readonly launch: ReviewWorkerLaunch;
-  readonly settled: Promise<void>;
 }
 
 /** What the engine read and decided for one request, shared by a qualification and a launch. */
@@ -476,9 +472,9 @@ export const createDelegationService = (options: DelegationServiceOptions): Dele
   const runWithWriter = options.runWithWriter ?? (async <Value>(operation: () => Promise<Value>) => await operation());
   const report = options.report ?? (() => undefined);
   const runLimits = { ...REVIEW_ATTEMPT_RUN_LIMITS, ...options.runLimits };
-  const runs = new Map<string, TrackedRun>();
-  const starts = new Set<Promise<unknown>>();
-  let stopping = false;
+  const runs = createTrackedWorkerRuns<ReviewWorkerOutcome, ReviewWorkerLaunch>({
+    terminate: (launch) => launch.terminate('shutdown'),
+  });
 
   const gated = <Value>(operation: () => Promise<Value>, signal?: AbortSignal): Promise<Value> =>
     runWithWriter(operation, signal);
@@ -490,7 +486,11 @@ export const createDelegationService = (options: DelegationServiceOptions): Dele
     await rm(privateDirectoryFor(jobId), { force: true, recursive: true }).catch(() => undefined);
   };
 
-  /** Applies a patch from the live states, or from `fromStates` only when given; `false` when the row was elsewhere. */
+  /**
+   * Applies a patch: with a target state, from the states the transition table lets reach it
+   * (narrowed to `fromStates` when given); without one, from the live states. `false` when the row
+   * was elsewhere.
+   */
   const transition = async (
     jobId: string,
     patch: DelegationJobPatch,
@@ -564,7 +564,7 @@ export const createDelegationService = (options: DelegationServiceOptions): Dele
       }),
     );
     for (const job of [...held.jobs, ...held.unreadable]) {
-      if (job.releasedAt === null && !runs.has(job.jobId)) {
+      if (job.releasedAt === null && runs.get(job.jobId) === undefined) {
         signal?.throwIfAborted();
         await settleLostDelegationJob(job, signal);
       }
@@ -817,10 +817,10 @@ export const createDelegationService = (options: DelegationServiceOptions): Dele
   };
 
   const track = (job: DelegationJob, launch: ReviewWorkerLaunch): void => {
-    // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
-    const settled = (async () => {
-      try {
-        const outcome = await launch.outcome;
+    runs.track(job.jobId, launch, {
+      // The private directory goes once the job left `live()`, and its end settles after it.
+      afterRemove: () => removePrivateDirectory(job.jobId),
+      onEnd: async (outcome, { stopping }) => {
         const endedAt = now().toISOString();
         // A process that finished before the stop took effect keeps its result; one the stop ended
         // says so, with whatever it produced until then. A cancel stays a cancel.
@@ -861,16 +861,13 @@ export const createDelegationService = (options: DelegationServiceOptions): Dele
         report(
           `usage-engine delegation=${stoppedAtShutdown ? 'stopped' : conclusion.state} job=${job.jobId} result=${conclusion.result.kind} exit=${outcome.exitCode ?? 'null'} turns=${outcome.numTurns ?? 'null'} applied=${applied} late=${late}`,
         );
-      } catch (error) {
+      },
+      onError: (error) => {
         report(
           `usage-engine delegation=write-failed job=${job.jobId} reason=${error instanceof Error ? error.message : String(error)}`,
         );
-      } finally {
-        runs.delete(job.jobId);
-        await removePrivateDirectory(job.jobId);
-      }
-    })();
-    runs.set(job.jobId, { launch, settled });
+      },
+    });
   };
 
   const launchFor = async (
@@ -920,12 +917,12 @@ export const createDelegationService = (options: DelegationServiceOptions): Dele
     };
     const events: ReviewWorkerEvents = {
       onHeartbeat: async () => {
-        if (!stopping) {
+        if (!runs.isStopping()) {
           await transition(job.jobId, {});
         }
       },
       onInit: async (nativeSessionId, resolvedModel) => {
-        if (!stopping) {
+        if (!runs.isStopping()) {
           await transition(job.jobId, {
             nativeSessionId,
             ...(resolvedModel === null ? {} : { modelResolved: resolvedModel }),
@@ -1211,7 +1208,7 @@ export const createDelegationService = (options: DelegationServiceOptions): Dele
     const job = requested.job;
     let launched: Awaited<ReturnType<typeof launchFor>>;
     try {
-      if (stopping) {
+      if (runs.isStopping()) {
         throw new DelegationLaunchFailure(
           'executor-unavailable',
           'the engine is stopping; the worker was not launched',
@@ -1262,16 +1259,10 @@ export const createDelegationService = (options: DelegationServiceOptions): Dele
   };
 
   const start: DelegationService['start'] = async (command, signal) => {
-    if (stopping) {
+    if (runs.isStopping()) {
       return refusalAnswer('engine-stopping', 'The engine is stopping; no delegation can start.');
     }
-    const pending = startJob(command, signal);
-    starts.add(pending);
-    try {
-      return await pending;
-    } finally {
-      starts.delete(pending);
-    }
+    return await runs.holdStart(startJob(command, signal));
   };
 
   // -------------------------------------------------------------------------------------------
@@ -1367,7 +1358,7 @@ export const createDelegationService = (options: DelegationServiceOptions): Dele
           ),
         signal,
       );
-      tracked.launch.terminate('cancel');
+      tracked.terminate('cancel');
       report(`usage-engine delegation=cancelling job=${command.jobId} applied=${marked.applied}`);
       return answer('cancelling', marked.state ?? 'running');
     }
@@ -1609,22 +1600,15 @@ export const createDelegationService = (options: DelegationServiceOptions): Dele
   };
 
   const settle: DelegationService['settle'] = async () => {
-    await Promise.all([...runs.values()].map((run) => run.settled));
+    await runs.settle();
   };
 
   const shutdown: DelegationService['shutdown'] = async () => {
-    stopping = true;
-    // A start in flight either launched (and is tracked once it returns) or recorded its failure.
-    await Promise.allSettled([...starts]);
-    const tracked = [...runs.values()];
-    for (const run of tracked) {
-      run.launch.terminate('shutdown');
-    }
-    await Promise.all(tracked.map((run) => run.settled));
+    const stopped = await runs.stopAll();
     const remaining = (await liveJobs(options.machine().id)).jobs;
     if (remaining.length === 0) {
-      if (tracked.length > 0) {
-        report(`usage-engine delegation=stopped count=${tracked.length} phase=shutdown`);
+      if (stopped > 0) {
+        report(`usage-engine delegation=stopped count=${stopped} phase=shutdown`);
       }
       return;
     }
@@ -1638,13 +1622,13 @@ export const createDelegationService = (options: DelegationServiceOptions): Dele
         }),
       ),
     );
-    report(`usage-engine delegation=lost count=${remaining.length} stopped=${tracked.length} phase=shutdown`);
+    report(`usage-engine delegation=lost count=${remaining.length} stopped=${stopped} phase=shutdown`);
   };
 
   return {
     admitReview,
     cancel,
-    live: () => [...runs.keys()],
+    live: runs.live,
     qualify,
     recordEvaluation,
     recoverLost,
