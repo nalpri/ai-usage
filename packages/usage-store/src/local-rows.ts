@@ -38,6 +38,15 @@ export interface ImportResult {
   warnings: number;
 }
 
+/**
+ * A peer merge's counts (OD-2 B, ADR 0089 "Known limit"). `reactivated` is the part of `updated` whose
+ * stored row was retired or superseded: rows the import brings back to active. Local collection keeps
+ * `ImportResult`.
+ */
+export interface MergeImportResult extends ImportResult {
+  reactivated: number;
+}
+
 export interface ImportLocalRowsInput {
   dbPath: string;
   importedAt?: Date;
@@ -102,6 +111,8 @@ interface ClassifiedMergeRow {
   fleetProjectionChanged: boolean;
   /** The stored row is kept as is: nothing is written for this incoming row. */
   kept: boolean;
+  /** Classified `updated` over a stored row that is `deleted` or `superseded`: the row becomes active again. */
+  reactivated: boolean;
   repairFleetMetadata: boolean;
   /** The content hash stored under the key before this row; null when the key was new. */
   replacedContentHash: string | null;
@@ -311,6 +322,7 @@ export const classifyMergeRows = (
         classification: 'unchanged',
         fleetProjectionChanged: false,
         kept: true,
+        reactivated: false,
         replacedContentHash: existing?.content_hash ?? null,
         repairFleetMetadata: false,
         reportProjectionChanged: false,
@@ -379,6 +391,8 @@ export const classifyMergeRows = (
       classification,
       fleetProjectionChanged,
       kept: false,
+      reactivated:
+        classification === 'updated' && (existing?.status === 'deleted' || existing?.status === 'superseded'),
       replacedContentHash: existing?.content_hash ?? null,
       repairFleetMetadata,
       reportProjectionChanged,
@@ -397,6 +411,14 @@ export const summarizeClassifications = (
   result.fleetChanged = classifiedRows.some(({ fleetProjectionChanged }) => fleetProjectionChanged);
   return result;
 };
+
+/** The counts of a peer merge: the import counts and the updated rows it brings back to active. */
+export const summarizeMergeClassifications = (
+  classifiedRows: Pick<ClassifiedMergeRow, 'classification' | 'fleetProjectionChanged' | 'reactivated'>[],
+): MergeImportResult => ({
+  ...summarizeClassifications(classifiedRows),
+  reactivated: classifiedRows.filter(({ reactivated }) => reactivated).length,
+});
 
 export const writeClassifiedMergeRows = (
   db: SqliteDatabase,
@@ -481,7 +503,7 @@ export const writeMergeRowsInTransaction = (
   return result;
 };
 
-export const importMergeRows = (
+const importMergeRows = (
   dbPath: string,
   rows: SerializedMergeRow[],
   importedAt = new Date(),

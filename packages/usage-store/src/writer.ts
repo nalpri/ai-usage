@@ -106,6 +106,7 @@ export {
 export type {
   ImportLocalRowsInput,
   ImportResult,
+  MergeImportResult,
   RetireLocalRowsInput,
   RetireLocalRowsResult,
   UpdateUsageMachineLabelInput,

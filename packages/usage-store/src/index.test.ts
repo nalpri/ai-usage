@@ -374,6 +374,7 @@ describe('usage-store public boundary', () => {
       deleted: preview.deleted,
       fleetChanged: preview.fleetChanged,
       inserted: preview.inserted,
+      reactivated: preview.reactivated,
       superseded: preview.superseded,
       unchanged: preview.unchanged,
       updated: preview.updated,
@@ -2515,6 +2516,8 @@ describe('usage-store public boundary', () => {
       deleted: serializedRows.filter((row) => row.status === 'deleted').length,
       fleetChanged: true,
       inserted: 0,
+      // Every stored row was active: an update brings nothing back to active.
+      reactivated: 0,
       superseded: serializedRows.filter((row) => row.status === 'superseded').length,
       unchanged: serializedRows.filter((row, index) => row.status === 'active' && index % 4 === 3).length,
       updated: serializedRows.filter((row, index) => row.status === 'active' && index % 4 === 2).length,
@@ -3408,9 +3411,55 @@ describe('merge bundles carry retirements', () => {
 
       const { preview, result } = await previewAndImport(b, machineB.id, bundle1);
 
-      expect(preview).toMatchObject({ deleted: 0, unchanged: 1, updated: 1 });
-      expect(result).toMatchObject({ deleted: 0, unchanged: 1, updated: 1 });
+      expect(preview).toMatchObject({ deleted: 0, reactivated: 1, unchanged: 1, updated: 1 });
+      expect(result).toMatchObject({ deleted: 0, reactivated: 1, unchanged: 1, updated: 1 });
       expect(await sessionIds(b)).toEqual(['machine-a:keep', 'machine-a:retire-me']);
+    });
+  });
+
+  test('an ordinary update of an active row is not counted as reactivated', async () => {
+    await withStores(async ({ b }) => {
+      const first = await Effect.runPromise(
+        importPeerMergeBundle({
+          bundle: makeBundle(machineA, [makeRow({ sourceSessionId: 'grow' })]),
+          dbPath: b,
+          localMachineId: machineB.id,
+        }),
+      );
+
+      const { preview, result } = await previewAndImport(
+        b,
+        machineB.id,
+        makeBundle(machineA, [makeRow({ sourceSessionId: 'grow', tokOut: 40 })]),
+      );
+
+      expect(first).toMatchObject({ inserted: 1, reactivated: 0 });
+      expect(preview).toMatchObject({ reactivated: 0, unchanged: 0, updated: 1 });
+      expect(result).toMatchObject({ reactivated: 0, unchanged: 0, updated: 1 });
+    });
+  });
+
+  test('a superseded row brought back by an older bundle is counted as reactivated', async () => {
+    await withStores(async ({ b, c }) => {
+      const active = makeBundle(machineA, [makeRow({ sourceSessionId: 'replaced' })]);
+      const superseded: UsageMergeBundle = {
+        ...makeBundle(machineA, []),
+        rows: [toSerializedMergeRow(makeRow({ sourceSessionId: 'replaced' }), machineA, 'superseded')],
+      };
+      for (const dbPath of [b, c]) {
+        await Effect.runPromise(importPeerMergeBundle({ bundle: active, dbPath, localMachineId: machineB.id }));
+        await Effect.runPromise(importPeerMergeBundle({ bundle: superseded, dbPath, localMachineId: machineB.id }));
+      }
+
+      const { preview, result } = await previewAndImport(b, machineB.id, active);
+      const imported = await Effect.runPromise(
+        importPeerMergeBundle({ bundle: active, dbPath: c, localMachineId: machineB.id }),
+      );
+
+      expect(preview).toMatchObject({ reactivated: 1, superseded: 0, updated: 1 });
+      expect(result).toMatchObject({ reactivated: 1, superseded: 0, updated: 1 });
+      expect(imported).toMatchObject({ reactivated: 1, superseded: 0, updated: 1 });
+      expect(await sessionIds(b)).toEqual(['machine-a:replaced']);
     });
   });
 });
