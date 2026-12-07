@@ -21,4 +21,18 @@ describe('report empty state', () => {
       title: 'No sessions match these filters',
     });
   });
+
+  test('names the active period after the filtered title when the destination knows it', () => {
+    const period = 'May 20 → Jun 05, 2026 · 17 days';
+    expect(reportEmptyStateFor({ matchingSessionCount: 0, periodSummary: period, totalSessionCount: 4 })).toMatchObject(
+      {
+        kind: 'filtered-zero',
+        title: `No sessions match these filters · ${period}`,
+      },
+    );
+    // An empty store has no period to blame.
+    expect(reportEmptyStateFor({ matchingSessionCount: 0, periodSummary: period, totalSessionCount: 0 })?.title).toBe(
+      'No local usage yet',
+    );
+  });
 });

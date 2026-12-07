@@ -148,3 +148,44 @@ describe('shell navigation ownership', () => {
     await Promise.all([replaced, pushed]);
   });
 });
+
+describe('the address the report is heading to', () => {
+  test('is the target of a shell goto from the call until it settles, built on by the next one', async () => {
+    const navigation = pendingNavigation();
+    const owner = createShellNavigationOwner({ currentUrl, goto: () => navigation.promise });
+    expect(owner.headingUrl()?.href).toBe('http://localhost/?tab=sessions');
+    const sent = owner.goto('/?tab=sessions&q=report');
+    expect(owner.headingUrl()?.href).toBe('http://localhost/?tab=sessions&q=report');
+    navigation.resolve();
+    await sent;
+    expect(owner.headingUrl()?.href).toBe('http://localhost/?tab=sessions');
+  });
+
+  test('is the target of a report link the router reports, and no report address while leaving it', () => {
+    let routerTarget: URL | null = new URL('http://localhost/?tab=models');
+    const owner = createShellNavigationOwner({
+      currentUrl,
+      goto: () => Promise.resolve(),
+      navigatingUrl: () => routerTarget,
+    });
+    expect(owner.headingUrl()?.href).toBe('http://localhost/?tab=models');
+    routerTarget = new URL('http://localhost/work');
+    expect(owner.headingUrl()).toBeNull();
+  });
+
+  test('forgets a sent target once another navigation lands', () => {
+    let current = new URL('http://localhost/?tab=sessions');
+    let routerTarget: URL | null = null;
+    const owner = createShellNavigationOwner({
+      currentUrl: () => current,
+      goto: () => new Promise<void>(() => undefined),
+      navigatingUrl: () => routerTarget,
+    });
+    owner.goto('/?tab=sessions&q=report').catch(() => undefined);
+    routerTarget = new URL('http://localhost/?tab=models');
+    current = routerTarget;
+    owner.landed();
+    routerTarget = null;
+    expect(owner.headingUrl()?.href).toBe('http://localhost/?tab=models');
+  });
+});

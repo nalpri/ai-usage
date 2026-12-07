@@ -8,6 +8,7 @@ import {
   type WorkLoadFailure,
   type WorkPrefetchFailures,
   type WorkPrefetchSources,
+  type WorkSessionsLoadFailure,
 } from '../../query/work-prefetch';
 import { createAwaitedRouteQueryState, type RouteQueryLoadOptions } from '../shell/query-load';
 import { createSyntheticWorkAttentionClient } from './attention/work-attention-synthetic';
@@ -26,15 +27,18 @@ export interface WorkPageData {
    * page renders the typed reason and a retry while that request is observed and the browser has not read it.
    */
   readonly attentionFailure: (WorkLoadFailure & { readonly request: string | null }) | null;
-  /** The served session roots could not be prefetched; the bottom list renders the typed reason and a retry. */
-  readonly initialFailure: WorkLoadFailure | null;
   readonly mode: RuntimeMode;
   readonly queryState: WebQueryHydrationState;
+  /**
+   * The served session roots could not be prefetched for `request` (`workSessionsRequestKey`); the bottom
+   * list renders the typed reason and a retry while that request is observed and the browser has not read it.
+   */
+  readonly sessionsFailure: WorkSessionsLoadFailure | null;
 }
 
 export const deferredWorkPageData = (mode: RuntimeMode): WorkPageData => ({
   attentionFailure: null,
-  initialFailure: null,
+  sessionsFailure: null,
   mode,
   queryState: { dehydratedState: { mutations: [], queries: [] } },
 });
@@ -59,7 +63,7 @@ export const loadWorkPageData = async (options: RouteQueryLoadOptions, mode: Run
   const request = workAttentionRequestKey(workAttentionRequestFromSearch(options.url.searchParams));
   return {
     attentionFailure: failures.attention && { ...failures.attention, request },
-    initialFailure: failures.sessions,
+    sessionsFailure: failures.sessions,
     mode,
     queryState,
   };

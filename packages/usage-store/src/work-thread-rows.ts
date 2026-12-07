@@ -16,6 +16,7 @@ import {
 import { Effect } from 'effect';
 import { withUsageStoreReader, withUsageStoreWriter } from './connections';
 import { UsageStoreError, usageStoreError, usageStoreReadError } from './errors';
+import { missingTables } from './sqlite-database';
 import { anyJsonValue, decodeNullableStoredJson, storedJsonOrFail } from './stored-json';
 import { WORK_THREAD_TABLES } from './work-thread-schema';
 
@@ -306,11 +307,7 @@ export const read = <Value>(
   withUsageStoreReader(dbPath, (db) =>
     Effect.try({
       try: () => {
-        if (
-          WORK_THREAD_TABLES.some(
-            (table) => db.query("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?").get(table) === null,
-          )
-        ) {
+        if (missingTables(db, WORK_THREAD_TABLES).length > 0) {
           throw usageStoreError(
             operation,
             dbPath,

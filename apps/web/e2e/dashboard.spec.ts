@@ -146,7 +146,11 @@ test('locks definitive output while a focused filter response is pending', async
       await page.locator('[data-workspace-topbar]').evaluate((element) => element.getBoundingClientRect().height),
     ).toBe(topbarHeight);
     await expect(changedRegion).toHaveCSS('transition-delay', '0.18s');
+    // The bar waits the same 180 ms as the dimming before it shows, and keeps the wait under
+    // reduced motion: a delay is not motion.
+    await expect(page.locator('[data-report-progress]')).toHaveCSS('animation-delay', '0.18s');
     await page.emulateMedia({ reducedMotion: 'reduce' });
+    await expect(page.locator('[data-report-progress]')).toHaveCSS('animation-delay', '0.18s');
     expect(
       await page
         .locator('[data-report-progress]')
@@ -790,13 +794,56 @@ test('updates the date range and opens a session drawer', async ({ page }) => {
   await expect(page.getByRole('dialog')).toHaveCount(0);
 });
 
+test('selecting a session title does not open the detail', async ({ page }) => {
+  await openHydratedReport(page, '/?tab=sessions');
+  // `evaluateAll` does not wait: the table must be rendered before its headers are read.
+  await expect(page.locator('tbody tr').first()).toBeVisible();
+  const sessionColumn = await page
+    .locator('thead th')
+    .evaluateAll((headers) => headers.findIndex((header) => header.textContent?.trim().startsWith('Session')));
+  expect(sessionColumn).toBeGreaterThanOrEqual(0);
+  const titleCell = page.locator('tbody tr').first().locator('td').nth(sessionColumn);
+  await expect(titleCell).toBeVisible();
+  // The box of the title's first text run, so the drag starts and ends on text.
+  const textBox = await titleCell.evaluate((cell) => {
+    const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT, {
+      acceptNode: (node) =>
+        (node.textContent ?? '').trim().length > 3 ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP,
+    });
+    const text = walker.nextNode();
+    if (!text) {
+      return null;
+    }
+    const range = document.createRange();
+    range.selectNodeContents(text);
+    const { bottom, left, right, top } = range.getClientRects()[0] ?? range.getBoundingClientRect();
+    return { bottom, left, right, top };
+  });
+  if (!textBox) {
+    throw new Error('The first session row must render a title');
+  }
+  const y = (textBox.top + textBox.bottom) / 2;
+  await page.mouse.move(textBox.left + 1, y);
+  await page.mouse.down();
+  await page.mouse.move(textBox.right - 1, y, { steps: 6 });
+  await page.mouse.up();
+
+  expect((await page.evaluate(() => window.getSelection()?.toString() ?? '')).trim()).not.toBe('');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page).toHaveURL(LIST_URL_PATTERN);
+
+  // A plain click, which collapses the selection first, still opens the detail.
+  await titleCell.click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+});
+
 test('opens a session from Overview without leaving the current analysis', async ({ page }) => {
   await openHydratedReport(page);
 
   const sessionTrigger = overviewTopSessionTrigger(page);
   await expect(sessionTrigger).toHaveAccessibleName(OPEN_BUILD_REPORT_UI_ACCESSIBLE_NAME_PATTERN);
   await expect(page.getByRole('button', { name: OPEN_BUILD_REPORT_UI_PATTERN })).toHaveCount(1);
-  await expect(sessionTrigger.locator('span[aria-hidden="true"]', { hasText: '↗' })).toHaveCount(1);
+  await expect(sessionTrigger.locator('span[aria-hidden="true"]', { hasText: '→' })).toHaveCount(1);
   await sessionTrigger.click();
 
   await expect(page.getByRole('dialog')).toBeVisible();
@@ -809,6 +856,56 @@ test('opens a session from Overview without leaving the current analysis', async
     'aria-current',
     'page',
   );
+});
+
+test('a session row pressed before the typed filter landed keeps the filter', async ({ page }) => {
+  await openHydratedReport(page);
+  const search = page.getByRole('textbox', {
+    name: 'Filter sessions by title, project, model, provider, or harness',
+  });
+  const sessionTrigger = page.getByRole('button', { name: OPEN_BUILD_REPORT_UI_PATTERN });
+  await expect(sessionTrigger).toHaveCount(1);
+  // One task: the typed query is committed by the box's blur, and the row opens its detail before
+  // that query can land.
+  await search.evaluate(
+    (input: HTMLInputElement, trigger) => {
+      input.focus();
+      input.value = 'Build';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.blur();
+      (trigger as HTMLElement).click();
+    },
+    await sessionTrigger.elementHandle(),
+  );
+  await expect(page.getByRole('dialog', { name: 'Session details' })).toBeVisible();
+  await expect.poll(() => new URL(page.url()).pathname).not.toBe('/');
+  expect(new URL(page.url()).searchParams.get('q')).toBe('Build');
+  await expect(search).toHaveValue('Build');
+});
+
+test('a Report views link clicked before the typed filter landed keeps the filter', async ({ page }) => {
+  await openHydratedReport(page);
+  const search = page.getByRole('textbox', {
+    name: 'Filter sessions by title, project, model, provider, or harness',
+  });
+  const sessionsLink = reportViewsFor(page).getByRole('link', { exact: true, name: 'Sessions' });
+  await expect(sessionsLink).toBeVisible();
+  // The typed query is committed by the box's blur; the link is clicked once the page has rendered
+  // again (one microtask), long before that query can land.
+  await search.evaluate(
+    async (input: HTMLInputElement, link) => {
+      input.focus();
+      input.value = 'Build';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.blur();
+      await Promise.resolve();
+      (link as HTMLElement).click();
+    },
+    await sessionsLink.elementHandle(),
+  );
+  await expect.poll(() => new URL(page.url()).searchParams.get('tab')).toBe('sessions');
+  expect(new URL(page.url()).searchParams.get('q')).toBe('Build');
+  await expect(search).toHaveValue('Build');
 });
 
 test('navigates and closes the selected session with drawer keyboard commands', async ({ page }) => {

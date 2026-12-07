@@ -6,7 +6,12 @@ import {
   dashboardUrlFor,
   parseDashboardSearchUrl,
 } from './dashboard-url';
-import { createMemoryNavigationPort, type NavigationIntent } from './navigation';
+import {
+  createMemoryNavigationPort,
+  createNavigationHeading,
+  createSvelteNavigationPort,
+  type NavigationIntent,
+} from './navigation';
 
 interface DashboardFixture {
   breakdownSort: string;
@@ -78,6 +83,112 @@ const trackedNavigation = (initialUrl = 'http://local/?utm=kept') => {
     navigate: createDashboardSearchNavigation(port, codec, () => undefined),
   };
 };
+
+// A port whose navigations stay on their way until `land`, and whose router can report a
+// navigation it started itself (a link): the address the page is heading to is the one answer.
+const heldNavigation = (initialUrl = 'http://local/?range=2026-01-20..2026-05-15') => {
+  let current = new URL(initialUrl);
+  let routerTarget: URL | null = null;
+  const intents: NavigationIntent[] = [];
+  const pending: Array<{ readonly resolve: () => void; readonly url: URL }> = [];
+  const heading = createNavigationHeading({
+    currentUrl: () => current,
+    navigatingUrl: () => routerTarget,
+    staysOnPage: (url) => url.pathname === '/',
+  });
+  const port = createSvelteNavigationPort({
+    getCurrentUrl: () => current,
+    goto: heading.track(
+      (url: string | URL) =>
+        new Promise<void>((resolve) => {
+          pending.push({ resolve, url: new URL(url, current) });
+        }),
+    ),
+    headingUrl: heading.headingUrl,
+    history: { go: () => undefined },
+  });
+  const tracked = {
+    ...port,
+    navigate: (intent: NavigationIntent) => {
+      intents.push(intent);
+      return port.navigate(intent);
+    },
+  };
+  return {
+    intents,
+    /** The last navigation sent lands; the ones before it were aborted. */
+    land: async () => {
+      const last = pending.at(-1);
+      if (last) {
+        current = last.url;
+      }
+      for (const navigation of pending.splice(0)) {
+        navigation.resolve();
+      }
+      await Promise.resolve();
+    },
+    navigate: createDashboardSearchNavigation(tracked, codec, () => undefined),
+    router: (url: string | null) => {
+      routerTarget = url === null ? null : new URL(url, current);
+    },
+    search: (intent: NavigationIntent | undefined) =>
+      intent ? parseDashboardSearchUrl(new URL(intent.url, current), codec) : undefined,
+  };
+};
+
+const R0 = { from: '2026-01-20', mode: 'custom', to: '2026-05-15' } as const;
+const R1 = { from: '2026-01-20', mode: 'custom', to: '2026-05-18' } as const;
+
+describe('a request is built on the address the page is heading to', () => {
+  test('a request sent while a query is on its way keeps the query', async () => {
+    const fixture = heldNavigation();
+    expect(fixture.navigate((current) => ({ ...current, q: 'report' }))).toBe(true);
+    expect(fixture.navigate((current) => ({ ...current, tab: 'sessions' }))).toBe(true);
+    expect(fixture.search(fixture.intents.at(-1))).toMatchObject({ q: 'report', range: R0, tab: 'sessions' });
+    await fixture.land();
+    expect(fixture.intents).toHaveLength(2);
+  });
+
+  test('a request sent while a range is on its way keeps the range', () => {
+    const fixture = heldNavigation();
+    expect(fixture.navigate((current) => ({ ...current, range: R1 }))).toBe(true);
+    expect(fixture.navigate((current) => ({ ...current, q: 'report' }))).toBe(true);
+    expect(fixture.search(fixture.intents.at(-1))).toMatchObject({ q: 'report', range: R1 });
+  });
+
+  test('a return to the address the page is leaving is sent', async () => {
+    const fixture = heldNavigation();
+    expect(fixture.navigate((current) => ({ ...current, range: R1 }))).toBe(true);
+    expect(fixture.navigate((current) => ({ ...current, range: R0 }))).toBe(true);
+    expect(fixture.search(fixture.intents.at(-1))?.range).toEqual(R0);
+    await fixture.land();
+    // Once there, the same request sends nothing.
+    expect(fixture.navigate((current) => ({ ...current, range: R0 }))).toBe(false);
+    expect(fixture.intents).toHaveLength(2);
+  });
+
+  test('a request equal to the address the page is going to is not sent', () => {
+    const fixture = heldNavigation();
+    expect(fixture.navigate((current) => ({ ...current, range: R1 }))).toBe(true);
+    expect(fixture.navigate((current) => ({ ...current, range: R1 }))).toBe(false);
+    expect(fixture.intents).toHaveLength(1);
+  });
+
+  test('a request is built on a navigation the router started after it (a link)', () => {
+    const fixture = heldNavigation();
+    fixture.navigate((current) => ({ ...current, q: 'report' }));
+    fixture.router('/?q=report&range=2026-01-20..2026-05-15&tab=sessions');
+    expect(fixture.navigate((current) => ({ ...current, range: R1 }))).toBe(true);
+    expect(fixture.search(fixture.intents.at(-1))).toMatchObject({ q: 'report', range: R1, tab: 'sessions' });
+  });
+
+  test('with a navigation on its way to another page, nothing is sent', () => {
+    const fixture = heldNavigation();
+    fixture.router('/work');
+    expect(fixture.navigate((current) => ({ ...current, q: 'report' }))).toBe(false);
+    expect(fixture.intents).toEqual([]);
+  });
+});
 
 describe('dashboard URL parity', () => {
   test('[url:dashboard.tab] covers canonical/default/legacy values and push/no-scroll history', () => {
@@ -152,9 +263,26 @@ describe('dashboard URL parity', () => {
 
   test('[url:dashboard.query] avoids navigation when canonical URL is unchanged', () => {
     const fixture = trackedNavigation('http://local/?utm=kept&q=report');
-    fixture.navigate((current) => ({ ...current, q: 'report' }));
+    expect(fixture.navigate((current) => ({ ...current, q: 'report' }))).toBe(false);
     expect(fixture.intents).toEqual([]);
     expect(fixture.memory.entries()).toHaveLength(1);
+  });
+
+  test('[url:dashboard.range] says whether it sent a navigation, by the canonical address', () => {
+    // The same range written another way (parameters reordered, the JSON range form) is not the
+    // canonical address: the navigation is sent, and the caller is told so.
+    for (const written of [
+      'http://local/?tab=sessions&range=2026-01-20..2026-05-15',
+      `http://local/?range=${encodeURIComponent(JSON.stringify({ from: '2026-01-20', mode: 'custom', to: '2026-05-15' }))}`,
+    ]) {
+      const fixture = trackedNavigation(written);
+      const range = { from: '2026-01-20', mode: 'custom', to: '2026-05-15' } as const;
+      expect(fixture.navigate((current) => ({ ...current, range }))).toBe(true);
+      expect(fixture.intents).toHaveLength(1);
+      // Once the canonical address is there, the same range sends nothing.
+      expect(fixture.navigate((current) => ({ ...current, range }))).toBe(false);
+      expect(fixture.intents).toHaveLength(1);
+    }
   });
 
   test('[url:dashboard.query] an unchanged edit does not consume the first push', async () => {

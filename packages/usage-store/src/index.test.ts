@@ -1528,12 +1528,15 @@ describe('usage-store public boundary', () => {
       let barrierReached = false;
       Database.prototype.query = function (sql, ...params) {
         const statement = originalQuery.call(this, sql, ...params);
-        if (barrierReached || !sql.includes('PRAGMA table_info(usage_rows)')) {
+        if (barrierReached || !sql.includes('pragma_table_info(?)')) {
           return statement;
         }
         return {
           all(...allParams) {
             const result = statement.all(...allParams);
+            if (barrierReached || allParams[0] !== 'usage_rows') {
+              return result;
+            }
             barrierReached = true;
             fs.writeSync(1, 'ready\\n');
             fs.readFileSync(0, 'utf8');

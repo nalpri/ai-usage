@@ -1107,6 +1107,23 @@ Branch `plan-137-b-work-rows-assembled-at-one-seam`, from `aae2afbb`.
   `packages/report-data/src/work-attention-read.test.ts` (an old report leaves
   the board; the earlier-declaration filter).
 
+### Packet D1-late execution note (2026-12-07)
+
+- The served session-roots failure now names its request, `workSessionsRequestKey`: the bootstrap
+  read, or the sessions read of the bootstrap's revision. `work-page.svelte` keeps it through
+  `retainedServerFailureFor` as it keeps the declared-outcomes one (Rule B), so a browser failure or a
+  read of another revision replaces the server's sentence. `WorkPageData.initialFailure` is renamed
+  `sessionsFailure`. No synthetic runtime produces this failure, so it has no screenshot.
+- The browser's own sessions failure is kept, keyed by the revision it reads, until the read of that
+  same revision answers. A list shown as a placeholder from the previous revision
+  (`keepPreviousData`) is not that answer: `workSessionsReadObservation` reports it as a pending read,
+  so a Retry over a placeholder keeps the region and its focused Retry.
+- A browser row of `campaign-bootstrap-recovery.scale.ts` refuses the browser's sessions read, holds
+  its Retry and checks that the alert and its focused Retry stay until the read answers; it fails when
+  the page passes the query's raw error instead of the kept failure. Not covered in a browser: the
+  page's `$effect.pre` step that drops the server's failure (the server reads in-process, so a spec
+  cannot refuse that read) and a Retry over the previous revision's list (unit-tested only).
+
 ### Packet D2 execution note (2026-12-07)
 
 Branch `plan-137-d2-work-attempts-and-routing-failures-as-errors`, from `7df7484b`. Step 5 of

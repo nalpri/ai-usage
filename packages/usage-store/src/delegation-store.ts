@@ -35,13 +35,14 @@ import {
 } from '@ai-usage/report-core/delegation-vocabulary';
 import { Effect } from 'effect';
 import { withUsageStoreReader, withUsageStoreWriter } from './connections';
-import { DELEGATION_TABLES, LIVE_SQL, RESERVING_SQL, tableMissing } from './delegation-schema';
+import { DELEGATION_TABLES, LIVE_SQL, RESERVING_SQL } from './delegation-schema';
 import { UsageStoreError, type UsageStoreErrorReason, usageStoreError, usageStoreReadError } from './errors';
 import {
   checkReviewReservations,
   type ReviewReservationHolder,
   readReviewReservationHolders,
 } from './review-reservations';
+import { missingTables } from './sqlite-database';
 import { anyJsonValue, decodeNullableStoredJson, decodeStoredJson, storedJsonOrFail } from './stored-json';
 
 /**
@@ -560,7 +561,7 @@ const changes = (db: SqliteDatabase): number =>
 
 /** The query-only readers cannot migrate: an absent table is a typed `schema-too-old`, never a raw failure. */
 export const assertDelegationTables = (db: SqliteDatabase, fail: (message: string) => UsageStoreError): void => {
-  const missing = DELEGATION_TABLES.filter((table) => tableMissing(db, table));
+  const missing = missingTables(db, DELEGATION_TABLES);
   if (missing.length > 0) {
     throw fail(
       `The usage store has not been upgraded for delegation yet (missing ${missing.join(', ')}); it is upgraded at the next engine start`,
