@@ -521,130 +521,16 @@ export interface ReviewAttempt {
   readonly validations: readonly string[];
 }
 
-const ATTEMPT_KEYS: ReadonlySet<string> = new Set([
-  'acceptance',
-  'action',
-  'attemptId',
-  'candidateId',
-  'declaration',
-  'durationMs',
-  'endedAt',
-  'executorHarness',
-  'exitCode',
-  'failureReason',
-  'guarantee',
-  'idempotencyKey',
-  'launchSessionId',
-  'machineId',
-  'nativeSessionId',
-  'nativeTurnId',
-  'stopRequestedAt',
-  'stopConfirmedAt',
-  'numTurns',
-  'pid',
-  'releaseEvidence',
-  'releasedAt',
-  'requestedAt',
-  'resultExcerpt',
-  'resultKind',
-  'scope',
-  'startedAt',
-  'state',
-  'target',
-  'updatedAt',
-  'validations',
-]);
 const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
 const SHA256_HEX = /^[0-9a-f]{64}$/u;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
-const TARGET_KEYS: ReadonlySet<string> = new Set([
-  'checkoutOrigin',
-  'checkoutPath',
-  'desktopSessionId',
-  'harness',
-  'projectLabel',
-  'sessionTitle',
-  'sourceSessionId',
-]);
 
-const optionalId = (value: unknown): string | null | undefined => {
-  if (value === null) {
-    return null;
-  }
-  return isBoundedText(value, REVIEW_ATTEMPT_BOUNDS.maxId) ? value : undefined;
-};
-const optionalText = (value: unknown, maximum: number): string | null | undefined => {
-  if (value === null) {
-    return null;
-  }
-  return typeof value === 'string' && value.length <= maximum && isRenderableMultilineText(value) ? value : undefined;
-};
 const optionalInstant = (value: unknown): string | null | undefined => {
   if (value === null) {
     return null;
   }
   const instant = normalizeIsoTimestamp(value);
   return typeof value === 'string' && instant !== null ? instant : undefined;
-};
-const optionalCount = (value: unknown): number | null | undefined => {
-  if (value === null) {
-    return null;
-  }
-  return isNonNegativeInteger(value) ? value : undefined;
-};
-const optionalExitCode = (value: unknown): number | null | undefined => {
-  if (value === null) {
-    return null;
-  }
-  return typeof value === 'number' && Number.isSafeInteger(value) ? value : undefined;
-};
-
-const parseAttemptTarget = (value: unknown): ReviewAttemptTarget | null => {
-  if (!isRecord(value) || hasOnlyKeys(value, TARGET_KEYS).length > 0) {
-    return null;
-  }
-  const desktopSessionId = optionalId(value.desktopSessionId);
-  const projectLabel = optionalText(value.projectLabel, REVIEW_ATTEMPT_BOUNDS.maxText);
-  const sessionTitle = optionalText(value.sessionTitle, REVIEW_ATTEMPT_BOUNDS.maxText);
-  const checkoutPath = value.checkoutPath === null ? null : normalizeCheckoutPath(value.checkoutPath);
-  const checkoutOrigin = value.checkoutOrigin === null ? null : value.checkoutOrigin;
-  if (
-    !(
-      isBoundedText(value.harness, REVIEW_ATTEMPT_BOUNDS.maxText) &&
-      isBoundedText(value.sourceSessionId, REVIEW_ATTEMPT_BOUNDS.maxId)
-    ) ||
-    desktopSessionId === undefined ||
-    projectLabel === undefined ||
-    sessionTitle === undefined ||
-    (value.checkoutPath !== null && checkoutPath === null) ||
-    (checkoutOrigin !== null && !isOneOf(REVIEW_CHECKOUT_ORIGINS, checkoutOrigin)) ||
-    (checkoutPath === null) !== (checkoutOrigin === null)
-  ) {
-    return null;
-  }
-  return {
-    checkoutOrigin,
-    checkoutPath,
-    desktopSessionId,
-    harness: value.harness,
-    projectLabel,
-    sessionTitle,
-    sourceSessionId: value.sourceSessionId,
-  };
-};
-
-const parseValidations = (value: unknown): readonly string[] | null => {
-  if (!Array.isArray(value) || value.length > REVIEW_ATTEMPT_BOUNDS.maxValidations) {
-    return null;
-  }
-  const validations: string[] = [];
-  for (const entry of value) {
-    if (!isBoundedText(entry, REVIEW_ATTEMPT_BOUNDS.maxValidationText)) {
-      return null;
-    }
-    validations.push(entry);
-  }
-  return validations;
 };
 
 const isScopePath = (value: unknown): value is string =>
@@ -748,37 +634,36 @@ const ReviewAttemptScopeSchema = ReviewAttemptScopeFields.check(
 
 const isStoredReviewAttemptScope = storedGuard(ReviewAttemptScopeSchema);
 
+/** The scope as the parser has always returned it, built from a stored value its guard accepted. */
+const reviewAttemptScopeFrom = (value: typeof ReviewAttemptScopeSchema.Type): ReviewAttemptScope => ({
+  base: value.base,
+  baseSha: value.baseSha,
+  fileCount: value.fileCount,
+  files: value.files.map(({ additions, coverage, deletions, path, previousPath, status }) => ({
+    additions,
+    coverage,
+    deletions,
+    path,
+    previousPath,
+    status,
+  })),
+  headSha: value.headSha,
+  includedBytes: value.includedBytes,
+  includedLines: value.includedLines,
+  kind: value.kind,
+  parentCount: value.parentCount,
+  patchBytes: value.patchBytes,
+  patchLines: value.patchLines,
+  patchSha256: value.patchSha256,
+  repositoryPrefix: value.repositoryPrefix,
+  subject: value.subject,
+  truncated: value.truncated,
+  workingTreeDirty: value.workingTreeDirty,
+});
+
 /** Strict re-validation of a stored scope: one commit or one frozen range, consistent counts, a declared truncation that matches them. */
-export const parseReviewAttemptScope = (value: unknown): ReviewAttemptScope | null => {
-  if (!isStoredReviewAttemptScope(value)) {
-    return null;
-  }
-  return {
-    base: value.base,
-    baseSha: value.baseSha,
-    fileCount: value.fileCount,
-    files: value.files.map(({ additions, coverage, deletions, path, previousPath, status }) => ({
-      additions,
-      coverage,
-      deletions,
-      path,
-      previousPath,
-      status,
-    })),
-    headSha: value.headSha,
-    includedBytes: value.includedBytes,
-    includedLines: value.includedLines,
-    kind: value.kind,
-    parentCount: value.parentCount,
-    patchBytes: value.patchBytes,
-    patchLines: value.patchLines,
-    patchSha256: value.patchSha256,
-    repositoryPrefix: value.repositoryPrefix,
-    subject: value.subject,
-    truncated: value.truncated,
-    workingTreeDirty: value.workingTreeDirty,
-  };
-};
+export const parseReviewAttemptScope = (value: unknown): ReviewAttemptScope | null =>
+  isStoredReviewAttemptScope(value) ? reviewAttemptScopeFrom(value) : null;
 
 const isUniqueSubset = <const Values extends readonly string[]>(
   values: Values,
@@ -824,12 +709,15 @@ const CodexReviewHarnessGuaranteeSchema = Schema.Struct({
   sandbox: Schema.Literal('read-only'),
 });
 
-const isStoredCodexGuarantee = storedGuard(CodexReviewHarnessGuaranteeSchema);
-const isStoredClaudeGuarantee = storedGuard(ClaudeReviewHarnessGuaranteeSchema);
+/** Either harness's guarantee; the Codex one names its kind, which the Claude one never carries. */
+const ReviewHarnessGuaranteeSchema = Schema.Union([
+  CodexReviewHarnessGuaranteeSchema,
+  ClaudeReviewHarnessGuaranteeSchema,
+]);
 
-/** Strict re-validation of a stored guarantee; a tool outside the read-only set is refused, not shown. */
-export const parseReviewHarnessGuarantee = (value: unknown): ReviewHarnessGuarantee | null => {
-  if (isStoredCodexGuarantee(value)) {
+/** The guarantee as the parser has always returned it, built from a stored value its guard accepted. */
+const reviewHarnessGuaranteeFrom = (value: typeof ReviewHarnessGuaranteeSchema.Type): ReviewHarnessGuarantee => {
+  if ('kind' in value) {
     return {
       kind: 'codex-app-server',
       cliVersion: value.cliVersion,
@@ -843,9 +731,6 @@ export const parseReviewHarnessGuarantee = (value: unknown): ReviewHarnessGuaran
       managedPolicy: 'inherited',
     };
   }
-  if (!isStoredClaudeGuarantee(value)) {
-    return null;
-  }
   return {
     cliVersion: value.cliVersion,
     effort: value.effort,
@@ -857,12 +742,117 @@ export const parseReviewHarnessGuarantee = (value: unknown): ReviewHarnessGuaran
   };
 };
 
-const optionalParsed = <Value>(value: unknown, parse: (input: unknown) => Value | null): Value | null | undefined => {
+const isStoredReviewHarnessGuarantee = storedGuard(ReviewHarnessGuaranteeSchema);
+
+/** Strict re-validation of a stored guarantee; a tool outside the read-only set is refused, not shown. */
+export const parseReviewHarnessGuarantee = (value: unknown): ReviewHarnessGuarantee | null =>
+  isStoredReviewHarnessGuarantee(value) ? reviewHarnessGuaranteeFrom(value) : null;
+
+/** A value the stored guard has already checked: `null` here is a defect of this module, never of a stored row. */
+const checked = <Value>(value: Value | null, what: string): Value => {
   if (value === null) {
-    return null;
+    throw new Error(`A review attempt guard accepted ${what} its parser cannot read`);
   }
-  return parse(value) ?? undefined;
+  return value;
 };
+
+const AttemptId = boundedText(REVIEW_ATTEMPT_BOUNDS.maxId);
+/** Text a page renders as written: tabs and line breaks allowed, no other control character, may be empty. */
+const renderableText = (maximum: number) =>
+  Schema.String.check(
+    Schema.makeFilter((value: string) => value.length <= maximum && isRenderableMultilineText(value), {
+      expected: `renderable text of at most ${maximum} characters`,
+    }),
+  );
+const Instant = Schema.String.check(
+  Schema.makeFilter((value: string) => normalizeIsoTimestamp(value) !== null, { expected: 'an instant' }),
+);
+const nullableInstantFrom = (value: string | null): string | null =>
+  value === null ? null : checked(normalizeIsoTimestamp(value), 'an instant');
+
+const ReviewAttemptTargetSchema = Schema.Struct({
+  checkoutOrigin: Schema.NullOr(Schema.Literals(REVIEW_CHECKOUT_ORIGINS)),
+  checkoutPath: Schema.NullOr(
+    Schema.String.check(
+      Schema.makeFilter((value: string) => normalizeCheckoutPath(value) !== null, { expected: 'a checkout path' }),
+    ),
+  ),
+  desktopSessionId: Schema.NullOr(AttemptId),
+  harness: boundedText(REVIEW_ATTEMPT_BOUNDS.maxText),
+  projectLabel: Schema.NullOr(renderableText(REVIEW_ATTEMPT_BOUNDS.maxText)),
+  sessionTitle: Schema.NullOr(renderableText(REVIEW_ATTEMPT_BOUNDS.maxText)),
+  sourceSessionId: AttemptId,
+}).check(
+  Schema.makeFilter((target) => (target.checkoutPath === null) === (target.checkoutOrigin === null), {
+    expected: 'a checkout path with its origin, or neither',
+  }),
+);
+
+const reviewAttemptTargetFrom = (target: typeof ReviewAttemptTargetSchema.Type): ReviewAttemptTarget => ({
+  checkoutOrigin: target.checkoutOrigin,
+  checkoutPath:
+    target.checkoutPath === null ? null : checked(normalizeCheckoutPath(target.checkoutPath), 'a checkout path'),
+  desktopSessionId: target.desktopSessionId,
+  harness: target.harness,
+  projectLabel: target.projectLabel,
+  sessionTitle: target.sessionTitle,
+  sourceSessionId: target.sourceSessionId,
+});
+
+/** A release instant and its evidence come together, and only on a lost attempt. */
+const hasConsistentRelease = (attempt: {
+  readonly releaseEvidence: ReviewReservationReleaseEvidence | null;
+  readonly releasedAt: string | null;
+  readonly state: ReviewAttemptState;
+}): boolean =>
+  (attempt.releasedAt === null) === (attempt.releaseEvidence === null) &&
+  (attempt.releasedAt === null || attempt.state === 'lost');
+
+const ReviewAttemptSchema = Schema.Struct({
+  acceptance: Schema.Literals(REVIEW_ATTEMPT_ACCEPTANCES),
+  action: Schema.Literal(REVIEW_ATTEMPT_ACTION),
+  attemptId: AttemptId,
+  candidateId: AttemptId,
+  // Taken as given: the store re-parses it with `parseExecutorDeclarations` first, so only an object or null is checked.
+  declaration: Schema.NullOr(Schema.declare(isRecord, { expected: 'an object' })),
+  durationMs: Schema.NullOr(NonNegativeSafeInteger),
+  endedAt: Schema.NullOr(Instant),
+  executorHarness: Schema.Literals(EXECUTOR_HARNESSES),
+  exitCode: Schema.NullOr(
+    Schema.Number.check(
+      Schema.makeFilter((value: number) => Number.isSafeInteger(value), { expected: 'a safe integer' }),
+    ),
+  ),
+  failureReason: Schema.NullOr(renderableText(REVIEW_ATTEMPT_BOUNDS.maxFailureReason)),
+  guarantee: Schema.NullOr(ReviewHarnessGuaranteeSchema),
+  idempotencyKey: AttemptId,
+  launchSessionId: Schema.NullOr(Schema.String.check(Schema.isPattern(UUID))),
+  machineId: boundedText(REVIEW_ATTEMPT_BOUNDS.maxText),
+  nativeSessionId: Schema.NullOr(AttemptId),
+  // Columns added after the first rows were written: absent reads as not recorded.
+  nativeTurnId: Schema.optional(Schema.NullOr(AttemptId)),
+  numTurns: Schema.NullOr(NonNegativeSafeInteger),
+  pid: Schema.NullOr(NonNegativeSafeInteger),
+  releaseEvidence: Schema.NullOr(Schema.Literals(REVIEW_RESERVATION_RELEASE_EVIDENCE)),
+  releasedAt: Schema.NullOr(Instant),
+  requestedAt: Instant,
+  resultExcerpt: Schema.NullOr(renderableText(REVIEW_ATTEMPT_BOUNDS.maxExcerpt)),
+  resultKind: Schema.NullOr(Schema.Literals(REVIEW_ATTEMPT_RESULT_KINDS)),
+  scope: Schema.NullOr(ReviewAttemptScopeSchema),
+  startedAt: Schema.NullOr(Instant),
+  state: Schema.Literals(REVIEW_ATTEMPT_STATES),
+  stopConfirmedAt: Schema.optional(Schema.NullOr(Instant)),
+  stopRequestedAt: Schema.optional(Schema.NullOr(Instant)),
+  target: ReviewAttemptTargetSchema,
+  updatedAt: Instant,
+  validations: Schema.Array(boundedText(REVIEW_ATTEMPT_BOUNDS.maxValidationText)).check(
+    Schema.isMaxLength(REVIEW_ATTEMPT_BOUNDS.maxValidations),
+  ),
+}).check(
+  Schema.makeFilter(hasConsistentRelease, { expected: 'a release instant with its evidence, on a lost attempt' }),
+);
+
+const isStoredReviewAttempt = storedGuard(ReviewAttemptSchema);
 
 /** What the release of a stored attempt that no longer parses needs, each field cleaned by the parser's own check. */
 export interface UnreadableReviewAttempt {
@@ -919,81 +909,7 @@ export const unreadableReviewAttemptFromColumns = (columns: {
  * it with `parseExecutorDeclarations` before calling this), so only its presence is checked here.
  */
 export const parseReviewAttempt = (value: unknown): ReviewAttempt | null => {
-  if (!isRecord(value) || hasOnlyKeys(value, ATTEMPT_KEYS).length > 0) {
-    return null;
-  }
-  const scope = optionalParsed(value.scope, parseReviewAttemptScope);
-  const guarantee = optionalParsed(value.guarantee, parseReviewHarnessGuarantee);
-  const releasedAt = optionalInstant(value.releasedAt);
-  const releaseEvidence = optionalParsed(value.releaseEvidence, (input) =>
-    isOneOf(REVIEW_RESERVATION_RELEASE_EVIDENCE, input) ? input : null,
-  );
-  const launchSessionId = optionalParsed(value.launchSessionId, (input) =>
-    typeof input === 'string' && UUID.test(input) ? input : null,
-  );
-  if (
-    scope === undefined ||
-    guarantee === undefined ||
-    releasedAt === undefined ||
-    releaseEvidence === undefined ||
-    launchSessionId === undefined ||
-    (releasedAt === null) !== (releaseEvidence === null) ||
-    (releasedAt !== null && value.state !== 'lost')
-  ) {
-    return null;
-  }
-  const target = parseAttemptTarget(value.target);
-  const requestedAt = optionalInstant(value.requestedAt);
-  const updatedAt = optionalInstant(value.updatedAt);
-  const startedAt = optionalInstant(value.startedAt);
-  const endedAt = optionalInstant(value.endedAt);
-  const nativeSessionId = optionalId(value.nativeSessionId);
-  const nativeTurnId = optionalId(value.nativeTurnId ?? null);
-  const stopRequestedAt = optionalInstant(value.stopRequestedAt ?? null);
-  const stopConfirmedAt = optionalInstant(value.stopConfirmedAt ?? null);
-  const pid = optionalCount(value.pid);
-  const exitCode = optionalExitCode(value.exitCode);
-  const numTurns = optionalCount(value.numTurns);
-  const durationMs = optionalCount(value.durationMs);
-  const resultExcerpt = optionalText(value.resultExcerpt, REVIEW_ATTEMPT_BOUNDS.maxExcerpt);
-  const failureReason = optionalText(value.failureReason, REVIEW_ATTEMPT_BOUNDS.maxFailureReason);
-  const validations = parseValidations(value.validations);
-  let declaration: Record<string, unknown> | null | undefined;
-  if (value.declaration === null) {
-    declaration = null;
-  } else if (isRecord(value.declaration)) {
-    declaration = value.declaration;
-  }
-  if (
-    target === null ||
-    value.action !== REVIEW_ATTEMPT_ACTION ||
-    !isBoundedText(value.attemptId, REVIEW_ATTEMPT_BOUNDS.maxId) ||
-    !isBoundedText(value.candidateId, REVIEW_ATTEMPT_BOUNDS.maxId) ||
-    !isBoundedText(value.idempotencyKey, REVIEW_ATTEMPT_BOUNDS.maxId) ||
-    !isBoundedText(value.machineId, REVIEW_ATTEMPT_BOUNDS.maxText) ||
-    !isOneOf(EXECUTOR_HARNESSES, value.executorHarness) ||
-    !isOneOf(REVIEW_ATTEMPT_STATES, value.state) ||
-    !isOneOf(REVIEW_ATTEMPT_ACCEPTANCES, value.acceptance) ||
-    !(value.resultKind === null || isOneOf(REVIEW_ATTEMPT_RESULT_KINDS, value.resultKind)) ||
-    requestedAt === null ||
-    requestedAt === undefined ||
-    updatedAt === null ||
-    updatedAt === undefined ||
-    startedAt === undefined ||
-    endedAt === undefined ||
-    nativeSessionId === undefined ||
-    nativeTurnId === undefined ||
-    stopRequestedAt === undefined ||
-    stopConfirmedAt === undefined ||
-    pid === undefined ||
-    exitCode === undefined ||
-    numTurns === undefined ||
-    durationMs === undefined ||
-    resultExcerpt === undefined ||
-    failureReason === undefined ||
-    validations === null ||
-    declaration === undefined
-  ) {
+  if (!isStoredReviewAttempt(value)) {
     return null;
   }
   return {
@@ -1001,33 +917,33 @@ export const parseReviewAttempt = (value: unknown): ReviewAttempt | null => {
     action: REVIEW_ATTEMPT_ACTION,
     attemptId: value.attemptId,
     candidateId: value.candidateId,
-    declaration: declaration as ExecutorDeclaration | null,
-    durationMs,
-    endedAt,
+    declaration: value.declaration as ExecutorDeclaration | null,
+    durationMs: value.durationMs,
+    endedAt: nullableInstantFrom(value.endedAt),
     executorHarness: value.executorHarness,
-    exitCode,
-    failureReason,
-    guarantee,
+    exitCode: value.exitCode,
+    failureReason: value.failureReason,
+    guarantee: value.guarantee === null ? null : reviewHarnessGuaranteeFrom(value.guarantee),
     idempotencyKey: value.idempotencyKey,
-    launchSessionId,
+    launchSessionId: value.launchSessionId,
     machineId: value.machineId,
-    nativeSessionId,
-    nativeTurnId,
-    stopRequestedAt,
-    stopConfirmedAt,
-    numTurns,
-    pid,
-    releaseEvidence,
-    releasedAt,
-    requestedAt,
-    resultExcerpt,
+    nativeSessionId: value.nativeSessionId,
+    nativeTurnId: value.nativeTurnId ?? null,
+    stopRequestedAt: nullableInstantFrom(value.stopRequestedAt ?? null),
+    stopConfirmedAt: nullableInstantFrom(value.stopConfirmedAt ?? null),
+    numTurns: value.numTurns,
+    pid: value.pid,
+    releaseEvidence: value.releaseEvidence,
+    releasedAt: nullableInstantFrom(value.releasedAt),
+    requestedAt: checked(normalizeIsoTimestamp(value.requestedAt), 'an instant'),
+    resultExcerpt: value.resultExcerpt,
     resultKind: value.resultKind,
-    scope,
-    startedAt,
+    scope: value.scope === null ? null : reviewAttemptScopeFrom(value.scope),
+    startedAt: nullableInstantFrom(value.startedAt),
     state: value.state,
-    target,
-    updatedAt,
-    validations,
+    target: reviewAttemptTargetFrom(value.target),
+    updatedAt: checked(normalizeIsoTimestamp(value.updatedAt), 'an instant'),
+    validations: [...value.validations],
   };
 };
 
