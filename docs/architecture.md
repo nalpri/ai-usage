@@ -455,13 +455,12 @@ identity, process environment, browser global, or app runtime state: callers
 pass host facts in, such as the platform and host name a snapshot records. It
 may hash, manipulate paths as strings, generate identifiers, default a clock
 that callers can pass, and default the report time zone to the host's
-(`systemReportTimeZone`). A Biome override rejects the host modules and a named
-list of host, network, worker and browser globals, `globalThis`, `global`,
-`require`, `Function` and `fetch` among them; it does not catch `import.meta`
-(`import.meta.env`), an `import()` whose specifier is not a string literal, or
-a global it does not name, such as `Intl` and `performance`
+(`systemReportTimeZone`). A Biome override in `biome.json` guards these
+properties against an accidental host read: it rejects host modules and denies
+host, network, worker and browser globals. It is a deny list, not a proof: what
+it does not name passes lint and is kept out by review
 ([public package interfaces](public-package-interfaces.md#ai-usagereport-core)
-lists what it rejects).
+says which command reports what).
 
 ### `@ai-usage/mcp-adapter`
 

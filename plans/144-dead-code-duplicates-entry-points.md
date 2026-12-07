@@ -1344,4 +1344,9 @@ Corrections against the tree at `7f0918ea`:
   `SharedWorker`, `BroadcastChannel`, `importScripts` and the browser globals
   `top`, `parent`, `opener`, `frames`, `origin`, `history` and `caches`.
   `performance` stays allowed as a clock. Both documents name `Intl` and
-  `performance` as the known globals the override leaves out.
+  `performance` as examples of globals the override leaves out.
+- Integration review round 3 (2026-12-07): browser globals such as `screen`
+  and `matchMedia` still passed. The documents now describe the override as a
+  deny list whose list is `biome.json`, name unlisted globals only as examples,
+  and leave what it does not name to review; the remainders the bullets above
+  give as exact were not complete.

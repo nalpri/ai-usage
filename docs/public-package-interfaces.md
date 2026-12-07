@@ -86,29 +86,24 @@ and `effect/Result` (ADR 0106). Its callers read host facts and pass them in
 (`node:crypto` `createHash`, Web Crypto), manipulate paths as strings
 (`node:path`), generate identifiers, default a clock that callers can pass, and
 default the report time zone to the host's (`systemReportTimeZone`, which reads
-`Intl` and so follows `TZ`). The report-core Biome override rejects every
-import, re-export and literal `import()` of `os`, `fs`, `fs/promises`,
-`child_process` and `process`, of every `node:` module except `node:crypto` and
-`node:path`, of `bun`, and of every `bun:` module except `bun:test` (`bun run
-lint` reports these). It also denies these globals, which `bun run check`
-reports: the host globals `process`, `Bun`, `global`, `globalThis`, `module`,
-`require` and `exports` (so every `require`, `module.require` and read through
-`globalThis` or `global` is rejected), `Function` (which can rebuild any of
-them from a string), the network and worker globals `fetch` (which reads the
-filesystem through `file:` URLs under Bun), `XMLHttpRequest`, `WebSocket`,
-`EventSource`, `Worker`, `SharedWorker`, `BroadcastChannel` and
-`importScripts`, and the browser globals `window`, `self`, `top`, `parent`,
-`opener`, `frames`, `document`, `navigator`, `location`, `origin`, `history`,
-`localStorage`, `sessionStorage`, `indexedDB` and `caches`. `eval`, `alert`,
-`confirm` and `prompt` already fail `bun run check` through `noGlobalEval` and
-`noAlert`. A bare built-in name such as `tty` fails `bun run check` through
-`useNodejsImportProtocol`. The package boundary check separately keeps
-`bun:sqlite` to the storage packages (`sqliteDriverPackages` in
-`tools/package-boundary-reviewed-rules.ts`). Lint does not catch
-`import.meta` (`import.meta.env`), an `import()` whose specifier is not a string
-literal, or a global the override does not name: the known ones are `Intl`,
-which `systemReportTimeZone` reads on purpose, and `performance`, left allowed
-as a clock like `Date`.
+`Intl` and so follows `TZ`). A Biome override for the package guards against
+an accidental host read. It is a deny list, and `biome.json` (the report-core
+override) is the list. It rejects host modules, such as `node:` and `bun:`
+modules other than `node:crypto`, `node:path` and `bun:test` (`bun run lint`
+reports imports, re-exports and literal `import()` of these; a bare built-in
+name such as `net` fails `bun run check` through `useNodejsImportProtocol`),
+and it denies
+host, network, worker and browser globals, with `Function`, which can rebuild
+them from a string (`bun run check` reports these). Because `require`,
+`globalThis` and `global` are denied, a `require` or a read through
+`globalThis` or `global` is rejected. The package boundary check separately
+keeps `bun:sqlite` to the storage packages (`sqliteDriverPackages` in
+`tools/package-boundary-reviewed-rules.ts`). A deny list is not a proof:
+anything it does not name passes lint and is kept out by review. No deny list
+catches `import.meta` or an `import()` whose specifier is not a string literal,
+nor a global the list does not name, for example `Intl`, which
+`systemReportTimeZone` reads on purpose, `performance`, left allowed as a clock
+like `Date`, or a browser global such as `screen`.
 
 ## `@ai-usage/local-machine`
 
