@@ -1,8 +1,10 @@
+import * as Result from 'effect/Result';
+import * as Schema from 'effect/Schema';
+import * as SchemaTransformation from 'effect/SchemaTransformation';
 import { isRecord } from './datasets';
 import type {
   DelegationExecutedScope,
   DelegationFinding,
-  DelegationFindingEvidence,
   DelegationRequest,
   DelegationReviewResult,
   FrozenDelegationScope,
@@ -11,8 +13,8 @@ import {
   DELEGATION_BOUNDS,
   DELEGATION_FINDING_SEVERITIES,
   DELEGATION_PROMPT_DATA_SENTENCE,
-  type DelegationFindingSeverity,
 } from './delegation-vocabulary';
+import { decodeOwned } from './schema-boundary';
 import { isPrintableSkillObservationText } from './skill-observation';
 
 export { DELEGATION_PROMPT_DATA_SENTENCE } from './delegation-vocabulary';
@@ -44,30 +46,6 @@ export const DELEGATION_RESULT_BOUNDS = {
   maxTitleCharacters: 200,
 } as const;
 
-const RESULT_KEYS: ReadonlySet<string> = new Set(['checks', 'coverage', 'findings', 'limits', 'summary']);
-const FINDING_KEYS: ReadonlySet<string> = new Set(['detail', 'evidence', 'severity', 'title']);
-const EVIDENCE_KEYS: ReadonlySet<string> = new Set(['line', 'path']);
-const COVERAGE_KEYS: ReadonlySet<string> = new Set(['notReviewed', 'reviewed']);
-
-const hasOnlyKeys = (record: Record<string, unknown>, keys: ReadonlySet<string>): boolean =>
-  Object.keys(record).every((key) => keys.has(key));
-
-/** Exactly these keys, each present (its value may still be `null` where the contract allows it). */
-const hasExactKeys = (record: Record<string, unknown>, keys: ReadonlySet<string>): boolean => {
-  if (!hasOnlyKeys(record, keys)) {
-    return false;
-  }
-  for (const key of keys) {
-    if (!(key in record)) {
-      return false;
-    }
-  }
-  return true;
-};
-
-const isOneOf = <const Values extends readonly string[]>(values: Values, value: unknown): value is Values[number] =>
-  typeof value === 'string' && (values as readonly string[]).includes(value);
-
 /** Multi-line text a page can render: tabs and line breaks stay, every other C0/C1 character is refused. */
 const isRenderableMultilineText = (value: string): boolean => {
   for (const character of value) {
@@ -82,136 +60,93 @@ const isRenderableMultilineText = (value: string): boolean => {
   return true;
 };
 
-/** One line, printable, at most `maximum` characters; `allowEmpty` admits the empty string. */
-const isLineText = (value: unknown, maximum: number, allowEmpty = false): value is string =>
-  typeof value === 'string' &&
-  value.length <= maximum &&
-  (allowEmpty || value.trim().length > 0) &&
-  isPrintableSkillObservationText(value);
+const nonBlank = Schema.makeFilter((value: string) => value.trim().length > 0);
 
-const isMultilineText = (value: unknown, maximum: number, allowEmpty = false): value is string =>
-  typeof value === 'string' &&
-  value.length <= maximum &&
-  (allowEmpty || value.trim().length > 0) &&
-  isRenderableMultilineText(value);
-
-/** A bounded array of bounded single-line strings; the length is checked before any entry is read. */
-const parseLineList = (value: unknown, maxItems: number, maxCharacters: number): readonly string[] | null => {
-  if (!Array.isArray(value) || value.length > maxItems) {
-    return null;
-  }
-  const entries: string[] = [];
-  for (const entry of value) {
-    if (!isLineText(entry, maxCharacters)) {
-      return null;
-    }
-    entries.push(entry);
-  }
-  return entries;
-};
-
-const parseEvidence = (value: unknown): DelegationFindingEvidence | null => {
-  if (!(isRecord(value) && hasExactKeys(value, EVIDENCE_KEYS))) {
-    return null;
-  }
-  const { line, path } = value;
-  if (!isLineText(path, DELEGATION_RESULT_BOUNDS.maxPathCharacters)) {
-    return null;
-  }
-  if (!(line === null || (typeof line === 'number' && Number.isSafeInteger(line) && line >= 1))) {
-    return null;
-  }
-  return { line, path };
-};
-
-const parseFinding = (value: unknown): DelegationFinding | null => {
-  if (!(isRecord(value) && hasOnlyKeys(value, FINDING_KEYS))) {
-    return null;
-  }
-  const { detail, evidence, severity, title } = value;
-  if (
-    !(
-      isOneOf(DELEGATION_FINDING_SEVERITIES, severity) &&
-      isLineText(title, DELEGATION_RESULT_BOUNDS.maxTitleCharacters) &&
-      isMultilineText(detail, DELEGATION_RESULT_BOUNDS.maxDetailCharacters, true) &&
-      Array.isArray(evidence) &&
-      evidence.length <= DELEGATION_RESULT_BOUNDS.maxEvidencePerFinding
-    )
-  ) {
-    return null;
-  }
-  const entries: DelegationFindingEvidence[] = [];
-  for (const entry of evidence) {
-    const parsed = parseEvidence(entry);
-    if (parsed === null) {
-      return null;
-    }
-    entries.push(parsed);
-  }
-  return { detail, evidence: entries, severity: severity as DelegationFindingSeverity, title };
-};
-
-const parseCoverage = (value: unknown): DelegationReviewResult['coverage'] | null => {
-  if (!(isRecord(value) && hasExactKeys(value, COVERAGE_KEYS))) {
-    return null;
-  }
-  const notReviewed = parseLineList(
-    value.notReviewed,
-    DELEGATION_RESULT_BOUNDS.maxCoverageNotReviewed,
-    DELEGATION_RESULT_BOUNDS.maxCoverageNotReviewedCharacters,
+/** One line, printable, at most `maximum` characters; `allowEmpty` admits the empty and the blank string. */
+const LineText = (maximum: number, allowEmpty = false) =>
+  Schema.String.check(
+    Schema.isMaxLength(maximum),
+    ...(allowEmpty ? [] : [nonBlank]),
+    Schema.makeFilter(isPrintableSkillObservationText),
   );
-  if (
-    notReviewed === null ||
-    !isMultilineText(value.reviewed, DELEGATION_RESULT_BOUNDS.maxCoverageReviewedCharacters, true)
-  ) {
-    return null;
-  }
-  return { notReviewed, reviewed: value.reviewed };
-};
+
+/** Tabs and line breaks allowed, every other control character refused. */
+const MultilineText = (maximum: number, allowEmpty = false) =>
+  Schema.String.check(
+    Schema.isMaxLength(maximum),
+    ...(allowEmpty ? [] : [nonBlank]),
+    Schema.makeFilter(isRenderableMultilineText),
+  );
 
 /**
- * Strict re-validation of a review result: exact keys at every level, every bound of
- * `DELEGATION_RESULT_BOUNDS`, printable text, arrays counted before they are walked. `null` for
- * anything else; the caller decides what an unparseable result is (an `unstructured` outcome at
- * the worker's end, a skipped row on a stored read).
+ * At most `maxItems` entries, counted before any entry is read; a hole reads as `undefined`, which no entry
+ * schema here accepts.
+ */
+const BoundedList = <Entry extends Schema.Top>(entry: Entry, maxItems: number) =>
+  Schema.declare(
+    (value: unknown): value is readonly unknown[] => Array.isArray(value) && value.length <= maxItems,
+  ).pipe(Schema.decodeTo(Schema.Array(entry), SchemaTransformation.passthroughSupertype()));
+
+const LineList = (maxItems: number, maxCharacters: number) => BoundedList(LineText(maxCharacters), maxItems);
+
+const EvidenceSchema = Schema.Struct({
+  line: Schema.NullOr(Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1))),
+  path: LineText(DELEGATION_RESULT_BOUNDS.maxPathCharacters),
+});
+
+const FindingSchema = Schema.Struct({
+  detail: MultilineText(DELEGATION_RESULT_BOUNDS.maxDetailCharacters, true),
+  evidence: BoundedList(EvidenceSchema, DELEGATION_RESULT_BOUNDS.maxEvidencePerFinding),
+  severity: Schema.Literals(DELEGATION_FINDING_SEVERITIES),
+  title: LineText(DELEGATION_RESULT_BOUNDS.maxTitleCharacters),
+});
+
+/**
+ * The review result a worker must end with: exact keys at every level (decoded with unknown keys refused),
+ * every bound of `DELEGATION_RESULT_BOUNDS`, printable text, arrays counted before they are walked.
+ */
+const DelegationReviewResultSchema = Schema.Struct({
+  checks: LineList(DELEGATION_RESULT_BOUNDS.maxChecks, DELEGATION_RESULT_BOUNDS.maxCheckCharacters),
+  coverage: Schema.Struct({
+    notReviewed: LineList(
+      DELEGATION_RESULT_BOUNDS.maxCoverageNotReviewed,
+      DELEGATION_RESULT_BOUNDS.maxCoverageNotReviewedCharacters,
+    ),
+    reviewed: MultilineText(DELEGATION_RESULT_BOUNDS.maxCoverageReviewedCharacters, true),
+  }),
+  findings: BoundedList(FindingSchema, DELEGATION_RESULT_BOUNDS.maxFindings),
+  limits: LineList(DELEGATION_RESULT_BOUNDS.maxLimits, DELEGATION_RESULT_BOUNDS.maxLimitCharacters),
+  summary: MultilineText(DELEGATION_RESULT_BOUNDS.maxSummaryCharacters),
+});
+
+const decodeReviewResult = decodeOwned(DelegationReviewResultSchema);
+
+/**
+ * Strict re-validation of a review result against `DelegationReviewResultSchema`. `null` for anything
+ * else; the caller decides what an unparseable result is (an `unstructured` outcome at the worker's end, a
+ * skipped row on a stored read). The schema transforms nothing, so the copy returned holds the input's own
+ * values, in the key order the contract types list.
  */
 export const parseDelegationReviewResult = (value: unknown): DelegationReviewResult | null => {
-  if (!(isRecord(value) && hasOnlyKeys(value, RESULT_KEYS))) {
+  const decoded = decodeReviewResult(value);
+  if (Result.isFailure(decoded)) {
     return null;
   }
-  const { checks, coverage, findings, limits, summary } = value;
-  if (
-    !(
-      isMultilineText(summary, DELEGATION_RESULT_BOUNDS.maxSummaryCharacters) &&
-      Array.isArray(findings) &&
-      findings.length <= DELEGATION_RESULT_BOUNDS.maxFindings
-    )
-  ) {
-    return null;
-  }
-  const parsedChecks = parseLineList(
-    checks,
-    DELEGATION_RESULT_BOUNDS.maxChecks,
-    DELEGATION_RESULT_BOUNDS.maxCheckCharacters,
-  );
-  const parsedLimits = parseLineList(
-    limits,
-    DELEGATION_RESULT_BOUNDS.maxLimits,
-    DELEGATION_RESULT_BOUNDS.maxLimitCharacters,
-  );
-  const parsedCoverage = parseCoverage(coverage);
-  if (parsedChecks === null || parsedLimits === null || parsedCoverage === null) {
-    return null;
-  }
-  const parsedFindings: DelegationFinding[] = [];
-  for (const entry of findings) {
-    const finding = parseFinding(entry);
-    if (finding === null) {
-      return null;
-    }
-    parsedFindings.push(finding);
-  }
-  return { checks: parsedChecks, coverage: parsedCoverage, findings: parsedFindings, limits: parsedLimits, summary };
+  const { checks, coverage, findings, limits, summary } = decoded.success;
+  return {
+    checks: [...checks],
+    coverage: { notReviewed: [...coverage.notReviewed], reviewed: coverage.reviewed },
+    findings: findings.map(
+      (finding): DelegationFinding => ({
+        detail: finding.detail,
+        evidence: finding.evidence.map((entry) => ({ line: entry.line, path: entry.path })),
+        severity: finding.severity,
+        title: finding.title,
+      }),
+    ),
+    limits: [...limits],
+    summary,
+  };
 };
 
 // ---------------------------------------------------------------------------------------------
