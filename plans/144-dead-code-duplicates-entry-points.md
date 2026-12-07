@@ -1359,3 +1359,73 @@ Corrections against the tree at `7f0918ea`:
   for subpaths. The override now adds `node:*/**` and `bun:*/**`, so every
   `node:` and `bun:` specifier at any depth is rejected except exactly
   `node:crypto`, `node:path` and `bun:test`.
+
+### Packet E (2026-12-07)
+
+- Helpers in `packages/usage-store/src/sqlite-database.ts`: `tableExists(db,
+  table)` (`sqlite_schema`, `type = 'table'`, bound name), `missingTables(db,
+  tables)` (absent names in the order given) and `tableColumns(db, table)`
+  (`SELECT name FROM pragma_table_info(?) ORDER BY cid`, bound name, empty
+  list for an absent table). Their parameter is the narrowest shape a caller
+  satisfies: a `query` whose statement offers `get` (existence) or `all`
+  (columns), so the migration-local database interfaces of
+  `delegation-schema.ts`, `review-attempt-schema.ts` and
+  `source-turn-schema.ts` fit unchanged. `sqlite-database.test.ts` covers a
+  table, an absent name, a view of the same name, the order of
+  `missingTables`, declaration order after an `ALTER TABLE ADD COLUMN`, an
+  absent table, and a table name that needs quoting.
+- Switched, table existence: both `tableMissing` exports
+  (`delegation-schema.ts`, `executor-observation-schema.ts`) and
+  `review-reservations.ts` `hasTable` are deleted; their callers
+  (`migrateDelegationSchema`, `assertDelegationTables`,
+  `migrateExecutorAccountChangeSchema`, `queryExecutorAccountChanges`,
+  `readReviewReservationHolders`) use the helpers. Also
+  `codex-work-store.ts` (observations and coverage tables),
+  `claude-desktop-session-store.ts` (turn declarations),
+  `work-thread-rows.ts` `read`, `work-thread-session-evidence.ts`
+  `branchSessionLinks`, `source-turn-schema.ts`,
+  `session-launch-edge-store.ts`, `connections.ts` `migrationDataState`, and
+  in `migration.ts` `familyTablesMissing` and the six probes of `probeStore`.
+- Switched, column names: `review-reservations.ts` `columnsOf` is deleted
+  (its interpolated table name is gone with it); `review-attempt-store.ts`
+  `missingReviewAttemptColumns`, `review-attempt-schema.ts` (the rebuild and
+  the added-column check), `work-fact-schema.ts` (the loop over tables and
+  the rebuild), `executor-observation-store.ts` `fingerprintColumn`, and in
+  `migration.ts` `migrateExecutorObservations`, `addClaudeDesktopMessageTime`
+  and `addUsageRowColumns`. Callers that ask for several names build a `Set`;
+  `fingerprintColumn` asks for one and uses `includes`. The two rebuilds join
+  the names in declaration order, as before.
+- Kept as they are, because they read more than existence or names:
+  `migration.ts` `storeHasTables` (whether any table exists at all, `LIMIT
+  1`), the stored-DDL reads (`migration.ts` `usage_local_machine`,
+  `review-attempt-schema.ts` `rebuildForReleaseEvidence`, `work-fact-schema.ts`
+  `rebuildWorkFactRunStateForOutcomeCode`), the index probe
+  `review-attempt-schema.ts` `hasIndex`, the whole-schema reads of
+  `peer-merge.ts` and `backup.ts`, the typed column comparison
+  `connections.ts` `assertUsageLocalMachineSchema`, and `served-revision.ts`
+  (plan 143, K15).
+- Kept non-throwing answers, each with a comment at the call:
+  `codex-work-store.ts` (coverage table absent: every session reads
+  incomplete), `executor-observation-store.ts` `fingerprintColumn` (column
+  absent: `NULL`) and `queryExecutorAccountChanges` (table absent:
+  `persisted: false`). `review-reservations.ts` keeps its documented
+  widen-only reads (columns absent read as `NULL`, an absent
+  `delegation_jobs` holds no job). Every typed `schema-too-old` site keeps
+  its message.
+- The one changed answer: `branchSessionLinks` on a store without
+  `work_session_branches` now throws `schema-too-old` with the Work thread
+  rows' message ("The engine must migrate the work thread tables before they
+  can be read"), after the early return for a scope without branch links. It
+  needs the store path, so `withBranchSessions` and its two call sites pass
+  `input.dbPath`. Test: `work-thread-store.test.ts`, "a store without the
+  session branch table reads branch-linked evidence as schema-too-old"; on
+  the tree before the change its first assertion failed (`Success` instead of
+  `Failure`). A thread without branch links on the same store still reads.
+- One test hooked the old probe text: the barrier of `index.test.ts`
+  "serializes concurrent legacy fleet metadata upgrades before inspecting
+  columns" matched `PRAGMA table_info(usage_rows)`; it now matches
+  `pragma_table_info(?)` with the bound name `usage_rows`. Its assertions are
+  unchanged.
+- No SQL `migration.ts` executes changed:
+  `git diff 7df7484b -- packages/usage-store/src/migration.ts | rg
+  "^[+-].*(CREATE|ALTER|DROP|INSERT|UPDATE)"` finds nothing.
