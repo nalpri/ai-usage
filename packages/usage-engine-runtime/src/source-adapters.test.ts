@@ -690,6 +690,75 @@ describe('scheduled source adapters', () => {
     }
   });
 
+  // A config that breaks again after the run re-detected it is still a config failure, never an input that went
+  // away: the run fails with the config failure when the next read sees it, and as a source failure otherwise.
+  test.each([
+    [
+      'invalid, then valid, then invalid',
+      (read: number) => read !== 2,
+      (configPath: string) => ({
+        message: `The ai-usage config is invalid: ${configPath}`,
+        cause: LocalHistoryError,
+      }),
+    ],
+    [
+      'invalid and valid in turn',
+      (read: number) => read % 2 === 1,
+      (_configPath: string) => ({
+        message: 'The source failed while reading or persisting local data.',
+        cause: Error,
+      }),
+    ],
+  ] as const)('fails the Cursor run when its config reads %s', async (_case, invalidOnRead, expected) => {
+    const root = mkdtempSync(path.join(tmpdir(), 'engine-source-cursor-flipping-'));
+    try {
+      const home = path.join(root, 'home');
+      const storage = createLocalHistoryStorage(home);
+      const cursorInput = resolvePathCandidates(storage).cursor.stateVscdb[0];
+      if (!cursorInput) {
+        throw new Error('No Cursor input candidate');
+      }
+      mkdirSync(path.dirname(cursorInput), { recursive: true });
+      writeFileSync(cursorInput, '');
+      const configPath = aiUsageConfigPath(storage);
+      mkdirSync(path.dirname(configPath), { recursive: true });
+      writeFileSync(configPath, '{}', { mode: 0o600 });
+      let configReads = 0;
+      const flipping: typeof storage = {
+        ...storage,
+        readText: (filePath, ...rest) => {
+          if (filePath === configPath) {
+            configReads++;
+            if (invalidOnRead(configReads)) {
+              return Effect.succeed('{"projectAliases":7}');
+            }
+          }
+          return storage.readText(filePath, ...rest);
+        },
+      };
+      const registry = await Effect.runPromise(
+        createScheduledSourceRegistry({ ...isolatedSourceOptions, configCwd: root, machine }).pipe(
+          Effect.provideService(LocalHistoryStorage, flipping),
+        ),
+      );
+      const cursor = registry.get('cursor.sessions');
+      if (!cursor) {
+        throw new Error('Cursor source is missing');
+      }
+
+      const exit = await Effect.runPromiseExit(cursor.run(progressContext([])));
+
+      expect(configReads).toBeGreaterThan(2);
+      const failure = Exit.isFailure(exit) ? exit.cause.reasons.find((reason) => reason._tag === 'Fail') : undefined;
+      const error = failure?._tag === 'Fail' ? failure.error : exit;
+      const { cause, message } = expected(configPath);
+      expect(error).toMatchObject({ _tag: 'SourceRunError', message, sourceId: 'cursor.sessions' });
+      expect(error instanceof SourceRunError ? error.cause : undefined).toBeInstanceOf(cause);
+    } finally {
+      rmSync(root, { force: true, recursive: true });
+    }
+  });
+
   test('enriches the complete stored local row set without clearing prior facts', async () => {
     const home = mkdtempSync(path.join(tmpdir(), 'plan052-engine-source-rtk-'));
     try {
