@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { fileURLToPath } from 'node:url';
+import { onlineManager } from '@tanstack/svelte-query';
 import { plugin } from 'bun';
 import { compileModule } from 'svelte/compiler';
 import { createWebQueryClient } from '../../query/client';
@@ -523,5 +524,30 @@ describe('createSaveEpisode', () => {
     await expect(episode.run({ expectedRevision: 'r1' }, initial())).rejects.toBe(failure);
     expect(episode.pending).toBe(false);
     expect(queryClient.isMutating()).toBe(0);
+  });
+
+  test('a save reaches the loopback server while the browser reports itself offline', async () => {
+    let calls = 0;
+    const episode = createSaveEpisode<Draft>({
+      client: () => ({
+        saveSettings: () => {
+          calls += 1;
+          return Promise.resolve(writtenOutcome);
+        },
+        simulate: () => Promise.reject(new Error('not simulated here')),
+      }),
+      onWritten: () => Promise.resolve(),
+      queryClient: createWebQueryClient(),
+    });
+    onlineManager.setOnline(false);
+    try {
+      const run = episode.run({ expectedRevision: 'r1' }, initial());
+      await Bun.sleep(0);
+      expect(calls).toBe(1);
+      expect(await run).toEqual(writtenOutcome);
+      expect(episode.pending).toBe(false);
+    } finally {
+      onlineManager.setOnline(true);
+    }
   });
 });

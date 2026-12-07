@@ -226,6 +226,8 @@ export const createSaveEpisode = <Saved>(options: {
       return result;
     },
     mutationKey: ['web', 'mutation', 'delegation-settings-save'],
+    // The engine is on loopback: the browser's online state says nothing about whether it answers.
+    networkMode: 'always',
     retry: false,
   });
   /** The observer's last result, as a rune so the forms re-render when the save starts and ends. */

@@ -35,6 +35,8 @@
   const save = createMutation(() => ({
     mutationFn: async (next: readonly ProjectGroupConfig[]) => await onSave(next),
     mutationKey: saveKey,
+    // The engine is on loopback: the browser's online state says nothing about whether it answers.
+    networkMode: 'always',
     retry: false,
   }));
   const saving = $derived(save.isPending);

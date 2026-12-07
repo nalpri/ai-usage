@@ -41,6 +41,8 @@
     mutationFn: async ({ input, simulator }: { input: DelegationSimulateInput; simulator: DelegationPageClient }) =>
       await simulator.simulate(input),
     mutationKey: simulationKey,
+    // The engine is on loopback: the browser's online state says nothing about whether it answers.
+    networkMode: 'always',
     retry: false,
   }));
   const pending = $derived(simulation.isPending);
