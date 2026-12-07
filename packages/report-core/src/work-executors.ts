@@ -1,4 +1,6 @@
 import { isRecord } from './datasets';
+import type { DelegationProvider } from './delegation-vocabulary';
+import { HARNESS_METADATA } from './harness-metadata';
 import { normalizeIsoTimestamp } from './provider-status';
 import { isPrintableSkillObservationText } from './skill-observation';
 import { ACCOUNT_FINGERPRINT_LENGTH, isExecutorAccountFingerprint } from './work-routing-vocabulary';
@@ -213,16 +215,37 @@ const hasOnlyKeys = (record: Record<string, unknown>, keys: ReadonlySet<string>)
 
 export const isExecutorHarness = (value: unknown): value is ExecutorHarness => isOneOf(EXECUTOR_HARNESSES, value);
 
+/**
+ * What an executor harness is called, which CLI runs it, which provider and quota family it bills
+ * against and how its sign-in is checked. A call site reads this table and never chooses between
+ * the harnesses itself: a binary choice silently gives the second answer to a third harness, while
+ * a harness missing here is a compile error.
+ */
+export interface ExecutorHarnessProfile {
+  /** The CLI subcommand that reports the sign-in state without prompting. */
+  readonly authStatusCommand: string;
+  /** The CLI binary that runs the harness. */
+  readonly command: string;
+  /** The provider family: the first segment of its quota key and the harness key its sessions are collected under. */
+  readonly family: 'claude' | 'codex';
+  readonly provider: DelegationProvider;
+}
+
+export const EXECUTOR_HARNESS_PROFILES: Readonly<Record<ExecutorHarness, ExecutorHarnessProfile>> = {
+  'claude-code': { authStatusCommand: 'auth status', command: 'claude', family: 'claude', provider: 'anthropic' },
+  codex: { authStatusCommand: 'login status', command: 'codex', family: 'codex', provider: 'openai' },
+};
+
+/** The name a person reads for an executor harness, from the one harness label table. */
+export const executorHarnessLabel = (harness: ExecutorHarness): string =>
+  HARNESS_METADATA[EXECUTOR_HARNESS_PROFILES[harness].family].label;
+
 /** The provider family a harness bills against; the first segment of its quota key. */
 export const executorHarnessFamily = (harness: ExecutorHarness): 'claude' | 'codex' =>
-  harness === 'claude-code' ? 'claude' : 'codex';
+  EXECUTOR_HARNESS_PROFILES[harness].family;
 
-export const executorHarnessForFamily = (family: string): ExecutorHarness | null => {
-  if (family === 'claude') {
-    return 'claude-code';
-  }
-  return family === 'codex' ? 'codex' : null;
-};
+export const executorHarnessForFamily = (family: string): ExecutorHarness | null =>
+  EXECUTOR_HARNESSES.find((harness) => EXECUTOR_HARNESS_PROFILES[harness].family === family) ?? null;
 
 export const executorDeclarationKey = (
   declaration: Pick<ExecutorDeclaration, 'accountScope' | 'harness' | 'machineId'>,
