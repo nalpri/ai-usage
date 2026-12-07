@@ -33,26 +33,14 @@ import {
   startSourceJobTransition as startSourceJobTransitionUnchecked,
 } from './source-control-state';
 
-/**
- * The lifecycle a source's job, policy and availability imply (plan 145 C2), written here apart
- * from `sourceLifecycle` so the projection is checked against the rule, not against itself.
- */
-const impliedLifecycle = (source: InternalSourceState): SourceLifecycle => {
-  if (source.job === 'running') {
-    return source.enabled ? 'running' : 'pausing';
-  }
-  if (!(source.enabled && source.availability === 'detected')) {
-    return 'dormant';
-  }
-  return source.job === 'queued' ? 'queued' : 'scheduled';
-};
-
 /** A source with the lifecycle it shows, for assertions on the internal state. */
 const withLifecycle = (source: InternalSourceState) => ({ ...source, lifecycle: sourceLifecycle(source) });
 
-/** What breaks "the lifecycle a source shows follows from its one job" in `source`, if anything. */
-const incoherence = (source: InternalSourceState, lifecycle: SourceLifecycle): string | undefined => {
-  const { job } = source;
+/**
+ * What breaks "the lifecycle a source shows follows from its one job" in `source`, if anything.
+ * The exact rule is pinned once, by literal values, in the `sourceLifecycle` table test below.
+ */
+const incoherence = ({ job }: InternalSourceState, lifecycle: SourceLifecycle): string | undefined => {
   if ((job === 'running') !== (lifecycle === 'running' || lifecycle === 'pausing')) {
     return `job ${job} with lifecycle ${lifecycle}`;
   }
@@ -62,10 +50,7 @@ const incoherence = (source: InternalSourceState, lifecycle: SourceLifecycle): s
   if (job === 'queued' && !(lifecycle === 'queued' || lifecycle === 'dormant')) {
     return `queued with lifecycle ${lifecycle}`;
   }
-  const implied = impliedLifecycle(source);
-  return lifecycle === implied
-    ? undefined
-    : `lifecycle ${lifecycle} where the job, policy and availability imply ${implied}`;
+  return undefined;
 };
 
 /** Throws when the view of `state` is incoherent with its sources' jobs (an assertion helper outside `test()`, as the walk does). */
@@ -227,6 +212,34 @@ describe('source control state transitions', () => {
     expect(reasonAfterCompletion(timedOut, undefined, true).code).toBe('timed-out');
     expect(sourceLifecycle({ ...source, availability: 'not-detected', enabled: true })).toBe('dormant');
     expect(reasonForAvailability('not-detected').code).toBe('input-missing');
+  });
+
+  test('derives the lifecycle a source shows from its job, policy and availability', () => {
+    // enabled, availability, then the lifecycle for no job, a queued job and a running job.
+    const table = [
+      [true, 'detected', 'scheduled', 'queued', 'running'],
+      [true, 'not-detected', 'dormant', 'dormant', 'running'],
+      [true, 'unsupported', 'dormant', 'dormant', 'running'],
+      [true, 'misconfigured', 'dormant', 'dormant', 'running'],
+      [false, 'detected', 'dormant', 'dormant', 'pausing'],
+      [false, 'not-detected', 'dormant', 'dormant', 'pausing'],
+      [false, 'unsupported', 'dormant', 'dormant', 'pausing'],
+      [false, 'misconfigured', 'dormant', 'dormant', 'pausing'],
+    ] as const satisfies readonly (readonly [
+      boolean,
+      SourceAvailability,
+      SourceLifecycle,
+      SourceLifecycle,
+      SourceLifecycle,
+    ])[];
+    const derived = table.map(([enabled, availability]) => [
+      enabled,
+      availability,
+      sourceLifecycle({ availability, enabled, job: 'none' }),
+      sourceLifecycle({ availability, enabled, job: 'queued' }),
+      sourceLifecycle({ availability, enabled, job: 'running' }),
+    ]);
+    expect(derived).toEqual(table.map((row) => [...row]));
   });
 
   test('keeps a picked run in pausing when policy is disabled', () => {
