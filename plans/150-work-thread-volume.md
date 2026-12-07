@@ -1028,3 +1028,21 @@ rows in `local-collectors/src/codex-history.ts` (`codexCollectedSession`, around
 - The single form (`machineId`, `links`) and the batched form (`threads`) of
   `queryWorkThreadSessionEvidence` reach the same sessions for this task; neither
   sets `truncated`.
+
+### 2026-12-07: Step 0 gate (operator decision D1)
+
+The real-store check ran on a read-only copy of the operator's store, deleted afterwards.
+Of the tasks that have at least one linked session, about two thirds would show an exact
+figure, about a third a lower bound (`≥`), and none "Usage not measured". The causes of a
+lower bound do not overlap: a linked session with more than 20 direct children (the most
+frequent), a row whose sort data is partial, and a model without a price. No link was
+unresolved and no campaign fell short. Caveats: the check reads explicitly linked sessions
+only, so it under-counts children and branch sessions, and the population is small.
+Verdict: D1's test for stopping ("most tasks would read 'Usage not measured' or `≥` on
+nearly every row") is not met, so the slice is built as planned (D1 (a)). D3 stays (a);
+its follow-up (b) is worth planning after the slice, since the bound of 20 direct children
+is the first cause of a lower bound. The STOP of Step 0 that fired on a synthetic row (a
+Claude session found only in prompt history is served with `cost_known = 0` while its
+measured state is zero) does not block the gate: that row is `usage_unavailable`, which
+the slice keeps out of the API value. Step 2 no longer waits for plan 143 packet C, which
+was not taken.
