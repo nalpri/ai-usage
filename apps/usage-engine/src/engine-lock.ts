@@ -731,11 +731,8 @@ const createRecoveryClaim = async (
     }
     return claim;
   } catch (error) {
-    const claimStats = await lstat(claimPath).catch(() => undefined);
-    if (claimStats?.isFile() && !claimStats.isSymbolicLink()) {
-      throw await withdrawFailedRecoveryClaim({ identity: claimStats, path: claimPath }, error);
-    }
-    throw error;
+    // Only the stale lock this start linked is its claim: a file that replaced it at the name is preserved.
+    throw await withdrawFailedRecoveryClaim({ identity: expectedIdentity, path: claimPath }, error);
   }
 };
 

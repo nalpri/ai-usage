@@ -1527,6 +1527,40 @@ describe('usage engine writer lock', () => {
       });
     });
 
+    test("a file that replaced this start's new claim while it was read is preserved, and the failure says so", async () => {
+      const { lockPath, stateDirectory, staleText, storeDirectory } = await staleStore();
+      const replacementText = `${staleText.trimEnd()} \n`;
+      let ownClaimPath: string | undefined;
+
+      const failure = await failureOf(
+        acquireWithSteps(stateDirectory, async (step, claimPath) => {
+          if (
+            step === 'opened' &&
+            ownClaimPath === undefined &&
+            path.basename(claimPath).includes(`-${process.pid}-`)
+          ) {
+            ownClaimPath = claimPath;
+            const replacement = path.join(storeDirectory, 'replacement');
+            await writeFile(replacement, replacementText, { mode: 0o600 });
+            await rename(replacement, claimPath);
+          }
+        }),
+      );
+
+      expect(failure).toBeInstanceOf(AggregateError);
+      expect(failure).not.toBeInstanceOf(UsageEngineWriterLockContendedError);
+      expect(failure).toMatchObject({ message: expect.stringContaining('its claim was not withdrawn') });
+      expect((failure as AggregateError).errors.map(({ message }: Error) => message)).toEqual([
+        expect.stringContaining('recovery claim changed while it was read'),
+        expect.stringContaining('recovery claim changed before withdrawal'),
+      ]);
+      expect(await claimsIn(storeDirectory)).toEqual([ownClaimPath as string]);
+      expect(await readFile(ownClaimPath as string, 'utf8')).toBe(replacementText);
+      expect(await readFile(lockPath, 'utf8')).toBe(staleText);
+      expect((await lstat(lockPath)).nlink).toBe(1);
+      expect(await otherArtifactsIn(storeDirectory)).toEqual([]);
+    });
+
     test('a live peer that withdraws its claim after this start sampled it does not refuse this start', async () => {
       const { lockPath, stateDirectory, storeDirectory } = await staleStore();
       // The peer was elected, timed out draining this start's intent, and withdraws its claim.
