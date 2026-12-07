@@ -72,8 +72,11 @@ project doc) Codex loads from the checkout as instructions. Both Codex paths now
 `cli-unqualified` before any thread starts; the exec path has no such read and relies on the
 override alone (its limit, "-c overrides are not validated by the CLI", already says so). The
 app-server review now also refuses a checkout carrying `.codex/config.toml`
-(`project-config-present`) before the app-server is opened, as the exec worker already did. The
-delegation guarantee lists the control "project instruction files (AGENTS.md) not loaded".
+(`project-config-present`), as the exec worker already did. On both paths the refusal is checked
+before any Codex process starts and again immediately before Codex starts in the checkout (after
+the version probe and the scope preparation on the app-server path, after the CLI qualification on
+the exec path); a file written after that last check is not seen. The delegation guarantee lists
+the control "project instruction files (AGENTS.md) not loaded".
 Checked against codex-cli 0.174.0 from a scratch repository whose `AGENTS.md` asks for a
 canary word (plan 136, check V2): the exec worker answered without it (the same vector without
 the override answered with it), and the app-server launched with this vector echoed

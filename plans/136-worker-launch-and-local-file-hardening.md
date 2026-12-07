@@ -1195,6 +1195,12 @@ operator's decision of 2026-12-07 to accept the V2 evidence as recorded on
   model turn showed that the canary is ignored there. The product's own
   credit guard refused the launch before any model turn; the guard is
   unchanged.
+- **`.codex/config.toml`**: both launches refuse a checkout that carries
+  it (`project-config-present`), checked before any Codex process starts
+  and again immediately before Codex starts in the checkout (after the
+  version probe and the scope preparation on the app-server path, after
+  the CLI qualification on the exec path). A file written after that last
+  check is not seen.
 - No real harness CLI was run for this reintegration: the packet was
   cherry-picked onto today's main, its tests were seen failing with the two
   source changes reverted by hand and passing with them, and the guarantee's
