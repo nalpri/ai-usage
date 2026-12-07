@@ -92,7 +92,7 @@ const normalizeRolloutObservation = (
   const observation: ProviderQuotaObservation = {
     accountScope: request.accountScope ?? null,
     machineId: request.machineId,
-    machineLabel: request.machineLabel ?? null,
+    machineLabel: status.machineLabel ?? null,
     observedAt: timestamp,
     plan: status.plan ?? null,
     providerGeneratedAt: null,

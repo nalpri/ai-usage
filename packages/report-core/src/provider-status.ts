@@ -375,7 +375,11 @@ export const normalizeCodexRateLimitStatus = (input: CodexRateLimitStatusInput):
     return null;
   }
   const generatedAt = normalizeIsoTimestamp(input.generatedAt) ?? new Date().toISOString();
+  // Identity comes from the request, not the line: a blank value is carried as none, so it never makes the
+  // status one the validator refuses, and the line is never dropped for it.
   const accountId = optionalString(input.accountId);
+  const machineId = optionalString(input.machineId);
+  const machineLabel = optionalString(input.machineLabel);
   const blocked = blockedFromWindow(rateLimits);
   const primary = normalizeCodexWindow(
     'primary',
@@ -407,8 +411,8 @@ export const normalizeCodexRateLimitStatus = (input: CodexRateLimitStatusInput):
     state: deriveState(windows, warnings),
     plan: optionalString(rateLimits.plan_type) ?? optionalString(payload?.plan_type) ?? null,
     ...(accountId ? { accountLabel: accountId } : {}),
-    ...(input.machineId === undefined ? {} : { machineId: input.machineId }),
-    ...(input.machineLabel === undefined ? {} : { machineLabel: input.machineLabel }),
+    ...(machineId === null ? {} : { machineId }),
+    ...(machineLabel === null ? {} : { machineLabel }),
     ...(creditsValue === null ? {} : { creditsBalance: String(creditsValue), resetCreditsAvailable: creditsValue }),
     ...(warnings.length ? { warnings } : {}),
     windows,

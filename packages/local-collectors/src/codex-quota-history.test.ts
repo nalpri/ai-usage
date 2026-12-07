@@ -785,3 +785,50 @@ describe('what the two Codex rate-limit readers emit is what their consumers acc
     }
   });
 });
+
+describe('a machine label from the request never makes a Codex rate-limit reader drop a line', () => {
+  const labels: ReadonlyArray<{ label: string; name: string; stored: string | null }> = [
+    { label: '  ', name: 'spaces', stored: null },
+    { label: '\t', name: 'a tab', stored: null },
+    { label: '', name: 'an empty label', stored: null },
+    { label: 'Laptop', name: 'an ordinary label', stored: 'Laptop' },
+  ];
+
+  test.each(labels)('$name: both readers read both lines', async ({ label, stored }) => {
+    const home = mkdtempSync(path.join(tmpdir(), 'ai-usage-codex-machine-label-'));
+    try {
+      const sessions = path.join(home, '.codex', 'sessions', '2026', '07', '15');
+      mkdirSync(sessions, { recursive: true });
+      writeFileSync(
+        path.join(sessions, 'rollout.jsonl'),
+        `${event('2026-07-15T10:00:00.000Z', 20)}\n${event('2026-07-15T10:10:00.000Z', 30)}\n`,
+      );
+      const storage = createLocalHistoryStorage(home);
+      const identity = { machineId: 'machine-1', machineLabel: label };
+      const backfill = await Effect.runPromise(
+        collectCodexRolloutQuotaBatch({ ...identity, from: new Date('2026-07-01T00:00:00.000Z') }).pipe(
+          Effect.provideService(LocalHistoryStorage, storage),
+        ),
+      );
+      const latest = await Effect.runPromise(
+        findLatestCodexProviderStatus(identity).pipe(Effect.provideService(LocalHistoryStorage, storage)),
+      );
+
+      expect(backfill.observations.map(parseProviderQuotaObservation)).toEqual(backfill.observations);
+      expect(backfill.observations.map(({ machineLabel, observedAt }) => [observedAt, machineLabel])).toEqual([
+        ['2026-07-15T10:00:00.000Z', stored],
+        ['2026-07-15T10:10:00.000Z', stored],
+      ]);
+      // A blank label is carried as no label: the status has none, and it passes the status validator.
+      expect(latest === null || isProviderStatusDataset(createProviderStatusDataset([latest]))).toBe(true);
+      const last = backfill.observations.at(-1);
+      expect({ generatedAt: latest?.generatedAt, label: latest?.machineLabel, windows: latest?.windows }).toEqual({
+        generatedAt: last?.observedAt,
+        label: stored ?? undefined,
+        windows: last?.windows,
+      });
+    } finally {
+      rmSync(home, { force: true, recursive: true });
+    }
+  });
+});
