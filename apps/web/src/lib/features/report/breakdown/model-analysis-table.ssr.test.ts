@@ -4,7 +4,7 @@ import { svelte } from '@sveltejs/vite-plugin-svelte';
 import type { Component } from 'svelte';
 import { createServer } from 'vite';
 import { reportEmptyStateFor } from '../report-empty-state';
-import { modelAnalysisEmptyMessage } from './model';
+import { modelAnalysisEmptyMessage, projectBreakdownRow } from './model';
 
 interface SvelteServerModule {
   render: (component: Component, options?: { props?: Record<string, unknown> }) => { body: string };
@@ -64,13 +64,17 @@ const viteServer = await createServer({
 });
 const closeViteServer = (): Promise<void> => viteServer.close();
 afterAll(closeViteServer);
-const [componentModule, dashboardModule, serverModule] = await Promise.all([
+const [componentModule, dashboardModule, breakdownRowModule, projectSummaryModule, serverModule] = await Promise.all([
   viteServer.ssrLoadModule('/apps/web/src/lib/features/report/breakdown/model-analysis-table.svelte'),
   viteServer.ssrLoadModule('/apps/web/src/lib/features/report/breakdown/dashboard-breakdown.svelte'),
+  viteServer.ssrLoadModule('/apps/web/src/lib/features/report/breakdown/breakdown-row.svelte'),
+  viteServer.ssrLoadModule('/apps/web/src/lib/features/report/breakdown/project-summary.svelte'),
   viteServer.ssrLoadModule('svelte/server'),
 ]);
 const component = componentFrom(componentModule);
 const dashboard = componentFrom(dashboardModule);
+const breakdownRow = componentFrom(breakdownRowModule);
+const projectSummary = componentFrom(projectSummaryModule);
 const { render } = rendererFrom(serverModule);
 
 const columnLabels = [
@@ -231,5 +235,57 @@ describe('model comparison bars', () => {
     expect(comparison.match(/data-lower-bound="true"/g)).toHaveLength(1);
     expect(comparison).toContain('no measure');
     expect(comparison).toContain('width: 100%');
+  });
+});
+
+const PARTIAL_MARKER_PATTERN = /<button[^>]*aria-label="Partially measured"/;
+const PARTIAL_ROW_MARKER_PATTERN = /<button[^>]*aria-label="Partial API value"/g;
+const VALUE_TITLE_PATTERN = /title="(?:Estimated API-equivalent|Partially measured|Known API-value)/;
+
+describe('Analysis API-value provenance', () => {
+  const project = (key: string, priced: number) => ({
+    cache: 10,
+    cost: 4,
+    fresh: 20,
+    key,
+    label: key,
+    lineMeasurement: { measuredSessions: 0, totalSessions: 2 },
+    linesAdded: 0,
+    linesDeleted: 0,
+    priced,
+    sessions: 2,
+    tools: 0,
+    turns: 0,
+  });
+
+  test('a harness row marks a partially measured value and leaves an exact one bare', () => {
+    const renderRow = (overrides: Partial<AnalyticsGroup>) =>
+      render(breakdownRow, {
+        props: { onFilter: () => undefined, view: projectBreakdownRow(group('Codex', overrides), 'Codex', 12) },
+      }).body;
+    const partial = renderRow({ unpriced: 1, unpricedFreshTokens: 40 });
+    expect(partial).toMatch(PARTIAL_MARKER_PATTERN);
+    expect(partial).not.toMatch(VALUE_TITLE_PATTERN);
+    const exact = renderRow({});
+    expect(exact).not.toMatch(PARTIAL_MARKER_PATTERN);
+    expect(exact).not.toMatch(VALUE_TITLE_PATTERN);
+  });
+
+  test('a project marks a partly priced value in both layouts and leaves an exact one bare', () => {
+    const renderProjects = (priced: number) =>
+      render(projectSummary, {
+        props: {
+          emptyMessage: 'No projects',
+          groups: [project('synthetic-project', priced)],
+          onManageProjectGroups: () => undefined,
+          onProjectFilter: () => undefined,
+        },
+      }).body;
+    const partial = renderProjects(1);
+    expect(partial.match(PARTIAL_ROW_MARKER_PATTERN)).toHaveLength(2);
+    expect(partial).not.toMatch(VALUE_TITLE_PATTERN);
+    const exact = renderProjects(2);
+    expect(exact.match(PARTIAL_ROW_MARKER_PATTERN)).toBeNull();
+    expect(exact).not.toMatch(VALUE_TITLE_PATTERN);
   });
 });

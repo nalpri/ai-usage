@@ -111,9 +111,10 @@ describe('session table Svelte rendering', () => {
     expect(body.match(/data-session-campaign-annotation/g)?.length ?? 0).toBe(2);
     expect(body).not.toMatch(EXTRA_CAMPAIGN_SEPARATOR_PATTERN);
     expect(body).toContain('+ 1 automated review · 1.2k fresh');
-    expect(body).toContain('data-scope="tooltip"');
+    // Provenance markers are popovers: a tap, a click or Enter opens their explanation.
+    expect(body).toContain('data-scope="popover"');
     expect(body).toContain('data-part="trigger"');
-    expect(body).toContain('aria-label="Derived title:');
+    expect(body).toContain('aria-label="Derived title');
     expect(body).toContain('aria-pressed="false"');
     expect(body).toContain('title="Filter by synthetic-project"');
     expect(body).toContain('title="Filter by gpt-5.4"');
@@ -185,7 +186,8 @@ describe('session table Svelte rendering', () => {
     const tokensBody = render(fixture, { props: { preset: 'tokens' } }).body;
     expect(
       tokensBody.match(
-        /aria-label="Derived title:[^"]*Partial session:[^"]*Applies to Input tokens, Output tokens, Cache read, Fresh tokens\./g,
+        // One marker names both facts; the shared one, with the columns it applies to, is its popover content.
+        /aria-label="Derived title, Partial session"/g,
       )?.length ?? 0,
     ).toBe(1);
     expect(tokensBody.match(/data-provenance-shared="partial-session"/g)?.length ?? 0).toBe(4);

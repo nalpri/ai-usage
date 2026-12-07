@@ -14,6 +14,7 @@ const CHART_VIEW_PATTERN = /Chart view:/;
 const DELEGATED_LEGEND_PATTERN = /^Delegated\b/;
 const HUMAN_LEGEND_PATTERN = /^Human\b/;
 const API_VALUE_BUCKET_PATTERN = /API value: \$/;
+const PARTIALLY_MEASURED_BUCKET_PATTERN = /Partially measured\.$/;
 const PROCESSED_TOKEN_BUCKET_PATTERN = /Processed tokens: [0-9,]+ tokens$/;
 const PUNCHCARD_CELL_BUTTON_PATTERN = /^Filter report to /;
 const PUNCHCARD_CELL_LABEL_PATTERN =
@@ -1196,4 +1197,47 @@ test('announces each brush handle as a slider over the day it selects', async ({
 
   await brush.getByRole('slider', { name: 'Start date' }).press('ArrowRight');
   await expect(brush.getByRole('slider', { name: 'Start date' })).toHaveAttribute('aria-valuetext', 'May 13, 2026');
+});
+
+test('keeps a partially measured day inspected while the pointer reaches its provenance marker', async ({ page }) => {
+  // The fixture's one partially priced day lies outside the default 30-day range.
+  await openHydratedReport(page, '/?range=all');
+  await waitForFocusedReportSettled(page);
+  const activity = activityFor(page);
+  const chart = activity.locator('[data-report-range-part="chart"]');
+  await expect(chart.getByRole('img', { name: PARTIALLY_MEASURED_BUCKET_PATTERN })).toHaveCount(1);
+  const bars = await chart
+    .getByRole('img')
+    .evaluateAll((elements) => elements.map((element) => element.getAttribute('aria-label') ?? ''));
+  const partialIndex = bars.findIndex((label) => PARTIALLY_MEASURED_BUCKET_PATTERN.test(label));
+  const hoverLayer = activity.getByRole('button', {
+    name: 'Inspect activity timeline. Use arrow keys to inspect days.',
+  });
+  await hoverLayer.scrollIntoViewIfNeeded();
+  const layerBox = await hoverLayer.boundingBox();
+  if (!layerBox) {
+    throw new Error('The inspection layer must expose geometry');
+  }
+  // Its value is unknown, so the bar has no height: inspection follows the pointer's column.
+  const columnX = layerBox.x + (layerBox.width * (partialIndex + 0.5)) / bars.length;
+  await page.mouse.move(columnX, layerBox.y + layerBox.height / 2);
+  const readout = activity.locator('[data-timeline-readout]');
+  const marker = readout.getByRole('button', { exact: true, name: 'Partially measured' });
+  await expect(marker).toBeVisible();
+  const [readoutBox, markerBox] = await Promise.all([readout.boundingBox(), marker.boundingBox()]);
+  if (!(readoutBox && markerBox)) {
+    throw new Error('The readout and its marker must expose geometry');
+  }
+  // Straight down out of the chart, across the axis rows, then along the readout to its marker: the
+  // inspected day survives the trip.
+  await page.mouse.move(columnX, readoutBox.y + readoutBox.height / 2, { steps: 5 });
+  await page.mouse.move(markerBox.x + markerBox.width / 2, markerBox.y + markerBox.height / 2, { steps: 5 });
+  await marker.click();
+  await expect(page.getByRole('dialog', { name: 'Partially measured' })).toContainText(
+    'come from models with no published price',
+  );
+  // Leaving the chart ends the inspection, and the marker's explanation with it.
+  await page.mouse.move(2, 2, { steps: 5 });
+  await expect(readout).toHaveCount(0);
+  await expect(page.getByRole('dialog', { name: 'Partially measured' })).toHaveCount(0);
 });

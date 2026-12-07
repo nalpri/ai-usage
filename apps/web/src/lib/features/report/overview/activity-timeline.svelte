@@ -111,6 +111,7 @@
   const rangeTotal = css({ fontWeight: 600, textStyle: 'numeric', mr: '4px' });
   const readout = css({ display: 'grid', gap: '5px', p: '9px', borderRadius: 'md', bg: 'track', fontSize: '11px' });
   const readoutRow = css({ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: '8px' });
+  const valueWithMarker = css({ alignItems: 'center', display: 'inline-flex', flexWrap: 'wrap', gap: '4px' });
   const empty = css({
     display: 'grid',
     placeItems: 'center',
@@ -276,6 +277,30 @@
     inspectedIndex = index;
     onInspect(index);
   };
+  let chartElement: HTMLDivElement | undefined = $state();
+  let legendElement: HTMLUListElement | undefined = $state();
+  // The readout carries the marker that explains a non-exact value, so the inspected day survives a
+  // pointer travelling from the chart down to it, and a focus moving into it or into the marker's
+  // popover. Leaving the chart, or moving onto the legend, ends the inspection.
+  const keepsInspection = (target: EventTarget | null): boolean =>
+    target instanceof Element &&
+    ((chartElement?.contains(target) === true && legendElement?.contains(target) !== true) ||
+      target.closest('[data-scope="popover"][data-part="content"]') !== null);
+  const releaseInspection = (event: FocusEvent | MouseEvent): void => {
+    if (!keepsInspection(event.relatedTarget)) {
+      inspectedIndex = null;
+    }
+  };
+  // Leaving the whole chart is a pointer-only signal on a non-interactive container; keyboard focus
+  // leaving the readout is handled by its own `focusout`.
+  $effect(() => {
+    const element = chartElement;
+    if (!element) {
+      return;
+    }
+    element.addEventListener('mouseleave', releaseInspection);
+    return () => element.removeEventListener('mouseleave', releaseInspection);
+  });
   // Pointer and keyboard address the buckets actually drawn, so inspection can
   // never land on a day the report range excluded.
   const inspectFromPointer = (event: MouseEvent): void => {
@@ -396,6 +421,7 @@
   class={chart}
   data-timeline-labels-settled={retainedTickIds === null ? 'false' : 'true'}
   data-timeline-metric={metric}
+  bind:this={chartElement}
 >
   {#if timeline && timeline.buckets.length > 0}
     <ul
@@ -403,13 +429,14 @@
       aria-label={`${timeline.dimension} timeline legend`}
       class={legend}
       data-report-range-part="total-legend"
+      bind:this={legendElement}
     >
       <!-- Only the session count earns a slot here. In value mode this restated the hero verbatim,
            and in share mode it was a constant 100%; the per-series shares below carry the split. -->
       {#if value !== 'share' && metric !== 'cost'}
         {@const summaryValue = presentedAmount(summary.total, summary.total, summary.priceMeasurement)}
         {@const rangeTotalLabel = lowerBoundWindowLabel(summaryValue.label, summary.total, summary.lowerBound)}
-        <li class={rangeTotal} data-report-range-total title={summaryValue.title ?? undefined}>{rangeTotalLabel}</li>
+        <li class={rangeTotal} data-report-range-total>{rangeTotalLabel}</li>
       {/if}
       {#each legendSeries as series (series.key)}
         {@const total = legendSummary.totalsByKey.get(series.key) ?? 0}
@@ -545,7 +572,7 @@
         class={timelineHoverLayer}
         onfocus={() => inspect(inspectedIndex ?? bars[0]?.index ?? 0)}
         onkeydown={onChartKeydown}
-        onmouseleave={() => (inspectedIndex = null)}
+        onmouseleave={releaseInspection}
         onmousemove={inspectFromPointer}
         title="Inspect activity in the selected report range"
         type="button"
@@ -582,21 +609,27 @@
     {/if}
     {#if readoutData}
       {@const readoutValue = presentedAmount(readoutData.total, readoutData.total, readoutData.bucket.priceMeasurement)}
-      <div aria-live="polite" class={readout} data-timeline-readout role="status">
+      <div aria-live="polite" class={readout} data-timeline-readout onfocusout={releaseInspection} role="status">
         <div class={readoutRow}>
           <strong>{fmtDateOnly(readoutData.bucket.date)}</strong>
-          <span title={readoutValue.title ?? undefined}>{metricLabel}: {readoutValue.label}</span>
-          {#if readoutValue.provenance}
-            <span title={readoutValue.provenance.description}>{readoutValue.provenance.label}</span>
-          {/if}
+          <span class={valueWithMarker}
+            >{metricLabel}: {readoutValue.label}
+            {#if readoutValue.provenance}
+              <span>{readoutValue.provenance.label}</span>
+              <ProvenanceMarker facts={[readoutValue.provenance]} />
+            {/if}
+          </span>
         </div>
         {#each readoutData.rows as row (row.key)}
           {@const showTrend = readoutData.hasPrevious && timelineTrendIsVisible(row.delta)}
           {@const rowValue = presentedAmount(row.value, readoutData.total, row.priceMeasurement)}
           <div class={readoutRow} data-active={hoveredKey === row.key ? 'true' : 'false'}>
             <span>{row.label}</span>
-            <span title={rowValue.title ?? undefined}>
+            <span class={valueWithMarker}>
               {rowValue.label}
+              {#if rowValue.provenance}
+                <ProvenanceMarker facts={[rowValue.provenance]} />
+              {/if}
               · {fmtPct(timelineSharePercent(row.value, readoutData.total))}
               {#if showTrend}
                 {@const rose = (row.delta ?? 0) >= 0}
@@ -615,7 +648,12 @@
           )}
           <div class={readoutRow} title={originGapDescription(readoutData.bucket.unclassified)}>
             <span>Not classified</span>
-            <span title={gapValue.title ?? undefined}>{gapValue.label}</span>
+            <span class={valueWithMarker}
+              >{gapValue.label}
+              {#if gapValue.provenance}
+                <ProvenanceMarker facts={[gapValue.provenance]} />
+              {/if}</span
+            >
           </div>
         {/if}
       </div>

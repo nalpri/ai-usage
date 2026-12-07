@@ -1,8 +1,8 @@
 <script lang="ts">
   import { css } from '@ai-usage/design-system/css';
-  import { type ProvenanceMarkerFact, provenanceMarkerGlyph, provenanceTitle } from './provenance';
+  import Popover from './popover.svelte';
+  import { type ProvenanceMarkerFact, provenanceMarkerGlyph, provenanceMarkerName } from './provenance';
   import { provenanceMarkerStyle, provenanceMarkerWarningStyle } from './styles';
-  import Tooltip from './tooltip.svelte';
 
   interface Props {
     facts: readonly ProvenanceMarkerFact[];
@@ -10,22 +10,43 @@
 
   let { facts }: Props = $props();
   const hasWarning = $derived(facts.some((fact) => fact.severity === 'warning'));
-  const title = $derived(provenanceTitle(facts));
+  const name = $derived(provenanceMarkerName(facts));
+  // A short explanation: the popover surface, sized to its text rather than to an action menu.
+  const contentClass = css({
+    zIndex: 70,
+    display: 'grid',
+    gap: '6px',
+    maxW: 'min(60ch, calc(100vw - 32px))',
+    p: '10px 12px',
+    border: '1px solid token(colors.line)',
+    borderRadius: 'md',
+    bg: 'surface',
+    boxShadow: 'overlay',
+    color: 'ink',
+    fontSize: '12px',
+    lineHeight: 1.5,
+    animation: 'fadeIn 0.12s ease-out',
+  });
+  const factClass = css({ m: 0 });
 </script>
 
+<!--
+  A popover rather than a tooltip: a tap opens it as well as a pointer click or Enter/Space, and
+  Escape closes it and returns focus to the marker. The marker is named by its fact labels; the
+  descriptions are the content of the dialog it opens.
+-->
 {#if facts.length > 0}
-  <Tooltip content={title}>
-    {#snippet trigger(
-      _triggerProps,
-    )}
-      <button
-        {..._triggerProps}
-        aria-label={title}
-        class={css(provenanceMarkerStyle, hasWarning && provenanceMarkerWarningStyle)}
-        type="button"
-      >
-        {provenanceMarkerGlyph(facts)}
-      </button>
+  <Popover
+    contentAriaLabel={name}
+    {contentClass}
+    triggerAriaLabel={name}
+    triggerClass={css(provenanceMarkerStyle, hasWarning && provenanceMarkerWarningStyle)}
+  >
+    {#snippet trigger()}
+      <span aria-hidden="true">{provenanceMarkerGlyph(facts)}</span>
     {/snippet}
-  </Tooltip>
+    {#each facts as fact, index (index)}
+      <p class={factClass} data-provenance-fact><strong>{fact.label}</strong>: {fact.description}</p>
+    {/each}
+  </Popover>
 {/if}
