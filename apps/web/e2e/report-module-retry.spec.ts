@@ -1,5 +1,7 @@
 import AxeBuilder from '@axe-core/playwright';
+import type { Page } from '@playwright/test';
 import {
+  FOCUSED_REPORT_E2E_CONTROL_KEY,
   FOCUSED_REPORT_E2E_ENABLED_KEY,
   FOCUSED_REPORT_E2E_FAILURE_KEY,
 } from '../src/lib/features/report/composition/focused-report-e2e-fixture';
@@ -7,6 +9,8 @@ import { REPORT_LAZY_MODULE_E2E_FAILURE_KEY } from '../src/lib/features/report/c
 import { expect, openHydratedReport, reportViewsFor, test } from './browser-test';
 
 const MODELS_TAB_URL_PATTERN = /tab=models/;
+// The first refusal, before any Retry has failed.
+const FIRST_REFUSAL_PATTERN = /^The report request is temporarily unavailable\.\s*Retry$/u;
 
 test('a failed view module keeps its own region and Retry beside a failed read, and each Retry asks its own', async ({
   page,
@@ -48,4 +52,52 @@ test('a failed view module keeps its own region and Retry beside a failed read, 
   await expect(moduleFailure).toHaveCount(0);
   await expect(page.locator('[data-dashboard-panel]')).toBeFocused();
   await expect(page).toHaveURL(MODELS_TAB_URL_PATTERN);
+});
+
+const controlFocusedResponse = async (page: Page, action: 'arm' | 'release' | 'waitUntilBlocked'): Promise<void> => {
+  await page.evaluate(
+    async ({ action: requestedAction, controlKey }) => {
+      const control = Reflect.get(globalThis, controlKey);
+      const command = control && typeof control === 'object' ? Reflect.get(control, requestedAction) : undefined;
+      if (typeof command !== 'function') {
+        throw new Error(`Focused E2E response control cannot ${requestedAction}`);
+      }
+      await Promise.resolve(Reflect.apply(command, control, []));
+    },
+    { action, controlKey: FOCUSED_REPORT_E2E_CONTROL_KEY },
+  );
+};
+
+test('a held data Retry that fails again keeps the same refusal region and its focused Retry, and says so', async ({
+  page,
+}) => {
+  await page.addInitScript((key) => Reflect.set(globalThis, key, true), FOCUSED_REPORT_E2E_ENABLED_KEY);
+  await openHydratedReport(page);
+  await page.evaluate((key) => Reflect.set(globalThis, key, true), FOCUSED_REPORT_E2E_FAILURE_KEY);
+  await page
+    .getByRole('textbox', { name: 'Filter sessions by title, project, model, provider, or harness' })
+    .fill('failure-filter');
+  const refusal = page.locator('[data-report-refresh-error]');
+  await expect(refusal).toHaveText(FIRST_REFUSAL_PATTERN);
+  await refusal.evaluate((element) => element.setAttribute('data-test-mounted', 'before-retry'));
+
+  // The Retry is held, then refused again.
+  await controlFocusedResponse(page, 'arm');
+  await page.evaluate((key) => Reflect.set(globalThis, key, true), FOCUSED_REPORT_E2E_FAILURE_KEY);
+  const retry = refusal.getByRole('button', { exact: true, name: 'Retry' });
+  await retry.focus();
+  await page.keyboard.press('Enter');
+  await controlFocusedResponse(page, 'waitUntilBlocked');
+  await expect(refusal).toHaveAttribute('data-test-mounted', 'before-retry');
+  await expect(retry).toHaveAttribute('aria-busy', 'true');
+  await expect(retry).toBeFocused();
+  await controlFocusedResponse(page, 'release');
+  await expect(refusal).toContainText('The report request is temporarily unavailable. Retry failed. Try again.');
+  await expect(refusal).toHaveAttribute('data-test-mounted', 'before-retry');
+  await expect(retry).toHaveAttribute('aria-busy', 'false');
+  await expect(retry).toBeFocused();
+
+  // A Retry the read answers clears the refusal.
+  await page.keyboard.press('Enter');
+  await expect(refusal).toHaveCount(0);
 });

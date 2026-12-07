@@ -5,7 +5,11 @@ import {
   type QueryFailureObservation,
   reportSurfaceRead,
 } from '../../../query/retained-failure.svelte';
-import { createDestinationModules, destinationReadRetry } from './destination-modules.svelte';
+import {
+  createDestinationModules,
+  createSyntheticDestinationRead,
+  destinationReadRetry,
+} from './destination-modules.svelte';
 
 /** What a kept report renders at one render: the refusal region's failure, and the module failure. */
 export interface DestinationSurfaceRender {
@@ -162,6 +166,115 @@ export const mountDestinationSurface = async (options: {
       await (region === 'module' ? modules.retry() : refusal.retry());
       flushSync();
       return true;
+    },
+  };
+};
+
+/** What the synthetic destination's refusal region shows at one render, and whether its Retry is busy. */
+export interface SyntheticReadRender {
+  readonly failure: string | null;
+  readonly pending: boolean;
+}
+
+/**
+ * The synthetic destination's read over its response fixture, wired as the component wires it (tests): the
+ * first request is refused, then every answer is the next one of `answers`. `hold` keeps the next request
+ * in flight until `release`. Every render records the refusal region's text and its busy state.
+ */
+export const mountSyntheticDestinationRead = async (options: {
+  readonly answers: readonly ('answer' | 'refuse')[];
+}) => {
+  const refusal = new Error('The report request is temporarily unavailable.');
+  const answers = ['refuse', ...options.answers];
+  let held: (() => void) | undefined;
+  let holdNext = false;
+  let asked = 0;
+  let rendered = 0;
+  const reported: unknown[] = [];
+  const renders: SyntheticReadRender[] = [];
+  let read: ReturnType<typeof createSyntheticDestinationRead> | undefined;
+  const dispose = $effect.root(() => {
+    const created = createSyntheticDestinationRead({
+      reportFailure: (cause) => {
+        reported.push(cause);
+      },
+      wait: async () => {
+        const answer = answers[asked] ?? 'answer';
+        asked += 1;
+        if (holdNext) {
+          holdNext = false;
+          await new Promise<void>((resolve) => {
+            held = resolve;
+          });
+        }
+        if (answer === 'refuse') {
+          throw refusal;
+        }
+      },
+    });
+    $effect.pre(() => {
+      renders.push({ failure: created.failure, pending: created.pending });
+    });
+    read = created;
+  });
+  const current = (): ReturnType<typeof createSyntheticDestinationRead> => {
+    if (!read) {
+      throw new Error('The read did not mount.');
+    }
+    return read;
+  };
+  const settle = async (): Promise<void> => {
+    for (let turn = 0; turn < 4; turn += 1) {
+      await Promise.resolve();
+    }
+    flushSync();
+  };
+  flushSync();
+  await current().acquire(() => {
+    rendered += 1;
+  });
+  flushSync();
+  return {
+    get asked(): number {
+      return asked;
+    },
+    dispose(): void {
+      dispose();
+      flushSync();
+    },
+    /** The next request stays in flight until `release`. */
+    hold(): void {
+      holdNext = true;
+    },
+    /** How many answered requests rendered their search. */
+    get rendered(): number {
+      return rendered;
+    },
+    /** Lets the held request settle; resolves once it has. */
+    async release(): Promise<void> {
+      held?.();
+      held = undefined;
+      await settle();
+    },
+    /** The renders since the last press. */
+    get renders(): readonly SyntheticReadRender[] {
+      return renders;
+    },
+    /** Every refusal the read handed to the report path. */
+    get reported(): readonly unknown[] {
+      return reported;
+    },
+    /** The reader presses the refusal region's Retry; `settled` is its request, which settles when it does. */
+    async press(): Promise<{ readonly settled: Promise<void> }> {
+      renders.length = 0;
+      const request = current().retry(() => {
+        rendered += 1;
+      });
+      await settle();
+      return { settled: request };
+    },
+    get shown(): SyntheticReadRender {
+      return { failure: current().failure, pending: current().pending };
     },
   };
 };

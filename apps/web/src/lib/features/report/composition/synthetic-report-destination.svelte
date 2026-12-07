@@ -71,7 +71,7 @@
   } from '../range/report-range-model';
   import { reportEmptyStateFor } from '../report-empty-state';
   import { activeTimelineSeriesKeys } from './active-timeline-series';
-  import { createDestinationModules } from './destination-modules.svelte';
+  import { createDestinationModules, createSyntheticDestinationRead } from './destination-modules.svelte';
   import { createFocusedReportE2EFixture } from './focused-report-e2e-fixture';
   import { importReportLazyModule } from './lazy-module-e2e-fixture';
   import { E2E_PROVIDER_QUOTA_FIXTURE_POINT_COUNT } from './provider-quota-e2e-fixture';
@@ -109,8 +109,6 @@
     runtimeMode === 'e2e' && providerHistoryAvailable(E2E_PROVIDER_QUOTA_FIXTURE_POINT_COUNT, true);
   let renderedSearch = $state<DashboardSearch>(untrack(() => search));
   let renderedSearchKey = JSON.stringify(untrack(() => search));
-  let pending = $state(false);
-  let refreshError = $state<string | null>(null);
   // One rule with the live destination: the view the URL asks for loads its module at once, and a module
   // that failed to load has its own region and Retry, beside the failure of the read.
   const modules = createDestinationModules({
@@ -129,28 +127,14 @@
       }),
     shown: () => primary,
   });
-  let responseGeneration = 0;
-  const acquireSearch = async (requestedSearch: DashboardSearch, requestedKey: string): Promise<void> => {
-    const generation = ++responseGeneration;
-    pending = true;
-    refreshError = null;
-    try {
-      await responseFixture?.waitForResponse();
-      if (generation !== responseGeneration) {
-        return;
-      }
-      renderedSearch = requestedSearch;
-      renderedSearchKey = requestedKey;
-    } catch (cause) {
-      if (generation === responseGeneration) {
-        refreshError = cause instanceof Error ? cause.message : 'The report request failed.';
-      }
-      reportUnexpectedPrefetchFailure(cause);
-    } finally {
-      if (generation === responseGeneration) {
-        pending = false;
-      }
-    }
+  // The read of the response fixture; without one every search renders at once.
+  const read = createSyntheticDestinationRead({
+    reportFailure: reportUnexpectedPrefetchFailure,
+    wait: async () => await responseFixture?.waitForResponse(),
+  });
+  const renderSearch = (requestedSearch: DashboardSearch, requestedKey: string) => () => {
+    renderedSearch = requestedSearch;
+    renderedSearchKey = requestedKey;
   };
   $effect(() => {
     const requestedSearch = search;
@@ -163,7 +147,7 @@
     if (requestedKey === renderedSearchKey) {
       return;
     }
-    acquireSearch(requestedSearch, requestedKey).catch(reportUnexpectedPrefetchFailure);
+    read.acquire(renderSearch(requestedSearch, requestedKey)).catch(reportUnexpectedPrefetchFailure);
   });
   // Once the rendered payload describes the committed range, the local preview has nothing left to
   // add, so it retires here rather than on pointerup — the same contract as the live destination.
@@ -177,7 +161,7 @@
     draggedWindowPreview = null;
   });
   onDestroy(() => {
-    responseGeneration += 1;
+    read.stop();
   });
   const { rows: demoSerializedRows, tableRows: _tableRows, ...reportSupport } = demoReportPayload;
   const serializedRows = responseFixture?.overviewRows ?? demoSerializedRows;
@@ -293,8 +277,8 @@
   const primary = $derived(primaryDashboardTabFor(renderedSearch.tab));
   // The data Retry asks the read again; a view module that failed to load has its own Retry.
   const retryReportDestination = async (): Promise<void> => {
-    if (refreshError && responseFixture) {
-      await acquireSearch(search, JSON.stringify(search));
+    if (responseFixture) {
+      await read.retry(renderSearch(search, JSON.stringify(search)));
     }
   };
   const visibleRows = $derived(
@@ -483,7 +467,7 @@
   <ActiveFilters
     hidden={Math.max(0, totalSessionCount - overview.summary.sessionCount)}
     {navigation}
-    pending={_filterPending && pending}
+    pending={_filterPending && read.pending}
     {presentMachineLabel}
     {search}
     stale={_filterPending}
@@ -640,7 +624,7 @@
         totalSessionCount,
       }
     : null}
-  {pending}
+  pending={read.pending}
   range={{
     hidden: false,
     props: {
@@ -651,7 +635,7 @@
       range: renderedSearch.range,
     },
   }}
-  {refreshError}
+  refreshError={read.failure}
   {sessions}
   sessionsReady={modules.sessions !== undefined}
   staleRegions={regionStaleness}

@@ -52,7 +52,7 @@ plugin({
   },
 });
 
-const { mountDestinationSurface } = (await import(
+const { mountDestinationSurface, mountSyntheticDestinationRead } = (await import(
   `${NAMESPACE}:${FIXTURE}`
 )) as typeof import('./destination-modules.fixture.svelte');
 
@@ -189,4 +189,60 @@ describe('a report destination switching views while a module fails', () => {
       }
     });
   }
+});
+
+// The synthetic destination's refusal region over its response fixture: one mounted element while a
+// failure exists, through a held Retry and a Retry that fails again.
+describe('the synthetic destination read refused, then retried', () => {
+  const refused = 'The report request is temporarily unavailable.';
+  const refusedAgain = `${refused} Retry failed. Try again.`;
+
+  test('a held Retry that fails again keeps the refusal at every render and says the Retry failed', async () => {
+    const read = await mountSyntheticDestinationRead({ answers: ['refuse'] });
+    try {
+      expect(read.shown).toEqual({ failure: refused, pending: false });
+      read.hold();
+      const request = await read.press();
+      // While the Retry is held: the same refusal, busy from its own request.
+      expect(read.shown).toEqual({ failure: refused, pending: true });
+      await read.release();
+      await request.settled;
+      expect(read.renders.every((render) => render.failure !== null)).toBe(true);
+      expect(read.shown).toEqual({ failure: refusedAgain, pending: false });
+      expect(read.asked).toBe(2);
+      expect(read.rendered).toBe(0);
+      // The refusal is an expected failure: the report path receives it and keeps it off the error log.
+      expect(read.reported).toHaveLength(2);
+    } finally {
+      read.dispose();
+    }
+  });
+
+  test('a Retry that answers clears the refusal only when the read answers', async () => {
+    const read = await mountSyntheticDestinationRead({ answers: ['answer'] });
+    try {
+      read.hold();
+      const request = await read.press();
+      expect(read.shown).toEqual({ failure: refused, pending: true });
+      await read.release();
+      await request.settled;
+      expect(read.shown).toEqual({ failure: null, pending: false });
+      expect(read.rendered).toBe(1);
+      expect(read.renders.filter((render) => render.failure === null).length).toBeGreaterThan(0);
+    } finally {
+      read.dispose();
+    }
+  });
+
+  test('a Retry with no refusal asks nothing', async () => {
+    const read = await mountSyntheticDestinationRead({ answers: ['answer'] });
+    try {
+      await (await read.press()).settled;
+      await read.press();
+      expect(read.asked).toBe(2);
+      expect(read.shown).toEqual({ failure: null, pending: false });
+    } finally {
+      read.dispose();
+    }
+  });
 });
