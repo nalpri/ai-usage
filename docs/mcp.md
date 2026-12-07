@@ -163,6 +163,13 @@ operator can delete the hidden `.<file name>.<id>.tmp` file by hand.
 
 - Tool inputs are bounded before validation: the SDK refuses a call carrying
   more than 64 array elements and object members before any schema runs.
+- Each tool input is one Effect Schema struct (`packages/mcp-adapter/src/tool-input.ts`,
+  ADR 0107) that both validates the call and is advertised in `tools/list` as
+  JSON Schema draft 2020-12. Unknown keys are refused at every level, the top
+  level included, so an argument a tool does not know is refused rather than
+  dropped; the one open object is the reserved `working-tree` delegation
+  scope, which the composition refuses by reason. A refusal names the field
+  and never the value sent.
 - `work.context` failures map to closed codes (`invalid-input`,
   `scope-too-large` for a scope whose own encoding cannot fit the answer bound,
   `store-missing`, `store-not-upgraded`, `incompatible-store`, `cancelled`,
