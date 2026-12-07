@@ -1539,6 +1539,48 @@ describe('usage engine writer lock', () => {
         expect((await lstat(lockPath)).nlink).toBe(3);
         expect(await otherArtifactsIn(storeDirectory)).toEqual([]);
       });
+
+      test('a link no claim explains keeps the refusal plain when a peer renames its claim after the last sample', async () => {
+        const { lockPath, stateDirectory, staleText, storeDirectory } = await staleStore();
+        const peerClaimPath = recoveryClaimPathFor(lockPath, LATE_PEER_PID);
+        const renamedPeerClaimPath = recoveryClaimPathFor(
+          lockPath,
+          LATE_PEER_PID,
+          'none',
+          'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+        );
+        const extraLinkPath = `${lockPath}.second-link`;
+        let ownClaimPath: string | undefined;
+        let renamed = false;
+
+        const failure = await failureOf(
+          acquireWithSteps(stateDirectory, async (step, claimPath) => {
+            if (step === 'created' && ownClaimPath === undefined) {
+              ownClaimPath = claimPath;
+              await link(lockPath, peerClaimPath);
+              await link(lockPath, extraLinkPath);
+              return;
+            }
+            const ownClaimWithdrawn =
+              ownClaimPath !== undefined && !(await Bun.file(ownClaimPath).exists()) && step === 'listed';
+            if (ownClaimWithdrawn && claimPath === peerClaimPath && !renamed) {
+              // After this start's election gave up, a peer adopts the claim under a new name.
+              renamed = true;
+              await rename(peerClaimPath, renamedPeerClaimPath);
+            }
+          }),
+        );
+
+        expect(renamed).toBe(true);
+        expect(failure).toBeInstanceOf(Error);
+        expect(failure).not.toBeInstanceOf(UsageEngineWriterLockContendedError);
+        expect(failure).toMatchObject({ message: expect.stringContaining('recovery contention did not settle') });
+        expect(await claimsIn(storeDirectory)).toEqual([renamedPeerClaimPath]);
+        await expect(lstat(extraLinkPath)).resolves.toBeDefined();
+        expect(await readFile(lockPath, 'utf8')).toBe(staleText);
+        expect((await lstat(lockPath)).nlink).toBe(3);
+        expect(await otherArtifactsIn(storeDirectory)).toEqual([]);
+      });
     });
 
     describe('a claim that is there and wrong stays refused and preserved', () => {

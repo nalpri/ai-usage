@@ -29,6 +29,7 @@ const LOCK_ACQUISITION_ATTEMPTS = 8;
 const LOCK_TEMPORARY_GRACE_MS = 1000;
 const LOCK_RECOVERY_POLL_MS = 10;
 const LOCK_RECOVERY_SETTLE_DEADLINE_MS = 500;
+const LOCK_LINK_SNAPSHOT_ATTEMPTS = 3;
 const RENDEZVOUS_TEMPORARY_FILE_PATTERN =
   /^\.rendezvous-(\d+)-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.tmp$/;
 const LOCK_TEMPORARY_FILE_PATTERN =
@@ -785,11 +786,52 @@ const electRecoveryClaim = async (
   }
 };
 
+const lstatUnlessAbsent = (filePath: string): Promise<Stats | undefined> =>
+  lstat(filePath).catch((error: unknown) => {
+    if (errorHasCode(error, 'ENOENT')) {
+      return;
+    }
+    throw error;
+  });
+
 /**
- * The refusal of an election that did not settle by its deadline. It is contention when another start's validated
- * claim stood beside this one and every link of the stale lock beyond the lock itself is such a claim, in the last
- * sample or in a fresh listing (a peer may link its claim between the listing and the `lstat`). A link that no claim
- * explains is no peer's, and the refusal stays plain.
+ * Whether every link of the stale lock beyond the lock path is a claim of it, read from one listing taken between two
+ * `lstat`s that agree on the inode's link count and change time (a link, an unlink and a rename each move the change
+ * time), so the count and the listing describe the same moment. `moved` when the lock is gone or is another file, and
+ * `unsettled` when its links kept changing for every snapshot taken: both are what peers do.
+ */
+const staleLockLinksAreClaims = async (
+  lockPath: string,
+  directory: ValidatedStateDirectory,
+  databasePath: string,
+  identity: FileIdentity,
+  atStep: RecoveryClaimStepHook,
+): Promise<boolean | 'moved' | 'unsettled'> => {
+  for (let attempt = 0; attempt < LOCK_LINK_SNAPSHOT_ATTEMPTS; attempt += 1) {
+    const before = await lstatUnlessAbsent(lockPath);
+    if (!(before && sameIdentity(before, identity))) {
+      return 'moved';
+    }
+    const claims = (await listRecoveryClaims(lockPath, directory, databasePath, atStep)).filter((candidate) =>
+      sameIdentity(candidate.identity, identity),
+    );
+    const after = await lstatUnlessAbsent(lockPath);
+    if (!(after && sameIdentity(after, identity))) {
+      return 'moved';
+    }
+    if (after.nlink === before.nlink && after.ctimeMs === before.ctimeMs) {
+      return after.nlink <= claims.length + 1;
+    }
+    await Bun.sleep(LOCK_RECOVERY_POLL_MS);
+  }
+  return 'unsettled';
+};
+
+/**
+ * The refusal of an election that did not settle by its deadline, after this start withdrew its claim. It is contention
+ * when another start's validated claim stood beside this one and, in a consistent snapshot taken now, every link of the
+ * stale lock beyond the lock path is a claim (or the lock moved on, or its links kept changing: peers at work). A link
+ * that no claim explains is no peer's, and the refusal stays plain.
  */
 const unsettledElectionRefusal = async (
   lockPath: string,
@@ -804,18 +846,8 @@ const unsettledElectionRefusal = async (
   if (!(sampledFinal?.isFile() && sameIdentity(sampledFinal, claim.identity) && sampled.length > 1)) {
     return new Error(message);
   }
-  const explained = new Set(sampled.map((candidate) => candidate.path));
-  if (sampledFinal.nlink > explained.size + 1) {
-    for (const candidate of await listRecoveryClaims(lockPath, directory, databasePath, atStep)) {
-      if (sameIdentity(candidate.identity, claim.identity)) {
-        explained.add(candidate.path);
-      }
-    }
-  }
-  explained.add(claim.path);
-  return sampledFinal.nlink <= explained.size + 1
-    ? new UsageEngineWriterLockContendedError(message)
-    : new Error(message);
+  const explained = await staleLockLinksAreClaims(lockPath, directory, databasePath, claim.identity, atStep);
+  return explained === false ? new Error(message) : new UsageEngineWriterLockContendedError(message);
 };
 
 /** Elects this start's new claim. Whatever fails, the claim is withdrawn before the failure leaves. */
