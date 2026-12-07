@@ -1103,7 +1103,7 @@ Operator decision 1 = A.
   "Work · Disk", the `/work/sessions` heading reads "Session intake" (eyebrow
   "Resume" kept), and `docs/delegation.md` says "Work → Delegation results".
 - Glyphs (C5, decision 4): the two in-app link pairs on the Work heads end in
-  `&nbsp;<span aria-hidden="true">→</span>`; the seven links that open GitHub
+  `&nbsp;<span aria-hidden="true">→</span>`; the six links that open GitHub
   or Jira in a new tab (Jira intake, combination preview, PR and ticket
   artifacts, GitHub marker, the task's "Open PR on GitHub") end in
   ` <span aria-hidden="true">↗</span><span class="wt-sr">(opens in a new tab)</span>`.
@@ -1127,5 +1127,13 @@ Operator decision 1 = A.
   more, also with `line-height: 1`.
 - Not covered by a unit render: the Pilot `h1`, the lanes eyebrow and the
   in-app `→` links live in `work-threads-page.svelte`, which needs the routed
-  page state to render. The browser specs hold the Pilot `h1` and the hidden
-  arrow of "Delegation results"; no test reads the lanes eyebrow.
+  page state to render. `work-pilot.spec.ts` holds them in the browser: the
+  lanes eyebrow "Work", both head link pairs (exact names "Session intake" and
+  "Delegation results", visible text ending in a hidden `→`) in the lanes and
+  Pilot views, and the tab title ("Work · ai-usage", the open task's title on
+  its full page, "Work · ai-usage" again after "← Work").
+- Left for the items that own those lines: two in-app links still show a
+  visible `→` that a screen reader reads as part of the name, "Open “…” →" on a
+  task combined into another (`threads/work-thread-detail.svelte`, combined
+  banner) and "Open task for this day →" (`threads/work-thread-list.svelte`).
+  Neither line was in this item's scope.
