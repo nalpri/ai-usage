@@ -5,9 +5,13 @@ import type { Component } from 'svelte';
 import { createServer } from 'vite';
 import { conflictingAtoms } from '../../foundation/presentation/atomic-class-conflicts';
 import { createWebRpcClient } from '../../rpc/client';
+import { DelegationSettingsReadError } from '../../rpc/delegation-client';
 import { deferredDelegationPageData, loadDelegationPageData } from './delegation-load';
 import { DELEGATION_DESCRIPTION } from './delegation-model';
 import { SYNTHETIC_DELEGATION_QUALIFICATION, SYNTHETIC_DELEGATION_SETTINGS } from './delegation-synthetic';
+
+const RETRY_BUTTON = /<button[^>]*>.*Retry.*<\/button>/s;
+const LIVE_REGION = /role="(?:alert|status|log)"|aria-live="[^"]*"/g;
 
 interface SvelteServerModule {
   readonly render: (component: Component, options?: { props?: Record<string, unknown> }) => { body: string };
@@ -67,7 +71,7 @@ describe('Delegation page', () => {
         }),
         url: new URL('http://delegation.invalid/delegation?section=rules'),
       },
-      { createClient: () => ({ settings: () => Promise.resolve({ data: settings, ok: true as const }) }) },
+      { createClient: () => ({ settings: () => Promise.resolve(settings) }) },
     );
     const body = render(pageFixture, { props: { data } }).body;
 
@@ -89,6 +93,40 @@ describe('Delegation page', () => {
     expect(body).toContain('Loading delegation settings…');
     expect(body).toContain('aria-live="polite"');
     expect(body).not.toContain('data-delegation-workbench');
+  });
+
+  test('server-renders a failed settings read with its message and a Retry, never as loading', async () => {
+    const data = await loadDelegationPageData(
+      {
+        rpc: createWebRpcClient({
+          fetch: () => Promise.reject(new Error('Injected Delegation fixture owns this acquisition.')),
+          url: 'http://delegation.invalid/rpc',
+        }),
+        url: new URL('http://delegation.invalid/delegation'),
+      },
+      {
+        createClient: () => ({
+          settings: () =>
+            Promise.reject(
+              new DelegationSettingsReadError('IncompatibleStore', 'The local store is older than this build.', {
+                defined: true,
+              }),
+            ),
+        }),
+      },
+    );
+    const body = render(pageFixture, { props: { data } }).body;
+
+    expect(body).toContain('Delegation settings could not be read: The local store is older than this build.');
+    expect(body).toContain('aria-label="Delegation settings"');
+    expect(body).toContain('data-region-unavailable');
+    expect(body).toMatch(RETRY_BUTTON);
+    expect(body).not.toContain('Loading delegation settings…');
+    expect(body).not.toContain('data-delegation-workbench');
+    expect(conflictingAtoms(body)).toEqual([]);
+    // One live region says the failure: the page's alert. The region under it does not announce it again.
+    const failureBlock = body.slice(body.indexOf('data-delegation-settings-failure'));
+    expect(failureBlock.match(LIVE_REGION) ?? []).toEqual(['role="alert"']);
   });
 });
 
