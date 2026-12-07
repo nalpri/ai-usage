@@ -38,7 +38,10 @@ export interface LocalHistoryDatabase {
   close: Effect.Effect<void>;
 }
 
+/** A regular file's own `lstat` facts; `dev` and `ino` tell a replaced file from the one it replaced. */
 export interface LocalHistoryFileMetadata {
+  dev: number;
+  ino: number;
   mtimeMs: number;
   size: number;
 }
@@ -60,7 +63,7 @@ export interface LocalHistoryStorage {
    */
   readConfigText: (filePath: string, maxBytes?: number) => Effect.Effect<string, LocalHistoryError>;
   readDir: (dirPath: string) => Effect.Effect<LocalHistoryDirEntry[], LocalHistoryError>;
-  /** Size and modification time of a regular history file; a symlink or a non-file fails it. */
+  /** Identity, size and modification time of a regular history file; a symlink or a non-file fails it. */
   readFileMetadata: (filePath: string) => Effect.Effect<LocalHistoryFileMetadata, LocalHistoryError>;
   /**
    * `oversizedLines` counts records dropped for exceeding `maxLineBytes`. They
@@ -250,7 +253,7 @@ export const readRegularFileMetadata = (filePath: string): LocalHistoryFileMetad
   if (metadata.isSymbolicLink() || !metadata.isFile()) {
     throw new Error(`History input is not a regular file: ${filePath}`);
   }
-  return { mtimeMs: metadata.mtimeMs, size: metadata.size };
+  return { dev: metadata.dev, ino: metadata.ino, mtimeMs: metadata.mtimeMs, size: metadata.size };
 };
 
 export const readRegularFileTextRange = (

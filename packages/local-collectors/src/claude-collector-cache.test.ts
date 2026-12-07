@@ -125,13 +125,40 @@ const record = (value: unknown): Record<string, unknown> => {
   return value;
 };
 
-const readCache = async (
-  cachePath: string,
-): Promise<{ files: Record<string, unknown>; provider: unknown; version: unknown }> => {
+interface CacheView {
+  /** Each entry's reading, with its fingerprint beside it. */
+  files: Record<string, unknown>;
+  provider: unknown;
+  version: unknown;
+}
+
+/** The cache file `{ version, scope, entries: { [path]: { fingerprint, reading } } }` as a test reads and edits it. */
+const readCache = async (cachePath: string): Promise<CacheView> => {
   const value: unknown = JSON.parse(await readFile(cachePath, 'utf8'));
   const cache = record(value);
-  return { files: record(cache.files), provider: cache.provider, version: cache.version };
+  const files = Object.fromEntries(
+    Object.entries(record(cache.entries)).map(([filePath, entry]) => [
+      filePath,
+      { fingerprint: record(entry).fingerprint, ...record(record(entry).reading) },
+    ]),
+  );
+  return { files, provider: cache.scope, version: cache.version };
 };
+
+const writeCache = (cachePath: string, cache: CacheView) =>
+  writeFile(
+    cachePath,
+    JSON.stringify({
+      version: cache.version,
+      scope: cache.provider,
+      entries: Object.fromEntries(
+        Object.entries(cache.files).map(([filePath, entry]) => {
+          const { fingerprint, ...reading } = record(entry);
+          return [filePath, { fingerprint, reading }];
+        }),
+      ),
+    }),
+  );
 
 const fixture = async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'ai-usage-claude-cache-'));
@@ -234,7 +261,7 @@ describe('Claude per-file collector cache', () => {
         return legacy;
       });
     }
-    await writeFile(cachePath, JSON.stringify(cache));
+    await writeCache(cachePath, cache);
     expect(await run()).toEqual(cold);
     expect((await readCache(cachePath)).version).toBe(28);
     expect(reads).toEqual(
@@ -319,7 +346,7 @@ describe('Claude per-file collector cache', () => {
       for (const cachedRow of cachedRows) {
         record(record(cachedRow).source).delegatedSessions = undefined;
       }
-      await writeFile(cachePath, JSON.stringify(cache));
+      await writeCache(cachePath, cache);
       expect(await run()).toEqual(cold);
       expect(reads).toEqual(
         new Map([
@@ -394,7 +421,7 @@ describe('Claude per-file collector cache', () => {
     const cold = await run();
     const cache = await readCache(cachePath);
     cache.version = 15;
-    await writeFile(cachePath, JSON.stringify(cache));
+    await writeCache(cachePath, cache);
     reads.clear();
     expect(await run()).toEqual(cold);
     expect([...reads.keys()].sort()).toEqual([alpha, beta, child].sort());
@@ -546,8 +573,7 @@ describe('Claude per-file collector cache', () => {
     for (const filePath of [alpha, beta, empty]) {
       const metadata = await stat(filePath);
       expect(cache.files[filePath]).toMatchObject({
-        mtimeMs: metadata.mtimeMs,
-        size: metadata.size,
+        fingerprint: JSON.stringify([metadata.mtimeMs, metadata.size]),
         observationsTruncated: false,
         oversizedLines: 0,
         rejectedMetricRecords: 0,
@@ -738,8 +764,8 @@ describe('Claude per-file collector cache', () => {
     { field: 'lineageIncomplete', value: null },
     { field: 'launchEvidence', value: { complete: true, edges: [{}], parentSourceSessionId: 'alpha' } },
     { field: 'launchEvidence', value: undefined },
-    { field: 'size', value: -1 },
-    { field: 'mtimeMs', value: 'invalid' },
+    { field: 'fingerprint', value: 42 },
+    { field: 'fingerprint', value: JSON.stringify([0, 0]) },
     { field: 'sidecarChildSourceSessionIds', value: [null] },
     { field: 'sidecarFingerprint', value: undefined },
     { field: 'sidecarFingerprint', value: 'not a fingerprint' },
@@ -748,7 +774,7 @@ describe('Claude per-file collector cache', () => {
     const cold = await run();
     const cache = await readCache(cachePath);
     cache.files[alpha] = { ...record(cache.files[alpha]), [field]: value };
-    await writeFile(cachePath, JSON.stringify(cache));
+    await writeCache(cachePath, cache);
     reads.clear();
     expect(await run()).toEqual(cold);
     expect(reads).toEqual(new Map([[alpha, 1]]));

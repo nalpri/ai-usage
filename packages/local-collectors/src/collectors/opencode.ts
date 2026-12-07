@@ -40,13 +40,11 @@ import { actualCost } from '@ai-usage/report-core/usage-row';
 import { Effect } from 'effect';
 import { type CollectedSession, sessionToUsageRow } from '../collected-session';
 import {
-  type CachedSkillObservations,
-  cachedDbCollection,
-  type DbRowCache,
-  dbStat,
-  readDbRowCache,
-  storeDbRows,
-  writeDbRowCache,
+  type CollectedDatabaseReading,
+  type CollectionCache,
+  databaseFingerprint,
+  openCollectionCache,
+  reviveCollectedDatabaseReading,
 } from '../collector-cache';
 import {
   metricValidationWarning,
@@ -146,7 +144,11 @@ export interface OpenCodeCollectionResult {
 // Bumped to 18 because a legacy `message` row that is not valid JSON now counts
 // as a lost record of its session: an entry written by version 17 may have
 // retired such a session on the rows that did decode.
-const OPENCODE_DB_CACHE_VERSION = 18;
+// Bumped to 19 for the one collection cache entry contract (plan 146 packet F): an
+// entry is `{ fingerprint, reading }`, the reading holds the read's warnings, and the
+// database's fingerprint is read through the history storage; a version 18 file has
+// another layout.
+const OPENCODE_DB_CACHE_VERSION = 19;
 const OPENCODE_DB_CACHE_FILE = 'opencode-db-cache.json';
 // Observations are tens to hundreds; the bound guards a corrupt database, not
 // ordinary volume.
@@ -456,51 +458,15 @@ const readOpenCodeDatabaseFacts = (
     return facts;
   });
 
-type OpenCodeDatabaseCollection = CachedSkillObservations & {
-  rejectedMetricRecords: number;
-  retiredSourceSessionIds: string[];
-  rows: CollectorRow[];
-};
-
-const collectFromDb = (
+/** One read of one OpenCode database: everything the cache entry of that database holds. */
+const readOpenCodeDatabase = (
   dbPath: string,
   storage: LocalHistoryStorage,
   source: 'live' | 'stable',
-  cache: DbRowCache | null,
-): Effect.Effect<OpenCodeDatabaseCollection, LocalHistoryError, never> =>
+): Effect.Effect<CollectedDatabaseReading, LocalHistoryError, never> =>
   withPerfSpan(
-    'aiUsage.collect.opencode.db',
+    'aiUsage.collect.opencode.db.read',
     Effect.gen(function* () {
-      const exists = yield* withPerfSpan(
-        'aiUsage.collect.opencode.db.exists',
-        storage.exists(dbPath).pipe(Effect.catch(() => Effect.succeed(false))),
-        (value) => ({ db: source, exists: value }),
-      );
-      if (!exists) {
-        return {
-          observations: [],
-          rejected: 0,
-          rejectedMetricRecords: 0,
-          retiredSourceSessionIds: [],
-          rows: [],
-          truncated: false,
-        };
-      }
-
-      const stat = dbStat(dbPath);
-      const cached = cachedDbCollection(cache, dbPath, stat);
-      if (cached) {
-        // The entry carries the retirements declared with its rows: the store
-        // retirement is idempotent, and re-declaring them covers a first pass
-        // whose import never reached the store.
-        return yield* withPerfSpan('aiUsage.collect.opencode.cache.hit', Effect.succeed(cached), (result) => ({
-          db: source,
-          observations: result.observations.length,
-          retired: result.retiredSourceSessionIds.length,
-          rows: result.rows.length,
-        }));
-      }
-
       const facts = yield* Effect.acquireUseRelease(
         withPerfSpan('aiUsage.collect.opencode.db.open', storage.openDatabase(dbPath), () => ({ db: source })),
         (db) => readOpenCodeDatabaseFacts(db, dbPath, source),
@@ -657,19 +623,45 @@ const collectFromDb = (
         }),
       );
 
-      const afterStat = dbStat(dbPath);
-      if (JSON.stringify(stat) === JSON.stringify(afterStat)) {
-        storeDbRows(
-          cache,
-          dbPath,
-          afterStat,
-          sessions,
-          rejectedMetricRecords,
-          skillObservations,
-          retiredSourceSessionIds,
-        );
+      return { ...skillObservations, rejectedMetricRecords, retiredSourceSessionIds, rows: sessions, warnings: [] };
+    }),
+    (result) => ({ db: source, observations: result.observations.length, rows: result.rows.length }),
+  );
+
+/**
+ * One OpenCode database through the collection cache. A hit carries the retirements declared with its rows:
+ * the store retirement is idempotent, and re-declaring them covers a first pass whose import never reached it.
+ */
+const collectFromDb = (
+  dbPath: string,
+  storage: LocalHistoryStorage,
+  source: 'live' | 'stable',
+  cache: CollectionCache<CollectedDatabaseReading>,
+): Effect.Effect<CollectedDatabaseReading, LocalHistoryError, never> =>
+  withPerfSpan(
+    'aiUsage.collect.opencode.db',
+    Effect.gen(function* () {
+      const exists = yield* withPerfSpan(
+        'aiUsage.collect.opencode.db.exists',
+        storage.exists(dbPath).pipe(Effect.catch(() => Effect.succeed(false))),
+        (value) => ({ db: source, exists: value }),
+      );
+      if (!exists) {
+        return {
+          observations: [],
+          rejected: 0,
+          rejectedMetricRecords: 0,
+          retiredSourceSessionIds: [],
+          rows: [],
+          truncated: false,
+          warnings: [],
+        };
       }
-      return { ...skillObservations, rejectedMetricRecords, retiredSourceSessionIds, rows: sessions };
+      return yield* cache.resolve(
+        dbPath,
+        databaseFingerprint(storage, dbPath),
+        Effect.map(readOpenCodeDatabase(dbPath, storage, source), (reading) => ({ cacheable: true, reading })),
+      );
     }),
     (result) => ({ db: source, observations: result.observations.length, rows: result.rows.length }),
   );
@@ -694,8 +686,12 @@ export const collectOpenCodeResult: Effect.Effect<OpenCodeCollectionResult, neve
     const paths = resolvePathCandidates(storage).opencode;
     const cache = yield* withPerfSpan(
       'aiUsage.collect.opencode.cache.read',
-      Effect.sync(() => readDbRowCache(storage, OPENCODE_DB_CACHE_FILE, OPENCODE_DB_CACHE_VERSION)),
-      (value) => ({ enabled: value !== null, entries: value ? Object.keys(value.entries).length : 0 }),
+      openCollectionCache(storage, {
+        fileName: OPENCODE_DB_CACHE_FILE,
+        revive: reviveCollectedDatabaseReading,
+        version: OPENCODE_DB_CACHE_VERSION,
+      }),
+      (value) => ({ enabled: value.loaded !== null, entries: value.loaded ?? 0 }),
     );
     const seen = new Set<string>();
     const warnings: LocalHistoryWarning[] = [];
@@ -713,7 +709,8 @@ export const collectOpenCodeResult: Effect.Effect<OpenCodeCollectionResult, neve
     let rejectedObservations = 0;
     let databaseReadIncomplete = false;
     let observationsTruncated = false;
-    const appendRows = (target: CollectorRow[], result: OpenCodeDatabaseCollection) => {
+    const appendRows = (target: CollectorRow[], result: CollectedDatabaseReading) => {
+      warnings.push(...result.warnings);
       rejectedMetricRecords += result.rejectedMetricRecords;
       rejectedObservations += result.rejected;
       observationsTruncated ||= result.truncated;
@@ -782,11 +779,7 @@ export const collectOpenCodeResult: Effect.Effect<OpenCodeCollectionResult, neve
       }
     }
 
-    yield* withPerfSpan(
-      'aiUsage.collect.opencode.cache.write',
-      Effect.sync(() => writeDbRowCache(storage, OPENCODE_DB_CACHE_FILE, OPENCODE_DB_CACHE_VERSION, cache)),
-      (wrote) => ({ wrote }),
-    );
+    yield* withPerfSpan('aiUsage.collect.opencode.cache.write', cache.persist, (persisted) => ({ persisted }));
 
     const metricWarning = metricValidationWarning('opencode', rejectedMetricRecords);
     if (metricWarning) {

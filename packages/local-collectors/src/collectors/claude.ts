@@ -28,6 +28,7 @@ import {
 import { actualCost, approximateApiCost } from '@ai-usage/report-core/usage-row';
 import { Effect, Result } from 'effect';
 import { type CollectedSession, sessionToUsageRow } from '../collected-session';
+import type { CollectionCache } from '../collector-cache';
 import { SMALL_HISTORY_JSON_MAX_BYTES } from '../history-budgets';
 import {
   metricValidationWarning,
@@ -42,16 +43,12 @@ import {
 import { withPerfSpan } from '../perf';
 import type { CollectorRow } from '../rtk-enrichment';
 import {
-  type ClaudeCacheEntry,
   type ClaudeFileResult,
   type ClaudeProvider,
-  type FileFingerprint,
-  fileFingerprint,
-  readClaudeCache,
+  claudeFileFingerprint,
+  openClaudeCache,
   recordWalkedListings,
-  reviveClaudeCacheEntry,
   type WalkedListings,
-  writeClaudeCache,
 } from './claude-cache';
 import {
   type ClaudeParsedFile,
@@ -647,8 +644,8 @@ const unreadClaudeFileResult = (): ClaudeFileResult => ({
 });
 
 interface ClaudeParsePass {
+  readonly cache: CollectionCache<ClaudeFileResult>;
   lines: number;
-  readonly nextFiles: Record<string, ClaudeCacheEntry>;
   parsed: number;
   readonly readFailures: LocalHistoryError[];
   /** Sessions with a copy this pass did not read: their rows are withheld (see `withholdClaudeSessions`). */
@@ -663,7 +660,7 @@ interface ClaudeParsePass {
  */
 const readClaudeFileOrFailure = (
   filePath: string,
-  fingerprint: FileFingerprint | null,
+  fingerprint: string | null,
   provider: ClaudeProvider,
   resolvers: { repository: ClaudeRepositoryResolver; projectRoot: ClaudeProjectRootResolver },
   pass: ClaudeParsePass,
@@ -680,34 +677,27 @@ const readClaudeFileOrFailure = (
       return unreadClaudeFileResult();
     }
     pass.lines += read.success.lines;
-    if (fingerprint) {
-      pass.nextFiles[filePath] = { ...fingerprint, ...read.success.result };
-    }
-    return read.success.result;
+    // The fingerprint was taken before the read: a write during it leaves the next pass a mismatch.
+    return pass.cache.keep(filePath, fingerprint, { cacheable: true, reading: read.success.result });
   });
 
 /**
- * The cache entry of a history file whose size and mtime are unchanged and whose origin repository,
+ * The cached reading of a history file whose size and mtime are unchanged and whose origin repository,
  * checkout root and sub-agent sidecars, all outside that key, are still as cached; `null` when the
  * file must be read. The sidecars are listed only once every other check passed. The answer is
  * immediate unless the walk did not list a directory the sidecar check needs: only then is it an
  * Effect that asks the storage, so a warm pass runs no Effect per file.
  */
 const claudeCacheHit = (
-  cache: ReturnType<typeof readClaudeCache>,
+  cache: CollectionCache<ClaudeFileResult>,
   filePath: string,
-  fingerprint: FileFingerprint | null,
-  provider: ClaudeProvider,
+  fingerprint: string | null,
   resolvers: { repository: ClaudeRepositoryResolver; projectRoot: ClaudeProjectRootResolver },
   walked: WalkedListings,
-): ClaudeCacheEntry | null | Effect.Effect<ClaudeCacheEntry | null, never, LocalHistoryStorage> => {
-  const cached =
-    fingerprint && cache?.provider === provider ? reviveClaudeCacheEntry(cache.files[filePath], provider) : null;
+): ClaudeFileResult | null | Effect.Effect<ClaudeFileResult | null, never, LocalHistoryStorage> => {
+  const cached = cache.lookup(filePath, fingerprint);
   const unchanged =
-    cached &&
-    fingerprint &&
-    cached.size === fingerprint.size &&
-    cached.mtimeMs === fingerprint.mtimeMs &&
+    cached !== undefined &&
     cached.repositoryKey === repositoryCacheKey(resolvers.repository(cached.repositorySourcePath)) &&
     cached.projectRoot === claudeProjectRootFor(cached.sourcePaths, resolvers.projectRoot);
   if (!unchanged) {
@@ -717,6 +707,32 @@ const claudeCacheHit = (
   // The walk listed the session's directories already; the storage answers only what it did not list.
   const replayed = claudeSidecarFingerprintFrom(filePath, walked.listed);
   return replayed === undefined ? Effect.map(readClaudeSidecarFingerprint(filePath), same) : same(replayed);
+};
+
+interface ClaudeFileLookup {
+  readonly cached: ClaudeFileResult | null;
+  readonly fingerprint: string | null;
+}
+
+/** A history file's fingerprint and cache hit; immediate when the walk listed what both need, as on a warm pass. */
+const lookupClaudeFile = (
+  cache: CollectionCache<ClaudeFileResult>,
+  filePath: string,
+  resolvers: { repository: ClaudeRepositoryResolver; projectRoot: ClaudeProjectRootResolver },
+  walked: WalkedListings,
+): ClaudeFileLookup | Effect.Effect<ClaudeFileLookup, never, LocalHistoryStorage> => {
+  const withFingerprint = (fingerprint: string | null) => {
+    const hit = claudeCacheHit(cache, filePath, fingerprint, resolvers, walked);
+    return Effect.isEffect(hit) ? Effect.map(hit, (cached) => ({ cached, fingerprint })) : { cached: hit, fingerprint };
+  };
+  const listed = claudeFileFingerprint(walked, filePath);
+  if (!Effect.isEffect(listed)) {
+    return withFingerprint(listed);
+  }
+  return Effect.flatMap(listed, (asked) => {
+    const lookup = withFingerprint(asked);
+    return Effect.isEffect(lookup) ? lookup : Effect.succeed(lookup);
+  });
 };
 
 const claudeSessionIdOf = (fileName: string): string => path.basename(fileName, '.jsonl');
@@ -797,11 +813,6 @@ export const collectClaudeResultWith = (options: { maxFiles?: number }) =>
       (value) => ({ files: value.files.length, omitted: value.omittedFiles }),
     );
     const { files, omittedFiles } = walked;
-    const cache = yield* withPerfSpan(
-      'aiUsage.collect.claude.cache.read',
-      Effect.sync(() => readClaudeCache(storage)),
-      (value) => ({ entries: Object.keys(value?.files ?? {}).length }),
-    );
 
     let provider: ClaudeProvider = 'Claude sub';
     const cfg = paths.claude.configFile;
@@ -813,11 +824,18 @@ export const collectClaudeResultWith = (options: { maxFiles?: number }) =>
         provider = 'Claude API';
       }
     }
+    // Entries are priced for one provider: a cache written under the other one holds no hit.
+    const cache = yield* withPerfSpan(
+      'aiUsage.collect.claude.cache.read',
+      openClaudeCache(storage, provider),
+      (value) => ({
+        entries: value.loaded ?? 0,
+      }),
+    );
 
     const rows: CollectorRow[] = [];
     const declaredChildren = new Map<CollectorRow, ClaudeFileResult>();
-    const pass: ClaudeParsePass = { lines: 0, nextFiles: {}, parsed: 0, readFailures: [], unreadSessionIds: new Set() };
-    const { nextFiles } = pass;
+    const pass: ClaudeParsePass = { cache, lines: 0, parsed: 0, readFailures: [], unreadSessionIds: new Set() };
     const observations: SkillObservation[] = [];
     const launchEvidence: SessionLaunchEvidence[] = [];
     const retiredSourceSessionIds: string[] = [];
@@ -842,13 +860,12 @@ export const collectClaudeResultWith = (options: { maxFiles?: number }) =>
         };
         const transcripts: ClaudeParsedFile[] = [];
         for (const filePath of files) {
-          const fingerprint = fileFingerprint(filePath);
-          const hit = claudeCacheHit(cache, filePath, fingerprint, provider, resolvers, walkListings);
-          const cached = Effect.isEffect(hit) ? yield* hit : hit;
+          const lookup = lookupClaudeFile(cache, filePath, resolvers, walkListings);
+          const { cached, fingerprint } = Effect.isEffect(lookup) ? yield* lookup : lookup;
           let result: ClaudeFileResult;
           if (cached) {
             result = cached;
-            nextFiles[filePath] = cached;
+            cache.retain(filePath);
             hits++;
           } else {
             result = yield* readClaudeFileOrFailure(filePath, fingerprint, provider, resolvers, pass);
@@ -870,12 +887,10 @@ export const collectClaudeResultWith = (options: { maxFiles?: number }) =>
         }
         launchEvidence.push(...withholding.evidence);
         retiredSourceSessionIds.push(...claudeRetirements(selected.retiredSourceSessionIds, omittedFiles));
-        const pruned = Object.keys(cache?.files ?? {}).filter((filePath) => !Object.hasOwn(nextFiles, filePath)).length;
         return {
           files: files.length,
           parsed: pass.parsed,
           hits,
-          pruned,
           unreadable: pass.readFailures.length,
           withheldOmitted: withholding.withheld.omitted,
           withheldUnreadable: withholding.withheld.unreadable,
@@ -915,13 +930,7 @@ export const collectClaudeResultWith = (options: { maxFiles?: number }) =>
       );
     }
 
-    if (parsedFiles.parsed > 0 || parsedFiles.pruned > 0) {
-      yield* withPerfSpan(
-        'aiUsage.collect.claude.cache.write',
-        Effect.sync(() => writeClaudeCache(storage, provider, nextFiles)),
-        (wrote) => ({ wrote }),
-      );
-    }
+    yield* withPerfSpan('aiUsage.collect.claude.cache.write', cache.persist, (persisted) => ({ persisted }));
     const lineage = reconcileClaudeLineage(rows, declaredChildren);
     return {
       // An unread or omitted file may hold a Skill call, so it weakens the invocation tier like a

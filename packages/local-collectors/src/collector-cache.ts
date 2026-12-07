@@ -1,11 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { isMissingHistoryFileError, type LocalHistoryWarning } from '@ai-usage/local-machine/errors';
 import type { LocalHistoryStorage } from '@ai-usage/local-machine/local-history';
 import { isRecord } from '@ai-usage/report-core/datasets';
 import { isSessionVcsContext } from '@ai-usage/report-core/session-vcs';
 import { parseSkillObservation, type SkillObservation } from '@ai-usage/report-core/skill-observation';
 import { isOriginProvenanceKind, isSessionOrigin } from '@ai-usage/report-core/types';
 import { MAX_USAGE_MODEL_SEGMENTS } from '@ai-usage/report-core/usage-row';
+import { Context, Effect, Result } from 'effect';
 import { COLLECTOR_CACHE_MAX_BYTES } from './history-budgets';
 import {
   addNonNegativeSafeIntegers,
@@ -16,9 +18,9 @@ import { readPrivateJson, writePrivateJson } from './private-storage';
 import type { CollectorRow } from './rtk-enrichment';
 
 /**
- * Shared local-history caching primitives for the DB-backed collectors. Row
- * revival, file stats, and the mtime/size keyed row cache live here once instead
- * of being copy-pasted into each harness collector.
+ * The collection cache every JSON-cached collector shares (Claude, OpenCode, Cursor): the revival of stored
+ * rows, one entry contract, the fingerprints of history files and databases, and the persistence seam with its
+ * file and memory adapters. Codex keeps its own SQLite cache and resident index.
  */
 
 export const reviveDate = (value: unknown): Date | null => {
@@ -307,44 +309,24 @@ const parseSessionIdList = (value: unknown): string[] | null =>
     ? value
     : null;
 
-export interface DbStat {
-  dev: number;
-  ino: number;
-  mtimeMs: number;
-  size: number;
-  walDev: number | null;
-  walIno: number | null;
-  walMtimeMs: number | null;
-  walSize: number | null;
-}
+const WARNING_STRING_FIELDS = ['harness', 'lastObservedAt', 'path', 'sql'] as const;
+const WARNING_COUNT_FIELDS = ['affectedSessions', 'rejectedRecords', 'withheldSessions'] as const;
+const WARNING_FIELDS = new Set<string>(['message', 'operation', ...WARNING_STRING_FIELDS, ...WARNING_COUNT_FIELDS]);
 
-export const dbStat = (dbPath: string): DbStat | null => {
-  try {
-    const stat = fs.lstatSync(dbPath);
-    if (stat.isSymbolicLink() || !stat.isFile()) {
-      return null;
-    }
-    const wal = fs.lstatSync(`${dbPath}-wal`, { throwIfNoEntry: false });
-    if (wal && (wal.isSymbolicLink() || !wal.isFile())) {
-      return null;
-    }
-    return {
-      dev: stat.dev,
-      ino: stat.ino,
-      mtimeMs: stat.mtimeMs,
-      size: stat.size,
-      walDev: wal?.dev ?? null,
-      walIno: wal?.ino ?? null,
-      walMtimeMs: wal?.mtimeMs ?? null,
-      walSize: wal?.size ?? null,
-    };
-  } catch {
-    return null;
-  }
-};
-
-export const collectorCachePath = (storage: LocalHistoryStorage, fileName: string) =>
-  path.join(storage.home, '.config', 'ai-usage', fileName);
+/** A cached warning list, each warning exactly as the read produced it. Anything else invalidates the entry. */
+const parseWarningList = (value: unknown): LocalHistoryWarning[] | null =>
+  Array.isArray(value) &&
+  value.every(
+    (warning) =>
+      isRecord(warning) &&
+      Object.keys(warning).every((key) => WARNING_FIELDS.has(key)) &&
+      typeof warning.message === 'string' &&
+      typeof warning.operation === 'string' &&
+      WARNING_STRING_FIELDS.every((key) => isOptionalString(warning[key])) &&
+      WARNING_COUNT_FIELDS.every((key) => isOptionalCounter(warning[key])),
+  )
+    ? (value as LocalHistoryWarning[])
+    : null;
 
 /**
  * The skill-observation half of a cached collection. Rejects and truncation are
@@ -358,183 +340,308 @@ export interface CachedSkillObservations {
   truncated: boolean;
 }
 
-export interface DbRowCacheEntry extends DbStat, CachedSkillObservations {
+/** Everything one read of one harness database returned (OpenCode, Cursor): the reading their cache entries hold. */
+export interface CollectedDatabaseReading extends CachedSkillObservations {
   rejectedMetricRecords: number;
   /**
-   * Source session ids the cold pass declared retired (ADR 0089) alongside these
-   * rows. Cached with them because a warm pass must declare the same
-   * retirements: the store retires idempotently, and a first import that was
-   * aborted or failed would otherwise lose them until the database changes.
+   * Source session ids the read declared retired (ADR 0089) alongside these rows. Cached with them
+   * because a warm pass must declare the same retirements: the store retires idempotently, and a
+   * first import that was aborted or failed would otherwise lose them until the database changes.
    */
   retiredSourceSessionIds: string[];
   rows: CollectorRow[];
+  /** The read's own warnings, so a warm pass reports what the cold pass reported. */
+  warnings: LocalHistoryWarning[];
 }
 
-export interface DbRowCache {
-  dirty: boolean;
-  entries: Record<string, DbRowCacheEntry>;
-  version: number;
-}
-
-/** Read a per-db row cache, returning an empty cache on a version mismatch and null on any IO failure. */
-export const readDbRowCache = (storage: LocalHistoryStorage, fileName: string, version: number): DbRowCache | null => {
-  try {
-    if (!fs.existsSync(storage.home)) {
-      return null;
-    }
-    const cachePath = collectorCachePath(storage, fileName);
-    if (!fs.existsSync(cachePath)) {
-      return { dirty: false, entries: {}, version };
-    }
-    const parsed = readPrivateJson(cachePath, COLLECTOR_CACHE_MAX_BYTES) as
-      | {
-          entries?: Record<
-            string,
-            DbStat & {
-              observations?: unknown;
-              rejected?: unknown;
-              rejectedMetricRecords?: unknown;
-              retiredSourceSessionIds?: unknown;
-              rows: unknown;
-              truncated?: unknown;
-            }
-          >;
-          version?: number;
-        }
-      | undefined;
-    if (!parsed) {
-      return { dirty: false, entries: {}, version };
-    }
-    if (parsed.version !== version) {
-      return { dirty: false, entries: {}, version };
-    }
-    const entries: Record<string, DbRowCacheEntry> = {};
-    for (const [dbPath, entry] of Object.entries(parsed.entries ?? {})) {
-      if (
-        typeof entry.dev !== 'number' ||
-        typeof entry.ino !== 'number' ||
-        typeof entry.mtimeMs !== 'number' ||
-        typeof entry.size !== 'number'
-      ) {
-        continue;
-      }
-      const rejectedMetricRecords = parseNonNegativeSafeInteger(entry.rejectedMetricRecords);
-      const revived = reviveCollectorRowsResult(entry.rows);
-      const observations = reviveSkillObservationsResult(entry.observations);
-      const observationRejects = parseNonNegativeSafeInteger(entry.rejected);
-      const retiredSourceSessionIds = parseSessionIdList(entry.retiredSourceSessionIds);
-      if (
-        !(
-          rejectedMetricRecords.ok &&
-          revived.valid &&
-          revived.rejectedMetricRecords === 0 &&
-          observations.valid &&
-          observationRejects.ok &&
-          retiredSourceSessionIds !== null &&
-          typeof entry.truncated === 'boolean'
-        )
-      ) {
-        continue;
-      }
-      entries[dbPath] = {
-        ...entry,
-        observations: observations.observations,
-        rejected: observationRejects.value,
-        rejectedMetricRecords: rejectedMetricRecords.value,
-        retiredSourceSessionIds,
-        rows: revived.rows,
-        truncated: entry.truncated,
-      };
-    }
-    return { dirty: false, entries, version };
-  } catch {
+/** A stored database reading, or null when any part of it is invalid (the database is then read again). */
+export const reviveCollectedDatabaseReading = (value: unknown): CollectedDatabaseReading | null => {
+  if (!isRecord(value)) {
     return null;
   }
-};
-
-/** Persist a dirty per-db row cache. Returns whether a write happened. */
-export const writeDbRowCache = (
-  storage: LocalHistoryStorage,
-  fileName: string,
-  version: number,
-  cache: DbRowCache | null,
-): boolean => {
-  if (!cache?.dirty) {
-    return false;
-  }
-  const cachePath = collectorCachePath(storage, fileName);
-  const value = { entries: cache.entries, version };
-  if (Buffer.byteLength(JSON.stringify(value), 'utf8') > COLLECTOR_CACHE_MAX_BYTES) {
-    cache.dirty = false;
-    return false;
-  }
-  writePrivateJson(cachePath, value);
-  cache.dirty = false;
-  return true;
-};
-
-/** Return cached rows for a db path when the cache entry matches the current file stat, else null. */
-export const cachedDbRows = (cache: DbRowCache | null, dbPath: string, stat: DbStat | null): CollectorRow[] | null => {
-  const collection = cachedDbCollection(cache, dbPath, stat);
-  return collection?.rows ?? null;
-};
-
-export const cachedDbCollection = (
-  cache: DbRowCache | null,
-  dbPath: string,
-  stat: DbStat | null,
-):
-  | (CachedSkillObservations & {
-      rejectedMetricRecords: number;
-      retiredSourceSessionIds: string[];
-      rows: CollectorRow[];
-    })
-  | null => {
-  if (!(cache && stat)) {
-    return null;
-  }
-  const cached = cache.entries[dbPath];
+  const rejectedMetricRecords = parseNonNegativeSafeInteger(value.rejectedMetricRecords);
+  const revived = reviveCollectorRowsResult(value.rows);
+  const observations = reviveSkillObservationsResult(value.observations);
+  const observationRejects = parseNonNegativeSafeInteger(value.rejected);
+  const retiredSourceSessionIds = parseSessionIdList(value.retiredSourceSessionIds);
+  const warnings = parseWarningList(value.warnings);
   if (
-    cached &&
-    cached.dev === stat.dev &&
-    cached.ino === stat.ino &&
-    cached.size === stat.size &&
-    cached.mtimeMs === stat.mtimeMs &&
-    cached.walDev === stat.walDev &&
-    cached.walIno === stat.walIno &&
-    cached.walSize === stat.walSize &&
-    cached.walMtimeMs === stat.walMtimeMs
+    !(
+      rejectedMetricRecords.ok &&
+      revived.valid &&
+      revived.rejectedMetricRecords === 0 &&
+      observations.valid &&
+      observationRejects.ok &&
+      retiredSourceSessionIds !== null &&
+      typeof value.truncated === 'boolean' &&
+      warnings !== null
+    )
   ) {
-    return {
-      observations: cached.observations,
-      rejected: cached.rejected,
-      rejectedMetricRecords: cached.rejectedMetricRecords,
-      retiredSourceSessionIds: cached.retiredSourceSessionIds,
-      rows: cached.rows,
-      truncated: cached.truncated,
-    };
+    return null;
   }
-  return null;
+  return {
+    observations: observations.observations,
+    rejected: observationRejects.value,
+    rejectedMetricRecords: rejectedMetricRecords.value,
+    retiredSourceSessionIds,
+    rows: revived.rows,
+    truncated: value.truncated,
+    warnings,
+  };
 };
-
-const NO_SKILL_OBSERVATIONS: CachedSkillObservations = { observations: [], rejected: 0, truncated: false };
 
 /**
- * Store freshly collected rows for a db path and mark the cache dirty. No-op without a cache or stat.
- * The retirements the same pass declared ride along so a cache hit re-declares them.
+ * The fingerprint of a harness database: the identity, size and modification time of the database file and
+ * of its `-wal` file (absent is a value). `null` when either is not a regular file, or the database cannot be
+ * inspected: its reading is then served but never stored. A `-shm` file is coordination, not content.
  */
-export const storeDbRows = (
-  cache: DbRowCache | null,
+export const databaseFingerprint = (
+  storage: LocalHistoryStorage,
   dbPath: string,
-  stat: DbStat | null,
-  rows: CollectorRow[],
-  rejectedMetricRecords = 0,
-  skillObservations: CachedSkillObservations = NO_SKILL_OBSERVATIONS,
-  retiredSourceSessionIds: string[] = [],
-): void => {
-  if (!(cache && stat)) {
-    return;
-  }
-  cache.entries[dbPath] = { ...stat, ...skillObservations, rejectedMetricRecords, retiredSourceSessionIds, rows };
-  cache.dirty = true;
+): Effect.Effect<string | null, never, never> =>
+  Effect.gen(function* () {
+    const main = yield* Effect.result(storage.readFileMetadata(dbPath));
+    const wal = yield* Effect.result(storage.readFileMetadata(`${dbPath}-wal`));
+    if (Result.isFailure(main) || (Result.isFailure(wal) && !isMissingHistoryFileError(wal.failure))) {
+      return null;
+    }
+    const walFile = Result.isSuccess(wal) ? wal.success : null;
+    return JSON.stringify([
+      main.success.dev,
+      main.success.ino,
+      main.success.mtimeMs,
+      main.success.size,
+      walFile?.dev ?? null,
+      walFile?.ino ?? null,
+      walFile?.mtimeMs ?? null,
+      walFile?.size ?? null,
+    ]);
+  });
+
+/** The fingerprint of a history file from its own `lstat` facts; `null` for anything but a regular file. */
+export const historyFileFingerprint = (file: { isRegularFile?: boolean; mtimeMs: number; size: number }) =>
+  file.isRegularFile === false ? null : JSON.stringify([file.mtimeMs, file.size]);
+
+export const collectorCachePath = (storage: Pick<LocalHistoryStorage, 'home'>, fileName: string) =>
+  path.join(storage.home, '.config', 'ai-usage', fileName);
+
+/**
+ * One collection cache (plan 146 packet F). A collector reads an input (a history file, a database) into a
+ * reading: everything the read returned, warnings and loss counts included, so a warm pass returns exactly what
+ * the cold pass returned. An entry holds the reading and the input's fingerprint when it was read; a reading
+ * the read cannot vouch for (`cacheable: false`) is served and never stored.
+ */
+export interface CollectionRead<Reading> {
+  /** False when the reading depends on something the input's fingerprint does not cover. */
+  readonly cacheable: boolean;
+  readonly reading: Reading;
+}
+
+export interface CollectionCacheEntry<Reading> {
+  readonly fingerprint: string;
+  readonly reading: Reading;
+}
+
+/** The persisted form, the same for every collector: entries by input, under the collector's version and scope. */
+export interface CollectionCacheDocument {
+  readonly entries: Record<string, CollectionCacheEntry<unknown>>;
+  /** What every entry shares and the version does not say (Claude: the pricing provider); null for none. */
+  readonly scope: string | null;
+  readonly version: number;
+}
+
+export type CollectionCacheLoad =
+  | { readonly _tag: 'absent' }
+  /** This home keeps no cache this pass: nothing is reused and nothing is written. */
+  | { readonly _tag: 'disabled'; readonly reason: 'home-absent' | 'unreadable' }
+  | { readonly _tag: 'document'; readonly document: unknown };
+
+/** Where collection caches persist. A failing `save` throws, as an unsafe cache path does today: a defect. */
+export interface CollectionCacheStore {
+  readonly load: (home: string, fileName: string) => CollectionCacheLoad;
+  readonly save: (home: string, fileName: string, document: CollectionCacheDocument) => void;
+}
+
+/**
+ * The file adapter: `<home>/.config/ai-usage/<fileName>`, an owner-only file. A home that is not on disk keeps no
+ * cache (the in-memory test storage). A file that does not parse is no document and is replaced; a file the
+ * private reader refuses (a symlink, an unreadable path) disables the cache for the pass, never written through.
+ */
+export const fileCollectionCacheStore: CollectionCacheStore = {
+  load: (home, fileName) => {
+    if (!fs.existsSync(home)) {
+      return { _tag: 'disabled', reason: 'home-absent' };
+    }
+    try {
+      const document = readPrivateJson(collectorCachePath({ home }, fileName), COLLECTOR_CACHE_MAX_BYTES);
+      return document === undefined ? { _tag: 'absent' } : { _tag: 'document', document };
+    } catch (error) {
+      return error instanceof SyntaxError || error instanceof TypeError
+        ? { _tag: 'absent' }
+        : { _tag: 'disabled', reason: 'unreadable' };
+    }
+  },
+  save: (home, fileName, document) => writePrivateJson(collectorCachePath({ home }, fileName), document),
 };
+
+/**
+ * A memory adapter for tests. Documents round-trip through JSON, so stored readings are revived exactly as
+ * from a file. `document` and `put` let a test read or plant a persisted document.
+ */
+export interface MemoryCollectionCacheStore extends CollectionCacheStore {
+  readonly document: (home: string, fileName: string) => unknown;
+  readonly put: (home: string, fileName: string, document: unknown) => void;
+}
+
+export const createMemoryCollectionCacheStore = (): MemoryCollectionCacheStore => {
+  const documents = new Map<string, string>();
+  const key = (home: string, fileName: string) => JSON.stringify([home, fileName]);
+  return {
+    document: (home: string, fileName: string): unknown => {
+      const text = documents.get(key(home, fileName));
+      return text === undefined ? undefined : JSON.parse(text);
+    },
+    load: (home: string, fileName: string): CollectionCacheLoad => {
+      const text = documents.get(key(home, fileName));
+      return text === undefined ? { _tag: 'absent' } : { _tag: 'document', document: JSON.parse(text) };
+    },
+    put: (home: string, fileName: string, document: unknown) => {
+      documents.set(key(home, fileName), JSON.stringify(document));
+    },
+    save: (home: string, fileName: string, document: CollectionCacheDocument) => {
+      documents.set(key(home, fileName), JSON.stringify(document));
+    },
+  };
+};
+
+/** The store collection caches use: the file adapter unless a test provides another. */
+export const CollectionCacheStore = Context.Reference<CollectionCacheStore>(
+  '@ai-usage/local-collectors/CollectionCacheStore',
+  {
+    defaultValue: () => fileCollectionCacheStore,
+  },
+);
+
+/** What `persist` did: nothing to keep, nothing changed, written, or skipped because the document is too large. */
+export type CollectionCachePersistence = 'disabled' | 'oversize' | 'unchanged' | 'written';
+
+export interface CollectionCache<Reading> {
+  /** The reading a fresh read of `input` returned: stored under `fingerprint` when cacheable, served either way. */
+  readonly keep: (input: string, fingerprint: string | null, read: CollectionRead<Reading>) => Reading;
+  /** Entries the pass found on load (for perf spans); `null` when the cache is disabled. */
+  readonly loaded: number | null;
+  /** The reading stored for `input` under exactly `fingerprint`; synchronous, changes nothing. */
+  readonly lookup: (input: string, fingerprint: string | null) => Reading | undefined;
+  /** Write the entries this pass retained or kept, dropping every other one, when anything changed. */
+  readonly persist: Effect.Effect<CollectionCachePersistence>;
+  /**
+   * Reuse or read: the stored reading when the input's fingerprint matches; otherwise the read, kept only when
+   * the fingerprint is the same after the read as before it.
+   */
+  readonly resolve: <E, R, F>(
+    input: string,
+    fingerprint: Effect.Effect<string | null, never, F>,
+    read: Effect.Effect<CollectionRead<Reading>, E, R>,
+  ) => Effect.Effect<Reading, E, R | F>;
+  /** Keep the stored entry of `input` for the next pass, unchanged (a hit). */
+  readonly retain: (input: string) => void;
+}
+
+export interface CollectionCacheOptions<Reading> {
+  readonly fileName: string;
+  /** Validates a stored reading; null makes the entry a miss. */
+  readonly revive: (reading: unknown) => Reading | null;
+  readonly scope?: string;
+  readonly version: number;
+}
+
+const loadedEntries = (load: CollectionCacheLoad, version: number, scope: string | null): Record<string, unknown> => {
+  if (load._tag !== 'document') {
+    return {};
+  }
+  const { document } = load;
+  return isRecord(document) &&
+    document.version === version &&
+    (document.scope ?? null) === scope &&
+    isRecord(document.entries)
+    ? document.entries
+    : {};
+};
+
+/** Open one collector's cache for one pass. */
+export const openCollectionCache = <Reading>(
+  storage: Pick<LocalHistoryStorage, 'home'>,
+  options: CollectionCacheOptions<Reading>,
+): Effect.Effect<CollectionCache<Reading>> =>
+  Effect.gen(function* () {
+    const store = yield* CollectionCacheStore;
+    const scope = options.scope ?? null;
+    const load = store.load(storage.home, options.fileName);
+    const disabled = load._tag === 'disabled';
+    const stored = loadedEntries(load, options.version, scope);
+    const revived = new Map<string, Reading | null>();
+    const next = new Map<string, CollectionCacheEntry<unknown>>();
+    let changed = false;
+
+    const lookup = (input: string, fingerprint: string | null): Reading | undefined => {
+      const entry = Object.hasOwn(stored, input) ? stored[input] : undefined;
+      if (fingerprint === null || !isRecord(entry) || entry.fingerprint !== fingerprint) {
+        return;
+      }
+      const reading = revived.getOrInsertComputed(input, () => options.revive(entry.reading));
+      return reading ?? undefined;
+    };
+    const retain = (input: string): void => {
+      const entry = stored[input];
+      if (isRecord(entry) && typeof entry.fingerprint === 'string') {
+        next.set(input, { fingerprint: entry.fingerprint, reading: entry.reading });
+      }
+    };
+    const keep = (input: string, fingerprint: string | null, read: CollectionRead<Reading>): Reading => {
+      if (!disabled && read.cacheable && fingerprint !== null) {
+        next.set(input, { fingerprint, reading: read.reading });
+        changed = true;
+      }
+      return read.reading;
+    };
+    const cache: CollectionCache<Reading> = {
+      loaded: disabled ? null : Object.keys(stored).length,
+      lookup,
+      retain,
+      keep,
+      resolve: (input, fingerprint, read) =>
+        disabled
+          ? Effect.map(read, ({ reading }) => reading)
+          : Effect.gen(function* () {
+              const before = yield* fingerprint;
+              const hit = lookup(input, before);
+              if (hit !== undefined) {
+                retain(input);
+                return hit;
+              }
+              const fresh = yield* read;
+              const after = yield* fingerprint;
+              return keep(input, before === after ? before : null, fresh);
+            }),
+      persist: Effect.sync((): CollectionCachePersistence => {
+        if (disabled) {
+          return 'disabled';
+        }
+        const pruned = Object.keys(stored).some((input) => !next.has(input));
+        if (!(changed || pruned)) {
+          return 'unchanged';
+        }
+        const document: CollectionCacheDocument = {
+          version: options.version,
+          scope,
+          entries: Object.fromEntries(next),
+        };
+        if (Buffer.byteLength(JSON.stringify(document), 'utf8') > COLLECTOR_CACHE_MAX_BYTES) {
+          return 'oversize';
+        }
+        store.save(storage.home, options.fileName, document);
+        return 'written';
+      }),
+    };
+    return cache;
+  });

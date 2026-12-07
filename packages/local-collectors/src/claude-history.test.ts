@@ -38,17 +38,20 @@ const run = <A, E>(effect: Effect.Effect<A, E, LocalHistoryStorage>, home: strin
 // Rewrites the current per-file cache so each transcript entry carries the rows an older
 // cache version would have held for that unchanged file.
 const withLegacyRows = (
-  cache: { files: Record<string, { rows: unknown[] }> },
+  cache: { entries: Record<string, { fingerprint: string; reading: { rows: unknown[] } }> },
   legacyRows: { source?: { sourceSessionId?: string | null } }[],
   version: number,
 ) => ({
   ...cache,
-  files: Object.fromEntries(
-    Object.entries(cache.files).map(([filePath, entry]) => [
+  entries: Object.fromEntries(
+    Object.entries(cache.entries).map(([filePath, entry]) => [
       filePath,
       {
         ...entry,
-        rows: legacyRows.filter((row) => row.source?.sourceSessionId === path.basename(filePath, '.jsonl')),
+        reading: {
+          ...entry.reading,
+          rows: legacyRows.filter((row) => row.source?.sourceSessionId === path.basename(filePath, '.jsonl')),
+        },
       },
     ]),
   ),
@@ -71,20 +74,22 @@ describe('readClaudeSessionAnalysis', () => {
     const cachePath = path.join(home, '.config', 'ai-usage', 'claude-cache.json');
     const cache: {
       version: number;
-      files: Record<
+      entries: Record<
         string,
         {
-          rows: {
-            costApprox: number;
-            costKnown: boolean;
-            modelSegments?: { costApprox: number; costKnown: boolean }[];
-          }[];
+          reading: {
+            rows: {
+              costApprox: number;
+              costKnown: boolean;
+              modelSegments?: { costApprox: number; costKnown: boolean }[];
+            }[];
+          };
         }
       >;
     } = await Bun.file(cachePath).json();
     cache.version = 11;
-    for (const entry of Object.values(cache.files)) {
-      for (const row of entry.rows) {
+    for (const entry of Object.values(cache.entries)) {
+      for (const row of entry.reading.rows) {
         row.costApprox = 0;
         row.costKnown = false;
         for (const segment of row.modelSegments ?? []) {
