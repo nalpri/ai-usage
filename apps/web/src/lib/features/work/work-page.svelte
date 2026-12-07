@@ -27,7 +27,12 @@
   } from '../../query/options/work-attention';
   import { createRetainedQueryFailure, retainedServerFailureFor } from '../../query/retained-failure.svelte';
   import { useOptionalWebQueryRpcContext } from '../../query/rpc-context.svelte';
-  import { workSessionsFailure } from '../../query/work-prefetch';
+  import {
+    keptWorkSessionsServerFailure,
+    type WorkSessionsObservation,
+    workSessionsFailure,
+    workSessionsReadObservation,
+  } from '../../query/work-prefetch';
   import { createReportClient } from '../../rpc/report-client';
   import { createSessionClientAdapter } from '../../rpc/session-client';
   import { ssrUnavailableClient } from '../../rpc/ssr-placeholder';
@@ -264,14 +269,33 @@
   const ordinary = $derived(items.filter((item) => item.row.origin !== 'classifier'));
   const reviews = $derived(items.filter((item) => item.row.origin === 'classifier'));
   let reviewsOpen = $state(false);
-  const sessionsFailure = $derived(
-    workSessionsFailure(data.initialFailure, {
-      bootstrapData: bootstrapQuery.data,
-      bootstrapFailure: bootstrapFailure.current,
-      sessionsError: sessions.error,
-      sessionsLoaded: sessions.data !== undefined,
-    }),
+  // The server's failure names its request (the bootstrap read, or the sessions read of a revision) and is
+  // kept as the declared-outcomes one is: shown only while that request is observed and the browser has
+  // neither read nor failed it, then dropped for good.
+  // A Retry clears the error of a failed sessions read while it asks again; the failure, its region and its
+  // focused Retry stay until the read of that revision answers. The previous revision's list shown meanwhile
+  // as a placeholder is not that answer (`workSessionsReadObservation`).
+  const sessionsReadFailure = createRetainedQueryFailure(
+    () => workSessionsReadObservation(sessions),
+    () => revision,
   );
+  const sessionsObservation = $derived<WorkSessionsObservation>({
+    bootstrap: { failure: bootstrapFailure.current, status: bootstrapQuery.status },
+    revision: data.mode === 'live' ? (bootstrap?.manifest.revision ?? null) : WORK_DEMO_REVISION,
+    sessions: {
+      failure: sessionsReadFailure.current,
+      isPlaceholderData: sessions.isPlaceholderData,
+      status: sessions.status,
+    },
+  });
+  let serverSessionsFailure = $state.raw(untrack(() => data.sessionsFailure));
+  $effect.pre(() => {
+    serverSessionsFailure = keptWorkSessionsServerFailure(
+      untrack(() => serverSessionsFailure),
+      sessionsObservation,
+    );
+  });
+  const sessionsFailure = $derived(workSessionsFailure(serverSessionsFailure, sessionsObservation));
   const retryAll = (): void => {
     if (contextRead.ok) {
       attentionQuery.refetch();
