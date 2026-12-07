@@ -86,7 +86,8 @@ export interface DelegationClient {
     input: DelegationSaveSettingsInput,
     options?: DelegationClientCallOptions,
   ) => Promise<DelegationClientResult<DelegationSaveSettingsOutput>>;
-  readonly settings: (options?: DelegationClientCallOptions) => Promise<DelegationClientResult<DelegationSettingsView>>;
+  /** Answers the view; every failure rejects with a `DelegationSettingsReadError`, an abort as itself. */
+  readonly settings: (options?: DelegationClientCallOptions) => Promise<DelegationSettingsView>;
   readonly simulate: (
     input: DelegationSimulateInput,
     options?: DelegationClientCallOptions,
@@ -126,6 +127,65 @@ const failure = (error: unknown, fallback: string): DelegationClientResult<never
 const callOptions = (options: DelegationClientCallOptions) =>
   options.signal === undefined ? undefined : { signal: options.signal };
 
+/**
+ * A settings read that did not answer, as Query owns it (ADR 0076): the defined error's tag, message
+ * and reason, or `Unavailable` with fixed text for anything else (an undefined error, a transport
+ * failure, an answer the contract refuses), whose original error stays the cause. It is an oRPC error
+ * under its tag, so the shell's one classifier of expected read failures (`isExpectedPrefetchFailure`)
+ * judges it by its code, as it judges the oRPC error it stands for.
+ */
+export class DelegationSettingsReadError extends ORPCError<DelegationErrorTag, undefined> {
+  override readonly name = 'DelegationSettingsReadError';
+  readonly reason: string | undefined;
+  readonly tag: DelegationErrorTag;
+
+  constructor(
+    tag: DelegationErrorTag,
+    message: string,
+    options: { readonly cause?: unknown; readonly defined?: boolean; readonly reason?: string } = {},
+  ) {
+    super(tag, { cause: options.cause, defined: options.defined ?? false, message });
+    this.tag = tag;
+    this.reason = options.reason;
+  }
+}
+
+/** The text of a settings read that failed without a defined error. */
+export const DELEGATION_SETTINGS_UNAVAILABLE = 'Delegation settings are unavailable.';
+
+const isAbortError = (error: unknown): boolean => error instanceof Error && error.name === 'AbortError';
+
+const settingsFailure = (error: unknown): DelegationSettingsReadError => {
+  if (error instanceof ORPCError && error.defined && isDelegationErrorTag(error.code)) {
+    const { reason } = errorDetail(error.data);
+    return new DelegationSettingsReadError(error.code, error.message, {
+      cause: error,
+      defined: true,
+      ...(reason === undefined ? {} : { reason }),
+    });
+  }
+  return new DelegationSettingsReadError('Unavailable', DELEGATION_SETTINGS_UNAVAILABLE, { cause: error });
+};
+
+/** The settings read: answers the view or rejects; cancellation is the caller's and is re-thrown as itself. */
+const readSettings = async (
+  transport: DelegationRpcTransport,
+  options: DelegationClientCallOptions,
+): Promise<DelegationSettingsView> => {
+  try {
+    options.signal?.throwIfAborted();
+    const result = await transport.settings({}, callOptions(options));
+    options.signal?.throwIfAborted();
+    return parseDelegationSettingsView(result);
+  } catch (error) {
+    options.signal?.throwIfAborted();
+    if (isAbortError(error)) {
+      throw error;
+    }
+    throw settingsFailure(error);
+  }
+};
+
 const guarded = async <Data>(
   options: DelegationClientCallOptions,
   call: () => Promise<unknown>,
@@ -145,8 +205,9 @@ const guarded = async <Data>(
 };
 
 /**
- * The browser-side delegation client: every answer is a result the page renders, never an
- * exception, except cancellation which is re-thrown. Defined errors keep their tag and detail.
+ * The browser-side delegation client: every answer of the jobs reads and the commands is a result
+ * the page renders, never an exception, except cancellation which is re-thrown. Defined errors keep
+ * their tag and detail. The settings read rejects instead (`DelegationSettingsReadError`).
  */
 export const createDelegationClient = (transport: DelegationRpcTransport): DelegationClient => ({
   cancel: (input, options = {}) =>
@@ -184,13 +245,7 @@ export const createDelegationClient = (transport: DelegationRpcTransport): Deleg
       parseDelegationSaveSettingsOutput,
       'The delegation settings could not be written.',
     ),
-  settings: (options = {}) =>
-    guarded(
-      options,
-      () => transport.settings({}, callOptions(options)),
-      parseDelegationSettingsView,
-      'Delegation settings are unavailable.',
-    ),
+  settings: (options = {}) => readSettings(transport, options),
   simulate: (input, options = {}) =>
     guarded(
       options,

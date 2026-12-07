@@ -1,7 +1,14 @@
 import { describe, expect, test } from 'bun:test';
 import type { DelegationCancelOutput, DelegationJobsOutput } from '@ai-usage/web-contract/delegation';
 import { ORPCError } from '@orpc/client';
-import { createDelegationClient, type DelegationRpcTransport } from './delegation-client';
+import { SYNTHETIC_DELEGATION_SETTINGS } from '../features/delegation/delegation-synthetic';
+import { isExpectedPrefetchFailure } from '../features/shell/prefetch-errors';
+import {
+  createDelegationClient,
+  type DelegationErrorTag,
+  type DelegationRpcTransport,
+  DelegationSettingsReadError,
+} from './delegation-client';
 
 const JOB_ID = '0f2c2b0e-6b1a-4c3e-9f1d-2a7b8c9d0e1f';
 const jobsOutput: DelegationJobsOutput = { jobs: [], omitted: 0, skipped: 0 };
@@ -42,9 +49,9 @@ describe('Delegation browser client', () => {
       ok: true,
     });
     // An answer the contract refuses is unavailable, never rendered.
-    expect(await client.settings({ signal: controller.signal })).toEqual({
-      error: { message: 'Delegation settings are unavailable.', tag: 'Unavailable' },
-      ok: false,
+    await expect(client.settings({ signal: controller.signal })).rejects.toMatchObject({
+      message: 'Delegation settings are unavailable.',
+      tag: 'Unavailable',
     });
     expect(calls).toEqual([
       ['jobs', { limit: 20 }, controller.signal],
@@ -107,14 +114,16 @@ describe('Delegation browser client', () => {
     const demo = createDelegationClient(
       rejecting(new ORPCError('ForbiddenDemo', { defined: true, message: 'Demo mode.', status: 403 })),
     );
-    expect(await demo.settings()).toEqual({ error: { message: 'Demo mode.', tag: 'ForbiddenDemo' }, ok: false });
+    expect(await demo.job({ jobId: JOB_ID })).toEqual({
+      error: { message: 'Demo mode.', tag: 'ForbiddenDemo' },
+      ok: false,
+    });
   });
 
   test('maps anything else to Unavailable with fixed text and never leaks a server detail', async () => {
     const privatePath = '/private/store.sqlite';
     const client = createDelegationClient(rejecting(new Error(`engine at ${privatePath}`)));
     const outcomes = await Promise.all([
-      client.settings(),
       client.jobs({}),
       client.job({ jobId: JOB_ID }),
       client.saveSettings({ delegation: {}, expectedRevision: 'a'.repeat(16) }),
@@ -145,5 +154,94 @@ describe('Delegation browser client', () => {
     });
     await expect(client.jobs({}, { signal: controller.signal })).rejects.toThrow();
     await expect(client.cancel({ jobId: JOB_ID }, { signal: controller.signal })).rejects.toThrow();
+  });
+
+  describe('settings read', () => {
+    const settingsAnswer = (value: unknown): DelegationRpcTransport => ({
+      ...rejecting(new Error('not part of this test')),
+      settings: () => Promise.resolve(value as never),
+    });
+    const settingsFailure = async (error: unknown): Promise<DelegationSettingsReadError> => {
+      const rejection = await createDelegationClient(rejecting(error))
+        .settings()
+        .then(
+          () => null,
+          (cause: unknown) => cause,
+        );
+      if (!(rejection instanceof DelegationSettingsReadError)) {
+        throw new Error(`expected a settings read error, got ${String(rejection)}`);
+      }
+      return rejection;
+    };
+
+    test('answers the view itself', async () => {
+      expect(await createDelegationClient(settingsAnswer(SYNTHETIC_DELEGATION_SETTINGS)).settings()).toEqual(
+        SYNTHETIC_DELEGATION_SETTINGS,
+      );
+    });
+
+    test('rejects a defined error with its tag, the server message and its reason', async () => {
+      const cases: readonly [DelegationErrorTag, number, string, string][] = [
+        ['Unavailable', 500, 'Delegation settings could not be read safely.', 'delegation-settings-unavailable'],
+        ['IncompatibleStore', 409, 'The local store is older than this build.', 'incompatible-store'],
+        ['ForbiddenDemo', 403, 'Demo mode.', 'demo-read-only'],
+      ];
+      for (const [tag, status, message, reason] of cases) {
+        const failure = await settingsFailure(new ORPCError(tag, { data: { reason }, defined: true, message, status }));
+        expect({ message: failure.message, reason: failure.reason, tag: failure.tag }).toEqual({
+          message,
+          reason,
+          tag,
+        });
+        // Query and the shell judge it as the oRPC failure it stands for: an expected availability failure.
+        expect(isExpectedPrefetchFailure(failure)).toBe(true);
+      }
+    });
+
+    test("rejects anything else with today's fallback text, never a server detail", async () => {
+      const privatePath = '/private/store.sqlite';
+      const failures = [
+        await settingsFailure(
+          new ORPCError('Unavailable', { defined: false, message: `at ${privatePath}`, status: 500 }),
+        ),
+        await settingsFailure(new TypeError('Failed to fetch')),
+        await createDelegationClient(settingsAnswer({ revision: privatePath }))
+          .settings()
+          .then(
+            () => null,
+            (cause: unknown) => cause,
+          ),
+      ];
+      for (const failure of failures) {
+        expect(failure).toBeInstanceOf(DelegationSettingsReadError);
+        expect(failure).toMatchObject({ message: 'Delegation settings are unavailable.', tag: 'Unavailable' });
+        expect((failure as DelegationSettingsReadError).reason).toBeUndefined();
+        expect((failure as Error).message).not.toContain(privatePath);
+      }
+    });
+
+    test('re-throws an abort instead of reporting it as unavailable', async () => {
+      const controller = new AbortController();
+      controller.abort();
+      const settled = await createDelegationClient(settingsAnswer(SYNTHETIC_DELEGATION_SETTINGS))
+        .settings({ signal: controller.signal })
+        .then(
+          () => null,
+          (cause: unknown) => cause,
+        );
+      expect(settled).not.toBeInstanceOf(DelegationSettingsReadError);
+      expect((settled as Error).name).toBe('AbortError');
+      // An abort the transport raises (the signal was not the caller's) is still an abort.
+      const transportAbort = await createDelegationClient(
+        rejecting(new DOMException('The operation was aborted.', 'AbortError')),
+      )
+        .settings()
+        .then(
+          () => null,
+          (cause: unknown) => cause,
+        );
+      expect(transportAbort).not.toBeInstanceOf(DelegationSettingsReadError);
+      expect((transportAbort as Error).name).toBe('AbortError');
+    });
   });
 });

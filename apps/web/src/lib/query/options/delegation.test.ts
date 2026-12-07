@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import type { DelegationJobsOutput, DelegationJobViewWire } from '@ai-usage/web-contract/delegation';
-import type { DelegationClientResult } from '../../rpc/delegation-client';
+import { SYNTHETIC_DELEGATION_SETTINGS } from '../../features/delegation/delegation-synthetic';
+import { type DelegationClientResult, DelegationSettingsReadError } from '../../rpc/delegation-client';
 import { createWebQueryClient } from '../client';
 import {
   createDelegationMutations,
@@ -90,12 +91,12 @@ describe('Delegation Query options', () => {
           if (signal) {
             signals.push(signal);
           }
-          return Promise.resolve({ error: { message: 'x', tag: 'Unavailable' }, ok: false });
+          return Promise.resolve(SYNTHETIC_DELEGATION_SETTINGS);
         },
       },
       { browser: true, enabled: true },
     );
-    await client.fetchQuery(options);
+    expect(await client.fetchQuery(options)).toEqual(SYNTHETIC_DELEGATION_SETTINGS);
     expect(signals).toHaveLength(1);
     expect(options).toMatchObject({
       enabled: true,
@@ -110,6 +111,21 @@ describe('Delegation Query options', () => {
         { browser: false, enabled: true },
       ).enabled,
     ).toBe(false);
+  });
+
+  test('a failing settings read is the query error, with no data', async () => {
+    const client = createWebQueryClient();
+    const failure = new DelegationSettingsReadError('IncompatibleStore', 'The local store is older than this build.');
+    const options = delegationSettingsQueryOptions(
+      { settings: () => Promise.reject(failure) },
+      { browser: true, enabled: true },
+    );
+    await expect(client.fetchQuery(options)).rejects.toBe(failure);
+    const state = client.getQueryState(options.queryKey);
+    expect(state?.status).toBe('error');
+    expect(state?.error).toBe(failure);
+    expect(state?.data).toBeUndefined();
+    client.clear();
   });
 
   test('jobs lists poll fast while a job is live and slowly otherwise; job details poll only while live', async () => {

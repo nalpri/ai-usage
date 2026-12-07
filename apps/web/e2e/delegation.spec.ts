@@ -1,6 +1,7 @@
 import AxeBuilder from '@axe-core/playwright';
 import type { Locator, Page, Route } from '@playwright/test';
 import { expect, test, waitForHydratedNavigation } from './browser-test';
+import { encodeRpcResponseBody } from './rpc-test-transport';
 
 // The fixture server keeps the settings in memory for the whole run, and some tests below write
 // them (one briefly saves no route annotation at all). Every test of this file therefore runs in
@@ -742,3 +743,142 @@ for (const theme of ['light', 'dark'] as const) {
     }
   });
 }
+
+const SETTINGS_REGION = 'Delegation settings';
+const SETTINGS_FAILURE_MESSAGE = 'Delegation settings could not be read safely.';
+
+/**
+ * Answers every settings read with the server's defined `Unavailable` failure until `release()`; a held
+ * failure waits until its gate opens, so the state a Retry shows while it runs stays on screen.
+ */
+const failSettingsReadsUntilReleased = async (page: Page) => {
+  let failing = true;
+  let failures = 0;
+  let held: Promise<void> | null = null;
+  await page.route(
+    (url) => url.pathname === SETTINGS_RPC_PATH,
+    async (route) => {
+      if (!failing) {
+        await route.fallback();
+        return;
+      }
+      failures += 1;
+      if (held) {
+        await held;
+      }
+      await route.fulfill({
+        body: encodeRpcResponseBody({
+          code: 'Unavailable',
+          data: { reason: 'delegation-settings-unavailable' },
+          defined: true,
+          message: SETTINGS_FAILURE_MESSAGE,
+          status: 503,
+        }),
+        contentType: 'application/json',
+        headers: { [EXPECTED_ERROR_HEADER]: 'shell-route' },
+        status: 503,
+      });
+    },
+  );
+  return {
+    failures: () => failures,
+    holdFailures: () => {
+      const gate = Promise.withResolvers<void>();
+      held = gate.promise;
+      return () => {
+        held = null;
+        gate.resolve();
+      };
+    },
+    release: () => {
+      failing = false;
+    },
+  };
+};
+
+const enterDelegationFromTheRail = async (page: Page): Promise<void> => {
+  await page.goto('/sources');
+  await waitForHydratedNavigation(page);
+  await page
+    .getByRole('complementary', { name: 'Application navigation' })
+    .getByRole('link', { name: 'Delegation', exact: true })
+    .click();
+  await expect(page).toHaveURL('/delegation');
+};
+
+const expectSettingsFailure = async (page: Page): Promise<Locator> => {
+  const failure = page.locator('[data-delegation-settings-failure]');
+  await expect(failure).toContainText(`Delegation settings could not be read: ${SETTINGS_FAILURE_MESSAGE}`);
+  const region = page.getByRole('region', { name: SETTINGS_REGION, exact: true });
+  await expect(region.getByText(`${SETTINGS_REGION} is temporarily unavailable.`)).toBeVisible();
+  return region;
+};
+
+test.describe('a settings read that fails', () => {
+  test('a first read that fails offers a Retry that reaches the server and shows the workbench', async ({ page }) => {
+    await page.setViewportSize({ width: 1600, height: 1000 });
+    const outage = await failSettingsReadsUntilReleased(page);
+    await enterDelegationFromTheRail(page);
+    const region = await expectSettingsFailure(page);
+    await expect(page.getByText('Loading delegation settings…')).toHaveCount(0);
+    await expect(page.locator('[data-delegation-workbench]')).toHaveCount(0);
+    await expectNoAxeViolations(page);
+    expect(outage.failures()).toBeGreaterThan(0);
+
+    outage.release();
+    await region.getByRole('button', { name: 'Retry', exact: true }).click();
+    await waitForDelegation(page);
+    await expect(page.locator('[data-delegation-settings-failure]')).toHaveCount(0);
+    await expect(page.locator('[data-region-unavailable]')).toHaveCount(0);
+  });
+
+  test('a re-read that fails keeps the workbench and the draft, and shows the failure with its Retry', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1600, height: 1000 });
+    await page.clock.install();
+    const models = await openModels(page);
+    const stamp = Date.now().toString(36);
+    await aliasOf(models, 0).fill(`draft-${stamp}`);
+    const outage = await failSettingsReadsUntilReleased(page);
+    // A section change is a navigation, and a navigation re-reads settings older than their stale time.
+    await page.clock.fastForward('00:06');
+    const tabs = page.getByRole('tablist', { name: SECTION_TABS });
+    await tabs.getByRole('tab', { name: 'Rules' }).click();
+    const region = await expectSettingsFailure(page);
+    await expect(page.locator('[data-delegation-workbench]')).toBeVisible();
+    await expect(page.locator('[data-delegation-form="rules"]')).toBeVisible();
+    await tabs.getByRole('tab', { name: 'Models' }).click();
+    await expect(aliasOf(models, 0)).toHaveValue(`draft-${stamp}`);
+    await expect(region).toBeVisible();
+    await expectNoAxeViolations(page);
+
+    outage.release();
+    await region.getByRole('button', { name: 'Retry', exact: true }).click();
+    await expect(page.locator('[data-delegation-settings-failure]')).toHaveCount(0);
+    await expect(page.locator('[data-delegation-workbench]')).toBeVisible();
+    await expect(aliasOf(models, 0)).toHaveValue(`draft-${stamp}`);
+  });
+
+  test('a Retry that fails again keeps the region and its focus, and says the retry failed', async ({ page }) => {
+    await page.setViewportSize({ width: 1600, height: 1000 });
+    const outage = await failSettingsReadsUntilReleased(page);
+    await enterDelegationFromTheRail(page);
+    const region = await expectSettingsFailure(page);
+
+    const answerHeldFailures = outage.holdFailures();
+    const failedReads = outage.failures();
+    await region.getByRole('button', { name: 'Retry', exact: true }).focus();
+    await page.keyboard.press('Enter');
+    await expect.poll(outage.failures).toBeGreaterThan(failedReads);
+    // While the retry runs, the failure and its busy Retry stay where the reader's focus is.
+    await expect(region.getByRole('button', { name: 'Retrying…', exact: true })).toBeFocused();
+    await expect(page.locator('[data-delegation-settings-failure]')).toContainText(SETTINGS_FAILURE_MESSAGE);
+    answerHeldFailures();
+
+    await expect(region).toContainText('Retry failed. Try again.');
+    await expect(region.getByRole('button', { name: 'Retry', exact: true })).toBeFocused();
+    await expect(page.getByText('Loading delegation settings…')).toHaveCount(0);
+    await expectNoAxeViolations(page);
+  });
+});

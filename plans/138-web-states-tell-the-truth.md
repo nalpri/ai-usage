@@ -1433,3 +1433,33 @@ No test reads a source file and matches its text. No `.only` or `.skip`.
 - Reviewers of J should compare pending, stale and error behaviour in demo
   mode before and after with the default suite's region-recovery and
   dashboard specs.
+
+## Execution note (2026-12-07): Packet E, step E2, the Delegation part
+
+The 138 wave stopped this part on the packet's STOP (the settings failure was a value in `data`). This item
+converts the settings read only, the recipe plan 137 D1 applied to the Work reads.
+
+- Client (`apps/web/src/lib/rpc/delegation-client.ts`): `settings` answers the view and rejects every
+  failure with `DelegationSettingsReadError` (tag, message, and the defined error's `reason`); a defined
+  error keeps the server's message, anything else (an undefined error, a transport failure, an answer the
+  contract refuses) keeps the fixed text "Delegation settings are unavailable."; an abort is re-thrown as
+  itself. The error is an `ORPCError` under its tag, so the shell's classifier of expected read failures
+  (`isExpectedPrefetchFailure`) judges it by its code with no change there.
+- Query: `delegationSettingsQueryOptions` and `createHydratedDelegationSettingsQuery` take the view as data
+  and the failure as the query's error.
+- Load (`features/delegation/delegation-load.ts`): the document load carries a failed settings read as page
+  data (`settingsFailure`: tag and message) and dehydrates nothing for it, instead of throwing. The browser
+  navigation prefetch leaves the failure to Query, unchanged.
+- Page (`features/delegation/delegation-page.svelte`): the failure is shown as "Delegation settings could
+  not be read: {message}" with `UnavailableRegion label="Delegation settings"` and a Retry that asks the
+  settings read again; `createRetainedQueryFailure` keeps it through a pending Retry, and
+  `retainedServerFailureFor` keeps the served failure until the browser read answers. A failed re-read
+  keeps the settings and every draft on screen and shows the failure above them. The loading branch stays
+  for a read that has neither answered nor failed.
+- Tests: `rpc/delegation-client.test.ts` (settings read cases), `query/options/delegation.test.ts` (a
+  failing read is the query error), a new `features/delegation/delegation-load.test.ts`,
+  `features/delegation/delegation-render.test.ts` (served failure renders the message and a Retry, not the
+  loading sentence), and three cases appended to `e2e/delegation.spec.ts` (first read fails then Retry; a
+  failed re-read keeps the workbench and the draft; a Retry that fails again keeps its region and focus).
+- Left as a follow-up: the jobs reads (`jobs`, `job`, used by `features/work/delegations/**`) and the
+  mutations still answer `DelegationClientResult`; converting the jobs read is its own item.
