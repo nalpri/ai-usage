@@ -3462,6 +3462,48 @@ describe('merge bundles carry retirements', () => {
       expect(await sessionIds(b)).toEqual(['machine-a:replaced']);
     });
   });
+
+  test('a bundle that repeats a row key counts a row reactivated only when the store held it retired and it ends active', async () => {
+    const bundleOf = (rows: UsageMergeBundle['rows']): UsageMergeBundle => ({ ...makeBundle(machineA, []), rows });
+    const active = (tokOut?: number) =>
+      toSerializedMergeRow(
+        makeRow({ sourceSessionId: 'twice', ...(tokOut === undefined ? {} : { tokOut }) }),
+        machineA,
+      );
+    const deleted = toSerializedMergeRow(makeRow({ sourceSessionId: 'twice' }), machineA, 'deleted');
+    await withStores(async ({ a, b, c }) => {
+      for (const dbPath of [a, b, c]) {
+        await Effect.runPromise(
+          importPeerMergeBundle({ bundle: bundleOf([active()]), dbPath, localMachineId: machineB.id }),
+        );
+      }
+      for (const dbPath of [b, c]) {
+        await Effect.runPromise(
+          importPeerMergeBundle({ bundle: bundleOf([deleted]), dbPath, localMachineId: machineB.id }),
+        );
+      }
+
+      // Stored active, retired then brought back inside the same bundle: nothing was retired here before.
+      const keptActive = await previewAndImport(a, machineB.id, bundleOf([deleted, active(40)]));
+      // Stored retired, brought back then retired again: the row does not end active.
+      const endsRetired = await previewAndImport(b, machineB.id, bundleOf([active(), deleted]));
+      // Stored retired, brought back twice: one row becomes active again.
+      const broughtBack = await previewAndImport(c, machineB.id, bundleOf([active(), active()]));
+
+      for (const counts of [keptActive.preview, keptActive.result]) {
+        expect(counts).toMatchObject({ deleted: 1, reactivated: 0, updated: 1 });
+      }
+      for (const counts of [endsRetired.preview, endsRetired.result]) {
+        expect(counts).toMatchObject({ deleted: 1, reactivated: 0, updated: 1 });
+      }
+      for (const counts of [broughtBack.preview, broughtBack.result]) {
+        expect(counts).toMatchObject({ reactivated: 1, updated: 1 });
+      }
+      expect(await sessionIds(a)).toEqual(['machine-a:twice']);
+      expect(await sessionIds(b)).toEqual([]);
+      expect(await sessionIds(c)).toEqual(['machine-a:twice']);
+    });
+  });
 });
 
 describe('sessionless row supersession', () => {

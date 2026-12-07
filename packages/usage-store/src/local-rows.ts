@@ -111,7 +111,10 @@ interface ClassifiedMergeRow {
   fleetProjectionChanged: boolean;
   /** The stored row is kept as is: nothing is written for this incoming row. */
   kept: boolean;
-  /** Classified `updated` over a stored row that is `deleted` or `superseded`: the row becomes active again. */
+  /**
+   * The last `updated` row of a key the store held `deleted` or `superseded` before the import and the
+   * import leaves active: the row becomes active again (at most one per key).
+   */
   reactivated: boolean;
   repairFleetMetadata: boolean;
   /** The content hash stored under the key before this row; null when the key was new. */
@@ -311,8 +314,9 @@ export const classifyMergeRows = (
       existingRows.set(key, value);
     }
   }
+  const storedStatusBefore = new Map(Array.from(existingRows, ([key, { status }]) => [key, status]));
   // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
-  return rows.map((row) => {
+  const classifiedRows = rows.map((row): ClassifiedMergeRow => {
     const existing = existingRows.get(row.rowKey);
     if (existing?.source_authority === 'local-observed' && incomingAuthority === 'portable-opaque') {
       throw new Error('A portable row collides with locally observed usage.');
@@ -391,14 +395,40 @@ export const classifyMergeRows = (
       classification,
       fleetProjectionChanged,
       kept: false,
-      reactivated:
-        classification === 'updated' && (existing?.status === 'deleted' || existing?.status === 'superseded'),
+      reactivated: false,
       replacedContentHash: existing?.content_hash ?? null,
       repairFleetMetadata,
       reportProjectionChanged,
       row,
     };
   });
+  return markReactivatedRows(classifiedRows, storedStatusBefore, existingRows);
+};
+
+const isRetiredStatus = (status: StoredUsageRowStatus | undefined) => status === 'deleted' || status === 'superseded';
+
+/**
+ * Flags, per row key, the last `updated` row when the store held the key retired or superseded before
+ * the import and the import leaves it active. Judged against the store, not the classifier's running
+ * state, so a bundle that repeats a key counts it at most once and only when it really comes back.
+ */
+const markReactivatedRows = (
+  classifiedRows: ClassifiedMergeRow[],
+  storedStatusBefore: ReadonlyMap<string, StoredUsageRowStatus>,
+  statusAfter: ReadonlyMap<string, Pick<ExistingRow, 'status'>>,
+): ClassifiedMergeRow[] => {
+  const judgedKeys = new Set<string>();
+  for (let index = classifiedRows.length - 1; index >= 0; index--) {
+    const classified = classifiedRows[index];
+    if (classified?.classification !== 'updated' || judgedKeys.has(classified.row.rowKey)) {
+      continue;
+    }
+    const { rowKey } = classified.row;
+    judgedKeys.add(rowKey);
+    classified.reactivated =
+      isRetiredStatus(storedStatusBefore.get(rowKey)) && statusAfter.get(rowKey)?.status === 'active';
+  }
+  return classifiedRows;
 };
 
 export const summarizeClassifications = (
