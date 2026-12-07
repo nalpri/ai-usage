@@ -192,6 +192,8 @@ const makeSession = (id: string, title: string, day: number, seed: SessionSeed =
       startedAt: seed.startedAt ?? at(day, '09:20'),
       title,
     },
+    volume: null,
+    campaign: null,
   };
 };
 

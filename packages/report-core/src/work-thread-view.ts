@@ -1,4 +1,5 @@
 import type { CanonicalInstant } from './canonical-instant';
+import type { ApiPriceMeasurement } from './provenance';
 import type { CheckoutStatusObservation, JiraIssueObservation, PullRequestObservation } from './work-attention';
 import type { WorkThread, WorkThreadEvent, WorkThreadLink } from './work-thread';
 
@@ -136,6 +137,22 @@ export interface WorkThreadNativeRequest {
   readonly sourceSessionId: string;
   readonly state: 'open' | 'answered' | 'uncertain' | 'withdrawn';
   readonly text: string;
+}
+
+/** One session's usage as its served row carries it; the evidence holds `null` when the row has none to read. */
+export interface WorkThreadSessionVolume {
+  /** The row's canonical API-value measurement (ADR 0018), as `usageRowApiPriceMeasurement` gives it. */
+  readonly apiValue: ApiPriceMeasurement;
+  /** The harness recorded the session's counters only in part. */
+  readonly partial: boolean;
+  /**
+   * The row has the shape of a Codex fork whose usage its root owns: Codex harness, usage unavailable,
+   * cost known, a declared parent and no model segments. Only a candidate: the assembly confirms it
+   * against a measured campaign root in the same task.
+   */
+  readonly rootOwnedCandidate: boolean;
+  /** The harness recorded no usage counters for the session: its zeros are not a measured zero. */
+  readonly usageUnavailable: boolean;
 }
 
 export interface WorkThreadRow {

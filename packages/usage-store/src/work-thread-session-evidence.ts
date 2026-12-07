@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { CanonicalInstant } from '@ai-usage/report-core/canonical-instant';
+import { apiPriceMeasurement } from '@ai-usage/report-core/provenance';
 import { normalizeIsoTimestamp } from '@ai-usage/report-core/provider-status';
 import {
   isWorkThreadId,
@@ -8,7 +9,7 @@ import {
   WORK_THREAD_BOUNDS,
   type WorkThreadLink,
 } from '@ai-usage/report-core/work-thread';
-import { WORK_THREAD_VIEW_BOUNDS } from '@ai-usage/report-core/work-thread-view';
+import { WORK_THREAD_VIEW_BOUNDS, type WorkThreadSessionVolume } from '@ai-usage/report-core/work-thread-view';
 import { Effect } from 'effect';
 import { withinReadTransaction, withUsageStoreReader } from './connections';
 import { type UsageStoreError, usageStoreReadError } from './errors';
@@ -114,8 +115,20 @@ export interface WorkThreadSessionEvidence {
       readonly turnSummary: { readonly needsAction: string | null; readonly detail: string } | null;
       readonly worktreePath: string | null;
     } | null;
+    /** `null` without a served row, or when its volume columns are out of shape. */
+    readonly volume: WorkThreadSessionVolume | null;
+    /** `null` without a served row, or when the served row names no campaign. */
+    readonly campaign: WorkThreadSessionEvidenceCampaign | null;
   }[];
   readonly truncated: boolean;
+}
+
+/** The served campaign of an evidence session (`campaign_key`), with the root's shown member count. */
+export interface WorkThreadSessionEvidenceCampaign {
+  readonly key: string;
+  readonly root: boolean;
+  /** Campaign roots only: the campaign's served members, classifiers excluded (the Work view never reads them). */
+  readonly shownMembers: number | null;
 }
 
 export interface QueryWorkThreadSessionEvidenceInput {
@@ -151,7 +164,84 @@ const EVIDENCE_MEMBER_DETAILS = `
   CASE WHEN json_type(metadata.source_row_json, '$.durationMs') IN ('integer', 'real')
     THEN json_extract(metadata.source_row_json, '$.durationMs') END AS duration_ms,
   json_extract(metadata.source_row_json, '$.sessionLabel') AS title,
-  json_extract(metadata.source_row_json, '$.titleSource') AS title_source`;
+  json_extract(metadata.source_row_json, '$.titleSource') AS title_source,
+  metadata.cost_approx AS volume_cost_approx, metadata.cost_known AS volume_cost_known,
+  metadata.unpriced_fresh_tokens AS volume_unpriced_fresh_tokens,
+  metadata.tok_in AS volume_tok_in, metadata.tok_out AS volume_tok_out,
+  metadata.tok_cr AS volume_tok_cr, metadata.tok_cw AS volume_tok_cw,
+  metadata.usage_unavailable AS volume_usage_unavailable, metadata.sort_partial AS volume_sort_partial,
+  json_type(metadata.source_row_json, '$.modelSegments') IS NULL AS volume_no_model_segments,
+  metadata.campaign_key AS volume_campaign_key,
+  CASE WHEN metadata.campaign_root = 1 THEN (
+    SELECT COUNT(*) FROM served_report_rows campaign_member
+    WHERE campaign_member.revision = metadata.revision AND campaign_member.campaign_key = metadata.campaign_key
+      AND (campaign_member.origin IS NULL OR campaign_member.origin <> 'classifier')
+  ) END AS campaign_shown_members`;
+
+const servedFlag = (value: unknown): boolean | null => {
+  if (value === 0 || value === 1) {
+    return value === 1;
+  }
+  return null;
+};
+const servedAmount = (value: unknown): number | null =>
+  typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+
+/**
+ * A session's volume from its served columns, or `null` when any of them is out of shape: one bad row
+ * degrades its session, never the Work read. A segment with no tokens is priced (`segmentCostKnown`), so
+ * a zero-token row the collector left unpriced measures as zero, as `usageRowApiPriceMeasurement` does.
+ */
+const sessionVolumeOf = (row: Record<string, unknown>, harness: string): WorkThreadSessionVolume | null => {
+  const costKnown = servedFlag(row.volume_cost_known);
+  const usageUnavailable = servedFlag(row.volume_usage_unavailable);
+  const partial = servedFlag(row.volume_sort_partial);
+  const noModelSegments = servedFlag(row.volume_no_model_segments);
+  const knownCost = servedAmount(row.volume_cost_approx);
+  const tokens = [row.volume_tok_in, row.volume_tok_out, row.volume_tok_cr, row.volume_tok_cw].map(servedAmount);
+  const unpriced = row.volume_unpriced_fresh_tokens;
+  if (
+    costKnown === null ||
+    usageUnavailable === null ||
+    partial === null ||
+    noModelSegments === null ||
+    knownCost === null ||
+    tokens.includes(null) ||
+    !(typeof unpriced === 'number' && Number.isSafeInteger(unpriced) && unpriced >= 0)
+  ) {
+    return null;
+  }
+  try {
+    return {
+      apiValue: apiPriceMeasurement({
+        costKnown: costKnown || tokens.every((count) => count === 0),
+        freshTokens: unpriced,
+        knownCost,
+      }),
+      partial,
+      usageUnavailable,
+      rootOwnedCandidate:
+        harness === 'codex' && usageUnavailable && costKnown && row.parent_session_id != null && noModelSegments,
+    };
+  } catch {
+    return null;
+  }
+};
+
+/** The served campaign a session belongs to; `shownMembers` counts the root's non-classifier members. */
+const sessionCampaignOf = (row: Record<string, unknown>): WorkThreadSessionEvidenceCampaign | null => {
+  const root = servedFlag(row.campaign_root);
+  const shown = row.campaign_shown_members;
+  if (typeof row.volume_campaign_key !== 'string' || row.volume_campaign_key.length === 0 || root === null) {
+    return null;
+  }
+  if (!root) {
+    return { key: row.volume_campaign_key, root, shownMembers: null };
+  }
+  return typeof shown === 'number' && Number.isSafeInteger(shown) && shown >= 0
+    ? { key: row.volume_campaign_key, root, shownMembers: shown }
+    : null;
+};
 const evidenceOptionalText = (value: unknown, maximum = 4096): string | null =>
   value === null || value === undefined ? null : validated(evidenceText(value, maximum), 'session metadata');
 
@@ -523,6 +613,8 @@ const readThreadSessionEvidence = (
         startedAt,
         title: validated(evidenceText(row.title), 'session title'),
       },
+      volume: sessionVolumeOf(row, harness),
+      campaign: sessionCampaignOf(row),
     };
     sessions.set(JSON.stringify([machineId, harness, sourceSessionId]), entry);
     return desktop?.desktopSessionId ?? null;
@@ -558,6 +650,8 @@ const readThreadSessionEvidence = (
             startedAt: desktop.value.createdAt,
             title: desktop.value.title,
           },
+          volume: null,
+          campaign: null,
         });
       } else if (roots.length === 1) {
         add(roots[0], parsed.harness);
