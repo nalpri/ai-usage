@@ -16,10 +16,6 @@
   onNavigate(transitionNavigation);
 </script>
 
-<svelte:head>
-  <title>ai-usage report</title>
-</svelte:head>
-
 {#snippet sourceControlSummary()}
   <SourceControlSummary navigationKey={page.url.href} />
 {/snippet}

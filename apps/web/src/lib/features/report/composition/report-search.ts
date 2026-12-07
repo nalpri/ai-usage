@@ -11,6 +11,7 @@ import {
   primaryDashboardTabFor,
   sortingStateFromSearch,
 } from '../../../foundation/dashboard/dashboard-search';
+import { toDateInputValue } from '../../../foundation/date-range';
 import { rangeBounds, reportRangeProjection, resolveTimelineGranularity } from '../range/report-range-model';
 import {
   type FocusedQuerySnapshot,
@@ -47,6 +48,31 @@ const canonicalDate = (value: Date | null): string | null => {
   }
   return new Date(time).toISOString();
 };
+
+/**
+ * The period a destination's query reads, as a range search: the inverse of the bounds the search
+ * projected into it. A committed result names its own period with it, not the one a newer, still
+ * unanswered search asks for.
+ */
+export const rangeSearchForQuery = (range: FocusedQuerySnapshot['range']): DashboardDateRangeSearch => {
+  if (range.from === null && range.to === null) {
+    return { mode: 'all' };
+  }
+  return {
+    mode: 'custom',
+    ...(range.from === null ? {} : { from: toDateInputValue(new Date(range.from)) }),
+    ...(range.to === null ? {} : { to: toDateInputValue(new Date(range.to)) }),
+  };
+};
+
+/**
+ * The period a result's own query searched, as an empty state names it: the query's dates, closed at
+ * the result's generation instant when its end is open, and "All time" (or "Until <date>") when its
+ * start is open. Recorded dates never stand in for a bound the query did not set. The live and the
+ * synthetic destinations both name a filtered-zero result with it.
+ */
+export const periodSearchedSummary = (range: FocusedQuerySnapshot['range'], generatedAt: string): string =>
+  reportRangeProjection(rangeSearchForQuery(range), new Date(generatedAt), null).summary;
 
 const scopesForSearch = (
   search: DashboardSearch,

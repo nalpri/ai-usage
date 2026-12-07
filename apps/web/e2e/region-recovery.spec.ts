@@ -340,3 +340,26 @@ test('K37: a Provider quota Retry that fails again keeps its region, its focus a
   await expect(unavailable).toContainText('Retry failed. Try again.');
   await expect(retry).toBeFocused();
 });
+
+test('a pending Retry shows no pressed fill while the pointer is down', async ({ page }) => {
+  // Reduced motion settles every colour transition at once, so each reading is a settled colour.
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await installRecoveryFixture(page, { holdRetry: true, initialFailure: true });
+  const fixture = page.locator('[data-recovery-fixture]');
+  await fixture.getByRole('button', { name: 'Retry', exact: true }).click();
+  const pending = fixture.getByRole('button', { name: 'Retrying…', exact: true });
+  await expect(pending).toHaveAttribute('aria-disabled', 'true');
+  const background = (): Promise<string> => pending.evaluate((element) => getComputedStyle(element).backgroundColor);
+  const box = await pending.boundingBox();
+  if (!box) {
+    throw new Error('The pending Retry must expose geometry');
+  }
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  const hovered = await background();
+  await page.mouse.down();
+  expect(await background()).toBe(hovered);
+  // Release off the control so the press does not activate it.
+  await page.mouse.move(0, 0);
+  await page.mouse.up();
+  await fixtureControl(page, 'releaseRetry');
+});
