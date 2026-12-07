@@ -23,14 +23,14 @@
 ## Status
 
 - **Priority**: P2
-- **Effort**: L overall (A: in progress; B S; C S; D M; E S plus an operator
+- **Effort**: L overall (A: merged as #142; B S; C S; D M; E S plus an operator
   step; F M; G S–M; H M; I S–M; J S; K S–M; L M; M S; N M; O S)
 - **Risk**: LOW for B, C, J, M, O; LOW–MED for D, F, G, H, I, K, L (engine,
   store reads, control contract, user-visible text); MED for E (stored costs
   change: a DATA packet) and N (privacy of the shape samples). H is a DATA
   packet too (it writes the release of unreadable delegation and review rows)
 - **Depends on**: the 2026-12-06 order puts this plan last. Per packet: A none
-  (in progress); C after plan 146 packets A and E; D after plan 146 packet C1;
+  (merged as #142); C after plan 146 packets A and E; D after plan 146 packet C1;
   E after D and operator decision OD-1; F after operator decision OD-2; L after
   plans 137, 138 and 139, and after F when F runs (shared `/sync` files); O
   after I. Every other packet has no plan dependency
@@ -63,7 +63,7 @@ roster never labelled.
 
 | Label | Statement | Packet | Confirmed at `fe3dfec1` |
 |---|---|---|---|
-| F-3, CI flakes | Two browser tests fail now and then with no relation to the change; `engine-busy` 409s in the campaign-continuity step of `test:e2e-production` | A (in progress) | `apps/web/e2e/production-localhost-mutation.scale.ts:15` failed the only red `main` run (`9d5251a5`, docs only); `apps/web/e2e/svelte-shell.spec.ts:498` (`routeData` 4 for 3) under load; F-3 recorded in the plan 142 row of `plans/README.md` |
+| F-3, CI flakes | Two browser tests fail now and then with no relation to the change; `engine-busy` 409s in the campaign-continuity step of `test:e2e-production` | A (merged as #142) | `apps/web/e2e/production-localhost-mutation.scale.ts:15` failed the only red `main` run (`9d5251a5`, docs only); `apps/web/e2e/svelte-shell.spec.ts:498` (`routeData` 4 for 3) under load; F-3 recorded in the plan 142 row of `plans/README.md` |
 | R1 | Only a code and a generic "rejected N records as incomplete or malformed" cross the control plane, so "held back", "lower bound" and "left out" never reach the web, and budget warnings and store refusals read as malformed records | B | `packages/usage-engine-runtime/src/source-warnings.ts:34-67` (fallback `:61-66`); collector sentences at `packages/local-collectors/src/metric-validation.ts:78-219`; the web shows `warning.message` (`apps/web/src/lib/features/sources/source-control-summary.svelte:256-257`, `source-card.svelte:117-132`) |
 | R2 | Codex can emit ten warning codes against a cap of eight, and its loss warnings sit after its informational ones; the engine's own warnings come after any collector's | D (collector order), B (engine warnings first) | `packages/local-collectors/src/collectors/codex.ts:109-120` (order: metric, skill validation, oversized, malformed, skill truncation, unreadable, file budget, unlisted, deferred ownership, thread metadata); cap `packages/report-core/src/source-control.ts:445`, applied at `source-warnings.ts:39`; Claude puts loss first (`collectors/claude.ts:784-808`). With all ten present the cap drops `deferredUsageOwnership` and `codex.threadMetadata`, both losses, and every engine-added warning after them (`source-adapters.ts:839-844`) |
 | K10 (first half) | No unknown-record-type counter for Codex and OpenCode | D | `rg -n unrecognizedRecordType packages --glob '!*.test.ts'` → Claude files and `metric-validation.ts` only. Plan 130 scoped them out (`plans/130-sources-degrade-per-file.md:906-917`) and named the designs used here |
@@ -98,10 +98,10 @@ roster never labelled.
 | D | Codex loss warnings first; Codex and OpenCode format-drift counters | CODE | E (the Codex and OpenCode cache versions); B (`local-collectors/src/metric-validation.ts`) | TODO (after 146 C1) |
 | E | Price the Codex models the catalogue misses | DATA | D | TODO (after D, OD-1) |
 | F | An older merge bundle cannot silently undo a retirement | CODE (OD-2 option B) | L (`sync/manual-transfer-model.ts`, `sync/manual-transfer.svelte` and their tests); G (`usage-engine-runtime/src/live.ts`, `live.test.ts`) | TODO (OD-2) |
-| G | Machine config: lock owner check, typed read, startup cleanup | CODE | F (`usage-engine-runtime/src/live.ts`, `live.test.ts`) | MERGED to main as #138 (`1695f484`, 2026-12-07); EXECUTED 2026-12-06 on `residuals-plan-159-g-i-j-m`: a stale config lock is removed only while its owner id is unchanged, a malformed or unsafe config read fails typed without quoting file content, and a start that fails config validation rejects with the startup error alone |
+| G | Machine config: lock owner check, typed read, startup cleanup | CODE | F (`usage-engine-runtime/src/live.ts`, `live.test.ts`) | MERGED to main as #138 (`1695f484`, 2026-12-07); EXECUTED 2026-12-06 on `residuals-plan-159-g-i-j-m`: a stale config lock is removed only while its owner id is unchanged, a malformed or unsafe config read fails typed without quoting file content, and a start that fails config validation rejects with the startup error alone. #138 lists as still open: the shape defect of `parseAiUsageConfig` |
 | H | Unreadable delegation and review rows release their reservation | DATA (writes delegation and review rows), user-visible (release control for unreadable attempts) | none | TODO (operator merge): pull request #140 open, not merged |
 | I | A failure during `once` is not called a startup failure | CODE | O (doc line) | MERGED to main as #138 (`1695f484`, 2026-12-07); EXECUTED 2026-12-06 on `residuals-plan-159-g-i-j-m`: a failure after `once` started is the third failure kind `command-failure`, which packet O documents |
-| J | Sync the directory after the Skills write and the store directory creation | CODE | none | MERGED to main as #138 (`1695f484`, 2026-12-07); EXECUTED 2026-12-06 on `residuals-plan-159-g-i-j-m`: both steps (the Skills directory syncs and the store directory parent sync), and the engine lock's creation of the store directory is synced in this wave |
+| J | Sync the directory after the Skills write and the store directory creation | CODE | none | MERGED to main as #138 (`1695f484`, 2026-12-07); EXECUTED 2026-12-06 on `residuals-plan-159-g-i-j-m`: both steps (the Skills directory syncs and the store directory parent sync), and the engine lock's creation of the store directory is synced in this wave. #138 lists as still open: the `skill-markdown-io` recovery link and rename syncs, and the empty database file created without a directory sync |
 | K | Failures carry their cause: git `stdio-held`, web RPC | CODE | none | TODO |
 | L | One notation and truthful bars | CODE, user-visible | F (the `/sync` files) | TODO (after 137, 138, 139, and after F when F runs) |
 | M | Hermetic CLI integration tests; drop the dead dev-watch list | CODE | none | MERGED to main as #138 (`1695f484`, 2026-12-07); EXECUTED 2026-12-06 on `residuals-plan-159-g-i-j-m`: the CLI integration tests run on the sandbox PATH only, and the engine dev task's dead watch inputs are dropped |
@@ -534,7 +534,7 @@ use a worktree outside `.claude/`.
 
 ---
 
-## Packet A: Remove the cause of three unstable browser checks (IN PROGRESS)
+## Packet A: Remove the cause of three unstable browser checks (MERGED as #142)
 
 Started first, on 2026-12-06, on its own branch
 (`fix-unstable-browser-tests`), under the rules below. Recorded here so the
