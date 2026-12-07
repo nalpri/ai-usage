@@ -1,5 +1,6 @@
 // biome-ignore-all lint/style/noExcessiveLinesPerFile: legacy, plan 127
 import { isRecord } from './datasets';
+import type { HarnessKey } from './harness-metadata';
 import type { SerializedUsageRow } from './report-data';
 import { isSerializedUsageRow } from './serialized-usage-validation';
 import { parseServedRevision } from './served-revision';
@@ -34,7 +35,7 @@ const MAX_CHILDREN = 512;
 const MAX_INTERACTIONS = 2048;
 const MAX_COVERAGE_REASONS = 16;
 
-export const sessionDetailHarnessKeys = ['claude', 'codex', 'opencode'] as const;
+export const sessionDetailHarnessKeys = ['claude', 'codex', 'opencode'] as const satisfies readonly HarnessKey[];
 export type SessionDetailHarnessKey = (typeof sessionDetailHarnessKeys)[number];
 
 export const supportsSessionDetailHarness = (value: string): value is SessionDetailHarnessKey =>

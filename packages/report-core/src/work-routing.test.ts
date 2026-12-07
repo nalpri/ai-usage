@@ -124,6 +124,16 @@ const simulate = (candidates: readonly ReviewCandidate[], overrides: Partial<Rev
 const excluded = (result: ReturnType<typeof simulate>, id: string) =>
   result.evaluations.find((entry) => entry.candidateId === id)?.exclusionReasons.join(' ');
 
+describe('unsupported candidate harness', () => {
+  test('is excluded as unsupported and is never matched to a quota family it does not have', () => {
+    const unsupported = candidate('codex', { harness: 'cursor' as ReviewCandidate['harness'], id: 'cursor' });
+    const result = simulate([unsupported]);
+    expect(result.chosenCandidateId).toBeNull();
+    expect(excluded(result, 'cursor')).toContain('Candidate harness is unsupported.');
+    expect(excluded(result, 'cursor')).toContain('Quota provider does not match the candidate harness.');
+  });
+});
+
 describe('native Codex quota applicability in routing', () => {
   const nativeQuota = (model: string | null, overrides: Record<string, unknown> = {}) => {
     const root = {

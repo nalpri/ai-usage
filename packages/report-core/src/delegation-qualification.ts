@@ -43,7 +43,12 @@ import {
 } from './delegation-vocabulary';
 import { limitWindowRemainingPercent, type ProviderLimitWindow, type ProviderStatus } from './provider-status';
 import { normalizeCheckoutPath } from './work-attempts';
-import type { ExecutorDeclaration, ExecutorHarness, ExecutorObservation } from './work-executors';
+import {
+  EXECUTOR_HARNESS_PROFILES,
+  type ExecutorDeclaration,
+  type ExecutorHarness,
+  type ExecutorObservation,
+} from './work-executors';
 import {
   type CheckoutRoutingTarget,
   DEFAULT_QUALIFICATION_FRESHNESS,
@@ -178,7 +183,7 @@ const boundedList = (values: readonly string[]): string[] =>
   [...new Set(values)].slice(0, DELEGATION_QUALIFICATION_BOUNDS.maxEntries).map(boundedText);
 
 const providerOf = (harness: DelegationExecutorHarness): DelegationProvider =>
-  harness === 'claude-code' ? 'anthropic' : 'openai';
+  EXECUTOR_HARNESS_PROFILES[harness].provider;
 
 const isDelegationHarness = (value: string): value is DelegationExecutorHarness =>
   (DELEGATION_EXECUTOR_HARNESSES as readonly string[]).includes(value);
