@@ -1447,3 +1447,61 @@ Corrections against the tree at `7f0918ea`:
 - No SQL `migration.ts` executes changed:
   `git diff 7df7484b -- packages/usage-store/src/migration.ts | rg
   "^[+-].*(CREATE|ALTER|DROP|INSERT|UPDATE)"` finds nothing.
+
+### Packet G (2026-12-07)
+
+- The table: `EXECUTOR_HARNESS_PROFILES` in
+  `packages/report-core/src/work-executors.ts`, typed
+  `Readonly<Record<ExecutorHarness, ExecutorHarnessProfile>>`, holds `family`,
+  `provider` (type-only import of `DelegationProvider`), `command` and
+  `authStatusCommand` per executor harness: `claude-code` → `claude`,
+  `anthropic`, `claude`, `auth status`; `codex` → `codex`, `openai`, `codex`,
+  `login status`. `executorHarnessLabel` reads `HARNESS_METADATA[family].label`
+  (`harness-metadata.ts` imports nothing: no cycle). `executorHarnessFamily`
+  reads the table; `executorHarnessForFamily` searches it.
+- The sixteen sites (positions at `dbdcb0d5`): 1 `executorHarnessFamily` and
+  `executorHarnessForFamily` → table; 2 `work-routing.ts` `harnessCommand` →
+  `EXECUTOR_HARNESS_PROFILES[h].command`; 3 `harnessName` → deleted, its two
+  calls read `executorHarnessLabel`; 4 the sign-in hint →
+  `EXECUTOR_HARNESS_PROFILES[h].authStatusCommand`; 5 the quota family check
+  in `checkQuota` → `executorHarnessFamily`, guarded by `isExecutorHarness`
+  (an unsupported harness, which `evaluateCandidate` already excludes, has no
+  family and matches no quota; before, it was compared with `codex`, and the
+  bare table read would have thrown: new test in `work-routing.test.ts`,
+  "unsupported candidate harness", failed with a `TypeError` before the
+  guard); 6 `delegation-qualification.ts` `providerOf` → `.provider` (its
+  candidates are filtered by `isDelegationHarness` first); 8
+  `delegation.server.ts` route provider → `.provider`; 9 and 10
+  `work-routing-model.ts` → `harnessLabel` deleted (no caller outside the
+  file), calls read `executorHarnessLabel`, `harnessCommand` reads `.command`;
+  11 the local `harnessLabel` of `work-routing.svelte` deleted, five calls read
+  `executorHarnessLabel`; 12 `work-routing.svelte` engine candidate heading →
+  `executorHarnessLabel`; 13 `startReviewLabel` → `executorHarnessLabel`; 14
+  `work-attempts.svelte` attempt line → `executorHarnessLabel`; 15 and 16
+  `work-demo.ts` quota key → `.family`, quota label →
+  `` `${executorHarnessLabel(harness)} demo` ``; 17 `delegationHarnessLabel`
+  → `null` → `'unknown harness'`, otherwise `executorHarnessLabel`.
+- Lists typed: `sessionDetailHarnessKeys` `as const satisfies readonly
+  HarnessKey[]` (plus its type-only import); `harnessHasMark`'s list hoisted to
+  `HARNESSES_WITH_MARK: readonly string[] = [...] satisfies readonly
+  (HarnessKey | ExecutorHarness)[]` (an inline `satisfies` would narrow the
+  array and refuse `includes(string)`); `source-adapters.ts` `harnessAdapter`
+  reads `SESSION_SOURCE_HARNESS`, a `const` record `satisfies
+  Partial<Record<CollectionSourceId, HarnessKey>>`, instead of the cast
+  (`r7-145-B` merged as #174, so the function sits at the top of the slimmed
+  file).
+- Left as capability checks (decision 12): `usage-engine-runtime`
+  `delegation.ts` output schema (`:920`) and pinned Claude re-probe
+  (`:1121`), `review-attempts.ts:191` and `:575`, the demo numbers in
+  `work-demo.ts:51-53`, `local-collectors` `executor-observations.ts:333`
+  (per-harness probe), and `nativeHarnessKey` (plan 152).
+- Seen and left, outside the write scope of G: `work-routing.ts` `:761` and
+  `:868` map a quota family back to a harness with
+  `stream.family === 'claude' ? 'claude-code' : 'codex'` (the family is
+  already narrowed to `claude | codex` at `:327`); the done-criterion `rg`
+  does not see the reversed form. `executorHarnessForFamily` fits them in a
+  later change.
+- Scratch check: `EXECUTOR_HARNESSES = ['claude-code', 'codex',
+  'scratch-harness']` made `tsc --noEmit -p packages/report-core` fail with
+  TS2741 at `EXECUTOR_HARNESS_PROFILES` (`work-executors.ts:234`) and TS2322
+  in `work-routing.ts`; reverted, `git diff` empty.
