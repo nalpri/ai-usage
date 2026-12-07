@@ -24,7 +24,11 @@ import { HARNESS_METADATA } from '@ai-usage/report-core/harness-metadata';
 import type { SerializedRow } from '@ai-usage/report-core/report-data';
 import type { SessionLaunchEdge, SessionLaunchEvidence } from '@ai-usage/report-core/session-lineage';
 import { completeSkillObservationCollection, type SkillObservation } from '@ai-usage/report-core/skill-observation';
-import { collectionSourceIds, sanitizeSourceWarningCodes } from '@ai-usage/report-core/source-control';
+import {
+  collectionSourceIds,
+  type SourceDetectionResult,
+  sanitizeSourceWarningCodes,
+} from '@ai-usage/report-core/source-control';
 import { actualCost, normalizeUsageRow } from '@ai-usage/report-core/usage-row';
 import type { WorkThreadLinkInput } from '@ai-usage/report-core/work-thread';
 import { querySkillObservationDataset } from '@ai-usage/report-data/skill-observation-read';
@@ -43,13 +47,14 @@ import {
   applyWorkThreadCommand,
   importPullRequestObservations,
   publishServedReportRevision,
+  queryCodexWorkObservations,
   queryJiraIntake,
   queryJiraSyncState,
   queryLatestCheckoutStatusObservations,
   queryLatestJiraIssueObservations,
   queryLatestPullRequestObservations,
   queryProviderQuotaSourceState,
-  queryUsageStoreGeneration,
+  queryUsageStoreGenerations,
   queryWorkFactRunStates,
   queryWorkThreadsPage,
   updateUsageMachineLabel,
@@ -112,6 +117,12 @@ const writeClaudeSession = (home: string, inputTokens = 10): void => {
       type: 'assistant',
     })}\n`,
   );
+};
+
+const removeStoreFiles = (dbPath: string): void => {
+  for (const suffix of ['', '-wal', '-shm']) {
+    rmSync(`${dbPath}${suffix}`, { force: true });
+  }
 };
 
 /**
@@ -3940,6 +3951,258 @@ describe('source run branches (plan 127 characterization)', () => {
     }
   });
 
+  test('a Codex pass that only changes work observations wakes no publication', async () => {
+    const home = mkdtempSync(path.join(tmpdir(), 'engine-codex-work-only-'));
+    try {
+      const dbPath = usageStorePath(home);
+      // The Codex work store never advances a generation, so these observations are not report inputs.
+      const observation = (lastEventAt: string): CodexWorkObservation => ({
+        forkedFromId: null,
+        format: 'codex-work-v1',
+        lastEventAt: parseCanonicalInstant(lastEventAt),
+        latestUserMessageAt: null,
+        omittedRequests: 0,
+        originator: null,
+        rejectedRecords: 0,
+        requests: [],
+        source: null,
+        sourceSessionId: 'work-only-session',
+        threadSource: null,
+      });
+      let collected = observation('2026-07-16T09:00:00.000Z');
+      const adapter: HarnessAdapter = {
+        collectResult: Effect.suspend(() => Effect.succeed({ rows: [], warnings: [], workObservations: [collected] })),
+        metadata: HARNESS_METADATA.codex,
+      };
+      const source = createSessionSource({
+        adapter: () => Effect.succeed(adapter),
+        dbPath,
+        detect: Effect.succeed({ availability: 'detected', reason: { code: 'none' } }),
+        id: 'codex.sessions',
+        label: 'Codex sessions',
+        machine,
+        now: () => new Date('2026-07-16T10:00:00.000Z'),
+        storage: createLocalHistoryStorage(home),
+      });
+      await Effect.runPromise(source.run(progressContext([])));
+      const before = await Effect.runPromise(queryUsageStoreGenerations({ dbPath }));
+
+      collected = observation('2026-07-16T09:30:00.000Z');
+      const second = await Effect.runPromise(source.run(progressContext([])));
+
+      expect(second).toMatchObject({ changed: false, servedProjectionChanged: false });
+      expect(await Effect.runPromise(queryUsageStoreGenerations({ dbPath }))).toEqual(before);
+      const stored = await Effect.runPromise(
+        queryCodexWorkObservations({ dbPath, machineId: machine.id, sourceSessionIds: ['work-only-session'] }),
+      );
+      expect(stored.observations.map(({ lastEventAt }) => lastEventAt)).toEqual([
+        parseCanonicalInstant('2026-07-16T09:30:00.000Z'),
+      ]);
+    } finally {
+      rmSync(home, { force: true, recursive: true });
+    }
+  });
+
+  test('a Codex pass that failed after its rows committed has their change reported by the next pass', async () => {
+    const home = mkdtempSync(path.join(tmpdir(), 'engine-codex-failed-after-rows-'));
+    try {
+      const dbPath = usageStorePath(home);
+      const row = {
+        ...normalizeUsageRow({
+          calls: 1,
+          cost: actualCost(null),
+          date: new Date('2026-07-16T09:00:00.000Z'),
+          durationMs: 60_000,
+          endDate: new Date('2026-07-16T09:01:00.000Z'),
+          harness: 'Codex',
+          model: 'gpt-5',
+          name: 'Session committed-then-failed',
+          project: 'fixture',
+          provider: 'OpenAI',
+          tokens: { cr: 0, cw: 0, in: 10, out: 5 },
+        }),
+        source: { harnessKey: 'codex', sourceSessionId: 'committed-then-failed' },
+      };
+      // The store reads this observation as rejected and fails the pass after the row import committed.
+      const malformed = { sessionId: 'not-a-work-observation' } as unknown as CodexWorkObservation;
+      let workObservations: CodexWorkObservation[] = [malformed];
+      const adapter: HarnessAdapter = {
+        collectResult: Effect.suspend(() => Effect.succeed({ rows: [row], warnings: [], workObservations })),
+        metadata: HARNESS_METADATA.codex,
+      };
+      const source = createSessionSource({
+        adapter: () => Effect.succeed(adapter),
+        dbPath,
+        detect: Effect.succeed({ availability: 'detected', reason: { code: 'none' } }),
+        id: 'codex.sessions',
+        label: 'Codex sessions',
+        machine,
+        now: () => new Date('2026-07-16T10:00:00.000Z'),
+        storage: createLocalHistoryStorage(home),
+      });
+
+      const failed = await Effect.runPromiseExit(source.run(progressContext([])));
+      expect(Exit.isFailure(failed)).toBe(true);
+      expect((await Effect.runPromise(queryReportRows({ dbPath }))).rows).toHaveLength(1);
+      const committed = await Effect.runPromise(queryUsageStoreGenerations({ dbPath }));
+      expect(committed.usageStoreGeneration).toBeGreaterThan(0);
+
+      workObservations = [];
+      const resumed = await Effect.runPromise(source.run(progressContext([])));
+
+      // The rerun writes no row, but the advance the failed pass committed still needs its publication.
+      expect(await Effect.runPromise(queryUsageStoreGenerations({ dbPath }))).toEqual(committed);
+      expect(resumed).toMatchObject({ changed: true, servedProjectionChanged: true });
+      const settled = await Effect.runPromise(source.run(progressContext([])));
+      expect(settled).toMatchObject({ changed: false, servedProjectionChanged: false });
+    } finally {
+      rmSync(home, { force: true, recursive: true });
+    }
+  });
+
+  test('an RTK pass whose contribution lands only on an inactive row wakes no publication', async () => {
+    const home = mkdtempSync(path.join(tmpdir(), 'engine-rtk-inactive-'));
+    try {
+      const dbPath = usageStorePath(home);
+      writeClaudeSession(home);
+      const rtkPath = path.join(home, '.local', 'share', 'rtk', 'history.db');
+      mkdirSync(path.dirname(rtkPath), { recursive: true });
+      const { Database } = await import('bun:sqlite');
+      const history = new Database(rtkPath);
+      history.exec(
+        'CREATE TABLE commands (timestamp TEXT, project_path TEXT, input_tokens INTEGER, output_tokens INTEGER, saved_tokens INTEGER)',
+      );
+      history
+        .query('INSERT INTO commands VALUES (?, ?, ?, ?, ?)')
+        .run('2026-07-16T10:00:30.000Z', '/work/project', 4, 2, 9);
+      history.close();
+      // The RTK pass lists the active rows, then reads its history. Flipping the row's status as the
+      // history opens, below the store and without a generation advance, is the only way to make the
+      // contribution land on a row the report does not show: the store's own retirement is a report
+      // change of its own.
+      const storage = createLocalHistoryStorage(home);
+      let deactivateOnHistoryRead = false;
+      const deactivating: typeof storage = {
+        ...storage,
+        openDatabase: (filePath) =>
+          Effect.suspend(() => {
+            if (deactivateOnHistoryRead && filePath === rtkPath) {
+              const store = new Database(dbPath);
+              try {
+                store.exec("UPDATE usage_rows SET status = 'deleted'");
+              } finally {
+                store.close();
+              }
+            }
+            return storage.openDatabase(filePath);
+          }),
+      };
+      const registry = await Effect.runPromise(
+        createScheduledSourceRegistry({ ...isolatedSourceOptions, machine }).pipe(
+          Effect.provideService(LocalHistoryStorage, deactivating),
+        ),
+      );
+      await Effect.runPromise(registry.get('claude.sessions')?.run(progressContext([])) ?? Effect.die('missing'));
+      const before = await Effect.runPromise(queryUsageStoreGenerations({ dbPath }));
+
+      deactivateOnHistoryRead = true;
+      const result = await Effect.runPromise(
+        registry.get('rtk.savings')?.run(progressContext([])) ?? Effect.die('missing'),
+      );
+
+      expect(result).toMatchObject({ changed: false, inputCount: 1, outputCount: 1 });
+      expect(result).not.toHaveProperty('servedProjectionChanged');
+      expect(await Effect.runPromise(queryUsageStoreGenerations({ dbPath }))).toEqual(before);
+      const store = new Database(dbPath, { readonly: true });
+      try {
+        expect(store.query('SELECT COUNT(*) AS count FROM usage_row_enrichments').get()).toEqual({ count: 1 });
+      } finally {
+        store.close();
+      }
+    } finally {
+      rmSync(home, { force: true, recursive: true });
+    }
+  });
+
+  test('a run that finds the store gone after it existed fails', async () => {
+    const home = mkdtempSync(path.join(tmpdir(), 'engine-store-gone-'));
+    try {
+      const dbPath = usageStorePath(home);
+      writeClaudeSession(home);
+      let removeStore = false;
+      const source = createSessionSource({
+        adapter: () => Effect.succeed(HARNESS_ADAPTERS.claude),
+        dbPath,
+        // An unavailable run writes nothing after detection, so the store stays gone to the end.
+        detect: Effect.sync((): SourceDetectionResult => {
+          if (!removeStore) {
+            return { availability: 'detected', reason: { code: 'none' } };
+          }
+          removeStoreFiles(dbPath);
+          return { availability: 'not-detected', reason: { code: 'input-missing', message: 'Gone.' } };
+        }),
+        id: 'claude.sessions',
+        label: 'Claude sessions',
+        machine,
+        now: () => new Date('2026-07-16T10:00:00.000Z'),
+        storage: createLocalHistoryStorage(home),
+      });
+      await Effect.runPromise(source.run(progressContext([])));
+
+      removeStore = true;
+      const exit = await Effect.runPromiseExit(source.run(progressContext([])));
+
+      const failure = Exit.isFailure(exit) ? exit.cause.reasons.find((reason) => reason._tag === 'Fail') : undefined;
+      expect(failure?._tag === 'Fail' ? failure.error : exit).toMatchObject({
+        _tag: 'SourceRunError',
+        cause: expect.objectContaining({ reason: 'store-missing' }),
+        sourceId: 'claude.sessions',
+      });
+    } finally {
+      rmSync(home, { force: true, recursive: true });
+    }
+  });
+
+  test('a run whose store was replaced by a fresh one reports a change', async () => {
+    const home = mkdtempSync(path.join(tmpdir(), 'engine-store-replaced-'));
+    try {
+      const dbPath = usageStorePath(home);
+      writeClaudeSession(home);
+      let replaceStore = false;
+      const source = createSessionSource({
+        adapter: () => Effect.succeed(HARNESS_ADAPTERS.claude),
+        dbPath,
+        detect: Effect.gen(function* () {
+          if (replaceStore) {
+            replaceStore = false;
+            removeStoreFiles(dbPath);
+            yield* Effect.orDie(initializeUsageStore({ dbPath }));
+          }
+          return { availability: 'detected', reason: { code: 'none' } } satisfies SourceDetectionResult;
+        }),
+        id: 'claude.sessions',
+        label: 'Claude sessions',
+        machine,
+        now: () => new Date('2026-07-16T10:00:00.000Z'),
+        storage: createLocalHistoryStorage(home),
+      });
+      await Effect.runPromise(source.run(progressContext([])));
+      writeClaudeSession(home, 11);
+      await Effect.runPromise(source.run(progressContext([])));
+      const first = await Effect.runPromise(queryUsageStoreGenerations({ dbPath }));
+
+      replaceStore = true;
+      const replaced = await Effect.runPromise(source.run(progressContext([])));
+
+      // The fresh store's generation is below the one the run read first: still a change to publish.
+      const fresh = await Effect.runPromise(queryUsageStoreGenerations({ dbPath }));
+      expect(fresh.usageStoreGeneration).toBeLessThan(first.usageStoreGeneration);
+      expect(replaced).toMatchObject({ changed: true });
+    } finally {
+      rmSync(home, { force: true, recursive: true });
+    }
+  });
+
   test('a pull request source whose gh vanished before the run reports it unavailable without running gh', async () => {
     const home = mkdtempSync(path.join(tmpdir(), 'engine-pr-vanished-'));
     try {
@@ -4111,7 +4374,7 @@ describe('session launch evidence', () => {
       const first = await Effect.runPromise(source.run(progressContext([])));
       expect(first).toMatchObject({ changed: true });
       expect((await storedLaunches(dbPath)).edges).toEqual([launchEdge('toolu-1', 1)]);
-      const generation = await Effect.runPromise(queryUsageStoreGeneration({ dbPath }));
+      const { usageStoreGeneration } = await Effect.runPromise(queryUsageStoreGenerations({ dbPath }));
 
       launchEvidence = [
         { complete: false, edges: [launchEdge('toolu-1', 1), launchEdge('toolu-2', 2)], parentSourceSessionId: PARENT },
@@ -4120,7 +4383,9 @@ describe('session launch evidence', () => {
 
       expect(second.changed).toBe(false);
       expect(second.warnings.map(({ code }) => code)).not.toContain('launchEvidence.storeRefused');
-      expect(await Effect.runPromise(queryUsageStoreGeneration({ dbPath }))).toBe(generation);
+      expect((await Effect.runPromise(queryUsageStoreGenerations({ dbPath }))).usageStoreGeneration).toBe(
+        usageStoreGeneration,
+      );
       expect(await storedLaunches(dbPath)).toMatchObject({
         edges: [launchEdge('toolu-1', 1), launchEdge('toolu-2', 2)],
         sessions: [{ complete: false, parentSourceSessionId: PARENT }],
