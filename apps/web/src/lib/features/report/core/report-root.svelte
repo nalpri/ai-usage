@@ -1,6 +1,6 @@
 <script lang="ts">
   import { page, shell } from '@ai-usage/design-system/svelte';
-  import { onMount } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import { browser } from '$app/env';
   import { page as pageState } from '$app/state';
   import { askUntilReadEnds, createRetainedQueryFailure } from '../../../query/retained-failure.svelte';
@@ -29,6 +29,11 @@
   });
   onMount(() => {
     hydrated = true;
+  });
+  // A bootstrap Retry still pending when this report leaves stops asking (`askUntilReadEnds`).
+  let mounted = true;
+  onDestroy(() => {
+    mounted = false;
   });
   const liveQuery = createHydratedReportBootstrapQuery(() => browser && data.mode === 'live');
   const liveResult = $derived(liveQuery.data);
@@ -62,7 +67,7 @@
         // prefetch asks the same bootstrap) is joined, not cancelled and sent again; if a publication
         // then cancels it and asks again, the new request is joined too, until the bootstrap read ends.
         const join = () => liveQuery.refetch({ cancelRefetch: false });
-        await askUntilReadEnds(join, join);
+        await askUntilReadEnds(join, join, () => mounted);
       }}
     />
   </div>

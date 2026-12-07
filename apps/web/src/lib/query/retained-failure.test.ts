@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { QueryClient, QueryObserver } from '@tanstack/svelte-query';
+import { queryPolicy } from './policies';
 import { askUntilReadEnds, currentSurfaceFailure, retainedQueryFailure } from './retained-failure.svelte';
 
 const refused = new Error('refused');
@@ -111,7 +112,7 @@ describe('asking a read until it ends', () => {
     // A prefetch is already asking; the Retry joins it instead of sending another request.
     query.observer.refetch().catch(() => undefined);
     const plainJoin = settles(query.join());
-    const retry = settles(askUntilReadEnds(query.join, query.join));
+    const retry = settles(askUntilReadEnds(query.join, query.join, () => true));
     expect(query.answers).toHaveLength(2);
 
     // The publication cancels that request (silently: the query has data) and asks again.
@@ -130,9 +131,46 @@ describe('asking a read until it ends', () => {
     query.unsubscribe();
   });
 
+  test('sends no request once its owner is gone, and settles', async () => {
+    // As svelte-query observes it: optimistic results under the policy of a kept report, so an observer
+    // with no listener left reports a stale query as being fetched while nothing is.
+    const answers: { readonly reject: (error: Error) => void; readonly resolve: (value: string) => void }[] = [];
+    const client = new QueryClient();
+    const observer = new QueryObserver(client, {
+      ...queryPolicy('current-alias-swr'),
+      _optimisticResults: 'optimistic',
+      queryFn: () =>
+        new Promise<string>((resolve, reject) => {
+          answers.push({ reject, resolve });
+        }),
+      queryKey: ['owned'],
+    });
+    const unsubscribe = observer.subscribe(() => undefined);
+    await Promise.resolve();
+    answers[0]?.resolve('first');
+    await ticks();
+    // The read fails, which marks the query stale.
+    observer.refetch().catch(() => undefined);
+    answers[1]?.reject(new Error('refused'));
+    await ticks();
+    expect(answers).toHaveLength(2);
+
+    let mounted = true;
+    const join = () => observer.refetch({ cancelRefetch: false });
+    const retry = settles(askUntilReadEnds(join, join, () => mounted));
+    expect(answers).toHaveLength(3);
+    // The owner leaves while its Retry is pending.
+    mounted = false;
+    unsubscribe();
+    answers[2]?.reject(new Error('refused again'));
+    await ticks();
+    expect(answers).toHaveLength(3);
+    expect(retry.settled).toBe(true);
+  });
+
   test('ends when the read it asked ends without being asked again', async () => {
     const query = await heldQuery();
-    const retry = settles(askUntilReadEnds(query.join, query.join));
+    const retry = settles(askUntilReadEnds(query.join, query.join, () => true));
     expect(query.answers).toHaveLength(2);
     await query.client.cancelQueries({ queryKey: ['held'] });
     await ticks();

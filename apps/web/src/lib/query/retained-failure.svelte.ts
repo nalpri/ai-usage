@@ -56,13 +56,18 @@ export const createRetainedQueryFailure = (
  * query has data) and asks again, the promise settles while the read is still being fetched. The read is
  * then joined again until a request ends with the read idle. `ask` is the first request (it may join or
  * start one); `join` must only join. Both resolve with the observer's result after their fetch.
+ * `mounted` says whether the component that owns the observer is still there. Once it is gone the
+ * observer has no listener, and svelte-query's optimistic result reports a stale query as being fetched
+ * while nothing is, so a join would start a new request: the loop ends instead, and nothing waits on
+ * that Retry any more.
  */
 export const askUntilReadEnds = async (
   ask: () => Promise<{ readonly fetchStatus: FetchStatus }>,
   join: () => Promise<{ readonly fetchStatus: FetchStatus }>,
+  mounted: () => boolean,
 ): Promise<void> => {
   let result = await ask();
-  while (result.fetchStatus !== 'idle') {
+  while (mounted() && result.fetchStatus !== 'idle') {
     result = await join();
   }
 };

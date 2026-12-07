@@ -289,7 +289,12 @@
       retry: () => retryReportDestination(),
     }),
   );
-  onDestroy(() => handRefreshRead(null));
+  // A Retry still pending when this destination leaves stops asking (`askUntilReadEnds`).
+  let mounted = true;
+  onDestroy(() => {
+    mounted = false;
+    handRefreshRead(null);
+  });
   const sessionWindow = $derived(
     commit?.sessions === undefined ? undefined : sessionWindowView(commit.sessions, activeSessionWindowIntent, false),
   );
@@ -480,6 +485,7 @@
     await askUntilReadEnds(
       () => destinationQuery.refetch(),
       () => destinationQuery.refetch({ cancelRefetch: false }),
+      () => mounted,
     );
   };
   const activeDestinationLoadFailed = $derived(
