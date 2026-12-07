@@ -1,5 +1,6 @@
 <script lang="ts">
   import { isLiveReviewAttemptState } from '@ai-usage/report-core/work-attempts';
+  import { executorHarnessLabel } from '@ai-usage/report-core/work-executors';
   import type { WorkAttemptsListOutput } from '@ai-usage/web-contract/work-attempts';
   import { displayTitle } from '../../../foundation/presentation/display-title';
   import { sessionRoutePathname } from '../../sessions/detail/session-route';
@@ -116,7 +117,7 @@
         <li class={workPanel} data-work-attempt={attempt.attemptId} data-work-attempt-state={attempt.state}>
           <p class={workHeading}>{attemptProgressLabel(attempt)} · attempt {shortAttemptId(attempt.attemptId)}</p>
           <p class={workMuted}>
-            {attempt.executorHarness === 'codex' ? 'Codex' : 'Claude Code'}
+            {executorHarnessLabel(attempt.executorHarness)}
             review · {displayTitle(attempt.target.sessionTitle ?? attempt.target.sourceSessionId)}
           </p>
           {#if attempt.declared}

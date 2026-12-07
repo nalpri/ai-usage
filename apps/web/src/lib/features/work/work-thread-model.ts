@@ -1,5 +1,6 @@
 // biome-ignore-all lint/style/noExcessiveLinesPerFile: legacy, plan 127
-import { harnessDisplayLabel } from '@ai-usage/report-core/harness-metadata';
+import { type HarnessKey, harnessDisplayLabel } from '@ai-usage/report-core/harness-metadata';
+import type { ExecutorHarness } from '@ai-usage/report-core/work-executors';
 import { parseWorkThreadLinkKey, WORK_THREAD_BOUNDS, type WorkThreadEvent } from '@ai-usage/report-core/work-thread';
 import {
   deriveWorkThreadSituation,
@@ -463,8 +464,15 @@ export const pullRequestChecks = (
 /** A Work thread names a harness by its registry label, in either spelling of Claude Code. */
 export const harnessName = harnessDisplayLabel;
 /** Harnesses whose provider publishes a mark the design system draws (`ProviderMark`). */
+const HARNESSES_WITH_MARK: readonly string[] = [
+  'claude',
+  'claude-code',
+  'codex',
+  'cursor',
+  'opencode',
+] satisfies readonly (HarnessKey | ExecutorHarness)[];
 export const harnessHasMark = (harness: string | null): boolean =>
-  harness !== null && ['claude', 'claude-code', 'codex', 'cursor', 'opencode'].includes(harness);
+  harness !== null && HARNESSES_WITH_MARK.includes(harness);
 export const harnessGlyph = (harness: string | null): string => {
   if (harness === null) {
     return 'S';

@@ -5,6 +5,7 @@ import {
   type ReviewCheckoutOrigin,
   type ReviewReservationReleaseEvidence,
 } from '@ai-usage/report-core/work-attempts';
+import { executorHarnessLabel } from '@ai-usage/report-core/work-executors';
 import type { ReviewCandidate, ReviewRecommendation } from '@ai-usage/report-core/work-routing';
 import type {
   WorkAttemptGuaranteeWire,
@@ -25,7 +26,7 @@ import { fmtBytes } from '../../../foundation/presentation/format';
 export const DEMO_EXECUTION_TEXT = 'Execution is not available in the demo.';
 export const START_REVIEW_LABEL = 'Start read-only review (Claude Code)';
 export const startReviewLabel = (harness: ReviewCandidate['harness']): string =>
-  `Start read-only review (${harness === 'codex' ? 'Codex' : 'Claude Code'})`;
+  `Start read-only review (${executorHarnessLabel(harness)})`;
 
 export interface LaunchGateInput {
   readonly attempts: WorkAttemptsListOutput | null;

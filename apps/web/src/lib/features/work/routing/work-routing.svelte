@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { ProviderStatus } from '@ai-usage/report-core/provider-status';
   import type { SessionPresentationRow } from '@ai-usage/report-core/session-query';
+  import { executorHarnessLabel } from '@ai-usage/report-core/work-executors';
   import {
     assessReviewRecommendation,
     CANDIDATE_PROVENANCE_FIELDS,
@@ -323,8 +324,6 @@
       referenceTime,
     });
   };
-  const harnessLabel = (harness: ReviewCandidate['harness']): string =>
-    harness === 'claude-code' ? 'Claude Code' : 'Codex';
   const candidateById = (id: string): ReviewCandidate | undefined =>
     candidates.find((candidate) => candidate.id === id);
   const provenanceLabel = (candidate: ReviewCandidate, field: CandidateProvenanceField): string => {
@@ -508,7 +507,7 @@
       {#each engineDecision.candidates as entry (entry.candidateId)}
         <div class={workPanel}>
           <h4 class={workHeading}>
-            {entry.harness === 'claude-code' ? 'Claude Code' : 'Codex'}
+            {executorHarnessLabel(entry.harness)}
             · {entry.accountScope ?? 'account unknown'} ·
             {entry.model ?? 'model not declared'}:
             {#if entry.candidateId === engineDecision.chosenCandidateId}
@@ -558,7 +557,7 @@
         <option value={null}>Use the recommendation</option>
         {#each candidates as candidate (candidate.id)}
           <option value={candidate.id}>
-            {harnessLabel(candidate.harness)}
+            {executorHarnessLabel(candidate.harness)}
             · {candidate.model ?? 'model unknown'} · {candidate.effort ?? 'effort unknown'} ·
             {candidate.accountScope ?? 'account unknown'}
           </option>
@@ -586,7 +585,7 @@
   {#if result}
     <section aria-label="Routing result" aria-live="polite" class={workStack}>
       <h3 class={workHeading}>
-        {chosen ? `Chosen: ${harnessLabel(chosen.harness)}` : 'No eligible candidate'}
+        {chosen ? `Chosen: ${executorHarnessLabel(chosen.harness)}` : 'No eligible candidate'}
       </h3>
       {#if recommendation}
         <p class={workMuted}>
@@ -602,7 +601,8 @@
       <p class={workMuted}>Simulation reference time: {result.referenceTime}. No execution was started.</p>
       {#if chosen}
         <p class={workMuted}>
-          Recommended executor: {harnessLabel(chosen.harness)} · account {chosen.accountScope ?? 'unknown'} · machine
+          Recommended executor: {executorHarnessLabel(chosen.harness)} · account {chosen.accountScope ?? 'unknown'} ·
+          machine
           {chosen.machineLabel ?? chosen.machineId ?? 'unknown'}
           · model {chosen.model ?? 'unknown'} · effort
           {chosen.effort ?? 'unknown'}.
@@ -626,7 +626,7 @@
         <div class={workPanel}>
           <h5 class={workHeading}>
             {alternative
-              ? `${harnessLabel(alternative.harness)} · ${alternative.accountScope ?? 'account unknown'}`
+              ? `${executorHarnessLabel(alternative.harness)} · ${alternative.accountScope ?? 'account unknown'}`
               : evaluation.candidateId}:
             {evaluation.eligible ? 'Eligible, not preferred' : 'Excluded'}
           </h5>
@@ -681,7 +681,7 @@
     {#each candidates as candidate (candidate.id)}
       <div class={workPanel}>
         <h3 class={workHeading}>
-          {harnessLabel(candidate.harness)}
+          {executorHarnessLabel(candidate.harness)}
           · {candidate.accountScope ?? 'account unknown'}
           · {candidate.machineLabel ?? candidate.machineId ?? 'Machine unknown'}
         </h3>
