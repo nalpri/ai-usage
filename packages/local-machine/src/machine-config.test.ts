@@ -609,6 +609,55 @@ describe('machine config', () => {
         rmSync(cwd, { recursive: true, force: true });
       }
     });
+
+    // The merged reader reads the repository config again when it merges: the module must not run then.
+    const mergedModules: ReadonlyArray<readonly [string, string, 'fail' | 'success']> = [
+      [
+        'an export whose own keys cannot be listed',
+        "export default new Proxy({}, { ownKeys() { throw new Error('fixture trap'); } });",
+        'fail',
+      ],
+      [
+        'a field whose getter throws on its second read',
+        "let reads = 0; export default { get cursor() { if (reads++) { throw new Error('fixture second read'); } return undefined; } };",
+        'success',
+      ],
+      [
+        'a cursor field whose getter throws on its second read',
+        "let reads = 0; export default { cursor: { get usageExportDir() { if (reads++) { throw new Error('fixture second read'); } return 'exports'; } } };",
+        'success',
+      ],
+    ];
+
+    test.each(mergedModules)('merged config, repository side: %s', async (_case, source, expected) => {
+      const home = await mkdtemp('ai-usage-machine-config-unusable-merged-home-');
+      const cwd = await mkdtemp('ai-usage-machine-config-unusable-merged-repo-');
+      try {
+        const storage = createLocalHistoryStorage(home);
+        mkdirSync(path.dirname(aiUsageConfigPath(storage)), { recursive: true });
+        writeFileSync(aiUsageConfigPath(storage), JSON.stringify({ cursor: { user: 'fixture-user' } }), {
+          mode: 0o600,
+        });
+        const filePath = repoAiUsageConfigPath(cwd);
+        writeFileSync(filePath, source);
+
+        const exit = await Effect.runPromiseExit(
+          readMergedAiUsageConfigFrom(cwd).pipe(Effect.provideService(LocalHistoryStorage, storage)),
+        );
+
+        expect(outcomeOf(exit).outcome).toBe(expected);
+        if (expected === 'fail') {
+          const failure = typedFailureOf(exit);
+          expect(failure).toBeInstanceOf(LocalHistoryError);
+          expect(failure.operation).toBe('importAiUsageConfig');
+          expect(failure.path).toBe(filePath);
+          expect(failure.message).toBe(shapeMessage(filePath));
+        }
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+        rmSync(cwd, { recursive: true, force: true });
+      }
+    });
   });
 
   test('reads valid project groups from user config', async () => {

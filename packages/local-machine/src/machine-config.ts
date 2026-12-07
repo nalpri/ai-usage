@@ -786,11 +786,13 @@ export const readRepoAiUsageConfig = (cwd = process.cwd()): Effect.Effect<AiUsag
     });
     const invalidConfig = invalidAiUsageConfigError('importAiUsageConfig', filePath);
     // The module is code: reading its export or its own keys can throw, and that is an unusable config.
+    // Everything after this step reads a plain-data copy, so the module never runs again (merge included).
     const { exportedConfig, homeOnlyField } = yield* Effect.try({
       try: () => {
-        const exported =
+        const exported: unknown = structuredClone(
           (module as { default?: unknown; config?: unknown }).default ??
-          (module as { default?: unknown; config?: unknown }).config;
+            (module as { default?: unknown; config?: unknown }).config,
+        );
         return {
           exportedConfig: exported,
           homeOnlyField:
