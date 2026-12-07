@@ -1447,3 +1447,17 @@ was not considered, and a follow-up should decide whether such a file is a copy 
 
 **Operator.** Back up the usage store before the first start on this change
 (`docs/local-store-upgrade.md`, "Claude sub-agent sidecars", point 4 and Rollback).
+
+**Review fixes, round 1.** (1) The detail held the parsed detail of every copy until the pick, so its
+memory grew with the number of copies: with several listed copies it now reads each for its counter
+alone, picks, and reads only the kept copy again with every line (one listed copy is still read once).
+Re-measured with the bench above, every line parsed, three runs each: two equal copies of 1,000 MiB
+went from 3.9 to 4.2 s and 412 to 418 MiB RSS growth before the fix to 2.0 to 2.4 s and 230 to 260 MiB
+after it, which is what one 1,000 MiB copy alone costs (1.7 to 1.9 s, 212 to 255 MiB); two copies of
+512 MiB: 1.3 to 1.8 s, 155 to 161 MiB. At the plan's 512 MiB size decision 2 stays well within its
+bounds; at the 1 GiB per-file collection bound one copy already sits at the 256 MiB line, whatever the
+number of copies. (2) A session whose other copy the file budget left out now fails the detail with the
+list's failure, as collection holds its row back (ADR 0095), instead of showing the listed copy.
+(3) A child session of an id with equal copies follows its parent's kept copy for subscription and
+ownership, so its row may change once too (fixture added; the upgrade document says so). (4) The
+detail's per-line bound is now pinned by a test.

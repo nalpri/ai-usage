@@ -4923,6 +4923,39 @@ describe('Codex collection and session detail read one session the same way (pla
     expect(parity.status).toBe('matches-report');
   });
 
+  test('the child of a session with equal copies follows the copy kept for its parent', async () => {
+    const storage = new TestMemoryStorage();
+    storage.writeText(
+      '.codex/sessions/2026/01/01/a-equal-parent.jsonl',
+      parityRollout({ id: 'equal-parent', minute: 7, totals: [400] }),
+    );
+    // Only the later copy saw Codex's rate limits, so only it says the parent ran on a subscription.
+    storage.writeText(
+      '.codex/sessions/2026/01/01/b-equal-parent.jsonl',
+      `${parityRollout({ id: 'equal-parent', minute: 6, totals: [150, 400] })}${jsonl({
+        timestamp: '2026-01-01T00:06:30.000Z',
+        type: 'event_msg',
+        payload: { type: 'token_count', info: null, rate_limits: {} },
+      })}`,
+    );
+    storage.writeText(
+      '.codex/sessions/2026/01/01/rollout-equal-child.jsonl',
+      parityRollout({
+        id: 'equal-child',
+        meta: { source: { subagent: { thread_spawn: { parent_thread_id: 'equal-parent' } } } },
+        minute: 8,
+        totals: [100],
+      }),
+    );
+    const rows = await runWithStorage(collectCodexRows, storage);
+    const child = rows.find((row) => row.source?.sourceSessionId === 'equal-child');
+
+    // Changed by C1: the parent's kept copy moved from `a` to `b`, so the child's row, whose own
+    // rollout is single, takes the subscription from `b` once.
+    expect(child?.provider).toBe('Codex sub');
+    expect((await parityOf(storage, 'equal-child')).status).toBe('matches-report');
+  });
+
   test('the detail parses one copy of a session with every line at a time', async () => {
     class RecordingStorage extends TestMemoryStorage {
       readonly reads: string[] = [];

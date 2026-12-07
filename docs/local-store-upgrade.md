@@ -645,12 +645,13 @@ no migration and no pre-migration snapshot. The first start does four things:
    used to emit the last copy in session order, which could be the shorter
    one. Such a row is rewritten once as `updated` when its kept copy changes,
    and its tokens, cost, calls and rounds become those of the more complete
-   reading; it is a fidelity gain, not new usage. No other Codex row changes,
-   the Codex collector cache keeps version 30 (no Codex rollout is re-read
-   because of this), and the Codex row count does not change.
+   reading; it is a fidelity gain, not new usage. A child session of such a
+   session takes its parent's subscription and usage ownership from the kept
+   copy, so its row may be rewritten once with it. No other Codex row changes,
+   and the Codex row count does not change.
 
 Claude's tokens, cost, calls and rounds do not change; Codex totals change only
-on the rows of point 4. OpenCode and Cursor are not touched.
+on the rows of point 4 and their children. OpenCode and Cursor are not touched.
 
 Rollback: an older binary ignores cache version 28 and re-reads every
 transcript. It stores the rows again without the sidecar links and loses no
