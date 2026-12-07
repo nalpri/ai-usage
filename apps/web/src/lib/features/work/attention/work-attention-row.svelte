@@ -9,6 +9,7 @@
     WORK_STANDING_LABELS,
     workDeclaredStatusLabel,
     workHarnessLabel,
+    workRootDeclaredRequest,
     workRootDormantNote,
     workRootFactChips,
     workRootId,
@@ -81,11 +82,7 @@
   const situation = $derived(
     root.declared ? workDeclaredStatusLabel(root.declared.status) : workUndeclaredSituation(root),
   );
-  const request = $derived(
-    root.declared?.needsAction ??
-      workRootNativeQuestion(root) ??
-      (root.declared?.status === 'review_ready' ? 'Review requested' : null),
-  );
+  const request = $derived(workRootDeclaredRequest(root) ?? workRootNativeQuestion(root));
 </script>
 
 <li>

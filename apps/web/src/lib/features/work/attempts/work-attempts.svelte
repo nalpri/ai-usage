@@ -64,7 +64,39 @@
   const reference = $derived(attempts?.ok ? attempts.data.generatedAt : new Date().toISOString());
   const detailHref = (rowId: string) => `${sessionRoutePathname({ kind: 'session', rowId })}?tab=sessions&range=all`;
   const when = (instant: string): string => `${formatRelativeAge(instant, reference)} (${formatExactInstant(instant)})`;
+  type UnreadableAttempt = Extract<WorkAttemptsListOutput, { ok: true }>['data']['unreadable'][number];
+  /** What the page can say of an attempt that no longer parses: its id, and its state or when contact was lost. */
+  const unreadableLine = (attempt: UnreadableAttempt): string => {
+    if (attempt.state !== 'lost') {
+      return `Attempt ${attempt.attemptId} could not be read; its state is ${attempt.state}.`;
+    }
+    return attempt.endedAt === null
+      ? `Attempt ${attempt.attemptId} could not be read; contact lost at an unknown time.`
+      : `Attempt ${attempt.attemptId} could not be read; contact lost at ${attempt.endedAt}.`;
+  };
 </script>
+
+{#snippet releaseControl(
+  attemptId: string,
+)}
+  {@const state = releases[attemptId]}
+  <p class={workMuted}>
+    Use this only if no such review still runs: the engine looks for its process first, then records the release as your
+    declaration with its time; it stops nothing.
+  </p>
+  <button
+    class={workButton}
+    data-work-attempt-release={attemptId}
+    disabled={state?.pending === true}
+    onclick={() => release(attemptId)}
+    type="button"
+  >
+    {REVIEW_RESERVATION_RELEASE_ACTION}
+  </button>
+  {#if state?.message}
+    <p class={workMuted} role="status">{state.message}</p>
+  {/if}
+{/snippet}
 
 <section aria-labelledby="work-attempts-heading" class={workStack} data-work-attempts>
   <h4 class={workHeading} id="work-attempts-heading">Review attempts</h4>
@@ -74,7 +106,7 @@
     <p class={workMuted} role="status">Review attempts are unavailable.</p>
   {:else if !attempts.ok}
     <p class={workMuted} role="status">Review attempts unavailable ({attempts.error.tag}: {attempts.error.message}).</p>
-  {:else if attempts.data.attempts.length === 0}
+  {:else if attempts.data.attempts.length === 0 && attempts.data.unreadable.length === 0}
     <p class={workMuted}>No review attempt for this session yet.</p>
   {:else}
     <ul class={workFactList}>
@@ -134,23 +166,7 @@
               </p>
             {/if}
             {#if attempt.reservation.held && onRelease}
-              {@const state = releases[attempt.attemptId]}
-              <p class={workMuted}>
-                Use this only if no such review still runs: the engine looks for its process first, then records the
-                release as your declaration with its time; it stops nothing.
-              </p>
-              <button
-                class={workButton}
-                data-work-attempt-release={attempt.attemptId}
-                disabled={state?.pending === true}
-                onclick={() => release(attempt.attemptId)}
-                type="button"
-              >
-                {REVIEW_RESERVATION_RELEASE_ACTION}
-              </button>
-              {#if state?.message}
-                <p class={workMuted} role="status">{state.message}</p>
-              {/if}
+              {@render releaseControl(attempt.attemptId)}
             {/if}
           {/if}
           <details class={workStack} data-work-attempt-evidence>
@@ -205,6 +221,23 @@
           <p class={workMuted}>
             Acceptance: {attempt.acceptance === 'pending' ? 'pending — not reviewed by you' : attempt.acceptance}.
           </p>
+        </li>
+      {/each}
+      {#each attempts.data.unreadable as unreadable (unreadable.attemptId)}
+        <li
+          class={workPanel}
+          data-work-attempt-state={unreadable.state}
+          data-work-attempt-unreadable={unreadable.attemptId}
+        >
+          <p class={workMuted}>{unreadableLine(unreadable)}</p>
+          {#if unreadable.state === 'lost'}
+            <p class={workMuted} data-work-attempt-reservation={unreadable.reservationHeld ? 'held' : 'released'}>
+              {unreadable.reservationHeld ? 'It still reserves this target.' : 'Reservation released.'}
+            </p>
+          {/if}
+          {#if unreadable.state === 'lost' && unreadable.reservationHeld && onRelease}
+            {@render releaseControl(unreadable.attemptId)}
+          {/if}
         </li>
       {/each}
     </ul>

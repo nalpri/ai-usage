@@ -1062,3 +1062,40 @@ Executed on `plan-148-e3-portable-documents-and-config-schemas`, on top of
   in the config, `isCampaignLabelOverrides` and `isProjectGroupConfigArray`
   (C5), `isSourcePolicyOverrides` (phase E guard), `isRoutingConfigShape`
   (C4), `isDelegationConfigShape` (C3), `parseSkillConfigInput` (C6).
+
+## Execution note (2026-12-07): packet C6, skills inputs
+
+Packet C6 converted the skills input parsers to Effect Schema on
+`plan-148-c6-skills-input-schemas`, on top of `f9f963c1`. The parsers are
+`parseSkillConfigInput`, `parseSkillMutationInput`, `parseSkillToggleInput`,
+`parseSkillTargetDirectoryInput`, `parseSkillName`, `parseTargetId` and
+`parseSkillMarkdownWriteInput`. The commits:
+
+- `a9e134e2` and `f099468a`: a 309-row characterization table
+  (`packages/skills/src/input-parsers.characterization.test.ts`), recorded
+  on the hand parsers first.
+- `b349f4a0`: `effect` added to `packages/skills/package.json`.
+- `f7a741ab`: the conversion.
+
+The table passes unchanged after the conversion.
+
+- **Decision 2 does not apply inside skills.** Every skills parser has always
+  dropped unknown keys at every level, not only the config reader. So
+  `packages/skills/src/validation.ts` keeps its own copy of `foreignFormat`
+  only (errors `all`, unknown keys ignored). It is a deliberate duplicate of
+  `report-core/src/schema-boundary.ts`, because skills may import no
+  workspace package.
+- **Decision 7 does not apply.** Messages keep their exact text. Each message
+  is built from the first issue, the same way the hand parsers wrote it.
+- **Two custom schemas keep acceptance unchanged.** Target- and
+  connector-keyed records use `Schema.declareConstructor`: each entry's id
+  is checked, then its value, in key order. With unknown keys ignored,
+  `Schema.Record` silently drops a key that fails its key schema. String
+  arrays use `Schema.declare`: `Schema.Array` refuses a hole that the hand
+  parser skipped.
+- **Bridge left for phase E.** `web-contract/src/skills.ts:110` keeps
+  `handParser(parseBoundedSkillConfig, …)`. `parseSkillConfigInput` reads
+  persisted config, so its bridge goes at the end of phase E.
+- **First load.** Initial closure, gzip, measured with `closure-delta.ts`
+  against a build of `f9f963c1`: 341,510 B before, 341,559 B after, +49 B
+  (brotli -95 B). No `Bundle-Growth:` line was needed.

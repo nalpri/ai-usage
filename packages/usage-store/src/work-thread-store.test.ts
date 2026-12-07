@@ -35,7 +35,7 @@ import { applyWorkThreadCommand } from './work-thread-commands';
 import type { WorkThreadCombineSuggestionEntry } from './work-thread-reads';
 import { workThreadSchemaSql } from './work-thread-schema';
 import { seedWorkThreads, type WorkThreadSeed } from './work-thread-seeding';
-import { queryWorkThreadSessionEvidence } from './work-thread-session-evidence';
+import { queryWorkThreadSessionEvidence, type WorkThreadSessionEvidence } from './work-thread-session-evidence';
 import {
   applyWorkThreadWaitObservations,
   attachDeclaredWorkThreadSessions,
@@ -412,7 +412,10 @@ const evidenceFixture = async () => {
     CREATE TABLE served_report_current(singleton INTEGER, revision TEXT);
     CREATE TABLE served_report_revisions(revision TEXT, generated_at TEXT, complete INTEGER);
     CREATE TABLE served_report_rows(revision TEXT, ordinal INTEGER, row_id TEXT, project_label TEXT,
-      campaign_root INTEGER, origin TEXT, active_time INTEGER, machine_id TEXT, source_row_json TEXT, source_authority TEXT DEFAULT 'local-observed');
+      campaign_root INTEGER, origin TEXT, active_time INTEGER, machine_id TEXT, source_row_json TEXT, source_authority TEXT DEFAULT 'local-observed',
+      cost_approx REAL DEFAULT 0, cost_known INTEGER DEFAULT 1, unpriced_fresh_tokens REAL DEFAULT 0,
+      tok_in REAL DEFAULT 0, tok_out REAL DEFAULT 0, tok_cr REAL DEFAULT 0, tok_cw REAL DEFAULT 0,
+      usage_unavailable INTEGER DEFAULT 0, sort_partial INTEGER DEFAULT 0, campaign_key TEXT);
     CREATE TABLE claude_desktop_sessions(id INTEGER PRIMARY KEY, machine_id TEXT, desktop_session_id TEXT,
       cli_session_id TEXT, prior_cli_session_ids_json TEXT, title TEXT, created_at TEXT, last_activity_at TEXT,
       cwd TEXT, worktree_path TEXT, last_turn_report TEXT, status_category TEXT, needs_action TEXT,
@@ -465,7 +468,8 @@ const evidenceFixture = async () => {
     } = {},
   ) => {
     ordinal++;
-    db.query("INSERT INTO served_report_rows VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'local-observed')").run(
+    db.query(`INSERT INTO served_report_rows (revision, ordinal, row_id, project_label, campaign_root, origin,
+      active_time, machine_id, source_row_json, source_authority) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'local-observed')`).run(
       options.revision ?? 'fixture',
       ordinal,
       `row-${ordinal}`,
@@ -867,6 +871,289 @@ describe('work thread store', () => {
       expect(
         read.sessions.find((entry) => entry.member.sourceSessionId === 'native-duration')?.member.durationMs,
       ).toBeNull();
+    } finally {
+      db.close();
+    }
+  });
+
+  /** Sets served volume columns on one fixture row; column names come from the test, never from data. */
+  const setServed = (db: Database, ordinal: number, columns: Readonly<Record<string, number | string | null>>) => {
+    const names = Object.keys(columns);
+    db.query(`UPDATE served_report_rows SET ${names.map((name) => `${name} = ?`).join(', ')} WHERE ordinal = ?`).run(
+      ...names.map((name) => columns[name] ?? null),
+      ordinal,
+    );
+  };
+  const volumeEvidence = async (
+    fixture: Awaited<ReturnType<typeof evidenceFixture>>,
+    links: readonly WorkThreadLink[],
+  ) => {
+    const read = await run(
+      fixture.store.queryWorkThreadSessionEvidence({ dbPath: fixture.dbPath, machineId: MACHINE, links }),
+    );
+    const entry = (sessionId: string) => {
+      const found = read.sessions.find((session) => session.member.sourceSessionId === sessionId);
+      if (found === undefined) {
+        throw new Error(`No evidence for ${sessionId}`);
+      }
+      return found;
+    };
+    return { read, entry };
+  };
+
+  test('reads each session volume and campaign from its served row, classifiers outside the shown members', async () => {
+    const fixture = await evidenceFixture();
+    const { db, addSession, addDesktop } = fixture;
+    try {
+      addSession('volume-root', 'Root');
+      addSession('volume-child', 'Child', { parent: 'volume-root' });
+      addSession('volume-grandchild', 'Grandchild', { parent: 'volume-child' });
+      addSession('volume-guardian', 'Guardian');
+      addSession('volume-elsewhere', 'Other campaign');
+      addDesktop('native-volume', 'Native-only Desktop');
+      setServed(db, 1, {
+        campaign_key: 'campaign-a',
+        cost_approx: 1.5,
+        tok_in: 100,
+        tok_out: 20,
+        tok_cr: 300,
+        tok_cw: 5,
+      });
+      setServed(db, 2, {
+        campaign_key: 'campaign-a',
+        cost_approx: 0.25,
+        cost_known: 0,
+        unpriced_fresh_tokens: 40,
+        tok_in: 60,
+        sort_partial: 1,
+      });
+      setServed(db, 3, { campaign_key: 'campaign-a', cost_approx: 0.1, tok_in: 10 });
+      setServed(db, 4, { campaign_key: 'campaign-a', campaign_root: 0, origin: 'classifier', tok_in: 10 });
+      setServed(db, 5, { campaign_key: 'campaign-b', campaign_root: 1 });
+      const threadId = randomUUID();
+      const { read, entry } = await volumeEvidence(fixture, [
+        evidenceLink(threadId, 'volume-root'),
+        evidenceLink(threadId, 'native-volume', 'claude'),
+      ]);
+      expect(read.truncated).toBe(false);
+      expect(entry('volume-root')).toMatchObject({
+        volume: {
+          apiValue: { knownCost: 1.5, state: 'measured', unpricedFreshTokens: 0 },
+          partial: false,
+          rootOwnedCandidate: false,
+          usageUnavailable: false,
+        },
+        // Root, child and grandchild: the classifier joins the campaign but the Work view never reads it.
+        campaign: { key: 'campaign-a', root: true, shownMembers: 3 },
+      });
+      expect(entry('volume-child')).toMatchObject({
+        volume: {
+          apiValue: { knownCost: 0.25, state: 'partially measured', unpricedFreshTokens: 40 },
+          partial: true,
+          rootOwnedCandidate: false,
+          usageUnavailable: false,
+        },
+        campaign: { key: 'campaign-a', root: false, shownMembers: null },
+      });
+      expect(entry('native-volume')).toMatchObject({ volume: null, campaign: null, member: { rowId: null } });
+    } finally {
+      db.close();
+    }
+  });
+
+  test('a served row without a campaign key reads without a campaign', async () => {
+    const fixture = await evidenceFixture();
+    const { db, addSession } = fixture;
+    try {
+      addSession('volume-no-campaign', 'No campaign');
+      const { entry } = await volumeEvidence(fixture, [evidenceLink(randomUUID(), 'volume-no-campaign')]);
+      expect(entry('volume-no-campaign').campaign).toBeNull();
+      expect(entry('volume-no-campaign').volume?.apiValue).toEqual({
+        knownCost: 0,
+        state: 'zero',
+        unpricedFreshTokens: 0,
+      });
+    } finally {
+      db.close();
+    }
+  });
+
+  test('a campaign member detached from one task leaves that task shown members, not the other task', async () => {
+    const fixture = await evidenceFixture();
+    const { db, dbPath, store, addSession, createThread } = fixture;
+    try {
+      addSession('detach-root', 'Root');
+      addSession('detach-child', 'Child', { parent: 'detach-root' });
+      setServed(db, 1, { campaign_key: 'campaign-detach' });
+      setServed(db, 2, { campaign_key: 'campaign-detach' });
+      const first = await createThread([
+        { kind: 'session', key: `session:${MACHINE}/codex/detach-root` },
+        { kind: 'session', key: `session:${MACHINE}/codex/detach-child` },
+      ]);
+      const second = await createThread([{ kind: 'session', key: `session:${MACHINE}/codex/detach-root` }]);
+      const links = async (threadId: string) =>
+        (await run(store.queryWorkThreadLinks({ dbPath, threadIds: [threadId] }))).filter(
+          (link) => link.detachedAt === null,
+        );
+      const child = (await links(first)).find((link) => link.key.endsWith('/detach-child'));
+      if (!child) {
+        throw new Error('Expected child link');
+      }
+      await run(
+        store.applyWorkThreadCommand({
+          dbPath,
+          machineId: MACHINE,
+          now: LATER,
+          command: { commandId: randomUUID(), op: 'detach-link', threadId: first, linkId: child.linkId },
+        }),
+      );
+      const rootCampaign = (evidence: WorkThreadSessionEvidence) =>
+        evidence.sessions.find((entry) => entry.member.sourceSessionId === 'detach-root')?.campaign;
+      const batch = await run(
+        store.queryWorkThreadSessionEvidence({
+          dbPath,
+          threads: [
+            { threadId: first, machineId: MACHINE, links: await links(first) },
+            { threadId: second, machineId: MACHINE, links: await links(second) },
+          ],
+        }),
+      );
+      expect(batch[0]?.evidence.sessions.map((entry) => entry.member.sourceSessionId)).toEqual(['detach-root']);
+      // The detached child is an intentional exclusion of the first task, never a member it failed to read.
+      expect(batch[0] && rootCampaign(batch[0].evidence)).toEqual({
+        key: 'campaign-detach',
+        root: true,
+        shownMembers: 1,
+      });
+      expect(batch[1] && rootCampaign(batch[1].evidence)).toEqual({
+        key: 'campaign-detach',
+        root: true,
+        shownMembers: 2,
+      });
+      const single = await run(
+        store.queryWorkThreadSessionEvidence({ dbPath, machineId: MACHINE, links: await links(first) }),
+      );
+      expect(rootCampaign(single)?.shownMembers).toBe(1);
+      await run(
+        store.applyWorkThreadCommand({
+          dbPath,
+          machineId: MACHINE,
+          now: LATER,
+          command: { commandId: randomUUID(), op: 'link', threadId: first, kind: 'session', key: child.key },
+        }),
+      );
+      const relinked = await run(
+        store.queryWorkThreadSessionEvidence({ dbPath, machineId: MACHINE, links: await links(first) }),
+      );
+      expect(rootCampaign(relinked)?.shownMembers).toBe(2);
+    } finally {
+      db.close();
+    }
+  });
+
+  test.each([
+    { column: 'cost_approx', value: -1, label: '-1' },
+    { column: 'cost_approx', value: null, label: 'null' },
+    { column: 'cost_approx', value: 'free', label: 'text' },
+    { column: 'unpriced_fresh_tokens', value: -1, label: '-1' },
+    { column: 'unpriced_fresh_tokens', value: null, label: 'null' },
+    { column: 'unpriced_fresh_tokens', value: 0.5, label: '0.5' },
+    { column: 'cost_known', value: 2, label: '2' },
+    { column: 'cost_known', value: null, label: 'null' },
+    { column: 'tok_in', value: -1, label: '-1' },
+    { column: 'tok_cw', value: null, label: 'null' },
+    { column: 'usage_unavailable', value: null, label: 'null' },
+    { column: 'sort_partial', value: 2, label: '2' },
+  ])(
+    'an out-of-shape $column ($label) gives that session no volume and the read still answers',
+    async ({ column, value }) => {
+      const fixture = await evidenceFixture();
+      const { db, addSession } = fixture;
+      try {
+        addSession('volume-bad-root', 'Root');
+        addSession('volume-good-child', 'Child', { parent: 'volume-bad-root' });
+        setServed(db, 1, { campaign_key: 'campaign-bad', cost_known: 0, unpriced_fresh_tokens: 12, tok_in: 12 });
+        setServed(db, 2, { campaign_key: 'campaign-bad', cost_approx: 0.5, tok_in: 50 });
+        setServed(db, 1, { [column]: value });
+        const { entry } = await volumeEvidence(fixture, [evidenceLink(randomUUID(), 'volume-bad-root')]);
+        expect(entry('volume-bad-root').volume).toBeNull();
+        // The campaign does not depend on the volume columns.
+        expect(entry('volume-bad-root').campaign).toEqual({ key: 'campaign-bad', root: true, shownMembers: 2 });
+        expect(entry('volume-good-child').volume?.apiValue).toEqual({
+          knownCost: 0.5,
+          state: 'measured',
+          unpricedFreshTokens: 0,
+        });
+      } finally {
+        db.close();
+      }
+    },
+  );
+
+  test('a zero-token row the collector left unpriced measures as zero, as its canonical measurement does', async () => {
+    const fixture = await evidenceFixture();
+    const { db, addSession } = fixture;
+    try {
+      addSession('volume-zero-unpriced', 'Zero tokens on an unpriced model');
+      addSession('volume-unpriced', 'Tokens on an unpriced model');
+      // A segment whose four token counters are zero is priced (`segmentCostKnown`), whatever `cost_known` says.
+      setServed(db, 1, { cost_known: 0 });
+      setServed(db, 2, { cost_known: 0, unpriced_fresh_tokens: 30, tok_out: 30 });
+      const threadId = randomUUID();
+      const { entry } = await volumeEvidence(fixture, [
+        evidenceLink(threadId, 'volume-zero-unpriced'),
+        evidenceLink(threadId, 'volume-unpriced'),
+      ]);
+      expect(entry('volume-zero-unpriced').volume).toEqual({
+        apiValue: { knownCost: 0, state: 'zero', unpricedFreshTokens: 0 },
+        partial: false,
+        rootOwnedCandidate: false,
+        usageUnavailable: false,
+      });
+      expect(entry('volume-unpriced').volume?.apiValue).toEqual({
+        knownCost: 0,
+        state: 'partially measured',
+        unpricedFreshTokens: 30,
+      });
+    } finally {
+      db.close();
+    }
+  });
+
+  test('only a Codex child without model segments, usage unavailable and priced is a root-owned candidate', async () => {
+    const fixture = await evidenceFixture();
+    const { db, addSession } = fixture;
+    try {
+      addSession('owned-root', 'Root');
+      addSession('owned-fork', 'Fork whose usage the root owns', { parent: 'owned-root' });
+      addSession('owned-no-usage', 'Child without token usage', { parent: 'owned-root' });
+      addSession('owned-unpriced', 'Child left unpriced', { parent: 'owned-root' });
+      addSession('owned-available', 'Child with usage', { parent: 'owned-root' });
+      addSession('claude-root', 'Claude root', { harness: 'claude' });
+      addSession('claude-fork', 'Claude child', { harness: 'claude', parent: 'claude-root' });
+      addSession('owned-parentless', 'Parentless Codex session');
+      for (const ordinal of [2, 3, 4, 7, 8]) {
+        setServed(db, ordinal, { usage_unavailable: 1 });
+      }
+      setServed(db, 4, { cost_known: 0, unpriced_fresh_tokens: 0 });
+      // The session without token usage keeps one zero model segment; the root-owned fork has none.
+      db.query(
+        "UPDATE served_report_rows SET source_row_json = json_set(source_row_json, '$.modelSegments', json('[]')) WHERE ordinal = 3",
+      ).run();
+      const threadId = randomUUID();
+      const { entry } = await volumeEvidence(fixture, [
+        evidenceLink(threadId, 'owned-root'),
+        evidenceLink(threadId, 'claude-root', 'claude'),
+        evidenceLink(threadId, 'owned-parentless'),
+      ]);
+      const candidate = (sessionId: string) => entry(sessionId).volume?.rootOwnedCandidate;
+      expect(candidate('owned-fork')).toBe(true);
+      expect(entry('owned-fork').volume?.usageUnavailable).toBe(true);
+      for (const sessionId of ['owned-root', 'owned-no-usage', 'owned-unpriced', 'owned-available']) {
+        expect({ sessionId, candidate: candidate(sessionId) }).toEqual({ sessionId, candidate: false });
+      }
+      expect(candidate('claude-fork')).toBe(false);
+      expect(candidate('owned-parentless')).toBe(false);
     } finally {
       db.close();
     }

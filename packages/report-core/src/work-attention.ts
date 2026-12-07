@@ -1336,6 +1336,19 @@ export const WORK_INTERPRETATION_KINDS = [
 ] as const;
 export type WorkInterpretationKind = (typeof WORK_INTERPRETATION_KINDS)[number];
 
+/**
+ * The interpretations that name a dated, explicit native record that a request stopped waiting
+ * (ADR 0056), the five `work.context` lists as decisions (ADR 0058). The one ordered list: the
+ * root's current request first, then its earlier ones. Consumers derive filtered views from it.
+ */
+export const WORK_SETTLING_INTERPRETATION_KINDS = [
+  'request-answered',
+  'request-handled-elsewhere',
+  'request-archived',
+  'earlier-request-answered',
+  'earlier-request-superseded',
+] as const satisfies readonly WorkInterpretationKind[];
+
 /** A confrontation of declarations and facts. `evidence` lists the fact ids it rests on. */
 export interface WorkInterpretation {
   readonly evidence: readonly string[];

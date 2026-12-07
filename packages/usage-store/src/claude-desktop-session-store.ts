@@ -53,7 +53,10 @@ export const MAX_CLAUDE_DESKTOP_SESSION_READ = 500;
 /** Session ids one history or by-id read accepts. */
 export const MAX_CLAUDE_DESKTOP_SESSION_ID_FILTER = 500;
 const MAX_COLLECTION_STATES = 64;
-/** The statuses that ask something of the person; the Work read keeps them beyond its recency bound. */
+/**
+ * The statuses a request can have; the Work read keeps them beyond its recency bound. Whether a row
+ * is a request is decided afterwards by the one predicate (`isWorkRequestDeclaration`, ADR 0082).
+ */
 const PENDING_STATUS_CATEGORIES = ['blocked', 'review_ready'] as const;
 
 export interface ImportClaudeDesktopSessionsInput {

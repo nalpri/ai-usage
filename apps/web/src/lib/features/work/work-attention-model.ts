@@ -9,6 +9,7 @@ import {
   WORK_ATTENTION_BOUNDS,
   WORK_ATTENTION_KINDS,
   WORK_REQUEST_DORMANT_AFTER_MS,
+  WORK_SETTLING_INTERPRETATION_KINDS,
   type WorkAttentionDataset,
   type WorkAttentionKind,
   type WorkFact,
@@ -18,6 +19,7 @@ import {
   type WorkRoot,
   workSessionKeyString,
 } from '@ai-usage/report-core/work-attention';
+import { isWorkRequestDeclaration } from '@ai-usage/report-core/work-attention-interpretation';
 import { displayTitle } from '../../foundation/presentation/display-title';
 import { fmtAge } from '../../foundation/presentation/format';
 
@@ -414,11 +416,13 @@ export const workUndeclaredSituation = (root: WorkRoot): string => {
  */
 export type WorkRootStanding = 'answered' | 'archived' | 'current' | 'handled' | 'none' | 'not-declared' | 'reconsider';
 
+// The settling kinds of the current request. The keys are written here; `satisfies` checks them, at
+// compile time only, against the list's kinds minus `earlier-*` (those settle a replaced declaration).
 const CLOSING_STANDINGS: Partial<Record<WorkInterpretationKind, WorkRootStanding>> = {
   'request-answered': 'answered',
   'request-archived': 'archived',
   'request-handled-elsewhere': 'handled',
-};
+} satisfies Record<Exclude<(typeof WORK_SETTLING_INTERPRETATION_KINDS)[number], `earlier-${string}`>, WorkRootStanding>;
 
 export const workRootStanding = (root: WorkRoot): WorkRootStanding => {
   if (root.key.harness === 'codex') {
@@ -523,12 +527,8 @@ const decisionOf = (root: WorkRoot, entry: WorkInterpretation): WorkRootDecision
   }
 };
 
-const DECISION_ORDER: readonly WorkInterpretationKind[] = [
-  'request-answered',
-  'request-handled-elsewhere',
-  'request-archived',
-  'earlier-request-answered',
-];
+// The one list, omitting `earlier-request-superseded`: a replaced declaration records no decision.
+const DECISION_ORDER = WORK_SETTLING_INTERPRETATION_KINDS.filter((kind) => kind !== 'earlier-request-superseded');
 
 export const workRootLastDecision = (root: WorkRoot): WorkRootDecision | null => {
   if (root.key.harness === 'codex') {
@@ -551,6 +551,9 @@ export const workRootPastProposalIds = (root: WorkRoot): ReadonlySet<string> =>
       .flatMap(({ evidence }) => evidence),
   );
 
+/** What the declaration asks, read as the interpretation read it (ADR 0082), never by its raw status. */
+export const workRootDeclaredRequest = ({ declared }: WorkRoot): string | null =>
+  declared && isWorkRequestDeclaration(declared.status, declared.needsAction) ? declared.needsAction : null;
 /** What the person can do next, in one line; `null` when nothing is asked of them. */
 export const workRootNextAction = (root: WorkRoot): string | null => {
   if (root.key.harness === 'codex' && root.attention === 'human-request') {
@@ -558,12 +561,12 @@ export const workRootNextAction = (root: WorkRoot): string | null => {
   }
   switch (workRootStanding(root)) {
     case 'current':
-      if (root.declared?.status === 'review_ready') {
-        return 'Review the change, then tell the session in Claude Desktop.';
+      if (workRootDeclaredRequest(root) === null) {
+        return 'Read the new Jira reply, then resume the session.';
       }
-      return root.declared?.needsAction
-        ? 'Answer in Claude Desktop.'
-        : 'Read the new Jira reply, then resume the session.';
+      return root.declared?.status === 'review_ready'
+        ? 'Review the change, then tell the session in Claude Desktop.'
+        : 'Answer in Claude Desktop.';
     case 'reconsider':
       return isDormant(root)
         ? `Nothing happened in it for over ${DORMANT_DAYS} days; answer or archive the session in Claude Desktop to settle it.`

@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import { fileURLToPath } from 'node:url';
+import type { WorkRoot } from '@ai-usage/report-core/work-attention';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import type { Component } from 'svelte';
 import { createServer } from 'vite';
@@ -435,6 +436,129 @@ describe('Work resume surface server rendering of request standings (ADR 0056)',
     expect(body).toContain('you wrote to the session at');
     expect(body).not.toContain('data-work-decision');
   });
+});
+
+/** The board holding one root, selected, followed by its detail. */
+const soleRootPage = (root: WorkRoot): string =>
+  withoutMarkers(
+    render(fixture, {
+      props: {
+        board: {
+          dataset: { ...dataset, roots: [root] },
+          onFocusRow: noop,
+          onSearch: noop,
+          onSelect: noop,
+          search: EMPTY_WORK_ATTENTION_SEARCH,
+          selectedId: workRootId(root),
+        },
+        detail: {
+          loadedRows: [],
+          mode: 'demo',
+          onClose: noop,
+          providers: [],
+          quotaUnavailable: true,
+          reference: dataset.generatedAt,
+          revision: WORK_DEMO_REVISION,
+          root,
+          sessionClient,
+        },
+      },
+    }).body.replaceAll(/\s+/g, ' '),
+  );
+/** The resting synthetic root a test redeclares, so only its declaration and readings differ. */
+const restingRoot = (): WorkRoot & { readonly declared: NonNullable<WorkRoot['declared']> } => {
+  const resting = dataset.roots.find((root) => root.title === 'Viz lineage exploration');
+  if (!resting?.declared) {
+    throw new Error('Synthetic resting root with a declaration is missing');
+  }
+  return { ...resting, archived: false, declared: resting.declared, reconsidered: false };
+};
+/** The rendered row board and the detail after it, apart. */
+const rowAndDetail = (body: string): { readonly detail: string; readonly row: string } => {
+  const split = body.indexOf('data-work-detail=');
+  return { detail: body.slice(split), row: body.slice(0, split) };
+};
+
+test('a review-ready report shows its declared status without request wording, in the row and the detail (ADR 0082)', () => {
+  const resting = dataset.roots.find((root) => root.title === 'Viz lineage exploration');
+  if (!resting?.declared) {
+    throw new Error('Synthetic resting root with a declaration is missing');
+  }
+  const report: WorkRoot = {
+    ...resting,
+    archived: false,
+    attention: 'none',
+    declared: { ...resting.declared, needsAction: null, status: 'review_ready' },
+    interpretations: [],
+  };
+  // The same report kept in Needs you by a Jira reply alone: the next action is the reply's.
+  const kept: WorkRoot = {
+    ...report,
+    attention: 'human-request',
+    interpretations: [{ evidence: [], kind: 'jira-reply-arrived', text: 'A Jira reply arrived.', uncertainty: '' }],
+  };
+  for (const root of [report, kept]) {
+    const body = soleRootPage(root);
+    const detail = body.slice(body.indexOf('data-work-detail='));
+    expect(body).not.toContain('Review requested');
+    expect(body).toContain('review ready ·');
+    expect(detail).not.toContain('data-work-question');
+    expect(detail).not.toContain('>asked <time');
+    expect(detail).toContain('declared ');
+  }
+  expect(soleRootPage(report)).not.toContain('Next:');
+  const keptBody = soleRootPage(kept);
+  expect(occurrences(keptBody, 'Next: Read the new Jira reply, then resume the session.')).toBe(2);
+  expect(keptBody).not.toContain('Review the change');
+});
+
+test('a declaration that asks nothing keeps its action as declared text in the detail, never as a question (ADR 0082)', () => {
+  const resting = restingRoot();
+  const action = 'Merge the lineage branch once CI is green.';
+  const completed: WorkRoot = {
+    ...resting,
+    attention: 'none',
+    declared: { ...resting.declared, needsAction: action, status: 'completed' },
+    interpretations: [],
+  };
+  const body = soleRootPage(completed);
+  const { detail, row } = rowAndDetail(body);
+  expect(row).not.toContain(action);
+  expect(detail).not.toContain('data-work-question');
+  expect(detail).not.toContain('>asked <time');
+  expect(detail).toContain('declared ');
+  expect(detail).toContain(`Also named by the session: ${action}`);
+  expect(occurrences(body, action)).toBe(1);
+  expect(body).not.toContain('Next:');
+  // A declaration without an action, or with a blank one, carries no such line.
+  for (const needsAction of [null, '   ']) {
+    const page = soleRootPage({ ...completed, declared: { ...completed.declared!, needsAction } });
+    expect(page).not.toContain('Also named by the session');
+  }
+});
+
+test('a blocked question kept by a Jira reply is still asked, and its next action is to answer it (ADR 0082)', () => {
+  const resting = restingRoot();
+  const question = 'Which lineage layout should ship first?';
+  const blocked: WorkRoot = {
+    ...resting,
+    attention: 'human-request',
+    declared: { ...resting.declared, needsAction: question, status: 'blocked' },
+    interpretations: [
+      { evidence: [], kind: 'request-open', text: 'A request is open.', uncertainty: '' },
+      { evidence: [], kind: 'jira-reply-arrived', text: 'A Jira reply arrived.', uncertainty: '' },
+    ],
+  };
+  const body = soleRootPage(blocked);
+  const { detail, row } = rowAndDetail(body);
+  expect(row).toContain(question);
+  expect(detail).toContain('data-work-question');
+  expect(detail).toContain(question);
+  expect(detail).toContain('>asked <time');
+  // A request carries no "also named" line: its action is the question itself.
+  expect(detail).not.toContain('Also named by the session');
+  expect(occurrences(body, 'Next: Answer in Claude Desktop.')).toBe(2);
+  expect(body).not.toContain('Read the new Jira reply');
 });
 
 test('native Codex questions keep individual answers, pending text and native provenance', () => {
