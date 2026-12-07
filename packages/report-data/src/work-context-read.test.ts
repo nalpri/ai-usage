@@ -35,6 +35,7 @@ import {
 import { Effect } from 'effect';
 import { assembleWorkAttention, NO_EXTERNAL_FACTS, NO_SERVED_REVISION } from './work-attention-read';
 import {
+  normalizeWorkContextScope,
   projectWorkContext,
   queryWorkContext,
   readWorkContext,
@@ -1190,6 +1191,28 @@ describe('candidate Work threads (plan 151)', () => {
         message:
           'The Work context scope is too large to answer within its output bound; pass fewer or shorter checkout paths, or no branches.',
       },
+      kind: 'error',
+    });
+  });
+
+  test('a scope that fits the bound alone but not with its coverage fails the same way after the read', async () => {
+    const dbPath = await threadStore();
+    // The longest quoted paths whose scope alone still fits: the uncuttable coverage then pushes it over.
+    const pathsOf = (count: number) =>
+      Array.from({ length: 10 }, (_value, index) => `/fixture/${String(index)}${'"'.repeat(count)}`);
+    const scopeBytes = (count: number) =>
+      new TextEncoder().encode(
+        JSON.stringify(normalizeWorkContextScope({ checkoutPaths: pathsOf(count), kind: 'checkouts' })),
+      ).byteLength;
+    let quotes = WORK_ATTENTION_BOUNDS.maxPath - 12;
+    while (scopeBytes(quotes) > WORK_CONTEXT_BOUNDS.maxOutputBytes - 16) {
+      quotes -= 1;
+    }
+    expect(scopeBytes(quotes)).toBeLessThanOrEqual(WORK_CONTEXT_BOUNDS.maxOutputBytes);
+    expect(
+      await readWorkContext({ dbPath, now: EPOCH, scope: { checkoutPaths: pathsOf(quotes), kind: 'checkouts' } }),
+    ).toMatchObject({
+      failure: { code: 'scope-too-large' },
       kind: 'error',
     });
   });

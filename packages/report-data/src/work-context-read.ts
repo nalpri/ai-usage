@@ -845,8 +845,21 @@ export const queryWorkContext = (input: QueryWorkContextInput): Effect.Effect<Wo
     if (typeof bounds === 'string') {
       return Effect.fail(invalidInput(bounds));
     }
+    // The scope is never cut from the answer: one whose own encoding exceeds the bound cannot be answered.
+    if (encodedBytes(applied) > WORK_CONTEXT_BOUNDS.maxOutputBytes) {
+      return Effect.fail(scopeOverBound(new WorkContextOverBoundError()));
+    }
     // One snapshot for the attention read and the candidate thread read, so the two sections agree.
     return withUsageStoreReadSnapshot(input.dbPath, readScopedWorkContext(input, applied, bounds));
+  });
+
+/** The invalid input a scope that leaves the answer no room under its bound fails as, before or after the read. */
+const scopeOverBound = (error: WorkContextOverBoundError): UsageStoreError =>
+  new UsageStoreError({
+    cause: error,
+    message: 'queryWorkContext: the scope does not fit the output bound',
+    operation: 'queryWorkContext',
+    reason: 'invalid-input',
   });
 
 const readScopedWorkContext = (
@@ -876,14 +889,7 @@ const readScopedWorkContext = (
         return Effect.succeed(projectWorkContext(dataset, applied, 'already-scoped', threadRead));
       } catch (error) {
         if (error instanceof WorkContextOverBoundError) {
-          return Effect.fail(
-            new UsageStoreError({
-              cause: error,
-              message: 'queryWorkContext: the scope does not fit the output bound',
-              operation: 'queryWorkContext',
-              reason: 'invalid-input',
-            }),
-          );
+          return Effect.fail(scopeOverBound(error));
         }
         throw error;
       }

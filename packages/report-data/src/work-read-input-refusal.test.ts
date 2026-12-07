@@ -4,12 +4,13 @@ import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { WORK_ATTENTION_BOUNDS } from '@ai-usage/report-core/work-attention';
 import type { WorkThreadListQuery } from '@ai-usage/report-core/work-thread-view';
 import { UsageStoreError, usageStoreErrorReasonFrom } from '@ai-usage/usage-store/reader';
 import { initializeUsageStore, setUsageStoreConnectionsForTesting } from '@ai-usage/usage-store/testing';
 import { Effect } from 'effect';
 import { queryWorkAttention, readWorkAttention } from './work-attention-read';
-import { queryWorkContext } from './work-context-read';
+import { queryWorkContext, workContextFailureOf } from './work-context-read';
 import { queryWorkThreadDetail, queryWorkThreadList } from './work-thread-read';
 
 /**
@@ -26,6 +27,11 @@ afterEach(async () => {
 const INVALID_NOW = new Date(Number.NaN);
 const QUERY: WorkThreadListQuery = { cursor: null, limit: 50, project: null, search: null, tab: 'open' };
 const CHECKOUT = '/fixture/home/work/fixture';
+// A quote encodes as two bytes: ten such paths at the path bound alone exceed the 64 KiB answer.
+const OVERSIZED_CHECKOUTS = Array.from(
+  { length: 10 },
+  (_value, index) => `/fixture/${String(index)}${'"'.repeat(WORK_ATTENTION_BOUNDS.maxPath - 12)}`,
+);
 
 interface Row {
   readonly input: string;
@@ -102,6 +108,11 @@ const rows: readonly Row[] = [
     read: 'queryWorkContext',
     run: (dbPath) =>
       queryWorkContext({ dbPath, now: INVALID_NOW, scope: { checkoutPath: CHECKOUT, kind: 'checkout' } }),
+  },
+  {
+    input: 'a scope whose encoding alone exceeds the output bound',
+    read: 'queryWorkContext',
+    run: (dbPath) => queryWorkContext({ dbPath, scope: { checkoutPaths: OVERSIZED_CHECKOUTS, kind: 'checkouts' } }),
   },
 ];
 
@@ -211,5 +222,15 @@ describe('the attention read without its wrapper', () => {
       // @ts-expect-error a plain object is not a checked bounds value
       readWorkAttention({ dbPath: 'unused' }, { limit: 0, now: new Date(Number.NaN), sinceDays: -5 });
     expect(typeof unchecked).toBe('function');
+  });
+});
+
+describe('a Work context scope too large for the output bound', () => {
+  test('is the typed scope-too-large failure on a missing store too', async () => {
+    const dbPath = path.join(await temporaryRoot(), 'never-created', 'usage-store.sqlite');
+    const result = await Effect.runPromise(
+      Effect.result(queryWorkContext({ dbPath, scope: { checkoutPaths: OVERSIZED_CHECKOUTS, kind: 'checkouts' } })),
+    );
+    expect(result._tag === 'Failure' ? workContextFailureOf(result.failure).code : 'succeeded').toBe('scope-too-large');
   });
 });
