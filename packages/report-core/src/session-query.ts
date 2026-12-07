@@ -668,23 +668,29 @@ export const sessionRowMatchesLookupSource = (row: SessionPresentationRow, sourc
   row.source?.machineId === source.machineId &&
   row.source?.sourceSessionId === source.sourceSessionId;
 
+/**
+ * The filters as a fingerprint hashes them: every object is rebuilt with its keys in one fixed order, so
+ * the text never depends on the order in which a parsed (or decoded) object holds its keys.
+ */
+export const canonicalSessionQueryFilters = (filters: SessionQueryFilters) => ({
+  fields: Object.fromEntries(
+    sessionFieldFilterKeys.flatMap((key) => (filters.fields[key] === undefined ? [] : [[key, filters.fields[key]]])),
+  ),
+  harness: filters.harness,
+  ...(filters.localTimeCell === undefined
+    ? {}
+    : { localTimeCell: { hour: filters.localTimeCell.hour, weekday: filters.localTimeCell.weekday } }),
+  machine: filters.machine,
+  origin: filters.origin ?? [],
+  query: filters.query,
+});
+
 const canonicalQueryScope = (request: SessionQueryRequest): string =>
   JSON.stringify({
-    filters: {
-      fields: Object.fromEntries(
-        sessionFieldFilterKeys.flatMap((key) =>
-          request.filters.fields[key] === undefined ? [] : [[key, request.filters.fields[key]]],
-        ),
-      ),
-      harness: request.filters.harness,
-      ...(request.filters.localTimeCell === undefined ? {} : { localTimeCell: request.filters.localTimeCell }),
-      machine: request.filters.machine,
-      origin: request.filters.origin ?? [],
-      query: request.filters.query,
-    },
+    filters: canonicalSessionQueryFilters(request.filters),
     pageSize: request.pageSize,
-    range: request.range,
-    sort: request.sort,
+    range: { from: request.range.from, to: request.range.to },
+    sort: request.sort.map((entry) => ({ desc: entry.desc, id: entry.id })),
   });
 
 export const sessionQueryFingerprint = (request: SessionQueryRequest): string => {

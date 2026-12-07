@@ -30,6 +30,7 @@ import {
   activeTimeMatchesLocalTimeCell,
   buildSessionCampaignTimelineIdentities,
   buildSessionCampaignViews,
+  canonicalSessionQueryFilters,
   enrichSessionPresentationRow,
   localTimeCellForTimestamp,
   parseSessionPresentationRow,
@@ -530,21 +531,36 @@ export const parseFocusedRevisionRequest = (value: unknown): FocusedRevisionRequ
 const fingerprint = (kind: FocusedReportQueryKind, scope: unknown): string =>
   `focused-${kind}-v1:${fnv1a64(JSON.stringify(scope))}`;
 
+// Each fingerprint hashes the parsed request rebuilt with its keys in one fixed order, so the text never
+// depends on the order in which a parsed (or decoded) object holds its keys.
+const canonicalFocusedScope = (scope: FocusedReportQueryScope) => ({
+  filters: canonicalSessionQueryFilters(scope.filters),
+  range: { from: scope.range.from, to: scope.range.to },
+  revision: scope.revision,
+});
+
 export const focusedOverviewFingerprint = (input: FocusedOverviewRequest): string => {
   const request = parseFocusedOverviewRequest(input);
-  return fingerprint('overview', request);
+  return fingerprint('overview', {
+    includeAdvanced: request.includeAdvanced,
+    query: canonicalFocusedScope(request.query),
+    timeline: { dimension: request.timeline.dimension, granularity: request.timeline.granularity },
+  });
 };
 
 export const focusedAdvancedAnalysisFingerprint = (input: FocusedReportQueryScope): string =>
-  `focused-advanced-analysis-v1:${fnv1a64(JSON.stringify(parseFocusedReportQueryScope(input)))}`;
+  `focused-advanced-analysis-v1:${fnv1a64(JSON.stringify(canonicalFocusedScope(parseFocusedReportQueryScope(input))))}`;
 
 export const focusedBreakdownFingerprint = (input: FocusedBreakdownRequest): string => {
   const request = parseFocusedBreakdownRequest(input);
-  return fingerprint('breakdown', request);
+  return fingerprint('breakdown', {
+    query: canonicalFocusedScope(request.query),
+    ...(request.includeObservatory === true ? { includeObservatory: true } : {}),
+  });
 };
 
 export const focusedRevisionFingerprint = (kind: 'support', input: FocusedRevisionRequest): string =>
-  fingerprint(kind, parseFocusedRevisionRequest(input));
+  fingerprint(kind, { revision: parseFocusedRevisionRequest(input).revision });
 
 export const matchesFocusedReportQuery = (
   row: SessionPresentationRow,
