@@ -490,7 +490,9 @@ describe('Work thread wire contract — dated facts and labels', () => {
 // Plan 148 packet B4: recorded on the valibot schemas before the Effect Schema conversion. An
 // accepted case pins the whole decoded value, so the normalization of the frozen domain parsers
 // (missing optional keys become `null`, timestamps become canonical, unknown observation keys are
-// dropped) is pinned too; a refused case pins the faulty paths.
+// dropped) is pinned too; a refused case pins the faulty paths. The cases marked "Effect Schema"
+// changed with the conversion, each a malformed value still refused: unknown keys are all reported
+// (valibot stopped at the first), and an array is refused at the root (valibot read it as an object).
 describe('Work thread contract characterization', () => {
   type Expected =
     | { readonly ok: true; readonly value: unknown }
@@ -672,7 +674,8 @@ describe('Work thread contract characterization', () => {
     ['an empty list', emptyList, accepted(emptyList)],
     ['a full list read through the frozen parsers', sparseList, accepted(normalizedList)],
     ['an extra key at the root', { ...emptyList, zz: 1 }, refused('zz')],
-    ['two extra keys at the root', { ...emptyList, zy: 1, zz: 1 }, refused('zy')],
+    // Effect Schema: valibot answered `zy` only.
+    ['two extra keys at the root', { ...emptyList, zy: 1, zz: 1 }, refused('zy', 'zz')],
     ['an extra key inside a row', listWithRow({ zz: 1 }), refused('rows.0.zz')],
     ['an extra key inside the volume', listWithRow({ volume: { ...row.volume, zz: 1 } }), refused('rows.0.volume.zz')],
     [
@@ -749,27 +752,15 @@ describe('Work thread contract characterization', () => {
     ['an infinite count', { ...emptyList, skippedEvents: Number.POSITIVE_INFINITY }, refused('')],
     ['a NaN deep inside a row', listWithRow({ volume: { ...row.volume, measuredSessions: Number.NaN } }), refused('')],
     ['two faulty fields', { ...emptyList, machineId: '', skippedEvents: -1 }, refused('machineId', 'skippedEvents')],
-    [
-      'an array at the root',
-      [emptyList],
-      refused(
-        'combineSuggestions',
-        'counts',
-        'generatedAt',
-        'jiraIntake',
-        'machineId',
-        'nextCursor',
-        'projects',
-        'rows',
-        'skippedEvents',
-        'sources',
-        '0',
-      ),
-    ],
+    // Effect Schema: valibot read the array as an object, every required key missing and `0` extra.
+    ['an array at the root', [emptyList], refused('')],
     [
       'an envelope',
       { data: emptyList, ok: true },
+      // Effect Schema: valibot answered every missing key, then `data` only.
       refused(
+        'data',
+        'ok',
         'combineSuggestions',
         'counts',
         'generatedAt',
@@ -780,7 +771,6 @@ describe('Work thread contract characterization', () => {
         'rows',
         'skippedEvents',
         'sources',
-        'data',
       ),
     ],
   ];
@@ -883,27 +873,22 @@ describe('Work thread contract characterization', () => {
       refused('factEvents.0.zz'),
     ],
     ['a negative duration', detailWith({ ...episode, activeMs: -1 }), refused('episodes.0')],
-    ['an infinite duration', detailWith({ ...episode, activeMs: Number.POSITIVE_INFINITY }), refused('')],
+    ['an unknown resume kind', detailWith({ ...episode, resume: { kind: 'zz' } }), refused('episodes.0')],
     [
-      'an array at the root',
-      [emptyDetail],
-      refused(
-        'combinedInto',
-        'detachedLinks',
-        'episodes',
-        'events',
-        'factEvents',
-        'generatedAt',
-        'row',
-        'skippedEvents',
-        'sources',
-        '0',
-      ),
+      'a nested episode past its children bound',
+      detailWith({ ...episode, children: [{ ...episode, children: Array.from({ length: 21 }, () => episode) }] }),
+      refused('episodes.0'),
     ],
+    ['an infinite duration', detailWith({ ...episode, activeMs: Number.POSITIVE_INFINITY }), refused('')],
+    // Effect Schema: valibot read the array as an object, every required key missing and `0` extra.
+    ['an array at the root', [emptyDetail], refused('')],
     [
       'an envelope',
       { data: emptyDetail, ok: true },
+      // Effect Schema: valibot answered every missing key, then `data` only.
       refused(
+        'data',
+        'ok',
         'combinedInto',
         'detachedLinks',
         'episodes',
@@ -913,7 +898,6 @@ describe('Work thread contract characterization', () => {
         'row',
         'skippedEvents',
         'sources',
-        'data',
       ),
     ],
   ];
@@ -952,9 +936,12 @@ describe('Work thread contract characterization', () => {
     ['an extra key on an applied command', { ...applied, zz: 1 }, refused('zz')],
     ['an extra key on a failed command', { ...failed, zz: 1 }, refused('zz')],
     ['an unknown ok value', { ...applied, ok: 'yes' }, refused('ok')],
+    ['no ok value', { applied: true, followRevision: 2, threadId: id }, refused('ok')],
+    ['a string', 'applied', refused('')],
     ['a revision of zero', { ...applied, followRevision: 0 }, refused('followRevision')],
     ['a NaN revision', { ...applied, followRevision: Number.NaN }, refused('')],
-    ['an array', [applied], refused('ok')],
+    // Effect Schema: valibot read the array as an object without `ok`.
+    ['an array', [applied], refused('')],
   ];
   test.each(commandOutputCases)('command output: %s', (_name, value, expected) => {
     expect<unknown>(standardValidate(workThreadsCommandOutputSchema, value)).toEqual(expected);
@@ -973,7 +960,8 @@ describe('Work thread contract characterization', () => {
     ['a cursor one over the bound', { ...query, cursor: 'c'.repeat(4097) }, refused('cursor')],
     ['an unknown tab', { ...query, tab: 'waiting' }, refused('tab')],
     ['two faulty fields', { ...query, limit: 0, tab: 'zz' }, refused('limit', 'tab')],
-    ['an array', [], refused('cursor', 'limit', 'project', 'search', 'tab')],
+    // Effect Schema: valibot read the array as an object, every key missing.
+    ['an array', [], refused('')],
   ];
   test.each(listInputCases)('list input: %s', (_name, value, expected) => {
     expect<unknown>(standardValidate(workThreadsListInputSchema, value)).toEqual(expected);
@@ -983,7 +971,8 @@ describe('Work thread contract characterization', () => {
     ['a task id', { threadId: id }, accepted({ threadId: id })],
     ['not a UUID', { threadId: 'x' }, refused('threadId')],
     ['an extra key', { threadId: id, zz: 1 }, refused('zz')],
-    ['an array', [], refused('threadId')],
+    // Effect Schema: valibot read the array as an object without `threadId`.
+    ['an array', [], refused('')],
   ];
   test.each(detailInputCases)('detail input: %s', (_name, value, expected) => {
     expect<unknown>(standardValidate(workThreadsDetailInputSchema, value)).toEqual(expected);

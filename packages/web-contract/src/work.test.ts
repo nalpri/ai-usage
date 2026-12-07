@@ -263,7 +263,10 @@ describe('Work contract', () => {
 });
 
 // Plan 148 packet B4: recorded on the valibot schemas before the Effect Schema conversion. An
-// accepted case pins the whole decoded value; a refused one pins the faulty paths.
+// accepted case pins the whole decoded value; a refused one pins the faulty paths. The cases marked
+// "Effect Schema" changed with the conversion, each a malformed value still refused: unknown keys
+// are all reported (valibot stopped at the first), and an array is refused at the root (valibot
+// read it as an object).
 describe('Work attention contract characterization', () => {
   type Expected =
     | { readonly ok: true; readonly value: unknown }
@@ -284,7 +287,8 @@ describe('Work attention contract characterization', () => {
     ['a whole dataset', dataset(), same(dataset())],
     ['an empty dataset', dataset([]), same(dataset([]))],
     ['an extra key at the root', { ...dataset(), zz: 1 }, refused('zz')],
-    ['two extra keys at the root', { ...dataset(), zy: 1, zz: 1 }, refused('zy')],
+    // Effect Schema: valibot answered `zy` only.
+    ['two extra keys at the root', { ...dataset(), zy: 1, zz: 1 }, refused('zy', 'zz')],
     ['an extra key inside a root', withRoot({ zz: 1 }), refused('roots.0.zz')],
     ['an extra key inside a fact', withRoot({ facts: [{ ...fact, zz: 1 }] }), refused('roots.0.facts.0.zz')],
     [
@@ -321,18 +325,25 @@ describe('Work attention contract characterization', () => {
     ['a fractional count', { ...dataset(), totalRoots: 1.5 }, refused('totalRoots')],
     ['an unknown fact kind', withRoot({ facts: [{ ...fact, kind: 'zz-kind' }] }), refused('roots.0.facts.0.kind')],
     ['a missing fact kind', withRoot({ facts: [{ ...fact, kind: undefined }] }), refused('')],
-    ['two faulty fields', { ...dataset(), totalRoots: -1, truncated: 'no' }, refused('totalRoots', 'truncated')],
-    // valibot `strictObject` reads an array as an object: each required key is missing, the index is extra.
     [
-      'an array at the root',
-      [dataset()],
-      refused('coverage', 'generatedAt', 'machineId', 'roots', 'totalRoots', 'truncated', '0'),
+      'a fact without a kind',
+      withRoot({ facts: [{ ...fact, kind: null }].map(({ kind: _kind, ...rest }) => rest) }),
+      refused('roots.0.facts.0.kind'),
     ],
+    [
+      'a known fact kind with a faulty field',
+      withRoot({ facts: [{ ...fact, status: 'zz' }] }),
+      refused('roots.0.facts.0.status'),
+    ],
+    ['two faulty fields', { ...dataset(), totalRoots: -1, truncated: 'no' }, refused('totalRoots', 'truncated')],
+    // Effect Schema: valibot read the array as an object, every required key missing and `0` extra.
+    ['an array at the root', [dataset()], refused('')],
     ['null', null, refused('')],
     [
       'a failure envelope',
       { data: dataset(), ok: true },
-      refused('coverage', 'generatedAt', 'machineId', 'roots', 'totalRoots', 'truncated', 'data'),
+      // Effect Schema: valibot answered the six missing keys, then `data` only.
+      refused('data', 'ok', 'coverage', 'generatedAt', 'machineId', 'roots', 'totalRoots', 'truncated'),
     ],
   ];
   test.each(outputCases)('output: %s', (_name, value, expected) => {
@@ -359,6 +370,13 @@ describe('Work attention contract characterization', () => {
     ['an extra key at the root', { zz: 1 }, refused('zz')],
     ['an extra key inside the scope', { scope: { ...checkouts, zz: 1 } }, refused('scope.zz')],
     ['an unknown scope kind', { scope: { kind: 'zz' } }, refused('scope.kind')],
+    ['a scope without a kind', { scope: { checkoutPaths: ['/src/repo'] } }, refused('scope.kind')],
+    ['a scope that is not an object', { scope: 'checkouts' }, refused('scope')],
+    [
+      'a scope with a faulty field',
+      { scope: { kind: 'checkouts', checkoutPaths: '/src/repo' } },
+      refused('scope.checkoutPaths'),
+    ],
     [
       'a relative checkout path',
       { scope: { kind: 'checkouts', checkoutPaths: ['relative'] } },
@@ -382,8 +400,8 @@ describe('Work attention contract characterization', () => {
     ['limit one over the bound', { limit: 201 }, refused('limit')],
     ['an empty machine id', { machineId: '' }, refused('machineId')],
     ['two faulty fields', { limit: 0, sinceDays: 0 }, refused('sinceDays', 'limit')],
-    // valibot `strictObject` reads an empty array as an empty object.
-    ['an array at the root', [], same({})],
+    // Effect Schema: valibot read the empty array as an empty object and accepted it as `{}`.
+    ['an array at the root', [], refused('')],
   ];
   test.each(inputCases)('input: %s', (_name, value, expected) => {
     expect<unknown>(standardValidate(workAttentionInputSchema, value)).toEqual(expected);
