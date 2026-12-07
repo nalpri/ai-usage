@@ -2,7 +2,6 @@
 import * as Schema from 'effect/Schema';
 import type { CanonicalInstant } from './canonical-instant';
 import type { CodexWorkRequest } from './codex-work-observation';
-import { isRecord } from './datasets';
 import { normalizeIsoTimestamp } from './provider-status';
 import { storedGuard } from './schema-boundary';
 
@@ -180,79 +179,6 @@ export interface ClaudeDesktopCollectionCompleteness {
   readonly unsupported: number;
 }
 
-const text = (value: unknown, maxLength: number): string | null =>
-  typeof value === 'string' && value.length <= maxLength ? value : null;
-const requiredText = (value: unknown, maxLength: number): string | null => {
-  const parsed = text(value, maxLength);
-  return parsed === null || parsed.trim().length === 0 ? null : parsed;
-};
-const optionalText = (value: unknown, maxLength: number): string | null | undefined => {
-  if (value === null || value === undefined) {
-    return null;
-  }
-  const parsed = text(value, maxLength);
-  return parsed === null ? undefined : parsed;
-};
-const optionalBoolean = (value: unknown): boolean | null | undefined => {
-  if (value === null || value === undefined) {
-    return null;
-  }
-  return typeof value === 'boolean' ? value : undefined;
-};
-const optionalCount = (value: unknown): number | null | undefined => {
-  if (value === null || value === undefined) {
-    return null;
-  }
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
-};
-const optionalInstant = (value: unknown): CanonicalInstant | null | undefined => {
-  if (value === null || value === undefined) {
-    return null;
-  }
-  const parsed = normalizeIsoTimestamp(value);
-  return parsed ?? undefined;
-};
-const oneOf = <const Values extends readonly string[]>(values: Values, value: unknown): Values[number] | undefined =>
-  typeof value === 'string' && (values as readonly string[]).includes(value) ? (value as Values[number]) : undefined;
-const textList = (value: unknown, maxLength: number, maxItems: number): readonly string[] | undefined => {
-  if (value === undefined || value === null) {
-    return [];
-  }
-  if (!Array.isArray(value) || value.length > maxItems) {
-    return;
-  }
-  const items: string[] = [];
-  for (const entry of value) {
-    const parsed = requiredText(entry, maxLength);
-    if (parsed === null) {
-      return;
-    }
-    items.push(parsed);
-  }
-  return items;
-};
-const list = <Item>(
-  value: unknown,
-  maxItems: number,
-  parseItem: (entry: unknown) => Item | null,
-): readonly Item[] | undefined => {
-  if (value === undefined || value === null) {
-    return [];
-  }
-  if (!Array.isArray(value) || value.length > maxItems) {
-    return;
-  }
-  const items: Item[] = [];
-  for (const entry of value) {
-    const parsed = parseItem(entry);
-    if (parsed === null) {
-      return;
-    }
-    items.push(parsed);
-  }
-  return items;
-};
-
 const {
   maxDetailText,
   maxId,
@@ -322,120 +248,129 @@ const storedInstant = (value: unknown): CanonicalInstant => {
 const storedOptionalInstant = (value: unknown): CanonicalInstant | null =>
   value === null || value === undefined ? null : storedInstant(value);
 
-const parseTurnSummary = (value: unknown): ClaudeDesktopTurnSummary | null | undefined => {
-  if (value === null || value === undefined) {
-    return null;
-  }
-  if (!isRecord(value)) {
-    return;
-  }
-  const status = oneOf(CLAUDE_DESKTOP_TURN_STATUSES, value.status);
-  const detail = text(value.detail, maxDetailText);
-  const needsAction = optionalText(value.needsAction, maxDetailText);
-  const summarizesUuid = optionalText(value.summarizesUuid, maxId);
-  if (status === undefined || detail === null || needsAction === undefined || summarizesUuid === undefined) {
-    return;
-  }
-  return { detail, needsAction, status, summarizesUuid };
-};
+const ClaudeDesktopTurnSummarySchema = Stored({
+  detail: StoredText(maxDetailText),
+  needsAction: StoredOptionalText(maxDetailText),
+  status: Schema.Literals(CLAUDE_DESKTOP_TURN_STATUSES),
+  summarizesUuid: StoredOptionalText(maxId),
+});
 
-const parseSpawnOrigin = (value: unknown): ClaudeDesktopSpawnOrigin | null | undefined => {
-  if (value === null || value === undefined) {
-    return null;
-  }
-  if (!isRecord(value)) {
-    return;
-  }
-  const sessionId = requiredText(value.sessionId, maxId);
-  const taskId = optionalText(value.taskId, maxId);
-  const title = optionalText(value.title, maxShortText);
-  const sideSession = optionalBoolean(value.sideSession);
-  if (sessionId === null || taskId === undefined || title === undefined || sideSession === undefined) {
-    return;
-  }
-  return { sessionId, sideSession, taskId, title };
-};
+const ClaudeDesktopSpawnOriginSchema = Stored({
+  sessionId: StoredRequiredText(maxId),
+  sideSession: StoredOptionalBoolean,
+  taskId: StoredOptionalText(maxId),
+  title: StoredOptionalText(maxShortText),
+});
 
-const parseSuggestion = (value: unknown): ClaudeDesktopSuggestion | null => {
-  if (!isRecord(value)) {
-    return null;
-  }
-  const id = requiredText(value.id, maxId);
-  const title = requiredText(value.title, maxShortText);
-  const tldr = optionalText(value.tldr, maxDetailText);
-  const createdAt = optionalInstant(value.createdAt);
-  const expiresAt = optionalInstant(value.expiresAt);
-  if (id === null || title === null || tldr === undefined || createdAt === undefined || expiresAt === undefined) {
-    return null;
-  }
-  return { createdAt, expiresAt, id, title, tldr };
-};
+const ClaudeDesktopSuggestionSchema = Stored({
+  createdAt: StoredOptionalInstant,
+  expiresAt: StoredOptionalInstant,
+  id: StoredRequiredText(maxId),
+  title: StoredRequiredText(maxShortText),
+  tldr: StoredOptionalText(maxDetailText),
+});
 
-const parseDeclaredPullRequest = (value: unknown): ClaudeDesktopDeclaredPullRequest | null => {
-  if (!isRecord(value)) {
-    return null;
-  }
-  const host = requiredText(value.host, maxShortText);
-  const repository = requiredText(value.repository, maxShortText);
-  const state = requiredText(value.state, maxShortText);
-  const branch = optionalText(value.branch, maxShortText);
-  const baseRef = optionalText(value.baseRef, maxShortText);
-  const url = optionalText(value.url, maxPath);
-  const own = optionalBoolean(value.own);
-  const number = value.number;
-  if (
-    host === null ||
-    repository === null ||
-    state === null ||
-    branch === undefined ||
-    baseRef === undefined ||
-    url === undefined ||
-    own === undefined ||
-    typeof number !== 'number' ||
-    !Number.isSafeInteger(number) ||
-    number <= 0
-  ) {
-    return null;
-  }
-  return { baseRef, branch, host, number, own, repository, state, url };
-};
+const ClaudeDesktopDeclaredPullRequestSchema = Stored({
+  baseRef: StoredOptionalText(maxShortText),
+  branch: StoredOptionalText(maxShortText),
+  host: StoredRequiredText(maxShortText),
+  number: StoredPositiveInteger,
+  own: StoredOptionalBoolean,
+  repository: StoredRequiredText(maxShortText),
+  state: StoredRequiredText(maxShortText),
+  url: StoredOptionalText(maxPath),
+});
 
-const parseSideSessionNote = (value: unknown): ClaudeDesktopSideSessionNote | null => {
-  if (!isRecord(value)) {
-    return null;
-  }
-  const sessionId = requiredText(value.sessionId, maxId);
-  const title = text(value.title, maxShortText);
-  const report = text(value.report, maxReportText);
-  const at = normalizeIsoTimestamp(value.at);
-  if (sessionId === null || title === null || report === null || at === null) {
-    return null;
-  }
-  return { at, report, sessionId, title };
-};
+const ClaudeDesktopSideSessionNoteSchema = Stored({
+  at: StoredInstant,
+  report: StoredText(maxReportText),
+  sessionId: StoredRequiredText(maxId),
+  title: StoredText(maxShortText),
+});
 
-const parseResolvedSuggestions = (
-  value: unknown,
-): Readonly<Record<string, ClaudeDesktopSuggestionResolution>> | undefined => {
-  if (value === null || value === undefined) {
-    return {};
+/** Suggestion id to resolution, at most `maxListItems` entries; an id is non-empty and bounded, blank allowed. */
+const ClaudeDesktopResolvedSuggestionsSchema = Schema.Record(
+  Schema.String.check(
+    Schema.makeFilter((id: string) => id.length > 0 && id.length <= maxId, {
+      expected: `a suggestion id of 1 to ${maxId} characters`,
+    }),
+  ),
+  Schema.Literals(CLAUDE_DESKTOP_SUGGESTION_RESOLUTIONS),
+).check(
+  Schema.makeFilter((resolved: object) => Object.keys(resolved).length <= maxListItems, {
+    expected: `at most ${maxListItems} resolved suggestions`,
+  }),
+);
+
+const ClaudeDesktopSessionObservationSchema = Stored({
+  accountDirectory: StoredRequiredText(maxId),
+  archived: Schema.Boolean,
+  branch: StoredOptionalText(maxShortText),
+  cliSessionId: StoredRequiredText(maxId),
+  completedTurns: Schema.optional(Schema.NullOr(StoredCount)),
+  createdAt: StoredInstant,
+  cwd: StoredRequiredText(maxPath),
+  declaredPullRequests: StoredList(ClaudeDesktopDeclaredPullRequestSchema, maxListItems),
+  desktopSessionId: StoredRequiredText(maxId),
+  effort: StoredOptionalText(maxShortText),
+  fileModifiedAt: StoredInstant,
+  filePath: StoredRequiredText(maxPath),
+  format: Schema.Literals(CLAUDE_DESKTOP_SESSION_FORMATS),
+  lastActivityAt: StoredInstant,
+  lastTurnReport: StoredOptionalText(maxReportText),
+  latestUserFrameAt: StoredOptionalInstant,
+  machineId: StoredRequiredText(maxId),
+  model: StoredOptionalText(maxShortText),
+  observedAt: StoredInstant,
+  openSuggestions: StoredList(ClaudeDesktopSuggestionSchema, maxListItems),
+  organizationDirectory: StoredRequiredText(maxId),
+  originCwd: StoredOptionalText(maxPath),
+  priorCliSessionIds: StoredList(StoredRequiredText(maxId), maxListItems),
+  resolvedSuggestions: Schema.optional(Schema.NullOr(ClaudeDesktopResolvedSuggestionsSchema)),
+  sideSessionNotes: StoredList(ClaudeDesktopSideSessionNoteSchema, maxSideSessionNotes),
+  sourceBranch: StoredOptionalText(maxShortText),
+  spawnedFrom: Schema.optional(Schema.NullOr(ClaudeDesktopSpawnOriginSchema)),
+  title: StoredText(maxShortText),
+  titleSource: Schema.Literals(CLAUDE_DESKTOP_TITLE_SOURCES),
+  turnSummary: Schema.optional(Schema.NullOr(ClaudeDesktopTurnSummarySchema)),
+  unsupportedReason: StoredOptionalText(maxDetailText),
+  worktreePath: StoredOptionalText(maxPath),
+  wrapUpDescription: StoredOptionalText(maxReportText),
+  writtenBranches: StoredList(StoredRequiredText(maxShortText), maxListItems),
+});
+type StoredClaudeDesktopSession = typeof ClaudeDesktopSessionObservationSchema.Type;
+
+const isStoredClaudeDesktopSessionObservation = storedGuard(ClaudeDesktopSessionObservationSchema);
+
+const turnSummaryFrom = (summary: StoredClaudeDesktopSession['turnSummary']): ClaudeDesktopTurnSummary | null =>
+  summary === null || summary === undefined
+    ? null
+    : {
+        detail: summary.detail,
+        needsAction: summary.needsAction ?? null,
+        status: summary.status,
+        summarizesUuid: summary.summarizesUuid ?? null,
+      };
+
+const spawnOriginFrom = (origin: StoredClaudeDesktopSession['spawnedFrom']): ClaudeDesktopSpawnOrigin | null =>
+  origin === null || origin === undefined
+    ? null
+    : {
+        sessionId: origin.sessionId,
+        sideSession: origin.sideSession ?? null,
+        taskId: origin.taskId ?? null,
+        title: origin.title ?? null,
+      };
+
+/** Assigned one by one from the stored entries, as before (an own `__proto__` id does not survive the copy). */
+const resolvedSuggestionsFrom = (
+  resolved: StoredClaudeDesktopSession['resolvedSuggestions'],
+): Readonly<Record<string, ClaudeDesktopSuggestionResolution>> => {
+  const copy: Record<string, ClaudeDesktopSuggestionResolution> = {};
+  for (const [id, resolution] of Object.entries(resolved ?? {})) {
+    copy[id] = resolution;
   }
-  if (!isRecord(value)) {
-    return;
-  }
-  const entries = Object.entries(value);
-  if (entries.length > maxListItems) {
-    return;
-  }
-  const resolved: Record<string, ClaudeDesktopSuggestionResolution> = {};
-  for (const [id, resolution] of entries) {
-    const parsed = oneOf(CLAUDE_DESKTOP_SUGGESTION_RESOLUTIONS, resolution);
-    if (id.length === 0 || id.length > maxId || parsed === undefined) {
-      return;
-    }
-    resolved[id] = parsed;
-  }
-  return resolved;
+  return copy;
 };
 
 /**
@@ -445,116 +380,64 @@ const parseResolvedSuggestions = (
  * `local_*.json` file into this shape is the collector's job (`packages/local-collectors`).
  */
 export const parseClaudeDesktopSessionObservation = (value: unknown): ClaudeDesktopSessionObservation | null => {
-  if (!isRecord(value)) {
-    return null;
-  }
-  const machineId = requiredText(value.machineId, maxId);
-  const desktopSessionId = requiredText(value.desktopSessionId, maxId);
-  const accountDirectory = requiredText(value.accountDirectory, maxId);
-  const organizationDirectory = requiredText(value.organizationDirectory, maxId);
-  const cliSessionId = requiredText(value.cliSessionId, maxId);
-  const priorCliSessionIds = textList(value.priorCliSessionIds, maxId, maxListItems);
-  const filePath = requiredText(value.filePath, maxPath);
-  const fileModifiedAt = normalizeIsoTimestamp(value.fileModifiedAt);
-  const observedAt = normalizeIsoTimestamp(value.observedAt);
-  const format = oneOf(CLAUDE_DESKTOP_SESSION_FORMATS, value.format);
-  const unsupportedReason = optionalText(value.unsupportedReason, maxDetailText);
-  const title = text(value.title, maxShortText);
-  const titleSource = oneOf(CLAUDE_DESKTOP_TITLE_SOURCES, value.titleSource);
-  const createdAt = normalizeIsoTimestamp(value.createdAt);
-  const lastActivityAt = normalizeIsoTimestamp(value.lastActivityAt);
-  const archived = typeof value.archived === 'boolean' ? value.archived : undefined;
-  const completedTurns = optionalCount(value.completedTurns);
-  const model = optionalText(value.model, maxShortText);
-  const effort = optionalText(value.effort, maxShortText);
-  const cwd = requiredText(value.cwd, maxPath);
-  const originCwd = optionalText(value.originCwd, maxPath);
-  const worktreePath = optionalText(value.worktreePath, maxPath);
-  const branch = optionalText(value.branch, maxShortText);
-  const sourceBranch = optionalText(value.sourceBranch, maxShortText);
-  const writtenBranches = textList(value.writtenBranches, maxShortText, maxListItems);
-  const turnSummary = parseTurnSummary(value.turnSummary);
-  const wrapUpDescription = optionalText(value.wrapUpDescription, maxReportText);
-  const lastTurnReport = optionalText(value.lastTurnReport, maxReportText);
-  const latestUserFrameAt = optionalInstant(value.latestUserFrameAt);
-  const spawnedFrom = parseSpawnOrigin(value.spawnedFrom);
-  const openSuggestions = list(value.openSuggestions, maxListItems, parseSuggestion);
-  const resolvedSuggestions = parseResolvedSuggestions(value.resolvedSuggestions);
-  const declaredPullRequests = list(value.declaredPullRequests, maxListItems, parseDeclaredPullRequest);
-  const sideSessionNotes = list(value.sideSessionNotes, maxSideSessionNotes, parseSideSessionNote);
-  if (
-    machineId === null ||
-    desktopSessionId === null ||
-    accountDirectory === null ||
-    organizationDirectory === null ||
-    cliSessionId === null ||
-    priorCliSessionIds === undefined ||
-    filePath === null ||
-    fileModifiedAt === null ||
-    observedAt === null ||
-    format === undefined ||
-    unsupportedReason === undefined ||
-    title === null ||
-    titleSource === undefined ||
-    createdAt === null ||
-    lastActivityAt === null ||
-    archived === undefined ||
-    completedTurns === undefined ||
-    model === undefined ||
-    effort === undefined ||
-    cwd === null ||
-    originCwd === undefined ||
-    worktreePath === undefined ||
-    branch === undefined ||
-    sourceBranch === undefined ||
-    writtenBranches === undefined ||
-    turnSummary === undefined ||
-    wrapUpDescription === undefined ||
-    lastTurnReport === undefined ||
-    latestUserFrameAt === undefined ||
-    spawnedFrom === undefined ||
-    openSuggestions === undefined ||
-    resolvedSuggestions === undefined ||
-    declaredPullRequests === undefined ||
-    sideSessionNotes === undefined
-  ) {
+  if (!isStoredClaudeDesktopSessionObservation(value)) {
     return null;
   }
   return {
-    accountDirectory,
-    archived,
-    branch,
-    cliSessionId,
-    completedTurns,
-    createdAt,
-    cwd,
-    declaredPullRequests,
-    desktopSessionId,
-    effort,
-    fileModifiedAt,
-    filePath,
-    format,
-    lastActivityAt,
-    lastTurnReport,
-    latestUserFrameAt,
-    machineId,
-    model,
-    observedAt,
-    openSuggestions,
-    organizationDirectory,
-    originCwd,
-    priorCliSessionIds,
-    resolvedSuggestions,
-    sideSessionNotes,
-    sourceBranch,
-    spawnedFrom,
-    title,
-    titleSource,
-    turnSummary,
-    unsupportedReason,
-    worktreePath,
-    wrapUpDescription,
-    writtenBranches,
+    accountDirectory: value.accountDirectory,
+    archived: value.archived,
+    branch: value.branch ?? null,
+    cliSessionId: value.cliSessionId,
+    completedTurns: value.completedTurns ?? null,
+    createdAt: storedInstant(value.createdAt),
+    cwd: value.cwd,
+    declaredPullRequests: (value.declaredPullRequests ?? []).map((pullRequest) => ({
+      baseRef: pullRequest.baseRef ?? null,
+      branch: pullRequest.branch ?? null,
+      host: pullRequest.host,
+      number: pullRequest.number,
+      own: pullRequest.own ?? null,
+      repository: pullRequest.repository,
+      state: pullRequest.state,
+      url: pullRequest.url ?? null,
+    })),
+    desktopSessionId: value.desktopSessionId,
+    effort: value.effort ?? null,
+    fileModifiedAt: storedInstant(value.fileModifiedAt),
+    filePath: value.filePath,
+    format: value.format,
+    lastActivityAt: storedInstant(value.lastActivityAt),
+    lastTurnReport: value.lastTurnReport ?? null,
+    latestUserFrameAt: storedOptionalInstant(value.latestUserFrameAt),
+    machineId: value.machineId,
+    model: value.model ?? null,
+    observedAt: storedInstant(value.observedAt),
+    openSuggestions: (value.openSuggestions ?? []).map((suggestion) => ({
+      createdAt: storedOptionalInstant(suggestion.createdAt),
+      expiresAt: storedOptionalInstant(suggestion.expiresAt),
+      id: suggestion.id,
+      title: suggestion.title,
+      tldr: suggestion.tldr ?? null,
+    })),
+    organizationDirectory: value.organizationDirectory,
+    originCwd: value.originCwd ?? null,
+    priorCliSessionIds: [...(value.priorCliSessionIds ?? [])],
+    resolvedSuggestions: resolvedSuggestionsFrom(value.resolvedSuggestions),
+    sideSessionNotes: (value.sideSessionNotes ?? []).map((note) => ({
+      at: storedInstant(note.at),
+      report: note.report,
+      sessionId: note.sessionId,
+      title: note.title,
+    })),
+    sourceBranch: value.sourceBranch ?? null,
+    spawnedFrom: spawnOriginFrom(value.spawnedFrom),
+    title: value.title,
+    titleSource: value.titleSource,
+    turnSummary: turnSummaryFrom(value.turnSummary),
+    unsupportedReason: value.unsupportedReason ?? null,
+    worktreePath: value.worktreePath ?? null,
+    wrapUpDescription: value.wrapUpDescription ?? null,
+    writtenBranches: [...(value.writtenBranches ?? [])],
   };
 };
 
@@ -585,49 +468,44 @@ export interface ClaudeDesktopTurnDeclaration {
   readonly supersededByKey: string | null;
 }
 
+const isAbsent = (value: unknown): boolean => value === null || value === undefined;
+
+const ClaudeDesktopTurnDeclarationSchema = Stored({
+  declarationKey: StoredRequiredText(maxId),
+  declaredAt: StoredInstant,
+  desktopSessionId: StoredRequiredText(maxId),
+  detail: StoredText(maxDetailText),
+  firstObservedAt: StoredInstant,
+  machineId: StoredRequiredText(maxId),
+  needsAction: StoredOptionalText(maxDetailText),
+  repliedAt: StoredOptionalInstant,
+  status: Schema.Literals(CLAUDE_DESKTOP_TURN_STATUSES),
+  supersededAt: StoredOptionalInstant,
+  supersededByKey: StoredOptionalText(maxId),
+}).check(
+  Schema.makeFilter((declaration) => isAbsent(declaration.supersededAt) === isAbsent(declaration.supersededByKey), {
+    expected: 'a supersession date and key together, or neither',
+  }),
+);
+
+const isStoredClaudeDesktopTurnDeclaration = storedGuard(ClaudeDesktopTurnDeclarationSchema);
+
 export const parseClaudeDesktopTurnDeclaration = (value: unknown): ClaudeDesktopTurnDeclaration | null => {
-  if (!isRecord(value)) {
-    return null;
-  }
-  const machineId = requiredText(value.machineId, maxId);
-  const desktopSessionId = requiredText(value.desktopSessionId, maxId);
-  const declarationKey = requiredText(value.declarationKey, maxId);
-  const status = oneOf(CLAUDE_DESKTOP_TURN_STATUSES, value.status);
-  const detail = text(value.detail, maxDetailText);
-  const needsAction = optionalText(value.needsAction, maxDetailText);
-  const declaredAt = normalizeIsoTimestamp(value.declaredAt);
-  const firstObservedAt = normalizeIsoTimestamp(value.firstObservedAt);
-  const repliedAt = optionalInstant(value.repliedAt);
-  const supersededAt = optionalInstant(value.supersededAt);
-  const supersededByKey = optionalText(value.supersededByKey, maxId);
-  if (
-    machineId === null ||
-    desktopSessionId === null ||
-    declarationKey === null ||
-    status === undefined ||
-    detail === null ||
-    needsAction === undefined ||
-    declaredAt === null ||
-    firstObservedAt === null ||
-    repliedAt === undefined ||
-    supersededAt === undefined ||
-    supersededByKey === undefined ||
-    (supersededAt === null) !== (supersededByKey === null)
-  ) {
+  if (!isStoredClaudeDesktopTurnDeclaration(value)) {
     return null;
   }
   return {
-    declarationKey,
-    declaredAt,
-    desktopSessionId,
-    detail,
-    firstObservedAt,
-    machineId,
-    needsAction,
-    repliedAt,
-    status,
-    supersededAt,
-    supersededByKey,
+    declarationKey: value.declarationKey,
+    declaredAt: storedInstant(value.declaredAt),
+    desktopSessionId: value.desktopSessionId,
+    detail: value.detail,
+    firstObservedAt: storedInstant(value.firstObservedAt),
+    machineId: value.machineId,
+    needsAction: value.needsAction ?? null,
+    repliedAt: storedOptionalInstant(value.repliedAt),
+    status: value.status,
+    supersededAt: storedOptionalInstant(value.supersededAt),
+    supersededByKey: value.supersededByKey ?? null,
   };
 };
 
