@@ -134,6 +134,33 @@ describe('Work context MCP tool', () => {
     }
   });
 
+  test('names an unknown argument in a refusal cut at a fixed bound, and a short one whole', async () => {
+    const tail = 'recognisable-tail-of-the-key';
+    const longKey = `${'k'.repeat(200_000 - tail.length)}${tail}`;
+    const fixture = await connectedWithWork(workService());
+    try {
+      const long = await fixture.client.callTool({
+        arguments: { checkoutPath: '/fixture/checkout', [longKey]: 1 },
+        name: 'work.context',
+      });
+      const text = firstText(long.content);
+      expect(long.isError).toBe(true);
+      expect(text.length).toBeLessThan(512);
+      expect(text).not.toContain(tail);
+      expect(text).toContain(`${'k'.repeat(64)}…: `);
+      expect(text).not.toContain('k'.repeat(65));
+
+      const short = await fixture.client.callTool({
+        arguments: { checkoutPath: '/fixture/checkout', extraArgument: 1 },
+        name: 'work.context',
+      });
+      expect(short.isError).toBe(true);
+      expect(firstText(short.content)).toContain('extraArgument: ');
+    } finally {
+      await fixture.close();
+    }
+  });
+
   test('passes one scope to the reader and returns its context labeled as retrieved data', async () => {
     const scopes: unknown[] = [];
     const fixture = await connectedWithWork(

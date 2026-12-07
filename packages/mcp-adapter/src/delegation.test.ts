@@ -527,6 +527,36 @@ describe('delegation MCP tools: qualify and start', () => {
     }
   });
 
+  test('names an unknown key in a refusal cut at a fixed bound, at every level, and a short one whole', async () => {
+    const tail = 'recognisable-tail-of-the-key';
+    const longKey = `${'k'.repeat(200_000 - tail.length)}${tail}`;
+    const recording = recordingPort();
+    const fixture = await connected(recording.port);
+    try {
+      const refusals = [
+        await fixture.call('delegation.list', { [longKey]: 1 }),
+        await fixture.call('delegation.status', { [longKey]: 1, jobId: JOB_ID }),
+        await fixture.call('delegation.qualify', { request: { ...request, [longKey]: 1 } }),
+      ];
+      for (const refused of refusals) {
+        const text = firstText(refused.content);
+        expect(refused.isError).toBe(true);
+        expect(text.length).toBeLessThan(512);
+        expect(text).not.toContain(tail);
+        expect(text).toContain(`${'k'.repeat(64)}…:`);
+        expect(text).not.toContain('k'.repeat(65));
+      }
+      expect(firstText(refusals[2]?.content)).toContain(`request.${'k'.repeat(64)}…:`);
+
+      const short = await fixture.call('delegation.qualify', { request: { ...request, budgetUsd: 500 } });
+      expect(short.isError).toBe(true);
+      expect(firstText(short.content)).toContain('request.budgetUsd: ');
+      expect(recording.calls).toEqual([]);
+    } finally {
+      await fixture.close();
+    }
+  });
+
   test('starts with the key, the request and the selection, for a choice and for an abstention', async () => {
     const recording = recordingPort();
     const fixture = await connected(recording.port);

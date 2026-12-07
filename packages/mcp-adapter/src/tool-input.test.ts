@@ -1,4 +1,6 @@
 import { describe, expect, test } from 'bun:test';
+import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
+import { McpServer } from '@modelcontextprotocol/server';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import { toolInput, UnsupportedJsonSchemaTargetError } from './tool-input';
@@ -68,6 +70,21 @@ describe('toolInput', () => {
     expect(member.issues).toBeDefined();
   });
 
+  test('cuts an unknown key at the bound but never a declared field name', () => {
+    const declaredName = `declared-${'d'.repeat(80)}`;
+    const unknownName = `unknown-${'u'.repeat(80)}`;
+    const input = toolInput({ [declaredName]: Schema.Struct({ kind: Schema.Literal('a') }) });
+    const refused = validate(input, { [declaredName]: { [unknownName]: 1, kind: 'b' } });
+    expect(refused.issues?.map((issue) => issue.path)).toEqual([
+      [declaredName, `${unknownName.slice(0, 64)}…`],
+      [declaredName, 'kind'],
+    ]);
+    const surrogate = `${'s'.repeat(63)}😀${'s'.repeat(10)}`;
+    expect(
+      validate(input, { [declaredName]: { kind: 'a' }, [surrogate]: 1 }).issues?.map((issue) => issue.path),
+    ).toEqual([[`${'s'.repeat(63)}…`]]);
+  });
+
   test('keeps the working-tree member open', () => {
     const scope = { kind: 'working-tree', paths: ['src'], staged: true };
     expect(validate(toolInput(fields), { ...valid, scope }).value).toMatchObject({ scope });
@@ -79,24 +96,44 @@ describe('toolInput', () => {
     ]);
   });
 
-  test('never echoes the rejected value in an issue message', () => {
+  test('never echoes the rejected value in the refusal a client receives, path included', async () => {
     const marker = 'private-value-marker';
-    const cases: readonly unknown[] = [
-      { ...valid, key: 42 },
-      { ...valid, key: `${marker}-but-far-too-long` },
-      { ...valid, key: 'PRIVATE-VALUE' },
-      { ...valid, bounded: [`${marker}-long`] },
-      { ...valid, [marker]: marker },
-      { ...valid, nested: { kind: marker } },
-      { ...valid, scope: { commit: marker, kind: 'commit', [marker]: marker } },
+    const cases: readonly {
+      readonly arguments: Record<string, unknown>;
+      readonly path: string;
+      readonly secret?: string;
+    }[] = [
+      { arguments: { ...valid, key: 42 }, path: 'key: ' },
+      { arguments: { ...valid, key: `${marker}-but-far-too-long` }, path: 'key: ' },
+      { arguments: { ...valid, key: 'PRIVATE-VALUE' }, path: 'key: ' },
+      { arguments: { ...valid, bounded: [`${marker}-long`] }, path: 'bounded.0: ' },
+      { arguments: { ...valid, bounded: ['a', 'b', 'c', 'qzv'] }, path: 'bounded: ', secret: 'qzv' },
+      { arguments: { ...valid, extra: marker }, path: 'extra: ' },
+      { arguments: { ...valid, nested: { kind: marker } }, path: 'nested.kind: ' },
+      { arguments: { ...valid, scope: { commit: 'HEAD', extra: marker, kind: 'commit' } }, path: 'scope.extra: ' },
+      { arguments: { ...valid, scope: { commit: '', kind: marker } }, path: 'scope: ' },
     ];
-    for (const value of cases) {
-      const { issues } = validate(toolInput(fields), value);
-      expect(issues?.length).toBeGreaterThan(0);
-      for (const issue of issues ?? []) {
-        expect(issue.message).not.toContain(marker);
-        expect(issue.message).not.toContain('PRIVATE-VALUE');
+    const server = new McpServer({ name: 'tool-input-probe', version: '0.0.0' });
+    server.registerTool('probe', { inputSchema: toolInput(fields) }, () => ({
+      content: [{ text: 'reached', type: 'text' }],
+    }));
+    const client = new Client({ name: 'tool-input-test', version: '0.0.0' });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+    try {
+      for (const { arguments: arguments_, path, secret = marker } of cases) {
+        const refused = await client.callTool({ arguments: arguments_, name: 'probe' });
+        const content = refused.content as readonly { readonly text?: string }[];
+        const text = content.map((part) => part.text ?? '').join('\n');
+        expect(refused.isError).toBe(true);
+        expect(text).toStartWith('Input validation error: ');
+        expect(text).toContain(path);
+        expect(text).not.toContain(secret);
+        expect(text).not.toContain('PRIVATE-VALUE');
       }
+    } finally {
+      await client.close();
+      await server.close();
     }
   });
 

@@ -14,6 +14,53 @@ import type { StandardJSONSchemaV1, StandardSchemaV1 } from 'effect/StandardSche
 /** Unknown keys refused at every level and every issue reported; an issue never carries the rejected value. */
 const parseOptions = { errors: 'all', onExcessProperty: 'error' } as const;
 
+/**
+ * The SDK writes every issue's path in front of its message. A key the schema does not declare is
+ * client text: it stays in the refusal, since it tells the calling model which argument to drop, but
+ * cut to this many characters followed by `…`. A declared field name is never cut.
+ */
+const maxUnknownKeyCharacters = 64;
+
+/** Every property name the advertised JSON Schema declares, at every level. */
+const declaredKeys = (jsonSchema: unknown, into = new Set<string>()): ReadonlySet<string> => {
+  if (typeof jsonSchema !== 'object' || jsonSchema === null) {
+    return into;
+  }
+  for (const [keyword, inner] of Object.entries(jsonSchema)) {
+    if (keyword === 'properties' && typeof inner === 'object' && inner !== null && !Array.isArray(inner)) {
+      for (const name of Object.keys(inner)) {
+        into.add(name);
+      }
+    }
+    declaredKeys(inner, into);
+  }
+  return into;
+};
+
+const boundIssues = (
+  result: StandardSchemaV1.Result<unknown>,
+  declared: ReadonlySet<string>,
+): StandardSchemaV1.Result<unknown> => {
+  if (result.issues === undefined) {
+    return result;
+  }
+  const boundSegment = (segment: PropertyKey | StandardSchemaV1.PathSegment) => {
+    const key = typeof segment === 'object' ? segment.key : segment;
+    if (typeof key !== 'string' || declared.has(key) || key.length <= maxUnknownKeyCharacters) {
+      return segment;
+    }
+    const cut = key.slice(0, maxUnknownKeyCharacters);
+    // Never end the cut on the first half of a surrogate pair.
+    const last = cut.charCodeAt(cut.length - 1);
+    return `${last >= 0xd8_00 && last <= 0xdb_ff ? cut.slice(0, -1) : cut}…`;
+  };
+  return {
+    issues: result.issues.map((issue) =>
+      issue.path === undefined ? issue : { ...issue, path: issue.path.map(boundSegment) },
+    ),
+  };
+};
+
 /** A Standard JSON Schema target this module does not render; the Standard JSON Schema spec says to throw. */
 export class UnsupportedJsonSchemaTargetError extends Error {
   override readonly name = 'UnsupportedJsonSchemaTargetError';
@@ -70,7 +117,16 @@ export const toolInput = <const Fields extends ToolInputFields>(fields: Fields):
     input: (options) => render(schema, options.target),
     output: (options) => render(typeSide, options.target),
   };
-  Object.assign(standard['~standard'], { jsonSchema });
-  // `Object.assign` cannot widen the declared type of `~standard`; `jsonSchema` is attached just above.
+  const declared = declaredKeys(render(schema, 'draft-2020-12'));
+  const validateUnbounded = standard['~standard'].validate;
+  const validate = (value: unknown) => {
+    const result = validateUnbounded(value);
+    return result instanceof Promise
+      ? result.then((settled) => boundIssues(settled, declared))
+      : boundIssues(result, declared);
+  };
+  Object.assign(standard['~standard'], { jsonSchema, validate });
+  // `Object.assign` cannot widen the declared type of `~standard`; `jsonSchema` and the bounding
+  // `validate` are attached just above.
   return standard as unknown as ToolInput<Fields>;
 };
