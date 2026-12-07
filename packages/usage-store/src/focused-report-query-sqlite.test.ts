@@ -20,6 +20,7 @@ import {
 import { type SerializedRow, serializeUsageRow } from '@ai-usage/report-core/report-data';
 import { enrichSessionPresentationRow } from '@ai-usage/report-core/session-query';
 import { localTimeRowFields } from '@ai-usage/report-core/test-fixtures/local-time-row';
+import type { UsageModelSegment } from '@ai-usage/report-core/types';
 import {
   actualCost,
   approximateApiCost,
@@ -28,7 +29,7 @@ import {
   type UsageCostInput,
 } from '@ai-usage/report-core/usage-row';
 import { Effect } from 'effect';
-import { executeFocusedReportQuery } from './focused-report-query-sqlite';
+import { executeFocusedReportQuery, rootOwnedForkCandidateSql } from './focused-report-query-sqlite';
 import { createServedRevisionQueryDatabase } from './served-revision';
 import { assertSessionQueryDatabase, type SessionQuerySqliteDatabase } from './session-query-sqlite';
 import { publishServedReportRevision, updateUsageMachineLabel } from './writer';
@@ -81,12 +82,21 @@ const row = (name: string, day: number, cost: number): SerializedRow => ({
 
 interface CollectedRowInput {
   readonly cost: UsageCostInput;
+  readonly costApprox?: number;
+  readonly costKnown?: boolean;
   readonly day: number;
   readonly harness: 'Claude Code' | 'Codex' | 'Cursor';
   readonly harnessKey: 'claude' | 'codex' | 'cursor';
   readonly model: string;
+  readonly modelSegments?: UsageModelSegment[];
   readonly name: string;
+  /** A Codex classifier review joins its campaign through its root alone, without a parent. */
+  readonly origin?: 'classifier';
+  /** A Codex campaign member: its parent and root session ids. */
+  readonly parentSourceSessionId?: string;
   readonly provider: string;
+  /** The campaign root, when it is not the parent (a classifier review). */
+  readonly rootSourceSessionId?: string;
   readonly tokens: TokenCounts;
   readonly usageUnavailable: boolean;
 }
@@ -97,13 +107,17 @@ const collectedRow = (input: CollectedRowInput): SerializedRow =>
     ...normalizeUsageRow({
       calls: 0,
       cost: input.cost,
+      ...(input.costApprox === undefined ? {} : { costApprox: input.costApprox }),
+      ...(input.costKnown === undefined ? {} : { costKnown: input.costKnown }),
       date: new Date(`2026-07-0${input.day}T09:00:00.000Z`),
       endDate: new Date(`2026-07-0${input.day}T10:00:00.000Z`),
       harness: input.harness,
       linesAdded: null,
       linesDeleted: null,
       model: input.model,
+      ...(input.modelSegments === undefined ? {} : { modelSegments: input.modelSegments }),
       name: input.name,
+      ...(input.origin === undefined ? {} : { origin: input.origin }),
       project: 'AI Usage — Machine A',
       provider: input.provider,
       tokens: input.tokens,
@@ -115,7 +129,8 @@ const collectedRow = (input: CollectedRowInput): SerializedRow =>
       harnessKey: input.harnessKey,
       machineId: 'machine-a',
       machineLabel: 'Machine A',
-      rootSourceSessionId: input.name,
+      ...(input.parentSourceSessionId === undefined ? {} : { parentSourceSessionId: input.parentSourceSessionId }),
+      rootSourceSessionId: input.rootSourceSessionId ?? input.parentSourceSessionId ?? input.name,
       sourceSessionId: input.name,
     },
   });
@@ -159,6 +174,69 @@ const tokenedUnpricedRow = collectedRow({
   provider: 'Codex API',
   tokens: { cr: 1, cw: 0, in: 3, out: 2 },
   usageUnavailable: false,
+});
+
+/** A priced Codex campaign root, as the Codex collector writes a session with token usage. */
+const codexCampaignRoot = collectedRow({
+  cost: approximateApiCost,
+  day: 1,
+  harness: 'Codex',
+  harnessKey: 'codex',
+  model: 'gpt-5.4',
+  name: 'codex-campaign-root',
+  provider: 'Codex API',
+  tokens: { cr: 10, cw: 0, in: 30, out: 20 },
+  usageUnavailable: false,
+});
+
+/** A Codex fork whose usage its root owns: no model segments, zero tokens and cost, `costKnown`, usage unavailable. */
+const codexRootOwnedFork = collectedRow({
+  cost: approximateApiCost,
+  costApprox: 0,
+  costKnown: true,
+  day: 4,
+  harness: 'Codex',
+  harnessKey: 'codex',
+  model: 'gpt-5.4',
+  name: 'codex-root-owned-fork',
+  parentSourceSessionId: 'codex-campaign-root',
+  provider: 'Codex API',
+  tokens: NO_TOKENS,
+  usageUnavailable: true,
+});
+
+/** A session-owned Codex child without token usage: the collector keeps its one zero-token model segment. */
+const codexChildWithoutUsage = collectedRow({
+  cost: approximateApiCost,
+  day: 4,
+  harness: 'Codex',
+  harnessKey: 'codex',
+  model: 'gpt-5.4',
+  modelSegments: [{ costApprox: 0, costKnown: true, model: 'gpt-5.4', tokCr: 0, tokCw: 0, tokIn: 0, tokOut: 0 }],
+  name: 'codex-child-without-usage',
+  parentSourceSessionId: 'codex-campaign-root',
+  provider: 'Codex API',
+  tokens: NO_TOKENS,
+  usageUnavailable: true,
+});
+
+/**
+ * A Codex classifier review of the campaign without token usage. A filter that hides it still rolls its value into
+ * the campaign item, but it is outside the item's sessions, so it is outside their unmeasured count too.
+ */
+const codexClassifierWithoutUsage = collectedRow({
+  cost: approximateApiCost,
+  day: 4,
+  harness: 'Codex',
+  harnessKey: 'codex',
+  model: 'gpt-5.4',
+  modelSegments: [{ costApprox: 0, costKnown: true, model: 'gpt-5.4', tokCr: 0, tokCw: 0, tokIn: 0, tokOut: 0 }],
+  name: 'codex-classifier-review',
+  origin: 'classifier',
+  provider: 'Codex API',
+  rootSourceSessionId: 'codex-campaign-root',
+  tokens: NO_TOKENS,
+  usageUnavailable: true,
 });
 
 const collectPriceMeasurements = (value: unknown, found: { state: string }[] = []): { state: string }[] => {
@@ -339,7 +417,12 @@ describe('focused report SQLite queries', () => {
       const basicOverview = executeFocusedReportQuery(database, 'overview', basicOverviewRequest, ({ sql }) =>
         basicOverviewTrace.push(sql),
       );
-      expect(basicOverviewTrace.some((sql) => sql.includes('source_row_json'))).toBe(false);
+      // Gate G1 (ADR 0118): a stored source row is read only inside the root-owned fork candidate guard.
+      const candidateSql = rootOwnedForkCandidateSql();
+      expect(basicOverviewTrace.some((sql) => sql.includes(candidateSql))).toBe(true);
+      expect(basicOverviewTrace.some((sql) => sql.split(candidateSql).join('').includes('source_row_json'))).toBe(
+        false,
+      );
       expect(basicOverviewTrace.some((sql) => UNBOUNDED_PRESENTATION_SCAN_PATTERN.test(sql))).toBe(false);
       expect(basicOverviewTrace.every((sql) => !sql.includes('SELECT * FROM session_rows'))).toBe(true);
       expect(basicOverviewTrace.some((sql) => sql.includes('executive_dimensions AS'))).toBe(true);
@@ -1231,8 +1314,10 @@ describe('focused report SQLite queries', () => {
 
   test('prices zero-token sessions on unpriced models as the pure engine does in every focused aggregate', async () => {
     const pricedRow = row('priced-session', 1, 1);
-    const zeroTokenRows = [pricedRow, claudePromptHistoryRow, cursorUsageUnavailableRow];
-    const allRows = [...zeroTokenRows, tokenedUnpricedRow];
+    const codexCampaign = [codexCampaignRoot, codexRootOwnedFork, codexChildWithoutUsage];
+    const zeroTokenRows = [pricedRow, claudePromptHistoryRow, cursorUsageUnavailableRow, ...codexCampaign];
+    // The full dataset also holds a classifier review of the Codex campaign without token usage.
+    const allRows = [...zeroTokenRows, tokenedUnpricedRow, codexClassifierWithoutUsage];
     expect(claudePromptHistoryRow.costKnown).toBe(false);
     expect(cursorUsageUnavailableRow.costKnown).toBe(false);
     expect(tokenedUnpricedRow.costKnown).toBe(false);
@@ -1241,13 +1326,21 @@ describe('focused report SQLite queries', () => {
     const requestFor = (
       dimension: (typeof dimensions)[number],
       range: FocusedOverviewRequest['query']['range'] = { from: null, to: null },
+      harness: string[] = [],
     ): FocusedOverviewRequest => ({
       includeAdvanced: false,
-      query: { ...overviewRequest.query, range },
+      query: { ...overviewRequest.query, filters: { ...overviewRequest.query.filters, harness }, range },
       timeline: { dimension, granularity: 'day' },
     });
-    // From July 3: the previous period holds the priced session and the prompt-history session.
+    // From July 3: the previous period holds the priced session, the Codex campaign root and the prompt-history
+    // session; the range keeps the root's two children and leaves the root out.
     const laterRange = { from: '2026-07-03T00:00:00.000Z', to: '2026-07-04T23:59:59.999Z' };
+    // July 1 with the Codex harness only: the priced session and the campaign root, no usage-unavailable row.
+    const measuredOnly = requestFor('model', { from: '2026-07-01T00:00:00.000Z', to: '2026-07-01T23:59:59.999Z' }, [
+      'Codex',
+    ]);
+    // July 2 and 3: only the prompt-history session and the Cursor composer, both without token counters.
+    const unmeasuredOnly = requestFor('model', { from: '2026-07-02T00:00:00.000Z', to: '2026-07-03T23:59:59.999Z' });
     const overviewView = (overview: ReturnType<typeof executeFocusedReportQuery>) => {
       if (!('view' in overview)) {
         throw new Error('The focused Overview query must return an Overview result');
@@ -1262,13 +1355,23 @@ describe('focused report SQLite queries', () => {
     ] as const) {
       const revisionDirectory = await mkdtemp(path.join(tmpdir(), `ai-usage-focused-zero-token-${label}-`));
       temporaryDirectories.add(revisionDirectory);
-      const database = openServedFixture(await publishFixture(revisionDirectory, fixtureRows, support), 'revision-a');
+      const dbPath = await publishFixture(revisionDirectory, fixtureRows, support);
+      // The served-revision reader bounds the statements of one connection, so each Overview gets its own.
+      const overviewOf = (request: FocusedOverviewRequest) => {
+        const connection = openServedFixture(dbPath, 'revision-a');
+        try {
+          return overviewView(executeFocusedReportQuery(connection, 'overview', request));
+        } finally {
+          connection.close();
+        }
+      };
+      const database = openServedFixture(dbPath, 'revision-a');
       try {
         for (const request of [
           ...dimensions.map((dimension) => requestFor(dimension)),
           requestFor('model', laterRange),
         ]) {
-          const overview = overviewView(executeFocusedReportQuery(database, 'overview', request));
+          const overview = overviewOf(request);
           expect(overview).toEqual(projectFocusedOverview([...fixtureRows], support, request));
           // Executive harness groups follow the pure engine's analytics groups, which count a session by its own
           // price flag (`focusedExecutiveGroupFromAnalytics`); they are asserted on their own below.
@@ -1290,19 +1393,59 @@ describe('focused report SQLite queries', () => {
         expect(executeFocusedReportQuery(database, 'breakdown', breakdownRequest)).toEqual(
           projectFocusedBreakdown([...fixtureRows], support, breakdownRequest),
         );
-        const overview = overviewView(executeFocusedReportQuery(database, 'overview', requestFor('model', laterRange)));
+        const overview = overviewOf(requestFor('model', laterRange));
         expect(overview.view.previousSummary?.priceMeasurement.state).toBe('measured');
         expect(groupStates(overview.view.executive.harnesses)).toEqual(
           label === 'zero-token'
-            ? { Cursor: 'partially measured' }
+            ? { Codex: 'zero', Cursor: 'partially measured' }
             : { Codex: 'partially measured', Cursor: 'partially measured' },
         );
         expect(groupStates(overview.view.executive.models)).toEqual(
           label === 'zero-token'
-            ? { 'unpriced-cursor-model': 'zero' }
-            : { 'unpriced-cursor-model': 'zero', 'unpriced-model': 'partially measured' },
+            ? { 'gpt-5.4': 'zero', 'unpriced-cursor-model': 'zero' }
+            : { 'gpt-5.4': 'zero', 'unpriced-cursor-model': 'zero', 'unpriced-model': 'partially measured' },
         );
         expect(overview.summary.priceMeasurement.state).toBe(label === 'zero-token' ? 'zero' : 'partially measured');
+
+        const counted = (request: FocusedOverviewRequest) => {
+          const result = overviewOf(request);
+          expect(result).toEqual(projectFocusedOverview([...fixtureRows], support, request));
+          return result;
+        };
+        // Sessions without token counters (ADR 0118): the prompt-history session, the Cursor composer and the
+        // session-owned Codex child count; the root-owned fork counts only when its measured root is out of range.
+        // The full dataset's classifier review is one more visible session without token counters.
+        const classifiers = label === 'all' ? 1 : 0;
+        const allTime = counted(requestFor('model'));
+        expect(allTime.summary).toMatchObject({
+          sessionCount: fixtureRows.length,
+          unmeasuredSessions: 3 + classifiers,
+        });
+        expect(
+          allTime.view.topSessions.find(({ label: itemLabel }) => itemLabel === 'codex-campaign-root'),
+        ).toMatchObject({ kind: 'campaign', sessionCount: 3 + classifiers, unmeasuredSessions: 1 + classifiers });
+        // A search that keeps only the root: the hidden classifier review still rolls into the item's value,
+        // but neither into its sessions nor into their unmeasured count.
+        const rootOnly = counted({
+          ...requestFor('model'),
+          query: {
+            ...requestFor('model').query,
+            filters: { ...overviewRequest.query.filters, query: 'campaign-root' },
+          },
+        });
+        expect(rootOnly.view.topSessions).toEqual([
+          expect.objectContaining({ kind: 'campaign', sessionCount: 1, unmeasuredSessions: 0 }),
+        ]);
+        const later = counted(requestFor('model', laterRange));
+        expect(later.summary.unmeasuredSessions).toBe(3 + classifiers);
+        expect(later.view.previousSummary).toMatchObject({ sessionCount: 3, unmeasuredSessions: 1 });
+        const measured = counted(measuredOnly);
+        expect(measured.summary).toMatchObject({ sessionCount: 2, unmeasuredSessions: 0 });
+        expect(
+          [...measured.view.topSessions, measured.view.records?.longest].map((item) => item?.unmeasuredSessions),
+        ).toEqual([0, 0, 0]);
+        const unmeasured = counted(unmeasuredOnly);
+        expect(unmeasured.summary).toMatchObject({ sessionCount: 2, unmeasuredSessions: 2 });
       } finally {
         database.close();
       }
@@ -1645,7 +1788,11 @@ describe('focused report SQLite queries', () => {
       };
       const overviewTrace: string[] = [];
       const overview = executeFocusedReportQuery(database, 'overview', request, ({ sql }) => overviewTrace.push(sql));
-      expect(overviewTrace.some((sql) => sql.includes('source_row_json'))).toBe(false);
+      // Gate G1 (ADR 0118): the Overview reads a stored source row only inside the root-owned fork candidate guard,
+      // which parses it for Codex fork candidates alone; every other column read stays column-driven.
+      const candidateSql = rootOwnedForkCandidateSql();
+      expect(overviewTrace.some((sql) => sql.includes(candidateSql))).toBe(true);
+      expect(overviewTrace.some((sql) => sql.split(candidateSql).join('').includes('source_row_json'))).toBe(false);
       expect(overviewTrace.some((sql) => sql.includes('LIMIT 50001'))).toBe(false);
       expect(Buffer.byteLength(JSON.stringify(overview))).toBeLessThanOrEqual(MAX_OVERVIEW_REFRESH_BYTES);
       if (!('summary' in overview)) {

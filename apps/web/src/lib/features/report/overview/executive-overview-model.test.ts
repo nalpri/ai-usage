@@ -38,6 +38,7 @@ const summary = (overrides: Partial<FocusedReportSummary> = {}): FocusedReportSu
     totalCost,
     turns: 8,
     unknownActual: 0,
+    unmeasuredSessions: 0,
     ...overrides,
   };
 };

@@ -14,6 +14,8 @@ import {
   projectFocusedBreakdown,
   projectFocusedOverview,
   projectFocusedSupport,
+  type UnmeasuredSessionFacts,
+  unmeasuredSessionCount,
 } from './focused-report-query';
 import { localTimeRowFields } from './local-time-row.test-fixture';
 import { apiPriceMeasurement } from './provenance';
@@ -2078,4 +2080,138 @@ describe('focused report query contracts', () => {
     expect(breakdown.groups.projects).toHaveLength(maximumRows.length);
     expect(overview.summary.sessionCount).toBe(maximumRows.length);
   }, 30_000);
+});
+
+describe('sessions without token counters', () => {
+  const facts = (overrides: Partial<UnmeasuredSessionFacts>): UnmeasuredSessionFacts => ({
+    campaignKey: 'machine-a:codex:root',
+    campaignRoot: false,
+    rootOwnedFork: false,
+    usageUnavailable: false,
+    ...overrides,
+  });
+  const measuredRoot = facts({ campaignRoot: true });
+  const fork = facts({ rootOwnedFork: true, usageUnavailable: true });
+
+  test('counts usage-unavailable sessions except a fork covered by a measured root of the same aggregate', () => {
+    expect(unmeasuredSessionCount([measuredRoot, fork])).toBe(0);
+    expect(unmeasuredSessionCount([fork])).toBe(1);
+    expect(unmeasuredSessionCount([{ ...measuredRoot, usageUnavailable: true }, fork])).toBe(2);
+    // A session-owned Codex child without token usage is not a candidate: it counts beside a measured root.
+    expect(unmeasuredSessionCount([measuredRoot, facts({ usageUnavailable: true })])).toBe(1);
+    // The measured root of another campaign covers nothing.
+    expect(unmeasuredSessionCount([{ ...measuredRoot, campaignKey: 'machine-a:codex:other' }, fork])).toBe(1);
+    expect(unmeasuredSessionCount([measuredRoot, { ...fork, campaignKey: null }])).toBe(1);
+    expect(unmeasuredSessionCount([])).toBe(0);
+  });
+
+  const codexSource = (sourceSessionId: string, parent: string | null) => ({
+    harnessKey: 'codex',
+    machineId: 'machine-a',
+    machineLabel: 'Machine A',
+    ...(parent === null ? {} : { parentSourceSessionId: parent }),
+    rootSourceSessionId: 'counter-root',
+    sourceSessionId,
+  });
+  const withoutUsage = {
+    costActual: null,
+    costApprox: 0,
+    freshTokens: 0,
+    tokCr: 0,
+    tokCw: 0,
+    tokIn: 0,
+    tokOut: 0,
+    tokenTotal: 0,
+    usageUnavailable: true,
+  } as const;
+  const counterRoot: SerializedRow = { ...row('counter-root', 3, 5), source: codexSource('counter-root', null) };
+  /** A Codex fork whose usage its root owns: no model segments, a known zero cost, usage unavailable. */
+  const rootOwnedFork: SerializedRow = {
+    ...row('member-fork', 3, 0),
+    ...withoutUsage,
+    source: codexSource('member-fork', 'counter-root'),
+  };
+  /** A session-owned Codex child without token usage: the collector keeps its one zero-token model segment. */
+  const sessionOwnedChild: SerializedRow = {
+    ...row('member-child', 3, 0),
+    ...withoutUsage,
+    modelSegments: [{ costApprox: 0, costKnown: true, model: 'gpt-5.4', tokCr: 0, tokCw: 0, tokIn: 0, tokOut: 0 }],
+    source: codexSource('member-child', 'counter-root'),
+  };
+  const promptHistory: SerializedRow = {
+    ...row('prompt-history', 2, 0),
+    ...withoutUsage,
+    costKnown: false,
+    harness: 'Claude Code',
+    model: 'usage unavailable',
+    source: {
+      harnessKey: 'claude',
+      machineId: 'machine-a',
+      machineLabel: 'Machine A',
+      rootSourceSessionId: 'prompt-history',
+      sourceSessionId: 'prompt-history',
+    },
+  };
+  const counterRows = [counterRoot, rootOwnedFork, sessionOwnedChild, promptHistory];
+  const requestFor = (range: FocusedOverviewRequest['query']['range'], query = ''): FocusedOverviewRequest => ({
+    ...overviewRequest,
+    query: { ...overviewRequest.query, filters: { ...overviewRequest.query.filters, query }, range },
+  });
+  const allTime = { from: null, to: null };
+  // July 3 only: its previous period (July 2) holds the prompt-history session alone.
+  const thirdOfJuly = { from: '2026-07-03T00:00:00.000Z', to: '2026-07-03T23:59:59.999Z' };
+
+  test('counts unmeasured sessions in the summary, the previous summary and each Overview item', () => {
+    const result = projectFocusedOverview(counterRows, support, requestFor(allTime));
+    expect(result.summary).toMatchObject({ sessionCount: 4, unmeasuredSessions: 2 });
+    expect(result.view.topSessions).toEqual([
+      expect.objectContaining({ kind: 'campaign', label: 'counter-root', sessionCount: 3, unmeasuredSessions: 1 }),
+    ]);
+    expect(result.view.records?.topCost).toMatchObject({ sessionCount: 3, unmeasuredSessions: 1 });
+
+    const request = requestFor(thirdOfJuly);
+    const later = projectFocusedOverview(counterRows, support, request);
+    expect(later.summary).toMatchObject({ sessionCount: 3, unmeasuredSessions: 1 });
+    expect(later.view.previousSummary).toMatchObject({ sessionCount: 1, unmeasuredSessions: 1 });
+    expect(parseFocusedReportQueryResult('overview', JSON.parse(JSON.stringify(later)), request)).toEqual(later);
+  });
+
+  test('counts a root-owned fork whose campaign root the aggregate leaves out', () => {
+    const result = projectFocusedOverview(counterRows, support, requestFor(allTime, 'member'));
+    expect(result.summary).toMatchObject({ sessionCount: 2, unmeasuredSessions: 2 });
+    expect(result.view.records?.longest).toMatchObject({ sessionCount: 2, unmeasuredSessions: 2 });
+  });
+
+  test('refuses an unmeasured count that is missing, fractional, negative or above the session count', () => {
+    const request = requestFor(thirdOfJuly);
+    const result = projectFocusedOverview(counterRows, support, request);
+    const [item] = result.view.topSessions;
+    if (!(item && result.view.previousSummary)) {
+      throw new Error('The counter fixture must give a top session and a previous summary');
+    }
+    const parse = (value: unknown) => parseFocusedReportQueryResult('overview', value, request);
+    const { unmeasuredSessions: _summaryCount, ...summaryWithoutCount } = result.summary;
+    const { unmeasuredSessions: _itemCount, ...itemWithoutCount } = item;
+    for (const summary of [
+      summaryWithoutCount,
+      { ...result.summary, unmeasuredSessions: 0.5 },
+      { ...result.summary, unmeasuredSessions: -1 },
+      { ...result.summary, unmeasuredSessions: result.summary.sessionCount + 1 },
+    ]) {
+      expect(() => parse({ ...result, summary })).toThrow('overview summary');
+      expect(() => parse({ ...result, view: { ...result.view, previousSummary: summary } })).toThrow(
+        'overview previous summary',
+      );
+    }
+    for (const topSession of [
+      itemWithoutCount,
+      { ...item, unmeasuredSessions: 0.5 },
+      { ...item, unmeasuredSessions: -1 },
+      { ...item, unmeasuredSessions: item.sessionCount + 1 },
+    ]) {
+      expect(() => parse({ ...result, view: { ...result.view, topSessions: [topSession] } })).toThrow(
+        'overview top session',
+      );
+    }
+  });
 });

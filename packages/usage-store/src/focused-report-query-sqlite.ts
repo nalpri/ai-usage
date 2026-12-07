@@ -118,6 +118,7 @@ interface SummaryRecord {
   total_cost: number | null;
   turns: number | null;
   unknown_actual: number | null;
+  unmeasured_sessions: number | null;
   unpriced_fresh_tokens: number | null;
 }
 
@@ -179,6 +180,7 @@ interface OverviewSessionSelectionRecord {
   item_role: 'longest' | 'top-session';
   root_ordinal: number;
   session_count: number;
+  unmeasured_sessions: number;
 }
 
 interface TopSessionRootRecord {
@@ -200,6 +202,27 @@ const parsePresentationRow = (serialized: string): SessionPresentationRow =>
  */
 const partialPriceSql = (qualifier = ''): string =>
   `(CASE WHEN ${qualifier}cost_known = 0 AND ${qualifier}tok_cr + ${qualifier}tok_cw + ${qualifier}tok_in + ${qualifier}tok_out <> 0 THEN 1 ELSE 0 END)`;
+
+/**
+ * 1 when a served row is a Codex fork whose usage its root owns, else 0: report-core's
+ * `codexForkUsageOwnedByRoot` (plan 150's test) on served columns and the stored source row. The guard
+ * `campaign_root = 0 AND campaign_key IS NOT NULL` is not part of that test: it only skips rows that could never
+ * be covered (a row without a campaign has no root to cover it, and a root cannot cover itself), so the count is
+ * the same, and the source row's JSON is read only for real candidates. `qualifier` as in `partialPriceSql`.
+ */
+export const rootOwnedForkCandidateSql = (qualifier = ''): string =>
+  `(CASE WHEN ${qualifier}usage_unavailable = 1 AND ${qualifier}cost_known = 1 AND ${qualifier}campaign_root = 0 AND ${qualifier}campaign_key IS NOT NULL THEN (json_extract(${qualifier}source_row_json, '$.source.harnessKey') IS 'codex' AND json_type(${qualifier}source_row_json, '$.modelSegments') IS NULL AND json_extract(${qualifier}source_row_json, '$.source.parentSourceSessionId') IS NOT NULL) ELSE 0 END)`;
+
+/** The campaigns of `source` (rows carrying `campaign_root` and `usage_unavailable`) whose root is measured. */
+const measuredRootsSql = (source: string): string =>
+  `SELECT DISTINCT campaign_key FROM ${source} WHERE campaign_root = 1 AND usage_unavailable = 0 AND campaign_key IS NOT NULL`;
+
+/**
+ * The aggregate's sessions without token counters (report-core `unmeasuredSessionCount`, ADR 0118): its
+ * usage-unavailable rows minus the root-owned forks (`root_owned_fork`) whose campaign is in `measuredRoots`.
+ */
+const unmeasuredSessionsSql = (measuredRoots: string): string =>
+  `SUM(usage_unavailable) - SUM(CASE WHEN root_owned_fork = 1 AND campaign_key IN (SELECT campaign_key FROM ${measuredRoots}) THEN 1 ELSE 0 END)`;
 
 const priceMeasurementFromSql = (
   knownCost: number,
@@ -240,6 +263,7 @@ const summaryFromRecord = (record: SummaryRecord | null): FocusedReportSummary =
     totalCost,
     turns: record?.turns ?? 0,
     unknownActual: record?.unknown_actual ?? 0,
+    unmeasuredSessions: record?.unmeasured_sessions ?? 0,
   };
 };
 
@@ -267,10 +291,15 @@ const readSummary = (
           rtk_input_tokens,
           rtk_output_tokens,
           turns,
-          tools
+          tools,
+          usage_unavailable,
+          campaign_key,
+          campaign_root,
+          ${rootOwnedForkCandidateSql()} AS root_owned_fork
         FROM session_rows
         WHERE ${filter.where}
       ),
+      measured_roots AS (${measuredRootsSql('visible')}),
       price_coverage AS (
         SELECT
           COALESCE(SUM(segments.unpriced_fresh_tokens), 0) AS unpriced_fresh_tokens
@@ -297,6 +326,7 @@ const readSummary = (
         SUM(CASE WHEN rtk_saved_tokens <> 0 THEN 1 ELSE 0 END) AS rtk_sessions,
         SUM(turns) AS turns,
         SUM(tools) AS tools,
+        ${unmeasuredSessionsSql('measured_roots')} AS unmeasured_sessions,
         price_coverage.unpriced_fresh_tokens AS unpriced_fresh_tokens
       FROM visible
       CROSS JOIN price_coverage`,
@@ -740,6 +770,7 @@ const overviewSessionItemFromRecord = (
   label: row.sessionLabel,
   row,
   sessionCount: record.session_count,
+  unmeasuredSessions: record.unmeasured_sessions,
 });
 
 const readOverviewSessionSelections = (
@@ -751,18 +782,21 @@ const readOverviewSessionSelections = (
   const records = executeAll<OverviewSessionSelectionRecord>(
     database,
     `WITH visible AS (
-      SELECT ordinal, campaign_key, cost_known, cost_approx, duration_ms, tok_cr, tok_cw, tok_in, tok_out
+      SELECT
+        ordinal, campaign_key, cost_known, cost_approx, duration_ms, tok_cr, tok_cw, tok_in, tok_out,
+        usage_unavailable, campaign_root, ${rootOwnedForkCandidateSql()} AS root_owned_fork
       FROM session_rows
       WHERE ${filter.where}
     ),
+    measured_roots AS (${measuredRootsSql('visible')}),
     visible_campaign_counts AS (
-      SELECT campaign_key, COUNT(*) AS session_count
+      SELECT campaign_key, COUNT(*) AS session_count, ${unmeasuredSessionsSql('measured_roots')} AS unmeasured_sessions
       FROM visible
       WHERE campaign_key IS NOT NULL
       GROUP BY campaign_key
     ),
     campaign_rollup AS (
-      SELECT * FROM visible
+      SELECT ordinal, campaign_key, cost_known, cost_approx, duration_ms, tok_cr, tok_cw, tok_in, tok_out FROM visible
       UNION ALL
       SELECT ordinal, campaign_key, cost_known, cost_approx, duration_ms, tok_cr, tok_cw, tok_in, tok_out
       FROM session_rows AS classifier
@@ -783,6 +817,7 @@ const readOverviewSessionSelections = (
         1 - MAX(${partialPriceSql('rollup.')}) AS cost_known,
         MAX(root.duration_ms) AS duration_ms,
         MAX(visible_count.session_count) AS session_count,
+        MAX(visible_count.unmeasured_sessions) AS unmeasured_sessions,
         0 AS kind_order,
         MIN(rollup.ordinal) AS item_ordinal
       FROM campaign_rollup AS rollup
@@ -801,6 +836,7 @@ const readOverviewSessionSelections = (
         cost_known,
         duration_ms,
         1 AS session_count,
+        usage_unavailable AS unmeasured_sessions,
         1 AS kind_order,
         ordinal AS item_ordinal
       FROM visible
@@ -829,6 +865,7 @@ const readOverviewSessionSelections = (
       cost_known,
       duration_ms,
       session_count,
+      unmeasured_sessions,
       kind_order,
       item_ordinal,
       0 AS role_order
@@ -843,6 +880,7 @@ const readOverviewSessionSelections = (
       cost_known,
       duration_ms,
       session_count,
+      unmeasured_sessions,
       kind_order,
       item_ordinal,
       1 AS role_order

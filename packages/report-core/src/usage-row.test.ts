@@ -4,7 +4,9 @@ import { isSerializedUsageRow } from './serialized-usage-validation';
 import type { CollectedUsageRow, TitleSource } from './types';
 import {
   actualCost,
+  type CodexForkUsageFacts,
   claudeDesktopTitleKey,
+  codexForkUsageOwnedByRoot,
   MAX_CLAUDE_DESKTOP_TITLE_LENGTH,
   normalizeUsageRow,
   withClaudeDesktopTitles,
@@ -89,5 +91,28 @@ describe('withClaudeDesktopTitles', () => {
     );
     expect(named?.name).toHaveLength(WORK_ATTENTION_BOUNDS.maxShortText);
     expect(original).toMatchObject({ name: 'claude 1a2b3c4d', titleSource: 'id' });
+  });
+});
+
+describe('codexForkUsageOwnedByRoot', () => {
+  const fork: CodexForkUsageFacts = {
+    costKnown: true,
+    harness: 'codex',
+    hasModelSegments: false,
+    hasParent: true,
+    usageUnavailable: true,
+  };
+
+  test('recognizes a Codex fork with a parent, a known cost, no usage and no model segments', () => {
+    expect(codexForkUsageOwnedByRoot(fork)).toBe(true);
+  });
+
+  test('refuses the shape when any one condition is false', () => {
+    expect(codexForkUsageOwnedByRoot({ ...fork, harness: 'claude' })).toBe(false);
+    expect(codexForkUsageOwnedByRoot({ ...fork, usageUnavailable: false })).toBe(false);
+    expect(codexForkUsageOwnedByRoot({ ...fork, costKnown: false })).toBe(false);
+    expect(codexForkUsageOwnedByRoot({ ...fork, hasParent: false })).toBe(false);
+    // A session-owned Codex row without token usage carries model segments, even an empty list.
+    expect(codexForkUsageOwnedByRoot({ ...fork, hasModelSegments: true })).toBe(false);
   });
 });

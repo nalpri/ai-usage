@@ -23,6 +23,7 @@ const summary = (overrides: Partial<FocusedReportSummary> = {}): FocusedReportSu
   totalCost: 12,
   turns: 8,
   unknownActual: 1,
+  unmeasuredSessions: 0,
   ...overrides,
 });
 
