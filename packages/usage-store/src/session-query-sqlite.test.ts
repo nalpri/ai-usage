@@ -864,10 +864,19 @@ describe('durable session query SQLite projections', () => {
       name: 'standalone-b, renamed',
       sessionLabel: 'standalone-b, renamed',
     };
+    // A stored source session id that ends with a space (a child of a campaign whose root key is
+    // trimmed: the overview records require a trimmed campaign key), renamed by the newer revision too.
+    const spacedCampaign = { parent: 'campaign-root', root: 'campaign-root' };
+    const spacedRetitled = {
+      ...row('spaced-session ', 3, spacedCampaign),
+      name: 'spaced, renamed',
+      sessionLabel: 'spaced, renamed',
+    };
     const fixtureRows = [
       ...rows.filter((candidate) => candidate.source?.sourceSessionId !== 'standalone-b'),
       retitled,
       { ...row('unknown-cost', 15), model: 'gpt-5.5' },
+      spacedRetitled,
     ];
     const { database } = await openRowsDatabase(fixtureRows);
     const source = (sourceSessionId: string) => ({ harness: 'Codex', machineId: 'machine-a', sourceSessionId });
@@ -898,6 +907,16 @@ describe('durable session query SQLite projections', () => {
         rowId: staleRowId,
         source: { ...source('standalone-b'), harness: 'Claude Code' },
       },
+      'a source session id is asked byte for byte, its trailing space included': {
+        revision: 'revision-a',
+        rowId: sessionRowIdentity(row('spaced-session ', 3, spacedCampaign)),
+        source: source('spaced-session '),
+      },
+      'the trimmed source session id names no session': {
+        revision: 'revision-a',
+        rowId: sessionRowIdentity(row('spaced-session ', 3, spacedCampaign)),
+        source: source('spaced-session'),
+      },
     };
     const traces: { params: readonly SqliteQueryBinding[]; sql: string }[] = [];
     try {
@@ -921,6 +940,11 @@ describe('durable session query SQLite projections', () => {
       expect(root).toMatchObject({ found: true, row: { rowId: sessionRowIdentity(rows[1]!) } });
       expect(root && 'row' in root ? root.row?.campaignTotalCount : 'no row').toBeUndefined();
       expect(answers['another harness answers missing']).toMatchObject({ found: false, row: null });
+      expect(answers['a source session id is asked byte for byte, its trailing space included']).toMatchObject({
+        found: true,
+        row: { rowId: sessionRowIdentity(spacedRetitled) },
+      });
+      expect(answers['the trimmed source session id names no session']).toMatchObject({ found: false, row: null });
 
       // The fallback reads only the rows of that revision, machine and harness through an index.
       const fallbackTrace = traces.find((trace) => trace.sql.includes('machine_id'));

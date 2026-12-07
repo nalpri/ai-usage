@@ -612,13 +612,22 @@ export const parseSessionNeighborRequest = (value: unknown): SessionNeighborRequ
   };
 };
 
+// A source identity is asked as the store holds it and compared byte for byte, so
+// surrounding whitespace is part of the value, never a reason to reject it.
+const requireSourceIdentityString = (value: unknown, label: string): string => {
+  if (typeof value !== 'string' || value.length === 0 || value.length > MAX_CURSOR_LENGTH) {
+    throw new SessionQueryValidationError(`${label} must be a non-empty string of at most ${MAX_CURSOR_LENGTH}`);
+  }
+  return value;
+};
+
 const parseSessionLookupSource = (value: unknown): SessionLookupSource => {
   const record = requireRecord(value, 'session lookup request.source');
   assertExactKeys(record, ['harness', 'machineId', 'sourceSessionId'], 'session lookup request.source');
   return {
-    harness: requireTrimmedString(record.harness, 'source.harness', MAX_CURSOR_LENGTH),
-    machineId: requireTrimmedString(record.machineId, 'source.machineId', MAX_CURSOR_LENGTH),
-    sourceSessionId: requireTrimmedString(record.sourceSessionId, 'source.sourceSessionId', MAX_CURSOR_LENGTH),
+    harness: requireSourceIdentityString(record.harness, 'source.harness'),
+    machineId: requireSourceIdentityString(record.machineId, 'source.machineId'),
+    sourceSessionId: requireSourceIdentityString(record.sourceSessionId, 'source.sourceSessionId'),
   };
 };
 

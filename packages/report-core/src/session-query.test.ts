@@ -30,6 +30,7 @@ import {
   SessionQueryCursorError,
   type SessionQueryRequest,
   SessionQueryValidationError,
+  sessionLookupSourceFor,
   sessionOriginLabels,
   sessionQueryFingerprint,
   sessionQueryNextCursor,
@@ -1257,9 +1258,12 @@ describe('session query contracts', () => {
       expect(() =>
         parseSessionLookupRequest({ ...request, source: { harness: 'Codex', machineId: 'machine-a' } }),
       ).toThrow(SessionQueryValidationError);
-      expect(() => parseSessionLookupRequest({ ...request, source: { ...source, sourceSessionId: ' ' } })).toThrow(
+      expect(() => parseSessionLookupRequest({ ...request, source: { ...source, sourceSessionId: '' } })).toThrow(
         SessionQueryValidationError,
       );
+      expect(() =>
+        parseSessionLookupRequest({ ...request, source: { ...source, sourceSessionId: 'x'.repeat(4097) } }),
+      ).toThrow(SessionQueryValidationError);
       const withSource = projectSessionLookup([retitled], request).requestFingerprint;
       const withoutSource = projectSessionLookup([retitled], {
         revision: 'revision-2',
@@ -1270,6 +1274,23 @@ describe('session query contracts', () => {
         projectSessionLookup([retitled], { ...request, source: { ...source, sourceSessionId: 'beta' } })
           .requestFingerprint,
       ).not.toBe(withSource);
+    });
+
+    test('asks a source identity byte for byte, surrounding whitespace included', () => {
+      // A stored source identity may carry surrounding spaces; the lookup asks it unchanged.
+      const spacedSource = { harness: 'Codex', machineId: 'machine-a', sourceSessionId: 'alpha ' };
+      const spaced = sourcedRow('alpha ', { name: 'Alpha, retitled', sessionLabel: 'Alpha, retitled' });
+      expect(sessionLookupSourceFor(spaced)).toEqual(spacedSource);
+      const request = { revision: 'revision-2', rowId: staleRowId, source: spacedSource };
+      expect(parseSessionLookupRequest(request)).toEqual(request);
+      const padded = { harness: ' Codex', machineId: ' ', sourceSessionId: '\talpha' };
+      expect(parseSessionLookupRequest({ ...request, source: padded })).toEqual({ ...request, source: padded });
+      const found = projectSessionLookup([spaced, retitled], request);
+      expect(found.row?.rowId).toBe(sessionRowIdentity(spaced));
+      expect(parseSessionLookupResult(found, request)).toEqual(found);
+      // The trimmed identity names another session.
+      const trimmed = { ...request, source: { ...spacedSource, sourceSessionId: 'alpha' } };
+      expect(projectSessionLookup([spaced], trimmed).found).toBe(false);
     });
 
     test('validates a fallback row by its source identity and still rejects any other row', () => {
