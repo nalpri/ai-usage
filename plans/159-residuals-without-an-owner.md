@@ -2080,3 +2080,17 @@ Documentation only: reference and diff checks, no `verify`.
   one is ever wanted, belongs to both walks at once.
 - Step 3: done by plan 146 packet E (no `walkFiles(` left in
   `codex-quota-history.ts`).
+
+### Packet F (2026-12-07)
+
+- OD-2 was answered (B). `local-rows.ts` stood at 996 lines, so a first
+  move-only commit put the supersession block (ADR 0098, 0100) into
+  `row-supersession.ts`; `local-rows.ts` is now under 800 lines.
+- The classifier sets `reactivated` on a row it classifies `updated` over a
+  stored `deleted` or `superseded` row; the classification and the rows
+  written are unchanged. Only the peer merge (preview, confirmation, import)
+  returns `MergeImportResult`; local collection keeps `ImportResult`.
+- The control contract requires `reactivated` (at most `updated`, outside the
+  row sum), the engine copies it and traces it as `mergeReactivated`, and the
+  engine control protocol moved from 4 to 5. `/sync` names the rows before
+  the Confirm button when the count is above 0.
