@@ -1883,7 +1883,7 @@ describe('Cursor declares held source turns', () => {
     expect(rows).toHaveLength(2);
     expect(declaration.sourceTurns.holders.map((holder) => holder.row)).toEqual(rows.slice(1));
     expect(declaration.warnings).toEqual([
-      expect.objectContaining({ harness: 'cursor', operation: 'cursorCsv.sourceTurnsSkipped' }),
+      expect.objectContaining({ harness: 'cursor', operation: 'cursorCsv.sourceTurnsSkipped', rejectedRecords: 1 }),
     ]);
   });
 });

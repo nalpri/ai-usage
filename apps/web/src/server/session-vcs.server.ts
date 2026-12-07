@@ -140,8 +140,9 @@ const providerPullRequests = (stdout: string, repository: SessionVcsRepository):
       url: url.toString(),
     });
   }
-  // The contract owns the order (observation time, then URL as text) and the identity (the URL):
-  // pull requests 9 and 10 are ordered "10", "9", and the same pull request read twice is kept once.
+  // The contract owns the order (observation time, then URL as text), the identity (the URL) and its
+  // spelling: each recorded URL is the contract's canonical text, not this loop's `url.toString()`, so
+  // `…/pull/27?` and `…/pull/27` are kept once, and pull requests 9 and 10 are ordered "10", "9".
   const normalized = normalizeSessionVcsPullRequests(pullRequests);
   return normalized.partial ? null : normalized.pullRequests;
 };

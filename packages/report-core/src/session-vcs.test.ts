@@ -1,9 +1,11 @@
 import { describe, expect, test } from 'bun:test';
+import { serializedUsageRowSourceValidationReason } from './serialized-usage-validation';
 import {
   compactSessionVcsBranchObservations,
   normalizeSessionVcsPullRequests,
   normalizeSessionVcsRepository,
   parseSessionVcsContext,
+  parseSessionVcsResolveResponse,
   sessionVcsBranchUrl,
   sessionVcsCommitUrl,
   sessionVcsRepositoryAliasKey,
@@ -177,4 +179,130 @@ test('retains native PR provenance over a duplicate weak checkout observation in
   ]) {
     expect(normalizeSessionVcsPullRequests(candidates)).toEqual({ partial: false, pullRequests: [strong] });
   }
+});
+
+describe('one pull request has one recorded URL', () => {
+  const canonical = 'https://github.com/fixture/project/pull/27';
+  // Spellings of the same pull request: an empty query or fragment is not part of its URL, like the
+  // host case and the default port.
+  const spellings = [
+    canonical,
+    `${canonical}?`,
+    `${canonical}#`,
+    `${canonical}?#`,
+    'https://GITHUB.COM/fixture/project/pull/27',
+    'https://github.com:443/fixture/project/pull/27',
+    'https://GitHub.com/fixture/project/pull/27?',
+    'https://github.com:443/fixture/project/pull/27#',
+    'https://GITHUB.com:443/fixture/project/pull/27?#',
+  ];
+  const candidate = (url: string) => ({ number: 27, observedAt: null, repository: 'fixture/project', url });
+  const orders = (items: readonly string[]): string[][] => {
+    const rotations = items.map((_, start) => [...items.slice(start), ...items.slice(0, start)]);
+    return [...rotations, ...rotations.map((rotation) => [...rotation].reverse())];
+  };
+
+  test('each spelling normalizes to the same canonical text', () => {
+    const recorded = Object.fromEntries(
+      spellings.map((url) => [url, normalizeSessionVcsPullRequests([candidate(url)]).pullRequests.map((pr) => pr.url)]),
+    );
+    expect(recorded).toEqual(Object.fromEntries(spellings.map((url) => [url, [canonical]])));
+  });
+
+  test('every spelling of one pull request merges into one entry whatever the input order', () => {
+    const outcomes = new Set(
+      orders(spellings).map((order) => JSON.stringify(normalizeSessionVcsPullRequests(order.map(candidate)))),
+    );
+    expect([...outcomes].map((outcome) => JSON.parse(outcome))).toEqual([
+      { partial: false, pullRequests: [candidate(canonical)] },
+    ]);
+  });
+
+  test('a non-empty query or fragment is still refused', () => {
+    const refused = [
+      `${canonical}?tab=files`,
+      `${canonical}#top`,
+      `${canonical}?#top`,
+      `${canonical}?tab=files#`,
+      `${canonical}#?`,
+      `${canonical}?=`,
+    ];
+    for (const url of refused) {
+      expect(normalizeSessionVcsPullRequests([candidate(url)])).toEqual({ partial: true, pullRequests: [] });
+      expect(() =>
+        parseSessionVcsContext({
+          branches: [],
+          headCommit: null,
+          partial: false,
+          pullRequests: [candidate(url)],
+          repository: null,
+        }),
+      ).toThrow('Session VCS pull request is invalid');
+    }
+  });
+
+  test('a stored context recorded with an empty query or fragment still reads as it was stored', () => {
+    // Usage-store rows keep the context in `source_row_json` at `$.source.vcs`; every read re-validates
+    // it (`serializedUsageRowSourceValidationReason`) and the session detail parses it again.
+    for (const pullRequests of [
+      [candidate(`${canonical}?`)],
+      [candidate(`${canonical}#`)],
+      [candidate(canonical), candidate(`${canonical}?`)],
+    ]) {
+      const stored = { branches: [], headCommit: null, partial: false, pullRequests, repository: githubRepository };
+      expect(parseSessionVcsContext(stored)).toEqual(stored);
+      expect(
+        serializedUsageRowSourceValidationReason({
+          harnessKey: 'claude',
+          machineId: 'machine-a',
+          machineLabel: 'Machine A',
+          sourceSessionId: 'session-a',
+          vcs: stored,
+        }),
+      ).toBeNull();
+    }
+  });
+
+  test('a forge URL with an empty query or fragment reads as its canonical spelling', () => {
+    // Collectors build these URLs, so none was stored with the delimiter; a parse that used to refuse
+    // one (it did not match the URL derived from the repository) now reads it as that URL.
+    const hash = '0123456789abcdef';
+    const canonicalContext = {
+      branches: [
+        {
+          firstObservedAt: null,
+          lastObservedAt: null,
+          name: 'main',
+          provenance: 'harness-recorded' as const,
+          webUrl: 'https://github.com/openai/codex/tree/main',
+        },
+      ],
+      headCommit: {
+        hash,
+        observedAt: null,
+        provenance: 'local-derived' as const,
+        webUrl: `https://github.com/openai/codex/commit/${hash}`,
+      },
+      partial: false,
+      pullRequests: [],
+      repository: githubRepository,
+    };
+    for (const delimiter of ['?', '#', '?#']) {
+      expect(
+        parseSessionVcsContext({
+          ...canonicalContext,
+          branches: canonicalContext.branches.map((branch) => ({ ...branch, webUrl: `${branch.webUrl}${delimiter}` })),
+          headCommit: { ...canonicalContext.headCommit, webUrl: `${canonicalContext.headCommit.webUrl}${delimiter}` },
+          repository: { ...githubRepository, webUrl: `${githubRepository.webUrl}${delimiter}` },
+        }),
+      ).toEqual(canonicalContext);
+      expect(
+        parseSessionVcsResolveResponse({
+          pullRequests: [],
+          repositoryUrl: `${githubRepository.webUrl}${delimiter}`,
+          status: 'available',
+        }),
+      ).toEqual({ pullRequests: [], repositoryUrl: githubRepository.webUrl, status: 'available' });
+    }
+  });
 });

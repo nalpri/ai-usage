@@ -287,7 +287,7 @@ describe('gh pr list --json number,url (session VCS resolver)', () => {
         "url repository case differs": "unavailable: resolver-unavailable",
         "url trailing slash": "unavailable: resolver-unavailable",
         "url with credentials": "unavailable: resolver-unavailable",
-        "url with empty query": "available https://github.com/fixture/project 27=https://github.com/fixture/project/pull/27?",
+        "url with empty query": "available https://github.com/fixture/project 27=https://github.com/fixture/project/pull/27",
         "url with fragment": "unavailable: resolver-unavailable",
         "url with password only": "unavailable: resolver-unavailable",
         "url with query": "unavailable: resolver-unavailable",

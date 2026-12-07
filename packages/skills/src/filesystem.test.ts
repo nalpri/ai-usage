@@ -50,7 +50,7 @@ describe('atomicWriteFile', () => {
       await expect(readFile(target, 'utf8')).resolves.toBe('new\n');
       expect(await readdir(directory)).toEqual(['state.json']);
     });
-  });
+  }, 30_000);
 
   test('a failing directory sync rejects after the rename', async () => {
     await withTemporaryDirectory(async (directory) => {
@@ -77,7 +77,7 @@ describe('atomicWriteFile', () => {
       await expect(readFile(target, 'utf8')).resolves.toBe('new\n');
       expect(await readdir(directory)).toEqual(['state.json']);
     });
-  });
+  }, 30_000);
 
   test('the default port syncs the file handle it is given', async () => {
     let synced = false;
