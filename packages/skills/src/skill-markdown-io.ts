@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { link, lstat, rename, unlink } from 'node:fs/promises';
 import path from 'node:path';
+import * as Schema from 'effect/Schema';
 import { maxSkillMarkdownBytes, type SkillMarkdownDocument, type SkillMarkdownWriteInput } from './contracts';
 import { isMissingPathError, isRecord } from './diagnostics';
 import {
@@ -12,8 +13,8 @@ import {
   withSerializedFileMutation,
   writeExclusiveFile,
 } from './filesystem';
-import { parseSkillName } from './shared';
-import { assertRecord, parseRequiredNonEmptyString, parseString } from './validation';
+import { parseSkillName, SkillNameSchema } from './shared';
+import { decodeOrThrow, NonEmptyString, required } from './validation';
 import { isPathWithin, resolveCanonicalPath } from './verified-path';
 
 const sha256 = (buffer: Buffer | string): string => createHash('sha256').update(buffer).digest('hex');
@@ -76,22 +77,26 @@ export const readSkillMarkdown = async (input: {
 
 const sha256Pattern = /^[a-f0-9]{64}$/;
 
-export const parseSkillMarkdownWriteInput = (input: unknown): SkillMarkdownWriteInput => {
-  const record = assertRecord(input, 'skill markdown write input');
-  const content = parseString(record.content, 'content');
-  if (Buffer.byteLength(content, 'utf8') > maxSkillMarkdownBytes) {
-    throw new Error('content must be at most 262144 bytes');
-  }
-  const baseSha256 = parseRequiredNonEmptyString(record.baseSha256, 'baseSha256');
-  if (!sha256Pattern.test(baseSha256)) {
-    throw new Error('baseSha256 must be a 64-character lowercase hex string');
-  }
-  return {
-    baseSha256,
-    content,
-    skillName: parseSkillName(record.skillName),
-  };
-};
+// Fields in check order (the first field's message wins); do not sort them.
+const SkillMarkdownWriteInputSchema = required(
+  Schema.Struct({
+    content: required(Schema.String, 'must be a string').check(
+      Schema.makeFilter((content: string) => Buffer.byteLength(content, 'utf8') <= maxSkillMarkdownBytes, {
+        message: `must be at most ${maxSkillMarkdownBytes} bytes`,
+      }),
+    ),
+    baseSha256: NonEmptyString.check(
+      Schema.isPattern(sha256Pattern, { message: 'must be a 64-character lowercase hex string' }),
+    ),
+    skillName: SkillNameSchema,
+  }),
+  'must be an object',
+);
+
+export const parseSkillMarkdownWriteInput: (input: unknown) => SkillMarkdownWriteInput = decodeOrThrow(
+  SkillMarkdownWriteInputSchema,
+  'skill markdown write input',
+);
 
 const linkClaimedMarkdownNoClobber = async (claimedPath: string, markdownPath: string): Promise<boolean> => {
   try {
