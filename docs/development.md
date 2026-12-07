@@ -69,7 +69,7 @@ Operator settings:
 | `AI_USAGE_ENGINE_PORT` | Port of the engine control plane under `bun run start` | a free port chosen at start |
 | `AI_USAGE_CLAUDE_EXECUTABLE` | The Claude Code CLI the engine probes and launches reviews with: an absolute path or a bare name | `claude` on the allow-listed `PATH` |
 | `AI_USAGE_CODEX_EXECUTABLE` | The Codex CLI the engine probes and launches workers with | `codex` |
-| `AI_USAGE_PERF` | `1` or `true` prints benchmark timings and opens the benchmark-only Session query counters route | off |
+| `AI_USAGE_PERF` | `1` or `true` prints benchmark timings and opens the benchmark-only Session query counters route; unset, empty, `0` and `false` leave it off; any other value fails with `PerfFlagError` (the web server refuses to start, an engine perf span fails when it runs) | off |
 
 Set by tooling; do not set by hand:
 
