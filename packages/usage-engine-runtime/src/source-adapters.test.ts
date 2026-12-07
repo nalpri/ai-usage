@@ -4131,7 +4131,8 @@ describe('session launch evidence', () => {
       expect(result.warnings).toContainEqual(
         expect.objectContaining({
           code: 'launchEvidence.storeRefused',
-          message: expect.stringContaining('1 local record'),
+          message:
+            'Claude sessions: the usage store refused the launch evidence of 1 session(s); it was not stored this pass and usage is unaffected.',
         }),
       );
     } finally {
