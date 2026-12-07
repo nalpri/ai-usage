@@ -344,6 +344,50 @@ describe('the address decision of a range brush', () => {
     });
   }
 
+  test('idle: a pending list that holds the same range twice lands on its last entry', () => {
+    // Committed R1, then R2, then R1 again: the address reaching R1 supersedes everything before the
+    // last R1, so nothing is left on its way.
+    expect(
+      decideReportBrushAddress(
+        { gesture: false, optionsKey: WEEK, pendingRangeKeys: [R1, R2, R1], rangeKey: R0, traversed: false },
+        { optionsKey: WEEK, rangeKey: R1 },
+      ),
+    ).toEqual(acknowledge([]));
+  });
+
+  test('idle: a pending range equal to the held one lands with other options', () => {
+    // A range back to R0 was sent while R1 was on its way: R0 landing is that range, not an options change.
+    expect(
+      decideReportBrushAddress(
+        { gesture: false, optionsKey: WEEK, pendingRangeKeys: [R1, R0], rangeKey: R0, traversed: false },
+        { optionsKey: DAY, rangeKey: R0 },
+      ),
+    ).toEqual(acknowledge([]));
+  });
+
+  test('a range key changes when the first day of the domain moves and the number of days does not', () => {
+    // All time selects the whole domain, so its selection indexes stay [0, last] on both domains.
+    const allTime = { mode: 'all' } as const;
+    const moved = { first: '2026-05-04', last: '2026-06-14' } as const;
+    const before = reportRangeProjection(allTime, generatedAt, domain);
+    const after = reportRangeProjection(allTime, generatedAt, moved);
+    expect(after.maxIndex).toBe(before.maxIndex);
+    expect(after.selectionIndexes).toEqual(before.selectionIndexes);
+    expect(reportBrushRangeKey(allTime, after)).not.toBe(reportBrushRangeKey(allTime, before));
+  });
+
+  test('a range key changes when the selection moves on the same domain scale', () => {
+    // Given the range, the first day and the number of days, a domain change fixes the selection
+    // indexes; a relative preset read at a later generation day moves them on the same scale.
+    const lastWeek = { mode: '7d' } as const;
+    const before = reportRangeProjection(lastWeek, new Date('2026-06-10T12:00:00.000Z'), domain);
+    const after = reportRangeProjection(lastWeek, generatedAt, domain);
+    expect(after.domainFirst).toEqual(before.domainFirst);
+    expect(after.maxIndex).toBe(before.maxIndex);
+    expect(after.selectionIndexes).not.toEqual(before.selectionIndexes);
+    expect(reportBrushRangeKey(lastWeek, after)).not.toBe(reportBrushRangeKey(lastWeek, before));
+  });
+
   describe('a pending entry stands for a navigation that was sent', () => {
     const addressRange = { from: '2026-05-10', mode: 'custom', to: '2026-05-31' } as const;
     const committedRange = { from: '2026-05-10', mode: 'custom', to: '2026-06-03' } as const;
