@@ -84,21 +84,55 @@ export const currentSurfaceFailure = <Source extends string>(
 };
 
 /**
- * Hands the read of a component's query to the surface that shows its failure: its retained failure,
- * whether it is being fetched, and its Retry; `null` once the component is gone. A failure the owner of
- * the surface already shows as its own read's (`ownedByOwner`) is left to it, and the query is asked
- * again once that owner's read answers. It must be created during component initialisation.
+ * The one refusal region of a surface: the failure it shows (`currentSurfaceFailure` over its reads), its
+ * Retry, and whether the read that Retry last asked is being fetched now. Everything it renders is read
+ * from the reads during render, so a flush that changes several reads at once renders their new state
+ * once, never a state between them. It must be created during component initialisation.
+ */
+export const createSurfaceRefusal = <Source extends string>(
+  reads: () => readonly (readonly [Source, SurfaceRead | null])[],
+): {
+  readonly fetching: boolean;
+  readonly retry: () => Promise<void>;
+  readonly shown: SurfaceFailure<Source> | null;
+} => {
+  const shown = $derived(currentSurfaceFailure(reads()));
+  let retried = $state<Source | null>(null);
+  return {
+    get fetching() {
+      return reads().some(([source, read]) => source === retried && read?.fetching === true);
+    },
+    retry: async () => {
+      const current = shown;
+      if (current === null) {
+        return;
+      }
+      retried = current.source;
+      await current.read.retry();
+    },
+    get shown() {
+      return shown;
+    },
+  };
+};
+
+/**
+ * The read of a component's query, for the surface that shows its failure: its retained failure, whether
+ * it is being fetched, and its Retry. The surface keeps the object it is handed once; each field reads the
+ * query when the surface renders, so no effect stands between a notification and what the surface shows.
+ * A failure the owner of the surface already shows as its own read's (`ownedByOwner`) is left to it, and
+ * the query is asked again once that owner's read answers. It must be created during component
+ * initialisation.
  */
 export const reportSurfaceRead = (options: {
   readonly ownedByOwner: (failure: Error) => boolean;
   readonly ownerFailure: () => Error | null;
   readonly query: () => QueryFailureObservation & { readonly refetch: () => Promise<unknown> };
-  readonly report: (read: SurfaceRead | null) => void;
   readonly retry: () => Promise<void>;
-}): void => {
+}): SurfaceRead => {
   const retained = createRetainedQueryFailure(options.query);
   // A boolean, so the effect runs when the owner answers and not on every notification of the query:
-  // a second refetch would cancel the acquisition the first one started.
+  // a second refetch would cancel the acquisition the first one started. The effect only starts work.
   const ownerAnswered = $derived.by(() => {
     const { error } = options.query();
     return error !== null && options.ownedByOwner(error) && options.ownerFailure() === null;
@@ -108,13 +142,14 @@ export const reportSurfaceRead = (options: {
       untrack(() => options.query().refetch());
     }
   });
-  $effect(() => {
-    const failure = retained.current;
-    options.report({
-      failure: failure === null || options.ownedByOwner(failure) ? null : failure,
-      fetching: options.query().fetchStatus !== 'idle',
-      retry: options.retry,
-    });
-  });
-  $effect(() => () => options.report(null));
+  return {
+    get failure() {
+      const failure = retained.current;
+      return failure === null || options.ownedByOwner(failure) ? null : failure;
+    },
+    get fetching() {
+      return options.query().fetchStatus !== 'idle';
+    },
+    retry: options.retry,
+  };
 };

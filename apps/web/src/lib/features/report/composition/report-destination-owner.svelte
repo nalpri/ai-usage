@@ -14,7 +14,7 @@
   import { createSvelteNavigationPort } from '../../../foundation/navigation/svelte/navigation';
   import type { RuntimeMode } from '../../../foundation/runtime-mode';
   import type { AvailableReportBootstrap } from '../../../query/options/report';
-  import { currentSurfaceFailure, type SurfaceRead } from '../../../query/retained-failure.svelte';
+  import { createSurfaceRefusal, type SurfaceRead } from '../../../query/retained-failure.svelte';
   import { useOptionalWebQueryRpcContext } from '../../../query/rpc-context.svelte';
   import { createReportClient } from '../../../rpc/report-client';
   import { createSessionClientAdapter } from '../../../rpc/session-client';
@@ -59,26 +59,16 @@
 
   // A kept report has one refusal region. It names the failure of the first failing read, the bootstrap
   // and then the destination's own, and its Retry asks that read again. It stays the same element while
-  // the failure it names changes, so focus, the busy Retry and what is announced follow it.
+  // the failure it names changes, so focus, the busy Retry and what is announced follow it. Both reads are
+  // read while the region renders: the destination hands over its read once, when it is created, and
+  // that object reads its query on every render.
   let destinationRead = $state.raw<SurfaceRead | null>(null);
-  const shownFailure = $derived(
-    currentSurfaceFailure([
-      ['bootstrap', { failure: liveError, fetching: liveFetching, retry: onRetryBootstrap }],
-      ['destination', destinationRead],
-    ]),
-  );
+  const refusal = createSurfaceRefusal(() => [
+    ['bootstrap', { failure: liveError, fetching: liveFetching, retry: onRetryBootstrap }],
+    ['destination', destinationRead],
+  ]);
   // The pending text of the destination's workspace would contradict the failure this region names.
-  provideSurfaceRefusal(() => shownFailure !== null);
-  // Retry stays busy while the read it asked is being fetched.
-  let retriedSource = $state<'bootstrap' | 'destination'>('bootstrap');
-  const retriedFetching = $derived(retriedSource === 'bootstrap' ? liveFetching : (destinationRead?.fetching ?? false));
-  const retryShownFailure = async (): Promise<void> => {
-    if (shownFailure === null) {
-      return;
-    }
-    retriedSource = shownFailure.source;
-    await shownFailure.read.retry();
-  };
+  provideSurfaceRefusal(() => refusal.shown !== null);
   // A recovered report takes back the focus its Retry held, as a recovered region does.
   const reportResults = (): HTMLElement | null => document.querySelector<HTMLElement>('[data-dashboard-panel]');
 
@@ -250,11 +240,11 @@
 
 {#if mode === 'live' && liveResult && runtime}
   <ReportStatus
-    fetching={retriedFetching}
-    onRetry={retryShownFailure}
+    fetching={refusal.fetching}
+    onRetry={refusal.retry}
     pending={false}
     recoveredFocus={reportResults}
-    refreshError={shownFailure?.failure.message ?? null}
+    refreshError={refusal.shown?.failure.message ?? null}
   />
   <LiveReportDestination
     bootstrapFailure={liveError}

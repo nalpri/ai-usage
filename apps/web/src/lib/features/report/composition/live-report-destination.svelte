@@ -29,7 +29,7 @@
   import type { LocalTimeCell, SessionPresentationRow } from '@ai-usage/report-core/session-query';
   import type { ReportRevisionBootstrapResult } from '@ai-usage/web-contract/report';
   import { createMutation, createQuery, type QueryClient } from '@tanstack/svelte-query';
-  import { onMount, untrack } from 'svelte';
+  import { onDestroy, onMount, untrack } from 'svelte';
   import {
     campaignDisplayLabelFor,
     campaignLabelFor,
@@ -157,7 +157,7 @@
     detailRoute: SessionRoute | null;
     onDetailRouteChange: (route: SessionRoute | null, closingRowId: string | null) => void;
     onOpenRowChange?: (rowId: string | null) => void;
-    /** Hands the owner this destination's refresh read, whose failure it shows in its one region. */
+    /** Hands the owner this destination's refresh read once, whose failure it shows in its one region. */
     onRefreshRead?: (read: SurfaceRead | null) => void;
   } = $props();
 
@@ -279,13 +279,17 @@
   );
   const commit = $derived(destinationQuery.data);
   // The owner shows the refresh failure in its one region; a failed bootstrap read is its own failure.
-  reportSurfaceRead({
-    ownedByOwner: isReportBootstrapReadFailure,
-    ownerFailure: () => bootstrapFailure,
-    query: () => destinationQuery,
-    report: (read) => onRefreshRead(read),
-    retry: () => retryReportDestination(),
-  });
+  // Handed over once: the owner and this destination mount and leave together.
+  const handRefreshRead = untrack(() => onRefreshRead);
+  handRefreshRead(
+    reportSurfaceRead({
+      ownedByOwner: isReportBootstrapReadFailure,
+      ownerFailure: () => bootstrapFailure,
+      query: () => destinationQuery,
+      retry: () => retryReportDestination(),
+    }),
+  );
+  onDestroy(() => handRefreshRead(null));
   const sessionWindow = $derived(
     commit?.sessions === undefined ? undefined : sessionWindowView(commit.sessions, activeSessionWindowIntent, false),
   );

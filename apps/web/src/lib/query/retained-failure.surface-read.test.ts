@@ -43,7 +43,7 @@ plugin({
   },
 });
 
-const { mountSurfaceRead } = (await import(
+const { mountReportSurface, mountSurfaceRead } = (await import(
   `${NAMESPACE}:${FIXTURE}`
 )) as typeof import('./retained-failure.fixture.svelte');
 
@@ -72,7 +72,7 @@ describe('report surface read', () => {
     surface.dispose();
   });
 
-  test('reports its own failure to the surface and leaves the owned one to the owner', () => {
+  test('hands the surface its own failure and leaves the owned one to the owner', () => {
     const ownFailure = new Error('the focused read failed');
     const surface = mountSurfaceRead({
       initial: { error: ownFailure, fetchStatus: 'idle', status: 'success' },
@@ -82,6 +82,115 @@ describe('report surface read', () => {
     expect(surface.reported?.failure).toBe(ownFailure);
     expect(surface.refetches).toBe(0);
     surface.dispose();
-    expect(surface.reported).toBeNull();
   });
+});
+
+type Observation = Parameters<typeof mountReportSurface>[0]['bootstrap'];
+const failed = (error: Error): Observation => ({ error, fetchStatus: 'idle', status: 'error' });
+const answered: Observation = { error: null, fetchStatus: 'idle', status: 'success' };
+const bootstrapFailure = new Error('the bootstrap refresh was refused');
+const bootstrapOtherFailure = new Error('the bootstrap refresh failed to fetch');
+const destinationFailure = new Error('the focused read failed');
+const destinationOtherFailure = new Error('the focused read failed again');
+const notOwned = (): boolean => false;
+const orders = ['bootstrap first', 'destination first'] as const;
+
+interface FlushCell {
+  readonly before: { readonly bootstrap: Observation; readonly destination: Observation };
+  readonly bootstrap: string;
+  readonly destination: string;
+  readonly next: { readonly bootstrap?: Observation | undefined; readonly destination?: Observation | undefined };
+  readonly retried: 'bootstrap' | 'destination';
+  readonly shownAfter: Error | null;
+}
+
+// Each cell starts with a failure shown and its Retry asked; then both reads change in ONE flush.
+// Table A: the bootstrap's failure is shown, its Retry asked and its read still fetched.
+const bootstrapChanges = [
+  ['recovers', answered],
+  ['fails again with another failure', failed(bootstrapOtherFailure)],
+  ['does not change', undefined],
+] as const;
+const destinationChanges = [
+  ['fails', answered, failed(destinationFailure)],
+  ['fails with another failure', failed(destinationFailure), failed(destinationOtherFailure)],
+  ['recovers', failed(destinationFailure), answered],
+  ['does not change', failed(destinationFailure), undefined],
+] as const;
+const tableA: FlushCell[] = bootstrapChanges.flatMap(([bootstrap, bootstrapNext]) =>
+  destinationChanges.map(([destination, destinationBefore, destinationNext]): FlushCell => {
+    const bootstrapAfter = bootstrapNext ?? { ...failed(bootstrapFailure), fetchStatus: 'fetching' };
+    const destinationAfter = destinationNext ?? destinationBefore;
+    return {
+      before: {
+        bootstrap: { ...failed(bootstrapFailure), fetchStatus: 'fetching' },
+        destination: destinationBefore,
+      },
+      bootstrap,
+      destination,
+      next: { bootstrap: bootstrapNext, destination: destinationNext },
+      retried: 'bootstrap',
+      shownAfter: bootstrapAfter.error ?? destinationAfter.error,
+    };
+  }),
+);
+// Table B: the bootstrap answered, the destination's failure is shown, its Retry asked and its read still
+// fetched.
+const destinationFetching: Observation = { ...failed(destinationFailure), fetchStatus: 'fetching' };
+const tableB: FlushCell[] = (
+  [
+    ['fails', failed(bootstrapFailure)],
+    ['does not change', undefined],
+  ] as const
+).flatMap(([bootstrap, bootstrapNext]) =>
+  (
+    [
+      ['fails with another failure', failed(destinationOtherFailure)],
+      ['recovers', answered],
+      ['does not change', undefined],
+    ] as const
+  ).map(
+    ([destination, destinationNext]): FlushCell => ({
+      before: { bootstrap: answered, destination: destinationFetching },
+      bootstrap,
+      destination,
+      next: { bootstrap: bootstrapNext, destination: destinationNext },
+      retried: 'destination',
+      shownAfter: bootstrapNext?.error ?? (destinationNext ?? destinationFetching).error,
+    }),
+  ),
+);
+
+describe('a kept report surface over one flush that changes both reads', () => {
+  for (const [table, cells] of [
+    ['bootstrap shown', tableA],
+    ['destination shown', tableB],
+  ] as const) {
+    for (const cell of cells) {
+      for (const order of orders) {
+        test(`${table}: the bootstrap ${cell.bootstrap}, the destination ${cell.destination} (${order})`, () => {
+          const surface = mountReportSurface({ ...cell.before, ownedByOwner: notOwned, retried: cell.retried });
+          expect(surface.renders.at(-1)?.shown).toBe(
+            cell.retried === 'bootstrap' ? bootstrapFailure : destinationFailure,
+          );
+          surface.deliver(cell.next, order);
+          const shown = surface.renders.map((render) => render.shown);
+          if (cell.shownAfter === null) {
+            // The region goes once: focus moves to the results only then, and nothing mounts again after.
+            expect(shown.indexOf(null)).toBeGreaterThanOrEqual(0);
+            expect(shown.slice(shown.indexOf(null))).toEqual(shown.slice(shown.indexOf(null)).map(() => null));
+          } else {
+            // The region is never absent, so it stays the same element and its Retry keeps focus; and no
+            // render names a failure the reads no longer have.
+            expect(shown).toEqual(shown.map(() => cell.shownAfter));
+          }
+          for (const render of surface.renders) {
+            // Retry is not reported idle while the read it asked is still being fetched.
+            expect(render.fetching || !render.fetchingNow).toBe(true);
+          }
+          surface.dispose();
+        });
+      }
+    }
+  }
 });
