@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import type { DelegationJobsOutput, DelegationJobViewWire } from '@ai-usage/web-contract/delegation';
 import { QueryObserver } from '@tanstack/svelte-query';
 import { SYNTHETIC_DELEGATION_SETTINGS } from '../../features/delegation/delegation-synthetic';
-import { type DelegationClientResult, DelegationSettingsReadError } from '../../rpc/delegation-client';
+import { DelegationReadError } from '../../rpc/delegation-client';
 import { createWebQueryClient } from '../client';
 import {
   createDelegationMutations,
@@ -77,10 +77,7 @@ const job = (state: DelegationJobViewWire['state'], live: boolean): DelegationJo
   usage: null,
 });
 
-const listed = (jobs: DelegationJobViewWire[]): DelegationClientResult<DelegationJobsOutput> => ({
-  data: { jobs, omitted: 0, skipped: 0 },
-  ok: true,
-});
+const listed = (jobs: DelegationJobViewWire[]): DelegationJobsOutput => ({ jobs, omitted: 0, skipped: 0 });
 
 describe('Delegation Query options', () => {
   test('settings is a bounded control-plane identity read on mount', async () => {
@@ -116,7 +113,7 @@ describe('Delegation Query options', () => {
 
   test('a failing settings read is the query error, with no data', async () => {
     const client = createWebQueryClient();
-    const failure = new DelegationSettingsReadError('IncompatibleStore', 'The local store is older than this build.');
+    const failure = new DelegationReadError('IncompatibleStore', 'The local store is older than this build.');
     const options = delegationSettingsQueryOptions(
       { settings: () => Promise.reject(failure) },
       { browser: true, enabled: true },
@@ -131,7 +128,7 @@ describe('Delegation Query options', () => {
 
   test('a page that mounts after the settings read failed shows that failure and does not ask again', async () => {
     const client = createWebQueryClient();
-    const failure = new DelegationSettingsReadError('Unavailable', 'Delegation settings could not be read safely.');
+    const failure = new DelegationReadError('Unavailable', 'Delegation settings could not be read safely.');
     let calls = 0;
     const options = delegationSettingsQueryOptions(
       {
@@ -208,7 +205,6 @@ describe('Delegation Query options', () => {
     expect(DELEGATION_JOBS_LIVE_REFETCH_MS).toBe(5000);
     expect(delegationJobsHaveLive(listed([job('finished', false), job('lost', false)]))).toBe(false);
     expect(delegationJobsHaveLive(listed([job('finished', false), job('starting', true)]))).toBe(true);
-    expect(delegationJobsHaveLive({ error: { message: 'x', tag: 'Unavailable' }, ok: false })).toBe(false);
     expect(delegationJobsHaveLive(undefined)).toBe(false);
 
     const detail = delegationJobQueryOptions(
@@ -227,6 +223,112 @@ describe('Delegation Query options', () => {
     expect(detailInterval(detailQuery as never)).toBe(false);
     expect(delegationJobIsLive({ data: job('running', true), ok: true })).toBe(true);
     expect(delegationJobIsLive(undefined)).toBe(false);
+  });
+
+  describe('a jobs read that fails', () => {
+    const intervalOf = (
+      client: ReturnType<typeof createWebQueryClient>,
+      options: ReturnType<typeof delegationJobsQueryOptions>,
+    ): number | false | undefined => {
+      const query = client.getQueryCache().find({ exact: true, queryKey: options.queryKey });
+      if (typeof options.refetchInterval !== 'function' || !query) {
+        throw new Error('the jobs refetchInterval must be computed from the query');
+      }
+      return options.refetchInterval(query as never);
+    };
+
+    test('is the query error, with no data, and the list still polls at the idle interval', async () => {
+      const client = createWebQueryClient();
+      const failure = new DelegationReadError('IncompatibleStore', 'The local store is older than this build.');
+      const options = delegationJobsQueryOptions(
+        { jobs: () => Promise.reject(failure) },
+        { limit: 20 },
+        { browser: true, enabled: true },
+      );
+      await expect(client.fetchQuery(options)).rejects.toBe(failure);
+      const state = client.getQueryState(options.queryKey);
+      expect({ data: state?.data, error: state?.error, status: state?.status }).toEqual({
+        data: undefined,
+        error: failure,
+        status: 'error',
+      });
+      expect(intervalOf(client, options)).toBe(DELEGATION_JOBS_IDLE_REFETCH_MS);
+      client.clear();
+    });
+
+    test('keeps the list it had, and polls at the interval that list implies', async () => {
+      const client = createWebQueryClient();
+      const failure = new DelegationReadError('Unavailable', 'Delegation jobs could not be read safely.');
+      let answer: () => Promise<DelegationJobsOutput> = () => Promise.resolve(listed([job('running', true)]));
+      const options = delegationJobsQueryOptions(
+        { jobs: () => answer() },
+        { limit: 20 },
+        { browser: true, enabled: true },
+      );
+      await client.fetchQuery(options);
+      answer = () => Promise.reject(failure);
+      await expect(
+        client.refetchQueries({ exact: true, queryKey: options.queryKey }, { throwOnError: true }),
+      ).rejects.toBe(failure);
+      const state = client.getQueryState(options.queryKey);
+      expect({ data: state?.data, error: state?.error, status: state?.status }).toEqual({
+        data: listed([job('running', true)]),
+        error: failure,
+        status: 'error',
+      });
+      // A live job is still listed: the next re-read comes in five seconds, not thirty.
+      expect(intervalOf(client, options)).toBe(DELEGATION_JOBS_LIVE_REFETCH_MS);
+
+      // Nothing live in the kept list: the slow interval.
+      const idle = delegationJobsQueryOptions(
+        { jobs: () => answer() },
+        { limit: 10 },
+        { browser: true, enabled: true },
+      );
+      answer = () => Promise.resolve(listed([job('finished', false)]));
+      await client.fetchQuery(idle);
+      answer = () => Promise.reject(failure);
+      await expect(
+        client.refetchQueries({ exact: true, queryKey: idle.queryKey }, { throwOnError: true }),
+      ).rejects.toBe(failure);
+      expect(client.getQueryState(idle.queryKey)?.status).toBe('error');
+      expect(intervalOf(client, idle)).toBe(DELEGATION_JOBS_IDLE_REFETCH_MS);
+      client.clear();
+    });
+
+    test('a section that mounts after the jobs read failed shows that failure and does not ask again', async () => {
+      const client = createWebQueryClient();
+      const failure = new DelegationReadError('Unavailable', 'Delegation jobs could not be read safely.');
+      let calls = 0;
+      const options = delegationJobsQueryOptions(
+        {
+          jobs: () => {
+            calls += 1;
+            return Promise.reject(failure);
+          },
+        },
+        { limit: 20 },
+        { browser: true, enabled: true },
+      );
+      // The section read the jobs and failed, then was left (the query stays cached).
+      await expect(client.fetchQuery(options)).rejects.toBe(failure);
+      // The section mounts again: svelte-query asks for the optimistic result of a new observer.
+      const mountOptions = client.defaultQueryOptions({ ...options, _optimisticResults: 'optimistic' });
+      const observer = new QueryObserver(client, mountOptions);
+      const mounted = observer.getOptimisticResult(mountOptions);
+      const leave = observer.subscribe(() => undefined);
+      expect({ error: mounted.error, fetchStatus: mounted.fetchStatus, status: mounted.status }).toEqual({
+        error: failure,
+        fetchStatus: 'idle',
+        status: 'error',
+      });
+      expect(calls).toBe(1);
+      // Retry still asks again.
+      await expect(observer.refetch({ throwOnError: true })).rejects.toBe(failure);
+      expect(calls).toBe(2);
+      leave();
+      client.clear();
+    });
   });
 
   test('mutations invalidate exactly settings after a save and the jobs after a cancel or an acceptance', async () => {

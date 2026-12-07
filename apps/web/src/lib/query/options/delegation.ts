@@ -60,8 +60,9 @@ export const delegationJobScopeKey = (): FiniteSwrQueryKey => finiteSwrKey('dele
 
 export const delegationJobKey = (jobId: string): FiniteSwrQueryKey => finiteSwrKey('delegation', 'job', jobId);
 
-export const delegationJobsHaveLive = (result: DelegationClientResult<DelegationJobsOutput> | undefined): boolean =>
-  result?.ok === true && result.data.jobs.some((job) => job.live);
+/** Whether a listed job is live, read from the list Query holds (kept through a failed re-read). */
+export const delegationJobsHaveLive = (output: DelegationJobsOutput | undefined): boolean =>
+  output?.jobs.some((job) => job.live) === true;
 
 export const delegationJobIsLive = (result: DelegationClientResult<DelegationJobViewWire> | undefined): boolean =>
   result?.ok === true && result.data.live;
@@ -85,7 +86,8 @@ export const delegationSettingsQueryOptions = (
  * One identity per (limit, liveOnly). Finite SWR, with one addition: the list polls every five
  * seconds while a live job (requested, starting, running) is listed, and every thirty seconds
  * otherwise, because a job is started by an MCP client or the CLI and would otherwise never appear
- * here until the operator acted.
+ * here until the operator acted. A failed read is the query error; a failed re-read keeps the list it
+ * had, and the poll goes on at the interval that kept list implies.
  */
 export const delegationJobsQueryOptions = (
   client: DelegationJobsQueryClient,
@@ -99,6 +101,10 @@ export const delegationJobsQueryOptions = (
     queryKey: delegationJobsKey(input),
     refetchInterval: (query) =>
       delegationJobsHaveLive(query.state.data) ? DELEGATION_JOBS_LIVE_REFETCH_MS : DELEGATION_JOBS_IDLE_REFETCH_MS,
+    // A failed read is an answer too: a section mounted again after its read failed (the query stays cached)
+    // shows that failure and its Retry instead of saying it is reading and asking again. Retry, the poll and
+    // an invalidation after a cancel or an acceptance still ask again.
+    retryOnMount: false,
   });
 
 /** One job's detail polls every five seconds while that job is live and stops by itself once it ended. */

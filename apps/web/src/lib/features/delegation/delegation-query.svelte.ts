@@ -11,7 +11,7 @@ const unavailableSettings: DelegationSettingsQueryClient = {
 
 /**
  * The settings query, hydrated from the server render: the view as data, a failed read as the query's
- * error (a `DelegationSettingsReadError` from the browser client). The RPC context is read here, during the
+ * error (a `DelegationReadError` from the browser client). The RPC context is read here, during the
  * component's initialisation: a refetch (after a save, on invalidation) runs outside it, where the
  * context can no longer be read, so the client must exist before the first fetch.
  */
