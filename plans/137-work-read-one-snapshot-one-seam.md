@@ -1043,3 +1043,66 @@ Branch `plan-137-b-work-rows-assembled-at-one-seam`, from `aae2afbb`.
   edited), `cd apps/web && bun test src/server src/lib/features/work`, `bun run lint`,
   `bun run test:e2e`, the Work pagination suite and `bun run test:e2e-demo` pass, apart from the
   known local-Chrome `justify-content: flow-end` assertion of `dashboard-presentation.spec.ts`.
+
+### Packet C execution note (2026-12-07)
+
+Steps 0 and 1 only, on main after #159 (plan 150 steps 2 to 5), so every number below includes
+the per-session volume and campaign columns #159 added to the evidence read each list page runs.
+
+- Measurement (step 0): `packages/report-data/src/work-thread-read.test.ts`, "measures an open-tab
+  first page and a full timeline refresh over 300 open and 1500 done tasks": the 20,000 served
+  sessions of the search measurement, 300 open and 1,500 done tasks with 5 links each (one session,
+  four pull requests). (a) is the median of 5 open-tab first pages (`queryWorkThreadList`, limit
+  100). (b) is a full timeline refresh: the loop of `readWorkTimeline`
+  (`apps/web/.../work-timeline-load.ts`) reproduced over `queryWorkThreadList`, because report-data
+  cannot import the web module: per tab, open then done, follow `nextCursor` for at most 10 pages
+  of 100 rows, which is 3 open and 10 done pages, 13 list reads. Printed, never asserted. The test
+  alone takes 11.4 s of wall time on this machine (more than 10 s); it is reported here and the
+  data the plan names is kept.
+- Before step 1, in a gate slot, load average 8.93 at start and 8.61 at end:
+  (a) median 234.3 ms, samples 245.6, 220.7, 237.6, 204.1, 234.3;
+  (b) median 2,673.7 ms, samples 2,720.9, 2,671.3, 2,673.7.
+- After step 1, in a gate slot, load average 10.52 at start and 15.85 at end:
+  (a) median 262.5 ms, samples 287.2, 269.7, 257.7, 262.5, 236.8;
+  (b) median 3,707.8 ms, samples 3,707.8, 5,088.6, 3,598.3.
+- The machine was shared by about fifteen executors and its load rose during the session, so the
+  two single runs above do not compare. Interleaved runs (before, after, three rounds, one gate
+  slot, load average 14 to 22) give (b) medians before 3,429.3, 4,490.0, 4,818.4, 4,440.3,
+  4,029.6, 3,384.3 ms and after 3,968.8, 4,964.9, 4,178.9, 4,307.7, 3,392.8, 2,655.4 ms. A probe
+  that timed only the page query (`queryWorkThreadsPage`, not committed) gave, for the 13 pages,
+  before 2,115.3, 1,544.0, 1,222.8 ms and after 2,009.0, 1,610.5, 1,231.6 ms, and for the open
+  first page before 149.0, 129.0, 93.2 ms and after 130.8, 107.7, 94.1 ms. Step 1 has no
+  measurable effect on this store: the difference is inside this machine's noise.
+- Why: about 65 ms (62 to 78 ms over 5 runs) of each page query is the served-session part of
+  `source_activity`, the aggregate over all 20,000 served rows, which every page recomputes and
+  which the push-down does not touch; the rest of each list read (roughly 150 to 250 ms of the
+  200 to 350 ms) is outside the page query (session evidence, counts, projects, combine
+  suggestions, Jira intake).
+- Step 1: `pageFilter` returns two parts. Tab, not-combined member and search filter inside the
+  `activity` CTE (`FROM work_threads t WHERE …`); project (`effective_project`) and cursor
+  (`activity_at`) filter its rows. The CTE's search parameters come before the project and cursor
+  parameters, in the order of their placeholders. `sourceActivitySql`, `threadActivitySql`,
+  `threadProjectSql`, the input validation, the cursor format and `cursorScope` are unchanged. The
+  decision 3 (a) comment is a TypeScript comment above `workThreadSchemaSql`, outside the DDL
+  string (the stored schema text feeds the schema digest, ADR 0094). It says what the code does:
+  `last_activity_at` is the latest write of the task row through `saveThread` (creation, an
+  operator command, or a seed, wait or branch update), not only an operator command, and no read
+  uses it.
+- Characterization: `packages/usage-store/src/work-thread-store.test.ts`, "Work list page scope
+  before derived activity (characterization)": open, waiting and done tasks, a combination whose
+  member carries a pull request (the kept task derives its project and activity from it, the
+  member is hidden even though its title matches), stored and derived project labels, search
+  matches in a title, a link key, a served session title and a Desktop session title, and five
+  tasks tied on one instant. Six scopes (open tab, done tab, project, search, project and search,
+  done tab with project and search), each followed through every page of 2 rows by cursor, assert
+  the exact ids per page and every decoded `nextCursor`. Written and passing on `c6e3590b` before
+  the change, passing after it. A mutant that binds the parameters in the old order (project, then
+  search, then cursor) fails three of the six cases (search, project and search, done tab with
+  project and search).
+- Verdict on steps 2 and 3: (b) is far above 300 ms before and after step 1, so by the rule of this
+  packet they would be worth doing; they were not done here (they change
+  `web-contract/work-threads.ts`, report-core `work-thread-view.ts` and the synthetic fixture,
+  owned by another item this round). The (b) numbers are well outside the 240 to 360 ms band, so
+  the verdict does not depend on this machine's noise. The measurement also shows that the
+  per-page recomputation of the served-session activity aggregate is a cost of the same order as
+  the overview reads steps 2 and 3 would skip.
