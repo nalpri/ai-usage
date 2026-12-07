@@ -14,7 +14,12 @@ import {
 } from '@ai-usage/effect-runtime';
 import { formatLocalHistoryError, LocalHistoryError } from '@ai-usage/local-machine/errors';
 import { createLocalHistoryStorage, LocalHistoryStorage } from '@ai-usage/local-machine/local-history';
-import { ensureMachineConfig, readAiUsageConfig, writeMachineConfig } from '@ai-usage/local-machine/machine-config';
+import {
+  aiUsageConfigPath,
+  ensureMachineConfig,
+  readAiUsageConfig,
+  writeMachineConfig,
+} from '@ai-usage/local-machine/machine-config';
 import { createUsageMergeBundle, serializeUsageMergeBundle } from '@ai-usage/report-core/merge-bundle';
 import { parseMergePreviewProof } from '@ai-usage/report-core/merge-proof';
 import { projectSourceSelectorKey } from '@ai-usage/report-core/project-group';
@@ -33,6 +38,7 @@ import {
   parseUsageEngineHandoffId,
   parseUsageEngineProjectSourceReference,
   parseUsageEnginePublicationRevision,
+  type UsageEngineCommand,
 } from '@ai-usage/usage-engine-control';
 import type { UsageFileMergeService } from '@ai-usage/usage-merge';
 import {
@@ -1661,6 +1667,227 @@ describe('live usage engine publication', () => {
     expect(resetCampaignConfig.campaignLabelOverrides).toBeUndefined();
   });
 
+  // A replacement by reference names the served revision its groups were read at. The engine accepts it
+  // only while the config's project groups still equal that revision's, compared inside the locked
+  // config update; otherwise it refuses with `project-groups-stale` and writes nothing (ADR 0116).
+  describe('project group replacement by reference against the current groups', () => {
+    const projectMachine = { id: 'project-groups-machine', label: 'Project Groups Machine' };
+    const selectorFor = (sourcePath: string) => ({ machineId: projectMachine.id, sourcePath });
+    const referenceFor = (sourcePath: string) =>
+      parseUsageEngineProjectSourceReference(
+        `project-source:${createHash('sha256')
+          .update(projectSourceSelectorKey(selectorFor(sourcePath)))
+          .digest('hex')}`,
+      );
+    const rowFor = (project: string) => ({
+      ...normalizeUsageRow({
+        calls: 1,
+        cost: actualCost(null),
+        date: now,
+        endDate: now,
+        harness: 'Codex',
+        model: 'gpt-5',
+        name: `${project} session`,
+        project,
+        provider: 'OpenAI',
+        tokens: { cr: 0, cw: 0, in: 10, out: 5 },
+      }),
+      source: { harnessKey: 'codex', sourcePath: `/work/${project}`, sourceSessionId: `${project}-session` },
+    });
+
+    const startProjectGroupEngine = async () => {
+      const root = await mkdtemp(path.join(tmpdir(), 'project-groups-cas-'));
+      roots.push(root);
+      const dbPath = path.join(root, 'state', 'usage.sqlite');
+      const inboxDirectory = path.join(root, 'state', 'inbox');
+      const temporaryRoot = path.join(root, 'temporary');
+      await Promise.all([
+        mkdir(inboxDirectory, { mode: 0o700, recursive: true }),
+        mkdir(temporaryRoot, { mode: 0o700, recursive: true }),
+      ]);
+      const storage = createLocalHistoryStorage(path.join(root, 'home'));
+      await Effect.runPromise(initializeUsageStore({ dbPath }));
+      await Effect.runPromise(
+        importLocalRows({ dbPath, machine: projectMachine, rows: [rowFor('project-a'), rowFor('project-b')] }),
+      );
+      await Effect.runPromise(
+        writeMachineConfig(projectMachine).pipe(Effect.provideService(LocalHistoryStorage, storage)),
+      );
+      const runtime = createLiveUsageEngineRuntime({
+        sourceOptions: isolatedSourceOptions,
+        acquireWriterLease: async () => ({ release: async () => undefined }),
+        codexLiveAvailable: () => false,
+        configCwd: root,
+        dbPath,
+        inboxDirectory,
+        initialSourceDetection: 'deferred',
+        instanceId: 'efefefef-efef-4fef-8fef-efefefefefef',
+        now: () => now,
+        operatorCwd: root,
+        storage,
+        temporaryRoot,
+        wideEventSinkLayer: makeTestWideEventSinkLayer(noopWideEventSink),
+      });
+      await runtime.start();
+      let commands = 0;
+      const configPath = aiUsageConfigPath(storage);
+      return {
+        configBytes: async (): Promise<string | null> =>
+          (await Bun.file(configPath).exists()) ? await Bun.file(configPath).text() : null,
+        configPath,
+        configuredGroups: async () =>
+          (await Effect.runPromise(readAiUsageConfig.pipe(Effect.provideService(LocalHistoryStorage, storage))))
+            .projectGroups,
+        currentRevision: async () =>
+          (await Effect.runPromise(queryCurrentServedReportRevision({ dbPath, now: now.getTime() }))).revision,
+        dispose: async () => await runtime.dispose(),
+        run: async (command: UsageEngineCommand) => {
+          commands += 1;
+          const commandId = `project-groups-${commands}`;
+          await runtime.executeCommand(command, commandId);
+          return await runtime.waitForCommand(commandId);
+        },
+      };
+    };
+    type ProjectGroupEngine = Awaited<ReturnType<typeof startProjectGroupEngine>>;
+
+    const byReference = (
+      revision: string,
+      groups: readonly { readonly id: string; readonly name: string; readonly sources: readonly string[] }[],
+    ): UsageEngineCommand => ({
+      command: 'replace-project-groups-by-reference',
+      projectGroups: groups.map((group) => ({
+        id: group.id,
+        name: group.name,
+        sources: group.sources.map(referenceFor),
+      })),
+      revision: parseUsageEnginePublicationRevision(revision),
+    });
+    const byValue = (
+      groups: readonly { readonly id: string; readonly name: string; readonly sources: readonly string[] }[],
+    ): UsageEngineCommand => ({
+      command: 'replace-project-groups',
+      projectGroups: groups.map((group) => ({
+        id: group.id,
+        name: group.name,
+        sources: group.sources.map(selectorFor),
+      })),
+    });
+    const groupA = { id: 'group-a', name: 'Group A', sources: ['/work/project-a'] };
+    const groupB = { id: 'group-b', name: 'Group B', sources: ['/work/project-b'] };
+    const stale = { error: { code: 'project-groups-stale' }, state: 'failed' } as const;
+    const succeeded = { state: 'succeeded' } as const;
+
+    const withEngine = async (scenario: (engine: ProjectGroupEngine) => Promise<void>): Promise<void> => {
+      const engine = await startProjectGroupEngine();
+      try {
+        await scenario(engine);
+      } finally {
+        await engine.dispose();
+      }
+    };
+
+    test('accepts a replacement read from the groups the config still holds', async () => {
+      await withEngine(async (engine) => {
+        const read = await engine.currentRevision();
+        expect(await engine.run(byReference(read, [groupA]))).toMatchObject(succeeded);
+        expect(await engine.configuredGroups()).toEqual([
+          { id: 'group-a', name: 'Group A', sources: [selectorFor('/work/project-a')] },
+        ]);
+      });
+    });
+
+    test('accepts a replacement read at an older revision when later publications left the groups unchanged', async () => {
+      await withEngine(async (engine) => {
+        const read = await engine.currentRevision();
+        // A publication with no project group write: what a collection cycle does while a detail is open.
+        expect(
+          await engine.run({
+            command: 'replace-project-aliases',
+            projectAliases: [{ match: ['/work/project-b'], name: 'Aliased B' }],
+          }),
+        ).toMatchObject(succeeded);
+        expect(await engine.currentRevision()).not.toBe(read);
+        expect(await engine.run(byReference(read, [groupA]))).toMatchObject(succeeded);
+        expect((await engine.configuredGroups())?.map((group) => group.id)).toEqual(['group-a']);
+      });
+    });
+
+    test('refuses a second replacement read before an earlier one was accepted, and writes nothing', async () => {
+      await withEngine(async (engine) => {
+        const read = await engine.currentRevision();
+        expect(await engine.run(byReference(read, [groupA]))).toMatchObject(succeeded);
+        const before = await engine.configBytes();
+        expect(await engine.run(byReference(read, [groupB]))).toMatchObject(stale);
+        expect(await engine.configBytes()).toBe(before);
+      });
+    });
+
+    test('refuses a replacement read before a replacement by value, and writes nothing', async () => {
+      await withEngine(async (engine) => {
+        const read = await engine.currentRevision();
+        expect(await engine.run(byValue([groupB]))).toMatchObject(succeeded);
+        const before = await engine.configBytes();
+        expect(await engine.run(byReference(read, [groupA]))).toMatchObject(stale);
+        expect(await engine.configBytes()).toBe(before);
+      });
+    });
+
+    test('refuses a replacement read before the config was edited by hand, and writes nothing', async () => {
+      await withEngine(async (engine) => {
+        const read = await engine.currentRevision();
+        await mkdir(path.dirname(engine.configPath), { mode: 0o700, recursive: true });
+        await writeFile(
+          engine.configPath,
+          `${JSON.stringify({ projectGroups: [{ ...groupB, sources: groupB.sources.map(selectorFor) }] }, null, 2)}\n`,
+          { mode: 0o600 },
+        );
+        const before = await engine.configBytes();
+        // Nothing published the edit: the revision the editor read is still the current one.
+        expect(await engine.currentRevision()).toBe(read);
+        expect(await engine.run(byReference(read, [groupA]))).toMatchObject(stale);
+        expect(await engine.configBytes()).toBe(before);
+      });
+    });
+
+    test('refuses a replacement read before the same groups were written in another order', async () => {
+      await withEngine(async (engine) => {
+        expect(await engine.run(byValue([groupA, groupB]))).toMatchObject(succeeded);
+        const read = await engine.currentRevision();
+        expect(await engine.run(byValue([groupB, groupA]))).toMatchObject(succeeded);
+        const before = await engine.configBytes();
+        expect(await engine.run(byReference(read, [groupA]))).toMatchObject(stale);
+        expect(await engine.configBytes()).toBe(before);
+      });
+    });
+
+    test('refuses a source reference neither the current nor the read groups know with the same code', async () => {
+      await withEngine(async (engine) => {
+        const initial = await engine.currentRevision();
+        expect(await engine.run(byValue([groupA]))).toMatchObject(succeeded);
+        // Read at the revision that published group A, so the groups compared are equal: only the
+        // reference is unknown.
+        const read = await engine.currentRevision();
+        expect(read).not.toBe(initial);
+        const before = await engine.configBytes();
+        expect(
+          await engine.run({
+            command: 'replace-project-groups-by-reference',
+            projectGroups: [
+              {
+                id: 'unknown-group',
+                name: 'Unknown Group',
+                sources: [parseUsageEngineProjectSourceReference(`project-source:${'0'.repeat(64)}`)],
+              },
+            ],
+            revision: parseUsageEnginePublicationRevision(read),
+          }),
+        ).toMatchObject(stale);
+        expect(await engine.configBytes()).toBe(before);
+      });
+    });
+  });
+
   test('cleans rejected handoffs and preserves stale typing when its cleanup also fails', async () => {
     const root = await mkdtemp(path.join(tmpdir(), 'plan052-engine-handoff-cleanup-'));
     roots.push(root);
@@ -2370,7 +2597,7 @@ describe('live mutation command outcomes through the writer gate', () => {
     await runtime.dispose();
 
     expect(invalidJsonCompletion).toMatchObject({ error: { code: 'merge-invalid-json' }, state: 'failed' });
-    expect(staleSelectionCompletion).toMatchObject({ error: { code: 'command-rejected' }, state: 'failed' });
+    expect(staleSelectionCompletion).toMatchObject({ error: { code: 'project-groups-stale' }, state: 'failed' });
     expect(status).toMatchObject({ degradedReason: null, readiness: 'ready' });
     await expect(Bun.file(handoffPath).exists()).resolves.toBe(false);
   });

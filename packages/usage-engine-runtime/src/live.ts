@@ -27,6 +27,7 @@ import { applyCampaignLabelOverrideMutation } from '@ai-usage/report-core/campai
 import { MAX_PORTABLE_USAGE_BYTES } from '@ai-usage/report-core/portable-usage';
 import type { AiUsageConfig } from '@ai-usage/report-core/project-alias';
 import {
+  type ProjectGroupConfig,
   type ProjectSourceSelector,
   parseProjectGroupConfigs,
   projectSourceSelectorFor,
@@ -53,6 +54,7 @@ import {
   type UsageFileMergeService,
   UsageMergeError,
 } from '@ai-usage/usage-merge';
+import { queryServedReportRevisionPortableConfig } from '@ai-usage/usage-store/reader';
 import {
   initializeUsageStore,
   type PublishServedRevisionValidationCache,
@@ -535,6 +537,33 @@ const throwIfAborted = (signal?: AbortSignal): void => {
   }
 };
 
+const projectGroupsStale = (): UsageEngineCommandError =>
+  new UsageEngineCommandError('project-groups-stale', 'The project groups changed after they were read.');
+
+const sameProjectSourceSelector = (left: ProjectSourceSelector, right: ProjectSourceSelector | undefined): boolean =>
+  right !== undefined &&
+  left.gitRemote === right.gitRemote &&
+  left.machineId === right.machineId &&
+  left.project === right.project &&
+  left.sourcePath === right.sourcePath;
+
+/**
+ * Whether two parsed project group lists are the same list: in order, field by field (id, name, each
+ * source selector). A reorder only comes from a write, so it counts as a change (ADR 0116).
+ */
+const sameProjectGroups = (left: readonly ProjectGroupConfig[], right: readonly ProjectGroupConfig[]): boolean =>
+  left.length === right.length &&
+  left.every((group, index) => {
+    const other = right[index];
+    return (
+      other !== undefined &&
+      group.id === other.id &&
+      group.name === other.name &&
+      group.sources.length === other.sources.length &&
+      group.sources.every((source, sourceIndex) => sameProjectSourceSelector(source, other.sources[sourceIndex]))
+    );
+  });
+
 export const createLiveUsageEngineMutationPort = (options: LiveUsageEngineMutationOptions): UsageEngineMutationPort => {
   const runWithStorage = <Value, Error>(effect: Effect.Effect<Value, Error, LocalHistoryStorage>) =>
     Effect.runPromise(effect.pipe(Effect.provideService(LocalHistoryStorage, options.storage)));
@@ -659,24 +688,29 @@ export const createLiveUsageEngineMutationPort = (options: LiveUsageEngineMutati
   };
   const projectSourceReferenceFor = (selector: ProjectSourceSelector): UsageEngineProjectSourceReference =>
     `project-source:${createHash('sha256').update(projectSourceSelectorKey(selector)).digest('hex')}` as UsageEngineProjectSourceReference;
+  /**
+   * Resolves the command's source references against the served revision it names: the selectors of
+   * the groups that revision was published with, and the sources of its report projects. Returns those
+   * groups too, which the replacement compares with the config's (ADR 0116). A reference that revision
+   * does not know is the same stale read, refused with the same code.
+   */
   const resolveReferencedProjectGroups = async (
     command: Parameters<UsageEngineMutationPort['replaceProjectGroupsByReference']>[0],
-  ) => {
-    const [config, served] = await Promise.all([
-      runWithStorage(readAiUsageConfig),
-      Effect.runPromise(
-        queryServedReportRevisionSupport({
-          dbPath: options.dbPath,
-          ...(options.now === undefined ? {} : { now: options.now().getTime() }),
-          revision: command.revision,
-        }),
-      ),
+  ): Promise<{ readonly projectGroups: ProjectGroupConfig[]; readonly readGroups: readonly ProjectGroupConfig[] }> => {
+    const revisionInput = {
+      dbPath: options.dbPath,
+      ...(options.now === undefined ? {} : { now: options.now().getTime() }),
+      revision: command.revision,
+    };
+    const [read, served] = await Promise.all([
+      Effect.runPromise(queryServedReportRevisionPortableConfig(revisionInput)),
+      Effect.runPromise(queryServedReportRevisionSupport(revisionInput)),
     ]);
     const selectorsByReference = new Map<UsageEngineProjectSourceReference, ProjectSourceSelector>();
     const remember = (selector: ProjectSourceSelector): void => {
       selectorsByReference.set(projectSourceReferenceFor(selector), { ...selector });
     };
-    for (const group of config.projectGroups ?? []) {
+    for (const group of read.projectGroupConfigs) {
       for (const selector of group.sources) {
         remember(selector);
       }
@@ -686,22 +720,20 @@ export const createLiveUsageEngineMutationPort = (options: LiveUsageEngineMutati
         remember(projectSourceSelectorFor(source));
       }
     }
-    return parseProjectGroupConfigs(
+    const projectGroups = parseProjectGroupConfigs(
       command.projectGroups.map((group) => ({
         id: group.id,
         name: group.name,
         sources: group.sources.map((reference) => {
           const selector = selectorsByReference.get(reference);
           if (!selector) {
-            throw new UsageEngineCommandError(
-              'command-rejected',
-              'The project source selection is stale; reload the report before saving.',
-            );
+            throw projectGroupsStale();
           }
           return { ...selector };
         }),
       })),
     );
+    return { projectGroups, readGroups: read.projectGroupConfigs };
   };
 
   return {
@@ -811,9 +843,27 @@ export const createLiveUsageEngineMutationPort = (options: LiveUsageEngineMutati
     replaceProjectGroupsByReference: async (command, signal) =>
       await runWithWriter(async () => {
         throwIfAborted(signal);
-        const projectGroups = await resolveReferencedProjectGroups(command);
+        const { projectGroups, readGroups } = await resolveReferencedProjectGroups(command);
         throwIfAborted(signal);
-        await runWithStorage(updateAiUsageConfig((config) => ({ ...config, projectGroups })));
+        // The comparison runs inside the locked config update, against the config the write replaces;
+        // its refusal is carried out of the update through this holder (the delegation config model).
+        const refused: { error: UsageEngineCommandError | null } = { error: null };
+        try {
+          await runWithStorage(
+            updateAiUsageConfig((config) => {
+              if (!sameProjectGroups(parseProjectGroupConfigs(config.projectGroups ?? []), readGroups)) {
+                refused.error = projectGroupsStale();
+                throw refused.error;
+              }
+              return { ...config, projectGroups };
+            }),
+          );
+        } catch (error) {
+          if (refused.error !== null) {
+            throw refused.error;
+          }
+          throw error;
+        }
       }, signal),
     setCampaignLabelOverride: async (command, signal) =>
       await runWithWriter(async () => {

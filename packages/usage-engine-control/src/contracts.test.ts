@@ -30,6 +30,7 @@ import {
   usageEngineControlBounds,
   usageEngineMaxReviewMessageBytes,
 } from './contracts';
+import { stabilizeUsageEngineCommandResult, stabilizeUsageEngineEvent } from './errors';
 import { fixtureGeneratedAt, fixtureInstanceId, fixtureStatus } from './test-fixtures';
 
 /** What a contract failure exposes besides its message: its reason and the first issue path. */
@@ -805,6 +806,12 @@ describe('usage engine control contracts', () => {
       protocolVersion: USAGE_ENGINE_PROTOCOL_VERSION,
     };
     expect(parseUsageEngineErrorResponse(stalePreview) as unknown).toEqual(stalePreview);
+    const staleProjectGroups = {
+      error: { code: 'project-groups-stale', message: 'Group "Alpha" changed in /private/config.json.' },
+      ok: false,
+      protocolVersion: USAGE_ENGINE_PROTOCOL_VERSION,
+    };
+    expect(parseUsageEngineErrorResponse(staleProjectGroups) as unknown).toEqual(staleProjectGroups);
     expect(contractFailure(() => parseUsageEngineErrorResponse({ ...error, detail: '/private/token' }))).toEqual({
       path: 'detail',
       reason: 'invalid-contract',
@@ -1214,6 +1221,39 @@ describe('usage engine control contracts', () => {
     }
   });
 
+  test('replaces the engine sentence of a stale project group replacement with its stable message', () => {
+    const failed = {
+      commandId: 'command-1',
+      error: { code: 'project-groups-stale', message: 'Group "Alpha" changed in /private/config.json.' },
+      instanceId: fixtureInstanceId,
+      ok: false,
+      protocolVersion: USAGE_ENGINE_PROTOCOL_VERSION,
+    } as const;
+    const stable = {
+      code: 'project-groups-stale',
+      message: 'The project groups changed after they were read.',
+    } as const;
+    const result = parseUsageEngineCommandResult(failed);
+    if (result.ok) {
+      throw new Error('Expected a failed command result.');
+    }
+    expect(stabilizeUsageEngineCommandResult(result)).toEqual({ ...result, error: stable });
+    const completed = parseUsageEngineEvent({
+      completion: {
+        command: 'replace-project-groups-by-reference',
+        commandId: 'command-1',
+        completedAt: fixtureGeneratedAt,
+        error: failed.error,
+        state: 'failed',
+      },
+      event: 'command-completed',
+      eventId: 'event-1',
+      instanceId: fixtureInstanceId,
+      sequence: 1,
+    });
+    expect(stabilizeUsageEngineEvent(completed)).toMatchObject({ completion: { error: stable, state: 'failed' } });
+  });
+
   test('classifies retries by operation without trusting server input', () => {
     expect(classifyUsageEngineRetry('transport-failed', 'command')).toBe('same-command-id');
     expect(classifyUsageEngineRetry('transport-failed', 'status')).toBe('safe-request');
@@ -1221,6 +1261,7 @@ describe('usage engine control contracts', () => {
     expect(classifyUsageEngineRetry('authentication-failed', 'events')).toBe('never');
     expect(classifyUsageEngineRetry('protocol-mismatch', 'status')).toBe('never');
     expect(classifyUsageEngineRetry('preview-stale', 'command')).toBe('never');
+    expect(classifyUsageEngineRetry('project-groups-stale', 'command')).toBe('never');
     expect(classifyUsageEngineRetry('merge-invalid-json', 'command')).toBe('never');
     expect(classifyUsageEngineRetry('merge-invalid-input', 'command')).toBe('never');
     expect(classifyUsageEngineRetry('merge-self-merge', 'command')).toBe('never');
