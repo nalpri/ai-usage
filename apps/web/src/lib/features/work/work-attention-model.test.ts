@@ -20,6 +20,7 @@ import {
   sortWorkRoots,
   toggleListValue,
   WORK_ATTENTION_SECTIONS,
+  type WorkRootStanding,
   workCheckoutUnreadSummary,
   workCodexCoverage,
   workFactSummary,
@@ -520,17 +521,21 @@ describe('Work attention standing, last decision and next action (ADR 0056)', ()
       interpretations: kinds.map((kind) => ({ evidence: [], kind, text: kind, uncertainty: '' })),
     });
     // Only the current request's own settling kinds close its standing; an earlier declaration's do not.
-    const expected: Record<string, readonly [string, WorkInterpretationKind | null]> = {
+    const expected: Record<
+      (typeof WORK_SETTLING_INTERPRETATION_KINDS)[number],
+      readonly [WorkRootStanding, WorkInterpretationKind | null]
+    > = {
       'earlier-request-answered': ['none', 'earlier-request-answered'],
       'earlier-request-superseded': ['none', null],
       'request-answered': ['answered', 'request-answered'],
       'request-archived': ['archived', 'request-archived'],
       'request-handled-elsewhere': ['handled', 'request-handled-elsewhere'],
     };
-    expect(Object.keys(expected).sort()).toEqual([...WORK_SETTLING_INTERPRETATION_KINDS].sort());
     for (const kind of WORK_SETTLING_INTERPRETATION_KINDS) {
       const root = settled([kind]);
-      expect([workRootStanding(root), workRootLastDecision(root)?.kind ?? null]).toEqual([...(expected[kind] ?? [])]);
+      const [standing, decision] = expected[kind];
+      expect(workRootStanding(root)).toBe(standing);
+      expect(workRootLastDecision(root)?.kind ?? null).toBe(decision);
     }
     // All five, listed backwards: the standing follows the interpretations' own order, the last
     // decision the list's order.
