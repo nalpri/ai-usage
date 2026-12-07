@@ -796,6 +796,8 @@ test('updates the date range and opens a session drawer', async ({ page }) => {
 
 test('selecting a session title does not open the detail', async ({ page }) => {
   await openHydratedReport(page, '/?tab=sessions');
+  // `evaluateAll` does not wait: the table must be rendered before its headers are read.
+  await expect(page.locator('tbody tr').first()).toBeVisible();
   const sessionColumn = await page
     .locator('thead th')
     .evaluateAll((headers) => headers.findIndex((header) => header.textContent?.trim().startsWith('Session')));
