@@ -3,7 +3,6 @@ import { parseWorkThreadCommand, WORK_THREAD_BOUNDS } from '@ai-usage/report-cor
 import {
   WORK_THREAD_PLAIN_REMAINDER_KINDS,
   WORK_THREAD_REMAINDER_KINDS,
-  type WorkThreadRemainder,
 } from '@ai-usage/report-core/work-thread-situation';
 import { WORK_THREAD_VIEW_BOUNDS } from '@ai-usage/report-core/work-thread-view';
 import { parse, safeParse } from 'valibot';
@@ -147,7 +146,8 @@ describe('Work thread wire contract', () => {
       evidence: 'codex-request-user-input',
       detail: 'No attributable answer.',
     } as const;
-    const every: readonly WorkThreadRemainder[] = [
+    // Wire values: the brand on `observedAt` belongs to report-core, not to the JSON the schema reads.
+    const every = [
       { ...evidence, source: 'sessions', kind: 'native-request', request },
       { ...evidence, source: 'local', kind: 'local-files', modified: 1, staged: null, untracked: 0 },
       { ...evidence, kind: 'unpushed-commits', count: 2 },
@@ -163,7 +163,7 @@ describe('Work thread wire contract', () => {
       ...row,
       reading: { ...row.reading, situation: { ...row.reading.situation, remainders } },
     });
-    expect(parse(workThreadRowSchema, withRemainders(every)).reading.situation.remainders).toEqual(every);
+    expect<unknown>(parse(workThreadRowSchema, withRemainders(every)).reading.situation.remainders).toEqual(every);
     const { reading: _omitted, ...missingReading } = row;
     expect(safeParse(workThreadRowSchema, missingReading).success).toBe(false);
     for (const reading of [
