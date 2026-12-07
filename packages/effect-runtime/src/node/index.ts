@@ -22,6 +22,7 @@ import {
   fileWideEventWarning,
   makeFileWideEventSinkLayer,
 } from './file-sink';
+import type { LogEnvironmentError } from './log-environment';
 import { resolveWideEventLogDirectory } from './resolve-log-dir';
 
 export type { WideEventTransportDiagnostics } from '../sink';
@@ -63,7 +64,7 @@ export const makeCliWideEventSinkLayer = (
     readonly directory?: string | null;
     readonly resource: WideEventResourceInput;
   },
-): Layer.Layer<WideEventResourceService | WideEventSink> =>
+): Layer.Layer<WideEventResourceService | WideEventSink, LogEnvironmentError> =>
   Layer.merge(makeFileWideEventSinkLayer(options), makeWideEventResourceLayer(options.resource));
 
 type ProcessWideEventSinkOptions = Omit<FileWideEventSinkOptions, 'directory'> & {

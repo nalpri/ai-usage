@@ -16,7 +16,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { Effect, Layer } from 'effect';
+import { Cause, Effect, Exit, Layer } from 'effect';
 import { runBoundaryEffect } from '../boundary';
 import type { WideEventSnapshot } from '../model';
 import { makeTestWideEventSinkLayer, WideEventSink } from '../sink';
@@ -76,12 +76,11 @@ describe('node wide-event sinks', () => {
     const previous = process.env.AI_USAGE_LOG_DIR;
     process.env.AI_USAGE_LOG_DIR = 'relative/logs';
     try {
-      const built = await Effect.runPromise(Effect.scoped(Layer.build(makeFileWideEventSinkLayer()))).then(
-        () => undefined,
-        (error: unknown) => error,
-      );
-      expect(built).toBeInstanceOf(LogEnvironmentError);
-      expect((built as LogEnvironmentError).variable).toBe('AI_USAGE_LOG_DIR');
+      const exit = await Effect.runPromise(Effect.exit(Effect.scoped(Layer.build(makeFileWideEventSinkLayer()))));
+      // A typed failure in the layer's error channel, not a defect.
+      const failure = Exit.isFailure(exit) ? exit.cause.reasons.find(Cause.isFailReason)?.error : undefined;
+      expect(failure).toBeInstanceOf(LogEnvironmentError);
+      expect((failure as LogEnvironmentError).variable).toBe('AI_USAGE_LOG_DIR');
     } finally {
       if (previous === undefined) {
         delete process.env.AI_USAGE_LOG_DIR;
