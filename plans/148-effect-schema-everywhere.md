@@ -1099,3 +1099,76 @@ The table passes unchanged after the conversion.
 - **First load.** Initial closure, gzip, measured with `closure-delta.ts`
   against a build of `f9f963c1`: 341,510 B before, 341,559 B after, +49 B
   (brotli -95 B). No `Bundle-Growth:` line was needed.
+
+## Execution note (2026-12-07): packet C3, delegation vocabularies
+
+Executed on `plan-148-c3-delegation-schemas`, on top of `7df7484b`, as item
+`r8-148-C3` of the 2026-12-06 campaign. Converted: `parseDelegationReviewResult`
+and `parseDelegationWorkerOutput` (`delegation-result.ts`),
+`parseDelegationRequest` and `parseDelegationSelection` (`delegation-request.ts`),
+`parseDelegationQualification` (`delegation-qualification.ts`),
+`parseDelegationConfig` and `isDelegationConfigShape` (`delegation-policy.ts`).
+`isDelegationUuid` and `isDelegationIdempotencyKey` stay scalar predicates.
+`delegation-vocabulary.ts` and `delegation-contracts.ts` hold no parser and
+are unchanged. No `handParser(` use names a delegation parser, so no contract
+changed.
+
+- **Classification** (phase rule of phase C, by what the parser reads):
+  - wire only: `parseDelegationRequest`, `parseDelegationWorkerOutput`;
+  - wire with stored reach: `parseDelegationSelection` (the stored
+    `selection_json`, through `delegation-job.ts` `parseStoredSelection`),
+    `parseDelegationReviewResult` (the stored `result_json`, through
+    `parseDelegationJobResult`), `parseDelegationQualification` (the engine
+    re-checks a stored qualification read by `readDelegationQualification`);
+  - persisted config, not the store: `parseDelegationConfig` and
+    `isDelegationConfigShape` (the routing config and the home config
+    reader, which embeds the shape guard since E3).
+- **Oracles first, on unchanged code.** One characterization table per
+  module, recorded on the hand parsers and committed before its conversion:
+  `delegation-result` (529 cases, including stored `result_json` through
+  `parseDelegationJobResult`), `delegation-request` (1,050 cases, including
+  stored selections), `delegation-qualification` (2,957 cases, including
+  stored shapes), `delegation-policy` (1,698 cases, each the shape answer,
+  a digest of the config and the full issue list with paths, reasons and
+  order). The cases cover every key, the step past each bound, unknown keys
+  at each level, wrong types, holes, integers past `MAX_SAFE_INTEGER`, and
+  every pair of non-overlapping faults. Every table passes unchanged after
+  every conversion.
+- **How the schemas are used.** Each parser keeps its own flow: field schemas
+  (through `acceptedBy`) locate the issue the hand parser reported, and one
+  schema decoded with `decodeOwned` decides acceptance. The result is built
+  in the same key order from the original values (the qualification keeps
+  the stored text lists themselves). The tolerant config parser keeps its
+  per-entry issues, kept defaults and first-wins duplicates. Three helpers
+  shared by the four modules are exported from `delegation-request.ts`,
+  which the other three already import: `acceptedBy`, `BoundedText`,
+  `BoundedList` (a length check before any entry is read, as the hand
+  parsers did).
+- **Store-copy comparison.** `tools/compare-stored-guards.ts` gained a
+  `delegation` family (jobs through `queryDelegationJobs`, evaluations
+  through `queryDelegationEvaluations`, qualifications through
+  `readDelegationQualification` then `parseDelegationQualification`; counts
+  and sorted-id digests only). On a `VACUUM INTO` copy of the real store, the
+  branch and a detached worktree of `7df7484b` gave byte-identical outputs.
+  The copy and the worktree were deleted.
+- **Hand guards still embedded** through `Schema.makeFilter` or
+  `Schema.declare`: `isPrintableSkillObservationText`,
+  `isRenderableMultilineText`, `normalizeCheckoutPath`, `isRoutingId`,
+  `isDelegationUuid`, `isCanonicalInstant`, `isExecutorAccountFingerprint`,
+  `parseDeclaredAt`, `isRecord`; in the qualification, the serialized byte
+  bound and the cross-field invariants (`holdsInvariants`) still run beside
+  the schema.
+- **Suppressions**: all kept and still reported as needed by Biome: the file
+  size suppressions of `delegation-policy.ts` (1,108 to 1,151 lines) and
+  `delegation-qualification.ts` (1,305 to 1,238 lines), and the three
+  `legacy, plan 127` complexity suppressions (policy one, qualification two).
+  None added.
+- **Residual difference outside JSON.** The strict decode refuses an object
+  with a symbol key, which the hand parsers ignored (they read
+  `Object.keys`); the qualification schema may read an inherited key that
+  the hand parser refused. Neither shape can come from `JSON.parse`, a
+  stored column or a config file.
+- **First load** (`bun bundle/closure-delta.ts` against a build of
+  `7df7484b`; `parseDelegationConfig` reaches the browser through the
+  delegation settings model): gzip 344,228 B to 344,333 B (+105 B), brotli
+  300,983 B to 301,152 B (+169 B). No `Bundle-Growth:` line was needed.
