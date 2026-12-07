@@ -9,6 +9,7 @@ test.describe.configure({ mode: 'serial' });
 
 const SAVE_SETTINGS_RPC_PATH = '/rpc/delegation/saveSettings';
 const SETTINGS_RPC_PATH = '/rpc/delegation/settings';
+const SIMULATE_RPC_PATH = '/rpc/delegation/simulate';
 /** The fixture machine every declaration without a machine is on; a declared route's card is keyed by it. */
 const FIXTURE_MACHINE_ID = 'fixture-machine';
 const PERSONAL_ROUTE_KEY = `${FIXTURE_MACHINE_ID}/claude-code/personal`;
@@ -700,6 +701,23 @@ test('simulates a qualification, reads an exclusion and keeps the active section
   await page.reload();
   await waitForDelegation(page);
   await expect(page.getByRole('tab', { name: 'Models' })).toHaveAttribute('aria-selected', 'true');
+});
+
+test('a simulation in flight says Qualifying… and keeps its button disabled until the answer', async ({ page }) => {
+  const answer = holdRequests(page, SIMULATE_RPC_PATH);
+  await page.goto('/delegation?section=rules');
+  await waitForDelegation(page);
+  const simulator = page.locator('[data-delegation-form="simulator"]');
+  await simulator.getByRole('textbox', { name: 'Checkout path' }).fill('/fixture/src/fixture-app');
+  const simulate = simulator.getByRole('button', { name: 'Simulate qualification' });
+  await simulate.click();
+  await expect(simulator.getByRole('status')).toHaveText('Qualifying…');
+  await expect(simulate).toBeDisabled();
+
+  await answer.release();
+  await expect(simulator.locator('[data-delegation-simulation]')).toBeVisible({ timeout: 15_000 });
+  await expect(simulator.getByText('Qualifying…')).toHaveCount(0);
+  await expect(simulate).toBeEnabled();
 });
 
 for (const theme of ['light', 'dark'] as const) {

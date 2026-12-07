@@ -1,7 +1,13 @@
 <script lang="ts">
   import { cx } from '@ai-usage/design-system/css';
   import { banner, bannerError } from '@ai-usage/design-system/svelte';
-  import type { DelegationConfigIssue, DelegationPageClient, DelegationSimulateOutcome } from './delegation-contract';
+  import { createMutation, useQueryClient } from '@tanstack/svelte-query';
+  import type {
+    DelegationConfigIssue,
+    DelegationPageClient,
+    DelegationSimulateInput,
+    DelegationSimulateOutcome,
+  } from './delegation-contract';
   import {
     buildSimulateInput,
     issuesFor,
@@ -28,8 +34,18 @@
 
   let draft = $state(newSimulatorDraft());
   let issues = $state<readonly DelegationConfigIssue[]>([]);
-  let pending = $state(false);
   let outcome = $state<DelegationSimulateOutcome | null>(null);
+  const queryClient = useQueryClient();
+  const simulationKey = ['web', 'mutation', 'delegation-simulate'];
+  const simulation = createMutation(() => ({
+    mutationFn: async ({ input, simulator }: { input: DelegationSimulateInput; simulator: DelegationPageClient }) =>
+      await simulator.simulate(input),
+    mutationKey: simulationKey,
+    retry: false,
+  }));
+  const pending = $derived(simulation.isPending);
+  /** Query's count is current the moment a simulation starts; `pending` reaches this component a task later. */
+  const simulationInFlight = (): boolean => queryClient.isMutating({ exact: true, mutationKey: simulationKey }) > 0;
 
   const scopeOptions = [
     { label: 'one commit (against its first parent)', value: 'commit' },
@@ -45,17 +61,12 @@
       return;
     }
     issues = [];
-    if (client === null || pending) {
+    if (client === null || simulationInFlight()) {
       outcome = { kind: 'unavailable', message: 'The simulator is unavailable in this runtime.', tag: 'Unavailable' };
       return;
     }
-    pending = true;
     outcome = null;
-    try {
-      outcome = await client.simulate(built.value);
-    } finally {
-      pending = false;
-    }
+    outcome = await simulation.mutateAsync({ input: built.value, simulator: client });
   };
 </script>
 
