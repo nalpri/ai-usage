@@ -1069,13 +1069,15 @@ interface WorkThreadListInput {
 
 /**
  * One list page, read on one store snapshot: its rows, facts, counts and sources agree with each other. `now` is
- * checked before the store opens.
+ * read and checked when the read runs, before the store opens.
  */
 export const queryWorkThreadList = (
   input: WorkThreadListInput,
 ): Effect.Effect<WorkThreadListDataset, UsageStoreError> =>
-  Effect.flatMap(nowOf(input.now), (generatedAt) =>
-    withUsageStoreReadSnapshot(input.dbPath, readWorkThreadList(input, generatedAt)),
+  Effect.suspend(() =>
+    Effect.flatMap(nowOf(input.now), (generatedAt) =>
+      withUsageStoreReadSnapshot(input.dbPath, readWorkThreadList(input, generatedAt)),
+    ),
   );
 
 const readWorkThreadList = (
@@ -1194,14 +1196,16 @@ interface WorkThreadDetailInput {
 }
 
 /**
- * One task's detail, read on one store snapshot; `null` when the store has no such task. `now` is checked before
- * the store opens.
+ * One task's detail, read on one store snapshot; `null` when the store has no such task. `now` is read and checked
+ * when the read runs, before the store opens.
  */
 export const queryWorkThreadDetail = (
   input: WorkThreadDetailInput,
 ): Effect.Effect<WorkThreadDetailDataset | null, UsageStoreError> =>
-  Effect.flatMap(nowOf(input.now), (generatedAt) =>
-    withUsageStoreReadSnapshot(input.dbPath, readWorkThreadDetail(input, generatedAt)),
+  Effect.suspend(() =>
+    Effect.flatMap(nowOf(input.now), (generatedAt) =>
+      withUsageStoreReadSnapshot(input.dbPath, readWorkThreadDetail(input, generatedAt)),
+    ),
   );
 
 const readWorkThreadDetail = (

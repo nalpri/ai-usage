@@ -136,6 +136,24 @@ const lateInvalidNowRows: readonly {
   },
 ];
 
+/** Each read built on a caller's input object whose `now` the caller then replaces before running it. */
+const reassignedNowRows: readonly {
+  readonly read: string;
+  readonly run: (input: { dbPath: string; now?: Date }) => Effect.Effect<unknown, UsageStoreError>;
+}[] = [
+  { read: 'queryWorkThreadList', run: (input) => queryWorkThreadList(Object.assign(input, { query: QUERY })) },
+  {
+    read: 'queryWorkThreadDetail',
+    run: (input) => queryWorkThreadDetail(Object.assign(input, { threadId: randomUUID() })),
+  },
+  { read: 'queryWorkAttention', run: (input) => queryWorkAttention(input) },
+  {
+    read: 'queryWorkContext',
+    run: (input) =>
+      queryWorkContext(Object.assign(input, { scope: { checkoutPath: CHECKOUT, kind: 'checkout' as const } })),
+  },
+];
+
 const temporaryRoot = async (): Promise<string> => {
   const root = await mkdtemp(path.join(tmpdir(), 'work-read-input-refusal-'));
   roots.push(root);
@@ -210,6 +228,22 @@ describe('a Work read checks its inputs when it runs, not when it is built', () 
         const now = new Date('2026-01-01T00:00:00.000Z');
         const effect = row.run(dbPath, now);
         now.setTime(Number.NaN);
+        expect(await failureReason(effect)).toBe('invalid-input');
+        expect(counter.opens).toBe(0);
+      } finally {
+        dispose();
+      }
+    });
+  }
+
+  for (const row of reassignedNowRows) {
+    test(`${row.read} refuses an instant reassigned after the read was built`, async () => {
+      const dbPath = path.join(await temporaryRoot(), 'never-created', 'usage-store.sqlite');
+      const { counter, dispose } = countReaderOpens(dbPath, false);
+      try {
+        const input: { dbPath: string; now?: Date } = { dbPath, now: new Date('2026-01-01T00:00:00.000Z') };
+        const effect = row.run(input);
+        input.now = new Date(Number.NaN);
         expect(await failureReason(effect)).toBe('invalid-input');
         expect(counter.opens).toBe(0);
       } finally {
