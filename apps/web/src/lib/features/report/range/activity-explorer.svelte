@@ -406,6 +406,8 @@
     keyboardSettle.cancel();
     if (controlState.interaction.type === 'keyboard-run') {
       uncommittedPointerRange = undefined;
+      // No commit follows a dropped series, so its preview retires now rather than waiting for one.
+      previewAwaitsCommit = false;
       applyTransition({ type: 'keyboardCancel' });
     }
   };

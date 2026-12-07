@@ -644,6 +644,41 @@ test('a history traversal during a keyboard series drops the series', async ({ p
   expect(reportRangeValue(page)).toBeNull();
 });
 
+test('a dropped keyboard series retires its headline preview', async ({ page }) => {
+  await page.clock.install();
+  await openHydratedReport(page);
+  const explorer = await openActivityExplorer(page);
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000);
+  const startHandle = explorer.getByRole('slider', { name: 'Start date' });
+  const hero = page.getByRole('region', { name: 'Estimated API-equivalent value' });
+
+  // An earlier settled series: its commit leaves the explorer waiting for that commit to land.
+  await startHandle.focus();
+  await page.keyboard.press('ArrowRight');
+  await page.clock.runFor(600);
+  await expect.poll(() => reportRangeValue(page)).not.toBeNull();
+  await waitForFocusedReportSettled(page);
+  await expect(hero.locator('[aria-busy="true"]')).toHaveCount(0);
+  const settledRange = reportRangeValue(page);
+
+  // An edit that keeps the range, so Back restores an entry with the range already rendered.
+  const query = page.getByRole('textbox', { name: 'Filter sessions by title, project, model, provider, or harness' });
+  await query.click();
+  await query.pressSequentially('a');
+  await query.press('Enter');
+  await expect.poll(() => new URL(page.url()).searchParams.get('q')).toBe('a');
+  await waitForFocusedReportSettled(page);
+
+  await startHandle.focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(hero.locator('[aria-busy="true"]').first()).toBeVisible();
+  await page.goBack();
+  await expect.poll(() => new URL(page.url()).searchParams.get('q')).toBeNull();
+  expect(reportRangeValue(page)).toBe(settledRange);
+  // The dropped series' figure must not stay in the headline as a pending preview.
+  await expect(hero.locator('[aria-busy="true"]')).toHaveCount(0);
+});
+
 test('commits preset, text, keyboard, and pointer report ranges to the URL', async ({ page }) => {
   await openHydratedReport(page);
 
