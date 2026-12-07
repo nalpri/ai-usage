@@ -1087,3 +1087,39 @@ design-system browser fixture is its accepted exception.
   conditional `role="status"` paragraph.
 - Reviewers of B should check that no brush can leave a pending settle after
   unmount (cancel on destroy) and that blur flushes.
+
+## Execution note — packet C, Work part (2026-12-07)
+
+Done on top of `7aafe056` (the shell part of packet C, merged by #163), with
+Operator decision 1 = A.
+
+- Titles (decision 2): `/work/sessions` takes its tab title from
+  `shellLocationFor` in `routes/work/sessions/+page.svelte` ("Session intake ·
+  ai-usage"); `work-page.svelte` no longer writes one. `/work` keeps the only
+  feature-owned title in `work-threads-page.svelte`: the selected task's title,
+  or "Work · ai-usage".
+- Names (C3): the Pilot `h1` and the lanes eyebrow read "Work", the task's
+  page crumb and the leave-task link read "← Work", the Disk eyebrow reads
+  "Work · Disk", the `/work/sessions` heading reads "Session intake" (eyebrow
+  "Resume" kept), and `docs/delegation.md` says "Work → Delegation results".
+- Glyphs (C5, decision 4): the two in-app link pairs on the Work heads end in
+  `&nbsp;<span aria-hidden="true">→</span>`; the seven links that open GitHub
+  or Jira in a new tab (Jira intake, combination preview, PR and ticket
+  artifacts, GitHub marker, the task's "Open PR on GitHub") end in
+  ` <span aria-hidden="true">↗</span><span class="wt-sr">(opens in a new tab)</span>`.
+  The space before the arrow separates the label from the announced suffix
+  (Svelte trims a leading space inside the `.wt-sr` span).
+- Tests: `work-threads.ssr.test.ts` checks every new-tab link of the list and
+  of each fixture task for the hidden arrow and the announced suffix, one
+  arrow per such link and none elsewhere, and the "← Work" page crumb;
+  `work-disk.ssr.test.ts` renders the Disk view head. The e2e assertions that
+  encoded the old copy changed only their names: "← My work" → "← Work", the
+  Pilot heading "My work" → "Work", the `/work/sessions` heading "Work" →
+  "Session intake", "Delegation results ↗" → "Delegation results" (the arrow
+  is hidden), external link names "X ↗" → "X (opens in a new tab)", and
+  `svelte-shell.spec.ts` now expects the exact titles "Work · ai-usage" and
+  "Session intake · ai-usage" instead of any "· ai-usage" title.
+- Not covered by a unit render: the Pilot `h1`, the lanes eyebrow and the
+  in-app `→` links live in `work-threads-page.svelte`, which needs the routed
+  page state to render. The browser specs hold the Pilot `h1` and the hidden
+  arrow of "Delegation results"; no test reads the lanes eyebrow.

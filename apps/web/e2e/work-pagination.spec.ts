@@ -90,7 +90,7 @@ test('scrolling appends tasks once, preserves the viewport and restores the load
   expect(await page.evaluate(() => Math.round(window.scrollY))).toBe(savedScroll);
   await expect(link).toBeInViewport();
   await page.keyboard.press('Enter');
-  await expect(page.getByRole('link', { name: '← My work', exact: true })).toBeVisible();
+  await expect(page.getByRole('link', { name: '← Work', exact: true })).toBeVisible();
   expect(Number(new URL(page.url()).searchParams.get('scroll'))).toBe(savedScroll);
   await page.goBack();
   await expect(tasks).toHaveCount(55);

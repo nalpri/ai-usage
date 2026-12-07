@@ -492,11 +492,11 @@
   presentation: 'page' | 'side',
 )}
   <a class="wt-link" href={threadUrl(currentUrl, null)} onclick={presentation === 'side' ? onCloseSide : undefined}
-    >{presentation === 'side' ? 'Close' : '← My work'}</a
+    >{presentation === 'side' ? 'Close' : '← Work'}</a
   >
 {/snippet}
 
-<svelte:head><title>{detail?.row.thread.title ?? 'My work'} · ai-usage</title></svelte:head>
+<svelte:head><title>{detail?.row.thread.title ?? 'Work'} · ai-usage</title></svelte:head>
 {#snippet task(
   presentation: 'page' | 'side',
 )}
@@ -588,20 +588,22 @@
     {:else}
       {#if view === 'pilot'}
         <header class="wt-pilot-head">
-          <h1>My work</h1>
+          <h1>Work</h1>
           {@render viewSwitch()}
           <div class="wt-pilot-head-meta">
             {#if data.mode !== 'live'}
               <span>Synthetic demo</span>
             {/if}
-            <a class="wt-link" href="/work/sessions">Session intake&nbsp;↗</a>
-            <a class="wt-link" href="/work/sessions#work-delegations-heading">Delegation results&nbsp;↗</a>
+            <a class="wt-link" href="/work/sessions">Session intake&nbsp;<span aria-hidden="true">→</span></a>
+            <a class="wt-link" href="/work/sessions#work-delegations-heading"
+              >Delegation results&nbsp;<span aria-hidden="true">→</span></a
+            >
           </div>
         </header>
       {:else}
         <header class="wt-page-head">
           <div>
-            <p class="wt-eyebrow">My work</p>
+            <p class="wt-eyebrow">Work</p>
             <h1>One thread per task.</h1>
             <p class="wt-subtitle">Sessions pass. The follow-up stays, until you end it.</p>
           </div>
@@ -610,8 +612,10 @@
             {#if data.mode !== 'live'}
               <span>Synthetic demo</span>
             {/if}
-            <a class="wt-link" href="/work/sessions">Session intake&nbsp;↗</a>
-            <a class="wt-link" href="/work/sessions#work-delegations-heading">Delegation results&nbsp;↗</a>
+            <a class="wt-link" href="/work/sessions">Session intake&nbsp;<span aria-hidden="true">→</span></a>
+            <a class="wt-link" href="/work/sessions#work-delegations-heading"
+              >Delegation results&nbsp;<span aria-hidden="true">→</span></a
+            >
           </div>
         </header>
       {/if}

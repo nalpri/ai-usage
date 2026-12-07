@@ -30,7 +30,7 @@ const TO_TIDY_BAND = /^To tidy\b/;
 const openPilot = async (page: Page): Promise<void> => {
   await page.goto('/work?view=pilot');
   await expect(page.locator('[data-work-threads][data-work-hydrated="true"]')).toBeVisible({ timeout: 15_000 });
-  await expect(page.getByRole('heading', { level: 1, name: 'My work', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1, name: 'Work', exact: true })).toBeVisible();
 };
 const row = (page: Page, threadId: string) => page.locator(`li[data-work-thread="${threadId}"]`);
 const documentOverflow = (): number => document.documentElement.scrollWidth - document.documentElement.clientWidth;
@@ -171,5 +171,5 @@ test('the lanes view stays the default and links to the Pilot view', async ({ pa
   await expect(views.getByRole('link', { name: 'Lanes', exact: true })).toHaveAttribute('aria-current', 'page');
   await views.getByRole('link', { name: 'Pilot', exact: true }).click();
   await expect(page).toHaveURL(PILOT_VIEW_URL);
-  await expect(page.getByRole('heading', { level: 1, name: 'My work', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1, name: 'Work', exact: true })).toBeVisible();
 });
