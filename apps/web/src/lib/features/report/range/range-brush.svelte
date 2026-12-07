@@ -182,6 +182,13 @@
     }
   };
 
+  // Any press on the page settles a pending series before the press acts, even when it does not
+  // move focus: a pointer gesture on the other range brush of the page must not be overwritten by
+  // this series settling after it.
+  const settleKeyboardSeriesOnPress = (): void => {
+    keyboardSettle.flush();
+  };
+
   const captureHandledPointer = (event: PointerEvent, handled: boolean): void => {
     if (!handled) {
       return;
@@ -191,7 +198,6 @@
   };
 
   const beginHandle = (event: PointerEvent, handle: 'start' | 'end'): void => {
-    keyboardSettle.flush();
     const target = event.currentTarget as HTMLElement;
     const trackWidth = target.parentElement?.getBoundingClientRect().width ?? 0;
     captureHandledPointer(
@@ -209,7 +215,6 @@
   };
 
   const beginPan = (event: PointerEvent): void => {
-    keyboardSettle.flush();
     const target = event.currentTarget as HTMLElement;
     const trackWidth = target.parentElement?.getBoundingClientRect().width ?? 0;
     captureHandledPointer(
@@ -261,7 +266,7 @@
   };
 </script>
 
-<svelte:window onpopstate={dropKeyboardSeries} />
+<svelte:window onpointerdowncapture={settleKeyboardSeriesOnPress} onpopstate={dropKeyboardSeries} />
 
 <div class={timeSliderBrushColumn} data-report-range-part="period-brush">
   <div

@@ -679,6 +679,44 @@ test('a dropped keyboard series retires its headline preview', async ({ page }) 
   await expect(hero.locator('[aria-busy="true"]')).toHaveCount(0);
 });
 
+test('a pointer gesture on one brush settles a keyboard series on the other', async ({ page }) => {
+  await page.clock.install();
+  await openHydratedReport(page);
+  const explorer = await openActivityExplorer(page);
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000);
+  // A custom period shows the period brush beside the Activity brush.
+  await explorer.getByRole('slider', { name: 'Start date' }).focus();
+  await page.keyboard.press('ArrowRight');
+  await page.clock.runFor(600);
+  await expect.poll(() => reportRangeValue(page)).not.toBeNull();
+  await waitForFocusedReportSettled(page);
+  const periodBrush = reportPeriodFor(page).locator('[data-report-range-part="period-brush"]');
+  await expect(periodBrush).toBeVisible();
+  const settledRange = reportRangeValue(page);
+  const periodStart = periodBrush.getByRole('slider', { name: 'Start date' });
+  // A pending series on the period brush, then a drag on the Activity brush before it settles.
+  await periodStart.focus();
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('ArrowRight');
+  const endHandle = explorer.getByRole('slider', { name: 'End date' });
+  await endHandle.scrollIntoViewIfNeeded();
+  const box = await endHandle.boundingBox();
+  if (!box) {
+    throw new Error('The Activity end handle has no box to drag');
+  }
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2 - 120, box.y + box.height / 2, { steps: 6 });
+  await page.mouse.up();
+  await page.waitForTimeout(500);
+  const afterDrag = reportRangeValue(page);
+  expect(afterDrag).not.toBe(settledRange);
+  await page.clock.runFor(1000);
+  await page.waitForTimeout(500);
+  // Past the settle deadline: the series settled at the press, so it cannot overwrite the drag.
+  expect(reportRangeValue(page)).toBe(afterDrag);
+});
+
 test('commits preset, text, keyboard, and pointer report ranges to the URL', async ({ page }) => {
   await openHydratedReport(page);
 
