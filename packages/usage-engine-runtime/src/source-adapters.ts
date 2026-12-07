@@ -33,7 +33,7 @@ import {
   stripProjectPath,
 } from '@ai-usage/local-collectors/rtk-enrichment';
 import type { BoundedProcessRunner } from '@ai-usage/local-machine/bounded-process';
-import type { LocalHistoryError } from '@ai-usage/local-machine/errors';
+import { LocalHistoryError } from '@ai-usage/local-machine/errors';
 import {
   LocalHistoryStorage,
   type LocalHistoryStorage as LocalHistoryStorageService,
@@ -349,7 +349,16 @@ const cursorOptions = (
   configCwd: string | undefined,
 ): Effect.Effect<Parameters<typeof selectedHarnessAdapters>[0]['cursorCsv'], SourceRunError> =>
   resolveCursorInputOptions(storage, configCwd).pipe(
-    Effect.mapError((cause) => sourceFailure('cursor.sessions', cause)),
+    Effect.mapError((cause) =>
+      // A config read fails as a `LocalHistoryError` naming the config file.
+      cause instanceof LocalHistoryError && cause.path !== undefined
+        ? new SourceRunError({
+            cause,
+            message: `The ai-usage config is invalid: ${cause.path}`,
+            sourceId: 'cursor.sessions',
+          })
+        : sourceFailure('cursor.sessions', cause),
+    ),
   );
 
 /** What one session-source pass collected from its harness. */
@@ -883,6 +892,11 @@ const runSessionSource = (input: SessionSourceInput, memory: SessionSourceMemory
     }
     yield* reportProgress(context, { phase: 'reading' });
     const availability = yield* input.detect;
+    if (availability.availability === 'misconfigured') {
+      // Only the Cursor detection reads a config. Building its adapter reads that config again and fails
+      // with the cause, so a config that cannot be used fails the run instead of reading as a missing input.
+      yield* input.adapter();
+    }
     if (availability.availability !== 'detected') {
       return sourceUnavailableResult();
     }
