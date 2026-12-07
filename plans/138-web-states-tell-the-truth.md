@@ -1456,4 +1456,6 @@ detail open; the engine checks no revision; the event-lag window).
   `readRevision`) is deleted; `createProjectGroupSave` stays.
 - Remaining limit: after one's own accepted save, a second save from the same
   view is refused until the view shows the first save's publication (with a
-  detail open, until it closes).
+  detail open, until it closes). A view held on a superseded revision past its
+  five-minute served-revision TTL is refused the same way, with the same code,
+  until it reads again.

@@ -1706,6 +1706,7 @@ describe('live usage engine publication', () => {
         mkdir(temporaryRoot, { mode: 0o700, recursive: true }),
       ]);
       const storage = createLocalHistoryStorage(path.join(root, 'home'));
+      let clock = now;
       await Effect.runPromise(initializeUsageStore({ dbPath }));
       await Effect.runPromise(
         importLocalRows({ dbPath, machine: projectMachine, rows: [rowFor('project-a'), rowFor('project-b')] }),
@@ -1722,7 +1723,7 @@ describe('live usage engine publication', () => {
         inboxDirectory,
         initialSourceDetection: 'deferred',
         instanceId: 'efefefef-efef-4fef-8fef-efefefefefef',
-        now: () => now,
+        now: () => clock,
         operatorCwd: root,
         storage,
         temporaryRoot,
@@ -1732,6 +1733,9 @@ describe('live usage engine publication', () => {
       let commands = 0;
       const configPath = aiUsageConfigPath(storage);
       return {
+        advanceClock: (milliseconds: number): void => {
+          clock = new Date(clock.getTime() + milliseconds);
+        },
         configBytes: async (): Promise<string | null> =>
           (await Bun.file(configPath).exists()) ? await Bun.file(configPath).text() : null,
         configPath,
@@ -1739,7 +1743,7 @@ describe('live usage engine publication', () => {
           (await Effect.runPromise(readAiUsageConfig.pipe(Effect.provideService(LocalHistoryStorage, storage))))
             .projectGroups,
         currentRevision: async () =>
-          (await Effect.runPromise(queryCurrentServedReportRevision({ dbPath, now: now.getTime() }))).revision,
+          (await Effect.runPromise(queryCurrentServedReportRevision({ dbPath, now: clock.getTime() }))).revision,
         dispose: async () => await runtime.dispose(),
         run: async (command: UsageEngineCommand) => {
           commands += 1;
@@ -1810,6 +1814,35 @@ describe('live usage engine publication', () => {
         expect(await engine.currentRevision()).not.toBe(read);
         expect(await engine.run(byReference(read, [groupA]))).toMatchObject(succeeded);
         expect((await engine.configuredGroups())?.map((group) => group.id)).toEqual(['group-a']);
+      });
+    });
+
+    test('refuses a replacement read at a superseded revision that has since expired, and writes nothing', async () => {
+      await withEngine(async (engine) => {
+        expect(await engine.run(byValue([groupA]))).toMatchObject(succeeded);
+        const read = await engine.currentRevision();
+        // A publication with no project group write supersedes the revision the view keeps.
+        expect(
+          await engine.run({
+            command: 'replace-project-aliases',
+            projectAliases: [{ match: ['/work/project-b'], name: 'Aliased B' }],
+          }),
+        ).toMatchObject(succeeded);
+        expect(await engine.currentRevision()).not.toBe(read);
+        // Past the served-revision TTL (five minutes): the groups that were read can no longer be checked.
+        engine.advanceClock(6 * 60 * 1000);
+        const before = await engine.configBytes();
+        expect(await engine.run(byReference(read, [groupA, groupB]))).toMatchObject(stale);
+        expect(await engine.configBytes()).toBe(before);
+      });
+    });
+
+    test('refuses a replacement read at a revision the store does not hold, and writes nothing', async () => {
+      await withEngine(async (engine) => {
+        expect(await engine.run(byValue([groupA]))).toMatchObject(succeeded);
+        const before = await engine.configBytes();
+        expect(await engine.run(byReference('unknown-revision', [groupA, groupB]))).toMatchObject(stale);
+        expect(await engine.configBytes()).toBe(before);
       });
     });
 

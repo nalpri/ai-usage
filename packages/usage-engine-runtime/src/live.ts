@@ -703,7 +703,13 @@ export const createLiveUsageEngineMutationPort = (options: LiveUsageEngineMutati
         dbPath: options.dbPath,
         ...(options.now === undefined ? {} : { now: options.now().getTime() }),
         revision: command.revision,
-      }),
+      }).pipe(
+        // A revision past its TTL, or one the store no longer holds, leaves the groups that were read
+        // uncheckable: the same stale read, which the view leaves by reading again (ADR 0116).
+        Effect.mapError((error) =>
+          error.reason === 'revision-expired' || error.reason === 'revision-unavailable' ? projectGroupsStale() : error,
+        ),
+      ),
     );
     const readGroups = parseProjectGroupConfigs(served.support.projectGroupConfigs ?? []);
     const selectorsByReference = new Map<UsageEngineProjectSourceReference, ProjectSourceSelector>();

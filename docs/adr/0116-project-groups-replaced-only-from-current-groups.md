@@ -51,7 +51,10 @@ with no new field and no stored-format change.
    after they were read.", retry `never`. A source reference the named
    revision does not know (neither its groups nor its report projects) is the
    same stale read seen from the other side, and gets the same code; it
-   replaces the generic `command-rejected` it had.
+   replaces the generic `command-rejected` it had. So does a named revision
+   the support reader refuses as expired (a superseded revision past its
+   served-revision TTL, five minutes today) or as unavailable: the groups that
+   were read can no longer be checked, which the view leaves by reading again.
 4. **No protocol bump.** `USAGE_ENGINE_PROTOCOL_VERSION` stays 4. Engine, web,
    CLI and MCP are built and started from one checkout against one
    rendezvous; a client that did not know the code would read the answer as an
@@ -75,13 +78,18 @@ with no new field and no stored-format change.
 
 - An open session detail no longer refuses a save after a publication that
   wrote no project group; only a save whose groups really changed underneath
-  is refused.
+  is refused, within the expiry window below.
 - A save from a tab that has not heard of another tab's, a cleanup's or a hand
   edit's change is refused instead of overwriting it.
 - **Remaining limit.** After one's own accepted save, a second save from the
   same view is refused until the view shows the publication of the first,
   because the view's revision predates it. With a session detail open that
   means closing it; the report's freshness line already names that way out.
+- **Expiry window.** A view held on a superseded revision can save only while
+  that revision has not expired (five minutes after the publication that
+  superseded it). Past that, even with no group change, the save is refused as
+  stale until the view reads again: with a session detail open, until it
+  closes.
 - A repository `ai-usage.config.ts` that defines `projectGroups` overrides the
   home config at publication, so the served groups are the repository's while
   the write replaces the home config's: every save by reference is then
