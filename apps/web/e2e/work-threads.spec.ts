@@ -1490,6 +1490,35 @@ test('a second task action in the same task as the first says the first is still
   });
 });
 
+test('a follow-up restore in the same task as a pending task action says the action is still being recorded', async ({
+  page,
+  request,
+}) => {
+  const task = await createTask(request);
+  await open(page, task.threadId);
+  await endFollowUp(page);
+  const ended = page.getByRole('status').filter({ hasText: 'Follow-up ended' });
+  await expect(ended.getByRole('button', { name: 'Undo', exact: true })).toBeEnabled();
+  const reopening = await holdCommands(page);
+  await clickInOneTask(
+    page.getByRole('button', { name: 'Reopen', exact: true }).first(),
+    ended.getByRole('button', { name: 'Undo', exact: true }),
+  );
+  await expect(page.getByRole('alert')).toHaveText(DETAIL_BUSY);
+  await expect.poll(() => reopening.sent.length).toBe(1);
+  await assertAxe(page);
+
+  reopening.release();
+  await expect(page.getByRole('status').filter({ hasText: 'Follow-up reopened' })).toBeVisible();
+  await expect(page.getByText(DETAIL_BUSY, { exact: true })).toHaveCount(0);
+  expect(reopening.sent).toHaveLength(1);
+  expect(reopening.sent[0]).toMatchObject({ op: 'set-follow-state', threadId: task.threadId, to: 'following' });
+  expect((await detail(request, task.threadId)).row.thread).toMatchObject({
+    followRevision: 3,
+    followState: 'following',
+  });
+});
+
 test('a second combine click in the same task as the first says combinations are still being recorded', async ({
   page,
 }) => {
