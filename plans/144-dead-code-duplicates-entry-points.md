@@ -1359,3 +1359,21 @@ Corrections against the tree at `7f0918ea`:
   for subpaths. The override now adds `node:*/**` and `bun:*/**`, so every
   `node:` and `bun:` specifier at any depth is rejected except exactly
   `node:crypto`, `node:path` and `bun:test`.
+
+### Packet H (2026-12-07)
+
+- `App.Locals.runtimeMode` is required (`apps/web/src/app.d.ts`). The hook
+  (`handleApplicationRequest` in `apps/web/src/hooks.server.ts`) sets it before
+  any `resolve`, and the earlier handles of the `sequence` reach a route only
+  through it, so the ten route fallbacks (`?? 'live'`) were deleted: the report
+  layout compares `locals.runtimeMode !== 'live'`, the other nine read
+  `locals.runtimeMode` directly.
+- `route-load-dependencies.test.ts`: the probe's `locals` is typed as
+  `App.Locals`, the five server probes pass `runtimeMode: 'live'` (no
+  expectation changed), a `@ts-expect-error` on an `App.Locals` without a mode
+  fails the type check while the field is optional, and the root layout
+  document load is asserted per mode (demo: demo mode, empty quota state, no
+  in-process client; live: one quota read).
+- Behaviour is unchanged: the per-mode cases pass with the fallbacks too,
+  because `?? 'live'` kept a given mode; only the type check tells the two
+  trees apart.
