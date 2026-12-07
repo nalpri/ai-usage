@@ -35,7 +35,10 @@ objects refused unknown keys.
    SDK as both `~standard.validate` and `~standard.jsonSchema`, so the call is
    validated and advertised from the same schema under the same policy:
    unknown keys are refused at every level (`onExcessProperty: 'error'`), all
-   issues are reported, and no issue carries the value sent. The one open
+   issues are reported, and a refusal names the path of the field, including
+   the name of an unknown key cut to 64 characters followed by `…` (it tells
+   the calling model which argument to drop; a declared field name is never
+   cut), and never a value sent. The one open
    object is the reserved `working-tree` delegation scope (an index signature,
    so its extra keys are not excess), which the composition refuses by reason.
    It takes fields rather than a schema because Effect's Standard Schema

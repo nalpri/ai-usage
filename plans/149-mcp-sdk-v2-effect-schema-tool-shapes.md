@@ -1054,7 +1054,10 @@ predates `branches`); it stays outside the repository.
   `^4.0.5`. `bun.lock` holds one `effect`; `bun install --frozen-lockfile` passes.
 - **Step 2.** `tool-input.ts` builds every tool input (design decisions 2 and
   3). It imports Effect only from `effect/Schema`, `effect/JsonSchema` and
-  `effect/StandardSchema` (types), so it does not depend on the SDK. A Biome
+  `effect/StandardSchema` (types), so it does not depend on the SDK. A refusal
+  names the path of the field, including the name of an unknown key cut to 64
+  characters followed by `…` (a declared field name is never cut), and never a
+  value sent. A Biome
   override for `packages/mcp-adapter/src` turns `noNamespaceImport` off and
   forbids the `effect` barrel, `Layer`, `Context` and `ManagedRuntime`, like
   the other Effect overrides, but allows `effect/Effect`, which the decoding
