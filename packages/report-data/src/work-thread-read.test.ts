@@ -2812,7 +2812,8 @@ describe('work-thread reader', () => {
       for (const tab of ['open', 'done'] as const) {
         let cursor: string | null = null;
         for (let page = 0; page < 10; page++) {
-          const list = await run(
+          // Annotated: the cursor feeds the next query, so inference alone would be circular.
+          const list: { readonly nextCursor: string | null } = await run(
             queryWorkThreadList({
               dbPath,
               query: { ...QUERY, cursor, limit: WORK_THREAD_VIEW_BOUNDS.maxPageSize, tab },

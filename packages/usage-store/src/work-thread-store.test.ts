@@ -3315,7 +3315,11 @@ describe('Work list page scope before derived activity (characterization)', () =
     const pages: { ids: string[]; next: unknown }[] = [];
     let cursor: string | null = null;
     do {
-      const result = await run(
+      // Annotated: the cursor feeds the next query, so inference alone would be circular.
+      const result: {
+        readonly nextCursor: string | null;
+        readonly rows: readonly { readonly thread: { readonly threadId: string } }[];
+      } = await run(
         fixture.store.queryWorkThreadsPage({ dbPath: fixture.dbPath, query: { ...scope, cursor, limit: 2 } }),
       );
       cursor = result.nextCursor;
