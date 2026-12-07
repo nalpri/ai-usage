@@ -1101,3 +1101,28 @@ Not a plan step: the `cost_known = 0` disagreement inside the report's SQLite ag
   counts, the mean, the priced-session count and the Overview session item's `costKnown`. A harness
   whose only unpriced sessions carry no tokens still reads "partially measured" on both engines; aligning
   that is a report-core change.
+
+### 2026-12-07: later item: sessions without token counters named beside the total
+
+Not a plan step: the follow-up of the report aggregate note above, recorded by ADR 0118 (operator
+decision of 2026-12-07). A report total that holds sessions without token counters stays a lower bound of
+real usage and says so in words beside it, "N of M sessions without token counters"; "≥" on a total's API
+value now means only tokens without a price.
+
+- The root-owned fork test of this plan's Work volume moved into one report-core predicate,
+  `codexForkUsageOwnedByRoot` (`packages/report-core/src/usage-row.ts`). `sessionVolumeOf` calls it with
+  its former inputs, so no Work result changes. Report-core's `unmeasuredSessionCount` counts an
+  aggregate's usage-unavailable sessions minus the candidates whose campaign root is a measured session of
+  the same aggregate; the SQLite engine mirrors it with `rootOwnedForkCandidateSql` and a measured-roots set
+  per aggregate.
+- The Overview summary, the previous-period summary and every Overview session item carry
+  `unmeasuredSessions` (request-time results; nothing stored, served or fingerprinted changes). The Overview
+  headline, its previous-period line, the Top sessions campaign rows and the Top session card show the
+  sentence; a headline with no measured session reads "—" and gives no percentage.
+- Gate G1: the frozen 50,000-row Overview read test now allows `source_row_json` only inside the candidate
+  fragment's guard (Codex usage-unavailable, cost-known, non-root campaign members); `LIMIT 50001` stays
+  forbidden and the byte budgets stay.
+- An empty `modelSegments` list counts as segments, as this plan's `json_type ... IS NULL` test reads it;
+  the store never holds one (normalization drops it and publication refuses it).
+- The harness, provider, project and model groups, the Breakdown CSV exports and the CLI report follow in
+  `r9-report-partial-price-one-rule`; the Work task volume in this plan's Step 6.
