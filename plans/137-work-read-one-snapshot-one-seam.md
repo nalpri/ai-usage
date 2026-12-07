@@ -1153,9 +1153,17 @@ packet D, D1's recipe applied to the review attempts and the routing of the Work
 - Panel: the routing context and review attempts failures come from Query
   (`createRetainedQueryFailure`; the attempts one keyed by target) and are shown with
   `WorkReadFailure` (labels "Routing context" and "Review attempts"). An answer already read stays
-  through a failed refresh, with the failure and its Retry shown above it (D1's refresh failure),
-  and the launch gate closes on any failed attempts read, as it did when the failure replaced the
-  list. A failure supplied as a prop (fixtures, SSR tests) is said without a Retry: no read of the
+  through a failed refresh, with the failure and its Retry shown above it (D1's refresh failure).
+  A read the launch gate depends on that has failed closes the gate, whether or not an earlier
+  answer of that read is still on screen: a failed routing context read closes it with "Launch is
+  not possible: routing context is unavailable (<tag>)." (the candidate and the declared review
+  targets are built from the context), a failed review attempts read with "Launch is not possible:
+  review attempts are unavailable (<tag>)."; when both failed, the context sentence is shown. A
+  failed quota read (the page's `quotaUnavailable`) qualifies no candidate on the quota answer the
+  page still holds, so a simulation is at most conditional and the launch stays closed on the
+  existing conditional sentence; this matches the panel's "No eligible capacity is assumed.". The
+  engine's own qualification is an answer, not a read, and stays until the next one replaces it.
+  A failure supplied as a prop (fixtures, SSR tests) is said without a Retry: no read of the
   panel stands behind it. The commands catch their rejection (`commandOutcome`) and say the same
   sentences as before. New sentences: "This does not establish that no candidate qualifies.",
   "This does not establish that this session has no review attempt.", and for a failed refresh
@@ -1168,6 +1176,9 @@ packet D, D1's recipe applied to the review attempts and the routing of the Work
   engine failure), the observability projection. The browser test went to
   `apps/web/e2e/work-attempt-production.spec.ts`, not `work-e2e-fixture.spec.ts`: the synthetic
   e2e runtime passes mode `e2e` to the panel and joins no root to a Session, so it never reads the
-  routing context.
+  routing context. The launch gate's rule is pinned by the model test (each failed read, both
+  together), the routing SSR test (a failed quota read with a kept answer gives no candidate a
+  quota) and a production browser case (a real qualification followed by a failed context re-read
+  closes the launch; a passing Retry and a new simulation reopen it).
 - Left: the delegation jobs read of `work-delegations.svelte` still answers `ok: false`; it belongs
   with plan 138's Delegation Retry.
