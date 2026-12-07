@@ -864,7 +864,12 @@ describe('review attempt store', () => {
           },
         }),
       ),
-    ).toEqual({ applied: true });
+    ).toEqual({
+      applied: true,
+      recorded: true,
+      releaseEvidence: 'outcome-recorded-late',
+      releasedAt: '2026-10-22T10:01:00.000Z',
+    });
     await run(
       releaseReviewAttemptReservation({
         at: '2026-10-22T10:02:00.000Z',
@@ -1479,7 +1484,17 @@ describe('a stored review attempt that decodes but fails its shape check', () =>
           await run(
             releaseReviewAttemptReservation({ at: RELEASED, attemptId: 'attempt-1', dbPath, evidence: DECLARED }),
           ),
-        ).toEqual({ applied: cell.applied });
+        ).toEqual(
+          cell.applied
+            ? {
+                applied: true,
+                // Recorded unless a complete pair stood; the answer is the pair the row holds after the write.
+                recorded: cell.planted.releasedAt === null || cell.planted.releaseEvidence === null,
+                releaseEvidence: cell.after.releaseEvidence,
+                releasedAt: cell.after.releasedAt,
+              }
+            : { applied: false },
+        );
         const { read, ...stored } = cell.after;
         expect(readStored(dbPath)).toEqual({ ...stored, state: cell.state });
         await expectRead(read, { releaseEvidence: stored.releaseEvidence, releasedAt: stored.releasedAt });
@@ -1649,6 +1664,58 @@ describe('a review store answer names what the store holds', () => {
       const listed = await run(queryReviewAttempts({ dbPath, limit: 20, target: ofTarget }));
       expect(listed.attempts.map((attempt) => attempt.attemptId)).toEqual(refusals.toReversed().slice(0, 20));
       expect(listed).toMatchObject({ skipped: 0, truncated: true, unreadable: [] });
+    });
+  });
+
+  describe('releaseReviewAttemptReservation', () => {
+    const SETTLED_AT = '2026-10-22T10:01:00.000Z';
+    const DECLARED_AT = '2026-10-22T10:02:00.000Z';
+
+    test('the answer is the pair the row holds: an earlier complete pair stands and is answered as not recorded by this write', async () => {
+      const dbPath = await createStore();
+      await plantHeldAttempt(dbPath);
+
+      expect(
+        await run(
+          releaseReviewAttemptReservation({
+            at: SETTLED_AT,
+            attemptId: 'attempt-held',
+            dbPath,
+            evidence: 'process-absent',
+          }),
+        ),
+      ).toEqual({ applied: true, recorded: true, releaseEvidence: 'process-absent', releasedAt: SETTLED_AT });
+      expect(
+        await run(
+          releaseReviewAttemptReservation({
+            at: DECLARED_AT,
+            attemptId: 'attempt-held',
+            dbPath,
+            evidence: 'operator-declared-ended',
+          }),
+        ),
+      ).toEqual({ applied: true, recorded: false, releaseEvidence: 'process-absent', releasedAt: SETTLED_AT });
+    });
+
+    test('a stored instant without evidence is completed by this write and answered with the stored instant', async () => {
+      const dbPath = await createStore();
+      await plantHeldAttempt(dbPath);
+      rawWrite(
+        dbPath,
+        `UPDATE review_attempts SET released_at = ?, release_evidence = NULL WHERE attempt_id = 'attempt-held'`,
+        SETTLED_AT,
+      );
+
+      expect(
+        await run(
+          releaseReviewAttemptReservation({
+            at: DECLARED_AT,
+            attemptId: 'attempt-held',
+            dbPath,
+            evidence: 'operator-declared-ended',
+          }),
+        ),
+      ).toEqual({ applied: true, recorded: true, releaseEvidence: 'operator-declared-ended', releasedAt: SETTLED_AT });
     });
   });
 });

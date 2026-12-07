@@ -140,6 +140,20 @@ export interface ReleaseReviewAttemptReservationInput {
   readonly outcome?: Omit<ReviewAttemptPatch, 'guarantee' | 'scope' | 'startedAt' | 'state'>;
 }
 
+/**
+ * What a release left on the row. `applied: false` when no `lost` row was written. Otherwise the
+ * release pair the row holds after the write, read back from the write itself, and whether this
+ * write recorded or completed that pair (`false`: a complete pair an earlier release recorded stood).
+ */
+export type ReleaseReviewAttemptReservationResult =
+  | { readonly applied: false }
+  | {
+      readonly applied: true;
+      readonly recorded: boolean;
+      readonly releaseEvidence: string | null;
+      readonly releasedAt: string | null;
+    };
+
 export interface TransitionReviewAttemptInput {
   /** Becomes `updated_at`; a heartbeat is a transition with an empty patch. */
   readonly at: string;
@@ -707,40 +721,68 @@ export const markReviewAttemptsLost = (
     }),
   );
 
+const textOrNull = (value: unknown): string | null => (typeof value === 'string' ? value : null);
+
+/**
+ * The release write, inside the caller's transaction: the pair read before the write is the one the
+ * write saw, and the pair it returns is the one the row holds after it.
+ */
+const writeRelease = (
+  db: SqliteDatabase,
+  input: ReleaseReviewAttemptReservationInput,
+): ReleaseReviewAttemptReservationResult => {
+  const before = db
+    .query(`SELECT released_at, release_evidence FROM review_attempts WHERE attempt_id = ? AND state = 'lost'`)
+    .get(input.attemptId) as { release_evidence: unknown; released_at: unknown } | null;
+  const assignments = [
+    'updated_at = ?',
+    'released_at = COALESCE(released_at, ?)',
+    'release_evidence = CASE WHEN released_at IS NULL OR release_evidence IS NULL THEN ? ELSE release_evidence END',
+  ];
+  const values: unknown[] = [input.at, input.at, input.evidence];
+  const outcome: ReviewAttemptPatch = input.outcome ?? {};
+  for (const [key, column] of Object.entries(PATCH_COLUMNS) as [keyof ReviewAttemptPatch, string][]) {
+    if (!(key in outcome) || key === 'state' || key === 'scope' || key === 'guarantee' || key === 'startedAt') {
+      continue;
+    }
+    assignments.push(`${column} = ?`);
+    values.push(patchValue(key, outcome[key]));
+  }
+  const written = db
+    .query(`
+      UPDATE review_attempts SET ${assignments.join(', ')} WHERE attempt_id = ? AND state = 'lost'
+      RETURNING released_at, release_evidence
+    `)
+    .all(...values, input.attemptId) as { release_evidence: unknown; released_at: unknown }[];
+  const [after] = written;
+  if (after === undefined || before === null) {
+    return { applied: false };
+  }
+  // The same condition as the evidence's CASE: a complete stored pair stands, anything else is
+  // recorded or completed by this write.
+  const completeBefore = before.released_at !== null && before.release_evidence !== null;
+  return {
+    applied: true,
+    recorded: !completeBefore,
+    releaseEvidence: textOrNull(after.release_evidence),
+    releasedAt: textOrNull(after.released_at),
+  };
+};
+
 /**
  * Releases a lost attempt's reservation with the evidence that ended it, and records the outcome
  * the launching engine observed when one arrived late. Applies only to a `lost` row; the state
  * stays `lost` (contact was lost, that is history) and the row is left with a complete release pair:
  * a complete stored pair stands (the first release recorded), a stored instant without evidence keeps
  * its instant and receives this evidence, and an evidence stored without its instant is replaced by
- * this release's evidence and instant.
+ * this release's evidence and instant. The answer is the pair the row holds after the write.
  */
 export const releaseReviewAttemptReservation = (
   input: ReleaseReviewAttemptReservationInput,
-): Effect.Effect<TransitionReviewAttemptResult, UsageStoreError> =>
+): Effect.Effect<ReleaseReviewAttemptReservationResult, UsageStoreError> =>
   withUsageStoreWriter(input.dbPath, (db) =>
     Effect.try({
-      try: () => {
-        const assignments = [
-          'updated_at = ?',
-          'released_at = COALESCE(released_at, ?)',
-          'release_evidence = CASE WHEN released_at IS NULL OR release_evidence IS NULL THEN ? ELSE release_evidence END',
-        ];
-        const values: unknown[] = [input.at, input.at, input.evidence];
-        const outcome: ReviewAttemptPatch = input.outcome ?? {};
-        for (const [key, column] of Object.entries(PATCH_COLUMNS) as [keyof ReviewAttemptPatch, string][]) {
-          if (!(key in outcome) || key === 'state' || key === 'scope' || key === 'guarantee' || key === 'startedAt') {
-            continue;
-          }
-          assignments.push(`${column} = ?`);
-          values.push(patchValue(key, outcome[key]));
-        }
-        db.query(`
-            UPDATE review_attempts SET ${assignments.join(', ')} WHERE attempt_id = ? AND state = 'lost'
-          `).run(...values, input.attemptId);
-        const changed = (db.query('SELECT changes() AS changed').get() as { changed: number }).changed;
-        return { applied: changed > 0 };
-      },
+      try: () => inTransaction(db, () => writeRelease(db, input)),
       catch: (cause) => usageStoreError('releaseReviewAttemptReservation', input.dbPath, cause, 'storage-failure'),
     }),
   );

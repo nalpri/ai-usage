@@ -830,15 +830,25 @@ export const createReviewAttemptService = (options: ReviewAttemptServiceOptions)
       }
     }
     const at = now().toISOString();
-    await gated(
+    const written = await gated(
       () =>
         Effect.runPromise(
           releaseReviewAttemptReservation({ at, attemptId: attempt.attemptId, dbPath: options.dbPath, evidence }),
         ),
       signal,
     );
+    // The answer is the pair the store holds after the write. Another release (a settlement, a late
+    // worker) that recorded a complete pair while the engine looked already released the attempt.
+    if (!(written.applied && written.recorded)) {
+      return answer('not-held');
+    }
+    if (written.releaseEvidence !== evidence) {
+      throw new Error(
+        `Review attempt ${attempt.attemptId} was released with ${evidence} but the store holds ${written.releaseEvidence ?? 'no evidence'}`,
+      );
+    }
     report(`usage-engine review-attempt=released attempt=${attempt.attemptId} evidence=${evidence}`);
-    return answer('released', { evidence, releasedAt: at });
+    return answer('released', { evidence, releasedAt: written.releasedAt });
   };
 
   const stop: ReviewAttemptService['stop'] = async (command, signal) => {
