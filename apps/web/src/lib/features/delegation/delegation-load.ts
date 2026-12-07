@@ -5,7 +5,7 @@ import {
   createDelegationClient,
   DELEGATION_SETTINGS_UNAVAILABLE,
   type DelegationErrorTag,
-  DelegationSettingsReadError,
+  DelegationReadError,
 } from '../../rpc/delegation-client';
 import { createAwaitedRouteQueryState, type RouteQueryLoadOptions } from '../shell/query-load';
 import { type DelegationSection, delegationSectionFor } from './delegation-model';
@@ -44,7 +44,7 @@ const isAbortError = (cause: unknown): boolean => cause instanceof Error && caus
 
 /** What the page shows of a failed read: the typed error's tag and message, fixed text for anything else. */
 const settingsLoadFailure = (cause: unknown): DelegationSettingsLoadFailure =>
-  cause instanceof DelegationSettingsReadError
+  cause instanceof DelegationReadError
     ? { message: cause.message, tag: cause.tag }
     : { message: DELEGATION_SETTINGS_UNAVAILABLE, tag: 'Unavailable' };
 

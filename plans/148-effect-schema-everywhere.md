@@ -1178,48 +1178,55 @@ changed.
   delegation settings model): gzip 344,228 B to 344,333 B (+105 B), brotli
   300,983 B to 301,152 B (+169 B). No `Bundle-Growth:` line was needed.
 
-## Execution note (2026-12-07): packet B4, Work attention and Work threads
+## Execution note (2026-12-07): packet E2, review attempts
 
-Executed on `plan-148-b4-work-contract-schemas`, on top of `7df7484b`.
+Executed on `plan-148-e2-review-attempt-stored-rows`, on top of `a4dc942d`,
+as item `r8-148-E2-review` of the 2026-12-06 campaign. The review attempt
+family is not in the E2 list above; the seam inventory names it
+(`review_attempts.*`).
 
-- **Split.** This half converts `packages/web-contract/src/work.ts` and
-  `work-threads.ts` and their consumers. The Work attempts family
-  (`work-attempts.ts` and `apps/web/src/lib/server/rpc/work-attempts.ts`) moves to
-  the next item, after plan 137 packet D step 5 rewrites its availability
-  envelopes. `work-routing.ts` was already converted by B3.
-- **Oracles first** (`4a7e3dcd`, on unchanged code): `work.test.ts` and
-  `work-threads.test.ts` validate through `standardValidate`, and rows, episodes
-  and detail data are read through the procedure outputs that embed them. A
-  characterization table per procedure records the whole decoded value of each
-  accepted case and the faulty paths of each refused one. Accepted list, detail
-  and command answers pin the normalization of the frozen parsers (missing
-  optional keys become `null`, timestamps become canonical, unknown observation
-  keys are dropped).
-- **Conversion** (`4cdea41a`). Each procedure input and output is wrapped
-  once with `contractSchema`; nested schemas stay raw; outputs read plain finite
-  JSON first (`jsonWire`). The `parse*Output` helpers keep their names and use
-  `ownedParser`. The exported types derive from the schemas, and every consumer
-  type-checks unchanged. `rpc/work.ts` decodes inside its existing `try`, so a
-  refusal and a throwing decode are both `Unavailable`. The attention client
-  checks its input with `ownedParser` and still throws before any request.
-- **New helper `taggedUnion(tag, members)`** in `schema-conventions.ts`. It
-  reads the tag first, the way valibot `variant` did, so an unknown or missing
-  tag is refused at the tag's path. `Schema.Union` reports it at the union's
-  path, which would have moved recorded paths (fact kind, scope kind, resume
-  kind, command `ok`).
-- **Bridges kept for phase E** (decision 9). `frozenSchema` is a local adapter
-  over `handParser` that refuses a parser's `null` and keeps its normalized
-  value. It wraps `parseWorkThread`, `parseWorkThreadLink`,
-  `parseWorkThreadEvent`, `parseCheckoutStatusObservation`,
-  `parsePullRequestObservation`, `parseJiraIssueObservation`, the local
-  `apiValue` over `parseApiPriceMeasurement`, and `parseWorkThreadCommand`
-  (packet C4 converts that one).
-- **Malformed input refused differently.** Each of these cases is marked
-  "Effect Schema" in the tables. Unknown keys are all reported, where valibot
-  stopped at the first. An array is refused at the root, where valibot read it
-  as an object; the attention input even accepted `[]` as `{}`. A domain parser
-  that throws, instead of answering `null`, is now one issue rather than an
-  exception. No other recorded case changed.
-- **First load** (`bun bundle/closure-delta.ts` against a build of
-  `7df7484b`): gzip went from 344,228 B to 344,280 B (+52 B) and brotli
-  from 300,983 B to 301,045 B (+62 B). No `Bundle-Growth:` line was needed.
+- **Oracle first, on unchanged code** (`51654a28`):
+  `packages/report-core/src/work-attempts-characterization.test.ts`, 1,882
+  stored shapes fed through `parseReviewAttempt`, `parseReviewAttemptScope`,
+  `parseReviewHarnessGuarantee` and `unreadableReviewAttemptFromColumns`, each
+  result pinned whole (refused, or the sha256 of the exact output with key
+  order, holes and `-0` included): every state, result kind, acceptance and
+  release evidence, each optional column absent and present, scope files at
+  and over the bound, each file status and coverage, repository prefixes,
+  one over each bound, extra keys at each level, array holes, unsafe
+  integers, a declaration absent and present. Store cases in
+  `review-attempt-store.test.ts` read planted columns through
+  `queryReviewAttempts`. All passed on `a4dc942d` before any conversion.
+- **Conversion** (`264c383c` scope, `2b329d89` guarantee, `c768078a`
+  attempt): each parser checks its input with one `storedGuard` (unknown keys
+  refused at every level, the scope and guarantee schemas nested in the
+  attempt schema) and builds its result from the original values, with the
+  same normalization (instants, checkout path). The leaf checks reuse the
+  predicates the hand guards used and the cross-field rules are filters, so
+  acceptance is unchanged; the table passes unchanged. The setting source
+  and tool lists keep their hand check as a declared guard, because
+  `Array.prototype.every` skips holes and an element-wise array schema would
+  refuse them. One known difference outside JSON: an own symbol key, which
+  `Object.keys` ignored and the schema refuses; no caller can produce one (the
+  store builds the attempt as an object literal from columns and
+  `JSON.parse` output, the collector builds the scope as a literal). The
+  failure policies stay in the store (a JSON column that does not decode
+  fails the read as `corrupt`; a refused row is skipped, counted and listed
+  by `unreadableReviewAttemptFromColumns`, unchanged).
+- **Hand guards still embedded**: `parseExecutorDeclarations` (the store
+  re-parses the stored declaration with it first; the attempt schema checks
+  only an object or `null`), and `unreadableReviewAttemptFromColumns`, kept as
+  it was so the release tuple of a refused row cannot move.
+- **Store-copy comparison** (operator answer of 2026-12-05):
+  `tools/compare-stored-guards.ts` gained a `reviewAttempts` family
+  (`64d00ce5`) that reads every stored attempt through `queryReviewAttempts`,
+  one read per (machine, target, state) partition. On a `VACUUM INTO` copy of
+  the real store, the outputs of the branch and of a detached worktree of
+  `a4dc942d` were byte-identical (no truncated read, no stored row newly
+  rejected). The characterization table remains the evidence for shapes a
+  store copy does not hold. The copy and the worktree were deleted.
+- **First load**: the converted parsers stay out of it. They sit in a lazy
+  chunk two route nodes share; the initial closure grew by 120 B gzip (brotli
+  +111 B), one more export of the shared Effect Schema chunk and the chunk
+  renames it causes (`bun bundle/closure-delta.ts` against a build of
+  `a4dc942d`).

@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import type { DelegationSettingsQueryClient } from '../../query/options/delegation';
 import { createWebRpcClient } from '../../rpc/client';
-import { DelegationSettingsReadError } from '../../rpc/delegation-client';
+import { DelegationReadError } from '../../rpc/delegation-client';
 import { deferredDelegationPageData, loadDelegationPageData } from './delegation-load';
 import { SYNTHETIC_DELEGATION_SETTINGS } from './delegation-synthetic';
 
@@ -33,7 +33,7 @@ describe('Delegation document load', () => {
     const data = await loadWith({
       settings: () =>
         Promise.reject(
-          new DelegationSettingsReadError('IncompatibleStore', 'The local store is older than this build.', {
+          new DelegationReadError('IncompatibleStore', 'The local store is older than this build.', {
             defined: true,
             reason: 'incompatible-store',
           }),
