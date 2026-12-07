@@ -1,0 +1,147 @@
+import { describe, expect, test } from 'bun:test';
+import { existsSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { plugin } from 'bun';
+import { compileModule } from 'svelte/compiler';
+
+const NAMESPACE = 'destination-modules-client';
+const NAMESPACED = new RegExp(`^${NAMESPACE}:`, 'u');
+const ANY_PATH = /.*/u;
+const FIXTURE = fileURLToPath(new URL('./destination-modules.fixture.svelte.ts', import.meta.url));
+const RELATIVE_IMPORT = /from\s*(['"])(\.{1,2}\/[^'"]+)\1/gu;
+const SVELTE_IMPORT = /from\s*(['"])svelte\1/gu;
+const SERVER_ENTRY = /index-server\.js$/u;
+
+/** Bun resolves `svelte` to its server entry; the client one owns `flushSync` as a browser sees it. */
+const svelteServerEntry = fileURLToPath(import.meta.resolve('svelte'));
+if (!SERVER_ENTRY.test(svelteServerEntry)) {
+  throw new Error(`Expected the svelte server entry, got ${svelteServerEntry}.`);
+}
+const svelteClientEntry = svelteServerEntry.replace(SERVER_ENTRY, 'index-client.js');
+
+// The fixture and every rune module it reaches (`*.svelte.ts`) are compiled for the client under their
+// own namespace, so `$state`, `$derived` and `$effect` behave as they do in the browser, in module
+// instances of their own (another test file of the same run may load them as plain TypeScript).
+plugin({
+  name: 'destination modules rune modules (client)',
+  setup(build) {
+    build.onResolve({ filter: NAMESPACED }, ({ path: specifier }) => ({
+      namespace: NAMESPACE,
+      path: specifier.slice(NAMESPACE.length + 1),
+    }));
+    build.onLoad({ filter: ANY_PATH, namespace: NAMESPACE }, async ({ path: file }) => {
+      const source = await Bun.file(file).text();
+      const stripped = new Bun.Transpiler({ loader: 'ts' }).transformSync(source);
+      const { js } = compileModule(stripped, { filename: file, generate: 'client' });
+      return {
+        contents: js.code
+          .replace(SVELTE_IMPORT, `from ${JSON.stringify(svelteClientEntry)}`)
+          .replace(RELATIVE_IMPORT, (_match, _quote: string, specifier: string) => {
+            // A namespaced module resolves no relative import: each becomes absolute, and a rune module
+            // (`*.svelte.ts`) joins the namespace.
+            const resolved = path.resolve(path.dirname(file), specifier);
+            if (resolved.endsWith('.svelte') && existsSync(`${resolved}.ts`)) {
+              return `from ${JSON.stringify(`${NAMESPACE}:${resolved}.ts`)}`;
+            }
+            return `from ${JSON.stringify(existsSync(`${resolved}.ts`) ? `${resolved}.ts` : resolved)}`;
+          }),
+        loader: 'js',
+      };
+    });
+  },
+});
+
+const { mountDestinationSurface } = (await import(
+  `${NAMESPACE}:${FIXTURE}`
+)) as typeof import('./destination-modules.fixture.svelte');
+
+const bootstrapFailure = new Error('the bootstrap refused');
+const destinationFailure = new Error('the destination read refused');
+
+type ModuleState = 'failed' | 'keeps failing' | 'loaded';
+type Region = 'module' | 'refusal';
+
+const cells = (['loaded', 'failed', 'keeps failing'] as const).flatMap((module) =>
+  ([null, destinationFailure] as const).flatMap((destination) =>
+    ([null, bootstrapFailure] as const).flatMap((bootstrap) =>
+      (['refusal', 'module'] as const).map((pressed) => ({ bootstrap, destination, module, pressed })),
+    ),
+  ),
+);
+
+const cellName = (cell: {
+  bootstrap: Error | null;
+  destination: Error | null;
+  module: ModuleState;
+  pressed: Region;
+}): string =>
+  `module ${cell.module}, read ${cell.destination ? 'failed' : 'ok'}, bootstrap ${cell.bootstrap ? 'failed' : 'ok'}, ${cell.pressed} Retry`;
+
+describe('a report destination whose module and reads can fail', () => {
+  for (const cell of cells) {
+    test(cellName(cell), async () => {
+      const surface = await mountDestinationSurface(cell);
+      try {
+        // What is shown: the refusal region names the first failing read; the module failure is its own.
+        const refusal = cell.bootstrap ?? cell.destination;
+        const module = cell.module === 'loaded' ? null : 'breakdown';
+        expect(surface.shown).toEqual({ module, refusal });
+        const before = surface.asked;
+
+        const pressed = await surface.press(cell.pressed);
+        // A Retry exists only beside the failure it answers.
+        expect(pressed).toBe(cell.pressed === 'module' ? module !== null : refusal !== null);
+        if (!pressed) {
+          expect(surface.asked).toEqual(before);
+          return;
+        }
+
+        if (cell.pressed === 'refusal') {
+          // The data Retry asks the read the region names, never the module.
+          expect(surface.asked).toEqual({
+            bootstrap: before.bootstrap + (cell.bootstrap ? 1 : 0),
+            destination: before.destination + (cell.bootstrap ? 0 : 1),
+            module: before.module,
+          });
+          // The module failure stays the same mounted region at every render.
+          expect(surface.renders.every((render) => render.module === module)).toBe(true);
+          expect(surface.shown).toEqual({ module, refusal });
+          return;
+        }
+
+        // The module Retry asks the module again, never a read.
+        expect(surface.asked).toEqual({ ...before, module: before.module + 1 });
+        // The refusal region stays at every render, and the module failure stays while its load runs.
+        expect(surface.renders.every((render) => render.refusal === refusal)).toBe(true);
+        const after = cell.module === 'keeps failing' ? 'breakdown' : null;
+        expect(surface.renders.every((render) => render.module === 'breakdown' || render.module === after)).toBe(true);
+        expect(surface.renders.filter((render) => render.module === null).length).toBeLessThanOrEqual(1);
+        expect(surface.shown).toEqual({ module: after, refusal });
+        expect(surface.loadedBreakdown).toBe(after === null ? 'breakdown module' : undefined);
+      } finally {
+        surface.dispose();
+      }
+    });
+  }
+
+  test('asks the destination read at every press while its module keeps failing', async () => {
+    const surface = await mountDestinationSurface({
+      bootstrap: null,
+      destination: destinationFailure,
+      module: 'keeps failing',
+    });
+    try {
+      for (const press of [1, 2, 3]) {
+        await surface.press('refusal');
+        expect(surface.asked.destination).toBe(press);
+      }
+      expect(surface.asked.module).toBe(1);
+      await surface.press('module');
+      expect(surface.asked).toEqual({ bootstrap: 0, destination: 3, module: 2 });
+      expect(surface.shown).toEqual({ module: 'breakdown', refusal: destinationFailure });
+    } finally {
+      surface.dispose();
+    }
+  });
+});

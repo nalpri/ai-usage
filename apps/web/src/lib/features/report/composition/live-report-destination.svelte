@@ -75,7 +75,7 @@
     sessionWindowView,
   } from '../../../query/options/session-window';
   import { resetReportRegionQueries } from '../../../query/report-region-recovery';
-  import { askUntilReadEnds, reportSurfaceRead, type SurfaceRead } from '../../../query/retained-failure.svelte';
+  import { reportSurfaceRead, type SurfaceRead } from '../../../query/retained-failure.svelte';
   import type { ReportClient } from '../../../rpc/report-client';
   import type { SessionClientAdapter } from '../../../rpc/session-client';
   import { missingDetailRouteMessage, routeForSelection } from '../../sessions/detail/detail-selection';
@@ -103,8 +103,8 @@
   import { reportEmptyStateFor } from '../report-empty-state';
   import type { WebReportPayloadWithoutRows } from '../web-report-payload';
   import { activeTimelineSeriesKeys } from './active-timeline-series';
+  import { createDestinationModules, destinationReadRetry } from './destination-modules.svelte';
   import { importReportLazyModule } from './lazy-module-e2e-fixture';
-  import { createLazyModuleLoader } from './lazy-module-loader';
   import {
     destinationFingerprint,
     type FocusedReportDestination,
@@ -121,9 +121,6 @@
     reportTabTargetFor,
     reportTimelineForSearch,
   } from './report-tab-target';
-
-  type DashboardBreakdownModule = typeof import('../breakdown/dashboard-breakdown.svelte');
-  type SessionsDestinationModule = typeof import('./sessions-destination.svelte');
 
   let {
     bootstrapFailure = null,
@@ -187,29 +184,21 @@
   let cleaningProjectWarningGroupId = $state<string>();
   let projectWarningCleanupError = $state<string>();
   let campaignSessionControls = $state<CampaignSessionControlsBinding | null>(null);
-  let dashboardBreakdownModule = $state<DashboardBreakdownModule>();
-  let dashboardBreakdownLoadFailed = $state(false);
-  let sessionsDestinationModule = $state<SessionsDestinationModule>();
-  let sessionsDestinationLoadFailed = $state(false);
-  const dashboardBreakdownLoader = createLazyModuleLoader({
-    importModule: () =>
+  // A view module that failed to load is shown with its own Retry; the data Retry only asks the read.
+  const modules = createDestinationModules({
+    breakdown: () =>
       importReportLazyModule({
         enabled: runtimeMode === 'e2e',
         importModule: () => import('../breakdown/dashboard-breakdown.svelte'),
         target: 'breakdown',
       }),
-    onFailureChange: (failed) => (dashboardBreakdownLoadFailed = failed),
-    onLoaded: (module) => (dashboardBreakdownModule = module),
-  });
-  const sessionsDestinationLoader = createLazyModuleLoader({
-    importModule: () =>
+    requested: () => primary,
+    sessions: () =>
       importReportLazyModule({
         enabled: runtimeMode === 'e2e',
         importModule: () => import('./sessions-destination.svelte'),
         target: 'sessions',
       }),
-    onFailureChange: (failed) => (sessionsDestinationLoadFailed = failed),
-    onLoaded: (module) => (sessionsDestinationModule = module),
   });
   const sourceControl = useSourceControl();
   const defaultSessionWindowIntent = initialSessionWindowIntent();
@@ -462,36 +451,10 @@
     }
     await retryReportDestination(true);
   };
-  $effect(() => {
-    if (primary === 'breakdown' && !dashboardBreakdownModule) {
-      dashboardBreakdownLoader.start();
-    } else if (primary === 'sessions' && !sessionsDestinationModule) {
-      sessionsDestinationLoader.start();
-    }
-  });
-  const retryReportDestination = async (throwOnError = false): Promise<void> => {
-    if (primary === 'breakdown' && dashboardBreakdownLoadFailed) {
-      await dashboardBreakdownLoader.retry();
-      return;
-    }
-    if (primary === 'sessions' && sessionsDestinationLoadFailed) {
-      await sessionsDestinationLoader.retry();
-      return;
-    }
-    if (throwOnError) {
-      await destinationQuery.refetch({ throwOnError });
-      return;
-    }
-    // A Retry is busy until this settles, so it settles once the read it asked has ended.
-    await askUntilReadEnds(
-      () => destinationQuery.refetch(),
-      () => destinationQuery.refetch({ cancelRefetch: false }),
-      () => mounted,
-    );
-  };
-  const activeDestinationLoadFailed = $derived(
-    (visiblePrimary === 'breakdown' && dashboardBreakdownLoadFailed) ||
-      (visiblePrimary === 'sessions' && sessionsDestinationLoadFailed),
+  // A Retry is busy until this settles, so it settles once the read it asked has ended.
+  const retryReportDestination = destinationReadRetry(
+    () => destinationQuery,
+    () => mounted,
   );
   const bootstrap = $derived(commit?.descriptor.bootstrap ?? initialDescriptor.bootstrap);
   const machineSnapshot = $derived(machineFreshnessSnapshotFromFocused(bootstrap.machineFreshness));
@@ -736,8 +699,8 @@
   {@render activeFilterSummary(regionStaleness.overview)}
 {/snippet}
 {#snippet sessions()}
-  {#if sessionsDestinationModule}
-    {@const SessionsDestination = sessionsDestinationModule.default}
+  {#if modules.sessions}
+    {@const SessionsDestination = modules.sessions.default}
     <SessionsDestination
       destinationScope={commit?.destination.kind === 'sessions' ? commit.destination.sessions : destination.sessions}
       emptyState={reportEmptyState}
@@ -765,8 +728,8 @@
   {/if}
 {/snippet}
 {#snippet breakdownDestination()}
-  {#if commit?.breakdown && dashboardBreakdownModule}
-    {@const DashboardBreakdown = dashboardBreakdownModule.default}
+  {#if commit?.breakdown && modules.breakdown}
+    {@const DashboardBreakdown = modules.breakdown.default}
     <DashboardBreakdown
       data={{
         generatedAt: bootstrap.support.generatedAt,
@@ -810,7 +773,7 @@
 <ReportDestinationPresentation
   activeView={visiblePrimary}
   breakdown={breakdownDestination}
-  breakdownReady={commit?.breakdown !== undefined && dashboardBreakdownModule !== undefined}
+  breakdownReady={commit?.breakdown !== undefined && modules.breakdown !== undefined}
   fetching={destinationQuery.isFetching}
   filters={{
     freshnessStatus: machineFreshnessStatusLabel(machineSnapshot),
@@ -824,8 +787,9 @@
     search,
   }}
   hasOutput={visiblePrimary === 'sessions' || commit !== undefined}
-  loadFailed={activeDestinationLoadFailed}
+  moduleFailed={modules.failure !== null}
   onRetry={retryReportDestination}
+  onRetryModule={modules.retry}
   onRetryRegion={retryReportRegion}
   overview={visiblePrimary === 'overview' && commit?.destination.kind === 'overview'
     ? {
@@ -890,7 +854,7 @@
       }
     : null}
   {sessions}
-  sessionsReady={sessionsDestinationModule !== undefined}
+  sessionsReady={modules.sessions !== undefined}
   staleRegions={regionStaleness}
   {summary}
 />

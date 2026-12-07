@@ -11,6 +11,7 @@
     announce = true,
     focusOnMount = false,
     onFailure = () => undefined,
+    recoveredFocus,
   }: {
     label: string;
     onRetry: () => Promise<void>;
@@ -18,6 +19,8 @@
     announce?: boolean;
     focusOnMount?: boolean;
     onFailure?: () => void;
+    /** Where focus goes when a Retry that held it succeeds and its owner removes this region. */
+    recoveredFocus?: () => HTMLElement | null;
   } = $props();
   let retryButtonElement = $state<HTMLButtonElement>();
   let alive = true;
@@ -45,10 +48,12 @@
   const compactPanel = css({ p: { md: '2px', xl: '12px' }, minW: 0, gap: { md: 0, xl: '8px' } });
   const compactText = css({ srOnly: { md: true, xl: false } });
   const compactMark = css({ display: { base: 'none', md: 'inline', xl: 'none' } });
+  const focusOnNothing = (): boolean => document.activeElement === null || document.activeElement === document.body;
   const retry = async (): Promise<void> => {
     if (pending) {
       return;
     }
+    const heldFocus = retryButtonElement !== undefined && document.activeElement === retryButtonElement;
     pending = true;
     failed = false;
     try {
@@ -66,6 +71,11 @@
         if (alive && failed) {
           retryButtonElement?.focus();
         }
+      }
+      // The Retry succeeded and its owner removed the region: the focus it held goes where the reader
+      // recovered, unless the reader moved it elsewhere meanwhile.
+      if (!(alive || failed) && heldFocus && focusOnNothing()) {
+        recoveredFocus?.()?.focus({ preventScroll: true });
       }
     }
   };
