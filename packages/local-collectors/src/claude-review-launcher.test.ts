@@ -346,9 +346,12 @@ describe('claude review launcher', () => {
       { onInit: () => seeInit() },
       { executable: sleeper.executable },
     );
-    expect(await arrives(initSeen), 'the launcher reported the harness init line').toBe(true);
+    const initArrived = await arrives(initSeen);
+    // Stop the harness before asserting, so a failing run leaves no process behind.
     launch.terminate();
-    expect(await launch.outcome).toMatchObject({
+    const terminated = await launch.outcome;
+    expect(initArrived, 'the launcher reported the harness init line').toBe(true);
+    expect(terminated).toMatchObject({
       failureReason: 'terminated by the engine',
       kind: 'failed',
       nativeSessionId: 'native-fixture-1',
