@@ -3,7 +3,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdtemp, rename, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { Effect } from 'effect';
+import { Cause, Effect, Exit } from 'effect';
 import {
   initializeUsageStore,
   migrateWriterDatabase,
@@ -532,5 +532,63 @@ describe('store opens validate or migrate once per schema state', () => {
     const dbPath = await createStore();
     editStore(dbPath, 'DROP TABLE usage_store_metadata; CREATE TABLE usage_store_metadata (name TEXT PRIMARY KEY);');
     expect(await writerFailureReason(dbPath)).toBe('migration-failure');
+  });
+});
+
+// The writer fixture skips the open's migration, so the version check after it is reached directly.
+describe('store initialization version check', () => {
+  const initializeWithUserVersion = async (userVersion: number) => {
+    const dbPath = `/fixture/initialize-user-version-${userVersion}.sqlite`;
+    const db = new Database(':memory:');
+    db.exec(`PRAGMA user_version = ${userVersion}`);
+    const dispose = setUsageStoreConnectionsForTesting(dbPath, {
+      withUsageStoreWriter: (_path, use) => use(db as unknown as Parameters<typeof use>[0]),
+    });
+    try {
+      return await Effect.runPromiseExit(initializeUsageStore({ dbPath }));
+    } finally {
+      dispose();
+      db.close();
+    }
+  };
+
+  test('a store left at another schema version fails as a typed migration failure, not a defect', async () => {
+    const exit = await initializeWithUserVersion(0);
+    if (!Exit.isFailure(exit)) {
+      throw new Error('Expected the initialization to fail.');
+    }
+    expect(exit.cause.reasons.some(Cause.isDieReason)).toBe(false);
+    const error = exit.cause.reasons.find(Cause.isFailReason)?.error;
+    expect(error).toBeInstanceOf(UsageStoreError);
+    expect(error).toMatchObject({ operation: 'initializeUsageStore', reason: 'migration-failure' });
+  });
+
+  test('a store at the expected schema version resolves to that version', async () => {
+    const exit = await initializeWithUserVersion(USAGE_STORE_SCHEMA_VERSION);
+    expect(exit).toEqual(Exit.succeed(USAGE_STORE_SCHEMA_VERSION));
+  });
+
+  test('lock contention while reading the schema version keeps the storage-failure reason', async () => {
+    const dbPath = '/fixture/initialize-user-version-busy.sqlite';
+    const busyDatabase = {
+      query: () => {
+        throw Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' });
+      },
+    };
+    const dispose = setUsageStoreConnectionsForTesting(dbPath, {
+      withUsageStoreWriter: (_path, use) => use(busyDatabase as unknown as Parameters<typeof use>[0]),
+    });
+    try {
+      const exit = await Effect.runPromiseExit(initializeUsageStore({ dbPath }));
+      if (!Exit.isFailure(exit)) {
+        throw new Error('Expected the initialization to fail.');
+      }
+      expect(exit.cause.reasons.some(Cause.isDieReason)).toBe(false);
+      const error = exit.cause.reasons.find(Cause.isFailReason)?.error;
+      expect(error).toBeInstanceOf(UsageStoreError);
+      expect(error).toMatchObject({ operation: 'initializeUsageStore', reason: 'storage-failure' });
+    } finally {
+      dispose();
+    }
   });
 });

@@ -654,12 +654,23 @@ export const withConfirmationUsageStore = <A>(
 
 export const initializeUsageStore = (input: InitializeUsageStoreInput): Effect.Effect<number, UsageStoreError> =>
   withUsageStoreWriter(input.dbPath, (database) =>
-    Effect.sync(() => {
-      const record = database.query('PRAGMA user_version').get() as { user_version?: unknown } | null;
-      if (record?.user_version !== USAGE_STORE_SCHEMA_VERSION) {
-        throw new Error('Usage store migration did not install the expected schema version');
-      }
-      return USAGE_STORE_SCHEMA_VERSION;
+    Effect.try({
+      try: () => {
+        const record = database.query('PRAGMA user_version').get() as { user_version?: unknown } | null;
+        if (record?.user_version !== USAGE_STORE_SCHEMA_VERSION) {
+          throw new Error('Usage store migration did not install the expected schema version');
+        }
+        return USAGE_STORE_SCHEMA_VERSION;
+      },
+      // A wrong version (or any other failure of the check) is a `migration-failure`; lock contention keeps
+      // `storage-failure`, as on every other writer open path.
+      catch: (cause) =>
+        usageStoreError(
+          'initializeUsageStore',
+          input.dbPath,
+          cause,
+          isBusyStoreCause(cause) ? 'storage-failure' : 'migration-failure',
+        ),
     }),
   );
 
