@@ -24,7 +24,8 @@ after any publication, a collection cycle included, even when no group had
 changed.
 
 Every served revision already stores the project groups of the config it was
-published from (`projectGroupConfigs` in the served local context), so the
+published from: `projectGroupConfigs` in its support (the list the editor
+shows) and, captured from the same config, in its served local context. The
 groups the editor read can be recovered from the revision the command names,
 with no new field and no stored-format change.
 
@@ -36,8 +37,11 @@ with no new field and no stored-format change.
    locked config update (`updateAiUsageConfig`), against the config the write
    replaces; a refusal writes nothing. The engine is the only writer of the
    config and the only place that sees every writer, so the rule lives there.
-   The served groups are read with `queryServedReportRevisionPortableConfig`;
-   the current groups are `config.projectGroups ?? []` of the home config.
+   The served groups are the revision's support `projectGroupConfigs`, read
+   with the support reader the command already used to resolve its references
+   (`queryServedReportRevisionSupport`; the engine runtime reads the store
+   through the writer facade only); the current groups are
+   `config.projectGroups ?? []` of the home config.
 2. **Equality.** Both lists are parsed by `parseProjectGroupConfigs` and
    compared in order, field by field: id, name, and each source selector's
    `gitRemote`, `machineId`, `project` and `sourcePath`. A reorder only comes

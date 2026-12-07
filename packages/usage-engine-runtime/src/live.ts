@@ -54,7 +54,6 @@ import {
   type UsageFileMergeService,
   UsageMergeError,
 } from '@ai-usage/usage-merge';
-import { queryServedReportRevisionPortableConfig } from '@ai-usage/usage-store/reader';
 import {
   initializeUsageStore,
   type PublishServedRevisionValidationCache,
@@ -691,26 +690,27 @@ export const createLiveUsageEngineMutationPort = (options: LiveUsageEngineMutati
   /**
    * Resolves the command's source references against the served revision it names: the selectors of
    * the groups that revision was published with, and the sources of its report projects. Returns those
-   * groups too, which the replacement compares with the config's (ADR 0116). A reference that revision
-   * does not know is the same stale read, refused with the same code.
+   * groups too, which the replacement compares with the config's (ADR 0116). They are the support's
+   * `projectGroupConfigs`, the list the editor shows, captured from the same config as the served
+   * local context's. A reference that revision does not know is the same stale read, refused with the
+   * same code.
    */
   const resolveReferencedProjectGroups = async (
     command: Parameters<UsageEngineMutationPort['replaceProjectGroupsByReference']>[0],
   ): Promise<{ readonly projectGroups: ProjectGroupConfig[]; readonly readGroups: readonly ProjectGroupConfig[] }> => {
-    const revisionInput = {
-      dbPath: options.dbPath,
-      ...(options.now === undefined ? {} : { now: options.now().getTime() }),
-      revision: command.revision,
-    };
-    const [read, served] = await Promise.all([
-      Effect.runPromise(queryServedReportRevisionPortableConfig(revisionInput)),
-      Effect.runPromise(queryServedReportRevisionSupport(revisionInput)),
-    ]);
+    const served = await Effect.runPromise(
+      queryServedReportRevisionSupport({
+        dbPath: options.dbPath,
+        ...(options.now === undefined ? {} : { now: options.now().getTime() }),
+        revision: command.revision,
+      }),
+    );
+    const readGroups = parseProjectGroupConfigs(served.support.projectGroupConfigs ?? []);
     const selectorsByReference = new Map<UsageEngineProjectSourceReference, ProjectSourceSelector>();
     const remember = (selector: ProjectSourceSelector): void => {
       selectorsByReference.set(projectSourceReferenceFor(selector), { ...selector });
     };
-    for (const group of read.projectGroupConfigs) {
+    for (const group of readGroups) {
       for (const selector of group.sources) {
         remember(selector);
       }
@@ -733,7 +733,7 @@ export const createLiveUsageEngineMutationPort = (options: LiveUsageEngineMutati
         }),
       })),
     );
-    return { projectGroups, readGroups: read.projectGroupConfigs };
+    return { projectGroups, readGroups };
   };
 
   return {
