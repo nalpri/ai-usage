@@ -31,6 +31,7 @@
     keptWorkSessionsServerFailure,
     type WorkSessionsObservation,
     workSessionsFailure,
+    workSessionsReadObservation,
   } from '../../query/work-prefetch';
   import { createReportClient } from '../../rpc/report-client';
   import { createSessionClientAdapter } from '../../rpc/session-client';
@@ -272,9 +273,10 @@
   // kept as the declared-outcomes one is: shown only while that request is observed and the browser has
   // neither read nor failed it, then dropped for good.
   // A Retry clears the error of a failed sessions read while it asks again; the failure, its region and its
-  // focused Retry stay until the read of that revision answers.
+  // focused Retry stay until the read of that revision answers. The previous revision's list shown meanwhile
+  // as a placeholder is not that answer (`workSessionsReadObservation`).
   const sessionsReadFailure = createRetainedQueryFailure(
-    () => sessions,
+    () => workSessionsReadObservation(sessions),
     () => revision,
   );
   const sessionsObservation = $derived<WorkSessionsObservation>({

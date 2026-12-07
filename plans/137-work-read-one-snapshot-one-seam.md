@@ -1114,3 +1114,7 @@ Branch `plan-137-b-work-rows-assembled-at-one-seam`, from `aae2afbb`.
   `retainedServerFailureFor` as it keeps the declared-outcomes one (Rule B), so a browser failure or a
   read of another revision replaces the server's sentence. `WorkPageData.initialFailure` is renamed
   `sessionsFailure`. No synthetic runtime produces this failure, so it has no screenshot.
+- The browser's own sessions failure is kept, keyed by the revision it reads, until the read of that
+  same revision answers. A list shown as a placeholder from the previous revision
+  (`keepPreviousData`) is not that answer: `workSessionsReadObservation` reports it as a pending read,
+  so a Retry over a placeholder keeps the region and its focused Retry.

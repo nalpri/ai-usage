@@ -40,6 +40,7 @@ import {
   type WorkSessionsLoadFailure,
   type WorkSessionsObservation,
   workSessionsFailure,
+  workSessionsReadObservation,
   workSessionsRequestKey,
 } from '../../query/work-prefetch';
 import { createWebRpcClient } from '../../rpc/client';
@@ -739,7 +740,8 @@ const bootstrapClient = (answers: Promise<ReportRevisionBootstrapResult>[]) => (
 /**
  * The page's sessions failure over real observers: the server failure kept through the page's own step
  * (`keptWorkSessionsServerFailure`, fed back, dropped for good), each browser failure kept as
- * `createRetainedQueryFailure` keeps it (the sessions one keyed by the revision it reads), the observed
+ * `createRetainedQueryFailure` keeps it (the sessions one keyed by the revision it reads, over
+ * `workSessionsReadObservation` as the page observes it), the observed
  * request computed from the bootstrap.
  */
 const watchSessionsFailure = (
@@ -765,8 +767,9 @@ const watchSessionsFailure = (
   const stop = bootstrapObserver.subscribe((result) => {
     retainedBootstrap = retainedQueryFailure(retainedBootstrap, result);
   });
+  const sessionsRead = () => workSessionsReadObservation(sessionsObserver.getCurrentResult());
   const stopSessions = sessionsObserver.subscribe(() => {
-    retainedSessions = retainedQueryFailureFor(retainedSessions, revisionRead(), sessionsObserver.getCurrentResult());
+    retainedSessions = retainedQueryFailureFor(retainedSessions, revisionRead(), sessionsRead());
   });
   return {
     sentence: () => {
@@ -776,7 +779,7 @@ const watchSessionsFailure = (
         bootstrap: { failure: retainedQueryFailure(retainedBootstrap, read), status: read.status },
         revision: revisionRead(),
         sessions: {
-          failure: retainedQueryFailureFor(retainedSessions, revisionRead(), sessions)?.error ?? null,
+          failure: retainedQueryFailureFor(retainedSessions, revisionRead(), sessionsRead())?.error ?? null,
           isPlaceholderData: sessions.isPlaceholderData,
           status: sessions.status,
         },
@@ -956,6 +959,70 @@ describe('the Work sessions refusal through a bootstrap Retry', () => {
       expect(watch.sentence()).toEqual({ message: null });
       retryRead.resolve();
       await retry;
+      expect(watch.sentence()).toBeNull();
+    } finally {
+      watch.stop();
+      queryClient.clear();
+    }
+  });
+
+  test('keeps the failure of a revision through its Retry while the previous revision is shown as a placeholder', async () => {
+    const newer = 'work-ssr-newer';
+    const newerBootstrap = { ...bootstrap, manifest: { ...bootstrap.manifest, revision: newer } };
+    const queryClient = createWebQueryClient();
+    const bootstrapAnswer = Promise.withResolvers<ReportRevisionBootstrapResult>();
+    const newerReads = [0, 1, 2].map(() => Promise.withResolvers<void>());
+    const client = pageClient(
+      new Map([
+        [revision, [Promise.resolve()]],
+        [newer, newerReads.map((read) => read.promise)],
+      ]),
+    );
+    const bootstrapOptions = reportBootstrapQueryOptions(bootstrapClient([bootstrapAnswer.promise]), { browser: true });
+    queryClient.setQueryData(bootstrapOptions.queryKey, bootstrap);
+    const bootstrapObserver = new QueryObserver(queryClient, bootstrapOptions);
+    const sessionsObserver = new InfiniteQueryObserver(queryClient, sessionsAt(client, revision));
+    const watch = watchSessionsFailure(bootstrapObserver, sessionsObserver, null);
+    try {
+      // R is read.
+      await Bun.sleep(0);
+      expect(sessionsObserver.getCurrentResult().status).toBe('success');
+      expect(watch.sentence()).toBeNull();
+
+      // The bootstrap answers R2; its sessions read fails: the failure is kept.
+      const refetched = bootstrapObserver.refetch();
+      bootstrapAnswer.resolve(newerBootstrap);
+      await refetched;
+      sessionsObserver.setOptions(sessionsAt(client, newer));
+      newerReads[0]?.reject(new Error('offline'));
+      await Bun.sleep(0);
+      expect(sessionsObserver.getCurrentResult().status).toBe('error');
+      expect(watch.sentence()).toEqual({ message: null });
+
+      // Retry of R2 pending: the observer shows R's list as a placeholder and reports success without an
+      // error. That list is not an answer of R2, so the failure, its region and its Retry stay.
+      const retry = sessionsObserver.refetch();
+      await Bun.sleep(0);
+      const pending = sessionsObserver.getCurrentResult();
+      expect(pending.isPlaceholderData).toBe(true);
+      expect(pending.status).toBe('success');
+      expect(pending.fetchStatus).toBe('fetching');
+      expect(watch.sentence()).toEqual({ message: null });
+
+      // The Retry fails again: still the kept failure.
+      newerReads[1]?.reject(new Error('offline'));
+      await retry;
+      expect(sessionsObserver.getCurrentResult().status).toBe('error');
+      expect(watch.sentence()).toEqual({ message: null });
+
+      // A second Retry, pending over the placeholder, then answered: the failure is dropped.
+      const answered = sessionsObserver.refetch();
+      await Bun.sleep(0);
+      expect(sessionsObserver.getCurrentResult().isPlaceholderData).toBe(true);
+      expect(watch.sentence()).toEqual({ message: null });
+      newerReads[2]?.resolve();
+      await answered;
+      expect(sessionsObserver.getCurrentResult().isPlaceholderData).toBe(false);
       expect(watch.sentence()).toBeNull();
     } finally {
       watch.stop();

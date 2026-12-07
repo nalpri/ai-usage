@@ -1,4 +1,4 @@
-import type { QueryStatus } from '@tanstack/svelte-query';
+import type { FetchStatus, QueryStatus } from '@tanstack/svelte-query';
 import { ReportBootstrapUnavailableError, reportUnavailableCopy } from '../features/report/core/report-errors';
 import { createReportClient } from '../rpc/report-client';
 import { createSessionClientAdapter, type SessionClientAdapter } from '../rpc/session-client';
@@ -13,7 +13,7 @@ import {
   workAttentionQueryOptions,
   workAttentionRequest,
 } from './options/work-attention';
-import { retainedServerFailureFor } from './retained-failure.svelte';
+import { type QueryFailureObservation, retainedServerFailureFor } from './retained-failure.svelte';
 
 export interface WorkLoadFailure {
   readonly kind: 'attention-unavailable' | 'bootstrap-unavailable' | 'revision-expired' | 'session-unavailable';
@@ -53,11 +53,31 @@ export interface WorkSessionsObservation {
 /** A read whose failure is kept, even through a pending Retry, has failed. */
 const readStatus = (failure: unknown, status: QueryStatus): QueryStatus => (failure ? 'error' : status);
 
+/** A list shown as a placeholder from another revision (`keepPreviousData`) is not an answer: the read is pending. */
+const sessionsReadStatus = (isPlaceholderData: boolean, status: QueryStatus): QueryStatus =>
+  isPlaceholderData ? 'pending' : status;
+
+/**
+ * The sessions read of the revision the page reads, as its failure is kept (`sessionsReadStatus`). The page
+ * keeps its sessions failure over this observation (`createRetainedQueryFailure`), so the failure, its region
+ * and its focused Retry stay until the read of the same revision answers.
+ */
+export const workSessionsReadObservation = (sessions: {
+  readonly error: Error | null;
+  readonly fetchStatus: FetchStatus;
+  readonly isPlaceholderData: boolean;
+  readonly status: QueryStatus;
+}): QueryFailureObservation => ({
+  error: sessions.error,
+  fetchStatus: sessions.fetchStatus,
+  status: sessionsReadStatus(sessions.isPlaceholderData, sessions.status),
+});
+
 /**
  * The request the page observes and the browser state of its read: the bootstrap read until it answers a
  * revision, then the sessions read of that revision. A read whose failure is kept through its pending Retry
  * has failed. A list still shown from the previous revision (`keepPreviousData`) has not read the new one:
- * it is pending.
+ * it is pending (`workSessionsReadObservation`).
  */
 export const observedWorkSessionsRequest = (
   observation: WorkSessionsObservation,
@@ -69,7 +89,7 @@ export const observedWorkSessionsRequest = (
   const { failure, isPlaceholderData, status } = observation.sessions;
   return {
     request: workSessionsRequestKey(observation.revision),
-    status: readStatus(failure, isPlaceholderData ? 'pending' : status),
+    status: readStatus(failure, sessionsReadStatus(isPlaceholderData, status)),
   };
 };
 
