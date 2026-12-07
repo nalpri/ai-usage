@@ -1046,3 +1046,37 @@ Claude session found only in prompt history is served with `cost_known = 0` whil
 measured state is zero) does not block the gate: that row is `usage_unavailable`, which
 the slice keeps out of the API value. Step 2 no longer waits for plan 143 packet C, which
 was not taken.
+
+### 2026-12-07: Steps 2 to 5 (synthetic results only)
+
+Built on main `f9f963c1`, read-only on the store (no schema, migration, served-revision or cache change).
+
+- Step 2: the Work evidence query (`work-thread-session-evidence.ts`) reads each session's served volume
+  columns (`cost_approx`, `cost_known`, `unpriced_fresh_tokens`, the four token counters,
+  `usage_unavailable`, `sort_partial`, `campaign_key`) and the Step 0 discriminator
+  (`json_type(source_row_json, '$.modelSegments') IS NULL`). Each evidence session gains `volume`
+  (`WorkThreadSessionVolume | null`, from report-core's `work-thread-view.ts`) and `campaign`
+  (`{ key, root, shownMembers } | null`). A campaign root's `shownMembers` is a scalar count of its
+  served campaign members without classifiers, served by `idx_served_report_rows_campaign`
+  (`SEARCH campaign_member USING INDEX idx_served_report_rows_campaign (revision=? AND campaign_key=?)`).
+  It sits in the shared member details rather than the materialized `members` CTE, so it runs only for
+  the rows the read keeps. An out-of-shape column gives that session `volume: null`, never a failed read.
+- The `costKnown` rule: a session's price is known when `cost_known = 1` or its four token counters
+  are all zero. The canonical measurement treats a zero-token segment as priced (`segmentCostKnown`)
+  while the collector writes `cost_known = 0` for zero tokens on an unpriced model, so this rule keeps
+  each session's measurement equal to `usageRowApiPriceMeasurement` of its source row (ADR 0018).
+  A zero-token, `cost_known = 0` row that is not usage-unavailable proves it (store and read tests).
+- Step 3: `workThreadVolumeOf` in `work-thread-view.ts` sums the measured sessions with
+  `combineApiPriceMeasurements`. `WorkThreadVolume` has no `freshTokens` (D2 (a)).
+- Step 4: `WorkThreadRow.volume`. The row's session tally moved from `work-thread-assembly.ts` (at the
+  file-size cap) to a new sibling, `packages/report-data/src/work-thread-session-tally.ts`, which counts
+  and sums one resolved session set. No existing module fits: report-core cannot see the store's
+  evidence type or the episode keys, and `work-thread-read.ts` is the store-reading half. `keyOf` moved
+  with it and the assembly imports it back (no cycle). A linked root with more than 20 direct children
+  is `partial`, its value the root plus the 20 children read (D3 (a)).
+- Step 5: the strict Work contract carries `volume` (its `apiValue` through `parseApiPriceMeasurement`);
+  the synthetic store seeds session volumes and campaigns, and the production assembly computes each
+  row's volume. The fixture holds complete tasks, a partial task with a known value, and a partial task
+  whose known part is zero. Nothing renders the volume yet.
+
+Steps 6 (presentation), 7 (ADR 0115, index, the 0063 header line, `CONTEXT.md`) and 8 remain.

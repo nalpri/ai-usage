@@ -1044,6 +1044,69 @@ Branch `plan-137-b-work-rows-assembled-at-one-seam`, from `aae2afbb`.
   `bun run test:e2e`, the Work pagination suite and `bun run test:e2e-demo` pass, apart from the
   known local-Chrome `justify-content: flow-end` assertion of `dashboard-presentation.spec.ts`.
 
+### 2026-12-07 — Packet E (branch `plan-137-e-one-work-request-predicate`, base `aae2afbb`)
+
+- Operator decision 1 is recorded: (a), the ADR 0082 reading everywhere
+  (`plans/README.md`, "Operator answers (2026-12-05)", row 137: "D1 (a)").
+- Step 2 done: `WORK_SETTLING_INTERPRETATION_KINDS` in
+  `packages/report-core/src/work-attention.ts` is the one ordered list of the
+  five settling kinds. `WORK_CONTEXT_DECISION_KINDS` is that list whole (it
+  omits none; export and type kept), `CLOSING_STANDINGS` must key exactly its
+  non-`earlier-*` kinds (a `satisfies` over the list), and `DECISION_ORDER` is
+  the list without `earlier-request-superseded`. Tests pin the list, the
+  `work.context` decision kinds and the model's standing and last decision for
+  each kind. No output changes.
+- Steps 1 and 3 STOPPED. Applying decision 1 (a) moves two roots of the shared
+  Claude Desktop registry fixture out of "Needs you": the orphan child
+  (`review_ready`, no action) everywhere, and the review-ready root wherever no
+  Jira reply keeps it a request. `apps/web/e2e/work-production.spec.ts`
+  (`NEEDS_YOU_ROOTS` 13 → 11, by assembly on the fixture) and
+  `apps/web/src/server/work-attention-e2e-fixture.server.test.ts` (the
+  review-ready root loses its `review-ready` reading) would need assertion
+  changes outside the packet's write scope, which is a STOP of the assignment.
+  The finished work for steps 1 and 3 (predicate, in-scope tests, ADR 0056 and
+  0082 amendments, `work-e2e-fixture.spec.ts` count 13 → 12, not run in a
+  browser) is on the side branch
+  `plan-137-e-one-work-request-predicate-stopped-E`.
+- Steps 1 and 3 done on resume (same day, write scope widened by the
+  orchestrator to the test files that encode the old reading for those two
+  roots). `isWorkRequestDeclaration(status, needsAction)` in
+  `packages/report-core/src/work-attention-interpretation.ts` replaces the
+  three request predicates; ADR 0056 is amended by ADR 0082. "Needs you" counts
+  on the shared fixture: production composition 11 (was 13: the orphan child
+  and the review-ready root rest), e2e fixture 12 (was 13: the orphan child
+  rests; the review-ready root stays for its Jira reply). Test files whose
+  inputs or assertions changed for the decision: `apps/web/e2e/work-e2e-fixture.spec.ts`
+  and `apps/web/e2e/work-production.spec.ts` (the "Needs you" counts);
+  `apps/web/src/server/work-attention-e2e-fixture.server.test.ts` (the
+  review-ready root's readings);
+  `packages/usage-engine-runtime/src/work-attention-chain.integration.test.ts`
+  (both roots); `packages/report-core/src/work-attention-interpretation.test.ts`
+  (the review-request cases now name an action, plus the new report cases);
+  `packages/report-data/src/work-attention-read.test.ts` (sessions `e` and `g`
+  of the shared fixture, `oldr` of the window test and `six` and `eight` of the
+  age-tier test gained an action, plus the new report cases); and
+  `packages/report-data/src/work-context-read.test.ts` (a review-ready root
+  without an action is not waiting).
+- Fix pass after the reviews (same day): the row, the detail and the next
+  action of the board read a root's declaration as the interpretation read it
+  (`workRootDeclaredRequest` in the Work attention model): a review-ready
+  report shows its declared status without "Review requested", and a
+  review-ready root kept in "Needs you" only by a Jira reply is told to read the
+  reply. Such a report older than the 30-day window leaves the board, now
+  pinned by a test and stated in the ADR 0056 amendment.
+- Closing touch (same day): the action of a declaration that is not a request
+  (for example `completed` with an action) is shown in the detail as declared
+  text, "Also named by the session", never as a question. Test files the fix
+  passes added to or changed:
+  `apps/web/src/lib/features/work/work-attention-model.test.ts` (the request
+  line and next action per reading, including a blocked question also kept by
+  a Jira reply), `apps/web/src/lib/features/work/attention/work-attention.ssr.test.ts`
+  (the rendered row and detail of a report, a completed root with an action and
+  a blocked question kept by a Jira reply) and
+  `packages/report-data/src/work-attention-read.test.ts` (an old report leaves
+  the board; the earlier-declaration filter).
+
 ### Packet D1-late execution note (2026-12-07)
 
 - The served session-roots failure now names its request, `workSessionsRequestKey`: the bootstrap

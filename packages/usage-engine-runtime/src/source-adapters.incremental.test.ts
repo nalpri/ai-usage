@@ -14,7 +14,12 @@ import {
 } from '@ai-usage/report-core/skill-observation';
 import { actualCost, normalizeUsageRow } from '@ai-usage/report-core/usage-row';
 import { queryReportRows, usageStorePath } from '@ai-usage/usage-store/testing';
-import { importLocalRows, retireLocalRows, updateUsageMachineLabel } from '@ai-usage/usage-store/writer';
+import {
+  importLocalRows,
+  queryUsageStoreGenerations,
+  retireLocalRows,
+  updateUsageMachineLabel,
+} from '@ai-usage/usage-store/writer';
 import { Console, Effect } from 'effect';
 import {
   createScheduledSourceRegistry,
@@ -78,9 +83,27 @@ const dumpStore = (dbPath: string) => {
   }
 };
 
-const generationOf = (dbPath: string, key: string): number => {
-  const record = dumpStore(dbPath).generations.find((entry) => (entry as { key: string }).key === key);
-  return (record as { value: number } | undefined)?.value ?? -1;
+/**
+ * Every store write opens a connection, commits and closes it, and the close of the last connection
+ * on a file checkpoints the WAL and syncs it to disk: about 25 ms at idle, far more while other
+ * processes write. A test that runs many passes would spend most of its time in those flushes and
+ * time out under load. It holds one read-only connection per store (opened once its first pass has
+ * created the store, with one read so it maps the WAL index), so no pass closes the last connection.
+ * No assertion of this file is about when SQLite checkpoints.
+ */
+const heldStores: Database[] = [];
+
+const holdStoreOpen = (dbPath: string): void => {
+  const db = new Database(dbPath, { readonly: true });
+  db.query('SELECT count(*) FROM usage_store_metadata').get();
+  heldStores.push(db);
+};
+
+/** Closes what `holdStoreOpen` opened; runs before a test's directories are removed. */
+const releaseHeldStores = (): void => {
+  for (const db of heldStores.splice(0)) {
+    db.close();
+  }
 };
 
 /** A session source over a scripted collector and clock, with the perf lines of each pass. */
@@ -153,6 +176,7 @@ describe('session sources import what changed', () => {
     } else {
       process.env.AI_USAGE_PERF = previousPerfFlag;
     }
+    releaseHeldStores();
     for (const home of homes) {
       rmSync(home, { force: true, recursive: true });
     }
@@ -179,13 +203,15 @@ describe('session sources import what changed', () => {
     expect(unchanged.exit).toMatchObject({ _tag: 'Success', value: { changed: false, inputCount: 3, outputCount: 3 } });
     expect(dumpStore(dbPath)).toEqual(afterFirst);
 
-    const generationBeforeChange = generationOf(dbPath, 'generation');
+    const generationsBeforeChange = await Effect.runPromise(queryUsageStoreGenerations({ dbPath }));
     state.collection = { rows: [sessionRow('one'), sessionRow('two', 99), sessionRow('three')] };
     state.now = new Date('2026-07-16T10:02:00.000Z');
     const changed = await runCounting(source);
     expect(changed).toMatchObject({ imported: 1, leftInStore: 2 });
     expect(changed.exit).toMatchObject({ _tag: 'Success', value: { changed: true } });
-    expect(generationOf(dbPath, 'generation')).toBe(generationBeforeChange + 1);
+    expect((await Effect.runPromise(queryUsageStoreGenerations({ dbPath }))).usageStoreGeneration).toBe(
+      generationsBeforeChange.usageStoreGeneration + 1,
+    );
     const afterChange = dumpStore(dbPath);
     expect(afterChange.rows.filter((row) => (row as { updated_at: string }).updated_at.includes('10:02'))).toHaveLength(
       1,
@@ -307,6 +333,10 @@ describe('session sources import what changed', () => {
         at: step.at,
         store: dumpStore(usageStorePath(fresh.home)),
       });
+      if (step === steps[0]) {
+        holdStoreOpen(usageStorePath(resident.home));
+        holdStoreOpen(usageStorePath(fresh.home));
+      }
     }
 
     // The sequence did exercise the incremental path, not only complete passes.
@@ -644,6 +674,7 @@ describe('the Codex collector behind a session source', () => {
   };
 
   afterEach(() => {
+    releaseHeldStores();
     for (const home of homes) {
       rmSync(home, { force: true, recursive: true });
     }
@@ -765,6 +796,10 @@ describe('the Codex collector behind a session source', () => {
         at: step.at,
         store: dumpStore(usageStorePath(fresh)),
       });
+      if (step === steps[0]) {
+        holdStoreOpen(usageStorePath(resident));
+        holdStoreOpen(usageStorePath(fresh));
+      }
     }
 
     const stored = dumpSkills(usageStorePath(resident)).observations as { observed_at: string; skill_name: string }[];
@@ -788,6 +823,7 @@ describe('last_seen_at after local history removes a session', () => {
   };
 
   afterEach(() => {
+    releaseHeldStores();
     for (const home of homes) {
       rmSync(home, { force: true, recursive: true });
     }
@@ -958,6 +994,7 @@ describe('last_seen_at after local history removes a session', () => {
         { last_seen_at: t0, source_session_id: 'kept-session', status: 'active' },
         { last_seen_at: t0, source_session_id: 'removed-session', status: 'active' },
       ]);
+      holdStoreOpen(dbPath);
 
       harness.remove(home, 'removed-session');
       now = new Date(later);
@@ -993,6 +1030,7 @@ describe('rtk.savings reads what changed', () => {
     } else {
       process.env.AI_USAGE_PERF = previousPerfFlag;
     }
+    releaseHeldStores();
     for (const home of homes) {
       rmSync(home, { force: true, recursive: true });
     }
@@ -1103,6 +1141,10 @@ describe('rtk.savings reads what changed', () => {
         enrichments: withoutClock(freshStore.enrichments),
         rows: freshStore.rows,
       });
+      if (step === steps[0]) {
+        holdStoreOpen(usageStorePath(resident));
+        holdStoreOpen(usageStorePath(fresh));
+      }
     }
 
     // All three rows on the first run, then exactly the rows written since the previous run.

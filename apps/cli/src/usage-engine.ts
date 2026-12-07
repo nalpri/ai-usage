@@ -255,6 +255,12 @@ export interface CreateLiveCliUsageEngineOptions {
    * (`usageEngineCommandCompletionCeilingMs`); an injected deadline may not exceed it.
    */
   readonly foregroundDeadlineMs?: number;
+  /**
+   * Tests only. Given a foreground command's deadline in milliseconds, returns
+   * the promise whose resolution means the deadline has passed. By default a
+   * timer on that deadline.
+   */
+  readonly foregroundDeadlineWait?: (deadlineMs: number) => Promise<void>;
   readonly foregroundTerminationGraceMs?: number;
   readonly paths: CliUsagePaths;
   readonly writeDiagnostics?: (bytes: Uint8Array) => Promise<void>;
@@ -340,9 +346,11 @@ export const createLiveCliUsageEngine = (options: CreateLiveCliUsageEngineOption
     const markAborted = (): void => resolveAbort?.();
     signal?.addEventListener('abort', markAborted, { once: true });
     let deadline: ReturnType<typeof setTimeout> | undefined;
-    const timedOut = new Promise<void>((resolve) => {
-      deadline = setTimeout(resolve, foregroundDeadlineMs);
-    });
+    const timedOut =
+      options.foregroundDeadlineWait?.(foregroundDeadlineMs) ??
+      new Promise<void>((resolve) => {
+        deadline = setTimeout(resolve, foregroundDeadlineMs);
+      });
     const processSettlement = Promise.all([
       readBoundedStream(child.stdout, usageEngineControlBounds.maxForegroundOutcomeBytes),
       child.exited,

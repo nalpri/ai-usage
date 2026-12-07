@@ -1,4 +1,5 @@
 import type { CanonicalInstant } from './canonical-instant';
+import { type ApiPriceMeasurement, combineApiPriceMeasurements } from './provenance';
 import type { CheckoutStatusObservation, JiraIssueObservation, PullRequestObservation } from './work-attention';
 import type { WorkThread, WorkThreadEvent, WorkThreadLink } from './work-thread';
 
@@ -138,6 +139,76 @@ export interface WorkThreadNativeRequest {
   readonly text: string;
 }
 
+/** One session's usage as its served row carries it; the evidence holds `null` when the row has none to read. */
+export interface WorkThreadSessionVolume {
+  /** The row's canonical API-value measurement (ADR 0018), as `usageRowApiPriceMeasurement` gives it. */
+  readonly apiValue: ApiPriceMeasurement;
+  /** The harness recorded the session's counters only in part. */
+  readonly partial: boolean;
+  /**
+   * The row has the shape of a Codex fork whose usage its root owns: Codex harness, usage unavailable,
+   * cost known, a declared parent and no model segments. Only a candidate: the assembly confirms it
+   * against a measured campaign root in the same task.
+   */
+  readonly rootOwnedCandidate: boolean;
+  /** The harness recorded no usage counters for the session: its zeros are not a measured zero. */
+  readonly usageUnavailable: boolean;
+}
+
+/** The usage of the sessions a task counts, as one canonical API value with its coverage. */
+export interface WorkThreadVolume {
+  /** Canonical API-value aggregate of the measured sessions (ADR 0018). */
+  readonly apiValue: ApiPriceMeasurement;
+  /**
+   * `partial` when any session of the task is unmeasured, unread, bounded out or partial. Separate from
+   * `apiValue.state`, which says that some measured tokens have no published price.
+   */
+  readonly coverage: 'complete' | 'partial';
+  /** Sessions whose served row carried usage counters. */
+  readonly measuredSessions: number;
+  /** Codex forks whose usage is already counted in their measured root in this task. */
+  readonly rootOwnedSessions: number;
+  /** Counted sessions with no usage: no served row, usage unavailable, unreadable values. */
+  readonly unmeasuredSessions: number;
+}
+
+/**
+ * Sums the sessions a task counts. A session without a readable volume, or whose usage is unavailable,
+ * is unmeasured and adds nothing; a root-owned Codex fork adds nothing and lowers nothing when its root
+ * is measured in the same task, since its usage is in the root's. Unknown is never summed as zero.
+ */
+export const workThreadVolumeOf = (input: {
+  /** The evidence was bounded, a session could not be read, or a campaign has members the read did not reach. */
+  readonly incomplete: boolean;
+  readonly sessions: readonly {
+    /** Set by the assembly: the candidate's campaign root is a measured session of this task. */
+    readonly rootMeasuredInTask: boolean;
+    readonly volume: WorkThreadSessionVolume | null;
+  }[];
+}): WorkThreadVolume => {
+  const measured: ApiPriceMeasurement[] = [];
+  let partial = false;
+  let rootOwnedSessions = 0;
+  let unmeasuredSessions = 0;
+  for (const { volume, rootMeasuredInTask } of input.sessions) {
+    if (volume?.rootOwnedCandidate && rootMeasuredInTask) {
+      rootOwnedSessions++;
+    } else if (volume === null || volume.usageUnavailable) {
+      unmeasuredSessions++;
+    } else {
+      measured.push(volume.apiValue);
+      partial ||= volume.partial;
+    }
+  }
+  return {
+    apiValue: combineApiPriceMeasurements(measured),
+    coverage: input.incomplete || unmeasuredSessions > 0 || partial ? 'partial' : 'complete',
+    measuredSessions: measured.length,
+    rootOwnedSessions,
+    unmeasuredSessions,
+  };
+};
+
 export interface WorkThreadRow {
   /** Facts newer than `doneAt` on a Done thread: shown, never reopening it silently (plan 123 decision 3). */
   readonly afterDone: { readonly count: number; readonly latestAt: CanonicalInstant } | null;
@@ -164,6 +235,11 @@ export interface WorkThreadRow {
   /** Linked sessions themselves (the episodes of the thread), without their delegated children. */
   readonly sessionCount: number;
   readonly thread: WorkThread;
+  /**
+   * Usage of the sessions counted in `sessionCount` and `delegatedSessionCount`; not additive across
+   * tasks, since a session may be linked to several.
+   */
+  readonly volume: WorkThreadVolume;
 }
 
 export interface WorkThreadReference {
