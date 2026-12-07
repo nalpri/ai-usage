@@ -654,12 +654,15 @@ export const withConfirmationUsageStore = <A>(
 
 export const initializeUsageStore = (input: InitializeUsageStoreInput): Effect.Effect<number, UsageStoreError> =>
   withUsageStoreWriter(input.dbPath, (database) =>
-    Effect.sync(() => {
-      const record = database.query('PRAGMA user_version').get() as { user_version?: unknown } | null;
-      if (record?.user_version !== USAGE_STORE_SCHEMA_VERSION) {
-        throw new Error('Usage store migration did not install the expected schema version');
-      }
-      return USAGE_STORE_SCHEMA_VERSION;
+    Effect.try({
+      try: () => {
+        const record = database.query('PRAGMA user_version').get() as { user_version?: unknown } | null;
+        if (record?.user_version !== USAGE_STORE_SCHEMA_VERSION) {
+          throw new Error('Usage store migration did not install the expected schema version');
+        }
+        return USAGE_STORE_SCHEMA_VERSION;
+      },
+      catch: (cause) => usageStoreError('initializeUsageStore', input.dbPath, cause, 'migration-failure'),
     }),
   );
 

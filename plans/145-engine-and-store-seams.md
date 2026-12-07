@@ -997,3 +997,8 @@ them here.
 - F is a first slice. Moving the other families onto the unit (and removing
   the path-keyed test registry once no test needs it) is a follow-up plan;
   plan 137's one-snapshot Work read is the read-side counterpart.
+
+## Execution note (2026-12-07, packet E)
+
+- `initializeUsageStore` now maps a `user_version` that is not `USAGE_STORE_SCHEMA_VERSION` after the open to a typed `UsageStoreError` (operation `initializeUsageStore`, reason `migration-failure`) through `Effect.try`, instead of dying with a plain `Error`.
+- Test: `connections.test.ts` "store initialization version check" (a writer fixture at `user_version` 0 fails in the typed channel with no defect; one at the expected version resolves to it).
