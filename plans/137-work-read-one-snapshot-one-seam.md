@@ -1010,3 +1010,14 @@ decision 2 (a).
   review-ready root kept in "Needs you" only by a Jira reply is told to read the
   reply. Such a report older than the 30-day window leaves the board, now
   pinned by a test and stated in the ADR 0056 amendment.
+- Closing touch (same day): the action of a declaration that is not a request
+  (for example `completed` with an action) is shown in the detail as declared
+  text, "Also named by the session", never as a question. Test files the fix
+  passes added to or changed:
+  `apps/web/src/lib/features/work/work-attention-model.test.ts` (the request
+  line and next action per reading, including a blocked question also kept by
+  a Jira reply), `apps/web/src/lib/features/work/attention/work-attention.ssr.test.ts`
+  (the rendered row and detail of a report, a completed root with an action and
+  a blocked question kept by a Jira reply) and
+  `packages/report-data/src/work-attention-read.test.ts` (an old report leaves
+  the board; the earlier-declaration filter).
