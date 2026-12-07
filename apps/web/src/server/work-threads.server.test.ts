@@ -33,6 +33,7 @@ import {
 import {
   createSyntheticWorkThreadStore,
   getSyntheticWorkThreadPorts,
+  syntheticWorkThreadSeed,
   WORK_THREADS_FIXTURE_IDS,
   WORK_THREADS_SYNTHETIC_MACHINE,
   WORK_THREADS_SYNTHETIC_NOW,
@@ -356,55 +357,95 @@ describe('synthetic task dataset', () => {
   test('the synthetic rows are the production assembly of their records', async () => {
     const ports = getSyntheticWorkThreadPorts('e2e');
     const list = await ports.readList({ ...query, limit: 100 });
-    // Tasks without linked sessions: every record the assembly reads is served back in the detail.
-    const recordsOf = async (threadId: string) => {
-      const detail = await ports.readDetail(threadId);
-      if (!detail) {
-        throw new Error(`Missing the synthetic task ${threadId}.`);
+    // The records come from the seed itself, never from what the reads return.
+    const { records, runStates, sources } = syntheticWorkThreadSeed();
+    const served = (id: string) => {
+      const session = [...sources.sessions.values()].find((item) => item.member.sourceSessionId === id);
+      if (!session) {
+        throw new Error(`Missing the served session ${id}.`);
       }
-      const { row } = detail;
-      const scope = {
-        combinedThreads: row.combinedThreads,
-        events: detail.events,
-        evidence: {
-          branchCheckouts: [],
-          branchSessionLinks: [],
-          generatedAt: null,
-          revision: null,
-          sessions: [],
-          truncated: false,
-        },
-        links: [...row.links, ...detail.detachedLinks],
-        thread: row.thread,
-      };
-      const facts = workThreadRowFacts({
-        checkouts: [],
-        jiraIssues: row.markers.jiraIssues.flatMap((marker) =>
-          marker.latest === null ? [] : [{ latest: marker.latest, latestObserved: null }],
-        ),
-        nativeRequests: new Map(),
-        pullRequests: row.markers.pullRequests.flatMap((marker) =>
-          marker.latest === null ? [] : [{ latest: marker.latest, latestObserved: null }],
-        ),
-        truncated: new Set(),
-      });
-      return { detail, facts, scope };
+      return session;
     };
-    const sessionless = list.rows.filter((row) => row.links.every((link) => link.kind !== 'session'));
-    expect(sessionless.map((row) => row.thread.threadId)).toEqual(
-      expect.arrayContaining([WORK_THREADS_FIXTURE_IDS.review, WORK_THREADS_FIXTURE_IDS.mergedPr]),
+    const ownershipChildren = Array.from({ length: 17 }, (_, index) => `ownership-child-${index + 1}`);
+    // The sessions the store selects for each task: its linked sessions, each followed by its declared children.
+    const selected: Record<string, readonly string[]> = {
+      [WORK_THREADS_FIXTURE_IDS.payments]: [
+        'payment-approaches',
+        'payment-logs',
+        'payment-guard',
+        'payment-tests',
+        'payment-review',
+      ],
+      [WORK_THREADS_FIXTURE_IDS.tests]: ['refresh-tests'],
+      [WORK_THREADS_FIXTURE_IDS.badges]: ['badge-analysis'],
+      [WORK_THREADS_FIXTURE_IDS.analysis]: ['payment-analysis'],
+      [WORK_THREADS_FIXTURE_IDS.uploads]: ['upload-fix', 'upload-check'],
+      [WORK_THREADS_FIXTURE_IDS.sessions]: ['thread-implementation'],
+      [WORK_THREADS_FIXTURE_IDS.longTitle]: [
+        'ownership-design',
+        ...ownershipChildren,
+        'ownership-check',
+        'ownership-handoff-child',
+      ],
+      [WORK_THREADS_FIXTURE_IDS.unknownDuration]: ['inventory-explanation'],
+    };
+    const scopeOf = (record: (typeof records)[number]) => ({
+      combinedThreads: [],
+      events: record.events,
+      evidence: {
+        branchCheckouts: record.links.flatMap((link) => {
+          const checkoutPath = link.kind === 'branch' ? sources.branchCheckouts.get(link.key) : undefined;
+          return checkoutPath === undefined
+            ? []
+            : [{ checkoutPath, key: link.key, machineId: WORK_THREADS_SYNTHETIC_MACHINE }];
+        }),
+        branchSessionLinks: [],
+        generatedAt: WORK_THREADS_SYNTHETIC_NOW,
+        revision: 'synthetic-served-revision',
+        sessions: (selected[record.thread.threadId] ?? []).map(served),
+        truncated: false,
+      },
+      links: record.links,
+      thread: record.thread,
+    });
+    const facts = workThreadRowFacts({
+      checkouts: [...sources.checkouts.values()],
+      jiraIssues: [...sources.jiraIssues.values()].map((latest) => ({ latest, latestObserved: null })),
+      nativeRequests: new Map(
+        [...sources.sessions.keys()].map((key) => [
+          key,
+          { observedAt: WORK_THREADS_SYNTHETIC_NOW, partial: false, requests: [] },
+        ]),
+      ),
+      pullRequests: [...sources.pullRequests.values()].map((latest) => ({ latest, latestObserved: null })),
+      truncated: new Set(),
+    });
+    const open = records.filter((record) => record.thread.followState !== 'done');
+    expect(list.rows.map((row) => row.thread.threadId).toSorted()).toEqual(
+      open.map((record) => record.thread.threadId).toSorted(),
     );
-    for (const row of sessionless) {
-      const { facts, scope } = await recordsOf(row.thread.threadId);
-      expect(assembleWorkThreadRows([scope], facts, list.generatedAt).map((read) => read.row)).toEqual([row]);
+    const byId = new Map(open.map((record) => [record.thread.threadId, record]));
+    for (const row of list.rows) {
+      const record = byId.get(row.thread.threadId);
+      if (!record) {
+        throw new Error(`The synthetic row ${row.thread.threadId} has no seeded record.`);
+      }
+      expect(assembleWorkThreadRows([scopeOf(record)], facts, list.generatedAt).map((read) => read.row)).toEqual([row]);
     }
-    const { detail, facts, scope } = await recordsOf(WORK_THREADS_FIXTURE_IDS.mergedPr);
-    // The source statuses depend on the seeded run states, which the detail does not carry back.
-    const assembled = assembleWorkThreadDetail(
-      { combinedInto: null, facts, runStates: { runs: [], skipped: 0 }, scope, skippedEvents: 0 },
-      detail.generatedAt,
-    );
-    expect({ ...assembled, sources: detail.sources }).toEqual(detail);
+    // One detail with sessions, a declared child and a branch checkout, read with the seeded run states.
+    const payments = byId.get(WORK_THREADS_FIXTURE_IDS.payments);
+    const detail = await ports.readDetail(WORK_THREADS_FIXTURE_IDS.payments);
+    if (!(payments && detail)) {
+      throw new Error('Missing the synthetic payments task.');
+    }
+    expect(detail.episodes.flatMap((episode) => episode.children)).toHaveLength(1);
+    expect(detail.row.markers.local.map((marker) => marker.latest?.checkoutPath)).toEqual(['/synthetic/example-shop']);
+    expect(
+      assembleWorkThreadDetail(
+        { combinedInto: null, facts, runStates, scope: scopeOf(payments), skippedEvents: 0 },
+        detail.generatedAt,
+      ),
+    ).toEqual(detail);
   });
 
   test('a linked parent retains its declared child until explicitly detached; reattachment restores delegation', async () => {

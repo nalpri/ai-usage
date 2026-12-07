@@ -108,7 +108,7 @@ const syntheticRunStates = (): WorkThreadRunStates => {
   };
 };
 
-interface FixtureRecord {
+export interface FixtureRecord {
   events: WorkThreadEvent[];
   links: WorkThreadLink[];
   thread: WorkThread;
@@ -123,7 +123,7 @@ const sessionKeyOf = (session: ServedSession): string =>
   });
 
 /** The records the store holds beside the tasks: served sessions and the latest source observations. */
-interface SyntheticSources {
+export interface SyntheticSources {
   /** The checkout a branch link names: where a served session of that branch ran. */
   readonly branchCheckouts: Map<string, string>;
   readonly checkouts: Map<string, WorkThreadFactRecords['checkouts'][number]>;
@@ -706,6 +706,28 @@ const result = (thread: WorkThread, applied = true): WorkThreadCommandResult => 
   threadId: thread.threadId,
 });
 
+const emptySources = (): SyntheticSources => ({
+  branchCheckouts: new Map(),
+  checkouts: new Map(),
+  jiraIssues: new Map(),
+  pullRequests: new Map(),
+  sessions: new Map(),
+});
+const recordIdentities = () => ({ event: identities('13000000'), link: identities('14000000') });
+
+/**
+ * A fresh copy of the records a seeded store starts from, before any command or intake issue: lets a
+ * test assemble the rows from the records themselves rather than from what the reads return.
+ */
+export const syntheticWorkThreadSeed = (): {
+  readonly records: readonly FixtureRecord[];
+  readonly runStates: WorkThreadRunStates;
+  readonly sources: SyntheticSources;
+} => {
+  const sources = emptySources();
+  return { records: seedRecords(sources, recordIdentities()), runStates: syntheticRunStates(), sources };
+};
+
 /** No disk, harness or source API is consulted. Each instance owns its commands and fictional facts. */
 export const createSyntheticWorkThreadStore = (
   options: {
@@ -715,14 +737,8 @@ export const createSyntheticWorkThreadStore = (
     readonly seed?: boolean;
   } = {},
 ): WorkThreadServerPorts => {
-  const sources: SyntheticSources = {
-    branchCheckouts: new Map(),
-    checkouts: new Map(),
-    jiraIssues: new Map(),
-    pullRequests: new Map(),
-    sessions: new Map(),
-  };
-  const ids = { event: identities('13000000'), link: identities('14000000') };
+  const sources = emptySources();
+  const ids = recordIdentities();
   const initial = options.seed === false ? [] : seedRecords(sources, ids);
   const records = new Map(initial.map((record) => [record.thread.threadId, record]));
   const commands = new Map<string, WorkThreadCommandResult | WorkIntakeCommandResult>();
