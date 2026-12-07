@@ -19,7 +19,9 @@ describe('retained query failure', () => {
     expect(retainedQueryFailure(refused, { error: null, fetchStatus: 'fetching', status: 'pending' })).toBe(refused);
   });
 
-  test('keeps the last failure while that attempt waits for the network', () => {
+  test('keeps the last failure for any attempt that has not settled, a paused one included', () => {
+    // The web client's reads never pause (they run whatever the browser says about the network);
+    // the rule is still stated over every fetch status Query defines.
     expect(retainedQueryFailure(refused, { error: null, fetchStatus: 'paused', status: 'pending' })).toBe(refused);
   });
 

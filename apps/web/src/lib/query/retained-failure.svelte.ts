@@ -11,8 +11,8 @@ export interface QueryFailureObservation {
  * The failure a surface keeps showing. Query clears the error of a query without data as soon as it
  * asks again, so a surface that keys on `error` would drop the failure and its focused Retry during
  * the new attempt and come back, if it fails again, as a fresh region that never says the retry
- * failed. The last failure therefore stays while an attempt runs or waits for the network, and goes
- * once an answer succeeds or the attempt settles without one.
+ * failed. The last failure therefore stays while an attempt has not settled, and goes once an answer
+ * succeeds or the attempt settles without one.
  */
 export const retainedQueryFailure = (previous: Error | null, observed: QueryFailureObservation): Error | null => {
   if (observed.error !== null) {
