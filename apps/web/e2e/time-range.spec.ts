@@ -698,6 +698,7 @@ test('a pointer gesture on one brush settles a keyboard series on the other', as
   await periodStart.focus();
   await page.keyboard.press('ArrowRight');
   await page.keyboard.press('ArrowRight');
+  const keyedStart = await periodStart.getAttribute('aria-valuetext');
   const endHandle = explorer.getByRole('slider', { name: 'End date' });
   await endHandle.scrollIntoViewIfNeeded();
   const box = await endHandle.boundingBox();
@@ -708,6 +709,7 @@ test('a pointer gesture on one brush settles a keyboard series on the other', as
   await page.mouse.down();
   await page.mouse.move(box.x + box.width / 2 - 120, box.y + box.height / 2, { steps: 6 });
   await page.mouse.up();
+  const draggedEnd = await endHandle.getAttribute('aria-valuetext');
   await page.waitForTimeout(500);
   const afterDrag = reportRangeValue(page);
   expect(afterDrag).not.toBe(settledRange);
@@ -715,6 +717,55 @@ test('a pointer gesture on one brush settles a keyboard series on the other', as
   await page.waitForTimeout(500);
   // Past the settle deadline: the series settled at the press, so it cannot overwrite the drag.
   expect(reportRangeValue(page)).toBe(afterDrag);
+  // Both edits survive: the keyed period start and the dragged Activity end.
+  await waitForFocusedReportSettled(page);
+  await expect(periodStart).toHaveAttribute('aria-valuetext', keyedStart ?? '');
+  await expect(explorer.getByRole('slider', { name: 'Start date' })).toHaveAttribute(
+    'aria-valuetext',
+    keyedStart ?? '',
+  );
+  await expect(endHandle).toHaveAttribute('aria-valuetext', draggedEnd ?? '');
+});
+
+test('a key on one brush during a pointer drag on the other edits nothing', async ({ page }) => {
+  await page.clock.install();
+  await openHydratedReport(page);
+  const explorer = await openActivityExplorer(page);
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000);
+  // A custom period shows the period brush beside the Activity brush.
+  const activityStart = explorer.getByRole('slider', { name: 'Start date' });
+  await activityStart.focus();
+  await page.keyboard.press('ArrowRight');
+  await page.clock.runFor(600);
+  await expect.poll(() => reportRangeValue(page)).not.toBeNull();
+  await waitForFocusedReportSettled(page);
+  const periodBrush = reportPeriodFor(page).locator('[data-report-range-part="period-brush"]');
+  await expect(periodBrush).toBeVisible();
+  const settledStart = await activityStart.getAttribute('aria-valuetext');
+  // Focus stays on the Activity handle: a press on the period brush does not move it.
+  const periodEnd = periodBrush.getByRole('slider', { name: 'End date' });
+  await periodEnd.scrollIntoViewIfNeeded();
+  const box = await periodEnd.boundingBox();
+  if (!box) {
+    throw new Error('The period end handle has no box to drag');
+  }
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2 - 60, box.y + box.height / 2, { steps: 4 });
+  await expect(activityStart).toBeFocused();
+  await page.keyboard.press('ArrowLeft');
+  await page.mouse.move(box.x + box.width / 2 - 120, box.y + box.height / 2, { steps: 4 });
+  await page.mouse.up();
+  const draggedEnd = await periodEnd.getAttribute('aria-valuetext');
+  await page.waitForTimeout(500);
+  const afterDrag = reportRangeValue(page);
+  await page.clock.runFor(1000);
+  await page.waitForTimeout(500);
+  // The key during the drag started no series: nothing commits over the drag after it.
+  expect(reportRangeValue(page)).toBe(afterDrag);
+  await waitForFocusedReportSettled(page);
+  await expect(activityStart).toHaveAttribute('aria-valuetext', settledStart ?? '');
+  await expect(explorer.getByRole('slider', { name: 'End date' })).toHaveAttribute('aria-valuetext', draggedEnd ?? '');
 });
 
 test('commits preset, text, keyboard, and pointer report ranges to the URL', async ({ page }) => {

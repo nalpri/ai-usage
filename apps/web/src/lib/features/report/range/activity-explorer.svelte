@@ -117,6 +117,7 @@
     type TimelineWindowPreview,
     timelineSelectionFor,
   } from '../overview/timeline-window';
+  import { type ReportRangeInput, reportRangeInputs } from './report-range-inputs';
   import {
     brushAxisTicks,
     customRangeFromIndexes,
@@ -209,6 +210,8 @@
       options: { dimension, granularity, value },
       selectionIndexes: projection.selectionIndexes,
     });
+    // A range adopted from the other brush pinned its projection until the address caught up.
+    pinnedProjection = null;
     editRun.synchronize(reportRangeEditKey(range));
     synchronizedControlKey = key;
   });
@@ -351,14 +354,42 @@
 
   let uncommittedPointerRange: DashboardDateRangeSearch | undefined;
 
+  // The other range brush of the page: a range committed here reaches it before the address does.
+  let rangeInput: ReportRangeInput | null = null;
+
   const commitSelection = (next: DashboardDateRangeSearch): boolean => {
     const options = editRun.next(reportRangeEditKey(next));
     if (!options) {
       return false;
     }
     commitRange(next, options);
+    rangeInput?.announce(next);
     return true;
   };
+
+  // A range the other brush committed becomes this brush's basis at once, so a gesture that starts
+  // before that commit lands cannot write the older range back over it.
+  const adoptRange = (next: DashboardDateRangeSearch): void => {
+    if (controlState.interaction.type !== 'idle') {
+      return;
+    }
+    const adopted = reportRangeProjection(next, generatedDate, dateDomain);
+    controlState = createTimeRangeControlState({
+      context: { selectionMaxIndex: adopted.maxIndex },
+      options: { dimension, granularity, value },
+      selectionIndexes: adopted.selectionIndexes,
+    });
+    pinnedProjection = adopted;
+    editRun.synchronize(reportRangeEditKey(next));
+  };
+  $effect(() => {
+    const input = reportRangeInputs.register(adoptRange);
+    rangeInput = input;
+    return () => {
+      input.unregister();
+      rangeInput = null;
+    };
+  });
 
   const synchronizeSelection = (
     indexes: TimeRangeSelectionIndexes,
@@ -382,6 +413,7 @@
     controlState = transition.state;
     pinnedProjection = controlState.interaction.type === 'idle' ? null : basis;
     const dragging = controlState.interaction.type !== 'idle';
+    rangeInput?.holdPointer(dragging && controlState.interaction.type !== 'keyboard-run');
     for (const command of transition.commands) {
       if (command.type === 'setSelectionIndexes') {
         synchronizeSelection(command.indexes, basis, dragging);
@@ -479,7 +511,9 @@
   };
 
   const onHandleKeydown = (event: KeyboardEvent, edge: 'end' | 'start'): void => {
+    // One input at a time across the page: a pointer drag on the other brush owns the range.
     if (
+      rangeInput?.blockedByOtherPointer() ||
       !applyTransition({
         axis: 'selection',
         handle: edge,
