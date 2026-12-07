@@ -48,7 +48,8 @@ export interface ReportBrushHolding {
   readonly optionsKey: string;
   /**
    * Ranges this brush stands or stood on, committed by it or adopted from the other brush of the
-   * page, whose navigation has not reached the address yet; oldest first, the last one is shown.
+   * page, whose navigation was sent and has not reached the address yet (`reportBrushPendingAfter`);
+   * oldest first.
    */
   readonly pendingRangeKeys: readonly string[];
   /** Range key of the address this brush last synchronized with. */
@@ -118,6 +119,21 @@ export const decideReportBrushAddress = (
   }
   return { type: 'replace' };
 };
+
+/**
+ * The ranges a brush waits for once it commits or adopts `next` while the address names `address`.
+ * A pending entry stands for a navigation that was sent, and the navigation layer sends nothing for
+ * the range the address already names: such a range is not on its way, so it is not listed. When the
+ * ranges before it land, nothing is left pending and the brush draws the range the address names.
+ */
+export const reportBrushPendingAfter = (
+  pendingRangeKeys: readonly string[],
+  next: { readonly range: DashboardDateRangeSearch; readonly rangeKey: string },
+  address: DashboardDateRangeSearch,
+): readonly string[] =>
+  reportRangeEditKey(next.range) === reportRangeEditKey(address)
+    ? pendingRangeKeys
+    : [...pendingRangeKeys, next.rangeKey];
 
 const inputDateFormatter = new Intl.DateTimeFormat('en', { day: '2-digit', month: 'short', year: 'numeric' });
 const summaryDayFormatter = new Intl.DateTimeFormat('en', { day: 'numeric', month: 'short' });

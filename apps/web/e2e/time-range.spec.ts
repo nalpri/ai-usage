@@ -1006,6 +1006,36 @@ test('a drag released before the series it settled has landed keeps both edits',
   expect(otherShownValues).toEqual([]);
 });
 
+for (const keyed of ['period', 'Activity'] as const) {
+  test(`the ${keyed} brush draws the address once a commit back to it was not sent`, async ({ page }) => {
+    await openHydratedReport(page, '/?range=2026-01-20..2026-05-15');
+    await waitForFocusedReportSettled(page);
+    const explorer = await openActivityExplorer(page);
+    const periodBrush = reportPeriodFor(page).locator('[data-report-range-part="period-brush"]');
+    await expect(periodBrush).toBeVisible();
+    const brush = keyed === 'period' ? periodBrush : explorer;
+    // Two series in one task, each settled by its blur: the first commits May 18, the second commits
+    // May 15 again before May 18 can land. The address still names May 15 then, so the navigation
+    // layer sends nothing for the second commit.
+    await brush.getByRole('slider', { name: 'End date' }).evaluate((element: HTMLElement) => {
+      for (const key of ['ArrowRight', 'ArrowLeft']) {
+        element.focus();
+        for (let press = 0; press < 3; press += 1) {
+          element.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key }));
+        }
+        element.blur();
+      }
+    });
+    await expect.poll(() => reportRangeValue(page)).toBe('2026-01-20..2026-05-18');
+    await waitForFocusedReportSettled(page);
+    // Nothing of either brush is on its way any more: both draw the range the address names.
+    for (const shown of [periodBrush, explorer]) {
+      await expect(shown.getByRole('slider', { name: 'End date' })).toHaveAttribute('aria-valuetext', 'May 18, 2026');
+    }
+    expect(reportRangeValue(page)).toBe('2026-01-20..2026-05-18');
+  });
+}
+
 test('commits preset, text, keyboard, and pointer report ranges to the URL', async ({ page }) => {
   await openHydratedReport(page);
 

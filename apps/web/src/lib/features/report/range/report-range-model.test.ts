@@ -8,6 +8,7 @@ import {
   type ReportBrushAddressDecision,
   type ReportBrushHolding,
   rangeBounds,
+  reportBrushPendingAfter,
   reportBrushRangeKey,
   reportPeriodInProgress,
   reportRangeEditKey,
@@ -342,6 +343,39 @@ describe('the address decision of a range brush', () => {
       expect(decideReportBrushAddress({ traversed: false, ...row.held, gesture: true }, row.address)).toEqual(expected);
     });
   }
+
+  describe('a pending entry stands for a navigation that was sent', () => {
+    const addressRange = { from: '2026-05-10', mode: 'custom', to: '2026-05-31' } as const;
+    const committedRange = { from: '2026-05-10', mode: 'custom', to: '2026-06-03' } as const;
+    const keyOf = (range: typeof addressRange | typeof committedRange): string =>
+      reportBrushRangeKey(range, reportRangeProjection(range, generatedAt, domain));
+    const sent = { range: committedRange, rangeKey: keyOf(committedRange) };
+    const backToTheAddress = { range: addressRange, rangeKey: keyOf(addressRange) };
+
+    test('a commit to another range than the address is waited for', () => {
+      expect(reportBrushPendingAfter([], sent, addressRange)).toEqual([sent.rangeKey]);
+    });
+
+    test('a commit that was not sent with nothing pending leaves nothing pending', () => {
+      expect(reportBrushPendingAfter([], backToTheAddress, addressRange)).toEqual([]);
+    });
+
+    test('a commit that was not sent while another is pending: that other landing shows the address', () => {
+      const pendingRangeKeys = reportBrushPendingAfter(
+        reportBrushPendingAfter([], sent, addressRange),
+        backToTheAddress,
+        addressRange,
+      );
+      expect(pendingRangeKeys).toEqual([sent.rangeKey]);
+      // Acknowledged with nothing left on its way: the brush draws the address range.
+      expect(
+        decideReportBrushAddress(
+          { gesture: false, optionsKey: '', pendingRangeKeys, rangeKey: keyOf(addressRange), traversed: false },
+          { optionsKey: '', rangeKey: sent.rangeKey },
+        ),
+      ).toEqual(acknowledge([]));
+    });
+  });
 
   test('a range key names the range as projected, whatever the order of its properties', () => {
     const forward = { from: '2026-05-20', mode: 'custom', to: '2026-06-08' } as const;

@@ -39,6 +39,7 @@
     decideReportBrushAddress,
     type ReportBrushAddress,
     type ReportRangeProjection,
+    reportBrushPendingAfter,
     reportBrushRangeKey,
     reportRangeEditKey,
     reportRangePointerFinishType,
@@ -159,10 +160,11 @@
       return;
     }
     commitRange(next, options);
-    pendingRangeKeys = [
-      ...pendingRangeKeys,
-      reportBrushRangeKey(next, reportRangeProjection(next, generatedDate, dateDomain)),
-    ];
+    pendingRangeKeys = reportBrushPendingAfter(
+      pendingRangeKeys,
+      { range: next, rangeKey: reportBrushRangeKey(next, reportRangeProjection(next, generatedDate, dateDomain)) },
+      range,
+    );
     // A range committed after a traversal is again one this brush waits for.
     traversed = false;
     rangeInput?.announce(next);
@@ -182,7 +184,11 @@
     });
     pinnedProjection = adopted;
     editRun.synchronize(reportRangeEditKey(next));
-    pendingRangeKeys = [...pendingRangeKeys, reportBrushRangeKey(next, adopted)];
+    pendingRangeKeys = reportBrushPendingAfter(
+      pendingRangeKeys,
+      { range: next, rangeKey: reportBrushRangeKey(next, adopted) },
+      range,
+    );
     traversed = false;
   };
   $effect(() => {
