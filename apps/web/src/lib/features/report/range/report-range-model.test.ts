@@ -235,7 +235,7 @@ describe('the address decision of a range brush', () => {
   const rows: readonly {
     readonly address: { readonly optionsKey: string; readonly rangeKey: string };
     readonly decision: ReportBrushAddressDecision;
-    readonly held: Omit<ReportBrushHolding, 'gesture'>;
+    readonly held: Omit<ReportBrushHolding, 'gesture' | 'traversed'> & { readonly traversed?: boolean };
     readonly name: string;
   }[] = [
     {
@@ -310,16 +310,36 @@ describe('the address decision of a range brush', () => {
       held: { optionsKey: WEEK, pendingRangeKeys: [R1, R2], rangeKey: R0 },
       name: 'the address lands on a range neither held nor adopted',
     },
+    {
+      address: { optionsKey: WEEK, rangeKey: R0 },
+      decision: { type: 'replace' },
+      held: { optionsKey: WEEK, pendingRangeKeys: [], rangeKey: R0, traversed: true },
+      name: 'a history traversal lands on the range held before an aborted commit or adoption',
+    },
+    {
+      address: { optionsKey: DAY, rangeKey: R0 },
+      decision: { type: 'replace' },
+      held: { optionsKey: WEEK, pendingRangeKeys: [], rangeKey: R0, traversed: true },
+      name: 'a history traversal lands on the held range with other options',
+    },
+    {
+      address: { optionsKey: WEEK, rangeKey: R1 },
+      decision: { type: 'replace' },
+      held: { optionsKey: WEEK, pendingRangeKeys: [R1], rangeKey: R0, traversed: true },
+      name: 'a history traversal lands on a range still listed as on its way',
+    },
   ];
 
   for (const row of rows) {
     test(`idle: ${row.name}`, () => {
-      expect(decideReportBrushAddress({ ...row.held, gesture: false }, row.address)).toEqual(row.decision);
+      expect(decideReportBrushAddress({ traversed: false, ...row.held, gesture: false }, row.address)).toEqual(
+        row.decision,
+      );
     });
 
     test(`during a gesture: ${row.name}`, () => {
       const expected: ReportBrushAddressDecision = row.decision.type === 'none' ? row.decision : { type: 'wait' };
-      expect(decideReportBrushAddress({ ...row.held, gesture: true }, row.address)).toEqual(expected);
+      expect(decideReportBrushAddress({ traversed: false, ...row.held, gesture: true }, row.address)).toEqual(expected);
     });
   }
 

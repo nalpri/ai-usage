@@ -53,6 +53,11 @@ export interface ReportBrushHolding {
   readonly pendingRangeKeys: readonly string[];
   /** Range key of the address this brush last synchronized with. */
   readonly rangeKey: string;
+  /**
+   * True after a history traversal this brush has not answered yet. A traversal aborts any
+   * navigation still on its way, so what the brush holds no longer tells what the address shows.
+   */
+  readonly traversed: boolean;
 }
 
 /** What the address says now. */
@@ -82,6 +87,7 @@ export type ReportBrushAddressDecision =
  *
  * | Address against what the brush holds                      | Idle               | Gesture |
  * |-----------------------------------------------------------|--------------------|---------|
+ * | a history traversal not answered yet, whatever the address | replace            | wait    |
  * | range and options unchanged                               | none               | none    |
  * | options changed only (Auto recomputed the interval, ...)  | apply-options      | wait    |
  * | range is one of the pending ranges, whatever the options  | acknowledge (rest) | wait    |
@@ -94,6 +100,9 @@ export const decideReportBrushAddress = (
   held: ReportBrushHolding,
   address: ReportBrushAddress,
 ): ReportBrushAddressDecision => {
+  if (held.traversed) {
+    return held.gesture ? { type: 'wait' } : { type: 'replace' };
+  }
   if (address.rangeKey === held.rangeKey && address.optionsKey === held.optionsKey) {
     return { type: 'none' };
   }

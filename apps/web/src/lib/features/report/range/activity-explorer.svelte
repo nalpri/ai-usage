@@ -199,6 +199,8 @@
   let synchronizedAddress = $state<ReportBrushAddress>(initialAddress());
   // Ranges committed here or adopted from the other brush whose navigation has not landed yet.
   let pendingRangeKeys: readonly string[] = [];
+  // A history traversal this brush has not answered yet: the address is shown again, whatever it says.
+  let traversed = $state(false);
   let synchronizedRevision = $state(initialRevision());
   let previewAwaitsCommit = false;
 
@@ -214,13 +216,14 @@
   $effect(() => {
     const address = currentAddress();
     const decision = decideReportBrushAddress(
-      { ...synchronizedAddress, gesture: controlState.interaction.type !== 'idle', pendingRangeKeys },
+      { ...synchronizedAddress, gesture: controlState.interaction.type !== 'idle', pendingRangeKeys, traversed },
       address,
     );
     if (decision.type === 'none' || decision.type === 'wait') {
       return;
     }
     synchronizedAddress = address;
+    traversed = false;
     if (decision.type === 'apply-options') {
       controlState = { ...controlState, options: { dimension, granularity, value } };
       return;
@@ -391,6 +394,8 @@
       ...pendingRangeKeys,
       reportBrushRangeKey(next, reportRangeProjection(next, generatedDate, dateDomain)),
     ];
+    // A range committed after a traversal is again one this brush waits for.
+    traversed = false;
     rangeInput?.announce(next);
     return true;
   };
@@ -410,6 +415,7 @@
     pinnedProjection = adopted;
     editRun.synchronize(reportRangeEditKey(next));
     pendingRangeKeys = [...pendingRangeKeys, reportBrushRangeKey(next, adopted)];
+    traversed = false;
   };
   $effect(() => {
     const input = reportRangeInputs.register(adoptRange);
@@ -464,8 +470,11 @@
   $effect(() => () => keyboardSettle.cancel());
   // A history traversal restores another address: the series is dropped, not committed over it.
   // The shell blurs the focused handle during the traversal, so this runs before that blur flushes.
+  // The traversal also aborts any range still on its way, so the brush shows the address it lands on.
   const dropKeyboardSeries = (): void => {
     keyboardSettle.cancel();
+    pendingRangeKeys = [];
+    traversed = true;
     if (controlState.interaction.type === 'keyboard-run') {
       uncommittedPointerRange = undefined;
       // No commit follows a dropped series, so its preview retires now rather than waiting for one.
