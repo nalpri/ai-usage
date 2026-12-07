@@ -72,77 +72,131 @@ const CENSUS_MACHINE = { id: 'census', label: 'census' };
 const nonEmptyString = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
 
 /**
- * True when the value holds a number `JSON.stringify` would not write back as itself. Iterative, with its own
- * stack: a stored row nests as deep as `JSON.parse` accepts, far deeper than the call stack allows.
+ * Containers nested at most this deep are written by `JSON.stringify` itself, which recurses once per level
+ * and overflows the call stack somewhere past 10,000 levels; deeper values go through `writeParsedJson`. Both
+ * write the same text, so the bound changes only how the text is built, never an outcome.
  */
-const holdsUnwritableNumber = (root: unknown): boolean => {
-  const pending: unknown[] = [root];
-  while (pending.length > 0) {
-    const value = pending.pop();
+const NATIVE_WRITE_DEPTH = 1000;
+
+/**
+ * Whether the value holds a number `JSON.stringify` would not write back as itself, and, when it does not,
+ * how deep its containers nest. Iterative, with its own stack: a stored row nests as deep as `JSON.parse`
+ * accepts, far deeper than the call stack allows.
+ */
+const scanParsedJson = (root: unknown): { readonly depth: number; readonly unwritableNumber: boolean } => {
+  // Two parallel stacks rather than one object per member: a very wide row stays cheap to scan.
+  const values: unknown[] = [root];
+  const depths: number[] = [0];
+  let depth = 0;
+  while (values.length > 0) {
+    const value = values.pop();
+    const level = (depths.pop() ?? 0) + 1;
     if (typeof value === 'number' && (!Number.isFinite(value) || Object.is(value, -0))) {
-      return true;
+      return { depth, unwritableNumber: true };
     }
     if (typeof value === 'object' && value !== null) {
+      depth = Math.max(depth, level);
       for (const child of Object.values(value)) {
-        pending.push(child);
+        values.push(child);
+        depths.push(level);
       }
     }
   }
-  return false;
+  return { depth, unwritableNumber: false };
 };
 
-type WriteStep = { readonly text: string } | { readonly value: unknown };
+/** One open container being written: its members (array items or object keys) and the next one to write. */
+type WriteFrame =
+  | { readonly items: readonly unknown[]; index: number }
+  | { readonly keys: readonly string[]; readonly record: Readonly<Record<string, unknown>>; index: number };
 
-/** Queues a container's opening text, its members separated by commas, and its closing text, in write order. */
-const queueContainer = (pending: WriteStep[], open: string, members: WriteStep[][], close: string): void => {
-  pending.push({ text: close });
-  for (let index = members.length - 1; index >= 0; index -= 1) {
-    const member = members[index] ?? [];
-    for (let part = member.length - 1; part >= 0; part -= 1) {
-      pending.push(member[part] ?? { text: '' });
-    }
-    if (index > 0) {
-      pending.push({ text: ',' });
-    }
+const WRITE_CHUNK_PIECES = 4096;
+
+/** Joins the written pieces into chunks as it goes, so they can be collected, and reports past `maxLength`. */
+class WriteSink {
+  private readonly chunks: string[] = [];
+  private pieces: string[] = [];
+  private length = 0;
+  readonly maxLength: number;
+
+  constructor(maxLength: number) {
+    this.maxLength = maxLength;
   }
-  pending.push({ text: open });
+
+  /** False once the text written so far is longer than `maxLength`. */
+  write(piece: string): boolean {
+    this.pieces.push(piece);
+    this.length += piece.length;
+    if (this.pieces.length >= WRITE_CHUNK_PIECES) {
+      this.chunks.push(this.pieces.join(''));
+      this.pieces = [];
+    }
+    return this.length <= this.maxLength;
+  }
+
+  text(): string {
+    this.chunks.push(this.pieces.join(''));
+    this.pieces = [];
+    return this.chunks.join('');
+  }
+}
+
+/** Writes a leaf, or the opening text of a container and pushes its frame. False once past the length. */
+const writeValue = (sink: WriteSink, stack: WriteFrame[], value: unknown): boolean => {
+  if (value === null || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+    return sink.write(JSON.stringify(value));
+  }
+  if (Array.isArray(value)) {
+    stack.push({ index: 0, items: value });
+    return sink.write('[');
+  }
+  if (isRecord(value)) {
+    stack.push({ index: 0, keys: Object.keys(value), record: value });
+    return sink.write('{');
+  }
+  throw new TypeError(`writeParsedJson: not a parsed JSON value (${typeof value})`);
+};
+
+/** Writes the next member of the innermost open container, or closes it. False once past the length. */
+const writeNextMember = (sink: WriteSink, stack: WriteFrame[]): boolean => {
+  const frame = stack.at(-1);
+  if (frame === undefined) {
+    return true;
+  }
+  const isArray = 'items' in frame;
+  const size = isArray ? frame.items.length : frame.keys.length;
+  if (frame.index >= size) {
+    stack.pop();
+    return sink.write(isArray ? ']' : '}');
+  }
+  const index = frame.index;
+  frame.index += 1;
+  if (index > 0 && !sink.write(',')) {
+    return false;
+  }
+  if (isArray) {
+    return writeValue(sink, stack, frame.items[index]);
+  }
+  const key = frame.keys[index] ?? '';
+  return sink.write(`${JSON.stringify(key)}:`) && writeValue(sink, stack, frame.record[key]);
 };
 
 /**
  * `JSON.stringify` for a parsed JSON value (objects, arrays, strings, finite numbers, booleans, null), with
  * the same text, but iterative: `JSON.stringify` recurses once per level and overflows the call stack on a
- * row `JSON.parse` accepted. Any other value is a defect of the caller and throws.
+ * row `JSON.parse` accepted. It walks each container with a cursor and keeps the text in large chunks, so a
+ * very wide value costs about what `JSON.stringify` costs. `undefined` once the text is longer than
+ * `maxLength` (in UTF-16 code units); it stops writing there. Any other value is a defect of the caller and
+ * throws.
  */
-export const writeParsedJson = (root: unknown): string => {
-  const out: string[] = [];
-  const pending: WriteStep[] = [{ value: root }];
-  for (let step = pending.pop(); step !== undefined; step = pending.pop()) {
-    if ('text' in step) {
-      out.push(step.text);
-      continue;
-    }
-    const { value } = step;
-    if (value === null || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
-      out.push(JSON.stringify(value));
-    } else if (Array.isArray(value)) {
-      queueContainer(
-        pending,
-        '[',
-        value.map((member: unknown) => [{ value: member }]),
-        ']',
-      );
-    } else if (isRecord(value)) {
-      queueContainer(
-        pending,
-        '{',
-        Object.entries(value).map(([key, member]) => [{ text: `${JSON.stringify(key)}:` }, { value: member }]),
-        '}',
-      );
-    } else {
-      throw new TypeError(`writeParsedJson: not a parsed JSON value (${typeof value})`);
-    }
+export const writeParsedJson = (root: unknown, maxLength = Number.POSITIVE_INFINITY): string | undefined => {
+  const sink = new WriteSink(maxLength);
+  const stack: WriteFrame[] = [];
+  let withinLength = writeValue(sink, stack, root);
+  while (withinLength && stack.length > 0) {
+    withinLength = writeNextMember(sink, stack);
   }
-  return out.join('');
+  return withinLength ? sink.text() : undefined;
 };
 
 /**
@@ -150,13 +204,14 @@ export const writeParsedJson = (root: unknown): string => {
  * parser. Its machine copies the row's own, so the machine checks pass whenever the row guard does.
  * `not-probed` when the envelope text would not carry the snapshot row unchanged (the stored row without its
  * merge keys) or would pass the byte limit: the parser would then judge a different value, or refuse the text
- * before any row guard. Depth alone never sets a row aside: the envelope is written iteratively.
+ * before any row guard. Depth alone never sets a row aside: a deep envelope is written iteratively.
  */
 const snapshotRowOutcome = (parsed: unknown): 'accepted' | 'not-probed' | 'rejected' => {
   const row = isRecord(parsed)
     ? Object.fromEntries(Object.entries(parsed).filter(([key]) => !MERGE_KEYS.has(key)))
     : parsed;
-  if (holdsUnwritableNumber(row)) {
+  const scan = scanParsedJson(row);
+  if (scan.unwritableNumber) {
     return 'not-probed';
   }
   const source = isRecord(row) && isRecord(row.source) ? row.source : {};
@@ -164,15 +219,19 @@ const snapshotRowOutcome = (parsed: unknown): 'accepted' | 'not-probed' | 'rejec
     nonEmptyString(source.machineId) && typeof source.machineLabel === 'string'
       ? { id: source.machineId, label: source.machineLabel }
       : CENSUS_MACHINE;
-  const text = writeParsedJson({
+  const envelope = {
     generatedAt: '2026-01-01T00:00:00.000Z',
     machine,
     rows: [row],
     schemaVersion: 3,
     snapshotId: 'census',
     source: { appVersion: null, platform: 'linux' },
-  });
-  if (Buffer.byteLength(text, 'utf8') > MAX_PORTABLE_USAGE_BYTES) {
+  };
+  // A UTF-8 text is never shorter in bytes than in UTF-16 code units, so a text cut off past the byte limit
+  // as a length would also pass it in bytes: the outcome is the one the whole text would give.
+  const text =
+    scan.depth <= NATIVE_WRITE_DEPTH ? JSON.stringify(envelope) : writeParsedJson(envelope, MAX_PORTABLE_USAGE_BYTES);
+  if (text === undefined || Buffer.byteLength(text, 'utf8') > MAX_PORTABLE_USAGE_BYTES) {
     return 'not-probed';
   }
   try {

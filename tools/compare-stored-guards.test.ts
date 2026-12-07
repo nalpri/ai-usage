@@ -169,6 +169,20 @@ describe('compare-stored-guards', () => {
     expect(() => writeParsedJson({ missing: undefined })).toThrow(TypeError);
   });
 
+  test('stops writing once the text passes the given length, and writes a wide value whole under it', () => {
+    const wide: Record<string, number> = {};
+    for (let index = 0; index < 50_000; index += 1) {
+      wide[`k${index}`] = index;
+    }
+    const text = JSON.stringify(wide);
+
+    expect(writeParsedJson(wide, text.length)).toBe(text);
+    expect(writeParsedJson(wide, text.length - 1)).toBeUndefined();
+    expect(writeParsedJson([wide, wide], text.length)).toBeUndefined();
+    expect(writeParsedJson('x'.repeat(10), 11)).toBeUndefined();
+    expect(writeParsedJson('x'.repeat(10), 12)).toBe(`"${'x'.repeat(10)}"`);
+  });
+
   test('finishes on a stored row nested deeper than the call stack, with an outcome for every row', async () => {
     let deepKey = '';
     const depth = 100_000;
