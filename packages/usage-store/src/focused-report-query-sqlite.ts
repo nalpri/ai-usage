@@ -191,6 +191,16 @@ type SqlFilter = ReturnType<typeof buildSessionQuerySqlFilter>;
 const parsePresentationRow = (serialized: string): SessionPresentationRow =>
   JSON.parse(serialized) as SessionPresentationRow;
 
+/**
+ * 1 when a session row or model segment leaves a price measurement partial, else 0. ADR 0018 keeps one
+ * price measurement: an unknown price is partial only when there are tokens to price, as report-core's
+ * `segmentCostKnown` says (a session known only from prompt history costs nothing on any model). Every
+ * aggregate the pure engine measures through `usageRowApiPriceMeasurement` reads this one fragment;
+ * `qualifier` is the table alias with its dot (`'segments.'`), or empty when the columns are unambiguous.
+ */
+const partialPriceSql = (qualifier = ''): string =>
+  `(CASE WHEN ${qualifier}cost_known = 0 AND ${qualifier}tok_cr + ${qualifier}tok_cw + ${qualifier}tok_in + ${qualifier}tok_out <> 0 THEN 1 ELSE 0 END)`;
+
 const priceMeasurementFromSql = (
   knownCost: number,
   partialPriceRows: number,
@@ -271,7 +281,7 @@ const readSummary = (
         COUNT(*) AS session_count,
         SUM(cost_approx) AS total_cost,
         SUM(CASE WHEN cost_known = 1 THEN cost_approx ELSE 0 END) AS fully_priced_cost,
-        SUM(CASE WHEN cost_known = 0 THEN 1 ELSE 0 END) AS partial_price_rows,
+        SUM(${partialPriceSql()}) AS partial_price_rows,
         SUM(cost_known) AS priced_sessions,
         SUM(COALESCE(cost_actual, 0)) AS actual_cost,
         SUM(COALESCE(cost_quota, 0)) AS cost_quota,
@@ -316,6 +326,8 @@ const readExecutiveOverview = (
   filter: SqlFilter,
   trace?: SessionQuerySqliteTrace,
 ): FocusedExecutiveOverview => {
+  // Harness groups count a session's own price flag, as the pure engine's analytics groups do
+  // (`focusedExecutiveGroupFromAnalytics`); model groups measure segments like `usageRowApiPriceMeasurement`.
   const records = executeAll<ExecutiveAggregateRecord>(
     database,
     `WITH visible AS (
@@ -335,7 +347,7 @@ const readExecutiveOverview = (
         'harness' AS kind,
         harness AS key,
         cost_approx,
-        cost_known,
+        CASE WHEN cost_known = 0 THEN 1 ELSE 0 END AS partial_price,
         fresh_tokens AS fresh,
         unpriced_fresh_tokens,
         tok_cr AS cache
@@ -345,7 +357,7 @@ const readExecutiveOverview = (
         'model' AS kind,
         segments.model_key AS key,
         segments.cost_approx,
-        segments.cost_known,
+        ${partialPriceSql('segments.')} AS partial_price,
         segments.tok_cw + segments.tok_in + segments.tok_out AS fresh,
         segments.unpriced_fresh_tokens,
         segments.tok_cr AS cache
@@ -357,7 +369,7 @@ const readExecutiveOverview = (
       key,
       COUNT(*) AS sessions,
       SUM(cost_approx) AS cost,
-      SUM(CASE WHEN cost_known = 0 THEN 1 ELSE 0 END) AS partial_price_rows,
+      SUM(partial_price) AS partial_price_rows,
       SUM(unpriced_fresh_tokens) AS unpriced_fresh_tokens,
       SUM(fresh) AS fresh,
       SUM(cache) AS cache
@@ -435,7 +447,7 @@ const readModelTimeline = (
     `WITH segment_coverage AS (
       SELECT
         ordinal,
-        MAX(CASE WHEN cost_known = 0 THEN 1 ELSE 0 END) AS partial_price_rows,
+        MAX(${partialPriceSql()}) AS partial_price_rows,
         SUM(unpriced_fresh_tokens) AS unpriced_fresh_tokens
       FROM session_model_segments
       GROUP BY ordinal
@@ -459,7 +471,7 @@ const readModelTimeline = (
         segments.model_key AS key,
         segments.model_key AS label,
         SUM(segments.cost_approx) AS cost,
-        MAX(CASE WHEN segments.cost_known = 0 THEN 1 ELSE 0 END) AS partial_price_rows,
+        MAX(${partialPriceSql('segments.')}) AS partial_price_rows,
         SUM(segments.unpriced_fresh_tokens) AS unpriced_fresh_tokens,
         SUM(segments.tok_cr + segments.tok_cw + segments.tok_in + segments.tok_out) AS tokens,
         SUM(
@@ -562,7 +574,7 @@ const readTimeline = (
     `WITH segment_coverage AS (
       SELECT
         ordinal,
-        MAX(CASE WHEN cost_known = 0 THEN 1 ELSE 0 END) AS partial_price_rows,
+        MAX(${partialPriceSql()}) AS partial_price_rows,
         SUM(unpriced_fresh_tokens) AS unpriced_fresh_tokens
       FROM session_model_segments
       GROUP BY ordinal
@@ -681,7 +693,7 @@ const readDays = (
     `WITH segment_coverage AS (
       SELECT
         ordinal,
-        MAX(CASE WHEN cost_known = 0 THEN 1 ELSE 0 END) AS partial_price_rows,
+        MAX(${partialPriceSql()}) AS partial_price_rows,
         SUM(unpriced_fresh_tokens) AS unpriced_fresh_tokens
       FROM session_model_segments
       GROUP BY ordinal
@@ -739,7 +751,7 @@ const readOverviewSessionSelections = (
   const records = executeAll<OverviewSessionSelectionRecord>(
     database,
     `WITH visible AS (
-      SELECT ordinal, campaign_key, cost_known, cost_approx, duration_ms
+      SELECT ordinal, campaign_key, cost_known, cost_approx, duration_ms, tok_cr, tok_cw, tok_in, tok_out
       FROM session_rows
       WHERE ${filter.where}
     ),
@@ -752,7 +764,7 @@ const readOverviewSessionSelections = (
     campaign_rollup AS (
       SELECT * FROM visible
       UNION ALL
-      SELECT ordinal, campaign_key, cost_known, cost_approx, duration_ms
+      SELECT ordinal, campaign_key, cost_known, cost_approx, duration_ms, tok_cr, tok_cw, tok_in, tok_out
       FROM session_rows AS classifier
       WHERE classifier.origin = 'classifier'
         AND classifier.ordinal NOT IN (SELECT ordinal FROM visible)
@@ -768,7 +780,7 @@ const readOverviewSessionSelections = (
         rollup.campaign_key AS campaign_key,
         MIN(root.ordinal) AS root_ordinal,
         SUM(rollup.cost_approx) AS cost_approx,
-        MIN(rollup.cost_known) AS cost_known,
+        1 - MAX(${partialPriceSql('rollup.')}) AS cost_known,
         MAX(root.duration_ms) AS duration_ms,
         MAX(visible_count.session_count) AS session_count,
         0 AS kind_order,

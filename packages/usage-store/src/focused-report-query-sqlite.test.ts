@@ -17,9 +17,16 @@ import {
   MAX_OVERVIEW_REFRESH_BYTES,
   REPORT_AUDIT_FIXTURE_SEED,
 } from '@ai-usage/report-core/report-budgets';
-import type { SerializedRow } from '@ai-usage/report-core/report-data';
+import { type SerializedRow, serializeUsageRow } from '@ai-usage/report-core/report-data';
 import { enrichSessionPresentationRow } from '@ai-usage/report-core/session-query';
 import { localTimeRowFields } from '@ai-usage/report-core/test-fixtures/local-time-row';
+import {
+  actualCost,
+  approximateApiCost,
+  normalizeUsageRow,
+  type TokenCounts,
+  type UsageCostInput,
+} from '@ai-usage/report-core/usage-row';
 import { Effect } from 'effect';
 import { executeFocusedReportQuery } from './focused-report-query-sqlite';
 import { createServedRevisionQueryDatabase } from './served-revision';
@@ -71,6 +78,108 @@ const row = (name: string, day: number, cost: number): SerializedRow => ({
   tools: day,
   turns: day,
 });
+
+interface CollectedRowInput {
+  readonly cost: UsageCostInput;
+  readonly day: number;
+  readonly harness: 'Claude Code' | 'Codex' | 'Cursor';
+  readonly harnessKey: 'claude' | 'codex' | 'cursor';
+  readonly model: string;
+  readonly name: string;
+  readonly provider: string;
+  readonly tokens: TokenCounts;
+  readonly usageUnavailable: boolean;
+}
+
+/** A row built as the collectors build theirs: `normalizeUsageRow`, then the report serializer. */
+const collectedRow = (input: CollectedRowInput): SerializedRow =>
+  serializeUsageRow({
+    ...normalizeUsageRow({
+      calls: 0,
+      cost: input.cost,
+      date: new Date(`2026-07-0${input.day}T09:00:00.000Z`),
+      endDate: new Date(`2026-07-0${input.day}T10:00:00.000Z`),
+      harness: input.harness,
+      linesAdded: null,
+      linesDeleted: null,
+      model: input.model,
+      name: input.name,
+      project: 'AI Usage — Machine A',
+      provider: input.provider,
+      tokens: input.tokens,
+      tools: 0,
+      turns: 2,
+      ...(input.usageUnavailable ? { usageUnavailable: true } : {}),
+    }),
+    source: {
+      harnessKey: input.harnessKey,
+      machineId: 'machine-a',
+      machineLabel: 'Machine A',
+      rootSourceSessionId: input.name,
+      sourceSessionId: input.name,
+    },
+  });
+
+const NO_TOKENS: TokenCounts = { cr: 0, cw: 0, in: 0, out: 0 };
+
+/** A Claude session known only from prompt history, as the Claude collector's fallback writes it. */
+const claudePromptHistoryRow = collectedRow({
+  cost: actualCost(null),
+  day: 2,
+  harness: 'Claude Code',
+  harnessKey: 'claude',
+  model: 'usage unavailable',
+  name: 'claude-history-session',
+  provider: 'Anthropic',
+  tokens: NO_TOKENS,
+  usageUnavailable: true,
+});
+
+/** A Cursor composer whose usage is unavailable but which still names a model without a price. */
+const cursorUsageUnavailableRow = collectedRow({
+  cost: actualCost(null),
+  day: 3,
+  harness: 'Cursor',
+  harnessKey: 'cursor',
+  model: 'unpriced-cursor-model',
+  name: 'cursor-composer-session',
+  provider: 'Cursor sub',
+  tokens: NO_TOKENS,
+  usageUnavailable: true,
+});
+
+/** A session with tokens on a model without a price: the only kind that makes a total a lower bound. */
+const tokenedUnpricedRow = collectedRow({
+  cost: approximateApiCost,
+  day: 4,
+  harness: 'Codex',
+  harnessKey: 'codex',
+  model: 'unpriced-model',
+  name: 'tokened-unpriced-session',
+  provider: 'Codex API',
+  tokens: { cr: 1, cw: 0, in: 3, out: 2 },
+  usageUnavailable: false,
+});
+
+const collectPriceMeasurements = (value: unknown, found: { state: string }[] = []): { state: string }[] => {
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      collectPriceMeasurements(item, found);
+    }
+    return found;
+  }
+  if (value === null || typeof value !== 'object') {
+    return found;
+  }
+  for (const [key, child] of Object.entries(value)) {
+    if (key === 'priceMeasurement' && child !== null && typeof child === 'object' && 'state' in child) {
+      found.push({ state: String(child.state) });
+    } else {
+      collectPriceMeasurements(child, found);
+    }
+  }
+  return found;
+};
 
 const rows = [
   row('one', 1, 1),
@@ -1117,6 +1226,86 @@ describe('focused report SQLite queries', () => {
       expect('groups' in breakdown ? breakdown.groups.projects[0] : null).toMatchObject({ cost: 2, priced: 0 });
     } finally {
       database.close();
+    }
+  });
+
+  test('prices zero-token sessions on unpriced models as the pure engine does in every focused aggregate', async () => {
+    const pricedRow = row('priced-session', 1, 1);
+    const zeroTokenRows = [pricedRow, claudePromptHistoryRow, cursorUsageUnavailableRow];
+    const allRows = [...zeroTokenRows, tokenedUnpricedRow];
+    expect(claudePromptHistoryRow.costKnown).toBe(false);
+    expect(cursorUsageUnavailableRow.costKnown).toBe(false);
+    expect(tokenedUnpricedRow.costKnown).toBe(false);
+    const dimensions = ['campaign', 'harness', 'machine', 'model', 'origin', 'project', 'provider'] as const;
+    // The basic Overview is the one the SQLite aggregates answer; the advanced one projects stored rows purely.
+    const requestFor = (
+      dimension: (typeof dimensions)[number],
+      range: FocusedOverviewRequest['query']['range'] = { from: null, to: null },
+    ): FocusedOverviewRequest => ({
+      includeAdvanced: false,
+      query: { ...overviewRequest.query, range },
+      timeline: { dimension, granularity: 'day' },
+    });
+    // From July 3: the previous period holds the priced session and the prompt-history session.
+    const laterRange = { from: '2026-07-03T00:00:00.000Z', to: '2026-07-04T23:59:59.999Z' };
+    const overviewView = (overview: ReturnType<typeof executeFocusedReportQuery>) => {
+      if (!('view' in overview)) {
+        throw new Error('The focused Overview query must return an Overview result');
+      }
+      return overview;
+    };
+    const groupStates = (groups: readonly { key: string; priceMeasurement: { state: string } }[]) =>
+      Object.fromEntries(groups.map(({ key, priceMeasurement }) => [key, priceMeasurement.state]));
+    for (const [label, fixtureRows] of [
+      ['zero-token', zeroTokenRows],
+      ['all', allRows],
+    ] as const) {
+      const revisionDirectory = await mkdtemp(path.join(tmpdir(), `ai-usage-focused-zero-token-${label}-`));
+      temporaryDirectories.add(revisionDirectory);
+      const database = openServedFixture(await publishFixture(revisionDirectory, fixtureRows, support), 'revision-a');
+      try {
+        for (const request of [
+          ...dimensions.map((dimension) => requestFor(dimension)),
+          requestFor('model', laterRange),
+        ]) {
+          const overview = overviewView(executeFocusedReportQuery(database, 'overview', request));
+          expect(overview).toEqual(projectFocusedOverview([...fixtureRows], support, request));
+          // Executive harness groups follow the pure engine's analytics groups, which count a session by its own
+          // price flag (`focusedExecutiveGroupFromAnalytics`); they are asserted on their own below.
+          const { harnesses: _harnesses, ...executiveWithoutHarnesses } = overview.view.executive;
+          const states = collectPriceMeasurements({
+            ...overview,
+            view: { ...overview.view, executive: executiveWithoutHarnesses },
+          }).map(({ state }) => state);
+          expect(states.length).toBeGreaterThan(0);
+          if (label === 'zero-token') {
+            expect(states).not.toContain('partially measured');
+            expect(overview.view.records?.longest?.costKnown).toBe(true);
+            expect(overview.view.topSessions.map(({ costKnown }) => costKnown)).not.toContain(false);
+          } else {
+            expect(overview.summary.priceMeasurement.state).toBe('partially measured');
+          }
+        }
+        const breakdownRequest = { query: requestFor('model').query };
+        expect(executeFocusedReportQuery(database, 'breakdown', breakdownRequest)).toEqual(
+          projectFocusedBreakdown([...fixtureRows], support, breakdownRequest),
+        );
+        const overview = overviewView(executeFocusedReportQuery(database, 'overview', requestFor('model', laterRange)));
+        expect(overview.view.previousSummary?.priceMeasurement.state).toBe('measured');
+        expect(groupStates(overview.view.executive.harnesses)).toEqual(
+          label === 'zero-token'
+            ? { Cursor: 'partially measured' }
+            : { Codex: 'partially measured', Cursor: 'partially measured' },
+        );
+        expect(groupStates(overview.view.executive.models)).toEqual(
+          label === 'zero-token'
+            ? { 'unpriced-cursor-model': 'zero' }
+            : { 'unpriced-cursor-model': 'zero', 'unpriced-model': 'partially measured' },
+        );
+        expect(overview.summary.priceMeasurement.state).toBe(label === 'zero-token' ? 'zero' : 'partially measured');
+      } finally {
+        database.close();
+      }
     }
   });
 

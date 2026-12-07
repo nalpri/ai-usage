@@ -1080,3 +1080,24 @@ Built on main `f9f963c1`, read-only on the store (no schema, migration, served-r
   whose known part is zero. Nothing renders the volume yet.
 
 Steps 6 (presentation), 7 (ADR 0115, index, the 0063 header line, `CONTEXT.md`) and 8 remain.
+
+### 2026-12-07: later item: report aggregate (synthetic results only)
+
+Not a plan step: the `cost_known = 0` disagreement inside the report's SQLite aggregates
+(`packages/usage-store/src/focused-report-query-sqlite.ts`), recorded while Step 0 ran.
+
+- The rule is the Work volume's: a session row or model segment leaves a price measurement partial
+  only when `cost_known = 0` and its four token counters are not all zero (`segmentCostKnown`,
+  ADR 0018). One SQL fragment, `partialPriceSql`, carries it to every site.
+- Sites that disagreed with the pure engine, shown by a new pure/SQLite parity test (a priced session,
+  a prompt-history Claude session, a usage-unavailable Cursor session, then a session with tokens on an
+  unpriced model): the summary (and the previous-period summary), and the Overview campaign item's
+  `costKnown` (`MIN(cost_known)` over the campaign; the pure item takes its campaign totals' measurement).
+- Sites that already agreed: the four segment coverages (model timeline, other timelines, days) and the
+  executive model groups. A served segment's `cost_known` is written from `usageRowModelContributions`,
+  which already applies `segmentCostKnown`; the fragment there changes no served answer.
+- Left on the row's own `cost_known`, because the pure engine counts it there too: the executive harness
+  groups (`focusedExecutiveGroupFromAnalytics`, `group.unpriced === 0`), the Breakdown priced and unpriced
+  counts, the mean, the priced-session count and the Overview session item's `costKnown`. A harness
+  whose only unpriced sessions carry no tokens still reads "partially measured" on both engines; aligning
+  that is a report-core change.
