@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import * as Schema from 'effect/Schema';
 import { isRecord } from './datasets';
 import {
   assertPortableUsageByteLength,
@@ -7,13 +8,15 @@ import {
   MAX_PORTABLE_USAGE_BYTES,
 } from './portable-usage';
 import { type SerializedUsageRow, serializeUsageRow, type UsageReportWarning } from './report-data';
+import { storedGuard } from './schema-boundary';
 import {
   hasOnlyKeys,
-  isSerializedUsageRowWithSource,
+  hasValidSerializedUsageDerivedFields,
   isStrictIsoTimestamp,
   isUsageMachine,
   isUsageReportWarnings,
-  SERIALIZED_USAGE_ROW_KEYS,
+  originProvenanceOnlyWithoutOrigin,
+  serializedUsageRowFields,
 } from './serialized-usage-validation';
 import type { UsageMachine } from './snapshot';
 import type { CollectedUsageRow, UsageRowSource, UsageRowWithOptionalSource } from './types';
@@ -54,7 +57,26 @@ type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string
 
 const SHA_256_HEX = /^[0-9a-f]{64}$/;
 
-const MERGE_ROW_KEYS = new Set([...SERIALIZED_USAGE_ROW_KEYS, 'contentHash', 'rowKey', 'sourceFingerprint', 'status']);
+const Sha256Hex = Schema.String.check(Schema.isPattern(SHA_256_HEX));
+
+/**
+ * A stored merge row: the snapshot row's fields plus the merge keys, unknown keys refused (plan 148
+ * decision 6). Identity and content hash are recomputed on the original object, never a decoded copy.
+ */
+const MergeRowSchema = Schema.Struct({
+  ...serializedUsageRowFields,
+  contentHash: Sha256Hex,
+  rowKey: Schema.String,
+  sourceFingerprint: Sha256Hex,
+  status: Schema.Literals(['active', 'superseded', 'deleted']),
+}).check(originProvenanceOnlyWithoutOrigin);
+
+const isMergeRowShape = storedGuard(MergeRowSchema);
+
+// The schema spells an optional field `?: T | undefined`, since a present `undefined` is accepted (as the hand
+// guard accepted it); consumers keep the declared row type.
+const hasMergeRowShape = (value: unknown): value is SerializedMergeRow => isMergeRowShape(value);
+
 const BUNDLE_KEYS = new Set(['generatedAt', 'machine', 'rows', 'version', 'warnings']);
 
 const normalizeJsonValue = (value: unknown): JsonValue => {
@@ -203,17 +225,7 @@ const isSerializedMergeRowForVersion = (
   value: unknown,
   version: 1 | 2 | typeof USAGE_MERGE_BUNDLE_VERSION,
 ): value is SerializedMergeRow => {
-  if (!isSerializedUsageRowWithSource(value, MERGE_ROW_KEYS)) {
-    return false;
-  }
-  const hasValidMergeFields =
-    typeof value.rowKey === 'string' &&
-    typeof value.sourceFingerprint === 'string' &&
-    SHA_256_HEX.test(value.sourceFingerprint) &&
-    typeof value.contentHash === 'string' &&
-    SHA_256_HEX.test(value.contentHash) &&
-    (value.status === 'active' || value.status === 'superseded' || value.status === 'deleted');
-  if (!hasValidMergeFields) {
+  if (!(isRecord(value) && hasMergeRowShape(value) && hasValidSerializedUsageDerivedFields(value))) {
     return false;
   }
 

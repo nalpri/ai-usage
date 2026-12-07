@@ -3,7 +3,9 @@ import { isSerializedMergeRow, toSerializedMergeRow, usageContentHash } from './
 import {
   isSerializedUsageRowSource,
   isSerializedUsageRowWithSource,
+  SERIALIZED_USAGE_ROW_KEYS,
   serializedUsageRowSourceValidationReason,
+  UsageRowSchema,
 } from './serialized-usage-validation';
 import { actualCost, normalizeUsageRow } from './usage-row';
 
@@ -89,5 +91,18 @@ describe('serialized source delegation facts', () => {
     expect(serializedUsageRowSourceValidationReason(null)).toBe('invalid-source');
     expect(serializedUsageRowSourceValidationReason({ ...source, machineId: '' })).toBe('invalid-source');
     expect(serializedUsageRowSourceValidationReason({ ...source, unrelated: true })).toBe('invalid-source');
+  });
+});
+
+describe('stored usage-row schema', () => {
+  test('names exactly the keys the hand-written row checks still list', () => {
+    expect(Object.keys(UsageRowSchema.fields).sort()).toEqual([...SERIALIZED_USAGE_ROW_KEYS].sort());
+  });
+
+  test('accepts a row whose optional fields are present but undefined, as the hand guard did', () => {
+    const { contentHash: _c, rowKey: _r, sourceFingerprint: _s, status: _t, ...row } = serialized;
+    expect(
+      isSerializedUsageRowWithSource({ ...row, projectGroupId: undefined, source: { ...row.source, vcs: undefined } }),
+    ).toBe(true);
   });
 });
