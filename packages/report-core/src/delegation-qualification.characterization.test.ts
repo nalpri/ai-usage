@@ -19,6 +19,7 @@ import {
   valueDigest,
 } from './delegation-characterization.test-fixture';
 import { parseDelegationQualification, DELEGATION_QUALIFICATION_BOUNDS as Q } from './delegation-qualification';
+import { serializedQualificationBytes } from './work-routing-vocabulary';
 
 const UUID = '0f8d2c4e-9a1b-4c3d-8e7f-123456789abc';
 const FINGERPRINT = '0123456789abcdef';
@@ -222,6 +223,51 @@ const factPlaces = (
   ],
 ];
 
+/** What an ASCII text entry of a JSON array costs beyond its characters: two quotes and a comma. */
+const ENTRY_OVERHEAD = 3;
+const MAX_ADVANTAGE_BYTES = Q.maxEntries * (Q.maxText + ENTRY_OVERHEAD) - 1;
+
+/** Advantages whose JSON array is exactly `extra` bytes longer than `[]` (`extra` is 0 or at least 3). */
+const advantagesOfBytes = (extra: number): string[] => {
+  if (extra === 0) {
+    return [];
+  }
+  const count = Math.ceil((extra + 1) / (Q.maxText + ENTRY_OVERHEAD));
+  // Between `count` and `count * maxText` characters: each entry takes the most it can, leaving one per later entry.
+  let characters = extra + 1 - ENTRY_OVERHEAD * count;
+  return Array.from({ length: count }, (_unused, index) => {
+    const length = Math.min(Q.maxText, characters - (count - index - 1));
+    characters -= length;
+    return 'a'.repeat(length);
+  });
+};
+
+/**
+ * A valid qualification whose serialized size is exactly `target` bytes: every route past the admissible one is a
+ * blocked route, and their advantages carry the padding.
+ */
+const qualificationOfBytes = (target: number): unknown => {
+  const blocked = Q.maxRoutes - 1;
+  const emptySize = serializedQualificationBytes({
+    ...QUALIFICATION,
+    routes: [ADMISSIBLE_ROUTE, ...listOf(blocked, BLOCKED_ROUTE)],
+  });
+  let remaining = target - emptySize;
+  const routes = listOf(blocked, () => {
+    let extra = Math.min(remaining, MAX_ADVANTAGE_BYTES);
+    if (remaining - extra > 0 && remaining - extra < ENTRY_OVERHEAD) {
+      extra -= ENTRY_OVERHEAD;
+    }
+    remaining -= extra;
+    return { ...BLOCKED_ROUTE, advantages: advantagesOfBytes(extra) };
+  });
+  const value = { ...QUALIFICATION, routes: [ADMISSIBLE_ROUTE, ...routes] };
+  if (serializedQualificationBytes(value) !== target) {
+    throw new Error(`the padded qualification is ${serializedQualificationBytes(value)} bytes, not ${target}`);
+  }
+  return value;
+};
+
 const qualificationCases = [
   ...probeCases(QUALIFICATION, [
     [[], objectProbes],
@@ -372,6 +418,8 @@ const qualificationCases = [
       ],
     },
   ],
+  ['exactly at the byte bound', qualificationOfBytes(Q.maxBytes)],
+  ['one byte past the byte bound', qualificationOfBytes(Q.maxBytes + 1)],
   ['a big integer in an unknown key', { ...QUALIFICATION, extra: 1n }],
   ['a big integer in a known key', { ...QUALIFICATION, omittedRoutes: 1n }],
   ['a big integer nested in a route', probeAt(QUALIFICATION, ['routes', 0, 'liveJobsInPool'], () => 1n)],
@@ -3339,6 +3387,8 @@ const QUALIFICATION_OUTCOMES: Readonly<Record<string, string>> = {
   'admissible ids in another order': 'ok 8afaa25c98bd',
   'past the byte bound': 'null',
   'just under the byte bound': 'ok 6e9c34e03a8b',
+  'exactly at the byte bound': 'ok 2124da19f786',
+  'one byte past the byte bound': 'null',
   'a big integer in an unknown key': 'null',
   'a big integer in a known key': 'throws TypeError',
   'a big integer nested in a route': 'throws TypeError',
