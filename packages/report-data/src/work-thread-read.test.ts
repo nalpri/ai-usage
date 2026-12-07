@@ -3028,15 +3028,18 @@ describe('Work thread volume evidence (characterization)', () => {
   // columns. `publish` skips `normalizeSessionLineage`, so every Codex row names its root itself.
   const ROOT = 'volume-codex-root';
   const DESKTOP_ONLY = 'volume-desktop-only';
+  // Every row ends here and is priced here: `normalizeUsageRow` prices at the row's end, and the Codex
+  // collector prices each segment at its phase end. Pricing at the wall clock would drift with the table.
+  const ENDED_AT = new Date(at(-2));
   const priced = (model: string, tokens: { in: number; out: number; cr: number; cw: number }) =>
-    approxCost(priceFor(model).rates, tokens);
+    approxCost(priceFor(model, { at: ENDED_AT }).rates, tokens);
   const collected = (
     id: string,
     input: Omit<UsageRowInput, 'date' | 'endDate' | 'name' | 'provider'>,
     source: Partial<NonNullable<SerializedRow['source']>> = {},
   ): SerializedRow => ({
     ...serializeUsageRow(
-      normalizeUsageRow({ date: new Date(at(-3)), endDate: new Date(at(-2)), name: id, provider: 'fixture', ...input }),
+      normalizeUsageRow({ date: new Date(at(-3)), endDate: ENDED_AT, name: id, provider: 'fixture', ...input }),
     ),
     source: {
       harnessKey: 'codex',
@@ -3048,7 +3051,7 @@ describe('Work thread volume evidence (characterization)', () => {
     },
   });
   const codexSegment = (model: string, tokens: { in: number; out: number; cr: number }) => {
-    const pricing = priceFor(model);
+    const pricing = priceFor(model, { at: ENDED_AT });
     const tokenBearing = tokens.in + tokens.out + tokens.cr > 0;
     return {
       costApprox: approxCost(pricing.rates, { ...tokens, cw: 0 }),
