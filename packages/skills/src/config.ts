@@ -5,6 +5,7 @@ import type * as SchemaAST from 'effect/SchemaAST';
 import * as SchemaIssue from 'effect/SchemaIssue';
 import type {
   SkillManagementConfig,
+  SkillManagementTargetConfig,
   SkillMutationInput,
   SkillTargetDirectoryInput,
   SkillToggleInput,
@@ -187,5 +188,23 @@ export const parseSkillTargetDirectoryInput: (value: unknown) => SkillTargetDire
   'skill target directory input',
 );
 
-export const parseSkillConfigInput = (value: unknown): SkillManagementConfig =>
-  withoutUndefined(decodeSkillConfig(value));
+/**
+ * Each target rebuilt in the key order the hand parser wrote (enabled, kind, path, scope): the
+ * parsed config is written back to the operator's config file as it comes out, and the struct
+ * lists the target fields in check order instead.
+ */
+const targetsInWrittenOrder = (
+  targets: Readonly<Record<string, SkillManagementTargetConfig>>,
+): Record<string, SkillManagementTargetConfig> =>
+  Object.fromEntries(
+    Object.entries(targets).map(([targetId, target]) => [
+      targetId,
+      { enabled: target.enabled, kind: target.kind, path: target.path, scope: target.scope },
+    ]),
+  );
+
+export const parseSkillConfigInput = (value: unknown): SkillManagementConfig => {
+  const config = withoutUndefined(decodeSkillConfig(value));
+  // Overwriting `targets` keeps its place among the config's keys.
+  return config.targets === undefined ? config : { ...config, targets: targetsInWrittenOrder(config.targets) };
+};

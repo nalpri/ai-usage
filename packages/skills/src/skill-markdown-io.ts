@@ -93,10 +93,13 @@ const SkillMarkdownWriteInputSchema = required(
   'must be an object',
 );
 
-export const parseSkillMarkdownWriteInput: (input: unknown) => SkillMarkdownWriteInput = decodeOrThrow(
-  SkillMarkdownWriteInputSchema,
-  'skill markdown write input',
-);
+const decodeSkillMarkdownWriteInput = decodeOrThrow(SkillMarkdownWriteInputSchema, 'skill markdown write input');
+
+/** The fields come back in the key order the hand parser wrote, not in the struct's check order. */
+export const parseSkillMarkdownWriteInput = (input: unknown): SkillMarkdownWriteInput => {
+  const { baseSha256, content, skillName } = decodeSkillMarkdownWriteInput(input);
+  return { baseSha256, content, skillName };
+};
 
 const linkClaimedMarkdownNoClobber = async (claimedPath: string, markdownPath: string): Promise<boolean> => {
   try {

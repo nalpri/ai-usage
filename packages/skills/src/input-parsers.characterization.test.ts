@@ -37,14 +37,15 @@ const target = { enabled: true, kind: 'native', path: '/skills/target', scope: '
 const connector = { consumesTargets: ['standard-agents'], enabled: true } as const;
 const threshold = { high: 2000, warn: 1000 } as const;
 const thresholds = { referenceFile: threshold, skillMd: threshold, totalSkill: threshold } as const;
+// In the order the hand parser wrote the fields, which the serialized output comparison pins.
 const fullConfig = {
-  connectors: { 'example-connector': connector },
-  ignoredTargetFindings: ['finding-one'],
-  projectPaths: ['/work/app'],
-  projectsRootPath: '/work',
   sourceRepoPath: '/repo/skills',
+  projectsRootPath: '/work',
+  projectPaths: ['/work/app'],
   targets: { 'standard-agents': target },
+  connectors: { 'example-connector': connector },
   tokenThresholds: thresholds,
+  ignoredTargetFindings: ['finding-one'],
 } as const;
 
 class ConfigFields {
@@ -104,7 +105,7 @@ const configRows: readonly Row[] = [
     },
     accepts({}),
   ],
-  ['empty targets and connectors are kept', { connectors: {}, targets: {} }, accepts({ connectors: {}, targets: {} })],
+  ['empty targets and connectors are kept', { connectors: {}, targets: {} }, accepts({ targets: {}, connectors: {} })],
   ['empty projectPaths is kept', { projectPaths: [] }, accepts({ projectPaths: [] })],
   [
     'ignoredTargetFindings may hold empty strings',
@@ -119,7 +120,7 @@ const configRows: readonly Row[] = [
   [
     'strings are kept untrimmed',
     { projectPaths: [' /a '], sourceRepoPath: ' /repo ', targets: { t: { ...target, path: ' /p ' } } },
-    accepts({ projectPaths: [' /a '], sourceRepoPath: ' /repo ', targets: { t: { ...target, path: ' /p ' } } }),
+    accepts({ sourceRepoPath: ' /repo ', projectPaths: [' /a '], targets: { t: { ...target, path: ' /p ' } } }),
   ],
   [
     'every target kind and scope',
@@ -608,10 +609,58 @@ const tables: readonly [string, (input: unknown) => unknown, readonly Row[]][] =
 for (const [parserName, parse, rows] of tables) {
   describe(`${parserName} acceptance (recorded before the Effect Schema conversion)`, () => {
     test.each(rows.map((row) => [...row]))('%s', (_name, input, expected) => {
-      expect(outcomeOf(parse, input)).toStrictEqual(expected);
+      const outcome = outcomeOf(parse, input);
+      expect(outcome).toStrictEqual(expected);
+      // `toStrictEqual` ignores key order; the serialized output pins it, because the parsed config
+      // is written back to the operator's config file as it comes out.
+      expect(JSON.stringify(outcome)).toBe(JSON.stringify(expected));
     });
   });
 }
+
+describe('skills input parsers keep the output key order whatever the input order', () => {
+  test('a skills config comes out in the recorded key order', () => {
+    const input = {
+      tokenThresholds: {
+        totalSkill: { warn: 3, high: 4 },
+        skillMd: { warn: 1, high: 2 },
+        referenceFile: { warn: 5, high: 6 },
+      },
+      targets: { 'example-target': { path: '/p', scope: 'system', kind: 'native', enabled: true } },
+      sourceRepoPath: '/repo',
+      projectsRootPath: '/work',
+      projectPaths: ['/work/app'],
+      ignoredTargetFindings: ['finding-one'],
+      connectors: { 'example-connector': { enabled: false, consumesTargets: ['example-target'] } },
+    };
+    expect(JSON.stringify(parseSkillConfigInput(input))).toBe(
+      '{"sourceRepoPath":"/repo","projectsRootPath":"/work","projectPaths":["/work/app"],' +
+        '"targets":{"example-target":{"enabled":true,"kind":"native","path":"/p","scope":"system"}},' +
+        '"connectors":{"example-connector":{"consumesTargets":["example-target"],"enabled":false}},' +
+        '"tokenThresholds":{"referenceFile":{"high":6,"warn":5},"skillMd":{"high":2,"warn":1},' +
+        '"totalSkill":{"high":4,"warn":3}},"ignoredTargetFindings":["finding-one"]}',
+    );
+  });
+
+  test('the other inputs come out in the recorded key order', () => {
+    expect(
+      JSON.stringify(
+        parseSkillMarkdownWriteInput({ skillName: 'example-skill', content: '# Example', baseSha256: sha }),
+      ),
+    ).toBe(`{"baseSha256":"${sha}","content":"# Example","skillName":"example-skill"}`);
+    expect(
+      JSON.stringify(
+        parseSkillMutationInput({ enabled: true, targetId: 'example-target', skillName: 'example-skill' }),
+      ),
+    ).toBe('{"skillName":"example-skill","targetId":"example-target","enabled":true}');
+    expect(JSON.stringify(parseSkillToggleInput({ skillName: 'example-skill', enabled: false }))).toBe(
+      '{"enabled":false,"skillName":"example-skill"}',
+    );
+    expect(JSON.stringify(parseSkillTargetDirectoryInput({ extra: 1, targetId: 'example-target' }))).toBe(
+      '{"targetId":"example-target"}',
+    );
+  });
+});
 
 describe('skills input parsers return fresh objects', () => {
   test('an accepted config is not the input object', () => {
