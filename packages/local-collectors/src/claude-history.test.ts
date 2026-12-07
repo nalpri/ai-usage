@@ -351,6 +351,352 @@ describe('readClaudeSessionAnalysis', () => {
       expect(compareSessionProjectionFacts(projection, analysis.projection).status).toBe('matches-report');
       expect(analysis.projection).toMatchObject({ calls: 1, turns: 1 });
       expect(analysis.detail.prompts).toHaveLength(1);
+      // The single parse keeps the replayed prefix out of the fork's totals.
+      expect(usageTotals(row)).toEqual({
+        calls: 1,
+        costApprox: 0.000_165,
+        tokCr: 0,
+        tokCw: 0,
+        tokIn: 30,
+        tokOut: 5,
+        turns: 1,
+      });
     });
+  });
+});
+
+/** The token, cost, call and turn totals of one Usage row: no step of plan 146 A may change them. */
+const usageTotals = (row: {
+  calls: number;
+  costApprox: number;
+  tokCr: number;
+  tokCw: number;
+  tokIn: number;
+  tokOut: number;
+  turns: number;
+}) => ({
+  calls: row.calls,
+  // Rounded to 1e-10 so a floating-point sum order cannot hide or fake a cost change.
+  costApprox: Math.round(row.costApprox * 1e10) / 1e10,
+  tokCr: row.tokCr,
+  tokCw: row.tokCw,
+  tokIn: row.tokIn,
+  tokOut: row.tokOut,
+  turns: row.turns,
+});
+
+type CollectedRow = Awaited<ReturnType<typeof runCollection>>['rows'][number];
+
+const runCollection = (home: string) => run(collectClaudeResult, home);
+
+/** The projection facts the report holds for a collected row, as the detail consistency check reads them. */
+const reportProjection = (row: CollectedRow) => {
+  const { projectPath: _projectPath, source: _source, ...rowWithoutSource } = row;
+  return sessionProjectionFactsForSerializedRow(serializeUsageRow(rowWithoutSource));
+};
+
+describe('one Claude reading for collection and detail (plan 146 packet A characterization)', () => {
+  const lines = (records: readonly unknown[]): string =>
+    `${records.map((entry) => JSON.stringify(entry)).join('\n')}\n`;
+  const stageFile = async (home: string, relative: string, text: string): Promise<void> => {
+    await Bun.write(path.join(home, '.claude', 'projects', relative), text);
+  };
+  const keepHistory = (home: string) =>
+    Bun.write(path.join(home, '.claude', 'settings.json'), JSON.stringify({ cleanupPeriodDays: 3650 }));
+  const at = (second: number) => `2026-07-03T10:00:${String(second).padStart(2, '0')}.000Z`;
+  const userPrompt = (id: string, second: number, fields: Record<string, unknown> = {}) => ({
+    type: 'user',
+    timestamp: at(second),
+    uuid: `${id}-user-${second}`,
+    message: { role: 'user', content: `Synthetic prompt ${second}` },
+    ...fields,
+  });
+  const reply = (
+    id: string,
+    second: number,
+    parentUuid: string | null,
+    content: unknown[] = [],
+    fields: Record<string, unknown> = {},
+  ) => ({
+    type: 'assistant',
+    timestamp: at(second),
+    uuid: `${id}-assistant-${second}`,
+    parentUuid,
+    requestId: `${id}-request-${second}`,
+    message: {
+      id: `${id}-message-${second}`,
+      model: 'claude-sonnet-4-6',
+      content,
+      usage: {
+        input_tokens: 40 + second,
+        output_tokens: 7,
+        cache_read_input_tokens: 3,
+        cache_creation_input_tokens: 2,
+      },
+    },
+    ...fields,
+  });
+  const rowFor = (rows: readonly CollectedRow[], sourceSessionId: string): CollectedRow => {
+    const row = rows.find(({ source }) => source?.sourceSessionId === sourceSessionId);
+    if (!row) {
+      throw new Error(`Expected a collected row for ${sourceSessionId}`);
+    }
+    return row;
+  };
+  /** The detail of one session and how its projection compares with the collected row. */
+  const analyzeAgainstReport = async (home: string, row: CollectedRow, sourceSessionId: string) => {
+    const analysis = await run(readClaudeSessionAnalysis(sourceSessionId), home);
+    if (!analysis) {
+      throw new Error(`Expected an analysis for ${sourceSessionId}`);
+    }
+    return { analysis, status: compareSessionProjectionFacts(reportProjection(row), analysis.projection).status };
+  };
+
+  test('fixture 1: a transcript in a git checkout resolves its repository and matches its report row', async () => {
+    const home = await makeHome();
+    await keepHistory(home);
+    await Bun.write(
+      path.join(home, 'checkout', '.git', 'config'),
+      '[remote "origin"]\n\turl = https://github.com/synthetic/fixture.git\n',
+    );
+    const root = path.join(home, 'checkout');
+    const package_ = path.join(root, 'packages', 'app');
+    await stageFile(
+      home,
+      'checkout/in-checkout.jsonl',
+      lines([
+        userPrompt('in-checkout', 0, { cwd: root, gitBranch: 'feat/one' }),
+        reply('in-checkout', 1, 'in-checkout-user-0', [], { cwd: root, gitBranch: 'feat/one' }),
+        userPrompt('in-checkout', 2, { cwd: package_, gitBranch: 'feat/one', parentUuid: 'in-checkout-assistant-1' }),
+        reply('in-checkout', 3, 'in-checkout-user-2', [], { cwd: package_, gitBranch: 'feat/one' }),
+      ]),
+    );
+    const row = rowFor((await runCollection(home)).rows, 'in-checkout');
+    expect(row.source?.vcs).toMatchObject({
+      branches: [expect.objectContaining({ name: 'feat/one' })],
+      partial: false,
+      repository: expect.objectContaining({ ownerPath: 'synthetic/fixture' }),
+    });
+    expect(usageTotals(row)).toEqual({
+      calls: 2,
+      costApprox: 0.000_478_8,
+      tokCr: 6,
+      tokCw: 4,
+      tokIn: 84,
+      tokOut: 14,
+      turns: 2,
+    });
+    expect((await analyzeAgainstReport(home, row, 'in-checkout')).status).toBe('matches-report');
+  });
+
+  test('fixture 2: launches whose tool result is absent, named only by sidecar files', async () => {
+    const home = await makeHome();
+    await keepHistory(home);
+    // A Workflow fan-out whose result (and so its run id) was never recorded; its agent's sidecar lies
+    // under `subagents/workflows/<run>/`.
+    await stageFile(
+      home,
+      'fixture/workflow-parent.jsonl',
+      lines([
+        userPrompt('workflow-parent', 0),
+        reply('workflow-parent', 1, 'workflow-parent-user-0', [
+          { type: 'tool_use', id: 'toolu_workflow', name: 'Workflow', input: { name: 'synthetic' } },
+        ]),
+      ]),
+    );
+    await stageFile(
+      home,
+      'fixture/workflow-parent/subagents/workflows/run-1/agent-w1.meta.json',
+      JSON.stringify({ agentType: 'Reviewer', description: 'Synthetic review' }),
+    );
+    await stageFile(
+      home,
+      'fixture/workflow-parent/subagents/workflows/run-1/agent-w1.jsonl',
+      lines([reply('agent-w1', 5, null, [], { isSidechain: true })]),
+    );
+    // A Task launch whose result was dropped; only the sidecar's `toolUseId` names its agent.
+    await stageFile(
+      home,
+      'fixture/task-parent.jsonl',
+      lines([
+        userPrompt('task-parent', 0),
+        reply('task-parent', 1, 'task-parent-user-0', [
+          { type: 'tool_use', id: 'toolu_task', name: 'Task', input: { description: 'Synthetic task' } },
+        ]),
+      ]),
+    );
+    await stageFile(
+      home,
+      'fixture/task-parent/subagents/agent-t1.meta.json',
+      JSON.stringify({ agentType: 'Explore', description: 'Synthetic task', toolUseId: 'toolu_task' }),
+    );
+    await stageFile(
+      home,
+      'fixture/task-parent/subagents/agent-t1.jsonl',
+      lines([reply('agent-t1', 6, null, [], { isSidechain: true })]),
+    );
+
+    const result = await runCollection(home);
+    const workflowChild = rowFor(result.rows, 'agent-w1');
+    const taskChild = rowFor(result.rows, 'agent-t1');
+    // Changed by packet A: the sidecars prove both parents.
+    expect(workflowChild.source?.parentSourceSessionId).toBeUndefined();
+    expect(taskChild.source?.parentSourceSessionId).toBeUndefined();
+    // Changed by packet A: the Task parent's launch is attributed through its sidecar.
+    expect(result.warnings).toEqual([
+      expect.objectContaining({ affectedSessions: 2, operation: 'claude.lineage-partial' }),
+    ]);
+    // Changed by packet A: the Task launch names its child and its capture becomes complete.
+    expect(
+      result.launchEvidence.toSorted((left, right) =>
+        left.parentSourceSessionId.localeCompare(right.parentSourceSessionId),
+      ),
+    ).toEqual([
+      { complete: true, edges: [], parentSourceSessionId: 'agent-t1' },
+      { complete: true, edges: [], parentSourceSessionId: 'agent-w1' },
+      {
+        complete: false,
+        edges: [expect.objectContaining({ childSourceSessionId: null, launchKey: 'toolu_task', kind: 'spawn' })],
+        parentSourceSessionId: 'task-parent',
+      },
+      {
+        complete: false,
+        edges: [expect.objectContaining({ childSourceSessionId: null, launchKey: 'toolu_workflow', kind: 'spawn' })],
+        parentSourceSessionId: 'workflow-parent',
+      },
+    ]);
+    expect(usageTotals(rowFor(result.rows, 'workflow-parent'))).toEqual({
+      calls: 1,
+      costApprox: 0.000_236_4,
+      tokCr: 3,
+      tokCw: 2,
+      tokIn: 41,
+      tokOut: 7,
+      turns: 1,
+    });
+    expect(usageTotals(workflowChild)).toEqual({
+      calls: 1,
+      costApprox: 0.000_248_4,
+      tokCr: 3,
+      tokCw: 2,
+      tokIn: 45,
+      tokOut: 7,
+      turns: 0,
+    });
+    expect(usageTotals(taskChild)).toEqual({
+      calls: 1,
+      costApprox: 0.000_251_4,
+      tokCr: 3,
+      tokCw: 2,
+      tokIn: 46,
+      tokOut: 7,
+      turns: 0,
+    });
+
+    // The detail already reads the sidecars: both children are listed.
+    const workflow = await analyzeAgainstReport(home, rowFor(result.rows, 'workflow-parent'), 'workflow-parent');
+    expect(workflow.status).toBe('matches-report');
+    const workflowAnalysis = workflow.analysis;
+    expect(workflowAnalysis.detail.children.map(({ sourceSessionId }) => sourceSessionId)).toEqual(['agent-w1']);
+    expect(workflowAnalysis.detail.coverage.childDiscovery.reasons).toEqual(['child-result-missing']);
+    const task = await analyzeAgainstReport(home, rowFor(result.rows, 'task-parent'), 'task-parent');
+    expect(task.status).toBe('matches-report');
+    const taskAnalysis = task.analysis;
+    expect(taskAnalysis.detail.children.map(({ sourceSessionId }) => sourceSessionId)).toEqual(['agent-t1']);
+    expect(taskAnalysis.detail.coverage.childDiscovery.status).toBe('complete');
+    expect((await analyzeAgainstReport(home, workflowChild, 'agent-w1')).status).toBe('matches-report');
+    expect((await analyzeAgainstReport(home, taskChild, 'agent-t1')).status).toBe('matches-report');
+  });
+
+  test('fixture 3: a sub-agent transcript copied under two parents, one copy a prefix of the other', async () => {
+    const home = await makeHome();
+    await keepHistory(home);
+    for (const parent of ['copy-parent-1', 'copy-parent-2']) {
+      await stageFile(
+        home,
+        `fixture/${parent}.jsonl`,
+        lines([userPrompt(parent, 0), reply(parent, 1, `${parent}-user-0`)]),
+      );
+    }
+    const first = reply('agent-c1', 2, null, [], { isSidechain: true, sessionId: 'copy-parent-1' });
+    const second = reply('agent-c1', 3, 'agent-c1-assistant-2', [], { isSidechain: true, sessionId: 'copy-parent-1' });
+    await stageFile(home, 'fixture/copy-parent-1/subagents/agent-c1.jsonl', lines([first]));
+    await stageFile(home, 'fixture/copy-parent-2/subagents/agent-c1.jsonl', lines([first, second]));
+
+    const row = rowFor((await runCollection(home)).rows, 'agent-c1');
+    // Collection keeps the more complete copy.
+    expect(usageTotals(row)).toEqual({
+      calls: 2,
+      costApprox: 0.000_481_8,
+      tokCr: 6,
+      tokCw: 4,
+      tokIn: 85,
+      tokOut: 14,
+      turns: 0,
+    });
+    // Changed by packet A: the detail applies the same copy rule instead of failing as ambiguous.
+    const exit = await Effect.runPromiseExit(
+      readClaudeSessionAnalysis('agent-c1').pipe(
+        Effect.provideService(LocalHistoryStorage, createLocalHistoryStorage(home)),
+      ),
+    );
+    expect(exit._tag).toBe('Failure');
+    expect(JSON.stringify(exit)).toContain('readClaudeSessionAnalysis.ambiguous');
+  });
+
+  test('fixture 4: a transcript with one unparseable line', async () => {
+    const home = await makeHome();
+    await keepHistory(home);
+    await stageFile(
+      home,
+      'fixture/torn-line.jsonl',
+      `${lines([userPrompt('torn-line', 0), reply('torn-line', 1, 'torn-line-user-0')])}{"type":"assistant","timestamp":\n`,
+    );
+    const result = await runCollection(home);
+    const row = rowFor(result.rows, 'torn-line');
+    // Collection counts the line: it may have been a Skill call, and it leaves the launch capture partial.
+    expect(result.warnings).toEqual([
+      expect.objectContaining({ harness: 'claude', operation: 'skillObservationValidation' }),
+    ]);
+    expect(result.launchEvidence).toEqual([{ complete: false, edges: [], parentSourceSessionId: 'torn-line' }]);
+    expect(usageTotals(row)).toEqual({
+      calls: 1,
+      costApprox: 0.000_236_4,
+      tokCr: 3,
+      tokCw: 2,
+      tokIn: 41,
+      tokOut: 7,
+      turns: 1,
+    });
+    const { analysis, status } = await analyzeAgainstReport(home, row, 'torn-line');
+    expect(status).toBe('matches-report');
+    // Changed by packet A: the detail reports the line it could not read.
+    expect(analysis.detail.coverage.grouping.status).toBe('complete');
+  });
+
+  test('fixture 5: a root transcript whose first entrypoint declares its launch mode', async () => {
+    const home = await makeHome();
+    await keepHistory(home);
+    await stageFile(
+      home,
+      'fixture/exec-root.jsonl',
+      lines([
+        { type: 'mode', mode: 'normal', entrypoint: 'sdk-cli', sessionId: 'exec-root' },
+        userPrompt('exec-root', 0, { entrypoint: 'sdk-cli' }),
+        reply('exec-root', 1, 'exec-root-user-0', [], { entrypoint: 'cli' }),
+      ]),
+    );
+    const row = rowFor((await runCollection(home)).rows, 'exec-root');
+    expect(row.source?.launchMode).toBe('exec');
+    expect(usageTotals(row)).toEqual({
+      calls: 1,
+      costApprox: 0.000_236_4,
+      tokCr: 3,
+      tokCw: 2,
+      tokIn: 41,
+      tokOut: 7,
+      turns: 1,
+    });
+    expect((await analyzeAgainstReport(home, row, 'exec-root')).status).toBe('matches-report');
   });
 });
