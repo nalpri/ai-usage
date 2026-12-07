@@ -145,6 +145,15 @@ test('reads the seeded registry through work.attention and renders its roots, fa
   await expect(coverage.locator('[data-work-window]')).toContainText(
     `${HIDDEN_ROOTS} older root without pending declarations hidden (30-day window)`,
   );
+  // A failed or partial read stays on the line; a source that read normally folds behind the summary.
+  await expect(coverage.locator('[data-work-jira-coverage]')).toBeVisible();
+  await expect(coverage.locator('[data-work-harness-coverage="claude-desktop"]')).toBeVisible();
+  const folded = coverage.locator('[data-work-coverage-details]');
+  await expect(folded.locator('[data-work-checkout-coverage]')).toBeHidden();
+  await folded.locator('summary').click();
+  await expect(folded.locator('[data-work-checkout-coverage]')).toBeVisible();
+  await expect(folded.locator('[data-work-window]')).toBeVisible();
+  expect((await new AxeBuilder({ page }).include('[data-work-coverage]').analyze()).violations).toEqual([]);
   // The e2e composition is the served read model, not the demo's synthetic dataset.
   await expect(coverage).not.toContainText('Synthetic dataset');
   await expect(main.getByRole('status').filter({ hasText: `${ROOTS_SHOWN} roots shown` })).toBeVisible();
