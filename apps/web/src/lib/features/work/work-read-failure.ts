@@ -46,8 +46,9 @@ const observedQueries = (cache: QueryCache, observed: () => readonly ObservedRea
 
 /**
  * The reads observed now, read from the query cache: being fetched while any of them is, answered when
- * each is there and holds no error. The cache, not the component's query results, because those follow
- * the cache one notification later and a list of pages replaces its observers whenever the list changes.
+ * each is there and holds no error. The cache, not the component's query results or observers, because a
+ * list of pages (`createQueries`) replaces its observers whenever its options change, so only a query key
+ * names a read for the whole Retry.
  */
 const observedReadsTurn = (cache: QueryCache, observed: () => readonly ObservedRead[]): ObservedReadsTurn => {
   const queries = observedQueries(cache, observed);
