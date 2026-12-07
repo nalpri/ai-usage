@@ -1,5 +1,5 @@
 import type { CanonicalInstant } from './canonical-instant';
-import type { ApiPriceMeasurement } from './provenance';
+import { type ApiPriceMeasurement, combineApiPriceMeasurements } from './provenance';
 import type { CheckoutStatusObservation, JiraIssueObservation, PullRequestObservation } from './work-attention';
 import type { WorkThread, WorkThreadEvent, WorkThreadLink } from './work-thread';
 
@@ -154,6 +154,60 @@ export interface WorkThreadSessionVolume {
   /** The harness recorded no usage counters for the session: its zeros are not a measured zero. */
   readonly usageUnavailable: boolean;
 }
+
+/** The usage of the sessions a task counts, as one canonical API value with its coverage. */
+export interface WorkThreadVolume {
+  /** Canonical API-value aggregate of the measured sessions (ADR 0018). */
+  readonly apiValue: ApiPriceMeasurement;
+  /**
+   * `partial` when any session of the task is unmeasured, unread, bounded out or partial. Separate from
+   * `apiValue.state`, which says that some measured tokens have no published price.
+   */
+  readonly coverage: 'complete' | 'partial';
+  /** Sessions whose served row carried usage counters. */
+  readonly measuredSessions: number;
+  /** Codex forks whose usage is already counted in their measured root in this task. */
+  readonly rootOwnedSessions: number;
+  /** Counted sessions with no usage: no served row, usage unavailable, unreadable values. */
+  readonly unmeasuredSessions: number;
+}
+
+/**
+ * Sums the sessions a task counts. A session without a readable volume, or whose usage is unavailable,
+ * is unmeasured and adds nothing; a root-owned Codex fork adds nothing and lowers nothing when its root
+ * is measured in the same task, since its usage is in the root's. Unknown is never summed as zero.
+ */
+export const workThreadVolumeOf = (input: {
+  /** The evidence was bounded, a session could not be read, or a campaign has members the read did not reach. */
+  readonly incomplete: boolean;
+  readonly sessions: readonly {
+    /** Set by the assembly: the candidate's campaign root is a measured session of this task. */
+    readonly rootMeasuredInTask: boolean;
+    readonly volume: WorkThreadSessionVolume | null;
+  }[];
+}): WorkThreadVolume => {
+  const measured: ApiPriceMeasurement[] = [];
+  let partial = false;
+  let rootOwnedSessions = 0;
+  let unmeasuredSessions = 0;
+  for (const { volume, rootMeasuredInTask } of input.sessions) {
+    if (volume?.rootOwnedCandidate && rootMeasuredInTask) {
+      rootOwnedSessions++;
+    } else if (volume === null || volume.usageUnavailable) {
+      unmeasuredSessions++;
+    } else {
+      measured.push(volume.apiValue);
+      partial ||= volume.partial;
+    }
+  }
+  return {
+    apiValue: combineApiPriceMeasurements(measured),
+    coverage: input.incomplete || unmeasuredSessions > 0 || partial ? 'partial' : 'complete',
+    measuredSessions: measured.length,
+    rootOwnedSessions,
+    unmeasuredSessions,
+  };
+};
 
 export interface WorkThreadRow {
   /** Facts newer than `doneAt` on a Done thread: shown, never reopening it silently (plan 123 decision 3). */
