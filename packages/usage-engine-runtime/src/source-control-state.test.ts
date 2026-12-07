@@ -232,7 +232,8 @@ describe('source control state transitions', () => {
 
       // The skip keeps the reason detection gave: nothing about the policy is stale.
       const skipped = startSourceJobTransition(lost, queued.decision!, 12);
-      expect(skipped.decision).toMatchObject({ run: false, staleRequeue: false });
+      expect(skipped.decision).toMatchObject({ run: false });
+      expect(skipped.decision.requeuedJob).toBeUndefined();
       expect(skipped.state.sources['claude.sessions']).toMatchObject({
         lastOutcome: 'skipped',
         lifecycle: 'dormant',
@@ -270,10 +271,17 @@ describe('source control state transitions', () => {
     const view = parseSourceControlSnapshot(sourceControlView(reEnabled.state));
     expect(view.sources.find(({ id }) => id === 'claude.sessions')?.lifecycle).toBe('queued');
 
-    // The job carries the old policy revision: it is skipped as stale and requeued, so a run follows.
+    // The job carries the old policy revision: it is skipped as stale and requeued in the same step,
+    // at the current revision, so a run follows and the source never shows as idle in between.
     const started = startSourceJobTransition(reEnabled.state, queued.decision!, 13);
-    expect(started.decision).toMatchObject({ run: false, staleRequeue: true });
-    expect(started.state.sources['claude.sessions'].reason.code).toBe('stale-policy');
+    expect(started.decision).toMatchObject({ requeuedJob: { policyRevision: 2, trigger: 'detection' }, run: false });
+    expect(started.state.sources['claude.sessions']).toMatchObject({
+      lastOutcome: 'skipped',
+      lifecycle: 'queued',
+      queued: true,
+      reason: { code: 'none' },
+    });
+    expect(started.state.queueDepth).toBe(1);
 
     const lost = applyDetectionTransition(
       disabled,
@@ -1771,6 +1779,42 @@ describe('the end of an RTK hold', () => {
     expect(finished.decision.rtkJob).toBeUndefined();
     expect(finished.state.sources['rtk.savings'].queued).toBe(false);
     expect(finished.decision.needsPublicationWake).toBe(true);
+  });
+
+  test('a policy change that disables RTK wakes the held publication; one that ends no hold wakes nothing', () => {
+    const { state } = heldRequest();
+    // The optimistic disable, and the rollback of a failed enable, both apply this transition.
+    const disabled = setSourcePolicyTransition(state, 'rtk.savings', false, 13);
+    expect(disabled.decision.wakePublication).toBe(true);
+    expect(
+      startPublicationJobTransition(admitPublicationJob(disabled.state, 14, 'source-wake').state, 14).decision.ready,
+    ).toBe(true);
+    // Enabling RTK again ends no hold; disabling a source RTK does not depend on ends none either.
+    expect(setSourcePolicyTransition(disabled.state, 'rtk.savings', true, 15).decision.wakePublication).toBe(false);
+    expect(setSourcePolicyTransition(state, 'claude.sessions', false, 15).decision.wakePublication).toBe(false);
+    // A hold that ends while a publication is queued queues nothing more.
+    const queued = admitPublicationJob(state, 13, 'request').state;
+    expect(setSourcePolicyTransition(queued, 'rtk.savings', false, 14).decision.wakePublication).toBe(false);
+  });
+
+  test('a stale RTK job requeues itself in the skipping step, so RTK keeps holding the publication', () => {
+    const { rtkJob, state } = heldRequest();
+    // A disable and an enable while the job waits leave it one policy revision behind.
+    const disabled = setSourcePolicyTransition(state, 'rtk.savings', false, 13).state;
+    const reEnabled = setSourcePolicyTransition(disabled, 'rtk.savings', true, 14).state;
+    const skipped = startSourceJobTransition(reEnabled, rtkJob, 15);
+    expect(skipped.decision).toMatchObject({
+      requeuedJob: { policyRevision: 2, sourceId: 'rtk.savings', trigger: 'dependency' },
+      run: false,
+    });
+    expect(skipped.state.sources['rtk.savings']).toMatchObject({ lifecycle: 'queued', queued: true });
+    expect(skipped.state.queueDepth).toBe(reEnabled.queueDepth);
+    // No step between the skip and the requeue: another worker's publication start stays held, and a
+    // detection dropping RTK right after the skip ends that hold and wakes the publication.
+    expect(
+      startPublicationJobTransition(admitPublicationJob(skipped.state, 16, 'request').state, 16).decision.ready,
+    ).toBe(false);
+    expect(applyDetectionTransition(skipped.state, 'rtk.savings', undetected, 16).decision.wakePublication).toBe(true);
   });
 });
 

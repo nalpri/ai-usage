@@ -2161,11 +2161,17 @@ describe('source control plane', () => {
    * the second Claude run (the first after detection) blocks until `releaseClaude`, so the request's
    * job queues behind it and starts before the RTK job Claude's change queues; the writer gate holds
    * the worker before job `heldJob`, when given, until `releaseWorker`. Every other Claude run changes
-   * nothing, so no other wake reaches the publication.
+   * nothing, so no other wake reaches the publication. `policyStore` replaces the default store.
    */
-  const makeRtkHold = (options: { readonly heldJob?: number; readonly succeedFrom?: number } = {}) =>
+  const makeRtkHold = (
+    options: {
+      readonly heldJob?: number;
+      readonly policyStore?: SourcePolicyStore;
+      readonly succeedFrom?: number;
+    } = {},
+  ) =>
     Effect.gen(function* () {
-      const { store } = yield* makePolicyStore();
+      const store = options.policyStore ?? (yield* makePolicyStore()).store;
       const port = yield* makeFailingPublication({ succeedFrom: options.succeedFrom ?? 1 });
       const rtkAvailability = yield* Ref.make<SourceDetectionResult>(detected);
       const claudeRuns = yield* Ref.make(0);
@@ -2307,6 +2313,46 @@ describe('source control plane', () => {
         yield* waitForCount(hold.port.calls, 1);
         expect(yield* Fiber.join(request)).toEqual({ changed: true, revision: 'revision-1' });
         expect(yield* Fiber.join(claude)).toMatchObject({ publication: { revision: 'revision-1' } });
+      }),
+    );
+
+    await Effect.runPromise(program.pipe(Effect.provide(capture.layer)));
+  });
+
+  test('attempts an explicit request RTK held back as soon as a failed policy write rolls RTK back to disabled', async () => {
+    const capture = withCaptureSink();
+    const program = Effect.scoped(
+      Effect.gen(function* () {
+        const releasePolicyWrite = yield* Deferred.make<void>();
+        // RTK starts disabled. Jobs: 1 Claude's detection run, 2 Claude, 3 the request RTK holds back, 4 RTK.
+        const hold = yield* makeRtkHold({
+          heldJob: 4,
+          policyStore: {
+            load: Effect.succeed({ 'rtk.savings': { enabled: false } }),
+            setEnabled: () =>
+              Deferred.await(releasePolicyWrite).pipe(Effect.andThen(Effect.fail(new Error('policy write failed')))),
+          },
+        });
+        const claude = yield* forkCommand(hold.control.runSource('claude.sessions'));
+        yield* hold.claudeStarted;
+        // Enabling RTK applies at once; its policy write waits.
+        const enable = yield* forkCommand(hold.control.setEnabled('rtk.savings', true));
+        yield* waitFor(hold.control, (view) => sourceView(view, 'rtk.savings').policy === 'enabled');
+        const request = yield* forkCommand(hold.control.publish);
+        yield* hold.releaseClaude;
+        yield* hold.workerHeld;
+        expect((yield* hold.control.getSnapshot).publication).toMatchObject({ queued: false, running: false });
+
+        // The write fails: the rollback disables RTK again, which ends the hold and wakes the publication.
+        yield* Deferred.succeed(releasePolicyWrite, undefined);
+        expect(yield* Fiber.join(enable).pipe(Effect.flip)).toMatchObject({ reason: 'policy-write-failed' });
+        expect((yield* hold.control.getSnapshot).publication.queued).toBe(true);
+        yield* hold.releaseWorker;
+
+        yield* waitForCount(hold.port.calls, 1);
+        expect(yield* Fiber.join(request)).toEqual({ changed: true, revision: 'revision-1' });
+        expect(yield* Fiber.join(claude)).toMatchObject({ publication: { revision: 'revision-1' } });
+        expect(yield* Ref.get(hold.port.calls)).toBe(1);
       }),
     );
 

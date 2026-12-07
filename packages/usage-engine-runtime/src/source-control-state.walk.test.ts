@@ -111,13 +111,15 @@ interface WalkRuntime {
   /** The targets of the last failed attempt: once the automatic retries are spent, only newer demand is owed one. */
   lastFailedAttempt: { readonly dataTarget: number; readonly requestTarget: number } | undefined;
   now: number;
+  /** Whether the next policy write fails; its own seeded stream, so it leaves the steps' choices unchanged. */
+  readonly policyWriteFails: () => boolean;
   publicationJob: PublicationJob | undefined;
   publicationRun: RunningPublication | undefined;
   queuedSourceJobs: SourceJob[];
   /** When the publication retry timer fires, as the runtime's timer fiber would; undefined without one. */
   retryTimer: { readonly firesAt: number; readonly generation: number } | undefined;
-  /** The RTK holds a detection or a skipped RTK start ended with an attempt owed: their decision woke it. */
-  readonly rtkHoldsEnded: { detection: number; skippedStart: number };
+  /** The RTK holds a detection, a skipped RTK start or a policy change ended with an attempt owed: their decision woke it. */
+  readonly rtkHoldsEnded: { detection: number; policy: number; skippedStart: number };
   runningSourceJobs: RunningSourceJob[];
   /** The sources the steps pick from. */
   readonly sourceIds: readonly CollectionSourceId[];
@@ -232,11 +234,20 @@ const sourceSteps = {
     const dueAt = runtime.now + integerBelow(random, 60_000);
     runtime.state = scheduleSourceTransition(runtime.state, pick(random, runtime.sourceIds), dueAt, runtime.now).state;
   },
-  // As the policy command does once the policy is saved: admit the run, then request a publication.
+  // As the policy command does: the policy applies at once and wakes a publication whose RTK hold it
+  // ended; once the policy is saved, it admits the run and requests a publication. A failed write
+  // does neither: its rollback is another policy change, which a later step makes.
   setSourcePolicy: (runtime: WalkRuntime, random: Random): void => {
     const sourceId = pick(random, runtime.sourceIds);
     const changed = setSourcePolicyTransition(runtime.state, sourceId, random() < 0.6, runtime.now);
     runtime.state = changed.state;
+    if (changed.decision.wakePublication) {
+      runtime.rtkHoldsEnded.policy += 1;
+      admitPublication(runtime, 'source-wake');
+    }
+    if (runtime.policyWriteFails()) {
+      return;
+    }
     if (changed.decision.shouldQueue) {
       admitSource(runtime, sourceId, 'manual');
     }
@@ -252,8 +263,9 @@ const sourceSteps = {
         rtkTargetGeneration: started.decision.rtkTargetGeneration,
         startedAt: started.decision.startedAt,
       });
-    } else if (started.decision.staleRequeue) {
-      admitSource(runtime, job.sourceId, job.trigger);
+    } else if (started.decision.requeuedJob) {
+      // A stale job requeued itself in the skipping step; the runtime offers it to its queue.
+      runtime.queuedSourceJobs.push(started.decision.requeuedJob);
     }
   },
   updateSourceProgress: (runtime: WalkRuntime, random: Random): void => {
@@ -458,7 +470,11 @@ const newRuntime = (seed: number, sourceIds: readonly CollectionSourceId[]): Wal
   publicationRun: undefined,
   queuedSourceJobs: [],
   retryTimer: undefined,
-  rtkHoldsEnded: { detection: 0, skippedStart: 0 },
+  policyWriteFails: (
+    (writes: Random) => () =>
+      writes() < 0.25
+  )(mulberry32(seed + 0x5b_d1_e9_95)),
+  rtkHoldsEnded: { detection: 0, policy: 0, skippedStart: 0 },
   runningSourceJobs: [],
   sourceIds,
   state: initialSourceControlState(`walk-${seed}`, SOURCE_IDS, {}, 1000),
@@ -495,7 +511,7 @@ const walk = (seed: number, sourceIds: readonly CollectionSourceId[]) => {
 describe('source control state seeded walk', () => {
   test(`keeps the publication generations, the view and every owed attempt valid over ${SEEDS} seeds of ${STEPS} steps per walk`, () => {
     const failures: string[] = [];
-    const focusHoldsEnded = { detection: 0, skippedStart: 0 };
+    const focusHoldsEnded = { detection: 0, policy: 0, skippedStart: 0 };
     for (const { name, sourceIds } of WALKS) {
       for (let seed = 1; seed <= SEEDS; seed += 1) {
         const { failure, runtime } = walk(seed, sourceIds);
@@ -505,15 +521,17 @@ describe('source control state seeded walk', () => {
         if (sourceIds === RTK_FOCUS_SOURCE_IDS) {
           focusHoldsEnded.detection += runtime.rtkHoldsEnded.detection;
           focusHoldsEnded.skippedStart += runtime.rtkHoldsEnded.skippedStart;
+          focusHoldsEnded.policy += runtime.rtkHoldsEnded.policy;
         }
       }
     }
 
     expect(failures).toEqual([]);
     // The owed-attempt invariant is exercised where it matters: the RTK focus reaches holds that a
-    // detection and a skipped RTK start ended with an attempt owed (a few seeds each).
+    // detection, a skipped RTK start and a policy change ended with an attempt owed (a few seeds each).
     expect(focusHoldsEnded.detection).toBeGreaterThan(0);
     expect(focusHoldsEnded.skippedStart).toBeGreaterThan(0);
+    expect(focusHoldsEnded.policy).toBeGreaterThan(0);
     // A fixed amount of pure computation (2 × SEEDS × STEPS steps): about 3 s alone, more on a CI
     // runner that runs every package's tests at once. The budget only catches a hang.
   }, 30_000);
