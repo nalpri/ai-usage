@@ -4,6 +4,11 @@ import { LocalHistoryStorage } from '@ai-usage/local-machine/local-history';
 import { OPENCODE_SCHEMA_SQL } from '@ai-usage/local-machine/opencode-schema';
 import { TestMemoryStorage } from '@ai-usage/local-machine/testing/memory-storage';
 import { Effect } from 'effect';
+import {
+  CollectionCacheStore,
+  createMemoryCollectionCacheStore,
+  type MemoryCollectionCacheStore,
+} from './collector-cache';
 import { HARNESS_ADAPTERS, type HarnessSelection, selectedHarnessAdapters } from './collectors';
 import { collectClaudeResult } from './collectors/claude';
 import { collectCursorResult } from './collectors/cursor';
@@ -1893,5 +1898,323 @@ describe('Cursor declares held source turns', () => {
     expect(declaration.warnings).toEqual([
       expect.objectContaining({ harness: 'cursor', operation: 'cursorCsv.sourceTurnsSkipped', rejectedRecords: 1 }),
     ]);
+  });
+});
+
+/** A memory storage that records every history file read and database open, so a test can tell a hit from a read. */
+class CountingStorage extends TestMemoryStorage {
+  readonly reads: string[] = [];
+
+  override openDatabase(dbPath: string) {
+    this.reads.push(dbPath);
+    return super.openDatabase(dbPath);
+  }
+
+  override readLines(
+    filePath: string,
+    visit: (line: string) => void,
+    limits?: { maxBytes?: number; maxLineBytes?: number },
+  ) {
+    this.reads.push(filePath);
+    return super.readLines(filePath, visit, limits);
+  }
+
+  /** The reads since the last call. */
+  takeReads(): string[] {
+    return this.reads.splice(0);
+  }
+}
+
+/** One pass of an adapter over `storage`, its collection cache kept in `store` (the memory adapter). */
+const passWithCache = <A, E>(
+  adapter: Effect.Effect<A, E, LocalHistoryStorage>,
+  storage: TestMemoryStorage,
+  store: MemoryCollectionCacheStore,
+) =>
+  Effect.runPromise(
+    adapter.pipe(
+      Effect.provideService(LocalHistoryStorage, storage),
+      Effect.provideService(CollectionCacheStore, store),
+    ),
+  );
+
+/** A Claude history whose read yields a row, an observation, a retirement and loss counts. */
+const writeClaudeCacheFixture = (storage: TestMemoryStorage) => {
+  const project = '.claude/projects/-work-ai-usage';
+  storage.writeText(
+    `${project}/alpha.jsonl`,
+    `${jsonl(
+      {
+        type: 'assistant',
+        timestamp: '2026-04-25T08:00:00.000Z',
+        requestId: 'alpha-1',
+        message: {
+          id: 'alpha-1',
+          model: 'claude-sonnet-4-6',
+          content: [{ type: 'tool_use', id: 'skill-1', name: 'Skill', input: { skill: 'review' } }],
+          usage: { input_tokens: 10, output_tokens: 5 },
+        },
+      },
+      {
+        type: 'assistant',
+        timestamp: '2026-04-25T08:01:00.000Z',
+        requestId: 'invalid',
+        message: { id: 'invalid', usage: { input_tokens: 'not a count' } },
+      },
+    )}{"torn line\n`,
+  );
+  storage.setMtime(`${project}/alpha.jsonl`, 1000);
+  storage.writeText(
+    `${project}/housekeeping.jsonl`,
+    jsonl(
+      { type: 'mode', mode: 'normal', sessionId: 'housekeeping' },
+      { type: 'permission-mode', permissionMode: 'default', sessionId: 'housekeeping' },
+      {
+        type: 'system',
+        subtype: 'local_command',
+        timestamp: '2026-04-25T08:00:00.000Z',
+        uuid: 'system-housekeeping',
+        parentUuid: null,
+        isSidechain: false,
+        content: '<command-name>/resume</command-name>',
+      },
+      { type: 'last-prompt', leafUuid: 'system-housekeeping', sessionId: 'housekeeping' },
+    ),
+  );
+  storage.setMtime(`${project}/housekeeping.jsonl`, 1000);
+  return { alpha: `${storage.home}/${project}/alpha.jsonl`, project };
+};
+
+/** A legacy OpenCode database whose read yields a row, a retirement, a rejected record and a rejected skill part. */
+const writeOpenCodeCacheFixture = (storage: TestMemoryStorage, inputTokens = 10) =>
+  writeOpenCodeLegacyDatabase(storage, OPENCODE_DB, {
+    sessions: [
+      { id: 'open-session', title: 'Open session', directory: '/work', summary_additions: 0, summary_deletions: 0 },
+      { id: 'claude-only', title: 'Claude only', directory: '/work', summary_additions: 0, summary_deletions: 0 },
+    ],
+    messages: [
+      assistantRow('invalid-message', 'open-session', { token_input: 'not a count' }),
+      assistantRow('valid-message', 'open-session', {
+        created: 1_793_000_000_000,
+        model_id: 'gpt-5.5',
+        provider_id: 'openai',
+        token_input: inputTokens,
+        token_output: 5,
+      }),
+      assistantRow('claude-message', 'claude-only', {
+        created: 1_793_000_000_000,
+        model_id: 'opus',
+        provider_id: 'claude-agent',
+        token_input: 5,
+        token_output: 1,
+      }),
+    ],
+    skillParts: [{ data: 'not json', message_id: 'valid-message', session_id: 'open-session' }],
+  });
+
+/** A Cursor state database and more workspaces than attribution reads, so a read warns. */
+const writeCursorCacheFixture = (storage: TestMemoryStorage, inputTokens = 10) => {
+  storage.writeDatabaseRows(CURSOR_DB, CURSOR_COMPOSER_SQL, [
+    { key: 'composerData:composer-1', value: JSON.stringify({ name: 'Fix UI', createdAt: 1 }) },
+  ]);
+  storage.writeDatabaseRows(CURSOR_DB, CURSOR_TOKEN_SQL, [
+    {
+      key: 'bubbleId:composer-1:assistant-1',
+      value: JSON.stringify({ tokenCount: { inputTokens, outputTokens: 5 } }),
+    },
+  ]);
+  storage.writeDatabaseRows(CURSOR_DB, CURSOR_USER_SQL, []);
+  for (let index = 0; index < 513; index += 1) {
+    storage.writeText(`${CURSOR_WORKSPACES}/hash-${String(index).padStart(3, '0')}/marker`, '');
+  }
+};
+
+describe('one collection cache entry contract: a warm pass returns what the cold pass returned (plan 146 packet F)', () => {
+  test('Claude: a warm pass returns the cold pass whole and reads no transcript; a changed transcript is read again', async () => {
+    const storage = new CountingStorage();
+    const store = createMemoryCollectionCacheStore();
+    const { alpha, project } = writeClaudeCacheFixture(storage);
+
+    const cold = await passWithCache(collectClaudeResult, storage, store);
+    expect(cold.rows).toHaveLength(1);
+    expect(cold.observations).toHaveLength(1);
+    expect(cold.retiredSourceSessionIds).toEqual(['housekeeping']);
+    expect(cold.warnings.map((warning) => warning.operation)).toEqual(
+      expect.arrayContaining(['metricValidation', 'skillObservationValidation']),
+    );
+    expect(storage.takeReads()).toHaveLength(2);
+
+    const warm = await passWithCache(collectClaudeResult, storage, store);
+    expect(warm).toEqual(cold);
+    expect(storage.takeReads()).toEqual([]);
+
+    storage.writeText(
+      `${project}/alpha.jsonl`,
+      jsonl({
+        type: 'assistant',
+        timestamp: '2026-04-25T08:00:00.000Z',
+        requestId: 'alpha-1',
+        message: { id: 'alpha-1', model: 'claude-sonnet-4-6', usage: { input_tokens: 40, output_tokens: 5 } },
+      }),
+    );
+    storage.setMtime(`${project}/alpha.jsonl`, 2000);
+    const changed = await passWithCache(collectClaudeResult, storage, store);
+    expect(storage.takeReads()).toEqual([alpha]);
+    expect(changed.rows[0]?.tokIn).toBe(40);
+    expect(changed).toEqual(await passWithCache(collectClaudeResult, storage, createMemoryCollectionCacheStore()));
+  });
+
+  test('OpenCode: a warm pass returns the cold pass whole and opens no database; a changed database is read again', async () => {
+    const storage = new CountingStorage();
+    const store = createMemoryCollectionCacheStore();
+    writeOpenCodeCacheFixture(storage);
+
+    const cold = await passWithCache(collectOpenCodeResult, storage, store);
+    expect(cold.rows).toHaveLength(1);
+    expect(cold.retiredSourceSessionIds).toEqual(['claude-only']);
+    expect(cold.warnings.map((warning) => warning.operation)).toEqual([
+      'metricValidation',
+      'skillObservationValidation',
+    ]);
+    expect(storage.takeReads()).toEqual([`${storage.home}/${OPENCODE_DB}`]);
+
+    const warm = await passWithCache(collectOpenCodeResult, storage, store);
+    expect(warm).toEqual(cold);
+    expect(storage.takeReads()).toEqual([]);
+
+    writeOpenCodeCacheFixture(storage, 70);
+    storage.setMtime(OPENCODE_DB, 2000);
+    const changed = await passWithCache(collectOpenCodeResult, storage, store);
+    expect(storage.takeReads()).toEqual([`${storage.home}/${OPENCODE_DB}`]);
+    expect(changed.rows[0]?.tokIn).toBe(70);
+  });
+
+  test("OpenCode: the database's -wal file is part of its fingerprint, its -shm file is not", async () => {
+    const storage = new CountingStorage();
+    const store = createMemoryCollectionCacheStore();
+    writeOpenCodeCacheFixture(storage);
+    storage.writeText(`${OPENCODE_DB}-wal`, 'wal-one');
+    await passWithCache(collectOpenCodeResult, storage, store);
+    storage.takeReads();
+
+    storage.writeText(`${OPENCODE_DB}-shm`, 'coordination');
+    await passWithCache(collectOpenCodeResult, storage, store);
+    expect(storage.takeReads()).toEqual([]);
+
+    storage.writeText(`${OPENCODE_DB}-wal`, 'wal-one-changed');
+    await passWithCache(collectOpenCodeResult, storage, store);
+    expect(storage.takeReads()).toEqual([`${storage.home}/${OPENCODE_DB}`]);
+  });
+
+  test('Cursor: a warm pass returns the cold pass whole, warnings included, and opens no state database', async () => {
+    const storage = new CountingStorage();
+    const store = createMemoryCollectionCacheStore();
+    writeCursorCacheFixture(storage);
+
+    const cold = await passWithCache(collectCursorResult(), storage, store);
+    expect(cold.rows).toHaveLength(1);
+    expect(cold.warnings).toEqual([expect.objectContaining({ operation: 'cursor.workspaceStorage' })]);
+    expect(storage.takeReads()).toEqual([`${storage.home}/${CURSOR_DB}`]);
+
+    const warm = await passWithCache(collectCursorResult(), storage, store);
+    // A Cursor hit returned no warning before plan 146 packet F; it now returns the read's.
+    expect(warm).toEqual(cold);
+    expect(storage.takeReads()).toEqual([]);
+
+    writeCursorCacheFixture(storage, 70);
+    storage.setMtime(CURSOR_DB, 2000);
+    const changed = await passWithCache(collectCursorResult(), storage, store);
+    expect(storage.takeReads()).toEqual([`${storage.home}/${CURSOR_DB}`]);
+    expect(changed.rows[0]?.tokIn).toBe(70);
+  });
+
+  test('OpenCode: a warm pass writes nothing; an entry that does not revive is read again and replaced', async () => {
+    const storage = new CountingStorage();
+    const memory = createMemoryCollectionCacheStore();
+    let saves = 0;
+    const store: MemoryCollectionCacheStore = {
+      ...memory,
+      save: (home, fileName, document) => {
+        saves += 1;
+        memory.save(home, fileName, document);
+      },
+    };
+    writeOpenCodeCacheFixture(storage);
+    const cold = await passWithCache(collectOpenCodeResult, storage, store);
+    expect(await passWithCache(collectOpenCodeResult, storage, store)).toEqual(cold);
+    expect(saves).toBe(1);
+    storage.takeReads();
+    const stored = structuredClone(memory.document(storage.home, 'opencode-db-cache.json'));
+    const plant = (edit: (reading: Record<string, unknown>) => void) => {
+      const document = structuredClone(stored) as { entries: Record<string, { reading: Record<string, unknown> }> };
+      const entry = document.entries[`${storage.home}/${OPENCODE_DB}`];
+      if (!entry) {
+        throw new Error('Expected the database entry');
+      }
+      edit(entry.reading);
+      memory.put(storage.home, 'opencode-db-cache.json', document);
+    };
+
+    for (const edit of [
+      (reading: Record<string, unknown>) => {
+        reading.retiredSourceSessionIds = 'claude-only';
+      },
+      (reading: Record<string, unknown>) => {
+        reading.retiredSourceSessionIds = [1];
+      },
+      (reading: Record<string, unknown>) => {
+        reading.retiredSourceSessionIds = undefined;
+      },
+      (reading: Record<string, unknown>) => {
+        (reading.rows as Record<string, unknown>[])[0] = { ...(reading.rows as object[])[0], tokIn: -1 };
+      },
+      (reading: Record<string, unknown>) => {
+        reading.warnings = [{ message: 'unexpected', operation: 'fixture', extra: true }];
+      },
+    ]) {
+      plant(edit);
+      expect(await passWithCache(collectOpenCodeResult, storage, store)).toEqual(cold);
+      expect(storage.takeReads()).toEqual([`${storage.home}/${OPENCODE_DB}`]);
+      expect(memory.document(storage.home, 'opencode-db-cache.json')).toEqual(stored);
+    }
+  });
+
+  test.each([
+    { collect: collectOpenCodeResult, fileName: 'opencode-db-cache.json', input: OPENCODE_DB, version: 19 },
+    { collect: collectCursorResult(), fileName: 'cursor-db-cache.json', input: CURSOR_DB, version: 10 },
+  ])(
+    'ignores a $fileName written at the version before $version and replaces it',
+    async ({ collect, fileName, input, version }) => {
+      const storage = new CountingStorage();
+      const store = createMemoryCollectionCacheStore();
+      writeOpenCodeCacheFixture(storage);
+      writeCursorCacheFixture(storage);
+      const cold = await passWithCache(collect, storage, store);
+      const current = store.document(storage.home, fileName) as { version: number };
+      expect(current.version).toBe(version);
+      store.put(storage.home, fileName, { ...current, version: version - 1 });
+      storage.takeReads();
+
+      expect(await passWithCache(collect, storage, store)).toEqual(cold);
+      expect(storage.takeReads()).toEqual([`${storage.home}/${input}`]);
+      expect(store.document(storage.home, fileName)).toEqual(current);
+    },
+  );
+
+  test('Cursor: a reading made while a workspace read failed is served once and never stored', async () => {
+    const storage = new CountingStorage();
+    const store = createMemoryCollectionCacheStore();
+    writeCursorCacheFixture(storage);
+    storage.writeText(`${CURSOR_WORKSPACES}/hash-000/workspace.json`, JSON.stringify({ folder: 'file:///work/beta' }));
+    storage.writeText(`${CURSOR_WORKSPACES}/hash-000/state.vscdb`, '');
+
+    const failed = await passWithCache(collectCursorResult(), storage, store);
+    expect(failed.warnings.map((warning) => warning.message)).toEqual(
+      expect.arrayContaining([expect.stringContaining('Failed to read a Cursor workspace database')]),
+    );
+    const again = await passWithCache(collectCursorResult(), storage, store);
+    expect(again).toEqual(failed);
+    // The state database was read on both passes: the first reading was not stored.
+    expect(storage.takeReads().filter((read) => read.endsWith(CURSOR_DB))).toHaveLength(2);
   });
 });
