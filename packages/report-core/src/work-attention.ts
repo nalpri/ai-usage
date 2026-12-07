@@ -853,57 +853,44 @@ export interface CheckoutStatusObservation {
   readonly upstream: string | null;
 }
 
+const CheckoutStatusObservationSchema = Stored({
+  ahead: Schema.optional(Schema.NullOr(StoredCount)),
+  behind: Schema.optional(Schema.NullOr(StoredCount)),
+  branch: StoredOptionalText(maxShortText),
+  checkoutPath: StoredRequiredText(maxPath),
+  dirty: StoredOptionalBoolean,
+  headSha: StoredOptionalText(maxShortText),
+  lastCommitAt: StoredOptionalInstant,
+  machineId: StoredRequiredText(maxId),
+  modifiedCount: Schema.optional(Schema.NullOr(StoredCount)),
+  observedAt: StoredInstant,
+  outcome: Schema.Literals(CHECKOUT_STATUS_OUTCOMES),
+  stagedCount: Schema.optional(Schema.NullOr(StoredCount)),
+  untrackedCount: Schema.optional(Schema.NullOr(StoredCount)),
+  upstream: StoredOptionalText(maxShortText),
+});
+
+const isStoredCheckoutStatusObservation = storedGuard(CheckoutStatusObservationSchema);
+
 export const parseCheckoutStatusObservation = (value: unknown): CheckoutStatusObservation | null => {
-  if (!isRecord(value)) {
-    return null;
-  }
-  const machineId = requiredText(value.machineId, maxId);
-  const checkoutPath = requiredText(value.checkoutPath, maxPath);
-  const observedAt = normalizeIsoTimestamp(value.observedAt);
-  const outcome = oneOf(CHECKOUT_STATUS_OUTCOMES, value.outcome);
-  const branch = optionalText(value.branch, maxShortText);
-  const headSha = optionalText(value.headSha, maxShortText);
-  const upstream = optionalText(value.upstream, maxShortText);
-  const ahead = optionalCount(value.ahead);
-  const behind = optionalCount(value.behind);
-  const stagedCount = optionalCount(value.stagedCount);
-  const modifiedCount = optionalCount(value.modifiedCount);
-  const untrackedCount = optionalCount(value.untrackedCount);
-  const lastCommitAt = optionalInstant(value.lastCommitAt);
-  const dirty = optionalBoolean(value.dirty);
-  if (
-    machineId === null ||
-    checkoutPath === null ||
-    observedAt === null ||
-    outcome === undefined ||
-    branch === undefined ||
-    headSha === undefined ||
-    upstream === undefined ||
-    ahead === undefined ||
-    behind === undefined ||
-    stagedCount === undefined ||
-    modifiedCount === undefined ||
-    untrackedCount === undefined ||
-    lastCommitAt === undefined ||
-    dirty === undefined
-  ) {
+  if (!isStoredCheckoutStatusObservation(value)) {
     return null;
   }
   return {
-    ahead,
-    behind,
-    branch,
-    checkoutPath,
-    dirty,
-    headSha,
-    lastCommitAt,
-    machineId,
-    modifiedCount,
-    observedAt,
-    outcome,
-    stagedCount,
-    untrackedCount,
-    upstream,
+    ahead: value.ahead ?? null,
+    behind: value.behind ?? null,
+    branch: value.branch ?? null,
+    checkoutPath: value.checkoutPath,
+    dirty: value.dirty ?? null,
+    headSha: value.headSha ?? null,
+    lastCommitAt: storedOptionalInstant(value.lastCommitAt),
+    machineId: value.machineId,
+    modifiedCount: value.modifiedCount ?? null,
+    observedAt: storedInstant(value.observedAt),
+    outcome: value.outcome,
+    stagedCount: value.stagedCount ?? null,
+    untrackedCount: value.untrackedCount ?? null,
+    upstream: value.upstream ?? null,
   };
 };
 
