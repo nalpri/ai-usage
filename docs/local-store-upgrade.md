@@ -38,7 +38,8 @@ Schema versions are the SQLite `user_version` pragma:
 Migrations are forward-only and run inside one transaction, so an interrupted
 upgrade leaves the previous version in place. The engine refuses a store newer
 than it supports with `Usage store schema <n> is newer than supported schema
-<m>` (`packages/usage-store/src/migration.ts`); its writer open fails with the
+<m>` (`packages/usage-store/src/migration.ts`) and releases its writer lease, so
+`check` reports no lock afterwards; its writer open fails with the
 reason `schema-too-new`, and any other failure raised while migrating (an
 incompatible projection, the quota stream budget, an SQL error) with
 `migration-failure`, except lock contention (`SQLITE_BUSY`/`SQLITE_LOCKED`),
@@ -668,6 +669,24 @@ Restore steps below, with the code revision that wrote the snapshot's schema.
 A pre-migration snapshot does not replace step 3: it does not record the code
 revision.
 
+A start killed while it took the snapshot can leave a `.sqlite` without its
+`.json` manifest in `backups/pre-migration/`:
+
+- An empty `.sqlite` (0 bytes), often beside a `<same stem>.<key>.partial`:
+  the file that reserved the copy's name. It is not a snapshot. The next
+  snapshot of the same store removes it with its `.partial`; one without a
+  `.partial` is never removed by code and may be deleted by hand.
+- A non-empty `.sqlite` with no `.partial` of the same stem: the copy, already
+  verified with `PRAGMA quick_check` and renamed into place, whose manifest
+  was not written (no `.json`, or an empty one). It is a complete snapshot,
+  kept like any other.
+
+Before relying on a snapshot without a manifest, check that the file is not
+empty (an empty file passes the check below too), then run
+`bun --print 'new (require("bun:sqlite").Database)(process.argv.at(-1), { readonly: true }).query("PRAGMA quick_check").get().quick_check' <file>`,
+which must print `ok`. The check uses Bun because the `sqlite3` command line
+is not part of the development shell (`flake.nix`).
+
 ## Update
 
 - Check out the target revision and run `bun install --frozen-lockfile`
@@ -704,19 +723,43 @@ migrated the store, their read-only connections refuse it as `schema-too-old`.
 
 ## Recover
 
+An engine start or `once` run that fails with an error prints
+`Usage engine failed to start or complete its command.` on stderr, then one
+line:
+`usage-engine startupFailureKind=<kind>[ startupPhase=<phase>][ startupReason=<reason>]`,
+where `<kind>` is `startup-failure | writer-lock-contended | command-failure`.
+`startupPhase=` names the startup step that failed; `startupReason=`, when
+present, is a closed reason such as the usage store's `schema-too-new` or
+`storage-failure`. A `once` run whose command was rejected at admission or did
+not succeed prints no such line as long as releasing the store afterwards
+succeeds: it writes its JSON outcome on stdout and exits with code 1, so a
+missing stderr line does not mean success. If that release fails, the run
+writes the JSON outcome and then prints the `command-failure` line below.
+
 - `startupFailureKind=writer-lock-contended`: another engine is alive on the
   usage store. Stop it; do not delete a lock whose PID is alive.
 - `startupFailureKind=startup-failure` with `check` reporting the store as
   `unavailable`: a schema or store problem. Stop and restore; do not edit the
   database.
+- `startupFailureKind=command-failure`: a `once` run whose engine had started,
+  then failed in its command or while releasing the store after it. The line
+  has no `startupPhase=`, and has `startupReason=` only when a usage store
+  error caused the failure, naming its closed reason (for example
+  `storage-failure` for a disk I/O error or a full disk). The store's last
+  committed revision is intact. Check free space, and run `check` before
+  running the command again; a
+  store it reports as `unavailable` with `store.reason` `busy` is in use by
+  another process, so run `check` again once that process has stopped; any
+  other `unavailable` store is handled as above.
 - Restore: stop the engine, put the backup files back (the usage store, and
   `memory.sqlite` when the target revision predates usage schema 5), remove
   any `-wal`/`-shm` siblings left beside the restored files, check out the
   recorded code revision, then start.
-- An older binary that was pointed at a migrated usage store refuses it but can
-  leave a dead `<database>.engine.lock` behind; the next compatible start
-  recovers that lease automatically. The same holds for the lock and
-  `rendezvous.json` an engine of an earlier protocol left after a crash: the
+- A binary from before the lease release described above that was pointed at a
+  migrated usage store refuses it but can leave a dead `<database>.engine.lock`
+  behind; the next compatible start recovers that lease automatically. The same
+  holds for the lock and `rendezvous.json` an engine of an earlier protocol
+  left after a crash: the
   next start checks only that the rendezvous belongs to the dead lock owner,
   whatever its protocol version, and removes both. Until then `check` reports
   that rendezvous as `unsafe`.

@@ -96,6 +96,8 @@ export interface SourcePolicyStore {
 
 export interface ReportPublicationResult {
   readonly changed: boolean;
+  /** Claude Desktop rows the publication capture refused; present only above zero. */
+  readonly claudeDesktopTitlesSkipped?: number;
   /** Present when a previous complete revision existed; the event records the deltas. */
   readonly previousRowCount?: number;
   readonly previousRowsBytes?: number;
@@ -106,8 +108,14 @@ export interface ReportPublicationResult {
   readonly rowsBytes?: number;
 }
 
-/** The size of a publication and its delta from the previous revision: counts only. */
+/**
+ * The size of a publication, its delta from the previous revision, and the Claude Desktop rows its
+ * capture refused (only above zero): counts only.
+ */
 export const publicationSizeAnnotations = (result: ReportPublicationResult): Readonly<Record<string, LogValue>> => ({
+  ...(result.claudeDesktopTitlesSkipped === undefined || result.claudeDesktopTitlesSkipped === 0
+    ? {}
+    : { claudeDesktopTitlesSkipped: result.claudeDesktopTitlesSkipped }),
   ...(result.renewed === undefined ? {} : { renewed: result.renewed }),
   ...(result.rowCount === undefined ? {} : { rowCount: result.rowCount }),
   ...(result.rowsBytes === undefined ? {} : { rowsBytes: result.rowsBytes }),

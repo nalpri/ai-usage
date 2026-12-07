@@ -20,11 +20,25 @@ import { isRoutingConfigShape } from '@ai-usage/report-core/work-executors';
 import { parseSkillConfigInput, type SkillManagementConfig } from '@ai-usage/skills';
 import { Effect } from 'effect';
 import { LocalHistoryError } from './errors';
+import { runConfigLockReclaimHook } from './internal/config-lock-reclaim-hook';
 import { LocalHistoryStorage, type LocalHistoryStorage as LocalHistoryStorageService } from './local-history';
 import { assertPrivateAuthoritativeFile, ensurePrivateDirectory } from './private-storage';
 
 const machineConfigError = (operation: string, filePath: string) => (cause: unknown) =>
   new LocalHistoryError({ operation, path: filePath, cause });
+
+/**
+ * Parses the text of a config file (`config.json` or `machine.json`). The engine's `SyntaxError` quotes
+ * the offending token, which can be any part of the file, and `formatLocalHistoryError` prints a cause's
+ * message, so a parse failure is replaced by a message that holds none of it.
+ */
+const parseConfigJson = (text: string, file: 'ai-usage config' | 'machine config'): unknown => {
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    throw new Error(`${file} is not valid JSON`);
+  }
+};
 
 const aiUsageConfigUpdateTails = new Map<string, Promise<void>>();
 const configLockAcquireTimeoutMs = 15_000;
@@ -70,18 +84,69 @@ const errorHasCode = (error: unknown, code: string): boolean =>
 const sameFileIdentity = (left: FileIdentity, right: FileIdentity): boolean =>
   left.dev === right.dev && left.ino === right.ino;
 
-const removeConfigLockIfUnchanged = async (lockPath: string, identity: FileIdentity): Promise<boolean> => {
-  const current = await lstat(lockPath).catch(() => undefined);
-  if (!(current?.isFile() && sameFileIdentity(current, identity))) {
+/**
+ * The lock as a writer judged it: its file identity, plus the owner id it named or, for a lock without
+ * readable metadata (`ownerId` undefined), its size and modification time.
+ */
+interface ConfigLockJudgement {
+  readonly identity: FileIdentity;
+  readonly mtimeMs: number;
+  readonly ownerId: string | undefined;
+  readonly size: number;
+}
+
+/** The owner id of the lock file at `lockPath`, read synchronously; undefined when it has no readable metadata. */
+const configLockOwnerIdSync = (lockPath: string): string | undefined => {
+  const descriptor = fs.openSync(lockPath, noFollowConfigLockReadFlags);
+  try {
+    return configLockMetadataFrom(fs.readFileSync(descriptor, 'utf8'))?.ownerId;
+  } finally {
+    fs.closeSync(descriptor);
+  }
+};
+
+const configLockStillJudged = (lockPath: string, judgement: ConfigLockJudgement): boolean => {
+  const current = fs.lstatSync(lockPath);
+  if (!(current.isFile() && sameFileIdentity(current, judgement.identity))) {
     return false;
   }
+  if (judgement.ownerId === undefined) {
+    return current.size === judgement.size && current.mtimeMs === judgement.mtimeMs;
+  }
+  return current.size <= maxConfigLockMetadataBytes && configLockOwnerIdSync(lockPath) === judgement.ownerId;
+};
+
+/**
+ * Removes the lock only while it is still the lock that was judged: same file identity and same owner id
+ * (or, without readable metadata, same size and mtime). A freed inode is reused at once, so the identity
+ * alone cannot tell a lock another writer re-created from the judged one; the owner id can.
+ *
+ * Narrowed, not closed: the re-read and the unlink are separated only by synchronous calls, but another
+ * writer can still land inside them. Writers B and C both judge the same expired lock X stale; between
+ * B's re-read and B's unlink, C unlinks X and creates Y; B then unlinks Y. C's `assertLockHeld` then
+ * usually throws `ConfigLockLostError` (a visible, typed failure), rarely one config update is lost. That
+ * residual is accepted: closing it needs cross-process exclusion around reclamation, and a rename-based
+ * protocol was rejected because putting back a live lock renamed by mistake is itself racy. It is not
+ * the window `withConfigFileLock` documents, which needs a fresh lock to expire during a long stall.
+ */
+const removeConfigLockIfUnchanged = (lockPath: string, judgement: ConfigLockJudgement): boolean => {
   try {
-    await unlink(lockPath);
+    if (!configLockStillJudged(lockPath, judgement)) {
+      return false;
+    }
+    fs.unlinkSync(lockPath);
     return true;
   } catch {
     return false;
   }
 };
+
+const configLockJudgementOf = (stat: FileIdentity & { mtimeMs: number; size: number }, ownerId?: string) => ({
+  identity: { dev: stat.dev, ino: stat.ino },
+  mtimeMs: stat.mtimeMs,
+  ownerId,
+  size: stat.size,
+});
 
 const configLockMetadataFrom = (text: string): ConfigLockMetadata | undefined => {
   try {
@@ -137,7 +202,8 @@ const removeStaleConfigLock = async (lockPath: string): Promise<boolean> => {
     if (!(ownerExited || lockExpired)) {
       return false;
     }
-    return await removeConfigLockIfUnchanged(lockPath, lockStat);
+    runConfigLockReclaimHook(lockPath);
+    return removeConfigLockIfUnchanged(lockPath, configLockJudgementOf(lockStat, metadata?.ownerId));
   } finally {
     await lockFile.close().catch(() => undefined);
   }
@@ -168,12 +234,12 @@ const configLockHeld = (lockPath: string, hold: ConfigLockHold): boolean => {
 
 /**
  * Releases the lock only while it is still this holder's. A failure before the hold was recorded (the
- * metadata write) falls back to the file identity of the lock this process created.
+ * metadata write) falls back to the file identity, size and mtime of the lock this process created.
  */
 const releaseConfigLock = async (
   lockPath: string,
   hold: ConfigLockHold | undefined,
-  identity: FileIdentity | undefined,
+  created: ConfigLockJudgement | undefined,
 ): Promise<void> => {
   if (hold) {
     if (configLockHeld(lockPath, hold)) {
@@ -181,8 +247,8 @@ const releaseConfigLock = async (
     }
     return;
   }
-  if (identity) {
-    await removeConfigLockIfUnchanged(lockPath, identity);
+  if (created) {
+    removeConfigLockIfUnchanged(lockPath, created);
   }
 };
 
@@ -243,9 +309,9 @@ const withConfigFileLock = async <A>(
       }
     });
   } finally {
-    const identity = hold ? undefined : await lockFile.stat().catch(() => undefined);
+    const createdStat = hold ? undefined : await lockFile.stat().catch(() => undefined);
     await lockFile.close().catch(() => undefined);
-    await releaseConfigLock(lockPath, hold, identity);
+    await releaseConfigLock(lockPath, hold, createdStat && configLockJudgementOf(createdStat));
   }
 };
 
@@ -435,7 +501,7 @@ export const ensureMachineConfig: Effect.Effect<UsageMachine, LocalHistoryError,
         await enqueueAiUsageConfigUpdate(filePath, (assertLockHeld) => {
           if (fs.existsSync(filePath)) {
             assertPrivateAuthoritativeFile(filePath);
-            const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as unknown;
+            const parsed = parseConfigJson(fs.readFileSync(filePath, 'utf8'), 'machine config');
             if (!isUsageMachine(parsed)) {
               throw new Error(`Invalid machine config: ${filePath}`);
             }
@@ -468,7 +534,7 @@ export const readMachineConfigIfPresent: Effect.Effect<
   return yield* Effect.try({
     try: () => {
       assertPrivateAuthoritativeFile(filePath);
-      const parsed = JSON.parse(text) as unknown;
+      const parsed = parseConfigJson(text, 'machine config');
       if (!isUsageMachine(parsed)) {
         throw new Error(`Invalid machine config: ${filePath}`);
       }
@@ -679,8 +745,10 @@ export const readAiUsageConfig: Effect.Effect<AiUsageConfig, LocalHistoryError, 
     if (!(yield* storage.exists(filePath).pipe(Effect.catch(() => Effect.succeed(false))))) {
       return {};
     }
-    assertPrivateAuthoritativeFile(filePath);
-    const parsed = JSON.parse(yield* storage.readText(filePath)) as unknown;
+    const readFailure = machineConfigError('readAiUsageConfig', filePath);
+    yield* Effect.try({ try: () => assertPrivateAuthoritativeFile(filePath), catch: readFailure });
+    const text = yield* storage.readText(filePath);
+    const parsed = yield* Effect.try({ try: () => parseConfigJson(text, 'ai-usage config'), catch: readFailure });
     return parseAiUsageConfig(parsed, filePath);
   });
 
@@ -738,7 +806,7 @@ export const updateAiUsageConfig = (
         enqueueAiUsageConfigUpdate(filePath, async (assertLockHeld) => {
           assertPrivateAuthoritativeFile(filePath);
           const current = fs.existsSync(filePath)
-            ? parseAiUsageConfig(JSON.parse(fs.readFileSync(filePath, 'utf8')) as unknown, filePath)
+            ? parseAiUsageConfig(parseConfigJson(fs.readFileSync(filePath, 'utf8'), 'ai-usage config'), filePath)
             : {};
           const next = parseAiUsageConfig(await update(current), filePath);
           assertLockHeld();

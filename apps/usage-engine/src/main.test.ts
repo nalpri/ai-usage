@@ -10,6 +10,7 @@ import {
   usageEngineStartupDiagnostic,
   usageEngineStartupFailureKind,
 } from './main';
+import { UsageEngineCommandError } from './process';
 
 test('keeps runtime composition in the usage-engine app', () => {
   const factory = async () => ({}) as never;
@@ -74,6 +75,40 @@ test('names the startup phase and only a closed-vocabulary reason, through clean
     plain,
     usageEngineStartupDiagnostic(new Error(privatePath)),
   ]) {
+    expect(JSON.stringify(diagnostic)).not.toContain('/');
+  }
+});
+
+test('names a failure after runtime startup a command failure, with only a closed store reason', () => {
+  const privatePath = '/home/operator/.config/ai-usage/usage.sqlite';
+  const storeFailure = new UsageStoreError({
+    cause: new Error('disk I/O error'),
+    message: `quiesceUsageStoreForShutdown ${privatePath} disk I/O error`,
+    operation: 'quiesceUsageStoreForShutdown',
+    reason: 'storage-failure',
+  });
+  // The limited run's shape: the runtime's own cleanup aggregate, under the process's failure aggregate.
+  const disposal = new AggregateError([storeFailure], `release ${privatePath}`);
+  const nested = new UsageEngineCommandError(
+    new AggregateError([new Error(privatePath), new AggregateError([disposal], 'cleanup')], 'x'),
+  );
+  const plain = new UsageEngineCommandError(new Error(privatePath));
+  // A reason field that is not a usage store error is not a store reason.
+  const lookalike = new UsageEngineCommandError(Object.assign(new Error(privatePath), { reason: 'storage-failure' }));
+  const startupInside = new UsageEngineCommandError(
+    new UsageEngineStartupError('store-initialization', { cause: storeFailure }),
+  );
+
+  expect(usageEngineStartupDiagnostic(new UsageEngineCommandError(disposal))).toEqual({
+    kind: 'command-failure',
+    reason: 'storage-failure',
+  });
+  expect(usageEngineStartupDiagnostic(nested)).toEqual({ kind: 'command-failure', reason: 'storage-failure' });
+  expect(usageEngineStartupDiagnostic(plain)).toEqual({ kind: 'command-failure' });
+  expect(usageEngineStartupDiagnostic(lookalike)).toEqual({ kind: 'command-failure' });
+  expect(usageEngineStartupDiagnostic(startupInside)).toEqual({ kind: 'command-failure', reason: 'storage-failure' });
+  expect(usageEngineStartupFailureKind(plain)).toBe('command-failure');
+  for (const diagnostic of [nested, plain, lookalike].map(usageEngineStartupDiagnostic)) {
     expect(JSON.stringify(diagnostic)).not.toContain('/');
   }
 });

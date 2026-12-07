@@ -371,6 +371,11 @@ describe('SQLite usage read model', () => {
     const localMachine = await readModel.readLocalMachine();
     const fleet = await readModel.readSyncFleet();
     const mergeBundle = await readModel.readLocalMergeBundle();
+    const lastSeen = await readModel.readLocalRowLastSeen({
+      harnessKey: 'codex',
+      machineId: 'machine-a',
+      sourceSessionId: 'absent-session',
+    });
     const localProjects = await readModel.readCurrentLocalProjectSources();
     const supportA = await readModel.queryRevision({
       kind: 'support',
@@ -390,6 +395,7 @@ describe('SQLite usage read model', () => {
       machine: { id: 'machine-a', label: 'Machine A' },
       rows: [],
     });
+    expect(lastSeen).toBeNull();
     expect(localProjects).toEqual({
       revision: 'revision-b',
       sources: [

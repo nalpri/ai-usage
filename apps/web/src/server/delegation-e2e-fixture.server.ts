@@ -6,7 +6,6 @@ import type {
   FrozenDelegationScope,
   ResolvedDelegationCheckout,
 } from '@ai-usage/report-core/delegation-contracts';
-import { type DelegationJobView, projectDelegationJobView } from '@ai-usage/report-core/delegation-job';
 import {
   delegationCatalogRevision,
   delegationPolicyRevision,
@@ -18,6 +17,11 @@ import { isLiveDelegationState } from '@ai-usage/report-core/delegation-vocabula
 import type { ProviderStatus } from '@ai-usage/report-core/provider-status';
 import { parseReviewTargetDeclarations } from '@ai-usage/report-core/work-attempts';
 import { type ExecutorObservation, parseExecutorDeclarations } from '@ai-usage/report-core/work-executors';
+import type {
+  DelegationCatalogObservation,
+  DelegationCatalogTallyEntry,
+  DelegationModelTallyRow,
+} from '@ai-usage/usage-store/reader';
 import {
   DELEGATION_WEB_BOUNDS,
   type DelegationJobsInput,
@@ -27,7 +31,14 @@ import {
   type DelegationSimulateInput,
 } from '@ai-usage/web-contract/delegation';
 import type { DelegationOutcome } from '../lib/server/rpc/delegation';
-import { assembleDelegationSettings, type DelegationDeclarationsRead, simulationRequest } from './delegation.server';
+import {
+  assembleDelegationSettings,
+  catalogTallyEntries,
+  type DelegationDeclarationsRead,
+  type DelegationJobWebView,
+  projectDelegationJobWebView,
+  simulationRequest,
+} from './delegation.server';
 
 /**
  * The e2e composition of the `delegation` namespace: deterministic data held in memory for the
@@ -42,7 +53,9 @@ import { assembleDelegationSettings, type DelegationDeclarationsRead, simulation
  *   come from `assembleDelegationSettings` on fixture observations and quota.
  * - `jobs` / `job`: one finished job with a structured review and one automated check, one refused
  *   job (`no-admissible-route`) and one lost job whose reservation is still held; projected with
- *   `projectDelegationJobView` at the fixed fixture time.
+ *   `projectDelegationJobWebView` at the fixed fixture time. The finished job's worker session is
+ *   served as `E2E_DELEGATION_SESSION_ROW_ID` (a constant the runtime never navigates to); the lost
+ *   job's worker session is not in the report.
  * - `saveSettings`: in memory. `expectedRevision` must equal the current revision, else a conflict
  *   carrying the current one; each section is parsed by the report-core parser the engine uses and
  *   any issue refuses the write as `InvalidInput` with the issues; a write replaces the sections and
@@ -342,13 +355,63 @@ const qualify = async (
   });
 };
 
+const laterOf = (left: string, right: string): string => (left >= right ? left : right);
+
+/**
+ * The fixture's in-memory counterpart of the store's model tally (`queryDelegationModelTally`) over
+ * its three jobs: jobs per (harness, model requested, model resolved), ordered by harness, model
+ * requested, then model resolved with `null` last.
+ */
+const fixtureModelTally = (jobs: readonly DelegationJob[]): DelegationModelTallyRow[] => {
+  const rows = new Map<string, DelegationModelTallyRow>();
+  for (const job of jobs) {
+    if (job.executorHarness !== null && job.modelRequested !== null) {
+      const key = JSON.stringify([job.executorHarness, job.modelRequested, job.modelResolved]);
+      const existing = rows.get(key);
+      rows.set(key, {
+        harness: job.executorHarness,
+        jobs: (existing?.jobs ?? 0) + 1,
+        lastSeenAt: existing === undefined ? job.requestedAt : laterOf(existing.lastSeenAt, job.requestedAt),
+        modelRequested: job.modelRequested,
+        modelResolved: job.modelResolved,
+      });
+    }
+  }
+  const order = (row: DelegationModelTallyRow): string =>
+    JSON.stringify([row.harness, row.modelRequested, row.modelResolved === null ? 1 : 0, row.modelResolved ?? '']);
+  return [...rows.values()].sort((left, right) => (order(left) < order(right) ? -1 : 1));
+};
+
+/** The fixture's counterpart of the store's catalog tally (`queryDelegationCatalogTally`) over its jobs. */
+const fixtureCatalogTally = (
+  jobs: readonly DelegationJob[],
+  entries: readonly DelegationCatalogTallyEntry[],
+): (DelegationCatalogObservation | null)[] =>
+  entries.map((entry) => {
+    const matching = jobs
+      .filter(
+        (job) =>
+          job.modelResolved !== null &&
+          job.executorHarness !== null &&
+          entry.harnesses.includes(job.executorHarness) &&
+          (job.modelRequested === entry.nativeId || (entry.alias !== null && job.modelRequested === entry.alias)),
+      )
+      .sort((left, right) => (laterOf(left.requestedAt, right.requestedAt) === left.requestedAt ? -1 : 1));
+    const latest = matching[0];
+    return latest?.modelResolved == null
+      ? null
+      : { jobs: matching.length, lastSeenAt: latest.requestedAt, modelResolved: latest.modelResolved };
+  });
+
 export const e2eDelegationSettings = async (): Promise<DelegationSettingsView> => {
-  const [declared, jobs] = await Promise.all([readDeclared(), fixtureJobs()]);
+  const [declared, fixture] = await Promise.all([readDeclared(), fixtureJobs()]);
+  const jobs = fixture.map(({ job }) => job);
   return assembleDelegationSettings({
+    catalogObserved: fixtureCatalogTally(jobs, catalogTallyEntries(declared.delegation.config)),
     declared,
-    jobs: jobs.map(({ job }) => job),
     now: E2E_DELEGATION_NOW,
     observations: observationsAt(E2E_DELEGATION_NOW),
+    observedModels: fixtureModelTally(jobs),
     providers: providersAt(E2E_DELEGATION_NOW),
   });
 };
@@ -637,12 +700,20 @@ const fixtureJobs = (): Promise<readonly FixtureJob[]> => {
   return jobsPromise;
 };
 
-const toView = ({ evaluations, job }: FixtureJob): DelegationJobView =>
-  projectDelegationJobView(job, evaluations, { now: E2E_DELEGATION_NOW });
+/** The served Session row of the finished job's worker session; every other job has none. */
+export const E2E_DELEGATION_SESSION_ROW_ID = 'fixture-delegation-session-row-1';
+
+const toView = ({ evaluations, job }: FixtureJob): DelegationJobWebView =>
+  projectDelegationJobWebView(
+    job,
+    evaluations,
+    E2E_DELEGATION_NOW,
+    job.jobId === E2E_DELEGATION_JOB_IDS.finished ? E2E_DELEGATION_SESSION_ROW_ID : null,
+  );
 
 export const e2eDelegationJobs = async (
   input: DelegationJobsInput,
-): Promise<{ readonly jobs: readonly DelegationJobView[]; readonly skipped: number }> => {
+): Promise<{ readonly jobs: readonly DelegationJobWebView[]; readonly skipped: number }> => {
   const jobs = (await fixtureJobs())
     .filter(({ job }) => !input.liveOnly || isLiveDelegationState(job.state))
     .slice(0, Math.min(input.limit ?? DELEGATION_WEB_BOUNDS.defaultListLimit, DELEGATION_WEB_BOUNDS.maxListLimit))
@@ -650,7 +721,7 @@ export const e2eDelegationJobs = async (
   return { jobs, skipped: 0 };
 };
 
-export const e2eDelegationJob = async (jobId: string): Promise<DelegationJobView | null> => {
+export const e2eDelegationJob = async (jobId: string): Promise<DelegationJobWebView | null> => {
   const match = (await fixtureJobs()).find(({ job }) => job.jobId === jobId);
   return match === undefined ? null : toView(match);
 };

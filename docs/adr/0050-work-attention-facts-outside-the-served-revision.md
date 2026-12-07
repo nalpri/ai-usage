@@ -1,6 +1,6 @@
 # ADR 0050: Work attention facts stay outside the served revision
 
-- **Status**: Accepted; amended by [ADR 0056](0056-native-records-may-settle-a-derived-wait.md) (a dated native record may settle a derived wait)
+- **Status**: Accepted; amended by [ADR 0056](0056-native-records-may-settle-a-derived-wait.md) (a dated native record may settle a derived wait); amended 2026-12-06 (the Desktop title names id-titled Claude Sessions in the served revision)
 - **Date**: 2026-10-21
 - **Extends**: 0009, 0016, 0017
 
@@ -77,3 +77,61 @@ work-attention.ts` and `work-attention-interpretation.ts` (contract, rules),
 `packages/report-data/src/work-attention-read.ts` (read model),
 `packages/usage-engine-runtime/src/work-attention-chain.integration.test.ts`
 (end-to-end), `docs/local-store-upgrade.md` (additive tables note).
+
+## Amendment 2026-12-06: the Desktop title names id-titled Claude Sessions
+
+Plan 155, packet B. A Claude Session without an `ai-title` record is named
+`claude <first 8 id characters>` by the collector (`titleSource: 'id'`) in
+every list, search, sort, CSV, campaign label and campaign map, while
+`claude_desktop_sessions` holds the title Claude Desktop gave it. Work's
+branch index already read that title; the report did not.
+
+The title, and only the title, now enters the served revision:
+
+- One shared read, `readClaudeDesktopTitlesWithDatabase` in
+  `claude-desktop-session-store.ts`, maps the pair (machine, CLI session id),
+  keyed by `claudeDesktopTitleKey` so no two pairs share a key, to a title for
+  the current and the prior CLI session ids of every Desktop row.
+  Empty titles are skipped; when one CLI id appears in two Desktop sessions the
+  most recently active one wins (`last_activity_at DESC, id DESC`). Work's
+  branch index and the report capture both call it. A Desktop row the read
+  refuses is left out whole and counted; the engine writes the count on its
+  `publication` event (capture) and, for an index rebuild, its
+  `work.branches` event or the `work-branches-desktop-titles-skipped`
+  warning of the pull-request source run that rebuilt it, when it is above
+  zero. Source control keeps the first eight warnings of a source, so a
+  pull-request run lists the categories that carry a bounded number of
+  warnings first and the only one that grows with the configuration (one
+  discovery warning per failing account) last: the cap can drop only
+  discovery warnings, and keeps one whenever a slot is left.
+- `queryStoredReportCapture` reads that map in its existing reader
+  transaction, and `createStoredReportCapture` applies the pure overlay
+  `withClaudeDesktopTitles` (`report-core/usage-row.ts`) before the
+  projection is built. The overlay changes only rows with
+  `source.harnessKey === 'claude'`, `titleSource === 'id'` and a title for
+  their `source.machineId`/`source.sourceSessionId`: `name` (so the
+  derived `sessionLabel`) becomes the trimmed title, bounded by
+  `WORK_ATTENTION_BOUNDS.maxShortText`, and `titleSource` becomes
+  `'desktop'`. Rows titled by `ai`, `first-prompt` or `agent-role` are
+  never overwritten. `TitleSource` gains `'desktop'` (widen-only, ADR
+  0075), with its own provenance note "Claude Desktop title".
+- The title never enters `usage_rows`, `row_json` or a merge bundle:
+  bundles are built from `usage_rows`, not from served rows.
+- The Desktop import advances the existing store `generation` once when the
+  resolved title map differs before and after the import, both read inside its
+  `BEGIN IMMEDIATE` transaction, and the `claude.desktop-sessions` source
+  reports `changed: true` for that run only. Resolved titles are compared,
+  not raw columns, because a turn-only update of `last_activity_at` can change
+  which title wins. Every other Desktop change keeps the rule above: no
+  generation, `changed: false`. No metadata key is added.
+- `SERVED_REPORT_PROJECTION_SCHEMA_VERSION` moves from 17 to 18 so the first
+  publication after the upgrade reassembles and applies the titles already
+  stored. `USAGE_STORE_SCHEMA_VERSION` does not change.
+
+Consequences: a Session's served `rowId` changes once when its Desktop title
+arrives (as it already does when Claude writes an `ai-title` late); exports
+built from the served revision (CSV, the report capture) carry the title; a
+Desktop title change costs one report re-assembly, a turn costs none. The
+rejected alternative above still holds for the rest of the declaration: status,
+proposals, pull requests and the other free text stay out of the served
+revision.

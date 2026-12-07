@@ -58,6 +58,7 @@ const analysis: LocalSessionAnalysis = { detail, projection };
 
 const dependencies = (overrides: Partial<SessionDetailServerDependencies> = {}): SessionDetailServerDependencies => ({
   readAnalysis: () => Promise.resolve(analysis),
+  readLastSeen: () => Promise.resolve(null),
   readMachine: () => Promise.resolve({ id: 'machine-a' }),
   resolveAnchor: () =>
     Promise.resolve({
@@ -249,6 +250,61 @@ describe('local session detail server', () => {
       reason: 'history-unavailable',
       status: 'unavailable',
     });
+  });
+
+  test('dates a not-found answer with the stored row last read from local history, when the store has it', async () => {
+    const notFoundMessage = 'The local Codex history for this session is no longer available.';
+    const lookups: unknown[] = [];
+    expect(
+      await getLocalSessionDetailForServer(
+        request,
+        dependencies({
+          readAnalysis: () => Promise.resolve(null),
+          readLastSeen: (identity) => {
+            lookups.push(identity);
+            return Promise.resolve('2026-07-18T11:00:00.000Z');
+          },
+        }),
+      ),
+    ).toEqual({
+      lastReadFromLocalHistoryAt: '2026-07-18T11:00:00.000Z',
+      message: notFoundMessage,
+      reason: 'not-found',
+      status: 'unavailable',
+    });
+    expect(lookups).toEqual([{ harnessKey: 'codex', machineId: 'machine-a', sourceSessionId: 'session-a' }]);
+
+    // No stored row, a failed store read, or an invalid value: today's answer, undated.
+    for (const readLastSeen of [
+      () => Promise.resolve(null),
+      () => Promise.reject(new Error('/private/usage-store.sqlite is busy')),
+      () => Promise.resolve('yesterday'),
+    ]) {
+      expect(
+        await getLocalSessionDetailForServer(
+          request,
+          dependencies({ readAnalysis: () => Promise.resolve(null), readLastSeen }),
+        ),
+      ).toEqual({ message: notFoundMessage, reason: 'not-found', status: 'unavailable' });
+    }
+  });
+
+  test('reads no last-read date for an available analysis or a failed local read', async () => {
+    let lookups = 0;
+    const readLastSeen = () => {
+      lookups += 1;
+      return Promise.resolve('2026-07-18T11:00:00.000Z');
+    };
+    expect(await getLocalSessionDetailForServer(request, dependencies({ readLastSeen }))).toMatchObject({
+      status: 'available',
+    });
+    expect(
+      await getLocalSessionDetailForServer(
+        request,
+        dependencies({ readAnalysis: () => Promise.reject(new Error('unreadable')), readLastSeen }),
+      ),
+    ).toMatchObject({ reason: 'history-unavailable' });
+    expect(lookups).toBe(0);
   });
 
   test('forwards the exact request signal into the local history read and preserves its abort reason', async () => {

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { ProviderQuotaBatchSource } from '@ai-usage/local-collectors';
@@ -20,7 +20,7 @@ import { HARNESS_METADATA } from '@ai-usage/report-core/harness-metadata';
 import type { SerializedRow } from '@ai-usage/report-core/report-data';
 import type { SessionLaunchEdge, SessionLaunchEvidence } from '@ai-usage/report-core/session-lineage';
 import { completeSkillObservationCollection, type SkillObservation } from '@ai-usage/report-core/skill-observation';
-import { collectionSourceIds } from '@ai-usage/report-core/source-control';
+import { collectionSourceIds, sanitizeSourceWarningCodes } from '@ai-usage/report-core/source-control';
 import { actualCost, normalizeUsageRow } from '@ai-usage/report-core/usage-row';
 import type { WorkThreadLinkInput } from '@ai-usage/report-core/work-thread';
 import { querySkillObservationDataset } from '@ai-usage/report-data/skill-observation-read';
@@ -56,9 +56,11 @@ import {
   createScheduledSourceRegistry,
   createSessionSource,
   prepareSkillObservationImport,
+  pullRequestRunWarnings,
   type ScheduledSource,
   type SourceRunContext,
 } from './source-adapters';
+import { sanitizeWarnings } from './source-control-state';
 import {
   isolatedSourceOptions,
   isReviewThreadsFixtureRead,
@@ -738,7 +740,7 @@ describe('scheduled source adapters', () => {
     }
   });
 
-  test('imports the Claude Desktop registry into its own tables without waking a publication', async () => {
+  test('imports the Claude Desktop registry into its own tables, waking a publication only for a title change', async () => {
     const home = mkdtempSync(path.join(tmpdir(), 'plan117-engine-source-desktop-'));
     try {
       const absent = await createRegistry(home, { codexLiveAvailable: () => false });
@@ -761,10 +763,10 @@ describe('scheduled source adapters', () => {
         queryClaudeDesktopSessions({ dbPath: usageStorePath(home), machineId: machine.id }),
       );
 
-      // The family is outside the served revision: a full import is not a report change, but new
-      // rows wake the two fact producers that read them.
+      // The family is outside the served revision except for the title (ADR 0050, amended
+      // 2026-12-06): new titled sessions are a report change, and new rows wake the fact producers.
       expect(first).toEqual({
-        changed: false,
+        changed: true,
         inputCount: 2,
         outputCount: 2,
         wake: ['checkouts.status', 'github.pull-requests', 'jira.issues'],
@@ -786,6 +788,28 @@ describe('scheduled source adapters', () => {
       // An unchanged registry wakes nothing.
       const second = await Effect.runPromise(source?.run(progressContext([])) ?? Effect.die('missing source'));
       expect(second).toEqual({ changed: false, inputCount: 2, outputCount: 2, warnings: [] });
+
+      // A turn rewrites the file without touching the title: no report change.
+      const rootFile = path.join(
+        home,
+        '.config',
+        'Claude',
+        'claude-code-sessions',
+        'account-a',
+        'org-a',
+        'local_desktop-root.json',
+      );
+      const root = JSON.parse(readFileSync(rootFile, 'utf8')) as Record<string, unknown>;
+      writeFileSync(rootFile, JSON.stringify({ ...root, lastActivityAt: Date.UTC(2026, 9, 20, 11, 30) }));
+      utimesSync(rootFile, new Date('2026-10-20T11:30:00.000Z'), new Date('2026-10-20T11:30:00.000Z'));
+      const turn = await Effect.runPromise(source?.run(progressContext([])) ?? Effect.die('missing source'));
+      expect(turn).toMatchObject({ changed: false, outputCount: 2 });
+
+      // A renamed session is: the report names id-titled Claude Sessions with it.
+      writeFileSync(rootFile, JSON.stringify({ ...root, title: 'Fixture: renamed root' }));
+      utimesSync(rootFile, new Date('2026-10-20T11:40:00.000Z'), new Date('2026-10-20T11:40:00.000Z'));
+      const renamed = await Effect.runPromise(source?.run(progressContext([])) ?? Effect.die('missing source'));
+      expect(renamed).toMatchObject({ changed: true, outputCount: 2 });
     } finally {
       rmSync(home, { force: true, recursive: true });
     }
@@ -1985,6 +2009,274 @@ test('Desktop PR declarations join same-cycle discovered threads once and respec
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
+});
+
+test('a PR run that rebuilds the branch index warns with the count of Desktop rows the title read refused', async () => {
+  const home = mkdtempSync(path.join(tmpdir(), 'engine-branch-desktop-refused-'));
+  try {
+    // Eight accounts whose discovery fails carry enough warnings to fill the cap on their own.
+    writeHomeConfig(home, {
+      github: {
+        accounts: [
+          ...Array.from({ length: 8 }, (_, index) => ({
+            ghUser: `fixture-user-${String(index)}`,
+            host: 'github.com',
+            owner: `fixture-owner-${String(index)}`,
+          })),
+          // A search that fills its limit is a bounded truncation warning.
+          { ghUser: 'fixture-user-full', host: 'github.com', owner: 'fixture' },
+        ],
+      },
+    });
+    const now = new Date('2026-10-21T21:00:00.000Z');
+    const timestamp = canonicalInstantFromDate(now);
+    const directory = path.join(home, '.config', 'Claude', 'claude-code-sessions', 'account-a', 'org-a');
+    mkdirSync(directory, { recursive: true });
+    writeFileSync(
+      path.join(directory, 'local_refused.json'),
+      JSON.stringify({
+        cliSessionId: 'cli-refused',
+        sessionId: 'local_refused',
+        createdAt: now.getTime() - 7_200_000,
+        lastActivityAt: now.getTime() - 3_600_000,
+        cwd: '/fixture/checkout',
+        isArchived: false,
+        title: 'Fixture: refused title',
+        titleSource: 'auto',
+      }),
+    );
+    // A declaration from a session id the reader cannot use is a bounded declaration warning.
+    writeFileSync(
+      path.join(directory, 'local_unsupported.json'),
+      JSON.stringify({
+        cliSessionId: '/unsupported',
+        sessionId: 'local_unsupported',
+        createdAt: now.getTime() - 7_200_000,
+        lastActivityAt: now.getTime() - 3_600_000,
+        cwd: '/fixture/checkout',
+        isArchived: false,
+        title: 'Fixture: unsupported session',
+        titleSource: 'auto',
+        prs: [
+          {
+            autoFix: false,
+            baseRef: 'main',
+            branch: 'feature',
+            host: 'github.com',
+            own: true,
+            prNumber: 12,
+            provider: 'github',
+            repo: 'fixture/project',
+            state: 'OPEN',
+            url: 'https://github.com/fixture/project/pull/12',
+          },
+        ],
+      }),
+    );
+    // A proven declaration while the declarations are incomplete is a bounded identity warning.
+    writeFileSync(
+      path.join(directory, 'local_declaring.json'),
+      JSON.stringify({
+        cliSessionId: 'cli-declaring',
+        sessionId: 'local_declaring',
+        createdAt: now.getTime() - 7_200_000,
+        lastActivityAt: now.getTime() - 3_600_000,
+        cwd: '/fixture/checkout',
+        isArchived: false,
+        title: 'Fixture: declaring session',
+        titleSource: 'auto',
+        prs: [
+          {
+            autoFix: false,
+            baseRef: 'main',
+            branch: 'declared',
+            host: 'github.com',
+            own: true,
+            prNumber: 13,
+            provider: 'github',
+            repo: 'fixture/project',
+            state: 'OPEN',
+            url: 'https://github.com/fixture/project/pull/13',
+          },
+        ],
+      }),
+    );
+    const registry = await createRegistry(home, {
+      ghAvailable: () => true,
+      now: () => now,
+      workFactProcessRunner: (options) => {
+        if (options.args[0] === 'auth') {
+          return Effect.succeed({ durationMs: 1, exitCode: 0, stdout: 'SYNTHETIC_ACCOUNT_TOKEN' });
+        }
+        if (options.args[0] === 'search' && options.args.includes('fixture')) {
+          return Effect.succeed({
+            durationMs: 1,
+            exitCode: 0,
+            stdout: JSON.stringify(Array.from({ length: 50 }, (_, index) => discoveredPullRequest(index + 100))),
+          });
+        }
+        return options.args[0] === 'search'
+          ? Effect.succeed({ durationMs: 1, exitCode: 1, stdout: '' })
+          : fakeWorkFactRunner([])(options);
+      },
+    });
+    await Effect.runPromise(registry.get('claude.desktop-sessions')!.run(progressContext([])));
+    const dbPath = usageStorePath(home);
+    const { Database } = await import('bun:sqlite');
+    const writable = new Database(dbPath);
+    try {
+      writable
+        .query('UPDATE claude_desktop_sessions SET prior_cli_session_ids_json = ? WHERE desktop_session_id = ?')
+        .run('not json', 'local_refused');
+    } finally {
+      writable.close(true);
+    }
+    await Effect.runPromise(updateUsageMachineLabel({ dbPath, machine }));
+    await Effect.runPromise(
+      publishServedReportRevision({
+        dbPath,
+        now: now.getTime(),
+        ttlMs: 300_000,
+        revision: 'branch-desktop-refused',
+        assemble: () => ({
+          configFingerprint: 'c'.repeat(64),
+          generatedAt: timestamp,
+          projectAliases: [],
+          projectGroupConfigs: [],
+          rows: [],
+          sourceAuthorities: [],
+          support: {
+            analytics: {
+              averageDurationMs: null,
+              byHarness: [],
+              byModel: [],
+              byProvider: [],
+              costPer100Lines: null,
+              durationMs: 0,
+              durationRows: 0,
+              lineCount: 0,
+              linesA: 0,
+              linesD: 0,
+              meanCost: 0,
+              medianCost: 0,
+              pricedCount: 0,
+              recentSessions: 0,
+              sessionCount: 0,
+              tools: 0,
+              totalCost: 0,
+              turns: 0,
+              unpricedCount: 0,
+            },
+            filters: { limit: null, minTokens: 0, project: null, since: null, sort: 'date' },
+            generatedAt: timestamp,
+            machineFreshness: {
+              kind: 'available',
+              machines: [{ id: machine.id, label: machine.label, lastSeenAt: timestamp }],
+              observedAt: timestamp,
+              omittedMachines: 0,
+              skippedRows: 0,
+            },
+            omittedRows: 0,
+            timeZone: 'UTC',
+          },
+        }),
+      }),
+    );
+    await createLinkedThread(home, [{ kind: 'session', key: `session:${machine.id}/claude/cli-declaring` }]);
+    const source = registry.get('github.pull-requests')!;
+    const rebuilt = await Effect.runPromise(source.run(progressContext([])));
+    const discovery = rebuilt.warnings.filter(({ code }) => code.startsWith('pull-request-discovery-'));
+    expect(discovery).toHaveLength(8);
+    // The source-control snapshot and the logged codes keep only the first warnings of a run:
+    // every bounded category, then discovery warnings in the slots left. The wait category is
+    // not produced here; only the pullRequestRunWarnings tests below pin its place.
+    const bounded = [
+      'work-branches-desktop-titles-skipped',
+      'declared-sessions-truncated',
+      'work-thread-identity-uncertain',
+      'pull-requests-truncated',
+    ];
+    const snapshot = sanitizeWarnings(rebuilt.warnings);
+    const logged = sanitizeSourceWarningCodes(rebuilt.warnings);
+    expect(snapshot).toContainEqual({
+      code: 'work-branches-desktop-titles-skipped',
+      message: 'Branch reconciliation left out 1 Claude Desktop rows the title read refused.',
+    });
+    for (const code of [...bounded, 'pull-request-discovery-network']) {
+      expect(snapshot.map((warning) => warning.code)).toContain(code);
+      expect(logged).toContain(code);
+    }
+    // The index is already built for this revision, so the next run reads no Desktop row.
+    const repeated = await Effect.runPromise(source.run(progressContext([])));
+    expect(repeated.warnings.map(({ code }) => code)).not.toContain('work-branches-desktop-titles-skipped');
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+describe('pull-request run warnings under the source-control cap', () => {
+  const warning = (code: string) => ({ code, message: `Fixture ${code}.` });
+  const failingAccounts = (count: number) =>
+    Array.from({ length: count }, () => warning('pull-request-discovery-invalid'));
+  const keptCodes = (warnings: readonly { code: string; message: string }[]) => ({
+    snapshot: sanitizeWarnings(warnings).map(({ code }) => code),
+    logged: sanitizeSourceWarningCodes(warnings),
+  });
+
+  test('keep every bounded category when the reviewer sequence meets five failing accounts', () => {
+    const warnings = pullRequestRunWarnings({
+      branches: [warning('work-branches-desktop-titles-skipped')],
+      declaration: [warning('declared-sessions-truncated')],
+      desktop: [],
+      discovery: failingAccounts(5),
+      identity: [warning('work-thread-identity-uncertain')],
+      truncation: null,
+      wait: [warning('pull-request-wait-unproven')],
+    });
+    const bounded = [
+      'work-branches-desktop-titles-skipped',
+      'declared-sessions-truncated',
+      'work-thread-identity-uncertain',
+      'pull-request-wait-unproven',
+    ];
+    const { snapshot, logged } = keptCodes(warnings);
+    for (const code of [...bounded, 'pull-request-discovery-invalid']) {
+      expect(snapshot).toContain(code);
+      expect(logged).toContain(code);
+    }
+    expect(snapshot.filter((code) => code === 'pull-request-discovery-invalid')).toHaveLength(4);
+  });
+
+  test('keep every bounded category at its largest and drop only discovery warnings', () => {
+    const bounded = {
+      branches: [warning('work-branches-truncated'), warning('work-branches-desktop-titles-skipped')],
+      declaration: [warning('declared-sessions-truncated')],
+      desktop: [warning('merged-links-unread')],
+      identity: [warning('work-thread-identity-uncertain')],
+      truncation: 'Observed 40 of 46 candidate pull requests; additional search results may be omitted.',
+      wait: [warning('work-thread-waits-truncated'), warning('pull-request-wait-unproven')],
+    };
+    const boundedCodes = [
+      'work-branches-truncated',
+      'work-branches-desktop-titles-skipped',
+      'declared-sessions-truncated',
+      'merged-links-unread',
+      'work-thread-identity-uncertain',
+      'pull-requests-truncated',
+      'work-thread-waits-truncated',
+      'pull-request-wait-unproven',
+    ];
+    const { snapshot, logged } = keptCodes(pullRequestRunWarnings({ ...bounded, discovery: failingAccounts(8) }));
+    expect(snapshot.toSorted()).toEqual(boundedCodes.toSorted());
+    expect(logged).toEqual(boundedCodes.toSorted());
+    // One bounded warning fewer leaves a slot, and a discovery warning takes it.
+    const withSlot = keptCodes(pullRequestRunWarnings({ ...bounded, desktop: [], discovery: failingAccounts(8) }));
+    expect(withSlot.snapshot).toContain('pull-request-discovery-invalid');
+    expect(withSlot.logged).toContain('pull-request-discovery-invalid');
+    for (const code of boundedCodes.filter((kept) => kept !== 'merged-links-unread')) {
+      expect(withSlot.snapshot).toContain(code);
+    }
+  });
 });
 
 describe('discovered work fact sources', () => {

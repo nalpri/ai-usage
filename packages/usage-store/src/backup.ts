@@ -7,6 +7,7 @@ import { Effect } from 'effect';
 import { withUsageStoreBackupSource } from './connections';
 import { UsageStoreError, usageStoreError, usageStoreReadError } from './errors';
 import { type MigrationChange, USAGE_STORE_SCHEMA_VERSION } from './migration';
+import { syncDirectory, syncParentsOfCreatedBackupDirectories, syncPath } from './private-storage';
 import { createTrackedSqliteDatabase, type RawSqliteDatabase, type SqliteDatabase } from './sqlite-database';
 
 // Store backups (ADR 0094). A copy is written with `VACUUM INTO`, which reads the source in one read
@@ -87,36 +88,6 @@ const isCurrentUser = (stat: Stats): boolean => {
 const isOwnerOnlyDirectory = (stat: Stats): boolean => stat.mode % 0o1_0000 === PRIVATE_DIRECTORY_MODE;
 
 const isRealDirectory = (stat: Stats): boolean => stat.isDirectory() && !stat.isSymbolicLink();
-
-const syncPath = (target: string): void => {
-  const descriptor = fs.openSync(target, 'r');
-  try {
-    fs.fsyncSync(descriptor);
-  } finally {
-    fs.closeSync(descriptor);
-  }
-};
-
-// Windows cannot open a directory for fsync; there the files' own syncs are all that is available.
-const syncDirectory = (directory: string): void => {
-  if (process.platform !== 'win32') {
-    syncPath(directory);
-  }
-};
-
-// A directory's entry lives in its parent, so the parent of every directory created for a backup is synced:
-// a power loss must not drop the directory that holds a committed copy. `mkdirSync` with `recursive` returns
-// the first directory it created; every one from there down to `directory` is new.
-const syncParentsOfCreatedDirectories = (firstCreated: string, directory: string): void => {
-  const first = path.resolve(firstCreated);
-  for (let created = path.resolve(directory); ; created = path.dirname(created)) {
-    const parent = path.dirname(created);
-    syncDirectory(parent);
-    if (created === first || parent === created) {
-      return;
-    }
-  }
-};
 
 const isAlreadyExists = (cause: unknown): boolean => isRecord(cause) && cause.code === 'EEXIST';
 
@@ -310,7 +281,7 @@ const prepareManualBackupDirectory = (directory: string): void => {
       fs.chmodSync(directory, PRIVATE_DIRECTORY_MODE);
     }
     if (firstCreated !== undefined) {
-      syncParentsOfCreatedDirectories(firstCreated, directory);
+      syncParentsOfCreatedBackupDirectories(firstCreated, directory);
     }
     return;
   }
@@ -385,7 +356,7 @@ const preparePreMigrationDirectory = (dbPath: string): string => {
     const stat = fs.lstatSync(directory, { throwIfNoEntry: false });
     if (stat === undefined) {
       fs.mkdirSync(directory, { mode: PRIVATE_DIRECTORY_MODE });
-      syncParentsOfCreatedDirectories(directory, directory);
+      syncParentsOfCreatedBackupDirectories(directory, directory);
     } else if (!(isRealDirectory(stat) && isCurrentUser(stat))) {
       throw new Error(`The ${path.basename(directory)} directory beside the usage store is unsafe.`);
     }

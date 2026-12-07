@@ -90,15 +90,92 @@ export const revalidatePrivateStoreForConfirmation = (
   }
 };
 
-export const preparePrivateStoreFile = (filePath: string): void => {
+export const syncPath = (target: string): void => {
+  const descriptor = fs.openSync(target, 'r');
+  try {
+    fs.fsyncSync(descriptor);
+  } finally {
+    fs.closeSync(descriptor);
+  }
+};
+
+// Windows cannot open a directory for fsync; there the files' own syncs are all that is available.
+export const syncDirectory = (directory: string, platform: NodeJS.Platform = process.platform): void => {
+  if (platform !== 'win32') {
+    syncPath(directory);
+  }
+};
+
+// A directory this process may not open for reading is the Windows case again: the files' own syncs are all that
+// is available. Only the open's EACCES or EPERM is skipped; a failed fsync, or any other failed open, still fails.
+const cannotBeOpened = (error: unknown): boolean =>
+  typeof error === 'object' &&
+  error !== null &&
+  'syscall' in error &&
+  error.syscall === 'open' &&
+  'code' in error &&
+  (error.code === 'EACCES' || error.code === 'EPERM');
+
+const syncEachParentOfCreatedDirectories = (
+  firstCreated: string,
+  directory: string,
+  sync: (directory: string) => void,
+): void => {
+  const first = path.resolve(firstCreated);
+  for (let created = path.resolve(directory); ; created = path.dirname(created)) {
+    const parent = path.dirname(created);
+    sync(parent);
+    if (created === first || parent === created) {
+      return;
+    }
+  }
+};
+
+// A directory's entry lives in its parent, so the parent of every directory created for the store is synced: a
+// power loss must not drop the directory that holds the store. A parent this process may not open is skipped, as
+// on Windows. `mkdirSync` with `recursive` returns the first directory it created; every one from there down to
+// `directory` is new.
+export const syncParentsOfCreatedDirectories = (
+  firstCreated: string,
+  directory: string,
+  sync: (directory: string) => void = syncDirectory,
+): void => {
+  syncEachParentOfCreatedDirectories(firstCreated, directory, (parent) => {
+    try {
+      sync(parent);
+    } catch (error) {
+      if (!cannotBeOpened(error)) {
+        throw error;
+      }
+    }
+  });
+};
+
+// A backup is reported committed only once the directory that holds it is durable, so here a parent that cannot be
+// opened fails the backup instead of being skipped.
+export const syncParentsOfCreatedBackupDirectories = (
+  firstCreated: string,
+  directory: string,
+  sync: (directory: string) => void = syncDirectory,
+): void => {
+  syncEachParentOfCreatedDirectories(firstCreated, directory, sync);
+};
+
+export const preparePrivateStoreFile = (
+  filePath: string,
+  sync: (directory: string) => void = (directory) => syncDirectory(directory),
+): void => {
   const directory = path.dirname(filePath);
   const directoryStat = fs.lstatSync(directory, { throwIfNoEntry: false });
   if (directoryStat?.isSymbolicLink() || (directoryStat && !directoryStat.isDirectory())) {
     throw new Error(`usage-store directory is unsafe: ${directory}`);
   }
-  fs.mkdirSync(directory, { mode: privateDirectoryMode, recursive: true });
+  const firstCreated = fs.mkdirSync(directory, { mode: privateDirectoryMode, recursive: true });
   if (process.platform !== 'win32') {
     fs.chmodSync(directory, privateDirectoryMode);
+  }
+  if (firstCreated !== undefined) {
+    syncParentsOfCreatedDirectories(firstCreated, directory, sync);
   }
   for (const candidate of [filePath, `${filePath}-wal`, `${filePath}-shm`]) {
     const stat = fs.lstatSync(candidate, { throwIfNoEntry: false });

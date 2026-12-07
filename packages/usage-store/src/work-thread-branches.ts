@@ -1,6 +1,7 @@
 import type { CanonicalInstant } from '@ai-usage/report-core/canonical-instant';
 import { isRecord } from '@ai-usage/report-core/datasets';
 import { normalizeIsoTimestamp } from '@ai-usage/report-core/provider-status';
+import { claudeDesktopTitleKey } from '@ai-usage/report-core/usage-row';
 import { jiraKeysInBranch } from '@ai-usage/report-core/work-attention-facts';
 import {
   isBranchRefName,
@@ -10,6 +11,7 @@ import {
   WORK_THREAD_BOUNDS,
 } from '@ai-usage/report-core/work-thread';
 import type { Effect } from 'effect';
+import { readClaudeDesktopTitlesWithDatabase } from './claude-desktop-session-store';
 import type { UsageStoreError } from './errors';
 import { readWorkSessionDelegations } from './work-session-join';
 import { effectiveThread, jiraKeyFollowers } from './work-thread-combination';
@@ -59,6 +61,8 @@ export interface ReconcileWorkBranchesResult {
   /** Branch links added to existing tasks: from a PR's head branch, or a ticket the branch names. */
   readonly branchLinks: number;
   readonly created: number;
+  /** Claude Desktop rows the title read refused while rebuilding the index; 0 when it was not rebuilt. */
+  readonly desktopTitlesSkipped: number;
   readonly indexed: boolean;
   /** Candidate branches left without a task: shared, a PR base, or no interactive session. */
   readonly suppressed: number;
@@ -97,26 +101,17 @@ const rebuildSessionBranches = (
   aliases: Readonly<Record<string, string>>,
   now: CanonicalInstant,
   // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
-): boolean => {
+): { readonly desktopTitlesSkipped: number; readonly indexed: boolean } => {
   const aliasesJson = JSON.stringify(Object.entries(aliases).sort(([left], [right]) => left.localeCompare(right)));
   const built = db.query('SELECT aliases_json FROM work_session_branch_builds WHERE revision = ?').get(revision);
   if (built !== null && record(built).aliases_json === aliasesJson) {
-    return false;
+    return { desktopTitlesSkipped: 0, indexed: false };
   }
   db.query('DELETE FROM work_session_branches').run();
   db.query('DELETE FROM work_session_branch_builds').run();
   // A Claude session titled after its id reads better under its Desktop title, when it has one.
-  const desktopTitles = new Map<string, string>();
-  for (const value of db
-    .query(`SELECT machine_id, cli_session_id, title FROM claude_desktop_sessions
-      UNION ALL SELECT desktop.machine_id, prior.value, desktop.title
-      FROM claude_desktop_sessions desktop, json_each(desktop.prior_cli_session_ids_json) prior`)
-    .all()) {
-    const row = record(value);
-    if (typeof row.title === 'string' && row.title.trim()) {
-      desktopTitles.set(`${String(row.machine_id)}/${String(row.cli_session_id)}`, row.title.trim());
-    }
-  }
+  // A Desktop row the decode refuses is left out here and counted in the result.
+  const { skipped: desktopTitlesSkipped, titles: desktopTitles } = readClaudeDesktopTitlesWithDatabase(db);
   // A `codex exec` a Claude session launched is listed on the parent only; invert that edge first.
   const delegatedBy = new Map<string, string>();
   for (const value of db
@@ -187,7 +182,7 @@ const rebuildSessionBranches = (
         // A title made from the session id says nothing; the Desktop title or the branch reads better.
         (typeof row.title === 'string' && row.title_source !== 'id'
           ? row.title
-          : (desktopTitles.get(`${machineId}/${row.session_id}`) ?? null)
+          : (desktopTitles.get(claudeDesktopTitleKey(machineId, String(row.session_id))) ?? null)
         )?.slice(0, WORK_THREAD_BOUNDS.maxTitle) ?? null,
         typeof row.source_path === 'string' ? row.source_path : null,
       );
@@ -198,7 +193,7 @@ const rebuildSessionBranches = (
     now,
     aliasesJson,
   );
-  return true;
+  return { desktopTitlesSkipped, indexed: true };
 };
 
 interface BranchCandidate {
@@ -225,12 +220,21 @@ export const reconcileWorkBranches = (
       aliases[alias.toLowerCase()] = host.toLowerCase();
     }
     const shared = new Set([...SHARED_BRANCH_NAMES, ...(input.sharedBranches ?? [])]);
-    const result = { branchLinks: 0, created: 0, indexed: false, suppressed: 0, truncated: false };
+    const result = {
+      branchLinks: 0,
+      created: 0,
+      desktopTitlesSkipped: 0,
+      indexed: false,
+      suppressed: 0,
+      truncated: false,
+    };
     const revision = currentServedRevision(db);
     if (revision === null) {
       return result;
     }
-    result.indexed = rebuildSessionBranches(db, revision, aliases, now);
+    const rebuilt = rebuildSessionBranches(db, revision, aliases, now);
+    result.indexed = rebuilt.indexed;
+    result.desktopTitlesSkipped = rebuilt.desktopTitlesSkipped;
 
     // 1. A followed PR names its head branch: the task holds it, unless a fork's or vetoed.
     const heads = db

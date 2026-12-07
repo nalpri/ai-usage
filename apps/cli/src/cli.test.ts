@@ -185,6 +185,37 @@ describe('CLI command parsing', () => {
       'Unknown option for work context: --refresh',
     );
     expect(failure(['work', 'attention'])).toBe('Unknown work subcommand: attention');
+  });
+
+  test('parses one --branch per --checkout, in order, and refuses any other count', () => {
+    expect(Effect.runSync(parseCommand(['work', 'context', '--checkout', '/a', '--branch', 'feat/a']))).toEqual({
+      _tag: 'WorkContext',
+      args: { json: false, scope: { branch: 'feat/a', checkoutPath: '/a', kind: 'checkout' } },
+    });
+    expect(
+      Effect.runSync(
+        parseCommand([
+          'work',
+          'context',
+          '--checkout',
+          '/a',
+          '--branch',
+          'feat/a',
+          '--checkout',
+          '/b',
+          '--branch',
+          'b',
+        ]),
+      ),
+    ).toEqual({
+      _tag: 'WorkContext',
+      args: { json: false, scope: { branches: ['feat/a', 'b'], checkoutPaths: ['/a', '/b'], kind: 'checkouts' } },
+    });
+    const failure = (argv: string[]) => Effect.runSync(Effect.flip(parseCommand(argv))).message;
+    const mismatch = 'work context expects one --branch per --checkout, in the same order, or none';
+    expect(failure(['work', 'context', '--checkout', '/a', '--checkout', '/b', '--branch', 'feat/a'])).toBe(mismatch);
+    expect(failure(['work', 'context', '--project-label', 'repo', '--branch', 'feat/a'])).toBe(mismatch);
+    expect(failure(['work', 'context', '--checkout', '/a', '--branch'])).toBe('--branch expects a value');
     expect(failure(['work'])).toBe('Unknown work subcommand:');
   });
 
