@@ -5,7 +5,8 @@ import { chmodSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { actualCost, normalizeUsageRow } from '@ai-usage/report-core/usage-row';
-import { importLocalRows, usageStorePath } from '@ai-usage/usage-store/testing';
+import { REVIEW_ATTEMPT_BOUNDS } from '@ai-usage/report-core/work-attempts';
+import { importLocalRows, requestReviewAttempt, usageStorePath } from '@ai-usage/usage-store/testing';
 import { Effect } from 'effect';
 import { compareStoredGuards, writeParsedJson } from './compare-stored-guards';
 
@@ -281,5 +282,123 @@ describe('compare-stored-guards', () => {
     expect(result.exitCode).toBe(1);
     expect(result.stdout.toString()).toBe('');
     expect(result.stderr.toString()).toContain('Usage: bun tools/compare-stored-guards.ts --db');
+  });
+});
+
+describe('compare-stored-guards: review attempts', () => {
+  const REQUESTED = '2026-10-22T10:00:00.000Z';
+
+  const refusedAttempt = (attemptId: string, sourceSessionId: string) => ({
+    attemptId,
+    candidateId: 'synthetic-candidate',
+    declaration: null,
+    executorHarness: 'claude-code' as const,
+    failureReason: 'Synthetic refusal',
+    idempotencyKey: 'k'.repeat(64),
+    machineId: machine.id,
+    requestedAt: REQUESTED,
+    state: 'refused' as const,
+    target: {
+      checkoutOrigin: null,
+      checkoutPath: null,
+      desktopSessionId: null,
+      harness: 'claude',
+      projectLabel: 'Synthetic project',
+      sessionTitle: 'Synthetic title',
+      sourceSessionId,
+    },
+  });
+
+  /** A disposable store holding the given refused attempts, then `tamper` rewrites columns past the table's checks. */
+  const attemptStore = async (
+    attempts: readonly (readonly [attemptId: string, sourceSessionId: string])[],
+    tamper: (db: Database) => void,
+  ): Promise<string> => {
+    const dbPath = await syntheticStore(() => undefined);
+    for (const [attemptId, sourceSessionId] of attempts) {
+      await Effect.runPromise(requestReviewAttempt({ attempt: refusedAttempt(attemptId, sourceSessionId), dbPath }));
+    }
+    const db = new Database(dbPath);
+    try {
+      db.run('PRAGMA ignore_check_constraints = ON');
+      tamper(db);
+    } finally {
+      db.close();
+    }
+    return dbPath;
+  };
+
+  test('reads every stored attempt through the store, counting skipped, listed, failed and truncated reads', async () => {
+    const crowded = Array.from(
+      { length: REVIEW_ATTEMPT_BOUNDS.maxListLimit + 1 },
+      (_, index) => [`attempt-crowded-${index}`, 'session-crowded'] as const,
+    );
+    const dbPath = await attemptStore(
+      [
+        ['attempt-kept', 'session-kept'],
+        ['attempt-wrong-shape', 'session-wrong-shape'],
+        ['attempt-wrong-state', 'session-wrong-state'],
+        ['attempt-corrupt', 'session-corrupt'],
+        ...crowded,
+      ],
+      (db) => {
+        db.run(`UPDATE review_attempts SET scope_json = '{"x":1}' WHERE attempt_id = 'attempt-wrong-shape'`);
+        db.run(`UPDATE review_attempts SET state = 'unknown' WHERE attempt_id = 'attempt-wrong-state'`);
+        db.run(`UPDATE review_attempts SET scope_json = '{' WHERE attempt_id = 'attempt-corrupt'`);
+      },
+    );
+
+    const { reviewAttempts } = await compareStoredGuards(dbPath);
+
+    expect(reviewAttempts).toEqual({
+      attempts: 1 + REVIEW_ATTEMPT_BOUNDS.maxListLimit,
+      attemptsSha256: expect.any(String),
+      partitions: 5,
+      readFailures: { 'UsageStoreError, corrupt': 1 },
+      rows: 4 + crowded.length,
+      rowsInFailedReads: 1,
+      rowsNotReached: 1,
+      skipped: 2,
+      truncatedReads: 1,
+      unreadable: 1,
+      unreadableSha256: sha256(
+        JSON.stringify([
+          {
+            attemptId: 'attempt-wrong-shape',
+            endedAt: null,
+            executorHarness: 'claude-code',
+            launchSessionId: null,
+            releasedAt: null,
+            state: 'refused',
+          },
+        ]),
+      ),
+    });
+    const printed = JSON.stringify(reviewAttempts);
+    for (const secret of ['attempt-', 'session-', 'Synthetic', machine.id, path.dirname(dbPath)]) {
+      expect(printed).not.toContain(secret);
+    }
+  });
+
+  test('answers the same digests for the same store, and zero counts for a store without attempts', async () => {
+    const dbPath = await attemptStore([['attempt-kept', 'session-kept']], () => undefined);
+    const first = (await compareStoredGuards(dbPath)).reviewAttempts;
+    expect((await compareStoredGuards(dbPath)).reviewAttempts).toEqual(first);
+    expect(first).toMatchObject({ attempts: 1, partitions: 1, rows: 1, skipped: 0, unreadable: 0 });
+
+    const empty = await attemptStore([], () => undefined);
+    expect((await compareStoredGuards(empty)).reviewAttempts).toEqual({
+      attempts: 0,
+      attemptsSha256: sha256('[]'),
+      partitions: 0,
+      readFailures: {},
+      rows: 0,
+      rowsInFailedReads: 0,
+      rowsNotReached: 0,
+      skipped: 0,
+      truncatedReads: 0,
+      unreadable: 0,
+      unreadableSha256: sha256('[]'),
+    });
   });
 });
