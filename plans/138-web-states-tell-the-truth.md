@@ -1433,3 +1433,47 @@ No test reads a source file and matches its text. No `.only` or `.skip`.
 - Reviewers of J should compare pending, stale and error behaviour in demo
   mode before and after with the default suite's region-recovery and
   dashboard specs.
+
+## Execution note — 2026-12-07, packet H (Work half)
+
+The four Work forms that still wrapped their oRPC commands in hand-rolled busy flags now send them
+as TanStack Query mutations. The non-Work half (Delegation forms, policy simulator, project group
+editor) landed earlier in #155 and is unchanged.
+
+- New module `apps/web/src/lib/features/work/work-command-episode.svelte.ts`,
+  `createWorkCommandEpisode({ mutationFn, name, queryClient })` → `{ pending, run }`. One
+  `MutationObserver` per mounted form, key `['web', 'mutation', <name>]`, `retry: false`. `run`
+  answers `{ kind: 'busy' }` without sending while the form's command is pending, otherwise
+  `{ kind: 'settled', result }`; a thrown answer rejects with the same error. The command object,
+  ID included, is the mutation's variables. The guard and the `pending` mirror read the observer
+  synchronously, because svelte-query hands updates to components one task late. No existing
+  module fits: `createSaveEpisode` returns Delegation outcomes, and `createProjectGroupSave` is keyed
+  client-wide for one list, which would block another task's pane for no reason.
+- `threads/work-thread-detail.svelte`: one episode for task commands
+  (`work-thread-task-command`) and one for the follow-state restore (`work-thread-follow-restore`).
+  `busy` is true while either is pending. Retry re-sends the same command object, and the follow
+  undo is unchanged.
+- `threads/work-combine-suggestions.svelte`: the combine commands of one click, and an Undo's
+  separate, are one mutation. Each answer still lands as it arrives.
+- `work-thread-intake.svelte`: the create command and the awaited `invalidateWorkThreadQueries`
+  are one mutation. `retryCommand` keeps its meaning.
+- `jira/work-jira-intake.svelte`: Follow, Attach, Dismiss and Undo go through one episode, and
+  failures stay keyed by their item.
+- A submit refused while the form's command is pending says so in that form's existing failure
+  line:
+  - detail: "Another action on this task is still being recorded.";
+  - combine: "Combinations are still being recorded.";
+  - intake: "The task is still being created.";
+  - Jira: "A choice is still being recorded.".
+
+  The sentence clears when the pending command settles. Every other message is unchanged. In
+  the browser every control that sends a command is disabled while one is pending, so a reader
+  cannot reach this path by pointer or keyboard.
+- Tests:
+  - `work-command-episode.test.ts` (5 cases). The busy and pending rows failed against a stub with
+    the old flag semantics.
+  - The Work SSR tests render through `threads/work-query-client.fixture.svelte`, which puts a
+    QueryClient in context.
+  - Four browser tests appended to `apps/web/e2e/work-threads.spec.ts` hold the command and check
+    that the controls stay disabled, that the detail stays busy until its task read lands, and
+    that exactly one command is sent.
