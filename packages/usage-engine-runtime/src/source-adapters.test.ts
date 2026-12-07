@@ -599,6 +599,97 @@ describe('scheduled source adapters', () => {
     }
   });
 
+  // A managed export the engine refuses is not a missing input either: the Cursor run fails with that refusal
+  // as its cause, and the other sources of the pass still run.
+  test('fails the Cursor run on a refused managed export and still runs the other sources', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'engine-source-cursor-managed-'));
+    try {
+      const home = path.join(root, 'home');
+      writeClaudeSession(home);
+      const exportDirectory = path.join(root, '.ai-usage', 'cursor-exports');
+      mkdirSync(exportDirectory, { mode: 0o700, recursive: true });
+      writeFileSync(path.join(exportDirectory, 'notes.csv'), 'fixture\n', { mode: 0o600 });
+      const registry = await createRegistry(home, { configCwd: root });
+      const cursor = registry.get('cursor.sessions');
+      const claude = registry.get('claude.sessions');
+      if (!(cursor && claude)) {
+        throw new Error('A session source is missing');
+      }
+
+      const detection = await Effect.runPromise(cursor.detect);
+      const exit = await Effect.runPromiseExit(cursor.run(progressContext([])));
+      const claudeResult = await Effect.runPromise(claude.run(progressContext([])));
+
+      expect(detection.availability).toBe('misconfigured');
+      const failure = Exit.isFailure(exit) ? exit.cause.reasons.find((reason) => reason._tag === 'Fail') : undefined;
+      const error = failure?._tag === 'Fail' ? failure.error : exit;
+      expect(error).toMatchObject({
+        _tag: 'SourceRunError',
+        message: 'The source failed while reading or persisting local data.',
+        sourceId: 'cursor.sessions',
+      });
+      expect(claudeResult).toMatchObject({ changed: true, inputCount: 1 });
+    } finally {
+      rmSync(root, { force: true, recursive: true });
+    }
+  });
+
+  // The run detects again once the config reads: a config repaired after the detection is a normal run, not
+  // an input that went away.
+  test('runs Cursor normally when its config is repaired between the detection and the run', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'engine-source-cursor-repaired-'));
+    try {
+      const home = path.join(root, 'home');
+      const inboxDirectory = path.join(root, 'state', 'inbox');
+      const sourcePath = path.join(root, 'cursor-source.csv');
+      const csv = [
+        'Date,User,Kind,Model,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Cost',
+        '2026-07-30T10:00:00.000Z,user,On-Demand,gpt-5,0,10,0,5,0.01',
+      ].join('\n');
+      mkdirSync(inboxDirectory, { mode: 0o700, recursive: true });
+      writeFileSync(sourcePath, `${csv}\n`, { mode: 0o640 });
+      await stageCursorUsageExport(
+        { filePath: sourcePath, kind: 'operator-file' },
+        { configCwd: root, inboxDirectory, operatorCwd: root },
+      );
+      const storage = createLocalHistoryStorage(home);
+      const configPath = aiUsageConfigPath(storage);
+      mkdirSync(path.dirname(configPath), { recursive: true });
+      writeFileSync(configPath, '{}', { mode: 0o600 });
+      // The first config read (the run's detection) sees a config of the wrong shape; later reads see it repaired.
+      let configReads = 0;
+      const repairedAfterFirstRead: typeof storage = {
+        ...storage,
+        readText: (filePath, ...rest) => {
+          if (filePath === configPath) {
+            configReads++;
+            if (configReads === 1) {
+              return Effect.succeed('{"projectAliases":7}');
+            }
+          }
+          return storage.readText(filePath, ...rest);
+        },
+      };
+      const registry = await Effect.runPromise(
+        createScheduledSourceRegistry({ ...isolatedSourceOptions, configCwd: root, machine }).pipe(
+          Effect.provideService(LocalHistoryStorage, repairedAfterFirstRead),
+        ),
+      );
+      const cursor = registry.get('cursor.sessions');
+      if (!cursor) {
+        throw new Error('Cursor source is missing');
+      }
+
+      const result = await Effect.runPromise(cursor.run(progressContext([])));
+
+      expect(configReads).toBeGreaterThan(1);
+      expect(result).toMatchObject({ changed: true, inputCount: 1, outputCount: 1 });
+      expect(result.unavailable).toBeUndefined();
+    } finally {
+      rmSync(root, { force: true, recursive: true });
+    }
+  });
+
   test('enriches the complete stored local row set without clearing prior facts', async () => {
     const home = mkdtempSync(path.join(tmpdir(), 'plan052-engine-source-rtk-'));
     try {

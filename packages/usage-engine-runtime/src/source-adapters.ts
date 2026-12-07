@@ -891,11 +891,13 @@ const runSessionSource = (input: SessionSourceInput, memory: SessionSourceMemory
       }).pipe(Effect.mapError((cause) => sourceFailure(input.id, cause)));
     }
     yield* reportProgress(context, { phase: 'reading' });
-    const availability = yield* input.detect;
+    let availability = yield* input.detect;
     if (availability.availability === 'misconfigured') {
-      // Only the Cursor detection reads a config. Building its adapter reads that config again and fails
-      // with the cause, so a config that cannot be used fails the run instead of reading as a missing input.
+      // Only the Cursor detection reports `misconfigured`: its config, or a managed export it lists, cannot be
+      // used. Building the adapter reads both again and fails with the cause, so the run fails instead of
+      // reading as a missing input. When they read again, they were repaired since: detect again.
       yield* input.adapter();
+      availability = yield* input.detect;
     }
     if (availability.availability !== 'detected') {
       return sourceUnavailableResult();
