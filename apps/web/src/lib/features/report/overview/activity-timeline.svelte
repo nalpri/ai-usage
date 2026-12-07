@@ -282,11 +282,12 @@
   let readoutElement: HTMLDivElement | undefined = $state();
   let hoverLayerElement: HTMLButtonElement | undefined = $state();
   // The readout carries the marker that explains a non-exact value. The inspected day is held while
-  // the pointer is over the chart (but not its legend) or the readout marker's popover, or while
-  // focus is on the inspection layer, in the readout or in that popover: releasing it would unmount
-  // the focused marker and drop focus to the page. The popover is portalled out of the chart, so
-  // both signals are read at the document, and a popover counts only when the readout's own marker
-  // controls it: an unrelated explanation elsewhere on the page neither holds nor freezes the chart.
+  // the pointer is over the chart (but not its legend) or the readout marker's popover, while
+  // keyboard focus is on the inspection layer, or while focus is in the readout or in that popover:
+  // releasing it would unmount the focused marker and drop focus to the page. The popover is
+  // portalled out of the chart, so both signals are read at the document, and a popover counts only
+  // when the readout's own marker controls it: an unrelated explanation elsewhere on the page neither
+  // holds nor freezes the chart.
   const inMarkerPopover = (target: EventTarget | null): boolean => {
     const content = target instanceof Element ? target.closest('[data-scope="popover"][data-part="content"]') : null;
     if (!(content?.id && readoutElement)) {
@@ -302,9 +303,12 @@
   // Focus in the readout or its marker's popover pins the inspected day: the pointer does not move it.
   const focusPins = (target: EventTarget | null): boolean =>
     inMarkerPopover(target) || (target instanceof Node && readoutElement?.contains(target) === true);
-  // Focus on the inspection layer holds the inspection too, but the pointer still moves it there.
+  // Keyboard focus on the inspection layer holds the inspection too, but the pointer still moves it
+  // there. The focus a pointer press gives the layer is not shown as visible, and holds nothing once
+  // the pointer has left the chart.
   const focusHolds = (target: EventTarget | null): boolean =>
-    focusPins(target) || (hoverLayerElement !== undefined && target === hoverLayerElement);
+    focusPins(target) ||
+    (hoverLayerElement !== undefined && target === hoverLayerElement && hoverLayerElement.matches(':focus-visible'));
   let pointerInside = false;
   const releaseUnlessHeld = (): void => {
     if (!(pointerInside || focusHolds(document.activeElement))) {

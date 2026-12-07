@@ -1199,9 +1199,9 @@ test('announces each brush handle as a slider over the day it selects', async ({
   await expect(brush.getByRole('slider', { name: 'Start date' })).toHaveAttribute('aria-valuetext', 'May 13, 2026');
 });
 
-// Hovers the fixture's one partially priced day and returns its readout, the readout's marker, and
-// the pointer column of an exactly measured day.
-const inspectPartiallyMeasuredDay = async (page: Page) => {
+// Hovers the fixture's one partially priced day (or taps it, on a touch screen, where no mouse may
+// move) and returns its readout, the readout's marker, and the pointer column of an exactly measured day.
+const inspectPartiallyMeasuredDay = async (page: Page, pointer: 'mouse' | 'touch' = 'mouse') => {
   // The fixture's one partially priced day lies outside the default 30-day range.
   await openHydratedReport(page, '/?range=all');
   await waitForFocusedReportSettled(page);
@@ -1224,7 +1224,11 @@ const inspectPartiallyMeasuredDay = async (page: Page) => {
   const columnX = (index: number): number => layerBox.x + (layerBox.width * (index + 0.5)) / bars.length;
   const layerY = layerBox.y + layerBox.height / 2;
   // Its value is unknown, so the bar has no height: inspection follows the pointer's column.
-  await page.mouse.move(columnX(partialIndex), layerY);
+  if (pointer === 'touch') {
+    await page.touchscreen.tap(columnX(partialIndex), layerY);
+  } else {
+    await page.mouse.move(columnX(partialIndex), layerY);
+  }
   const readout = activity.locator('[data-timeline-readout]');
   const marker = readout.getByRole('button', { exact: true, name: 'Partially measured' });
   await expect(marker).toBeVisible();
@@ -1367,4 +1371,32 @@ test('inspects the chart under the pointer while an unrelated explanation holds 
   expect(
     await page.evaluate(() => document.activeElement?.closest('[data-scope="popover"][data-part="content"]') !== null),
   ).toBe(true);
+});
+
+test('releases the inspection when the pointer leaves after a mouse click on the chart', async ({ page }) => {
+  const { chart, exactColumn, hoverLayer, partialColumnX, readout } = await inspectPartiallyMeasuredDay(page);
+  // A press focuses the inspection layer, but that focus is not keyboard focus: it holds nothing once
+  // the pointer has left the chart.
+  await page.mouse.click(partialColumnX, exactColumn.y);
+  await expect(hoverLayer).toBeFocused();
+  await expect(readout).toHaveCount(1);
+  await page.mouse.move(2, 2, { steps: 5 });
+  await expect(readout).toHaveCount(0);
+  await expect(chart.locator('[data-timeline-crosshair]')).toHaveCount(0);
+});
+
+test.describe('on a touch screen', () => {
+  test.use({ hasTouch: true });
+
+  test('shows the readout of a tapped day and opens its provenance marker', async ({ page }) => {
+    // A tap has no hover before it: the press alone shows the day, and its focus on the inspection
+    // layer is not keyboard focus. No mouse moves in this test: an emulated mouse would take the hover
+    // back to its own position after each tap, which no touch-only screen does.
+    const { explanation, hoverLayer, marker, readout } = await inspectPartiallyMeasuredDay(page, 'touch');
+    await expect(hoverLayer).toBeFocused();
+    await expect(readout).toHaveCount(1);
+    await marker.tap();
+    await expect(explanation).toContainText('come from models with no published price');
+    await expect(readout).toHaveCount(1);
+  });
 });
