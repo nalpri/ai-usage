@@ -1165,7 +1165,7 @@ test('automatically pages mobile Sessions and keeps modal analysis usable', asyn
   await expect(rootTrigger).toBeFocused();
 });
 
-test('a project group save is refused while an open session detail keeps an older revision, and sent once it closes', async ({
+test('a project group save from groups an earlier save replaced is refused while a session detail keeps them, and kept once it closes', async ({
   page,
 }) => {
   // Every press is from the keyboard: at this width the session drawer covers the editor's summary
@@ -1197,7 +1197,26 @@ test('a project group save is refused while an open session detail keeps an olde
   await expect(status).toHaveText('Saved Refusal group');
   await expect(page.locator('[data-session-revision-update]')).toContainText('Close the session detail');
 
-  // Save B from groups read before A: refused with the way out this state has, the draft kept.
+  // Save B from groups read before A: the engine refuses it, the draft kept. The browser failure gate
+  // forgives a ≥ 400 answer that carries the expected-error header (see browser-test.ts): the save's
+  // refusal is the defined Conflict, answered by the real server and only marked here.
+  let refusedSaves = 0;
+  await page.route(
+    (url) => url.pathname === '/rpc/projectGroup/save',
+    async (route) => {
+      const response = await route.fetch();
+      if (response.status() >= 400) {
+        refusedSaves += 1;
+      }
+      await route.fulfill({
+        headers:
+          response.status() >= 400
+            ? { ...response.headers(), 'x-ai-usage-expected-error': 'shell-route' }
+            : response.headers(),
+        response,
+      });
+    },
+  );
   const rename = editor.getByLabel('Name for Refusal group');
   const card = editor.locator('article').filter({ has: page.getByLabel('Name for Refusal group') });
   await rename.fill('Renamed refusal group');
@@ -1205,9 +1224,10 @@ test('a project group save is refused while an open session detail keeps an olde
   await renameButton.focus();
   await page.keyboard.press('Enter');
   await expect(status).toHaveText(
-    'Project groups can be saved once the report shows the new data: close the session detail.',
+    'Project groups changed since this report was read. Save again once it shows the new data.',
   );
   await expect(rename).toHaveValue('Renamed refusal group');
+  expect(refusedSaves).toBe(1);
 
   // The detail closes: the report reads the new data, and the same rename is sent and kept.
   await page.keyboard.press('Escape');
@@ -1217,6 +1237,7 @@ test('a project group save is refused while an open session detail keeps an olde
   await renameButton.focus();
   await page.keyboard.press('Enter');
   await expect(status).toHaveText('Renamed Refusal group');
+  expect(refusedSaves).toBe(1);
   await page.reload();
   await waitForFocusedReportSettled(page);
   if (!(await editor.isVisible())) {
