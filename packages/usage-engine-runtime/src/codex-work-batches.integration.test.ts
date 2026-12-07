@@ -7,7 +7,12 @@ import { LocalHistoryStorage } from '@ai-usage/local-machine/local-history';
 import { TestMemoryStorage } from '@ai-usage/local-machine/testing/memory-storage';
 import { canonicalInstantFromDate } from '@ai-usage/report-core/canonical-instant';
 import { queryCodexWorkObservations } from '@ai-usage/usage-store/testing';
-import { importCodexWorkObservations, initializeUsageStore, usageStorePath } from '@ai-usage/usage-store/writer';
+import {
+  importCodexWorkObservations,
+  initializeUsageStore,
+  queryUsageStoreGenerations,
+  usageStorePath,
+} from '@ai-usage/usage-store/writer';
 import { Cause, Effect, Exit } from 'effect';
 import { createScheduledSourceRegistry } from './source-adapters';
 import { isolatedSourceOptions } from './source-test-fixtures';
@@ -116,8 +121,11 @@ test('cancellation after a committed request batch prevents the next batch and a
     const exit = await Effect.runPromiseExit(source.run({ reportProgress: () => Effect.void, signal }));
     expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
     expect(countStored(dbPath)).toBe(10_000);
+    const generations = await Effect.runPromise(queryUsageStoreGenerations({ dbPath }));
     const resumed = await Effect.runPromise(source.run({ reportProgress: () => Effect.void }));
-    expect(resumed.changed).toBe(true);
+    // The rerun only completes the Codex work observations, and their store never advances a generation.
+    expect(resumed.changed).toBe(false);
+    expect(await Effect.runPromise(queryUsageStoreGenerations({ dbPath }))).toEqual(generations);
     expect(countStored(dbPath)).toBe(CORPUS_SIZE);
   } finally {
     rmSync(home, { recursive: true, force: true });

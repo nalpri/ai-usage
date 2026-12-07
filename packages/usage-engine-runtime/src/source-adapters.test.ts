@@ -43,13 +43,14 @@ import {
   applyWorkThreadCommand,
   importPullRequestObservations,
   publishServedReportRevision,
+  queryCodexWorkObservations,
   queryJiraIntake,
   queryJiraSyncState,
   queryLatestCheckoutStatusObservations,
   queryLatestJiraIssueObservations,
   queryLatestPullRequestObservations,
   queryProviderQuotaSourceState,
-  queryUsageStoreGeneration,
+  queryUsageStoreGenerations,
   queryWorkFactRunStates,
   queryWorkThreadsPage,
   updateUsageMachineLabel,
@@ -3940,6 +3941,58 @@ describe('source run branches (plan 127 characterization)', () => {
     }
   });
 
+  test('a Codex pass that only changes work observations wakes no publication', async () => {
+    const home = mkdtempSync(path.join(tmpdir(), 'engine-codex-work-only-'));
+    try {
+      const dbPath = usageStorePath(home);
+      // The Codex work store never advances a generation, so these observations are not report inputs.
+      const observation = (lastEventAt: string): CodexWorkObservation => ({
+        forkedFromId: null,
+        format: 'codex-work-v1',
+        lastEventAt: parseCanonicalInstant(lastEventAt),
+        latestUserMessageAt: null,
+        omittedRequests: 0,
+        originator: null,
+        rejectedRecords: 0,
+        requests: [],
+        source: null,
+        sourceSessionId: 'work-only-session',
+        threadSource: null,
+      });
+      let collected = observation('2026-07-16T09:00:00.000Z');
+      const adapter: HarnessAdapter = {
+        collectResult: Effect.suspend(() => Effect.succeed({ rows: [], warnings: [], workObservations: [collected] })),
+        metadata: HARNESS_METADATA.codex,
+      };
+      const source = createSessionSource({
+        adapter: () => Effect.succeed(adapter),
+        dbPath,
+        detect: Effect.succeed({ availability: 'detected', reason: { code: 'none' } }),
+        id: 'codex.sessions',
+        label: 'Codex sessions',
+        machine,
+        now: () => new Date('2026-07-16T10:00:00.000Z'),
+        storage: createLocalHistoryStorage(home),
+      });
+      await Effect.runPromise(source.run(progressContext([])));
+      const before = await Effect.runPromise(queryUsageStoreGenerations({ dbPath }));
+
+      collected = observation('2026-07-16T09:30:00.000Z');
+      const second = await Effect.runPromise(source.run(progressContext([])));
+
+      expect(second).toMatchObject({ changed: false, servedProjectionChanged: false });
+      expect(await Effect.runPromise(queryUsageStoreGenerations({ dbPath }))).toEqual(before);
+      const stored = await Effect.runPromise(
+        queryCodexWorkObservations({ dbPath, machineId: machine.id, sourceSessionIds: ['work-only-session'] }),
+      );
+      expect(stored.observations.map(({ lastEventAt }) => lastEventAt)).toEqual([
+        parseCanonicalInstant('2026-07-16T09:30:00.000Z'),
+      ]);
+    } finally {
+      rmSync(home, { force: true, recursive: true });
+    }
+  });
+
   test('a pull request source whose gh vanished before the run reports it unavailable without running gh', async () => {
     const home = mkdtempSync(path.join(tmpdir(), 'engine-pr-vanished-'));
     try {
@@ -4111,7 +4164,7 @@ describe('session launch evidence', () => {
       const first = await Effect.runPromise(source.run(progressContext([])));
       expect(first).toMatchObject({ changed: true });
       expect((await storedLaunches(dbPath)).edges).toEqual([launchEdge('toolu-1', 1)]);
-      const generation = await Effect.runPromise(queryUsageStoreGeneration({ dbPath }));
+      const { usageStoreGeneration } = await Effect.runPromise(queryUsageStoreGenerations({ dbPath }));
 
       launchEvidence = [
         { complete: false, edges: [launchEdge('toolu-1', 1), launchEdge('toolu-2', 2)], parentSourceSessionId: PARENT },
@@ -4120,7 +4173,9 @@ describe('session launch evidence', () => {
 
       expect(second.changed).toBe(false);
       expect(second.warnings.map(({ code }) => code)).not.toContain('launchEvidence.storeRefused');
-      expect(await Effect.runPromise(queryUsageStoreGeneration({ dbPath }))).toBe(generation);
+      expect((await Effect.runPromise(queryUsageStoreGenerations({ dbPath }))).usageStoreGeneration).toBe(
+        usageStoreGeneration,
+      );
       expect(await storedLaunches(dbPath)).toMatchObject({
         edges: [launchEdge('toolu-1', 1), launchEdge('toolu-2', 2)],
         sessions: [{ complete: false, parentSourceSessionId: PARENT }],

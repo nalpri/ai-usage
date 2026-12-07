@@ -14,7 +14,12 @@ import {
 } from '@ai-usage/report-core/skill-observation';
 import { actualCost, normalizeUsageRow } from '@ai-usage/report-core/usage-row';
 import { queryReportRows, usageStorePath } from '@ai-usage/usage-store/testing';
-import { importLocalRows, retireLocalRows, updateUsageMachineLabel } from '@ai-usage/usage-store/writer';
+import {
+  importLocalRows,
+  queryUsageStoreGenerations,
+  retireLocalRows,
+  updateUsageMachineLabel,
+} from '@ai-usage/usage-store/writer';
 import { Console, Effect } from 'effect';
 import {
   createScheduledSourceRegistry,
@@ -76,11 +81,6 @@ const dumpStore = (dbPath: string) => {
   } finally {
     db.close();
   }
-};
-
-const generationOf = (dbPath: string, key: string): number => {
-  const record = dumpStore(dbPath).generations.find((entry) => (entry as { key: string }).key === key);
-  return (record as { value: number } | undefined)?.value ?? -1;
 };
 
 /**
@@ -203,13 +203,15 @@ describe('session sources import what changed', () => {
     expect(unchanged.exit).toMatchObject({ _tag: 'Success', value: { changed: false, inputCount: 3, outputCount: 3 } });
     expect(dumpStore(dbPath)).toEqual(afterFirst);
 
-    const generationBeforeChange = generationOf(dbPath, 'generation');
+    const generationsBeforeChange = await Effect.runPromise(queryUsageStoreGenerations({ dbPath }));
     state.collection = { rows: [sessionRow('one'), sessionRow('two', 99), sessionRow('three')] };
     state.now = new Date('2026-07-16T10:02:00.000Z');
     const changed = await runCounting(source);
     expect(changed).toMatchObject({ imported: 1, leftInStore: 2 });
     expect(changed.exit).toMatchObject({ _tag: 'Success', value: { changed: true } });
-    expect(generationOf(dbPath, 'generation')).toBe(generationBeforeChange + 1);
+    expect((await Effect.runPromise(queryUsageStoreGenerations({ dbPath }))).usageStoreGeneration).toBe(
+      generationsBeforeChange.usageStoreGeneration + 1,
+    );
     const afterChange = dumpStore(dbPath);
     expect(afterChange.rows.filter((row) => (row as { updated_at: string }).updated_at.includes('10:02'))).toHaveLength(
       1,
