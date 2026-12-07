@@ -1,8 +1,9 @@
 <script lang="ts">
   import { css } from '@ai-usage/design-system/css';
   import type { Snippet } from 'svelte';
-  import { goto, replaceState } from '$app/navigation';
-  import { page } from '$app/state';
+  import { afterNavigate, goto, replaceState } from '$app/navigation';
+  import { navigating, page } from '$app/state';
+  import type { SentNavigation } from '../../foundation/navigation/svelte/navigation';
   import type { RuntimeMode } from '../../foundation/runtime-mode';
   import AppNavigation from './app-navigation.svelte';
   import { createDirtyGuardRegistry, provideDirtyGuardRegistry } from './dirty-navigation-context';
@@ -42,7 +43,24 @@
     },
   });
   provideDirtyGuardRegistry(createDirtyGuardRegistry());
-  provideShellNavigationOwner(createShellNavigationOwner({ currentUrl: () => pageUrl, goto }));
+  // What the shell sent and has not seen settle, as state: the report's links and requests follow
+  // it. Server rendering and hydration have nothing on its way and name the current address.
+  let sentNavigation = $state.raw<SentNavigation | null>(null);
+  const shellNavigation = createShellNavigationOwner({
+    currentUrl: () => pageUrl,
+    goto,
+    navigatingUrl: () => navigating.to?.url ?? null,
+    sent: {
+      get current() {
+        return sentNavigation;
+      },
+      set current(next) {
+        sentNavigation = next;
+      },
+    },
+  });
+  provideShellNavigationOwner(shellNavigation);
+  afterNavigate(() => shellNavigation.landed());
   const pageState = createPageStateWriter({
     href: () => page.url.href,
     read: () => page.state,

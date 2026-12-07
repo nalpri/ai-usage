@@ -19,9 +19,24 @@ export interface NavigationPort {
 
 type TrackedGoto<Options> = (url: string | URL, options?: Options) => Promise<void>;
 
+/** A navigation sent through `NavigationHeading.track` that has not settled. */
+export interface SentNavigation {
+  readonly identity: symbol;
+  /** The router target when it was sent: a navigation already on its way then is an older one. */
+  readonly routerAtSend: string | null;
+  readonly url: URL;
+}
+
+/** Where the heading keeps what it sent: reactive state in a component, a plain object elsewhere. */
+export interface SentNavigationCell {
+  current: SentNavigation | null;
+}
+
 export interface NavigationHeading {
   /** See `NavigationPort.headingUrl`. */
   readonly headingUrl: () => URL | null;
+  /** A navigation landed (SvelteKit's `afterNavigate`): see `createNavigationHeading`. */
+  readonly landed: () => void;
   /** The same `goto`, whose target is the heading address from the call until its navigation settles. */
   readonly track: <Options>(goto: TrackedGoto<Options>) => TrackedGoto<Options>;
 }
@@ -32,20 +47,23 @@ export interface NavigationHeading {
  * see the first one there. This layer therefore remembers the last target it sent until that
  * navigation settles (landed, aborted or failed). A navigation the router reports that is neither
  * that target nor the one it reported when the target was sent started later (a link, a history
- * traversal), and the last navigation started is the one that lands: its target wins.
+ * traversal), and the last navigation started is the one that lands: its target wins. When a
+ * navigation lands while the router does not report the remembered target, that target was
+ * aborted, even if its `goto` has not settled yet: it is forgotten.
  */
 export const createNavigationHeading = (source: {
   readonly currentUrl: () => URL;
   /** The target of the navigation the router has on its way, or `null`. */
   readonly navigatingUrl: () => URL | null;
-  /** Called whenever the target this layer remembers changes, so a rendered address can follow. */
-  readonly onChange?: () => void;
+  /** Holds what was sent; a reactive cell lets a rendered address follow it. */
+  readonly sent?: SentNavigationCell;
   /** Whether a navigation to `url` keeps this page: another page means the page is leaving. */
   readonly staysOnPage: (url: URL) => boolean;
 }): NavigationHeading => {
-  let sent: { readonly identity: symbol; readonly routerAtSend: string | null; readonly url: URL } | null = null;
+  const memory: SentNavigationCell = source.sent ?? { current: null };
   const target = (): URL | null => {
     const router = source.navigatingUrl();
+    const sent = memory.current;
     if (sent && (router === null || router.href === sent.url.href || router.href === sent.routerAtSend)) {
       return sent.url;
     }
@@ -59,20 +77,24 @@ export const createNavigationHeading = (source: {
       }
       return source.staysOnPage(heading) ? new URL(heading) : null;
     },
+    landed: () => {
+      const sent = memory.current;
+      if (sent && source.navigatingUrl()?.href !== sent.url.href) {
+        memory.current = null;
+      }
+    },
     track: (goto) => async (url, options) => {
       const identity = Symbol('navigation');
-      sent = {
+      memory.current = {
         identity,
         routerAtSend: source.navigatingUrl()?.href ?? null,
         url: new URL(url, source.currentUrl()),
       };
-      source.onChange?.();
       try {
         await goto(url, options);
       } finally {
-        if (sent?.identity === identity) {
-          sent = null;
-          source.onChange?.();
+        if (memory.current?.identity === identity) {
+          memory.current = null;
         }
       }
     },

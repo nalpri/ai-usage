@@ -7,6 +7,7 @@ import {
   drawerCommandForKey,
   installScrollLifecycle,
   type ScrollLifecycleEvent,
+  type SentNavigation,
   scrollDirectiveFor,
   svelteGotoOptionsFor,
 } from './navigation';
@@ -107,12 +108,20 @@ describe('navigation and scroll adapters', () => {
       let current = new URL(initialUrl);
       let routerTarget: URL | null = null;
       let changes = 0;
+      let remembered: SentNavigation | null = null;
       const settles: Array<{ readonly reject: (cause: unknown) => void; readonly resolve: () => void }> = [];
       const heading = createNavigationHeading({
         currentUrl: () => current,
         navigatingUrl: () => routerTarget,
-        onChange: () => {
-          changes += 1;
+        // A cell that counts its writes, as a reactive one would notify a rendered address.
+        sent: {
+          get current() {
+            return remembered;
+          },
+          set current(next) {
+            changes += 1;
+            remembered = next;
+          },
         },
         staysOnPage: (url) => url.pathname === '/' || url.pathname.startsWith('/sessions/'),
       });
@@ -189,6 +198,28 @@ describe('navigation and scroll adapters', () => {
       expect(fixture.heading.headingUrl()?.href).toBe('http://local/?q=second');
       fixture.router('/?tab=sessions');
       expect(fixture.heading.headingUrl()?.href).toBe('http://local/?tab=sessions');
+    });
+
+    test('is the current address once a later navigation landed before the one sent here settled', () => {
+      const fixture = headingFixture();
+      fixture.goto('/?q=second').catch(() => undefined);
+      // A link started after it: the router reports it, and it lands while the aborted navigation
+      // sent here has not settled yet.
+      fixture.router('/?tab=sessions');
+      fixture.land('/?tab=sessions');
+      fixture.heading.landed();
+      fixture.router(null);
+      expect(fixture.settles).toHaveLength(1);
+      expect(fixture.heading.headingUrl()?.href).toBe('http://local/?tab=sessions');
+    });
+
+    test('keeps the target sent here when an older navigation lands while the router reports it', () => {
+      const fixture = headingFixture();
+      fixture.goto('/?q=second').catch(() => undefined);
+      fixture.router('/?q=second');
+      fixture.land('/?q=older');
+      fixture.heading.landed();
+      expect(fixture.heading.headingUrl()?.href).toBe('http://local/?q=second');
     });
 
     test('is the router target of a navigation this layer did not send', () => {

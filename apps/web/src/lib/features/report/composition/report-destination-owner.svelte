@@ -3,7 +3,7 @@
   import { onDestroy, onMount, tick, untrack } from 'svelte';
   import { dev } from '$app/env';
   import { afterNavigate } from '$app/navigation';
-  import { navigating, page } from '$app/state';
+  import { page } from '$app/state';
   import type { DashboardSearch } from '../../../foundation/dashboard/dashboard-search';
   import type { SearchNavigationIntent } from '../../../foundation/navigation/search-intent';
   import {
@@ -11,10 +11,7 @@
     dashboardUrlFor,
     parseDashboardSearchUrl,
   } from '../../../foundation/navigation/svelte/dashboard-url';
-  import {
-    createNavigationHeading,
-    createSvelteNavigationPort,
-  } from '../../../foundation/navigation/svelte/navigation';
+  import { createSvelteNavigationPort } from '../../../foundation/navigation/svelte/navigation';
   import type { RuntimeMode } from '../../../foundation/runtime-mode';
   import type { AvailableReportBootstrap } from '../../../query/options/report';
   import { createSurfaceRefusal, type SurfaceRead } from '../../../query/retained-failure.svelte';
@@ -23,7 +20,6 @@
   import { createSessionClientAdapter } from '../../../rpc/session-client';
   import { ssrUnavailableClient } from '../../../rpc/ssr-placeholder';
   import {
-    isReportPathname,
     panelOpenedFromReport,
     type SessionRoute,
     sessionListUrl,
@@ -77,30 +73,14 @@
   // SvelteKit 3 types `page.url` as read-only; the shared URL helpers take a URL.
   const pageUrl = $derived(new URL(page.url.href));
   // Every request the report sends, and every address it renders, is built on where the page is
-  // heading: a request made while another is on its way keeps that one's change.
-  let headingGeneration = $state(0);
-  const navigationHeading = createNavigationHeading({
+  // heading (the shell owns that one heading, its side navigation follows it too): a request made
+  // while another is on its way keeps that one's change. The current address while the page leaves.
+  const baseUrl = $derived(shellNavigation.headingUrl() ?? pageUrl);
+  const gotoReport = createReportNavigation({
+    currentState: () => page.state,
     currentUrl: () => pageUrl,
-    navigatingUrl: () => navigating.to?.url ?? null,
-    onChange: () => {
-      headingGeneration += 1;
-    },
-    staysOnPage: (url) => isReportPathname(url.pathname),
+    goto: shellNavigation.goto,
   });
-  // The generation is what this derivation follows of the remembered target; the router target and
-  // the current address are followed through the reads themselves. Server rendering and hydration
-  // have nothing on its way: both name the current address.
-  const headingAt = (_generation: number): URL | null => navigationHeading.headingUrl();
-  const headingUrl = $derived(headingAt(headingGeneration));
-  // The address the report's links and requests are built on: the current one while the page leaves.
-  const baseUrl = $derived(headingUrl ?? pageUrl);
-  const gotoReport = navigationHeading.track(
-    createReportNavigation({
-      currentState: () => page.state,
-      currentUrl: () => pageUrl,
-      goto: shellNavigation.goto,
-    }),
-  );
   let navigationFailure = $state<string | null>(null);
   let browserNavigate: SearchNavigationIntent<DashboardSearch> = () => false;
   const navigate: SearchNavigationIntent<DashboardSearch> = (update, options) => browserNavigate(update, options);
@@ -194,7 +174,7 @@
         window.history.back();
         return;
       }
-      const heading = navigationHeading.headingUrl();
+      const heading = shellNavigation.headingUrl();
       const listUrl = heading === null ? null : sessionListUrl(heading);
       if (heading !== null && listUrl !== null && listUrl.href !== heading.href) {
         gotoReport(listUrl, { reset: false }).catch(reportNavigationFailure);
@@ -205,7 +185,7 @@
       const active = document.activeElement;
       panelTrigger = active === document.body ? null : active;
     }
-    const heading = navigationHeading.headingUrl();
+    const heading = shellNavigation.headingUrl();
     const routeUrl = heading === null ? null : sessionRouteUrl(heading, route);
     if (routeUrl === null || routeUrl.href === heading?.href) {
       return;
@@ -249,7 +229,7 @@
     const port = createSvelteNavigationPort({
       getCurrentUrl: () => pageUrl,
       goto: gotoReport,
-      headingUrl: navigationHeading.headingUrl,
+      headingUrl: shellNavigation.headingUrl,
       history: window.history,
       onFailure: ({ cause }) => {
         navigationFailure = cause instanceof Error ? cause.message : 'Report navigation failed.';

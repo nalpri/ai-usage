@@ -883,6 +883,31 @@ test('a session row pressed before the typed filter landed keeps the filter', as
   await expect(search).toHaveValue('Build');
 });
 
+test('a Report views link clicked before the typed filter landed keeps the filter', async ({ page }) => {
+  await openHydratedReport(page);
+  const search = page.getByRole('textbox', {
+    name: 'Filter sessions by title, project, model, provider, or harness',
+  });
+  const sessionsLink = reportViewsFor(page).getByRole('link', { exact: true, name: 'Sessions' });
+  await expect(sessionsLink).toBeVisible();
+  // The typed query is committed by the box's blur; the link is clicked once the page has rendered
+  // again (one microtask), long before that query can land.
+  await search.evaluate(
+    async (input: HTMLInputElement, link) => {
+      input.focus();
+      input.value = 'Build';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.blur();
+      await Promise.resolve();
+      (link as HTMLElement).click();
+    },
+    await sessionsLink.elementHandle(),
+  );
+  await expect.poll(() => new URL(page.url()).searchParams.get('tab')).toBe('sessions');
+  expect(new URL(page.url()).searchParams.get('q')).toBe('Build');
+  await expect(search).toHaveValue('Build');
+});
+
 test('navigates and closes the selected session with drawer keyboard commands', async ({ page }) => {
   await openHydratedReport(page);
   const sessionTrigger = overviewTopSessionTrigger(page);

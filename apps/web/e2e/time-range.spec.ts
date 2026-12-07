@@ -1101,7 +1101,9 @@ for (const [written, address] of [
 }
 
 for (const keyed of ['period', 'Activity'] as const) {
-  test(`the period brush draws the address once a Report views link aborts a ${keyed} commit`, async ({ page }) => {
+  test(`a Report views link clicked at once after a ${keyed} keyboard series keeps the committed range`, async ({
+    page,
+  }) => {
     await openHydratedReport(page, '/?range=2026-01-20..2026-05-15');
     await waitForFocusedReportSettled(page);
     const explorer = await openActivityExplorer(page);
@@ -1110,36 +1112,27 @@ for (const keyed of ['period', 'Activity'] as const) {
     const brush = keyed === 'period' ? periodBrush : explorer;
     const sessionsLink = reportViewsFor(page).getByRole('link', { exact: true, name: 'Sessions' });
     await expect(sessionsLink).toBeVisible();
-    // One task: a series settled by its blur commits May 18 (the period brush adopts an Activity
-    // commit), and the link, built from the address that still names May 15, navigates before May 18
-    // can land. That navigation aborts the commit.
+    // The series settled by its blur commits May 18; the link is clicked once the page has rendered
+    // again (one microtask), long before May 18 can land.
     await brush.getByRole('slider', { name: 'End date' }).evaluate(
-      (element: HTMLElement, link) => {
+      async (element: HTMLElement, link) => {
         element.focus();
         for (let press = 0; press < 3; press += 1) {
           element.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowRight' }));
         }
         element.blur();
+        await Promise.resolve();
         (link as HTMLElement).click();
       },
       await sessionsLink.elementHandle(),
     );
     await expect.poll(() => new URL(page.url()).searchParams.get('tab')).toBe('sessions');
     await waitForFocusedReportSettled(page);
-    expect(reportRangeValue(page)).toBe('2026-01-20..2026-05-15');
-    const endHandle = periodBrush.getByRole('slider', { name: 'End date' });
-    await expect(endHandle).toHaveAttribute('aria-valuetext', 'May 15, 2026');
-    // The aborted range is a new edit: committing it again is sent and lands.
-    await endHandle.evaluate((element: HTMLElement) => {
-      element.focus();
-      for (let press = 0; press < 3; press += 1) {
-        element.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowRight' }));
-      }
-      element.blur();
-    });
-    await expect.poll(() => reportRangeValue(page)).toBe('2026-01-20..2026-05-18');
-    await waitForFocusedReportSettled(page);
-    await expect(endHandle).toHaveAttribute('aria-valuetext', 'May 18, 2026');
+    expect(reportRangeValue(page)).toBe('2026-01-20..2026-05-18');
+    await expect(periodBrush.getByRole('slider', { name: 'End date' })).toHaveAttribute(
+      'aria-valuetext',
+      'May 18, 2026',
+    );
   });
 }
 
@@ -1176,8 +1169,8 @@ const pressHeldWhileACommitIsAborted = async (
   }
   const link = await reportViewsFor(page).getByRole('link', { exact: true, name: 'Sessions' }).elementHandle();
   // One task: the series settled by its blur commits May 18, the abort starts (a Report views link
-  // built from the address that names May 15, or Back to May 15), and the Start handle is pressed
-  // before anything lands.
+  // clicked before its address could follow the heading, so it still names May 15, or Back to May
+  // 15), and the Start handle is pressed before anything lands.
   await end.evaluate(
     (element: HTMLElement, { abortWith, linkElement, pressCount, startElement }) => {
       element.focus();

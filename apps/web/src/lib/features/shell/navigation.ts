@@ -97,12 +97,16 @@ interface MobileDestination extends ShellDestination {
   readonly preserveScroll?: boolean;
 }
 
-/** Four direct destinations and one Manage disclosure, including in the isolated demo. */
-export const mobileNavigationFor = (url: URL, runtimeMode: RuntimeMode) => {
+/**
+ * Four direct destinations and one Manage disclosure, including in the isolated demo. The report
+ * views are named on the address the report is heading to; `url`, the current address, marks the
+ * active one and names the pages that are not report views.
+ */
+export const mobileNavigationFor = (url: URL, runtimeMode: RuntimeMode, reportUrl: URL = url) => {
   const primary: readonly MobileDestination[] = [
     { ...workDestination, active: isActiveManagementDestination(url.pathname, workDestination.href) },
     ...reportTabs.map((destination) => ({
-      href: reportDestinationUrl(url, destination.tab).href,
+      href: reportDestinationUrl(reportUrl, destination.tab).href,
       icon: destination.icon,
       label: destination.label,
       active: isReportPathname(url.pathname) && activeReportTab(url) === destination.tab,

@@ -88,6 +88,22 @@ describe('Svelte application shell navigation', () => {
     expect(isManagementPath('/work')).toBe(false);
     expect(shouldPreserveReportScroll(new URL('http://localhost/work'), new URL('http://localhost/'))).toBe(false);
   });
+  test('names the report views on the address the report is heading to, and marks the current one', () => {
+    const current = new URL('http://localhost/?tab=sessions');
+    const heading = new URL('http://localhost/?tab=sessions&q=report&range=2026-01-20..2026-05-18');
+    const navigation = mobileNavigationFor(current, 'live', heading);
+    const views = navigation.primary.filter(({ label }) => label !== 'Work');
+    expect(views.map(({ href }) => new URL(href).searchParams.get('q'))).toEqual(['report', 'report', 'report']);
+    expect(views.map(({ href }) => new URL(href).searchParams.get('range'))).toEqual([
+      '2026-01-20..2026-05-18',
+      '2026-01-20..2026-05-18',
+      '2026-01-20..2026-05-18',
+    ]);
+    expect(views.find(({ active }) => active)?.label).toBe('Sessions');
+    // Pages that are not report views keep the current address: the page is leaving.
+    expect(navigation.overflow.every(({ href }) => !href.includes('q=report'))).toBe(true);
+  });
+
   test('reuses the frozen dashboard codec and preserves unrelated URL state', () => {
     const current = new URL('http://127.0.0.1/?tab=sessions&machine=%5B%22m1%22%5D&foreign=kept#anchor');
     const breakdown = reportDestinationUrl(current, 'breakdown');
