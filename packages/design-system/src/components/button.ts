@@ -28,7 +28,8 @@ export const commandButtonStyle = css.raw({
   },
   // Pressed: colour only, so reduced motion needs no case. A raw selector, not Panda's built-in active
   // condition, which also matches any `[data-active]` attribute (`data-active="false"` included).
-  '&:active:not(:disabled)': {
+  // A busy control that keeps focus through `aria-disabled` is disabled too: no pressed fill.
+  '&:active:not(:disabled, [aria-disabled=true])': {
     bg: 'accent',
     borderColor: 'accent',
   },
@@ -67,7 +68,7 @@ export const ghostButtonStyle = css.raw({
     borderColor: 'accent',
     color: 'accent',
   },
-  '&:active:not(:disabled)': {
+  '&:active:not(:disabled, [aria-disabled=true])': {
     bg: 'accentSoft',
     color: 'accent',
   },
@@ -96,7 +97,7 @@ export const themeToggleButton = css({
     color: 'accent',
     borderColor: 'accent',
   },
-  '&:active:not(:disabled)': {
+  '&:active:not(:disabled, [aria-disabled=true])': {
     bg: 'accentSoft',
     color: 'accent',
   },
@@ -124,7 +125,7 @@ export const filterTextButton = css({
     textDecoration: 'underline',
     textUnderlineOffset: '2px',
   },
-  '&:active:not(:disabled)': {
+  '&:active:not(:disabled, [aria-disabled=true])': {
     bg: 'accentSoft',
     color: 'accent',
   },
@@ -159,7 +160,7 @@ export const presetButton = css({
     borderColor: 'line',
     color: 'accent',
   },
-  '&:active:not(:disabled)': {
+  '&:active:not(:disabled, [aria-disabled=true])': {
     bg: 'accentSoft',
     color: 'accent',
   },
@@ -196,7 +197,7 @@ export const sortButton = css({
   _hover: {
     color: 'ink',
   },
-  '&:active:not(:disabled)': {
+  '&:active:not(:disabled, [aria-disabled=true])': {
     bg: 'accentSoft',
   },
   _focusVisible: {
@@ -224,7 +225,7 @@ export const drawerClose = css({
     color: 'accent',
     borderColor: 'accent',
   },
-  '&:active:not(:disabled)': {
+  '&:active:not(:disabled, [aria-disabled=true])': {
     bg: 'accentSoft',
     color: 'accent',
   },
@@ -266,7 +267,7 @@ export const topRow = css({
   _hover: {
     bg: 'surfaceMuted',
   },
-  '&:active:not(:disabled)': {
+  '&:active:not(:disabled, [aria-disabled=true])': {
     bg: 'accentSoft',
   },
   _focusVisible: {
