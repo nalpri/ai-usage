@@ -529,6 +529,8 @@ describe('createProjectGroupSave', () => {
       live.releaseCommand(0);
       requireSaved(await a);
       expect(live.warningCleanup.cleaningGroupId).toBeUndefined();
+      // The status says what settled last: once A has landed, no save is in flight any more.
+      expect(live.warningCleanup.error).toBeUndefined();
       expect(live.engineGroupIds).toEqual(['group-1']);
     } finally {
       live.dispose();

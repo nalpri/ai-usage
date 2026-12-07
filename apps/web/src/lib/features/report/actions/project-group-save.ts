@@ -105,9 +105,8 @@ export const createProjectWarningCleanup = (options: {
       changed();
       try {
         const result = await guard.save(warning);
-        if (result.kind !== 'saved') {
-          error = result.message;
-        }
+        // The status says what settled last, so a refusal does not outlive the save it waited for.
+        error = result.kind === 'saved' ? undefined : result.message;
         return result;
       } finally {
         if (labelled) {
