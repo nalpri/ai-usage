@@ -61,27 +61,43 @@ const observedReadsTurn = (cache: QueryCache, observed: () => readonly ObservedR
 };
 
 /**
- * The observed reads once they may have moved: at once when every one is already idle (or the owner has
- * left), else at the next change of any read (a request starts or ends, an observer comes or goes) or
- * when the owner leaves. It subscribes before it reads the reads, so a change made between the previous
- * turn and this wait is seen by the read, and one made after it reaches the subscription: none is lost.
+ * The observed reads once every one is idle, or once the owner has left. It subscribes first and keeps
+ * that one subscription until it settles, so no change of a read (a request starts or ends, an observer
+ * comes or goes) is lost. It never decides inside a cache notification: each change, and the start of
+ * the wait, schedules one look at the reads on a later task. A surface names a new read (its options)
+ * before its effects build that read's observer, and the observer adds the query to the cache before it
+ * fetches it; a look taken inside that notification, or in the same turn, would see the new read idle
+ * or missing and end the Retry before its request is sent. By the next task those effects have run.
  */
-const nextObservedReadsTurn = (
+const observedReadsIdle = (
   cache: QueryCache,
   observed: () => readonly ObservedRead[],
   owner: AbortSignal,
 ): Promise<ObservedReadsTurn> =>
   new Promise((resolve) => {
+    let look: ReturnType<typeof setTimeout> | undefined;
     const settle = () => {
+      clearTimeout(look);
       unsubscribe();
       owner.removeEventListener('abort', settle);
       resolve(observedReadsTurn(cache, observed));
     };
-    const unsubscribe = cache.subscribe(settle);
-    owner.addEventListener('abort', settle, { once: true });
-    if (owner.aborted || observedReadsTurn(cache, observed).fetchStatus === 'idle') {
+    const inspect = () => {
+      look = undefined;
+      if (observedReadsTurn(cache, observed).fetchStatus === 'idle') {
+        settle();
+      }
+    };
+    const scheduleLook = () => {
+      look ??= setTimeout(inspect, 0);
+    };
+    const unsubscribe = cache.subscribe(scheduleLook);
+    if (owner.aborted) {
       settle();
+      return;
     }
+    owner.addEventListener('abort', settle, { once: true });
+    scheduleLook();
   });
 
 /**
@@ -107,7 +123,7 @@ export const refetchAll = async (
     }
     return Promise.resolve(observedReadsTurn(cache, observed));
   };
-  const join = () => nextObservedReadsTurn(cache, observed, owner);
+  const join = () => observedReadsIdle(cache, observed, owner);
   const ended = await askUntilReadEnds(ask, join, () => !owner.aborted);
   return !owner.aborted && ended.fetchStatus === 'idle' && ended.answered;
 };

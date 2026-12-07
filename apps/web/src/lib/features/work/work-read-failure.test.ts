@@ -124,6 +124,25 @@ const createSurface = () => {
       observed = observed.filter((name) => name !== read);
     },
     fail: (read: string) => latest(read).reject(new Error(`${read} refused`)),
+    /**
+     * The surface observes another read in place of one, as Svelte does it: the options name the new read
+     * first, and a later microtask (the effect flush) moves the page's observer to it (`createQuery`'s
+     * `setOptions`) or replaces the observer (`createQueries`). The new read is fetched on mount.
+     */
+    switchRead: async (how: 'replace' | 'retarget', from: string, to: string) => {
+      observed = observed.map((name) => (name === from ? to : name));
+      await Promise.resolve();
+      const page = observers.get(from);
+      observers.delete(from);
+      if (how === 'retarget' && page !== undefined) {
+        page.observer.setOptions(optionsOf(to));
+        observers.set(to, page);
+        return;
+      }
+      page?.leave();
+      const observer = new QueryObserver<string>(client, optionsOf(to));
+      observers.set(to, { leave: observer.subscribe(() => undefined), observer });
+    },
     /** A focus refresh, as Query asks it: it joins a request in flight. */
     focus: (read: string) => {
       observers
@@ -171,6 +190,7 @@ type Step =
   | readonly ['add' | 'answer' | 'drop' | 'fail' | 'focus', string]
   | readonly ['leave' | 'press' | 'publish']
   | readonly ['answerThenUnrelatedUpdate', string, number]
+  | readonly ['switchRead', 'replace' | 'retarget', string, string]
   | readonly [
       'expect',
       { readonly requests: Record<string, number>; readonly retry: boolean | 'busy'; readonly aborted?: number },
@@ -180,6 +200,9 @@ const run = async (surface: Surface, step: Exclude<Step, readonly ['expect', unk
   switch (step[0]) {
     case 'answerThenUnrelatedUpdate':
       await surface.answerThenUnrelatedUpdate(step[1], step[2]);
+      return;
+    case 'switchRead':
+      await surface.switchRead(step[1], step[2], step[3]);
       return;
     case 'add':
     case 'answer':
@@ -337,6 +360,23 @@ const rows: readonly { readonly name: string; readonly steps: readonly Step[] }[
       ['expect', { requests: { a: 2, b: 2 }, retry: false }],
     ] satisfies readonly Step[],
   })),
+  // The surface names a new read before that read's observer exists (back or forward navigation
+  // rewrites the cursor chain): the Retry must wait for the new read, whichever way its observer comes.
+  ...(['retarget', 'replace'] as const).flatMap((how) =>
+    (['answer', 'fail'] as const).map((outcome) => ({
+      name: `a read the surface observes in place of another (${how}) is waited for, then ${outcome === 'answer' ? 'answers' : 'fails'}`,
+      steps: [
+        ['add', 'a'],
+        ['fail', 'a'],
+        ['press'],
+        ['expect', { requests: { a: 2 }, retry: 'busy' }],
+        ['switchRead', how, 'a', 'b'],
+        ['expect', { requests: { a: 2, b: 1 }, retry: 'busy' }],
+        [outcome, 'b'],
+        ['expect', { requests: { a: 2, b: 1 }, retry: outcome === 'answer' }],
+      ] satisfies readonly Step[],
+    })),
+  ),
 ];
 
 describe('the Retry of a Work surface (rule A)', () => {
