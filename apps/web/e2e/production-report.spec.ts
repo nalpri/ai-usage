@@ -1168,10 +1168,14 @@ test('automatically pages mobile Sessions and keeps modal analysis usable', asyn
 test('a project group save is refused while an open session detail keeps an older revision, and sent once it closes', async ({
   page,
 }) => {
-  // Keyboard only: at this width the session drawer covers the editor's summary for a pointer.
+  // Every press is from the keyboard: at this width the session drawer covers the editor's summary
+  // for a pointer. The detail opens from its row; the Projects tab is then loaded by its address.
   await page.goto('/?tab=sessions');
   await waitForFocusedReportSettled(page);
-  await page.locator('table tbody tr').first().click();
+  const firstRow = page.locator('tr[data-session-row-id]').first();
+  await firstRow.focus();
+  await expect(firstRow).toBeFocused();
+  await page.keyboard.press('Enter');
   await page.waitForURL(SESSION_DETAIL_URL_PATTERN);
   const detailPath = new URL(page.url()).pathname;
   await page.goto(`${detailPath}?tab=projects`);
