@@ -133,6 +133,13 @@ const nestedIn = (value: unknown, depth: number): unknown => {
   return nested;
 };
 
+/**
+ * A timestamp list holding a plain object inside the parenthesized comment of an RFC 2822 date. The
+ * hand parser read it through `String`, which gives `"<date> (,[object Object],)"`; the date parser
+ * skips the comment, so `3dae8e5d` accepted it. An object is not a timestamp: the parsers now refuse it.
+ */
+const objectInDateComment = (iso: string): unknown => [`${new Date(iso).toUTCString()} (`, {}, ')'];
+
 describe('gh pr view --json (parsePullRequestView)', () => {
   const viewCase = (body: unknown): PullRequestScenario => ({ view: { stdout: JSON.stringify(body) } });
 
@@ -567,6 +574,75 @@ describe('gh pr view --json (parsePullRequestView)', () => {
         "updatedAt nested epoch milliseconds": "invalid: gh returned an unexpected pull request shape",
         "updatedAt nested twice": "same as baseline",
         "updatedAt nested two timestamps": "invalid: gh returned an unexpected pull request shape",
+      }
+    `);
+  });
+
+  test('a timestamp list holding an object is refused, where 3dae8e5d read its String form', async () => {
+    const baseline = await baselineOf(viewCase(viewBase));
+    const at = '2026-10-21T19:00:00Z';
+    // Each name gives the outcome 3dae8e5d recorded; only "refused at 3dae8e5d too" is unchanged.
+    const cases: (readonly [string, unknown])[] = [
+      [
+        'updatedAt object in a date comment (3dae8e5d: same as baseline)',
+        { ...viewBase, updatedAt: objectInDateComment(viewBase.updatedAt) },
+      ],
+      [
+        'updatedAt object in a date comment, lists in a list (3dae8e5d: same as baseline)',
+        {
+          ...viewBase,
+          updatedAt: [[`${new Date(viewBase.updatedAt).toUTCString()} (`], [{}], [')']],
+        },
+      ],
+      [
+        'updatedAt toString 0 in a date comment (3dae8e5d: died TypeError)',
+        { ...viewBase, updatedAt: [`${new Date(viewBase.updatedAt).toUTCString()} (`, { toString: 0 }, ')'] },
+      ],
+      [
+        'updatedAt object after ISO text (refused at 3dae8e5d too)',
+        { ...viewBase, updatedAt: [viewBase.updatedAt, {}] },
+      ],
+      [
+        'mergedAt object in a date comment (3dae8e5d: mergedAt read as the date)',
+        { ...viewBase, mergedAt: objectInDateComment(at), state: 'MERGED' },
+      ],
+      [
+        'mergedAt object after ISO text (refused at 3dae8e5d too)',
+        { ...viewBase, mergedAt: [at, {}], state: 'MERGED' },
+      ],
+      [
+        'createdAt object in a date comment (3dae8e5d: createdAt read as the date)',
+        { ...viewBase, createdAt: objectInDateComment(at) },
+      ],
+      [
+        'createdAt object after ISO text (dropped with the warning at 3dae8e5d too)',
+        { ...viewBase, createdAt: [at, {}] },
+      ],
+      [
+        'closedAt object in a date comment (3dae8e5d: closedAt read as the date)',
+        { ...viewBase, closedAt: objectInDateComment(at), state: 'CLOSED' },
+      ],
+      [
+        'closedAt object after ISO text (dropped with the warning at 3dae8e5d too)',
+        { ...viewBase, closedAt: [at, {}], state: 'CLOSED' },
+      ],
+    ];
+    const outcomes: Record<string, string> = {};
+    for (const [name, body] of cases) {
+      outcomes[name] = summarize(baseline, await observeOne(viewCase(body)));
+    }
+    expect(outcomes).toMatchInlineSnapshot(`
+      {
+        "closedAt object after ISO text (dropped with the warning at 3dae8e5d too)": "outcomeMessage="Invalid lifecycle dates: closedAt" state="CLOSED" unresolvedReviewThreads=null",
+        "closedAt object in a date comment (3dae8e5d: closedAt read as the date)": "outcomeMessage="Invalid lifecycle dates: closedAt" state="CLOSED" unresolvedReviewThreads=null",
+        "createdAt object after ISO text (dropped with the warning at 3dae8e5d too)": "createdAt=null outcomeMessage="Invalid lifecycle dates: createdAt"",
+        "createdAt object in a date comment (3dae8e5d: createdAt read as the date)": "createdAt=null outcomeMessage="Invalid lifecycle dates: createdAt"",
+        "mergedAt object after ISO text (refused at 3dae8e5d too)": "invalid: gh returned an unexpected pull request shape",
+        "mergedAt object in a date comment (3dae8e5d: mergedAt read as the date)": "invalid: gh returned an unexpected pull request shape",
+        "updatedAt object after ISO text (refused at 3dae8e5d too)": "invalid: gh returned an unexpected pull request shape",
+        "updatedAt object in a date comment (3dae8e5d: same as baseline)": "invalid: gh returned an unexpected pull request shape",
+        "updatedAt object in a date comment, lists in a list (3dae8e5d: same as baseline)": "invalid: gh returned an unexpected pull request shape",
+        "updatedAt toString 0 in a date comment (3dae8e5d: died TypeError)": "invalid: gh returned an unexpected pull request shape",
       }
     `);
   });
@@ -1076,6 +1152,47 @@ describe('gh api graphql pull request detail (parsePullRequestDetail)', () => {
     `);
   });
 
+  test('a milestone date list holding an object is refused, where 3dae8e5d read its String form', async () => {
+    const baseline = await baselineOf(detailCase(detailBase));
+    const pullRequest = detailBase.data.repository.pullRequest;
+    const withPullRequest = (changes: Record<string, unknown>): unknown => ({
+      data: { repository: { pullRequest: { ...pullRequest, ...changes } } },
+    });
+    const review = pullRequest.reviews.nodes[0];
+    const event = pullRequest.timelineItems.nodes[0];
+    const reviewAt = String(review?.submittedAt);
+    const eventAt = String(event?.createdAt);
+    const withReviewAt = (submittedAt: unknown): unknown =>
+      withPullRequest({ reviews: { ...pullRequest.reviews, nodes: [{ ...review, submittedAt }] } });
+    const withEventAt = (createdAt: unknown): unknown =>
+      withPullRequest({ timelineItems: { ...pullRequest.timelineItems, nodes: [{ ...event, createdAt }] } });
+    // Each name gives the outcome 3dae8e5d recorded; only "refused at 3dae8e5d too" is unchanged.
+    const cases: (readonly [string, unknown])[] = [
+      [
+        'review submittedAt object in a date comment (3dae8e5d: same as baseline)',
+        withReviewAt(objectInDateComment(reviewAt)),
+      ],
+      ['review submittedAt object after ISO text (refused at 3dae8e5d too)', withReviewAt([reviewAt, {}])],
+      [
+        'timeline createdAt object in a date comment (3dae8e5d: same as baseline)',
+        withEventAt(objectInDateComment(eventAt)),
+      ],
+      ['timeline createdAt object after ISO text (refused at 3dae8e5d too)', withEventAt([eventAt, {}])],
+    ];
+    const outcomes: Record<string, string> = {};
+    for (const [name, body] of cases) {
+      outcomes[name] = summarize(baseline, await observeOne(detailCase(body)));
+    }
+    expect(outcomes).toMatchInlineSnapshot(`
+      {
+        "review submittedAt object after ISO text (refused at 3dae8e5d too)": "history=absent outcomeMessage="Status history unavailable: invalid review connection"",
+        "review submittedAt object in a date comment (3dae8e5d: same as baseline)": "history=absent outcomeMessage="Status history unavailable: invalid review connection"",
+        "timeline createdAt object after ISO text (refused at 3dae8e5d too)": "history=absent outcomeMessage="Status history unavailable: invalid timeline connection"",
+        "timeline createdAt object in a date comment (3dae8e5d: same as baseline)": "history=absent outcomeMessage="Status history unavailable: invalid timeline connection"",
+      }
+    `);
+  });
+
   test('a closed pull request records no thread count, whatever the detail says', async () => {
     const closed = { stdout: JSON.stringify({ ...viewBase, state: 'CLOSED' }) };
     const outcomes: Record<string, string> = {};
@@ -1538,6 +1655,40 @@ describe('gh search prs --json (parsePullRequestSearch)', () => {
         "0.updatedAt nested 5000 deep": "observed links=[fixture/project#12,fixture/other#13] truncated=false",
         "0.updatedAt nested twice": "observed links=[fixture/project#12,fixture/other#13] truncated=false",
         "1.updatedAt nested beside an object": "invalid: gh returned an unexpected pull request search shape links=[] truncated=false",
+      }
+    `);
+  });
+
+  test('an updatedAt list holding an object is refused, where 3dae8e5d read its String form', async () => {
+    const [first, second] = searchBase;
+    const secondAt = String(second?.updatedAt);
+    const withSecondAt = (updatedAt: unknown): unknown => [first, { ...second, updatedAt }];
+    // Each name gives the outcome 3dae8e5d recorded; only "refused at 3dae8e5d too" is unchanged.
+    const cases: (readonly [string, unknown])[] = [
+      [
+        '1.updatedAt object in a date comment (3dae8e5d: observed both links)',
+        withSecondAt(objectInDateComment(secondAt)),
+      ],
+      [
+        '1.updatedAt object in a date comment, lists in a list (3dae8e5d: observed both links)',
+        withSecondAt([[`${new Date(secondAt).toUTCString()} (`], [{}], [')']]),
+      ],
+      [
+        '1.updatedAt toString 0 in a date comment (3dae8e5d: died TypeError)',
+        withSecondAt([`${new Date(secondAt).toUTCString()} (`, { toString: 0 }, ')']),
+      ],
+      ['1.updatedAt object after ISO text (refused at 3dae8e5d too)', withSecondAt([secondAt, {}])],
+    ];
+    const outcomes: Record<string, string> = {};
+    for (const [name, body] of cases) {
+      outcomes[name] = await discover({ stdout: JSON.stringify(body) });
+    }
+    expect(outcomes).toMatchInlineSnapshot(`
+      {
+        "1.updatedAt object after ISO text (refused at 3dae8e5d too)": "invalid: gh returned an unexpected pull request search shape links=[] truncated=false",
+        "1.updatedAt object in a date comment (3dae8e5d: observed both links)": "invalid: gh returned an unexpected pull request search shape links=[] truncated=false",
+        "1.updatedAt object in a date comment, lists in a list (3dae8e5d: observed both links)": "invalid: gh returned an unexpected pull request search shape links=[] truncated=false",
+        "1.updatedAt toString 0 in a date comment (3dae8e5d: died TypeError)": "invalid: gh returned an unexpected pull request search shape links=[] truncated=false",
       }
     `);
   });
