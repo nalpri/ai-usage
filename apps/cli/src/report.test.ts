@@ -9,6 +9,9 @@ import { prepareUsageReport, renderUsageReport, renderWarningsForStderr } from '
 const UNPRICED_COST_CELL_PATTERN = / \? +no known price$/;
 /** A dollar figure cut by the column's ellipsis. */
 const TRUNCATED_COST_PATTERN = /\$[\d.]*…/;
+const RED_BOLD = '\x1b[1;31m';
+const GREY = '\x1b[90m';
+const RESET = '\x1b[0m';
 
 const args = (overrides: Partial<Args> = {}): Args => ({
   since: null,
@@ -216,6 +219,33 @@ describe('Usage row report lifecycle', () => {
     expect(output).toContain('$2345678.90');
     expect(output).not.toMatch(TRUNCATED_COST_PATTERN);
     expect(new Set(lines.map((line) => line.length)).size).toBe(1);
+  });
+
+  test('terminal session table colours a known subtotal by its amount, not as an unknown cost', () => {
+    setColor(true);
+    try {
+      const output = renderTable([
+        row('partially priced', {
+          costActual: null,
+          costApprox: 123.45,
+          costKnown: false,
+          model: 'gpt-5.4-high',
+          modelSegments: [
+            { costApprox: 123.45, costKnown: true, model: 'gpt-5.4-high', tokCr: 0, tokCw: 0, tokIn: 10, tokOut: 0 },
+            { costApprox: 0, costKnown: false, model: 'gpt-5.4-fast', tokCr: 0, tokCw: 0, tokIn: 0, tokOut: 5 },
+          ],
+          models: ['gpt-5.4-high', 'gpt-5.4-fast'],
+        }),
+        row('no known price', { costActual: null, costApprox: 0, costKnown: false, model: 'unknown-model' }),
+        row('history-only', { costActual: null, costKnown: false, usageUnavailable: true }),
+      ]);
+
+      expect(output).toContain(`${RED_BOLD} ≥ $123.45${RESET}`);
+      expect(output).toContain(`${GREY}         ?${RESET}`);
+      expect(output).toContain(`${GREY}       n/a${RESET}`);
+    } finally {
+      setColor(false);
+    }
   });
 
   test('normalizes lineage before CLI filtering and serialization', () => {
