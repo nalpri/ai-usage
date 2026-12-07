@@ -595,7 +595,7 @@ export const openCollectionCache = <Reading>(
       return reading ?? undefined;
     };
     const retain = (input: string): void => {
-      const entry = stored[input];
+      const entry = Object.hasOwn(stored, input) ? stored[input] : undefined;
       if (isRecord(entry) && typeof entry.fingerprint === 'string') {
         next.set(input, { fingerprint: entry.fingerprint, reading: entry.reading });
       }
