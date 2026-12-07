@@ -239,3 +239,27 @@ test('history traversal before the deadline drops the draft', async ({ page }) =
   expect(page.url()).toBe(startUrl);
   expect(addresses).toEqual([]);
 });
+
+test('a burst that leaves the query unchanged keeps Back on the unfiltered report', async ({ page }) => {
+  await openReportWithPausedTimers(page);
+  const startUrl = page.url();
+  const historyLength = await page.evaluate(() => history.length);
+  const search = reportQueryField(page);
+
+  await search.click();
+  await search.pressSequentially('a');
+  await search.press('Backspace');
+  await page.clock.runFor(150);
+  // A negative check needs real time for a wrong navigation to land; the page clock stays paused.
+  await page.waitForTimeout(300);
+  expect(page.url()).toBe(startUrl);
+
+  // The next real edit opens its own entry: it must not replace the unfiltered one.
+  await search.pressSequentially('b');
+  await page.clock.runFor(150);
+  await expect.poll(() => new URL(page.url()).searchParams.get('q')).toBe('b');
+  expect(await page.evaluate(() => history.length)).toBe(historyLength + 1);
+
+  await page.goBack();
+  await expect.poll(() => page.url()).toBe(startUrl);
+});

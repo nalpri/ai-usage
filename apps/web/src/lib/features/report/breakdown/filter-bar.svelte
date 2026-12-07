@@ -62,8 +62,14 @@
     navigation.setQuery(value, editingQuery);
     editingQuery = true;
   };
+  // A burst that leaves the canonical query as it was writes nothing and opens no edit: the next
+  // real edit must push its own entry, not replace the one before the filter.
   const queryCommit = createDebouncedCommit((value: string) => {
-    lastSubmittedQuery = value.trim();
+    const next = value.trim();
+    if (next === lastSubmittedQuery) {
+      return;
+    }
+    lastSubmittedQuery = next;
     setQuery(value);
   }, QUERY_DEBOUNCE_MS);
   // The address is the source of truth for the query, except for our own pending write: an
