@@ -90,35 +90,25 @@ const pointing = (path: readonly PropertyKey[], issue: SchemaIssue.Issue): Schem
   new SchemaIssue.Pointer(path, issue);
 
 /**
- * A rename (a label) or a reset (`null`) of one campaign. The key is checked before the label; with
- * every issue collected, both are reported, the key's first.
+ * A rename (a label) or a reset (`null`) of one campaign: the shape, then the key, then the label. A
+ * refusal is one issue at the root, the first failing check, as the web contract has always answered
+ * a refused mutation (its public answer names no field).
  */
 export const CampaignLabelOverrideMutationSchema = Schema.declareConstructor<CampaignLabelOverrideMutation>()(
   [],
-  () => (input, ast, options) => {
+  () => (input, _ast, options) => {
     if (!hasExactFields(input)) {
       return Exit.fail(refusal(MUTATION_SHAPE));
     }
     const campaignKey = decodeCampaignKey(input.campaignKey, options);
-    if (Result.isFailure(campaignKey) && options.errors !== 'all') {
-      return Exit.fail(pointing(['campaignKey'], campaignKey.failure.issue));
+    if (Result.isFailure(campaignKey)) {
+      return Exit.fail(campaignKey.failure.issue);
     }
     const label = decodeMutationLabel(input.label, options);
-    if (Result.isSuccess(campaignKey) && Result.isSuccess(label)) {
-      return Exit.succeed({ campaignKey: campaignKey.success, label: label.success });
-    }
-    const issues: SchemaIssue.Issue[] = [];
-    if (Result.isFailure(campaignKey)) {
-      issues.push(pointing(['campaignKey'], campaignKey.failure.issue));
-    }
     if (Result.isFailure(label)) {
-      issues.push(pointing(['label'], label.failure.issue));
+      return Exit.fail(label.failure.issue);
     }
-    const [first, second] = issues;
-    if (first === undefined || second === undefined) {
-      return Exit.fail(first ?? refusal(MUTATION_SHAPE));
-    }
-    return Exit.fail(new SchemaIssue.Composite(ast, [first, second], input, options));
+    return Exit.succeed({ campaignKey: campaignKey.success, label: label.success });
   },
 );
 
