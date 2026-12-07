@@ -1512,7 +1512,14 @@ export const queryWorkAttention = (
     : Effect.fail(invalidInput(input.dbPath, problem));
 };
 
-const readWorkAttention = (input: QueryWorkAttentionInput): Effect.Effect<WorkAttentionDataset, UsageStoreError> =>
+/**
+ * The attention read after its bounds were checked with `workAttentionBoundsProblem`: for a read that already
+ * checked them and composes the attention board into its own snapshot (the Work context). Callers start from
+ * `queryWorkAttention`.
+ */
+export const readWorkAttention = (
+  input: QueryWorkAttentionInput,
+): Effect.Effect<WorkAttentionDataset, UsageStoreError> =>
   // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
   Effect.gen(function* () {
     const machineFilter = input.machineId === undefined ? {} : { machineId: input.machineId };

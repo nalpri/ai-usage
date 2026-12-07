@@ -1,0 +1,166 @@
+import { Database } from 'bun:sqlite';
+import { afterEach, describe, expect, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import type { WorkThreadListQuery } from '@ai-usage/report-core/work-thread-view';
+import { UsageStoreError, usageStoreErrorReasonFrom } from '@ai-usage/usage-store/reader';
+import { initializeUsageStore, setUsageStoreConnectionsForTesting } from '@ai-usage/usage-store/testing';
+import { Effect } from 'effect';
+import { queryWorkAttention } from './work-attention-read';
+import { queryWorkContext } from './work-context-read';
+import { queryWorkThreadDetail, queryWorkThreadList } from './work-thread-read';
+
+/**
+ * The rule for every exported Work read that runs on one store snapshot: an input the caller supplies and the
+ * read validates is refused before the store opens. It fails as the read's own `invalid-input` whether the
+ * store exists or not, opens no reader and creates no store file.
+ */
+
+const roots: string[] = [];
+afterEach(async () => {
+  await Promise.all(roots.splice(0).map((root) => rm(root, { force: true, recursive: true })));
+});
+
+const INVALID_NOW = new Date(Number.NaN);
+const QUERY: WorkThreadListQuery = { cursor: null, limit: 50, project: null, search: null, tab: 'open' };
+const CHECKOUT = '/fixture/home/work/fixture';
+
+interface Row {
+  readonly input: string;
+  readonly read: string;
+  readonly run: (dbPath: string) => Effect.Effect<unknown, UsageStoreError>;
+}
+
+const rows: readonly Row[] = [
+  {
+    input: 'an invalid now',
+    read: 'queryWorkThreadList',
+    run: (dbPath) => queryWorkThreadList({ dbPath, now: INVALID_NOW, query: QUERY }),
+  },
+  {
+    input: 'an invalid now',
+    read: 'queryWorkThreadDetail',
+    run: (dbPath) => queryWorkThreadDetail({ dbPath, now: INVALID_NOW, threadId: randomUUID() }),
+  },
+  { input: 'limit 0', read: 'queryWorkAttention', run: (dbPath) => queryWorkAttention({ dbPath, limit: 0 }) },
+  {
+    input: 'limit above the maximum',
+    read: 'queryWorkAttention',
+    run: (dbPath) => queryWorkAttention({ dbPath, limit: 201 }),
+  },
+  {
+    input: 'a fractional limit',
+    read: 'queryWorkAttention',
+    run: (dbPath) => queryWorkAttention({ dbPath, limit: 1.5 }),
+  },
+  { input: 'sinceDays 0', read: 'queryWorkAttention', run: (dbPath) => queryWorkAttention({ dbPath, sinceDays: 0 }) },
+  {
+    input: 'sinceDays above the maximum',
+    read: 'queryWorkAttention',
+    run: (dbPath) => queryWorkAttention({ dbPath, sinceDays: 3651 }),
+  },
+  {
+    input: 'an invalid now',
+    read: 'queryWorkAttention',
+    run: (dbPath) => queryWorkAttention({ dbPath, now: INVALID_NOW }),
+  },
+  {
+    input: 'an empty project label',
+    read: 'queryWorkContext',
+    run: (dbPath) => queryWorkContext({ dbPath, scope: { kind: 'project-label', projectLabel: '' } }),
+  },
+  {
+    input: 'a relative checkout path',
+    read: 'queryWorkContext',
+    run: (dbPath) => queryWorkContext({ dbPath, scope: { checkoutPath: 'relative/checkout', kind: 'checkout' } }),
+  },
+  {
+    input: 'an invalid branch',
+    read: 'queryWorkContext',
+    run: (dbPath) =>
+      queryWorkContext({ dbPath, scope: { branch: 'bad..branch', checkoutPath: CHECKOUT, kind: 'checkout' } }),
+  },
+  {
+    input: 'sinceDays 0',
+    read: 'queryWorkContext',
+    run: (dbPath) => queryWorkContext({ dbPath, scope: { checkoutPath: CHECKOUT, kind: 'checkout' }, sinceDays: 0 }),
+  },
+  {
+    input: 'sinceDays above the maximum',
+    read: 'queryWorkContext',
+    run: (dbPath) => queryWorkContext({ dbPath, scope: { checkoutPath: CHECKOUT, kind: 'checkout' }, sinceDays: 3651 }),
+  },
+  {
+    input: 'an invalid now',
+    read: 'queryWorkContext',
+    run: (dbPath) =>
+      queryWorkContext({ dbPath, now: INVALID_NOW, scope: { checkoutPath: CHECKOUT, kind: 'checkout' } }),
+  },
+];
+
+const temporaryRoot = async (): Promise<string> => {
+  const root = await mkdtemp(path.join(tmpdir(), 'work-read-input-refusal-'));
+  roots.push(root);
+  return root;
+};
+
+/** Counts reader opens of `dbPath`; a missing store fails as the real reader does, without touching the disk. */
+const countReaderOpens = (dbPath: string, present: boolean) => {
+  const counter = { opens: 0 };
+  const dispose = setUsageStoreConnectionsForTesting(dbPath, {
+    withUsageStoreReader: (storePath, use) =>
+      Effect.acquireUseRelease(
+        Effect.suspend(() => {
+          counter.opens += 1;
+          if (!present) {
+            return Effect.fail(
+              new UsageStoreError({ message: 'missing', operation: 'openUsageStoreReader', reason: 'store-missing' }),
+            );
+          }
+          const db = new Database(storePath, { readonly: true });
+          db.exec('PRAGMA query_only = ON');
+          return Effect.succeed(db);
+        }),
+        (db) => use(db as unknown as Parameters<typeof use>[0]),
+        (db) => Effect.sync(() => db.close(true)),
+      ),
+  });
+  return { counter, dispose };
+};
+
+const failureReason = async (effect: Effect.Effect<unknown, UsageStoreError>): Promise<string | undefined> => {
+  const result = await Effect.runPromise(Effect.result(effect));
+  return result._tag === 'Failure' ? usageStoreErrorReasonFrom(result.failure) : 'succeeded';
+};
+
+describe('a Work read refuses an invalid input before it opens the store', () => {
+  for (const row of rows) {
+    test(`${row.read} with ${row.input}, on a missing store`, async () => {
+      const dbPath = path.join(await temporaryRoot(), 'never-created', 'usage-store.sqlite');
+      const { counter, dispose } = countReaderOpens(dbPath, false);
+      try {
+        expect(await failureReason(row.run(dbPath))).toBe('invalid-input');
+        expect(counter.opens).toBe(0);
+      } finally {
+        dispose();
+      }
+      // The real reader too: the answer is the input's, and no store file appears.
+      expect(await failureReason(row.run(dbPath))).toBe('invalid-input');
+      expect(await Bun.file(dbPath).exists()).toBe(false);
+    });
+
+    test(`${row.read} with ${row.input}, on a present store`, async () => {
+      const dbPath = path.join(await temporaryRoot(), 'usage-store.sqlite');
+      await Effect.runPromise(initializeUsageStore({ dbPath }));
+      const { counter, dispose } = countReaderOpens(dbPath, true);
+      try {
+        expect(await failureReason(row.run(dbPath))).toBe('invalid-input');
+        expect(counter.opens).toBe(0);
+      } finally {
+        dispose();
+      }
+    });
+  }
+});

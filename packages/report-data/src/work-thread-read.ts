@@ -1067,15 +1067,22 @@ interface WorkThreadListInput {
   readonly query: WorkThreadListQuery;
 }
 
-/** One list page, read on one store snapshot: its rows, facts, counts and sources agree with each other. */
+/**
+ * One list page, read on one store snapshot: its rows, facts, counts and sources agree with each other. `now` is
+ * checked before the store opens.
+ */
 export const queryWorkThreadList = (
   input: WorkThreadListInput,
 ): Effect.Effect<WorkThreadListDataset, UsageStoreError> =>
-  withUsageStoreReadSnapshot(input.dbPath, readWorkThreadList(input));
+  Effect.flatMap(nowOf(input.now), (generatedAt) =>
+    withUsageStoreReadSnapshot(input.dbPath, readWorkThreadList(input, generatedAt)),
+  );
 
-const readWorkThreadList = (input: WorkThreadListInput): Effect.Effect<WorkThreadListDataset, UsageStoreError> =>
+const readWorkThreadList = (
+  input: WorkThreadListInput,
+  generatedAt: CanonicalInstant,
+): Effect.Effect<WorkThreadListDataset, UsageStoreError> =>
   Effect.gen(function* () {
-    const generatedAt = yield* nowOf(input.now);
     const page = yield* queryWorkThreadsPage(input);
     const machine = yield* queryUsageLocalMachine(input);
     // An empty page still reports whether a served revision exists.
@@ -1186,17 +1193,22 @@ interface WorkThreadDetailInput {
   readonly threadId: string;
 }
 
-/** One task's detail, read on one store snapshot; `null` when the store has no such task. */
+/**
+ * One task's detail, read on one store snapshot; `null` when the store has no such task. `now` is checked before
+ * the store opens.
+ */
 export const queryWorkThreadDetail = (
   input: WorkThreadDetailInput,
 ): Effect.Effect<WorkThreadDetailDataset | null, UsageStoreError> =>
-  withUsageStoreReadSnapshot(input.dbPath, readWorkThreadDetail(input));
+  Effect.flatMap(nowOf(input.now), (generatedAt) =>
+    withUsageStoreReadSnapshot(input.dbPath, readWorkThreadDetail(input, generatedAt)),
+  );
 
 const readWorkThreadDetail = (
   input: WorkThreadDetailInput,
+  generatedAt: CanonicalInstant,
 ): Effect.Effect<WorkThreadDetailDataset | null, UsageStoreError> =>
   Effect.gen(function* () {
-    const generatedAt = yield* nowOf(input.now);
     const thread = yield* queryWorkThreadById(input);
     if (thread === null) {
       return null;

@@ -26,7 +26,7 @@ import {
   withUsageStoreReadSnapshot,
 } from '@ai-usage/usage-store/reader';
 import { Effect, Result } from 'effect';
-import { queryWorkAttention, workAttentionBoundsProblem } from './work-attention-read';
+import { readWorkAttention, workAttentionBoundsProblem } from './work-attention-read';
 import { type WorkContextThreads, workContextThreadsNotRead, workContextThreadsOf } from './work-context-threads';
 
 export type {
@@ -835,7 +835,8 @@ export const queryWorkContext = (input: QueryWorkContextInput): Effect.Effect<Wo
   if (typeof applied === 'string') {
     return Effect.fail(invalidInput(applied));
   }
-  // The attention bounds are checked here too, so an invalid input never opens the store.
+  // The attention bounds are checked here, once, so an invalid input never opens the store; the attention read
+  // below runs without checking them again.
   const boundsProblem = workAttentionBoundsProblem({ ...input, limit: WORK_ATTENTION_BOUNDS.maxRoots });
   if (boundsProblem !== null) {
     return Effect.fail(invalidInput(boundsProblem));
@@ -856,7 +857,7 @@ const readScopedWorkContext = (
             checkoutPaths: applied.kind === 'checkout' ? [applied.checkoutPath] : applied.checkoutPaths,
             kind: 'checkouts',
           };
-    const dataset = yield* queryWorkAttention({
+    const dataset = yield* readWorkAttention({
       scope,
       ...(input.sinceDays === undefined ? {} : { sinceDays: input.sinceDays }),
       dbPath: input.dbPath,
