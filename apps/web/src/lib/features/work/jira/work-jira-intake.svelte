@@ -85,8 +85,10 @@
     run(item.key, { op: 'dismiss-intake', key: item.key, dismissed: true }, () => {
       lastDismissed = { key: item.key, label: issueKey(item.key) };
     });
+  /** A dismissed ticket has no item line: its restore answers on the line that offers its Undo. */
+  const undoFailureKey = (key: string): string => `undo:${key}`;
   const restore = (key: string) =>
-    run(key, { op: 'dismiss-intake', key, dismissed: false }, () => {
+    run(undoFailureKey(key), { op: 'dismiss-intake', key, dismissed: false }, () => {
       lastDismissed = null;
     });
 </script>
@@ -156,6 +158,9 @@
         {dismissed.label}
         dismissed; it stays hidden while assigned.
         <button class="wt-button" disabled={busy} onclick={() => restore(dismissed.key)} type="button">Undo</button>
+        {#if failure?.key === undoFailureKey(dismissed.key)}
+          <span class="wt-read-warning">{failure.message}</span>
+        {/if}
       </p>
     {/if}
   </details>

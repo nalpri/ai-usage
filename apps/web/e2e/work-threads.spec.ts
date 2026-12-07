@@ -1574,6 +1574,41 @@ test('a second Jira choice in the same task as the first says a choice is still 
   expect(commands.sent[0]).toMatchObject({ dismissed: true, op: 'dismiss-intake' });
 });
 
+test('a second Undo of a dismissed Jira ticket says a choice is still being recorded, on that ticket', async ({
+  page,
+}) => {
+  const BUSY = 'A choice is still being recorded.';
+  const answer = () => ({ applied: true, followRevision: 1, ok: true, threadId: null });
+  const intake = page.locator('details.wt-jira-intake');
+  const review = intake.locator('.wt-intake-item', { hasText: 'SHOP-3002' });
+  await openUntil(page, async () => {
+    await intake.locator('summary').click();
+    await expect(review.getByRole('button', { name: 'Dismiss', exact: true })).toBeEnabled({ timeout: 1000 });
+  });
+  const dismissing = await holdCommands(page, answer);
+  dismissing.release();
+  await review.getByRole('button', { name: 'Dismiss', exact: true }).click();
+  const dismissed = intake.getByRole('status').filter({ hasText: 'SHOP-3002 dismissed' });
+  const undo = dismissed.getByRole('button', { name: 'Undo', exact: true });
+  await expect(undo).toBeEnabled();
+
+  await page.unroute(`**${commandPath}`);
+  const restoring = await holdCommands(page, answer);
+  await clickInOneTask(undo, undo);
+  await expect(dismissed).toContainText(BUSY);
+  await expect(intake.getByRole('alert')).toHaveCount(0);
+  await expect.poll(() => restoring.sent.length).toBe(1);
+  await assertAxe(page);
+
+  restoring.release();
+  await expect(dismissed).toHaveCount(0);
+  await expect(intake.getByText(BUSY)).toHaveCount(0);
+  expect(restoring.sent).toHaveLength(1);
+  const [restore] = restoring.sent;
+  expect(restore).toMatchObject({ dismissed: false, op: 'dismiss-intake' });
+  expect(restore?.op === 'dismiss-intake' && restore.key.endsWith('/SHOP-3002')).toBe(true);
+});
+
 test('a second Create task in the same task as the first says the task is still being created', async ({ page }) => {
   const BUSY = 'The task is still being created.';
   await page.goto('/work/sessions');
