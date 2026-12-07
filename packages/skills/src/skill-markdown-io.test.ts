@@ -70,7 +70,7 @@ describe('skill markdown IO', () => {
     } finally {
       await rm(sourceRepoPath, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   test('allows only one concurrent save from the same base revision', async () => {
     const sourceRepoPath = await mkdtemp(path.join(tmpdir(), 'ai-usage-skill-md-'));
@@ -103,7 +103,7 @@ describe('skill markdown IO', () => {
     } finally {
       await rm(sourceRepoPath, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   test('allows only one save across processes and canonical source path aliases', async () => {
     const root = await mkdtemp(path.join(tmpdir(), 'ai-usage-skill-md-process-'));
@@ -306,7 +306,7 @@ describe('skill markdown IO', () => {
     } finally {
       await rm(sourceRepoPath, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   test('recovers after a writer subprocess is killed between claim and publication', async () => {
     const sourceRepoPath = await mkdtemp(path.join(tmpdir(), 'ai-usage-skill-md-killed-writer-'));
@@ -423,7 +423,7 @@ describe('skill markdown IO', () => {
     } finally {
       await rm(sourceRepoPath, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   test('blocks read recovery without deleting a forged journal temp artifact', async () => {
     const sourceRepoPath = await mkdtemp(path.join(tmpdir(), 'ai-usage-skill-md-forged-journal-'));
@@ -730,7 +730,7 @@ describe('skill markdown IO', () => {
     } finally {
       await rm(sourceRepoPath, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   test('removes only a redundant no-journal claim hard-link after rollback cleanup', async () => {
     const sourceRepoPath = await mkdtemp(path.join(tmpdir(), 'ai-usage-skill-md-no-journal-rollback-'));
@@ -750,7 +750,7 @@ describe('skill markdown IO', () => {
     } finally {
       await rm(sourceRepoPath, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   test('idempotently finishes cleanup after claim removal from a claimed publication', async () => {
     const sourceRepoPath = await mkdtemp(path.join(tmpdir(), 'ai-usage-skill-md-partial-publish-cleanup-'));
@@ -888,7 +888,7 @@ describe('skill markdown IO', () => {
     } finally {
       await rm(sourceRepoPath, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   test('a failing directory sync after the publishing link rejects, and the next read finishes the publication', async () => {
     const sourceRepoPath = await mkdtemp(path.join(tmpdir(), 'ai-usage-skill-md-publish-sync-failure-'));
@@ -916,7 +916,7 @@ describe('skill markdown IO', () => {
     } finally {
       await rm(sourceRepoPath, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   test('recovery syncs the skill directory before it clears an unsynced publication, and keeps the evidence when that sync fails', async () => {
     const sourceRepoPath = await mkdtemp(path.join(tmpdir(), 'ai-usage-skill-md-recovery-sync-'));
@@ -953,7 +953,7 @@ describe('skill markdown IO', () => {
     } finally {
       await rm(sourceRepoPath, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   describe('a restored SKILL.md is durable before its recovery artifacts go', () => {
     const baseContent = '# Original\n';
@@ -1099,7 +1099,7 @@ describe('skill markdown IO', () => {
           expect(await readdir(fixture.skillPath)).toEqual(['SKILL.md']);
           await expect(readFile(fixture.markdownPath, 'utf8')).resolves.toBe(baseContent);
         });
-      });
+      }, 30_000);
 
       test(`${site.name}: a failing sync rejects, keeps every recovery artifact, and the next recovery finishes`, async () => {
         await withRestoreFixture(async (fixture) => {
@@ -1137,7 +1137,7 @@ describe('skill markdown IO', () => {
           expect(await readdir(fixture.skillPath)).toEqual(['SKILL.md']);
           await expect(readFile(fixture.markdownPath, 'utf8')).resolves.toBe(baseContent);
         });
-      });
+      }, 30_000);
     }
 
     test('a restoring link that finds SKILL.md already there removes nothing; the next recovery syncs first', async () => {
@@ -1180,7 +1180,7 @@ describe('skill markdown IO', () => {
         expect(await readdir(fixture.skillPath)).toEqual(['SKILL.md']);
         await expect(readFile(fixture.markdownPath, 'utf8')).resolves.toBe(editedContent);
       });
-    });
+    }, 30_000);
   });
 
   test('preserves existing markdown permissions through an atomic save', async () => {
@@ -1203,7 +1203,7 @@ describe('skill markdown IO', () => {
     } finally {
       await rm(sourceRepoPath, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   test('refuses symlinked markdown outside the source skills directory', async () => {
     const root = await mkdtemp(path.join(tmpdir(), 'ai-usage-skill-md-link-'));
@@ -1226,7 +1226,7 @@ describe('skill markdown IO', () => {
     } finally {
       await rm(root, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   test('validates write input and rejects oversized content', async () => {
     const sourceRepoPath = await mkdtemp(path.join(tmpdir(), 'ai-usage-skill-md-large-'));

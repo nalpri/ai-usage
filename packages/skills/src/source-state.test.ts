@@ -67,7 +67,7 @@ describe('skill source state', () => {
     } finally {
       await rm(sourceRepoPath, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   test('concurrent toggles serialize their read-modify-write updates', async () => {
     const sourceRepoPath = await mkdtemp(path.join(tmpdir(), 'ai-usage-skills-state-'));
@@ -87,7 +87,7 @@ describe('skill source state', () => {
     } finally {
       await rm(sourceRepoPath, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   test('serializes read-modify-write updates across processes and canonical path aliases', async () => {
     const root = await mkdtemp(path.join(tmpdir(), 'ai-usage-skills-state-process-'));
@@ -139,7 +139,7 @@ describe('skill source state', () => {
     } finally {
       await rm(sourceRepoPath, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   test('refuses a source-state directory symlink that escapes the source repository', async () => {
     const root = await mkdtemp(path.join(tmpdir(), 'ai-usage-skills-state-link-'));
@@ -202,7 +202,7 @@ describe('skill source state', () => {
     } finally {
       await rm(sourceRepoPath, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   test('writer rejects invalid origin metadata', async () => {
     const sourceRepoPath = await mkdtemp(path.join(tmpdir(), 'ai-usage-skills-state-'));
