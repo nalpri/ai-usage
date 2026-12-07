@@ -38,11 +38,14 @@ import { priceFor } from '@ai-usage/report-core/pricing';
 export type ShapeHarness = 'claude' | 'codex';
 
 export interface ShapeRules {
-  /** Paths holding epoch milliseconds, moved by the session's time shift. */
+  /**
+   * Paths holding epoch milliseconds: a value of at least `EARLIEST_PLAUSIBLE_INSTANT_MS` moves by the
+   * session's time shift, and a smaller one (a zero placeholder) stays as it is.
+   */
   readonly epochMillis: ReadonlySet<string>;
   /** Paths holding epoch seconds, moved by the session's time shift. */
   readonly epochSeconds: ReadonlySet<string>;
-  /** Paths holding token counters or durations, kept unchanged. */
+  /** Paths holding numbers the parsers check or sum (token counters, durations, costs, line counts), kept unchanged. */
   readonly exactNumbers: ReadonlySet<string>;
   /** Paths holding a JSON object serialized as a string, which the parsers decode and read. */
   readonly jsonStrings: ReadonlySet<string>;
