@@ -13,8 +13,10 @@ import {
 } from '@ai-usage/report-core/session-query';
 import type { ProviderQuotaHistoryResult, ReportRevisionBootstrapResult } from '@ai-usage/web-contract/report';
 import { InfiniteQueryObserver, onlineManager, QueryObserver, type QueryObserverResult } from '@tanstack/svelte-query';
+import { destinationReadRetry } from '../features/report/composition/destination-modules.svelte';
 import { syntheticCampaignRow } from '../features/sessions/table/session-table.fixtures';
 import { syntheticWorkAttentionDataset } from '../features/work/attention/work-attention-synthetic';
+import { refetchAll } from '../features/work/work-read-failure';
 import { demoReportPayload } from '../foundation/report-data';
 import type { SessionClientAdapter } from '../rpc/session-client';
 import { createWebQueryClient } from './client';
@@ -156,7 +158,7 @@ describe('web reads while the browser reports itself offline', () => {
         {
           attention: () => {
             calls += 1;
-            return Promise.resolve({ data: syntheticWorkAttentionDataset(), ok: true });
+            return Promise.resolve(syntheticWorkAttentionDataset());
           },
         },
         workAttentionRequest(),
@@ -256,6 +258,95 @@ describe('web reads while the browser reports itself offline', () => {
       expect(calls).toBe(1);
       expect(result).toMatchObject({ failureCount: 1, fetchStatus: 'idle', isPaused: false, status: 'error' });
       expect(result.error).toEqual(new Error('the loopback server refused the read'));
+    } finally {
+      unsubscribe();
+      queryClient.clear();
+    }
+  });
+});
+
+// Plan 137 D1 (the Work Retry) and plan 138 K (the report data Retry) were written before the network
+// rule: each Retry waits until its read is idle, so a read paused for the network would keep it busy
+// for good. With the server unreachable and the browser offline, each Retry ends after one request.
+describe('every Retry ends while the browser reports itself offline and the server is unreachable', () => {
+  const unreachable = () => Promise.reject(new TypeError('Failed to fetch'));
+
+  /** The read fails while the browser says it is online; then the browser reports itself offline. */
+  const failThenGoOffline = async <Result extends QueryObserverResult<unknown, unknown>>(observer: {
+    getCurrentResult: () => Result;
+    subscribe: (listener: () => void) => () => void;
+  }): Promise<{ readonly result: Result; readonly unsubscribe: () => void }> => {
+    const unsubscribe = observer.subscribe(() => undefined);
+    await settle(() => observer.getCurrentResult());
+    onlineManager.setOnline(false);
+    return { result: observer.getCurrentResult(), unsubscribe };
+  };
+
+  test('the Retry of a Work surface asks once, ends as not answered, and nothing asks again', async () => {
+    let calls = 0;
+    const queryClient = createWebQueryClient();
+    const options = workAttentionQueryOptions(
+      {
+        attention: () => {
+          calls += 1;
+          return unreachable();
+        },
+      },
+      workAttentionRequest(),
+      { browser: true, enabled: true },
+    );
+    const { result, unsubscribe } = await failThenGoOffline(new QueryObserver(queryClient, options));
+    try {
+      expect(result).toMatchObject({ failureCount: 1, fetchStatus: 'idle', status: 'error' });
+      const owner = new AbortController();
+      expect(await refetchAll(queryClient, () => [options], owner.signal)).toBe(false);
+      expect(calls).toBe(2);
+      // `retry: false`: the failed Retry is not followed by retries, and the polled read waits for its interval.
+      await Bun.sleep(50);
+      expect(calls).toBe(2);
+      expect(queryClient.getQueryState(options.queryKey)).toMatchObject({ fetchFailureCount: 1, fetchStatus: 'idle' });
+    } finally {
+      unsubscribe();
+      queryClient.clear();
+    }
+  });
+
+  test('the report data Retry asks the read once and ends with it', async () => {
+    let calls = 0;
+    const queryClient = createWebQueryClient();
+    const reportClient: ReportQueryClient = {
+      getFocusedReportBreakdown: unexpected,
+      getFocusedReportOverview: unexpected,
+      getFocusedReportSupport: unexpected,
+      getReportRevisionBootstrap: () => {
+        calls += 1;
+        return unreachable();
+      },
+      getReportRevisionManifest: unexpected,
+    };
+    const scope = sessionScope();
+    const observer = new QueryObserver(
+      queryClient,
+      reportDestinationQueryOptions(
+        { queryClient, reportClient, sessionClient: sessionClientWithPage(unexpected) },
+        {
+          includeAdvanced: true,
+          kind: 'overview' as const,
+          query: { filters: scope.filters, range: scope.range },
+          timeline: { dimension: 'harness' as const, granularity: 'day' as const },
+        },
+        { browser: true },
+      ),
+    );
+    const { result, unsubscribe } = await failThenGoOffline(observer);
+    try {
+      expect(result).toMatchObject({ fetchStatus: 'idle', status: 'error' });
+      await destinationReadRetry(
+        () => observer.getCurrentResult(),
+        () => true,
+      )();
+      expect(calls).toBe(2);
+      expect(observer.getCurrentResult()).toMatchObject({ failureCount: 1, fetchStatus: 'idle', status: 'error' });
     } finally {
       unsubscribe();
       queryClient.clear();
