@@ -51,8 +51,9 @@ export interface StoredGuardComparison {
       /** The stored row without its four merge keys, as a one-row v3 snapshot. */
       readonly snapshotRow: GuardCensus;
       /**
-       * Rows the snapshot envelope cannot carry as stored, so `snapshotRow` does not count them: a number JSON
-       * cannot write back (an overflow read as an infinity, or -0), or an envelope past the snapshot byte limit.
+       * Rows whose snapshot row (the stored row without its four merge keys) the envelope cannot carry
+       * unchanged, so `snapshotRow` does not count them: a number JSON cannot write back (an overflow read as an
+       * infinity, or -0), or an envelope past the snapshot byte limit.
        */
       readonly snapshotRowNotProbed: NotProbedRows;
     };
