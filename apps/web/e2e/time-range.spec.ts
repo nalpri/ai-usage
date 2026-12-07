@@ -1033,6 +1033,67 @@ for (const keyed of ['period', 'Activity'] as const) {
       await expect(shown.getByRole('slider', { name: 'End date' })).toHaveAttribute('aria-valuetext', 'May 18, 2026');
     }
     expect(reportRangeValue(page)).toBe('2026-01-20..2026-05-18');
+    // The range that was not sent is a new edit once the address moved on: the address follows it.
+    await brush.getByRole('slider', { name: 'End date' }).evaluate((element: HTMLElement) => {
+      element.focus();
+      for (let press = 0; press < 3; press += 1) {
+        element.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowLeft' }));
+      }
+      element.blur();
+    });
+    await expect.poll(() => reportRangeValue(page)).toBe('2026-01-20..2026-05-15');
+    await waitForFocusedReportSettled(page);
+    for (const shown of [periodBrush, explorer]) {
+      await expect(shown.getByRole('slider', { name: 'End date' })).toHaveAttribute('aria-valuetext', 'May 15, 2026');
+    }
+  });
+}
+
+for (const [written, address] of [
+  ['with its parameters in another order', '/?tab=sessions&range=2026-01-20..2026-05-15'],
+  [
+    'with its range written as JSON',
+    `/?range=${encodeURIComponent(JSON.stringify({ from: '2026-01-20', mode: 'custom', to: '2026-05-15' }))}`,
+  ],
+] as const) {
+  test(`a commit back to an address ${written} is sent and waited for`, async ({ page }) => {
+    await openHydratedReport(page, address);
+    await waitForFocusedReportSettled(page);
+    const period = reportPeriodFor(page);
+    const periodBrush = period.locator('[data-report-range-part="period-brush"]');
+    await expect(periodBrush).toBeVisible();
+    // All in one task, before anything lands: May 18, then May 15 again (the address is not written
+    // the way the navigation layer writes it, so this one is sent), then May 21, then May 18 typed
+    // in the To field. Each navigation aborts the one before it, so the address lands on May 18.
+    await period.evaluate((root: HTMLElement) => {
+      const end = root.querySelector<HTMLElement>('[data-report-range-part="period-brush"] [aria-label="End date"]');
+      const to = root.querySelector<HTMLInputElement>('#report-period-to');
+      if (!(end && to)) {
+        throw new Error('The period brush End handle or the To field is missing.');
+      }
+      for (const [key, presses] of [
+        ['ArrowRight', 3],
+        ['ArrowLeft', 3],
+        ['ArrowRight', 6],
+      ] as const) {
+        end.focus();
+        for (let press = 0; press < presses; press += 1) {
+          end.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key }));
+        }
+        end.blur();
+      }
+      to.value = '2026-05-18';
+      to.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await expect.poll(() => reportRangeValue(page)).toBe('2026-01-20..2026-05-18');
+    await waitForFocusedReportSettled(page);
+    // The commit back to May 15 was sent and superseded May 18 before it: May 18 reached by the To
+    // field is a range the brush no longer waits for, so the brush draws it.
+    await expect(periodBrush.getByRole('slider', { name: 'End date' })).toHaveAttribute(
+      'aria-valuetext',
+      'May 18, 2026',
+    );
+    expect(reportRangeValue(page)).toBe('2026-01-20..2026-05-18');
   });
 }
 

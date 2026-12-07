@@ -80,7 +80,7 @@ export const createDashboardSearchNavigation =
     const nextSearch = update(parseDashboardSearchUrl(currentUrl, codec));
     const url = dashboardUrlFor(currentUrl, nextSearch, codec);
     if (url.href === currentUrl.href) {
-      return;
+      return false;
     }
     port
       .navigate({
@@ -90,6 +90,7 @@ export const createDashboardSearchNavigation =
         url,
       })
       .catch((cause: unknown) => reportFailure({ cause, url }));
+    return true;
   };
 
 export interface SearchEditRun {

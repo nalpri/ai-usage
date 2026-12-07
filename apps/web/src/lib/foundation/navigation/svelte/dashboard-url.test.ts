@@ -152,9 +152,26 @@ describe('dashboard URL parity', () => {
 
   test('[url:dashboard.query] avoids navigation when canonical URL is unchanged', () => {
     const fixture = trackedNavigation('http://local/?utm=kept&q=report');
-    fixture.navigate((current) => ({ ...current, q: 'report' }));
+    expect(fixture.navigate((current) => ({ ...current, q: 'report' }))).toBe(false);
     expect(fixture.intents).toEqual([]);
     expect(fixture.memory.entries()).toHaveLength(1);
+  });
+
+  test('[url:dashboard.range] says whether it sent a navigation, by the canonical address', () => {
+    // The same range written another way (parameters reordered, the JSON range form) is not the
+    // canonical address: the navigation is sent, and the caller is told so.
+    for (const written of [
+      'http://local/?tab=sessions&range=2026-01-20..2026-05-15',
+      `http://local/?range=${encodeURIComponent(JSON.stringify({ from: '2026-01-20', mode: 'custom', to: '2026-05-15' }))}`,
+    ]) {
+      const fixture = trackedNavigation(written);
+      const range = { from: '2026-01-20', mode: 'custom', to: '2026-05-15' } as const;
+      expect(fixture.navigate((current) => ({ ...current, range }))).toBe(true);
+      expect(fixture.intents).toHaveLength(1);
+      // Once the canonical address is there, the same range sends nothing.
+      expect(fixture.navigate((current) => ({ ...current, range }))).toBe(false);
+      expect(fixture.intents).toHaveLength(1);
+    }
   });
 
   test('[url:dashboard.query] an unchanged edit does not consume the first push', async () => {

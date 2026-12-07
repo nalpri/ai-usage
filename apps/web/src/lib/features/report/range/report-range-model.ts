@@ -122,18 +122,22 @@ export const decideReportBrushAddress = (
 
 /**
  * The ranges a brush waits for once it commits or adopts `next` while the address names `address`.
- * A pending entry stands for a navigation that was sent, and the navigation layer sends nothing for
- * the range the address already names: such a range is not on its way, so it is not listed. When the
- * ranges before it land, nothing is left pending and the brush draws the range the address names.
+ * A pending entry stands for a navigation that was sent, as the navigation layer reports it
+ * (`sent`): a range it did not send is not on its way, so it is not listed, and when the ranges
+ * before it land nothing is left pending and the brush draws the range the address names. A range
+ * that was sent but names the address range (an address not written the canonical way) aborts every
+ * navigation before it, and its landing changes no range key: nothing is left to wait for.
  */
 export const reportBrushPendingAfter = (
   pendingRangeKeys: readonly string[],
-  next: { readonly range: DashboardDateRangeSearch; readonly rangeKey: string },
+  next: { readonly range: DashboardDateRangeSearch; readonly rangeKey: string; readonly sent: boolean },
   address: DashboardDateRangeSearch,
-): readonly string[] =>
-  reportRangeEditKey(next.range) === reportRangeEditKey(address)
-    ? pendingRangeKeys
-    : [...pendingRangeKeys, next.rangeKey];
+): readonly string[] => {
+  if (!next.sent) {
+    return pendingRangeKeys;
+  }
+  return reportRangeEditKey(next.range) === reportRangeEditKey(address) ? [] : [...pendingRangeKeys, next.rangeKey];
+};
 
 const inputDateFormatter = new Intl.DateTimeFormat('en', { day: '2-digit', month: 'short', year: 'numeric' });
 const summaryDayFormatter = new Intl.DateTimeFormat('en', { day: 'numeric', month: 'short' });

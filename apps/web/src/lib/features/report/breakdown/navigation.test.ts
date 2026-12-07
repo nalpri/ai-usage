@@ -39,6 +39,7 @@ describe('P8 breakdown navigation', () => {
     const navigation = createBreakdownNavigation((update, nextOptions) => {
       current = update(current);
       options.push(nextOptions);
+      return true;
     });
 
     navigation.setQuery('a', false);
@@ -62,6 +63,7 @@ describe('P8 breakdown navigation', () => {
     let current: DashboardSearch = { ...dashboardSearchDefaultsFor('cost'), tab: 'projects' };
     const navigation = createBreakdownNavigation((update) => {
       current = update(current);
+      return true;
     });
     navigation.setPrimaryTab('breakdown');
     expect(current.tab).toBe('projects');
@@ -73,6 +75,7 @@ describe('P8 breakdown navigation', () => {
     const navigation = createBreakdownNavigation((update, nextOptions) => {
       current = update(current);
       options = nextOptions;
+      return true;
     });
 
     navigation.setBreakdownTab('projects');

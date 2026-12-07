@@ -205,6 +205,8 @@
   let synchronizedRevision = $state(initialRevision());
   let previewAwaitsCommit = false;
 
+  // The selection becomes the address range, and so does the edit run: a range this brush drew but
+  // never sent is a new edit once the address moved away from it.
   const showAddressRange = (): void => {
     controlState = createTimeRangeControlState({
       context: { selectionMaxIndex: projection.maxIndex },
@@ -212,6 +214,7 @@
       selectionIndexes: projection.selectionIndexes,
     });
     pinnedProjection = null;
+    editRun.synchronize(reportRangeEditKey(range));
   };
 
   $effect(() => {
@@ -241,7 +244,6 @@
     }
     pendingRangeKeys = [];
     showAddressRange();
-    editRun.synchronize(reportRangeEditKey(range));
   });
 
   $effect(() => {
@@ -372,12 +374,13 @@
     }`,
   );
 
-  const commitRange = (next: DashboardDateRangeSearch, options: SearchNavigationOptions = {}): void => {
+  // Returns whether a navigation was sent; a host without navigation takes every range.
+  const commitRange = (next: DashboardDateRangeSearch, options: SearchNavigationOptions = {}): boolean => {
     if (navigate) {
-      navigate((current) => ({ ...current, range: next }), { ...options, resetScroll: false });
-      return;
+      return navigate((current) => ({ ...current, range: next }), { ...options, resetScroll: false });
     }
     onRangeChange(next);
+    return true;
   };
 
   let uncommittedPointerRange: DashboardDateRangeSearch | undefined;
@@ -390,16 +393,23 @@
     if (!options) {
       return false;
     }
-    commitRange(next, options);
+    const sent = commitRange(next, options);
     pendingRangeKeys = reportBrushPendingAfter(
       pendingRangeKeys,
-      { range: next, rangeKey: reportBrushRangeKey(next, reportRangeProjection(next, generatedDate, dateDomain)) },
+      {
+        range: next,
+        rangeKey: reportBrushRangeKey(next, reportRangeProjection(next, generatedDate, dateDomain)),
+        sent,
+      },
       range,
     );
     // A range committed after a traversal is again one this brush waits for.
     traversed = false;
-    rangeInput?.announce(next);
-    return true;
+    // The other brush waits only for a range that is on its way.
+    if (sent) {
+      rangeInput?.announce(next);
+    }
+    return sent;
   };
 
   // A range the other brush committed becomes this brush's basis at once, so a gesture that starts
@@ -418,7 +428,7 @@
     editRun.synchronize(reportRangeEditKey(next));
     pendingRangeKeys = reportBrushPendingAfter(
       pendingRangeKeys,
-      { range: next, rangeKey: reportBrushRangeKey(next, adopted) },
+      { range: next, rangeKey: reportBrushRangeKey(next, adopted), sent: true },
       range,
     );
     traversed = false;

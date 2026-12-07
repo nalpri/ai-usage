@@ -634,10 +634,12 @@
     detailContext = { revision, rows: [row] };
     changeSelection({ revision, row, target: sessionAnalysisTargetForSession(row) });
   };
-  const selectDay = (date: string): void =>
+  const selectDay = (date: string): void => {
     navigate((current) => ({ ...current, range: { from: date, mode: 'custom', to: date }, tab: 'sessions' }));
-  const selectTimeCell = (cell: LocalTimeCell): void =>
+  };
+  const selectTimeCell = (cell: LocalTimeCell): void => {
     navigate((current) => ({ ...current, timeCell: serializeDashboardTimeCell(cell) }));
+  };
   const updateOverviewOptions = (options: {
     dimension: TimelineDimension;
     granularity: TimelineGranularityPreference;

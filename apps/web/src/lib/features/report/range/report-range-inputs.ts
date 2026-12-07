@@ -10,7 +10,7 @@ import type { DashboardDateRangeSearch } from '../../../foundation/dashboard/das
  * series, and its commit would undo the series.
  */
 export interface ReportRangeInput {
-  /** Hands a range this brush just committed to every other brush, before its navigation lands. */
+  /** Hands a range this brush just committed and sent to every other brush, before its navigation lands. */
   readonly announce: (range: DashboardDateRangeSearch) => void;
   /** True while another brush's pointer drag owns the range: this brush takes no keyboard edit then. */
   readonly blockedByOtherPointer: () => boolean;

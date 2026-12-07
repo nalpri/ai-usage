@@ -79,7 +79,7 @@
     goto: shellNavigation.goto,
   });
   let navigationFailure = $state<string | null>(null);
-  let browserNavigate: SearchNavigationIntent<DashboardSearch> = () => undefined;
+  let browserNavigate: SearchNavigationIntent<DashboardSearch> = () => false;
   const navigate: SearchNavigationIntent<DashboardSearch> = (update, options) => browserNavigate(update, options);
   const search = $derived(parseDashboardSearchUrl(pageUrl, dashboardSearchCodec));
   // The detail panel's identity is the pathname: `/sessions/<rowId>` or `/campaigns/<key>` over the

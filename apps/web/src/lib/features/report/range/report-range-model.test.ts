@@ -391,13 +391,49 @@ describe('the address decision of a range brush', () => {
   describe('a pending entry stands for a navigation that was sent', () => {
     const addressRange = { from: '2026-05-10', mode: 'custom', to: '2026-05-31' } as const;
     const committedRange = { from: '2026-05-10', mode: 'custom', to: '2026-06-03' } as const;
-    const keyOf = (range: typeof addressRange | typeof committedRange): string =>
+    const keyOf = (range: Parameters<typeof reportRangeEditKey>[0]): string =>
       reportBrushRangeKey(range, reportRangeProjection(range, generatedAt, domain));
-    const sent = { range: committedRange, rangeKey: keyOf(committedRange) };
-    const backToTheAddress = { range: addressRange, rangeKey: keyOf(addressRange) };
+    const sent = { range: committedRange, rangeKey: keyOf(committedRange), sent: true };
+    const backToTheAddress = { range: addressRange, rangeKey: keyOf(addressRange), sent: false };
 
     test('a commit to another range than the address is waited for', () => {
       expect(reportBrushPendingAfter([], sent, addressRange)).toEqual([sent.rangeKey]);
+    });
+
+    test('a commit the navigation layer did not send is not waited for, whatever range it names', () => {
+      expect(reportBrushPendingAfter([], { ...sent, sent: false }, addressRange)).toEqual([]);
+    });
+
+    test('a commit back to the address range that was sent supersedes every range before it', () => {
+      // An address not written the way the navigation layer writes it (parameters in another order,
+      // the JSON range form): the commit back to its range is sent and aborts the one on its way.
+      // Its landing changes no range key, so the brush waits for nothing.
+      const pendingRangeKeys = reportBrushPendingAfter(
+        reportBrushPendingAfter([], sent, addressRange),
+        { ...backToTheAddress, sent: true },
+        addressRange,
+      );
+      expect(pendingRangeKeys).toEqual([]);
+      // A later range on its way is waited for alone, and the aborted one landing is a replace.
+      const later = { from: '2026-05-10', mode: 'custom', to: '2026-06-06' } as const;
+      const afterLater = reportBrushPendingAfter(
+        pendingRangeKeys,
+        { range: later, rangeKey: keyOf(later), sent: true },
+        addressRange,
+      );
+      expect(afterLater).toEqual([keyOf(later)]);
+      expect(
+        decideReportBrushAddress(
+          {
+            gesture: false,
+            optionsKey: '',
+            pendingRangeKeys: afterLater,
+            rangeKey: keyOf(addressRange),
+            traversed: false,
+          },
+          { optionsKey: '', rangeKey: sent.rangeKey },
+        ),
+      ).toEqual({ type: 'replace' });
     });
 
     test('a commit that was not sent with nothing pending leaves nothing pending', () => {
