@@ -132,6 +132,26 @@ describe('Delegation RPC server adapter', () => {
     }
   });
 
+  test('turns an answer the decoder throws on into the typed Unavailable of the procedure', async () => {
+    const throwing = {
+      issues: [],
+      result: 'written',
+      get revision(): string {
+        throw new Error('getter failure');
+      },
+    };
+    const error = await catchError(
+      call(router({ saveSettings: () => Promise.resolve({ data: throwing, kind: 'ok' }) }).saveSettings, {
+        delegation: {},
+        expectedRevision: 'b'.repeat(16),
+      }),
+    );
+    expect(error.code).toBe('Unavailable');
+    expect(error.defined).toBe(true);
+    expect(error.data).toEqual({ reason: 'delegation-save-unavailable' });
+    expect(error.message).toBe('The delegation settings could not be written.');
+  });
+
   test('propagates cancellation instead of reporting it as unavailable', async () => {
     const controller = new AbortController();
     const routes = router({

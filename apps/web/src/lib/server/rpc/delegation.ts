@@ -171,9 +171,13 @@ const relay = async <Schema extends ConstraintDecoder<unknown>>(
   if (outcome.kind !== 'ok') {
     throw delegationFailureError(errors, defined, outcome);
   }
-  const decoded = decodeOwned(schema)(outcome.data);
-  if (isSuccess(decoded)) {
-    return decoded.success;
+  try {
+    const decoded = decodeOwned(schema)(outcome.data);
+    if (isSuccess(decoded)) {
+      return decoded.success;
+    }
+  } catch {
+    // A decoder that throws (a throwing getter, a cyclic value) is refused like an issue: Unavailable.
   }
   throw errors.Unavailable({ data: { reason: unavailable.reason }, message: unavailable.message });
 };
