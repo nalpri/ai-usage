@@ -26,6 +26,8 @@ import {
 } from './delegation';
 import { standardValidate } from './test-fixtures/standard-schema';
 
+const JOB_VIEW_ROW_ID_REFUSAL = /^Delegation job view: nativeSessionRowId /;
+
 const JOB_ID = '0f2c2b0e-6b1a-4c3e-9f1d-2a7b8c9d0e1f';
 const QUALIFICATION_ID = '7d3a9b2c-1e4f-4a5b-8c6d-9e0f1a2b3c4d';
 const ROUTE_ID = 'declared:["machine-a","claude-code","personal"]';
@@ -844,7 +846,9 @@ describe('job views projected by report-core through the web schema', () => {
     expect(acceptance(result)).toEqual(ACCEPTED);
     expect(result.view.nativeSessionRowId).toBe(rowId);
     expect(result.view.nativeSessionId).toBe(heavy.nativeSessionId);
-    expect(() => parseDelegationJobView({ ...result.view, nativeSessionRowId: `${rowId}r` })).toThrow();
+    expect(() => parseDelegationJobView({ ...result.view, nativeSessionRowId: `${rowId}r` })).toThrow(
+      JOB_VIEW_ROW_ID_REFUSAL,
+    );
   });
 });
 

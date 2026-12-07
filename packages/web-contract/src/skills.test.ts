@@ -292,7 +292,11 @@ describe('Skills oRPC contract', () => {
   test('uses strict validated names and project markdown inputs', () => {
     expect(standardValidate(skillNameInputSchema, { skillName: 'valid-skill' }).ok).toBe(true);
     expect(standardValidate(skillNameInputSchema, { skillName: '../escape' }).ok).toBe(false);
-    expect(standardValidate(skillNameInputSchema, { extra: true, skillName: 'valid-skill' }).ok).toBe(false);
+    expect(standardValidate(skillNameInputSchema, { extra: true, skillName: 'valid-skill' })).toEqual({
+      ok: false,
+      paths: ['extra'],
+    });
+    expect(standardValidate(skillNameInputSchema, ['valid-skill'])).toEqual({ ok: false, paths: [''] });
 
     const parsed = standardValidate(projectSkillMarkdownInputSchema, {
       projectPath: '  /synthetic/project  ',

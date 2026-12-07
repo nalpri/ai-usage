@@ -1,7 +1,8 @@
 import { describe, expect, test } from 'bun:test';
 import { FIXTURE_SKILL_NAMES } from '@ai-usage/local-machine/testing/harness-home';
+import { decodeOwned } from '@ai-usage/report-core/schema-boundary';
 import { skillObservationsSchema } from '@ai-usage/web-contract/skills';
-import { safeParse } from 'valibot';
+import { isSuccess } from 'effect/Result';
 import {
   createE2ESkillTargetDirectory,
   e2eUnmanagedObservedSkillNames,
@@ -59,7 +60,7 @@ describe('Skills E2E mutation backend', () => {
       return;
     }
     // It must survive the same presentation edge the real read does.
-    expect(safeParse(skillObservationsSchema, result.data).success).toBe(true);
+    expect(isSuccess(decodeOwned(skillObservationsSchema)(result.data))).toBe(true);
     expect(result.data.producerProofValidUntil).toBe('2099-01-01T00:00:00.000Z');
     expect(result.data.harnesses).toEqual([
       { harnessKey: 'claude', label: 'Claude Code', observability: 'observable' },

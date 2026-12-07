@@ -1,3 +1,4 @@
+import { contractSchema } from '@ai-usage/report-core/schema-boundary';
 import { REVIEW_ATTEMPT_BOUNDS } from '@ai-usage/report-core/work-attempts';
 import { EXECUTOR_BOUNDS } from '@ai-usage/report-core/work-executors';
 import {
@@ -6,27 +7,18 @@ import {
   ROUTING_QUALIFICATION_BOUNDS,
 } from '@ai-usage/report-core/work-routing-vocabulary';
 import type { ContractRouterClient } from '@orpc/contract';
-import {
-  array,
-  boolean,
-  custom,
-  type InferOutput,
-  literal,
-  maxLength,
-  minLength,
-  nullable,
-  optional,
-  parse,
-  picklist,
-  pipe,
-  strictObject,
-  string,
-  union,
-  variant,
-} from 'valibot';
+import * as Schema from 'effect/Schema';
 import { publicErrorMap } from './errors';
 import { rpcProcedure } from './rpc-procedure';
-import { emptyInputSchema, isJsonWireValue, jsonWireValueSchema, publicMessageSchema } from './schema-conventions';
+import {
+  boundedArray,
+  boundedText,
+  EmptyInput,
+  jsonWire,
+  NonNegativeSafeInteger,
+  ownedParser,
+  PublicMessage,
+} from './schema-conventions';
 
 /**
  * The review-routing context the Work view qualifies candidates from: the operator's declarations
@@ -45,169 +37,182 @@ const isStrictIsoTimestamp = (value: unknown): value is string => {
   return Number.isFinite(parsed.getTime()) && parsed.toISOString() === value;
 };
 
-const timestampSchema = custom<string>(isStrictIsoTimestamp, 'Expected a canonical ISO timestamp.');
-const scopeSchema = pipe(string(), minLength(1), maxLength(EXECUTOR_BOUNDS.maxScope));
-const textSchema = pipe(string(), minLength(1), maxLength(EXECUTOR_BOUNDS.maxText));
-const pathSchema = pipe(string(), minLength(1), maxLength(EXECUTOR_BOUNDS.maxPath));
-const issueTextSchema = pipe(string(), minLength(1), maxLength(512));
+const timestampSchema = Schema.declare(isStrictIsoTimestamp, { message: 'Expected a canonical ISO timestamp.' });
+const scopeSchema = boundedText(1, EXECUTOR_BOUNDS.maxScope);
+const textSchema = boundedText(1, EXECUTOR_BOUNDS.maxText);
+const pathSchema = boundedText(1, EXECUTOR_BOUNDS.maxPath);
+const issueTextSchema = boundedText(1, 512);
 
-const executorHarnessSchema = picklist(['claude-code', 'codex']);
+const executorHarnessSchema = Schema.Literals(['claude-code', 'codex']);
 /** ADR 0057: the truncated hash the collector derives; never the account identifiers themselves. */
-const accountFingerprintSchema = custom<string>(
-  isExecutorAccountFingerprint,
-  'Expected a lowercase hexadecimal account fingerprint.',
+const accountFingerprintSchema = Schema.declare(
+  (value: unknown): value is string => isExecutorAccountFingerprint(value),
+  { message: 'Expected a lowercase hexadecimal account fingerprint.' },
 );
 
-export const executorDeclaredTargetSchema = union([
-  strictObject({ kind: picklist(['any-local-session']) }),
-  strictObject({ kind: picklist(['project']), projectLabel: textSchema }),
+export const executorDeclaredTargetSchema = Schema.Union([
+  Schema.Struct({ kind: Schema.Literals(['any-local-session']) }),
+  Schema.Struct({ kind: Schema.Literals(['project']), projectLabel: textSchema }),
 ]);
 
-export const executorDeclarationSchema = strictObject({
-  accountFingerprint: optional(accountFingerprintSchema),
+export const executorDeclarationSchema = Schema.Struct({
+  accountFingerprint: Schema.optional(accountFingerprintSchema),
   accountScope: scopeSchema,
-  alternateModels: optional(pipe(array(textSchema), minLength(1), maxLength(EXECUTOR_BOUNDS.maxAlternateModels))),
-  authorization: picklist(['allowed', 'forbidden']),
-  capabilities: pipe(array(picklist(['read-only-review'])), maxLength(1)),
+  alternateModels: Schema.optional(
+    Schema.Array(textSchema).check(Schema.isMinLength(1), Schema.isMaxLength(EXECUTOR_BOUNDS.maxAlternateModels)),
+  ),
+  authorization: Schema.Literals(['allowed', 'forbidden']),
+  capabilities: boundedArray(Schema.Literals(['read-only-review']), 1),
   declaredAt: timestampSchema,
-  effort: nullable(textSchema),
+  effort: Schema.NullOr(textSchema),
   harness: executorHarnessSchema,
   machineId: scopeSchema,
-  model: nullable(textSchema),
-  quality: picklist(['review-capable']),
-  subscription: picklist(['verified', 'api']),
-  targets: pipe(array(executorDeclaredTargetSchema), minLength(1), maxLength(EXECUTOR_BOUNDS.maxTargets)),
+  model: Schema.NullOr(textSchema),
+  quality: Schema.Literals(['review-capable']),
+  subscription: Schema.Literals(['verified', 'api']),
+  targets: Schema.Array(executorDeclaredTargetSchema).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(EXECUTOR_BOUNDS.maxTargets),
+  ),
 });
 
-export const executorObservationSchema = strictObject({
-  accountFingerprint: optional(accountFingerprintSchema),
+export const executorObservationSchema = Schema.Struct({
+  accountFingerprint: Schema.optional(accountFingerprintSchema),
   authEvidence: textSchema,
-  authMethod: nullable(pipe(string(), minLength(1), maxLength(EXECUTOR_BOUNDS.maxAuthMethod))),
-  authState: picklist(['logged-in', 'logged-out', 'unknown']),
-  binaryPath: nullable(pathSchema),
+  authMethod: Schema.NullOr(boundedText(1, EXECUTOR_BOUNDS.maxAuthMethod)),
+  authState: Schema.Literals(['logged-in', 'logged-out', 'unknown']),
+  binaryPath: Schema.NullOr(pathSchema),
   harness: executorHarnessSchema,
   machineId: scopeSchema,
   observedAt: timestampSchema,
-  outcome: picklist(['observed', 'unavailable', 'timeout', 'invalid']),
-  version: nullable(textSchema),
+  outcome: Schema.Literals(['observed', 'unavailable', 'timeout', 'invalid']),
+  version: Schema.NullOr(textSchema),
 });
 
-export const workRoutingContextSchema = pipe(
-  custom<unknown>(isJsonWireValue, 'Expected a finite JSON routing context without accessors.'),
-  strictObject({
-    /** Config path of the declarations file, so the operator knows what to edit; never its content. */
-    configPath: nullable(pathSchema),
-    /** `routing.executors[<i>].<field>: <reason>` for each rejected entry; values are never echoed. */
-    declarationErrors: pipe(array(issueTextSchema), maxLength(EXECUTOR_BOUNDS.maxDeclarations + 1)),
-    declarations: pipe(array(executorDeclarationSchema), maxLength(EXECUTOR_BOUNDS.maxDeclarations)),
-    executorObservations: pipe(array(executorObservationSchema), maxLength(EXECUTOR_BOUNDS.maxObservations)),
-    generatedAt: timestampSchema,
-    /** This machine's identity, the default `machineId` of a declaration; `null` before the engine created one. */
-    machineId: nullable(scopeSchema),
-    /** Latest observations the reader refused on re-validation, and whether its bound was reached. */
-    observationRead: optional(
-      strictObject({
-        skipped: pipe(custom<number>((value) => Number.isSafeInteger(value) && Number(value) >= 0)),
-        truncated: custom<boolean>((value) => typeof value === 'boolean'),
-      }),
-    ),
-    /** `routing.reviewTargets[<i>].<field>: <reason>` for each rejected checkout entry (ADR 0053). */
-    reviewTargetErrors: optional(pipe(array(issueTextSchema), maxLength(REVIEW_ATTEMPT_BOUNDS.maxReviewTargets + 1))),
-    /** Checkouts a launched review may run in; a session outside all of them cannot be reviewed. */
-    reviewTargets: optional(
-      pipe(
-        array(strictObject({ checkoutPath: pathSchema, label: nullable(textSchema) })),
-        maxLength(REVIEW_ATTEMPT_BOUNDS.maxReviewTargets),
+export const workRoutingContextSchema = contractSchema(
+  jsonWire(
+    Schema.Struct({
+      /** Config path of the declarations file, so the operator knows what to edit; never its content. */
+      configPath: Schema.NullOr(pathSchema),
+      /** `routing.executors[<i>].<field>: <reason>` for each rejected entry; values are never echoed. */
+      declarationErrors: boundedArray(issueTextSchema, EXECUTOR_BOUNDS.maxDeclarations + 1),
+      declarations: boundedArray(executorDeclarationSchema, EXECUTOR_BOUNDS.maxDeclarations),
+      executorObservations: boundedArray(executorObservationSchema, EXECUTOR_BOUNDS.maxObservations),
+      generatedAt: timestampSchema,
+      /** This machine's identity, the default `machineId` of a declaration; `null` before the engine created one. */
+      machineId: Schema.NullOr(scopeSchema),
+      /** Latest observations the reader refused on re-validation, and whether its bound was reached. */
+      observationRead: Schema.optional(Schema.Struct({ skipped: NonNegativeSafeInteger, truncated: Schema.Boolean })),
+      /** `routing.reviewTargets[<i>].<field>: <reason>` for each rejected checkout entry (ADR 0053). */
+      reviewTargetErrors: Schema.optional(boundedArray(issueTextSchema, REVIEW_ATTEMPT_BOUNDS.maxReviewTargets + 1)),
+      /** Checkouts a launched review may run in; a session outside all of them cannot be reviewed. */
+      reviewTargets: Schema.optional(
+        boundedArray(
+          Schema.Struct({ checkoutPath: pathSchema, label: Schema.NullOr(textSchema) }),
+          REVIEW_ATTEMPT_BOUNDS.maxReviewTargets,
+        ),
       ),
-    ),
-  }),
+    }),
+  ),
 );
 
-export type ExecutorDeclarationWire = InferOutput<typeof executorDeclarationSchema>;
-export type ExecutorObservationWire = InferOutput<typeof executorObservationSchema>;
-export type WorkRoutingContext = InferOutput<typeof workRoutingContextSchema>;
+export type ExecutorDeclarationWire = typeof executorDeclarationSchema.Type;
+export type ExecutorObservationWire = typeof executorObservationSchema.Type;
+export type WorkRoutingContext = typeof workRoutingContextSchema.Type;
 
-export const parseWorkRoutingContext = (value: unknown): WorkRoutingContext => parse(workRoutingContextSchema, value);
+export const parseWorkRoutingContext: (value: unknown) => WorkRoutingContext = ownedParser(
+  workRoutingContextSchema,
+  'Work routing context',
+);
 
 /**
  * `workRouting.qualify` (ADR 0057): asks the engine to observe the executors now and decide who may
  * review this target. The answer is the engine's decision with its reasons and limits; it starts
  * nothing, grants nothing and carries no quota window, only the verdicts drawn from them.
  */
-const qualificationTextSchema = pipe(string(), minLength(1), maxLength(ROUTING_QUALIFICATION_BOUNDS.maxText));
-const qualificationListSchema = pipe(
-  array(qualificationTextSchema),
-  maxLength(ROUTING_QUALIFICATION_BOUNDS.maxEntries),
+const qualificationTextSchema = boundedText(1, ROUTING_QUALIFICATION_BOUNDS.maxText);
+const qualificationListSchema = boundedArray(qualificationTextSchema, ROUTING_QUALIFICATION_BOUNDS.maxEntries);
+const qualificationIdSchema = boundedText(1, ROUTING_QUALIFICATION_BOUNDS.maxId);
+const targetIdentitySchema = boundedText(1, EXECUTOR_BOUNDS.maxScope);
+
+export const workRoutingQualifyInputSchema = contractSchema(
+  Schema.Struct({
+    target: Schema.Struct({
+      desktopSessionId: Schema.optional(Schema.NullOr(targetIdentitySchema)),
+      harness: targetIdentitySchema,
+      sourceSessionId: targetIdentitySchema,
+    }),
+  }),
 );
-const qualificationIdSchema = pipe(string(), minLength(1), maxLength(ROUTING_QUALIFICATION_BOUNDS.maxId));
-const targetIdentitySchema = pipe(string(), minLength(1), maxLength(EXECUTOR_BOUNDS.maxScope));
 
-export const workRoutingQualifyInputSchema = strictObject({
-  target: strictObject({
-    desktopSessionId: optional(nullable(targetIdentitySchema)),
-    harness: targetIdentitySchema,
-    sourceSessionId: targetIdentitySchema,
-  }),
-});
-
-export const workRoutingQualificationSchema = strictObject({
-  candidates: pipe(
-    array(
-      strictObject({
-        accountScope: nullable(qualificationIdSchema),
-        actions: qualificationListSchema,
-        candidateId: qualificationIdSchema,
-        eligible: boolean(),
-        exclusionReasons: qualificationListSchema,
-        harness: executorHarnessSchema,
-        identity: nullable(
-          strictObject({
-            declared: nullable(accountFingerprintSchema),
-            observed: nullable(accountFingerprintSchema),
-            observedAt: nullable(timestampSchema),
-            state: picklist(CANDIDATE_IDENTITY_STATES),
-          }),
-        ),
-        missingData: qualificationListSchema,
-        model: nullable(qualificationTextSchema),
-      }),
-    ),
-    maxLength(ROUTING_QUALIFICATION_BOUNDS.maxCandidates),
+export const workRoutingQualificationSchema = Schema.Struct({
+  candidates: boundedArray(
+    Schema.Struct({
+      accountScope: Schema.NullOr(qualificationIdSchema),
+      actions: qualificationListSchema,
+      candidateId: qualificationIdSchema,
+      eligible: Schema.Boolean,
+      exclusionReasons: qualificationListSchema,
+      harness: executorHarnessSchema,
+      identity: Schema.NullOr(
+        Schema.Struct({
+          declared: Schema.NullOr(accountFingerprintSchema),
+          observed: Schema.NullOr(accountFingerprintSchema),
+          observedAt: Schema.NullOr(timestampSchema),
+          state: Schema.Literals(CANDIDATE_IDENTITY_STATES),
+        }),
+      ),
+      missingData: qualificationListSchema,
+      model: Schema.NullOr(qualificationTextSchema),
+    }),
+    ROUTING_QUALIFICATION_BOUNDS.maxCandidates,
   ),
-  chosenCandidateId: nullable(qualificationIdSchema),
-  executors: strictObject({
-    outcome: picklist(['disabled', 'failed', 'not-detected', 'not-run', 'skipped', 'success', 'timed-out', 'warning']),
-    refreshed: boolean(),
+  chosenCandidateId: Schema.NullOr(qualificationIdSchema),
+  executors: Schema.Struct({
+    outcome: Schema.Literals([
+      'disabled',
+      'failed',
+      'not-detected',
+      'not-run',
+      'skipped',
+      'success',
+      'timed-out',
+      'warning',
+    ]),
+    refreshed: Schema.Boolean,
   }),
-  omittedCandidates: custom<number>((value) => Number.isSafeInteger(value) && Number(value) >= 0),
+  omittedCandidates: NonNegativeSafeInteger,
   qualifiedAt: timestampSchema,
   reasons: qualificationListSchema,
-  recommendation: strictObject({
-    candidateId: nullable(qualificationIdSchema),
-    kind: picklist(['real', 'conditional', 'none']),
-    missing: nullable(qualificationTextSchema),
+  recommendation: Schema.Struct({
+    candidateId: Schema.NullOr(qualificationIdSchema),
+    kind: Schema.Literals(['real', 'conditional', 'none']),
+    missing: Schema.NullOr(qualificationTextSchema),
   }),
 });
 
 export const workRoutingQualifyErrorTags = ['ForbiddenDemo', 'Unavailable'] as const;
 
-export const workRoutingQualifyOutputSchema = pipe(
-  jsonWireValueSchema,
-  variant('ok', [
-    strictObject({ data: workRoutingQualificationSchema, ok: literal(true) }),
-    strictObject({
-      error: strictObject({ message: publicMessageSchema, tag: picklist(workRoutingQualifyErrorTags) }),
-      ok: literal(false),
-    }),
-  ]),
+export const workRoutingQualifyOutputSchema = contractSchema(
+  jsonWire(
+    Schema.Union([
+      Schema.Struct({ data: workRoutingQualificationSchema, ok: Schema.Literal(true) }),
+      Schema.Struct({
+        error: Schema.Struct({ message: PublicMessage, tag: Schema.Literals(workRoutingQualifyErrorTags) }),
+        ok: Schema.Literal(false),
+      }),
+    ]),
+  ),
 );
 
-export type WorkRoutingQualifyInput = InferOutput<typeof workRoutingQualifyInputSchema>;
-export type WorkRoutingQualification = InferOutput<typeof workRoutingQualificationSchema>;
-export type WorkRoutingQualifyOutput = InferOutput<typeof workRoutingQualifyOutputSchema>;
+export type WorkRoutingQualifyInput = typeof workRoutingQualifyInputSchema.Type;
+export type WorkRoutingQualification = typeof workRoutingQualificationSchema.Type;
+export type WorkRoutingQualifyOutput = typeof workRoutingQualifyOutputSchema.Type;
 
-export const parseWorkRoutingQualifyOutput = (value: unknown): WorkRoutingQualifyOutput =>
-  parse(workRoutingQualifyOutputSchema, value);
+export const parseWorkRoutingQualifyOutput: (value: unknown) => WorkRoutingQualifyOutput = ownedParser(
+  workRoutingQualifyOutputSchema,
+  'Work routing qualification',
+);
 
 const workRoutingErrors = {
   ForbiddenDemo: publicErrorMap.ForbiddenDemo,
@@ -223,7 +228,7 @@ export const workRoutingContract = {
     responseSize: 'bounded-json',
     transport: 'query',
   })
-    .input(emptyInputSchema)
+    .input(EmptyInput)
     .output(workRoutingContextSchema),
   qualify: rpcProcedure({
     errors: {

@@ -5,6 +5,7 @@ import {
   parseSessionQueryRequest,
 } from '@ai-usage/report-core/session-query';
 import { parseWebUsageEngineCommand } from '@ai-usage/usage-engine-control';
+import { ownedParser } from '@ai-usage/web-contract/schema-conventions';
 import {
   knownSkillProjectPathsSchema,
   projectSkillInventoriesSchema,
@@ -15,12 +16,23 @@ import {
   skillObservationsSchema,
   skillReconcileResultSchema,
 } from '@ai-usage/web-contract/skills';
-import { parse } from 'valibot';
 import type { SkillsServerAdapter, SkillsServerAdapterResult } from '../../../server/skills-contracts';
 import type { RuntimeMode } from '../../foundation/runtime-mode';
 import { type E2ESkillsFixtureVariant, e2eSkillsFixtureVariantForHeaders } from './e2e-fixture-profile';
 import type { WebRpcRouterDependencies } from './router';
 import type { SkillsCallOptions, SkillsCapability, SkillsCapabilityResult } from './skills';
+
+// One throwing parser per Skills answer schema; a refused answer throws (the procedure answers Unavailable).
+const parseWith = {
+  knownSkillProjectPathsSchema: ownedParser(knownSkillProjectPathsSchema, 'Skills known project paths'),
+  projectSkillInventoriesSchema: ownedParser(projectSkillInventoriesSchema, 'Skills project inventories'),
+  projectSkillMarkdownDocumentSchema: ownedParser(projectSkillMarkdownDocumentSchema, 'Project Skills markdown'),
+  skillManagementSnapshotSchema: ownedParser(skillManagementSnapshotSchema, 'Skills snapshot'),
+  skillMarkdownDocumentSchema: ownedParser(skillMarkdownDocumentSchema, 'Managed Skills markdown'),
+  skillMarkdownSaveResultSchema: ownedParser(skillMarkdownSaveResultSchema, 'Managed Skills markdown save'),
+  skillObservationsSchema: ownedParser(skillObservationsSchema, 'Skill observations'),
+  skillReconcileResultSchema: ownedParser(skillReconcileResultSchema, 'Skills reconcile result'),
+} as const;
 
 const phaseBound = async <Result>(
   signal: AbortSignal | undefined,
@@ -48,99 +60,74 @@ const adaptSkillsCapability = (adapter: SkillsServerAdapter): SkillsCapability =
     await phaseBound(
       options.signal,
       async () =>
-        await normalizeSkillsResult(adapter.createTargetDirectory(input), (value) =>
-          parse(skillManagementSnapshotSchema, value),
-        ),
+        await normalizeSkillsResult(adapter.createTargetDirectory(input), parseWith.skillManagementSnapshotSchema),
     ),
   previewReconcileAll: async (options) =>
     await phaseBound(
       options.signal,
-      async () =>
-        await normalizeSkillsResult(adapter.previewReconcileAll(), (value) => parse(skillReconcileResultSchema, value)),
+      async () => await normalizeSkillsResult(adapter.previewReconcileAll(), parseWith.skillReconcileResultSchema),
     ),
   readKnownProjectPaths: async (options) =>
     await phaseBound(
       options.signal,
-      async () =>
-        await normalizeSkillsResult(adapter.readKnownProjectPaths(), (value) =>
-          parse(knownSkillProjectPathsSchema, value),
-        ),
+      async () => await normalizeSkillsResult(adapter.readKnownProjectPaths(), parseWith.knownSkillProjectPathsSchema),
     ),
   readMarkdown: async (skillName, options) =>
     await phaseBound(
       options.signal,
-      async () =>
-        await normalizeSkillsResult(adapter.readMarkdown(skillName), (value) =>
-          parse(skillMarkdownDocumentSchema, value),
-        ),
+      async () => await normalizeSkillsResult(adapter.readMarkdown(skillName), parseWith.skillMarkdownDocumentSchema),
     ),
   readObservations: async (options) =>
     await phaseBound(
       options.signal,
-      async () =>
-        await normalizeSkillsResult(adapter.readObservations(), (value) => parse(skillObservationsSchema, value)),
+      async () => await normalizeSkillsResult(adapter.readObservations(), parseWith.skillObservationsSchema),
     ),
   readProjectInventories: async (options) =>
     await phaseBound(
       options.signal,
       async () =>
-        await normalizeSkillsResult(adapter.readProjectInventories(), (value) =>
-          parse(projectSkillInventoriesSchema, value),
-        ),
+        await normalizeSkillsResult(adapter.readProjectInventories(), parseWith.projectSkillInventoriesSchema),
     ),
   readProjectMarkdown: async (input, options) =>
     await phaseBound(
       options.signal,
       async () =>
-        await normalizeSkillsResult(adapter.readProjectMarkdown(input), (value) =>
-          parse(projectSkillMarkdownDocumentSchema, value),
-        ),
+        await normalizeSkillsResult(adapter.readProjectMarkdown(input), parseWith.projectSkillMarkdownDocumentSchema),
     ),
   readSnapshot: async (options) =>
     await phaseBound(
       options.signal,
-      async () =>
-        await normalizeSkillsResult(adapter.readSnapshot(), (value) => parse(skillManagementSnapshotSchema, value)),
+      async () => await normalizeSkillsResult(adapter.readSnapshot(), parseWith.skillManagementSnapshotSchema),
     ),
   reconcileAll: async (options) =>
     await phaseBound(
       options.signal,
-      async () =>
-        await normalizeSkillsResult(adapter.reconcileAll(), (value) => parse(skillReconcileResultSchema, value)),
+      async () => await normalizeSkillsResult(adapter.reconcileAll(), parseWith.skillReconcileResultSchema),
     ),
   reconcileSkill: async (skillName, options) =>
     await phaseBound(
       options.signal,
-      async () =>
-        await normalizeSkillsResult(adapter.reconcileSkill(skillName), (value) =>
-          parse(skillReconcileResultSchema, value),
-        ),
+      async () => await normalizeSkillsResult(adapter.reconcileSkill(skillName), parseWith.skillReconcileResultSchema),
     ),
   refreshSnapshot: async (options) =>
     await phaseBound(
       options.signal,
-      async () =>
-        await normalizeSkillsResult(adapter.refreshSnapshot(), (value) => parse(skillManagementSnapshotSchema, value)),
+      async () => await normalizeSkillsResult(adapter.refreshSnapshot(), parseWith.skillManagementSnapshotSchema),
     ),
   saveConfig: async (config, options) =>
     await phaseBound(
       options.signal,
-      async () =>
-        await normalizeSkillsResult(adapter.saveConfig(config), (value) => parse(skillManagementSnapshotSchema, value)),
+      async () => await normalizeSkillsResult(adapter.saveConfig(config), parseWith.skillManagementSnapshotSchema),
     ),
   saveMarkdown: async (input, options) =>
     await phaseBound(
       options.signal,
-      async () =>
-        await normalizeSkillsResult(adapter.saveMarkdown(input), (value) =>
-          parse(skillMarkdownSaveResultSchema, value),
-        ),
+      async () => await normalizeSkillsResult(adapter.saveMarkdown(input), parseWith.skillMarkdownSaveResultSchema),
     ),
   toggleSkill: async (input, options) =>
     await phaseBound(
       options.signal,
-      async () =>
-        await normalizeSkillsResult(adapter.toggleSkill(input), (value) => parse(skillReconcileResultSchema, value)),
+      async () => await normalizeSkillsResult(adapter.toggleSkill(input), parseWith.skillReconcileResultSchema),
     ),
 });
 

@@ -1,36 +1,13 @@
+import { contractSchema, handParser, utf8MaxBytes } from '@ai-usage/report-core/schema-boundary';
 import { isPrintableSkillObservationText } from '@ai-usage/report-core/skill-observation';
 import { SKILL_OBSERVATION_TIERS as skillObservationTiers } from '@ai-usage/report-core/skill-observation-evidence';
 import { parseSkillConfigInput } from '@ai-usage/skills/config';
 import { skillNamePattern, skillTargetIdPattern } from '@ai-usage/skills/shared';
-import {
-  array,
-  boolean,
-  check,
-  custom,
-  finite,
-  type InferOutput,
-  literal,
-  maxBytes,
-  maxLength,
-  minLength,
-  minValue,
-  nullable,
-  number,
-  optional,
-  picklist,
-  pipe,
-  rawTransform,
-  record,
-  regex,
-  safeInteger,
-  strictObject,
-  string,
-  transform,
-  union,
-} from 'valibot';
-import { publicErrorDataSchema } from './errors';
+import * as Schema from 'effect/Schema';
+import * as SchemaTransformation from 'effect/SchemaTransformation';
+import { publicErrorMap } from './errors';
 import { rpcProcedure } from './rpc-procedure';
-import { emptyInputSchema, isJsonWireValue, jsonWireValueSchema } from './schema-conventions';
+import { boundedArray, boundedText, EmptyInput, JsonWireValue, jsonWire, jsonWithinBytes } from './schema-conventions';
 
 const MAX_DISCOVERED_ENTRY_NAME_LENGTH = 255;
 
@@ -42,29 +19,33 @@ const isControlFreeText = isPrintableSkillObservationText;
 // name into something other than a leaf name.
 const isSafeEntryName = (value: string): boolean =>
   isControlFreeText(value) && !(value.includes('/') || value.includes('\\'));
-const boundedStringSchema = pipe(string(), maxLength(4096));
-const nonNegativeFiniteNumberSchema = pipe(number(), finite(), safeInteger(), minValue(0));
-const skillNameSchema = pipe(string(), regex(skillNamePattern));
+const boundedStringSchema = Schema.String.check(Schema.isMaxLength(4096));
+const nonNegativeFiniteNumberSchema = Schema.Number.check(
+  Schema.isFinite(),
+  Schema.isInt(),
+  Schema.isGreaterThanOrEqualTo(0),
+);
+const skillNameSchema = Schema.String.check(Schema.isPattern(skillNamePattern));
 // A runtime target may hold any directory entry, including names a managed skill could never carry
 // (Codex writes its own `.system` directory). A discovered name is reported data, not an identifier,
 // so it is bounded to one safe path segment instead of the managed-name pattern. Validating it like a
 // managed name lets a single unrecognized entry reject the whole snapshot.
-const discoveredEntryNameSchema = pipe(
-  string(),
-  minLength(1),
-  maxLength(MAX_DISCOVERED_ENTRY_NAME_LENGTH),
-  check(isSafeEntryName, 'A discovered entry name must be one path segment.'),
-  check((value) => value !== '.' && value !== '..', 'A discovered entry name must not be a relative segment.'),
+const discoveredEntryNameSchema = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(MAX_DISCOVERED_ENTRY_NAME_LENGTH),
+  Schema.makeFilter(isSafeEntryName, { message: 'A discovered entry name must be one path segment.' }),
+  Schema.makeFilter((value) => value !== '.' && value !== '..', {
+    message: 'A discovered entry name must not be a relative segment.',
+  }),
 );
-const targetIdSchema = pipe(string(), regex(skillTargetIdPattern));
-const sha256Schema = pipe(string(), regex(/^[a-f0-9]{64}$/));
-const markdownContentSchema = pipe(string(), maxBytes(262_144));
-const projectMarkdownContentSchema = pipe(string(), maxBytes(65_536));
-const projectPathSchema = pipe(
-  string(),
-  transform((value) => value.trim()),
-  minLength(1),
-  maxLength(4096),
+const targetIdSchema = Schema.String.check(Schema.isPattern(skillTargetIdPattern));
+const sha256Schema = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/));
+const markdownContentSchema = Schema.String.check(utf8MaxBytes(262_144));
+const projectMarkdownContentSchema = Schema.String.check(utf8MaxBytes(65_536));
+// Trimmed first, then bounded: the bounds apply to the trimmed path, as before.
+const projectPathSchema = Schema.String.pipe(Schema.decode(SchemaTransformation.trim())).check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(4096),
 );
 const textEncoder = new TextEncoder();
 const MAX_CONFIG_BYTES = 512 * 1024;
@@ -75,12 +56,7 @@ const MAX_MANAGED_MARKDOWN_DOCUMENT_BYTES = 320 * 1024;
 const MAX_PROJECT_MARKDOWN_DOCUMENT_BYTES = 96 * 1024;
 const MAX_PATH_CHARACTERS = 4096;
 const MAX_COLLECTION_ITEMS = 4096;
-const jsonWirePreflightSchema = custom<unknown>(
-  isJsonWireValue,
-  'Expected a finite, acyclic JSON value without files, streams, dates, class instances, or accessors.',
-);
-
-const jsonWithinBytes = (value: unknown, maximumBytes: number): boolean =>
+const fitsJsonBytes = (value: unknown, maximumBytes: number): boolean =>
   textEncoder.encode(JSON.stringify(value)).byteLength <= maximumBytes;
 
 const configPathsAreBounded = (config: ReturnType<typeof parseSkillConfigInput>): boolean => {
@@ -104,97 +80,87 @@ const configCollectionsAreBounded = (config: ReturnType<typeof parseSkillConfigI
   );
 };
 
-const diagnosticSchema = strictObject({
-  code: string(),
-  message: string(),
-  path: optional(boundedStringSchema),
-  severity: picklist(['info', 'warning', 'error']),
-  skillName: optional(skillNameSchema),
-  targetId: optional(targetIdSchema),
-  tokenMeasurement: optional(
-    strictObject({
+const diagnosticSchema = Schema.Struct({
+  code: Schema.String,
+  message: Schema.String,
+  path: Schema.optional(boundedStringSchema),
+  severity: Schema.Literals(['info', 'warning', 'error']),
+  skillName: Schema.optional(skillNameSchema),
+  targetId: Schema.optional(targetIdSchema),
+  tokenMeasurement: Schema.optional(
+    Schema.Struct({
       observed: nonNegativeFiniteNumberSchema,
       threshold: nonNegativeFiniteNumberSchema,
-      unit: literal('tokens'),
+      unit: Schema.Literal('tokens'),
     }),
   ),
 });
 
-export const skillManagementConfigSchema = pipe(
-  jsonWirePreflightSchema,
-  rawTransform(({ dataset, addIssue, NEVER }) => {
-    try {
-      const config = parseSkillConfigInput(dataset.value);
-      if (
-        !(
-          configPathsAreBounded(config) &&
-          configCollectionsAreBounded(config) &&
-          jsonWithinBytes(config, MAX_CONFIG_BYTES)
-        )
-      ) {
-        throw new Error('Skills config exceeds its public bounds.');
-      }
-      return config;
-    } catch {
-      addIssue({ message: 'Expected an exact bounded Skills config.' });
-      return NEVER;
-    }
-  }),
+const parseBoundedSkillConfig = (value: unknown) => {
+  const config = parseSkillConfigInput(value);
+  if (
+    !(configPathsAreBounded(config) && configCollectionsAreBounded(config) && fitsJsonBytes(config, MAX_CONFIG_BYTES))
+  ) {
+    throw new Error('Skills config exceeds its public bounds.');
+  }
+  return config;
+};
+
+export const skillManagementConfigSchema = contractSchema(
+  jsonWire(handParser(parseBoundedSkillConfig, 'Expected an exact bounded Skills config.')),
 );
 
-const manifestSchema = strictObject({
-  description: optional(string()),
-  fields: pipe(
-    array(
-      strictObject({
-        key: string(),
-        kind: picklist(['standard', 'known-extension', 'unknown-extension']),
-        value: jsonWireValueSchema,
-      }),
-    ),
-    maxLength(MAX_COLLECTION_ITEMS),
+const manifestSchema = Schema.Struct({
+  description: Schema.optional(Schema.String),
+  fields: boundedArray(
+    Schema.Struct({
+      key: Schema.String,
+      kind: Schema.Literals(['standard', 'known-extension', 'unknown-extension']),
+      value: JsonWireValue,
+    }),
+    MAX_COLLECTION_ITEMS,
   ),
   markdown: markdownContentSchema,
-  name: optional(string()),
+  name: Schema.optional(Schema.String),
 });
 
-const tokenCountSchema = strictObject({
-  approximate: literal(true),
+const tokenCountSchema = Schema.Struct({
+  approximate: Schema.Literal(true),
   references: nonNegativeFiniteNumberSchema,
   skillMd: nonNegativeFiniteNumberSchema,
   total: nonNegativeFiniteNumberSchema,
 });
 
-const sourceSkillSchema = strictObject({
-  description: string(),
-  diagnostics: pipe(array(diagnosticSchema), maxLength(MAX_COLLECTION_ITEMS)),
-  enabled: boolean(),
+const sourceSkillSchema = Schema.Struct({
+  description: Schema.String,
+  diagnostics: boundedArray(diagnosticSchema, MAX_COLLECTION_ITEMS),
+  enabled: Schema.Boolean,
   manifest: manifestSchema,
   name: skillNameSchema,
   path: boundedStringSchema,
   skillMdPath: boundedStringSchema,
-  tokenCount: optional(tokenCountSchema),
-  validationStatus: picklist(['valid', 'warning', 'invalid']),
+  tokenCount: Schema.optional(tokenCountSchema),
+  validationStatus: Schema.Literals(['valid', 'warning', 'invalid']),
 });
 
-const targetIdentitySchema = strictObject({
+const targetIdentitySchema = Schema.Struct({
   canonicalPath: boundedStringSchema,
-  dev: string(),
-  ino: string(),
+  dev: Schema.String,
+  ino: Schema.String,
 });
 
 const projectionBaseShape = {
-  actualPath: optional(boundedStringSchema),
-  diagnostics: pipe(array(diagnosticSchema), maxLength(MAX_COLLECTION_ITEMS)),
+  actualPath: Schema.optional(boundedStringSchema),
+  diagnostics: boundedArray(diagnosticSchema, MAX_COLLECTION_ITEMS),
   expectedPath: boundedStringSchema,
   targetId: targetIdSchema,
-  targetIdentity: optional(targetIdentitySchema),
+  targetIdentity: Schema.optional(targetIdentitySchema),
 };
 
-const projectionSchema = strictObject({
+const projectionSchema = Schema.Struct({
   ...projectionBaseShape,
   skillName: skillNameSchema,
-  state: picklist([
+  state: Schema.Literals([
     'linked',
     'missing',
     'broken-link',
@@ -207,25 +173,25 @@ const projectionSchema = strictObject({
     'missing-target',
   ]),
 });
-const unmanagedEntrySchema = strictObject({
+const unmanagedEntrySchema = Schema.Struct({
   ...projectionBaseShape,
   entryName: discoveredEntryNameSchema,
-  state: picklist(['unmanaged-copy', 'unmanaged-symlink']),
+  state: Schema.Literals(['unmanaged-copy', 'unmanaged-symlink']),
 });
 
-const skillManagementSnapshotShapeSchema = strictObject({
+const skillManagementSnapshotShapeSchema = Schema.Struct({
   config: skillManagementConfigSchema,
-  configured: boolean(),
-  diagnostics: pipe(array(diagnosticSchema), maxLength(MAX_COLLECTION_ITEMS)),
-  nativeRuleFindings: pipe(array(diagnosticSchema), maxLength(MAX_COLLECTION_ITEMS)),
-  projections: pipe(array(projectionSchema), maxLength(MAX_COLLECTION_ITEMS)),
-  skills: pipe(array(sourceSkillSchema), maxLength(MAX_COLLECTION_ITEMS)),
-  sourceState: strictObject({
-    skillEnabledByName: record(skillNameSchema, boolean()),
-    skillOriginByName: optional(record(skillNameSchema, string())),
-    version: literal(1),
+  configured: Schema.Boolean,
+  diagnostics: boundedArray(diagnosticSchema, MAX_COLLECTION_ITEMS),
+  nativeRuleFindings: boundedArray(diagnosticSchema, MAX_COLLECTION_ITEMS),
+  projections: boundedArray(projectionSchema, MAX_COLLECTION_ITEMS),
+  skills: boundedArray(sourceSkillSchema, MAX_COLLECTION_ITEMS),
+  sourceState: Schema.Struct({
+    skillEnabledByName: Schema.Record(skillNameSchema, Schema.Boolean),
+    skillOriginByName: Schema.optional(Schema.Record(skillNameSchema, Schema.String)),
+    version: Schema.Literal(1),
   }),
-  summary: strictObject({
+  summary: Schema.Struct({
     activeSkillCount: nonNegativeFiniteNumberSchema,
     diagnosticCount: nonNegativeFiniteNumberSchema,
     healthyProjectionCount: nonNegativeFiniteNumberSchema,
@@ -234,80 +200,78 @@ const skillManagementSnapshotShapeSchema = strictObject({
     unhealthyProjectionCount: nonNegativeFiniteNumberSchema,
     unmanagedEntryCount: nonNegativeFiniteNumberSchema,
   }),
-  targets: pipe(
-    array(
-      strictObject({
-        connectorId: optional(string()),
-        enabled: boolean(),
-        id: targetIdSchema,
-        kind: picklist(['standard-interop', 'native', 'custom']),
-        label: string(),
-        missing: boolean(),
-        observed: boolean(),
-        path: boundedStringSchema,
-        scope: picklist(['system', 'project']),
-      }),
-    ),
-    maxLength(MAX_COLLECTION_ITEMS),
+  targets: boundedArray(
+    Schema.Struct({
+      connectorId: Schema.optional(Schema.String),
+      enabled: Schema.Boolean,
+      id: targetIdSchema,
+      kind: Schema.Literals(['standard-interop', 'native', 'custom']),
+      label: Schema.String,
+      missing: Schema.Boolean,
+      observed: Schema.Boolean,
+      path: boundedStringSchema,
+      scope: Schema.Literals(['system', 'project']),
+    }),
+    MAX_COLLECTION_ITEMS,
   ),
-  unmanagedEntries: pipe(array(unmanagedEntrySchema), maxLength(MAX_COLLECTION_ITEMS)),
+  unmanagedEntries: boundedArray(unmanagedEntrySchema, MAX_COLLECTION_ITEMS),
 });
 
-export const skillManagementSnapshotSchema = pipe(
-  jsonWirePreflightSchema,
-  skillManagementSnapshotShapeSchema,
-  check((value) => jsonWithinBytes(value, MAX_SNAPSHOT_BYTES), 'Skills snapshot exceeds its byte budget.'),
+export const skillManagementSnapshotSchema = contractSchema(
+  jsonWire(skillManagementSnapshotShapeSchema).check(
+    jsonWithinBytes(MAX_SNAPSHOT_BYTES, 'Skills snapshot exceeds its byte budget.'),
+  ),
 );
 
-const projectionActionSchema = union([
-  strictObject({
+const projectionActionSchema = Schema.Union([
+  Schema.Struct({
     path: boundedStringSchema,
     skillName: skillNameSchema,
     sourcePath: boundedStringSchema,
     targetId: targetIdSchema,
-    targetIdentity: optional(targetIdentitySchema),
-    type: literal('create-symlink'),
+    targetIdentity: Schema.optional(targetIdentitySchema),
+    type: Schema.Literal('create-symlink'),
   }),
-  strictObject({
+  Schema.Struct({
     observedSourcePath: boundedStringSchema,
     path: boundedStringSchema,
     skillName: skillNameSchema,
     sourcePath: boundedStringSchema,
     targetId: targetIdSchema,
-    targetIdentity: optional(targetIdentitySchema),
-    type: picklist(['repair-symlink', 'unlink-managed-symlink']),
+    targetIdentity: Schema.optional(targetIdentitySchema),
+    type: Schema.Literals(['repair-symlink', 'unlink-managed-symlink']),
   }),
-  strictObject({
+  Schema.Struct({
     path: boundedStringSchema,
-    reason: string(),
+    reason: Schema.String,
     skillName: skillNameSchema,
     targetId: targetIdSchema,
-    type: picklist(['noop', 'refuse-unmanaged-mutation']),
+    type: Schema.Literals(['noop', 'refuse-unmanaged-mutation']),
   }),
 ]);
 
-const skillReconcileResultShapeSchema = strictObject({
-  actions: pipe(array(projectionActionSchema), maxLength(MAX_COLLECTION_ITEMS)),
+const skillReconcileResultShapeSchema = Schema.Struct({
+  actions: boundedArray(projectionActionSchema, MAX_COLLECTION_ITEMS),
   snapshot: skillManagementSnapshotSchema,
 });
 
-export const skillReconcileResultSchema = pipe(
-  jsonWirePreflightSchema,
-  skillReconcileResultShapeSchema,
-  check((value) => jsonWithinBytes(value, MAX_RECONCILE_BYTES), 'Skills reconcile result exceeds its byte budget.'),
+export const skillReconcileResultSchema = contractSchema(
+  jsonWire(skillReconcileResultShapeSchema).check(
+    jsonWithinBytes(MAX_RECONCILE_BYTES, 'Skills reconcile result exceeds its byte budget.'),
+  ),
 );
 
-const knownSkillProjectPathShapeSchema = strictObject({
-  groupId: optional(string()),
-  groupLabel: optional(string()),
-  label: string(),
-  machineLabel: optional(string()),
+const knownSkillProjectPathShapeSchema = Schema.Struct({
+  groupId: Schema.optional(Schema.String),
+  groupLabel: Schema.optional(Schema.String),
+  label: Schema.String,
+  machineLabel: Schema.optional(Schema.String),
   path: boundedStringSchema,
-  project: string(),
+  project: Schema.String,
   sessions: nonNegativeFiniteNumberSchema,
 });
 
-export const knownSkillProjectPathSchema = pipe(jsonWirePreflightSchema, knownSkillProjectPathShapeSchema);
+export const knownSkillProjectPathSchema = contractSchema(jsonWire(knownSkillProjectPathShapeSchema));
 
 const MAX_OBSERVED_SKILL_NAME_LENGTH = 512;
 const MAX_OBSERVATION_HARNESSES = 32;
@@ -325,7 +289,9 @@ const isStrictIsoTimestamp = (value: unknown): value is string => {
   return Number.isFinite(parsed.getTime()) && parsed.toISOString() === value;
 };
 
-const observationTimestampSchema = custom<string>(isStrictIsoTimestamp, 'Expected a canonical ISO timestamp.');
+const observationTimestampSchema = Schema.declare(isStrictIsoTimestamp, {
+  message: 'Expected a canonical ISO timestamp.',
+});
 
 /**
  * An observed skill name is reported data with an open vocabulary, not an identifier this product
@@ -335,26 +301,25 @@ const observationTimestampSchema = custom<string>(isStrictIsoTimestamp, 'Expecte
  * (ADR 0022). Only control characters are refused, because they are the one class that could not be
  * rendered as text.
  */
-const observedSkillNameSchema = pipe(
-  string(),
-  minLength(1),
-  maxLength(MAX_OBSERVED_SKILL_NAME_LENGTH),
-  check(isControlFreeText, 'An observed skill name must be printable text.'),
+const observedSkillNameSchema = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(MAX_OBSERVED_SKILL_NAME_LENGTH),
+  Schema.makeFilter(isControlFreeText, { message: 'An observed skill name must be printable text.' }),
 );
 
-const harnessKeySchema = pipe(string(), minLength(1), maxLength(MAX_OBSERVED_SKILL_NAME_LENGTH));
+const harnessKeySchema = boundedText(1, MAX_OBSERVED_SKILL_NAME_LENGTH);
 
 /**
  * A count that cannot travel without its tier and its harness. There is deliberately no total here
  * and no per-harness roll-up: summing `declared` and `inferred` is a defect, and the wire shape
  * refuses to offer a field to sum them into.
  */
-const skillObservationTallySchema = strictObject({
+const skillObservationTallySchema = Schema.Struct({
   count: nonNegativeFiniteNumberSchema,
   harnessKey: harnessKeySchema,
-  harnessLabel: pipe(string(), maxLength(MAX_OBSERVED_SKILL_NAME_LENGTH)),
+  harnessLabel: Schema.String.check(Schema.isMaxLength(MAX_OBSERVED_SKILL_NAME_LENGTH)),
   lastObservedAt: observationTimestampSchema,
-  tier: picklist(skillObservationTiers),
+  tier: Schema.Literals(skillObservationTiers),
 });
 
 /**
@@ -369,30 +334,30 @@ const skillObservationTallySchema = strictObject({
  */
 export const skillObservationVerdicts = ['invoked', 'invoked-unmanaged', 'offered-only', 'never-observed'] as const;
 
-const observedSkillSchema = strictObject({
+const observedSkillSchema = Schema.Struct({
   /**
    * Managed *and* projected everywhere *and* never invoked. Computed from the inventory's
    * projections rather than from managed-ness alone: a skill that is not actually installed in
    * every runtime has an unremarkable reason to be unused, and proposing its deletion on that
    * evidence would be wrong.
    */
-  deletionCandidate: boolean(),
-  lastObservedAt: nullable(observationTimestampSchema),
+  deletionCandidate: Schema.Boolean,
+  lastObservedAt: Schema.NullOr(observationTimestampSchema),
   /** Whether the name resolves to an entry in the managed inventory. */
-  managed: boolean(),
+  managed: Schema.Boolean,
   /** Whether every projection this skill has is healthy, and it has at least one. */
-  projectedEverywhere: boolean(),
+  projectedEverywhere: Schema.Boolean,
   // Empty is the unresolved case and is carried, not dropped.
-  resolvedPaths: pipe(array(boundedStringSchema), maxLength(MAX_OBSERVATION_RESOLVED_PATHS)),
+  resolvedPaths: boundedArray(boundedStringSchema, MAX_OBSERVATION_RESOLVED_PATHS),
   /**
    * The skill resolved to more directories than this list carries. Required, not optional: every
    * bound in this family reports itself, and an omitted flag would let a producer ship a short list
    * that reads as complete.
    */
-  resolvedPathsTruncated: boolean(),
+  resolvedPathsTruncated: Schema.Boolean,
   skillName: observedSkillNameSchema,
   /** A skill can appear with no tallies: that is the never-observed verdict, not a dropped row. */
-  tallies: pipe(array(skillObservationTallySchema), maxLength(MAX_OBSERVATION_TALLIES)),
+  tallies: boundedArray(skillObservationTallySchema, MAX_OBSERVATION_TALLIES),
   /**
    * Where an unmanaged name lives, decided at the join from data the read already carries
    * (runtime-directory unmanaged entries and known project paths). It refines the adoption verdict
@@ -407,23 +372,23 @@ const observedSkillSchema = strictObject({
    *
    * `null` for managed names, whose home is the source repository and needs no classifying.
    */
-  unmanagedResidence: nullable(picklist(['runtime-installed', 'project-owned', 'external'])),
-  verdict: picklist(skillObservationVerdicts),
+  unmanagedResidence: Schema.NullOr(Schema.Literals(['runtime-installed', 'project-owned', 'external'])),
+  verdict: Schema.Literals(skillObservationVerdicts),
   /**
    * The read was bounded or skipped rows, so this verdict rests on an incomplete absence. Set only
    * where absence is what the verdict claims — a positive verdict is not weakened by a short read.
    */
-  verdictProvisional: boolean(),
+  verdictProvisional: Schema.Boolean,
 });
 
 /**
  * Harness coverage is enumerated rather than implied. `not-observable` is what keeps a harness with
  * no collector — Cursor today — from being rendered as a harness that observed nothing.
  */
-const skillObservationHarnessSchema = strictObject({
+const skillObservationHarnessSchema = Schema.Struct({
   harnessKey: harnessKeySchema,
-  label: pipe(string(), minLength(1), maxLength(MAX_OBSERVED_SKILL_NAME_LENGTH)),
-  observability: picklist(['observable', 'not-observable']),
+  label: boundedText(1, MAX_OBSERVED_SKILL_NAME_LENGTH),
+  observability: Schema.Literals(['observable', 'not-observable']),
 });
 
 /**
@@ -443,15 +408,18 @@ const skillObservationHarnessSchema = strictObject({
  * `harnesses` has no count on this surface to qualify. The server clamps to this cap and sets the
  * matching unattributed flag when it does, so a truncated list never reads as a complete one.
  */
-const skillObservationHarnessIncompletenessSchema = strictObject({
-  exposure: pipe(array(harnessKeySchema), maxLength(MAX_OBSERVATION_HARNESSES)),
-  exposureUnattributed: boolean(),
-  invocation: pipe(array(harnessKeySchema), maxLength(MAX_OBSERVATION_HARNESSES)),
-  invocationUnattributed: boolean(),
+const skillObservationHarnessIncompletenessSchema = Schema.Struct({
+  exposure: boundedArray(harnessKeySchema, MAX_OBSERVATION_HARNESSES),
+  exposureUnattributed: Schema.Boolean,
+  invocation: boundedArray(harnessKeySchema, MAX_OBSERVATION_HARNESSES),
+  invocationUnattributed: Schema.Boolean,
 });
 
-const skillObservationsShapeSchema = strictObject({
-  harnesses: pipe(array(skillObservationHarnessSchema), minLength(1), maxLength(MAX_OBSERVATION_HARNESSES)),
+const skillObservationsShapeSchema = Schema.Struct({
+  harnesses: Schema.Array(skillObservationHarnessSchema).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(MAX_OBSERVATION_HARNESSES),
+  ),
   /** Per-harness detail behind the two global bounds below; see the schema's own doc comment. */
   harnessIncompleteness: skillObservationHarnessIncompletenessSchema,
   /**
@@ -462,7 +430,7 @@ const skillObservationsShapeSchema = strictObject({
    * routine. Only this flag says the evidence behind "never invoked" was itself cut short — which is
    * why it, and not `lowerBound`, is what makes an absence verdict provisional.
    */
-  invocationLowerBound: boolean(),
+  invocationLowerBound: Schema.Boolean,
   /**
    * The read stopped at its bound, so every count is a lower bound rather than a number.
    *
@@ -472,23 +440,23 @@ const skillObservationsShapeSchema = strictObject({
    * make that unprovable. `harnessIncompleteness` refines a number that already belongs to one
    * harness; it must never be substituted for these in a claim about all of them.
    */
-  lowerBound: boolean(),
+  lowerBound: Schema.Boolean,
   /** At least one expected producer lacks usable current state (missing, stale, disabled, or omitted). */
-  producerCompletenessMissing: boolean(),
+  producerCompletenessMissing: Schema.Boolean,
   /**
    * End-to-end expiry of the producer-completeness proof behind this response. `null` explicitly
    * means no time-bounded proof is available; consumers must then qualify absence as provisional.
    */
-  producerProofValidUntil: nullable(observationTimestampSchema),
-  skills: pipe(array(observedSkillSchema), maxLength(MAX_COLLECTION_ITEMS)),
+  producerProofValidUntil: Schema.NullOr(observationTimestampSchema),
+  skills: boundedArray(observedSkillSchema, MAX_COLLECTION_ITEMS),
   /** Persisted rows the reader could not re-validate. Reported, never folded into a count. */
   skipped: nonNegativeFiniteNumberSchema,
 });
 
-export const skillObservationsSchema = pipe(
-  jsonWirePreflightSchema,
-  skillObservationsShapeSchema,
-  check((value) => jsonWithinBytes(value, MAX_OBSERVATION_BYTES), 'Skill observations exceed their byte budget.'),
+export const skillObservationsSchema = contractSchema(
+  jsonWire(skillObservationsShapeSchema).check(
+    jsonWithinBytes(MAX_OBSERVATION_BYTES, 'Skill observations exceed their byte budget.'),
+  ),
 );
 
 /**
@@ -506,145 +474,132 @@ export const MAX_SKILL_OBSERVATION_HARNESS_ROSTER = MAX_OBSERVATION_HARNESSES;
 export const MAX_SKILL_OBSERVATION_SKILL_TALLIES = MAX_OBSERVATION_TALLIES;
 export const MAX_SKILL_OBSERVATION_SKILL_RESOLVED_PATHS = MAX_OBSERVATION_RESOLVED_PATHS;
 
-const projectSkillObservationSchema = strictObject({
-  description: string(),
-  diagnostics: pipe(array(diagnosticSchema), maxLength(MAX_COLLECTION_ITEMS)),
-  invocation: picklist(['auto', 'manual']),
-  markdownReadable: boolean(),
+const projectSkillObservationSchema = Schema.Struct({
+  description: Schema.String,
+  diagnostics: boundedArray(diagnosticSchema, MAX_COLLECTION_ITEMS),
+  invocation: Schema.Literals(['auto', 'manual']),
+  markdownReadable: Schema.Boolean,
   name: skillNameSchema,
   path: boundedStringSchema,
-  placement: picklist(['owned-directory', 'symlink-to-source', 'project-symlink', 'external-symlink']),
-  runtimeDirId: picklist(['claude-project', 'agents-project']),
+  placement: Schema.Literals(['owned-directory', 'symlink-to-source', 'project-symlink', 'external-symlink']),
+  runtimeDirId: Schema.Literals(['claude-project', 'agents-project']),
   skillMdPath: boundedStringSchema,
-  tokenCount: optional(tokenCountSchema),
-  validationStatus: picklist(['valid', 'warning', 'invalid']),
+  tokenCount: Schema.optional(tokenCountSchema),
+  validationStatus: Schema.Literals(['valid', 'warning', 'invalid']),
 });
 
-const projectSkillInventoryShapeSchema = strictObject({
-  diagnostics: pipe(array(diagnosticSchema), maxLength(MAX_COLLECTION_ITEMS)),
-  observations: pipe(array(projectSkillObservationSchema), maxLength(MAX_COLLECTION_ITEMS)),
+const projectSkillInventoryShapeSchema = Schema.Struct({
+  diagnostics: boundedArray(diagnosticSchema, MAX_COLLECTION_ITEMS),
+  observations: boundedArray(projectSkillObservationSchema, MAX_COLLECTION_ITEMS),
   projectPath: boundedStringSchema,
 });
 
-export const projectSkillInventorySchema = pipe(jsonWirePreflightSchema, projectSkillInventoryShapeSchema);
+export const projectSkillInventorySchema = contractSchema(jsonWire(projectSkillInventoryShapeSchema));
 
-const skillMarkdownDocumentShapeSchema = strictObject({
+const skillMarkdownDocumentShapeSchema = Schema.Struct({
   content: markdownContentSchema,
   path: boundedStringSchema,
   sha256: sha256Schema,
   skillName: skillNameSchema,
 });
 
-const projectSkillMarkdownDocumentShapeSchema = strictObject({
+const projectSkillMarkdownDocumentShapeSchema = Schema.Struct({
   content: projectMarkdownContentSchema,
   path: boundedStringSchema,
   skillName: skillNameSchema,
-  truncated: boolean(),
+  truncated: Schema.Boolean,
 });
 
-export const skillMarkdownDocumentSchema = pipe(
-  jsonWirePreflightSchema,
-  skillMarkdownDocumentShapeSchema,
-  check(
-    (value) => jsonWithinBytes(value, MAX_MANAGED_MARKDOWN_DOCUMENT_BYTES),
-    'Managed Skills markdown document exceeds its byte budget.',
+export const skillMarkdownDocumentSchema = contractSchema(
+  jsonWire(skillMarkdownDocumentShapeSchema).check(
+    jsonWithinBytes(MAX_MANAGED_MARKDOWN_DOCUMENT_BYTES, 'Managed Skills markdown document exceeds its byte budget.'),
   ),
 );
-export const projectSkillMarkdownDocumentSchema = pipe(
-  jsonWirePreflightSchema,
-  projectSkillMarkdownDocumentShapeSchema,
-  check(
-    (value) => jsonWithinBytes(value, MAX_PROJECT_MARKDOWN_DOCUMENT_BYTES),
-    'Project Skills markdown document exceeds its byte budget.',
+export const projectSkillMarkdownDocumentSchema = contractSchema(
+  jsonWire(projectSkillMarkdownDocumentShapeSchema).check(
+    jsonWithinBytes(MAX_PROJECT_MARKDOWN_DOCUMENT_BYTES, 'Project Skills markdown document exceeds its byte budget.'),
   ),
 );
 
-export const skillMarkdownSaveResultSchema = pipe(
-  jsonWirePreflightSchema,
-  union([
-    strictObject({ reason: picklist(['conflict', 'not-found', 'too-large']) }),
-    strictObject({
-      document: skillMarkdownDocumentSchema,
-      snapshot: skillManagementSnapshotSchema,
+export const skillMarkdownSaveResultSchema = contractSchema(
+  jsonWire(
+    Schema.Union([
+      Schema.Struct({ reason: Schema.Literals(['conflict', 'not-found', 'too-large']) }),
+      Schema.Struct({
+        document: skillMarkdownDocumentSchema,
+        snapshot: skillManagementSnapshotSchema,
+      }),
+    ]),
+  ).check(jsonWithinBytes(MAX_RECONCILE_BYTES, 'Managed Skills markdown save result exceeds its byte budget.')),
+);
+
+export const saveSkillMarkdownInputSchema = contractSchema(
+  jsonWire(
+    Schema.Struct({
+      baseSha256: sha256Schema,
+      content: markdownContentSchema,
+      skillName: skillNameSchema,
     }),
-  ]),
-  check(
-    (value) => jsonWithinBytes(value, MAX_RECONCILE_BYTES),
-    'Managed Skills markdown save result exceeds its byte budget.',
+  ).check(
+    jsonWithinBytes(MAX_MANAGED_MARKDOWN_DOCUMENT_BYTES, 'Managed Skills markdown input exceeds its byte budget.'),
   ),
 );
 
-export const saveSkillMarkdownInputSchema = pipe(
-  jsonWirePreflightSchema,
-  strictObject({
-    baseSha256: sha256Schema,
-    content: markdownContentSchema,
-    skillName: skillNameSchema,
-  }),
-  check(
-    (value) => jsonWithinBytes(value, MAX_MANAGED_MARKDOWN_DOCUMENT_BYTES),
-    'Managed Skills markdown input exceeds its byte budget.',
+export const projectSkillMarkdownInputSchema = contractSchema(
+  jsonWire(
+    Schema.Struct({
+      projectPath: projectPathSchema,
+      runtimeDirId: Schema.Literals(['claude-project', 'agents-project']),
+      skillName: skillNameSchema,
+    }),
   ),
 );
 
-export const projectSkillMarkdownInputSchema = pipe(
-  jsonWirePreflightSchema,
-  strictObject({
-    projectPath: projectPathSchema,
-    runtimeDirId: picklist(['claude-project', 'agents-project']),
-    skillName: skillNameSchema,
-  }),
-);
-
-export const skillToggleInputSchema = pipe(
-  jsonWirePreflightSchema,
-  strictObject({
-    enabled: boolean(),
-    skillName: skillNameSchema,
-  }),
-);
-
-export const skillNameInputSchema = pipe(jsonWirePreflightSchema, strictObject({ skillName: skillNameSchema }));
-export const skillTargetInputSchema = pipe(jsonWirePreflightSchema, strictObject({ targetId: targetIdSchema }));
-
-export const knownSkillProjectPathsSchema = pipe(
-  jsonWirePreflightSchema,
-  array(knownSkillProjectPathSchema),
-  maxLength(MAX_COLLECTION_ITEMS),
-  check(
-    (value) => jsonWithinBytes(value, MAX_COLLECTION_BYTES),
-    'Known Skills project paths exceed their byte budget.',
+export const skillToggleInputSchema = contractSchema(
+  jsonWire(
+    Schema.Struct({
+      enabled: Schema.Boolean,
+      skillName: skillNameSchema,
+    }),
   ),
 );
 
-export const projectSkillInventoriesSchema = pipe(
-  jsonWirePreflightSchema,
-  array(projectSkillInventorySchema),
-  maxLength(MAX_COLLECTION_ITEMS),
-  check(
-    (value) => jsonWithinBytes(value, MAX_COLLECTION_BYTES),
-    'Project Skills inventories exceed their byte budget.',
+export const skillNameInputSchema = contractSchema(jsonWire(Schema.Struct({ skillName: skillNameSchema })));
+export const skillTargetInputSchema = contractSchema(jsonWire(Schema.Struct({ targetId: targetIdSchema })));
+
+export const knownSkillProjectPathsSchema = contractSchema(
+  // Mutable, as the valibot output was: the Skills capability types name these lists `T[]`.
+  jsonWire(Schema.mutable(Schema.Array(knownSkillProjectPathSchema))).check(
+    Schema.isMaxLength(MAX_COLLECTION_ITEMS),
+    jsonWithinBytes(MAX_COLLECTION_BYTES, 'Known Skills project paths exceed their byte budget.'),
+  ),
+);
+
+export const projectSkillInventoriesSchema = contractSchema(
+  jsonWire(Schema.mutable(Schema.Array(projectSkillInventorySchema))).check(
+    Schema.isMaxLength(MAX_COLLECTION_ITEMS),
+    jsonWithinBytes(MAX_COLLECTION_BYTES, 'Project Skills inventories exceed their byte budget.'),
   ),
 );
 
 export const skillsErrorMap = {
   ForbiddenDemo: {
-    data: publicErrorDataSchema,
+    data: publicErrorMap.Unavailable.data,
     message: 'Skills are unavailable in demo mode.',
     status: 403,
   },
   InvalidInput: {
-    data: publicErrorDataSchema,
+    data: publicErrorMap.Unavailable.data,
     message: 'The Skills request is invalid.',
     status: 400,
   },
   SkillsConflict: {
-    data: publicErrorDataSchema,
+    data: publicErrorMap.Unavailable.data,
     message: 'Skills state changed. Refresh and try again.',
     status: 409,
   },
   Unavailable: {
-    data: publicErrorDataSchema,
+    data: publicErrorMap.Unavailable.data,
     message: 'Skills are unavailable.',
     status: 503,
   },
@@ -669,7 +624,7 @@ export const skillsContract = {
     responseSize: 'bounded-json',
     transport: 'query',
   })
-    .input(emptyInputSchema)
+    .input(EmptyInput)
     .output(projectSkillInventoriesSchema),
   knownProjectPaths: rpcProcedure({
     errors: skillsErrorMap,
@@ -679,7 +634,7 @@ export const skillsContract = {
     responseSize: 'bounded-json',
     transport: 'query',
   })
-    .input(emptyInputSchema)
+    .input(EmptyInput)
     .output(knownSkillProjectPathsSchema),
   observations: rpcProcedure({
     errors: skillsErrorMap,
@@ -689,7 +644,7 @@ export const skillsContract = {
     responseSize: 'bounded-json',
     transport: 'query',
   })
-    .input(emptyInputSchema)
+    .input(EmptyInput)
     .output(skillObservationsSchema),
   managedMarkdown: rpcProcedure({
     errors: skillsErrorMap,
@@ -709,7 +664,7 @@ export const skillsContract = {
     responseSize: 'bounded-json',
     transport: 'query',
   })
-    .input(emptyInputSchema)
+    .input(EmptyInput)
     .output(skillReconcileResultSchema),
   projectMarkdown: rpcProcedure({
     errors: skillsErrorMap,
@@ -729,7 +684,7 @@ export const skillsContract = {
     responseSize: 'bounded-json',
     transport: 'mutation',
   })
-    .input(emptyInputSchema)
+    .input(EmptyInput)
     .output(skillReconcileResultSchema),
   reconcileOne: rpcProcedure({
     errors: skillsErrorMap,
@@ -749,7 +704,7 @@ export const skillsContract = {
     responseSize: 'bounded-json',
     transport: 'mutation',
   })
-    .input(emptyInputSchema)
+    .input(EmptyInput)
     .output(skillManagementSnapshotSchema),
   saveConfig: rpcProcedure({
     errors: skillsErrorMap,
@@ -779,7 +734,7 @@ export const skillsContract = {
     responseSize: 'bounded-json',
     transport: 'query',
   })
-    .input(emptyInputSchema)
+    .input(EmptyInput)
     .output(skillManagementSnapshotSchema),
   toggleProjection: rpcProcedure({
     errors: skillsErrorMap,
@@ -810,21 +765,21 @@ export const skillsProcedureIntents = {
   toggleProjection: 'mutation',
 } as const;
 
-export type KnownSkillProjectPath = InferOutput<typeof knownSkillProjectPathSchema>;
-export type ProjectSkillInventory = InferOutput<typeof projectSkillInventorySchema>;
-export type ProjectSkillMarkdownDocument = InferOutput<typeof projectSkillMarkdownDocumentSchema>;
-export type ProjectSkillMarkdownInput = InferOutput<typeof projectSkillMarkdownInputSchema>;
-export type SaveSkillMarkdownInput = InferOutput<typeof saveSkillMarkdownInputSchema>;
-export type SkillManagementConfig = InferOutput<typeof skillManagementConfigSchema>;
-export type SkillManagementSnapshot = InferOutput<typeof skillManagementSnapshotSchema>;
-export type SkillMarkdownDocument = InferOutput<typeof skillMarkdownDocumentSchema>;
-export type SkillMarkdownSaveResult = InferOutput<typeof skillMarkdownSaveResultSchema>;
-export type SkillNameInput = InferOutput<typeof skillNameInputSchema>;
-export type SkillObservations = InferOutput<typeof skillObservationsSchema>;
-export type SkillObservationHarnessIncompleteness = InferOutput<typeof skillObservationHarnessIncompletenessSchema>;
-export type ObservedSkill = InferOutput<typeof observedSkillSchema>;
-export type SkillObservationTally = InferOutput<typeof skillObservationTallySchema>;
-export type SkillObservationHarness = InferOutput<typeof skillObservationHarnessSchema>;
+export type KnownSkillProjectPath = typeof knownSkillProjectPathSchema.Type;
+export type ProjectSkillInventory = typeof projectSkillInventorySchema.Type;
+export type ProjectSkillMarkdownDocument = typeof projectSkillMarkdownDocumentSchema.Type;
+export type ProjectSkillMarkdownInput = typeof projectSkillMarkdownInputSchema.Type;
+export type SaveSkillMarkdownInput = typeof saveSkillMarkdownInputSchema.Type;
+export type SkillManagementConfig = typeof skillManagementConfigSchema.Type;
+export type SkillManagementSnapshot = typeof skillManagementSnapshotSchema.Type;
+export type SkillMarkdownDocument = typeof skillMarkdownDocumentSchema.Type;
+export type SkillMarkdownSaveResult = typeof skillMarkdownSaveResultSchema.Type;
+export type SkillNameInput = typeof skillNameInputSchema.Type;
+export type SkillObservations = typeof skillObservationsSchema.Type;
+export type SkillObservationHarnessIncompleteness = typeof skillObservationHarnessIncompletenessSchema.Type;
+export type ObservedSkill = typeof observedSkillSchema.Type;
+export type SkillObservationTally = typeof skillObservationTallySchema.Type;
+export type SkillObservationHarness = typeof skillObservationHarnessSchema.Type;
 export type SkillObservationVerdict = (typeof skillObservationVerdicts)[number];
 export type SkillUnmanagedResidence = NonNullable<ObservedSkill['unmanagedResidence']>;
 /**
@@ -842,6 +797,6 @@ export {
  * code answers "is this number exact?" from the contract alone and never reaches past it.
  */
 export { skillObservationTallyIsLowerBound } from '@ai-usage/report-core/skill-observation-summary';
-export type SkillReconcileResult = InferOutput<typeof skillReconcileResultSchema>;
-export type SkillTargetInput = InferOutput<typeof skillTargetInputSchema>;
-export type SkillToggleInput = InferOutput<typeof skillToggleInputSchema>;
+export type SkillReconcileResult = typeof skillReconcileResultSchema.Type;
+export type SkillTargetInput = typeof skillTargetInputSchema.Type;
+export type SkillToggleInput = typeof skillToggleInputSchema.Type;

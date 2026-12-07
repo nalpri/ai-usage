@@ -1,3 +1,4 @@
+import { decodeOwned } from '@ai-usage/report-core/schema-boundary';
 import {
   DELEGATION_JOB_NOT_FOUND_REASON,
   type DelegationCancelInput,
@@ -19,7 +20,8 @@ import {
   delegationSettingsViewSchema,
 } from '@ai-usage/web-contract/delegation';
 import { implement } from '@orpc/server';
-import { type BaseIssue, type BaseSchema, type InferOutput, parse } from 'valibot';
+import { isSuccess } from 'effect/Result';
+import type { ConstraintDecoder } from 'effect/Schema';
 
 /**
  * What the server side of one delegation procedure can answer: the data, or a typed failure the
@@ -148,14 +150,14 @@ interface DelegationProcedure {
 const definedCodes = (procedure: DelegationProcedure): ReadonlySet<string> =>
   new Set(Object.keys(procedure['~orpc'].errorMap ?? {}));
 
-const relay = async <Schema extends BaseSchema<unknown, unknown, BaseIssue<unknown>>>(
+const relay = async <Schema extends ConstraintDecoder<unknown>>(
   errors: DelegationErrorConstructors,
   defined: ReadonlySet<string>,
   signal: AbortSignal | undefined,
   read: () => Promise<DelegationOutcome<unknown>>,
   schema: Schema,
   unavailable: UnavailableText,
-): Promise<InferOutput<Schema>> => {
+): Promise<Schema['Type']> => {
   let outcome: DelegationOutcome<unknown>;
   try {
     outcome = await read();
@@ -169,11 +171,11 @@ const relay = async <Schema extends BaseSchema<unknown, unknown, BaseIssue<unkno
   if (outcome.kind !== 'ok') {
     throw delegationFailureError(errors, defined, outcome);
   }
-  try {
-    return parse(schema, outcome.data);
-  } catch {
-    throw errors.Unavailable({ data: { reason: unavailable.reason }, message: unavailable.message });
+  const decoded = decodeOwned(schema)(outcome.data);
+  if (isSuccess(decoded)) {
+    return decoded.success;
   }
+  throw errors.Unavailable({ data: { reason: unavailable.reason }, message: unavailable.message });
 };
 
 const SETTINGS_UNAVAILABLE: UnavailableText = {

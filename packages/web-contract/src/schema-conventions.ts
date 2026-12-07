@@ -149,6 +149,14 @@ const jsonEncoder = new TextEncoder();
 export const jsonWithinBytes = <T>(maximum: number, message: string) =>
   Schema.makeFilter<T>((value) => jsonEncoder.encode(JSON.stringify(value)).byteLength <= maximum, { message });
 
+/** A string of `minimum` to `maximum` UTF-16 code units (valibot `minLength` and `maxLength` count the same). */
+export const boundedText = (minimum: number, maximum: number) =>
+  Schema.String.check(Schema.isMinLength(minimum), Schema.isMaxLength(maximum));
+
+/** An array of at most `maximum` items. */
+export const boundedArray = <S extends Schema.Top>(item: S, maximum: number) =>
+  Schema.Array(item).check(Schema.isMaxLength(maximum));
+
 /** A non-negative safe integer: `isInt` accepts only `Number.isSafeInteger` values. */
 export const NonNegativeSafeInteger = Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0));
 

@@ -1,12 +1,16 @@
 import { describe, expect, test } from 'bun:test';
 import { ROUTING_QUALIFICATION_BOUNDS } from '@ai-usage/report-core/work-routing';
+import { standardValidate } from './test-fixtures/standard-schema';
 import {
   parseWorkRoutingContext,
   parseWorkRoutingQualifyOutput,
   type WorkRoutingContext,
   type WorkRoutingQualification,
   workRoutingContract,
+  workRoutingQualifyInputSchema,
 } from './work-routing';
+
+const CONTEXT_LEAK_REFUSAL = /^Work routing context: leaked /;
 
 const context: WorkRoutingContext = {
   configPath: '/home/operator/.config/ai-usage/config.json',
@@ -154,5 +158,19 @@ describe('Work routing qualification contract (ADR 0057)', () => {
     { candidates: [{ ...qualification.candidates[0], windows: [] }] },
   ])('rejects %j', (override) => {
     expect(() => parseWorkRoutingQualifyOutput({ data: { ...qualification, ...override }, ok: true })).toThrow();
+  });
+});
+
+describe('work routing boundary failures', () => {
+  test('a refused context names the boundary and the offending key', () => {
+    expect(() => parseWorkRoutingContext({ ...context, leaked: true })).toThrow(CONTEXT_LEAK_REFUSAL);
+  });
+
+  test('the qualify input names every refused path and refuses a non-object root', () => {
+    expect(standardValidate(workRoutingQualifyInputSchema, { target: {}, zz: 1 })).toEqual({
+      ok: false,
+      paths: ['zz', 'target.harness', 'target.sourceSessionId'],
+    });
+    expect(standardValidate(workRoutingQualifyInputSchema, [])).toEqual({ ok: false, paths: [''] });
   });
 });
