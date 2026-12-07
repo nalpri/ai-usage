@@ -394,7 +394,13 @@ class ServedReadCounter {
   }
 }
 
+/** The page size of the paged served reads: the largest a Session query accepts. */
 const SERVED_PAGE_SIZE = 200;
+
+export interface StoredGuardOptions {
+  /** A smaller page size, so a test store of a few rows still spans several pages. */
+  readonly servedPageSize?: number;
+}
 
 interface ServedPage {
   readonly items: readonly unknown[];
@@ -415,10 +421,10 @@ const rowFacts = (row: unknown): { readonly campaignKey?: string; readonly rowId
   return { ...(rowId === undefined ? {} : { rowId }), ...(campaignKey === undefined ? {} : { campaignKey }) };
 };
 
-const defaultSessionQuery = (revision: string, cursor: string | null) => ({
+const defaultSessionQuery = (revision: string, cursor: string | null, pageSize: number) => ({
   cursor,
   filters: { fields: {}, harness: [], machine: [], origin: [], query: '' },
-  pageSize: SERVED_PAGE_SIZE,
+  pageSize,
   range: { from: null, to: null },
   revision,
   sort: [{ desc: true, id: 'date' }],
@@ -448,7 +454,7 @@ const walkPages = async (
   } while (cursor !== null);
 };
 
-const compareServedRevision = async (dbPath: string): Promise<ServedRevisionComparison> => {
+const compareServedRevision = async (dbPath: string, pageSize: number): Promise<ServedRevisionComparison> => {
   const counters = {
     bootstrap: new ServedReadCounter(),
     breakdown: new ServedReadCounter(),
@@ -492,7 +498,7 @@ const compareServedRevision = async (dbPath: string): Promise<ServedRevisionComp
   };
   await walkPages(
     counters.sessions,
-    (cursor) => data('sessions', defaultSessionQuery(revision, cursor)),
+    (cursor) => data('sessions', defaultSessionQuery(revision, cursor, pageSize)),
     (page) => {
       for (const item of page.items) {
         collect(isRecord(item) ? item.row : undefined);
@@ -502,7 +508,7 @@ const compareServedRevision = async (dbPath: string): Promise<ServedRevisionComp
   for (const campaignKey of campaignKeys) {
     await walkPages(
       counters.campaignChildren,
-      (cursor) => data('campaign-children', { campaignKey, query: defaultSessionQuery(revision, cursor) }),
+      (cursor) => data('campaign-children', { campaignKey, query: defaultSessionQuery(revision, cursor, pageSize) }),
       (page) => {
         collect(isRecord(page) && 'root' in page ? page.root : undefined);
         for (const item of page.items) {
@@ -527,8 +533,11 @@ const compareServedRevision = async (dbPath: string): Promise<ServedRevisionComp
   return { current: 'present', ...results() };
 };
 
-export const compareStoredGuards = async (dbPath: string): Promise<StoredGuardComparison> => ({
-  servedRevision: await compareServedRevision(dbPath),
+export const compareStoredGuards = async (
+  dbPath: string,
+  { servedPageSize = SERVED_PAGE_SIZE }: StoredGuardOptions = {},
+): Promise<StoredGuardComparison> => ({
+  servedRevision: await compareServedRevision(dbPath, servedPageSize),
   usageRows: {
     census: censusUsageRows(dbPath),
     reportRows: await countReportRows(dbPath),

@@ -355,8 +355,14 @@ const servedSupport: FocusedReportSupport = {
   timeZone: 'UTC',
 };
 
-/** A disposable store with a published served revision: one campaign of two sessions and one plain session. */
-const servedStore = async (tamper: (db: Database) => void = () => undefined): Promise<string> => {
+/**
+ * A disposable store with a published served revision: one campaign of two sessions and one plain session,
+ * then `extraRows`.
+ */
+const servedStore = async (
+  tamper: (db: Database) => void = () => undefined,
+  extraRows: readonly SerializedRow[] = [],
+): Promise<string> => {
   const dbPath = await syntheticStore(() => undefined);
   await Effect.runPromise(updateUsageMachineLabel({ dbPath, machine }));
   await Effect.runPromise(
@@ -366,8 +372,13 @@ const servedStore = async (tamper: (db: Database) => void = () => undefined): Pr
         generatedAt: servedSupport.generatedAt,
         projectAliases: [],
         projectGroupConfigs: [],
-        rows: [servedRow('root', 'root', 1), servedRow('child', 'root', 2), servedRow('alone', 'alone', 3)],
-        sourceAuthorities: ['local-observed', 'local-observed', 'local-observed'],
+        rows: [
+          servedRow('root', 'root', 1),
+          servedRow('child', 'root', 2),
+          servedRow('alone', 'alone', 3),
+          ...extraRows,
+        ],
+        sourceAuthorities: Array.from({ length: 3 + extraRows.length }, () => 'local-observed' as const),
         support: servedSupport,
       }),
       dbPath,
@@ -405,6 +416,28 @@ describe('compare-stored-guards served revision family', () => {
     }
     expect(second).toEqual(first);
     const text = JSON.stringify(first);
+    for (const secret of ['root', 'child', 'alone', 'synthetic', 'session-row-v1', path.dirname(dbPath)]) {
+      expect([secret, text.includes(secret)]).toEqual([secret, false]);
+    }
+  });
+
+  test('follows the cursor of every page of the sessions and of each campaign’s children', async () => {
+    // A third member, so the campaign's children (its members beside the root) span two pages too.
+    const dbPath = await servedStore(undefined, [servedRow('second', 'root', 4)]);
+    const paged = (await compareStoredGuards(dbPath, { servedPageSize: 1 })).servedRevision;
+    const whole = (await compareStoredGuards(dbPath)).servedRevision;
+
+    // One row a page: the campaign and the plain session make two pages of sessions, the campaign's two
+    // other members two pages of children; a whole page holds each.
+    expect(paged.sessions).toMatchObject(succeeded(2));
+    expect(paged.campaignChildren).toMatchObject(succeeded(2));
+    expect(whole.sessions).toMatchObject(succeeded(1));
+    expect(whole.campaignChildren).toMatchObject(succeeded(1));
+    // Every row is met, whatever page it was on: the root, its two other members and the plain session.
+    expect(paged.sessionDetailAnchor).toMatchObject(succeeded(4));
+    expect(paged.sessionDetailAnchor).toEqual(whole.sessionDetailAnchor);
+    expect(paged.sessionLookup).toEqual(whole.sessionLookup);
+    const text = JSON.stringify(paged);
     for (const secret of ['root', 'child', 'alone', 'synthetic', 'session-row-v1', path.dirname(dbPath)]) {
       expect([secret, text.includes(secret)]).toEqual([secret, false]);
     }
