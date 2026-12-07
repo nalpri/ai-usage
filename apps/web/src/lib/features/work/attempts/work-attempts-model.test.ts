@@ -30,7 +30,7 @@ const list = (
   attempts: WorkAttemptWire[],
   target: Extract<WorkAttemptsListOutput, { ok: true }>['data']['target'],
 ): WorkAttemptsListOutput => ({
-  data: { attempts, generatedAt: '2026-10-22T10:05:00.000Z', skipped: 0, target, truncated: false },
+  data: { attempts, generatedAt: '2026-10-22T10:05:00.000Z', skipped: 0, target, truncated: false, unreadable: [] },
   ok: true,
 });
 const admitted = {

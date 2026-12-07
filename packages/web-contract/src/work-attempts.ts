@@ -209,6 +209,18 @@ export const workAttemptsResolvedTargetSchema = strictObject({
   sourceSessionId: idSchema,
 });
 
+/**
+ * A stored attempt the reader refused on re-validation whose reservation the operator can still
+ * release from the Work view: its id, state, the instant contact was lost, and whether it still
+ * holds its reservation. Nothing else of the row is served.
+ */
+const workAttemptUnreadableSchema = strictObject({
+  attemptId: idSchema,
+  endedAt: nullable(timestampSchema),
+  reservationHeld: boolean(),
+  state: picklist(REVIEW_ATTEMPT_STATES),
+});
+
 export const workAttemptsListDataSchema = strictObject({
   attempts: pipe(array(workAttemptSchema), maxLength(REVIEW_ATTEMPT_BOUNDS.maxListLimit)),
   generatedAt: timestampSchema,
@@ -216,6 +228,8 @@ export const workAttemptsListDataSchema = strictObject({
   skipped: countSchema,
   target: nullable(workAttemptsResolvedTargetSchema),
   truncated: boolean(),
+  /** The skipped rows the operator can still release, counted in `skipped` too. */
+  unreadable: pipe(array(workAttemptUnreadableSchema), maxLength(REVIEW_ATTEMPT_BOUNDS.maxListLimit)),
 });
 
 export const workAttemptsListErrorTags = ['ForbiddenDemo', 'IncompatibleStore', 'Unavailable'] as const;
