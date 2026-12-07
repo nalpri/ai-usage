@@ -673,7 +673,7 @@
       revision,
     };
   };
-  const cleanupProjectWarning = (warning: UsageReportWarning, refresh: () => Promise<void>): void => {
+  const cleanupProjectWarning = (warning: UsageReportWarning): void => {
     const groupId = warning.groupId;
     if (!groupId || cleaningProjectWarningGroupId !== undefined) {
       return;
@@ -682,8 +682,8 @@
     projectWarningCleanupError = undefined;
     const run = async (): Promise<void> => {
       const loaded = await loadProjectGroupConfigs();
+      // The save's success reads this destination again, as for the editor's save.
       await persistProjectGroups(projectGroupsAfterWarningCleanup(loaded.groups, warning), loaded.revision);
-      await refresh();
     };
     run()
       .catch((error: unknown) => {
@@ -720,10 +720,7 @@
   {omittedSupportItemCount}
   {presentMachineLabel}
   {...cleaningProjectWarningGroupId === undefined ? {} : { cleaningProjectWarningGroupId }}
-  onCleanupProjectWarning={(warning) =>
-    cleanupProjectWarning(warning, async () => {
-      await destinationQuery.refetch();
-    })}
+  onCleanupProjectWarning={cleanupProjectWarning}
   {warnings}
 />
 {#if projectWarningCleanupError}

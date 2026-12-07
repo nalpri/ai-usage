@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import type { ProjectGroupConfig } from '@ai-usage/report-core/project-group';
+import type { UsageReportWarning } from '@ai-usage/report-core/report-data';
 import type { SaveProjectGroupsInput } from '@ai-usage/web-contract/report';
 import { MutationObserver, onlineManager, QueryObserver } from '@tanstack/svelte-query';
 import { createWebQueryClient } from '../../../query/client';
@@ -7,7 +8,7 @@ import { saveProjectGroupsMutationOptions } from '../../../query/options/report'
 import { reportDestinationKey } from '../../../query/options/report-destination';
 import { queryPolicy } from '../../../query/policies';
 import { buildProjectGroupReferenceCommand } from '../project-group-control';
-import { saveProjectGroupsAtRevision } from './project';
+import { projectGroupsAfterWarningCleanup, saveProjectGroupsAtRevision } from './project';
 import { createProjectGroupSave } from './project-group-save';
 
 const groups: readonly ProjectGroupConfig[] = [{ id: 'group-1', name: 'Fixture group', sources: [] }];
@@ -131,17 +132,23 @@ describe('createProjectGroupSave', () => {
     const revision = 'revision-1';
     // The report's probe: no revision while a read of the destination waits for a network.
     const readRevision = (): string | undefined => (destination.getCurrentResult().isPaused ? undefined : revision);
-    /** One mounted editor: each call is a new `createProjectGroupSave`, as a remount makes. */
-    const editor = () =>
-      createProjectGroupSave({
-        onSave: async (next) => {
-          await saveProjectGroupsAtRevision(next, revision, readRevision, async (groupsToSend, current) => {
-            await transport.mutate(await buildProjectGroupReferenceCommand(groupsToSend, current));
-          });
-        },
-        queryClient,
+    /** The report's `persistProjectGroups`, shared by the editor and the warning cleanup. */
+    const persist = async (next: readonly ProjectGroupConfig[]): Promise<void> => {
+      await saveProjectGroupsAtRevision(next, revision, readRevision, async (groupsToSend, current) => {
+        await transport.mutate(await buildProjectGroupReferenceCommand(groupsToSend, current));
       });
+    };
+    /** One mounted editor: each call is a new `createProjectGroupSave`, as a remount makes. */
+    const editor = () => createProjectGroupSave({ onSave: persist, queryClient });
+    /**
+     * The report's warning cleanup: the shown groups less the warning's selectors, then saved. The
+     * save's success reads the destination again; nothing after it waits for a network.
+     */
+    const cleanupWarning = async (shown: readonly ProjectGroupConfig[], warning: UsageReportWarning): Promise<void> => {
+      await persist(projectGroupsAfterWarningCleanup(shown, warning));
+    };
     return {
+      cleanupWarning,
       get destinationReads(): number {
         return destinationReads;
       },
@@ -206,6 +213,47 @@ describe('createProjectGroupSave', () => {
       onlineManager.setOnline(true);
       live.unsubscribe();
       live.queryClient.unmount();
+    }
+  });
+
+  const shownWithStaleSource: readonly ProjectGroupConfig[] = [
+    {
+      id: 'group-1',
+      name: 'Fixture group',
+      sources: [
+        { machineId: 'machine-fixture', project: 'fixture-project' },
+        { machineId: 'machine-fixture', project: 'stale-project' },
+      ],
+    },
+  ];
+  const staleSourceWarning: UsageReportWarning = {
+    groupId: 'group-1',
+    message: 'One selector is stale.',
+    reason: 'partial-group',
+    selectors: [{ machineId: 'machine-fixture', project: 'stale-project' }],
+  };
+
+  test('a warning cleanup from the live report settles while the browser reports itself offline', async () => {
+    const live = liveReport();
+    onlineManager.setOnline(false);
+    try {
+      await live.cleanupWarning(shownWithStaleSource, staleSourceWarning);
+      expect(live.sentGroupIds()).toEqual([['group-1']]);
+      expect(live.queryClient.getQueryState(reportDestinationKey())?.isInvalidated).toBe(true);
+    } finally {
+      onlineManager.setOnline(true);
+      live.unsubscribe();
+    }
+  });
+
+  test('a warning cleanup from the live report settles once the report destination has been read again', async () => {
+    const live = liveReport();
+    try {
+      await live.cleanupWarning(shownWithStaleSource, staleSourceWarning);
+      expect(live.destinationReads).toBe(1);
+      expect(live.queryClient.getQueryData(reportDestinationKey())).toBe('destination-after-save');
+    } finally {
+      live.unsubscribe();
     }
   });
 });
