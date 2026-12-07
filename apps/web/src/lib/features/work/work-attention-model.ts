@@ -19,6 +19,7 @@ import {
   type WorkRoot,
   workSessionKeyString,
 } from '@ai-usage/report-core/work-attention';
+import { isWorkRequestDeclaration } from '@ai-usage/report-core/work-attention-interpretation';
 import { displayTitle } from '../../foundation/presentation/display-title';
 import { fmtAge } from '../../foundation/presentation/format';
 
@@ -550,6 +551,9 @@ export const workRootPastProposalIds = (root: WorkRoot): ReadonlySet<string> =>
       .flatMap(({ evidence }) => evidence),
   );
 
+/** What the declaration asks, read as the interpretation read it (ADR 0082), never by its raw status. */
+export const workRootDeclaredRequest = ({ declared }: WorkRoot): string | null =>
+  declared && isWorkRequestDeclaration(declared.status, declared.needsAction) ? declared.needsAction : null;
 /** What the person can do next, in one line; `null` when nothing is asked of them. */
 export const workRootNextAction = (root: WorkRoot): string | null => {
   if (root.key.harness === 'codex' && root.attention === 'human-request') {
@@ -557,12 +561,12 @@ export const workRootNextAction = (root: WorkRoot): string | null => {
   }
   switch (workRootStanding(root)) {
     case 'current':
-      if (root.declared?.status === 'review_ready') {
-        return 'Review the change, then tell the session in Claude Desktop.';
+      if (workRootDeclaredRequest(root) === null) {
+        return 'Read the new Jira reply, then resume the session.';
       }
-      return root.declared?.needsAction
-        ? 'Answer in Claude Desktop.'
-        : 'Read the new Jira reply, then resume the session.';
+      return root.declared?.status === 'review_ready'
+        ? 'Review the change, then tell the session in Claude Desktop.'
+        : 'Answer in Claude Desktop.';
     case 'reconsider':
       return isDormant(root)
         ? `Nothing happened in it for over ${DORMANT_DAYS} days; answer or archive the session in Claude Desktop to settle it.`

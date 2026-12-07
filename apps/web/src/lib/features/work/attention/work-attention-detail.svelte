@@ -32,6 +32,7 @@
     workFactInstant,
     workFactSummary,
     workHarnessLabel,
+    workRootDeclaredRequest,
     workRootId,
     workRootLastDecision,
     workRootNativeRequests,
@@ -112,9 +113,7 @@
   const nativeRequests = $derived(workRootNativeRequests(root));
   const activity = $derived(workRootObservedActivity(root));
   const next = $derived(workRootNextAction(root));
-  const request = $derived(
-    root.declared?.needsAction ?? (root.declared?.status === 'review_ready' ? 'Review requested' : null),
-  );
+  const request = $derived(workRootDeclaredRequest(root));
   const resetChildren = (_id: string): void => {
     childrenOpen = false;
   };

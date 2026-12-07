@@ -25,6 +25,7 @@ import {
   workCodexCoverage,
   workFactSummary,
   workFilterOptions,
+  workRootDeclaredRequest,
   workRootDormantNote,
   workRootFactChips,
   workRootId,
@@ -544,6 +545,56 @@ describe('Work attention standing, last decision and next action (ADR 0056)', ()
     expect(workRootLastDecision(all)?.kind).toBe('request-answered');
     const earlierOnly = settled(['earlier-request-superseded', 'earlier-request-answered']);
     expect(workRootLastDecision(earlierOnly)?.kind).toBe('earlier-request-answered');
+  });
+
+  test('the request line and the next action follow the reading of the declaration, never its raw status (ADR 0082)', () => {
+    const resting = rootNamed('Viz lineage exploration');
+    const at = canonicalInstantFromDate(new Date(WORK_DEMO_TIME));
+    const reading = (kind: WorkInterpretationKind) => ({ evidence: [], kind, text: kind, uncertainty: '' });
+    const rootWith = (
+      declared: WorkRoot['declared'],
+      attention: WorkRoot['attention'],
+      kinds: readonly WorkInterpretationKind[],
+    ): WorkRoot => ({ ...resting, attention, declared, interpretations: kinds.map(reading), reconsidered: false });
+    const declaration = (
+      status: 'blocked' | 'completed' | 'review_ready',
+      needsAction: string | null,
+    ): WorkRoot['declared'] => ({ at, detail: 'Declared detail.', needsAction, status });
+    const answer = 'Answer in Claude Desktop.';
+    const review = 'Review the change, then tell the session in Claude Desktop.';
+    const jira = 'Read the new Jira reply, then resume the session.';
+    // [case, root as the read assembles it, request line, next action]
+    const table: readonly (readonly [string, WorkRoot, string | null, string | null])[] = [
+      [
+        'blocked with an action',
+        rootWith(declaration('blocked', 'Pick a layout?'), 'human-request', ['request-open']),
+        'Pick a layout?',
+        answer,
+      ],
+      [
+        'review_ready with an action',
+        rootWith(declaration('review_ready', 'Review the migration.'), 'human-request', ['review-ready']),
+        'Review the migration.',
+        review,
+      ],
+      [
+        'review_ready without an action, nothing else',
+        rootWith(declaration('review_ready', null), 'none', []),
+        null,
+        null,
+      ],
+      [
+        'review_ready without an action, kept by a Jira reply',
+        rootWith(declaration('review_ready', null), 'human-request', ['jira-reply-arrived']),
+        null,
+        jira,
+      ],
+      ['completed', rootWith(declaration('completed', 'Merge it.'), 'none', []), null, null],
+      ['no declaration', rootWith(null, 'none', []), null, null],
+    ];
+    expect(table.map(([name, root]) => [name, workRootDeclaredRequest(root), workRootNextAction(root)])).toEqual(
+      table.map(([name, , request, next]) => [name, request, next]),
+    );
   });
 
   test('an earlier question replaced by a later declaration stays dated without an inferred answer, dated by its own fact', () => {

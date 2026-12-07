@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import { fileURLToPath } from 'node:url';
+import type { WorkRoot } from '@ai-usage/report-core/work-attention';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import type { Component } from 'svelte';
 import { createServer } from 'vite';
@@ -435,6 +436,65 @@ describe('Work resume surface server rendering of request standings (ADR 0056)',
     expect(body).toContain('you wrote to the session at');
     expect(body).not.toContain('data-work-decision');
   });
+});
+
+test('a review-ready report shows its declared status without request wording, in the row and the detail (ADR 0082)', () => {
+  const resting = dataset.roots.find((root) => root.title === 'Viz lineage exploration');
+  if (!resting?.declared) {
+    throw new Error('Synthetic resting root with a declaration is missing');
+  }
+  const report: WorkRoot = {
+    ...resting,
+    archived: false,
+    attention: 'none',
+    declared: { ...resting.declared, needsAction: null, status: 'review_ready' },
+    interpretations: [],
+  };
+  // The same report kept in Needs you by a Jira reply alone: the next action is the reply's.
+  const kept: WorkRoot = {
+    ...report,
+    attention: 'human-request',
+    interpretations: [{ evidence: [], kind: 'jira-reply-arrived', text: 'A Jira reply arrived.', uncertainty: '' }],
+  };
+  const page = (root: WorkRoot): string =>
+    withoutMarkers(
+      render(fixture, {
+        props: {
+          board: {
+            dataset: { ...dataset, roots: [root] },
+            onFocusRow: noop,
+            onSearch: noop,
+            onSelect: noop,
+            search: EMPTY_WORK_ATTENTION_SEARCH,
+            selectedId: workRootId(root),
+          },
+          detail: {
+            loadedRows: [],
+            mode: 'demo',
+            onClose: noop,
+            providers: [],
+            quotaUnavailable: true,
+            reference: dataset.generatedAt,
+            revision: WORK_DEMO_REVISION,
+            root,
+            sessionClient,
+          },
+        },
+      }).body.replaceAll(/\s+/g, ' '),
+    );
+  for (const root of [report, kept]) {
+    const body = page(root);
+    const detail = body.slice(body.indexOf('data-work-detail='));
+    expect(body).not.toContain('Review requested');
+    expect(body).toContain('review ready ·');
+    expect(detail).not.toContain('data-work-question');
+    expect(detail).not.toContain(' asked ');
+    expect(detail).toContain('declared ');
+  }
+  expect(page(report)).not.toContain('Next:');
+  const keptBody = page(kept);
+  expect(occurrences(keptBody, 'Next: Read the new Jira reply, then resume the session.')).toBe(2);
+  expect(keptBody).not.toContain('Review the change');
 });
 
 test('native Codex questions keep individual answers, pending text and native provenance', () => {
