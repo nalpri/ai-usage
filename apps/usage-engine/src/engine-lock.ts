@@ -784,7 +784,7 @@ const electRecoveryClaim = async (
 };
 
 const lstatUnlessAbsent = (filePath: string): Promise<Stats | undefined> =>
-  lstat(filePath).catch((error: unknown) => {
+  lstat(filePath).catch((error: unknown): undefined => {
     if (errorHasCode(error, 'ENOENT')) {
       return;
     }
