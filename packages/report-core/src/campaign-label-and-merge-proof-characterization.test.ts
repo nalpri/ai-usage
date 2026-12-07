@@ -15,7 +15,7 @@ import {
   parseCampaignLabelOverrideMutation,
   parseCampaignLabelOverrides,
 } from './campaign-label';
-import { parseMergePreviewProof } from './merge-proof';
+import { parseMergeConfirmationToken, parseMergeDocumentDigest, parseMergePreviewProof } from './merge-proof';
 
 type Outcome =
   | { readonly frozen: boolean; readonly kind: 'accepted'; readonly output: unknown }
@@ -577,6 +577,23 @@ for (const [name, value, valid] of digestValues) {
     outcome: valid ? accepted(proof({ documentDigest: value }), true) : refused(DIGEST_MESSAGE),
   });
 }
+
+/** The scalar parsers refuse with the message the proof parser reports for the same value. */
+const scalarCases = (values: readonly [string, unknown, boolean][], message: string): Case[] =>
+  values.map(([name, value, valid]) => ({
+    input: value,
+    name: `scalar: ${name}`,
+    // A string reads as frozen (`Object.isFrozen` of a primitive is true).
+    outcome: valid ? accepted(value, true) : refused(message),
+  }));
+
+describe('characterization: parseMergeConfirmationToken', () => {
+  runCases(parseMergeConfirmationToken, scalarCases(tokenValues, TOKEN_MESSAGE));
+});
+
+describe('characterization: parseMergeDocumentDigest', () => {
+  runCases(parseMergeDocumentDigest, scalarCases(digestValues, DIGEST_MESSAGE));
+});
 
 describe('characterization: parseCampaignLabelOverrideMutation', () => {
   runCases(parseCampaignLabelOverrideMutation, mutationCases);

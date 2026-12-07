@@ -21,6 +21,9 @@ export interface MergePreviewProof {
   readonly documentDigest: MergeDocumentDigest;
 }
 
+const MERGE_DOCUMENT_DIGEST_MESSAGE = 'Merge document digest must be a lowercase SHA-256 digest';
+const MERGE_CONFIRMATION_TOKEN_MESSAGE = 'Merge confirmation token must be a supported canonical token';
+
 const MERGE_DOCUMENT_DIGEST_PATTERN = /^[0-9a-f]{64}$/;
 const MERGE_CONFIRMATION_TOKEN_PATTERN = /^v1\.[0-9a-f]{64}$/;
 
@@ -32,14 +35,14 @@ export const isMergeConfirmationToken = (value: unknown): value is MergeConfirma
 
 export const parseMergeDocumentDigest = (value: unknown): MergeDocumentDigest => {
   if (!isMergeDocumentDigest(value)) {
-    throw new Error('Merge document digest must be a lowercase SHA-256 digest');
+    throw new Error(MERGE_DOCUMENT_DIGEST_MESSAGE);
   }
   return value;
 };
 
 export const parseMergeConfirmationToken = (value: unknown): MergeConfirmationToken => {
   if (!isMergeConfirmationToken(value)) {
-    throw new Error('Merge confirmation token must be a supported canonical token');
+    throw new Error(MERGE_CONFIRMATION_TOKEN_MESSAGE);
   }
   return value;
 };
@@ -48,10 +51,10 @@ const MERGE_PREVIEW_PROOF_TYPE = 'Merge preview proof must be an object';
 const MERGE_PREVIEW_PROOF_SHAPE = 'Merge preview proof contains unknown or missing fields';
 
 const MergeConfirmationTokenSchema = Schema.declare(isMergeConfirmationToken, {
-  message: 'Merge confirmation token must be a supported canonical token',
+  message: MERGE_CONFIRMATION_TOKEN_MESSAGE,
 });
 const MergeDocumentDigestSchema = Schema.declare(isMergeDocumentDigest, {
-  message: 'Merge document digest must be a lowercase SHA-256 digest',
+  message: MERGE_DOCUMENT_DIGEST_MESSAGE,
 });
 const decodeConfirmationToken = Schema.decodeUnknownResult(MergeConfirmationTokenSchema);
 const decodeDocumentDigest = Schema.decodeUnknownResult(MergeDocumentDigestSchema);
