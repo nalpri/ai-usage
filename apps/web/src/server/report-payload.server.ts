@@ -14,10 +14,12 @@ import {
   type WebReportRevisionManifest,
   type WebReportRevisionManifestResult,
 } from '../lib/features/report/web-report-payload';
+import { ReportRpcServiceError } from '../lib/server/rpc/report';
 import { validateTrustedLocalRequest } from './local-request-trust.server';
 import {
   type ExecuteUsageEngineCommandOptions,
   executeUsageEngineCommandToCompletion,
+  UsageEngineCommandCompletionError,
 } from './usage-engine-command.server';
 import { resolveUsageEngineControlClientForServer } from './usage-engine-control-resolver.server';
 import type { UsageReadModel, UsageReadModelCallOptions } from './usage-read-model.server';
@@ -124,7 +126,20 @@ export const saveProjectGroupsForServer = async (
     throw new Error('Expected a path-free project group reference command.');
   }
   const control = controlValue ?? (await resolveUsageEngineControlClientForServer());
-  await executeToCompletion(control, command, options);
+  try {
+    await executeToCompletion(control, command, options);
+  } catch (error) {
+    // The engine refuses a replacement read from groups that have changed since (ADR 0116): a conflict
+    // the reader can act on. Every other failure keeps the unavailable answer.
+    if (error instanceof UsageEngineCommandCompletionError && error.code === 'project-groups-stale') {
+      throw new ReportRpcServiceError(
+        'Conflict',
+        'Project groups changed since this report was read. Save again once it shows the new data.',
+        'project-groups-stale',
+      );
+    }
+    throw error;
+  }
   return { accepted: true };
 };
 

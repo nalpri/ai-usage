@@ -6,7 +6,12 @@ import {
   focusedOverviewFingerprint,
   focusedRevisionFingerprint,
 } from '@ai-usage/report-core/focused-report-query';
+import { parseWebUsageEngineCommand } from '@ai-usage/usage-engine-control';
+import type { UsageEngineControlClient } from '@ai-usage/usage-engine-control/client';
+import type { SaveProjectGroupsInput } from '@ai-usage/web-contract/report';
 import { call } from '@orpc/server';
+import { saveProjectGroupsForServer } from '../../../server/report-payload.server';
+import { UsageEngineCommandCompletionError } from '../../../server/usage-engine-command.server';
 import { createReportRpcRouter, ReportRpcServiceError, type ReportRpcServices } from './report';
 
 const revision = 'revision-a';
@@ -202,6 +207,71 @@ describe('report RPC handler', () => {
       code: 'Unavailable',
       data: { reason: 'warming' },
       message: 'Revision cache is warming.',
+    });
+  });
+
+  describe('a project group save the engine refuses', () => {
+    const saveInput: SaveProjectGroupsInput = {
+      command: 'replace-project-groups-by-reference',
+      projectGroups: [{ id: 'group-a', name: 'Group A', sources: [`project-source:${'a'.repeat(64)}`] }],
+      revision: 'publication-a',
+    };
+    const unusedControl: UsageEngineControlClient = {
+      cancelCommand: () => Promise.reject(new Error('Unexpected command cancellation')),
+      changes: () => ({
+        [Symbol.asyncIterator]: () => ({
+          next: () => Promise.reject(new Error('Unexpected event subscription')),
+        }),
+      }),
+      execute: () => Promise.reject(new Error('Unexpected command admission')),
+      getStatus: () => Promise.reject(new Error('Unexpected status read')),
+    };
+    /** The public error a save gets when the engine fails its command with `code`, through the server's save. */
+    const publicErrorFor = async (code: UsageEngineCommandCompletionError['code']): Promise<unknown> => {
+      const router = createReportRpcRouter({
+        ...createServices(),
+        saveProjectGroups: async (input) => {
+          const command = parseWebUsageEngineCommand(input);
+          if (command.command !== 'replace-project-groups-by-reference') {
+            throw new Error('Expected a project group reference command.');
+          }
+          await saveProjectGroupsForServer(command, unusedControl, () =>
+            Promise.reject(new UsageEngineCommandCompletionError(code, 'Usage engine command failed.')),
+          );
+          return { accepted: true as const };
+        },
+      });
+      const error = await caught(call(router.projectGroup.save, saveInput));
+      if (!(typeof error === 'object' && error !== null && 'toJSON' in error && typeof error.toJSON === 'function')) {
+        throw new Error('Expected a public error.');
+      }
+      return JSON.stringify(error.toJSON());
+    };
+
+    test('as stale is a conflict that says what changed and when to save again', async () => {
+      expect(await publicErrorFor('project-groups-stale')).toBe(
+        JSON.stringify({
+          defined: true,
+          code: 'Conflict',
+          status: 500,
+          message: 'Project groups changed since this report was read. Save again once it shows the new data.',
+          data: { reason: 'project-groups-stale' },
+        }),
+      );
+    });
+
+    test('for any other reason keeps the unavailable answer', async () => {
+      for (const code of ['command-rejected', 'command-failed', 'engine-unavailable', 'timeout'] as const) {
+        expect(await publicErrorFor(code)).toBe(
+          JSON.stringify({
+            defined: true,
+            code: 'EngineUnavailable',
+            status: 500,
+            message: 'Project groups are temporarily unavailable.',
+            data: {},
+          }),
+        );
+      }
     });
   });
 
