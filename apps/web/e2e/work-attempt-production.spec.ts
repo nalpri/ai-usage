@@ -31,6 +31,7 @@ const WORK_ATTENTION_PATH = '/rpc/work/attention';
 const ROUTING_CONTEXT_PATH = '/rpc/workRouting/context';
 const ATTEMPTS_LIST_PATH = '/rpc/workAttempts/list';
 const ATTEMPTS_START_PATH = '/rpc/workAttempts/start';
+const QUALIFY_PATH = '/rpc/workRouting/qualify';
 const COLLECTION_TIMEOUT_MS = 60_000;
 const ATTEMPT_TIMEOUT_MS = 45_000;
 const START_LABEL = 'Start read-only review (Claude Code)';
@@ -285,4 +286,102 @@ test('a routing context the server cannot read says so with a Retry that keeps f
   await page.keyboard.press('Enter');
   await expect(aside.locator('[data-work-read-failure]').filter({ hasText: 'Routing context' })).toHaveCount(0);
   await expect(aside.getByText('Routing qualification on this machine', { exact: true })).toBeVisible();
+});
+
+test('a failed refresh keeps the attempts and routing read, says they may be out of date and closes the launch', async ({
+  page,
+  request,
+}) => {
+  expect(
+    process.env[WORK_ATTEMPT_FIXTURE_ENVIRONMENT_KEY],
+    `set ${WORK_ATTEMPT_FIXTURE_ENVIRONMENT_KEY}=1 so production-server.ts seeds the review fixture`,
+  ).toBe('1');
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const serverNow = await waitForEngineFacts(request);
+  await page.clock.install({ time: serverNow });
+  let failReads = false;
+  const failWith = async (route: Parameters<Parameters<Page['route']>[1]>[0], body: Record<string, unknown>) =>
+    await route.fulfill({
+      body: encodeRpcResponseBody({ data: {}, defined: true, status: 500, ...body }),
+      contentType: 'application/json',
+      headers: { 'x-ai-usage-expected-error': 'shell-route' },
+      status: 500,
+    });
+  await page.route(`**${ATTEMPTS_LIST_PATH}*`, async (route) => {
+    if (!failReads) {
+      await route.continue();
+      return;
+    }
+    await failWith(route, { code: 'Unavailable', message: 'Review attempts could not be read from the usage store.' });
+  });
+  await page.route(`**${ROUTING_CONTEXT_PATH}*`, async (route) => {
+    if (!failReads) {
+      await route.continue();
+      return;
+    }
+    await failWith(route, {
+      code: 'Unavailable',
+      data: { reason: 'work-routing-context-unavailable' },
+      message: 'Review routing context could not be read safely.',
+    });
+  });
+  // The start answers the engine's refusal, so nothing launches; its refresh of the list is what fails.
+  await page.route(`**${ATTEMPTS_START_PATH}*`, async (route) => {
+    await route.fulfill({
+      body: encodeRpcResponseBody({
+        error: { message: 'A review is already live for this target.', reason: 'attempt-already-live', tag: 'Refused' },
+        ok: false,
+      }),
+      contentType: 'application/json',
+      status: 200,
+    });
+  });
+  await page.route(`**${QUALIFY_PATH}*`, async (route) => {
+    await failWith(route, {
+      code: 'EngineUnavailable',
+      message: 'The engine could not qualify the routing; it may be stopped or busy.',
+    });
+  });
+  await page.goto(`/work/sessions?root=${BLOCKED_ROOT_ID}`);
+  await waitForHydratedWork(page);
+  const aside = page.getByRole('main').locator('[data-work-aside]');
+  await expect(aside.getByText('Routing qualification on this machine', { exact: true })).toBeVisible();
+  const attempts = aside.locator('[data-work-attempts]');
+  await expect(attempts.getByText('Reading review attempts…')).toHaveCount(0);
+  const keptAttempts = await attempts.locator('[data-work-attempt]').count();
+  await aside.getByRole('button', { name: 'Run simulation', exact: true }).click();
+  const start = aside.getByRole('button', { name: START_LABEL });
+  await expect(start).toBeVisible();
+
+  // The list read again after the refused start fails: the list stays, the failure is said, the launch closes.
+  failReads = true;
+  await start.click();
+  await expect(aside.getByRole('status').filter({ hasText: 'Not started: A review is already live' })).toBeVisible();
+  const attemptsFailure = attempts.locator('[data-work-read-failure]');
+  await expect(attemptsFailure.getByRole('alert')).toContainText(
+    'Review attempts unavailable (Unavailable: Review attempts could not be read from the usage store.). The review attempts below are the last answer read and may be out of date.',
+  );
+  await expect(attempts.locator('[data-work-attempt]')).toHaveCount(keptAttempts);
+  await expect(start).toHaveCount(0);
+  await expect(aside.getByText('Launch is not possible: review attempts are unavailable (Unavailable).')).toBeVisible();
+
+  // The context read again after a qualification fails: the summary stays and the failure is said beside it.
+  await aside.getByRole('button', { name: 'Qualify now with the engine' }).click();
+  await expect(aside.getByText('Engine qualification unavailable (EngineUnavailable:')).toBeVisible();
+  const contextFailure = aside.locator('[data-work-read-failure]').filter({ hasText: 'Routing context unavailable' });
+  await expect(contextFailure.getByRole('alert')).toContainText(
+    'Routing context unavailable (Unavailable: Review routing context could not be read safely.). The routing context below is the last answer read and may be out of date.',
+  );
+  await expect(aside.getByText('Routing qualification on this machine', { exact: true })).toBeVisible();
+  await expectAxeClean(page);
+
+  // With the reads answering again, each Retry asks its read and the failure goes; the launch reopens.
+  failReads = false;
+  await contextFailure.getByRole('region', { name: 'Routing context' }).getByRole('button', { name: 'Retry' }).click();
+  await expect(contextFailure).toHaveCount(0);
+  await attemptsFailure.getByRole('region', { name: 'Review attempts' }).getByRole('button', { name: 'Retry' }).click();
+  await expect(attemptsFailure).toHaveCount(0);
+  // The failed qualification dropped the simulation; simulated again, the launch is offered again.
+  await aside.getByRole('button', { name: 'Run simulation', exact: true }).click();
+  await expect(start).toBeVisible();
 });

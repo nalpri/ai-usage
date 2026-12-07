@@ -64,7 +64,7 @@ export const startReviewLabel = (harness: ReviewCandidate['harness']): string =>
 export interface LaunchGateInput {
   /** The last list read; `null` while none has answered. */
   readonly attempts: WorkAttemptsListData | null;
-  /** The failure of the list read when it has no answer to show. */
+  /** The failure of the list read, whether or not an earlier answer is still shown. */
   readonly attemptsFailure?: Pick<WorkRequestFailure, 'tag'> | null;
   readonly attemptsPending: boolean;
   readonly chosen: ReviewCandidate | undefined;
@@ -97,12 +97,13 @@ export const launchGate = (input: LaunchGateInput): LaunchGate => {
       reason: 'Codex needs a confirmed account fingerprint and an explicit model before launch.',
     };
   }
+  // A failed read closes the gate even with attempts kept on screen: they are facts the page could not confirm.
+  if (input.attemptsFailure) {
+    return { kind: 'closed', reason: `review attempts are unavailable (${input.attemptsFailure.tag}).` };
+  }
   const live = liveAttemptOf(input.attempts);
   if (live) {
     return { kind: 'closed', reason: `a review is already running (attempt ${live.attemptId}); wait for it to end.` };
-  }
-  if (input.attempts === null && input.attemptsFailure) {
-    return { kind: 'closed', reason: `review attempts are unavailable (${input.attemptsFailure.tag}).` };
   }
   if (input.attemptsPending || input.attempts === null) {
     return { kind: 'closed', reason: 'the target checkout and existing attempts are still being read.' };

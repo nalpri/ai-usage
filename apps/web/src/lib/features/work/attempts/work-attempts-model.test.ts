@@ -143,10 +143,13 @@ describe('launch gate', () => {
         launchGate({ ...base, attempts: null, attemptsFailure: { tag: 'IncompatibleStore' }, attemptsPending }),
       ).toEqual({ kind: 'closed', reason: 'review attempts are unavailable (IncompatibleStore).' });
     }
-    // Attempts already read stay the gate's facts through a failed refresh.
-    expect(
-      launchGate({ ...base, attempts: list([attempt('running')], admitted), attemptsFailure: { tag: 'Unavailable' } }),
-    ).toMatchObject({ reason: 'a review is already running (attempt attempt-running); wait for it to end.' });
+    // A failed refresh closes the gate too: the attempts kept on screen are not facts the page could confirm.
+    for (const attempts of [list([], admitted), list([attempt('running')], admitted)]) {
+      expect(launchGate({ ...base, attempts, attemptsFailure: { tag: 'Unavailable' } })).toEqual({
+        kind: 'closed',
+        reason: 'review attempts are unavailable (Unavailable).',
+      });
+    }
     expect(
       launchGate({
         ...base,

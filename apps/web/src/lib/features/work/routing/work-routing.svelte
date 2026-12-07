@@ -426,14 +426,23 @@
       (routing.executors). Availability comes from the engine's executor observations; quota from the stored usage-limit
       observations. Each field names its provenance; nothing is inferred across them.
     </p>
+    <!-- One place for the failure, with or without a context kept below it, so a Retry keeps its region. -->
+    {#if contextError}
+      {@const message = resolvedContext
+        ? `Routing context unavailable (${contextError.tag}: ${contextError.message}).`
+        : `Routing context unavailable (${contextError.tag}: ${contextError.message}). No candidate can be qualified: declarations and executor observations are unknown.`}
+      {@const caveat = resolvedContext
+        ? 'The routing context below is the last answer read and may be out of date.'
+        : 'This does not establish that no candidate qualifies.'}
+      {#if context === undefined}
+        <WorkReadFailure {caveat} class={workMuted} label="Routing context" {message} reads={() => [contextOptions]} />
+      {:else}
+        <!-- A supplied failure: no read of this component behind it, so nothing to ask again. -->
+        <p class={workMuted} role="status">{message} {caveat}</p>
+      {/if}
+    {/if}
     {#if !resolvedContext && contextError}
-      <WorkReadFailure
-        caveat="This does not establish that no candidate qualifies."
-        class={workMuted}
-        label="Routing context"
-        message={`Routing context unavailable (${contextError.tag}: ${contextError.message}). No candidate can be qualified: declarations and executor observations are unknown.`}
-        reads={() => [contextOptions]}
-      />
+      <!-- The failure above says what is known. -->
     {:else if context === undefined && contextQuery.isPending}
       <p class={workMuted} role="status">Reading routing declarations and executor observations…</p>
     {:else if !resolvedContext}
@@ -714,7 +723,7 @@
       attempts={resolvedAttempts}
       failure={attemptsFailure}
       pending={attemptsPending}
-      reads={() => [attemptsOptions]}
+      {...attempts === undefined ? { reads: () => [attemptsOptions] } : {}}
       {...mode === 'live' ? { onRelease: releaseReservation, onStop: stopReview } : {}}
     />
   {/if}

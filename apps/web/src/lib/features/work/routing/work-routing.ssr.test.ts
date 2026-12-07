@@ -195,7 +195,7 @@ describe('Work routing Svelte rendering from a supplied context', () => {
     expect(unavailable).toContain('Current quota observations are unavailable');
   });
 
-  test('a failed context read says its cause and what it does not establish, with a Retry', () => {
+  test('a supplied context failure says its cause and what it does not establish, with no Retry', () => {
     const failed = html({
       context: new ORPCError('Unavailable', {
         data: {},
@@ -210,14 +210,14 @@ describe('Work routing Svelte rendering from a supplied context', () => {
     expect(failed).toContain(
       'Routing context unavailable (Unavailable: Review routing context could not be read safely.). No candidate can be qualified: declarations and executor observations are unknown. This does not establish that no candidate qualifies.',
     );
-    expect(failed).toContain('role="alert"');
-    expect(failed).toContain('data-work-read-failure');
-    expect(failed).toContain('Retry');
+    // A supplied failure has no read of this component behind it: nothing to ask again.
+    expect(failed).not.toContain('data-work-read-failure');
+    expect(failed).not.toContain('Retry');
     expect(failed).not.toContain('Reading routing declarations');
     expect(failed).toContain('Candidate evidence (0)');
   });
 
-  test('a failed attempts read says its cause and what it does not establish, with a Retry', () => {
+  test('a supplied attempts failure says its cause and what it does not establish, with no Retry', () => {
     const failed = html({
       attempts: new ORPCError('IncompatibleStore', {
         data: {},
@@ -233,7 +233,8 @@ describe('Work routing Svelte rendering from a supplied context', () => {
     expect(failed).toContain(
       'Review attempts unavailable (IncompatibleStore: The usage store is not compatible with this version of the application.). This does not establish that this session has no review attempt.',
     );
-    expect(failed).toContain('data-work-read-failure');
+    expect(failed).not.toContain('data-work-read-failure');
+    expect(failed).not.toContain('Retry');
     expect(failed).not.toContain('Reading review attempts');
   });
 

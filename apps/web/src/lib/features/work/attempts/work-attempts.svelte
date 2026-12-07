@@ -40,7 +40,7 @@
   }: {
     /** The last list read; `null` when none has answered. */
     attempts: WorkAttemptsListData | null;
-    /** The failure of the list read; shown while there is no list to show. */
+    /** The failure of the list read; shown alone, or above the last list read as possibly out of date. */
     failure?: WorkRequestFailure | null;
     /**
      * The operator's release of a held reservation (ADR 0055): resolves to the text saying what the
@@ -54,6 +54,7 @@
   } = $props();
   const failureMessage = $derived(failure ? `Review attempts unavailable (${failure.tag}: ${failure.message}).` : null);
   const FAILURE_CAVEAT = 'This does not establish that this session has no review attempt.';
+  const STALE_CAVEAT = 'The review attempts below are the last answer read and may be out of date.';
   let releases = $state<Record<string, { readonly message: string | null; readonly pending: boolean }>>({});
   const release = async (attemptId: string): Promise<void> => {
     if (!onRelease || releases[attemptId]?.pending) {
@@ -111,18 +112,17 @@
 
 <section aria-labelledby="work-attempts-heading" class={workStack} data-work-attempts>
   <h4 class={workHeading} id="work-attempts-heading">Review attempts</h4>
-  {#if attempts === null && failureMessage !== null}
+  <!-- One place for the failure, with or without a list kept below it, so a Retry keeps its region. -->
+  {#if failureMessage !== null}
+    {@const caveat = attempts === null ? FAILURE_CAVEAT : STALE_CAVEAT}
     {#if reads}
-      <WorkReadFailure
-        caveat={FAILURE_CAVEAT}
-        class={workMuted}
-        label="Review attempts"
-        message={failureMessage}
-        {reads}
-      />
+      <WorkReadFailure {caveat} class={workMuted} label="Review attempts" message={failureMessage} {reads} />
     {:else}
-      <p class={workMuted} role="status">{failureMessage} {FAILURE_CAVEAT}</p>
+      <p class={workMuted} role="status">{failureMessage} {caveat}</p>
     {/if}
+  {/if}
+  {#if attempts === null && failureMessage !== null}
+    <!-- The failure above says what is known. -->
   {:else if pending}
     <p class={workMuted} role="status">Reading review attempts…</p>
   {:else if attempts === null}
