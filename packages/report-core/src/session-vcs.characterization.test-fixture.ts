@@ -364,3 +364,9 @@ export const sessionVcsCharacterizationCases = (): CharacterizationCase[] => [
   ...casesFor('parseSessionVcsResolveRequest', parseSessionVcsResolveRequest, resolveRequestInputs()),
   ...casesFor('parseSessionVcsResolveResponse', parseSessionVcsResolveResponse, resolveResponseInputs()),
 ];
+
+/** The resolve inputs, for the contract parity test (plan 148, packet C2 step 4). */
+export const sessionVcsContractInputs = () => ({
+  request: resolveRequestInputs(),
+  response: resolveResponseInputs(),
+});

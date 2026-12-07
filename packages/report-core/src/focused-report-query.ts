@@ -2,6 +2,7 @@
 
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
+import * as SchemaTransformation from 'effect/SchemaTransformation';
 import {
   type AnalyticsGroup,
   type AnalyticsRowInput,
@@ -485,18 +486,20 @@ const parseRevision = (value: unknown): string => parseServedRevision(value, 're
 // schema issue).
 // ---------------------------------------------------------------------------------------------------
 
-const ServedRevisionSchema = Schema.declare(isServedRevision, { expected: 'a canonical opaque identifier' });
+const ServedRevisionSchema = Schema.declare((value: unknown): value is string => isServedRevision(value), {
+  expected: 'a canonical opaque identifier',
+});
 
 /** The scope every focused read shares: the Session filters and range at one served revision. */
-const FocusedReportQueryScopeSchema = Schema.Struct({
+const FocusedReportQueryScopeInputSchema = Schema.Struct({
   filters: SessionQueryFiltersSchema,
   range: SessionQueryRangeSchema,
   revision: ServedRevisionSchema,
 });
 
-type FocusedReportQueryScopeInput = (typeof FocusedReportQueryScopeSchema)['Type'];
+type FocusedReportQueryScopeInput = (typeof FocusedReportQueryScopeInputSchema)['Type'];
 
-const decodeFocusedReportQueryScope = decodeOwned(FocusedReportQueryScopeSchema);
+const decodeFocusedReportQueryScope = decodeOwned(FocusedReportQueryScopeInputSchema);
 
 /** The scope a valid input reads as, normalized as a Session query normalizes its filters. */
 const buildFocusedReportQueryScope = (scope: FocusedReportQueryScopeInput): FocusedReportQueryScope => {
@@ -510,6 +513,21 @@ const buildFocusedReportQueryScope = (scope: FocusedReportQueryScopeInput): Focu
   });
   return { filters: parsed.filters, range: parsed.range, revision: parsed.revision };
 };
+
+/** The scope as `parseFocusedReportQueryScope` returns it: decided by the same schema, normalized by the same build. */
+const FocusedReportQueryScopeSchema = FocusedReportQueryScopeInputSchema.pipe(
+  Schema.decodeTo(
+    // A normalized scope is itself a valid scope.
+    Schema.declare(
+      (value: unknown): value is FocusedReportQueryScope => Result.isSuccess(decodeFocusedReportQueryScope(value)),
+      { expected: 'a normalized focused report scope' },
+    ),
+    SchemaTransformation.transform<FocusedReportQueryScope, FocusedReportQueryScopeInput>({
+      decode: (scope) => buildFocusedReportQueryScope(scope),
+      encode: (scope) => scope,
+    }),
+  ),
+);
 
 const refuseFocusedReportQueryScope = (value: unknown, issues: readonly BoundaryIssue[]): never => {
   const record = requireRecord(value, 'focused report query');
@@ -533,7 +551,8 @@ export const parseFocusedReportQueryScope = (value: unknown): FocusedReportQuery
   return buildFocusedReportQueryScope(value as FocusedReportQueryScopeInput);
 };
 
-const FocusedOverviewRequestSchema = Schema.Struct({
+/** An overview request, its scope normalized as the parser normalizes it. Exported for the web contract. */
+export const FocusedOverviewRequestSchema = Schema.Struct({
   includeAdvanced: Schema.Boolean,
   query: FocusedReportQueryScopeSchema,
   timeline: Schema.Struct({
@@ -569,7 +588,7 @@ export const parseFocusedOverviewRequest = (value: unknown): FocusedOverviewRequ
   if (Result.isFailure(decoded)) {
     return refuseFocusedOverviewRequest(value, decoded.failure);
   }
-  const request = value as (typeof FocusedOverviewRequestSchema)['Type'];
+  const request = value as Omit<FocusedOverviewRequest, 'query'> & { readonly query: FocusedReportQueryScopeInput };
   return {
     includeAdvanced: request.includeAdvanced,
     query: buildFocusedReportQueryScope(request.query),
@@ -577,12 +596,34 @@ export const parseFocusedOverviewRequest = (value: unknown): FocusedOverviewRequ
   };
 };
 
-const FocusedBreakdownRequestSchema = Schema.Struct({
+const FocusedBreakdownRequestInputSchema = Schema.Struct({
   includeObservatory: Schema.optional(Schema.Literal(true)),
-  query: FocusedReportQueryScopeSchema,
+  query: FocusedReportQueryScopeInputSchema,
 });
 
-const decodeFocusedBreakdownRequest = decodeOwned(FocusedBreakdownRequestSchema);
+type FocusedBreakdownRequestInput = (typeof FocusedBreakdownRequestInputSchema)['Type'];
+
+const decodeFocusedBreakdownRequest = decodeOwned(FocusedBreakdownRequestInputSchema);
+
+const buildFocusedBreakdownRequest = (request: FocusedBreakdownRequestInput): FocusedBreakdownRequest => ({
+  query: buildFocusedReportQueryScope(request.query),
+  ...(request.includeObservatory === true ? { includeObservatory: true } : {}),
+});
+
+/** A breakdown request as `parseFocusedBreakdownRequest` returns it. Exported for the web contract. */
+export const FocusedBreakdownRequestSchema = FocusedBreakdownRequestInputSchema.pipe(
+  Schema.decodeTo(
+    // A normalized request is itself a valid request.
+    Schema.declare(
+      (value: unknown): value is FocusedBreakdownRequest => Result.isSuccess(decodeFocusedBreakdownRequest(value)),
+      { expected: 'a normalized breakdown request' },
+    ),
+    SchemaTransformation.transform<FocusedBreakdownRequest, FocusedBreakdownRequestInput>({
+      decode: (request) => buildFocusedBreakdownRequest(request),
+      encode: (request) => request,
+    }),
+  ),
+);
 
 const refuseFocusedBreakdownRequest = (value: unknown, issues: readonly BoundaryIssue[]): never => {
   const record = requireRecord(value, 'breakdown request');
@@ -599,14 +640,11 @@ export const parseFocusedBreakdownRequest = (value: unknown): FocusedBreakdownRe
   if (Result.isFailure(decoded)) {
     return refuseFocusedBreakdownRequest(value, decoded.failure);
   }
-  const request = value as (typeof FocusedBreakdownRequestSchema)['Type'];
-  return {
-    query: buildFocusedReportQueryScope(request.query),
-    ...(request.includeObservatory === true ? { includeObservatory: true } : {}),
-  };
+  return buildFocusedBreakdownRequest(value as FocusedBreakdownRequestInput);
 };
 
-const FocusedRevisionRequestSchema = Schema.Struct({ revision: ServedRevisionSchema });
+/** A request for the support of one served revision. Exported for the web contract. */
+export const FocusedRevisionRequestSchema = Schema.Struct({ revision: ServedRevisionSchema });
 
 const decodeFocusedRevisionRequest = decodeOwned(FocusedRevisionRequestSchema);
 

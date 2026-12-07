@@ -493,3 +493,10 @@ export const focusedReportQueryCharacterizationCases = (): CharacterizationCase[
     [['the request', revisionRequest]],
   ),
 ];
+
+/** The request inputs, for the contract parity test (plan 148, packet C2 step 4). */
+export const focusedRequestContractInputs = () => ({
+  breakdown: breakdownRequestInputs(),
+  overview: overviewRequestInputs(),
+  revision: revisionRequestInputs(),
+});

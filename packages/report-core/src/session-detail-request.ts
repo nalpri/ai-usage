@@ -20,7 +20,9 @@ const MAX_ROW_ID_LENGTH = 512;
 
 /** The session detail request (unknown keys refused). Exported for the web contract's input schema. */
 export const SessionDetailRequestSchema = Schema.Struct({
-  revision: Schema.declare(isServedRevision, { expected: 'a canonical opaque identifier' }),
+  revision: Schema.declare((value: unknown): value is string => isServedRevision(value), {
+    expected: 'a canonical opaque identifier',
+  }),
   rowId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(MAX_ROW_ID_LENGTH)),
 });
 

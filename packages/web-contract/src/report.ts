@@ -7,10 +7,13 @@ import { parseCanonicalInstant } from '@ai-usage/report-core/canonical-instant';
 import { isRecord } from '@ai-usage/report-core/datasets';
 import {
   type FocusedBreakdownRequest,
+  FocusedBreakdownRequestSchema,
   type FocusedBreakdownResult,
   type FocusedOverviewRequest,
+  FocusedOverviewRequestSchema,
   type FocusedOverviewResult,
   type FocusedRevisionRequest,
+  FocusedRevisionRequestSchema,
   type FocusedSupportResult,
   focusedBreakdownFingerprint,
   focusedOverviewFingerprint,
@@ -346,9 +349,11 @@ export const parseFocusedBreakdownServerResult = (
   );
 };
 
-const focusedRevisionRequestSchema = parsedSchema('focused revision request', parseFocusedRevisionRequest);
-const focusedOverviewRequestSchema = parsedSchema('focused overview request', parseFocusedOverviewRequest);
-const focusedBreakdownRequestSchema = parsedSchema('focused breakdown request', parseFocusedBreakdownRequest);
+// The report-core schemas decide these inputs and return what their parsers return, through copies
+// (`annotate({})`) because contractSchema writes onto its argument.
+const focusedRevisionRequestSchema = contractSchema(FocusedRevisionRequestSchema.annotate({}));
+const focusedOverviewRequestSchema = contractSchema(FocusedOverviewRequestSchema.annotate({}));
+const focusedBreakdownRequestSchema = contractSchema(FocusedBreakdownRequestSchema.annotate({}));
 const focusedSupportOutputSchema = parsedSchema<FocusedReportServerResult<FocusedSupportResult>>(
   'focused support result',
   (value) => parseFocusedEnvelopeShape(value, MAX_SERVED_BOOTSTRAP_BYTES),

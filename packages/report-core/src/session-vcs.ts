@@ -1,5 +1,6 @@
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
+import * as SchemaTransformation from 'effect/SchemaTransformation';
 import { isRecord } from './datasets';
 import { boundaryFailureMessage, decodeOwned } from './schema-boundary';
 import { isServedRevision, parseServedRevision } from './served-revision';
@@ -657,8 +658,11 @@ export const parseSessionVcsContext = (value: unknown): SessionVcsContext => {
   return buildSessionVcsContext(value as SessionVcsContextInput);
 };
 
-const SessionVcsResolveRequestSchema = Schema.Struct({
-  revision: Schema.declare(isServedRevision, { expected: 'a canonical opaque identifier' }),
+/** A request to resolve the pull requests of one session row. Exported for the web contract's input schema. */
+export const SessionVcsResolveRequestSchema = Schema.Struct({
+  revision: Schema.declare((value: unknown): value is string => isServedRevision(value), {
+    expected: 'a canonical opaque identifier',
+  }),
   rowId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(512)),
 });
 
@@ -707,7 +711,7 @@ const pullRequestContext = (pullRequests: readonly unknown[]) => ({
   repository: null,
 });
 
-const SessionVcsResolveResponseSchema = Schema.Union([
+const SessionVcsResolveResponseInputSchema = Schema.Union([
   Schema.Struct({ reason: Schema.Literals(resolveUnavailableReasons), status: Schema.Literal('unavailable') }),
   Schema.Struct({
     pullRequests: SessionVcsPullRequestListSchema.check(
@@ -721,7 +725,32 @@ const SessionVcsResolveResponseSchema = Schema.Union([
   }),
 ]);
 
-const decodeSessionVcsResolveResponse = decodeOwned(SessionVcsResolveResponseSchema);
+type SessionVcsResolveResponseInput = (typeof SessionVcsResolveResponseInputSchema)['Type'];
+
+const decodeSessionVcsResolveResponse = decodeOwned(SessionVcsResolveResponseInputSchema);
+
+/** The response as the parser returns it: the pull requests as given, the repository URL canonical. */
+const buildSessionVcsResolveResponse = (response: SessionVcsResolveResponseInput): SessionVcsResolveResponse =>
+  response.status === 'unavailable'
+    ? { reason: response.reason, status: 'unavailable' }
+    : {
+        pullRequests: response.pullRequests.map((pullRequest) => pullRequest),
+        repositoryUrl: safeHttpsUrl(response.repositoryUrl) as string,
+        status: 'available',
+      };
+
+/**
+ * A resolve response as `parseSessionVcsResolveResponse` returns it: decided by the same schema, built
+ * by the same function. Exported for the web contract's output schema.
+ */
+export const SessionVcsResolveResponseSchema = SessionVcsResolveResponseInputSchema.pipe(
+  Schema.decode(
+    SchemaTransformation.transform<SessionVcsResolveResponseInput, SessionVcsResolveResponseInput>({
+      decode: (response) => buildSessionVcsResolveResponse(response),
+      encode: (response) => response,
+    }),
+  ),
+);
 
 const refuseSessionVcsResolveResponse = (value: unknown, fallback: string): never => {
   if (!isRecord(value)) {
@@ -753,15 +782,7 @@ export const parseSessionVcsResolveResponse = (value: unknown): SessionVcsResolv
       boundaryFailureMessage('Session VCS resolve response is invalid', decoded.failure),
     );
   }
-  if (decoded.success.status === 'unavailable') {
-    return { reason: decoded.success.reason, status: 'unavailable' };
-  }
-  const accepted = value as { readonly pullRequests: readonly SessionVcsPullRequest[]; readonly repositoryUrl: string };
-  return {
-    pullRequests: accepted.pullRequests.map((pullRequest) => pullRequest),
-    repositoryUrl: safeHttpsUrl(accepted.repositoryUrl) as string,
-    status: 'available',
-  };
+  return buildSessionVcsResolveResponse(value as SessionVcsResolveResponseInput);
 };
 
 /** Whether a value is a valid source-control context: the same answer as `parseSessionVcsContext` accepting it. */

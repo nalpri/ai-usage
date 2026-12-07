@@ -1366,7 +1366,9 @@ export const SessionDetailResponseSchema = Schema.Union([
   Schema.Struct({
     consistency: SessionDetailConsistencySchema,
     detail: SessionDetailSchema,
-    revision: Schema.declare(isServedRevision, { expected: 'a canonical opaque identifier' }),
+    revision: Schema.declare((value: unknown): value is string => isServedRevision(value), {
+      expected: 'a canonical opaque identifier',
+    }),
     status: Schema.Literal('available'),
   }),
   Schema.Struct({

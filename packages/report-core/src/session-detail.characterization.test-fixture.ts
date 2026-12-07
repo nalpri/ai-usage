@@ -479,3 +479,6 @@ export const listedCoverageReasonOutcomes = (): readonly (readonly [string, stri
 
 /** The outcome of a detail naming a reason that is not listed. */
 export const unlistedCoverageReasonOutcome = (): string => outcomeWithReason('not-a-reason');
+
+/** The response inputs, for the contract parity test (plan 148, packet C2 step 4). */
+export const sessionDetailResponseContractInputs = responseInputs;

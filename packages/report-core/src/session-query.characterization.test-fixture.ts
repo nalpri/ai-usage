@@ -553,3 +553,11 @@ export const sessionQueryCharacterizationCases = (): CharacterizationCase[] => [
     lookupInputs().slice(0, 3),
   ),
 ];
+
+/** The request inputs, for the contract parity test (plan 148, packet C2 step 4). */
+export const sessionQueryRequestContractInputs = () => ({
+  children: childrenInputs(),
+  lookup: lookupInputs(),
+  neighbor: neighborInputs(),
+  query: requestInputs(),
+});

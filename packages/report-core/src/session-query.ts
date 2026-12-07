@@ -1,6 +1,7 @@
 // biome-ignore-all lint/style/noExcessiveLinesPerFile: legacy, plan 127
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
+import * as SchemaTransformation from 'effect/SchemaTransformation';
 import { buildCampaignChronology, type CampaignChronology } from './campaign-chronology';
 import { rtkSavingsPct } from './csv';
 import { isRecord } from './datasets';
@@ -669,7 +670,7 @@ const SessionQuerySortSchema = Schema.declare(isSessionQuerySort, {
   expected: 'a non-empty bounded sort with each field once',
 });
 
-const SessionQueryRequestSchema = Schema.Struct({
+const SessionQueryRequestInputSchema = Schema.Struct({
   cursor: Schema.NullOr(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(MAX_CURSOR_LENGTH))),
   filters: SessionQueryFiltersSchema,
   pageSize: Schema.Number.check(
@@ -679,13 +680,15 @@ const SessionQueryRequestSchema = Schema.Struct({
     ),
   ),
   range: SessionQueryRangeSchema,
-  revision: Schema.declare(isServedRevision, { expected: 'a canonical opaque identifier' }),
+  revision: Schema.declare((value: unknown): value is string => isServedRevision(value), {
+    expected: 'a canonical opaque identifier',
+  }),
   sort: SessionQuerySortSchema,
 });
 
-type SessionQueryRequestInput = (typeof SessionQueryRequestSchema)['Type'];
+type SessionQueryRequestInput = (typeof SessionQueryRequestInputSchema)['Type'];
 
-const decodeSessionQueryRequest = decodeOwned(SessionQueryRequestSchema);
+const decodeSessionQueryRequest = decodeOwned(SessionQueryRequestInputSchema);
 
 const normalizedStringList = (list: readonly string[]): string[] =>
   [...new Set(list.map((entry) => entry.trim()))].sort(compareSessionIdentityValues);
@@ -714,6 +717,24 @@ const buildSessionQueryRequest = (request: SessionQueryRequestInput): SessionQue
   };
 };
 
+/**
+ * A Session query request as `parseSessionQueryRequest` returns it: decided by the same schema, then
+ * normalized by the same build. Exported for the web contract's input schemas.
+ */
+export const SessionQueryRequestSchema = SessionQueryRequestInputSchema.pipe(
+  Schema.decodeTo(
+    // A normalized request is itself a valid request.
+    Schema.declare(
+      (value: unknown): value is SessionQueryRequest => Result.isSuccess(decodeSessionQueryRequest(value)),
+      { expected: 'a normalized Session query request' },
+    ),
+    SchemaTransformation.transform<SessionQueryRequest, SessionQueryRequestInput>({
+      decode: (request) => buildSessionQueryRequest(request),
+      encode: (request) => request,
+    }),
+  ),
+);
+
 const refuseSessionQueryRequest = (value: unknown, issues: readonly BoundaryIssue[]): never => {
   const record = requireRecord(value, 'session query request');
   assertExactKeys(record, ['cursor', 'filters', 'pageSize', 'range', 'revision', 'sort'], 'request');
@@ -741,7 +762,8 @@ export const parseSessionQueryRequest = (value: unknown): SessionQueryRequest =>
   return buildSessionQueryRequest(value as SessionQueryRequestInput);
 };
 
-const SessionCampaignChildrenRequestSchema = Schema.Struct({
+/** A campaign-children request, its query normalized as the parser normalizes it. Exported for the web contract. */
+export const SessionCampaignChildrenRequestSchema = Schema.Struct({
   campaignKey: trimmedText(MAX_STRING_LENGTH),
   query: SessionQueryRequestSchema,
 });
@@ -757,11 +779,12 @@ export const parseSessionCampaignChildrenRequest = (value: unknown): SessionCamp
     parseSessionQueryRequest(record.query);
     throw new SessionQueryValidationError(boundaryFailureMessage('campaign children request', decoded.failure));
   }
-  const request = value as (typeof SessionCampaignChildrenRequestSchema)['Type'];
+  const request = value as { readonly campaignKey: string; readonly query: SessionQueryRequestInput };
   return { campaignKey: request.campaignKey, query: buildSessionQueryRequest(request.query) };
 };
 
-const SessionNeighborRequestSchema = Schema.Struct({
+/** A neighbor request, its query normalized as the parser normalizes it. Exported for the web contract. */
+export const SessionNeighborRequestSchema = Schema.Struct({
   query: SessionQueryRequestSchema,
   rowId: trimmedText(MAX_CURSOR_LENGTH),
 });
@@ -777,7 +800,7 @@ export const parseSessionNeighborRequest = (value: unknown): SessionNeighborRequ
     requireTrimmedString(record.rowId, 'rowId', MAX_CURSOR_LENGTH);
     throw new SessionQueryValidationError(boundaryFailureMessage('session neighbor request', decoded.failure));
   }
-  const request = value as (typeof SessionNeighborRequestSchema)['Type'];
+  const request = value as { readonly query: SessionQueryRequestInput; readonly rowId: string };
   return { query: buildSessionQueryRequest(request.query), rowId: request.rowId };
 };
 
@@ -813,7 +836,8 @@ const buildSessionLookupSource = (source: SessionLookupSource): SessionLookupSou
   sourceSessionId: source.sourceSessionId,
 });
 
-const SessionLookupRequestSchema = Schema.Struct({
+/** A lookup request by row identity, optionally by source session. Exported for the web contract. */
+export const SessionLookupRequestSchema = Schema.Struct({
   revision: trimmedText(MAX_CURSOR_LENGTH),
   rowId: trimmedText(MAX_CURSOR_LENGTH),
   source: Schema.optionalKey(SessionLookupSourceSchema),
