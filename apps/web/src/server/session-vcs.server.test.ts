@@ -1,7 +1,11 @@
 import { describe, expect, test } from 'bun:test';
 import type { SessionDetailReportAnchor } from '@ai-usage/report-core/session-detail';
 import { sessionDetailRequestFingerprint } from '@ai-usage/report-core/session-detail';
-import type { SessionVcsContext, SessionVcsResolveUnavailableReason } from '@ai-usage/report-core/session-vcs';
+import {
+  parseSessionVcsContext,
+  type SessionVcsContext,
+  type SessionVcsResolveUnavailableReason,
+} from '@ai-usage/report-core/session-vcs';
 import { runBoundedStdoutProcess } from './bounded-stdout-process.server';
 import {
   createGhSessionVcsProviderResolver,
@@ -196,6 +200,79 @@ describe('session VCS server', () => {
     const failure = await failed.resolve({ branch: 'main', repository: vcs.repository! });
     expect(failure).toEqual({ reason: 'resolver-unavailable', status: 'unavailable' });
     expect(JSON.stringify(failure)).not.toContain(privateStderr);
+  });
+
+  test('every pull request list gh can return within its bound is accepted by the contract', async () => {
+    const pullRequest = (number: number, suffix = '') => ({
+      number,
+      url: `https://github.com/fixture/project/pull/${String(number)}${suffix}`,
+    });
+    const resolveList = async (list: readonly unknown[]) => {
+      const resolver = createGhSessionVcsProviderResolver({
+        findExecutable: () => Promise.resolve('/usr/bin/gh'),
+        run: () => Promise.resolve({ stdout: JSON.stringify(list) }),
+      });
+      const response = await resolver.resolve({ branch: 'topic/final', repository: vcs.repository! });
+      if (response.status !== 'available') {
+        throw new Error(`unavailable: ${response.reason}`);
+      }
+      // The contract the session detail reads: ordered, unique, within its bounds.
+      parseSessionVcsContext({ ...vcs, pullRequests: response.pullRequests });
+      expect(new Set(response.pullRequests.map(({ url }) => url)).size).toBe(response.pullRequests.length);
+      return response.pullRequests.map(({ url }) => url.slice('https://github.com/fixture/project/pull/'.length));
+    };
+
+    expect({
+      '9 and 10': await resolveList([pullRequest(9), pullRequest(10)]),
+      '99, 100 and 101': await resolveList([pullRequest(101), pullRequest(99), pullRequest(100)]),
+      'sixteen entries': await resolveList(Array.from({ length: 16 }, (_, index) => pullRequest(16 - index))),
+      'the same number under two URLs': await resolveList([pullRequest(27, '?'), pullRequest(27)]),
+      'the same pull request twice': await resolveList([pullRequest(27), pullRequest(27)]),
+    }).toEqual({
+      '9 and 10': ['10', '9'],
+      '99, 100 and 101': ['100', '101', '99'],
+      'sixteen entries': ['1', '10', '11', '12', '13', '14', '15', '16', '2', '3', '4', '5', '6', '7', '8', '9'],
+      // `gh` never prints the empty query; the parser keeps it, and the contract names a pull request by URL.
+      'the same number under two URLs': ['27', '27?'],
+      'the same pull request twice': ['27'],
+    });
+
+    const permutations = <T>(items: readonly T[]): T[][] =>
+      items.length <= 1
+        ? [[...items]]
+        : items.flatMap((item, index) =>
+            permutations([...items.slice(0, index), ...items.slice(index + 1)]).map((rest) => [item, ...rest]),
+          );
+    const outputsOf = async (list: readonly unknown[]): Promise<string[]> => {
+      const outputs = new Set<string>();
+      for (const order of permutations(list)) {
+        outputs.add((await resolveList(order)).join(' '));
+      }
+      return [...outputs];
+    };
+    expect({
+      distinct: await outputsOf([pullRequest(9), pullRequest(10), pullRequest(99), pullRequest(100)]),
+      'with a duplicate': await outputsOf([pullRequest(9), pullRequest(10), pullRequest(10), pullRequest(100)]),
+    }).toEqual({ distinct: ['10 100 9 99'], 'with a duplicate': ['10 100 9'] });
+  });
+
+  test('a session whose branch has pull requests 9 and 10 resolves to both', async () => {
+    const response = await resolveSessionVcsForServer(
+      request,
+      dependencies({
+        resolver: createGhSessionVcsProviderResolver({
+          findExecutable: () => Promise.resolve('/usr/bin/gh'),
+          run: () =>
+            Promise.resolve({
+              stdout: JSON.stringify([
+                { number: 9, url: 'https://github.com/fixture/project/pull/9' },
+                { number: 10, url: 'https://github.com/fixture/project/pull/10' },
+              ]),
+            }),
+        }),
+      }),
+    );
+    expect(response).toMatchObject({ pullRequests: [{ number: 10 }, { number: 9 }], status: 'available' });
   });
 
   test('maps an empty provider result to not-found', async () => {

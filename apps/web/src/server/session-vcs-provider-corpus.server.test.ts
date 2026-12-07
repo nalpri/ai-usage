@@ -32,6 +32,46 @@ const pullRequest = (number: number, patch: Record<string, unknown> = {}) => ({
   ...patch,
 });
 
+/**
+ * The hostile values of the collector corpus fixture (`packages/local-collectors`, which the web app
+ * does not depend on): objects whose string conversion throws, `null`, an array nested deeper than
+ * a recursive conversion survives, and an object keyed by `Object.prototype` names.
+ */
+const deeplyNestedArray = (): unknown => {
+  let value: unknown = 'https://github.com/fixture/project/pull/27';
+  for (let level = 0; level < 5000; level += 1) {
+    value = [value];
+  }
+  return value;
+};
+const HOSTILE_VALUES: readonly (readonly [string, unknown])[] = [
+  ['{"toString":0}', JSON.parse('{"toString":0}')],
+  ['{"valueOf":0,"toString":0}', JSON.parse('{"valueOf":0,"toString":0}')],
+  ['{"length":{"toString":0}}', JSON.parse('{"length":{"toString":0}}')],
+  ['null', null],
+  ['array nested 5000 deep', deeplyNestedArray()],
+  [
+    'object keyed __proto__, constructor, hasOwnProperty, length',
+    JSON.parse('{"__proto__":{"toString":0},"constructor":0,"hasOwnProperty":0,"length":{"toString":0}}'),
+  ],
+];
+
+/** Every position of a `[{ number, url }]` list (the list, each entry, each field), replaced in turn. */
+const hostileLists = (base: readonly { number: number; url: string }[]): readonly (readonly [string, unknown])[] => {
+  const cases: (readonly [string, unknown])[] = HOSTILE_VALUES.map(([name, value]) => [`(root) = ${name}`, value]);
+  for (const [index, entry] of base.entries()) {
+    const at = (value: unknown) => base.map((other, position) => (position === index ? value : other));
+    for (const [name, value] of HOSTILE_VALUES) {
+      cases.push([`${String(index)} = ${name}`, at(value)]);
+      cases.push([`${String(index)}.number = ${name}`, at({ ...entry, number: value })]);
+      cases.push([`${String(index)}.url = ${name}`, at({ ...entry, url: value })]);
+    }
+    cases.push([`${String(index)}.number = text instead of a number`, at({ ...entry, number: String(entry.number) })]);
+    cases.push([`${String(index)}.url = number instead of text`, at({ ...entry, url: 7 })]);
+  }
+  return cases;
+};
+
 const resolve = async (stdout: string, target: SessionVcsRepository = repository): Promise<string> => {
   const resolver = createGhSessionVcsProviderResolver({
     findExecutable: () => Promise.resolve('/usr/bin/gh'),
@@ -138,6 +178,19 @@ describe('gh pr list --json number,url (session VCS resolver)', () => {
     `);
   });
 
+  test('no JSON value at any position of the pull request list makes the resolver throw', async () => {
+    const cases = hostileLists([pullRequest(27), pullRequest(28)]);
+    const failures: string[] = [];
+    for (const [name, body] of cases) {
+      const outcome = await resolve(JSON.stringify(body));
+      if (outcome.startsWith('threw')) {
+        failures.push(`${name}: ${outcome}`);
+      }
+    }
+    expect(failures).toEqual([]);
+    expect(cases.length).toBe(46);
+  });
+
   test('malformed bodies, values and bounds of the pull request list', async () => {
     const list = (count: number) =>
       JSON.stringify(Array.from({ length: count }, (_, index) => pullRequest(index + 10)));
@@ -210,7 +263,7 @@ describe('gh pr list --json number,url (session VCS resolver)', () => {
         "JSON null": "unavailable: resolver-unavailable",
         "JSON object": "unavailable: resolver-unavailable",
         "JSON string": "unavailable: resolver-unavailable",
-        "duplicate entries": "threw Error",
+        "duplicate entries": "available https://github.com/fixture/project 27=https://github.com/fixture/project/pull/27",
         "empty output": "unavailable: resolver-unavailable",
         "not JSON": "unavailable: resolver-unavailable",
         "number absent, url names undefined": "unavailable: resolver-unavailable",
@@ -221,7 +274,7 @@ describe('gh pr list --json number,url (session VCS resolver)', () => {
         "number one": "available https://github.com/fixture/project 1=https://github.com/fixture/project/pull/1",
         "number unsafe": "unavailable: resolver-unavailable",
         "number zero": "unavailable: resolver-unavailable",
-        "numbers of different lengths (report-core orders them as text)": "threw Error",
+        "numbers of different lengths (report-core orders them as text)": "available https://github.com/fixture/project 30=https://github.com/fixture/project/pull/30 4=https://github.com/fixture/project/pull/4",
         "repository web URL with trailing slash": "available https://github.com/fixture/project/ 27=https://github.com/fixture/project/pull/27",
         "sorted by number": "available https://github.com/fixture/project 14=https://github.com/fixture/project/pull/14 30=https://github.com/fixture/project/pull/30",
         "url dot segments": "available https://github.com/fixture/project 27=https://github.com/fixture/project/pull/27",

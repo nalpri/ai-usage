@@ -209,17 +209,25 @@ const STATUS_CATEGORY_BY_NAME: Readonly<Record<string, JiraStatusCategory>> = {
   'to do': 'todo',
 };
 
+/** Only a table's own entries count: `constructor` or `__proto__` must not reach `Object.prototype`. */
+const ownCategory = (
+  table: Readonly<Record<string, JiraStatusCategory>>,
+  text: unknown,
+): JiraStatusCategory | undefined => {
+  if (typeof text !== 'string') {
+    return;
+  }
+  const lowered = text.toLowerCase();
+  return Object.hasOwn(table, lowered) ? table[lowered] : undefined;
+};
+
 const statusCategoryOf = (value: unknown): JiraStatusCategory => {
   if (!isRecord(value)) {
     return 'unknown';
   }
-  if (typeof value.key === 'string' && value.key.toLowerCase() in STATUS_CATEGORY_BY_KEY) {
-    return STATUS_CATEGORY_BY_KEY[value.key.toLowerCase()] ?? 'unknown';
-  }
-  if (typeof value.name === 'string' && value.name.toLowerCase() in STATUS_CATEGORY_BY_NAME) {
-    return STATUS_CATEGORY_BY_NAME[value.name.toLowerCase()] ?? 'unknown';
-  }
-  return 'unknown';
+  return (
+    ownCategory(STATUS_CATEGORY_BY_KEY, value.key) ?? ownCategory(STATUS_CATEGORY_BY_NAME, value.name) ?? 'unknown'
+  );
 };
 
 interface ParsedStatus {

@@ -3,13 +3,18 @@ import {
   type BoundedProcessRunner,
   runBoundedProcess,
 } from '@ai-usage/local-machine/bounded-process';
-import { normalizeIsoTimestamp } from '@ai-usage/report-core/provider-status';
 import { decodeForeign } from '@ai-usage/report-core/schema-boundary';
 import { WORK_ATTENTION_BOUNDS } from '@ai-usage/report-core/work-attention';
 import { Effect } from 'effect';
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
-import { GITHUB_PULL_REQUEST_DEFAULTS, type PullRequestLink, SUPPORTED_GITHUB_HOST } from './github-pull-requests';
+import {
+  GhTimestamp,
+  GITHUB_PULL_REQUEST_DEFAULTS,
+  ghTimestampInstant,
+  type PullRequestLink,
+  SUPPORTED_GITHUB_HOST,
+} from './github-pull-requests';
 import { httpStatusOf } from './jira-issues';
 
 /** Flags and JSON field names verified against the installed gh 2.102.0 offline manual. */
@@ -51,7 +56,7 @@ export interface PullRequestDiscoveryBatch {
 
 /**
  * One row of `gh search prs --json`; `gh` owns the format, so unknown keys are ignored. `updatedAt`
- * and `url` are checked after the row's other fields, in that order, as the hand parser did.
+ * is typed before it is read as an instant, and `url` is checked against the row's identity after.
  */
 const decodeSearchRow = decodeForeign(
   Schema.Struct({
@@ -64,7 +69,7 @@ const decodeSearchRow = decodeForeign(
       ),
     }),
     title: Schema.String,
-    updatedAt: Schema.optional(Schema.Unknown),
+    updatedAt: GhTimestamp,
     url: Schema.optional(Schema.Unknown),
   }),
 );
@@ -94,7 +99,7 @@ export const parsePullRequestSearch = (stdout: string): readonly PullRequestLink
     const row = decoded.success;
     const repository = row.repository.nameWithOwner;
     if (
-      normalizeIsoTimestamp(row.updatedAt) === null ||
+      ghTimestampInstant(row.updatedAt) === null ||
       row.url !== `https://${SUPPORTED_GITHUB_HOST}/${repository}/pull/${String(row.number)}`
     ) {
       return null;

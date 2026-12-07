@@ -226,21 +226,68 @@ interface ParsedPullRequest {
   readonly url: string;
 }
 
+/**
+ * The text `String(list)` gives for a JSON list of timestamp text, read without recursion so that no
+ * nesting depth overflows the stack: elements joined by commas, nested lists joined in place, `null`
+ * as empty text. `undefined` when the value is not a list or holds an object. An object is not a
+ * timestamp: its text is `[object Object]`, or its conversion throws when its `toString` is not
+ * callable. A date parser may skip that text (before the date, or inside a parenthesized comment),
+ * so the hand parser's `String` coercion accepted such lists by accident; they are refused.
+ */
+const timestampListText = (value: unknown): string | undefined => {
+  if (!Array.isArray(value)) {
+    return undefined;
+  }
+  let text = '';
+  const stack: { readonly items: readonly unknown[]; index: number }[] = [{ index: 0, items: value }];
+  for (let frame = stack.at(-1); frame !== undefined; frame = stack.at(-1)) {
+    if (frame.index >= frame.items.length) {
+      stack.pop();
+      continue;
+    }
+    const item: unknown = frame.items[frame.index];
+    text += frame.index > 0 ? ',' : '';
+    frame.index += 1;
+    if (Array.isArray(item)) {
+      stack.push({ index: 0, items: item });
+    } else if (typeof item === 'string' || typeof item === 'number' || typeof item === 'boolean') {
+      text += String(item);
+    } else if (item !== null) {
+      return undefined;
+    }
+  }
+  return text;
+};
+
+/**
+ * A timestamp as `gh` prints it, typed before `normalizeIsoTimestamp` converts it: ISO text, epoch
+ * milliseconds, or a list, at any depth, of text, numbers, booleans and nulls read as its joined
+ * text, as the hand parser read it through `String`. No other JSON value is a timestamp, so none
+ * reaches the conversion: an object whose `toString` is not callable can no longer make it throw.
+ */
+export const GhTimestamp = Schema.Union([
+  Schema.String,
+  Schema.Number,
+  Schema.declare((value: unknown): value is readonly unknown[] => timestampListText(value) !== undefined, {
+    expected: 'a list of timestamp text',
+  }),
+]);
+const decodeTimestamp = decodeForeign(GhTimestamp);
+
+/** The instant a decoded `gh` timestamp names, or `null` when it names none. */
+export const ghTimestampInstant = (value: typeof GhTimestamp.Type): CanonicalInstant | null =>
+  normalizeIsoTimestamp(typeof value === 'object' ? timestampListText(value) : value);
+
+/**
+ * An optional instant: absent, null or empty is `null`; a value of another type, or one that names
+ * no date, is `undefined`. Malformed lifecycle dates degrade to a message instead of refusing the read.
+ */
 const optionalInstant = (value: unknown): CanonicalInstant | null | undefined => {
   if (value === null || value === undefined || value === '') {
     return null;
   }
-  return normalizeIsoTimestamp(value) ?? undefined;
-};
-
-/** Malformed optional lifecycle dates must not discard the rest of a successful PR read. */
-const lifecycleInstant = (value: unknown): CanonicalInstant | null | undefined => {
-  try {
-    return optionalInstant(value);
-  } catch {
-    // JSON objects can also fail the normalizer's string conversion.
-    return undefined;
-  }
+  const decoded = decodeTimestamp(value);
+  return Result.isSuccess(decoded) ? (ghTimestampInstant(decoded.success) ?? undefined) : undefined;
 };
 
 /** The JSON document `gh` printed, or `undefined` when stdout is not JSON (refused like any other bad shape). */
@@ -254,8 +301,8 @@ const parseJson = (text: string): unknown => {
 
 /**
  * `gh pr view --json` with the fields this collector requests. `gh` owns the format, so unknown keys
- * are ignored. Timestamps stay `Unknown` here: `normalizeIsoTimestamp` reads numbers and anything
- * whose string form is a date, and the lifecycle dates degrade to a message instead of refusing.
+ * are ignored. `mergedAt` and `updatedAt` are typed here; the lifecycle dates stay `Unknown` and
+ * are typed one by one, so a malformed one degrades to a message instead of refusing the read.
  */
 const PullRequestViewSchema = Schema.Struct({
   baseRefName: Schema.String,
@@ -265,13 +312,13 @@ const PullRequestViewSchema = Schema.Struct({
   isCrossRepository: Schema.optional(Schema.Unknown),
   isDraft: Schema.Boolean,
   mergeable: Schema.optional(Schema.NullOr(Schema.Literals(['MERGEABLE', 'CONFLICTING', 'UNKNOWN']))),
-  mergedAt: Schema.optional(Schema.Unknown),
+  mergedAt: Schema.optional(Schema.NullOr(GhTimestamp)),
   mergeStateStatus: Schema.optional(Schema.NullOr(Schema.String)),
   reviewDecision: Schema.optional(Schema.NullOr(Schema.String)),
   state: Schema.Literals(PULL_REQUEST_STATES),
   statusCheckRollup: Schema.optional(Schema.NullOr(Schema.Array(Schema.Unknown))),
   title: Schema.String,
-  updatedAt: Schema.optional(Schema.Unknown),
+  updatedAt: GhTimestamp,
   url: Schema.String.check(Schema.isMaxLength(maxPath)),
 });
 const decodePullRequestView = decodeForeign(PullRequestViewSchema);
@@ -296,24 +343,18 @@ const urlMatchesLink = (url: string, link: PullRequestLink): boolean => {
 
 /** Strict read of `gh pr view --json`: expected keys with expected types, unknown keys ignored. */
 export const parsePullRequestView = (stdout: string, link: PullRequestLink): ParsedPullRequest | null => {
-  const value = parseJson(stdout);
-  if (!isRecord(value)) {
-    return null;
-  }
-  // Read before the structural verdict, as the hand parser did: a value whose string conversion
-  // throws (an object with a non-callable `toString`) still throws here, whatever else is wrong.
-  const mergedAt = optionalInstant(value.mergedAt);
-  const updatedAt = normalizeIsoTimestamp(value.updatedAt);
-  const decoded = decodePullRequestView(value);
-  if (Result.isFailure(decoded) || mergedAt === undefined || updatedAt === null) {
+  const decoded = decodePullRequestView(parseJson(stdout));
+  if (Result.isFailure(decoded)) {
     return null;
   }
   const view = decoded.success;
-  if (!urlMatchesLink(view.url, link)) {
+  const mergedAt = optionalInstant(view.mergedAt);
+  const updatedAt = ghTimestampInstant(view.updatedAt);
+  if (mergedAt === undefined || updatedAt === null || !urlMatchesLink(view.url, link)) {
     return null;
   }
-  const createdAt = lifecycleInstant(view.createdAt);
-  const closedAt = lifecycleInstant(view.closedAt);
+  const createdAt = optionalInstant(view.createdAt);
+  const closedAt = optionalInstant(view.closedAt);
   const invalidDates = [
     createdAt === undefined ? 'createdAt' : null,
     closedAt === undefined ? 'closedAt' : null,
@@ -539,7 +580,7 @@ const milestonesOf = (
 ): PullRequestMilestone[] | null => {
   const items: PullRequestMilestone[] = [];
   for (const node of nodes) {
-    const at = lifecycleInstant(node.at);
+    const at = optionalInstant(node.at);
     if (at === undefined || at === null) {
       return null;
     }

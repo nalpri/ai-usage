@@ -6,6 +6,7 @@ import type { SessionDetailAnchorResult } from '@ai-usage/report-core/session-de
 import type { SessionQueryServerResult } from '@ai-usage/report-core/session-query';
 import {
   MAX_SESSION_VCS_PULL_REQUESTS,
+  normalizeSessionVcsPullRequests,
   parseSessionVcsResolveRequest,
   parseSessionVcsResolveResponse,
   type SessionVcsPullRequest,
@@ -139,8 +140,10 @@ const providerPullRequests = (stdout: string, repository: SessionVcsRepository):
       url: url.toString(),
     });
   }
-  pullRequests.sort((left, right) => (left.number ?? 0) - (right.number ?? 0));
-  return pullRequests;
+  // The contract owns the order (observation time, then URL as text) and the identity (the URL):
+  // pull requests 9 and 10 are ordered "10", "9", and the same pull request read twice is kept once.
+  const normalized = normalizeSessionVcsPullRequests(pullRequests);
+  return normalized.partial ? null : normalized.pullRequests;
 };
 
 const processFailureReason = (error: unknown): 'resolver-unavailable' | 'timed-out' => {
