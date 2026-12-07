@@ -725,8 +725,8 @@ const parseAiUsageConfig = (value: unknown, filePath: string): AiUsageConfig => 
 /**
  * The typed failure of a read whose config parsed but cannot be used: a value of the wrong shape, a
  * field of the wrong type, a repository module without the expected export, or an export that throws
- * while it is inspected. Its message is the sentence this check used to die with, so a caller that
- * shows `error.message` shows the same text as before; what was thrown stays the cause.
+ * while it is inspected or merged. Its message is the sentence this check used to die with, so a caller
+ * that shows `error.message` shows the same text as before; what was thrown stays the cause.
  */
 const invalidAiUsageConfigError = (operation: string, filePath: string) => (cause: unknown) => {
   // `LocalHistoryError` declares no message field; the Effect error base hands `message` to `Error`.
@@ -755,54 +755,6 @@ const mergeAiUsageConfig = (base: AiUsageConfig, override: AiUsageConfig): AiUsa
     merged.skills = skills;
   }
   return merged;
-};
-
-const homeOnlyConfigFields = ['campaignLabelOverrides', 'delegation', 'github', 'jira', 'routing', 'sourcePolicies'];
-const repoConfigFields = ['cursor', 'projectAliases', 'projectGroups', 'skills'];
-
-/**
- * Copies a value as data, reading each own string-keyed property exactly once (getters included, so
- * a getter runs here and never again). Functions and symbols are kept as they are: nothing calls them,
- * and a value under a key the config does not define must not make the config unusable.
- */
-const plainConfigData = (value: unknown): unknown => {
-  if (Array.isArray(value)) {
-    return Array.from({ length: value.length }, (_, index) => plainConfigData(value[index]));
-  }
-  if (typeof value !== 'object' || value === null) {
-    return value;
-  }
-  const record = value as Record<string, unknown>;
-  const copy: Record<string, unknown> = {};
-  for (const key of Object.getOwnPropertyNames(record)) {
-    copy[key] = plainConfigData(record[key]);
-  }
-  return copy;
-};
-
-/**
- * Reads a repository config export once. A home-only section the export declares, own or inherited,
- * is reported by name. Only the supported fields are read, by ordinary property reads, so a field is
- * validated and kept whether it is enumerable, inherited or behind a Proxy, and keys the config does
- * not define are never read. A value that is not an object is returned as it is, for the shape check.
- */
-const snapshotRepoConfigExport = (exported: unknown): { exportedConfig: unknown; homeOnlyField?: string } => {
-  if (typeof exported !== 'object' || exported === null || Array.isArray(exported)) {
-    return { exportedConfig: exported };
-  }
-  const homeOnlyField = homeOnlyConfigFields.find((field) => Object.hasOwn(exported, field) || field in exported);
-  if (homeOnlyField !== undefined) {
-    return { exportedConfig: exported, homeOnlyField };
-  }
-  const record = exported as Record<string, unknown>;
-  const snapshot: Record<string, unknown> = {};
-  for (const field of repoConfigFields) {
-    const value = record[field];
-    if (value !== undefined) {
-      snapshot[field] = plainConfigData(value);
-    }
-  }
-  return { exportedConfig: snapshot };
 };
 
 export const readAiUsageConfig: Effect.Effect<AiUsageConfig, LocalHistoryError, LocalHistoryStorageService> =
@@ -834,13 +786,21 @@ export const readRepoAiUsageConfig = (cwd = process.cwd()): Effect.Effect<AiUsag
     });
     const invalidConfig = invalidAiUsageConfigError('importAiUsageConfig', filePath);
     // The module is code: reading its export or its own keys can throw, and that is an unusable config.
-    // Everything after this step reads a plain-data snapshot, so the module never runs again (merge included).
     const { exportedConfig, homeOnlyField } = yield* Effect.try({
-      try: () =>
-        snapshotRepoConfigExport(
+      try: () => {
+        const exported =
           (module as { default?: unknown; config?: unknown }).default ??
-            (module as { default?: unknown; config?: unknown }).config,
-        ),
+          (module as { default?: unknown; config?: unknown }).config;
+        return {
+          exportedConfig: exported,
+          homeOnlyField:
+            typeof exported === 'object' && exported !== null
+              ? ['campaignLabelOverrides', 'delegation', 'github', 'jira', 'routing', 'sourcePolicies'].find((field) =>
+                  Object.hasOwn(exported, field),
+                )
+              : undefined,
+        };
+      },
       catch: invalidConfig,
     });
     if (homeOnlyField) {
@@ -860,7 +820,12 @@ export const readMergedAiUsageConfigFrom = (
   Effect.gen(function* () {
     const homeConfig = yield* readAiUsageConfig;
     const repoConfig = yield* readRepoAiUsageConfig(cwd);
-    return mergeAiUsageConfig(homeConfig, repoConfig);
+    // The repository side is the module's export: the merge reads it again, so a throw there is the same
+    // unusable repository config as a throw while it was inspected. The home side is parsed JSON.
+    return yield* Effect.try({
+      try: () => mergeAiUsageConfig(homeConfig, repoConfig),
+      catch: invalidAiUsageConfigError('importAiUsageConfig', repoAiUsageConfigPath(cwd)),
+    });
   });
 
 export const readMergedAiUsageConfig = readMergedAiUsageConfigFrom();

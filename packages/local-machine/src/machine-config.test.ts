@@ -482,276 +482,356 @@ describe('machine config', () => {
     });
   });
 
-  // A config that cannot be used fails in the typed channel whatever makes it unusable: text that is not
-  // JSON (or not a module), a value of the wrong shape, a field of the wrong type, a missing export, an
-  // export that throws while it is inspected. The first row of each reader is the failure that was typed
-  // already; every other row must fail exactly like it, and a `Die` fails the row.
-  describe('an unusable config fails typed whatever makes it unusable', () => {
-    const outcomeOf = (
-      exit: Exit.Exit<unknown, LocalHistoryError>,
-    ):
-      | { readonly outcome: 'success' }
-      | { readonly outcome: 'die' }
-      | { readonly outcome: 'fail'; readonly error: LocalHistoryError | undefined } => {
+  // One rule for the three config readers. A read never dies: whatever makes a config unusable is a
+  // `LocalHistoryError` in the typed channel. Every config the base commit accepted is returned with the
+  // same values, and every config it refused in the typed channel is refused the same way. Each row runs
+  // through the direct reader of its side (home or repository) and through the merged reader.
+  describe('the config readers fail typed and otherwise return what the export declares', () => {
+    type Expected =
+      | { readonly outcome: 'success'; readonly config?: Record<string, unknown> }
+      | { readonly outcome: 'fail'; readonly side: 'home' | 'repo'; readonly kind: 'parse' | 'shape' | 'home-only' };
+    interface ConfigRow {
+      readonly direct: Expected;
+      readonly home: string;
+      readonly merged: Expected;
+      readonly name: string;
+      readonly repo?: string;
+    }
+
+    const homeCursor = { user: 'fixture-user' };
+    const homeWithCursor = JSON.stringify({ cursor: homeCursor });
+    const homeParse: Expected = { outcome: 'fail', side: 'home', kind: 'parse' };
+    const homeShape: Expected = { outcome: 'fail', side: 'home', kind: 'shape' };
+    const repoParse: Expected = { outcome: 'fail', side: 'repo', kind: 'parse' };
+    const repoShape: Expected = { outcome: 'fail', side: 'repo', kind: 'shape' };
+    const repoHomeOnly: Expected = { outcome: 'fail', side: 'repo', kind: 'home-only' };
+    // A success whose value is not compared: comparing would read the export again (see the getter rows).
+    const accepted: Expected = { outcome: 'success' };
+    const ok = (config: Record<string, unknown>): Expected => ({ outcome: 'success', config });
+    const homeRow = (name: string, home: string, expected: Expected): ConfigRow => ({
+      name: `home config: ${name}`,
+      home,
+      direct: expected,
+      merged: expected,
+    });
+    const repoRow = (name: string, repo: string, direct: Expected, merged: Expected = direct): ConfigRow => ({
+      name: `repository config: ${name}`,
+      home: homeWithCursor,
+      repo,
+      direct,
+      merged,
+    });
+    const cyclic = (fields: Record<string, unknown>, key: string) => {
+      const value: Record<string, unknown> = { ...fields };
+      value[key] = value;
+      return value;
+    };
+
+    const rows: readonly ConfigRow[] = [
+      homeRow('text that is not JSON', '{"sourcePolicies": fixturetoken}', homeParse),
+      homeRow('an array', '[]', homeShape),
+      homeRow('a number', '7', homeShape),
+      homeRow('null', 'null', homeShape),
+      homeRow('a string', '"config"', homeShape),
+      homeRow('a boolean', 'true', homeShape),
+      homeRow('campaignLabelOverrides of the wrong type', '{"campaignLabelOverrides":7}', homeShape),
+      homeRow('projectAliases of the wrong type', '{"projectAliases":7}', homeShape),
+      homeRow(
+        'a projectAliases entry of the wrong shape',
+        '{"projectAliases":[{"name":"one","match":"one"}]}',
+        homeShape,
+      ),
+      homeRow(
+        'projectGroups of the wrong shape',
+        '{"projectGroups":[{"id":"group-1","name":"one","sources":[{}]}]}',
+        homeShape,
+      ),
+      homeRow('cursor of the wrong type', '{"cursor":[]}', homeShape),
+      homeRow('cursor.usageExportPaths of the wrong type', '{"cursor":{"usageExportPaths":[1]}}', homeShape),
+      homeRow('cursor.usageExportDir of the wrong type', '{"cursor":{"usageExportDir":1}}', homeShape),
+      homeRow('cursor.reconcileWindowMs out of range', '{"cursor":{"reconcileWindowMs":0}}', homeShape),
+      homeRow('cursor.clusterGapMs of the wrong type', '{"cursor":{"clusterGapMs":1.5}}', homeShape),
+      homeRow('cursor.maxSessionSpanMs of the wrong type', '{"cursor":{"maxSessionSpanMs":"1"}}', homeShape),
+      homeRow('cursor.user of the wrong type', '{"cursor":{"user":1}}', homeShape),
+      homeRow('skills of the wrong shape', '{"skills":{"projectsRootPath":""}}', homeShape),
+      homeRow('sourcePolicies of the wrong type', '{"sourcePolicies":7}', homeShape),
+      homeRow('routing of the wrong shape', '{"routing":{"executors":"all"}}', homeShape),
+      homeRow('delegation of the wrong shape', '{"delegation":{"rules":"none"}}', homeShape),
+      homeRow('github of the wrong type', '{"github":7}', homeShape),
+      homeRow('jira of the wrong type', '{"jira":7}', homeShape),
+      homeRow(
+        'a valid config',
+        '{"cursor":{"user":"fixture-user"},"projectAliases":[{"name":"one","match":["one"]}]}',
+        ok({ cursor: homeCursor, projectAliases: [{ name: 'one', match: ['one'] }] }),
+      ),
+      homeRow(
+        'an own __proto__ key inside cursor',
+        '{"cursor":{"__proto__":{"usageExportDir":7}}}',
+        ok({ cursor: JSON.parse('{"__proto__":{"usageExportDir":7}}') }),
+      ),
+      homeRow(
+        'a large value under a key the config does not define',
+        `{"cursor":{"user":"fixture-user"},"extra":[${Array.from({ length: 10_000 }, (_, index) => index).join(',')}]}`,
+        ok({ cursor: homeCursor, extra: Array.from({ length: 10_000 }, (_, index) => index) }),
+      ),
+
+      repoRow('text that is not a module', 'export default {', repoParse),
+      repoRow('a home-only section', 'export default { routing: { executors: [] } };', repoHomeOnly),
+      repoRow('an array export', 'export default [];', repoShape),
+      repoRow('a number export', 'export default 7;', repoShape),
+      repoRow('a null export', 'export default null;', repoShape),
+      repoRow('a string export', "export default 'config';", repoShape),
+      repoRow('no default or config export', 'export const other = {};', repoShape),
+      repoRow('a config export of the wrong shape', 'export const config = { projectAliases: 7 };', repoShape),
+      repoRow('projectAliases of the wrong type', 'export default { projectAliases: 7 };', repoShape),
+      repoRow('cursor of the wrong type', 'export default { cursor: 5 };', repoShape),
+      repoRow('skills of the wrong shape', "export default { skills: { projectsRootPath: '' } };", repoShape),
+      repoRow(
+        'a field whose getter throws',
+        "export default { get projectAliases() { throw new Error('fixture getter'); } };",
+        repoShape,
+      ),
+      repoRow(
+        'an export whose own keys cannot be read',
+        "export default new Proxy({}, { getOwnPropertyDescriptor() { throw new Error('fixture trap'); } });",
+        repoShape,
+      ),
+      repoRow(
+        'a valid config',
+        "export default { cursor: { usageExportDir: 'exports' }, projectAliases: [{ name: 'one', match: ['one'] }] };",
+        ok({ cursor: { usageExportDir: 'exports' }, projectAliases: [{ name: 'one', match: ['one'] }] }),
+        ok({
+          cursor: { ...homeCursor, usageExportDir: 'exports' },
+          projectAliases: [{ name: 'one', match: ['one'] }],
+        }),
+      ),
+      // The merge reads the export again: a throw there is the same unusable repository config.
+      repoRow(
+        'an export whose own keys cannot be listed',
+        "export default new Proxy({}, { ownKeys() { throw new Error('fixture trap'); } });",
+        accepted,
+        repoShape,
+      ),
+      repoRow(
+        'a field whose getter throws on its second read',
+        "let reads = 0; export default { get cursor() { if (reads++) { throw new Error('fixture second read'); } return undefined; } };",
+        accepted,
+        repoShape,
+      ),
+      repoRow(
+        'a cursor field whose getter throws on its second read',
+        "let reads = 0; export default { cursor: { get usageExportDir() { if (reads++) { throw new Error('fixture second read'); } return 'exports'; } } };",
+        accepted,
+        repoShape,
+      ),
+      repoRow(
+        'a skills field whose getter throws on its second read',
+        "let reads = 0; export default { skills: { get sourceRepoPath() { if (reads++) { throw new Error('fixture second read'); } return 'skills-source'; } } };",
+        accepted,
+        repoShape,
+      ),
+      repoRow(
+        'a non-enumerable cursor of the wrong type',
+        "export default Object.defineProperty({}, 'cursor', { value: 7 });",
+        repoShape,
+      ),
+      repoRow(
+        'a non-enumerable valid cursor',
+        "export default Object.defineProperty({}, 'cursor', { value: { usageExportDir: 'exports' } });",
+        ok({ cursor: { usageExportDir: 'exports' } }),
+        ok({ cursor: { ...homeCursor, usageExportDir: 'exports' } }),
+      ),
+      repoRow(
+        'an inherited valid cursor',
+        "export default Object.create({ cursor: { usageExportDir: 'exports' } });",
+        ok({ cursor: { usageExportDir: 'exports' } }),
+        ok({ cursor: { ...homeCursor, usageExportDir: 'exports' } }),
+      ),
+      repoRow(
+        'a non-enumerable cursor field of the wrong type',
+        "export default { cursor: Object.defineProperty({}, 'usageExportDir', { value: 1 }) };",
+        repoShape,
+      ),
+      repoRow(
+        'a non-enumerable home-only section',
+        "export default Object.defineProperty({}, 'routing', { value: { executors: [] } });",
+        repoHomeOnly,
+      ),
+      // An inherited home-only section is validated and then left out by the merge, as on the base commit.
+      repoRow(
+        'an inherited home-only section',
+        'export default Object.create({ routing: { executors: [] } });',
+        ok({ routing: { executors: [] } }),
+        ok({ cursor: homeCursor }),
+      ),
+      repoRow(
+        'a function-valued field the config does not define',
+        "export default { cursor: { usageExportDir: 'exports' }, describe() { return 'x'; } };",
+        ok({ cursor: { usageExportDir: 'exports' }, describe: expect.any(Function) }),
+        ok({ cursor: { ...homeCursor, usageExportDir: 'exports' }, describe: expect.any(Function) }),
+      ),
+      repoRow(
+        'a function-valued extra key inside cursor',
+        "export default { cursor: { usageExportDir: 'exports', helper: () => 1 } };",
+        ok({ cursor: { usageExportDir: 'exports', helper: expect.any(Function) } }),
+        ok({ cursor: { ...homeCursor, usageExportDir: 'exports', helper: expect.any(Function) } }),
+      ),
+      repoRow(
+        'a symbol-valued field the config does not define',
+        "export default { cursor: { usageExportDir: 'exports' }, tag: Symbol('fixture') };",
+        ok({ cursor: { usageExportDir: 'exports' }, tag: expect.any(Symbol) }),
+        ok({ cursor: { ...homeCursor, usageExportDir: 'exports' }, tag: expect.any(Symbol) }),
+      ),
+      repoRow(
+        'a transparent Proxy around a valid config',
+        "export default new Proxy({ projectAliases: [{ name: 'one', match: ['one'] }] }, {});",
+        ok({ projectAliases: [{ name: 'one', match: ['one'] }] }),
+        ok({ cursor: homeCursor, projectAliases: [{ name: 'one', match: ['one'] }] }),
+      ),
+      repoRow('a Promise default export', 'export default Promise.resolve(7);', ok({}), ok({ cursor: homeCursor })),
+      repoRow(
+        'an own __proto__ key inside cursor',
+        `export default { cursor: JSON.parse('{"__proto__":{"usageExportDir":7}}') };`,
+        ok({ cursor: JSON.parse('{"__proto__":{"usageExportDir":7}}') }),
+        ok({ cursor: { ...homeCursor, ...JSON.parse('{"__proto__":{"usageExportDir":7}}') } }),
+      ),
+      repoRow(
+        'a cyclic value inside cursor',
+        "const cursor = { usageExportDir: 'exports' }; cursor.self = cursor; export default { cursor };",
+        ok({ cursor: cyclic({ usageExportDir: 'exports' }, 'self') }),
+        ok({
+          cursor: { ...homeCursor, usageExportDir: 'exports', self: cyclic({ usageExportDir: 'exports' }, 'self') },
+        }),
+      ),
+      repoRow(
+        'an inherited cursor field of the wrong type',
+        'export default { cursor: Object.create({ usageExportDir: 1 }) };',
+        repoShape,
+      ),
+      repoRow(
+        'an inherited skills field',
+        "export default { skills: Object.create({ sourceRepoPath: 'skills-source' }) };",
+        // The direct reader returns the section as exported; `toEqual` compares its own keys (none).
+        ok({ skills: {} }),
+        ok({ cursor: homeCursor, skills: { sourceRepoPath: 'skills-source' } }),
+      ),
+      // `toEqual` reads a hole as `undefined`: the arrays returned keep their holes.
+      repoRow(
+        'a sparse projectAliases array',
+        'export default { projectAliases: [ , ] };',
+        ok({ projectAliases: [undefined] }),
+        ok({ cursor: homeCursor, projectAliases: [undefined] }),
+      ),
+      repoRow(
+        'a sparse match array',
+        "export default { projectAliases: [{ name: 'one', match: ['one', ,] }] };",
+        ok({ projectAliases: [{ name: 'one', match: ['one', undefined] }] }),
+        ok({ cursor: homeCursor, projectAliases: [{ name: 'one', match: ['one', undefined] }] }),
+      ),
+      repoRow(
+        'a cyclic value under a key the config does not define',
+        "const meta = { name: 'fixture' }; meta.self = meta; export default { cursor: { usageExportDir: 'exports' }, meta };",
+        ok({ cursor: { usageExportDir: 'exports' }, meta: cyclic({ name: 'fixture' }, 'self') }),
+        ok({ cursor: { ...homeCursor, usageExportDir: 'exports' }, meta: cyclic({ name: 'fixture' }, 'self') }),
+      ),
+      repoRow(
+        'a deep graph of shared references under a key the config does not define',
+        "let node = {}; for (let depth = 0; depth < 40; depth++) { node = { left: node, right: node }; } export default { cursor: { usageExportDir: 'exports' }, graph: node };",
+        ok({ cursor: { usageExportDir: 'exports' }, graph: expect.any(Object) }),
+        ok({ cursor: { ...homeCursor, usageExportDir: 'exports' }, graph: expect.any(Object) }),
+      ),
+      repoRow(
+        'a throwing getter the config does not define inside cursor',
+        "export default { cursor: Object.defineProperty({ usageExportDir: 'exports' }, 'debug', { get() { throw new Error('fixture getter'); } }) };",
+        ok({ cursor: { usageExportDir: 'exports' } }),
+        ok({ cursor: { ...homeCursor, usageExportDir: 'exports' } }),
+      ),
+    ];
+
+    const configFields = [
+      'campaignLabelOverrides',
+      'projectAliases',
+      'projectGroups',
+      'cursor',
+      'skills',
+      'sourcePolicies',
+      'routing',
+      'delegation',
+      'github',
+      'jira',
+    ];
+    // The fields a consumer reads: every supported field by name (own or inherited) and every own key.
+    const projectConfig = (config: object) => {
+      const record = config as Record<string, unknown>;
+      const projection: Record<string, unknown> = {};
+      for (const key of new Set([...Object.keys(record), ...configFields])) {
+        if (record[key] !== undefined) {
+          projection[key] = record[key];
+        }
+      }
+      return projection;
+    };
+
+    const observe = (
+      exit: Exit.Exit<object, LocalHistoryError>,
+      paths: { readonly home: string; readonly repo: string },
+      compareConfig: boolean,
+    ) => {
       if (Exit.isSuccess(exit)) {
-        return { outcome: 'success' };
+        return compareConfig ? { outcome: 'success', config: projectConfig(exit.value) } : { outcome: 'success' };
       }
       if (Cause.hasDies(exit.cause)) {
         return { outcome: 'die' };
       }
-      return { outcome: 'fail', error: Option.getOrUndefined(Cause.findErrorOption(exit.cause)) };
+      const error = Option.getOrUndefined(Cause.findErrorOption(exit.cause));
+      if (!(error instanceof LocalHistoryError)) {
+        return { outcome: 'fail', error };
+      }
+      const homeSide = error.operation === 'readAiUsageConfig' && error.path === paths.home;
+      const repoSide = error.operation === 'importAiUsageConfig' && error.path === paths.repo;
+      let side = `${error.operation} ${error.path}`;
+      if (homeSide) {
+        side = 'home';
+      } else if (repoSide) {
+        side = 'repo';
+      }
+      const formatted = formatLocalHistoryError(error);
+      let kind = 'parse';
+      if (error.message === `Invalid ai-usage config: ${error.path}`) {
+        kind = 'shape';
+      } else if (formatted.includes('may only be configured in the user home config')) {
+        kind = 'home-only';
+      }
+      return { outcome: 'fail', side, kind, leaksContent: formatted.includes('fixturetoken') };
     };
 
-    const typedFailureOf = (exit: Exit.Exit<unknown, LocalHistoryError>): LocalHistoryError => {
-      const outcome = outcomeOf(exit);
-      if (outcome.outcome !== 'fail' || outcome.error === undefined) {
-        throw new Error(`expected a typed failure, got ${outcome.outcome}`);
-      }
-      return outcome.error;
-    };
+    const expectedObservation = (expected: Expected) =>
+      expected.outcome === 'fail' ? { ...expected, leaksContent: false } : expected;
 
-    const shapeMessage = (filePath: string) => `Invalid ai-usage config: ${filePath}`;
+    const cases = rows.flatMap((row) => [[row.name, 'direct', row] as const, [row.name, 'merged', row] as const]);
 
-    const homeContents: ReadonlyArray<readonly [string, string, 'not-json' | 'shape']> = [
-      ['text that is not JSON', '{"sourcePolicies": fixturetoken}', 'not-json'],
-      ['an array', '[]', 'shape'],
-      ['a number', '7', 'shape'],
-      ['null', 'null', 'shape'],
-      ['a string', '"config"', 'shape'],
-      ['a boolean', 'true', 'shape'],
-      ['campaignLabelOverrides of the wrong type', '{"campaignLabelOverrides":7}', 'shape'],
-      ['projectAliases of the wrong type', '{"projectAliases":7}', 'shape'],
-      ['a projectAliases entry of the wrong shape', '{"projectAliases":[{"name":"one","match":"one"}]}', 'shape'],
-      ['projectGroups of the wrong shape', '{"projectGroups":[{"id":"group-1","name":"one","sources":[{}]}]}', 'shape'],
-      ['cursor of the wrong type', '{"cursor":[]}', 'shape'],
-      ['cursor.usageExportPaths of the wrong type', '{"cursor":{"usageExportPaths":[1]}}', 'shape'],
-      ['cursor.usageExportDir of the wrong type', '{"cursor":{"usageExportDir":1}}', 'shape'],
-      ['cursor.reconcileWindowMs out of range', '{"cursor":{"reconcileWindowMs":0}}', 'shape'],
-      ['cursor.clusterGapMs of the wrong type', '{"cursor":{"clusterGapMs":1.5}}', 'shape'],
-      ['cursor.maxSessionSpanMs of the wrong type', '{"cursor":{"maxSessionSpanMs":"1"}}', 'shape'],
-      ['cursor.user of the wrong type', '{"cursor":{"user":1}}', 'shape'],
-      ['skills of the wrong shape', '{"skills":{"projectsRootPath":""}}', 'shape'],
-      ['sourcePolicies of the wrong type', '{"sourcePolicies":7}', 'shape'],
-      ['routing of the wrong shape', '{"routing":{"executors":"all"}}', 'shape'],
-      ['delegation of the wrong shape', '{"delegation":{"rules":"none"}}', 'shape'],
-      ['github of the wrong type', '{"github":7}', 'shape'],
-      ['jira of the wrong type', '{"jira":7}', 'shape'],
-    ];
-
-    test.each(homeContents)('home config: %s', async (_case, text, kind) => {
-      const home = await mkdtemp('ai-usage-machine-config-unusable-home-');
+    test.each(cases)('%s, %s reader', async (_name, reader, row) => {
+      const home = await mkdtemp('ai-usage-machine-config-readers-home-');
+      const cwd = await mkdtemp('ai-usage-machine-config-readers-repo-');
       try {
         const storage = createLocalHistoryStorage(home);
-        const filePath = aiUsageConfigPath(storage);
-        mkdirSync(path.dirname(filePath), { recursive: true });
-        writeFileSync(filePath, text, { mode: 0o600 });
-
-        const exit = await Effect.runPromiseExit(
-          readAiUsageConfig.pipe(Effect.provideService(LocalHistoryStorage, storage)),
+        const paths = { home: aiUsageConfigPath(storage), repo: repoAiUsageConfigPath(cwd) };
+        mkdirSync(path.dirname(paths.home), { recursive: true });
+        writeFileSync(paths.home, row.home, { mode: 0o600 });
+        if (row.repo !== undefined) {
+          writeFileSync(paths.repo, row.repo);
+        }
+        const expected = reader === 'direct' ? row.direct : row.merged;
+        const directRead = row.repo === undefined ? readAiUsageConfig : readRepoAiUsageConfig(cwd);
+        const read = (reader === 'merged' ? readMergedAiUsageConfigFrom(cwd) : directRead).pipe(
+          Effect.provideService(LocalHistoryStorage, storage),
         );
 
-        expect(outcomeOf(exit).outcome).toBe('fail');
-        const failure = typedFailureOf(exit);
-        expect(failure).toBeInstanceOf(LocalHistoryError);
-        expect(failure.operation).toBe('readAiUsageConfig');
-        expect(failure.path).toBe(filePath);
-        if (kind === 'shape') {
-          // The sentence the operator read when this died stays the message of the typed failure.
-          expect(failure.message).toBe(shapeMessage(filePath));
-        }
-        expect(formatLocalHistoryError(failure)).not.toContain('fixturetoken');
-      } finally {
-        rmSync(home, { recursive: true, force: true });
-      }
-    });
+        const exit = await Effect.runPromiseExit(read);
 
-    const repoModules: ReadonlyArray<readonly [string, string, 'not-module' | 'home-only' | 'shape']> = [
-      ['text that is not a module', 'export default {', 'not-module'],
-      ['a home-only section', 'export default { routing: { executors: [] } };', 'home-only'],
-      ['an array export', 'export default [];', 'shape'],
-      ['a number export', 'export default 7;', 'shape'],
-      ['a null export', 'export default null;', 'shape'],
-      ['a string export', "export default 'config';", 'shape'],
-      ['no default or config export', 'export const other = {};', 'shape'],
-      ['a config export of the wrong shape', 'export const config = { projectAliases: 7 };', 'shape'],
-      ['projectAliases of the wrong type', 'export default { projectAliases: 7 };', 'shape'],
-      ['cursor of the wrong type', 'export default { cursor: 5 };', 'shape'],
-      ['skills of the wrong shape', "export default { skills: { projectsRootPath: '' } };", 'shape'],
-      [
-        'a field whose getter throws',
-        "export default { get projectAliases() { throw new Error('fixture getter'); } };",
-        'shape',
-      ],
-      [
-        'an export whose own keys cannot be read',
-        "export default new Proxy({}, { getOwnPropertyDescriptor() { throw new Error('fixture trap'); } });",
-        'shape',
-      ],
-    ];
-
-    test.each(repoModules)('repository config: %s', async (_case, source, kind) => {
-      const cwd = await mkdtemp('ai-usage-machine-config-unusable-repo-');
-      try {
-        const filePath = repoAiUsageConfigPath(cwd);
-        writeFileSync(filePath, source);
-
-        const exit = await Effect.runPromiseExit(readRepoAiUsageConfig(cwd));
-
-        expect(outcomeOf(exit).outcome).toBe('fail');
-        const failure = typedFailureOf(exit);
-        expect(failure).toBeInstanceOf(LocalHistoryError);
-        expect(failure.operation).toBe('importAiUsageConfig');
-        expect(failure.path).toBe(filePath);
-        if (kind === 'shape') {
-          expect(failure.message).toBe(shapeMessage(filePath));
-        }
-      } finally {
-        rmSync(cwd, { recursive: true, force: true });
-      }
-    });
-
-    // The merged reader reads the repository config again when it merges: the module must not run then.
-    const mergedModules: ReadonlyArray<readonly [string, string, 'fail' | 'success']> = [
-      [
-        // Only the supported fields are read, by name, so listing the export's keys is never needed.
-        'an export whose own keys cannot be listed',
-        "export default new Proxy({}, { ownKeys() { throw new Error('fixture trap'); } });",
-        'success',
-      ],
-      [
-        'a field whose getter throws on its second read',
-        "let reads = 0; export default { get cursor() { if (reads++) { throw new Error('fixture second read'); } return undefined; } };",
-        'success',
-      ],
-      [
-        'a cursor field whose getter throws on its second read',
-        "let reads = 0; export default { cursor: { get usageExportDir() { if (reads++) { throw new Error('fixture second read'); } return 'exports'; } } };",
-        'success',
-      ],
-    ];
-
-    test.each(mergedModules)('merged config, repository side: %s', async (_case, source, expected) => {
-      const home = await mkdtemp('ai-usage-machine-config-unusable-merged-home-');
-      const cwd = await mkdtemp('ai-usage-machine-config-unusable-merged-repo-');
-      try {
-        const storage = createLocalHistoryStorage(home);
-        mkdirSync(path.dirname(aiUsageConfigPath(storage)), { recursive: true });
-        writeFileSync(aiUsageConfigPath(storage), JSON.stringify({ cursor: { user: 'fixture-user' } }), {
-          mode: 0o600,
-        });
-        const filePath = repoAiUsageConfigPath(cwd);
-        writeFileSync(filePath, source);
-
-        const exit = await Effect.runPromiseExit(
-          readMergedAiUsageConfigFrom(cwd).pipe(Effect.provideService(LocalHistoryStorage, storage)),
+        expect(observe(exit, paths, expected.outcome === 'success' && expected.config !== undefined)).toEqual(
+          expectedObservation(expected),
         );
-
-        expect(outcomeOf(exit).outcome).toBe(expected);
-        if (expected === 'fail') {
-          const failure = typedFailureOf(exit);
-          expect(failure).toBeInstanceOf(LocalHistoryError);
-          expect(failure.operation).toBe('importAiUsageConfig');
-          expect(failure.path).toBe(filePath);
-          expect(failure.message).toBe(shapeMessage(filePath));
-        }
-      } finally {
-        rmSync(home, { recursive: true, force: true });
-        rmSync(cwd, { recursive: true, force: true });
-      }
-    });
-
-    // Reading the export once must neither drop a supported field it validates nor refuse an export
-    // for a value under a field the config does not define.
-    type MergedExpectation =
-      | { readonly outcome: 'success'; readonly config: Record<string, unknown> }
-      | { readonly outcome: 'fail'; readonly kind: 'shape' | 'home-only' };
-    const homeCursor = { user: 'fixture-user' };
-    const mergedValues: ReadonlyArray<readonly [string, string, MergedExpectation]> = [
-      [
-        'a non-enumerable cursor of the wrong type',
-        "export default Object.defineProperty({}, 'cursor', { value: 7 });",
-        { outcome: 'fail', kind: 'shape' },
-      ],
-      [
-        'a non-enumerable valid cursor',
-        "export default Object.defineProperty({}, 'cursor', { value: { usageExportDir: 'exports' } });",
-        { outcome: 'success', config: { cursor: { ...homeCursor, usageExportDir: 'exports' } } },
-      ],
-      [
-        'an inherited valid cursor',
-        "export default Object.create({ cursor: { usageExportDir: 'exports' } });",
-        { outcome: 'success', config: { cursor: { ...homeCursor, usageExportDir: 'exports' } } },
-      ],
-      [
-        'a non-enumerable cursor field of the wrong type',
-        "export default { cursor: Object.defineProperty({}, 'usageExportDir', { value: 1 }) };",
-        { outcome: 'fail', kind: 'shape' },
-      ],
-      [
-        'a non-enumerable home-only section',
-        "export default Object.defineProperty({}, 'routing', { value: { executors: [] } });",
-        { outcome: 'fail', kind: 'home-only' },
-      ],
-      [
-        'an inherited home-only section',
-        'export default Object.create({ routing: { executors: [] } });',
-        { outcome: 'fail', kind: 'home-only' },
-      ],
-      [
-        'a function-valued field the config does not define',
-        "export default { cursor: { usageExportDir: 'exports' }, describe() { return 'x'; } };",
-        { outcome: 'success', config: { cursor: { ...homeCursor, usageExportDir: 'exports' } } },
-      ],
-      [
-        'a function-valued extra key inside cursor',
-        "export default { cursor: { usageExportDir: 'exports', helper: () => 1 } };",
-        { outcome: 'success', config: { cursor: { ...homeCursor, usageExportDir: 'exports' } } },
-      ],
-      [
-        'a symbol-valued field the config does not define',
-        "export default { cursor: { usageExportDir: 'exports' }, tag: Symbol('fixture') };",
-        { outcome: 'success', config: { cursor: { ...homeCursor, usageExportDir: 'exports' } } },
-      ],
-      [
-        'a transparent Proxy around a valid config',
-        "export default new Proxy({ projectAliases: [{ name: 'one', match: ['one'] }] }, {});",
-        { outcome: 'success', config: { cursor: homeCursor, projectAliases: [{ name: 'one', match: ['one'] }] } },
-      ],
-      [
-        'a Promise default export',
-        'export default Promise.resolve(7);',
-        { outcome: 'success', config: { cursor: homeCursor } },
-      ],
-    ];
-
-    test.each(mergedValues)('merged config keeps what the export declares: %s', async (_case, source, expected) => {
-      const home = await mkdtemp('ai-usage-machine-config-merged-values-home-');
-      const cwd = await mkdtemp('ai-usage-machine-config-merged-values-repo-');
-      try {
-        const storage = createLocalHistoryStorage(home);
-        mkdirSync(path.dirname(aiUsageConfigPath(storage)), { recursive: true });
-        writeFileSync(aiUsageConfigPath(storage), JSON.stringify({ cursor: homeCursor }), { mode: 0o600 });
-        const filePath = repoAiUsageConfigPath(cwd);
-        writeFileSync(filePath, source);
-
-        const exit = await Effect.runPromiseExit(
-          readMergedAiUsageConfigFrom(cwd).pipe(Effect.provideService(LocalHistoryStorage, storage)),
-        );
-
-        expect(outcomeOf(exit).outcome).toBe(expected.outcome);
-        if (expected.outcome === 'success') {
-          expect(Exit.isSuccess(exit) ? exit.value : undefined).toMatchObject(expected.config);
-        } else {
-          const failure = typedFailureOf(exit);
-          expect(failure).toBeInstanceOf(LocalHistoryError);
-          expect(failure.operation).toBe('importAiUsageConfig');
-          expect(failure.path).toBe(filePath);
-          if (expected.kind === 'shape') {
-            expect(failure.message).toBe(shapeMessage(filePath));
-          } else {
-            expect(formatLocalHistoryError(failure)).toContain('may only be configured in the user home config');
-          }
-        }
       } finally {
         rmSync(home, { recursive: true, force: true });
         rmSync(cwd, { recursive: true, force: true });
