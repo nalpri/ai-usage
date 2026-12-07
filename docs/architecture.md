@@ -155,7 +155,10 @@ The writer lock is keyed to the canonical durable database path, not the state
 directory. Two engines targeting one database therefore contend even if their
 rendezvous directories differ. Lock and rendezvous recovery validate identity,
 ownership, file type, link count, PID liveness, and process start time and fail
-closed when evidence is suspicious. A writer start that creates store
+closed when evidence is suspicious. Because liveness is read from the process id
+and start time, one store is written from one host and one PID namespace; a
+start in another PID namespace sharing the store directory is not supported
+(ADR 0009, amended 2026-12-07). A writer start that creates store
 directories (a directory is the start's only when its own `mkdir` created it)
 resolves only once it synced the parent of every directory it created, or could
 not open that parent, as on Windows; a start refused before its store directory
