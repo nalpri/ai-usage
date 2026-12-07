@@ -927,6 +927,10 @@ const adoptAbandonedRecoveryClaim = async (
   }
   for (const claim of claims) {
     if (!(await recoveryOwnerIsAbandoned(claim.owner))) {
+      if ((await lstatClaimPath(claim.path)) === 'absent') {
+        // The live peer withdrew or moved its claim since the sample: take the attempt again from a new one.
+        return;
+      }
       throw new UsageEngineWriterLockContendedError(
         `Usage engine lock recovery is owned by live PID ${claim.owner.pid}: ${lockPath}`,
       );

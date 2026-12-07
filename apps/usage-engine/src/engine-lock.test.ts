@@ -1478,6 +1478,27 @@ describe('usage engine writer lock', () => {
       expect(await otherArtifactsIn(storeDirectory)).toEqual([]);
     });
 
+    test('a live peer that withdraws its claim after this start sampled it does not refuse this start', async () => {
+      const { lockPath, stateDirectory, storeDirectory } = await staleStore();
+      // The peer was elected, timed out draining this start's intent, and withdraws its claim.
+      const peerClaimPath = recoveryClaimPathFor(lockPath, LIVE_PEER_PID);
+      await link(lockPath, peerClaimPath);
+      let withdrawn = false;
+
+      const lease = await acquireWithSteps(stateDirectory, async (step) => {
+        if (step === 'surveyed' && !withdrawn) {
+          withdrawn = true;
+          await unlink(peerClaimPath);
+        }
+      });
+
+      expect(withdrawn).toBe(true);
+      expect(JSON.parse(await readFile(lockPath, 'utf8')).instanceId).toBe(OTHER_INSTANCE_ID);
+      await lease.release();
+      expect(await claimsIn(storeDirectory)).toEqual([]);
+      expect(await otherArtifactsIn(storeDirectory)).toEqual([]);
+    });
+
     describe("the election's settle deadline", () => {
       /** Longer than the module's settle deadline (500 ms), measured from the end of the `created` step. */
       const PAST_THE_SETTLE_DEADLINE_MS = 650;
