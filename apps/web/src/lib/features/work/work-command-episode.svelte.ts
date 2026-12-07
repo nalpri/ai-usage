@@ -26,9 +26,10 @@ export interface WorkCommandEpisode<Variables, Result> {
  * whatever reads the command's success triggers, so `pending` covers them too.
  *
  * The guard is the form's own observer, not a client-wide key: another task's pane keeps its own
- * episode, and the store refuses a stale `expectedRevision` on its own. It reads the observer's
- * result synchronously, because svelte-query hands observer updates to listeners one task late,
- * and the old busy flags refused a second submit in the same task. The client is an option, not a
+ * episode, and the store refuses a stale `expectedRevision` on its own. The guard reads the
+ * observer's `getCurrentResult()` so that it does not depend on how observer updates reach
+ * listeners (query-core calls them synchronously, svelte-query's `useMutation` one task late):
+ * the old busy flags refused a second submit in the same task. The client is an option, not a
  * context lookup, so the unit tests can call this outside a component.
  */
 export const createWorkCommandEpisode = <Variables, Result>(options: {

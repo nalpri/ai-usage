@@ -1445,8 +1445,10 @@ editor) landed earlier in #155 and is unchanged.
   `MutationObserver` per mounted form, key `['web', 'mutation', <name>]`, `retry: false`. `run`
   answers `{ kind: 'busy' }` without sending while the form's command is pending, otherwise
   `{ kind: 'settled', result }`; a thrown answer rejects with the same error. The command object,
-  ID included, is the mutation's variables. The guard and the `pending` mirror read the observer
-  synchronously, because svelte-query hands updates to components one task late. No existing
+  ID included, is the mutation's variables. The guard reads the observer's `getCurrentResult()`, and
+  the `pending` mirror is set right after `mutate`, so neither depends on how updates reach
+  listeners (query-core calls them synchronously; svelte-query's `useMutation` delivers them one
+  task late). No existing
   module fits: `createSaveEpisode` returns Delegation outcomes, and `createProjectGroupSave` is keyed
   client-wide for one list, which would block another task's pane for no reason.
 - `threads/work-thread-detail.svelte`: one episode for task commands
@@ -1468,7 +1470,8 @@ editor) landed earlier in #155 and is unchanged.
 
   The sentence clears when the pending command settles. Every other message is unchanged. In
   the browser every control that sends a command is disabled while one is pending, so a reader
-  cannot reach this path by pointer or keyboard.
+  cannot reach this path by pointer or keyboard; two click events dispatched in one task, before
+  the page re-renders, do reach it.
 - Tests:
   - `work-command-episode.test.ts` (5 cases). The busy and pending rows failed against a stub with
     the old flag semantics.
@@ -1477,3 +1480,8 @@ editor) landed earlier in #155 and is unchanged.
   - Four browser tests appended to `apps/web/e2e/work-threads.spec.ts` hold the command and check
     that the controls stay disabled, that the detail stays busy until its task read lands, and
     that exactly one command is sent.
+  - Review round 1 added seven browser tests to the same file. Three abort the first command at
+    the network and check that Retry re-sends the same command ID (task action, follow-up restore,
+    creation). Four dispatch two clicks in one task and check each form's busy sentence, on the
+    item acted on for the Jira intake and across both paths of the detail, one command sent, and
+    the sentence gone once the command has settled.
