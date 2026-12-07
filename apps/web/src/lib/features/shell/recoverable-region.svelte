@@ -48,7 +48,7 @@
   const handleRenderFailure = (cause: unknown): void => {
     failureGeneration += 1;
     restoreFocus = containedFocus || focusInsideRegion();
-    message = `${label} is temporarily unavailable.`;
+    message = `${label} is unavailable.`;
     reportRenderError(cause);
   };
   const retry = async (reset: () => void): Promise<void> => {
