@@ -1,6 +1,7 @@
 // biome-ignore-all lint/style/noExcessiveLinesPerFile: legacy, plan 127
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
+import * as SchemaTransformation from 'effect/SchemaTransformation';
 import { isRecord } from './datasets';
 import type { SerializedUsageRow } from './report-data';
 import { type BoundaryIssue, boundaryFailureMessage, decodeOwned } from './schema-boundary';
@@ -1361,8 +1362,8 @@ const sessionDetailUnavailableReasons = [
   'unsupported',
 ] as const satisfies readonly SessionDetailUnavailableReason[];
 
-/** A session detail response: an available detail with its consistency, or why it is unavailable. */
-export const SessionDetailResponseSchema = Schema.Union([
+/** A session detail response as it arrives: an available detail with its consistency, or why it is unavailable. */
+const SessionDetailResponseInputSchema = Schema.Union([
   Schema.Struct({
     consistency: SessionDetailConsistencySchema,
     detail: SessionDetailSchema,
@@ -1385,7 +1386,7 @@ export const SessionDetailResponseSchema = Schema.Union([
   ),
 ]);
 
-const decodeSessionDetailResponse = decodeOwned(SessionDetailResponseSchema);
+const decodeSessionDetailResponse = decodeOwned(SessionDetailResponseInputSchema);
 
 // The cross-field rules of a session detail, in the order they have always been checked. Each returns the
 // message of the first fault, or null. They read a detail exactly as the parser built it, so a hole the
@@ -1640,6 +1641,42 @@ export const parseSessionDetail = (value: unknown): SessionDetail => {
   return sessionDetailFrom(value as SessionDetail);
 };
 
+type SessionDetailResponseInput = (typeof SessionDetailResponseInputSchema)['Type'];
+
+/** The response as the parser returns it: new records, and no last-read key when it carries no date. */
+const buildSessionDetailResponse = (response: SessionDetailResponse): SessionDetailResponse => {
+  if (response.status === 'available') {
+    return {
+      consistency: sessionDetailConsistencyFrom(response.consistency),
+      detail: sessionDetailFrom(response.detail),
+      revision: response.revision,
+      status: 'available',
+    };
+  }
+  return {
+    ...(response.lastReadFromLocalHistoryAt === undefined
+      ? {}
+      : { lastReadFromLocalHistoryAt: response.lastReadFromLocalHistoryAt }),
+    message: response.message,
+    reason: response.reason,
+    status: 'unavailable',
+  };
+};
+
+/**
+ * A session detail response as `parseSessionDetailResponse` returns it: decided by the same schema, built
+ * by the same function. Exported for the web contract's output schema.
+ */
+export const SessionDetailResponseSchema = SessionDetailResponseInputSchema.pipe(
+  Schema.decode(
+    SchemaTransformation.transform<SessionDetailResponseInput, SessionDetailResponseInput>({
+      // The decoded input differs from the parser type only by `readonly`.
+      decode: (response) => buildSessionDetailResponse(response as SessionDetailResponse),
+      encode: (response) => response,
+    }),
+  ),
+);
+
 /** The last-read date is a fact about a stored row whose local history was not found, and nothing else. */
 const parseLastReadFromLocalHistoryAt = (
   value: unknown,
@@ -1693,23 +1730,7 @@ export const parseSessionDetailResponse = (value: unknown): SessionDetailRespons
   if (Result.isFailure(decoded)) {
     return refuseSessionDetailResponse(value, decoded.failure);
   }
-  const response = value as SessionDetailResponse;
-  if (response.status === 'available') {
-    return {
-      consistency: sessionDetailConsistencyFrom(response.consistency),
-      detail: sessionDetailFrom(response.detail),
-      revision: response.revision,
-      status: 'available',
-    };
-  }
-  return {
-    ...(response.lastReadFromLocalHistoryAt === undefined
-      ? {}
-      : { lastReadFromLocalHistoryAt: response.lastReadFromLocalHistoryAt }),
-    message: response.message,
-    reason: response.reason,
-    status: 'unavailable',
-  };
+  return buildSessionDetailResponse(value as SessionDetailResponse);
 };
 
 const parseComparableFields = (value: unknown, label: string): SessionDetailComparableField[] => {

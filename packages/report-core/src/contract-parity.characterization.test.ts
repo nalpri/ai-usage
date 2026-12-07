@@ -1,7 +1,8 @@
 /**
  * The web contract exposes these schemas as `contractSchema(XSchema.annotate({}))` (plan 148, packet C2).
  * On every characterization input, the schema read through its Standard Schema interface (the one oRPC
- * calls) accepts exactly what the parser accepts and returns a value deep-equal to the parser's.
+ * calls) accepts exactly what the parser accepts and returns a value strictly deep-equal to the parser's
+ * (keys holding `undefined` and array holes included, not only the same JSON text).
  */
 import { describe, expect, test } from 'bun:test';
 import {
@@ -152,7 +153,7 @@ describe('contract schemas over the converted parsers', () => {
         const actual = contractOutcome(contract, input);
         expect({ name, ok: actual.ok }).toEqual({ name, ok: expected.ok });
         if (expected.ok && actual.ok) {
-          expect({ name, value: actual.value }).toEqual({ name, value: expected.value });
+          expect({ name, value: actual.value }).toStrictEqual({ name, value: expected.value });
         }
       }
     });
