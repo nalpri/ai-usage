@@ -728,6 +728,62 @@ describe('assembleWorkAttention: a review-ready root is a request only when it n
     expect(rootOf(dataset, 'local_asks').attention).toBe('human-request');
     expect(rootOf(dataset, 'local_asks').interpretations.map(({ kind }) => kind)).toEqual(['review-ready']);
   });
+
+  test('past the window a report leaves the board like any resting root; a review request stays', () => {
+    // Before decision 1 a review-ready root without an action was pending and stayed at any age.
+    const old = (id: string, needsAction?: string) =>
+      session({
+        id,
+        lastActivityHoursAgo: 40 * 24,
+        status: 'review_ready',
+        title: `Fixture: old ${id}`,
+        ...(needsAction === undefined ? {} : { needsAction }),
+      });
+    const dataset = assemble(NO_EXTERNAL_FACTS, [old('report'), old('asks', REVIEW_ACTION)]);
+    expect(dataset.roots.map((root) => [root.desktopSessionId, root.attention])).toEqual([
+      ['local_asks', 'human-request'],
+    ]);
+    expect(dataset.coverage.window).toEqual({ excludedRoots: 1, sinceDays: 30 });
+  });
+
+  test('a replaced report never takes the slot of an earlier request in the bounded earlier declarations', () => {
+    const replaced = (hours: number, status: 'blocked' | 'review_ready', needsAction: string | null) => ({
+      declarationKey: `key-${hours}`,
+      declaredAt: hoursAgo(hours),
+      desktopSessionId: 'local_many',
+      detail: `Declared ${status}.`,
+      firstObservedAt: hoursAgo(hours),
+      machineId: MACHINE,
+      needsAction,
+      repliedAt: null,
+      status,
+      supersededAt: hoursAgo(hours - 0.5),
+      supersededByKey: `key-${hours - 1}`,
+    });
+    // Three replaced questions, then a replaced report, the latest of the four.
+    const declarations = [
+      replaced(6, 'blocked', 'Q1: keep checkout 3?'),
+      replaced(5, 'blocked', 'Q2: delete branch b?'),
+      replaced(4, 'blocked', 'Q3: rebase now?'),
+      replaced(3, 'review_ready', null),
+    ];
+    const dataset = assembleWorkAttention({
+      collectionStates: [],
+      declarations,
+      externalFacts: NO_EXTERNAL_FACTS,
+      machineId: MACHINE,
+      now: NOW,
+      observations: [
+        session({ id: 'many', lastActivityHoursAgo: 1, needsAction: 'Q4: ship it?', status: 'blocked', title: 'Many' }),
+      ],
+      sessions: NO_SERVED_REVISION,
+    });
+    const root = rootOf(dataset, 'local_many');
+    const earlier = root.facts.flatMap((fact) =>
+      fact.kind === 'declared-turn' && fact.declaredAt !== root.declared?.at ? [fact.needsAction] : [],
+    );
+    expect(earlier).toEqual(['Q1: keep checkout 3?', 'Q2: delete branch b?', 'Q3: rebase now?']);
+  });
 });
 
 describe('assembleWorkAttention with external facts', () => {
