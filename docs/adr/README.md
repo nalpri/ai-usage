@@ -96,7 +96,7 @@ was deleted.
 | [0053](0053-first-read-only-review-attempt-launched-by-the-engine.md) | First read-only review attempt launched by the engine | 2026-10-22 | Accepted; extends 0009, 0050, 0052; amended by 0055; amended 2026-12-06 (prompt on stdin) |
 | [0054](0054-jira-issue-facts-explicit-keys-read-only.md) | Jira issue facts: explicit keys only, read through the operator's CLI session, never written | 2026-10-22 | Accepted; extends 0009, 0050, 0051 |
 | [0055](0055-review-attempt-reservation-scope-and-harness-guarantee.md) | Review attempt reservation, reviewed scope and harness guarantee | 2026-10-22 | Accepted; amends 0053; amended 2026-12-06 (prompt on stdin) |
-| [0056](0056-native-records-may-settle-a-derived-wait.md) | A dated native record may settle a derived wait; an inference may not | 2026-10-22 | Accepted; amends 0050 |
+| [0056](0056-native-records-may-settle-a-derived-wait.md) | A dated native record may settle a derived wait; an inference may not | 2026-10-22 | Accepted; amends 0050; amended by 0082 (2026-12-07: a review request names an action) |
 | [0057](0057-observed-account-identity-and-on-demand-routing-qualification.md) | Observed account identity, models of one account, on-demand routing qualification | 2026-10-22 | Accepted; extends 0009, 0052, 0053 |
 | [0058](0058-harness-sessions-read-work-context-through-one-bounded-projection.md) | Harness sessions read Work context through one bounded, read-only projection (CLI and local MCP) | 2026-10-22 | Accepted; extends 0009, 0027, 0050, 0056; amended 2026-12-06 (the CLI may also import `report-data/provider-quota-history`); amended by 0108 |
 | [0059](0059-work-roots-for-harnesses-that-declare-no-wait.md) | Work shows sessions of a harness that declares no wait, with their attention not observable | 2026-10-22 | Accepted; extends 0016, 0050, 0056 |
@@ -116,7 +116,7 @@ was deleted.
 | [0079](0079-ticket-routing-and-jira-intake.md) | One delivery task per ticket, and a Jira intake instead of automatic tasks | 2026-10-26 | Accepted; amends 0063, 0078 |
 | [0080](0080-combined-work-threads.md) | Combine the tasks of one ticket through a reversible membership | 2026-10-26 | Accepted; amends 0063, 0079 |
 | [0081](0081-work-branch-evidence.md) | Sessions join tasks through the branch their harness recorded | 2026-10-27 | Accepted; amends 0063, 0078, 0079 |
-| [0082](0082-work-priorities-reports-team-reviews-handed-off-tickets.md) | Reports, team reviews and handed-off tickets do not rank as the operator's move | 2026-10-27 | Accepted; amends 0063, 0078 |
+| [0082](0082-work-priorities-reports-team-reviews-handed-off-tickets.md) | Reports, team reviews and handed-off tickets do not rank as the operator's move | 2026-10-27 | Accepted; amends 0063, 0078; amends 0056 since 2026-12-07 (plan 137: the Session intake board reads a request the same way) |
 | [0083](0083-pull-request-status-history-milestones.md) | A task's timeline shows its pull request milestones, dated by GitHub | 2026-10-27 | Accepted; amends 0051, 0063 |
 | [0084](0084-retire-memory-checkout-resolution-and-replication.md) | Retire accepted Memory, Checkout resolution and replication; the engine opens one store | 2026-10-27 | Accepted; executes 0074 phase B; retires 0024, 0026, 0028, 0029, 0038, 0044; amends 0027, 0042, 0043, 0049, 0075 |
 | [0085](0085-superseded-unscoped-quota-heads.md) | A superseded unscoped quota head is omitted at the latest read | 2026-10-27 | Accepted; amends 0045; extends 0057, 0062 |
@@ -142,6 +142,7 @@ was deleted.
 | [0108](0108-harness-sessions-see-candidate-work-threads-through-branch-evidence.md) | Harness sessions see candidate Work threads through branch evidence (Work context `schemaVersion` 2) | 2026-12-06 | Accepted; extends 0058, 0063, 0081; cites 0078 |
 | [0110](0110-launch-mode-is-each-harness-declaration.md) | Launch mode is each harness's own declaration: Claude maps only the `entrypoint` values whose meaning Claude Code fixes; an exec session creates no Work task | 2026-12-06 | Accepted; extends 0016, 0017, 0081 |
 | [0111](0111-lineage-evidence-that-outlives-the-transcript.md) | Claude launch instants are stored at collection and outlive the transcript; declared cross-session lineage is a relation between campaigns, not membership | 2026-12-06 | Accepted; extends 0040, 0050, 0075, 0089 |
+| [0114](0114-work-route-stylesheets.md) | The six Work route stylesheets are a bounded exception to Panda styling: they read the theme only through the `--wt-*` aliases, the exception does not grow, and a Work view converges on Panda only when it is reworked | 2026-12-07 | Accepted |
 
 ADRs 0015–0021 were recorded on 2026-08-25 by extracting standing decisions
 from executed plans (048/049, 053, 064, 088, 089), merged PRs (#41), and the

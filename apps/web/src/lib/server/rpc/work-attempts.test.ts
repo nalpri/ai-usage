@@ -4,7 +4,14 @@ import { call } from '@orpc/server';
 import { createWorkAttemptsRpcRouter, type WorkAttemptsRpcDependencies } from './work-attempts';
 
 const emptyList: WorkAttemptsListOutput = {
-  data: { attempts: [], generatedAt: '2026-10-22T10:05:00.000Z', skipped: 0, target: null, truncated: false },
+  data: {
+    attempts: [],
+    generatedAt: '2026-10-22T10:05:00.000Z',
+    skipped: 0,
+    target: null,
+    truncated: false,
+    unreadable: [],
+  },
   ok: true,
 };
 

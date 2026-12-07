@@ -143,6 +143,10 @@ for (const width of [768, 1024, 1279]) {
     await page.evaluate(() => document.fonts.ready);
     await expect(rail.getByRole('button', { name: 'Switch to dark theme', exact: true })).toBeVisible();
     await expectNavigationGeometry(rail.locator('a, button'), false);
+    // In the icon column the drawing is the only visible identity of a destination.
+    const iconOf = (name: string): Promise<string> =>
+      rail.getByRole('link', { name, exact: true }).locator('svg').first().innerHTML();
+    expect(await iconOf('Observatory')).not.toBe(await iconOf('Overview'));
     for (const link of await rail.getByRole('link').all()) {
       await link.focus();
       await page.keyboard.press('Tab');

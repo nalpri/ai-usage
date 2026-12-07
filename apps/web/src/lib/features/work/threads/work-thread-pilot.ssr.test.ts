@@ -82,8 +82,10 @@ const [Pilot, CompactRow, Rail, List] = await Promise.all(
 if (!(Pilot && CompactRow && Rail && List)) {
   throw new Error('Incomplete components');
 }
+// The Work forms send commands as Query mutations: every view renders with a QueryClient in context.
+const WithQueryClient = await component('work-query-client.fixture');
 const html = (view: Component, props: Record<string, unknown>) =>
-  render(view, { props })
+  render(WithQueryClient, { props: { props, view } })
     .body.replaceAll(/<!--[^>]*-->/g, '')
     .replaceAll(SPACES, ' ');
 /** The words as rendered: tags are dropped without adding any space the markup does not carry. */

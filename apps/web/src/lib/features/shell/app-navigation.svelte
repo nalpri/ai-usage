@@ -29,6 +29,7 @@
     mobileNavigationFor,
     navigationTypeForScroll,
     reportDestinationUrl,
+    reportExtraDestinations,
     reportTabs,
     shellManagementDestinations,
     shouldPreserveReportScroll,
@@ -233,7 +234,10 @@
   const beforeDirtyListeners = new Set<(event: DirtyBeforeNavigate) => void>();
   // SvelteKit 3 types `page.url` as read-only; the shared URL helpers take a URL.
   const pageUrl = $derived(new URL(page.url.href));
-  const mobileDestinations = $derived(mobileNavigationFor(pageUrl, runtimeMode));
+  // The report views are named on the address the report is heading to, the current one while the
+  // page leaves the report; which view is active is still read from the current address.
+  const reportUrl = $derived(shellNavigation.headingUrl() ?? pageUrl);
+  const mobileDestinations = $derived(mobileNavigationFor(pageUrl, runtimeMode, reportUrl));
   // SvelteKit 3 has no goto or link option that keeps the scroll position while still resetting
   // focus, which is what SvelteKit 2's `noScroll` alone did. Navigations that ask for it (a shell
   // goto with `preserveScroll`, or a link marked `data-ai-usage-preserve-scroll`) keep SvelteKit's
@@ -527,28 +531,23 @@
       <NavigationLink
         active={isReportPathname(page.url.pathname) && activeReportTab(pageUrl) === destination.tab}
         class={linkClass(isReportPathname(page.url.pathname) && activeReportTab(pageUrl) === destination.tab)}
-        href={reportDestinationUrl(pageUrl, destination.tab).href}
+        href={reportDestinationUrl(reportUrl, destination.tab).href}
         icon={destination.icon}
         indicator
         label={destination.label}
         preserveScroll
       />
     {/each}
-    <NavigationLink
-      active={page.url.pathname === '/campaigns'}
-      class={linkClass(page.url.pathname === '/campaigns')}
-      href={`/campaigns${page.url.search}`}
-      icon="campaigns"
-      indicator
-      label="Campaigns"
-    />
-    <NavigationLink
-      active={page.url.pathname === '/observatory'}
-      class={linkClass(page.url.pathname === '/observatory')}
-      href={`/observatory${page.url.search}`}
-      icon="overview"
-      label="Observatory"
-    />
+    {#each reportExtraDestinations as destination (destination.href)}
+      <NavigationLink
+        active={page.url.pathname === destination.href}
+        class={linkClass(page.url.pathname === destination.href)}
+        href={`${destination.href}${page.url.search}`}
+        icon={destination.icon}
+        indicator
+        label={destination.label}
+      />
+    {/each}
   </nav>
   {#if showManagement}
     <nav aria-label="Manage destinations" class={cx(navigationGroup, navigationGroupDivider)}>

@@ -40,11 +40,17 @@ const restoreReportHistory = async (page: Page, expectedUrl: string): Promise<vo
 };
 
 const shellRoutes = [
-  { heading: 'Usage overview', marker: 'report', path: '/' },
-  { heading: 'Skills', marker: null, path: '/skills' },
-  { heading: 'Sources', marker: 'sources', path: '/sources' },
-  { heading: 'Sync', marker: 'sync', path: '/sync' },
+  { heading: 'Usage overview', marker: 'report', path: '/', title: 'Overview · ai-usage' },
+  { heading: 'Skills', marker: null, path: '/skills', title: 'Skills · ai-usage' },
+  { heading: 'Sources', marker: 'sources', path: '/sources', title: 'Sources · ai-usage' },
+  { heading: 'Sync', marker: 'sync', path: '/sync', title: 'Sync · ai-usage' },
 ] as const;
+
+const HEAD_TITLE_PATTERN = /<title[\s>]/g;
+
+/** SVG `<title>` elements are server-rendered in the body (Session shape points), so only the head counts. */
+const headTitleCount = (html: string): number =>
+  html.slice(html.indexOf('<head'), html.indexOf('</head>')).match(HEAD_TITLE_PATTERN)?.length ?? 0;
 
 /**
  * The two per-skill URLs open a drawer over the worktable (plan 113) rather than a page of their
@@ -76,6 +82,7 @@ test('server-renders and reloads every Svelte shell route with accessible naviga
       expect(html).toContain(`data-route-shell="${route.marker}"`);
     }
     expect(html).toContain(route.heading);
+    expect(headTitleCount(html)).toBe(1);
   }
   for (const path of drawerRoutes) {
     const response = await request.get(path);
@@ -100,7 +107,7 @@ test('server-renders and reloads every Svelte shell route with accessible naviga
 
   for (const route of shellRoutes) {
     await page.goto(route.path);
-    await expect(page).toHaveTitle('ai-usage report');
+    await expect(page).toHaveTitle(route.title);
     await expect(page.getByRole('heading', { level: 1, name: route.heading })).toBeVisible();
     if (route.marker === null) {
       await expect(page.locator('[data-skills-workspace]')).toBeAttached();
@@ -165,6 +172,40 @@ test('server-renders and reloads every Svelte shell route with accessible naviga
   await expect(page).toHaveURL('/sources');
   await expect(page.getByRole('navigation', { name: 'Manage destinations' })).toHaveCount(0);
   expect(browserSkillsRequests, 'SSR-hydrated Skills routes must not duplicate Query acquisition').toEqual([]);
+});
+
+// `/work` lets the selected thread name its tab, and the Work pages' own copy belongs to the Work
+// naming step (plan 139 C3), so those two only have to carry one product-suffixed title.
+const WORK_DOCUMENT_TITLE_PATTERN = / · ai-usage$/;
+
+const titledDestinations = [
+  { breadcrumb: 'ai-usage / Campaigns', path: '/campaigns', title: 'Campaigns · ai-usage' },
+  { breadcrumb: 'ai-usage / Observatory', path: '/observatory', title: 'Observatory · ai-usage' },
+  { breadcrumb: 'ai-usage / Delegation', path: '/delegation', title: 'Delegation · ai-usage' },
+  { breadcrumb: 'ai-usage / Work', path: '/work', title: WORK_DOCUMENT_TITLE_PATTERN },
+  { breadcrumb: 'ai-usage / Work / Session intake', path: '/work/sessions', title: WORK_DOCUMENT_TITLE_PATTERN },
+] as const;
+
+test('names every destination once, in the tab and in the header breadcrumb', async ({ page, request }) => {
+  const breadcrumb = page.locator('[data-workspace-topbar] [data-shell-breadcrumb]');
+  for (const destination of titledDestinations) {
+    const html = await (await request.get(destination.path)).text();
+    expect(headTitleCount(html), destination.path).toBe(1);
+    await page.goto(destination.path);
+    await expect(page).toHaveTitle(destination.title);
+    await expect(breadcrumb).toHaveText(destination.breadcrumb);
+  }
+
+  // A client-side navigation renames the tab and the breadcrumb with the destination.
+  await page.goto('/');
+  await waitForHydratedNavigation(page);
+  await expect(page).toHaveTitle('Overview · ai-usage');
+  await expect(breadcrumb).toHaveText('ai-usage / Overview');
+  await page.getByRole('link', { name: 'Sessions', exact: true }).first().click();
+  await expect(page).toHaveTitle('Sessions · ai-usage');
+  await expect(breadcrumb).toHaveText('ai-usage / Sessions');
+  const axe = await new AxeBuilder({ page }).include('[data-workspace-topbar]').analyze();
+  expect(axe.violations).toEqual([]);
 });
 
 test('collapses the rail to an icon column with instant hover labels below the labelled breakpoint', async ({
@@ -594,9 +635,11 @@ test('renders retryable route errors and the default accessible Not Found shell'
   await expect(page.locator('[data-error-route][data-hydrated="true"]')).toBeVisible();
   await expect(page.getByRole('heading', { level: 2, name: 'Report unavailable' })).toBeVisible();
   await expect(page.getByText('Synthetic shell route failure')).toBeVisible();
+  await expect(page).toHaveTitle('Error · ai-usage');
   const historyLength = await page.evaluate(() => history.length);
   await page.getByRole('button', { name: 'Retry' }).click();
   await expect(page.locator('[data-route-shell="report"]')).toBeAttached();
+  await expect(page).toHaveTitle('Overview · ai-usage');
   // The hydrated retry reruns the loads in place: it replaces the failed entry instead of adding one.
   expect(await page.evaluate(() => history.length)).toBe(historyLength);
   expect(new URL(page.url()).searchParams.get('foreign')).toBe('kept');
@@ -605,6 +648,7 @@ test('renders retryable route errors and the default accessible Not Found shell'
   const missing = await page.goto('/definitely-missing');
   expect(missing?.status()).toBe(404);
   await expect(page.getByRole('heading', { level: 1, name: 'Not Found' })).toBeVisible();
+  await expect(page).toHaveTitle('Not found · ai-usage');
   await expect(page.getByRole('link', { name: 'Return to report' })).toHaveAttribute('href', '/');
 });
 

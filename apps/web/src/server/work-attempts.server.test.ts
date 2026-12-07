@@ -93,7 +93,7 @@ const attempt: ReviewAttempt = {
 
 const readers = (overrides: Partial<WorkAttemptsServerReaders> = {}): WorkAttemptsServerReaders => ({
   now: () => NOW,
-  readAttempts: () => Promise.resolve({ attempts: [attempt], skipped: 1, truncated: false }),
+  readAttempts: () => Promise.resolve({ attempts: [attempt], skipped: 1, truncated: false, unreadable: [] }),
   readRouting: () =>
     Promise.resolve({ machineId: 'machine-a', reviewTargets: [{ checkoutPath: '/home/operator/src', label: null }] }),
   resolveSessionRows: ({ harnessKey, sourceSessionIds }) =>
@@ -235,7 +235,7 @@ describe('Work attempts server', () => {
         readers: readers({
           readAttempts: (input) => {
             seen.push(input);
-            return Promise.resolve({ attempts: [attempt], skipped: 1, truncated: true });
+            return Promise.resolve({ attempts: [attempt], skipped: 1, truncated: true, unreadable: [] });
           },
         }),
       },
@@ -256,6 +256,7 @@ describe('Work attempts server', () => {
           sourceSessionId: 'session-a',
         },
         truncated: true,
+        unreadable: [],
       },
       ok: true,
     });
@@ -284,6 +285,74 @@ describe('Work attempts server', () => {
 
     const untargeted = await listWorkAttemptsForServer({}, { mode: 'live', readers: readers() });
     expect(untargeted.ok && untargeted.data.target).toBeNull();
+  });
+
+  test('lists the cleaned unreadable rows the engine command can release, beside the parsed ones', async () => {
+    const lostAt = '2026-10-22T10:02:00.000Z';
+    const output = await listWorkAttemptsForServer(
+      {},
+      {
+        mode: 'live',
+        readers: readers({
+          readAttempts: () =>
+            Promise.resolve({
+              attempts: [attempt],
+              skipped: 4,
+              truncated: false,
+              unreadable: [
+                {
+                  attemptId: 'attempt-codex-held',
+                  endedAt: lostAt,
+                  executorHarness: 'codex',
+                  launchSessionId: null,
+                  releasedAt: null,
+                  state: 'lost',
+                },
+                {
+                  attemptId: 'attempt-codex-unknown-end',
+                  endedAt: null,
+                  executorHarness: 'codex',
+                  launchSessionId: null,
+                  releasedAt: null,
+                  state: 'lost',
+                },
+                {
+                  attemptId: 'attempt-refused',
+                  endedAt: null,
+                  executorHarness: 'claude-code',
+                  launchSessionId: null,
+                  releasedAt: null,
+                  state: 'refused',
+                },
+                // Under the store's 512-character id check, over the release command's 512 UTF-8 bytes.
+                {
+                  attemptId: '\u00e9'.repeat(300),
+                  endedAt: lostAt,
+                  executorHarness: 'codex',
+                  launchSessionId: null,
+                  releasedAt: null,
+                  state: 'lost',
+                },
+              ],
+            }),
+        }),
+      },
+    );
+    expect(output).toEqual({
+      data: {
+        attempts: [toWorkAttemptWire(attempt, 'row-native-1')],
+        generatedAt: NOW.toISOString(),
+        skipped: 4,
+        target: null,
+        truncated: false,
+        unreadable: [
+          { attemptId: 'attempt-codex-held', endedAt: lostAt, reservationHeld: true, state: 'lost' },
+          { attemptId: 'attempt-codex-unknown-end', endedAt: null, reservationHeld: true, state: 'lost' },
+          { attemptId: 'attempt-refused', endedAt: null, reservationHeld: false, state: 'refused' },
+        ],
+      },
+      ok: true,
+    });
   });
 
   test('keeps demo closed, answers the synthetic e2e runtime empty and classifies store failures', async () => {

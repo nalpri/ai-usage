@@ -6,11 +6,13 @@ import {
   type ReviewAttempt,
   type ReviewTargetDeclaration,
   resolveReviewCheckoutPath,
+  type UnreadableReviewAttempt,
 } from '@ai-usage/report-core/work-attempts';
 import { declarationForReviewCandidate } from '@ai-usage/report-core/work-routing';
 import {
   parseWebUsageEngineCommand,
   type UsageEngineCommandCompletion,
+  UsageEngineContractError,
   type WebUsageEngineCommand,
 } from '@ai-usage/usage-engine-control';
 import {
@@ -24,6 +26,7 @@ import {
   parseWorkAttemptsReleaseOutput,
   parseWorkAttemptsStartOutput,
   parseWorkAttemptsStopOutput,
+  type WorkAttemptsListData,
   type WorkAttemptsListInput,
   type WorkAttemptsListOutput,
   type WorkAttemptsReleaseInput,
@@ -81,7 +84,13 @@ export interface WorkAttemptsServerReaders {
     readonly limit: number;
     readonly machineId: string | null;
     readonly target: { readonly harness: string; readonly sourceSessionId: string } | null;
-  }) => Promise<{ readonly attempts: readonly ReviewAttempt[]; readonly skipped: number; readonly truncated: boolean }>;
+  }) => Promise<{
+    readonly attempts: readonly ReviewAttempt[];
+    readonly skipped: number;
+    readonly truncated: boolean;
+    /** The skipped rows, already cleaned by the store read (ADR 0055 release from the Work view). */
+    readonly unreadable: readonly UnreadableReviewAttempt[];
+  }>;
   readonly readRouting: () => Promise<{
     readonly machineId: string | null;
     readonly reviewTargets: readonly ReviewTargetDeclaration[];
@@ -106,7 +115,7 @@ const INCOMPATIBLE_STORE_REASONS = new Set(['corrupt', 'schema-too-new', 'schema
 /** A store older than this version: the query-only reader cannot upgrade it, the engine does at its start. */
 export const STORE_NOT_UPGRADED_MESSAGE =
   'The usage store has not been upgraded for this version yet; the engine upgrades it when it next starts.';
-const EMPTY_READ = { attempts: [], skipped: 0, truncated: false } as const;
+const EMPTY_READ = { attempts: [], skipped: 0, truncated: false, unreadable: [] } as const;
 
 export const createWorkAttemptsServerReaders = (
   paths: ReturnType<typeof resolveUsageWebRuntimePaths> = resolveUsageWebRuntimePaths(),
@@ -225,6 +234,38 @@ const startFailure = (
   reason: Extract<WorkAttemptsStartOutput, { ok: false }>['error']['reason'] = null,
 ): WorkAttemptsStartOutput => ({ error: { message, reason, tag }, ok: false });
 
+/**
+ * Whether the engine's release command can carry this attempt id: its bound counts UTF-8 bytes,
+ * where the store's id check counts characters. Asked of the command parser itself, never a copy
+ * of its bound; any other failure of the parser is not an answer and propagates.
+ */
+const isReleasableAttemptId = (attemptId: string): boolean => {
+  try {
+    parseWebUsageEngineCommand({ attemptId, command: 'release-review-reservation' });
+    return true;
+  } catch (error) {
+    if (error instanceof UsageEngineContractError) {
+      return false;
+    }
+    throw error;
+  }
+};
+
+/**
+ * The unreadable rows the Work view can offer to release, as the store read cleaned them: each
+ * field already passed the parser's own check, so none is checked again here. A row whose id the
+ * release command would refuse is left out (it stays counted in `skipped`).
+ */
+const toUnreadableWire = (rows: readonly UnreadableReviewAttempt[]): WorkAttemptsListData['unreadable'] =>
+  rows
+    .filter((row) => isReleasableAttemptId(row.attemptId))
+    .map((row) => ({
+      attemptId: row.attemptId,
+      endedAt: row.endedAt,
+      reservationHeld: holdsReviewReservation(row),
+      state: row.state,
+    }));
+
 export const listWorkAttemptsForServer = async (
   input: WorkAttemptsListInput,
   options: WorkAttemptsServerOptions = {},
@@ -237,7 +278,10 @@ export const listWorkAttemptsForServer = async (
   }
   const now = (options.readers?.now ?? (() => new Date()))().toISOString();
   if (mode === 'e2e') {
-    return { data: { attempts: [], generatedAt: now, skipped: 0, target: null, truncated: false }, ok: true };
+    return {
+      data: { attempts: [], generatedAt: now, skipped: 0, target: null, truncated: false, unreadable: [] },
+      ok: true,
+    };
   }
   const readers = options.readers ?? createWorkAttemptsServerReaders();
   const target = input.target ?? null;
@@ -286,6 +330,7 @@ export const listWorkAttemptsForServer = async (
         skipped: read.skipped,
         target: resolved,
         truncated: read.truncated,
+        unreadable: toUnreadableWire(read.unreadable),
       },
       ok: true,
     });

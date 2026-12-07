@@ -58,18 +58,6 @@ export const sessionListUrl = (currentUrl: URL): URL => {
   return next;
 };
 
-export const sameSessionRoute = (left: SessionRoute | null, right: SessionRoute | null): boolean => {
-  if (left === null || right === null) {
-    return left === right;
-  }
-  if (left.kind !== right.kind) {
-    return false;
-  }
-  return left.kind === 'session' && right.kind === 'session'
-    ? left.rowId === right.rowId
-    : left.kind === 'campaign' && right.kind === 'campaign' && left.campaignKey === right.campaignKey;
-};
-
 /**
  * History state the panel writes when it opens from the report, so closing
  * can travel back to the list entry instead of pushing a third one. A direct

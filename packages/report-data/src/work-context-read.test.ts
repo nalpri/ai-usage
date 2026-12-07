@@ -187,6 +187,18 @@ const read = async (dbPath: string, scope: Parameters<typeof queryWorkContext>[0
 
 const titles = (items: readonly { readonly root: { readonly title: string } }[]) => items.map(({ root }) => root.title);
 
+describe('WORK_CONTEXT_DECISION_KINDS', () => {
+  test('lists every settling kind as a decision, in the order work.context reports them', () => {
+    expect([...WORK_CONTEXT_DECISION_KINDS]).toEqual([
+      'request-answered',
+      'request-handled-elsewhere',
+      'request-archived',
+      'earlier-request-answered',
+      'earlier-request-superseded',
+    ]);
+  });
+});
+
 describe('queryWorkContext', () => {
   test('answers what waits, what was decided and what is linked for one checkout, with coverage', async () => {
     const dbPath = await createStore();
@@ -215,6 +227,9 @@ describe('queryWorkContext', () => {
     expect(shipping?.readings.map(({ kind }) => kind)).toContain('external-review-pending');
     expect(titles(context.waiting)).not.toContain('Fixture: proposals pending');
     expect(context.waiting.map(({ attention }) => attention as string)).not.toContain('optional-lead');
+    // Plan 137 decision 1 (a), ADR 0082: a review-ready declaration without an action is a report,
+    // so the root that declared one is not waiting on the person.
+    expect(titles(context.waiting)).not.toContain('Fixture: review the store migration');
 
     // Activity after a request and a linked child's completion are observations, not answers.
     const kinds = new Set(context.decisions.map(({ kind }) => kind));
