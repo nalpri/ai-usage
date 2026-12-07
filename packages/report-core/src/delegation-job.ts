@@ -535,6 +535,44 @@ const optionalCheckoutPath = (value: unknown): string | null | undefined => {
   return isLineText(value, DELEGATION_BOUNDS.maxCheckoutPathCharacters) && value.startsWith('/') ? value : undefined;
 };
 
+/** What the release of a stored job that no longer parses needs, each field cleaned by the parser's own check. */
+export interface UnreadableDelegationJob {
+  readonly jobId: string;
+  /** `null` when absent or when the stored marker fails the marker check: such a job is never scanned. */
+  readonly launchMarker: string | null;
+  readonly releasedAt: string | null;
+  readonly state: DelegationJobState;
+}
+
+/**
+ * The plain columns of a stored job that `parseDelegationJob` refuses, as its reservation's release
+ * needs them. Each field passes the check the parser applies to it, or is `null`; `null` for the
+ * whole row when its id, its state or its release instant fails, or when it carries a release
+ * instant off a lost row (the parser's own row check). No raw column leaves through this tuple.
+ */
+export const unreadableDelegationJobFromColumns = (columns: {
+  readonly jobId: unknown;
+  readonly launchMarker: unknown;
+  readonly releasedAt: unknown;
+  readonly state: unknown;
+}): UnreadableDelegationJob | null => {
+  const { jobId, state } = columns;
+  const releasedAt = optionalInstant(columns.releasedAt);
+  if (
+    !(isLineText(jobId, DELEGATION_JOB_BOUNDS.maxIdCharacters) && isOneOf(DELEGATION_JOB_STATES, state)) ||
+    releasedAt === undefined ||
+    (releasedAt !== null && state !== 'lost')
+  ) {
+    return null;
+  }
+  return {
+    jobId,
+    launchMarker: optionalLine(columns.launchMarker, DELEGATION_JOB_BOUNDS.maxIdCharacters) ?? null,
+    releasedAt,
+    state,
+  };
+};
+
 /**
  * Strict re-validation of one stored job. Every vocabulary value is checked, the nested facts are
  * re-parsed, and two consistency rules hold: a refusal reason exactly on a refused row, and release

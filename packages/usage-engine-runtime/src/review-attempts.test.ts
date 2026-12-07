@@ -1207,3 +1207,234 @@ describe('owned Codex review attempts', () => {
     expect(run.stops()).toBe(1);
   });
 });
+
+describe('a stored review attempt that no longer parses', () => {
+  const SESSION = '5b6c7d8e-9f0a-4b1c-8d2e-3f4a5b6c7d8e';
+
+  /**
+   * A row on the fixture's review target (in another checkout, so only the launch-time settlement
+   * of the target sees it) whose scope JSON is valid JSON of the wrong shape: unreadable whatever
+   * its plain columns hold. `assignments` plant raw plain columns after it.
+   */
+  const plantUnreadableAttempt = async (
+    fixture: Fixture,
+    input: {
+      readonly assignments?: readonly string[];
+      readonly attemptId: string;
+      readonly executorHarness: 'claude-code' | 'codex';
+      readonly values?: readonly string[];
+    },
+  ): Promise<void> => {
+    await Effect.runPromise(
+      requestReviewAttempt({
+        attempt: {
+          attemptId: input.attemptId,
+          candidateId: CANDIDATE_ID,
+          declaration: null,
+          executorHarness: input.executorHarness,
+          idempotencyKey: 'u'.repeat(64),
+          launchSessionId: SESSION,
+          machineId: machine.id,
+          requestedAt: NOW.toISOString(),
+          reservation: { baseSha: 'b'.repeat(40), headSha: 'e'.repeat(40), maxConcurrent: 8, poolId: CANDIDATE_ID },
+          state: 'requested',
+          target: {
+            checkoutOrigin: 'desktop-cwd',
+            checkoutPath: '/elsewhere',
+            desktopSessionId: null,
+            harness: 'claude',
+            projectLabel: null,
+            sessionTitle: null,
+            sourceSessionId: 'cli-1',
+          },
+        },
+        dbPath: fixture.dbPath,
+      }),
+    );
+    await Effect.runPromise(
+      transitionReviewAttempt({
+        at: NOW.toISOString(),
+        attemptId: input.attemptId,
+        dbPath: fixture.dbPath,
+        patch: { state: 'running' },
+      }),
+    );
+    const raw = new Database(fixture.dbPath);
+    try {
+      raw
+        .query(
+          `UPDATE review_attempts SET ${['scope_json = \'{"x":1}\'', ...(input.assignments ?? [])].join(', ')} WHERE attempt_id = ?`,
+        )
+        .run(...(input.values ?? []), input.attemptId);
+    } finally {
+      raw.close();
+    }
+  };
+
+  const storedRelease = (dbPath: string, attemptId: string) => {
+    const raw = new Database(dbPath, { readonly: true });
+    try {
+      return raw
+        .query('SELECT state, released_at, release_evidence FROM review_attempts WHERE attempt_id = ?')
+        .get(attemptId) as { release_evidence: string | null; released_at: string | null; state: string };
+    } finally {
+      raw.close();
+    }
+  };
+
+  /** A process scanner that records every key it is asked about. */
+  const recordingScanner = (answer: Awaited<ReturnType<FindReviewProcesses>>) => {
+    const keys: string[] = [];
+    const findProcesses: FindReviewProcesses = (key) => {
+      keys.push(key);
+      return Promise.resolve(answer);
+    };
+    return { findProcesses, keys };
+  };
+
+  const engineFor = (fixture: Fixture, findProcesses: FindReviewProcesses, launcher = controlledLauncher()) =>
+    createReviewAttemptService({
+      admission: admissionFor(fixture),
+      dbPath: fixture.dbPath,
+      findProcesses,
+      launcher: launcher.launcher,
+      machine: () => machine,
+      now: () => NOW,
+      storage: fixture.storage,
+    });
+
+  test('a lost Codex attempt whose end instant fails its check is still refused on the next launch, and the refusal row parses', async () => {
+    const fixture = await createFixture();
+    await plantUnreadableAttempt(fixture, {
+      assignments: ["state = 'lost'", 'ended_at = ?'],
+      attemptId: 'attempt-unreadable-codex',
+      executorHarness: 'codex',
+      values: ['2026-12-06T09:\u000100:00.000Z'],
+    });
+    const engine = engineFor(fixture, recordingScanner({ kind: 'absent' }).findProcesses);
+    const refused = await engine.start(command());
+    expect(refused).toMatchObject({
+      attempt: { reused: false, state: 'refused' },
+      refusal: { reason: 'attempt-unresolved' },
+    });
+    const read = await Effect.runPromise(queryReviewAttempts({ dbPath: fixture.dbPath, machineId: machine.id }));
+    expect(read.skipped).toBe(1);
+    const row = read.attempts.find((attempt) => attempt.attemptId === refused.attempt.attemptId);
+    expect(row?.failureReason?.startsWith('attempt-unresolved:')).toBe(true);
+    expect(row?.failureReason).toContain('attempt attempt-unreadable-codex lost contact, and');
+    expect(row?.failureReason).not.toContain('lost contact at');
+  });
+
+  test('a live attempt whose launch session id no process carries is released at startup, and the review launches', async () => {
+    const fixture = await createFixture();
+    await plantUnreadableAttempt(fixture, { attemptId: 'attempt-unreadable', executorHarness: 'claude-code' });
+    const scanner = recordingScanner({ kind: 'absent' });
+    const launcher = controlledLauncher();
+    const engine = engineFor(fixture, scanner.findProcesses, launcher);
+    expect(await engine.recoverLost()).toEqual(['attempt-unreadable']);
+    expect(scanner.keys).toEqual([SESSION]);
+    expect(storedRelease(fixture.dbPath, 'attempt-unreadable')).toEqual({
+      release_evidence: 'process-absent',
+      released_at: NOW.toISOString(),
+      state: 'lost',
+    });
+    const started = await engine.start(command());
+    expect(started).toMatchObject({ attempt: { reused: false, state: 'starting' }, refusal: null });
+    launcher.settle(FINISHED);
+    await engine.settle();
+  });
+
+  test('a live attempt whose process still runs stays held at startup and at the next launch', async () => {
+    const fixture = await createFixture();
+    await plantUnreadableAttempt(fixture, { attemptId: 'attempt-unreadable', executorHarness: 'claude-code' });
+    const scanner = recordingScanner({ kind: 'found', pids: [4242] });
+    const engine = engineFor(fixture, scanner.findProcesses);
+    expect(await engine.recoverLost()).toEqual(['attempt-unreadable']);
+    expect(storedRelease(fixture.dbPath, 'attempt-unreadable')).toMatchObject({ released_at: null, state: 'lost' });
+    const refused = await engine.start(command());
+    expect(refused.refusal?.reason).toBe('attempt-unresolved');
+    expect(refused.refusal?.message).toContain('attempt attempt-unreadable lost contact at');
+    expect(refused.refusal?.message).toContain(`--session-id ${SESSION}`);
+    expect(scanner.keys).toEqual([SESSION, SESSION]);
+    expect(storedRelease(fixture.dbPath, 'attempt-unreadable').released_at).toBeNull();
+  });
+
+  test('a live Codex attempt is never scanned and stays held until the operator declares it ended', async () => {
+    const fixture = await createFixture();
+    await plantUnreadableAttempt(fixture, { attemptId: 'attempt-unreadable-codex', executorHarness: 'codex' });
+    const scanner = recordingScanner({ kind: 'absent' });
+    const launcher = controlledLauncher();
+    const engine = engineFor(fixture, scanner.findProcesses, launcher);
+    expect(await engine.recoverLost()).toEqual(['attempt-unreadable-codex']);
+    expect(storedRelease(fixture.dbPath, 'attempt-unreadable-codex')).toMatchObject({
+      released_at: null,
+      state: 'lost',
+    });
+    const refused = await engine.start(command());
+    expect(refused.refusal?.reason).toBe('attempt-unresolved');
+    expect(refused.refusal?.message).toContain('attempt attempt-unreadable-codex lost contact at');
+    expect(refused.refusal?.message).toContain('no independently verifiable process marker');
+    expect(scanner.keys).toEqual([]);
+
+    const released = await engine.releaseReservation({
+      attemptId: 'attempt-unreadable-codex',
+      command: 'release-review-reservation',
+    });
+    expect(released).toEqual({
+      attemptId: 'attempt-unreadable-codex',
+      evidence: 'operator-declared-ended',
+      kind: 'review-reservation-release',
+      pids: [],
+      releasedAt: NOW.toISOString(),
+      result: 'released',
+    });
+    expect(scanner.keys).toEqual([]);
+    expect(storedRelease(fixture.dbPath, 'attempt-unreadable-codex')).toEqual({
+      release_evidence: 'operator-declared-ended',
+      released_at: NOW.toISOString(),
+      state: 'lost',
+    });
+    const started = await engine.start(command());
+    expect(started).toMatchObject({ attempt: { reused: false, state: 'starting' }, refusal: null });
+    launcher.settle(FINISHED);
+    await engine.settle();
+  });
+
+  test('a live attempt whose launch session id fails its check is never scanned and stays held', async () => {
+    const fixture = await createFixture();
+    await plantUnreadableAttempt(fixture, {
+      assignments: ['launch_session_id = ?'],
+      attemptId: 'attempt-unreadable',
+      executorHarness: 'claude-code',
+      values: [`${SESSION}0`],
+    });
+    const scanner = recordingScanner({ kind: 'absent' });
+    const engine = engineFor(fixture, scanner.findProcesses);
+    expect(await engine.recoverLost()).toEqual(['attempt-unreadable']);
+    expect(storedRelease(fixture.dbPath, 'attempt-unreadable')).toMatchObject({ released_at: null, state: 'lost' });
+    const refused = await engine.start(command());
+    expect(refused.refusal?.reason).toBe('attempt-unresolved');
+    expect(refused.refusal?.message).toContain('attempt attempt-unreadable lost contact at');
+    expect(scanner.keys).toEqual([]);
+    expect(storedRelease(fixture.dbPath, 'attempt-unreadable').released_at).toBeNull();
+  });
+
+  test('the operator release of a lost attempt whose process still runs answers process-found and keeps it held', async () => {
+    const fixture = await createFixture();
+    await plantUnreadableAttempt(fixture, {
+      assignments: ["state = 'lost'", 'ended_at = ?'],
+      attemptId: 'attempt-unreadable',
+      executorHarness: 'claude-code',
+      values: [NOW.toISOString()],
+    });
+    const scanner = recordingScanner({ kind: 'found', pids: [4242] });
+    const engine = engineFor(fixture, scanner.findProcesses);
+    const answer = await engine.releaseReservation({
+      attemptId: 'attempt-unreadable',
+      command: 'release-review-reservation',
+    });
+    expect(answer).toMatchObject({ evidence: null, pids: [4242], releasedAt: null, result: 'process-found' });
+    expect(scanner.keys).toEqual([SESSION]);
+    expect(storedRelease(fixture.dbPath, 'attempt-unreadable')).toMatchObject({ released_at: null, state: 'lost' });
+  });
+});
