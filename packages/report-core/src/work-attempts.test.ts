@@ -18,6 +18,8 @@ import {
   parseReviewTargetDeclarations,
   REVIEW_ATTEMPT_BOUNDS,
   REVIEW_ATTEMPT_RESERVING_STATES,
+  REVIEW_ATTEMPT_STATES,
+  REVIEW_ATTEMPT_TRANSITIONS,
   REVIEW_RESERVATION_RELEASE_ACTION,
   REVIEW_RESERVATION_RELEASE_EVIDENCE,
   type ReviewAttempt,
@@ -27,6 +29,7 @@ import {
   resolveReviewCheckoutPath,
   reviewAttemptIdempotencyKey,
   reviewAttemptIdentity,
+  reviewAttemptStatesReaching,
 } from './work-attempts';
 import type { ExecutorDeclaration, ExecutorObservation } from './work-executors';
 import type { ReviewTarget } from './work-routing';
@@ -681,5 +684,30 @@ describe('Codex review evidence', () => {
     expect(parseReviewHarnessGuarantee(codex)).toEqual(codex);
     expect(parseReviewHarnessGuarantee({ ...codex, networkAccess: true })).toBeNull();
     expect(parseReviewHarnessGuarantee({ ...codex, safeMode: true })).toBeNull();
+  });
+});
+
+describe('review attempt transitions', () => {
+  test('pins every state change a review attempt may make through a transition (ADR 0053, 0055)', () => {
+    expect(REVIEW_ATTEMPT_TRANSITIONS).toEqual({
+      requested: ['starting', 'running', 'finished', 'failed', 'lost'],
+      starting: ['running', 'finished', 'failed', 'lost'],
+      running: ['running', 'finished', 'failed', 'lost'],
+      finished: [],
+      failed: [],
+      refused: [],
+      lost: [],
+    });
+    expect(Object.keys(REVIEW_ATTEMPT_TRANSITIONS).sort()).toEqual([...REVIEW_ATTEMPT_STATES].sort());
+  });
+
+  test('derives the states a target may be reached from', () => {
+    expect(reviewAttemptStatesReaching('starting')).toEqual(['requested']);
+    for (const target of ['running', 'finished', 'failed', 'lost'] as const) {
+      expect(reviewAttemptStatesReaching(target)).toEqual(['requested', 'starting', 'running']);
+    }
+    for (const unreachable of ['requested', 'refused'] as const) {
+      expect(reviewAttemptStatesReaching(unreachable)).toEqual([]);
+    }
   });
 });

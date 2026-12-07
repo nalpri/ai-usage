@@ -1,7 +1,5 @@
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { type CallToolResult, CallToolResultSchema, type ListToolsResult } from '@modelcontextprotocol/sdk/types.js';
+import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
+import type { CallToolResult, ListToolsResult, McpServer } from '@modelcontextprotocol/server';
 
 /**
  * Test support for compositions of the adapter's server: one MCP client connected to one server
@@ -15,6 +13,7 @@ export interface InMemoryMcpClientInfo {
 }
 
 export interface InMemoryMcpClient {
+  /** Invalid input is a result with `isError: true`; an unknown tool rejects with the SDK's protocol error. */
   readonly callTool: (name: string, args: Record<string, unknown>) => Promise<CallToolResult>;
   /** Closes the client, then the server. */
   readonly close: () => Promise<void>;
@@ -30,9 +29,7 @@ export const connectInMemoryMcpClient = async (
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
   return {
-    // The SDK types the answer as the current or the legacy result shape; only the current one is served.
-    callTool: async (name, args) =>
-      CallToolResultSchema.parse(await client.callTool({ arguments: args, name }, CallToolResultSchema)),
+    callTool: (name, args) => client.callTool({ arguments: args, name }),
     close: async () => {
       await client.close();
       await server.close();

@@ -131,6 +131,9 @@ export const codexReviewArguments = (input: CodexReviewArgumentsInput): string[]
   'web_search="disabled"',
   '-c',
   'hide_agent_reasoning=true',
+  // No AGENTS.md (or fallback project doc) from the reviewed checkout reaches the worker.
+  '-c',
+  'project_doc_max_bytes=0',
   '--disable',
   'hooks',
   '--disable',
@@ -299,6 +302,31 @@ const readBoundedText = async (filePath: string, maxBytes: number): Promise<stri
 const errorCode = (error: unknown): string =>
   isObjectLike(error) && typeof error.code === 'string' ? error.code : 'unknown error';
 
+/**
+ * Whether the checkout carries `.codex/config.toml`, which Codex loads for a trusted project beneath
+ * the per-invocation overrides. Only its presence is observed, never its content; any error other
+ * than `ENOENT` counts as present, so an unreadable path refuses rather than admits.
+ */
+export const codexProjectConfigPresent = async (checkoutPath: string): Promise<boolean> => {
+  try {
+    await lstat(path.join(checkoutPath, CODEX_PROJECT_CONFIG_PATH));
+    return true;
+  } catch (error) {
+    return errorCode(error) !== 'ENOENT';
+  }
+};
+
+/** A trusted project's own config would load beneath the overrides; its presence is a refusal, its content is never read. */
+const refuseProjectConfig = async (checkoutPath: string): Promise<void> => {
+  if (await codexProjectConfigPresent(checkoutPath)) {
+    throw new ReviewWorkerLaunchError(
+      HARNESS,
+      'project-config-present',
+      `the checkout carries ${CODEX_PROJECT_CONFIG_PATH}, which Codex would load beneath the read-only overrides; remove or rename it before delegating to Codex`,
+    );
+  }
+};
+
 interface CodexWorkerState {
   failure: string | null;
   finalText: string | null;
@@ -339,22 +367,8 @@ export const launchCodexReviewWorker = async (
       `${codex.command} was not found on the allow-listed PATH`,
     );
   }
-  // A trusted project's own config would load beneath the overrides; its presence is a refusal, its content is never read.
-  const projectConfig = path.join(spec.checkoutPath, CODEX_PROJECT_CONFIG_PATH);
-  let projectConfigPresent: boolean;
-  try {
-    await lstat(projectConfig);
-    projectConfigPresent = true;
-  } catch (error) {
-    projectConfigPresent = errorCode(error) !== 'ENOENT';
-  }
-  if (projectConfigPresent) {
-    throw new ReviewWorkerLaunchError(
-      HARNESS,
-      'project-config-present',
-      `the checkout carries ${CODEX_PROJECT_CONFIG_PATH}, which Codex would load beneath the read-only overrides; remove or rename it before delegating to Codex`,
-    );
-  }
+  // Checked before the CLI is qualified, so no Codex process runs first.
+  await refuseProjectConfig(spec.checkoutPath);
   const { version: cliVersion } = await qualifyCodexCli(executable, {
     environment: codex.environment,
     extraFlags: [
@@ -362,6 +376,8 @@ export const launchCodexReviewWorker = async (
       ...(spec.outputSchema === null ? [] : ['--output-schema']),
     ],
   });
+  // Checked again: qualifying the CLI takes time, and a file written meanwhile would load too.
+  await refuseProjectConfig(spec.checkoutPath);
   const token = delegationLaunchMarkerToken(spec.launchMarker);
   const outputPath = path.join(spec.privateDirectory, `${token}.last-message.txt`);
   const schemaPath = spec.outputSchema === null ? null : path.join(spec.privateDirectory, `${token}.schema.json`);

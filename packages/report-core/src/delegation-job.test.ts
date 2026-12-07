@@ -10,7 +10,13 @@ import {
   summarizeDelegationJobView,
 } from './delegation-job';
 import { DELEGATION_RESULT_BOUNDS } from './delegation-result';
-import { DELEGATION_BOUNDS, DELEGATION_ROUTE_BLOCKERS } from './delegation-vocabulary';
+import {
+  DELEGATION_BOUNDS,
+  DELEGATION_JOB_STATES,
+  DELEGATION_JOB_TRANSITIONS,
+  DELEGATION_ROUTE_BLOCKERS,
+  delegationJobStatesReaching,
+} from './delegation-vocabulary';
 
 const NOW = '2026-10-25T10:00:00.000Z';
 const LATER = '2026-10-25T10:05:00.000Z';
@@ -1203,5 +1209,33 @@ describe('summarizeDelegationJobView', () => {
     expect(summary.scope).toEqual({ base: 'r'.repeat(256), head: 'h'.repeat(256), kind: 'range' });
     // The list answer wraps the entries in its envelope (notice, counts); one KiB covers it.
     expect(50 * bytesOf(summary) + 1024).toBeLessThanOrEqual(MCP_TOOL_OUTPUT_BYTES);
+  });
+});
+
+describe('delegation job transitions', () => {
+  test('pins every state change a delegation job may make through a transition (ADR 0077)', () => {
+    expect(DELEGATION_JOB_TRANSITIONS).toEqual({
+      requested: ['starting', 'running', 'finished', 'failed', 'cancelled'],
+      starting: ['running', 'finished', 'failed', 'cancelled'],
+      running: ['running', 'finished', 'failed', 'cancelled'],
+      finished: [],
+      failed: [],
+      cancelled: [],
+      refused: [],
+      abstained: [],
+      lost: [],
+    });
+    expect(Object.keys(DELEGATION_JOB_TRANSITIONS).sort()).toEqual([...DELEGATION_JOB_STATES].sort());
+  });
+
+  test('derives the states a target may be reached from', () => {
+    expect(delegationJobStatesReaching('starting')).toEqual(['requested']);
+    expect(delegationJobStatesReaching('running')).toEqual(['requested', 'starting', 'running']);
+    for (const ended of ['finished', 'failed', 'cancelled'] as const) {
+      expect(delegationJobStatesReaching(ended)).toEqual(['requested', 'starting', 'running']);
+    }
+    for (const unreachable of ['requested', 'refused', 'abstained', 'lost'] as const) {
+      expect(delegationJobStatesReaching(unreachable)).toEqual([]);
+    }
   });
 });

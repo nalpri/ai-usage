@@ -1,8 +1,10 @@
 // biome-ignore-all lint/style/noExcessiveLinesPerFile: legacy, plan 127
+import * as Schema from 'effect/Schema';
 import { isRecord } from './datasets';
 import { DELEGATION_PROMPT_DATA_SENTENCE } from './delegation-vocabulary';
 import type { ProviderStatus } from './provider-status';
 import { normalizeIsoTimestamp } from './provider-status';
+import { storedGuard } from './schema-boundary';
 import { isPrintableSkillObservationText } from './skill-observation';
 /**
  * Review attempts (ADR 0053, 0055): the one execution the product launches itself, a read-only review
@@ -58,6 +60,30 @@ export const REVIEW_ATTEMPT_LIVE_STATES = [
 ] as const satisfies readonly ReviewAttemptState[];
 export const isLiveReviewAttemptState = (state: ReviewAttemptState): boolean =>
   (REVIEW_ATTEMPT_LIVE_STATES as readonly string[]).includes(state);
+
+/**
+ * The target states a transition may move a review attempt to, by the state it leaves (ADR 0053:
+ * `requested → starting → running → finished | failed`, plus `lost`). `requested → running` and
+ * `running → running` are kept because the harness may report its init before the `starting`
+ * write lands, or on a row already running. A live attempt reaches `lost` through a transition when
+ * a Codex launch reports its process lost; it keeps its reservation (ADR 0055). `refused` is
+ * written only at insertion. A new state needs an entry here.
+ */
+export const REVIEW_ATTEMPT_TRANSITIONS = {
+  requested: ['starting', 'running', 'finished', 'failed', 'lost'],
+  starting: ['running', 'finished', 'failed', 'lost'],
+  running: ['running', 'finished', 'failed', 'lost'],
+  finished: [],
+  failed: [],
+  refused: [],
+  lost: [],
+} as const satisfies Record<ReviewAttemptState, readonly ReviewAttemptState[]>;
+
+/** The states from which a transition may move a review attempt to `target`, in state order. */
+export const reviewAttemptStatesReaching = (target: ReviewAttemptState): readonly ReviewAttemptState[] =>
+  REVIEW_ATTEMPT_STATES.filter((state) =>
+    (REVIEW_ATTEMPT_TRANSITIONS[state] as readonly ReviewAttemptState[]).includes(target),
+  );
 
 /**
  * States in which an attempt may hold its identity's reservation (ADR 0055): the live states, and
@@ -519,99 +545,10 @@ export interface ReviewAttempt {
   readonly validations: readonly string[];
 }
 
-const ATTEMPT_KEYS: ReadonlySet<string> = new Set([
-  'acceptance',
-  'action',
-  'attemptId',
-  'candidateId',
-  'declaration',
-  'durationMs',
-  'endedAt',
-  'executorHarness',
-  'exitCode',
-  'failureReason',
-  'guarantee',
-  'idempotencyKey',
-  'launchSessionId',
-  'machineId',
-  'nativeSessionId',
-  'nativeTurnId',
-  'stopRequestedAt',
-  'stopConfirmedAt',
-  'numTurns',
-  'pid',
-  'releaseEvidence',
-  'releasedAt',
-  'requestedAt',
-  'resultExcerpt',
-  'resultKind',
-  'scope',
-  'startedAt',
-  'state',
-  'target',
-  'updatedAt',
-  'validations',
-]);
-const SCOPE_KEYS: ReadonlySet<string> = new Set([
-  'base',
-  'baseSha',
-  'fileCount',
-  'files',
-  'headSha',
-  'includedBytes',
-  'includedLines',
-  'kind',
-  'parentCount',
-  'patchBytes',
-  'patchLines',
-  'patchSha256',
-  'repositoryPrefix',
-  'subject',
-  'truncated',
-  'workingTreeDirty',
-]);
-const SCOPE_FILE_KEYS: ReadonlySet<string> = new Set([
-  'additions',
-  'coverage',
-  'deletions',
-  'path',
-  'previousPath',
-  'status',
-]);
-const GUARANTEE_KEYS: ReadonlySet<string> = new Set([
-  'cliVersion',
-  'effort',
-  'managedSettings',
-  'model',
-  'safeMode',
-  'settingSources',
-  'tools',
-]);
 const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
 const SHA256_HEX = /^[0-9a-f]{64}$/u;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
-const TARGET_KEYS: ReadonlySet<string> = new Set([
-  'checkoutOrigin',
-  'checkoutPath',
-  'desktopSessionId',
-  'harness',
-  'projectLabel',
-  'sessionTitle',
-  'sourceSessionId',
-]);
 
-const optionalId = (value: unknown): string | null | undefined => {
-  if (value === null) {
-    return null;
-  }
-  return isBoundedText(value, REVIEW_ATTEMPT_BOUNDS.maxId) ? value : undefined;
-};
-const optionalText = (value: unknown, maximum: number): string | null | undefined => {
-  if (value === null) {
-    return null;
-  }
-  return typeof value === 'string' && value.length <= maximum && isRenderableMultilineText(value) ? value : undefined;
-};
 const optionalInstant = (value: unknown): string | null | undefined => {
   if (value === null) {
     return null;
@@ -619,93 +556,12 @@ const optionalInstant = (value: unknown): string | null | undefined => {
   const instant = normalizeIsoTimestamp(value);
   return typeof value === 'string' && instant !== null ? instant : undefined;
 };
-const optionalCount = (value: unknown): number | null | undefined => {
-  if (value === null) {
-    return null;
-  }
-  return isNonNegativeInteger(value) ? value : undefined;
-};
-const optionalExitCode = (value: unknown): number | null | undefined => {
-  if (value === null) {
-    return null;
-  }
-  return typeof value === 'number' && Number.isSafeInteger(value) ? value : undefined;
-};
-
-const parseAttemptTarget = (value: unknown): ReviewAttemptTarget | null => {
-  if (!isRecord(value) || hasOnlyKeys(value, TARGET_KEYS).length > 0) {
-    return null;
-  }
-  const desktopSessionId = optionalId(value.desktopSessionId);
-  const projectLabel = optionalText(value.projectLabel, REVIEW_ATTEMPT_BOUNDS.maxText);
-  const sessionTitle = optionalText(value.sessionTitle, REVIEW_ATTEMPT_BOUNDS.maxText);
-  const checkoutPath = value.checkoutPath === null ? null : normalizeCheckoutPath(value.checkoutPath);
-  const checkoutOrigin = value.checkoutOrigin === null ? null : value.checkoutOrigin;
-  if (
-    !(
-      isBoundedText(value.harness, REVIEW_ATTEMPT_BOUNDS.maxText) &&
-      isBoundedText(value.sourceSessionId, REVIEW_ATTEMPT_BOUNDS.maxId)
-    ) ||
-    desktopSessionId === undefined ||
-    projectLabel === undefined ||
-    sessionTitle === undefined ||
-    (value.checkoutPath !== null && checkoutPath === null) ||
-    (checkoutOrigin !== null && !isOneOf(REVIEW_CHECKOUT_ORIGINS, checkoutOrigin)) ||
-    (checkoutPath === null) !== (checkoutOrigin === null)
-  ) {
-    return null;
-  }
-  return {
-    checkoutOrigin,
-    checkoutPath,
-    desktopSessionId,
-    harness: value.harness,
-    projectLabel,
-    sessionTitle,
-    sourceSessionId: value.sourceSessionId,
-  };
-};
-
-const parseValidations = (value: unknown): readonly string[] | null => {
-  if (!Array.isArray(value) || value.length > REVIEW_ATTEMPT_BOUNDS.maxValidations) {
-    return null;
-  }
-  const validations: string[] = [];
-  for (const entry of value) {
-    if (!isBoundedText(entry, REVIEW_ATTEMPT_BOUNDS.maxValidationText)) {
-      return null;
-    }
-    validations.push(entry);
-  }
-  return validations;
-};
 
 const isScopePath = (value: unknown): value is string =>
   typeof value === 'string' &&
   value.length > 0 &&
   value.length <= REVIEW_ATTEMPT_BOUNDS.maxScopePath &&
   isPrintableSkillObservationText(value);
-
-const parseScopeFile = (value: unknown): ReviewScopeFile | null => {
-  if (!isRecord(value) || hasOnlyKeys(value, SCOPE_FILE_KEYS).length > 0) {
-    return null;
-  }
-  const { additions, coverage, deletions, path, previousPath, status } = value;
-  const moved = status === 'renamed' || status === 'copied';
-  if (
-    !(
-      isNonNegativeInteger(additions) &&
-      isNonNegativeInteger(deletions) &&
-      isOneOf(REVIEW_SCOPE_FILE_COVERAGES, coverage) &&
-      isOneOf(REVIEW_SCOPE_FILE_STATUSES, status) &&
-      isScopePath(path) &&
-      (moved ? isScopePath(previousPath) : previousPath === null)
-    )
-  ) {
-    return null;
-  }
-  return { additions, coverage, deletions, path, previousPath: moved ? (previousPath as string) : null, status };
-};
 
 const isRepositoryPrefix = (value: unknown): value is string =>
   value === '' ||
@@ -719,93 +575,119 @@ const isRepositoryPrefix = (value: unknown): value is string =>
       .split('/')
       .every((segment) => segment.length > 0 && segment !== '.' && segment !== '..'));
 
-/** Strict re-validation of a stored scope: one commit or one frozen range, consistent counts, a declared truncation that matches them. */
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
-export const parseReviewAttemptScope = (value: unknown): ReviewAttemptScope | null => {
-  if (
-    !isRecord(value) ||
-    hasOnlyKeys(value, SCOPE_KEYS).length > 0 ||
-    (value.kind !== 'commit' && value.kind !== 'range')
-  ) {
-    return null;
+// The stored-fact schemas of a review attempt (plan 148 packet E2, decision 6). Each one is a yes/no guard
+// (`storedGuard`: unknown keys refused) that accepts exactly what the hand guard it replaces accepted, pinned by
+// `work-attempts-characterization.test.ts`; the parser then builds its result from the original values, with the
+// normalization it always applied. So the leaf checks reuse the predicates the hand guards used, and the
+// cross-field rules are filters on the whole object.
+
+const NonNegativeSafeInteger = Schema.Number.check(
+  Schema.makeFilter((value: number) => isNonNegativeInteger(value), { expected: 'a non-negative safe integer' }),
+);
+const boundedText = (maximum: number) =>
+  Schema.String.check(
+    Schema.makeFilter((value: string) => isBoundedText(value, maximum), {
+      expected: `a printable, non-blank string of at most ${maximum} characters`,
+    }),
+  );
+const ScopePath = Schema.String.check(
+  Schema.makeFilter((value: string) => isScopePath(value), { expected: 'a listed repository path' }),
+);
+const ObjectId = Schema.String.check(Schema.isPattern(OBJECT_ID));
+
+const isMovedScopeFile = (status: ReviewScopeFileStatus): boolean => status === 'renamed' || status === 'copied';
+
+const ReviewScopeFileSchema = Schema.Struct({
+  additions: NonNegativeSafeInteger,
+  coverage: Schema.Literals(REVIEW_SCOPE_FILE_COVERAGES),
+  deletions: NonNegativeSafeInteger,
+  path: ScopePath,
+  previousPath: Schema.NullOr(ScopePath),
+  status: Schema.Literals(REVIEW_SCOPE_FILE_STATUSES),
+}).check(
+  Schema.makeFilter((file) => isMovedScopeFile(file.status) === (file.previousPath !== null), {
+    expected: 'a previous path on a rename or a copy, and only there',
+  }),
+);
+
+const ReviewAttemptScopeFields = Schema.Struct({
+  base: Schema.Literals(['empty-tree', 'first-parent', 'range-base']),
+  baseSha: ObjectId,
+  fileCount: NonNegativeSafeInteger,
+  files: Schema.Array(ReviewScopeFileSchema).check(Schema.isMaxLength(REVIEW_ATTEMPT_BOUNDS.maxScopeFiles)),
+  headSha: ObjectId,
+  includedBytes: NonNegativeSafeInteger,
+  includedLines: NonNegativeSafeInteger,
+  kind: Schema.Literals(['commit', 'range']),
+  parentCount: NonNegativeSafeInteger,
+  patchBytes: NonNegativeSafeInteger,
+  patchLines: NonNegativeSafeInteger,
+  patchSha256: Schema.String.check(Schema.isPattern(SHA256_HEX)),
+  repositoryPrefix: Schema.String.check(
+    Schema.makeFilter((value: string) => isRepositoryPrefix(value), { expected: 'a repository prefix' }),
+  ),
+  subject: Schema.NullOr(boundedText(REVIEW_ATTEMPT_BOUNDS.maxText)),
+  truncated: Schema.Boolean,
+  workingTreeDirty: Schema.Boolean,
+});
+
+/** Counts that agree: one object format, a prefix no longer than the patch, a truncation that matches it, files within their count. */
+const hasConsistentScopeCounts = (scope: typeof ReviewAttemptScopeFields.Type): boolean =>
+  scope.baseSha.length === scope.headSha.length &&
+  scope.includedBytes <= scope.patchBytes &&
+  scope.includedLines <= scope.patchLines &&
+  scope.truncated === (scope.includedBytes < scope.patchBytes || scope.includedLines < scope.patchLines) &&
+  scope.files.length <= scope.fileCount;
+
+/** A range goes with its range base; a commit with the empty tree (a root commit) or its first parent. */
+const hasConsistentScopeBase = (scope: typeof ReviewAttemptScopeFields.Type): boolean => {
+  if (scope.kind === 'range') {
+    return scope.base === 'range-base';
   }
-  const { base, baseSha, fileCount, headSha, includedBytes, includedLines, kind, parentCount, patchBytes, patchLines } =
-    value;
-  if (
-    !(
-      typeof headSha === 'string' &&
-      OBJECT_ID.test(headSha) &&
-      typeof baseSha === 'string' &&
-      OBJECT_ID.test(baseSha) &&
-      baseSha.length === headSha.length &&
-      isNonNegativeInteger(parentCount) &&
-      isNonNegativeInteger(fileCount) &&
-      isNonNegativeInteger(patchBytes) &&
-      isNonNegativeInteger(patchLines) &&
-      isNonNegativeInteger(includedBytes) &&
-      isNonNegativeInteger(includedLines) &&
-      includedBytes <= patchBytes &&
-      includedLines <= patchLines &&
-      typeof value.truncated === 'boolean' &&
-      value.truncated === (includedBytes < patchBytes || includedLines < patchLines) &&
-      typeof value.workingTreeDirty === 'boolean' &&
-      typeof value.patchSha256 === 'string' &&
-      SHA256_HEX.test(value.patchSha256) &&
-      isRepositoryPrefix(value.repositoryPrefix) &&
-      (value.subject === null || isBoundedText(value.subject, REVIEW_ATTEMPT_BOUNDS.maxText))
-    )
-  ) {
-    return null;
+  if (scope.base === 'empty-tree') {
+    const emptyTree = scope.headSha.length === 40 ? GIT_EMPTY_TREE.sha1 : GIT_EMPTY_TREE.sha256;
+    return scope.parentCount === 0 && scope.baseSha === emptyTree;
   }
-  const emptyTree = headSha.length === 40 ? GIT_EMPTY_TREE.sha1 : GIT_EMPTY_TREE.sha256;
-  let baseConsistent: boolean;
-  if (kind === 'range') {
-    baseConsistent = base === 'range-base';
-  } else if (base === 'empty-tree') {
-    baseConsistent = parentCount === 0 && baseSha === emptyTree;
-  } else {
-    baseConsistent = base === 'first-parent' && parentCount > 0;
-  }
-  if (
-    !(baseConsistent && Array.isArray(value.files)) ||
-    value.files.length > REVIEW_ATTEMPT_BOUNDS.maxScopeFiles ||
-    value.files.length > fileCount
-  ) {
-    return null;
-  }
-  const files: ReviewScopeFile[] = [];
-  for (const entry of value.files) {
-    const file = parseScopeFile(entry);
-    if (file === null) {
-      return null;
-    }
-    files.push(file);
-  }
-  let parsedBase: ReviewAttemptScope['base'];
-  if (kind === 'range') {
-    parsedBase = 'range-base';
-  } else {
-    parsedBase = base === 'empty-tree' ? 'empty-tree' : 'first-parent';
-  }
-  return {
-    base: parsedBase,
-    baseSha,
-    fileCount,
-    files,
-    headSha,
-    includedBytes,
-    includedLines,
-    kind,
-    parentCount,
-    patchBytes,
-    patchLines,
-    patchSha256: value.patchSha256,
-    repositoryPrefix: value.repositoryPrefix,
-    subject: value.subject,
-    truncated: value.truncated,
-    workingTreeDirty: value.workingTreeDirty,
-  };
+  return scope.base === 'first-parent' && scope.parentCount > 0;
 };
+
+const ReviewAttemptScopeSchema = ReviewAttemptScopeFields.check(
+  Schema.makeFilter(hasConsistentScopeCounts, { expected: 'scope counts that agree' }),
+  Schema.makeFilter(hasConsistentScopeBase, { expected: 'a base that matches the scope kind and parents' }),
+);
+
+const isStoredReviewAttemptScope = storedGuard(ReviewAttemptScopeSchema);
+
+/** The scope as the parser has always returned it, built from a stored value its guard accepted. */
+const reviewAttemptScopeFrom = (value: typeof ReviewAttemptScopeSchema.Type): ReviewAttemptScope => ({
+  base: value.base,
+  baseSha: value.baseSha,
+  fileCount: value.fileCount,
+  files: value.files.map(({ additions, coverage, deletions, path, previousPath, status }) => ({
+    additions,
+    coverage,
+    deletions,
+    path,
+    previousPath,
+    status,
+  })),
+  headSha: value.headSha,
+  includedBytes: value.includedBytes,
+  includedLines: value.includedLines,
+  kind: value.kind,
+  parentCount: value.parentCount,
+  patchBytes: value.patchBytes,
+  patchLines: value.patchLines,
+  patchSha256: value.patchSha256,
+  repositoryPrefix: value.repositoryPrefix,
+  subject: value.subject,
+  truncated: value.truncated,
+  workingTreeDirty: value.workingTreeDirty,
+});
+
+/** Strict re-validation of a stored scope: one commit or one frozen range, consistent counts, a declared truncation that matches them. */
+export const parseReviewAttemptScope = (value: unknown): ReviewAttemptScope | null =>
+  isStoredReviewAttemptScope(value) ? reviewAttemptScopeFrom(value) : null;
 
 const isUniqueSubset = <const Values extends readonly string[]>(
   values: Values,
@@ -815,36 +697,51 @@ const isUniqueSubset = <const Values extends readonly string[]>(
   value.every((entry) => isOneOf(values, entry)) &&
   new Set(value as readonly unknown[]).size === value.length;
 
-/** Strict re-validation of a stored guarantee; a tool outside the read-only set is refused, not shown. */
-export const parseReviewHarnessGuarantee = (value: unknown): ReviewHarnessGuarantee | null => {
-  if (isRecord(value) && value.kind === 'codex-app-server') {
-    const keys = new Set([
-      'kind',
-      'cliVersion',
-      'model',
-      'effort',
-      'sandbox',
-      'approvalPolicy',
-      'networkAccess',
-      'accountFingerprint',
-      'externalTools',
-      'managedPolicy',
-    ]);
-    if (
-      hasOnlyKeys(value, keys).length > 0 ||
-      !isBoundedText(value.cliVersion, 256) ||
-      !isBoundedText(value.model, 256) ||
-      !(value.effort === null || isBoundedText(value.effort, 256)) ||
-      value.sandbox !== 'read-only' ||
-      value.approvalPolicy !== 'never' ||
-      value.networkAccess !== false ||
-      typeof value.accountFingerprint !== 'string' ||
-      !isExecutorAccountFingerprint(value.accountFingerprint) ||
-      value.externalTools !== 'disabled' ||
-      value.managedPolicy !== 'inherited'
-    ) {
-      return null;
-    }
+// `Array.prototype.every` skips holes, so these lists keep the hand check as a declared guard: an element-wise
+// array schema would refuse a hole the hand guard accepted.
+const ReviewSettingSources = Schema.declare(
+  (value: unknown): value is ReviewSettingSource[] => isUniqueSubset(REVIEW_SETTING_SOURCES, value),
+  { expected: 'distinct setting sources' },
+);
+const ReviewReadOnlyTools = Schema.declare(
+  (value: unknown): value is ReviewReadOnlyTool[] => isUniqueSubset(REVIEW_READ_ONLY_TOOLS, value) && value.length > 0,
+  { expected: 'distinct read-only tools, at least one' },
+);
+
+const ClaudeReviewHarnessGuaranteeSchema = Schema.Struct({
+  cliVersion: boundedText(REVIEW_ATTEMPT_BOUNDS.maxText),
+  effort: Schema.NullOr(boundedText(REVIEW_ATTEMPT_BOUNDS.maxText)),
+  managedSettings: Schema.Literals(['absent', 'present']),
+  model: Schema.NullOr(boundedText(REVIEW_ATTEMPT_BOUNDS.maxText)),
+  safeMode: Schema.Boolean,
+  settingSources: ReviewSettingSources,
+  tools: ReviewReadOnlyTools,
+});
+
+const CodexReviewHarnessGuaranteeSchema = Schema.Struct({
+  accountFingerprint: Schema.String.check(
+    Schema.makeFilter((value: string) => isExecutorAccountFingerprint(value), { expected: 'an account fingerprint' }),
+  ),
+  approvalPolicy: Schema.Literal('never'),
+  cliVersion: boundedText(REVIEW_ATTEMPT_BOUNDS.maxText),
+  effort: Schema.NullOr(boundedText(REVIEW_ATTEMPT_BOUNDS.maxText)),
+  externalTools: Schema.Literal('disabled'),
+  kind: Schema.Literal('codex-app-server'),
+  managedPolicy: Schema.Literal('inherited'),
+  model: boundedText(REVIEW_ATTEMPT_BOUNDS.maxText),
+  networkAccess: Schema.Literal(false),
+  sandbox: Schema.Literal('read-only'),
+});
+
+/** Either harness's guarantee; the Codex one names its kind, which the Claude one never carries. */
+const ReviewHarnessGuaranteeSchema = Schema.Union([
+  CodexReviewHarnessGuaranteeSchema,
+  ClaudeReviewHarnessGuaranteeSchema,
+]);
+
+/** The guarantee as the parser has always returned it, built from a stored value its guard accepted. */
+const reviewHarnessGuaranteeFrom = (value: typeof ReviewHarnessGuaranteeSchema.Type): ReviewHarnessGuarantee => {
+  if ('kind' in value) {
     return {
       kind: 'codex-app-server',
       cliVersion: value.cliVersion,
@@ -858,41 +755,128 @@ export const parseReviewHarnessGuarantee = (value: unknown): ReviewHarnessGuaran
       managedPolicy: 'inherited',
     };
   }
-  if (!isRecord(value) || hasOnlyKeys(value, GUARANTEE_KEYS).length > 0) {
-    return null;
-  }
-  const { cliVersion, effort, managedSettings, model, safeMode, settingSources, tools } = value;
-  if (
-    !(
-      isBoundedText(cliVersion, REVIEW_ATTEMPT_BOUNDS.maxText) &&
-      (effort === null || isBoundedText(effort, REVIEW_ATTEMPT_BOUNDS.maxText)) &&
-      (model === null || isBoundedText(model, REVIEW_ATTEMPT_BOUNDS.maxText)) &&
-      (managedSettings === 'absent' || managedSettings === 'present') &&
-      typeof safeMode === 'boolean' &&
-      isUniqueSubset(REVIEW_SETTING_SOURCES, settingSources) &&
-      isUniqueSubset(REVIEW_READ_ONLY_TOOLS, tools) &&
-      tools.length > 0
-    )
-  ) {
-    return null;
-  }
   return {
-    cliVersion,
-    effort,
-    managedSettings,
-    model,
-    safeMode,
-    settingSources: [...settingSources],
-    tools: [...tools],
+    cliVersion: value.cliVersion,
+    effort: value.effort,
+    managedSettings: value.managedSettings,
+    model: value.model,
+    safeMode: value.safeMode,
+    settingSources: [...value.settingSources],
+    tools: [...value.tools],
   };
 };
 
-const optionalParsed = <Value>(value: unknown, parse: (input: unknown) => Value | null): Value | null | undefined => {
+const isStoredReviewHarnessGuarantee = storedGuard(ReviewHarnessGuaranteeSchema);
+
+/** Strict re-validation of a stored guarantee; a tool outside the read-only set is refused, not shown. */
+export const parseReviewHarnessGuarantee = (value: unknown): ReviewHarnessGuarantee | null =>
+  isStoredReviewHarnessGuarantee(value) ? reviewHarnessGuaranteeFrom(value) : null;
+
+/** A value the stored guard has already checked: `null` here is a defect of this module, never of a stored row. */
+const checked = <Value>(value: Value | null, what: string): Value => {
   if (value === null) {
-    return null;
+    throw new Error(`A review attempt guard accepted ${what} its parser cannot read`);
   }
-  return parse(value) ?? undefined;
+  return value;
 };
+
+const AttemptId = boundedText(REVIEW_ATTEMPT_BOUNDS.maxId);
+/** Text a page renders as written: tabs and line breaks allowed, no other control character, may be empty. */
+const renderableText = (maximum: number) =>
+  Schema.String.check(
+    Schema.makeFilter((value: string) => value.length <= maximum && isRenderableMultilineText(value), {
+      expected: `renderable text of at most ${maximum} characters`,
+    }),
+  );
+const Instant = Schema.String.check(
+  Schema.makeFilter((value: string) => normalizeIsoTimestamp(value) !== null, { expected: 'an instant' }),
+);
+const nullableInstantFrom = (value: string | null): string | null =>
+  value === null ? null : checked(normalizeIsoTimestamp(value), 'an instant');
+
+const ReviewAttemptTargetSchema = Schema.Struct({
+  checkoutOrigin: Schema.NullOr(Schema.Literals(REVIEW_CHECKOUT_ORIGINS)),
+  checkoutPath: Schema.NullOr(
+    Schema.String.check(
+      Schema.makeFilter((value: string) => normalizeCheckoutPath(value) !== null, { expected: 'a checkout path' }),
+    ),
+  ),
+  desktopSessionId: Schema.NullOr(AttemptId),
+  harness: boundedText(REVIEW_ATTEMPT_BOUNDS.maxText),
+  projectLabel: Schema.NullOr(renderableText(REVIEW_ATTEMPT_BOUNDS.maxText)),
+  sessionTitle: Schema.NullOr(renderableText(REVIEW_ATTEMPT_BOUNDS.maxText)),
+  sourceSessionId: AttemptId,
+}).check(
+  Schema.makeFilter((target) => (target.checkoutPath === null) === (target.checkoutOrigin === null), {
+    expected: 'a checkout path with its origin, or neither',
+  }),
+);
+
+const reviewAttemptTargetFrom = (target: typeof ReviewAttemptTargetSchema.Type): ReviewAttemptTarget => ({
+  checkoutOrigin: target.checkoutOrigin,
+  checkoutPath:
+    target.checkoutPath === null ? null : checked(normalizeCheckoutPath(target.checkoutPath), 'a checkout path'),
+  desktopSessionId: target.desktopSessionId,
+  harness: target.harness,
+  projectLabel: target.projectLabel,
+  sessionTitle: target.sessionTitle,
+  sourceSessionId: target.sourceSessionId,
+});
+
+/** A release instant and its evidence come together, and only on a lost attempt. */
+const hasConsistentRelease = (attempt: {
+  readonly releaseEvidence: ReviewReservationReleaseEvidence | null;
+  readonly releasedAt: string | null;
+  readonly state: ReviewAttemptState;
+}): boolean =>
+  (attempt.releasedAt === null) === (attempt.releaseEvidence === null) &&
+  (attempt.releasedAt === null || attempt.state === 'lost');
+
+const ReviewAttemptSchema = Schema.Struct({
+  acceptance: Schema.Literals(REVIEW_ATTEMPT_ACCEPTANCES),
+  action: Schema.Literal(REVIEW_ATTEMPT_ACTION),
+  attemptId: AttemptId,
+  candidateId: AttemptId,
+  // Taken as given: the store re-parses it with `parseExecutorDeclarations` first, so only an object or null is checked.
+  declaration: Schema.NullOr(Schema.declare(isRecord, { expected: 'an object' })),
+  durationMs: Schema.NullOr(NonNegativeSafeInteger),
+  endedAt: Schema.NullOr(Instant),
+  executorHarness: Schema.Literals(EXECUTOR_HARNESSES),
+  exitCode: Schema.NullOr(
+    Schema.Number.check(
+      Schema.makeFilter((value: number) => Number.isSafeInteger(value), { expected: 'a safe integer' }),
+    ),
+  ),
+  failureReason: Schema.NullOr(renderableText(REVIEW_ATTEMPT_BOUNDS.maxFailureReason)),
+  guarantee: Schema.NullOr(ReviewHarnessGuaranteeSchema),
+  idempotencyKey: AttemptId,
+  launchSessionId: Schema.NullOr(Schema.String.check(Schema.isPattern(UUID))),
+  machineId: boundedText(REVIEW_ATTEMPT_BOUNDS.maxText),
+  nativeSessionId: Schema.NullOr(AttemptId),
+  // Columns added after the first rows were written: absent reads as not recorded.
+  nativeTurnId: Schema.optional(Schema.NullOr(AttemptId)),
+  numTurns: Schema.NullOr(NonNegativeSafeInteger),
+  pid: Schema.NullOr(NonNegativeSafeInteger),
+  releaseEvidence: Schema.NullOr(Schema.Literals(REVIEW_RESERVATION_RELEASE_EVIDENCE)),
+  releasedAt: Schema.NullOr(Instant),
+  requestedAt: Instant,
+  resultExcerpt: Schema.NullOr(renderableText(REVIEW_ATTEMPT_BOUNDS.maxExcerpt)),
+  resultKind: Schema.NullOr(Schema.Literals(REVIEW_ATTEMPT_RESULT_KINDS)),
+  scope: Schema.NullOr(ReviewAttemptScopeSchema),
+  startedAt: Schema.NullOr(Instant),
+  state: Schema.Literals(REVIEW_ATTEMPT_STATES),
+  stopConfirmedAt: Schema.optional(Schema.NullOr(Instant)),
+  stopRequestedAt: Schema.optional(Schema.NullOr(Instant)),
+  target: ReviewAttemptTargetSchema,
+  updatedAt: Instant,
+  validations: Schema.Array(boundedText(REVIEW_ATTEMPT_BOUNDS.maxValidationText)).check(
+    Schema.isMaxLength(REVIEW_ATTEMPT_BOUNDS.maxValidations),
+  ),
+}).check(
+  Schema.makeFilter(hasConsistentRelease, { expected: 'a release instant with its evidence, on a lost attempt' }),
+);
+
+const isStoredReviewAttempt = storedGuard(ReviewAttemptSchema);
 
 /** What the release of a stored attempt that no longer parses needs, each field cleaned by the parser's own check. */
 export interface UnreadableReviewAttempt {
@@ -949,81 +933,7 @@ export const unreadableReviewAttemptFromColumns = (columns: {
  * it with `parseExecutorDeclarations` before calling this), so only its presence is checked here.
  */
 export const parseReviewAttempt = (value: unknown): ReviewAttempt | null => {
-  if (!isRecord(value) || hasOnlyKeys(value, ATTEMPT_KEYS).length > 0) {
-    return null;
-  }
-  const scope = optionalParsed(value.scope, parseReviewAttemptScope);
-  const guarantee = optionalParsed(value.guarantee, parseReviewHarnessGuarantee);
-  const releasedAt = optionalInstant(value.releasedAt);
-  const releaseEvidence = optionalParsed(value.releaseEvidence, (input) =>
-    isOneOf(REVIEW_RESERVATION_RELEASE_EVIDENCE, input) ? input : null,
-  );
-  const launchSessionId = optionalParsed(value.launchSessionId, (input) =>
-    typeof input === 'string' && UUID.test(input) ? input : null,
-  );
-  if (
-    scope === undefined ||
-    guarantee === undefined ||
-    releasedAt === undefined ||
-    releaseEvidence === undefined ||
-    launchSessionId === undefined ||
-    (releasedAt === null) !== (releaseEvidence === null) ||
-    (releasedAt !== null && value.state !== 'lost')
-  ) {
-    return null;
-  }
-  const target = parseAttemptTarget(value.target);
-  const requestedAt = optionalInstant(value.requestedAt);
-  const updatedAt = optionalInstant(value.updatedAt);
-  const startedAt = optionalInstant(value.startedAt);
-  const endedAt = optionalInstant(value.endedAt);
-  const nativeSessionId = optionalId(value.nativeSessionId);
-  const nativeTurnId = optionalId(value.nativeTurnId ?? null);
-  const stopRequestedAt = optionalInstant(value.stopRequestedAt ?? null);
-  const stopConfirmedAt = optionalInstant(value.stopConfirmedAt ?? null);
-  const pid = optionalCount(value.pid);
-  const exitCode = optionalExitCode(value.exitCode);
-  const numTurns = optionalCount(value.numTurns);
-  const durationMs = optionalCount(value.durationMs);
-  const resultExcerpt = optionalText(value.resultExcerpt, REVIEW_ATTEMPT_BOUNDS.maxExcerpt);
-  const failureReason = optionalText(value.failureReason, REVIEW_ATTEMPT_BOUNDS.maxFailureReason);
-  const validations = parseValidations(value.validations);
-  let declaration: Record<string, unknown> | null | undefined;
-  if (value.declaration === null) {
-    declaration = null;
-  } else if (isRecord(value.declaration)) {
-    declaration = value.declaration;
-  }
-  if (
-    target === null ||
-    value.action !== REVIEW_ATTEMPT_ACTION ||
-    !isBoundedText(value.attemptId, REVIEW_ATTEMPT_BOUNDS.maxId) ||
-    !isBoundedText(value.candidateId, REVIEW_ATTEMPT_BOUNDS.maxId) ||
-    !isBoundedText(value.idempotencyKey, REVIEW_ATTEMPT_BOUNDS.maxId) ||
-    !isBoundedText(value.machineId, REVIEW_ATTEMPT_BOUNDS.maxText) ||
-    !isOneOf(EXECUTOR_HARNESSES, value.executorHarness) ||
-    !isOneOf(REVIEW_ATTEMPT_STATES, value.state) ||
-    !isOneOf(REVIEW_ATTEMPT_ACCEPTANCES, value.acceptance) ||
-    !(value.resultKind === null || isOneOf(REVIEW_ATTEMPT_RESULT_KINDS, value.resultKind)) ||
-    requestedAt === null ||
-    requestedAt === undefined ||
-    updatedAt === null ||
-    updatedAt === undefined ||
-    startedAt === undefined ||
-    endedAt === undefined ||
-    nativeSessionId === undefined ||
-    nativeTurnId === undefined ||
-    stopRequestedAt === undefined ||
-    stopConfirmedAt === undefined ||
-    pid === undefined ||
-    exitCode === undefined ||
-    numTurns === undefined ||
-    durationMs === undefined ||
-    resultExcerpt === undefined ||
-    failureReason === undefined ||
-    validations === null ||
-    declaration === undefined
-  ) {
+  if (!isStoredReviewAttempt(value)) {
     return null;
   }
   return {
@@ -1031,33 +941,33 @@ export const parseReviewAttempt = (value: unknown): ReviewAttempt | null => {
     action: REVIEW_ATTEMPT_ACTION,
     attemptId: value.attemptId,
     candidateId: value.candidateId,
-    declaration: declaration as ExecutorDeclaration | null,
-    durationMs,
-    endedAt,
+    declaration: value.declaration as ExecutorDeclaration | null,
+    durationMs: value.durationMs,
+    endedAt: nullableInstantFrom(value.endedAt),
     executorHarness: value.executorHarness,
-    exitCode,
-    failureReason,
-    guarantee,
+    exitCode: value.exitCode,
+    failureReason: value.failureReason,
+    guarantee: value.guarantee === null ? null : reviewHarnessGuaranteeFrom(value.guarantee),
     idempotencyKey: value.idempotencyKey,
-    launchSessionId,
+    launchSessionId: value.launchSessionId,
     machineId: value.machineId,
-    nativeSessionId,
-    nativeTurnId,
-    stopRequestedAt,
-    stopConfirmedAt,
-    numTurns,
-    pid,
-    releaseEvidence,
-    releasedAt,
-    requestedAt,
-    resultExcerpt,
+    nativeSessionId: value.nativeSessionId,
+    nativeTurnId: value.nativeTurnId ?? null,
+    stopRequestedAt: nullableInstantFrom(value.stopRequestedAt ?? null),
+    stopConfirmedAt: nullableInstantFrom(value.stopConfirmedAt ?? null),
+    numTurns: value.numTurns,
+    pid: value.pid,
+    releaseEvidence: value.releaseEvidence,
+    releasedAt: nullableInstantFrom(value.releasedAt),
+    requestedAt: checked(normalizeIsoTimestamp(value.requestedAt), 'an instant'),
+    resultExcerpt: value.resultExcerpt,
     resultKind: value.resultKind,
-    scope,
-    startedAt,
+    scope: value.scope === null ? null : reviewAttemptScopeFrom(value.scope),
+    startedAt: nullableInstantFrom(value.startedAt),
     state: value.state,
-    target,
-    updatedAt,
-    validations,
+    target: reviewAttemptTargetFrom(value.target),
+    updatedAt: checked(normalizeIsoTimestamp(value.updatedAt), 'an instant'),
+    validations: [...value.validations],
   };
 };
 

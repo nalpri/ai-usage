@@ -7,12 +7,20 @@
  *
  * `bun tools/compare-stored-guards.ts --db <copy of usage.sqlite>`
  *
- * Read-only: the report and collection-fact reads go through `@ai-usage/usage-store/reader` (`query_only`), the
- * census and the partition listings open the file `readonly` with `query_only` set. The output holds counts and sha256 digests only: no row
- * content, no row key, no title, no path. It uses only exports that existed before phase E, so the files
- * run unchanged on the base commit.
+ * Families: `usageRows` (the stored usage rows), `delegation` (each stored delegation job, evaluation and
+ * qualification read through the store's own reads, then each qualification through the engine's re-check),
+ * `reviewAttempts` (the stored review attempts read through the store's own read, partition by partition) and
+ * `collectionFacts` (the Codex work observations, skill observations and session launch edges read through the
+ * store's own queries, partition by partition).
+ *
+ * Read-only: the reads go through `@ai-usage/usage-store/reader` (`query_only`); the census, the id
+ * enumeration and the partition listings open the file `readonly` with `query_only` set. The output holds
+ * counts and sha256 digests only: no row content, no row key or id, no title, no path. It uses only exports that
+ * existed before phase E, so the files run unchanged on the base commit.
  */
 import { type CollectionFactsCount, countCollectionFacts } from './compare-stored-guards-collection-facts';
+import { censusDelegation, type DelegationComparison } from './compare-stored-guards-delegation';
+import { countReviewAttempts, type ReviewAttemptsCount } from './compare-stored-guards-review-attempts';
 import { describeFailure, nonEmptyString } from './compare-stored-guards-shared';
 import { censusUsageRows, countReportRows, type UsageRowsComparison } from './compare-stored-guards-usage-rows';
 
@@ -21,17 +29,24 @@ export { writeParsedJson } from './compare-stored-guards-usage-rows';
 
 export interface StoredGuardComparison {
   readonly collectionFacts: CollectionFactsCount;
+  readonly delegation: DelegationComparison;
+  readonly reviewAttempts: ReviewAttemptsCount;
   readonly usageRows: UsageRowsComparison;
 }
 
-export const compareStoredGuards = async (dbPath: string): Promise<StoredGuardComparison> => ({
-  collectionFacts: await countCollectionFacts(dbPath),
-  usageRows: {
+export const compareStoredGuards = async (dbPath: string): Promise<StoredGuardComparison> => {
+  const usageRows = {
     census: censusUsageRows(dbPath),
     reportRows: await countReportRows(dbPath),
     reportRowsEveryStatus: await countReportRows(dbPath, ['active', 'superseded', 'deleted']),
-  },
-});
+  };
+  return {
+    collectionFacts: await countCollectionFacts(dbPath),
+    delegation: await censusDelegation(dbPath),
+    reviewAttempts: await countReviewAttempts(dbPath),
+    usageRows,
+  };
+};
 
 const USAGE = 'Usage: bun tools/compare-stored-guards.ts --db <copy of usage.sqlite>';
 
