@@ -796,7 +796,11 @@ test('updates the date range and opens a session drawer', async ({ page }) => {
 
 test('selecting a session title does not open the detail', async ({ page }) => {
   await openHydratedReport(page, '/?tab=sessions');
-  const titleCell = page.locator('tbody tr').first().locator('td').first();
+  const sessionColumn = await page
+    .locator('thead th')
+    .evaluateAll((headers) => headers.findIndex((header) => header.textContent?.trim().startsWith('Session')));
+  expect(sessionColumn).toBeGreaterThanOrEqual(0);
+  const titleCell = page.locator('tbody tr').first().locator('td').nth(sessionColumn);
   await expect(titleCell).toBeVisible();
   // The box of the title's first text run, so the drag starts and ends on text.
   const textBox = await titleCell.evaluate((cell) => {
