@@ -5,7 +5,9 @@
     WorkThreadCommandResult,
   } from '@ai-usage/report-core/work-thread';
   import type { WorkThreadJiraIntakeItem, WorkThreadRow } from '@ai-usage/report-core/work-thread-view';
+  import { useQueryClient } from '@tanstack/svelte-query';
   import { createWorkThreadCommandAction, type WorkThreadCommandActionInput } from '../../../rpc/work-threads-client';
+  import { createWorkCommandEpisode } from '../work-command-episode.svelte';
   import { observedWebUrl, threadDate } from '../work-thread-model';
 
   let {
@@ -27,19 +29,37 @@
   // Held here: a refetch can briefly empty the block, and a remounted <details> would fold again.
   let open = $state(false);
 
-  let busyKey = $state<string | null>(null);
   let failure = $state<{ key: string; message: string } | null>(null);
   let lastDismissed = $state<{ key: string; label: string } | null>(null);
+  const choice = createWorkCommandEpisode({
+    mutationFn: (command: WorkThreadCommand) => onCommand(command),
+    name: 'work-jira-intake',
+    queryClient: useQueryClient(),
+  });
+  const busy = $derived(choice.pending);
+  const BUSY_SENTENCE = 'A choice is still being recorded.';
+  /** Once the pending choice has settled, a busy refusal shown meanwhile no longer holds. */
+  const clearBusySentence = (): void => {
+    if (failure?.message === BUSY_SENTENCE) {
+      failure = null;
+    }
+  };
 
   const issueKey = (key: string): string => key.slice(key.lastIndexOf('/') + 1);
   const run = async (key: string, input: WorkThreadCommandActionInput, after?: () => void): Promise<void> => {
-    if (busyKey) {
+    if (busy) {
+      failure = { key, message: BUSY_SENTENCE };
       return;
     }
-    busyKey = key;
     failure = null;
     try {
-      const result = await onCommand(createWorkThreadCommandAction(input));
+      const answer = await choice.run(createWorkThreadCommandAction(input));
+      if (answer.kind === 'busy') {
+        failure = { key, message: BUSY_SENTENCE };
+        return;
+      }
+      clearBusySentence();
+      const result = answer.result;
       if (result.ok) {
         after?.();
       } else {
@@ -47,8 +67,6 @@
       }
     } catch (error) {
       failure = { key, message: error instanceof Error ? error.message : 'The choice could not be recorded.' };
-    } finally {
-      busyKey = null;
     }
   };
   const follow = (item: WorkThreadJiraIntakeItem) =>
@@ -103,14 +121,12 @@
             <small>Assigned since {threadDate(item.firstSeenAt, timeZone, false, now)}</small>
           </div>
           <div class="wt-intake-actions">
-            <button class="wt-button" disabled={busyKey !== null} onclick={() => follow(item)} type="button">
-              Follow
-            </button>
+            <button class="wt-button" disabled={busy} onclick={() => follow(item)} type="button">Follow</button>
             {#if tasks.length > 0}
               <label class="wt-sr" for={`wt-attach-${label}`}>Attach {label} to a task</label>
               <select
                 class="wt-input"
-                disabled={busyKey !== null}
+                disabled={busy}
                 id={`wt-attach-${label}`}
                 onchange={(event) => {
                   const threadId = event.currentTarget.value;
@@ -126,9 +142,7 @@
                 {/each}
               </select>
             {/if}
-            <button class="wt-button" disabled={busyKey !== null} onclick={() => dismiss(item)} type="button">
-              Dismiss
-            </button>
+            <button class="wt-button" disabled={busy} onclick={() => dismiss(item)} type="button">Dismiss</button>
           </div>
           {#if failure?.key === item.key}
             <p class="wt-read-warning" role="alert">{failure.message}</p>
@@ -141,9 +155,7 @@
       <p class="wt-intake-undo" role="status">
         {dismissed.label}
         dismissed; it stays hidden while assigned.
-        <button class="wt-button" disabled={busyKey !== null} onclick={() => restore(dismissed.key)} type="button">
-          Undo
-        </button>
+        <button class="wt-button" disabled={busy} onclick={() => restore(dismissed.key)} type="button">Undo</button>
       </p>
     {/if}
   </details>
