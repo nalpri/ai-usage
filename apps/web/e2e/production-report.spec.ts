@@ -40,7 +40,8 @@ const SESSION_PAGE_PATH = '/rpc/session/page';
  * so the served revision shows that title with its own provenance note (plan 155, decision D1 (b)).
  */
 const CLAUDE_DESKTOP_TITLE = 'Fixture: investigate checkout 3';
-const CLAUDE_DESKTOP_TITLE_PROVENANCE_PATTERN = /^Claude Desktop title: /;
+// The marker is named by its fact labels; the descriptions are in the explanation it opens.
+const CLAUDE_DESKTOP_TITLE_PROVENANCE_PATTERN = /^Claude Desktop title(?:, |$)/;
 /** The production fixture lists 205 root Session rows over two pages, so the last rendered index is 204. */
 const LAST_LOADED_SESSION_ROW_INDEX = 204;
 const EXPECTED_ENABLED_SOURCE_COUNT = collectionSourceDefinitions.filter(
