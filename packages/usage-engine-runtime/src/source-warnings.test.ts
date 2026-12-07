@@ -183,6 +183,11 @@ describe('source warning publication boundary', () => {
         warning: counted('claudeDesktopSessions.storeRefused'),
       },
       {
+        expected:
+          'Codex sessions did not record the source turns of 3 row(s) above the per-row turn bound; an older export row holding those turns may count them a second time.',
+        warning: counted('cursorCsv.sourceTurnsSkipped'),
+      },
+      {
         expected: 'Codex sessions: 3 session(s) have incomplete launch evidence; related sessions may be unlinked.',
         warning: lineage('claude.lineage-partial'),
       },
@@ -317,6 +322,43 @@ describe('source warning publication boundary', () => {
         );
       }
     });
+  });
+
+  describe('skipped source turns say what happened, with or without a count', () => {
+    const table: readonly {
+      readonly expected: string;
+      readonly label: string;
+      readonly warning: SanitizableSourceWarning;
+    }[] = [
+      {
+        expected:
+          'Cursor sessions did not record the source turns of 2 row(s) above the per-row turn bound; an older export row holding those turns may count them a second time.',
+        label: 'Cursor sessions',
+        warning: { operation: 'cursorCsv.sourceTurnsSkipped', rejectedRecords: 2 },
+      },
+      {
+        expected:
+          'Cursor sessions did not record the source turns of some row(s) above the per-row turn bound; an older export row holding those turns may count them a second time.',
+        label: 'Cursor sessions',
+        warning: { operation: 'cursorCsv.sourceTurnsSkipped' },
+      },
+      {
+        expected:
+          'Cursor sessions did not record the source turns of some row(s) above the per-row turn bound; an older export row holding those turns may count them a second time.',
+        label: 'Cursor sessions',
+        warning: { operation: 'cursorCsv.sourceTurnsSkipped', rejectedRecords: 0 },
+      },
+    ];
+
+    for (const { expected, label, warning } of table) {
+      test(`publishes the ${warning.operation} sentence for rejectedRecords ${String(warning.rejectedRecords)}`, () => {
+        const [published] = sanitizeSourceWarnings(label, [warning]);
+        const [fallback] = sanitizeSourceWarnings(label, [{ ...warning, operation: 'codeOutsideTheTable' }]);
+
+        expect(published).toEqual({ code: warning.operation ?? '', message: expected });
+        expect(published?.message).not.toBe(fallback?.message);
+      });
+    }
   });
 
   describe('engine-added warnings before the cap', () => {
