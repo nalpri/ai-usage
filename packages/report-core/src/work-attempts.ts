@@ -896,6 +896,56 @@ const optionalParsed = <Value>(value: unknown, parse: (input: unknown) => Value 
   return parse(value) ?? undefined;
 };
 
+/** What the release of a stored attempt that no longer parses needs, each field cleaned by the parser's own check. */
+export interface UnreadableReviewAttempt {
+  readonly attemptId: string;
+  /** The `lostAt` a held reservation's refusal names; `null` when absent or not a valid instant. */
+  readonly endedAt: string | null;
+  readonly executorHarness: ExecutorHarness | null;
+  /** `null` when absent, when it fails the UUID check, or when the harness is unknown: such an attempt is never scanned. */
+  readonly launchSessionId: string | null;
+  readonly releasedAt: string | null;
+  readonly state: ReviewAttemptState;
+}
+
+/**
+ * The plain columns of a stored attempt that `parseReviewAttempt` refuses, as its reservation's
+ * release needs them. Each field passes the check the parser applies to it, or is `null`; `null`
+ * for the whole row when its id, its state or its release instant fails, or when it carries a
+ * release instant off a lost row (the parser's own row check). No raw column leaves through this tuple.
+ */
+export const unreadableReviewAttemptFromColumns = (columns: {
+  readonly attemptId: unknown;
+  readonly endedAt: unknown;
+  readonly executorHarness: unknown;
+  readonly launchSessionId: unknown;
+  readonly releasedAt: unknown;
+  readonly state: unknown;
+}): UnreadableReviewAttempt | null => {
+  const { attemptId, state } = columns;
+  const releasedAt = optionalInstant(columns.releasedAt);
+  if (
+    !(isBoundedText(attemptId, REVIEW_ATTEMPT_BOUNDS.maxId) && isOneOf(REVIEW_ATTEMPT_STATES, state)) ||
+    releasedAt === undefined ||
+    (releasedAt !== null && state !== 'lost')
+  ) {
+    return null;
+  }
+  const executorHarness = isOneOf(EXECUTOR_HARNESSES, columns.executorHarness) ? columns.executorHarness : null;
+  const launchSessionId =
+    executorHarness !== null && typeof columns.launchSessionId === 'string' && UUID.test(columns.launchSessionId)
+      ? columns.launchSessionId
+      : null;
+  return {
+    attemptId,
+    endedAt: optionalInstant(columns.endedAt) ?? null,
+    executorHarness,
+    launchSessionId,
+    releasedAt,
+    state,
+  };
+};
+
 /**
  * Strict re-validation of one stored attempt. `declaration` is taken as given (the store re-parses
  * it with `parseExecutorDeclarations` before calling this), so only its presence is checked here.

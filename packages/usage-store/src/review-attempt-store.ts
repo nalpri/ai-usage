@@ -11,6 +11,8 @@ import {
   type ReviewAttemptTarget,
   type ReviewHarnessGuarantee,
   type ReviewReservationReleaseEvidence,
+  type UnreadableReviewAttempt,
+  unreadableReviewAttemptFromColumns,
 } from '@ai-usage/report-core/work-attempts';
 import {
   type ExecutorDeclaration,
@@ -181,6 +183,12 @@ export interface QueryReviewAttemptsResult {
   /** Persisted rows that no longer pass validation. Never silently omitted. */
   readonly skipped: number;
   readonly truncated: boolean;
+  /**
+   * The skipped rows whose reservation can still be released, as their cleaned plain columns
+   * (`unreadableReviewAttemptFromColumns`); a skipped row whose id, state or release instant fails
+   * is counted in `skipped` only.
+   */
+  readonly unreadable: readonly UnreadableReviewAttempt[];
 }
 
 export interface QueryReviewReservationsInput {
@@ -354,6 +362,17 @@ const attemptFromRecord = (record: ReviewAttemptRecord): ReviewAttempt | null =>
     validations: validations === undefined ? null : validations,
   });
 };
+
+/** A row `attemptFromRecord` refused, reduced to what its release needs, cleaned by the parser's own checks. */
+const unreadableAttemptFromRecord = (record: ReviewAttemptRecord): UnreadableReviewAttempt | null =>
+  unreadableReviewAttemptFromColumns({
+    attemptId: record.attempt_id,
+    endedAt: record.ended_at,
+    executorHarness: record.executor_harness,
+    launchSessionId: record.launch_session_id,
+    releasedAt: record.released_at,
+    state: record.state,
+  });
 
 const boundedOrNull = (value: string | null | undefined, maximum: number): string | null =>
   value === null || value === undefined ? null : value.slice(0, maximum);
@@ -688,16 +707,21 @@ export const queryReviewAttempts = (
             `)
           .all(...params, limit + 1) as ReviewAttemptRecord[];
         const attempts: ReviewAttempt[] = [];
+        const unreadable: UnreadableReviewAttempt[] = [];
         let skipped = 0;
         for (const row of rows.slice(0, limit)) {
           const attempt = attemptFromRecord(row);
           if (attempt) {
             attempts.push(attempt);
-          } else {
-            skipped++;
+            continue;
+          }
+          skipped++;
+          const tuple = unreadableAttemptFromRecord(row);
+          if (tuple !== null) {
+            unreadable.push(tuple);
           }
         }
-        return { attempts, skipped, truncated: rows.length > limit };
+        return { attempts, skipped, truncated: rows.length > limit, unreadable };
       },
       catch: (cause) => usageStoreReadError('queryReviewAttempts', input.dbPath, cause),
     }),

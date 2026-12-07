@@ -8,6 +8,7 @@ import type {
   DelegationReviewResult,
   FrozenDelegationScope,
 } from '@ai-usage/report-core/delegation-contracts';
+import { DELEGATION_JOB_BOUNDS, type UnreadableDelegationJob } from '@ai-usage/report-core/delegation-job';
 import { Effect } from 'effect';
 import { DELEGATION_STORE_BOUNDS, type NewDelegationJob } from './delegation-store';
 import type { UsageStoreError } from './errors';
@@ -211,7 +212,12 @@ describe('delegation store schema', () => {
     } finally {
       after.close();
     }
-    expect(await run(queryDelegationJobs({ dbPath }))).toEqual({ jobs: [], skipped: 0, truncated: false });
+    expect(await run(queryDelegationJobs({ dbPath }))).toEqual({
+      jobs: [],
+      skipped: 0,
+      truncated: false,
+      unreadable: [],
+    });
   });
 
   test('a store the engine has not upgraded answers a typed schema-too-old, and the edge read says not upgraded', async () => {
@@ -354,7 +360,12 @@ describe('requestDelegationJob', () => {
     await expect(
       run(requestDelegationJob({ dbPath, job: newJob(), limits: { maxAttempts: 0, maxConcurrent: 1 } })),
     ).rejects.toMatchObject({ reason: 'invalid-input' });
-    expect(await run(queryDelegationJobs({ dbPath }))).toEqual({ jobs: [], skipped: 0, truncated: false });
+    expect(await run(queryDelegationJobs({ dbPath }))).toEqual({
+      jobs: [],
+      skipped: 0,
+      truncated: false,
+      unreadable: [],
+    });
   });
 
   test('counts the retry chain: attempt numbers follow the links and the limit stops the chain', async () => {
@@ -727,6 +738,112 @@ describe('a stored JSON column that no longer parses', () => {
     expect(qualificationRead).toMatchObject({ reason: 'corrupt' });
     expect(qualificationRead.message).toContain('delegation_qualifications.qualification_json');
   });
+});
+
+describe('a stored job that decodes but fails its shape check', () => {
+  const MARKER = '2f6a0c4e-5d7b-4a9c-8e1f-2b3c4d5e6f70';
+  const RELEASED = '2026-12-06T09:00:00.000Z';
+
+  /** A running job whose request JSON is valid JSON of the wrong shape, then the planted plain columns. */
+  const plantUnreadableJob = async (assignments: readonly string[], values: readonly string[]): Promise<string> => {
+    const dbPath = await createStore();
+    await request(dbPath, { jobId: 'job-1', launchMarker: MARKER });
+    await run(transitionDelegationJob({ at: LATER, dbPath, jobId: 'job-1', patch: { pid: 77, state: 'running' } }));
+    const raw = new Database(dbPath);
+    try {
+      raw.exec('PRAGMA ignore_check_constraints = ON');
+      raw
+        .query(
+          `UPDATE delegation_jobs SET ${['request_json = \'{"x":1}\'', ...assignments].join(', ')} WHERE job_id = ?`,
+        )
+        .run(...values, 'job-1');
+    } finally {
+      raw.close();
+    }
+    return dbPath;
+  };
+
+  test('is counted in skipped and listed with the plain columns its release needs', async () => {
+    const dbPath = await plantUnreadableJob([], []);
+    expect(await run(queryDelegationJobs({ dbPath, machineId: MACHINE }))).toEqual({
+      jobs: [],
+      skipped: 1,
+      truncated: false,
+      unreadable: [{ jobId: 'job-1', launchMarker: MARKER, releasedAt: null, state: 'running' }],
+    });
+    // The reserving filter reaches it too: it still holds its target.
+    expect((await run(queryDelegationJobs({ dbPath, reserving: true }))).unreadable).toHaveLength(1);
+  });
+
+  const listed = (fields: Partial<UnreadableDelegationJob>): UnreadableDelegationJob => ({
+    jobId: 'job-1',
+    launchMarker: MARKER,
+    releasedAt: null,
+    state: 'running',
+    ...fields,
+  });
+  const cases: readonly {
+    readonly assignments: readonly string[];
+    readonly expected: UnreadableDelegationJob | null;
+    readonly name: string;
+    readonly values: readonly string[];
+  }[] = [
+    { assignments: ['job_id = ?'], expected: null, name: 'U+0001 inside the id', values: ['job-\u00011'] },
+    {
+      assignments: ['job_id = ?'],
+      expected: null,
+      name: 'an id one character over its bound',
+      values: ['j'.repeat(DELEGATION_JOB_BOUNDS.maxIdCharacters + 1)],
+    },
+    {
+      assignments: ['launch_marker = ?'],
+      expected: listed({ launchMarker: null }),
+      name: 'U+0001 inside the launch marker',
+      values: [`${MARKER}\u0001`],
+    },
+    {
+      assignments: ['launch_marker = ?'],
+      expected: listed({ launchMarker: null }),
+      name: 'a line break inside the launch marker',
+      values: ['broken\nmarker'],
+    },
+    {
+      assignments: ['launch_marker = ?'],
+      expected: listed({ launchMarker: null }),
+      name: 'a launch marker one character over its bound',
+      values: ['m'.repeat(DELEGATION_JOB_BOUNDS.maxIdCharacters + 1)],
+    },
+    { assignments: ['state = ?'], expected: null, name: 'a state outside the list', values: ['unknown'] },
+    {
+      assignments: ["state = 'lost'", 'released_at = ?'],
+      expected: null,
+      name: 'an invalid release instant on a lost row',
+      values: ['not a time'],
+    },
+    {
+      assignments: ['released_at = ?'],
+      expected: null,
+      name: 'a valid release instant on a running row',
+      values: [RELEASED],
+    },
+    {
+      assignments: ["state = 'lost'", 'released_at = ?'],
+      expected: listed({ releasedAt: RELEASED, state: 'lost' }),
+      name: 'a valid release instant on a lost row',
+      values: [RELEASED],
+    },
+  ];
+  for (const entry of cases) {
+    test(`with ${entry.name}: ${entry.expected === null ? 'left out' : 'listed'} and counted in skipped`, async () => {
+      const dbPath = await plantUnreadableJob(entry.assignments, entry.values);
+      expect(await run(queryDelegationJobs({ dbPath, machineId: MACHINE }))).toEqual({
+        jobs: [],
+        skipped: 1,
+        truncated: false,
+        unreadable: entry.expected === null ? [] : [entry.expected],
+      });
+    });
+  }
 });
 
 describe('evaluations', () => {

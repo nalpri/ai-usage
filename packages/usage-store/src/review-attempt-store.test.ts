@@ -9,6 +9,7 @@ import {
   REVIEW_ATTEMPT_BOUNDS,
   type ReviewAttempt,
   type ReviewAttemptTarget,
+  type UnreadableReviewAttempt,
 } from '@ai-usage/report-core/work-attempts';
 import { parseClaudeDesktopSessionObservation } from '@ai-usage/report-core/work-attention';
 import type { ExecutorDeclaration } from '@ai-usage/report-core/work-executors';
@@ -1177,4 +1178,141 @@ describe('a stored review attempt JSON column that no longer parses', () => {
     expect(failure).toMatchObject({ reason: 'corrupt' });
     expect(failure.message).toContain('review_attempts.declaration_json');
   });
+});
+
+describe('a stored review attempt that decodes but fails its shape check', () => {
+  const SESSION = '3a7b1c2d-4e5f-4a6b-8c7d-9e0f1a2b3c4d';
+  const RELEASED = '2026-12-06T09:00:00.000Z';
+
+  /** A running attempt whose scope JSON is valid JSON of the wrong shape, then the planted plain columns. */
+  const plantUnreadableAttempt = async (assignments: readonly string[], values: readonly string[]): Promise<string> => {
+    const dbPath = await createStore();
+    await run(
+      requestReviewAttempt({ attempt: newAttempt({ attemptId: 'attempt-1', launchSessionId: SESSION }), dbPath }),
+    );
+    await run(transitionReviewAttempt({ at: LATER, attemptId: 'attempt-1', dbPath, patch: { state: 'running' } }));
+    const raw = new Database(dbPath);
+    try {
+      raw.exec('PRAGMA ignore_check_constraints = ON');
+      raw
+        .query(
+          `UPDATE review_attempts SET ${['scope_json = \'{"x":1}\'', ...assignments].join(', ')} WHERE attempt_id = ?`,
+        )
+        .run(...values, 'attempt-1');
+    } finally {
+      raw.close();
+    }
+    return dbPath;
+  };
+
+  test('is counted in skipped and listed with the plain columns its release needs', async () => {
+    const dbPath = await plantUnreadableAttempt([], []);
+    expect(await run(queryReviewAttempts({ dbPath, machineId: MACHINE }))).toEqual({
+      attempts: [],
+      skipped: 1,
+      truncated: false,
+      unreadable: [
+        {
+          attemptId: 'attempt-1',
+          endedAt: null,
+          executorHarness: 'claude-code',
+          launchSessionId: SESSION,
+          releasedAt: null,
+          state: 'running',
+        },
+      ],
+    });
+    // The reserving filter reaches it too: it still holds its target.
+    expect((await run(queryReviewAttempts({ dbPath, reserving: true }))).unreadable).toHaveLength(1);
+  });
+
+  const listed = (fields: Partial<UnreadableReviewAttempt>): UnreadableReviewAttempt => ({
+    attemptId: 'attempt-1',
+    endedAt: null,
+    executorHarness: 'claude-code',
+    launchSessionId: SESSION,
+    releasedAt: null,
+    state: 'running',
+    ...fields,
+  });
+  const cases: readonly {
+    readonly assignments: readonly string[];
+    readonly expected: UnreadableReviewAttempt | null;
+    readonly name: string;
+    readonly values: readonly string[];
+  }[] = [
+    {
+      assignments: ['ended_at = ?'],
+      expected: listed({ endedAt: null }),
+      name: 'U+0001 inside the end instant',
+      values: ['2026-12-06T09:\u000100:00.000Z'],
+    },
+    {
+      assignments: ['ended_at = ?'],
+      expected: listed({ endedAt: null }),
+      name: 'an end instant that is no instant',
+      values: ['yesterday'],
+    },
+    {
+      assignments: ['ended_at = ?'],
+      expected: listed({ endedAt: '2026-12-06T09:00:00.000Z' }),
+      name: 'a non-canonical end instant',
+      values: ['2026-12-06T10:00:00+01:00'],
+    },
+    { assignments: ['attempt_id = ?'], expected: null, name: 'U+0001 inside the id', values: ['attempt-\u00011'] },
+    {
+      assignments: ['attempt_id = ?'],
+      expected: null,
+      name: 'an id one character over its bound',
+      values: ['a'.repeat(REVIEW_ATTEMPT_BOUNDS.maxId + 1)],
+    },
+    {
+      assignments: ['launch_session_id = ?'],
+      expected: listed({ launchSessionId: null }),
+      name: 'U+0001 inside the launch session id',
+      values: [`${SESSION.slice(0, 35)}\u0001`],
+    },
+    {
+      assignments: ['launch_session_id = ?'],
+      expected: listed({ launchSessionId: null }),
+      name: 'a 37-character launch session id',
+      values: [`${SESSION}0`],
+    },
+    {
+      assignments: ['executor_harness = ?'],
+      expected: listed({ executorHarness: null, launchSessionId: null }),
+      name: 'a harness outside the list beside a valid launch session id',
+      values: ['unknown'],
+    },
+    { assignments: ['state = ?'], expected: null, name: 'a state outside the list', values: ['unknown'] },
+    {
+      assignments: ["state = 'lost'", 'released_at = ?'],
+      expected: null,
+      name: 'an invalid release instant on a lost row',
+      values: ['not a time'],
+    },
+    {
+      assignments: ['released_at = ?'],
+      expected: null,
+      name: 'a valid release instant on a running row',
+      values: [RELEASED],
+    },
+    {
+      assignments: ["state = 'lost'", 'released_at = ?'],
+      expected: listed({ releasedAt: RELEASED, state: 'lost' }),
+      name: 'a valid release instant on a lost row',
+      values: [RELEASED],
+    },
+  ];
+  for (const entry of cases) {
+    test(`with ${entry.name}: ${entry.expected === null ? 'left out' : 'listed'} and counted in skipped`, async () => {
+      const dbPath = await plantUnreadableAttempt(entry.assignments, entry.values);
+      expect(await run(queryReviewAttempts({ dbPath, machineId: MACHINE }))).toEqual({
+        attempts: [],
+        skipped: 1,
+        truncated: false,
+        unreadable: entry.expected === null ? [] : [entry.expected],
+      });
+    });
+  }
 });

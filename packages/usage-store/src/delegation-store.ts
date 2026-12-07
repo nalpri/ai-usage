@@ -17,6 +17,8 @@ import {
   type DelegationEvaluationInput,
   parseDelegationEvaluation,
   parseDelegationJob,
+  type UnreadableDelegationJob,
+  unreadableDelegationJobFromColumns,
 } from '@ai-usage/report-core/delegation-job';
 import { DELEGATION_RESULT_BOUNDS } from '@ai-usage/report-core/delegation-result';
 import {
@@ -269,6 +271,12 @@ export interface QueryDelegationJobsResult {
   /** Persisted rows that no longer pass validation. Never silently omitted. */
   readonly skipped: number;
   readonly truncated: boolean;
+  /**
+   * The skipped rows whose reservation can still be released, as their cleaned plain columns
+   * (`unreadableDelegationJobFromColumns`); a skipped row whose id, state or release instant fails is
+   * counted in `skipped` only.
+   */
+  readonly unreadable: readonly UnreadableDelegationJob[];
 }
 
 export interface QueryDelegationEvaluationsInput {
@@ -511,6 +519,15 @@ const jobFromRecord = (record: DelegationJobRecord): DelegationJob | null => {
     usage: jobColumn('usage_json', record.usage_json),
   });
 };
+
+/** A row `jobFromRecord` refused, reduced to what its release needs, cleaned by the parser's own checks. */
+const unreadableJobFromRecord = (record: DelegationJobRecord): UnreadableDelegationJob | null =>
+  unreadableDelegationJobFromColumns({
+    jobId: record.job_id,
+    launchMarker: record.launch_marker,
+    releasedAt: record.released_at,
+    state: record.state,
+  });
 
 const evaluationFromRecord = (record: DelegationEvaluationRecord): DelegationEvaluation | null =>
   parseDelegationEvaluation({
@@ -1166,16 +1183,21 @@ export const queryDelegationJobs = (
             `)
           .all(...params, limit + 1) as DelegationJobRecord[];
         const jobs: DelegationJob[] = [];
+        const unreadable: UnreadableDelegationJob[] = [];
         let skipped = 0;
         for (const row of rows.slice(0, limit)) {
           const job = jobFromRecord(row);
           if (job) {
             jobs.push(job);
-          } else {
-            skipped++;
+            continue;
+          }
+          skipped++;
+          const tuple = unreadableJobFromRecord(row);
+          if (tuple !== null) {
+            unreadable.push(tuple);
           }
         }
-        return { jobs, skipped, truncated: rows.length > limit };
+        return { jobs, skipped, truncated: rows.length > limit, unreadable };
       },
       catch: (cause) => usageStoreReadError('queryDelegationJobs', input.dbPath, cause),
     }),
