@@ -15,8 +15,11 @@ import { queryWorkThreadDetail, queryWorkThreadList } from './work-thread-read';
 
 /**
  * The rule for every exported Work read that runs on one store snapshot: an input the caller supplies and the
- * read validates is refused before the store opens. It fails as the read's own `invalid-input` whether the
- * store exists or not, opens no reader and creates no store file.
+ * read checks itself (the instant, the attention window, limit and staleness, the Work context scope and its
+ * encoded size) is refused when the read runs and before the store opens. It fails as the read's own
+ * `invalid-input` whether the store exists or not, opens no reader and creates no store file. The checks that
+ * live in the store package (the task list page query, the attention scope, an empty machine id) still run
+ * after the store opens; this table does not cover them.
  */
 
 const roots: string[] = [];
