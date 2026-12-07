@@ -301,6 +301,12 @@ export const isIsoTimestamp = (value: string): boolean =>
 export const isKeptModelName = (value: string): boolean => PLAIN_MODEL_PATTERN.test(value) && priceFor(value).known;
 
 /**
+ * Before this instant no harness history exists: a smaller epoch-millisecond value at a time path
+ * (a zero placeholder, a missing date) neither anchors the time shift nor moves with it.
+ */
+export const EARLIEST_PLAUSIBLE_INSTANT_MS = Date.UTC(2000, 0, 1);
+
+/**
  * The whole-second shift that puts an instant at the start of its month: whole seconds because
  * Codex records task starts in epoch seconds, so every instant of a sample keeps its exact gaps.
  */
@@ -457,7 +463,9 @@ export const createShapeScrubber = (
       return value + shiftMs / MS_PER_SECOND;
     }
     if (known && rules.epochMillis.has(path)) {
-      return value + shiftMs;
+      // An implausible instant (a zero placeholder) says nothing about when the session ran and
+      // stays as it is, so a reader that refuses a negative instant reads the sample like the original.
+      return value >= EARLIEST_PLAUSIBLE_INSTANT_MS ? value + shiftMs : value;
     }
     return Math.sign(value) + 0;
   };

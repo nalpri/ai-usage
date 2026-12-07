@@ -84,6 +84,36 @@ const rowOf = (rows: readonly CollectorRow[], sessionId: string): CollectorRow =
   return row;
 };
 
+/** The earliest `time_created` of a session (any session when no id is given) across both schemas' session tables. */
+const earliestSessionInstant = (databasePath: string, sessionId?: string): number => {
+  const database = new Database(databasePath, { readonly: true });
+  try {
+    const present = new Set(
+      database
+        .query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table'")
+        .all()
+        .map((row) => row.name),
+    );
+    const instants = ['session', 'session_v2']
+      .filter((table) => present.has(table))
+      .flatMap((table) =>
+        database
+          .query<{ at: number }, [string, string]>(`SELECT time_created AS at FROM ${table} WHERE ? = '' OR id = ?`)
+          .all(sessionId ?? '', sessionId ?? '')
+          .map((row) => row.at),
+      );
+    return Math.min(...instants);
+  } finally {
+    database.close();
+  }
+};
+
+/** Where the time shift puts an instant: the start of its month, keeping its milliseconds. */
+const monthStartOf = (ms: number): number => {
+  const at = new Date(ms);
+  return Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), 1) + (ms % 1000);
+};
+
 const writeLegacyOpenCodeDatabase = (databasePath: string): void => {
   const database = new Database(databasePath, { create: true });
   const at = (seconds: number) => Date.parse('2026-07-14T16:20:07.250Z') + seconds * 1000;
@@ -180,11 +210,13 @@ describe('OpenCode database shapes', () => {
 
       const script = scrubHarnessDatabase('opencode', databasePath, 'ses_private');
       const original = await runAtHome(home, HARNESS_ADAPTERS.opencode.collectResult);
-      const scrubbed = await runAtHome(
-        await homeWithScript(OPENCODE_DATABASE_RELATIVE_PATH, script),
-        HARNESS_ADAPTERS.opencode.collectResult,
-      );
+      const scrubbedHome = await homeWithScript(OPENCODE_DATABASE_RELATIVE_PATH, script);
+      const scrubbed = await runAtHome(scrubbedHome, HARNESS_ADAPTERS.opencode.collectResult);
 
+      // The session's first instant, 2026-07-14T16:20:07.250Z, moves to the start of its month.
+      expect(earliestSessionInstant(path.join(scrubbedHome, OPENCODE_DATABASE_RELATIVE_PATH))).toBe(
+        Date.parse('2026-07-01T00:00:00.250Z'),
+      );
       const originalRow = rowOf(original.rows, 'ses_private');
       expect(originalRow).toMatchObject({ calls: 2, tokIn: 53, tools: 2, turns: 1 });
       expect(scrubbed.rows).toHaveLength(1);
@@ -261,11 +293,14 @@ describe('OpenCode database shapes', () => {
 
       const script = scrubHarnessDatabase('opencode', scenario.databasePath, sessionId);
       const original = await runAtHome(home, HARNESS_ADAPTERS.opencode.collectResult);
-      const scrubbed = await runAtHome(
-        await homeWithScript(OPENCODE_DATABASE_RELATIVE_PATH, script),
-        HARNESS_ADAPTERS.opencode.collectResult,
-      );
+      const scrubbedHome = await homeWithScript(OPENCODE_DATABASE_RELATIVE_PATH, script);
+      const scrubbed = await runAtHome(scrubbedHome, HARNESS_ADAPTERS.opencode.collectResult);
 
+      const originalStart = earliestSessionInstant(scenario.databasePath, sessionId);
+      expect(monthStartOf(originalStart)).toBeLessThan(originalStart);
+      expect(earliestSessionInstant(path.join(scrubbedHome, OPENCODE_DATABASE_RELATIVE_PATH))).toBe(
+        monthStartOf(originalStart),
+      );
       const originalRow = rowOf(original.rows, sessionId);
       expect(originalRow.tokIn + originalRow.tokOut).toBeGreaterThan(0);
       expect(scrubbed.rows.map(usageFacts)).toEqual([usageFacts(originalRow)]);
@@ -291,9 +326,19 @@ describe('OpenCode database shapes', () => {
   );
 });
 
-const writeCursorDatabase = (databasePath: string): void => {
+const CURSOR_CREATED_AT = Date.parse('2026-02-11T09:30:00.000Z');
+
+/** The composer's own `createdAt`, and the one its first reply bubble carries (none by default). */
+interface CursorInstants {
+  readonly composerCreatedAt: number;
+  readonly replyCreatedAt?: number;
+}
+
+const writeCursorDatabase = (
+  databasePath: string,
+  { composerCreatedAt, replyCreatedAt }: CursorInstants = { composerCreatedAt: CURSOR_CREATED_AT },
+): void => {
   const database = new Database(databasePath, { create: true });
-  const createdAt = Date.parse('2026-02-11T09:30:00.000Z');
   try {
     database.exec('CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)');
     database.exec('CREATE TABLE cursorDiskKV (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)');
@@ -305,7 +350,7 @@ const writeCursorDatabase = (databasePath: string): void => {
       JSON.stringify({
         composerId: composer,
         context: { fileSelections: [{ uri: `file://${PRIVATE_HOME_PATH}/notes.md` }] },
-        createdAt,
+        createdAt: composerCreatedAt,
         modelConfig: { modelName: 'gpt-5' },
         name: PRIVATE_TITLE,
         totalLinesAdded: 9,
@@ -321,6 +366,7 @@ const writeCursorDatabase = (databasePath: string): void => {
     insert.run(
       `bubbleId:${composer}:bubble-reply-1`,
       JSON.stringify({
+        ...(replyCreatedAt === undefined ? {} : { createdAt: replyCreatedAt }),
         text: `Edited ${PRIVATE_HOME_PATH}`,
         tokenCount: { cacheReadTokens: 5, inputTokens: 25, outputTokens: 7 },
         type: 2,
@@ -385,6 +431,43 @@ describe('Cursor database shapes', () => {
       ]) {
         expect(script).not.toContain(secret);
       }
+    },
+    DATABASE_TEST_TIMEOUT_MS,
+  );
+
+  test(
+    'a selected composer whose own instant is zero keeps that zero, so the collector still reads it',
+    async () => {
+      const home = await makeRoot();
+      const databasePath = path.join(home, CURSOR_DATABASE_RELATIVE_PATH);
+      await mkdir(path.dirname(databasePath), { recursive: true });
+      writeCursorDatabase(databasePath, { composerCreatedAt: 0, replyCreatedAt: CURSOR_CREATED_AT });
+
+      const script = scrubHarnessDatabase('cursor', databasePath, 'a1b2c3d4-0000-4000-8000-composer0001');
+      const original = await runAtHome(home, HARNESS_ADAPTERS.cursor.collectResult);
+      const scrubbed = await runAtHome(
+        await homeWithScript(CURSOR_DATABASE_RELATIVE_PATH, script),
+        HARNESS_ADAPTERS.cursor.collectResult,
+      );
+
+      const originalRow = rowOf(original.rows, 'a1b2c3d4-0000-4000-8000-composer0001');
+      expect(originalRow.tokIn).toBeGreaterThan(0);
+      expect(scrubbed.rows.map(usageFacts)).toEqual([usageFacts(originalRow)]);
+      expect(script).not.toContain('2026-02-11');
+    },
+    DATABASE_TEST_TIMEOUT_MS,
+  );
+
+  test(
+    'refuses a composer that holds no plausible instant to anchor the time shift',
+    async () => {
+      const root = await makeRoot();
+      const databasePath = path.join(root, 'state.vscdb');
+      writeCursorDatabase(databasePath, { composerCreatedAt: 0 });
+
+      expect(() => scrubHarnessDatabase('cursor', databasePath, 'a1b2c3d4-0000-4000-8000-composer0001')).toThrow(
+        'The selection holds no instant after 2000 to anchor the time shift.',
+      );
     },
     DATABASE_TEST_TIMEOUT_MS,
   );
@@ -480,6 +563,12 @@ describe('Cursor usage CSV shapes', () => {
     );
 
     expect(scrubbed.split('\n')[1]).toBe('2026-03-01T00:00:00.000Z,user-1,Included,gpt-5,s1,s2,,s3,7,s4,s5');
+  });
+
+  test('refuses an export that holds no date after 2000 to anchor the time shift', () => {
+    expect(() =>
+      scrubCursorUsageCsv(`${CSV_HEADER}\n1970-01-01T00:00:00.000Z,${OPERATOR_ADDRESS},Included,gpt-5,No,0,1,0,1,0,\n`),
+    ).toThrow('The export holds no date after 2000 to anchor the time shift.');
   });
 
   test('refuses an export that lacks a column the reader requires', () => {

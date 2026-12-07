@@ -2,6 +2,7 @@ import { Database } from 'bun:sqlite';
 import { readFile } from 'node:fs/promises';
 import {
   createShapeScrubber,
+  EARLIEST_PLAUSIBLE_INSTANT_MS,
   isIsoTimestamp,
   isJsonObject,
   isKeptModelName,
@@ -274,15 +275,22 @@ const jsonValueOf = (value: SqliteValue): JsonValue => {
 };
 
 /**
- * Before this instant no harness history exists: a smaller value at a time path (a zero
- * placeholder, a missing date) moves with the others but never anchors the shift, which would
- * otherwise come out near zero and leave every real day and hour in place.
+ * An instant that may anchor the shift, or infinity. An implausible one (`EARLIEST_PLAUSIBLE_INSTANT_MS`)
+ * never anchors: the shift would come out near zero and leave every real day and hour in place.
  */
-const EARLIEST_PLAUSIBLE_INSTANT_MS = Date.UTC(2000, 0, 1);
-
-/** An instant that may anchor the shift, or infinity. */
 const anchorInstant = (ms: number): number =>
   Number.isFinite(ms) && ms >= EARLIEST_PLAUSIBLE_INSTANT_MS ? ms : Number.POSITIVE_INFINITY;
+
+/**
+ * The shift that starts the anchor at its month. A sample with no plausible instant fails: a zero
+ * shift would print every date inside its values at its real day and hour.
+ */
+const anchoredShiftMs = (earliestMs: number, refusal: string): number => {
+  if (!Number.isFinite(earliestMs)) {
+    throw new Error(refusal);
+  }
+  return monthStartShiftMs(earliestMs);
+};
 
 /** The earliest instant at a time path of the rules: epoch milliseconds, or an ISO string there. */
 const earliestRuleInstant = (value: JsonValue, path: string, rules: ShapeRules): number => {
@@ -332,7 +340,10 @@ const scriptOf = (tables: readonly SelectedTable[], rules: ShapeRules): string =
       }
     }
   }
-  const scrub = createShapeScrubber(rules, monthStartShiftMs(earliest));
+  const scrub = createShapeScrubber(
+    rules,
+    anchoredShiftMs(earliest, 'The selection holds no instant after 2000 to anchor the time shift.'),
+  );
   /** One column of a row, read at `<table>.<column>`: a name the collectors read stays, any other is `k<n>`. */
   const scrubColumn = (table: string, column: string, value: JsonValue): [string, JsonValue] => {
     const scrubbed = scrub({ [column]: value }, table);
@@ -439,7 +450,7 @@ export const scrubCursorUsageCsv = (text: string): string => {
     (first, row) => Math.min(first, anchorInstant(csvDateMs(row[dateIndex] ?? ''))),
     Number.POSITIVE_INFINITY,
   );
-  const shiftMs = monthStartShiftMs(earliest);
+  const shiftMs = anchoredShiftMs(earliest, 'The export holds no date after 2000 to anchor the time shift.');
   const columnPlaceholder = placeholders('k');
   const cellPlaceholder = placeholders('s');
   const userPlaceholder = placeholders('user-');
