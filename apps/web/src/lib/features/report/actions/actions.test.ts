@@ -131,5 +131,15 @@ describe('P8 report actions', () => {
         () => Promise.reject(new Error('a save from unread groups must not run')),
       ),
     ).rejects.toThrow('Project groups can be saved again once the report has been read again.');
+    await expect(
+      saveProjectGroupsAtRevision(
+        partial,
+        'revision-a',
+        () => ({ kind: 'older-than-publication' }),
+        () => Promise.reject(new Error('a save from groups older than the publication must not run')),
+      ),
+    ).rejects.toThrow(
+      'Project groups can be saved once the report shows the new data: close the session detail or apply the new session data.',
+    );
   });
 });

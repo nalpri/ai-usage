@@ -189,12 +189,17 @@ describe('createProjectGroupSave', () => {
     // The component's `newerSessionRevision`: a preserved read answers at a revision the engine has
     // published past.
     const newerSessionRevision = (): boolean => preserve && currentRevision() !== `revision-${publication}`;
-    // The report's probe, as the component writes it: not read again while the destination is
-    // invalidated, or while an open session detail keeps it at a revision older than the publication.
-    const readRevision = (): ReportGroupsRead =>
-      reportDestinationReadSinceInvalidation(queryClient) && !newerSessionRevision()
+    // The report's probe, as the component writes it: older than the publication while a preserved
+    // read keeps a revision the engine has published past, not read again while the destination is
+    // invalidated.
+    const readRevision = (): ReportGroupsRead => {
+      if (newerSessionRevision()) {
+        return { kind: 'older-than-publication' };
+      }
+      return reportDestinationReadSinceInvalidation(queryClient)
         ? { kind: 'read', revision: currentRevision() }
         : { kind: 'not-read-again' };
+    };
     /** The report's `persistProjectGroups`, shared by the editor and the warning cleanup. */
     const persist = async (next: readonly ProjectGroupConfig[], revision = currentRevision()): Promise<void> => {
       await saveProjectGroupsAtRevision(next, revision, readRevision, async (groupsToSend, current) => {
@@ -253,6 +258,12 @@ describe('createProjectGroupSave', () => {
   const notReadAgain = {
     kind: 'failed',
     message: 'Project groups can be saved again once the report has been read again.',
+  } as const;
+
+  const olderThanPublication = {
+    kind: 'failed',
+    message:
+      'Project groups can be saved once the report shows the new data: close the session detail or apply the new session data.',
   } as const;
 
   /** Save B, from an editor mounted now or from a warning cleanup; each sends `['group-1']`'s id list. */
@@ -354,7 +365,25 @@ describe('createProjectGroupSave', () => {
         };
       },
       name: 'an open session detail kept the read at the revision shown before it',
-      refused: { cleanup: notReadAgain, editor: notReadAgain },
+      refused: { cleanup: olderThanPublication, editor: olderThanPublication },
+    },
+    {
+      act: async (live) => {
+        // Sessions keeps the shown revision after its detail closes, until the new session data is
+        // applied (the component's `pendingRevisionApply`): preservation outlives the detail.
+        live.preserveRevision(true);
+        await savedA(live);
+        if (live.destination.getCurrentResult().data?.revision !== 'revision-1') {
+          throw new Error('The read after save A did not keep the preserved revision.');
+        }
+        return async () => {
+          // Apply the new session data: the report reads its destination at the current publication.
+          live.preserveRevision(false);
+          await live.destination.refetch();
+        };
+      },
+      name: 'the session detail closed but Sessions keeps the revision shown before it until the new data is applied',
+      refused: { cleanup: olderThanPublication, editor: olderThanPublication },
     },
   ];
 

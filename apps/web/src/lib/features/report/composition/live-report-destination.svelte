@@ -645,13 +645,19 @@
     timelineValue = options.value;
   };
   const currentRevision = (): string => commit?.descriptor.revision ?? initialDescriptor.revision;
-  // Until the destination is read again after an invalidation, its project groups may predate a
-  // write the engine accepted. So may a read an open session detail kept at an older revision than
-  // the current publication: a save publishes before it completes, so it is past that revision.
-  const readRevision = (): ReportGroupsRead =>
-    reportDestinationReadSinceInvalidation(queryClient) && !newerSessionRevision
+  // A read the view keeps at an older revision than the current publication (an open session
+  // detail, or Sessions until its new data is applied) may predate a write the engine accepted: a
+  // save publishes before it completes, so it is past that revision, and no read comes until the
+  // operator closes the detail or applies the update. Until the destination is read again after an
+  // invalidation, its project groups may also predate such a write.
+  const readRevision = (): ReportGroupsRead => {
+    if (newerSessionRevision) {
+      return { kind: 'older-than-publication' };
+    }
+    return reportDestinationReadSinceInvalidation(queryClient)
       ? { kind: 'read', revision: currentRevision() }
       : { kind: 'not-read-again' };
+  };
   const persistProjectGroups = async (
     groups: readonly ProjectGroupConfig[],
     revision = currentRevision(),
