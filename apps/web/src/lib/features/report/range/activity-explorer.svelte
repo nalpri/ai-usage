@@ -185,18 +185,21 @@
     });
   let controlState = $state<TimeRangeControlState>(initialControlState());
   const editRun = createSearchEditRun(untrack(() => reportRangeEditKey(range)));
-  const currentControlKey = (): string =>
+  const controlKeyFor = (keyRange: DashboardDateRangeSearch, keyProjection: ReportRangeProjection): string =>
     JSON.stringify({
       dimension,
       granularity,
-      maximumIndex: projection.maxIndex,
-      range,
-      selectionIndexes: projection.selectionIndexes,
+      maximumIndex: keyProjection.maxIndex,
+      range: reportRangeEditKey(keyRange),
+      selectionIndexes: keyProjection.selectionIndexes,
       value,
     });
+  const currentControlKey = (): string => controlKeyFor(range, projection);
   const initialControlKey = (): string => currentControlKey();
   const initialRevision = (): string => revision;
   let synchronizedControlKey = $state(initialControlKey());
+  // The key this brush will have once a range adopted from the other brush reaches the address.
+  let adoptedControlKey: string | null = null;
   let synchronizedRevision = $state(initialRevision());
   let previewAwaitsCommit = false;
 
@@ -205,6 +208,15 @@
     if (key === synchronizedControlKey || controlState.interaction.type !== 'idle') {
       return;
     }
+    synchronizedControlKey = key;
+    // The adopted range arrived: this brush already stands on it, or on a gesture made after it,
+    // so a reset now would show the older range until that gesture's own commit lands.
+    if (key === adoptedControlKey) {
+      adoptedControlKey = null;
+      pinnedProjection = null;
+      return;
+    }
+    adoptedControlKey = null;
     controlState = createTimeRangeControlState({
       context: { selectionMaxIndex: projection.maxIndex },
       options: { dimension, granularity, value },
@@ -213,7 +225,6 @@
     // A range adopted from the other brush pinned its projection until the address caught up.
     pinnedProjection = null;
     editRun.synchronize(reportRangeEditKey(range));
-    synchronizedControlKey = key;
   });
 
   $effect(() => {
@@ -381,6 +392,7 @@
     });
     pinnedProjection = adopted;
     editRun.synchronize(reportRangeEditKey(next));
+    adoptedControlKey = controlKeyFor(next, adopted);
   };
   $effect(() => {
     const input = reportRangeInputs.register(adoptRange);

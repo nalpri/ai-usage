@@ -707,9 +707,19 @@ test('a pointer gesture on one brush settles a keyboard series on the other', as
   }
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   await page.mouse.down();
+  // The press settled the series: its range lands while the drag is still under way.
+  await expect.poll(() => reportRangeValue(page)).not.toBe(settledRange);
   await page.mouse.move(box.x + box.width / 2 - 120, box.y + box.height / 2, { steps: 6 });
-  await page.mouse.up();
   const draggedEnd = await endHandle.getAttribute('aria-valuetext');
+  // Every value the dragged handle shows from the release on: it must not jump back in between.
+  await endHandle.evaluate((element) => {
+    const shown: (string | null)[] = [];
+    Reflect.set(globalThis, '__shownEnds', shown);
+    new MutationObserver(() => shown.push(element.getAttribute('aria-valuetext'))).observe(element, {
+      attributeFilter: ['aria-valuetext'],
+    });
+  });
+  await page.mouse.up();
   await page.waitForTimeout(500);
   const afterDrag = reportRangeValue(page);
   expect(afterDrag).not.toBe(settledRange);
@@ -725,6 +735,11 @@ test('a pointer gesture on one brush settles a keyboard series on the other', as
     keyedStart ?? '',
   );
   await expect(endHandle).toHaveAttribute('aria-valuetext', draggedEnd ?? '');
+  const otherShownEnds = await page.evaluate((expected) => {
+    const shown: unknown = Reflect.get(globalThis, '__shownEnds');
+    return Array.isArray(shown) ? shown.filter((value) => value !== expected) : ['no record'];
+  }, draggedEnd);
+  expect(otherShownEnds).toEqual([]);
 });
 
 test('a key on one brush during a pointer drag on the other edits nothing', async ({ page }) => {
