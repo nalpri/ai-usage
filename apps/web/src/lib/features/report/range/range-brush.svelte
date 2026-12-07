@@ -141,7 +141,9 @@
       return;
     }
     // The gesture goes on over the address: ending on any other range sends it, ending without
-    // sending leaves the brush drawing the address.
+    // sending leaves the brush drawing the address. The brush holds the range that landed, so a range
+    // it then sends is waited for alone and the address is not drawn while it is on its way.
+    synchronizedAddress = { ...synchronizedAddress, rangeKey: address.rangeKey };
     editRun.synchronize(reportRangeEditKey(range));
     superseded = true;
   });

@@ -112,6 +112,7 @@ process.stdin.on('data', (chunk: string) => {
             model_provider: 'openai',
             features,
             web_search: 'disabled',
+            project_doc_max_bytes: mode === 'project-doc-enabled' ? 32_768 : 0,
             mcp_servers: { fixture: { enabled: true } },
           },
         });
