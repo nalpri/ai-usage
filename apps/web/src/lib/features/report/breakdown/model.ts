@@ -4,7 +4,9 @@ import { type ApiPriceMeasurementState, PARTIALLY_MEASURED_LABEL } from '@ai-usa
 import type { BreakdownSort } from '../../../foundation/dashboard/dashboard-search';
 import { fmtCompact, fmtCount, fmtMoney, fmtNum, fmtPct } from '../../../foundation/presentation/format';
 import {
+  type ApiValueMarkerFact,
   type ApiValuePresentation,
+  aggregateApiValueMarkerFacts,
   aggregateApiValuePresentation,
   USAGE_UNAVAILABLE_HINT,
 } from '../../../foundation/presentation/report-value';
@@ -26,8 +28,9 @@ export interface BreakdownRowView {
   readonly priceState: 'measured' | 'partially measured' | 'unavailable' | 'zero';
   readonly pricingCoverage: string;
   readonly sessionSummary: string;
+  /** What qualifies a non-exact value, for its provenance marker; empty when the value is exact. */
+  readonly valueFacts: readonly ApiValueMarkerFact[];
   readonly valueLabel: string;
-  readonly valueTitle: string;
   readonly widthPercent: number | null;
 }
 
@@ -90,11 +93,12 @@ export const projectBreakdownRow = (group: AnalyticsGroup, label: string, maxKno
     unpricedCount: group.unpriced,
     usageUnavailable: unavailable,
   });
-  const value = aggregateApiValuePresentation({
+  const measurement = {
     knownCost: group.costSum,
-    state: presentation.state === 'partially measured' ? 'partially measured' : 'measured',
+    state: presentation.state === 'partially measured' ? ('partially measured' as const) : ('measured' as const),
     unpricedFreshTokens: group.unpricedFreshTokens,
-  });
+  };
+  const value = aggregateApiValuePresentation(measurement);
   return {
     ariaLabel: `${breakdownPriceStateLabel(presentation.state)} API-value bar`,
     cacheLabel: unavailable ? '— cache' : `${fmtPct(group.cacheHitPct)} cache`,
@@ -110,8 +114,10 @@ export const projectBreakdownRow = (group: AnalyticsGroup, label: string, maxKno
     sessionSummary: `${fmtCount(group.sessions, 'session')}${
       group.ambiguous ? ` · ${fmtNum(group.ambiguous)} ambiguous` : ''
     }`,
+    valueFacts: unavailable
+      ? [{ description: USAGE_UNAVAILABLE_HINT, label: 'Usage unavailable', severity: 'warning' }]
+      : aggregateApiValueMarkerFacts(measurement),
     valueLabel: unavailable ? '—' : value.label,
-    valueTitle: unavailable ? USAGE_UNAVAILABLE_HINT : value.title,
     widthPercent: presentation.widthPercent,
   };
 };

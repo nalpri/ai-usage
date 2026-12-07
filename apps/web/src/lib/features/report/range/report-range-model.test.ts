@@ -3,8 +3,14 @@ import {
   brushAxisTicks,
   customRangeFromIndexes,
   customRangeFromInputs,
+  decideReportBrushAddress,
+  decideReportBrushLanding,
   escapedRangeDraft,
+  type ReportBrushAddressDecision,
+  type ReportBrushHolding,
   rangeBounds,
+  reportBrushPendingAfter,
+  reportBrushRangeKey,
   reportPeriodInProgress,
   reportRangeEditKey,
   reportRangePointerFinishType,
@@ -212,5 +218,350 @@ describe('report range DOM adapter cleanup', () => {
     const projection = reportRangeProjection({ mode: '30d' }, generatedAt, domain);
     expect(escapedRangeDraft(projection, 'start')).toBe('May 12, 2026');
     expect(escapedRangeDraft(projection, 'end')).toBe('Jun 11, 2026');
+  });
+});
+
+describe('the address decision of a range brush', () => {
+  // Range keys: R0 is the address the brush last synchronized; R1 and R2 are ranges it stands on
+  // (committed by it or adopted from the other brush) whose navigation has not landed yet.
+  const R0 = 'R0';
+  const R1 = 'R1';
+  const R2 = 'R2';
+  const RX = 'RX';
+  const WEEK = 'week';
+  const DAY = 'day';
+  const acknowledge = (pendingRangeKeys: readonly string[]): ReportBrushAddressDecision => ({
+    pendingRangeKeys,
+    type: 'acknowledge',
+  });
+  const rows: readonly {
+    readonly address: { readonly optionsKey: string; readonly rangeKey: string };
+    readonly decision: ReportBrushAddressDecision;
+    readonly held: Omit<ReportBrushHolding, 'gesture' | 'superseded'> & { readonly superseded?: boolean };
+    readonly name: string;
+  }[] = [
+    {
+      address: { optionsKey: WEEK, rangeKey: R0 },
+      decision: { type: 'none' },
+      held: { optionsKey: WEEK, pendingRangeKeys: [], rangeKey: R0 },
+      name: 'address unchanged',
+    },
+    {
+      address: { optionsKey: WEEK, rangeKey: R0 },
+      decision: { type: 'none' },
+      held: { optionsKey: WEEK, pendingRangeKeys: [R1], rangeKey: R0 },
+      name: 'address unchanged while an adopted range is on its way',
+    },
+    {
+      address: { optionsKey: DAY, rangeKey: R0 },
+      decision: { type: 'apply-options' },
+      held: { optionsKey: WEEK, pendingRangeKeys: [], rangeKey: R0 },
+      name: 'options changed only',
+    },
+    {
+      address: { optionsKey: DAY, rangeKey: R0 },
+      decision: { type: 'apply-options' },
+      held: { optionsKey: WEEK, pendingRangeKeys: [R1], rangeKey: R0 },
+      name: 'options changed only while an adopted range is on its way',
+    },
+    {
+      address: { optionsKey: WEEK, rangeKey: RX },
+      decision: { type: 'replace' },
+      held: { optionsKey: WEEK, pendingRangeKeys: [], rangeKey: R0 },
+      name: 'range changed only (Back, a link)',
+    },
+    {
+      address: { optionsKey: DAY, rangeKey: RX },
+      decision: { type: 'replace' },
+      held: { optionsKey: WEEK, pendingRangeKeys: [], rangeKey: R0 },
+      name: 'range and options changed',
+    },
+    {
+      address: { optionsKey: WEEK, rangeKey: R1 },
+      decision: acknowledge([]),
+      held: { optionsKey: WEEK, pendingRangeKeys: [R1], rangeKey: R0 },
+      name: 'the adopted range lands with the same options',
+    },
+    {
+      address: { optionsKey: DAY, rangeKey: R1 },
+      decision: acknowledge([]),
+      held: { optionsKey: WEEK, pendingRangeKeys: [R1], rangeKey: R0 },
+      name: 'the adopted range lands with other options (Auto recomputed the interval)',
+    },
+    {
+      address: { optionsKey: DAY, rangeKey: R1 },
+      decision: acknowledge([R2]),
+      held: { optionsKey: WEEK, pendingRangeKeys: [R1, R2], rangeKey: R0 },
+      name: 'the adopted range lands with other options after a later gesture of this brush',
+    },
+    {
+      address: { optionsKey: WEEK, rangeKey: R1 },
+      decision: acknowledge([R2]),
+      held: { optionsKey: WEEK, pendingRangeKeys: [R1, R2], rangeKey: R0 },
+      name: 'an earlier commit of this brush lands while its later one is on its way',
+    },
+    {
+      address: { optionsKey: WEEK, rangeKey: R2 },
+      decision: acknowledge([]),
+      held: { optionsKey: WEEK, pendingRangeKeys: [R1, R2], rangeKey: R0 },
+      name: 'the latest range lands after an earlier one was superseded',
+    },
+    {
+      address: { optionsKey: WEEK, rangeKey: RX },
+      decision: { type: 'replace' },
+      held: { optionsKey: WEEK, pendingRangeKeys: [R1, R2], rangeKey: R0 },
+      name: 'the address lands on a range neither held nor adopted',
+    },
+    {
+      address: { optionsKey: WEEK, rangeKey: R0 },
+      decision: { type: 'replace' },
+      held: { optionsKey: WEEK, pendingRangeKeys: [], rangeKey: R0, superseded: true },
+      name: 'a history traversal lands on the range held before an aborted commit or adoption',
+    },
+    {
+      address: { optionsKey: DAY, rangeKey: R0 },
+      decision: { type: 'replace' },
+      held: { optionsKey: WEEK, pendingRangeKeys: [], rangeKey: R0, superseded: true },
+      name: 'a history traversal lands on the held range with other options',
+    },
+    {
+      address: { optionsKey: WEEK, rangeKey: R1 },
+      decision: { type: 'replace' },
+      held: { optionsKey: WEEK, pendingRangeKeys: [R1], rangeKey: R0, superseded: true },
+      name: 'a history traversal lands on a range still listed as on its way',
+    },
+  ];
+
+  for (const row of rows) {
+    test(`idle: ${row.name}`, () => {
+      expect(decideReportBrushAddress({ superseded: false, ...row.held, gesture: false }, row.address)).toEqual(
+        row.decision,
+      );
+    });
+
+    test(`during a gesture: ${row.name}`, () => {
+      const expected: ReportBrushAddressDecision = row.decision.type === 'none' ? row.decision : { type: 'wait' };
+      expect(decideReportBrushAddress({ superseded: false, ...row.held, gesture: true }, row.address)).toEqual(
+        expected,
+      );
+    });
+  }
+
+  test('idle: a pending list that holds the same range twice lands on its last entry', () => {
+    // Committed R1, then R2, then R1 again: the address reaching R1 supersedes everything before the
+    // last R1, so nothing is left on its way.
+    expect(
+      decideReportBrushAddress(
+        { gesture: false, optionsKey: WEEK, pendingRangeKeys: [R1, R2, R1], rangeKey: R0, superseded: false },
+        { optionsKey: WEEK, rangeKey: R1 },
+      ),
+    ).toEqual(acknowledge([]));
+  });
+
+  test('idle: a pending range equal to the held one lands with other options', () => {
+    // A range back to R0 was sent while R1 was on its way: R0 landing is that range, not an options change.
+    expect(
+      decideReportBrushAddress(
+        { gesture: false, optionsKey: WEEK, pendingRangeKeys: [R1, R0], rangeKey: R0, superseded: false },
+        { optionsKey: DAY, rangeKey: R0 },
+      ),
+    ).toEqual(acknowledge([]));
+  });
+
+  test('a range key changes when the first day of the domain moves and the number of days does not', () => {
+    // All time selects the whole domain, so its selection indexes stay [0, last] on both domains.
+    const allTime = { mode: 'all' } as const;
+    const moved = { first: '2026-05-04', last: '2026-06-14' } as const;
+    const before = reportRangeProjection(allTime, generatedAt, domain);
+    const after = reportRangeProjection(allTime, generatedAt, moved);
+    expect(after.maxIndex).toBe(before.maxIndex);
+    expect(after.selectionIndexes).toEqual(before.selectionIndexes);
+    expect(reportBrushRangeKey(allTime, after)).not.toBe(reportBrushRangeKey(allTime, before));
+  });
+
+  test('a range key changes when the selection moves on the same domain scale', () => {
+    // Given the range, the first day and the number of days, a domain change fixes the selection
+    // indexes; a relative preset read at a later generation day moves them on the same scale.
+    const lastWeek = { mode: '7d' } as const;
+    const before = reportRangeProjection(lastWeek, new Date('2026-06-10T12:00:00.000Z'), domain);
+    const after = reportRangeProjection(lastWeek, generatedAt, domain);
+    expect(after.domainFirst).toEqual(before.domainFirst);
+    expect(after.maxIndex).toBe(before.maxIndex);
+    expect(after.selectionIndexes).not.toEqual(before.selectionIndexes);
+    expect(reportBrushRangeKey(lastWeek, after)).not.toBe(reportBrushRangeKey(lastWeek, before));
+  });
+
+  describe('a pending entry stands for a navigation that was sent', () => {
+    const addressRange = { from: '2026-05-10', mode: 'custom', to: '2026-05-31' } as const;
+    const committedRange = { from: '2026-05-10', mode: 'custom', to: '2026-06-03' } as const;
+    const keyOf = (range: Parameters<typeof reportRangeEditKey>[0]): string =>
+      reportBrushRangeKey(range, reportRangeProjection(range, generatedAt, domain));
+    const sent = { range: committedRange, rangeKey: keyOf(committedRange), sent: true };
+    const backToTheAddress = { range: addressRange, rangeKey: keyOf(addressRange), sent: false };
+
+    test('a commit to another range than the address is waited for', () => {
+      expect(reportBrushPendingAfter([], sent, addressRange)).toEqual([sent.rangeKey]);
+    });
+
+    test('a commit the navigation layer did not send is not waited for, whatever range it names', () => {
+      expect(reportBrushPendingAfter([], { ...sent, sent: false }, addressRange)).toEqual([]);
+    });
+
+    test('a commit back to the address range that was sent supersedes every range before it', () => {
+      // The page is heading to the committed range, so the commit back to the address range is sent
+      // and aborts the one on its way. Its landing changes no range key, so the brush waits for nothing.
+      const pendingRangeKeys = reportBrushPendingAfter(
+        reportBrushPendingAfter([], sent, addressRange),
+        { ...backToTheAddress, sent: true },
+        addressRange,
+      );
+      expect(pendingRangeKeys).toEqual([]);
+      // A later range on its way is waited for alone, and the aborted one landing is a replace.
+      const later = { from: '2026-05-10', mode: 'custom', to: '2026-06-06' } as const;
+      const afterLater = reportBrushPendingAfter(
+        pendingRangeKeys,
+        { range: later, rangeKey: keyOf(later), sent: true },
+        addressRange,
+      );
+      expect(afterLater).toEqual([keyOf(later)]);
+      expect(
+        decideReportBrushAddress(
+          {
+            gesture: false,
+            optionsKey: '',
+            pendingRangeKeys: afterLater,
+            rangeKey: keyOf(addressRange),
+            superseded: false,
+          },
+          { optionsKey: '', rangeKey: sent.rangeKey },
+        ),
+      ).toEqual({ type: 'replace' });
+    });
+
+    test('a commit that was not sent with nothing pending leaves nothing pending', () => {
+      expect(reportBrushPendingAfter([], backToTheAddress, addressRange)).toEqual([]);
+    });
+
+    test('a commit that was not sent while another is pending: that other landing shows the address', () => {
+      const pendingRangeKeys = reportBrushPendingAfter(
+        reportBrushPendingAfter([], sent, addressRange),
+        backToTheAddress,
+        addressRange,
+      );
+      expect(pendingRangeKeys).toEqual([sent.rangeKey]);
+      // Acknowledged with nothing left on its way: the brush draws the address range.
+      expect(
+        decideReportBrushAddress(
+          { gesture: false, optionsKey: '', pendingRangeKeys, rangeKey: keyOf(addressRange), superseded: false },
+          { optionsKey: '', rangeKey: sent.rangeKey },
+        ),
+      ).toEqual(acknowledge([]));
+    });
+  });
+
+  describe('a landing aborts every pending range it does not name', () => {
+    // Any navigation that lands was the last one started: a link, a sort or a filter built from the
+    // address before a brush range landed aborted that range, and lands on a range none of them names.
+    const holding = (overrides: Partial<ReportBrushHolding>): ReportBrushHolding => ({
+      gesture: false,
+      optionsKey: WEEK,
+      pendingRangeKeys: [R1],
+      rangeKey: R0,
+      superseded: false,
+      ...overrides,
+    });
+
+    test('nothing pending: nothing to abort', () => {
+      expect(decideReportBrushLanding(holding({ pendingRangeKeys: [] }), { optionsKey: WEEK, rangeKey: R0 })).toEqual({
+        type: 'none',
+      });
+    });
+
+    test('the landing names a pending range: the address decision acknowledges it', () => {
+      expect(
+        decideReportBrushLanding(holding({ pendingRangeKeys: [R1, R2] }), { optionsKey: WEEK, rangeKey: R2 }),
+      ).toEqual({ type: 'none' });
+      expect(
+        decideReportBrushLanding(holding({ gesture: true, pendingRangeKeys: [R1, R2] }), {
+          optionsKey: WEEK,
+          rangeKey: R1,
+        }),
+      ).toEqual({ type: 'none' });
+    });
+
+    test('idle: a landing on the synchronized range and options shows the address', () => {
+      expect(decideReportBrushLanding(holding({}), { optionsKey: WEEK, rangeKey: R0 })).toEqual({ type: 'replace' });
+    });
+
+    test('idle: a landing on the synchronized range with other options shows the address', () => {
+      expect(decideReportBrushLanding(holding({}), { optionsKey: DAY, rangeKey: R0 })).toEqual({ type: 'replace' });
+    });
+
+    test('idle: a landing on a range neither synchronized nor pending shows the address', () => {
+      expect(
+        decideReportBrushLanding(holding({ pendingRangeKeys: [R1, R2] }), { optionsKey: WEEK, rangeKey: RX }),
+      ).toEqual({ type: 'replace' });
+    });
+
+    test('during a gesture: the aborted ranges are no longer waited for and the gesture goes on', () => {
+      expect(decideReportBrushLanding(holding({ gesture: true }), { optionsKey: WEEK, rangeKey: R0 })).toEqual({
+        type: 'drop-pending',
+      });
+    });
+
+    test('during a gesture: a history traversal that aborted what was on its way lands like a link', () => {
+      // The traversal emptied the pending list when it started; its landing still supersedes what the
+      // brush draws, so the gesture goes on over the address it lands on.
+      expect(
+        decideReportBrushLanding(holding({ gesture: true, pendingRangeKeys: [], superseded: true }), {
+          optionsKey: WEEK,
+          rangeKey: RX,
+        }),
+      ).toEqual({ type: 'drop-pending' });
+    });
+
+    test('idle: a history traversal lands on the address decision, which already showed the address', () => {
+      expect(
+        decideReportBrushLanding(holding({ pendingRangeKeys: [], superseded: true }), {
+          optionsKey: WEEK,
+          rangeKey: RX,
+        }),
+      ).toEqual({ type: 'none' });
+    });
+
+    test('after a drop, a gesture that sends a range waits for it alone', () => {
+      // The gesture's own commit is then the only range on its way, and it clears `superseded`: the
+      // address it left behind is not a change.
+      expect(decideReportBrushAddress(holding({ pendingRangeKeys: [R2] }), { optionsKey: WEEK, rangeKey: R0 })).toEqual(
+        { type: 'none' },
+      );
+    });
+
+    test('after a drop, a gesture that ends without sending shows the address', () => {
+      // A drop leaves the address owed (`superseded`): a release with no move, or on the address
+      // range itself, sends nothing, and the brush then draws the address, whatever it says.
+      expect(
+        decideReportBrushAddress(holding({ pendingRangeKeys: [], superseded: true }), {
+          optionsKey: WEEK,
+          rangeKey: R0,
+        }),
+      ).toEqual({ type: 'replace' });
+    });
+  });
+
+  test('a range key names the range as projected, whatever the order of its properties', () => {
+    const forward = { from: '2026-05-20', mode: 'custom', to: '2026-06-08' } as const;
+    const backward = { mode: 'custom', to: '2026-06-08', from: '2026-05-20' } as const;
+    expect(reportBrushRangeKey(forward, reportRangeProjection(forward, generatedAt, domain))).toBe(
+      reportBrushRangeKey(backward, reportRangeProjection(backward, generatedAt, domain)),
+    );
+  });
+
+  test('a range key changes when the same range is projected onto another domain', () => {
+    const range = { from: '2026-05-20', mode: 'custom', to: '2026-06-08' } as const;
+    const wider = { first: '2026-04-01', last: '2026-06-11' } as const;
+    expect(reportBrushRangeKey(range, reportRangeProjection(range, generatedAt, domain))).not.toBe(
+      reportBrushRangeKey(range, reportRangeProjection(range, generatedAt, wider)),
+    );
   });
 });
