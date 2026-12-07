@@ -405,14 +405,17 @@ const createSourceControlScheduler = (runtime: SourceControlRuntime) => {
         return;
       }
       const result = yield* source.detect;
-      const decision = yield* modifyControlState(runtime, (state, modifiedAt) =>
-        applyDetectionTransition(state, sourceId, result, modifiedAt),
+      // A cancelled caller must not lose the publication wake the detection step owes.
+      const decision = yield* Effect.uninterruptible(
+        Effect.tap(
+          modifyControlState(runtime, (state, modifiedAt) =>
+            applyDetectionTransition(state, sourceId, result, modifiedAt),
+          ),
+          ({ wakePublication }) => (wakePublication ? ensurePublicationQueued('source-wake') : Effect.void),
+        ),
       );
       if (decision.cancelTimer) {
         yield* FiberMap.remove(runtime.timers, sourceId);
-      }
-      if (decision.wakePublication) {
-        yield* ensurePublicationQueued('source-wake');
       }
       if (!(decision.shouldQueue || attach)) {
         return;
@@ -555,6 +558,7 @@ const cancelQueuedSourceJob = (
     (cancelled, next) => [cancelled.wakePublication, dropIdleRun(runtime, next, job.sourceId)],
   ).pipe(
     Effect.flatMap((wake) => (wake ? Effect.asVoid(scheduler.ensurePublicationQueued('source-wake')) : Effect.void)),
+    Effect.uninterruptible,
   );
 
 const processSourceJob = (

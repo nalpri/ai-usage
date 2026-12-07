@@ -2273,6 +2273,46 @@ describe('source control plane', () => {
     await Effect.runPromise(program.pipe(Effect.provide(capture.layer)));
   });
 
+  test('attempts an explicit request RTK held back even when the detection that drops RTK is interrupted right after it commits', async () => {
+    const capture = withCaptureSink();
+    const program = Effect.scoped(
+      Effect.gen(function* () {
+        // Jobs: 1-2 detection, 3 Claude, 4 the request RTK holds back, 5 RTK.
+        const hold = yield* makeRtkHold({ heldJob: 5 });
+        const claude = yield* forkCommand(hold.control.runSource('claude.sessions'));
+        yield* hold.claudeStarted;
+        const request = yield* forkCommand(hold.control.publish);
+        yield* hold.releaseClaude;
+        yield* hold.workerHeld;
+
+        // The detection yields to the scheduler every three operations, so the caller can cancel it
+        // between the step that records RTK missing and the publication wake that step owes.
+        yield* hold.rtkMissing;
+        const detection = yield* forkCommand(
+          hold.control.detectSource('rtk.savings').pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, 3)),
+        );
+        const rtkMissingRecorded = (snapshot: SourceControlView) =>
+          snapshot.sources.some((source) => source.id === 'rtk.savings' && source.availability !== 'detected');
+        let view = yield* hold.control.getSnapshot;
+        for (let attempt = 0; attempt < 1000 && !rtkMissingRecorded(view); attempt++) {
+          yield* Effect.promise(() => hostScheduler.yield());
+          view = yield* hold.control.getSnapshot;
+        }
+        // The cancellation lands after the detection recorded RTK missing, before the wake.
+        expect(rtkMissingRecorded(view)).toBe(true);
+        expect(view.publication.queued).toBe(false);
+        yield* Fiber.interrupt(detection);
+        yield* hold.releaseWorker;
+
+        yield* waitForCount(hold.port.calls, 1);
+        expect(yield* Fiber.join(request)).toEqual({ changed: true, revision: 'revision-1' });
+        expect(yield* Fiber.join(claude)).toMatchObject({ publication: { revision: 'revision-1' } });
+      }),
+    );
+
+    await Effect.runPromise(program.pipe(Effect.provide(capture.layer)));
+  });
+
   test('attempts an explicit request RTK held back as soon as detectAll reports RTK missing', async () => {
     const capture = withCaptureSink();
     const program = Effect.scoped(
