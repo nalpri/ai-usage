@@ -5,6 +5,17 @@ const currentUrl = () => new URL('http://localhost/?tab=sessions');
 const detailUrl = new URL('http://localhost/sessions/row-1?tab=sessions');
 const otherUrl = new URL('http://localhost/sessions/row-2?tab=sessions');
 
+/**
+ * SvelteKit's `navigating` as the shell passes it: `to` is read anew on every access, and its `url`
+ * is the one object the router made for the navigation it reports.
+ */
+const routerReporting = (target: () => URL | null) => ({
+  get to() {
+    const url = target();
+    return url === null ? null : { url };
+  },
+});
+
 const pendingNavigation = () => {
   let resolve: () => void = () => undefined;
   const promise = new Promise<void>((onResolve) => {
@@ -146,5 +157,77 @@ describe('shell navigation ownership', () => {
     expect(owner.consumeIntent('goto', detailUrl).replace).toBe(false);
     navigation.resolve();
     await Promise.all([replaced, pushed]);
+  });
+});
+
+describe('the address the report is heading to', () => {
+  test('is the target of a shell goto from the call until it settles, built on by the next one', async () => {
+    const navigation = pendingNavigation();
+    const owner = createShellNavigationOwner({ currentUrl, goto: () => navigation.promise });
+    expect(owner.headingUrl()?.href).toBe('http://localhost/?tab=sessions');
+    const sent = owner.goto('/?tab=sessions&q=report');
+    expect(owner.headingUrl()?.href).toBe('http://localhost/?tab=sessions&q=report');
+    navigation.resolve();
+    await sent;
+    expect(owner.headingUrl()?.href).toBe('http://localhost/?tab=sessions');
+  });
+
+  test('is the target of a report link the router reports, and no report address while leaving it', () => {
+    let routerTarget: URL | null = new URL('http://localhost/?tab=models');
+    const owner = createShellNavigationOwner({
+      currentUrl,
+      goto: () => Promise.resolve(),
+      navigating: routerReporting(() => routerTarget),
+    });
+    expect(owner.headingUrl()?.href).toBe('http://localhost/?tab=models');
+    routerTarget = new URL('http://localhost/work');
+    expect(owner.headingUrl()).toBeNull();
+  });
+
+  test('is a Back to the address the router reported when a filter was sent on it', () => {
+    let routerTarget: URL | null = new URL('http://localhost/?tab=sessions');
+    const owner = createShellNavigationOwner({
+      currentUrl: () => new URL('http://localhost/'),
+      goto: () => new Promise<void>(() => undefined),
+      navigating: routerReporting(() => routerTarget),
+    });
+    owner.goto('/?tab=sessions&q=report').catch(() => undefined);
+    // The router still reports the Sessions link the filter was built on: the filter is the heading.
+    expect(owner.headingUrl()?.href).toBe('http://localhost/?tab=sessions&q=report');
+    routerTarget = new URL('http://localhost/?tab=sessions&q=report');
+    expect(owner.headingUrl()?.href).toBe('http://localhost/?tab=sessions&q=report');
+    // Back to the entry with the Sessions address: a navigation started after the filter.
+    routerTarget = new URL('http://localhost/?tab=sessions');
+    expect(owner.headingUrl()?.href).toBe('http://localhost/?tab=sessions');
+  });
+
+  test('keeps a filter sent while the router still reports the older navigation it was built on', () => {
+    const sessionsLink = new URL('http://localhost/?tab=sessions');
+    const owner = createShellNavigationOwner({
+      currentUrl: () => new URL('http://localhost/'),
+      goto: () => new Promise<void>(() => undefined),
+      navigating: routerReporting(() => sessionsLink),
+    });
+    owner.goto('/?tab=sessions&q=report').catch(() => undefined);
+    // Read twice while the same navigation is on its way: the owner keeps the router's own object,
+    // never a copy, so the Sessions link stays the older navigation and the filter the heading.
+    expect(owner.headingUrl()?.href).toBe('http://localhost/?tab=sessions&q=report');
+    expect(owner.headingUrl()?.href).toBe('http://localhost/?tab=sessions&q=report');
+  });
+
+  test('forgets a sent target once another navigation lands', () => {
+    let current = new URL('http://localhost/?tab=sessions');
+    let routerTarget: URL | null = null;
+    const owner = createShellNavigationOwner({
+      currentUrl: () => current,
+      goto: () => new Promise<void>(() => undefined),
+      navigating: routerReporting(() => routerTarget),
+    });
+    owner.goto('/?tab=sessions&q=report').catch(() => undefined);
+    routerTarget = new URL('http://localhost/?tab=models');
+    current = routerTarget;
+    owner.landed();
+    routerTarget = null;
+    expect(owner.headingUrl()?.href).toBe('http://localhost/?tab=models');
   });
 });

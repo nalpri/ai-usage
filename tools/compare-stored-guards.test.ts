@@ -4,9 +4,19 @@ import { createHash } from 'node:crypto';
 import { chmodSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import type { DelegationQualification } from '@ai-usage/report-core/delegation-contracts';
 import { actualCost, normalizeUsageRow } from '@ai-usage/report-core/usage-row';
 import { REVIEW_ATTEMPT_BOUNDS } from '@ai-usage/report-core/work-attempts';
-import { importLocalRows, requestReviewAttempt, usageStorePath } from '@ai-usage/usage-store/testing';
+import {
+  importLocalRows,
+  type NewDelegationJob,
+  recordDelegationEvaluation,
+  requestDelegationJob,
+  requestReviewAttempt,
+  transitionDelegationJob,
+  usageStorePath,
+} from '@ai-usage/usage-store/testing';
+import { recordDelegationQualification } from '@ai-usage/usage-store/writer';
 import { Effect } from 'effect';
 import { compareStoredGuards, writeParsedJson } from './compare-stored-guards';
 
@@ -69,6 +79,179 @@ afterEach(() => {
     rmSync(home, { force: true, recursive: true });
   }
 });
+
+const DELEGATION_MACHINE = 'synthetic-delegation-machine';
+const DELEGATION_CHECKOUT = '/synthetic/checkout';
+const DELEGATION_SCOPE = {
+  base: 'first-parent',
+  baseRef: null,
+  baseSha: 'b'.repeat(40),
+  commitCount: 1,
+  headRef: 'HEAD',
+  headSha: 'a'.repeat(40),
+  kind: 'commit',
+} as const;
+
+const syntheticQualification = (qualificationId: string): DelegationQualification => ({
+  admissibleRouteIds: [],
+  appliedRules: [],
+  assumptions: [],
+  checkout: { admittedBy: '/synthetic', path: DELEGATION_CHECKOUT, projectLabel: 'checkout' },
+  checkoutFacts: null,
+  omittedRoutes: 0,
+  outcome: 'no-admissible-route',
+  purpose: 'delegation',
+  qualificationId,
+  qualifiedAt: '2026-01-01T00:00:00.000Z',
+  refusal: null,
+  request: { action: 'read-only-review', digest: 'd'.repeat(64), taskCategory: 'correctness' },
+  routes: [],
+  schemaVersion: 1,
+  scope: DELEGATION_SCOPE,
+  validUntil: '2026-01-01T00:10:00.000Z',
+  versions: {
+    catalogRevision: '0123456789abcdef',
+    policyRevision: 'fedcba9876543210',
+    qualifier: 'delegation-qualifier/1',
+    selectorContract: 'delegation-selection/1',
+  },
+});
+
+const QUALIFICATION_IDS = {
+  forged: '0c1d2e3f-4a5b-4c6d-8e9f-a0b1c2d3e4f2',
+  kept: '0c1d2e3f-4a5b-4c6d-8e9f-a0b1c2d3e4f1',
+  versionTwo: '0c1d2e3f-4a5b-4c6d-8e9f-a0b1c2d3e4f3',
+} as const;
+
+const syntheticJob = (jobId: string, idempotencyKey: string): NewDelegationJob => ({
+  accountScope: 'personal',
+  action: 'read-only-review',
+  checkoutPath: DELEGATION_CHECKOUT,
+  context: 'personal',
+  effort: null,
+  executorHarness: 'claude-code',
+  idempotencyKey,
+  jobId,
+  machineId: DELEGATION_MACHINE,
+  modelRequested: null,
+  poolId: `${DELEGATION_MACHINE}/claude-code/personal`,
+  qualification: syntheticQualification(QUALIFICATION_IDS.kept),
+  qualificationId: QUALIFICATION_IDS.kept,
+  request: {
+    action: 'read-only-review',
+    checkout: { path: DELEGATION_CHECKOUT },
+    constraints: [],
+    criteria: ['Synthetic criterion'],
+    objective: 'Synthetic objective',
+    schemaVersion: 1,
+    scope: { commit: 'HEAD', kind: 'commit' },
+    taskCategory: 'correctness',
+  },
+  requestDigest: 'd'.repeat(64),
+  requestedAt: '2026-01-01T00:00:00.000Z',
+  retryOf: null,
+  routeId: 'route-a',
+  scope: DELEGATION_SCOPE,
+  selection: {
+    kind: 'choice',
+    qualificationId: QUALIFICATION_IDS.kept,
+    routeId: 'route-a',
+    selectorVersion: 'synthetic-selector',
+  },
+  selectionDigest: 's'.repeat(64),
+  state: 'requested',
+  taskCategory: 'correctness',
+});
+
+const SYNTHETIC_REVIEW = {
+  checks: ['read the patch'],
+  coverage: { notReviewed: [], reviewed: 'Everything.' },
+  findings: [],
+  limits: [],
+  summary: 'Looks correct.',
+};
+
+/**
+ * A disposable store with three finished jobs (one kept, one whose stored review gains an unknown key, one
+ * whose stored selection loses its kind), two evaluations of the kept job (one damaged), and three
+ * qualifications (one kept, one the engine's re-check refuses, one the store's read already skips).
+ */
+const syntheticDelegationStore = async (): Promise<string> => {
+  const dbPath = await syntheticStore(() => undefined);
+  const run = <Value, Failure>(effect: Effect.Effect<Value, Failure>) => Effect.runPromise(effect);
+  for (const [jobId, key] of [
+    ['job-kept', 'synthetic:kept:1'],
+    ['job-bad-result', 'synthetic:result:1'],
+    ['job-bad-selection', 'synthetic:selection:1'],
+  ] as const) {
+    await run(
+      requestDelegationJob({ dbPath, job: syntheticJob(jobId, key), limits: { maxAttempts: 2, maxConcurrent: 5 } }),
+    );
+    await run(
+      transitionDelegationJob({
+        at: '2026-01-01T00:05:00.000Z',
+        dbPath,
+        jobId,
+        patch: {
+          endedAt: '2026-01-01T00:05:00.000Z',
+          exitCode: 0,
+          result: { excerpt: null, kind: 'review', review: SYNTHETIC_REVIEW },
+          state: 'finished',
+        },
+      }),
+    );
+  }
+  for (const evaluationId of ['evaluation-kept', 'evaluation-damaged']) {
+    await run(
+      recordDelegationEvaluation({
+        dbPath,
+        evaluation: {
+          author: 'calling-model',
+          authorLabel: 'synthetic',
+          checks: ['bun test'],
+          evaluationId,
+          jobId: 'job-kept',
+          kind: 'verification',
+          note: 'Synthetic note.',
+          recordedAt: '2026-01-01T00:06:00.000Z',
+          verdict: 'confirmed',
+        },
+      }),
+    );
+  }
+  for (const qualificationId of Object.values(QUALIFICATION_IDS)) {
+    await run(
+      recordDelegationQualification({
+        dbPath,
+        machineId: DELEGATION_MACHINE,
+        purpose: 'delegation',
+        qualification: syntheticQualification(qualificationId),
+        requestDigest: 'd'.repeat(64),
+      }),
+    );
+  }
+  const db = new Database(dbPath);
+  try {
+    db.query(
+      "UPDATE delegation_jobs SET result_json = json_set(result_json, '$.review.extra', 1) WHERE job_id = 'job-bad-result'",
+    ).run();
+    db.query(
+      "UPDATE delegation_jobs SET selection_json = json_remove(selection_json, '$.kind') WHERE job_id = 'job-bad-selection'",
+    ).run();
+    db.query("UPDATE delegation_evaluations SET checks_json = '[1]' WHERE evaluation_id = 'evaluation-damaged'").run();
+    db.query(
+      "UPDATE delegation_qualifications SET qualification_json = json_set(qualification_json, '$.extra', 1) WHERE qualification_id = ?",
+    ).run(QUALIFICATION_IDS.forged);
+    db.query(
+      "UPDATE delegation_qualifications SET qualification_json = json_set(qualification_json, '$.schemaVersion', 2) WHERE qualification_id = ?",
+    ).run(QUALIFICATION_IDS.versionTwo);
+  } finally {
+    db.close();
+  }
+  return dbPath;
+};
+
+const qualificationKey = (qualificationId: string): string => JSON.stringify([DELEGATION_MACHINE, qualificationId]);
 
 describe('compare-stored-guards', () => {
   test('counts accepted and rejected stored rows and digests the rejected keys', async () => {
@@ -275,6 +458,95 @@ describe('compare-stored-guards', () => {
     const stderr = result.stderr.toString();
     expect(stderr).toBe('compare-stored-guards: failed (UsageStoreError, schema-too-new)\n');
     expect(stderr).not.toContain(path.dirname(dbPath));
+  });
+
+  test('reads every stored delegation job, evaluation and qualification as the store does', async () => {
+    const dbPath = await syntheticDelegationStore();
+
+    const { delegation } = await compareStoredGuards(dbPath);
+
+    expect(delegation.tables).toBe(true);
+    expect(delegation.jobs).toEqual({
+      ok: { count: 1, idsSha256: sha256('job-kept'), outputSha256: expect.any(String) },
+      readFailures: {},
+      rows: 3,
+      skipped: { count: 0, idsSha256: sha256('') },
+      unreadable: { count: 2, idsSha256: sha256(['job-bad-result', 'job-bad-selection'].join('\n')) },
+    });
+    expect(delegation.evaluations).toEqual({
+      jobs: 1,
+      read: { count: 1, idsSha256: sha256('job-kept'), outputSha256: expect.any(String) },
+      readFailures: {},
+      skipped: 1,
+    });
+    expect(delegation.qualifications).toEqual({
+      readFailures: {},
+      readSkipped: { count: 1, idsSha256: sha256(qualificationKey(QUALIFICATION_IDS.versionTwo)) },
+      reparsed: {
+        count: 1,
+        idsSha256: sha256(qualificationKey(QUALIFICATION_IDS.kept)),
+        outputSha256: sha256(JSON.stringify(syntheticQualification(QUALIFICATION_IDS.kept))),
+      },
+      reparseRefused: { count: 1, idsSha256: sha256(qualificationKey(QUALIFICATION_IDS.forged)) },
+      rows: 3,
+    });
+  });
+
+  test('prints the delegation family with no job id, qualification id, machine or path', async () => {
+    const dbPath = await syntheticDelegationStore();
+    const result = Bun.spawnSync(['bun', path.join(import.meta.dir, 'compare-stored-guards.ts'), '--db', dbPath]);
+
+    expect(result.exitCode).toBe(0);
+    const output = result.stdout.toString();
+    for (const secret of [
+      'job-kept',
+      'job-bad',
+      'evaluation-',
+      ...Object.values(QUALIFICATION_IDS),
+      DELEGATION_MACHINE,
+      DELEGATION_CHECKOUT,
+      'synthetic',
+      dbPath,
+    ]) {
+      expect(output).not.toContain(secret);
+    }
+  });
+
+  test('counts a read that fails under its tag and reason, never its message', async () => {
+    const dbPath = await syntheticDelegationStore();
+    const db = new Database(dbPath);
+    try {
+      db.query("UPDATE delegation_jobs SET result_json = '{' WHERE job_id = 'job-kept'").run();
+      db.query("UPDATE delegation_evaluations SET checks_json = '[' WHERE evaluation_id = 'evaluation-kept'").run();
+      db.query("UPDATE delegation_qualifications SET qualification_json = '{' WHERE qualification_id = ?").run(
+        QUALIFICATION_IDS.kept,
+      );
+    } finally {
+      db.close();
+    }
+
+    const { delegation } = await compareStoredGuards(dbPath);
+
+    const failures = (ids: readonly string[]) => ({ count: ids.length, idsSha256: sha256([...ids].sort().join('\n')) });
+    expect(delegation.jobs.readFailures).toEqual({ 'UsageStoreError, corrupt': failures(['job-kept']) });
+    expect(delegation.jobs.ok.count).toBe(0);
+    expect(delegation.evaluations.readFailures).toEqual({ 'UsageStoreError, corrupt': failures(['job-kept']) });
+    expect(delegation.qualifications.readFailures).toEqual({
+      'UsageStoreError, corrupt': failures([qualificationKey(QUALIFICATION_IDS.kept)]),
+    });
+  });
+
+  test('counts a store without the delegation tables as having none', async () => {
+    const dbPath = await syntheticStore((db) => {
+      db.run('DROP TABLE delegation_evaluations');
+    });
+
+    const { delegation } = await compareStoredGuards(dbPath);
+
+    expect(delegation.tables).toBe(false);
+    expect(delegation.jobs.rows).toBe(0);
+    expect(delegation.qualifications.rows).toBe(0);
+    expect(delegation.evaluations.jobs).toBe(0);
   });
 
   test('refuses anything but one --db argument', () => {

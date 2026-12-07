@@ -62,6 +62,30 @@ export const isLiveReviewAttemptState = (state: ReviewAttemptState): boolean =>
   (REVIEW_ATTEMPT_LIVE_STATES as readonly string[]).includes(state);
 
 /**
+ * The target states a transition may move a review attempt to, by the state it leaves (ADR 0053:
+ * `requested → starting → running → finished | failed`, plus `lost`). `requested → running` and
+ * `running → running` are kept because the harness may report its init before the `starting`
+ * write lands, or on a row already running. A live attempt reaches `lost` through a transition when
+ * a Codex launch reports its process lost; it keeps its reservation (ADR 0055). `refused` is
+ * written only at insertion. A new state needs an entry here.
+ */
+export const REVIEW_ATTEMPT_TRANSITIONS = {
+  requested: ['starting', 'running', 'finished', 'failed', 'lost'],
+  starting: ['running', 'finished', 'failed', 'lost'],
+  running: ['running', 'finished', 'failed', 'lost'],
+  finished: [],
+  failed: [],
+  refused: [],
+  lost: [],
+} as const satisfies Record<ReviewAttemptState, readonly ReviewAttemptState[]>;
+
+/** The states from which a transition may move a review attempt to `target`, in state order. */
+export const reviewAttemptStatesReaching = (target: ReviewAttemptState): readonly ReviewAttemptState[] =>
+  REVIEW_ATTEMPT_STATES.filter((state) =>
+    (REVIEW_ATTEMPT_TRANSITIONS[state] as readonly ReviewAttemptState[]).includes(target),
+  );
+
+/**
  * States in which an attempt may hold its identity's reservation (ADR 0055): the live states, and
  * `lost` until the reservation is released with evidence. Losing contact with a process proves
  * nothing about its end, so a lost attempt keeps blocking a second launch on the same identity.

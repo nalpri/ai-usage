@@ -1,6 +1,8 @@
 import { describe, expect, test } from 'bun:test';
 import type { DelegationJobsOutput, DelegationJobViewWire } from '@ai-usage/web-contract/delegation';
-import type { DelegationClientResult } from '../../rpc/delegation-client';
+import { QueryObserver } from '@tanstack/svelte-query';
+import { SYNTHETIC_DELEGATION_SETTINGS } from '../../features/delegation/delegation-synthetic';
+import { type DelegationClientResult, DelegationSettingsReadError } from '../../rpc/delegation-client';
 import { createWebQueryClient } from '../client';
 import {
   createDelegationMutations,
@@ -90,12 +92,12 @@ describe('Delegation Query options', () => {
           if (signal) {
             signals.push(signal);
           }
-          return Promise.resolve({ error: { message: 'x', tag: 'Unavailable' }, ok: false });
+          return Promise.resolve(SYNTHETIC_DELEGATION_SETTINGS);
         },
       },
       { browser: true, enabled: true },
     );
-    await client.fetchQuery(options);
+    expect(await client.fetchQuery(options)).toEqual(SYNTHETIC_DELEGATION_SETTINGS);
     expect(signals).toHaveLength(1);
     expect(options).toMatchObject({
       enabled: true,
@@ -110,6 +112,54 @@ describe('Delegation Query options', () => {
         { browser: false, enabled: true },
       ).enabled,
     ).toBe(false);
+  });
+
+  test('a failing settings read is the query error, with no data', async () => {
+    const client = createWebQueryClient();
+    const failure = new DelegationSettingsReadError('IncompatibleStore', 'The local store is older than this build.');
+    const options = delegationSettingsQueryOptions(
+      { settings: () => Promise.reject(failure) },
+      { browser: true, enabled: true },
+    );
+    await expect(client.fetchQuery(options)).rejects.toBe(failure);
+    const state = client.getQueryState(options.queryKey);
+    expect(state?.status).toBe('error');
+    expect(state?.error).toBe(failure);
+    expect(state?.data).toBeUndefined();
+    client.clear();
+  });
+
+  test('a page that mounts after the settings read failed shows that failure and does not ask again', async () => {
+    const client = createWebQueryClient();
+    const failure = new DelegationSettingsReadError('Unavailable', 'Delegation settings could not be read safely.');
+    let calls = 0;
+    const options = delegationSettingsQueryOptions(
+      {
+        settings: () => {
+          calls += 1;
+          return Promise.reject(failure);
+        },
+      },
+      { browser: true, enabled: true },
+    );
+    // The navigation prefetch fails before the page mounts.
+    await expect(client.fetchQuery(options)).rejects.toBe(failure);
+    // The page mounts: svelte-query asks for the optimistic result of a new observer.
+    const mountOptions = client.defaultQueryOptions({ ...options, _optimisticResults: 'optimistic' });
+    const observer = new QueryObserver(client, mountOptions);
+    const mounted = observer.getOptimisticResult(mountOptions);
+    const leave = observer.subscribe(() => undefined);
+    expect({ error: mounted.error, fetchStatus: mounted.fetchStatus, status: mounted.status }).toEqual({
+      error: failure,
+      fetchStatus: 'idle',
+      status: 'error',
+    });
+    expect(calls).toBe(1);
+    // Retry still asks again.
+    await expect(observer.refetch({ throwOnError: true })).rejects.toBe(failure);
+    expect(calls).toBe(2);
+    leave();
+    client.clear();
   });
 
   test('jobs lists poll fast while a job is live and slowly otherwise; job details poll only while live', async () => {

@@ -141,7 +141,10 @@ const usageStoreReader = `${usageStorePackage}/reader`;
 const usageStoreWriter = `${usageStorePackage}/writer`;
 const usageStoreTesting = `${usageStorePackage}/testing`;
 const mcpAdapterPackage = '@ai-usage/mcp-adapter';
-const mcpSdkPackage = '@modelcontextprotocol/sdk';
+/** The MCP SDK v2 packages; only the adapter imports them (ADR 0027, ADR 0107). */
+const mcpSdkPackages = ['@modelcontextprotocol/server', '@modelcontextprotocol/client', '@modelcontextprotocol/core'];
+/** SDK v1 stays installed as a peer of the Claude Agent SDK; no workspace source imports it. */
+const retiredMcpSdkPackage = '@modelcontextprotocol/sdk';
 const engineControlPackage = '@ai-usage/usage-engine-control';
 const engineControlTesting = `${engineControlPackage}/testing`;
 const engineRuntimePackage = '@ai-usage/usage-engine-runtime';
@@ -216,6 +219,18 @@ const targetDependencyReason = (
   }
 };
 
+const mcpSdkImportReason = (packageName: string, specifier: string): string | undefined => {
+  if (isPackageOrSubpath(specifier, retiredMcpSdkPackage)) {
+    return 'The MCP protocol SDK v1 is retired; mcp-adapter imports the SDK v2 packages.';
+  }
+  if (
+    mcpSdkPackages.some((sdkPackage) => isPackageOrSubpath(specifier, sdkPackage)) &&
+    packageName !== mcpAdapterPackage
+  ) {
+    return 'Only mcp-adapter may import the MCP protocol SDK directly.';
+  }
+};
+
 const targetImportReason = (
   packageName: string,
   relativeFile: string,
@@ -223,8 +238,9 @@ const targetImportReason = (
   applicationPackages: ReadonlySet<string>,
   // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
 ): string | undefined => {
-  if (isPackageOrSubpath(specifier, mcpSdkPackage) && packageName !== mcpAdapterPackage) {
-    return 'Only mcp-adapter may import the MCP protocol SDK directly.';
+  const mcpSdkReason = mcpSdkImportReason(packageName, specifier);
+  if (mcpSdkReason !== undefined) {
+    return mcpSdkReason;
   }
   if (
     (isPackageOrSubpath(specifier, usageStoreTesting) || isPackageOrSubpath(specifier, engineControlTesting)) &&

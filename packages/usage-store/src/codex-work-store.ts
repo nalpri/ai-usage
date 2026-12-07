@@ -9,6 +9,7 @@ import { normalizeIsoTimestamp } from '@ai-usage/report-core/provider-status';
 import { Effect } from 'effect';
 import { withUsageStoreReader, withUsageStoreWriter } from './connections';
 import { UsageStoreError, usageStoreError, usageStoreReadError } from './errors';
+import { tableExists } from './sqlite-database';
 import { decodeStoredJson } from './stored-json';
 
 export const MAX_CODEX_WORK_BATCH = 10_000;
@@ -177,9 +178,7 @@ export const queryCodexWorkObservations = (
     Effect.try({
       // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
       try: () => {
-        if (
-          !db.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'codex_work_observations'").get()
-        ) {
+        if (!tableExists(db, 'codex_work_observations')) {
           throw usageStoreError(
             'queryCodexWorkObservations',
             input.dbPath,
@@ -218,11 +217,8 @@ export const queryCodexWorkObservations = (
           observations.push({ ...observation, machineId: input.machineId, observedAt });
         }
         const complete = new Set<string>();
-        if (
-          db
-            .query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'codex_work_collection_coverage'")
-            .get()
-        ) {
+        // Kept non-throwing answer: an absent coverage table counts no session complete (every session reads incomplete).
+        if (tableExists(db, 'codex_work_collection_coverage')) {
           const members = db
             .query(`SELECT member.source_session_id FROM codex_work_collection_coverage member
               JOIN codex_work_collection_coverage collection ON collection.machine_id = member.machine_id

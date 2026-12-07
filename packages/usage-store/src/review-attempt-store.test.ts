@@ -689,6 +689,48 @@ describe('review attempt store', () => {
     expect(attempt?.failureReason?.length).toBe(REVIEW_ATTEMPT_BOUNDS.maxFailureReason);
   });
 
+  test('refuses a target state the transition table does not reach from the row, leaving the row unchanged', async () => {
+    const dbPath = await createStore();
+    await run(requestReviewAttempt({ attempt: newAttempt({ attemptId: 'attempt-1' }), dbPath }));
+    await run(
+      transitionReviewAttempt({ at: LATER, attemptId: 'attempt-1', dbPath, patch: { pid: 77, state: 'running' } }),
+    );
+    const storedRow = () => {
+      const db = new Database(dbPath, { readonly: true });
+      try {
+        return db.query('SELECT * FROM review_attempts WHERE attempt_id = ?').get('attempt-1');
+      } finally {
+        db.close();
+      }
+    };
+    const before = storedRow();
+    // A running attempt never steps back to `starting` or `requested`, and only insertion writes `refused`.
+    for (const state of ['requested', 'starting', 'refused'] as const) {
+      expect(
+        await run(transitionReviewAttempt({ at: LATER, attemptId: 'attempt-1', dbPath, patch: { pid: 99, state } })),
+      ).toEqual({ applied: false });
+    }
+    expect(storedRow()).toEqual(before);
+    // The runtime's `running` write may land on a row already running, as before.
+    expect(
+      await run(transitionReviewAttempt({ at: LATER, attemptId: 'attempt-1', dbPath, patch: { state: 'running' } })),
+    ).toEqual({ applied: true });
+    // An explicit `fromStates` may only narrow the states the table lets reach the target.
+    const widened = await Effect.runPromise(
+      Effect.flip(
+        transitionReviewAttempt({
+          at: LATER,
+          attemptId: 'attempt-1',
+          dbPath,
+          fromStates: ['requested', 'running'],
+          patch: { state: 'starting' },
+        }),
+      ),
+    );
+    expect(widened).toMatchObject({ operation: 'transitionReviewAttempt', reason: 'invalid-input' });
+    expect((await run(queryReviewAttempts({ dbPath }))).attempts[0]).toMatchObject({ pid: 77, state: 'running' });
+  });
+
   test('marks every live attempt of the machine lost with a bounded reason and leaves the rest alone', async () => {
     const dbPath = await createStore();
     // Distinct identities on distinct revisions of the checkout: each row is live beside the others.

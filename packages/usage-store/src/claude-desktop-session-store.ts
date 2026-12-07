@@ -17,7 +17,7 @@ import {
 import { Effect } from 'effect';
 import { withUsageStoreReader, withUsageStoreWriter } from './connections';
 import { UsageStoreError, usageStoreError, usageStoreReadError } from './errors';
-import { booleanColumn, booleanFromColumn } from './sqlite-database';
+import { booleanColumn, booleanFromColumn, tableExists } from './sqlite-database';
 import { anyJsonValue, decodeStoredJson } from './stored-json';
 import { validWorkSessionReadScope, type WorkSessionReadScope, workSessionScopeSql } from './work-session-scope';
 
@@ -825,11 +825,7 @@ export const queryClaudeDesktopTurnDeclarations = (
         }
         // The query-only reader cannot create the table (ADR 0056): a store the engine has not
         // reopened since is reported as typed `schema-too-old`, never as a raw storage failure.
-        if (
-          db
-            .query("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'claude_desktop_turn_declarations'")
-            .get() === null
-        ) {
+        if (!tableExists(db, 'claude_desktop_turn_declarations')) {
           throw usageStoreError(
             'queryClaudeDesktopTurnDeclarations',
             input.dbPath,
