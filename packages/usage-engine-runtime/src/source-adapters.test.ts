@@ -1477,17 +1477,27 @@ describe('work fact sources', () => {
         }),
       );
       expect(waiting.ok).toBe(true);
+      let writerOpens = 0;
+      let writerCloses = 0;
+      const processCalls: BoundedProcessOptions[] = [];
+      // The commands that ran while the counted writer was open: the unit opens after every gh call.
+      const runWhileWriterOpen: string[] = [];
+      const fakeRunner = fakeWorkFactRunner(processCalls);
       const registry = await createRegistry(home, {
         ghAvailable: () => true,
         now: () => new Date('2026-10-21T21:00:00.000Z'),
         workFactInputs: {
           linkedPullRequests: () => Effect.succeed([{ host: 'github.com', number: 66, repository: 'fixture/project' }]),
         },
-        workFactProcessRunner: fakeWorkFactRunner([]),
+        workFactProcessRunner: (options) =>
+          Effect.suspend(() => {
+            if (writerOpens > writerCloses) {
+              runWhileWriterOpen.push([options.command, ...options.args.slice(0, 2)].join(' '));
+            }
+            return fakeRunner(options);
+          }),
       });
       const { Database } = await import('bun:sqlite');
-      let writerOpens = 0;
-      let writerCloses = 0;
       // Every writer the run asks for opens a real connection to the store, counted.
       const dispose = setUsageStoreConnectionsForTesting(dbPath, {
         withUsageStoreWriter: (openedPath, use) =>
@@ -1514,6 +1524,8 @@ describe('work fact sources', () => {
         dispose();
       }
       expect({ writerCloses, writerOpens }).toEqual({ writerCloses: 1, writerOpens: 1 });
+      expect(processCalls.some(({ command }) => command === 'gh')).toBe(true);
+      expect(runWhileWriterOpen).toEqual([]);
       // The writes of the run all landed: the observation, the task it joined and the run record.
       const stored = await Effect.runPromise(queryLatestPullRequestObservations({ dbPath }));
       expect(stored.items.map(({ latest }) => [latest.number, latest.outcome])).toEqual([[66, 'observed']]);
