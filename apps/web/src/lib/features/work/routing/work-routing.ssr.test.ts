@@ -195,6 +195,17 @@ describe('Work routing Svelte rendering from a supplied context', () => {
     expect(unavailable).toContain('Current quota observations are unavailable');
   });
 
+  test('a failed quota read qualifies no candidate on the quota observations kept from an earlier answer', () => {
+    // The page passes the last quota answer with `quotaUnavailable` after a failed refresh; a simulation on it
+    // would find a real recommendation and open the launch.
+    const body = html({ context, mode: 'live', providers, quotaUnavailable: true, target });
+    expect(body).toContain('Current quota observations are unavailable. No eligible capacity is assumed.');
+    expect(body).toContain('Candidate evidence (1)');
+    expect(body).toContain('Quota: unavailable · unknown');
+    expect(body).toContain('Quota windows unavailable.');
+    expect(body).not.toContain('Quota: ok at ');
+  });
+
   test('a supplied context failure says its cause and what it does not establish, with no Retry', () => {
     const failed = html({
       context: new ORPCError('Unavailable', {

@@ -385,3 +385,62 @@ test('a failed refresh keeps the attempts and routing read, says they may be out
   await aside.getByRole('button', { name: 'Run simulation', exact: true }).click();
   await expect(start).toBeVisible();
 });
+
+test('a failed context re-read after a real qualification keeps the context, says it may be out of date and closes the launch', async ({
+  page,
+  request,
+}) => {
+  expect(
+    process.env[WORK_ATTEMPT_FIXTURE_ENVIRONMENT_KEY],
+    `set ${WORK_ATTEMPT_FIXTURE_ENVIRONMENT_KEY}=1 so production-server.ts seeds the review fixture`,
+  ).toBe('1');
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const serverNow = await waitForEngineFacts(request);
+  await page.clock.install({ time: serverNow });
+  let failContext = false;
+  await page.route(`**${ROUTING_CONTEXT_PATH}*`, async (route) => {
+    if (!failContext) {
+      await route.continue();
+      return;
+    }
+    await route.fulfill({
+      body: encodeRpcResponseBody({
+        code: 'Unavailable',
+        data: { reason: 'work-routing-context-unavailable' },
+        defined: true,
+        message: 'Review routing context could not be read safely.',
+        status: 500,
+      }),
+      contentType: 'application/json',
+      headers: { 'x-ai-usage-expected-error': 'shell-route' },
+      status: 500,
+    });
+  });
+  await page.goto(`/work/sessions?root=${BLOCKED_ROOT_ID}`);
+  await waitForHydratedWork(page);
+  const aside = page.getByRole('main').locator('[data-work-aside]');
+  await expect(aside.getByText('Routing qualification on this machine', { exact: true })).toBeVisible();
+
+  // The engine answers a real recommendation; the context it invalidates is read again and that read fails.
+  failContext = true;
+  await aside.getByRole('button', { name: 'Qualify now with the engine' }).click();
+  await expect(aside.locator('[data-work-qualification="real"]')).toBeVisible({ timeout: ATTEMPT_TIMEOUT_MS });
+  const contextFailure = aside.locator('[data-work-read-failure]').filter({ hasText: 'Routing context unavailable' });
+  await expect(contextFailure.getByRole('alert')).toContainText(
+    'Routing context unavailable (Unavailable: Review routing context could not be read safely.). The routing context below is the last answer read and may be out of date.',
+  );
+  await expect(aside.getByText('Routing qualification on this machine', { exact: true })).toBeVisible();
+  // The candidate and the declared targets come from the kept context: the launch stays closed and says why.
+  await expect(aside.getByRole('button', { name: START_LABEL })).toHaveCount(0);
+  await expect(aside.locator('[data-work-launch="closed"]')).toContainText(
+    'Launch is not possible: routing context is unavailable (Unavailable).',
+  );
+  await expectAxeClean(page);
+
+  // With the context answering again, the Retry reads it, the failure goes, and a new simulation offers the launch.
+  failContext = false;
+  await contextFailure.getByRole('region', { name: 'Routing context' }).getByRole('button', { name: 'Retry' }).click();
+  await expect(contextFailure).toHaveCount(0);
+  await aside.getByRole('button', { name: 'Run simulation', exact: true }).click();
+  await expect(aside.getByRole('button', { name: START_LABEL })).toBeVisible();
+});

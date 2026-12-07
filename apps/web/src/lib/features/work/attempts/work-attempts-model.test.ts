@@ -171,6 +171,31 @@ describe('launch gate', () => {
     });
   });
 
+  test('a failed routing context read closes the gate even with a context kept on screen', () => {
+    // The candidate and the declared targets were built from the context kept through the failed read.
+    const kept = {
+      attempts: list([], admitted),
+      attemptsPending: false,
+      chosen,
+      recommendation: real,
+      reviewTargetsDeclared: 1,
+    };
+    for (const tag of ['Unavailable', 'IncompatibleStore']) {
+      expect(launchGate({ ...kept, contextFailure: { tag } })).toEqual({
+        kind: 'closed',
+        reason: `routing context is unavailable (${tag}).`,
+      });
+    }
+    // Both reads failed: the context reason is shown, since the candidate and the declared targets come from it.
+    expect(
+      launchGate({ ...kept, attemptsFailure: { tag: 'IncompatibleStore' }, contextFailure: { tag: 'Unavailable' } }),
+    ).toEqual({ kind: 'closed', reason: 'routing context is unavailable (Unavailable).' });
+    expect(launchGate({ ...kept, contextFailure: null })).toEqual({
+      checkoutPath: '/home/operator/src/ai-usage',
+      kind: 'open',
+    });
+  });
+
   test('labels states, origins, ids and durations', () => {
     expect(reviewAttemptStateLabel('lost')).toBe('contact lost; verify in the harness');
     expect(reviewAttemptStateLabel('running')).toBe('running');

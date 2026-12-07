@@ -139,6 +139,9 @@
   );
   // One reference time per qualification: provenance (observed-now / stale) is judged against it,
   // and the simulation reuses it so both agree. Refreshed whenever the inputs change.
+  // A failed quota read assumes no capacity, even with its last answer still on the page (the page passes
+  // it with `quotaUnavailable`): no candidate, simulation or launch may rest on observations it could not re-read.
+  const qualifyingProviders = $derived(quotaUnavailable ? [] : providers);
   let referenceTime = $state(untrack(() => mode) === 'live' ? new Date().toISOString() : WORK_DEMO_TIME);
   const candidates = $derived.by<readonly ReviewCandidate[]>(() => {
     if (mode !== 'live') {
@@ -151,7 +154,7 @@
       declarations: resolvedContext.declarations,
       executorObservations: resolvedContext.executorObservations,
       now: referenceTime,
-      providers,
+      providers: qualifyingProviders,
       target: reviewTarget,
     });
   });
@@ -263,6 +266,7 @@
       attemptsFailure,
       attemptsPending,
       chosen: launchCandidate,
+      contextFailure: contextError,
       recommendation: result ? recommendation : (engineDecision?.recommendation ?? null),
       reviewTargetsDeclared: resolvedContext?.reviewTargets?.length ?? 0,
     }),
@@ -328,7 +332,14 @@
     }
   };
   $effect(() =>
-    resetResult({ preferred, nearReset, forcedCandidateId, target: target.rowId, resolvedContext, providers }),
+    resetResult({
+      preferred,
+      nearReset,
+      forcedCandidateId,
+      target: target.rowId,
+      resolvedContext,
+      providers: qualifyingProviders,
+    }),
   );
   const simulate = (event: SubmitEvent): void => {
     event.preventDefault();

@@ -68,6 +68,11 @@ export interface LaunchGateInput {
   readonly attemptsFailure?: Pick<WorkRequestFailure, 'tag'> | null;
   readonly attemptsPending: boolean;
   readonly chosen: ReviewCandidate | undefined;
+  /**
+   * The failure of the routing context read, whether or not an earlier context is still shown: the
+   * candidate and the declared review targets are built from that context.
+   */
+  readonly contextFailure?: Pick<WorkRequestFailure, 'tag'> | null;
   readonly recommendation: ReviewRecommendation | null;
   readonly reviewTargetsDeclared: number;
 }
@@ -97,7 +102,11 @@ export const launchGate = (input: LaunchGateInput): LaunchGate => {
       reason: 'Codex needs a confirmed account fingerprint and an explicit model before launch.',
     };
   }
-  // A failed read closes the gate even with attempts kept on screen: they are facts the page could not confirm.
+  // A failed read closes the gate even with its earlier answer kept on screen: the page could not confirm it.
+  // The context goes first: the candidate and the declared targets come from it.
+  if (input.contextFailure) {
+    return { kind: 'closed', reason: `routing context is unavailable (${input.contextFailure.tag}).` };
+  }
   if (input.attemptsFailure) {
     return { kind: 'closed', reason: `review attempts are unavailable (${input.attemptsFailure.tag}).` };
   }
