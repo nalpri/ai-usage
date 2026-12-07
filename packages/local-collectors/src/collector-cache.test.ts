@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createLocalHistoryStorage } from '@ai-usage/local-machine/local-history';
+import { TestMemoryStorage } from '@ai-usage/local-machine/testing/memory-storage';
 import { MAX_USAGE_MODEL_SEGMENTS } from '@ai-usage/report-core/usage-row';
 import { Effect } from 'effect';
 import { databaseFingerprint, fileCollectionCacheStore, reviveCollectorRowsResult } from './collector-cache';
@@ -246,10 +247,11 @@ describe('database fingerprint', () => {
     expect(await fingerprint()).toBe(first);
 
     // Replaced by a file of the same size and modification time: only its inode tells it apart.
-    const { atime, mtime } = fs.statSync(dbPath);
+    const { atime, mtimeMs } = fs.statSync(dbPath);
     fs.writeFileSync(`${dbPath}.next`, 'db-bytes');
     fs.renameSync(`${dbPath}.next`, dbPath);
-    fs.utimesSync(dbPath, atime, mtime);
+    fs.utimesSync(dbPath, atime, mtimeMs / 1000);
+    expect(fs.lstatSync(dbPath).mtimeMs).toBe(mtimeMs);
     const replaced = await fingerprint();
     expect(replaced).not.toBe(first);
 
@@ -258,5 +260,30 @@ describe('database fingerprint', () => {
     fs.rmSync(`${dbPath}-wal`);
     fs.symlinkSync(path.join(home, 'elsewhere'), `${dbPath}-wal`);
     expect(await fingerprint()).toBeNull();
+  });
+
+  test('tells a database or a -wal replaced by the same bytes at the same mtime apart by its inode alone', () => {
+    const storage = new TestMemoryStorage();
+    const dbPath = path.join(storage.home, 'history.db');
+    storage.writeDatabaseRows('history.db', 'SELECT 1', [{ value: 1 }]);
+    storage.setMtime('history.db', 1000);
+    const fingerprint = () => Effect.runSync(databaseFingerprint(storage, dbPath));
+    const first = fingerprint();
+    expect(first).not.toBeNull();
+
+    storage.remove('history.db');
+    storage.writeDatabaseRows('history.db', 'SELECT 1', [{ value: 1 }]);
+    storage.setMtime('history.db', 1000);
+    const replaced = fingerprint();
+    expect(replaced).not.toBe(first);
+
+    storage.writeText('history.db-wal', 'wal-bytes');
+    storage.setMtime('history.db-wal', 2000);
+    const withWal = fingerprint();
+    expect(withWal).not.toBe(replaced);
+    storage.remove('history.db-wal');
+    storage.writeText('history.db-wal', 'wal-bytes');
+    storage.setMtime('history.db-wal', 2000);
+    expect(fingerprint()).not.toBe(withWal);
   });
 });
