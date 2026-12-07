@@ -68,8 +68,9 @@ export interface SurfaceFailure<Source extends string> {
  * report destination reads its bootstrap first), and the first failing read is the one to name and to
  * ask again. A later read that was already past the earlier one can still fail on its own after the
  * earlier one failed, but asking it again starts by reading the earlier one: a report destination reads
- * its bootstrap, which is stale after a failed refresh, and meets that failure. Its Retry could not
- * answer, the earlier read's can. Each read keeps its own latest failure (`retainedQueryFailure`).
+ * its bootstrap, which is stale after a failed refresh, and meets that failure again while it lasts. Its
+ * Retry can answer only once the earlier read does, so the earlier read's Retry is the one to offer. Each
+ * read keeps its own latest failure (`retainedQueryFailure`).
  */
 export const currentSurfaceFailure = <Source extends string>(
   reads: readonly (readonly [Source, SurfaceRead | null])[],
