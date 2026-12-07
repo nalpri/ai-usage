@@ -270,9 +270,16 @@ describe('a Work read checks its inputs when it runs, not when it is built', () 
 
 describe('the attention read without its wrapper', () => {
   test('takes only bounds the attention bounds check produced', () => {
+    // Every field of the checked bounds, well-formed: the missing brand is the only error left to expect.
+    const wellFormed = {
+      limit: 10,
+      nowMs: Date.parse('2026-01-01T00:00:00.000Z'),
+      sinceDays: 30,
+      staleAfterMs: 60_000,
+    };
     const unchecked = () =>
       // @ts-expect-error a plain object is not a checked bounds value
-      readWorkAttention({ dbPath: 'unused' }, { limit: 0, now: new Date(Number.NaN), sinceDays: -5 });
+      readWorkAttention({ dbPath: 'unused' }, wellFormed);
     expect(typeof unchecked).toBe('function');
   });
 
