@@ -1099,3 +1099,73 @@ The table passes unchanged after the conversion.
 - **First load.** Initial closure, gzip, measured with `closure-delta.ts`
   against a build of `f9f963c1`: 341,510 B before, 341,559 B after, +49 B
   (brotli -95 B). No `Bundle-Growth:` line was needed.
+
+## Execution note (2026-12-07): packet C5, campaign labels and the merge preview proof
+
+Executed on `plan-148-c5-campaign-label-and-merge-proof-schemas`, on top of `a4dc942d`, as item
+`r8-148-C5` of the 2026-12-06 campaign. The item was cut so that it changes no stored-row verdict:
+it converts the two report-core modules that read requests and the home config file, never the
+store, and lists the rest.
+
+- **Oracle first.** `packages/report-core/src/campaign-label-and-merge-proof-characterization.test.ts`
+  (`7a198e10`, 177 cases), recorded on the hand parsers: `parseCampaignLabelOverrideMutation`,
+  `parseCampaignLabelOverrides`, `isCampaignLabelOverrides` (true exactly when the parser accepts)
+  and `parseMergePreviewProof`, each case accepted with its exact output or refused with its exact
+  message. It covers missing, extra, symbol-keyed and non-enumerable keys, class instances, empty
+  and over-long keys and labels in bytes and in characters, untrimmed labels in both modes, the
+  entry and byte bounds and one over, holes, and which failure wins when several apply. It passes
+  unchanged after the conversion.
+- **Converted.** `campaign-label.ts` (`b8dca144`): the key, the operator's label (trimmed, then
+  bounded) and the stored label (bounded on its trimmed text, then refused unless trimmed) are
+  string schemas with their checks; the rename and the stored list are declared schemas that read
+  the fields in the hand parser's order (shape, key, then in the list whether an earlier entry holds
+  the key, then label; the entry bound before the entries, the 2 MiB bound after). The shape is
+  counted with `Object.keys` and `Object.hasOwn`, as before: a struct schema would also refuse an
+  extra symbol key, or an extra key beside a non-enumerable declared one, which these formats
+  accept. `merge-proof.ts` (`552b113e`): `parseMergePreviewProof` decodes a declared schema of the
+  same shape over the two scalar guards and still freezes its result. Every message is
+  byte-identical (decision 7 exception: the campaign messages reach the Report page and the control
+  plane); names, signatures and thrown classes are unchanged.
+- **Bridges removed.** `web-contract/src/report.ts` (`2e8f2d2b`): the campaign rename input is
+  `contractSchema` over a copy of `CampaignLabelOverrideMutationSchema`, the override list result is
+  `contractSchema` over a JSON-checked struct around `CampaignLabelOverridesSchema`, bounded at
+  the served bootstrap budget as before. The public answer is unchanged: a refused rename is still
+  one issue at the root (the rename schema reports its first failing check at the root rather than at
+  the field, for that reason), the B1 characterization in `handler.server.test.ts` passes unchanged,
+  and a refused result is still oRPC's internal output failure. Only the wording of a refused
+  rename's issue changes, from `Invalid campaign label mutation.` to the parser's own message
+  (which carries no input value); the B1 answer abstracts issue wording.
+- **Stays hand-written, and why.** The merge scalar brands (`isMergeDocumentDigest`,
+  `isMergeConfirmationToken`, `parseMergeDocumentDigest`, `parseMergeConfirmationToken`),
+  `served-revision.ts` and `canonical-instant.ts`: a predicate over one string is the filter
+  itself, and no consumer needs a schema. `project-group.ts`: `parseProjectGroupConfigs` re-reads
+  the stored served local context (`usage-store/src/served-report-store.ts`, a failed read throws)
+  and `isProjectGroupConfigArray` is part of `parseUsageReportPayload`, which the focused report
+  applies to stored served support; they belong with the served revision family of phase E (with
+  D2, after C2), where a store-copy comparison covers served revisions.
+- **Inventory of `packages/report-core/src` after C5.** Every `export (const|function) (parse|is)[A-Z]`
+  not yet Effect-backed, classified by what it reads (the phase rule):
+
+  | Kind | Owner | Parsers and guards |
+  |---|---|---|
+  | Wire | C2 | `session-query.ts` (requests, presentation row, page, lookup, neighbour and campaign children results and their server envelopes), `session-detail.ts`, `session-detail-request.ts`, `session-vcs.ts` (context, resolve request and response; `isSessionVcsContext` is also embedded in the stored row guard of E1), `focused-report-query.ts` requests, scope and results; the nested `parseTokenFlow` (`observatory.ts`) and `parseApiPriceMeasurement` (`provenance.ts`, also read by `web-contract/src/work-threads.ts`) go with them |
+  | Wire | C3 | `delegation-request.ts`, `delegation-policy.ts` (`parseDelegationConfig`, and `isDelegationConfigShape`, which also guards the home config), `delegation-result.ts`, `delegation-qualification.ts` (wire part), `delegation-vocabulary.ts`; `parseDelegationEvaluationInput` (`delegation-job.ts`, MCP and engine command input) |
+  | Wire | C4 | `work-routing-vocabulary.ts`, `work-thread.ts` commands and links, `work-executors.ts` (`parseExecutorDeclarations`, `isRoutingConfigShape`, which also guards the home config), `work-attempts.ts` (`parseReviewTargetDeclarations`, home config and settings input), `work-attention.ts` wire parts |
+  | Wire | **none** | `provider-quota.ts`: `parseProviderQuotaHistoryRequest` and `parseProviderQuotaHistoryResult` (web Query identities and options, web server, and two `parsedSchema` bridges in `web-contract/src/report.ts`). No phase C row names `provider-quota.ts` |
+  | Stored (phase E served family, with D2) | E | `project-group.ts` (`parseProjectGroupConfigs`, `isProjectGroupConfigArray`, `isProjectGroupConfig`), `report-data.ts` `parseUsageReportPayload`, `datasets.ts` `parseReportDatasets`, `focused-report-query.ts` `parseFocusedReportSupport`, `provider-status.ts` (`parseProviderStatusDataset`, `isProviderStatusDataset`, `parseProviderLimitWindow`) |
+  | Stored | E1 | `serialized-usage-validation.ts` (`isSerializedUsageRow`, `isSerializedUsageRowShape`, `isSerializedUsageRowSource`, `isUsageMachine`, `isUsageReportWarnings`, `isStrictIsoTimestamp`, `isJsonSafeValue`, `isJsonSafeObject`), embedded by E1 and E3 |
+  | Stored | E2 | `delegation-job.ts` (`parseDelegationJob`, its scope, executed scope, guarantee and result parsers, `parseDelegationEvaluation`), `work-attempts.ts` (`parseReviewAttempt`, `parseReviewAttemptScope`, `parseReviewHarnessGuarantee`), `work-thread.ts` (`parseWorkThread`, `parseWorkThreadEvent`), `work-attention.ts` (`parseClaudeDesktopSessionObservation`, `parseClaudeDesktopTurnDeclaration`, `parsePullRequestObservation`, `parseCheckoutStatusObservation`, `parseJiraIssueObservation`), `work-executors.ts` `parseExecutorObservation`, `provider-quota.ts` `parseProviderQuotaObservation`, `codex-work-observation.ts` `parseCodexWorkObservation`, `skill-observation.ts` `parseSkillObservation`, `session-lineage.ts` (`parseSessionLaunchEdge`, `parseSessionLaunchEvidence`); each is also the collectors' constructor check and some the collector caches' reader |
+  | Persisted config | E3 (embedded), phase E guard | `source-control.ts` `isSourcePolicyOverrides` |
+  | Foreign tool output (D4 kind) | none named | `work-attempts.ts` `parseClaudeStreamJsonLine` (Claude Code `stream-json`), `work-attention-native.ts` `parseClaudeDesktopSessionFile` (the Claude Desktop registry). D4 lists only the `gh`, `acli` and session VCS readers |
+  | Scalar predicate (stays) | — | `canonical-instant.ts`, `served-revision.ts`, `merge-proof.ts` brands, `harness-metadata.ts` `isHarnessKey`, `time-zone.ts`, `types.ts` (`isOriginProvenanceKind`, `isSessionOrigin`), `datasets.ts` `isRecord`, `model-identity.ts` `parseModelIdentity` (a string normaliser, not a validator), `skill-observation.ts` `isPrintableSkillObservationText`, `skill-observation-evidence.ts` `isSkillObservationTier`, `source-control.ts` `isCollectionSourceId`, `delegation-request.ts` (`isDelegationUuid`, `isDelegationIdempotencyKey`), `delegation-vocabulary.ts` `isLiveDelegationState`, `delegation-job.ts` `isDelegationVerdictForKind`, `focused-report-query.ts` `isFocusedTimelineDimension`, `session-query.ts` (`isSessionSortField`, `isSessionFieldFilterKey`, `isLocalTimeHour`, `isLocalTimeWeekday`), `provider-quota.ts` `isCodexQuotaAvailabilityWindow`, `work-attempts.ts` (`isLiveReviewAttemptState`, `isCheckoutPathAdmitted`), `work-attention.ts` `isCheckoutReadFailure`, `work-attention-interpretation.ts` `isWorkRequestDeclaration`, `work-thread-situation.ts` `isUnreadRemainder`, `work-thread.ts` (`isBranchRefName`, `isWorkThreadId`, `parseWorkThreadLinkKey`), `work-routing-vocabulary.ts` (`isExecutorAccountFingerprint`, `isRoutingId`), `work-executors.ts` `isExecutorHarness` |
+
+  Already Effect-backed: `source-control.ts` (C1), `merge-bundle.ts` and `snapshot.ts` (E3, with E1's
+  row guards embedded), `serialized-usage-row-schema.ts`, `perf-flag.ts`, and now `campaign-label.ts`
+  and `parseMergePreviewProof`. Bridges still in `web-contract`: `session.ts` (C2), `report.ts`
+  focused requests (C2), provider quota request and result (no owner), project group command and
+  revision bootstrap and manifest results (web-contract's own hand parsers), `work-threads.ts` (C4,
+  and E2 for the stored observations it reads), `skills.ts` (phase E, C6 note).
+- **First load** (`bun bundle/closure-delta.ts` against a build of `a4dc942d`; `test:web-bundle`
+  and `test:web-client-manifest` pass): gzip 344,231 B to 344,618 B (+387 B), brotli 300,983 B to
+  301,419 B (+436 B), almost all of it in the `publication` chunk (+399 B), where the campaign
+  label schemas reach the report's Query options. No `Bundle-Growth:` line was needed.
