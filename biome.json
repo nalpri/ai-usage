@@ -132,6 +132,10 @@
                     "message": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in."
                   },
                   {
+                    "group": ["node:*", "!node:crypto", "!node:path"],
+                    "message": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in."
+                  },
+                  {
                     "group": [
                       "@ai-usage/*",
                       "@ai-usage/*/**",
@@ -154,7 +158,20 @@
               "options": {
                 "deniedGlobals": {
                   "Bun": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
-                  "process": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in."
+                  "process": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "global": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "globalThis": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "module": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "require": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "exports": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "window": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "self": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "document": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "navigator": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "location": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "localStorage": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "sessionStorage": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in.",
+                  "indexedDB": "packages/report-core reads no host state: its caller reads the filesystem, host identity, processes or environment and passes the facts in."
                 }
               }
             }

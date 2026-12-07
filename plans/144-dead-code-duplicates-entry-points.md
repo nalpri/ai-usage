@@ -1325,3 +1325,15 @@ Corrections against the tree at `7f0918ea`:
   `globalThis.Bun`), `import.meta.env`, or an `import()` whose specifier is
   not a string literal; `docs/public-package-interfaces.md` and
   `docs/architecture.md` list exactly these.
+- Integration review round 1 (2026-12-07): more probes showed that `global`,
+  `module.require`, a `require` of a `bun:` module or with a variable
+  specifier, `createRequire` from `node:module`, other `node:` modules
+  (`node:worker_threads`, `node:tty`, `node:v8`, `node:dns`, `node:inspector`,
+  `node:net`) and browser globals also passed, and that Biome can reject
+  `globalThis`. The override now rejects every `node:` module except
+  `node:crypto` and `node:path`, and denies `globalThis`, `global`, `module`,
+  `require`, `exports` and the browser globals `window`, `self`, `document`,
+  `navigator`, `location`, `localStorage`, `sessionStorage` and `indexedDB`;
+  the two `globalThis.crypto` reads became `crypto`. Lint still does not catch
+  `import.meta`, an `import()` whose specifier is not a string literal, or a
+  global the override does not name; both documents list exactly these.
