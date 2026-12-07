@@ -745,6 +745,76 @@ export const releaseReviewAttemptReservation = (
     }),
   );
 
+/** The `WHERE` clauses and their parameters for a list's filter. */
+const listFilter = (input: QueryReviewAttemptsInput): { readonly clauses: string[]; readonly params: unknown[] } => {
+  const clauses: string[] = [];
+  const params: unknown[] = [];
+  if (input.machineId !== undefined) {
+    clauses.push('machine_id = ?');
+    params.push(input.machineId);
+  }
+  if (input.target !== undefined) {
+    clauses.push('target_harness = ? AND source_session_id = ?');
+    params.push(input.target.harness, input.target.sourceSessionId);
+  }
+  if (input.reserving === true) {
+    clauses.push(RESERVING_SQL);
+  }
+  const states = input.states ?? [];
+  if (states.length > 0) {
+    clauses.push(`state IN (${states.map(() => '?').join(', ')})`);
+    params.push(...states);
+  }
+  return { clauses, params };
+};
+
+const LIST_ORDER = 'ORDER BY requested_at DESC, attempt_id DESC';
+
+/**
+ * The rows a list answers with, newest request first, at most `limit`: the newest page of the
+ * filter, with every reserving row of the filter kept in it (up to `limit` of them). A held row must
+ * stay visible to be released however many newer rows (refusals of the launches it blocks) follow
+ * it, so the page's oldest rows that hold nothing give their place to the reserving rows left out.
+ * `truncated` when any row of the filter is left out.
+ */
+const listedRows = (
+  db: SqliteDatabase,
+  input: QueryReviewAttemptsInput,
+  limit: number,
+): { readonly rows: readonly ReviewAttemptRecord[]; readonly truncated: boolean } => {
+  const { clauses, params } = listFilter(input);
+  const where = (all: readonly string[]) => (all.length > 0 ? `WHERE ${all.join(' AND ')}` : '');
+  const page = db
+    .query(`SELECT ${SELECT_COLUMNS} FROM review_attempts ${where(clauses)} ${LIST_ORDER} LIMIT ?`)
+    .all(...params, limit + 1) as ReviewAttemptRecord[];
+  if (page.length <= limit) {
+    return { rows: page, truncated: false };
+  }
+  const newest = page.slice(0, limit);
+  if (input.reserving === true) {
+    return { rows: newest, truncated: true };
+  }
+  // The newest reserving rows, in the same order. A reserving row of the newest page is among them
+  // (fewer than `limit` reserving rows precede it); one outside the page sorts after every page row,
+  // so appending the missing ones keeps the list's order.
+  const reserving = db
+    .query(`SELECT ${SELECT_COLUMNS} FROM review_attempts ${where([...clauses, RESERVING_SQL])} ${LIST_ORDER} LIMIT ?`)
+    .all(...params, limit) as ReviewAttemptRecord[];
+  const reservingIds = new Set(reserving.map((row) => row.attempt_id));
+  const pageIds = new Set(newest.map((row) => row.attempt_id));
+  const missing = reserving.filter((row) => !pageIds.has(row.attempt_id));
+  let surplus = newest.length + missing.length - limit;
+  const kept: ReviewAttemptRecord[] = [];
+  for (const row of newest.toReversed()) {
+    if (surplus > 0 && !reservingIds.has(row.attempt_id)) {
+      surplus--;
+      continue;
+    }
+    kept.push(row);
+  }
+  return { rows: [...kept.toReversed(), ...missing], truncated: true };
+};
+
 export const queryReviewAttempts = (
   input: QueryReviewAttemptsInput,
 ): Effect.Effect<QueryReviewAttemptsResult, UsageStoreError> => {
@@ -759,10 +829,8 @@ export const queryReviewAttempts = (
       ),
     );
   }
-  const states = input.states ?? [];
   return withUsageStoreReader(input.dbPath, (db) =>
     Effect.try({
-      // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
       try: () => {
         const missing = missingReviewAttemptColumns(db);
         if (missing.length > 0) {
@@ -773,35 +841,11 @@ export const queryReviewAttempts = (
             'schema-too-old',
           );
         }
-        const clauses: string[] = [];
-        const params: unknown[] = [];
-        if (input.machineId !== undefined) {
-          clauses.push('machine_id = ?');
-          params.push(input.machineId);
-        }
-        if (input.target !== undefined) {
-          clauses.push('target_harness = ? AND source_session_id = ?');
-          params.push(input.target.harness, input.target.sourceSessionId);
-        }
-        if (input.reserving === true) {
-          clauses.push(RESERVING_SQL);
-        }
-        if (states.length > 0) {
-          clauses.push(`state IN (${states.map(() => '?').join(', ')})`);
-          params.push(...states);
-        }
-        const rows = db
-          .query(`
-              SELECT ${SELECT_COLUMNS} FROM review_attempts
-              ${clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : ''}
-              ORDER BY requested_at DESC, attempt_id DESC
-              LIMIT ?
-            `)
-          .all(...params, limit + 1) as ReviewAttemptRecord[];
+        const { rows, truncated } = listedRows(db, input, limit);
         const attempts: ReviewAttempt[] = [];
         const unreadable: UnreadableReviewAttempt[] = [];
         let skipped = 0;
-        for (const row of rows.slice(0, limit)) {
+        for (const row of rows) {
           const attempt = attemptFromRecord(row);
           if (attempt) {
             attempts.push(attempt);
@@ -813,7 +857,7 @@ export const queryReviewAttempts = (
             unreadable.push(tuple);
           }
         }
-        return { attempts, skipped, truncated: rows.length > limit, unreadable };
+        return { attempts, skipped, truncated, unreadable };
       },
       catch: (cause) => usageStoreReadError('queryReviewAttempts', input.dbPath, cause),
     }),

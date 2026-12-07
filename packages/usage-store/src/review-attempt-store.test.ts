@@ -1586,4 +1586,69 @@ describe('a review store answer names what the store holds', () => {
       expect(storedIds(dbPath)).toEqual(['attempt-elsewhere']);
     });
   });
+
+  /** A lost, unreleased attempt at `NOW`: the row that holds the target's reservation. */
+  const plantHeldAttempt = async (dbPath: string, attemptId = 'attempt-held'): Promise<void> => {
+    await run(requestReviewAttempt({ attempt: newAttempt({ attemptId, launchSessionId: SESSION }), dbPath }));
+    await run(transitionReviewAttempt({ at: LATER, attemptId, dbPath, patch: { state: 'running' } }));
+    await run(markReviewAttemptsLost({ at: LATER, dbPath, machineId: MACHINE, reason: () => 'engine restarted' }));
+  };
+
+  describe('queryReviewAttempts', () => {
+    /** `count` refusals on the held row's target, each newer than the held row, newest last. */
+    const plantRefusals = async (dbPath: string, count: number): Promise<string[]> => {
+      const ids: string[] = [];
+      for (let index = 0; index < count; index++) {
+        const attemptId = `refused-${String(index).padStart(2, '0')}`;
+        await run(
+          requestReviewAttempt({
+            attempt: newRefusal({
+              attemptId,
+              failureReason: 'target-reserved: held',
+              requestedAt: `2026-10-22T10:01:${String(index).padStart(2, '0')}.000Z`,
+            }),
+            dbPath,
+          }),
+        );
+        ids.push(attemptId);
+      }
+      return ids;
+    };
+    const ofTarget = { harness: target.harness, sourceSessionId: target.sourceSessionId };
+
+    test('a held attempt stays listed however many newer refusals follow it, within the limit', async () => {
+      const dbPath = await createStore();
+      await plantHeldAttempt(dbPath);
+      const refusals = await plantRefusals(dbPath, 25);
+
+      const listed = await run(queryReviewAttempts({ dbPath, limit: 20, target: ofTarget }));
+      // The 19 newest refusals, newest first, then the held row in its place in the order.
+      expect(listed.attempts.map((attempt) => attempt.attemptId)).toEqual([
+        ...refusals.toReversed().slice(0, 19),
+        'attempt-held',
+      ]);
+      expect(listed).toMatchObject({ skipped: 0, truncated: true, unreadable: [] });
+    });
+
+    test('a held attempt the store cannot read stays listed among the unreadable rows, within the limit', async () => {
+      const dbPath = await createStore();
+      await plantHeldAttempt(dbPath);
+      rawWrite(dbPath, `UPDATE review_attempts SET ${UNREADABLE_SCOPE} WHERE attempt_id = 'attempt-held'`);
+      const refusals = await plantRefusals(dbPath, 25);
+
+      const listed = await run(queryReviewAttempts({ dbPath, limit: 20, target: ofTarget }));
+      expect(listed.attempts.map((attempt) => attempt.attemptId)).toEqual(refusals.toReversed().slice(0, 19));
+      expect(listed.unreadable.map((row) => row.attemptId)).toEqual(['attempt-held']);
+      expect(listed).toMatchObject({ skipped: 1, truncated: true });
+    });
+
+    test('without a reserving row the list is the newest page, as before', async () => {
+      const dbPath = await createStore();
+      const refusals = await plantRefusals(dbPath, 25);
+
+      const listed = await run(queryReviewAttempts({ dbPath, limit: 20, target: ofTarget }));
+      expect(listed.attempts.map((attempt) => attempt.attemptId)).toEqual(refusals.toReversed().slice(0, 20));
+      expect(listed).toMatchObject({ skipped: 0, truncated: true, unreadable: [] });
+    });
+  });
 });
