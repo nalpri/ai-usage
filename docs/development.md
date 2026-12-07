@@ -51,9 +51,11 @@ and never starts an engine.
 
 ## Environment variables
 
-Paths must be absolute. The engine, web, CLI and MCP server refuse a relative value, with one
-exception: only `bun run start` refuses a relative `AI_USAGE_LOG_DIR`; elsewhere a relative
-`AI_USAGE_LOG_DIR` is ignored and the default is used.
+Paths must be absolute. The engine, web, CLI and MCP server refuse a relative value. A relative
+or empty `AI_USAGE_LOG_DIR`, a `LOG_LEVEL` other than `debug`, `info`, `warn` or `error`, and a
+`LOG_FORMAT` other than `json` or `pretty` fail with `LogEnvironmentError`, which names the
+variable: the engine refuses to start (`startupReason=log-dir-invalid`, `log-level-invalid` or
+`log-format-invalid`), the CLI exits with the error, and the web server fails every request with it.
 
 Operator settings:
 

@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import { LogEnvironmentError } from '@ai-usage/effect-runtime/node';
 import { PerfFlagError } from '@ai-usage/report-core/perf-flag';
 import { UsageEngineStartupError } from '@ai-usage/usage-engine-runtime';
 import { SourceControlStartupError } from '@ai-usage/usage-engine-runtime/source-control';
@@ -121,6 +122,23 @@ test('names an unrecognised AI_USAGE_PERF value with its own closed reason', () 
   expect(usageEngineStartupDiagnostic(new AggregateError([refused], 'x'))).toEqual({
     kind: 'startup-failure',
     reason: 'perf-flag-invalid',
+  });
+});
+
+test('names each log setting outside its vocabulary with its own closed reason', () => {
+  expect(usageEngineStartupDiagnostic(new LogEnvironmentError('LOG_LEVEL', 'x', []))).toEqual({
+    kind: 'startup-failure',
+    reason: 'log-level-invalid',
+  });
+  expect(usageEngineStartupDiagnostic(new LogEnvironmentError('LOG_FORMAT', 'x', []))).toEqual({
+    kind: 'startup-failure',
+    reason: 'log-format-invalid',
+  });
+  expect(
+    usageEngineStartupDiagnostic(new Error('wrapper', { cause: new LogEnvironmentError('AI_USAGE_LOG_DIR', 'x', []) })),
+  ).toEqual({
+    kind: 'startup-failure',
+    reason: 'log-dir-invalid',
   });
 });
 

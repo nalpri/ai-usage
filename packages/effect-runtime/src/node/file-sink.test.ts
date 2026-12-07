@@ -16,7 +16,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { Effect } from 'effect';
+import { Effect, Layer } from 'effect';
 import { runBoundaryEffect } from '../boundary';
 import type { WideEventSnapshot } from '../model';
 import { makeTestWideEventSinkLayer, WideEventSink } from '../sink';
@@ -25,10 +25,11 @@ import {
   appendLineToOwnedHandle,
   createFileWideEventSink,
   type FileWideEventWarning,
+  makeFileWideEventSinkLayer,
 } from './file-sink';
 import { makeEngineWideEventSinkLayer } from './index';
 import { acquireCooperativeLock, ensureOwnedLogDirectory, withCooperativeLock } from './lock';
-import { resolveWideEventLogDirectory } from './resolve-log-dir';
+import { LogEnvironmentError } from './log-environment';
 
 const tempDirs: string[] = [];
 
@@ -70,10 +71,24 @@ const sampleEvent = (id: string): WideEventSnapshot => ({
 const SYMLINK_ERROR = /symlink/;
 const permissionBits = (mode: number): number => mode % 0o1000;
 describe('node wide-event sinks', () => {
-  test('resolves absolute AI_USAGE_LOG_DIR override and rejects relative overrides', async () => {
-    const absolute = makeTempDir();
-    expect(await resolveWideEventLogDirectory({ AI_USAGE_LOG_DIR: absolute })).toBe(absolute);
-    expect(await resolveWideEventLogDirectory({ AI_USAGE_LOG_DIR: 'relative/logs' })).not.toBe('relative/logs');
+  test('fails to build the file sink layer when AI_USAGE_LOG_DIR is relative, instead of using the default', async () => {
+    // The layer reads the process environment (the CLI passes no directory), so this test sets it.
+    const previous = process.env.AI_USAGE_LOG_DIR;
+    process.env.AI_USAGE_LOG_DIR = 'relative/logs';
+    try {
+      const built = await Effect.runPromise(Effect.scoped(Layer.build(makeFileWideEventSinkLayer()))).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(built).toBeInstanceOf(LogEnvironmentError);
+      expect((built as LogEnvironmentError).variable).toBe('AI_USAGE_LOG_DIR');
+    } finally {
+      if (previous === undefined) {
+        delete process.env.AI_USAGE_LOG_DIR;
+      } else {
+        process.env.AI_USAGE_LOG_DIR = previous;
+      }
+    }
   });
 
   test('creates owned directory as 0700 and log files as 0600', async () => {

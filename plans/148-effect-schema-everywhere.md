@@ -1099,3 +1099,37 @@ The table passes unchanged after the conversion.
 - **First load.** Initial closure, gzip, measured with `closure-delta.ts`
   against a build of `f9f963c1`: 341,510 B before, 341,559 B after, +49 B
   (brotli -95 B). No `Bundle-Growth:` line was needed.
+
+## Execution note (2026-12-07): packet D3, part 2
+
+Inventory run on `dbdcb0d5` (the part 2 command, 49 lines, then the names read
+from the env objects those lines pass on). Classification:
+
+- **(a) presence flags, left:** `AI_USAGE_DELEGATION_DEPTH`
+  (`report-core/src/delegation-vocabulary.ts`), `NODE_ENV` passed into the
+  observability resources, `DBUS_SESSION_BUS_ADDRESS`
+  (`usage-engine-runtime/src/pull-request-source.ts` since plan 145 B), `PATH`
+  passed to `Bun.which`. The env objects handed to child processes
+  (allow-listed copies) are not reads.
+- **(b) already validated by a resolver, left:** the runtime paths
+  (`usage-engine-control/src/runtime-paths.ts`, `apps/cli/src/usage-paths.ts`),
+  the engine instance id, the web runtime mode, the two executables, and
+  `AI_USAGE_PERF` (part 1). `AI_USAGE_SVELTEKIT_PRIVATE_E2E_OVERRIDES === '1'`
+  stays fail-closed on purpose (plan 135 C): any other value means off.
+  `AI_USAGE_SERVICE_VERSION` matches the name grep but is a constant, not a read.
+- **(c) parsed and used without a check, converted:** `LOG_LEVEL` (any other
+  value meant `info`), `LOG_FORMAT` (any value but `json` meant the terminal
+  default) and `AI_USAGE_LOG_DIR` (a relative value was ignored, except under
+  `bun run start`).
+
+What changed: `packages/effect-runtime/src/node/log-environment.ts` owns one
+`LogEnvironmentError` (variable, issues, never the value) and the reader
+helper; `console-sink.ts` and `resolve-log-dir.ts` each own their schema. An
+unset variable keeps the default; any set value outside the vocabulary,
+including the empty string, is refused. `LOG_FORMAT=pretty` is accepted and
+means pretty, because `ConsoleLogFormat` already has it. The engine refuses
+before it touches the store, with `startupReason=log-level-invalid`,
+`log-format-invalid` or `log-dir-invalid`; the CLI exits with the error; the
+web server fails every request with it. `tools/start-production.ts` no longer
+judges the log directory, so one refusal (the engine's) covers every launch.
+No workspace-wide env module was added.
