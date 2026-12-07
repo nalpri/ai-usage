@@ -1488,8 +1488,9 @@ const SNAPSHOT_OUTCOMES: Readonly<Record<string, Outcome>> = {
   'schemaVersion 0': {
     refused: 'Unsupported snapshot schemaVersion',
   },
+  // Plan 148 decision 4: a present, unsupported version is reported first (recorded: 'Snapshot contains unknown fields').
   'schemaVersion 0 with an extra key': {
-    refused: 'Snapshot contains unknown fields',
+    refused: 'Unsupported snapshot schemaVersion',
   },
   'schemaVersion 0 with machine a number': {
     refused: 'Unsupported snapshot schemaVersion',
@@ -1497,8 +1498,9 @@ const SNAPSHOT_OUTCOMES: Readonly<Record<string, Outcome>> = {
   'schemaVersion 4': {
     refused: 'Unsupported snapshot schemaVersion',
   },
+  // Plan 148 decision 4: a present, unsupported version is reported first (recorded: 'Snapshot contains unknown fields').
   'schemaVersion 4 with an extra key': {
-    refused: 'Snapshot contains unknown fields',
+    refused: 'Unsupported snapshot schemaVersion',
   },
   'schemaVersion 4 with machine a number': {
     refused: 'Unsupported snapshot schemaVersion',
@@ -1506,8 +1508,9 @@ const SNAPSHOT_OUTCOMES: Readonly<Record<string, Outcome>> = {
   "schemaVersion '3'": {
     refused: 'Unsupported snapshot schemaVersion',
   },
+  // Plan 148 decision 4: a present, unsupported version is reported first (recorded: 'Snapshot contains unknown fields').
   "schemaVersion '3' with an extra key": {
-    refused: 'Snapshot contains unknown fields',
+    refused: 'Unsupported snapshot schemaVersion',
   },
   "schemaVersion '3' with machine a number": {
     refused: 'Unsupported snapshot schemaVersion',
@@ -1515,8 +1518,9 @@ const SNAPSHOT_OUTCOMES: Readonly<Record<string, Outcome>> = {
   'schemaVersion null': {
     refused: 'Unsupported snapshot schemaVersion',
   },
+  // Plan 148 decision 4: a present, unsupported version is reported first (recorded: 'Snapshot contains unknown fields').
   'schemaVersion null with an extra key': {
-    refused: 'Snapshot contains unknown fields',
+    refused: 'Unsupported snapshot schemaVersion',
   },
   'schemaVersion null with machine a number': {
     refused: 'Unsupported snapshot schemaVersion',
@@ -1605,8 +1609,9 @@ const SNAPSHOT_OUTCOMES: Readonly<Record<string, Outcome>> = {
   'an extra key and a row machine label that differs': {
     refused: 'Snapshot contains unknown fields',
   },
+  // Plan 148 decision 4: a present, unsupported version is reported first (recorded: 'Snapshot contains unknown fields').
   'an extra key and schemaVersion a number': {
-    refused: 'Snapshot contains unknown fields',
+    refused: 'Unsupported snapshot schemaVersion',
   },
   'an extra key and snapshotId a number': {
     refused: 'Snapshot contains unknown fields',
