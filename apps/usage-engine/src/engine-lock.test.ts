@@ -2041,6 +2041,67 @@ describe('usage engine writer lock', () => {
     await lock.release();
   });
 
+  describe('a lock temporary file that changes after the scavenger listed it', () => {
+    const listedTemporary = async () => {
+      const stateDirectory = await createFixture();
+      const databaseDirectory = path.dirname(databasePathFor(stateDirectory));
+      await mkdir(databaseDirectory, { mode: 0o700, recursive: true });
+      const temporaryPath = path.join(
+        databaseDirectory,
+        `.ai-usage-engine-lock-${process.pid}-22222222-2222-4222-8222-222222222222.tmp`,
+      );
+      await writeFile(temporaryPath, 'published by a peer\n', { mode: 0o600 });
+      return { stateDirectory, temporaryPath };
+    };
+
+    test('is a peer step when it is gone: a winner unlinks its temporary file after publication', async () => {
+      const { stateDirectory, temporaryPath } = await listedTemporary();
+      let removed = false;
+
+      const lock = await acquireUsageEngineLock({
+        afterLockTemporaryListed: async (listedPath) => {
+          if (listedPath === temporaryPath && !removed) {
+            removed = true;
+            await unlink(listedPath);
+          }
+        },
+        databasePath: databasePathFor(stateDirectory),
+        instanceId: INSTANCE_ID,
+        stateDirectory,
+      });
+
+      expect(removed).toBe(true);
+      await lock.release();
+    });
+
+    test('stays refused and preserved when it is replaced by a symlink', async () => {
+      const { stateDirectory, temporaryPath } = await listedTemporary();
+      let replaced = false;
+
+      const failure = await acquireUsageEngineLock({
+        afterLockTemporaryListed: async (listedPath) => {
+          if (listedPath === temporaryPath && !replaced) {
+            replaced = true;
+            await unlink(listedPath);
+            await symlink(path.join(path.dirname(listedPath), 'elsewhere'), listedPath);
+          }
+        },
+        databasePath: databasePathFor(stateDirectory),
+        instanceId: INSTANCE_ID,
+        stateDirectory,
+      }).then(
+        () => new Error('the acquisition resolved'),
+        (error: unknown) => error,
+      );
+
+      expect(failure).not.toBeInstanceOf(UsageEngineWriterLockContendedError);
+      expect(failure).toMatchObject({
+        message: expect.stringContaining('lock temporary file was suspicious and preserved'),
+      });
+      expect((await lstat(temporaryPath)).isSymbolicLink()).toBe(true);
+    });
+  });
+
   test('preserves and rejects an orphan rendezvous without a lock', async () => {
     const stateDirectory = await createFixture();
     const rendezvous = await publishUsageEngineRendezvous({

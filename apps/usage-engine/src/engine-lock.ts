@@ -92,6 +92,8 @@ type RecoveryClaimStep = 'adopted' | 'created' | 'elected' | 'listed' | 'opened'
 type RecoveryClaimStepHook = ((step: RecoveryClaimStep, claimPath: string) => Promise<void>) | undefined;
 
 export interface AcquireUsageEngineLockOptions {
+  /** @internal Step seam after the lock temporary file scavenger listed a temporary file, before it inspects it. */
+  readonly afterLockTemporaryListed?: (temporaryPath: string) => Promise<void>;
   /** @internal Fault injection after a missing replacement final is proven. */
   readonly afterPublishedLockRollbackAbsent?: (lockPath: string) => Promise<void>;
   /** @internal Fault injection after the replacement final is linked. */
@@ -1082,7 +1084,10 @@ const rollBackRecoveryClaim = async (
   }
 };
 
-const scavengeAbandonedLockTemporaryFiles = async (directory: ValidatedStateDirectory): Promise<void> => {
+const scavengeAbandonedLockTemporaryFiles = async (
+  directory: ValidatedStateDirectory,
+  afterListed: ((temporaryPath: string) => Promise<void>) | undefined,
+): Promise<void> => {
   await assertStateDirectoryUnchanged(directory);
   let entryCount = 0;
   const entries = await opendir(directory.path);
@@ -1097,13 +1102,19 @@ const scavengeAbandonedLockTemporaryFiles = async (directory: ValidatedStateDire
       continue;
     }
     const candidatePath = path.join(directory.path, entry.name);
-    const stats = await lstat(candidatePath).catch(() => undefined);
-    if (stats?.isFile() && !stats.isSymbolicLink() && stats.nlink === 2) {
+    await afterListed?.(candidatePath);
+    const stats = await lstatClaimPath(candidatePath);
+    if (stats === 'absent') {
+      // A winner unlinks its temporary file once its lock is published: a gone file is a peer's step.
+      continue;
+    }
+    if (stats !== 'unreadable' && stats.isFile() && !stats.isSymbolicLink() && stats.nlink === 2) {
       // The final-path recovery below owns exact two-link publication repair.
       continue;
     }
     if (
-      !stats?.isFile() ||
+      stats === 'unreadable' ||
+      !stats.isFile() ||
       stats.isSymbolicLink() ||
       stats.nlink !== 1 ||
       !hasCurrentOwner(stats.uid) ||
@@ -1538,6 +1549,7 @@ interface PreparedLock {
 }
 
 interface LockPublicationFaults {
+  readonly afterLockTemporaryListed?: ((temporaryPath: string) => Promise<void>) | undefined;
   readonly afterPublishedLockRollbackAbsent?: ((lockPath: string) => Promise<void>) | undefined;
   readonly afterRecoveredLockLinked?: ((lockPath: string) => Promise<void>) | undefined;
   readonly atRecoveryClaimStep?: RecoveryClaimStepHook;
@@ -1658,7 +1670,7 @@ const publishLock = async (
   // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
 ): Promise<{ readonly file: LockFile; readonly identity: FileIdentity }> => {
   const serializedMetadata = serializeLockMetadata(lockPath, metadata);
-  await scavengeAbandonedLockTemporaryFiles(directory);
+  await scavengeAbandonedLockTemporaryFiles(directory, faults.afterLockTemporaryListed);
   await scavengeAbandonedAcquisitionIntents(lockPath, directory, ownIntent);
   let recoveryClaim: RecoveryClaim | undefined;
   try {
@@ -1816,6 +1828,7 @@ export const inspectUsageEngineLock = async (databasePathValue: string): Promise
 };
 
 export const acquireUsageEngineLock = async ({
+  afterLockTemporaryListed,
   afterRecoveredLockLinked,
   atRecoveryClaimStep,
   afterStoreDirectoryCreated,
@@ -1881,6 +1894,7 @@ export const acquireUsageEngineLock = async ({
       }
     }
     acquired = await publishLock(lockPath, target.directory, target.databasePath, metadata, ownIntent, {
+      afterLockTemporaryListed,
       afterPublishedLockRollbackAbsent,
       afterRecoveredLockLinked,
       atRecoveryClaimStep,
