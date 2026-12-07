@@ -3,7 +3,9 @@
   import { css } from '@ai-usage/design-system/css';
   import { Tooltip } from '@ai-usage/design-system/svelte';
   import type { SessionOrigin } from '@ai-usage/report-core/session-query';
+  import { untrack } from 'svelte';
   import type { DashboardSearch } from '../../../foundation/dashboard/dashboard-search';
+  import { createDebouncedCommit } from '../../../foundation/navigation/debounced-commit';
   import CheckboxFilter from './checkbox-filter.svelte';
   import { shouldFocusReportFilter } from './filter-shortcut';
   import type { BreakdownNavigation } from './navigation';
@@ -30,7 +32,11 @@
     presentMachineLabel: (value: string) => string;
     search: DashboardSearch;
   } = $props();
+  /** The delay Work's query already uses: the report refetches once a short burst of typing ends. */
+  const QUERY_DEBOUNCE_MS = 150;
   let editingQuery = false;
+  let queryDraft = $state(untrack(() => search.q));
+  let lastSubmittedQuery = untrack(() => search.q);
   let queryInput = $state<HTMLInputElement | undefined>();
   let filtersOpen = $state(false);
   const activeDimensions = $derived(
@@ -56,7 +62,35 @@
     navigation.setQuery(value, editingQuery);
     editingQuery = true;
   };
+  const queryCommit = createDebouncedCommit((value: string) => {
+    lastSubmittedQuery = value.trim();
+    setQuery(value);
+  }, QUERY_DEBOUNCE_MS);
+  // The address is the source of truth for the query, except for our own pending write: an
+  // external change (history traversal, a shared link) drops that write and replaces the draft,
+  // our own echo never clobbers characters typed after it was submitted.
+  const syncDraft = (value: string): void => {
+    if (value !== lastSubmittedQuery) {
+      queryCommit.cancel();
+      lastSubmittedQuery = value;
+      queryDraft = value;
+    }
+  };
+  $effect(() => syncDraft(search.q));
+  $effect(() => () => queryCommit.cancel());
+  // A history traversal restores another entry: a pending write must not land on it, and the
+  // draft goes back to the last committed query until the sync rule adopts the restored one.
+  // It runs before the shell's traversal blur, which would otherwise flush the pending write.
+  const dropPendingQuery = (): void => {
+    queryCommit.cancel();
+    queryDraft = lastSubmittedQuery;
+  };
+  const scheduleQuery = (value: string): void => {
+    queryDraft = value;
+    queryCommit.schedule(value);
+  };
   const commitQuery = (): void => {
+    queryCommit.flush();
     editingQuery = false;
   };
   const focusSearch = (event: KeyboardEvent): void => {
@@ -84,7 +118,7 @@
   };
 </script>
 
-<svelte:window onkeydown={focusSearch} />
+<svelte:window onkeydown={focusSearch} onpopstate={dropPendingQuery} />
 
 <div class={toolbar} data-dashboard-filter-stack>
   <input
@@ -92,7 +126,7 @@
     aria-label="Filter sessions by title, project, model, provider, or harness"
     class={field}
     onblur={commitQuery}
-    oninput={(event) => setQuery(event.currentTarget.value)}
+    oninput={(event) => scheduleQuery(event.currentTarget.value)}
     onkeydown={(event) => {
       if (event.key === 'Enter') {
         commitQuery();
@@ -100,7 +134,7 @@
     }}
     placeholder="Filter by title, project, model…  ( / )"
     title="Search matches source title text, project and model. Display titles omit some Markdown formatting."
-    value={search.q}
+    value={queryDraft}
     bind:this={queryInput}
   >
   <button

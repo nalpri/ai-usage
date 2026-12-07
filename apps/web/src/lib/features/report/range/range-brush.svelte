@@ -21,11 +21,13 @@
   import { untrack } from 'svelte';
   import type { DashboardDateRangeSearch, DashboardSearch } from '../../../foundation/dashboard/dashboard-search';
   import { dateFromIndex } from '../../../foundation/date-range';
+  import { createDebouncedCommit } from '../../../foundation/navigation/debounced-commit';
   import type { SearchNavigationIntent, SearchNavigationOptions } from '../../../foundation/navigation/search-intent';
   import { createSearchEditRun } from '../../../foundation/navigation/svelte/dashboard-url';
   import { fmtDateOnly } from '../../../foundation/presentation/format';
   import {
     createTimeRangeControlState,
+    KEYBOARD_RANGE_SETTLE_MS,
     type TimeRangeControlState,
     type TimeRangeSelectionIndexes,
     transitionTimeRangeControl,
@@ -164,6 +166,22 @@
     return true;
   };
 
+  // A keyboard series commits once, after its last key settles; blur and a pointer press settle it
+  // at once, and an unmounted brush leaves no commit behind.
+  const keyboardSettle = createDebouncedCommit(() => {
+    applyTransition({ type: 'keyboardSettle' });
+  }, KEYBOARD_RANGE_SETTLE_MS);
+  $effect(() => () => keyboardSettle.cancel());
+  // A history traversal restores another address: the series is dropped, not committed over it.
+  // The shell blurs the focused handle during the traversal, so this runs before that blur flushes.
+  const dropKeyboardSeries = (): void => {
+    keyboardSettle.cancel();
+    if (controlState.interaction.type === 'keyboard-run') {
+      uncommittedPointerRange = undefined;
+      applyTransition({ type: 'keyboardCancel' });
+    }
+  };
+
   const captureHandledPointer = (event: PointerEvent, handled: boolean): void => {
     if (!handled) {
       return;
@@ -173,6 +191,7 @@
   };
 
   const beginHandle = (event: PointerEvent, handle: 'start' | 'end'): void => {
+    keyboardSettle.flush();
     const target = event.currentTarget as HTMLElement;
     const trackWidth = target.parentElement?.getBoundingClientRect().width ?? 0;
     captureHandledPointer(
@@ -190,6 +209,7 @@
   };
 
   const beginPan = (event: PointerEvent): void => {
+    keyboardSettle.flush();
     const target = event.currentTarget as HTMLElement;
     const trackWidth = target.parentElement?.getBoundingClientRect().width ?? 0;
     captureHandledPointer(
@@ -237,8 +257,11 @@
     }
     event.preventDefault();
     event.stopPropagation();
+    keyboardSettle.schedule(undefined);
   };
 </script>
+
+<svelte:window onpopstate={dropKeyboardSeries} />
 
 <div class={timeSliderBrushColumn} data-report-range-part="period-brush">
   <div
@@ -274,6 +297,7 @@
         aria-valuenow={index}
         aria-valuetext={handleValueText(edge)}
         class={timeSliderThumb}
+        onblur={() => keyboardSettle.flush()}
         onkeydown={(event) => onHandleKeydown(event, edge)}
         onlostpointercapture={finishPointer}
         onpointercancel={finishPointer}

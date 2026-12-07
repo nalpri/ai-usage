@@ -794,6 +794,43 @@ test('updates the date range and opens a session drawer', async ({ page }) => {
   await expect(page.getByRole('dialog')).toHaveCount(0);
 });
 
+test('selecting a session title does not open the detail', async ({ page }) => {
+  await openHydratedReport(page, '/?tab=sessions');
+  const titleCell = page.locator('tbody tr').first().locator('td').first();
+  await expect(titleCell).toBeVisible();
+  // The box of the title's first text run, so the drag starts and ends on text.
+  const textBox = await titleCell.evaluate((cell) => {
+    const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT, {
+      acceptNode: (node) =>
+        (node.textContent ?? '').trim().length > 3 ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP,
+    });
+    const text = walker.nextNode();
+    if (!text) {
+      return null;
+    }
+    const range = document.createRange();
+    range.selectNodeContents(text);
+    const { bottom, left, right, top } = range.getClientRects()[0] ?? range.getBoundingClientRect();
+    return { bottom, left, right, top };
+  });
+  if (!textBox) {
+    throw new Error('The first session row must render a title');
+  }
+  const y = (textBox.top + textBox.bottom) / 2;
+  await page.mouse.move(textBox.left + 1, y);
+  await page.mouse.down();
+  await page.mouse.move(textBox.right - 1, y, { steps: 6 });
+  await page.mouse.up();
+
+  expect((await page.evaluate(() => window.getSelection()?.toString() ?? '')).trim()).not.toBe('');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page).toHaveURL(LIST_URL_PATTERN);
+
+  // A plain click, which collapses the selection first, still opens the detail.
+  await titleCell.click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+});
+
 test('opens a session from Overview without leaving the current analysis', async ({ page }) => {
   await openHydratedReport(page);
 

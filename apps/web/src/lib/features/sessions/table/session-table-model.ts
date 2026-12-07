@@ -49,3 +49,23 @@ export const toggleSessionRowExpanded = (expanded: ExpandedState, rowId: string)
   const current = typeof expanded === 'object' ? expanded : {};
   return { ...current, [rowId]: !current[rowId] };
 };
+
+/**
+ * A row click that ends a drag selection is a copy gesture, not a request to open the row: it is
+ * ignored when the document selection holds non-blank text that touches the row and that the
+ * press itself made. `selectedAtPress` is the selection's text when the pointer went down: a
+ * click on a selection that already existed is a plain click, since the browser keeps that
+ * selection until the click. A double or triple click still opens on its first click, before
+ * any selection exists.
+ */
+export const isTextSelectionGesture = (
+  selection: Pick<Selection, 'containsNode' | 'isCollapsed' | 'toString'> | null,
+  row: Node,
+  selectedAtPress: string,
+): boolean => {
+  if (selection === null || selection.isCollapsed) {
+    return false;
+  }
+  const selected = selection.toString();
+  return selected.trim() !== '' && selected !== selectedAtPress && selection.containsNode(row, true);
+};

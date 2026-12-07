@@ -577,6 +577,73 @@ test('groups the timeline by campaign, machine, and origin with matching legends
   await expect(activity.getByRole('button', { name: DELEGATED_LEGEND_PATTERN })).toContainText('Delegated');
 });
 
+test('a keyboard series on a brush handle commits one range', async ({ page }) => {
+  // Paused page timers: the 600 ms keyboard settle elapses only when the test advances the clock.
+  await page.clock.install();
+  await openHydratedReport(page);
+  const explorer = await openActivityExplorer(page);
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000);
+  const startHandle = explorer.getByRole('slider', { name: 'Start date' });
+  const seriesStart = Number(await startHandle.getAttribute('aria-valuenow'));
+  const beforeUrl = page.url();
+  const beforeKey = await navigationEntryKey(page);
+  // One navigation emits several events for one address: count changes from the last seen one.
+  const addresses: string[] = [];
+  let lastAddress = beforeUrl;
+  page.on('framenavigated', (frame) => {
+    if (frame === page.mainFrame() && frame.url() !== lastAddress) {
+      lastAddress = frame.url();
+      addresses.push(lastAddress);
+    }
+  });
+
+  await startHandle.focus();
+  for (let key = 0; key < 3; key += 1) {
+    await page.keyboard.press('ArrowRight');
+  }
+  // The handle follows every key at once; the address waits for the series to settle.
+  await expect(startHandle).toHaveAttribute('aria-valuenow', String(seriesStart + 3));
+  await page.clock.runFor(500);
+  await page.waitForTimeout(300);
+  expect(page.url()).toBe(beforeUrl);
+
+  await page.clock.runFor(100);
+  await expect.poll(() => page.url()).not.toBe(beforeUrl);
+  await page.waitForTimeout(300);
+  expect(addresses).toHaveLength(1);
+  await expect(startHandle).toHaveAttribute('aria-valuenow', String(seriesStart + 3));
+
+  // One history entry for the whole series: Back returns to the range before it.
+  await nextNavigationEntryKey(page, beforeKey);
+  await page.goBack();
+  await expect.poll(() => page.url()).toBe(beforeUrl);
+});
+
+test('a history traversal during a keyboard series drops the series', async ({ page }) => {
+  await page.clock.install();
+  await openHydratedReport(page);
+  const restoredUrl = page.url();
+  const period = reportPeriodFor(page);
+  await period.getByRole('button', { exact: true, name: '90d' }).click();
+  await expect.poll(() => reportRangeValue(page)).toContain('90d');
+  await waitForFocusedReportSettled(page);
+  const explorer = await openActivityExplorer(page);
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000);
+  const startHandle = explorer.getByRole('slider', { name: 'Start date' });
+  const seriesStart = Number(await startHandle.getAttribute('aria-valuenow'));
+
+  await startHandle.focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(startHandle).toHaveAttribute('aria-valuenow', String(seriesStart + 1));
+  await page.goBack();
+  await expect.poll(() => page.url()).toBe(restoredUrl);
+  // Past the settle deadline: the dropped series must not commit over the restored entry.
+  await page.clock.runFor(1000);
+  await page.waitForTimeout(300);
+  expect(page.url()).toBe(restoredUrl);
+  expect(reportRangeValue(page)).toBeNull();
+});
+
 test('commits preset, text, keyboard, and pointer report ranges to the URL', async ({ page }) => {
   await openHydratedReport(page);
 
