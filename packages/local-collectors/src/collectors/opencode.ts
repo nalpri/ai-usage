@@ -6,6 +6,7 @@ import {
 import { readLocalGitRepository } from '@ai-usage/local-machine/local-git';
 import { type LocalHistoryDatabase, LocalHistoryStorage } from '@ai-usage/local-machine/local-history';
 import {
+  createOpenCodeMessageClaims,
   OPENCODE_DIRECT_USER_PART_PREDICATE,
   OPENCODE_MESSAGE_METRIC_COLUMNS,
   OPENCODE_SCHEMA_SQL,
@@ -302,29 +303,16 @@ const readOpenCodeDatabaseFacts = (
         facts.rejectedSessionIds.add(sessionId);
       }
     };
-    // Message ids already taken from a schema read earlier. The legacy tables
-    // are read first (`openCodeSchemaKinds`): a message present in both is the
-    // original there and a migration copy with a stamped `time.completed` in
-    // `session_message`.
-    const claimedMessageIds = new Set<string>();
+    // The legacy tables are read first (`openCodeSchemaKinds`): a message present
+    // in both is the original there and a migration copy with a stamped
+    // `time.completed` in `session_message`.
+    const claims = createOpenCodeMessageClaims();
     const limit = openCodeSkillPartLimit();
 
     for (const tableSet of tableSets) {
       const span = (name: string) => `aiUsage.collect.opencode.db.query.${name}`;
       const isCurrent = tableSet.kind === 'v2';
-      // Several rows of one schema may share a message id (a message's skill
-      // parts); only an id taken by an earlier schema is a duplicate.
-      const schemaMessageIds = new Set<string>();
-      const claim = (messageId: string | null): boolean => {
-        if (messageId === null) {
-          return true;
-        }
-        if (claimedMessageIds.has(messageId)) {
-          return false;
-        }
-        schemaMessageIds.add(messageId);
-        return true;
-      };
+      const claim = claims.beginSchema();
 
       const sessionRows = yield* withPerfSpan(span('sessions'), db.all<SessionRow>(tableSet.sessionSql), (rows) => ({
         db: source,
@@ -451,9 +439,6 @@ const readOpenCodeDatabaseFacts = (
         if (claim(optionalId(row.message_id))) {
           facts.skillPartRows.push(row);
         }
-      }
-      for (const messageId of schemaMessageIds) {
-        claimedMessageIds.add(messageId);
       }
     }
 
@@ -702,11 +687,6 @@ export const classifyOpenCodeTitle = (
   }
   return { name: normalized, source: 'ai' };
 };
-
-export const collectOpenCode = Effect.gen(function* () {
-  const result = yield* collectOpenCodeResult;
-  return result.rows;
-});
 
 export const collectOpenCodeResult: Effect.Effect<OpenCodeCollectionResult, never, LocalHistoryStorage> = Effect.gen(
   function* () {

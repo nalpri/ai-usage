@@ -6,40 +6,49 @@ import {
   createWorkAttentionClient,
   parseWorkAttentionDataset,
   resolveWorkAttentionClient,
+  WorkAttentionQueryError,
   type WorkAttentionRpc,
 } from './work-attention-client';
 
 const dataset = syntheticWorkAttentionDataset();
 const rpcAnswering = (answer: () => Promise<unknown>): WorkAttentionRpc => ({ work: { attention: answer } });
 const serialized = (): unknown => JSON.parse(JSON.stringify(dataset));
+const failureOf = async (read: Promise<unknown>): Promise<WorkAttentionQueryError> => {
+  try {
+    await read;
+  } catch (error) {
+    if (error instanceof WorkAttentionQueryError) {
+      return error;
+    }
+    throw error;
+  }
+  throw new Error('Expected the read to reject; no failure is ever answered as a value.');
+};
 
 describe('Work attention client narrowing', () => {
-  test('accepts a well-formed envelope and returns the dataset typed by the shared contract', async () => {
+  test('accepts a well-formed dataset and returns it typed by the shared contract', async () => {
     const calls: unknown[] = [];
     const client = createWorkAttentionClient(
       rpcAnswering((...input) => {
         calls.push(input);
-        return Promise.resolve({ data: serialized(), ok: true });
+        return Promise.resolve(serialized());
       }),
     );
     const result = await client.attention({ limit: 100, machineId: null });
-    expect(result.ok).toBe(true);
-    if (result.ok) {
-      expect(result.data.roots).toHaveLength(dataset.roots.length);
-      expect(result.data.roots[0]?.session).toEqual(dataset.roots[0]?.session ?? null);
-      expect(result.data.coverage.desktopSessions.filesParsed).toBe(39);
-    }
+    expect(result.roots).toHaveLength(dataset.roots.length);
+    expect(result.roots[0]?.session).toEqual(dataset.roots[0]?.session ?? null);
+    expect(result.coverage.desktopSessions.filesParsed).toBe(39);
     expect(calls).toEqual([[{ limit: 100, machineId: null }, {}]]);
   });
   test('the rpc receives the normalized request and the abort signal', async () => {
     const seen: unknown[] = [];
     const controller = new AbortController();
-    const client = createWorkAttentionClient(rpcAnswering(() => Promise.resolve({ data: serialized(), ok: true })));
+    const client = createWorkAttentionClient(rpcAnswering(() => Promise.resolve(serialized())));
     const spy: WorkAttentionRpc = {
       work: {
         attention: (input, options) => {
           seen.push(input, options?.signal === controller.signal);
-          return Promise.resolve({ data: serialized(), ok: true });
+          return Promise.resolve(serialized());
         },
       },
     };
@@ -50,73 +59,63 @@ describe('Work attention client narrowing', () => {
   });
   test.each([
     ['not an object', 'nope'],
-    ['missing ok', { data: dataset }],
-    ['data without roots', { data: { ...dataset, roots: undefined }, ok: true }],
-    [
-      'root with an unknown attention',
-      { data: { ...dataset, roots: [{ ...dataset.roots[0], attention: 'urgent' }] }, ok: true },
-    ],
+    ['a legacy success envelope', { data: dataset, ok: true }],
+    ['a legacy failure envelope', { error: { message: 'Demo serves no store.', tag: 'ForbiddenDemo' }, ok: false }],
+    ['data without roots', { ...dataset, roots: undefined }],
+    ['root with an unknown attention', { ...dataset, roots: [{ ...dataset.roots[0], attention: 'urgent' }] }],
     [
       'root with an unknown fact kind',
       {
-        data: {
-          ...dataset,
-          roots: [
-            {
-              ...dataset.roots[0],
-              facts: [{ id: 'x', kind: 'rumour', provenance: dataset.roots[0]?.facts[0]?.provenance }],
-            },
-          ],
-        },
-        ok: true,
+        ...dataset,
+        roots: [
+          {
+            ...dataset.roots[0],
+            facts: [{ id: 'x', kind: 'rumour', provenance: dataset.roots[0]?.facts[0]?.provenance }],
+          },
+        ],
       },
     ],
-    ['total below the served roots', { data: { ...dataset, totalRoots: 1 }, ok: true }],
-    [
-      'root without the reconsidered flag',
-      { data: { ...dataset, roots: [{ ...dataset.roots[0], reconsidered: undefined }] }, ok: true },
-    ],
-    ['too many roots', { data: { ...dataset, roots: Array.from({ length: 201 }, () => dataset.roots[0]) }, ok: true }],
-    ['error without a known tag', { error: { message: 'x', tag: 'Teapot' }, ok: false }],
-  ])('rejects a malformed envelope (%s) as a typed failure without inventing data', async (_label, response) => {
+    ['total below the served roots', { ...dataset, totalRoots: 1 }],
+    ['root without the reconsidered flag', { ...dataset, roots: [{ ...dataset.roots[0], reconsidered: undefined }] }],
+    ['too many roots', { ...dataset, roots: Array.from({ length: 201 }, () => dataset.roots[0]) }],
+  ])('rejects a malformed answer (%s) as a typed failure without inventing data', async (_label, response) => {
     const client = createWorkAttentionClient(rpcAnswering(() => Promise.resolve(response)));
-    const result = await client.attention({});
-    expect(result).toEqual({
-      error: { message: 'The Work attention response did not match the shared contract.', tag: 'MalformedResponse' },
-      ok: false,
-    });
+    const failure = await failureOf(client.attention({}));
+    expect([failure.tag, failure.message]).toEqual([
+      'MalformedResponse',
+      'The Work attention response did not match the shared contract.',
+    ]);
   });
-  test('passes the envelope error tags through and maps defined oRPC errors', async () => {
-    const forbidden = createWorkAttentionClient(
-      rpcAnswering(() =>
-        Promise.resolve({ error: { message: 'Demo serves no store.', tag: 'ForbiddenDemo' }, ok: false }),
-      ),
+  test('a defined oRPC error rejects with its tag and message', async () => {
+    for (const code of ['ForbiddenDemo', 'IncompatibleStore', 'Unavailable'] as const) {
+      const defined = new ORPCError(code, { defined: true, message: `Answer: ${code}.` });
+      const failure = await failureOf(
+        createWorkAttentionClient(rpcAnswering(() => Promise.reject(defined))).attention({}),
+      );
+      expect([failure.tag, failure.message]).toEqual([code, `Answer: ${code}.`]);
+      expect(failure.cause).toBe(defined);
+    }
+    // A code the procedure does not declare is not trusted: one generic unavailability.
+    const undeclared = await failureOf(
+      createWorkAttentionClient(
+        rpcAnswering(() => Promise.reject(new ORPCError('Conflict', { defined: true, message: 'Changed.' }))),
+      ).attention({}),
     );
-    expect(await forbidden.attention({})).toEqual({
-      error: { message: 'Demo serves no store.', tag: 'ForbiddenDemo' },
-      ok: false,
-    });
-    const thrown = createWorkAttentionClient(
-      rpcAnswering(() => Promise.reject(new ORPCError('IncompatibleStore', { defined: true, message: 'Schema 3.' }))),
-    );
-    expect(await thrown.attention({})).toEqual({
-      error: { message: 'Schema 3.', tag: 'IncompatibleStore' },
-      ok: false,
-    });
+    expect([undeclared.tag, undeclared.message]).toEqual([
+      'Unavailable',
+      'Work attention observations are unavailable.',
+    ]);
   });
   test('maps transport failures to one generic unavailability without the transport message', async () => {
     const client = createWorkAttentionClient(rpcAnswering(() => Promise.reject(new Error('ECONNREFUSED 127.0.0.1'))));
-    const result = await client.attention({});
-    expect(result.ok).toBe(false);
-    expect(JSON.stringify(result)).not.toContain('ECONNREFUSED');
-    if (!result.ok) {
-      expect(result.error.tag).toBe('Unavailable');
-    }
+    const failure = await failureOf(client.attention({}));
+    expect(failure.tag).toBe('Unavailable');
+    expect(failure.message).not.toContain('ECONNREFUSED');
   });
   test('an aborted call rejects with the abort reason instead of a result', async () => {
     const controller = new AbortController();
     controller.abort();
-    const client = createWorkAttentionClient(rpcAnswering(() => Promise.resolve({ data: serialized(), ok: true })));
+    const client = createWorkAttentionClient(rpcAnswering(() => Promise.resolve(serialized())));
     await expect(client.attention({}, { signal: controller.signal })).rejects.toBeDefined();
   });
   test('the integration seam reads work.attention through the contract client', async () => {
@@ -125,17 +124,14 @@ describe('Work attention client narrowing', () => {
       work: {
         attention: (input: unknown) => {
           calls.push(input);
-          return Promise.resolve({ data: serialized(), ok: true });
+          return Promise.resolve(serialized());
         },
       },
     };
     const result = await resolveWorkAttentionClient(rpc as never).attention({ limit: 20 });
     expect(calls).toHaveLength(1);
     expect(calls[0]).toMatchObject({ limit: 20 });
-    expect(result.ok).toBe(true);
-    if (result.ok) {
-      expect(result.data.roots.length).toBe(dataset.roots.length);
-    }
+    expect(result.roots.length).toBe(dataset.roots.length);
   });
 });
 
@@ -221,11 +217,11 @@ test('project scope and exploration window reach the transport instead of being 
     work: {
       attention: (received) => {
         seen.push(received);
-        return Promise.resolve({ ok: true, data: dataset });
+        return Promise.resolve(dataset);
       },
     },
   });
   const input = { limit: 100, scope: { kind: 'project-label' as const, projectLabel: 'ai-usage' }, sinceDays: 180 };
-  expect((await client.attention(input)).ok).toBe(true);
+  expect((await client.attention(input)).roots).toHaveLength(dataset.roots.length);
   expect(seen).toEqual([input]);
 });

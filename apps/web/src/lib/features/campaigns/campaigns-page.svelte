@@ -150,8 +150,7 @@
   );
   const bootstrap = $derived(bootstrapQuery.data ?? null);
   // A refused bootstrap is a Query error, and Query clears the error of a query without data while it
-  // asks again. The failure stays shown, its Retry busy, until an answer settles, also while the retry
-  // waits for the network.
+  // asks again. The failure stays shown, its Retry busy, until an answer settles.
   const retainedBootstrapFailure = createRetainedQueryFailure(() => bootstrapQuery);
   const bootstrapFailure = $derived(retainedBootstrapFailure.current);
   const labelsQuery = createQuery(() =>

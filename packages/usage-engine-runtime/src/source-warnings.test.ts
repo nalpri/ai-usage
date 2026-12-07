@@ -555,10 +555,7 @@ describe('source warning publication boundary', () => {
     test('counts a file without a usable modification time with the files that could not be read', async () => {
       const home = await seedRegistry({ 'account-a/org-a/local_one.json': session('one') });
       const storage = createLocalHistoryStorage(home);
-      const readFileMetadata = storage.readFileMetadata?.bind(storage);
-      if (readFileMetadata === undefined) {
-        throw new Error('The local history storage must expose file metadata.');
-      }
+      const readFileMetadata = storage.readFileMetadata.bind(storage);
       const collection = await collect({
         ...storage,
         readFileMetadata: (filePath) =>

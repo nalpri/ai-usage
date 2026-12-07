@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import {
+  clampPercent,
   createProviderStatusDataset,
   limitWindowRemainingPercent,
   limitWindowSeverity,
@@ -193,6 +194,153 @@ describe('provider status', () => {
       '2026-01-01T06:00:00.000Z',
       '2026-01-01T07:00:00.000Z',
     ]);
+  });
+
+  test('drops a Codex field no number or date can be read from instead of throwing', () => {
+    // Valid JSON whose objects have no callable valueOf/toString: `Number()` or `String()` on them throws.
+    const unreadable = JSON.parse('{"valueOf":1,"toString":1}');
+    const nullToString = JSON.parse('{"toString":null}');
+    const read = () =>
+      normalizeCodexRateLimitStatus({
+        generatedAt: '2026-01-01T00:00:00.000Z',
+        source: 'local-history',
+        rateLimits: {
+          credits: unreadable,
+          primary: { used_percent: nullToString, window_minutes: unreadable, resets_at: unreadable },
+          secondary: { used_percent: 40, limit_window_seconds: nullToString, reset_at: nullToString },
+        },
+      });
+
+    expect(read).not.toThrow();
+    const status = read();
+    expect(status?.resetCreditsAvailable).toBeUndefined();
+    expect(
+      status?.windows.map((window) => [window.id, window.usedPercent, window.limitSeconds, window.resetsAt]),
+    ).toEqual([
+      ['primary', null, null, null],
+      ['secondary', 40, null, null],
+    ]);
+  });
+
+  test('leaves out a Codex value the status validator would refuse, never reading it as 0', () => {
+    const read = (rateLimits: unknown) =>
+      normalizeCodexRateLimitStatus({ generatedAt: '2026-01-01T00:00:00.000Z', source: 'local-history', rateLimits });
+    const status = read({
+      credits: -5,
+      primary: { used_percent: '   ', window_minutes: 1e308, resets_at: '+275760-09-13T00:00:00Z' },
+      secondary: { used_percent: '\t', window_minutes: '1e400', reset_at: 300_000_000_000 },
+    });
+
+    expect(status).not.toBeNull();
+    expect(parseProviderStatusDataset(createProviderStatusDataset(status ? [status] : []))).not.toBeNull();
+    expect(status).not.toHaveProperty('resetCreditsAvailable');
+    expect(status).not.toHaveProperty('creditsBalance');
+    expect(
+      status?.windows.map((window) => [window.id, window.usedPercent, window.limitSeconds, window.resetsAt]),
+    ).toEqual([
+      ['primary', null, null, null],
+      ['secondary', null, null, null],
+    ]);
+    for (const credits of ['', '   ', '\t', 'Infinity', '1e400']) {
+      expect(read({ credits })).not.toHaveProperty('resetCreditsAvailable');
+    }
+    expect(read({ credits: ' 3 ' })).toMatchObject({ creditsBalance: '3', resetCreditsAvailable: 3 });
+    expect(read({ credits: 0 })).toMatchObject({ creditsBalance: '0', resetCreditsAvailable: 0 });
+  });
+
+  test('reads a blank percentage as absent and a numeric one as before', () => {
+    expect([' ', '\t', '', '\n'].map(clampPercent)).toEqual([null, null, null, null]);
+    expect([' 30 ', '0', 0, -5, 150, '1e400'].map(clampPercent)).toEqual([30, 0, 0, 0, 100, null]);
+  });
+
+  // The reading order is the top-level primary and secondary windows, then each additional limit under the
+  // record the windows come from (index order, primary before secondary), then the additional limits at the
+  // payload root when that record is nested under `rate_limit`. The first window that claims an id is kept.
+  const repeatedWindowIds: ReadonlyArray<{ id: string; name: string; rateLimits: Record<string, unknown> }> = [
+    {
+      name: 'a limit name and a model name that are the same (the named item, index 0, is first)',
+      id: 'm:primary',
+      rateLimits: {
+        additional_rate_limits: [
+          { limit_name: 'm', primary: { used_percent: 11, window_minutes: 300 } },
+          { model: 'm', primary: { used_percent: 22, window_minutes: 300 } },
+        ],
+      },
+    },
+    {
+      name: 'two items with the same limit name (index 0 is first)',
+      id: 'm:primary',
+      rateLimits: {
+        additional_rate_limits: [
+          { limit_name: 'm', primary: { used_percent: 11, window_minutes: 300 } },
+          { limit_name: 'm', primary: { used_percent: 22, window_minutes: 300 } },
+        ],
+      },
+    },
+    {
+      name: 'a limit named like the fallback of an unnamed item (the named item, index 0, is first)',
+      id: 'additional-2:primary',
+      rateLimits: {
+        additional_rate_limits: [
+          { limit_name: 'additional-2', primary: { used_percent: 11, window_minutes: 300 } },
+          { primary: { used_percent: 22, window_minutes: 300 } },
+        ],
+      },
+    },
+    {
+      name: 'one limit under the nested rate_limit and at the payload root (the nested one is first)',
+      id: 'm:primary',
+      rateLimits: {
+        rate_limit: {
+          additional_rate_limits: [{ limit_name: 'm', primary: { used_percent: 11, window_minutes: 300 } }],
+        },
+        additional_rate_limits: [{ limit_name: 'm', primary: { used_percent: 22, window_minutes: 300 } }],
+      },
+    },
+    // The store writes a lone UTF-16 surrogate as U+FFFD, so these ids are one key there: the emitted id is
+    // already in that form, and only the first window is kept.
+    {
+      name: 'two different lone surrogates as limit names (index 0 is first)',
+      id: '�:primary',
+      rateLimits: {
+        additional_rate_limits: [
+          { limit_name: '\ud800', primary: { used_percent: 11, window_minutes: 300 } },
+          { limit_name: '\udbff', primary: { used_percent: 22, window_minutes: 300 } },
+        ],
+      },
+    },
+    {
+      name: 'a lone surrogate beside U+FFFD itself (index 0 is first)',
+      id: '�:primary',
+      rateLimits: {
+        additional_rate_limits: [
+          { limit_name: '\ud800', primary: { used_percent: 11, window_minutes: 300 } },
+          { limit_name: '�', primary: { used_percent: 22, window_minutes: 300 } },
+        ],
+      },
+    },
+    {
+      name: 'two different lone surrogates as model names (index 0 is first)',
+      id: '�:primary',
+      rateLimits: {
+        additional_rate_limits: [
+          { model: '\ud800', primary: { used_percent: 11, window_minutes: 300 } },
+          { model: '\udc00', primary: { used_percent: 22, window_minutes: 300 } },
+        ],
+      },
+    },
+  ];
+
+  test.each(repeatedWindowIds)('keeps the first Codex window that claims an id: $name', ({ id, rateLimits }) => {
+    const status = normalizeCodexRateLimitStatus({
+      generatedAt: '2026-01-01T00:00:00.000Z',
+      source: 'local-history',
+      rateLimits,
+    });
+
+    // Exactly one window holds the id, and it is the first one read (used 11), not the later one (used 22).
+    expect(status?.windows.map((window) => [window.id, window.usedPercent])).toEqual([[id, 11]]);
+    expect(status?.windows.every((window) => window.id.isWellFormed())).toBe(true);
   });
 
   test('normalizes nested reset credit payloads', () => {

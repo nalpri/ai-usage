@@ -57,7 +57,7 @@ describe('Work attention Query identity and policy', () => {
     const client: WorkAttentionClient = {
       attention: (input) => {
         seen.push(input);
-        return Promise.resolve({ data: dataset, ok: true });
+        return Promise.resolve(dataset);
       },
     };
     const queryClient = createHydratedWebQueryClient({ dehydratedState: { mutations: [], queries: [] } });
@@ -93,7 +93,7 @@ describe('Work attention Query identity and policy', () => {
     ]);
   });
   test('follows the named collection-facts-swr policy and only runs in the browser when enabled', () => {
-    const client: WorkAttentionClient = { attention: () => Promise.resolve({ data: dataset, ok: true }) };
+    const client: WorkAttentionClient = { attention: () => Promise.resolve(dataset) };
     const options = workAttentionQueryOptions(client, workAttentionRequest(), { browser: true, enabled: true });
     expect(options.staleTime).toBe(COLLECTION_FACTS_STALE_TIME_MS);
     expect(options.refetchOnMount).toBe(true);
@@ -105,11 +105,11 @@ describe('Work attention Query identity and policy', () => {
       false,
     );
   });
-  test('unwraps the envelope and surfaces a typed failure that keeps its tag', async () => {
+  test('surfaces the client’s typed failure as the query error, keeping its tag', async () => {
     const queryClient = createHydratedWebQueryClient({ dehydratedState: { mutations: [], queries: [] } });
     const failing: WorkAttentionClient = {
       attention: () =>
-        Promise.resolve({ error: { message: 'Schema 3 is older than 4.', tag: 'IncompatibleStore' }, ok: false }),
+        Promise.reject(new WorkAttentionQueryError({ message: 'Schema 3 is older than 4.', tag: 'IncompatibleStore' })),
     };
     try {
       await expect(
@@ -121,7 +121,7 @@ describe('Work attention Query identity and policy', () => {
       const succeeding: WorkAttentionClient = {
         attention: (input) => {
           requests.push(input);
-          return Promise.resolve({ data: dataset, ok: true });
+          return Promise.resolve(dataset);
         },
       };
       const data = await queryClient.fetchQuery(
@@ -135,7 +135,7 @@ describe('Work attention Query identity and policy', () => {
   });
   test('a hydrated answer is served fresh without touching the client again', async () => {
     const source = createHydratedWebQueryClient({ dehydratedState: { mutations: [], queries: [] } });
-    const client: WorkAttentionClient = { attention: () => Promise.resolve({ data: dataset, ok: true }) };
+    const client: WorkAttentionClient = { attention: () => Promise.resolve(dataset) };
     await source.fetchQuery(
       workAttentionQueryOptions(client, workAttentionRequest(), { browser: true, enabled: true }),
     );
@@ -165,7 +165,7 @@ describe('Work attention Query identity and policy', () => {
   });
   test('a browser mount of the server-rendered answer reads once per page load; a stale one is read again', async () => {
     const source = createHydratedWebQueryClient({ dehydratedState: { mutations: [], queries: [] } });
-    const server: WorkAttentionClient = { attention: () => Promise.resolve({ data: dataset, ok: true }) };
+    const server: WorkAttentionClient = { attention: () => Promise.resolve(dataset) };
     await source.fetchQuery(
       workAttentionQueryOptions(server, workAttentionRequest(), { browser: true, enabled: true }),
     );
@@ -176,7 +176,7 @@ describe('Work attention Query identity and policy', () => {
     const browser: WorkAttentionClient = {
       attention: () => {
         reads += 1;
-        return Promise.resolve({ data: dataset, ok: true });
+        return Promise.resolve(dataset);
       },
     };
     const options = workAttentionQueryOptions(browser, workAttentionRequest(), { browser: true, enabled: true });

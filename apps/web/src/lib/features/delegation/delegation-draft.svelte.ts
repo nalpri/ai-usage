@@ -1,5 +1,12 @@
+import { MutationObserver, type QueryClient } from '@tanstack/svelte-query';
 import { untrack } from 'svelte';
-import type { DelegationPageClient, DelegationSaveOutcome, DelegationSaveSettingsInput } from './delegation-contract';
+import type {
+  DelegationPageClient,
+  DelegationSaveOutcome,
+  DelegationSaveSettingsInput,
+  DelegationSimulateInput,
+  DelegationSimulateOutcome,
+} from './delegation-contract';
 import { type DraftResolution, type EntryIdentity, keyIdentity, rebaseDraft, sameWritten } from './delegation-rebase';
 
 /**
@@ -194,16 +201,41 @@ export const createDraftSync = <Draft>(options: DraftSyncOptions<Draft>) => {
   };
 };
 
+interface SaveVariables<Saved> {
+  readonly client: DelegationPageClient;
+  readonly input: DelegationSaveSettingsInput;
+  readonly saved: Saved;
+}
+
 /**
  * One save at a time per form, with the outcome the notice renders. A written save asks the page
  * to refetch, so every form sees the new revision; the draft that was saved settles on it.
+ *
+ * The save is a Query mutation of `queryClient` (ADR 0076): `pending` is its observer's state, and
+ * it lasts until `onWritten` has settled. The observer is subscribed only while a save runs, so a
+ * form that is gone leaves nothing attached to the mutation cache; it takes the client as an
+ * option rather than from the component context because the unit tests call it outside one.
  */
 export const createSaveEpisode = <Saved>(options: {
   readonly client: () => DelegationPageClient | null;
   readonly onWritten: (written: WrittenSave<Saved>) => Promise<void>;
+  readonly queryClient: QueryClient;
 }) => {
   let outcome = $state<DelegationSaveOutcome | null>(null);
-  let pending = $state(false);
+  const observer = new MutationObserver(options.queryClient, {
+    mutationFn: async ({ client, input, saved }: SaveVariables<Saved>): Promise<DelegationSaveOutcome> => {
+      const result = await client.saveSettings(input);
+      outcome = result;
+      if (result.kind === 'written') {
+        await options.onWritten({ expectedRevision: input.expectedRevision, revision: result.revision, saved });
+      }
+      return result;
+    },
+    mutationKey: ['web', 'mutation', 'delegation-settings-save'],
+    retry: false,
+  });
+  /** The observer's last result, as a rune so the forms re-render when the save starts and ends. */
+  let observed = $state.raw(observer.getCurrentResult());
 
   return {
     clear(): void {
@@ -213,12 +245,12 @@ export const createSaveEpisode = <Saved>(options: {
       return outcome;
     },
     get pending(): boolean {
-      return pending;
+      return observed.isPending;
     },
     /** Saves `input`, built from `saved` (the draft's snapshot at this moment). */
     async run(input: DelegationSaveSettingsInput, saved: Saved): Promise<DelegationSaveOutcome> {
       const client = options.client();
-      if (pending) {
+      if (observer.getCurrentResult().isPending) {
         return { kind: 'unavailable', message: 'A save is already in progress.', tag: 'Busy' };
       }
       if (client === null) {
@@ -230,17 +262,63 @@ export const createSaveEpisode = <Saved>(options: {
         outcome = unavailable;
         return unavailable;
       }
-      pending = true;
       outcome = null;
+      const unsubscribe = observer.subscribe((result) => {
+        observed = result;
+      });
       try {
-        const result = await client.saveSettings(input);
-        outcome = result;
-        if (result.kind === 'written') {
-          await options.onWritten({ expectedRevision: input.expectedRevision, revision: result.revision, saved });
-        }
-        return result;
+        return await observer.mutate({ client, input, saved });
       } finally {
-        pending = false;
+        unsubscribe();
+        observed = observer.getCurrentResult();
+      }
+    },
+  };
+};
+
+interface SimulationVariables {
+  readonly client: DelegationPageClient;
+  readonly input: DelegationSimulateInput;
+}
+
+/**
+ * One simulation at a time per simulator. Like a save episode, it is a Query mutation whose
+ * `pending` and Busy guard both read this simulator's own observer, so a simulator mounted again
+ * while an earlier one still runs starts idle and can run its own; a simulation only reads.
+ */
+export const createSimulationEpisode = (options: {
+  readonly client: () => DelegationPageClient | null;
+  readonly queryClient: QueryClient;
+}) => {
+  const observer = new MutationObserver(options.queryClient, {
+    mutationFn: async ({ client, input }: SimulationVariables): Promise<DelegationSimulateOutcome> =>
+      await client.simulate(input),
+    mutationKey: ['web', 'mutation', 'delegation-simulate'],
+    retry: false,
+  });
+  /** The observer's last result, as a rune so the simulator re-renders when a simulation starts and ends. */
+  let observed = $state.raw(observer.getCurrentResult());
+
+  return {
+    get pending(): boolean {
+      return observed.isPending;
+    },
+    async run(input: DelegationSimulateInput): Promise<DelegationSimulateOutcome> {
+      if (observer.getCurrentResult().isPending) {
+        return { kind: 'unavailable', message: 'A simulation is already in progress.', tag: 'Busy' };
+      }
+      const client = options.client();
+      if (client === null) {
+        return { kind: 'unavailable', message: 'The simulator is unavailable in this runtime.', tag: 'Unavailable' };
+      }
+      const unsubscribe = observer.subscribe((result) => {
+        observed = result;
+      });
+      try {
+        return await observer.mutate({ client, input });
+      } finally {
+        unsubscribe();
+        observed = observer.getCurrentResult();
       }
     },
   };

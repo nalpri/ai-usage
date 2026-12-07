@@ -43,7 +43,7 @@ import {
 } from 'valibot';
 import { publicErrorMap } from './errors';
 import { rpcProcedure } from './rpc-procedure';
-import { jsonWireValueSchema, publicMessageSchema } from './schema-conventions';
+import { jsonWireValueSchema } from './schema-conventions';
 
 /**
  * The Work attention procedure (ADR 0050). The output mirrors `WorkAttentionDataset` from
@@ -350,16 +350,8 @@ export const workAttentionInputSchema = strictObject({
   machineId: optional(nullable(identifierSchema)),
 });
 
-export const workAttentionOutputSchema = pipe(
-  jsonWireValueSchema,
-  variant('ok', [
-    strictObject({ data: workAttentionDatasetSchema, ok: literal(true) }),
-    strictObject({
-      error: strictObject({ message: publicMessageSchema, tag: picklist(workAttentionErrorTags) }),
-      ok: literal(false),
-    }),
-  ]),
-);
+// The dataset only; a failure travels as one of the procedure's declared errors (ADR 0076).
+export const workAttentionOutputSchema = pipe(jsonWireValueSchema, workAttentionDatasetSchema);
 
 export type WorkAttentionInput = InferOutput<typeof workAttentionInputSchema>;
 export type WorkAttentionOutput = InferOutput<typeof workAttentionOutputSchema>;

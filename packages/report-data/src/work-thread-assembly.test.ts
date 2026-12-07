@@ -1,0 +1,220 @@
+import { describe, expect, test } from 'bun:test';
+import { type CanonicalInstant, parseCanonicalInstant } from '@ai-usage/report-core/canonical-instant';
+import type { PullRequestObservation } from '@ai-usage/report-core/work-attention';
+import { pullRequestLinkKey, type WorkThread, type WorkThreadLink } from '@ai-usage/report-core/work-thread';
+import type { WorkThreadSessionEvidence } from '@ai-usage/usage-store/reader';
+import {
+  assembleWorkThreadDetail,
+  assembleWorkThreadRows,
+  assembleWorkThreadSources,
+  mergeWorkThreadLinks,
+  type WorkThreadFactRecords,
+  type WorkThreadRowScope,
+  type WorkThreadRunStates,
+  workThreadRowFacts,
+} from './work-thread-assembly';
+
+const MACHINE = 'assembly-machine';
+const NOW = parseCanonicalInstant('2026-10-24T12:00:00.000Z');
+const KEPT = '13000000-0000-4000-8000-000000000001';
+const MEMBER = '13000000-0000-4000-8000-000000000002';
+const instant = (value: string): CanonicalInstant => parseCanonicalInstant(value);
+
+const thread = (threadId = KEPT): WorkThread => ({
+  createdAt: instant('2026-10-20T09:00:00.000Z'),
+  doneAt: null,
+  doneReason: null,
+  followRevision: 1,
+  followState: 'following',
+  intent: 'change',
+  machineId: MACHINE,
+  note: null,
+  objective: 'Assemble one task from its records.',
+  origin: 'user',
+  originKey: null,
+  projectLabel: null,
+  threadId,
+  title: 'A task',
+  updatedAt: instant('2026-10-20T09:00:00.000Z'),
+  waitingFor: null,
+  waitingOn: null,
+});
+
+const link = (key: string, overrides: Partial<WorkThreadLink> = {}): WorkThreadLink => ({
+  createdAt: instant('2026-10-20T09:00:00.000Z'),
+  detachedAt: null,
+  key,
+  kind: 'pull-request',
+  linkId: crypto.randomUUID(),
+  provenance: 'user',
+  threadId: KEPT,
+  ...overrides,
+});
+
+const evidence = (overrides: Partial<WorkThreadSessionEvidence> = {}): WorkThreadSessionEvidence => ({
+  branchCheckouts: [],
+  branchSessionLinks: [],
+  generatedAt: null,
+  revision: null,
+  sessions: [],
+  truncated: false,
+  ...overrides,
+});
+
+const pullRequest = (overrides: Partial<PullRequestObservation> = {}): PullRequestObservation => ({
+  accountLabel: 'Fixture account',
+  baseRef: 'main',
+  checksRollup: 'success',
+  closedAt: null,
+  createdAt: instant('2026-10-21T08:00:00.000Z'),
+  draft: false,
+  headRef: 'feat/assembly',
+  host: 'github.example',
+  machineId: MACHINE,
+  mergedAt: null,
+  number: 7,
+  observedAt: instant('2026-10-24T11:00:00.000Z'),
+  outcome: 'observed',
+  outcomeMessage: null,
+  repository: 'fixture/shop',
+  reviewDecision: null,
+  state: 'OPEN',
+  title: 'A pull request',
+  updatedAt: instant('2026-10-23T08:00:00.000Z'),
+  unresolvedReviewThreads: 0,
+  url: 'https://github.example/fixture/shop/pull/7',
+  ...overrides,
+});
+
+const facts = (records: Partial<WorkThreadFactRecords> = {}) =>
+  workThreadRowFacts({
+    checkouts: [],
+    jiraIssues: [],
+    nativeRequests: new Map(),
+    pullRequests: [],
+    truncated: new Set(),
+    ...records,
+  });
+
+const scope = (overrides: Partial<WorkThreadRowScope> = {}): WorkThreadRowScope => ({
+  combinedThreads: [],
+  events: [],
+  evidence: evidence(),
+  links: [],
+  thread: thread(),
+  ...overrides,
+});
+
+const RUN_STATES: WorkThreadRunStates = {
+  runs: (['checkouts.status', 'github.pull-requests', 'jira.issues'] as const).map((sourceId) => ({
+    disabled: false,
+    failed: 0,
+    machineId: MACHINE,
+    message: null,
+    observed: 1,
+    ranAt: instant('2026-10-24T11:00:00.000Z'),
+    sourceId,
+  })),
+  skipped: 0,
+};
+
+describe('work thread assembly', () => {
+  test('a merged pull request closed within a minute of its merge yields one merged fact event', () => {
+    const mergedAt = instant('2026-10-23T14:00:00.000Z');
+    const observation = pullRequest({
+      closedAt: instant('2026-10-23T14:00:30.000Z'),
+      history: {
+        complete: true,
+        items: [{ actor: 'fixture-author', at: instant('2026-10-23T14:00:30.000Z'), kind: 'closed' }],
+      },
+      mergedAt,
+      state: 'MERGED',
+    });
+    const key = pullRequestLinkKey(observation);
+    const [read] = assembleWorkThreadRows(
+      [scope({ links: [link(key)] })],
+      facts({ pullRequests: [{ latest: observation, latestObserved: null }] }),
+      NOW,
+    );
+    expect(read?.factEvents.map((event) => [event.kind, event.at])).toEqual([
+      ['pull-request-opened', instant('2026-10-21T08:00:00.000Z')],
+      ['pull-request-merged', mergedAt],
+    ]);
+    expect(read?.row.marks.filter((mark) => mark.fact !== null).map((mark) => mark.label)).toEqual([
+      'PR #7 opened',
+      'PR #7 merged',
+    ]);
+  });
+
+  test("a combined task's member links merge into the kept task, whose own copy wins", () => {
+    const own = link('github.example/fixture/shop#7', { linkId: 'own-copy' });
+    const memberCopy = link('github.example/Fixture/Shop#7', { linkId: 'member-copy', threadId: MEMBER });
+    const memberOnly = link('jira:default/SHOP-1', { kind: 'jira-issue', linkId: 'member-only', threadId: MEMBER });
+    const detached = link('github.example/fixture/shop#8', {
+      detachedAt: instant('2026-10-22T09:00:00.000Z'),
+      linkId: 'member-detached',
+      threadId: MEMBER,
+    });
+    const merged = mergeWorkThreadLinks(KEPT, [own], [{ threadId: MEMBER, title: 'A member' }], {
+      linksByThread: new Map([[MEMBER, [memberCopy, memberOnly, detached]]]),
+    });
+    expect(merged.map((item) => [item.linkId, item.threadId])).toEqual([
+      ['own-copy', KEPT],
+      ['member-only', KEPT],
+      ['member-detached', KEPT],
+    ]);
+  });
+
+  test('a source whose fact read was truncated reads truncated, even after a successful run', () => {
+    const reads = assembleWorkThreadRows([scope()], facts({ truncated: new Set(['github']) }), NOW);
+    const sources = assembleWorkThreadSources(RUN_STATES, { kind: 'rows', reads }, MACHINE);
+    expect(sources.map((source) => [source.source, source.state])).toEqual([
+      ['checkouts', 'ok'],
+      ['github', 'truncated'],
+      ['jira', 'ok'],
+      ['sessions', 'never-run'],
+    ]);
+  });
+
+  test('an empty page reads its sessions source from the served revision alone', () => {
+    const empty = (served: Partial<WorkThreadSessionEvidence>) =>
+      assembleWorkThreadSources(RUN_STATES, { kind: 'empty-page', evidence: evidence(served) }, MACHINE).find(
+        (source) => source.source === 'sessions',
+      );
+    expect(empty({})).toEqual({ lastRunAt: null, message: null, source: 'sessions', state: 'never-run' });
+    const generatedAt = instant('2026-10-24T10:00:00.000Z');
+    expect(empty({ generatedAt, revision: 'revision-1' })).toEqual({
+      lastRunAt: generatedAt,
+      message: null,
+      source: 'sessions',
+      state: 'ok',
+    });
+  });
+
+  test('the detail keeps the newest detached links within the bound and says older ones are omitted', () => {
+    const detachedLinks = Array.from({ length: 66 }, (_, index) =>
+      link(`github.example/fixture/shop#${100 + index}`, {
+        detachedAt: instant(`2026-10-22T09:${String(index % 60).padStart(2, '0')}:00.000Z`),
+        linkId: `detached-${String(index).padStart(2, '0')}`,
+      }),
+    );
+    const detail = assembleWorkThreadDetail(
+      {
+        combinedInto: null,
+        facts: facts(),
+        runStates: RUN_STATES,
+        scope: scope({ links: detachedLinks }),
+        skippedEvents: 2,
+      },
+      NOW,
+    );
+    expect(detail.detachedLinks).toHaveLength(64);
+    expect(detail.skippedEvents).toBe(2);
+    expect(detail.generatedAt).toBe(NOW);
+    expect(detail.sources.find((source) => source.source === 'github')).toMatchObject({
+      message: 'Older detached links are omitted from this history.',
+      state: 'truncated',
+    });
+    expect(detail.sources.find((source) => source.source === 'jira')?.state).toBe('ok');
+  });
+});

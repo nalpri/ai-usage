@@ -95,6 +95,24 @@ describe('Session contract', () => {
     expect(standardValidate(sessionLookupRequestSchema, { revision: 'revision-1', rowId: 'row-1', extra: 1 }).ok).toBe(
       false,
     );
+    // A source identity is asked as stored: surrounding whitespace passes untrimmed, byte for byte.
+    const lookupSource = { harness: 'Codex ', machineId: ' machine-1', sourceSessionId: 'session-1 ' };
+    const withSource = (source: unknown) =>
+      standardValidate(sessionLookupRequestSchema, { revision: 'revision-1', rowId: 'row-1', source });
+    expect(withSource(lookupSource)).toEqual({
+      ok: true,
+      value: { revision: 'revision-1', rowId: 'row-1', source: lookupSource },
+    });
+    expect(withSource({ ...lookupSource, sourceSessionId: 'x'.repeat(4096) }).ok).toBe(true);
+    // Each field is a non-empty string of at most 4096 characters; the source has exactly its three keys.
+    for (const field of ['harness', 'machineId', 'sourceSessionId'] as const) {
+      expect(withSource({ ...lookupSource, [field]: '' }).ok).toBe(false);
+      expect(withSource({ ...lookupSource, [field]: 'x'.repeat(4097) }).ok).toBe(false);
+      expect(withSource({ ...lookupSource, [field]: 1 }).ok).toBe(false);
+    }
+    expect(withSource({ ...lookupSource, extra: 'x' }).ok).toBe(false);
+    expect(withSource({ harness: 'Codex', machineId: 'machine-1' }).ok).toBe(false);
+    expect(withSource(null).ok).toBe(false);
     expect(
       standardValidate(sessionNeighborRequestSchema, {
         query: queryRequest,

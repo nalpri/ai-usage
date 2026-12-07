@@ -653,20 +653,6 @@ const reconcileCursorRows = (
   };
 };
 
-export const collectCursor = withPerfSpan(
-  'aiUsage.collect.cursor.details',
-  Effect.gen(function* () {
-    const storage = yield* LocalHistoryStorage;
-    const { dbPath, workspaceStorageDir } = yield* findCursorInputs(storage);
-    if (!dbPath) {
-      return [];
-    }
-    const result = yield* collectCursorRowsFromDb(storage, dbPath, workspaceStorageDir);
-    return result.rows;
-  }),
-  (rows) => ({ rows: rows.length }),
-);
-
 type SupersededSessionlessRows = NonNullable<CursorCollectionResult['supersededSessionlessRows']>;
 
 /** Above this many CSV inputs a pass rebuilds no earlier export rows (ADR 0098): it bounds the work. */

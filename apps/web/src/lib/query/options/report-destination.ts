@@ -52,6 +52,14 @@ export interface ReportDestinationQueryDependencies {
 
 export const reportDestinationKey = (): ReportDestinationQueryKey => currentAliasKey('report-destination');
 
+/**
+ * Whether the report destination has been read since it was last invalidated (by a save, a new
+ * publication or a failed read). Query keeps a query invalidated until one of its reads succeeds,
+ * so this is false while that read is in flight, after it failed, and before it starts.
+ */
+export const reportDestinationReadSinceInvalidation = (queryClient: QueryClient): boolean =>
+  queryClient.getQueryState(reportDestinationKey())?.isInvalidated === false;
+
 export const reportDestinationExactKey = (
   destination: FocusedReportDestination,
   descriptor: FocusedReportDescriptor,

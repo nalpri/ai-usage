@@ -12,7 +12,10 @@ import {
   sessionProjectionFactsForSerializedRow,
 } from '@ai-usage/report-core/session-detail';
 import { Effect } from 'effect';
-import { collectClaude } from './collectors/claude';
+import { collectClaudeResult } from './collectors/claude';
+
+/** The rows of one Claude collection pass. */
+const collectClaudeRows = collectClaudeResult.pipe(Effect.map((result) => result.rows));
 
 const homes: string[] = [];
 
@@ -62,7 +65,7 @@ describe('readClaudeSessionAnalysis', () => {
         .replaceAll('claude-sonnet-4-6', 'claude-sonnet-5-5')
         .replaceAll('claude-opus-4-1', 'claude-sonnet-5-5'),
     );
-    await run(collectClaude, home);
+    await run(collectClaudeRows, home);
 
     const cachePath = path.join(home, '.config', 'ai-usage', 'claude-cache.json');
     const cache: {
@@ -92,7 +95,9 @@ describe('readClaudeSessionAnalysis', () => {
     await Bun.write(cachePath, JSON.stringify(cache));
 
     // No transcript changes: a per-file cache hit must not retain the old zero cost.
-    const row = (await run(collectClaude, home)).find(({ source }) => source?.sourceSessionId === fixture.ids.claude);
+    const row = (await run(collectClaudeRows, home)).find(
+      ({ source }) => source?.sourceSessionId === fixture.ids.claude,
+    );
     expect(row?.model).toBe('claude-sonnet-5-5');
     expect(row?.costKnown).toBe(true);
     expect(row?.costApprox).toBeCloseTo(0.000_663_5, 10);
@@ -125,7 +130,7 @@ describe('readClaudeSessionAnalysis', () => {
   test('reparses version 12 caches and retains final streamed output on warm reads', async () => {
     const home = await makeHome();
     const fixture = await seedHarnessHome(home, { harnesses: ['claude'] });
-    const legacyRows = await run(collectClaude, home);
+    const legacyRows = await run(collectClaudeRows, home);
     await appendFile(
       fixture.paths.claudeRootTranscript,
       `${JSON.stringify({
@@ -141,7 +146,7 @@ describe('readClaudeSessionAnalysis', () => {
         },
       })}\n`,
     );
-    const freshRows = await run(collectClaude, home);
+    const freshRows = await run(collectClaudeRows, home);
     const rootRow = freshRows.find(({ source }) => source?.sourceSessionId === fixture.ids.claude);
     expect(rootRow).toMatchObject({ calls: 2, tokIn: 140, tokCr: 35, tokCw: 12, tokOut: 65 });
     const analysis = await run(readClaudeSessionAnalysis(fixture.ids.claude), home);
@@ -153,15 +158,15 @@ describe('readClaudeSessionAnalysis', () => {
     // rows, which stand in for the undercounted output a version 12 cache holds
     // for these unchanged files.
     await Bun.write(cachePath, JSON.stringify(withLegacyRows(cache, legacyRows, 12)));
-    expect(await run(collectClaude, home)).toEqual(freshRows);
+    expect(await run(collectClaudeRows, home)).toEqual(freshRows);
     expect((await Bun.file(cachePath).json()).version).toBe(27);
-    expect(await run(collectClaude, home)).toEqual(freshRows);
+    expect(await run(collectClaudeRows, home)).toEqual(freshRows);
   });
 
   test('reparses version 13 caches and counts a tool use streamed in a later record', async () => {
     const home = await makeHome();
     const fixture = await seedHarnessHome(home, { harnesses: ['claude'] });
-    const legacyRows = await run(collectClaude, home);
+    const legacyRows = await run(collectClaudeRows, home);
     await appendFile(
       fixture.paths.claudeRootTranscript,
       `${JSON.stringify({
@@ -178,7 +183,7 @@ describe('readClaudeSessionAnalysis', () => {
         },
       })}\n`,
     );
-    const freshRows = await run(collectClaude, home);
+    const freshRows = await run(collectClaudeRows, home);
     const rootRow = freshRows.find(({ source }) => source?.sourceSessionId === fixture.ids.claude);
     expect(rootRow).toMatchObject({ calls: 2, tools: 2 });
     const analysis = await run(readClaudeSessionAnalysis(fixture.ids.claude), home);
@@ -190,7 +195,7 @@ describe('readClaudeSessionAnalysis', () => {
     // rows, which stand in for the missing tool a version 13 cache holds for
     // these unchanged files.
     await Bun.write(cachePath, JSON.stringify(withLegacyRows(cache, legacyRows, 13)));
-    expect(await run(collectClaude, home)).toEqual(freshRows);
+    expect(await run(collectClaudeRows, home)).toEqual(freshRows);
     expect((await Bun.file(cachePath).json()).version).toBe(27);
   });
 
@@ -215,7 +220,8 @@ describe('readClaudeSessionAnalysis', () => {
     const home = await makeHome();
     const fixture = await seedHarnessHome(home, { harnesses: ['claude'] });
     const storage = createLocalHistoryStorage(home);
-    const collect = () => Effect.runPromise(collectClaude.pipe(Effect.provideService(LocalHistoryStorage, storage)));
+    const collect = () =>
+      Effect.runPromise(collectClaudeRows.pipe(Effect.provideService(LocalHistoryStorage, storage)));
     const analyze = () =>
       Effect.runPromise(
         readClaudeSessionAnalysis(fixture.ids.claude).pipe(Effect.provideService(LocalHistoryStorage, storage)),
@@ -310,7 +316,7 @@ describe('readClaudeSessionAnalysis', () => {
       );
     const forkRow = (rows: Awaited<ReturnType<typeof collectOnce>>) =>
       rows.find(({ source }) => source?.sourceSessionId === FORK);
-    const collectOnce = (home: string) => run(collectClaude, home);
+    const collectOnce = (home: string) => run(collectClaudeRows, home);
 
     test('reparses version 26 caches that counted the replayed calls in the fork', async () => {
       const home = await makeHome();

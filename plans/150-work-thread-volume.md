@@ -971,3 +971,78 @@ fixes the words "API value"; the label itself is the operator's.
   unbounded per-campaign aggregate (D3 option b); a task dimension in the
   report (rejected: ADR 0050 keeps Work facts out of the served revision);
   per-route delegation volume (plan 152; no cost per route, ADR 0077).
+
+## Execution notes
+
+### 2026-12-07: Step 0 (synthetic results only)
+
+Characterization: `describe('Work thread volume evidence (characterization)')` at the end of
+`packages/report-data/src/work-thread-read.test.ts`, two tests, passing on main `aae2afbb`.
+Each row is built through the collector's own normalization (`normalizeUsageRow`, then
+`serializeUsageRow`), published with `publishServedReportRevision`, and read back from the
+served columns read-only. Collector shapes re-located on this tree: Claude prompt-history
+rows in `collectors/claude.ts` (`readClaudeHistoryFallbacks` loop, around `:864`), Codex
+rows in `local-collectors/src/codex-history.ts` (`codexCollectedSession`, around
+`:1432-1478`), `codexModelSegments` in `local-machine/src/internal/codex-history.ts`
+(around `:2125`), `isCodexUsageOwnedByRoot` (around `:2220`).
+
+| Harness shape | API value known (`cost_known`) | Unpriced tokens | Usage unavailable | Partial | Reached by the evidence |
+|---|---|---|---|---|---|
+| 1 Claude, priced | yes (1), `cost_approx` > 0 | 0 | 0 | 0 | yes (linked) |
+| 2 Claude, prompt history only | **0**, `cost_approx` 0, zero tokens | 0 | 1 | 0 | yes (linked) |
+| 3 Codex root, one priced + one unpriced model | 0, `cost_approx` > 0 (priced part) | 500 | 0 | 0 | yes (linked) |
+| 3b Codex root, only an unpriced model | 0, `cost_approx` 0 | 500 | 0 | 0 | yes (linked) |
+| 4a Codex direct child | yes (1) | 0 | 0 | 0 | yes (direct child) |
+| 4b Codex grandchild | yes (1) | 0 | 0 | 0 | **no** |
+| 5 Cursor, partial, composer names a priced model | yes (1), `cost_approx` > 0 | 0 | 0 | 1 | yes (linked) |
+| 5b Cursor, partial, fallback model `cursor` | 0, `cost_approx` 0 | 1050 (all fresh tokens) | 0 | 1 | yes (linked) |
+| 5c Cursor, no per-bubble tokens, fallback model `cursor` | **0**, `cost_approx` 0, zero tokens | 0 | 1 | 0 | yes (linked) |
+| 5d Cursor, no per-bubble tokens, priced model | yes (1), `cost_approx` 0, zero tokens | 0 | 1 | 0 | yes (linked) |
+| 6 OpenCode, priced | yes (1) | 0 | 0 | 0 | yes (linked) |
+| 7 Codex fork, usage owned by root | yes (1), `cost_approx` 0, zero tokens | 0 | 1 | 0 | yes (direct child) |
+| 8 Codex child, no token usage | yes (1), `cost_approx` 0, zero tokens | 0 | 1 | 0 | yes (direct child) |
+| 9 Codex classifier (guardian) | yes (1) | 0 | 0 | 0 | **no** |
+| Claude Desktop only (no served row) | no served row | n/a | n/a | n/a | yes, `member.rowId === null` |
+| Codex withheld / ownership undecided (plan 130) | never emitted, no served row | n/a | n/a | n/a | **no** (an explicit link to one is unresolved) |
+
+- `cost_approx` equals `usageRowApiPriceMeasurement(row).knownCost` and
+  `unpriced_fresh_tokens` equals its `unpricedFreshTokens` on every row; no
+  `usage_unavailable` row carries cost or tokens; row 7 is served with
+  `cost_known = 1` and `usage_unavailable = 1`.
+- **Disagreement (plan STOP, first condition)**: on rows 2 and 5c `cost_known = 0` while
+  `usageRowApiPriceMeasurement(row).state` is `zero`. The collector leaves
+  `costKnown` to `priceFor(model).known`, false for the `usage unavailable` sentinel and
+  for the Cursor fallback model `cursor`, while the canonical measurement treats a
+  zero-token segment as priced. Among the shapes tested, these two (usage-unavailable
+  rows on an unpriced model) are the only ones that disagree; row 5d, the same Cursor
+  shape on a priced model, agrees.
+- Whether a Cursor row has a known API value depends on whether the composer names a
+  priced model (rows 5 and 5b; 5c and 5d), not on the Cursor shape itself.
+- Rows are priced at their own end (2026-10-24 in the fixture), as `normalizeUsageRow`
+  and the Codex collector price them.
+- Row 3 is `campaign_root = 1` with `campaign_total_count = 6` (root, child,
+  grandchild, rows 7, 8 and the classifier).
+- Discriminator: rows 7 and 8 have the same volume columns and the same `model_key`.
+  Only `json_type(source_row_json, '$.modelSegments')` differs: `NULL` on the
+  root-owned fork, `array` (one zero segment) on the session without token usage.
+- The single form (`machineId`, `links`) and the batched form (`threads`) of
+  `queryWorkThreadSessionEvidence` reach the same sessions for this task; neither
+  sets `truncated`.
+
+### 2026-12-07: Step 0 gate (operator decision D1)
+
+The real-store check ran on a read-only copy of the operator's store, deleted afterwards.
+Of the tasks that have at least one linked session, about two thirds would show an exact
+figure, about a third a lower bound (`≥`), and none "Usage not measured". The causes of a
+lower bound do not overlap: a linked session with more than 20 direct children (the most
+frequent), a row whose sort data is partial, and a model without a price. No link was
+unresolved and no campaign fell short. Caveats: the check reads explicitly linked sessions
+only, so it under-counts children and branch sessions, and the population is small.
+Verdict: D1's test for stopping ("most tasks would read 'Usage not measured' or `≥` on
+nearly every row") is not met, so the slice is built as planned (D1 (a)). D3 stays (a);
+its follow-up (b) is worth planning after the slice, since the bound of 20 direct children
+is the first cause of a lower bound. The STOP of Step 0 that fired on a synthetic row (a
+Claude session found only in prompt history is served with `cost_known = 0` while its
+measured state is zero) does not block the gate: that row is `usage_unavailable`, which
+the slice keeps out of the API value. Step 2 no longer waits for plan 143 packet C, which
+was not taken.

@@ -12,7 +12,6 @@ import { firstExisting, resolvePathCandidates } from '@ai-usage/local-machine/pl
 import type { UsageRow, UsageRowSource, UsageRowWithOptionalSource } from '@ai-usage/report-core/types';
 import { Effect } from 'effect';
 import { addNonNegativeSafeIntegers, parseNonNegativeSafeInteger } from './metric-validation';
-import { withPerfSpan } from './perf';
 
 export type CollectorRow = UsageRowWithOptionalSource & {
   readonly projectPath?: string | null;
@@ -33,11 +32,6 @@ interface RtkCandidate {
   startMs: number;
 }
 
-export interface CollectorRowsWithWarnings {
-  rows: CollectorRow[];
-  warnings: LocalHistoryWarning[];
-}
-
 export const RTK_COMMANDS_SQL =
   'SELECT timestamp, project_path, input_tokens, output_tokens, saved_tokens FROM commands WHERE saved_tokens > 0';
 
@@ -53,11 +47,6 @@ export const withSource = (row: CollectorRow, source: UsageRowSource): Collector
     ...(row.projectPath && source.sourcePath === undefined ? { sourcePath: row.projectPath } : {}),
   },
 });
-
-export const stripCollectorMetadata = (row: CollectorRow): UsageRow => {
-  const { projectPath: _projectPath, source: _source, ...publicRow } = row;
-  return publicRow;
-};
 
 export const stripProjectPath = (row: CollectorRow): UsageRowWithOptionalSource => {
   const { projectPath: _projectPath, ...publicRow } = row;
@@ -136,8 +125,8 @@ const rtkReadFailureWarning = (error: LocalHistoryError): LocalHistoryWarning =>
 
 /**
  * Assigns every RTK command to the narrowest window that contains it. The windows' order breaks
- * ties, so callers must pass them in the order of the rows they stand for. This is the whole
- * match: `enrichCollectorRowsWithRtkSavingsResult` only adds the totals back onto rows.
+ * ties, so callers must pass them in the order of the rows they stand for. The engine's `rtk.savings`
+ * source stores the totals as contributions to the stored rows it matched.
  */
 export const matchRtkSavingsWindows = (
   windows: readonly (RtkRowWindow | null)[],
@@ -217,45 +206,3 @@ export const matchRtkSavingsWindows = (
       Effect.succeed({ totals: new Map<number, RtkSavingsTotals>(), warnings: [rtkReadFailureWarning(error)] }),
     ),
   );
-
-export const enrichCollectorRowsWithRtkSavingsResult = (
-  rows: CollectorRow[],
-): Effect.Effect<CollectorRowsWithWarnings, never, LocalHistoryStorageService> =>
-  withPerfSpan(
-    'aiUsage.enrich.rtk',
-    Effect.gen(function* () {
-      if (!rows.length) {
-        return { rows, warnings: [] };
-      }
-      const { totals, warnings } = yield* matchRtkSavingsWindows(rows.map(rtkRowWindow));
-      if (!totals.size) {
-        return { rows, warnings };
-      }
-      return {
-        rows: rows.map((row, index) => {
-          const total = totals.get(index);
-          if (!total || total.saved <= 0) {
-            return row;
-          }
-          return {
-            ...row,
-            rtkSavedTokens: total.saved,
-            rtkInputTokens: total.input,
-            rtkOutputTokens: total.output,
-            rtkCommandCount: total.commands,
-          };
-        }),
-        warnings,
-      };
-    }),
-    (result) => ({
-      matchedRows: result.rows.filter((row) => row.rtkSavedTokens).length,
-      rows: result.rows.length,
-      warnings: result.warnings.length,
-    }),
-  );
-
-export const enrichCollectorRowsWithRtkSavings = (
-  rows: CollectorRow[],
-): Effect.Effect<CollectorRow[], never, LocalHistoryStorageService> =>
-  enrichCollectorRowsWithRtkSavingsResult(rows).pipe(Effect.map((result) => result.rows));

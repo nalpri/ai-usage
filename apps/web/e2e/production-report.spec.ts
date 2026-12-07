@@ -32,6 +32,7 @@ const PROJECT_COLUMN_PATTERN = /Project/;
 const MATCHING_SESSIONS_PATTERN = /matching sessions$/;
 const ROUNDS_TAB_PATTERN = /^Rounds · \d+$/;
 const SOURCES_URL_PATTERN = /\/sources$/;
+const SESSION_DETAIL_URL_PATTERN = /\/(sessions|campaigns)\//u;
 const SESSION_PAGE_PATH = '/rpc/session/page';
 /**
  * The seeded Claude transcript (`claude-fixture-025`) is id-titled; the default production profile's
@@ -1163,4 +1164,75 @@ test('automatically pages mobile Sessions and keeps modal analysis usable', asyn
   await page.keyboard.press('Escape');
   await expect(drawer).toBeHidden();
   await expect(rootTrigger).toBeFocused();
+});
+
+test('a project group save is refused while an open session detail keeps an older revision, and sent once it closes', async ({
+  page,
+}) => {
+  // Every press is from the keyboard: at this width the session drawer covers the editor's summary
+  // for a pointer. The detail opens from its row; the Projects tab is then loaded by its address.
+  await page.goto('/?tab=sessions');
+  await waitForFocusedReportSettled(page);
+  const firstRow = page.locator('tr[data-session-row-id]').first();
+  await firstRow.focus();
+  await expect(firstRow).toBeFocused();
+  await page.keyboard.press('Enter');
+  await page.waitForURL(SESSION_DETAIL_URL_PATTERN);
+  const detailPath = new URL(page.url()).pathname;
+  await page.goto(`${detailPath}?tab=projects`);
+  await waitForFocusedReportSettled(page);
+  const editor = page.locator('[data-project-group-editor]');
+  const status = editor.locator('[aria-live]');
+  if (!(await editor.isVisible())) {
+    await page.getByText('Manage project groups', { exact: true }).focus();
+    await page.keyboard.press('Enter');
+  }
+  await expect(editor).toBeVisible();
+
+  // Save A is accepted; the engine publishes past the revision the open detail keeps.
+  await editor.getByRole('checkbox').first().focus();
+  await page.keyboard.press('Space');
+  await editor.getByLabel('Project group name').fill('Refusal group');
+  await editor.getByRole('button', { name: 'Group selected' }).focus();
+  await page.keyboard.press('Enter');
+  await expect(status).toHaveText('Saved Refusal group');
+  await expect(page.locator('[data-session-revision-update]')).toContainText('Close the session detail');
+
+  // Save B from groups read before A: refused with the way out this state has, the draft kept.
+  const rename = editor.getByLabel('Name for Refusal group');
+  const card = editor.locator('article').filter({ has: page.getByLabel('Name for Refusal group') });
+  await rename.fill('Renamed refusal group');
+  const renameButton = card.getByRole('button', { name: 'Rename' });
+  await renameButton.focus();
+  await page.keyboard.press('Enter');
+  await expect(status).toHaveText(
+    'Project groups can be saved once the report shows the new data: close the session detail.',
+  );
+  await expect(rename).toHaveValue('Renamed refusal group');
+
+  // The detail closes: the report reads the new data, and the same rename is sent and kept.
+  await page.keyboard.press('Escape');
+  await expect.poll(() => new URL(page.url()).pathname).not.toBe(detailPath);
+  await expect(page.locator('[data-session-revision-update]')).toHaveCount(0);
+  await expect(rename).toHaveValue('Renamed refusal group');
+  await renameButton.focus();
+  await page.keyboard.press('Enter');
+  await expect(status).toHaveText('Renamed Refusal group');
+  await page.reload();
+  await waitForFocusedReportSettled(page);
+  if (!(await editor.isVisible())) {
+    await page.getByText('Manage project groups', { exact: true }).focus();
+    await page.keyboard.press('Enter');
+  }
+  const persisted = editor.getByLabel('Name for Renamed refusal group');
+  await expect(persisted).toHaveValue('Renamed refusal group');
+
+  // Leave the fixture's project groups as they were for the tests that read them.
+  await editor
+    .locator('article')
+    .filter({ has: page.getByLabel('Name for Renamed refusal group') })
+    .getByRole('button', { name: 'Delete' })
+    .focus();
+  await page.keyboard.press('Enter');
+  await expect(status).toHaveText('Deleted Renamed refusal group');
 });
