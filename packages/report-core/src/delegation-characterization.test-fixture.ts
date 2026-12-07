@@ -125,6 +125,30 @@ export const probeCases = (
     ),
   );
 
+const isPrefix = (prefix: JsonPath, path: JsonPath): boolean =>
+  prefix.length <= path.length && prefix.every((segment, index) => path[index] === segment);
+
+/** One fault: a named probe at one place. */
+export type Fault = readonly [name: string, path: JsonPath, change: Probe[1]];
+
+/**
+ * Every pair of faults whose places do not contain each other, applied together, named `<first> + <second>`: the order in which
+ * a parser reports several issues is part of what it answers.
+ */
+export const faultPairCases = (base: unknown, faults: readonly Fault[]): (readonly [name: string, input: unknown])[] =>
+  faults.flatMap(([firstName, firstPath, firstChange], index) =>
+    faults
+      .slice(index + 1)
+      .filter(([, secondPath]) => !(isPrefix(firstPath, secondPath) || isPrefix(secondPath, firstPath)))
+      .map(
+        ([secondName, secondPath, secondChange]) =>
+          [
+            `${firstName} + ${secondName}`,
+            probeAt(probeAt(base, firstPath, firstChange), secondPath, secondChange),
+          ] as const,
+      ),
+  );
+
 /** Text probes for a bound of `maximum` UTF-16 units: at the bound, one over it, and a surrogate pair at the edge. */
 export const textBoundProbes = (maximum: number, unit = 'x'): readonly Probe[] => [
   [`${maximum} characters`, () => unit.repeat(maximum)],
