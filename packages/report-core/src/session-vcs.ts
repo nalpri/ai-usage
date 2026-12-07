@@ -1,5 +1,8 @@
+import * as Result from 'effect/Result';
+import * as Schema from 'effect/Schema';
 import { isRecord } from './datasets';
-import { parseServedRevision } from './served-revision';
+import { boundaryFailureMessage, decodeOwned } from './schema-boundary';
+import { isServedRevision, parseServedRevision } from './served-revision';
 
 export const MAX_SESSION_VCS_BRANCHES = 32;
 export const MAX_SESSION_VCS_PULL_REQUESTS = 16;
@@ -313,7 +316,197 @@ export const normalizeSessionVcsPullRequests = (
   return { partial, pullRequests };
 };
 
-const parseRepository = (value: unknown): SessionVcsRepository => {
+// ---------------------------------------------------------------------------------------------------
+// Schemas: they decide validity. The parsers build their result from the accepted input, as they always
+// have (pull requests are returned as given, URLs in their canonical spelling), and a refused input keeps
+// the message of its first fault in the order the hand-written checks read it (`refuse*` below).
+// ---------------------------------------------------------------------------------------------------
+
+const BoundedTextSchema = Schema.String.check(
+  Schema.makeFilter(isBoundedText, { expected: 'a non-empty bounded text without control characters' }),
+);
+const NullableTimestampSchema = Schema.NullOr(
+  Schema.String.check(Schema.makeFilter(isTimestamp, { expected: 'a canonical ISO timestamp' })),
+);
+const ProvenanceSchema = Schema.Literals(['harness-recorded', 'local-derived']);
+const SafeHttpsUrlSchema = Schema.String.check(
+  Schema.makeFilter((value: string) => safeHttpsUrl(value) !== null, { expected: 'a bounded HTTPS URL' }),
+);
+
+const SessionVcsRepositorySchema = Schema.Struct({
+  host: BoundedTextSchema.check(Schema.isPattern(SAFE_HOST_PATTERN)),
+  ownerPath: BoundedTextSchema,
+  provenance: ProvenanceSchema,
+  webUrl: Schema.NullOr(SafeHttpsUrlSchema),
+});
+
+const SessionVcsBranchSchema = Schema.Struct({
+  firstObservedAt: NullableTimestampSchema,
+  lastObservedAt: NullableTimestampSchema,
+  name: BoundedTextSchema,
+  provenance: ProvenanceSchema,
+  webUrl: Schema.NullOr(SafeHttpsUrlSchema),
+}).check(
+  Schema.makeFilter(
+    (branch) =>
+      branch.firstObservedAt === null ||
+      branch.lastObservedAt === null ||
+      Date.parse(branch.lastObservedAt) >= Date.parse(branch.firstObservedAt),
+    { expected: 'a branch that does not end before it starts' },
+  ),
+);
+
+const SessionVcsCommitSchema = Schema.Struct({
+  hash: Schema.String.check(Schema.isPattern(COMMIT_PATTERN), Schema.isMaxLength(MAX_SESSION_VCS_COMMIT_LENGTH)),
+  observedAt: NullableTimestampSchema,
+  provenance: ProvenanceSchema,
+  webUrl: Schema.NullOr(SafeHttpsUrlSchema),
+});
+
+const SessionVcsPullRequestSchema = Schema.Struct({
+  number: Schema.NullOr(
+    Schema.Number.check(
+      Schema.makeFilter((value: number) => Number.isSafeInteger(value) && value > 0, {
+        expected: 'a positive safe integer',
+      }),
+    ),
+  ),
+  observedAt: NullableTimestampSchema,
+  provenance: Schema.optional(Schema.Literal('session-pr-link')),
+  repository: Schema.NullOr(BoundedTextSchema),
+  url: SafeHttpsUrlSchema,
+});
+
+type PullRequestOrder = Pick<SessionVcsPullRequest, 'observedAt' | 'url'>;
+
+const comparePullRequests = (left: PullRequestOrder, right: PullRequestOrder): number =>
+  (left.observedAt ?? '').localeCompare(right.observedAt ?? '') || left.url.localeCompare(right.url);
+
+const decodePullRequest = decodeOwned(SessionVcsPullRequestSchema);
+
+/**
+ * At most the item budget, each URL once, in chronological order (then by URL), as the context stores them.
+ * A declared array rather than `Schema.Array`, whose reading of holes differs from what the context has
+ * always accepted: the checks skip holes, so one hole after the last pull request is accepted (and kept).
+ */
+const isPullRequestList = (value: unknown): value is readonly SessionVcsPullRequest[] => {
+  if (!Array.isArray(value) || value.length > MAX_SESSION_VCS_PULL_REQUESTS) {
+    return false;
+  }
+  const present = value.filter((_, index) => Object.hasOwn(value, index));
+  const holes = value.length - present.length;
+  if (holes > 1 || (holes === 1 && Object.hasOwn(value, value.length - 1))) {
+    return false;
+  }
+  if (!present.every((pullRequest) => Result.isSuccess(decodePullRequest(pullRequest)))) {
+    return false;
+  }
+  const accepted = present as SessionVcsPullRequest[];
+  return (
+    new Set(accepted.map(({ url }) => url)).size === accepted.length &&
+    accepted.every(
+      (pullRequest, index) =>
+        index === 0 || comparePullRequests(accepted[index - 1] as PullRequestOrder, pullRequest) <= 0,
+    )
+  );
+};
+
+const SessionVcsPullRequestListSchema = Schema.declare(isPullRequestList, {
+  expected: 'a bounded list of unique, chronologically ordered pull requests',
+});
+
+const contextBytes = (value: unknown): number => new TextEncoder().encode(JSON.stringify(value)).byteLength;
+
+interface SessionVcsContextInput {
+  readonly branches: readonly SessionVcsBranchSpan[];
+  readonly headCommit: SessionVcsCommit | null;
+  readonly partial: boolean;
+  readonly pullRequests: readonly SessionVcsPullRequest[];
+  readonly repository: SessionVcsRepository | null;
+}
+
+/** The context as the parser returns it: new records with canonical URLs, the pull requests as given. */
+const buildSessionVcsContext = (value: SessionVcsContextInput): SessionVcsContext => ({
+  branches: value.branches.map((branch) => ({
+    firstObservedAt: branch.firstObservedAt,
+    lastObservedAt: branch.lastObservedAt,
+    name: branch.name,
+    provenance: branch.provenance,
+    webUrl: branch.webUrl === null ? null : safeHttpsUrl(branch.webUrl),
+  })),
+  headCommit:
+    value.headCommit === null
+      ? null
+      : {
+          hash: value.headCommit.hash,
+          observedAt: value.headCommit.observedAt,
+          provenance: value.headCommit.provenance,
+          webUrl: value.headCommit.webUrl === null ? null : safeHttpsUrl(value.headCommit.webUrl),
+        },
+  partial: value.partial,
+  pullRequests: value.pullRequests.map((pullRequest) => pullRequest),
+  repository:
+    value.repository === null
+      ? null
+      : {
+          host: value.repository.host,
+          ownerPath: value.repository.ownerPath,
+          provenance: value.repository.provenance,
+          webUrl: value.repository.webUrl === null ? null : safeHttpsUrl(value.repository.webUrl),
+        },
+});
+
+/** Whether the URLs and branch order of a structurally valid context agree with its repository. */
+const isConsistentSessionVcsContext = (context: SessionVcsContext): boolean => {
+  const { branches, headCommit, partial, repository } = context;
+  if (repository && repository.webUrl !== repositoryWebUrl(repository.host, repository.ownerPath)) {
+    return false;
+  }
+  const branchUrlsMatch = branches.every((branch) => {
+    const expectedWebUrl = repository ? sessionVcsBranchUrl(repository, branch.name) : null;
+    return branch.webUrl === expectedWebUrl || (partial && branch.webUrl === null);
+  });
+  const branchesOrdered = branches.every((current, index) => {
+    const previous = branches[index - 1];
+    return (
+      previous === undefined ||
+      previous.firstObservedAt === null ||
+      current.firstObservedAt === null ||
+      current.firstObservedAt.localeCompare(previous.firstObservedAt) >= 0
+    );
+  });
+  const commitUrlMatches =
+    headCommit === null || headCommit.webUrl === (repository ? sessionVcsCommitUrl(repository, headCommit.hash) : null);
+  return branchUrlsMatch && branchesOrdered && commitUrlMatches;
+};
+
+/**
+ * A session's source-control context (unknown keys refused at every level), within its byte and item
+ * budgets, with URLs that agree with its repository. Request-independent: stored usage rows carry it.
+ */
+const SessionVcsContextSchema = Schema.Struct({
+  branches: Schema.Array(SessionVcsBranchSchema).check(Schema.isMaxLength(MAX_SESSION_VCS_BRANCHES)),
+  headCommit: Schema.NullOr(SessionVcsCommitSchema),
+  partial: Schema.Boolean,
+  pullRequests: SessionVcsPullRequestListSchema,
+  repository: Schema.NullOr(SessionVcsRepositorySchema),
+}).check(
+  Schema.makeFilter((context) => contextBytes(context) <= MAX_SESSION_VCS_CONTEXT_BYTES, {
+    expected: `a context of at most ${MAX_SESSION_VCS_CONTEXT_BYTES} bytes`,
+  }),
+  Schema.makeFilter((context) => isConsistentSessionVcsContext(buildSessionVcsContext(context)), {
+    expected: 'a context whose URLs and branch order agree with its repository',
+  }),
+);
+
+const decodeSessionVcsContext = decodeOwned(SessionVcsContextSchema);
+
+// ---------------------------------------------------------------------------------------------------
+// Refusal messages, in the order the checks have always run. They only pick the message of an input the
+// schemas refused; the fallback (never reached while the two agree) names the first schema issue.
+// ---------------------------------------------------------------------------------------------------
+
+const refuseRepository = (value: unknown): SessionVcsRepository => {
   if (!isRecord(value)) {
     throw new Error('Session VCS repository is invalid');
   }
@@ -334,7 +527,7 @@ const parseRepository = (value: unknown): SessionVcsRepository => {
   return { host, ownerPath, provenance, webUrl: normalizedWebUrl };
 };
 
-const parseBranch = (value: unknown): SessionVcsBranchSpan => {
+const refuseBranch = (value: unknown): SessionVcsBranchSpan => {
   if (!isRecord(value)) {
     throw new Error('Session VCS branch is invalid');
   }
@@ -356,7 +549,7 @@ const parseBranch = (value: unknown): SessionVcsBranchSpan => {
   return { firstObservedAt, lastObservedAt, name, provenance, webUrl: normalizedWebUrl };
 };
 
-const parseCommit = (value: unknown): SessionVcsCommit => {
+const refuseCommit = (value: unknown): SessionVcsCommit => {
   if (!isRecord(value)) {
     throw new Error('Session VCS commit is invalid');
   }
@@ -376,14 +569,7 @@ const parseCommit = (value: unknown): SessionVcsCommit => {
   return { hash, observedAt, provenance, webUrl: normalizedWebUrl };
 };
 
-// biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
-export const parseSessionVcsContext = (value: unknown): SessionVcsContext => {
-  if (!(isRecord(value) && hasOnlyKeys(value, CONTEXT_KEYS))) {
-    throw new Error('Session VCS context is invalid');
-  }
-  if (new TextEncoder().encode(JSON.stringify(value)).byteLength > MAX_SESSION_VCS_CONTEXT_BYTES) {
-    throw new Error('Session VCS context exceeds its byte budget');
-  }
+const refuseContextStructure = (value: Record<string, unknown>): void => {
   if (
     !Array.isArray(value.branches) ||
     value.branches.length > MAX_SESSION_VCS_BRANCHES ||
@@ -393,8 +579,10 @@ export const parseSessionVcsContext = (value: unknown): SessionVcsContext => {
   ) {
     throw new Error('Session VCS context exceeds its item budget');
   }
-  const branches = value.branches.map(parseBranch);
-  const pullRequests = value.pullRequests.map((pullRequest) => {
+};
+
+const refusePullRequests = (value: readonly unknown[]): SessionVcsPullRequest[] => {
+  const pullRequests = value.map((pullRequest) => {
     if (!isPullRequest(pullRequest)) {
       throw new Error('Session VCS pull request is invalid');
     }
@@ -403,19 +591,21 @@ export const parseSessionVcsContext = (value: unknown): SessionVcsContext => {
   if (new Set(pullRequests.map(({ url }) => url)).size !== pullRequests.length) {
     throw new Error('Session VCS pull requests must be unique');
   }
-  const sortedPullRequests = [...pullRequests].sort(
-    (left, right) => (left.observedAt ?? '').localeCompare(right.observedAt ?? '') || left.url.localeCompare(right.url),
-  );
+  const sortedPullRequests = [...pullRequests].sort(comparePullRequests);
   if (pullRequests.some((pullRequest, index) => pullRequest !== sortedPullRequests[index])) {
     throw new Error('Session VCS pull requests must be chronologically ordered');
   }
-  const repository = value.repository === null ? null : parseRepository(value.repository);
-  if (repository && repository.webUrl !== repositoryWebUrl(repository.host, repository.ownerPath)) {
-    throw new Error('Session VCS repository URL does not match its forge');
-  }
+  return pullRequests;
+};
+
+const refuseBranchUrlsAndOrder = (
+  branches: readonly SessionVcsBranchSpan[],
+  repository: SessionVcsRepository | null,
+  partial: boolean,
+): void => {
   for (const branch of branches) {
     const expectedWebUrl = repository ? sessionVcsBranchUrl(repository, branch.name) : null;
-    const safelyOmittedPartialUrl = value.partial && branch.webUrl === null;
+    const safelyOmittedPartialUrl = partial && branch.webUrl === null;
     if (branch.webUrl !== expectedWebUrl && !safelyOmittedPartialUrl) {
       throw new Error('Session VCS branch URL does not match its repository');
     }
@@ -434,44 +624,106 @@ export const parseSessionVcsContext = (value: unknown): SessionVcsContext => {
       throw new Error('Session VCS branches must be chronologically ordered');
     }
   }
-  const headCommit = value.headCommit === null ? null : parseCommit(value.headCommit);
+};
+
+const refuseSessionVcsContext = (value: unknown, fallback: string): never => {
+  if (!(isRecord(value) && hasOnlyKeys(value, CONTEXT_KEYS))) {
+    throw new Error('Session VCS context is invalid');
+  }
+  if (contextBytes(value) > MAX_SESSION_VCS_CONTEXT_BYTES) {
+    throw new Error('Session VCS context exceeds its byte budget');
+  }
+  refuseContextStructure(value);
+  const branches = (value.branches as unknown[]).map(refuseBranch);
+  refusePullRequests(value.pullRequests as unknown[]);
+  const repository = value.repository === null ? null : refuseRepository(value.repository);
+  if (repository && repository.webUrl !== repositoryWebUrl(repository.host, repository.ownerPath)) {
+    throw new Error('Session VCS repository URL does not match its forge');
+  }
+  refuseBranchUrlsAndOrder(branches, repository, value.partial as boolean);
+  const headCommit = value.headCommit === null ? null : refuseCommit(value.headCommit);
   if (headCommit && headCommit.webUrl !== (repository ? sessionVcsCommitUrl(repository, headCommit.hash) : null)) {
     throw new Error('Session VCS commit URL does not match its repository');
   }
-  return {
-    branches,
-    headCommit,
-    partial: value.partial,
-    pullRequests,
-    repository,
-  };
+  throw new Error(fallback);
 };
 
-export const parseSessionVcsResolveRequest = (value: unknown): SessionVcsResolveRequest => {
+export const parseSessionVcsContext = (value: unknown): SessionVcsContext => {
+  const decoded = decodeSessionVcsContext(value);
+  if (Result.isFailure(decoded)) {
+    return refuseSessionVcsContext(value, boundaryFailureMessage('Session VCS context is invalid', decoded.failure));
+  }
+  // The accepted input itself, not the decoded copy: pull requests are returned as given.
+  return buildSessionVcsContext(value as SessionVcsContextInput);
+};
+
+const SessionVcsResolveRequestSchema = Schema.Struct({
+  revision: Schema.declare(isServedRevision, { expected: 'a canonical opaque identifier' }),
+  rowId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(512)),
+});
+
+const decodeSessionVcsResolveRequest = decodeOwned(SessionVcsResolveRequestSchema);
+
+const refuseSessionVcsResolveRequest = (value: unknown, fallback: string): never => {
   if (!(isRecord(value) && hasOnlyKeys(value, RESOLVE_REQUEST_KEYS))) {
     throw new Error('Session VCS resolve request is invalid');
   }
   if (typeof value.rowId !== 'string' || value.rowId.length === 0 || value.rowId.length > 512) {
     throw new Error('Session VCS resolve request identity is invalid');
   }
-  return { revision: parseServedRevision(value.revision, 'Session VCS revision'), rowId: value.rowId };
+  parseServedRevision(value.revision, 'Session VCS revision');
+  throw new Error(fallback);
 };
 
-const isResolveUnavailableReason = (value: unknown): value is SessionVcsResolveUnavailableReason => {
-  switch (value) {
-    case 'not-local':
-    case 'provenance-unavailable':
-    case 'resolver-unavailable':
-    case 'repository-unsupported':
-    case 'not-found':
-    case 'timed-out':
-      return true;
-    default:
-      return false;
+export const parseSessionVcsResolveRequest = (value: unknown): SessionVcsResolveRequest => {
+  const decoded = decodeSessionVcsResolveRequest(value);
+  if (Result.isFailure(decoded)) {
+    return refuseSessionVcsResolveRequest(
+      value,
+      boundaryFailureMessage('Session VCS resolve request is invalid', decoded.failure),
+    );
   }
+  return { revision: decoded.success.revision, rowId: decoded.success.rowId };
 };
 
-export const parseSessionVcsResolveResponse = (value: unknown): SessionVcsResolveResponse => {
+const resolveUnavailableReasons = [
+  'not-local',
+  'provenance-unavailable',
+  'resolver-unavailable',
+  'repository-unsupported',
+  'not-found',
+  'timed-out',
+] as const satisfies readonly SessionVcsResolveUnavailableReason[];
+
+const isResolveUnavailableReason = (value: unknown): value is SessionVcsResolveUnavailableReason =>
+  resolveUnavailableReasons.some((reason) => reason === value);
+
+/** The pull requests of an available response, judged as the only content of an otherwise empty context. */
+const pullRequestContext = (pullRequests: readonly unknown[]) => ({
+  branches: [],
+  headCommit: null,
+  partial: false,
+  pullRequests,
+  repository: null,
+});
+
+const SessionVcsResolveResponseSchema = Schema.Union([
+  Schema.Struct({ reason: Schema.Literals(resolveUnavailableReasons), status: Schema.Literal('unavailable') }),
+  Schema.Struct({
+    pullRequests: SessionVcsPullRequestListSchema.check(
+      Schema.makeFilter(
+        (pullRequests) => contextBytes(pullRequestContext(pullRequests)) <= MAX_SESSION_VCS_CONTEXT_BYTES,
+        { expected: `pull requests of at most ${MAX_SESSION_VCS_CONTEXT_BYTES} bytes` },
+      ),
+    ),
+    repositoryUrl: SafeHttpsUrlSchema,
+    status: Schema.Literal('available'),
+  }),
+]);
+
+const decodeSessionVcsResolveResponse = decodeOwned(SessionVcsResolveResponseSchema);
+
+const refuseSessionVcsResolveResponse = (value: unknown, fallback: string): never => {
   if (!isRecord(value)) {
     throw new Error('Session VCS resolve response is invalid');
   }
@@ -479,36 +731,39 @@ export const parseSessionVcsResolveResponse = (value: unknown): SessionVcsResolv
     if (!(hasOnlyKeys(value, RESOLVE_RESPONSE_UNAVAILABLE_KEYS) && isResolveUnavailableReason(value.reason))) {
       throw new Error('Session VCS unavailable response is invalid');
     }
-    return { reason: value.reason, status: 'unavailable' };
+    throw new Error(fallback);
   }
-  const repositoryUrl = safeHttpsUrl(value.repositoryUrl);
   if (
     value.status !== 'available' ||
     !hasOnlyKeys(value, RESOLVE_RESPONSE_AVAILABLE_KEYS) ||
-    repositoryUrl === null ||
+    safeHttpsUrl(value.repositoryUrl) === null ||
     !Array.isArray(value.pullRequests)
   ) {
     throw new Error('Session VCS available response is invalid');
   }
-  const validated = parseSessionVcsContext({
-    branches: [],
-    headCommit: null,
-    partial: false,
-    pullRequests: value.pullRequests,
-    repository: null,
-  });
+  parseSessionVcsContext(pullRequestContext(value.pullRequests));
+  throw new Error(fallback);
+};
+
+export const parseSessionVcsResolveResponse = (value: unknown): SessionVcsResolveResponse => {
+  const decoded = decodeSessionVcsResolveResponse(value);
+  if (Result.isFailure(decoded)) {
+    return refuseSessionVcsResolveResponse(
+      value,
+      boundaryFailureMessage('Session VCS resolve response is invalid', decoded.failure),
+    );
+  }
+  if (decoded.success.status === 'unavailable') {
+    return { reason: decoded.success.reason, status: 'unavailable' };
+  }
+  const accepted = value as { readonly pullRequests: readonly SessionVcsPullRequest[]; readonly repositoryUrl: string };
   return {
-    pullRequests: validated.pullRequests,
-    repositoryUrl,
+    pullRequests: accepted.pullRequests.map((pullRequest) => pullRequest),
+    repositoryUrl: safeHttpsUrl(accepted.repositoryUrl) as string,
     status: 'available',
   };
 };
 
-export const isSessionVcsContext = (value: unknown): value is SessionVcsContext => {
-  try {
-    parseSessionVcsContext(value);
-    return true;
-  } catch {
-    return false;
-  }
-};
+/** Whether a value is a valid source-control context: the same answer as `parseSessionVcsContext` accepting it. */
+export const isSessionVcsContext = (value: unknown): value is SessionVcsContext =>
+  Result.isSuccess(decodeSessionVcsContext(value));
