@@ -273,6 +273,76 @@ const configFaults: readonly Fault[] = [
   ['second model id duplicated', ['models', 1, 'id'], () => MODEL.id],
 ];
 
+/**
+ * Faults on the fields of one entry, one group per entry: every pair inside a group pins the order in which the
+ * parser reports the issues of that one entry (the unknown key is set beside the fields, so it pairs with each).
+ */
+const entryFaultGroups: readonly (readonly Fault[])[] = [
+  [
+    ['defaults extra key', ['defaults', 'extra'], () => 1],
+    ['defaults identityEvidence unknown', ['defaults', 'identityEvidence'], () => 'sworn'],
+    ['defaults maxAttempts 9', ['defaults', 'maxAttempts'], () => 9],
+    ['defaults maxConcurrentPerPool 0', ['defaults', 'maxConcurrentPerPool'], () => 0],
+    ['defaults qualificationTtlSeconds 10', ['defaults', 'qualificationTtlSeconds'], () => 10],
+    ['defaults reservePercent 101', ['defaults', 'reservePercent'], () => 101],
+  ],
+  [
+    ['route extra key', ['routes', 0, 'extra'], () => 1],
+    ['route harness unknown', ['routes', 0, 'harness'], () => 'cursor'],
+    ['route accountScope empty', ['routes', 0, 'accountScope'], () => ''],
+    ['route context unknown', ['routes', 0, 'context'], () => 'work'],
+    ['route machineId empty', ['routes', 0, 'machineId'], () => ''],
+    ['route label empty', ['routes', 0, 'label'], () => ''],
+    ['route reservePercent 101', ['routes', 0, 'reservePercent'], () => 101],
+    ['route maxConcurrent 0', ['routes', 0, 'maxConcurrent'], () => 0],
+  ],
+  [
+    ['rule extra key', ['rules', 0, 'extra'], () => 1],
+    ['rule id upper case', ['rules', 0, 'id'], () => 'Rule'],
+    ['rule effect unknown', ['rules', 0, 'effect'], () => 'allow'],
+    ['rule description empty', ['rules', 0, 'description'], () => ''],
+    ['rule match extra key', ['rules', 0, 'match', 'extra'], () => 1],
+    ['rule match checkoutPath relative', ['rules', 0, 'match', 'checkoutPath'], () => 'work'],
+    ['rule match repository owner only', ['rules', 0, 'match', 'repository'], () => 'acme'],
+    ['rule match gitAuthorEmail empty', ['rules', 0, 'match', 'gitAuthorEmail'], () => ''],
+    ['rule match githubAccount empty', ['rules', 0, 'match', 'githubAccount'], () => ''],
+    ['rule match githubOwner empty', ['rules', 0, 'match', 'githubOwner'], () => ''],
+    ['rule selector extra key', ['rules', 0, 'routes', 'extra'], () => 1],
+    ['rule selector context unknown', ['rules', 0, 'routes', 'contexts'], () => ['work']],
+    ['rule selector harness unknown', ['rules', 0, 'routes', 'harnesses'], () => ['cursor']],
+    ['rule selector accountScope empty', ['rules', 0, 'routes', 'accountScopes'], () => ['']],
+    ['rule selector provider unknown', ['rules', 0, 'routes', 'providers'], () => ['google']],
+    ['rule requirements on a forbid rule', ['rules', 0, 'require'], () => ({ maxAttempts: 1 })],
+  ],
+  [
+    ['require extra key', ['rules', 1, 'require', 'extra'], () => 1],
+    ['require identityEvidence unknown', ['rules', 1, 'require', 'identityEvidence'], () => 'sworn'],
+    ['require reservePercent 101', ['rules', 1, 'require', 'reservePercent'], () => 101],
+    ['require maxConcurrent 0', ['rules', 1, 'require', 'maxConcurrent'], () => 0],
+    ['require maxAttempts 9', ['rules', 1, 'require', 'maxAttempts'], () => 9],
+  ],
+  [
+    ['preferences extra key', ['preferences', 'extra'], () => 1],
+    ['preferences models not a list', ['preferences', 'models'], () => 'gpt-5'],
+    ['preferences harness unknown', ['preferences', 'harnesses'], () => ['cursor']],
+    ['preferences nearResetMinutes 0', ['preferences', 'nearResetMinutes'], () => 0],
+  ],
+  [
+    ['model extra key', ['models', 0, 'extra'], () => 1],
+    ['model id upper case', ['models', 0, 'id'], () => 'Model'],
+    ['model provider unknown', ['models', 0, 'provider'], () => 'google'],
+    ['model nativeId empty', ['models', 0, 'nativeId'], () => ''],
+    ['model alias empty', ['models', 0, 'alias'], () => ''],
+    ['model resolvedVersion empty', ['models', 0, 'resolvedVersion'], () => ''],
+    ['model note empty', ['models', 0, 'note'], () => ''],
+    ['model harness unknown', ['models', 0, 'harnesses'], () => ['cursor']],
+    ['model recommendedFor unknown', ['models', 0, 'recommendedFor'], () => ['speed']],
+    ['model discouragedFor unknown', ['models', 0, 'discouragedFor'], () => ['speed']],
+    ['model declaredAt absent', ['models', 0, 'declaredAt'], () => undefined],
+  ],
+];
+const entryPairCases = entryFaultGroups.flatMap((group) => faultPairCases(CONFIG, group));
+
 const configOutcome =
   (defaultMachineId: string | null, path?: string) =>
   (input: unknown): string => {
@@ -3405,6 +3475,476 @@ const CONFIG_PAIR_OUTCOMES: Readonly<Record<string, string>> = {
   'first model provider unknown + second model id duplicated':
     'shape true config 4557ee90cc2b issues [{"path":"delegation.models[0].provider","reason":"must be \'anthropic\', \'openai\'"}]',
 };
+const CONFIG_ENTRY_PAIR_OUTCOMES: Readonly<Record<string, string>> = {
+  'defaults extra key + defaults identityEvidence unknown':
+    'shape true config 7a0e21ef1131 issues [{"path":"delegation.defaults","reason":"unknown field(s): extra"},{"path":"delegation.defaults.identityEvidence","reason":"must be \'declared\', \'observed\'"}]',
+  'defaults extra key + defaults maxAttempts 9':
+    'shape true config 3f94048e4c3e issues [{"path":"delegation.defaults","reason":"unknown field(s): extra"},{"path":"delegation.defaults.maxAttempts","reason":"must be an integer between 1 and 5"}]',
+  'defaults extra key + defaults maxConcurrentPerPool 0':
+    'shape true config 869257a1c0f4 issues [{"path":"delegation.defaults","reason":"unknown field(s): extra"},{"path":"delegation.defaults.maxConcurrentPerPool","reason":"must be an integer between 1 and 8"}]',
+  'defaults extra key + defaults qualificationTtlSeconds 10':
+    'shape true config 65b67e8e37a6 issues [{"path":"delegation.defaults","reason":"unknown field(s): extra"},{"path":"delegation.defaults.qualificationTtlSeconds","reason":"must be an integer between 60 and 3600"}]',
+  'defaults extra key + defaults reservePercent 101':
+    'shape true config 7b3fd630c2a0 issues [{"path":"delegation.defaults","reason":"unknown field(s): extra"},{"path":"delegation.defaults.reservePercent","reason":"must be a number between 0 and 90"}]',
+  'defaults identityEvidence unknown + defaults maxAttempts 9':
+    'shape true config 12a943ca39d7 issues [{"path":"delegation.defaults.identityEvidence","reason":"must be \'declared\', \'observed\'"},{"path":"delegation.defaults.maxAttempts","reason":"must be an integer between 1 and 5"}]',
+  'defaults identityEvidence unknown + defaults maxConcurrentPerPool 0':
+    'shape true config 94a08c01b13c issues [{"path":"delegation.defaults.identityEvidence","reason":"must be \'declared\', \'observed\'"},{"path":"delegation.defaults.maxConcurrentPerPool","reason":"must be an integer between 1 and 8"}]',
+  'defaults identityEvidence unknown + defaults qualificationTtlSeconds 10':
+    'shape true config 14b4c683683c issues [{"path":"delegation.defaults.identityEvidence","reason":"must be \'declared\', \'observed\'"},{"path":"delegation.defaults.qualificationTtlSeconds","reason":"must be an integer between 60 and 3600"}]',
+  'defaults identityEvidence unknown + defaults reservePercent 101':
+    'shape true config 1bd4da0cb976 issues [{"path":"delegation.defaults.identityEvidence","reason":"must be \'declared\', \'observed\'"},{"path":"delegation.defaults.reservePercent","reason":"must be a number between 0 and 90"}]',
+  'defaults maxAttempts 9 + defaults maxConcurrentPerPool 0':
+    'shape true config c95aa08696be issues [{"path":"delegation.defaults.maxAttempts","reason":"must be an integer between 1 and 5"},{"path":"delegation.defaults.maxConcurrentPerPool","reason":"must be an integer between 1 and 8"}]',
+  'defaults maxAttempts 9 + defaults qualificationTtlSeconds 10':
+    'shape true config 164331a1288f issues [{"path":"delegation.defaults.maxAttempts","reason":"must be an integer between 1 and 5"},{"path":"delegation.defaults.qualificationTtlSeconds","reason":"must be an integer between 60 and 3600"}]',
+  'defaults maxAttempts 9 + defaults reservePercent 101':
+    'shape true config 8617e95138a8 issues [{"path":"delegation.defaults.maxAttempts","reason":"must be an integer between 1 and 5"},{"path":"delegation.defaults.reservePercent","reason":"must be a number between 0 and 90"}]',
+  'defaults maxConcurrentPerPool 0 + defaults qualificationTtlSeconds 10':
+    'shape true config cbeafa64f756 issues [{"path":"delegation.defaults.maxConcurrentPerPool","reason":"must be an integer between 1 and 8"},{"path":"delegation.defaults.qualificationTtlSeconds","reason":"must be an integer between 60 and 3600"}]',
+  'defaults maxConcurrentPerPool 0 + defaults reservePercent 101':
+    'shape true config 93ef25ae560f issues [{"path":"delegation.defaults.maxConcurrentPerPool","reason":"must be an integer between 1 and 8"},{"path":"delegation.defaults.reservePercent","reason":"must be a number between 0 and 90"}]',
+  'defaults qualificationTtlSeconds 10 + defaults reservePercent 101':
+    'shape true config 3ff07b714fa0 issues [{"path":"delegation.defaults.qualificationTtlSeconds","reason":"must be an integer between 60 and 3600"},{"path":"delegation.defaults.reservePercent","reason":"must be a number between 0 and 90"}]',
+  'route extra key + route harness unknown':
+    'shape true config 2e34fdf29d8a issues [{"path":"delegation.routes[0]","reason":"unknown field(s): extra"},{"path":"delegation.routes[0].harness","reason":"must be \'claude-code\', \'codex\'"}]',
+  'route extra key + route accountScope empty':
+    'shape true config 2e34fdf29d8a issues [{"path":"delegation.routes[0]","reason":"unknown field(s): extra"},{"path":"delegation.routes[0].accountScope","reason":"must be a non-empty string of at most 256 characters"}]',
+  'route extra key + route context unknown':
+    'shape true config 2e34fdf29d8a issues [{"path":"delegation.routes[0]","reason":"unknown field(s): extra"},{"path":"delegation.routes[0].context","reason":"must be \'professional\', \'personal\'"}]',
+  'route extra key + route machineId empty':
+    'shape true config 2e34fdf29d8a issues [{"path":"delegation.routes[0]","reason":"unknown field(s): extra"},{"path":"delegation.routes[0].machineId","reason":"must be a non-empty string of at most 256 characters"}]',
+  'route extra key + route label empty':
+    'shape true config 2e34fdf29d8a issues [{"path":"delegation.routes[0]","reason":"unknown field(s): extra"},{"path":"delegation.routes[0].label","reason":"must be a non-empty string of at most 256 characters"}]',
+  'route extra key + route reservePercent 101':
+    'shape true config 2e34fdf29d8a issues [{"path":"delegation.routes[0]","reason":"unknown field(s): extra"},{"path":"delegation.routes[0].reservePercent","reason":"must be a number between 0 and 90"}]',
+  'route extra key + route maxConcurrent 0':
+    'shape true config 2e34fdf29d8a issues [{"path":"delegation.routes[0]","reason":"unknown field(s): extra"},{"path":"delegation.routes[0].maxConcurrent","reason":"must be an integer between 1 and 8"}]',
+  'route harness unknown + route accountScope empty':
+    'shape true config 2e34fdf29d8a issues [{"path":"delegation.routes[0].harness","reason":"must be \'claude-code\', \'codex\'"},{"path":"delegation.routes[0].accountScope","reason":"must be a non-empty string of at most 256 characters"}]',
+  'route harness unknown + route context unknown':
+    'shape true config 2e34fdf29d8a issues [{"path":"delegation.routes[0].harness","reason":"must be \'claude-code\', \'codex\'"},{"path":"delegation.routes[0].context","reason":"must be \'professional\', \'personal\'"}]',
+  'route harness unknown + route machineId empty':
+    'shape true config 2e34fdf29d8a issues [{"path":"delegation.routes[0].harness","reason":"must be \'claude-code\', \'codex\'"},{"path":"delegation.routes[0].machineId","reason":"must be a non-empty string of at most 256 characters"}]',
+  'route harness unknown + route label empty':
+    'shape true config 2e34fdf29d8a issues [{"path":"delegation.routes[0].harness","reason":"must be \'claude-code\', \'codex\'"},{"path":"delegation.routes[0].label","reason":"must be a non-empty string of at most 256 characters"}]',
+  'route harness unknown + route reservePercent 101':
+    'shape true config 2e34fdf29d8a issues [{"path":"delegation.routes[0].harness","reason":"must be \'claude-code\', \'codex\'"},{"path":"delegation.routes[0].reservePercent","reason":"must be a number between 0 and 90"}]',
+  'route harness unknown + route maxConcurrent 0':
+    'shape true config 2e34fdf29d8a issues [{"path":"delegation.routes[0].harness","reason":"must be \'claude-code\', \'codex\'"},{"path":"delegation.routes[0].maxConcurrent","reason":"must be an integer between 1 and 8"}]',
+  'route accountScope empty + route context unknown':
+    'shape true config 2e34fdf29d8a issues [{"path":"delegation.routes[0].accountScope","reason":"must be a non-empty string of at most 256 characters"},{"path":"delegation.routes[0].context","reason":"must be \'professional\', \'personal\'"}]',
+  'route accountScope empty + route machineId empty':
+    'shape true config 2e34fdf29d8a issues [{"path":"delegation.routes[0].accountScope","reason":"must be a non-empty string of at most 256 characters"},{"path":"delegation.routes[0].machineId","reason":"must be a non-empty string of at most 256 characters"}]',
+  'route accountScope empty + route label empty':
+    'shape true config 2e34fdf29d8a issues [{"path":"delegation.routes[0].accountScope","reason":"must be a non-empty string of at most 256 characters"},{"path":"delegation.routes[0].label","reason":"must be a non-empty string of at most 256 characters"}]',
+  'route accountScope empty + route reservePercent 101':
+    'shape true config 2e34fdf29d8a issues [{"path":"delegation.routes[0].accountScope","reason":"must be a non-empty string of at most 256 characters"},{"path":"delegation.routes[0].reservePercent","reason":"must be a number between 0 and 90"}]',
+  'route accountScope empty + route maxConcurrent 0':
+    'shape true config 2e34fdf29d8a issues [{"path":"delegation.routes[0].accountScope","reason":"must be a non-empty string of at most 256 characters"},{"path":"delegation.routes[0].maxConcurrent","reason":"must be an integer between 1 and 8"}]',
+  'route context unknown + route machineId empty':
+    'shape true config 2e34fdf29d8a issues [{"path":"delegation.routes[0].context","reason":"must be \'professional\', \'personal\'"},{"path":"delegation.routes[0].machineId","reason":"must be a non-empty string of at most 256 characters"}]',
+  'route context unknown + route label empty':
+    'shape true config 2e34fdf29d8a issues [{"path":"delegation.routes[0].context","reason":"must be \'professional\', \'personal\'"},{"path":"delegation.routes[0].label","reason":"must be a non-empty string of at most 256 characters"}]',
+  'route context unknown + route reservePercent 101':
+    'shape true config 2e34fdf29d8a issues [{"path":"delegation.routes[0].context","reason":"must be \'professional\', \'personal\'"},{"path":"delegation.routes[0].reservePercent","reason":"must be a number between 0 and 90"}]',
+  'route context unknown + route maxConcurrent 0':
+    'shape true config 2e34fdf29d8a issues [{"path":"delegation.routes[0].context","reason":"must be \'professional\', \'personal\'"},{"path":"delegation.routes[0].maxConcurrent","reason":"must be an integer between 1 and 8"}]',
+  'route machineId empty + route label empty':
+    'shape true config 2e34fdf29d8a issues [{"path":"delegation.routes[0].machineId","reason":"must be a non-empty string of at most 256 characters"},{"path":"delegation.routes[0].label","reason":"must be a non-empty string of at most 256 characters"}]',
+  'route machineId empty + route reservePercent 101':
+    'shape true config 2e34fdf29d8a issues [{"path":"delegation.routes[0].machineId","reason":"must be a non-empty string of at most 256 characters"},{"path":"delegation.routes[0].reservePercent","reason":"must be a number between 0 and 90"}]',
+  'route machineId empty + route maxConcurrent 0':
+    'shape true config 2e34fdf29d8a issues [{"path":"delegation.routes[0].machineId","reason":"must be a non-empty string of at most 256 characters"},{"path":"delegation.routes[0].maxConcurrent","reason":"must be an integer between 1 and 8"}]',
+  'route label empty + route reservePercent 101':
+    'shape true config 2e34fdf29d8a issues [{"path":"delegation.routes[0].label","reason":"must be a non-empty string of at most 256 characters"},{"path":"delegation.routes[0].reservePercent","reason":"must be a number between 0 and 90"}]',
+  'route label empty + route maxConcurrent 0':
+    'shape true config 2e34fdf29d8a issues [{"path":"delegation.routes[0].label","reason":"must be a non-empty string of at most 256 characters"},{"path":"delegation.routes[0].maxConcurrent","reason":"must be an integer between 1 and 8"}]',
+  'route reservePercent 101 + route maxConcurrent 0':
+    'shape true config 2e34fdf29d8a issues [{"path":"delegation.routes[0].reservePercent","reason":"must be a number between 0 and 90"},{"path":"delegation.routes[0].maxConcurrent","reason":"must be an integer between 1 and 8"}]',
+  'rule extra key + rule id upper case':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0]","reason":"unknown field(s): extra"},{"path":"delegation.rules[0].id","reason":"must match ^[a-z0-9][a-z0-9-]{0,63}$"}]',
+  'rule extra key + rule effect unknown':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0]","reason":"unknown field(s): extra"},{"path":"delegation.rules[0].effect","reason":"must be \'forbid\', \'restrict\', \'require\'"}]',
+  'rule extra key + rule description empty':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0]","reason":"unknown field(s): extra"},{"path":"delegation.rules[0].description","reason":"must be a non-empty string of at most 500 characters"}]',
+  'rule extra key + rule match extra key':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0]","reason":"unknown field(s): extra"},{"path":"delegation.rules[0].match","reason":"unknown field(s): extra"}]',
+  'rule extra key + rule match checkoutPath relative':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0]","reason":"unknown field(s): extra"},{"path":"delegation.rules[0].match.checkoutPath","reason":"must be an absolute path without . or .. segments"}]',
+  'rule extra key + rule match repository owner only':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0]","reason":"unknown field(s): extra"},{"path":"delegation.rules[0].match.repository","reason":"must be \'owner/name\'"}]',
+  'rule extra key + rule match gitAuthorEmail empty':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0]","reason":"unknown field(s): extra"},{"path":"delegation.rules[0].match.gitAuthorEmail","reason":"must be a non-empty string of at most 256 characters"}]',
+  'rule extra key + rule match githubAccount empty':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0]","reason":"unknown field(s): extra"},{"path":"delegation.rules[0].match.githubAccount","reason":"must be a non-empty string of at most 256 characters"}]',
+  'rule extra key + rule match githubOwner empty':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0]","reason":"unknown field(s): extra"},{"path":"delegation.rules[0].match.githubOwner","reason":"must be a non-empty string of at most 256 characters"}]',
+  'rule extra key + rule selector extra key':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0]","reason":"unknown field(s): extra"},{"path":"delegation.rules[0].routes","reason":"unknown field(s): extra"}]',
+  'rule extra key + rule selector context unknown':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0]","reason":"unknown field(s): extra"},{"path":"delegation.rules[0].routes.contexts[0]","reason":"must be \'professional\', \'personal\'"}]',
+  'rule extra key + rule selector harness unknown':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0]","reason":"unknown field(s): extra"},{"path":"delegation.rules[0].routes.harnesses[0]","reason":"must be \'claude-code\', \'codex\'"}]',
+  'rule extra key + rule selector accountScope empty':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0]","reason":"unknown field(s): extra"},{"path":"delegation.rules[0].routes.accountScopes[0]","reason":"must be a non-empty string of at most 256 characters"}]',
+  'rule extra key + rule selector provider unknown':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0]","reason":"unknown field(s): extra"},{"path":"delegation.rules[0].routes.providers[0]","reason":"must be \'anthropic\', \'openai\'"}]',
+  'rule extra key + rule requirements on a forbid rule':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0]","reason":"unknown field(s): extra"},{"path":"delegation.rules[0].require","reason":"is only read on a \'require\' rule"}]',
+  'rule id upper case + rule effect unknown':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].id","reason":"must match ^[a-z0-9][a-z0-9-]{0,63}$"},{"path":"delegation.rules[0].effect","reason":"must be \'forbid\', \'restrict\', \'require\'"}]',
+  'rule id upper case + rule description empty':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].id","reason":"must match ^[a-z0-9][a-z0-9-]{0,63}$"},{"path":"delegation.rules[0].description","reason":"must be a non-empty string of at most 500 characters"}]',
+  'rule id upper case + rule match extra key':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].id","reason":"must match ^[a-z0-9][a-z0-9-]{0,63}$"},{"path":"delegation.rules[0].match","reason":"unknown field(s): extra"}]',
+  'rule id upper case + rule match checkoutPath relative':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].id","reason":"must match ^[a-z0-9][a-z0-9-]{0,63}$"},{"path":"delegation.rules[0].match.checkoutPath","reason":"must be an absolute path without . or .. segments"}]',
+  'rule id upper case + rule match repository owner only':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].id","reason":"must match ^[a-z0-9][a-z0-9-]{0,63}$"},{"path":"delegation.rules[0].match.repository","reason":"must be \'owner/name\'"}]',
+  'rule id upper case + rule match gitAuthorEmail empty':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].id","reason":"must match ^[a-z0-9][a-z0-9-]{0,63}$"},{"path":"delegation.rules[0].match.gitAuthorEmail","reason":"must be a non-empty string of at most 256 characters"}]',
+  'rule id upper case + rule match githubAccount empty':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].id","reason":"must match ^[a-z0-9][a-z0-9-]{0,63}$"},{"path":"delegation.rules[0].match.githubAccount","reason":"must be a non-empty string of at most 256 characters"}]',
+  'rule id upper case + rule match githubOwner empty':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].id","reason":"must match ^[a-z0-9][a-z0-9-]{0,63}$"},{"path":"delegation.rules[0].match.githubOwner","reason":"must be a non-empty string of at most 256 characters"}]',
+  'rule id upper case + rule selector extra key':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].id","reason":"must match ^[a-z0-9][a-z0-9-]{0,63}$"},{"path":"delegation.rules[0].routes","reason":"unknown field(s): extra"}]',
+  'rule id upper case + rule selector context unknown':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].id","reason":"must match ^[a-z0-9][a-z0-9-]{0,63}$"},{"path":"delegation.rules[0].routes.contexts[0]","reason":"must be \'professional\', \'personal\'"}]',
+  'rule id upper case + rule selector harness unknown':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].id","reason":"must match ^[a-z0-9][a-z0-9-]{0,63}$"},{"path":"delegation.rules[0].routes.harnesses[0]","reason":"must be \'claude-code\', \'codex\'"}]',
+  'rule id upper case + rule selector accountScope empty':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].id","reason":"must match ^[a-z0-9][a-z0-9-]{0,63}$"},{"path":"delegation.rules[0].routes.accountScopes[0]","reason":"must be a non-empty string of at most 256 characters"}]',
+  'rule id upper case + rule selector provider unknown':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].id","reason":"must match ^[a-z0-9][a-z0-9-]{0,63}$"},{"path":"delegation.rules[0].routes.providers[0]","reason":"must be \'anthropic\', \'openai\'"}]',
+  'rule id upper case + rule requirements on a forbid rule':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].id","reason":"must match ^[a-z0-9][a-z0-9-]{0,63}$"},{"path":"delegation.rules[0].require","reason":"is only read on a \'require\' rule"}]',
+  'rule effect unknown + rule description empty':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].effect","reason":"must be \'forbid\', \'restrict\', \'require\'"},{"path":"delegation.rules[0].description","reason":"must be a non-empty string of at most 500 characters"}]',
+  'rule effect unknown + rule match extra key':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].effect","reason":"must be \'forbid\', \'restrict\', \'require\'"},{"path":"delegation.rules[0].match","reason":"unknown field(s): extra"}]',
+  'rule effect unknown + rule match checkoutPath relative':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].effect","reason":"must be \'forbid\', \'restrict\', \'require\'"},{"path":"delegation.rules[0].match.checkoutPath","reason":"must be an absolute path without . or .. segments"}]',
+  'rule effect unknown + rule match repository owner only':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].effect","reason":"must be \'forbid\', \'restrict\', \'require\'"},{"path":"delegation.rules[0].match.repository","reason":"must be \'owner/name\'"}]',
+  'rule effect unknown + rule match gitAuthorEmail empty':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].effect","reason":"must be \'forbid\', \'restrict\', \'require\'"},{"path":"delegation.rules[0].match.gitAuthorEmail","reason":"must be a non-empty string of at most 256 characters"}]',
+  'rule effect unknown + rule match githubAccount empty':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].effect","reason":"must be \'forbid\', \'restrict\', \'require\'"},{"path":"delegation.rules[0].match.githubAccount","reason":"must be a non-empty string of at most 256 characters"}]',
+  'rule effect unknown + rule match githubOwner empty':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].effect","reason":"must be \'forbid\', \'restrict\', \'require\'"},{"path":"delegation.rules[0].match.githubOwner","reason":"must be a non-empty string of at most 256 characters"}]',
+  'rule effect unknown + rule selector extra key':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].effect","reason":"must be \'forbid\', \'restrict\', \'require\'"},{"path":"delegation.rules[0].routes","reason":"unknown field(s): extra"}]',
+  'rule effect unknown + rule selector context unknown':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].effect","reason":"must be \'forbid\', \'restrict\', \'require\'"},{"path":"delegation.rules[0].routes.contexts[0]","reason":"must be \'professional\', \'personal\'"}]',
+  'rule effect unknown + rule selector harness unknown':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].effect","reason":"must be \'forbid\', \'restrict\', \'require\'"},{"path":"delegation.rules[0].routes.harnesses[0]","reason":"must be \'claude-code\', \'codex\'"}]',
+  'rule effect unknown + rule selector accountScope empty':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].effect","reason":"must be \'forbid\', \'restrict\', \'require\'"},{"path":"delegation.rules[0].routes.accountScopes[0]","reason":"must be a non-empty string of at most 256 characters"}]',
+  'rule effect unknown + rule selector provider unknown':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].effect","reason":"must be \'forbid\', \'restrict\', \'require\'"},{"path":"delegation.rules[0].routes.providers[0]","reason":"must be \'anthropic\', \'openai\'"}]',
+  'rule effect unknown + rule requirements on a forbid rule':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].effect","reason":"must be \'forbid\', \'restrict\', \'require\'"}]',
+  'rule description empty + rule match extra key':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].description","reason":"must be a non-empty string of at most 500 characters"},{"path":"delegation.rules[0].match","reason":"unknown field(s): extra"}]',
+  'rule description empty + rule match checkoutPath relative':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].description","reason":"must be a non-empty string of at most 500 characters"},{"path":"delegation.rules[0].match.checkoutPath","reason":"must be an absolute path without . or .. segments"}]',
+  'rule description empty + rule match repository owner only':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].description","reason":"must be a non-empty string of at most 500 characters"},{"path":"delegation.rules[0].match.repository","reason":"must be \'owner/name\'"}]',
+  'rule description empty + rule match gitAuthorEmail empty':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].description","reason":"must be a non-empty string of at most 500 characters"},{"path":"delegation.rules[0].match.gitAuthorEmail","reason":"must be a non-empty string of at most 256 characters"}]',
+  'rule description empty + rule match githubAccount empty':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].description","reason":"must be a non-empty string of at most 500 characters"},{"path":"delegation.rules[0].match.githubAccount","reason":"must be a non-empty string of at most 256 characters"}]',
+  'rule description empty + rule match githubOwner empty':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].description","reason":"must be a non-empty string of at most 500 characters"},{"path":"delegation.rules[0].match.githubOwner","reason":"must be a non-empty string of at most 256 characters"}]',
+  'rule description empty + rule selector extra key':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].description","reason":"must be a non-empty string of at most 500 characters"},{"path":"delegation.rules[0].routes","reason":"unknown field(s): extra"}]',
+  'rule description empty + rule selector context unknown':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].description","reason":"must be a non-empty string of at most 500 characters"},{"path":"delegation.rules[0].routes.contexts[0]","reason":"must be \'professional\', \'personal\'"}]',
+  'rule description empty + rule selector harness unknown':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].description","reason":"must be a non-empty string of at most 500 characters"},{"path":"delegation.rules[0].routes.harnesses[0]","reason":"must be \'claude-code\', \'codex\'"}]',
+  'rule description empty + rule selector accountScope empty':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].description","reason":"must be a non-empty string of at most 500 characters"},{"path":"delegation.rules[0].routes.accountScopes[0]","reason":"must be a non-empty string of at most 256 characters"}]',
+  'rule description empty + rule selector provider unknown':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].description","reason":"must be a non-empty string of at most 500 characters"},{"path":"delegation.rules[0].routes.providers[0]","reason":"must be \'anthropic\', \'openai\'"}]',
+  'rule description empty + rule requirements on a forbid rule':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].description","reason":"must be a non-empty string of at most 500 characters"},{"path":"delegation.rules[0].require","reason":"is only read on a \'require\' rule"}]',
+  'rule match extra key + rule match checkoutPath relative':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].match","reason":"unknown field(s): extra"}]',
+  'rule match extra key + rule match repository owner only':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].match","reason":"unknown field(s): extra"}]',
+  'rule match extra key + rule match gitAuthorEmail empty':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].match","reason":"unknown field(s): extra"}]',
+  'rule match extra key + rule match githubAccount empty':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].match","reason":"unknown field(s): extra"}]',
+  'rule match extra key + rule match githubOwner empty':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].match","reason":"unknown field(s): extra"}]',
+  'rule match extra key + rule selector extra key':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].match","reason":"unknown field(s): extra"},{"path":"delegation.rules[0].routes","reason":"unknown field(s): extra"}]',
+  'rule match extra key + rule selector context unknown':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].match","reason":"unknown field(s): extra"},{"path":"delegation.rules[0].routes.contexts[0]","reason":"must be \'professional\', \'personal\'"}]',
+  'rule match extra key + rule selector harness unknown':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].match","reason":"unknown field(s): extra"},{"path":"delegation.rules[0].routes.harnesses[0]","reason":"must be \'claude-code\', \'codex\'"}]',
+  'rule match extra key + rule selector accountScope empty':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].match","reason":"unknown field(s): extra"},{"path":"delegation.rules[0].routes.accountScopes[0]","reason":"must be a non-empty string of at most 256 characters"}]',
+  'rule match extra key + rule selector provider unknown':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].match","reason":"unknown field(s): extra"},{"path":"delegation.rules[0].routes.providers[0]","reason":"must be \'anthropic\', \'openai\'"}]',
+  'rule match extra key + rule requirements on a forbid rule':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].match","reason":"unknown field(s): extra"},{"path":"delegation.rules[0].require","reason":"is only read on a \'require\' rule"}]',
+  'rule match checkoutPath relative + rule match repository owner only':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].match.checkoutPath","reason":"must be an absolute path without . or .. segments"},{"path":"delegation.rules[0].match.repository","reason":"must be \'owner/name\'"}]',
+  'rule match checkoutPath relative + rule match gitAuthorEmail empty':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].match.checkoutPath","reason":"must be an absolute path without . or .. segments"},{"path":"delegation.rules[0].match.gitAuthorEmail","reason":"must be a non-empty string of at most 256 characters"}]',
+  'rule match checkoutPath relative + rule match githubAccount empty':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].match.checkoutPath","reason":"must be an absolute path without . or .. segments"},{"path":"delegation.rules[0].match.githubAccount","reason":"must be a non-empty string of at most 256 characters"}]',
+  'rule match checkoutPath relative + rule match githubOwner empty':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].match.checkoutPath","reason":"must be an absolute path without . or .. segments"},{"path":"delegation.rules[0].match.githubOwner","reason":"must be a non-empty string of at most 256 characters"}]',
+  'rule match checkoutPath relative + rule selector extra key':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].match.checkoutPath","reason":"must be an absolute path without . or .. segments"},{"path":"delegation.rules[0].routes","reason":"unknown field(s): extra"}]',
+  'rule match checkoutPath relative + rule selector context unknown':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].match.checkoutPath","reason":"must be an absolute path without . or .. segments"},{"path":"delegation.rules[0].routes.contexts[0]","reason":"must be \'professional\', \'personal\'"}]',
+  'rule match checkoutPath relative + rule selector harness unknown':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].match.checkoutPath","reason":"must be an absolute path without . or .. segments"},{"path":"delegation.rules[0].routes.harnesses[0]","reason":"must be \'claude-code\', \'codex\'"}]',
+  'rule match checkoutPath relative + rule selector accountScope empty':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].match.checkoutPath","reason":"must be an absolute path without . or .. segments"},{"path":"delegation.rules[0].routes.accountScopes[0]","reason":"must be a non-empty string of at most 256 characters"}]',
+  'rule match checkoutPath relative + rule selector provider unknown':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].match.checkoutPath","reason":"must be an absolute path without . or .. segments"},{"path":"delegation.rules[0].routes.providers[0]","reason":"must be \'anthropic\', \'openai\'"}]',
+  'rule match checkoutPath relative + rule requirements on a forbid rule':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].match.checkoutPath","reason":"must be an absolute path without . or .. segments"},{"path":"delegation.rules[0].require","reason":"is only read on a \'require\' rule"}]',
+  'rule match repository owner only + rule match gitAuthorEmail empty':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].match.repository","reason":"must be \'owner/name\'"},{"path":"delegation.rules[0].match.gitAuthorEmail","reason":"must be a non-empty string of at most 256 characters"}]',
+  'rule match repository owner only + rule match githubAccount empty':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].match.repository","reason":"must be \'owner/name\'"},{"path":"delegation.rules[0].match.githubAccount","reason":"must be a non-empty string of at most 256 characters"}]',
+  'rule match repository owner only + rule match githubOwner empty':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].match.repository","reason":"must be \'owner/name\'"},{"path":"delegation.rules[0].match.githubOwner","reason":"must be a non-empty string of at most 256 characters"}]',
+  'rule match repository owner only + rule selector extra key':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].match.repository","reason":"must be \'owner/name\'"},{"path":"delegation.rules[0].routes","reason":"unknown field(s): extra"}]',
+  'rule match repository owner only + rule selector context unknown':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].match.repository","reason":"must be \'owner/name\'"},{"path":"delegation.rules[0].routes.contexts[0]","reason":"must be \'professional\', \'personal\'"}]',
+  'rule match repository owner only + rule selector harness unknown':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].match.repository","reason":"must be \'owner/name\'"},{"path":"delegation.rules[0].routes.harnesses[0]","reason":"must be \'claude-code\', \'codex\'"}]',
+  'rule match repository owner only + rule selector accountScope empty':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].match.repository","reason":"must be \'owner/name\'"},{"path":"delegation.rules[0].routes.accountScopes[0]","reason":"must be a non-empty string of at most 256 characters"}]',
+  'rule match repository owner only + rule selector provider unknown':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].match.repository","reason":"must be \'owner/name\'"},{"path":"delegation.rules[0].routes.providers[0]","reason":"must be \'anthropic\', \'openai\'"}]',
+  'rule match repository owner only + rule requirements on a forbid rule':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].match.repository","reason":"must be \'owner/name\'"},{"path":"delegation.rules[0].require","reason":"is only read on a \'require\' rule"}]',
+  'rule match gitAuthorEmail empty + rule match githubAccount empty':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].match.gitAuthorEmail","reason":"must be a non-empty string of at most 256 characters"},{"path":"delegation.rules[0].match.githubAccount","reason":"must be a non-empty string of at most 256 characters"}]',
+  'rule match gitAuthorEmail empty + rule match githubOwner empty':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].match.gitAuthorEmail","reason":"must be a non-empty string of at most 256 characters"},{"path":"delegation.rules[0].match.githubOwner","reason":"must be a non-empty string of at most 256 characters"}]',
+  'rule match gitAuthorEmail empty + rule selector extra key':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].match.gitAuthorEmail","reason":"must be a non-empty string of at most 256 characters"},{"path":"delegation.rules[0].routes","reason":"unknown field(s): extra"}]',
+  'rule match gitAuthorEmail empty + rule selector context unknown':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].match.gitAuthorEmail","reason":"must be a non-empty string of at most 256 characters"},{"path":"delegation.rules[0].routes.contexts[0]","reason":"must be \'professional\', \'personal\'"}]',
+  'rule match gitAuthorEmail empty + rule selector harness unknown':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].match.gitAuthorEmail","reason":"must be a non-empty string of at most 256 characters"},{"path":"delegation.rules[0].routes.harnesses[0]","reason":"must be \'claude-code\', \'codex\'"}]',
+  'rule match gitAuthorEmail empty + rule selector accountScope empty':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].match.gitAuthorEmail","reason":"must be a non-empty string of at most 256 characters"},{"path":"delegation.rules[0].routes.accountScopes[0]","reason":"must be a non-empty string of at most 256 characters"}]',
+  'rule match gitAuthorEmail empty + rule selector provider unknown':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].match.gitAuthorEmail","reason":"must be a non-empty string of at most 256 characters"},{"path":"delegation.rules[0].routes.providers[0]","reason":"must be \'anthropic\', \'openai\'"}]',
+  'rule match gitAuthorEmail empty + rule requirements on a forbid rule':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].match.gitAuthorEmail","reason":"must be a non-empty string of at most 256 characters"},{"path":"delegation.rules[0].require","reason":"is only read on a \'require\' rule"}]',
+  'rule match githubAccount empty + rule match githubOwner empty':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].match.githubAccount","reason":"must be a non-empty string of at most 256 characters"},{"path":"delegation.rules[0].match.githubOwner","reason":"must be a non-empty string of at most 256 characters"}]',
+  'rule match githubAccount empty + rule selector extra key':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].match.githubAccount","reason":"must be a non-empty string of at most 256 characters"},{"path":"delegation.rules[0].routes","reason":"unknown field(s): extra"}]',
+  'rule match githubAccount empty + rule selector context unknown':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].match.githubAccount","reason":"must be a non-empty string of at most 256 characters"},{"path":"delegation.rules[0].routes.contexts[0]","reason":"must be \'professional\', \'personal\'"}]',
+  'rule match githubAccount empty + rule selector harness unknown':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].match.githubAccount","reason":"must be a non-empty string of at most 256 characters"},{"path":"delegation.rules[0].routes.harnesses[0]","reason":"must be \'claude-code\', \'codex\'"}]',
+  'rule match githubAccount empty + rule selector accountScope empty':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].match.githubAccount","reason":"must be a non-empty string of at most 256 characters"},{"path":"delegation.rules[0].routes.accountScopes[0]","reason":"must be a non-empty string of at most 256 characters"}]',
+  'rule match githubAccount empty + rule selector provider unknown':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].match.githubAccount","reason":"must be a non-empty string of at most 256 characters"},{"path":"delegation.rules[0].routes.providers[0]","reason":"must be \'anthropic\', \'openai\'"}]',
+  'rule match githubAccount empty + rule requirements on a forbid rule':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].match.githubAccount","reason":"must be a non-empty string of at most 256 characters"},{"path":"delegation.rules[0].require","reason":"is only read on a \'require\' rule"}]',
+  'rule match githubOwner empty + rule selector extra key':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].match.githubOwner","reason":"must be a non-empty string of at most 256 characters"},{"path":"delegation.rules[0].routes","reason":"unknown field(s): extra"}]',
+  'rule match githubOwner empty + rule selector context unknown':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].match.githubOwner","reason":"must be a non-empty string of at most 256 characters"},{"path":"delegation.rules[0].routes.contexts[0]","reason":"must be \'professional\', \'personal\'"}]',
+  'rule match githubOwner empty + rule selector harness unknown':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].match.githubOwner","reason":"must be a non-empty string of at most 256 characters"},{"path":"delegation.rules[0].routes.harnesses[0]","reason":"must be \'claude-code\', \'codex\'"}]',
+  'rule match githubOwner empty + rule selector accountScope empty':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].match.githubOwner","reason":"must be a non-empty string of at most 256 characters"},{"path":"delegation.rules[0].routes.accountScopes[0]","reason":"must be a non-empty string of at most 256 characters"}]',
+  'rule match githubOwner empty + rule selector provider unknown':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].match.githubOwner","reason":"must be a non-empty string of at most 256 characters"},{"path":"delegation.rules[0].routes.providers[0]","reason":"must be \'anthropic\', \'openai\'"}]',
+  'rule match githubOwner empty + rule requirements on a forbid rule':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].match.githubOwner","reason":"must be a non-empty string of at most 256 characters"},{"path":"delegation.rules[0].require","reason":"is only read on a \'require\' rule"}]',
+  'rule selector extra key + rule selector context unknown':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].routes","reason":"unknown field(s): extra"}]',
+  'rule selector extra key + rule selector harness unknown':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].routes","reason":"unknown field(s): extra"}]',
+  'rule selector extra key + rule selector accountScope empty':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].routes","reason":"unknown field(s): extra"}]',
+  'rule selector extra key + rule selector provider unknown':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].routes","reason":"unknown field(s): extra"}]',
+  'rule selector extra key + rule requirements on a forbid rule':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].routes","reason":"unknown field(s): extra"},{"path":"delegation.rules[0].require","reason":"is only read on a \'require\' rule"}]',
+  'rule selector context unknown + rule selector harness unknown':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].routes.contexts[0]","reason":"must be \'professional\', \'personal\'"},{"path":"delegation.rules[0].routes.harnesses[0]","reason":"must be \'claude-code\', \'codex\'"}]',
+  'rule selector context unknown + rule selector accountScope empty':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].routes.contexts[0]","reason":"must be \'professional\', \'personal\'"},{"path":"delegation.rules[0].routes.accountScopes[0]","reason":"must be a non-empty string of at most 256 characters"}]',
+  'rule selector context unknown + rule selector provider unknown':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].routes.contexts[0]","reason":"must be \'professional\', \'personal\'"},{"path":"delegation.rules[0].routes.providers[0]","reason":"must be \'anthropic\', \'openai\'"}]',
+  'rule selector context unknown + rule requirements on a forbid rule':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].routes.contexts[0]","reason":"must be \'professional\', \'personal\'"},{"path":"delegation.rules[0].require","reason":"is only read on a \'require\' rule"}]',
+  'rule selector harness unknown + rule selector accountScope empty':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].routes.harnesses[0]","reason":"must be \'claude-code\', \'codex\'"},{"path":"delegation.rules[0].routes.accountScopes[0]","reason":"must be a non-empty string of at most 256 characters"}]',
+  'rule selector harness unknown + rule selector provider unknown':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].routes.harnesses[0]","reason":"must be \'claude-code\', \'codex\'"},{"path":"delegation.rules[0].routes.providers[0]","reason":"must be \'anthropic\', \'openai\'"}]',
+  'rule selector harness unknown + rule requirements on a forbid rule':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].routes.harnesses[0]","reason":"must be \'claude-code\', \'codex\'"},{"path":"delegation.rules[0].require","reason":"is only read on a \'require\' rule"}]',
+  'rule selector accountScope empty + rule selector provider unknown':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].routes.accountScopes[0]","reason":"must be a non-empty string of at most 256 characters"},{"path":"delegation.rules[0].routes.providers[0]","reason":"must be \'anthropic\', \'openai\'"}]',
+  'rule selector accountScope empty + rule requirements on a forbid rule':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].routes.accountScopes[0]","reason":"must be a non-empty string of at most 256 characters"},{"path":"delegation.rules[0].require","reason":"is only read on a \'require\' rule"}]',
+  'rule selector provider unknown + rule requirements on a forbid rule':
+    'shape true config 0539dc5cdee5 issues [{"path":"delegation.rules[0].routes.providers[0]","reason":"must be \'anthropic\', \'openai\'"},{"path":"delegation.rules[0].require","reason":"is only read on a \'require\' rule"}]',
+  'require extra key + require identityEvidence unknown':
+    'shape true config ff036cceada6 issues [{"path":"delegation.rules[1].require","reason":"unknown field(s): extra"}]',
+  'require extra key + require reservePercent 101':
+    'shape true config ff036cceada6 issues [{"path":"delegation.rules[1].require","reason":"unknown field(s): extra"}]',
+  'require extra key + require maxConcurrent 0':
+    'shape true config ff036cceada6 issues [{"path":"delegation.rules[1].require","reason":"unknown field(s): extra"}]',
+  'require extra key + require maxAttempts 9':
+    'shape true config ff036cceada6 issues [{"path":"delegation.rules[1].require","reason":"unknown field(s): extra"}]',
+  'require identityEvidence unknown + require reservePercent 101':
+    'shape true config ff036cceada6 issues [{"path":"delegation.rules[1].require.identityEvidence","reason":"must be \'declared\', \'observed\'"},{"path":"delegation.rules[1].require.reservePercent","reason":"must be a number between 0 and 90"}]',
+  'require identityEvidence unknown + require maxConcurrent 0':
+    'shape true config ff036cceada6 issues [{"path":"delegation.rules[1].require.identityEvidence","reason":"must be \'declared\', \'observed\'"},{"path":"delegation.rules[1].require.maxConcurrent","reason":"must be an integer between 1 and 8"}]',
+  'require identityEvidence unknown + require maxAttempts 9':
+    'shape true config ff036cceada6 issues [{"path":"delegation.rules[1].require.identityEvidence","reason":"must be \'declared\', \'observed\'"},{"path":"delegation.rules[1].require.maxAttempts","reason":"must be an integer between 1 and 5"}]',
+  'require reservePercent 101 + require maxConcurrent 0':
+    'shape true config ff036cceada6 issues [{"path":"delegation.rules[1].require.reservePercent","reason":"must be a number between 0 and 90"},{"path":"delegation.rules[1].require.maxConcurrent","reason":"must be an integer between 1 and 8"}]',
+  'require reservePercent 101 + require maxAttempts 9':
+    'shape true config ff036cceada6 issues [{"path":"delegation.rules[1].require.reservePercent","reason":"must be a number between 0 and 90"},{"path":"delegation.rules[1].require.maxAttempts","reason":"must be an integer between 1 and 5"}]',
+  'require maxConcurrent 0 + require maxAttempts 9':
+    'shape true config ff036cceada6 issues [{"path":"delegation.rules[1].require.maxConcurrent","reason":"must be an integer between 1 and 8"},{"path":"delegation.rules[1].require.maxAttempts","reason":"must be an integer between 1 and 5"}]',
+  'preferences extra key + preferences models not a list':
+    'shape true config 9995e253e3af issues [{"path":"delegation.preferences","reason":"unknown field(s): extra"},{"path":"delegation.preferences.models","reason":"must be an array"}]',
+  'preferences extra key + preferences harness unknown':
+    'shape true config 9e9650708091 issues [{"path":"delegation.preferences","reason":"unknown field(s): extra"},{"path":"delegation.preferences.harnesses[0]","reason":"must be \'claude-code\', \'codex\'"}]',
+  'preferences extra key + preferences nearResetMinutes 0':
+    'shape true config 499de17fb54f issues [{"path":"delegation.preferences","reason":"unknown field(s): extra"},{"path":"delegation.preferences.nearResetMinutes","reason":"must be null or a number of minutes between 0 (exclusive) and 10080"}]',
+  'preferences models not a list + preferences harness unknown':
+    'shape true config f9c7f85e40a4 issues [{"path":"delegation.preferences.models","reason":"must be an array"},{"path":"delegation.preferences.harnesses[0]","reason":"must be \'claude-code\', \'codex\'"}]',
+  'preferences models not a list + preferences nearResetMinutes 0':
+    'shape true config cc96b035d3b1 issues [{"path":"delegation.preferences.models","reason":"must be an array"},{"path":"delegation.preferences.nearResetMinutes","reason":"must be null or a number of minutes between 0 (exclusive) and 10080"}]',
+  'preferences harness unknown + preferences nearResetMinutes 0':
+    'shape true config aad094ff8471 issues [{"path":"delegation.preferences.harnesses[0]","reason":"must be \'claude-code\', \'codex\'"},{"path":"delegation.preferences.nearResetMinutes","reason":"must be null or a number of minutes between 0 (exclusive) and 10080"}]',
+  'model extra key + model id upper case':
+    'shape true config a3219df6aae8 issues [{"path":"delegation.models[0]","reason":"unknown field(s): extra"},{"path":"delegation.models[0].id","reason":"must match ^[a-z0-9][a-z0-9-]{0,63}$"}]',
+  'model extra key + model provider unknown':
+    'shape true config a3219df6aae8 issues [{"path":"delegation.models[0]","reason":"unknown field(s): extra"},{"path":"delegation.models[0].provider","reason":"must be \'anthropic\', \'openai\'"}]',
+  'model extra key + model nativeId empty':
+    'shape true config a3219df6aae8 issues [{"path":"delegation.models[0]","reason":"unknown field(s): extra"},{"path":"delegation.models[0].nativeId","reason":"must be a non-empty string of at most 256 characters"}]',
+  'model extra key + model alias empty':
+    'shape true config a3219df6aae8 issues [{"path":"delegation.models[0]","reason":"unknown field(s): extra"},{"path":"delegation.models[0].alias","reason":"must be a non-empty string of at most 256 characters"}]',
+  'model extra key + model resolvedVersion empty':
+    'shape true config a3219df6aae8 issues [{"path":"delegation.models[0]","reason":"unknown field(s): extra"},{"path":"delegation.models[0].resolvedVersion","reason":"must be a non-empty string of at most 256 characters"}]',
+  'model extra key + model note empty':
+    'shape true config a3219df6aae8 issues [{"path":"delegation.models[0]","reason":"unknown field(s): extra"},{"path":"delegation.models[0].note","reason":"must be a non-empty string of at most 500 characters"}]',
+  'model extra key + model harness unknown':
+    'shape true config a3219df6aae8 issues [{"path":"delegation.models[0]","reason":"unknown field(s): extra"},{"path":"delegation.models[0].harnesses[0]","reason":"must be \'claude-code\', \'codex\'"}]',
+  'model extra key + model recommendedFor unknown':
+    'shape true config a3219df6aae8 issues [{"path":"delegation.models[0]","reason":"unknown field(s): extra"},{"path":"delegation.models[0].recommendedFor[0]","reason":"must be \'general-review\', \'correctness\', \'security\', \'design\', \'tests\', \'documentation\'"}]',
+  'model extra key + model discouragedFor unknown':
+    'shape true config a3219df6aae8 issues [{"path":"delegation.models[0]","reason":"unknown field(s): extra"},{"path":"delegation.models[0].discouragedFor[0]","reason":"must be \'general-review\', \'correctness\', \'security\', \'design\', \'tests\', \'documentation\'"}]',
+  'model extra key + model declaredAt absent':
+    'shape true config a3219df6aae8 issues [{"path":"delegation.models[0]","reason":"unknown field(s): extra"},{"path":"delegation.models[0].declaredAt","reason":"is required and must be an RFC 3339 date-time"}]',
+  'model id upper case + model provider unknown':
+    'shape true config a3219df6aae8 issues [{"path":"delegation.models[0].id","reason":"must match ^[a-z0-9][a-z0-9-]{0,63}$"},{"path":"delegation.models[0].provider","reason":"must be \'anthropic\', \'openai\'"}]',
+  'model id upper case + model nativeId empty':
+    'shape true config a3219df6aae8 issues [{"path":"delegation.models[0].id","reason":"must match ^[a-z0-9][a-z0-9-]{0,63}$"},{"path":"delegation.models[0].nativeId","reason":"must be a non-empty string of at most 256 characters"}]',
+  'model id upper case + model alias empty':
+    'shape true config a3219df6aae8 issues [{"path":"delegation.models[0].id","reason":"must match ^[a-z0-9][a-z0-9-]{0,63}$"},{"path":"delegation.models[0].alias","reason":"must be a non-empty string of at most 256 characters"}]',
+  'model id upper case + model resolvedVersion empty':
+    'shape true config a3219df6aae8 issues [{"path":"delegation.models[0].id","reason":"must match ^[a-z0-9][a-z0-9-]{0,63}$"},{"path":"delegation.models[0].resolvedVersion","reason":"must be a non-empty string of at most 256 characters"}]',
+  'model id upper case + model note empty':
+    'shape true config a3219df6aae8 issues [{"path":"delegation.models[0].id","reason":"must match ^[a-z0-9][a-z0-9-]{0,63}$"},{"path":"delegation.models[0].note","reason":"must be a non-empty string of at most 500 characters"}]',
+  'model id upper case + model harness unknown':
+    'shape true config a3219df6aae8 issues [{"path":"delegation.models[0].id","reason":"must match ^[a-z0-9][a-z0-9-]{0,63}$"},{"path":"delegation.models[0].harnesses[0]","reason":"must be \'claude-code\', \'codex\'"}]',
+  'model id upper case + model recommendedFor unknown':
+    'shape true config a3219df6aae8 issues [{"path":"delegation.models[0].id","reason":"must match ^[a-z0-9][a-z0-9-]{0,63}$"},{"path":"delegation.models[0].recommendedFor[0]","reason":"must be \'general-review\', \'correctness\', \'security\', \'design\', \'tests\', \'documentation\'"}]',
+  'model id upper case + model discouragedFor unknown':
+    'shape true config a3219df6aae8 issues [{"path":"delegation.models[0].id","reason":"must match ^[a-z0-9][a-z0-9-]{0,63}$"},{"path":"delegation.models[0].discouragedFor[0]","reason":"must be \'general-review\', \'correctness\', \'security\', \'design\', \'tests\', \'documentation\'"}]',
+  'model id upper case + model declaredAt absent':
+    'shape true config a3219df6aae8 issues [{"path":"delegation.models[0].id","reason":"must match ^[a-z0-9][a-z0-9-]{0,63}$"},{"path":"delegation.models[0].declaredAt","reason":"is required and must be an RFC 3339 date-time"}]',
+  'model provider unknown + model nativeId empty':
+    'shape true config a3219df6aae8 issues [{"path":"delegation.models[0].provider","reason":"must be \'anthropic\', \'openai\'"},{"path":"delegation.models[0].nativeId","reason":"must be a non-empty string of at most 256 characters"}]',
+  'model provider unknown + model alias empty':
+    'shape true config a3219df6aae8 issues [{"path":"delegation.models[0].provider","reason":"must be \'anthropic\', \'openai\'"},{"path":"delegation.models[0].alias","reason":"must be a non-empty string of at most 256 characters"}]',
+  'model provider unknown + model resolvedVersion empty':
+    'shape true config a3219df6aae8 issues [{"path":"delegation.models[0].provider","reason":"must be \'anthropic\', \'openai\'"},{"path":"delegation.models[0].resolvedVersion","reason":"must be a non-empty string of at most 256 characters"}]',
+  'model provider unknown + model note empty':
+    'shape true config a3219df6aae8 issues [{"path":"delegation.models[0].provider","reason":"must be \'anthropic\', \'openai\'"},{"path":"delegation.models[0].note","reason":"must be a non-empty string of at most 500 characters"}]',
+  'model provider unknown + model harness unknown':
+    'shape true config a3219df6aae8 issues [{"path":"delegation.models[0].provider","reason":"must be \'anthropic\', \'openai\'"},{"path":"delegation.models[0].harnesses[0]","reason":"must be \'claude-code\', \'codex\'"}]',
+  'model provider unknown + model recommendedFor unknown':
+    'shape true config a3219df6aae8 issues [{"path":"delegation.models[0].provider","reason":"must be \'anthropic\', \'openai\'"},{"path":"delegation.models[0].recommendedFor[0]","reason":"must be \'general-review\', \'correctness\', \'security\', \'design\', \'tests\', \'documentation\'"}]',
+  'model provider unknown + model discouragedFor unknown':
+    'shape true config a3219df6aae8 issues [{"path":"delegation.models[0].provider","reason":"must be \'anthropic\', \'openai\'"},{"path":"delegation.models[0].discouragedFor[0]","reason":"must be \'general-review\', \'correctness\', \'security\', \'design\', \'tests\', \'documentation\'"}]',
+  'model provider unknown + model declaredAt absent':
+    'shape true config a3219df6aae8 issues [{"path":"delegation.models[0].provider","reason":"must be \'anthropic\', \'openai\'"},{"path":"delegation.models[0].declaredAt","reason":"is required and must be an RFC 3339 date-time"}]',
+  'model nativeId empty + model alias empty':
+    'shape true config a3219df6aae8 issues [{"path":"delegation.models[0].nativeId","reason":"must be a non-empty string of at most 256 characters"},{"path":"delegation.models[0].alias","reason":"must be a non-empty string of at most 256 characters"}]',
+  'model nativeId empty + model resolvedVersion empty':
+    'shape true config a3219df6aae8 issues [{"path":"delegation.models[0].nativeId","reason":"must be a non-empty string of at most 256 characters"},{"path":"delegation.models[0].resolvedVersion","reason":"must be a non-empty string of at most 256 characters"}]',
+  'model nativeId empty + model note empty':
+    'shape true config a3219df6aae8 issues [{"path":"delegation.models[0].nativeId","reason":"must be a non-empty string of at most 256 characters"},{"path":"delegation.models[0].note","reason":"must be a non-empty string of at most 500 characters"}]',
+  'model nativeId empty + model harness unknown':
+    'shape true config a3219df6aae8 issues [{"path":"delegation.models[0].nativeId","reason":"must be a non-empty string of at most 256 characters"},{"path":"delegation.models[0].harnesses[0]","reason":"must be \'claude-code\', \'codex\'"}]',
+  'model nativeId empty + model recommendedFor unknown':
+    'shape true config a3219df6aae8 issues [{"path":"delegation.models[0].nativeId","reason":"must be a non-empty string of at most 256 characters"},{"path":"delegation.models[0].recommendedFor[0]","reason":"must be \'general-review\', \'correctness\', \'security\', \'design\', \'tests\', \'documentation\'"}]',
+  'model nativeId empty + model discouragedFor unknown':
+    'shape true config a3219df6aae8 issues [{"path":"delegation.models[0].nativeId","reason":"must be a non-empty string of at most 256 characters"},{"path":"delegation.models[0].discouragedFor[0]","reason":"must be \'general-review\', \'correctness\', \'security\', \'design\', \'tests\', \'documentation\'"}]',
+  'model nativeId empty + model declaredAt absent':
+    'shape true config a3219df6aae8 issues [{"path":"delegation.models[0].nativeId","reason":"must be a non-empty string of at most 256 characters"},{"path":"delegation.models[0].declaredAt","reason":"is required and must be an RFC 3339 date-time"}]',
+  'model alias empty + model resolvedVersion empty':
+    'shape true config a3219df6aae8 issues [{"path":"delegation.models[0].alias","reason":"must be a non-empty string of at most 256 characters"},{"path":"delegation.models[0].resolvedVersion","reason":"must be a non-empty string of at most 256 characters"}]',
+  'model alias empty + model note empty':
+    'shape true config a3219df6aae8 issues [{"path":"delegation.models[0].alias","reason":"must be a non-empty string of at most 256 characters"},{"path":"delegation.models[0].note","reason":"must be a non-empty string of at most 500 characters"}]',
+  'model alias empty + model harness unknown':
+    'shape true config a3219df6aae8 issues [{"path":"delegation.models[0].alias","reason":"must be a non-empty string of at most 256 characters"},{"path":"delegation.models[0].harnesses[0]","reason":"must be \'claude-code\', \'codex\'"}]',
+  'model alias empty + model recommendedFor unknown':
+    'shape true config a3219df6aae8 issues [{"path":"delegation.models[0].alias","reason":"must be a non-empty string of at most 256 characters"},{"path":"delegation.models[0].recommendedFor[0]","reason":"must be \'general-review\', \'correctness\', \'security\', \'design\', \'tests\', \'documentation\'"}]',
+  'model alias empty + model discouragedFor unknown':
+    'shape true config a3219df6aae8 issues [{"path":"delegation.models[0].alias","reason":"must be a non-empty string of at most 256 characters"},{"path":"delegation.models[0].discouragedFor[0]","reason":"must be \'general-review\', \'correctness\', \'security\', \'design\', \'tests\', \'documentation\'"}]',
+  'model alias empty + model declaredAt absent':
+    'shape true config a3219df6aae8 issues [{"path":"delegation.models[0].alias","reason":"must be a non-empty string of at most 256 characters"},{"path":"delegation.models[0].declaredAt","reason":"is required and must be an RFC 3339 date-time"}]',
+  'model resolvedVersion empty + model note empty':
+    'shape true config a3219df6aae8 issues [{"path":"delegation.models[0].resolvedVersion","reason":"must be a non-empty string of at most 256 characters"},{"path":"delegation.models[0].note","reason":"must be a non-empty string of at most 500 characters"}]',
+  'model resolvedVersion empty + model harness unknown':
+    'shape true config a3219df6aae8 issues [{"path":"delegation.models[0].resolvedVersion","reason":"must be a non-empty string of at most 256 characters"},{"path":"delegation.models[0].harnesses[0]","reason":"must be \'claude-code\', \'codex\'"}]',
+  'model resolvedVersion empty + model recommendedFor unknown':
+    'shape true config a3219df6aae8 issues [{"path":"delegation.models[0].resolvedVersion","reason":"must be a non-empty string of at most 256 characters"},{"path":"delegation.models[0].recommendedFor[0]","reason":"must be \'general-review\', \'correctness\', \'security\', \'design\', \'tests\', \'documentation\'"}]',
+  'model resolvedVersion empty + model discouragedFor unknown':
+    'shape true config a3219df6aae8 issues [{"path":"delegation.models[0].resolvedVersion","reason":"must be a non-empty string of at most 256 characters"},{"path":"delegation.models[0].discouragedFor[0]","reason":"must be \'general-review\', \'correctness\', \'security\', \'design\', \'tests\', \'documentation\'"}]',
+  'model resolvedVersion empty + model declaredAt absent':
+    'shape true config a3219df6aae8 issues [{"path":"delegation.models[0].resolvedVersion","reason":"must be a non-empty string of at most 256 characters"},{"path":"delegation.models[0].declaredAt","reason":"is required and must be an RFC 3339 date-time"}]',
+  'model note empty + model harness unknown':
+    'shape true config a3219df6aae8 issues [{"path":"delegation.models[0].note","reason":"must be a non-empty string of at most 500 characters"},{"path":"delegation.models[0].harnesses[0]","reason":"must be \'claude-code\', \'codex\'"}]',
+  'model note empty + model recommendedFor unknown':
+    'shape true config a3219df6aae8 issues [{"path":"delegation.models[0].note","reason":"must be a non-empty string of at most 500 characters"},{"path":"delegation.models[0].recommendedFor[0]","reason":"must be \'general-review\', \'correctness\', \'security\', \'design\', \'tests\', \'documentation\'"}]',
+  'model note empty + model discouragedFor unknown':
+    'shape true config a3219df6aae8 issues [{"path":"delegation.models[0].note","reason":"must be a non-empty string of at most 500 characters"},{"path":"delegation.models[0].discouragedFor[0]","reason":"must be \'general-review\', \'correctness\', \'security\', \'design\', \'tests\', \'documentation\'"}]',
+  'model note empty + model declaredAt absent':
+    'shape true config a3219df6aae8 issues [{"path":"delegation.models[0].note","reason":"must be a non-empty string of at most 500 characters"},{"path":"delegation.models[0].declaredAt","reason":"is required and must be an RFC 3339 date-time"}]',
+  'model harness unknown + model recommendedFor unknown':
+    'shape true config a3219df6aae8 issues [{"path":"delegation.models[0].harnesses[0]","reason":"must be \'claude-code\', \'codex\'"},{"path":"delegation.models[0].recommendedFor[0]","reason":"must be \'general-review\', \'correctness\', \'security\', \'design\', \'tests\', \'documentation\'"}]',
+  'model harness unknown + model discouragedFor unknown':
+    'shape true config a3219df6aae8 issues [{"path":"delegation.models[0].harnesses[0]","reason":"must be \'claude-code\', \'codex\'"},{"path":"delegation.models[0].discouragedFor[0]","reason":"must be \'general-review\', \'correctness\', \'security\', \'design\', \'tests\', \'documentation\'"}]',
+  'model harness unknown + model declaredAt absent':
+    'shape true config a3219df6aae8 issues [{"path":"delegation.models[0].harnesses[0]","reason":"must be \'claude-code\', \'codex\'"},{"path":"delegation.models[0].declaredAt","reason":"is required and must be an RFC 3339 date-time"}]',
+  'model recommendedFor unknown + model discouragedFor unknown':
+    "shape true config a3219df6aae8 issues [{\"path\":\"delegation.models[0].recommendedFor[0]\",\"reason\":\"must be 'general-review', 'correctness', 'security', 'design', 'tests', 'documentation'\"},{\"path\":\"delegation.models[0].discouragedFor[0]\",\"reason\":\"must be 'general-review', 'correctness', 'security', 'design', 'tests', 'documentation'\"}]",
+  'model recommendedFor unknown + model declaredAt absent':
+    'shape true config a3219df6aae8 issues [{"path":"delegation.models[0].recommendedFor[0]","reason":"must be \'general-review\', \'correctness\', \'security\', \'design\', \'tests\', \'documentation\'"},{"path":"delegation.models[0].declaredAt","reason":"is required and must be an RFC 3339 date-time"}]',
+  'model discouragedFor unknown + model declaredAt absent':
+    'shape true config a3219df6aae8 issues [{"path":"delegation.models[0].discouragedFor[0]","reason":"must be \'general-review\', \'correctness\', \'security\', \'design\', \'tests\', \'documentation\'"},{"path":"delegation.models[0].declaredAt","reason":"is required and must be an RFC 3339 date-time"}]',
+};
 const NO_MACHINE_OUTCOMES: Readonly<Record<string, string>> = {
   'a route without a machine id':
     'shape true config 954101ab024c issues [{"path":"delegation.routes[0].machineId","reason":"is required because no local machine identity is known"}]',
@@ -3438,6 +3978,11 @@ describe('delegation config parsers (characterization recorded on the hand parse
         CONFIG_PAIR_OUTCOMES,
       ),
     ).toEqual([]);
+  });
+
+  test('every pair of faults inside one entry keeps its recorded issue list and order', () => {
+    const actual = recordOutcomes(entryPairCases, configOutcome(MACHINE));
+    expect(outcomeDifferences(actual, CONFIG_ENTRY_PAIR_OUTCOMES)).toEqual([]);
   });
 
   test('without a local machine identity, every case keeps its recorded outcome', () => {

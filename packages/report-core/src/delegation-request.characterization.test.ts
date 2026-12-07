@@ -158,6 +158,25 @@ const requestFaults: readonly Fault[] = [
   ['client sessionRef blank', ['client', 'sessionRef'], () => ''],
 ];
 
+/** Faults on the fields of one nested object, one group per object: each pair pins the issue order inside it. */
+const requestEntryPairCases = [
+  ...faultPairCases(REQUEST, [
+    ['client extra key', ['client', 'extra'], () => 1],
+    ['client name too long', ['client', 'name'], () => 'n'.repeat(65)],
+    ['client correlationId blank', ['client', 'correlationId'], () => ''],
+    ['client sessionRef blank', ['client', 'sessionRef'], () => ''],
+  ]),
+  ...faultPairCases(REQUEST, [
+    ['checkout extra key', ['checkout', 'extra'], () => 1],
+    ['checkout relative', ['checkout', 'path'], () => 'alpha'],
+  ]),
+  ...faultPairCases(RANGE_REQUEST, [
+    ['range scope extra key', ['scope', 'extra'], () => 1],
+    ['range scope base invalid', ['scope', 'base'], () => '-a'],
+    ['range scope head invalid', ['scope', 'head'], () => '-b'],
+  ]),
+];
+
 const requestOutcome = (input: unknown): string => {
   const result = parseDelegationRequest(input);
   if (result.kind === 'ok') {
@@ -1323,6 +1342,24 @@ const REQUEST_PAIR_OUTCOMES: Readonly<Record<string, string>> = {
   'client name too long + client sessionRef blank':
     'invalid [{"path":"client.name","reason":"must be a non-blank printable string of at most 64 characters"},{"path":"client.sessionRef","reason":"must be a non-blank printable string of at most 256 characters"}]',
 };
+const REQUEST_ENTRY_PAIR_OUTCOMES: Readonly<Record<string, string>> = {
+  'client extra key + client name too long': 'invalid [{"path":"client","reason":"unknown field(s): extra"}]',
+  'client extra key + client correlationId blank': 'invalid [{"path":"client","reason":"unknown field(s): extra"}]',
+  'client extra key + client sessionRef blank': 'invalid [{"path":"client","reason":"unknown field(s): extra"}]',
+  'client name too long + client correlationId blank':
+    'invalid [{"path":"client.correlationId","reason":"must be a non-blank printable string of at most 128 characters"},{"path":"client.name","reason":"must be a non-blank printable string of at most 64 characters"}]',
+  'client name too long + client sessionRef blank':
+    'invalid [{"path":"client.name","reason":"must be a non-blank printable string of at most 64 characters"},{"path":"client.sessionRef","reason":"must be a non-blank printable string of at most 256 characters"}]',
+  'client correlationId blank + client sessionRef blank':
+    'invalid [{"path":"client.correlationId","reason":"must be a non-blank printable string of at most 128 characters"},{"path":"client.sessionRef","reason":"must be a non-blank printable string of at most 256 characters"}]',
+  'checkout extra key + checkout relative': 'invalid [{"path":"checkout","reason":"unknown field(s): extra"}]',
+  'range scope extra key + range scope base invalid':
+    'invalid [{"path":"scope","reason":"unknown field(s) for a range scope: extra"}]',
+  'range scope extra key + range scope head invalid':
+    'invalid [{"path":"scope","reason":"unknown field(s) for a range scope: extra"}]',
+  'range scope base invalid + range scope head invalid':
+    'invalid [{"path":"scope.base","reason":"must be a Git revision of at most 256 characters (letters, digits, ._/@{}^~+-) not starting with \'-\'"},{"path":"scope.head","reason":"must be a Git revision of at most 256 characters (letters, digits, ._/@{}^~+-) not starting with \'-\'"}]',
+};
 const SELECTION_OUTCOMES: Readonly<Record<string, string>> = {
   'choice (root) absent': 'invalid [{"path":"","reason":"must be an object"}]',
   'choice (root) undefined': 'invalid [{"path":"","reason":"must be an object"}]',
@@ -1920,6 +1957,11 @@ describe('delegation request and selection parsers (characterization recorded on
     expect(
       outcomeDifferences(recordOutcomes(faultPairCases(REQUEST, requestFaults), requestOutcome), REQUEST_PAIR_OUTCOMES),
     ).toEqual([]);
+  });
+
+  test('every pair of faults inside one nested object keeps its recorded issue list and order', () => {
+    const actual = recordOutcomes(requestEntryPairCases, requestOutcome);
+    expect(outcomeDifferences(actual, REQUEST_ENTRY_PAIR_OUTCOMES)).toEqual([]);
   });
 
   test('every selection case keeps its recorded outcome', () => {
