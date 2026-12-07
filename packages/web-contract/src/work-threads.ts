@@ -1,4 +1,5 @@
 import { type CanonicalInstant, isCanonicalInstant } from '@ai-usage/report-core/canonical-instant';
+import { type ApiPriceMeasurement, parseApiPriceMeasurement } from '@ai-usage/report-core/provenance';
 import {
   parseCheckoutStatusObservation,
   parseJiraIssueObservation,
@@ -133,6 +134,14 @@ const nativeRequest = strictObject({
   detail: publicMessageSchema,
 });
 const nativeRequests = pipe(array(nativeRequest), maxLength(WORK_THREAD_VIEW_BOUNDS.maxNativeRequests));
+/** The domain parser stays the authority on a measurement; a refused one is `null` for `frozenSchema`. */
+const apiValue = (value: unknown): ApiPriceMeasurement | null => {
+  try {
+    return parseApiPriceMeasurement(value);
+  } catch {
+    return null;
+  }
+};
 const reference = strictObject({
   threadId: id,
   title: pipe(string(), minLength(1), maxLength(WORK_THREAD_BOUNDS.maxTitle)),
@@ -163,6 +172,13 @@ export const workThreadRowSchema = strictObject({
   runningSessions: count,
   sessionCount: count,
   thread,
+  volume: strictObject({
+    apiValue: frozenSchema(apiValue),
+    coverage: picklist(['complete', 'partial']),
+    measuredSessions: count,
+    rootOwnedSessions: count,
+    unmeasuredSessions: count,
+  }),
 });
 export const workThreadsListInputSchema = strictObject({
   cursor: nullable(pipe(string(), minLength(1), maxLength(4096))),

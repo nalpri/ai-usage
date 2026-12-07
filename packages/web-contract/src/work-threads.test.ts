@@ -80,6 +80,13 @@ const row = {
     waitingFor: null,
     waitingOn: null,
   },
+  volume: {
+    apiValue: { knownCost: 1.25, state: 'partially measured', unpricedFreshTokens: 400 },
+    coverage: 'partial',
+    measuredSessions: 18,
+    rootOwnedSessions: 1,
+    unmeasuredSessions: 2,
+  },
 };
 
 describe('Work thread wire contract', () => {
@@ -102,6 +109,31 @@ describe('Work thread wire contract', () => {
       undefined,
     ]) {
       expect(safeParse(workThreadRowSchema, { ...row, delegatedSessionCount }).success).toBe(false);
+    }
+  });
+  test('a task volume is required, exact, and its API value obeys the domain measurement', () => {
+    expect(row.volume).toEqual(parse(workThreadRowSchema, row).volume);
+    const zero = { knownCost: 0, state: 'zero', unpricedFreshTokens: 0 };
+    expect(
+      parse(workThreadRowSchema, { ...row, volume: { ...row.volume, apiValue: zero, coverage: 'complete' } }).volume,
+    ).toMatchObject({ apiValue: zero, coverage: 'complete' });
+    const { volume: _omitted, ...missingVolume } = row;
+    expect(safeParse(workThreadRowSchema, missingVolume).success).toBe(false);
+    for (const volume of [
+      { ...row.volume, extra: true },
+      { ...row.volume, freshTokens: 400 },
+      { ...row.volume, measuredSessions: -1 },
+      { ...row.volume, rootOwnedSessions: 0.5 },
+      { ...row.volume, unmeasuredSessions: null },
+      { ...row.volume, coverage: 'unknown' },
+      { ...row.volume, apiValue: { knownCost: 1, state: 'zero', unpricedFreshTokens: 0 } },
+      { ...row.volume, apiValue: { knownCost: 1, state: 'measured', unpricedFreshTokens: 5 } },
+      { ...row.volume, apiValue: { knownCost: -1, state: 'measured', unpricedFreshTokens: 0 } },
+      { ...row.volume, apiValue: { ...zero, extra: true } },
+      { ...row.volume, apiValue: null },
+      null,
+    ]) {
+      expect(safeParse(workThreadRowSchema, { ...row, volume }).success).toBe(false);
     }
   });
   test('list identities are bounded and exact, detail requires a UUID', () => {

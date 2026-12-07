@@ -235,6 +235,11 @@ export interface WorkThreadRow {
   /** Linked sessions themselves (the episodes of the thread), without their delegated children. */
   readonly sessionCount: number;
   readonly thread: WorkThread;
+  /**
+   * Usage of the sessions counted in `sessionCount` and `delegatedSessionCount`; not additive across
+   * tasks, since a session may be linked to several.
+   */
+  readonly volume: WorkThreadVolume;
 }
 
 export interface WorkThreadReference {

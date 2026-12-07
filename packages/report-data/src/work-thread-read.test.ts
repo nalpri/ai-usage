@@ -7,6 +7,7 @@ import path from 'node:path';
 import { canonicalInstantFromDate } from '@ai-usage/report-core/canonical-instant';
 import type { FocusedReportSupport } from '@ai-usage/report-core/focused-report-query';
 import { approxCost, priceFor } from '@ai-usage/report-core/pricing';
+import { type ApiPriceMeasurement, combineApiPriceMeasurements } from '@ai-usage/report-core/provenance';
 import type { SerializedRow } from '@ai-usage/report-core/report-data';
 import { serializeUsageRow } from '@ai-usage/report-core/report-data';
 import {
@@ -3523,5 +3524,239 @@ describe('Work thread volume evidence (characterization)', () => {
     expect(batch.map((entry) => entry.threadId)).toEqual([threadId]);
     expect(reached(batch[0]?.evidence ?? single)).toEqual(reached(single));
     expect(batch[0]?.evidence.truncated).toBe(single.truncated);
+  });
+
+  // Plan 150, Step 4: the task row's volume over the same publication, plus the families the volume rules need.
+  describe('Work thread volume', () => {
+    const family = (rootId: string) => ({
+      child: (id: string, tokens: { in: number; out: number; cr: number }, extra: Partial<UsageRowInput> = {}) =>
+        codex(id, [codexSegment('gpt-5', tokens)], extra, {
+          parentSourceSessionId: rootId,
+          rootSourceSessionId: rootId,
+        }),
+      root: (tokens: { in: number; out: number; cr: number }) =>
+        codex(rootId, [codexSegment('gpt-5', tokens)], {}, { rootSourceSessionId: rootId }),
+    });
+    const shortfall = family('volume-family-root');
+    const complete = family('volume-complete-root');
+    const wide = family('volume-wide-root');
+    const extraRows = {
+      // A row with no tokens on a model without a price: served `cost_known = 0`, canonically a measured zero.
+      claudeZeroUnpriced: collected(
+        'volume-claude-zero-unpriced',
+        {
+          calls: 1,
+          cost: approximateApiCost,
+          harness: 'Claude Code',
+          model: 'fixture-unpriced-model',
+          tokens: { in: 0, out: 0, cr: 0, cw: 0 },
+        },
+        { harnessKey: 'claude' },
+      ),
+      familyRoot: shortfall.root({ in: 500, out: 50, cr: 0 }),
+      familyChild: shortfall.child('volume-family-child', { in: 200, out: 20, cr: 0 }),
+      familyGrandchild: codex(
+        'volume-family-grandchild',
+        [codexSegment('gpt-5', { in: 100, out: 10, cr: 0 })],
+        {},
+        { parentSourceSessionId: 'volume-family-child', rootSourceSessionId: 'volume-family-root' },
+      ),
+      completeRoot: complete.root({ in: 600, out: 60, cr: 0 }),
+      completeChild: complete.child('volume-complete-child', { in: 300, out: 30, cr: 0 }),
+      completeClassifier: codex(
+        'volume-complete-classifier',
+        [codexSegment('gpt-5', { in: 50, out: 5, cr: 0 })],
+        { origin: 'classifier' },
+        { rootSourceSessionId: 'volume-complete-root' },
+      ),
+      wideRoot: wide.root({ in: 700, out: 70, cr: 0 }),
+    } satisfies Record<string, SerializedRow>;
+    const wideChildren = Array.from({ length: WORK_THREAD_VIEW_BOUNDS.maxEpisodeChildren + 1 }, (_, index) =>
+      wide.child(`volume-wide-child-${String(index).padStart(2, '0')}`, { in: 10 + index, out: 1, cr: 0 }),
+    );
+    const allRows = [...Object.values(rows), ...Object.values(extraRows), ...wideChildren];
+    const rowsById = new Map(allRows.map((row) => [row.source?.sourceSessionId ?? '', row]));
+    const measuredValue = (sessionIds: readonly string[]) =>
+      combineApiPriceMeasurements(
+        sessionIds.flatMap((id) => {
+          const row = rowsById.get(id);
+          if (row === undefined) {
+            throw new Error(`No published row for ${id}`);
+          }
+          return row.usageUnavailable ? [] : [usageRowApiPriceMeasurement(row)];
+        }),
+      );
+    // Summing in another order may move the last bits of the known cost: compare it to the nano-unit.
+    const comparable = (value: ApiPriceMeasurement) => ({ ...value, knownCost: Math.round(value.knownCost * 1e9) });
+    const MAIN_LINKS = [
+      sessionLink('volume-claude-priced', 'claude'),
+      sessionLink('volume-claude-history', 'claude'),
+      sessionLink('volume-claude-zero-unpriced', 'claude'),
+      sessionLink(ROOT),
+      sessionLink('volume-codex-unpriced'),
+      sessionLink('volume-cursor-partial', 'cursor'),
+      sessionLink('volume-cursor-partial-fallback', 'cursor'),
+      sessionLink('volume-cursor-unavailable', 'cursor'),
+      sessionLink('volume-cursor-unavailable-priced', 'cursor'),
+      sessionLink('volume-opencode-priced', 'opencode'),
+      sessionLink(DESKTOP_ONLY, 'claude'),
+    ];
+    const seededVolumes = async () => {
+      const dbPath = await fixture();
+      await publish(dbPath, allRows);
+      await run(
+        importClaudeDesktopSessions({
+          dbPath,
+          machineId: MACHINE,
+          collectedAt: NOW,
+          completeness: { filesParsed: 1, filesSeen: 1, rejected: 0, truncated: false, unsupported: 0 },
+          observations: [desktopOnly()],
+        }),
+      );
+      const tasks = {
+        main: await create(dbPath, MAIN_LINKS, 'Every harness shape'),
+        shortfall: await create(dbPath, [sessionLink('volume-family-root')], 'A family with a grandchild'),
+        complete: await create(dbPath, [sessionLink('volume-complete-root')], 'A complete Codex family'),
+        simple: await create(
+          dbPath,
+          [sessionLink('volume-claude-priced', 'claude'), sessionLink('volume-opencode-priced', 'opencode')],
+          'Two priced sessions',
+        ),
+        unknown: await create(dbPath, [sessionLink('volume-not-served')], 'An unknown session'),
+        shared: await create(dbPath, [sessionLink('volume-claude-priced', 'claude')], 'A shared session'),
+        empty: await create(dbPath, [], 'No session'),
+        wide: await create(dbPath, [sessionLink('volume-wide-root')], 'A root with too many children'),
+      };
+      const detail = async (threadId: string) => {
+        const read = await run(queryWorkThreadDetail({ dbPath, threadId, now: NOW }));
+        if (read === null) {
+          throw new Error(`No detail for ${threadId}`);
+        }
+        return read;
+      };
+      return { dbPath, tasks, detail };
+    };
+
+    test('the task value is the canonical sum of its measured sessions, and every counted session is accounted for', async () => {
+      const { dbPath, tasks, detail } = await seededVolumes();
+      // Premise of the parity: the collector serves the zero-token unpriced row as `cost_known = 0`.
+      expect(servedVolumes(dbPath).get('volume-claude-zero-unpriced')).toMatchObject({
+        cost_known: 0,
+        token_total: 0,
+        usage_unavailable: 0,
+      });
+      expect(usageRowApiPriceMeasurement(extraRows.claudeZeroUnpriced).state).toBe('zero');
+      const { row } = await detail(tasks.main);
+      const measured = [
+        'volume-claude-priced',
+        'volume-claude-zero-unpriced',
+        ROOT,
+        'volume-codex-unpriced',
+        'volume-codex-child',
+        'volume-cursor-partial',
+        'volume-cursor-partial-fallback',
+        'volume-opencode-priced',
+      ];
+      expect(comparable(row.volume.apiValue)).toEqual(comparable(measuredValue(measured)));
+      expect(row.volume.apiValue.state).toBe('partially measured');
+      expect(row.volume).toMatchObject({
+        coverage: 'partial',
+        measuredSessions: measured.length,
+        // Row 7, the fork whose usage its measured root owns.
+        rootOwnedSessions: 1,
+        // Rows 2, 5c, 5d (usage unavailable), row 8 (a Codex child without token usage) and the Desktop-only session.
+        unmeasuredSessions: 5,
+      });
+      expect(row.volume.measuredSessions + row.volume.rootOwnedSessions + row.volume.unmeasuredSessions).toBe(
+        row.sessionCount + row.delegatedSessionCount,
+      );
+    });
+
+    test('a campaign grandchild the evidence does not read makes the task partial', async () => {
+      const { tasks, detail } = await seededVolumes();
+      const { row } = await detail(tasks.shortfall);
+      expect(row).toMatchObject({ sessionCount: 1, delegatedSessionCount: 1 });
+      expect(row.volume).toMatchObject({
+        coverage: 'partial',
+        measuredSessions: 2,
+        rootOwnedSessions: 0,
+        unmeasuredSessions: 0,
+      });
+      expect(comparable(row.volume.apiValue)).toEqual(
+        comparable(measuredValue(['volume-family-root', 'volume-family-child'])),
+      );
+    });
+
+    test('a complete Codex family is complete: its classifier raises no shortfall', async () => {
+      const { tasks, detail } = await seededVolumes();
+      const { row } = await detail(tasks.complete);
+      expect(row.volume).toMatchObject({
+        coverage: 'complete',
+        measuredSessions: 2,
+        rootOwnedSessions: 0,
+        unmeasuredSessions: 0,
+      });
+      expect(comparable(row.volume.apiValue)).toEqual(
+        comparable(measuredValue(['volume-complete-root', 'volume-complete-child'])),
+      );
+    });
+
+    test('measured priced sessions alone are complete; an unread or absent session set is told apart', async () => {
+      const { tasks, detail } = await seededVolumes();
+      const simple = (await detail(tasks.simple)).row;
+      expect(simple.volume).toMatchObject({ coverage: 'complete', measuredSessions: 2, unmeasuredSessions: 0 });
+      expect(comparable(simple.volume.apiValue)).toEqual(
+        comparable(measuredValue(['volume-claude-priced', 'volume-opencode-priced'])),
+      );
+      // The only linked session has no served row: nothing measured, nothing counted, and a lower bound.
+      expect((await detail(tasks.unknown)).row.volume).toEqual({
+        apiValue: { knownCost: 0, state: 'zero', unpricedFreshTokens: 0 },
+        coverage: 'partial',
+        measuredSessions: 0,
+        rootOwnedSessions: 0,
+        unmeasuredSessions: 0,
+      });
+      expect((await detail(tasks.empty)).row.volume).toEqual({
+        apiValue: { knownCost: 0, state: 'zero', unpricedFreshTokens: 0 },
+        coverage: 'complete',
+        measuredSessions: 0,
+        rootOwnedSessions: 0,
+        unmeasuredSessions: 0,
+      });
+    });
+
+    test('a root with more direct children than the bound sums the root and the children the evidence read', async () => {
+      const { tasks, detail } = await seededVolumes();
+      const read = await detail(tasks.wide);
+      const children = read.episodes[0]?.children.map((child) => child.sourceSessionId) ?? [];
+      expect(children).toHaveLength(WORK_THREAD_VIEW_BOUNDS.maxEpisodeChildren);
+      expect(read.row.volume).toMatchObject({
+        coverage: 'partial',
+        measuredSessions: WORK_THREAD_VIEW_BOUNDS.maxEpisodeChildren + 1,
+        unmeasuredSessions: 0,
+      });
+      expect(comparable(read.row.volume.apiValue)).toEqual(
+        comparable(measuredValue(['volume-wide-root', ...children])),
+      );
+    });
+
+    test('a session linked to several tasks counts in each, and the list carries the detail volume', async () => {
+      const { dbPath, tasks, detail } = await seededVolumes();
+      const claude = usageRowApiPriceMeasurement(rows.claudePriced);
+      expect((await detail(tasks.shared)).row.volume).toEqual({
+        apiValue: claude,
+        coverage: 'complete',
+        measuredSessions: 1,
+        rootOwnedSessions: 0,
+        unmeasuredSessions: 0,
+      });
+      expect((await detail(tasks.simple)).row.volume.apiValue.knownCost).toBeGreaterThan(claude.knownCost);
+      expect((await detail(tasks.main)).row.volume.apiValue.knownCost).toBeGreaterThan(claude.knownCost);
+      const list = await run(queryWorkThreadList({ dbPath, query: QUERY, now: NOW }));
+      for (const threadId of Object.values(tasks)) {
+        const listed = list.rows.find((row) => row.thread.threadId === threadId);
+        expect({ threadId, volume: listed?.volume }).toEqual({ threadId, volume: (await detail(threadId)).row.volume });
+      }
+    });
   });
 });
