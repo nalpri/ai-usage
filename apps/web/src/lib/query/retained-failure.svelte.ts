@@ -24,27 +24,53 @@ export const retainedQueryFailure = (previous: Error | null, observed: QueryFail
   return previous;
 };
 
+/** A retained failure and the key of the read that failed. */
+export interface KeyedQueryFailure {
+  readonly error: Error;
+  readonly key: unknown;
+}
+
+/**
+ * `retainedQueryFailure` for a read whose key can change (the task a detail pane reads): a failure is
+ * kept only while the key that failed is observed, so one key's failure is never shown while another
+ * key is being read.
+ */
+export const retainedQueryFailureFor = (
+  previous: KeyedQueryFailure | null,
+  key: unknown,
+  observed: QueryFailureObservation,
+): KeyedQueryFailure | null => {
+  const sameKey = previous !== null && Object.is(previous.key, key);
+  const error = retainedQueryFailure(sameKey ? previous.error : null, observed);
+  if (error === null) {
+    return null;
+  }
+  return sameKey && previous.error === error ? previous : { error, key };
+};
+
 /**
  * `retainedQueryFailure` over a live query result, for a component to read as `.current`. It must be
  * created during component initialisation: an effect records every failure as it happens, whether
  * or not the component reads `.current` at that moment (a short-circuited template condition would
- * otherwise never see it).
+ * otherwise never see it). `key` names the read observed when its key can change
+ * (`retainedQueryFailureFor`); without it the query keeps one key.
  */
 export const createRetainedQueryFailure = (
   observe: () => QueryFailureObservation,
+  key: () => unknown = () => undefined,
 ): { readonly current: Error | null } => {
-  let retained = $state<Error | null>(null);
+  let retained = $state.raw<KeyedQueryFailure | null>(null);
   $effect.pre(() => {
     const observed = observe();
-    const next = retainedQueryFailure(
+    retained = retainedQueryFailureFor(
       untrack(() => retained),
+      key(),
       { error: observed.error, fetchStatus: observed.fetchStatus, status: observed.status },
     );
-    retained = next;
   });
   return {
     get current() {
-      return retainedQueryFailure(retained, observe());
+      return retainedQueryFailureFor(retained, key(), observe())?.error ?? null;
     },
   };
 };

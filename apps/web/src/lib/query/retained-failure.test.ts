@@ -1,7 +1,12 @@
 import { describe, expect, test } from 'bun:test';
 import { QueryClient, QueryObserver } from '@tanstack/svelte-query';
 import { queryPolicy } from './policies';
-import { askUntilReadEnds, currentSurfaceFailure, retainedQueryFailure } from './retained-failure.svelte';
+import {
+  askUntilReadEnds,
+  currentSurfaceFailure,
+  retainedQueryFailure,
+  retainedQueryFailureFor,
+} from './retained-failure.svelte';
 
 const refused = new Error('refused');
 const refusedAgain = new Error('refused again');
@@ -31,6 +36,24 @@ describe('retained query failure', () => {
   test('shows no failure for a first load or an attempt that settled without one', () => {
     expect(retainedQueryFailure(null, { error: null, fetchStatus: 'fetching', status: 'pending' })).toBeNull();
     expect(retainedQueryFailure(refused, { error: null, fetchStatus: 'idle', status: 'pending' })).toBeNull();
+  });
+});
+
+describe('retained query failure of a read whose key can change', () => {
+  const askingAgain = { error: null, fetchStatus: 'fetching', status: 'pending' } as const;
+
+  test('keeps the failure of a key while that key is asked again', () => {
+    const kept = retainedQueryFailureFor(null, 'task-a', { error: refused, fetchStatus: 'idle', status: 'error' });
+    expect(kept).toEqual({ error: refused, key: 'task-a' });
+    expect(retainedQueryFailureFor(kept, 'task-a', askingAgain)).toEqual({ error: refused, key: 'task-a' });
+  });
+
+  test("never shows one key's failure while another key is read", () => {
+    const kept = retainedQueryFailureFor(null, 'task-a', { error: refused, fetchStatus: 'idle', status: 'error' });
+    expect(retainedQueryFailureFor(kept, 'task-b', askingAgain)).toBeNull();
+    expect(
+      retainedQueryFailureFor(kept, 'task-b', { error: refusedAgain, fetchStatus: 'idle', status: 'error' }),
+    ).toEqual({ error: refusedAgain, key: 'task-b' });
   });
 });
 

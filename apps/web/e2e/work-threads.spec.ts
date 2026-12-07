@@ -366,6 +366,41 @@ test('a failed task read names its cause, and its Retry keeps focus until the ta
   await expect(detailPane.getByRole('alert')).toHaveCount(0);
 });
 
+const detailUnavailable = (message: string) => ({
+  body: encodeRpcResponseBody({ code: 'Unavailable', data: {}, defined: true, message, status: 500 }),
+  contentType: 'application/json',
+  headers: { 'x-ai-usage-expected-error': 'shell-route' },
+  status: 500,
+});
+
+test("one task's failed read is not shown while another task is read", async ({ page }) => {
+  await open(page);
+  let failing = true;
+  let releaseNext: (() => void) | undefined;
+  const nextHeld = new Promise<void>((resolve) => {
+    releaseNext = resolve;
+  });
+  await page.route('**/rpc/workThreads/detail', async (route) => {
+    if (failing) {
+      failing = false;
+      await route.fulfill(detailUnavailable('Tasks could not be read from the usage store.'));
+      return;
+    }
+    await nextHeld;
+    await route.continue();
+  });
+  await row(page, ids.analysis).locator(':is(.wt-task-title, .wt-row-title)').first().click();
+  const detailPane = pane(page);
+  await expect(detailPane.getByRole('alert')).toContainText('Tasks could not be read from the usage store.');
+  await row(page, ids.payments).locator(':is(.wt-task-title, .wt-row-title)').first().click();
+  // The other task is being read: the first task's failure and its Retry are not its own.
+  await expect(detailPane.getByText('Reading this task…', { exact: true })).toBeVisible();
+  await expect(detailPane.getByRole('heading', { name: 'Task unavailable', exact: true })).toHaveCount(0);
+  await expect(detailPane.locator('[data-work-read-failure]')).toHaveCount(0);
+  releaseNext?.();
+  await expect(detailPane.getByRole('heading', { name: 'Prevent duplicate payments' })).toBeVisible();
+});
+
 test('source availability stays on one quiet line until its details are opened with the keyboard', async ({ page }) => {
   await open(page);
   const availability = page.locator('details[aria-label="Source availability"]');

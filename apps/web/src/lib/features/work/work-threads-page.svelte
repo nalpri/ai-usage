@@ -168,7 +168,11 @@
     workThreadDetailQueryOptions(clients.threads, taskId ?? '', { browser, enabled: isWorkThreadId(taskId) }),
   );
   const detail = $derived(taskId && detailQuery.data ? detailQuery.data : null);
-  const detailFailure = createRetainedQueryFailure(() => detailQuery);
+  // Keyed by task: the failure of one task is never shown while another task is read.
+  const detailFailure = createRetainedQueryFailure(
+    () => detailQuery,
+    () => taskId,
+  );
   // An unknown task is an answer (`null`), not a failure: the page says so instead of reading forever.
   const detailNotFound = $derived(
     isWorkThreadId(taskId) && detailQuery.isSuccess && detailQuery.data === null && detailFailure.current === null,
