@@ -1126,14 +1126,19 @@ changed.
 - **Oracles first, on unchanged code.** One characterization table per
   module, recorded on the hand parsers and committed before its conversion:
   `delegation-result` (529 cases, including stored `result_json` through
-  `parseDelegationJobResult`), `delegation-request` (1,050 cases, including
-  stored selections), `delegation-qualification` (2,957 cases, including
-  stored shapes), `delegation-policy` (1,698 cases, each the shape answer,
+  `parseDelegationJobResult`), `delegation-request` (1,060 cases, including
+  stored selections), `delegation-qualification` (2,959 cases, including
+  stored shapes), `delegation-policy` (1,932 cases, each the shape answer,
   a digest of the config and the full issue list with paths, reasons and
-  order). The cases cover every key, the step past each bound, unknown keys
-  at each level, wrong types, holes, integers past `MAX_SAFE_INTEGER`, and
-  every pair of non-overlapping faults. Every table passes unchanged after
-  every conversion.
+  order). The cases cover every key, the step past each bound (the
+  qualification's byte bound exactly at it and one byte past it), unknown
+  keys at each level, wrong types, holes, integers past `MAX_SAFE_INTEGER`,
+  every pair of the listed request, selection and config faults, and every
+  pair of faults inside one entry (config defaults, route, rule with its
+  match and selector, requirements, preferences and model; the request's
+  client, checkout and range scope). Every table passes unchanged after
+  every conversion; the cases added after review were recorded on the base
+  commit's hand parsers too.
 - **How the schemas are used.** Each parser keeps its own flow: field schemas
   (through `acceptedBy`) locate the issue the hand parser reported, and one
   schema decoded with `decodeOwned` decides acceptance. The result is built
