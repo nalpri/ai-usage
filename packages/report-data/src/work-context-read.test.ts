@@ -17,7 +17,6 @@ import {
   type ClaudeDesktopSessionObservation,
   type PullRequestObservation,
   WORK_ATTENTION_BOUNDS,
-  WORK_SETTLING_INTERPRETATION_KINDS,
 } from '@ai-usage/report-core/work-attention';
 import { parseClaudeDesktopSessionFile } from '@ai-usage/report-core/work-attention-native';
 import { branchLinkKey } from '@ai-usage/report-core/work-thread';
@@ -189,8 +188,14 @@ const read = async (dbPath: string, scope: Parameters<typeof queryWorkContext>[0
 const titles = (items: readonly { readonly root: { readonly title: string } }[]) => items.map(({ root }) => root.title);
 
 describe('WORK_CONTEXT_DECISION_KINDS', () => {
-  test('is the one ordered list of settling kinds, whole: every settling kind is a decision', () => {
-    expect(WORK_CONTEXT_DECISION_KINDS).toEqual([...WORK_SETTLING_INTERPRETATION_KINDS]);
+  test('lists every settling kind as a decision, in the order work.context reports them', () => {
+    expect([...WORK_CONTEXT_DECISION_KINDS]).toEqual([
+      'request-answered',
+      'request-handled-elsewhere',
+      'request-archived',
+      'earlier-request-answered',
+      'earlier-request-superseded',
+    ]);
   });
 });
 
