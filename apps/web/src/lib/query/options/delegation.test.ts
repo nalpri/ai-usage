@@ -145,8 +145,9 @@ describe('Delegation Query options', () => {
     // The navigation prefetch fails before the page mounts.
     await expect(client.fetchQuery(options)).rejects.toBe(failure);
     // The page mounts: svelte-query asks for the optimistic result of a new observer.
-    const observer = new QueryObserver(client, { ...options, _optimisticResults: 'optimistic' });
-    const mounted = observer.getOptimisticResult({ ...options, _optimisticResults: 'optimistic' });
+    const mountOptions = client.defaultQueryOptions({ ...options, _optimisticResults: 'optimistic' });
+    const observer = new QueryObserver(client, mountOptions);
+    const mounted = observer.getOptimisticResult(mountOptions);
     const leave = observer.subscribe(() => undefined);
     expect({ error: mounted.error, fetchStatus: mounted.fetchStatus, status: mounted.status }).toEqual({
       error: failure,
