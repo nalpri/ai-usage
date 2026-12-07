@@ -58,7 +58,6 @@
   });
   const muted = css({ color: 'muted', fontSize: '13px', overflowWrap: 'anywhere' });
 </script>
-<svelte:head><title>Observatory · AI Usage</title></svelte:head>
 <main class={pageClass}>
   <div class={shell}>
     <WorkspaceHeader description="Follow observed tokens across projects, models and sessions." heading="Observatory" />

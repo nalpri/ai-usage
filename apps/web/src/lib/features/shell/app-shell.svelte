@@ -6,12 +6,7 @@
   import type { RuntimeMode } from '../../foundation/runtime-mode';
   import AppNavigation from './app-navigation.svelte';
   import { createDirtyGuardRegistry, provideDirtyGuardRegistry } from './dirty-navigation-context';
-  import {
-    activeReportTab,
-    isActiveManagementDestination,
-    reportDestinationHeading,
-    shellManagementDestinations,
-  } from './navigation';
+  import { PRODUCT_NAME, shellLocationFor } from './navigation';
   import { createShellNavigationOwner, provideShellNavigationOwner } from './navigation-owner-context';
   import { createPageStateWriter, providePageStateWriter } from './page-state-writer';
   import ProductMark from './product-mark.svelte';
@@ -70,12 +65,10 @@
     }),
   );
 
-  const destination = $derived(
-    page.url.pathname === '/'
-      ? reportDestinationHeading(activeReportTab(pageUrl))
-      : (shellManagementDestinations.find(({ href }) => isActiveManagementDestination(page.url.pathname, href))
-          ?.label ?? 'Workspace'),
-  );
+  const breadcrumb = $derived(shellLocationFor(page.url).breadcrumb);
+  // An address no destination owns is named by the product alone; it is not repeated after itself.
+  const breadcrumbParents = $derived(breadcrumb.slice(0, -1));
+  const breadcrumbCurrent = $derived(breadcrumb.at(-1) ?? PRODUCT_NAME);
   const topbar = css({
     position: 'relative',
     display: 'flex',
@@ -111,11 +104,17 @@
 <div class={content} data-app-shell-content>
   <header class={topbar} data-workspace-topbar style:view-transition-name="workspace-topbar">
     <ReportProgress pending={visibleReportPending?.() ?? false} />
-    <div class={topbarLocation}>
+    <div class={topbarLocation} data-shell-breadcrumb>
       <span class={mobileMark}><ProductMark size={18} /></span>
-      <span class={locationRoot}>ai-usage</span>
-      <span aria-hidden="true" class={locationRoot}>/</span>
-      <span class={locationCurrent}>{destination}</span>
+      {#if breadcrumbCurrent !== PRODUCT_NAME}
+        <span class={locationRoot}>{PRODUCT_NAME}</span>
+        <span aria-hidden="true" class={locationRoot}>/</span>
+      {/if}
+      {#each breadcrumbParents as segment (segment)}
+        <span class={locationRoot}>{segment}</span>
+        <span aria-hidden="true" class={locationRoot}>/</span>
+      {/each}
+      <span class={locationCurrent}>{breadcrumbCurrent}</span>
     </div>
     {#if runtimeMode !== 'demo' && sourceControlSummary}
       {@render sourceControlSummary()}

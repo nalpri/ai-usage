@@ -99,7 +99,7 @@
   import { overviewResultScope } from '../overview/overview-result-scope';
   import { buildProjectGroupReferenceCommand } from '../project-group-control';
   import { buildProviderStatusViews, providerHistoryAvailable } from '../provider-status-model';
-  import type { TimelineGranularityPreference } from '../range/report-range-model';
+  import { reportRangeProjection, type TimelineGranularityPreference } from '../range/report-range-model';
   import { reportEmptyStateFor } from '../report-empty-state';
   import type { WebReportPayloadWithoutRows } from '../web-report-payload';
   import { activeTimelineSeriesKeys } from './active-timeline-series';
@@ -519,6 +519,12 @@
     commit
       ? reportEmptyStateFor({
           matchingSessionCount: commit.overview.summary.sessionCount,
+          // The same period the period control states, so a filtered-zero view says which one it searched.
+          periodSummary: reportRangeProjection(
+            search.range,
+            new Date(bootstrap.support.generatedAt),
+            commit.overview.dateDomain,
+          ).summary,
           totalSessionCount: totalSessions,
         })
       : null,

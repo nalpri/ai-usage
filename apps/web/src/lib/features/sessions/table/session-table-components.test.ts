@@ -77,6 +77,15 @@ describe('session table Svelte rendering', () => {
     expect(filteredZero).toContain('No sessions match these filters');
     expect(filteredZero).toContain('Clear filters');
     expect(filteredZero).not.toContain('No local usage yet');
+
+    const period = 'May 20 → Jun 05, 2026 · 17 days';
+    const filteredInPeriod = render(fixture, {
+      props: {
+        emptyRows: true,
+        emptyState: reportEmptyStateFor({ matchingSessionCount: 0, periodSummary: period, totalSessionCount: 3 }),
+      },
+    }).body;
+    expect(filteredInPeriod).toContain(`No sessions match these filters · ${period}`);
   });
 
   test('server-renders meaningful table semantics, sorting, columns, and a bounded desktop window', () => {

@@ -297,7 +297,16 @@
   );
   const breakdown = $derived(projectFocusedBreakdown(serializedRows, reportSupport, { query: focusedQuery }));
   const reportEmptyState = $derived(
-    reportEmptyStateFor({ matchingSessionCount: overview.summary.sessionCount, totalSessionCount }),
+    reportEmptyStateFor({
+      matchingSessionCount: overview.summary.sessionCount,
+      // The same period the period control states, so a filtered-zero view says which one it searched.
+      periodSummary: reportRangeProjection(
+        renderedSearch.range,
+        new Date(reportSupport.generatedAt),
+        overview.dateDomain,
+      ).summary,
+      totalSessionCount,
+    }),
   );
   const primary = $derived(primaryDashboardTabFor(renderedSearch.tab));
   $effect(() => {

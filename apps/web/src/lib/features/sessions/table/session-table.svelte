@@ -497,7 +497,7 @@
           <span>{emptyState.title}</span>
           <a class={ghostButton} href="/sources">{emptyState.actionLabel}</a>
         {:else}
-          <span>No sessions match these filters</span>
+          <span>{emptyState?.title ?? 'No sessions match these filters'}</span>
           <button class={ghostButton} onclick={onClearFilters} type="button">Clear filters</button>
         {/if}
       </div>

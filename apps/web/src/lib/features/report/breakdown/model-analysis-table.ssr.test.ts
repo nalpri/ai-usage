@@ -188,6 +188,13 @@ describe('responsive Models analysis', () => {
     expect(modelAnalysisEmptyMessage('', filteredZero)).toBe('No sessions match these filters');
     expect(modelAnalysisEmptyMessage('', noLocalData)).toBe('No local usage yet');
     expect(modelAnalysisEmptyMessage('', null)).toBe('No models');
+    const period = 'May 20 → Jun 05, 2026 · 17 days';
+    expect(
+      modelAnalysisEmptyMessage(
+        '',
+        reportEmptyStateFor({ matchingSessionCount: 0, periodSummary: period, totalSessionCount: 4 }),
+      ),
+    ).toBe(`No sessions match these filters · ${period}`);
   });
 });
 

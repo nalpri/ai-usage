@@ -16,7 +16,8 @@ interface SvelteServerModule {
 
 const TAG_PATTERN = /<[^>]*>/g;
 const MONEY_CLAIM_PATTERN = /\b(?:actual spend|bill|billed|billing|invoice|invoiced|saving|savings|ROI)\b/i;
-const RECORD_DISCLOSURE_PATTERN = /aria-hidden="true" class="[^"]+">↗<\/span>/;
+// An in-app disclosure (drawer or day jump) uses `→`; `↗` is reserved for links that leave the app.
+const RECORD_DISCLOSURE_PATTERN = /aria-hidden="true" class="[^"]+">→<\/span>/;
 const ACTIVITY_METRIC_FIELDSET_PATTERN = /<fieldset aria-label="Activity metric"[\s\S]*?<\/fieldset>/;
 const ARIA_PRESSED_PATTERN = /aria-pressed="(?:true|false)"/g;
 const HERO_VALUE_PATTERN = /<strong class="[^"]*white-space_nowrap[^"]*"[^>]*style="[^"]*--hero-chars:\s*\d+/;
@@ -258,6 +259,7 @@ describe('decision-first Overview Svelte surfaces', () => {
     expect(body).toContain('Open activity for');
     expect(body).not.toContain('aria-label="Open details for');
     expect(body).toMatch(RECORD_DISCLOSURE_PATTERN);
+    expect(body).not.toContain('↗');
 
     // "Longest session" is a recorded duration whose meaning is harness-specific and,
     // for a campaign, root-session only (plan 052). The card must say which.
