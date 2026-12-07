@@ -102,7 +102,7 @@
     caveat="This does not establish that there are no checkouts."
     label="The checkout list"
     message={failure}
-    onRetry={() => refetchAll(queries)}
+    onRetry={(mounted) => refetchAll(queries, mounted)}
   />
 {/if}
 {#if newest}

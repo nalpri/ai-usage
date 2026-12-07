@@ -367,7 +367,7 @@
               class={workMuted}
               label="Declared outcomes"
               message={attentionError}
-              onRetry={() => refetchAll([attentionQuery])}
+              onRetry={(mounted) => refetchAll([attentionQuery], mounted)}
             />
           </section>
         {/if}
@@ -428,7 +428,7 @@
               class={workMuted}
               label="Declared outcomes"
               message={attentionError}
-              onRetry={() => refetchAll([attentionQuery])}
+              onRetry={(mounted) => refetchAll([attentionQuery], mounted)}
             />
           {:else}
             <!-- No read was asked: nothing to retry until the context is corrected (announced above). -->

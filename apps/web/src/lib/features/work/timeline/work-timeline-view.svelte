@@ -161,7 +161,7 @@
     caveat="This does not establish that nothing happened."
     label="The task timeline"
     message={readError}
-    onRetry={() => refetchAll([timeline])}
+    onRetry={(mounted) => refetchAll([timeline], mounted)}
   />
 {/if}
 {#if data && domain && frame}

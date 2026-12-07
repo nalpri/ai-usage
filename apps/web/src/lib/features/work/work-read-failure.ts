@@ -1,5 +1,5 @@
 import type { FetchStatus, QueryStatus } from '@tanstack/svelte-query';
-import type { QueryFailureObservation } from '../../query/retained-failure.svelte';
+import { askUntilReadEnds, type QueryFailureObservation } from '../../query/retained-failure.svelte';
 
 interface ReadObservation {
   readonly error: Error | null;
@@ -33,13 +33,25 @@ export const combinedReadObservation = (reads: readonly ReadObservation[]): Quer
 /**
  * The Retry of a Work read (one query or every page of one): asks each again and says whether all of
  * them answered, so a Retry that failed stays named. A request already in flight (a focus refresh, a
- * publication) is joined, never cancelled and sent again.
+ * publication) is joined, never cancelled and sent again; when a publication cancels the joined
+ * request and asks again, the new request is joined too (`askUntilReadEnds`), so the Retry neither
+ * says it failed nor stops being busy while its read is still being asked. `mounted` says whether
+ * the component that owns the queries is still there: once it is gone the Retry stops waiting and
+ * reports that the read did not answer.
  */
 export const refetchAll = async (
   reads: readonly {
-    readonly refetch: (options: { readonly cancelRefetch: false }) => Promise<{ readonly error: Error | null }>;
+    readonly refetch: (options: {
+      readonly cancelRefetch: false;
+    }) => Promise<{ readonly error: Error | null; readonly fetchStatus: FetchStatus }>;
   }[],
+  mounted: () => boolean,
 ): Promise<boolean> => {
-  const results = await Promise.all(reads.map((read) => read.refetch({ cancelRefetch: false })));
-  return results.every((result) => result.error === null);
+  const results = await Promise.all(
+    reads.map((read) => {
+      const join = () => read.refetch({ cancelRefetch: false });
+      return askUntilReadEnds(join, join, mounted);
+    }),
+  );
+  return results.every((result) => result.error === null && result.fetchStatus === 'idle');
 };

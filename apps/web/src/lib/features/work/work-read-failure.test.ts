@@ -58,11 +58,11 @@ describe('asking every page again', () => {
     const page = (name: string, error: Error | null) => ({
       refetch: () => {
         asked.push(name);
-        return Promise.resolve({ error });
+        return Promise.resolve({ error, fetchStatus: 'idle' as const });
       },
     });
-    expect(await refetchAll([page('a', null), page('b', null)])).toBe(true);
-    expect(await refetchAll([page('c', null), page('d', new Error('still failing'))])).toBe(false);
+    expect(await refetchAll([page('a', null), page('b', null)], () => true)).toBe(true);
+    expect(await refetchAll([page('c', null), page('d', new Error('still failing'))], () => true)).toBe(false);
     expect(asked).toEqual(['a', 'b', 'c', 'd']);
   });
 
@@ -83,7 +83,7 @@ describe('asking every page again', () => {
     // A focus or publication refresh of a read that answered once is running when Retry is pressed.
     observer.refetch().catch(() => undefined);
     expect(requests).toHaveLength(2);
-    const retried = refetchAll([observer]);
+    const retried = refetchAll([observer], () => true);
     await Promise.resolve();
     expect(requests).toHaveLength(2);
     expect(requests[1]?.signal.aborted).toBe(false);
@@ -91,5 +91,64 @@ describe('asking every page again', () => {
     expect(await retried).toBe(true);
     expect(requests).toHaveLength(2);
     unsubscribe();
+  });
+
+  test('a Retry whose joined read is cancelled and asked again waits for the new answer', async () => {
+    const requests: { readonly reject: (error: Error) => void; readonly resolve: (value: string) => void }[] = [];
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 0 } } });
+    const observer = new QueryObserver(client, {
+      queryFn: () =>
+        new Promise<string>((resolve, reject) => {
+          requests.push({ reject, resolve });
+        }),
+      queryKey: ['work-read'],
+    });
+    const unsubscribe = observer.subscribe(() => undefined);
+    await Promise.resolve();
+    requests[0]?.resolve('first answer');
+    await observer.refetch({ cancelRefetch: false });
+    // A refresh fails: Query keeps the answer and the failure beside it.
+    const refresh = observer.refetch();
+    requests[1]?.reject(new Error('refused'));
+    await refresh;
+    expect(observer.getCurrentResult().error).not.toBeNull();
+    // A focus refresh is running when Retry is pressed; the Retry joins it.
+    observer.refetch().catch(() => undefined);
+    let settled = false;
+    const retried = refetchAll([observer], () => true).then((allAnswered) => {
+      settled = true;
+      return allAnswered;
+    });
+    expect(requests).toHaveLength(3);
+    // A publication cancels the joined request (silently, the query has data) and asks again.
+    client.invalidateQueries({ queryKey: ['work-read'] }).catch(() => undefined);
+    for (let tick = 0; tick < 10; tick += 1) {
+      await Promise.resolve();
+    }
+    expect(requests).toHaveLength(4);
+    expect(settled).toBe(false);
+    requests[3]?.resolve('answered');
+    expect(await retried).toBe(true);
+    expect(requests).toHaveLength(4);
+    unsubscribe();
+  });
+
+  test('a Retry whose owner is gone stops waiting and says it did not answer', async () => {
+    let mounted = true;
+    const asked: string[] = [];
+    const retried = refetchAll(
+      [
+        {
+          refetch: () => {
+            asked.push('page');
+            mounted = false;
+            return Promise.resolve({ error: null, fetchStatus: 'fetching' as const });
+          },
+        },
+      ],
+      () => mounted,
+    );
+    expect(await retried).toBe(false);
+    expect(asked).toEqual(['page']);
   });
 });

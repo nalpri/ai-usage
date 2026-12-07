@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import UnavailableRegion from '../shell/unavailable-region.svelte';
 
   /**
@@ -19,10 +20,17 @@
     /** Names the read in the region and on its Retry. */
     label: string;
     message: string;
-    /** Asks the read again; resolves whether it answered. A failed Retry is announced, not thrown. */
-    onRetry: () => Promise<boolean>;
+    /**
+     * Asks the read again; resolves whether it answered. A failed Retry is announced, not thrown.
+     * `mounted` says whether this region is still there: its owner, which holds the queries, outlives it.
+     */
+    onRetry: (mounted: () => boolean) => Promise<boolean>;
   } = $props();
   let retryFailed = $state(false);
+  let mounted = true;
+  onDestroy(() => {
+    mounted = false;
+  });
 </script>
 
 <div class={className} data-work-read-failure>
@@ -32,7 +40,7 @@
     {label}
     onRetry={async () => {
       retryFailed = false;
-      retryFailed = !(await onRetry());
+      retryFailed = !(await onRetry(() => mounted));
     }}
   />
 </div>

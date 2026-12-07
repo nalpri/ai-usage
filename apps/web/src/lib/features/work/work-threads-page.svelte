@@ -504,7 +504,7 @@
         caveat="The task below is the last answer read and may be out of date."
         label="This task"
         message={detailFailure.current.message}
-        onRetry={() => refetchAll([detailQuery])}
+        onRetry={(mounted) => refetchAll([detailQuery], mounted)}
       />
     {/if}
     {#key detail.row.thread.threadId}
@@ -543,7 +543,7 @@
         caveat="This does not establish that the task is gone."
         label="This task"
         message={detailFailure.current.message}
-        onRetry={() => refetchAll([detailQuery])}
+        onRetry={(mounted) => refetchAll([detailQuery], mounted)}
       />
       {@render leaveTask(presentation)}
     </div>
@@ -614,7 +614,7 @@
           caveat="This does not establish that there are no tasks."
           label="The task list"
           message={listError}
-          onRetry={() => refetchAll(listQueries)}
+          onRetry={(mounted) => refetchAll(listQueries, mounted)}
         />
       {/if}
       {#if dataset && view !== 'timeline' && skippedEvents > 0}
