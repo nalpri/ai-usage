@@ -1079,7 +1079,10 @@ predates `branches`); it stays outside the repository.
   Q4) and states the strict, draft 2020-12 inputs. ADR 0107 records the decision.
 - **Step 8.** Client check against this branch's `apps/mcp/src/main.ts`, store
   paths in a disposable directory: Claude Code 2.1.337 and OpenCode 2.4.1 listed
-  the 7 tools and called `delegation.list {}` and `work.context` (both
-  answered `store-missing`). Codex 0.174.0 was not observed: both turns were
+  the 7 tools and called `delegation.list` and `work.context` (both answered
+  `store-missing`). OpenCode called `delegation.list {}`; Claude Code called it
+  with `{limit: 20, liveOnly: false}`, which its model filled in from the
+  advertised defaults, so only OpenCode and the in-memory tests exercised the
+  server-side defaults of an empty call. Codex 0.174.0 was not observed: both turns were
   refused for the account's usage limit before any model turn. The whole gate
   result is in the campaign report.
