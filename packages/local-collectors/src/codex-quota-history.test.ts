@@ -832,3 +832,78 @@ describe('a machine label from the request never makes a Codex rate-limit reader
     }
   });
 });
+
+describe('the instant of a Codex rate-limit line', () => {
+  const limits = { primary: { resets_at: '2026-07-15T15:00:00.000Z', used_percent: 30, window_minutes: 300 } };
+  const line = (timestamp: unknown) =>
+    JSON.stringify({ payload: { rate_limits: limits, type: 'token_count' }, timestamp, type: 'event_msg' });
+  const olderAt = '2026-07-15T10:00:00.000Z';
+  const validAt = '2026-07-15T10:10:00.000Z';
+
+  const withRollouts = async <A>(
+    files: Readonly<Record<string, readonly unknown[]>>,
+    read: (storage: ReturnType<typeof createLocalHistoryStorage>) => Promise<A>,
+  ): Promise<A> => {
+    const home = mkdtempSync(path.join(tmpdir(), 'ai-usage-codex-line-instant-'));
+    try {
+      const sessions = path.join(home, '.codex', 'sessions', '2026', '07', '15');
+      mkdirSync(sessions, { recursive: true });
+      for (const [name, timestamps] of Object.entries(files)) {
+        writeFileSync(path.join(sessions, name), timestamps.map((timestamp) => `${line(timestamp)}\n`).join(''));
+      }
+      return await read(createLocalHistoryStorage(home));
+    } finally {
+      rmSync(home, { force: true, recursive: true });
+    }
+  };
+  const latestStatus = (storage: ReturnType<typeof createLocalHistoryStorage>) =>
+    Effect.runPromise(findLatestCodexProviderStatus().pipe(Effect.provideService(LocalHistoryStorage, storage)));
+
+  // The latest-status reader reads the newest file (by path) that holds a line it accepts, and in it the
+  // line with the latest instant. Each cell puts its lines in the newer file `b-rollout.jsonl` and a valid
+  // line in the older file `a-rollout.jsonl`: an accepted line gives its own instant, a refused one leaves
+  // the reading of the other lines.
+  const cells: ReadonlyArray<{ expected: string; name: string; newer: readonly unknown[] }> = [
+    { expected: validAt, name: 'a valid line, then one in year 275760', newer: [validAt, '+275760-09-13T00:00:00Z'] },
+    { expected: validAt, name: 'a valid line, then a numeric instant past year 9999', newer: [validAt, 3e14] },
+    { expected: validAt, name: 'a valid line, then one in year 10000', newer: [validAt, '+010000-01-01T00:00:00Z'] },
+    { expected: olderAt, name: 'only a line in a negative year', newer: ['-000001-01-01T00:00:00Z'] },
+    {
+      expected: '9999-12-31T23:59:59.999Z',
+      name: 'the last instant of year 9999',
+      newer: ['9999-12-31T23:59:59.999Z'],
+    },
+    { expected: olderAt, name: 'one millisecond after year 9999', newer: ['+010000-01-01T00:00:00.000Z'] },
+    {
+      expected: '0000-01-01T00:00:00.000Z',
+      name: 'the first instant of year 0000',
+      newer: ['0000-01-01T00:00:00.000Z'],
+    },
+    { expected: olderAt, name: 'one millisecond before year 0000', newer: ['-000001-12-31T23:59:59.999Z'] },
+  ];
+
+  test.each(cells)('the latest status of $name', async ({ expected, newer }) => {
+    const status = await withRollouts({ 'a-rollout.jsonl': [olderAt], 'b-rollout.jsonl': newer }, latestStatus);
+    expect(status?.generatedAt).toBe(expected);
+  });
+
+  test.each(['2026-07-15T10:05:00.789Z', '0050-06-01T00:00:00.000Z'])(
+    'both readers give the line at %s the same instant',
+    async (instant) => {
+      const { observedAt, generatedAt } = await withRollouts({ 'rollout.jsonl': [instant] }, async (storage) => {
+        // A backfill window open since year 0000, so that the line of year 0050 is inside it.
+        const backfill = await Effect.runPromise(
+          collectCodexRolloutQuotaBatch({ from: new Date('0000-01-01T00:00:00.000Z'), machineId: 'machine-1' }).pipe(
+            Effect.provideService(LocalHistoryStorage, storage),
+          ),
+        );
+        return {
+          generatedAt: (await latestStatus(storage))?.generatedAt,
+          observedAt: backfill.observations[0]?.observedAt,
+        };
+      });
+      expect(observedAt).toBe(instant);
+      expect(generatedAt).toBe(observedAt);
+    },
+  );
+});

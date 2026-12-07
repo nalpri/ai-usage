@@ -1739,7 +1739,9 @@ export const findLatestCodexProviderStatus = (
     }
     return normalizeCodexRateLimitStatus({
       rateLimits: latest.rateLimits,
-      generatedAt: latest.ts,
+      // The ISO string, as the backfill passes it: a `Date` is read back through `String()`, which drops the
+      // milliseconds and reads a year 0000 to 0099 as 19xx or 20xx.
+      generatedAt: latest.ts.toISOString(),
       source: 'local-history',
       ...(options.accountId === undefined ? {} : { accountId: options.accountId }),
       ...(options.machineId === undefined ? {} : { machineId: options.machineId }),
