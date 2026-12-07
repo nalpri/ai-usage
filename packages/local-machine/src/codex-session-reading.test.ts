@@ -102,10 +102,13 @@ describe('readCodexRollout', () => {
       readCodexRollout('/home/test/.codex/sessions/rollout-thread.jsonl', { captureDetail: false, maxBytes: 10_000 }),
       storage,
     );
+    // The session detail reads the session it shows with the same bounds as collection.
+    await run(readCodexRollout('/home/test/.codex/sessions/rollout-thread.jsonl', { captureDetail: true }), storage);
 
     expect(storage.limits).toEqual([
       { maxBytes: HISTORY_JSONL_MAX_BYTES, maxLineBytes: HISTORY_LINE_MAX_BYTES },
       { maxBytes: 10_000, maxLineBytes: HISTORY_LINE_MAX_BYTES },
+      { maxBytes: HISTORY_JSONL_MAX_BYTES, maxLineBytes: HISTORY_LINE_MAX_BYTES },
     ]);
     expect(reading.session.id).toBe('thread');
     expect(reading.malformedLines).toBe(1);
