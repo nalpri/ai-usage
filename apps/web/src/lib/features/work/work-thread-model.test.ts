@@ -93,7 +93,10 @@ const requireDetail = async (id: string) => {
   }
   return detail;
 };
-const analysis = await requireDetail(WORK_THREADS_FIXTURE_IDS.analysis);
+// The synthetic Claude sessions have no Desktop record, so the store reads their native requests
+// partially; the analysis sample is the analysis task with its sessions read in full.
+const analysisRead = await requireDetail(WORK_THREADS_FIXTURE_IDS.analysis);
+const analysis = { ...analysisRead, row: { ...analysisRead.row, nativeRequestCoverage: 'complete' as const } };
 const payment = await requireDetail(WORK_THREADS_FIXTURE_IDS.payments);
 const review = await requireDetail(WORK_THREADS_FIXTURE_IDS.review);
 const episode = payment.episodes[0];
@@ -1384,12 +1387,16 @@ const sessionLinks = payment.row.links.filter((item) => item.kind === 'session')
 const branchLinks = payment.row.links.filter((item) => item.kind === 'branch');
 const pullRequestLinks = payment.row.links.filter((item) => item.kind === 'pull-request');
 const ticketLinks = payment.row.links.filter((item) => item.kind === 'jira-issue');
-/** The payment task's sessions with only the given artifacts. */
+/**
+ * The payment task's sessions with only the given artifacts, their native requests read in full (the
+ * synthetic Claude sessions have no Desktop record, so the store reads them partially).
+ */
 const task = (markers: Partial<WorkThreadMarkers> = {}, patch: Partial<WorkThreadRow> = {}): WorkThreadRow => ({
   ...payment.row,
   links: sessionLinks,
   marks: [],
   markers: { local: [], jiraIssues: [], pullRequests: [], ...markers },
+  nativeRequestCoverage: 'complete',
   ...patch,
 });
 const withoutSessions = { links: [], sessionCount: 0, delegatedSessionCount: 0 } as const;
@@ -2177,7 +2184,7 @@ describe('the lifecycle rail', () => {
   test('reads a task in review end to end, with a text equivalent', () => {
     const steps = threadLifecycle(payment.row, copyOf(payment.row).remainders);
     expect(steps.map((step) => [step.key, step.state, step.detail])).toEqual([
-      ['sessions', 'done', '4 sessions · 1 delegated'],
+      ['sessions', 'unread', '4 sessions · 1 delegated · not fully read'],
       ['push', 'done', 'Pushed · a pull request exists'],
       ['pull-request', 'done', '#1487 open'],
       ['checks', 'done', 'Checks pass'],
@@ -2187,7 +2194,7 @@ describe('the lifecycle rail', () => {
       ['ticket', 'upcoming', 'SHOP-2085 follows the open pull request'],
     ]);
     expect(threadLifecycleSummary(steps)).toBe(
-      'Sessions: 4 sessions · 1 delegated; Push: Pushed · a pull request exists; Pull request: #1487 open; ' +
+      'Sessions: 4 sessions · 1 delegated · not fully read; Push: Pushed · a pull request exists; Pull request: #1487 open; ' +
         'Checks: Checks pass; Review: Changes requested on #1487; Merge: Not merged yet; Disk: Checkout on disk; ' +
         'Ticket: SHOP-2085 follows the open pull request',
     );

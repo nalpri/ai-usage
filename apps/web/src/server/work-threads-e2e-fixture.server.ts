@@ -172,7 +172,8 @@ const makeSession = (id: string, title: string, day: number, seed: SessionSeed =
   const endedAt = seed.endedAt === undefined ? at(day, '09:44') : seed.endedAt;
   return {
     desktop: null,
-    firstPrompt: 'Synthetic demo: investigate the behavior and explain the next decision.',
+    // The store returns a first prompt only for a first-prompt title; these titles declare none.
+    firstPrompt: null,
     harness: seed.harness ?? 'claude',
     member: {
       activeAt: endedAt === null ? null : Date.parse(endedAt),
@@ -728,6 +729,18 @@ export const syntheticWorkThreadSeed = (): {
   return { records: seedRecords(sources, recordIdentities()), runStates: syntheticRunStates(), sources };
 };
 
+/**
+ * A session's native request read as the store returns it for these records: a Codex session has a
+ * native observation that declared no request; a Claude session without a Desktop record, like any
+ * other harness, has none, so it reads partial and unobserved.
+ */
+const nativeRequestsRead = (
+  session: ServedSession,
+): WorkThreadFactRecords['nativeRequests'] extends ReadonlyMap<string, infer Read> ? Read : never =>
+  session.harness === 'codex'
+    ? { observedAt: WORK_THREADS_SYNTHETIC_NOW, partial: false, requests: [] }
+    : { observedAt: null, partial: true, requests: [] };
+
 /** No disk, harness or source API is consulted. Each instance owns its commands and fictional facts. */
 export const createSyntheticWorkThreadStore = (
   options: {
@@ -751,13 +764,7 @@ export const createSyntheticWorkThreadStore = (
   const facts = workThreadRowFacts({
     checkouts: [...sources.checkouts.values()],
     jiraIssues: [...sources.jiraIssues.values()].map((latest) => ({ latest, latestObserved: null })),
-    // Each served session was read natively and declared no request.
-    nativeRequests: new Map(
-      [...sources.sessions.keys()].map((key) => [
-        key,
-        { observedAt: WORK_THREADS_SYNTHETIC_NOW, partial: false, requests: [] },
-      ]),
-    ),
+    nativeRequests: new Map([...sources.sessions].map(([key, session]) => [key, nativeRequestsRead(session)])),
     pullRequests: [...sources.pullRequests.values()].map((latest) => ({ latest, latestObserved: null })),
     truncated: new Set(),
   });

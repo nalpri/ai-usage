@@ -1021,6 +1021,19 @@ Branch `plan-137-b-work-rows-assembled-at-one-seam`, from `aae2afbb`.
     session; its three local changes are the operator's move).
   - `e2e/work-threads.spec.ts`: the linked Codex session shows `codex resume 'campaign-root'`
     instead of `Resume unavailable: Synthetic demo` (production resume rule).
+  - Review round 2: the fixture seeded every session's native-request read as observed and
+    complete, and a first prompt different from the title. Production reads a Claude session
+    without a Desktop record (all the seeded ones) as partial and unobserved
+    (`work-thread-requests.ts`, `claudeRequests`), and returns a first prompt only for a
+    first-prompt title, equal to it (`work-thread-session-evidence.ts`). Now the Codex sessions
+    read observed and complete, the others partial; first prompts are null. So every task with a
+    Claude session reads `nativeRequestCoverage: 'partial'` and its Sessions step "not fully read".
+    `e2e/work-pilot.spec.ts`: the analysis task files under In flight with "Choose the next step",
+    not To tidy (its only remainder is the unknown Sessions state). `work-thread-pilot.ssr.test.ts`:
+    band counts 6/5/2 instead of 6/3/4 (the analysis and unknown-duration tasks), and the tone
+    sample reads its analysis in full. `work-thread-model.test.ts`: the `task()` scenarios and the
+    analysis sample read their sessions in full; the payments lifecycle reads Sessions "not fully
+    read".
 - Other visible differences of the synthetic runtime, all production rules: list order follows the
   assembled last activity; the timeline no longer marks creation, links, notes or renames; a
   branch linked during a run shows no local marker until a served session names its checkout;

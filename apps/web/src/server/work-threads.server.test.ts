@@ -354,6 +354,44 @@ describe('synthetic task dataset', () => {
     expect(after?.row.marks.filter((mark) => mark.kind === 'event' && mark.fact === null)).toEqual([]);
   });
 
+  test('the synthetic native request reads are the ones the store returns for these sessions', async () => {
+    const ports = getSyntheticWorkThreadPorts('e2e');
+    const list = await ports.readList({ ...query, limit: 100 });
+    // A Claude session without a Desktop record reads natively as partial and unobserved, so every task
+    // with a Claude session reads its native requests partially; tasks without sessions read them fully.
+    expect(
+      list.rows
+        .filter((row) => row.nativeRequestCoverage === 'partial')
+        .map((row) => row.thread.threadId)
+        .toSorted(),
+    ).toEqual(
+      [
+        WORK_THREADS_FIXTURE_IDS.payments,
+        WORK_THREADS_FIXTURE_IDS.tests,
+        WORK_THREADS_FIXTURE_IDS.badges,
+        WORK_THREADS_FIXTURE_IDS.analysis,
+        WORK_THREADS_FIXTURE_IDS.uploads,
+        WORK_THREADS_FIXTURE_IDS.sessions,
+        WORK_THREADS_FIXTURE_IDS.longTitle,
+        WORK_THREADS_FIXTURE_IDS.unknownDuration,
+      ].toSorted(),
+    );
+  });
+
+  test('the synthetic sessions carry a first prompt only as the store returns one', async () => {
+    const ports = getSyntheticWorkThreadPorts('e2e');
+    const list = await ports.readList({ ...query, limit: 100 });
+    // The store returns a first prompt only for a first-prompt title, and then it is the title itself.
+    const details = await Promise.all(list.rows.map((row) => ports.readDetail(row.thread.threadId)));
+    const episodes = details.flatMap((detail) =>
+      (detail?.episodes ?? []).flatMap((episode) => [episode, ...episode.children]),
+    );
+    expect(episodes.length).toBeGreaterThan(0);
+    for (const episode of episodes) {
+      expect([null, episode.title]).toContain(episode.firstPrompt);
+    }
+  });
+
   test('the synthetic rows are the production assembly of their records', async () => {
     const ports = getSyntheticWorkThreadPorts('e2e');
     const list = await ports.readList({ ...query, limit: 100 });
@@ -389,6 +427,14 @@ describe('synthetic task dataset', () => {
       ],
       [WORK_THREADS_FIXTURE_IDS.unknownDuration]: ['inventory-explanation'],
     };
+    // The served Codex sessions; the other served sessions are Claude rows without a Desktop record and one Cursor row.
+    const observedCodex = new Set([
+      'payment-review',
+      'payment-tests',
+      'campaign-root',
+      'campaign-child',
+      'opencode-classifier',
+    ]);
     const scopeOf = (record: (typeof records)[number]) => ({
       combinedThreads: [],
       events: record.events,
@@ -411,10 +457,14 @@ describe('synthetic task dataset', () => {
     const facts = workThreadRowFacts({
       checkouts: [...sources.checkouts.values()],
       jiraIssues: [...sources.jiraIssues.values()].map((latest) => ({ latest, latestObserved: null })),
+      // The native reads the store returns for these sessions: the Codex ones were observed and declared no
+      // request; the store has no native read for the others, so they read partial and unobserved.
       nativeRequests: new Map(
-        [...sources.sessions.keys()].map((key) => [
+        [...sources.sessions].map(([key, session]) => [
           key,
-          { observedAt: WORK_THREADS_SYNTHETIC_NOW, partial: false, requests: [] },
+          observedCodex.has(session.member.sourceSessionId)
+            ? { observedAt: WORK_THREADS_SYNTHETIC_NOW, partial: false, requests: [] }
+            : { observedAt: null, partial: true, requests: [] },
         ]),
       ),
       pullRequests: [...sources.pullRequests.values()].map((latest) => ({ latest, latestObserved: null })),

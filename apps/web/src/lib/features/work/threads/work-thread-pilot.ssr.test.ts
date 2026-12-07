@@ -117,7 +117,9 @@ const fixtureRow = (id: string): WorkThreadRow => {
   return row;
 };
 const payments = fixtureRow(WORK_THREADS_FIXTURE_IDS.payments);
-const analysis = fixtureRow(WORK_THREADS_FIXTURE_IDS.analysis);
+// The synthetic Claude sessions have no Desktop record, so the store reads their native requests
+// partially; the analysis sample is the analysis task with its sessions read in full.
+const analysis: WorkThreadRow = { ...fixtureRow(WORK_THREADS_FIXTURE_IDS.analysis), nativeRequestCoverage: 'complete' };
 const running = fixtureRow(WORK_THREADS_FIXTURE_IDS.sessions);
 const variant = (row: WorkThreadRow, suffix: number, patch: Partial<WorkThreadRow> = {}): WorkThreadRow => ({
   ...row,
@@ -185,7 +187,8 @@ describe('the Pilot bands', () => {
   const body = html(Pilot, pilotProps());
 
   test('the fixture spreads over every open band', () => {
-    expect(counts).toEqual({ yours: 6, 'in-flight': 3, 'to-tidy': 4, dormant: 2, done: 0 });
+    // The analyses read their Claude sessions partially, so they wait in flight for a choice, not to tidy.
+    expect(counts).toEqual({ yours: 6, 'in-flight': 5, 'to-tidy': 2, dormant: 2, done: 0 });
   });
   test('a recent pull request milestone keeps a task out of the dormant band, whatever its last session', () => {
     const silent = variant(payments, 12, { lastActivityAt: instant(-9 * DAY) });
@@ -200,10 +203,10 @@ describe('the Pilot bands', () => {
     );
     expect(rendered.slice(0, 3).map((section) => section.heading)).toEqual([
       'Yours 6 tasks · an answer, a fix or a merge waits on you',
-      'In flight 3 tasks · recent activity, nothing waits on you',
-      'To tidy 4 tasks · delivered, closed or finished: tidy up and end the follow-up',
+      'In flight 5 tasks · recent activity, nothing waits on you',
+      'To tidy 2 tasks · delivered, closed or finished: tidy up and end the follow-up',
     ]);
-    expect(rendered.slice(0, 3).map((section) => section.rows)).toEqual([6, 3, 4]);
+    expect(rendered.slice(0, 3).map((section) => section.rows)).toEqual([6, 5, 2]);
     for (const section of rendered) {
       expect(section.content).toContain(`id="wt-band-${section.band}"`);
       expect(body).toContain(`aria-labelledby="wt-band-${section.band}"`);
@@ -226,8 +229,8 @@ describe('the Pilot bands', () => {
     expect(body).toContain('<fieldset aria-label="Filter tasks by whose move it is" class="wt-band-chips">');
     for (const [band, label] of [
       ['yours', '6 yours'],
-      ['in-flight', '3 in flight'],
-      ['to-tidy', '4 to tidy'],
+      ['in-flight', '5 in flight'],
+      ['to-tidy', '2 to tidy'],
       ['dormant', '2 dormant'],
     ] as const) {
       const found = chip(body, `data-band="${band}"`);
@@ -241,7 +244,7 @@ describe('the Pilot bands', () => {
   });
   test('a band filter presses its chip and renders that band alone, counts unchanged', () => {
     const filtered = html(Pilot, pilotProps({ band: 'in-flight' }));
-    expect(sections(filtered).map((section) => [section.band, section.rows])).toEqual([['in-flight', 3]]);
+    expect(sections(filtered).map((section) => [section.band, section.rows])).toEqual([['in-flight', 5]]);
     expect(chip(filtered, 'data-band="in-flight"').attributes).toContain('aria-pressed="true"');
     expect(chip(filtered, 'data-band="yours"').attributes).toContain('aria-pressed="false"');
     expect(chip(filtered, 'data-band="yours"').label).toBe('6 yours');
