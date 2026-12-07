@@ -292,6 +292,41 @@ describe('Work context MCP tool', () => {
     }
   });
 
+  test("passes the request's abort signal to the reader, so a client's cancellation stops the read", async () => {
+    let readerSignal: AbortSignal | undefined;
+    let reading: () => void = () => undefined;
+    const started = new Promise<void>((resolve) => {
+      reading = resolve;
+    });
+    const fixture = await connectedWithWork(
+      workService(
+        (_scope, signal) =>
+          new Promise((resolve) => {
+            readerSignal = signal;
+            reading();
+            signal.addEventListener('abort', () => resolve({ code: 'cancelled', kind: 'error' }), { once: true });
+          }),
+      ),
+    );
+    try {
+      const controller = new AbortController();
+      const call = fixture.client.callTool(
+        { arguments: { projectLabel: 'fixture' }, name: 'work.context' },
+        { signal: controller.signal },
+      );
+      await started;
+      expect(readerSignal?.aborted).toBe(false);
+      controller.abort();
+      await expect(call).rejects.toThrow();
+      for (let attempt = 0; attempt < 50 && readerSignal?.aborted !== true; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 1));
+      }
+      expect(readerSignal?.aborted).toBe(true);
+    } finally {
+      await fixture.close();
+    }
+  });
+
   test('refuses a context larger than the MCP response bound instead of truncating it silently', async () => {
     const fixture = await connectedWithWork(
       workService(() =>

@@ -642,6 +642,38 @@ describe('delegation MCP tools: status, list, cancel', () => {
     }
   });
 
+  test("passes the request's abort signal to the port, so a client's cancellation stops the call", async () => {
+    let portSignal: AbortSignal | undefined;
+    let calling: () => void = () => undefined;
+    const started = new Promise<void>((resolve) => {
+      calling = resolve;
+    });
+    const { port } = recordingPort();
+    const fixture = await connected({
+      ...port,
+      list: (_input, signal) =>
+        new Promise((resolve) => {
+          portSignal = signal;
+          calling();
+          signal.addEventListener('abort', () => resolve({ code: 'cancelled', kind: 'error' }), { once: true });
+        }),
+    });
+    try {
+      const controller = new AbortController();
+      const call = fixture.client.callTool({ arguments: {}, name: 'delegation.list' }, { signal: controller.signal });
+      await started;
+      expect(portSignal?.aborted).toBe(false);
+      controller.abort();
+      await expect(call).rejects.toThrow();
+      for (let attempt = 0; attempt < 50 && portSignal?.aborted !== true; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 1));
+      }
+      expect(portSignal?.aborted).toBe(true);
+    } finally {
+      await fixture.close();
+    }
+  });
+
   test('refuses a job view larger than the response bound instead of truncating it silently', async () => {
     const recording = recordingPort({
       status: () =>
