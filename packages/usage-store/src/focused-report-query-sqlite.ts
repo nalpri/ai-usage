@@ -196,7 +196,8 @@ const parsePresentationRow = (serialized: string): SessionPresentationRow =>
 /**
  * 1 when a session row or model segment leaves a price measurement partial, else 0. ADR 0018 keeps one
  * price measurement: an unknown price is partial only when there are tokens to price, as report-core's
- * `segmentCostKnown` says (a session known only from prompt history costs nothing on any model). Every
+ * `segmentCostKnown` says. A session without token counters (one known only from prompt history) has no
+ * tokens to price, so it leaves no price measurement partial; ADR 0118 names it beside the total instead. Every
  * aggregate the pure engine measures through `usageRowApiPriceMeasurement` reads this one fragment;
  * `qualifier` is the table alias with its dot (`'segments.'`), or empty when the columns are unambiguous.
  */
