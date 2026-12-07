@@ -16,14 +16,12 @@
   import { ghostButton } from '@ai-usage/design-system/report';
 
   let {
-    fetching = false,
     onRetry = () => Promise.resolve(),
     pending,
     recoveredFocus,
     refreshError,
   }: {
-    /** Whether the read the last Retry asked is being fetched now, whoever started that fetch. */
-    fetching?: boolean;
+    /** Asks the failing read again; Retry is busy until it settles, so it settles once that read ends. */
     onRetry?: () => Promise<void>;
     pending: boolean;
     /** Where focus goes when the failure clears while its Retry held focus. */
@@ -42,27 +40,18 @@
   const unavailableContent = css({ alignItems: 'start', display: 'grid', gap: '12px', justifyItems: 'start' });
   const retryButton = css({ minH: '44px' });
   const surfaceRefusalShown = getContext<(() => boolean) | undefined>(surfaceRefusalKey);
-  let retrying = $state(false);
-  // The Retry's own request settled, but the read it asked may still be fetched: a request it joined
-  // can be cancelled and asked again by someone else, which settles the joined promise early.
-  let settling = $state(false);
-  const busy = $derived(retrying || (settling && fetching));
-  $effect(() => {
-    if (settling && !fetching) {
-      settling = false;
-    }
-  });
+  // Written only by the Retry's own activation and its settling, never by an effect.
+  let busy = $state(false);
   // One retry at a time: a second activation would restart the request already in flight.
   const retry = async (): Promise<void> => {
     if (busy) {
       return;
     }
-    retrying = true;
+    busy = true;
     try {
       await onRetry();
     } finally {
-      retrying = false;
-      settling = true;
+      busy = false;
     }
   };
 

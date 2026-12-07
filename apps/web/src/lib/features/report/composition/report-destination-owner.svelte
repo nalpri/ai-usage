@@ -41,7 +41,6 @@
 
   let {
     liveError = null,
-    liveFetching = false,
     liveResult,
     mode,
     model,
@@ -49,8 +48,6 @@
   }: {
     /** The last bootstrap refresh failure. A report already shown stays mounted beside it. */
     liveError?: Error | null;
-    /** Whether the bootstrap is being fetched now, whoever asked it. */
-    liveFetching?: boolean;
     liveResult: AvailableReportBootstrap | undefined;
     mode: RuntimeMode;
     model: ReportShellModel;
@@ -64,7 +61,7 @@
   // that object reads its query on every render.
   let destinationRead = $state.raw<SurfaceRead | null>(null);
   const refusal = createSurfaceRefusal(() => [
-    ['bootstrap', { failure: liveError, fetching: liveFetching, retry: onRetryBootstrap }],
+    ['bootstrap', { failure: liveError, retry: onRetryBootstrap }],
     ['destination', destinationRead],
   ]);
   // The pending text of the destination's workspace would contradict the failure this region names.
@@ -240,7 +237,6 @@
 
 {#if mode === 'live' && liveResult && runtime}
   <ReportStatus
-    fetching={refusal.fetching}
     onRetry={refusal.retry}
     pending={false}
     recoveredFocus={reportResults}

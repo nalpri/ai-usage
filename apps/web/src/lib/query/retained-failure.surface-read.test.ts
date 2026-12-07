@@ -93,6 +93,8 @@ const bootstrapOtherFailure = new Error('the bootstrap refresh failed to fetch')
 const destinationFailure = new Error('the focused read failed');
 const destinationOtherFailure = new Error('the focused read failed again');
 const notOwned = (): boolean => false;
+const sourceOf = (failure: Error): 'bootstrap' | 'destination' =>
+  failure === bootstrapFailure || failure === bootstrapOtherFailure ? 'bootstrap' : 'destination';
 const orders = ['bootstrap first', 'destination first'] as const;
 
 interface FlushCell {
@@ -168,13 +170,17 @@ describe('a kept report surface over one flush that changes both reads', () => {
   ] as const) {
     for (const cell of cells) {
       for (const order of orders) {
-        test(`${table}: the bootstrap ${cell.bootstrap}, the destination ${cell.destination} (${order})`, () => {
-          const surface = mountReportSurface({ ...cell.before, ownedByOwner: notOwned, retried: cell.retried });
-          expect(surface.renders.at(-1)?.shown).toBe(
-            cell.retried === 'bootstrap' ? bootstrapFailure : destinationFailure,
-          );
+        test(`${table}: the bootstrap ${cell.bootstrap}, the destination ${cell.destination} (${order})`, async () => {
+          const surface = mountReportSurface({ ...cell.before, ownedByOwner: notOwned });
+          const shownBefore = cell.retried === 'bootstrap' ? bootstrapFailure : destinationFailure;
+          expect(surface.renders.at(-1)?.shown).toBe(shownBefore);
+          await surface.retryShown();
+          expect(surface.retried).toEqual([cell.retried]);
           surface.deliver(cell.next, order);
           const shown = surface.renders.map((render) => render.shown);
+          // The region names what the reads now have: at its last render, or as before when the flush
+          // did not render it again.
+          expect(shown.length > 0 ? shown.at(-1) : shownBefore).toBe(cell.shownAfter);
           if (cell.shownAfter === null) {
             // The region goes once: focus moves to the results only then, and nothing mounts again after.
             expect(shown.indexOf(null)).toBeGreaterThanOrEqual(0);
@@ -184,10 +190,11 @@ describe('a kept report surface over one flush that changes both reads', () => {
             // render names a failure the reads no longer have.
             expect(shown).toEqual(shown.map(() => cell.shownAfter));
           }
-          for (const render of surface.renders) {
-            // Retry is not reported idle while the read it asked is still being fetched.
-            expect(render.fetching || !render.fetchingNow).toBe(true);
-          }
+          // Retry asks the read the region names now, not the one it asked before the flush.
+          await surface.retryShown();
+          expect(surface.retried).toEqual(
+            cell.shownAfter === null ? [cell.retried] : [cell.retried, sourceOf(cell.shownAfter)],
+          );
           surface.dispose();
         });
       }

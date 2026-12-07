@@ -3,7 +3,7 @@
   import { onMount } from 'svelte';
   import { browser } from '$app/env';
   import { page as pageState } from '$app/state';
-  import { createRetainedQueryFailure } from '../../../query/retained-failure.svelte';
+  import { askUntilReadEnds, createRetainedQueryFailure } from '../../../query/retained-failure.svelte';
   import { activeReportTab, reportDestinationHeading } from '../../shell/navigation';
   import ReportDestinationOwner from '../composition/report-destination-owner.svelte';
   import type { ReportPageData } from './report-bootstrap';
@@ -53,17 +53,16 @@
     />
     <ReportDestinationOwner
       liveError={liveFailure.current}
-      liveFetching={liveQuery.fetchStatus !== 'idle'}
       {liveResult}
       mode={data.mode}
       {model}
       onRetryBootstrap={async () => {
         // Retry only asks the server again: the retained failure stays visible, and ReportStatus keeps
-        // its Retry busy while the bootstrap is being fetched. A bootstrap request already in flight (a
-        // tab's hover prefetch asks the same bootstrap) is joined, not cancelled and sent again; if a
-        // publication then cancels it and asks again, the joined promise settles early, and the busy
-        // Retry follows the fetch instead of the promise.
-        await liveQuery.refetch({ cancelRefetch: false });
+        // its Retry busy until this settles. A bootstrap request already in flight (a tab's hover
+        // prefetch asks the same bootstrap) is joined, not cancelled and sent again; if a publication
+        // then cancels it and asks again, the new request is joined too, until the bootstrap read ends.
+        const join = () => liveQuery.refetch({ cancelRefetch: false });
+        await askUntilReadEnds(join, join);
       }}
     />
   </div>

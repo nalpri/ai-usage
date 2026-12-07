@@ -49,10 +49,30 @@ export const createRetainedQueryFailure = (
   };
 };
 
-/** One read of a surface: its failure as the surface keeps it, whether it is being fetched, and its Retry. */
+/**
+ * Asks a read again and settles once that read has ended, so a Retry is busy exactly as long as its
+ * own request: no effect has to watch the fetch status for it. A request that joins a fetch already
+ * running receives that fetch's promise, and when a publication cancels that fetch (silently, as the
+ * query has data) and asks again, the promise settles while the read is still being fetched. The read is
+ * then joined again until a request ends with the read idle. `ask` is the first request (it may join or
+ * start one); `join` must only join. Both resolve with the observer's result after their fetch.
+ */
+export const askUntilReadEnds = async (
+  ask: () => Promise<{ readonly fetchStatus: FetchStatus }>,
+  join: () => Promise<{ readonly fetchStatus: FetchStatus }>,
+): Promise<void> => {
+  let result = await ask();
+  while (result.fetchStatus !== 'idle') {
+    result = await join();
+  }
+};
+
+/**
+ * One read of a surface: its failure as the surface keeps it, and its Retry, which settles once the read
+ * it asked has ended (`askUntilReadEnds`).
+ */
 export interface SurfaceRead {
   readonly failure: Error | null;
-  readonly fetching: boolean;
   readonly retry: () => Promise<void>;
 }
 
@@ -84,31 +104,21 @@ export const currentSurfaceFailure = <Source extends string>(
 };
 
 /**
- * The one refusal region of a surface: the failure it shows (`currentSurfaceFailure` over its reads), its
- * Retry, and whether the read that Retry last asked is being fetched now. Everything it renders is read
- * from the reads during render, so a flush that changes several reads at once renders their new state
- * once, never a state between them. It must be created during component initialisation.
+ * The one refusal region of a surface: the failure it shows (`currentSurfaceFailure` over its reads) and its
+ * Retry, which asks the read named when it is pressed. Everything it renders is read from the reads during
+ * render, so a flush that changes several reads at once renders their new state once, never a state
+ * between them. It must be created during component initialisation.
  */
 export const createSurfaceRefusal = <Source extends string>(
   reads: () => readonly (readonly [Source, SurfaceRead | null])[],
 ): {
-  readonly fetching: boolean;
   readonly retry: () => Promise<void>;
   readonly shown: SurfaceFailure<Source> | null;
 } => {
   const shown = $derived(currentSurfaceFailure(reads()));
-  let retried = $state<Source | null>(null);
   return {
-    get fetching() {
-      return reads().some(([source, read]) => source === retried && read?.fetching === true);
-    },
     retry: async () => {
-      const current = shown;
-      if (current === null) {
-        return;
-      }
-      retried = current.source;
-      await current.read.retry();
+      await shown?.read.retry();
     },
     get shown() {
       return shown;
@@ -117,9 +127,9 @@ export const createSurfaceRefusal = <Source extends string>(
 };
 
 /**
- * The read of a component's query, for the surface that shows its failure: its retained failure, whether
- * it is being fetched, and its Retry. The surface keeps the object it is handed once; each field reads the
- * query when the surface renders, so no effect stands between a notification and what the surface shows.
+ * The read of a component's query, for the surface that shows its failure: its retained failure and its
+ * Retry. The surface keeps the object it is handed once; its failure reads the query when the surface
+ * renders, so no effect stands between a notification and what the surface shows.
  * A failure the owner of the surface already shows as its own read's (`ownedByOwner`) is left to it, and
  * the query is asked again once that owner's read answers. It must be created during component
  * initialisation.
@@ -146,9 +156,6 @@ export const reportSurfaceRead = (options: {
     get failure() {
       const failure = retained.current;
       return failure === null || options.ownedByOwner(failure) ? null : failure;
-    },
-    get fetching() {
-      return options.query().fetchStatus !== 'idle';
     },
     retry: options.retry,
   };

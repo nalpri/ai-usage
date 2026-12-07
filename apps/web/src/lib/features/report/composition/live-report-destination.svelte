@@ -75,7 +75,7 @@
     sessionWindowView,
   } from '../../../query/options/session-window';
   import { resetReportRegionQueries } from '../../../query/report-region-recovery';
-  import { reportSurfaceRead, type SurfaceRead } from '../../../query/retained-failure.svelte';
+  import { askUntilReadEnds, reportSurfaceRead, type SurfaceRead } from '../../../query/retained-failure.svelte';
   import type { ReportClient } from '../../../rpc/report-client';
   import type { SessionClientAdapter } from '../../../rpc/session-client';
   import { routeForSelection } from '../../sessions/detail/detail-selection';
@@ -472,7 +472,15 @@
       await sessionsDestinationLoader.retry();
       return;
     }
-    await destinationQuery.refetch({ throwOnError });
+    if (throwOnError) {
+      await destinationQuery.refetch({ throwOnError });
+      return;
+    }
+    // A Retry is busy until this settles, so it settles once the read it asked has ended.
+    await askUntilReadEnds(
+      () => destinationQuery.refetch(),
+      () => destinationQuery.refetch({ cancelRefetch: false }),
+    );
   };
   const activeDestinationLoadFailed = $derived(
     (visiblePrimary === 'breakdown' && dashboardBreakdownLoadFailed) ||
