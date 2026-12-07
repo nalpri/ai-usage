@@ -983,3 +983,14 @@ decision 2 (a).
   0082 amendments, `work-e2e-fixture.spec.ts` count 13 → 12, not run in a
   browser) is on the side branch
   `plan-137-e-one-work-request-predicate-stopped-E`.
+- Steps 1 and 3 done on resume (same day, write scope widened by the
+  orchestrator to the test files that encode the old reading for those two
+  roots). `isWorkRequestDeclaration(status, needsAction)` in
+  `packages/report-core/src/work-attention-interpretation.ts` replaces the
+  three request predicates; ADR 0056 is amended by ADR 0082. "Needs you" counts
+  on the shared fixture: production composition 11 (was 13: the orphan child
+  and the review-ready root rest), e2e fixture 12 (was 13: the orphan child
+  rests; the review-ready root stays for its Jira reply). Also moved with the
+  decision: the review-ready root's readings in
+  `work-attention-e2e-fixture.server.test.ts` and both roots in
+  `packages/usage-engine-runtime/src/work-attention-chain.integration.test.ts`.
