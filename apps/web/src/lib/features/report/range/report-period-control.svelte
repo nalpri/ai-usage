@@ -16,21 +16,6 @@
     letterSpacing: '0.1em',
     textTransform: 'uppercase',
   });
-  const preset = css.raw({
-    display: 'inline-flex',
-    alignItems: 'center',
-    justifyContent: 'center',
-    minH: { base: '44px', md: '34px' },
-    px: { base: '8px', md: '11px' },
-    border: '1px solid transparent',
-    borderRadius: 'sm',
-    bg: 'transparent',
-    color: 'muted',
-    fontSize: '12px',
-    _hover: { bg: 'surfaceMuted', color: 'ink' },
-    _focusVisible: { outline: '2px solid token(colors.accent)', outlineOffset: '2px' },
-  });
-  const selectedPreset = css.raw({ bg: 'accentTint', color: 'accent', fontWeight: 500 });
   const periodSummary = css({ color: 'muted', fontSize: '12px' });
   const customFields = css({
     display: 'flex',
@@ -75,6 +60,7 @@
 
 <script lang="ts">
   import { cx } from '@ai-usage/design-system/css';
+  import { presetButton } from '@ai-usage/design-system/svelte';
   import type { FocusedDateDomain } from '@ai-usage/report-core/focused-report-query';
   import type { DashboardDateRangeSearch, DashboardSearch } from '../../../foundation/dashboard/dashboard-search';
   import { dateFromIndex } from '../../../foundation/date-range';
@@ -210,7 +196,8 @@
   {#each directPresetModes as mode (mode)}
     <button
       aria-pressed={range.mode === mode}
-      class={css(preset, range.mode === mode ? selectedPreset : undefined)}
+      class={presetButton}
+      data-active={range.mode === mode ? 'true' : undefined}
       onclick={() => selectPreset(mode)}
       type="button"
     >
@@ -219,7 +206,8 @@
   {/each}
   <button
     aria-pressed={range.mode === 'today'}
-    class={css(preset, range.mode === 'today' ? selectedPreset : undefined)}
+    class={presetButton}
+    data-active={range.mode === 'today' ? 'true' : undefined}
     onclick={() => selectPreset('today')}
     type="button"
   >
@@ -227,7 +215,8 @@
   </button>
   <button
     aria-pressed={range.mode === 'all'}
-    class={css(preset, range.mode === 'all' ? selectedPreset : undefined)}
+    class={presetButton}
+    data-active={range.mode === 'all' ? 'true' : undefined}
     onclick={() => selectPreset('all')}
     type="button"
   >
@@ -236,7 +225,8 @@
   <button
     aria-label={range.mode === 'custom' ? 'Choose a custom report period, selected' : 'Choose a custom report period'}
     aria-pressed={range.mode === 'custom'}
-    class={css(preset, range.mode === 'custom' ? selectedPreset : undefined)}
+    class={presetButton}
+    data-active={range.mode === 'custom' ? 'true' : undefined}
     onclick={selectCustom}
     type="button"
   >

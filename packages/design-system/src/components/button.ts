@@ -80,6 +80,17 @@ export const ghostButtonStyle = css.raw({
 
 export const ghostButton = css(ghostButtonStyle);
 
+// Bordered toggle for view switches that keep button semantics
+// (aria-pressed): the ghost recipe with the pressed state built in, so
+// call sites never compose conditional raw styles.
+export const toggleButton = css(ghostButtonStyle, {
+  '&[aria-pressed="true"]': {
+    bg: 'accentTint',
+    borderColor: 'accent',
+    color: 'ink',
+  },
+});
+
 // Destructive actions stay quiet until confirmed: soft danger fill at rest,
 // solid danger on hover. The solid variant is reserved for the final confirm
 // action inside a confirmation dialog (ADR 0115 follow-up lots).

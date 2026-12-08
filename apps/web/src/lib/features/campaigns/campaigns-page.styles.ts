@@ -2,7 +2,6 @@ import { css } from '@ai-usage/design-system/css';
 
 export const toolbar = css({ display: 'flex', alignItems: 'end', flexWrap: 'wrap', gap: '12px', mb: '24px' });
 export const viewControls = css({ display: 'flex', flexWrap: 'wrap', gap: '8px', mt: '2px', mb: '20px' });
-export const activeViewButton = css.raw({ bg: 'accentTint', borderColor: 'accent', color: 'ink' });
 export const field = css({ display: 'grid', gap: '5px', color: 'muted', fontSize: '12px' });
 export const input = css({
   minH: '40px',

@@ -1,8 +1,8 @@
 <!-- biome-ignore-all lint/a11y/useValidAriaValues: Svelte emits string ARIA states verified by the browser regressions -->
 <script lang="ts">
   import { css, cx } from '@ai-usage/design-system/css';
-  import { ghostButton, ghostButtonStyle } from '@ai-usage/design-system/report';
-  import { page as pageClass, shell } from '@ai-usage/design-system/svelte';
+  import { ghostButton } from '@ai-usage/design-system/report';
+  import { page as pageClass, shell, toggleButton } from '@ai-usage/design-system/svelte';
   import { campaignMapTitle } from '@ai-usage/report-core/campaign-map';
   import { sessionQueryFingerprint } from '@ai-usage/report-core/session-query';
   import {
@@ -47,7 +47,6 @@
   import { createCampaignNavigationActions } from './campaigns-navigation-actions.svelte';
   import {
     activeCard,
-    activeViewButton,
     campaignList,
     card,
     cardStyle,
@@ -464,7 +463,7 @@
     <nav aria-label="Campaign view" class={viewControls}>
       <button
         aria-pressed={campaignView === 'list' ? 'true' : 'false'}
-        class={css(ghostButtonStyle, campaignView === 'list' && activeViewButton)}
+        class={toggleButton}
         onclick={() => selectView('list')}
         type="button"
       >
@@ -472,7 +471,7 @@
       </button>
       <button
         aria-pressed={campaignView === 'timeline' ? 'true' : 'false'}
-        class={css(ghostButtonStyle, campaignView === 'timeline' && activeViewButton)}
+        class={toggleButton}
         onclick={() => selectView('timeline')}
         type="button"
       >
