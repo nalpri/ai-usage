@@ -1,8 +1,13 @@
 <!-- biome-ignore-all lint/a11y/useValidAriaValues: Svelte emits string ARIA states verified by the browser regressions -->
 <script lang="ts">
   import { css, cx } from '@ai-usage/design-system/css';
-  import { ghostButton } from '@ai-usage/design-system/report';
-  import { field as fieldInput, page as pageClass, shell, toggleButton } from '@ai-usage/design-system/svelte';
+  import {
+    field as fieldInput,
+    ghostButton,
+    page as pageClass,
+    shell,
+    toggleButton,
+  } from '@ai-usage/design-system/svelte';
   import { campaignMapTitle } from '@ai-usage/report-core/campaign-map';
   import { sessionQueryFingerprint } from '@ai-usage/report-core/session-query';
   import {

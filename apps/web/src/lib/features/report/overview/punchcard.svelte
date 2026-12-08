@@ -15,7 +15,7 @@
     punchHourLabel,
     punchIntensityKey,
     punchIntensityKeyCell,
-  } from '@ai-usage/design-system/report';
+  } from '@ai-usage/design-system/svelte';
 
   const srOnly = css({ srOnly: true });
   const legendLevels = [0.05, 0.3, 0.6, 1];

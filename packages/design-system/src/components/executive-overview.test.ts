@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { editorialSection, executiveCaption, executiveEssentialLabel, numericDisplay, sectionDivider } from '../report';
+import { editorialSection, executiveCaption, executiveEssentialLabel, numericDisplay, sectionDivider } from '../svelte';
 
 const PASSIVE_CARD_CLASS_PATTERN = /(?:^|\s)(?:bd|bg|bx-sh)_/;
 

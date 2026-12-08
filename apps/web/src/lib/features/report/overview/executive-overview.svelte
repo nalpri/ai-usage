@@ -114,10 +114,13 @@
     executiveCaption,
     executiveEssentialLabel,
     ghostButton,
+    HarnessBadge,
     numericDisplay,
+    Popover,
+    ProvenanceMarker,
+    provenanceMarkerClass,
     sectionDivider,
-  } from '@ai-usage/design-system/report';
-  import { HarnessBadge, Popover, ProvenanceMarker, provenanceMarkerClass } from '@ai-usage/design-system/svelte';
+  } from '@ai-usage/design-system/svelte';
   import type { ComponentProps } from 'svelte';
   import { fmtMoney } from '../../../foundation/presentation/format';
   import { aggregateApiValueMarkerFacts } from '../../../foundation/presentation/report-value';

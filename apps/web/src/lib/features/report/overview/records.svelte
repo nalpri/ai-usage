@@ -1,6 +1,7 @@
 <script lang="ts">
   import { css, cx } from '@ai-usage/design-system/css';
   import {
+    HarnessBadge,
     panel,
     panelHeader,
     panelSub,
@@ -16,8 +17,7 @@
     topRank,
     topRow,
     topTitle,
-  } from '@ai-usage/design-system/report';
-  import { HarnessBadge } from '@ai-usage/design-system/svelte';
+  } from '@ai-usage/design-system/svelte';
   import type { FocusedOverviewRecords, FocusedOverviewSessionItem } from '@ai-usage/report-core/focused-report-query';
   import { fmtCount, fmtDateOnly, fmtDuration, fmtMoney, fmtNum } from '../../../foundation/presentation/format';
   import { apiValueMarkerFacts, apiValuePresentation } from '../../../foundation/presentation/report-value';

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { css, cx } from '@ai-usage/design-system/css';
-  import { skillsDisclosurePanel, skillsDisclosureSummary } from '@ai-usage/design-system/report';
+  import { skillsDisclosurePanel, skillsDisclosureSummary } from '@ai-usage/design-system/svelte';
   import type { SkillManagementSnapshot } from '@ai-usage/skills';
   import { untrack } from 'svelte';
   import type { SkillsShellSlotContext } from '../shell/slot-context';

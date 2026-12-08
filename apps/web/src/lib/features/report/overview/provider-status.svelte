@@ -190,7 +190,7 @@
 
 <script lang="ts">
   import { cx } from '@ai-usage/design-system/css';
-  import { panel, panelHeader, panelSub, panelTitle } from '@ai-usage/design-system/report';
+  import { panel, panelHeader, panelSub, panelTitle } from '@ai-usage/design-system/svelte';
   import { limitWindowUsedPercent } from '@ai-usage/report-core/provider-status';
   import { fmtDate, fmtPct } from '../../../foundation/presentation/format';
   import type { ProviderStatusView } from '../provider-status-model';

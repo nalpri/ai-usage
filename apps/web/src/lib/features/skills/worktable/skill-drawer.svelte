@@ -2,6 +2,7 @@
 <script lang="ts">
   import { css, cx } from '@ai-usage/design-system/css';
   import {
+    Drawer,
     meta,
     muted,
     panelSub,
@@ -12,8 +13,7 @@
     statusPillOk,
     statusPillWarn,
     strongCell,
-  } from '@ai-usage/design-system/report';
-  import { Drawer } from '@ai-usage/design-system/svelte';
+  } from '@ai-usage/design-system/svelte';
   import type { ProjectSkillMarkdownDocument, SkillMarkdownDocument } from '@ai-usage/web-contract/skills';
   import { type Snippet, tick } from 'svelte';
   import { fmtNum } from '../../../foundation/presentation/format';

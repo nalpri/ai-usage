@@ -1,6 +1,6 @@
 <script lang="ts">
   import { css, cx } from '@ai-usage/design-system/css';
-  import { ghostButton, panelStyle } from '@ai-usage/design-system/report';
+  import { ghostButton, panelStyle } from '@ai-usage/design-system/svelte';
   import { onDestroy, onMount, tick } from 'svelte';
   import { askUnavailableRegionRetry, unavailableRegionStatus } from './unavailable-region-retry';
 

@@ -1,7 +1,7 @@
 <!-- biome-ignore-all lint/a11y/useValidAriaValues: Svelte emits closed ARIA states verified by browser regressions. -->
 <script lang="ts">
   import { css, cx } from '@ai-usage/design-system/css';
-  import { ghostButton } from '@ai-usage/design-system/report';
+  import { ghostButton } from '@ai-usage/design-system/svelte';
   import { type CampaignMap, type CampaignMapNode, campaignMapTitle } from '@ai-usage/report-core/campaign-map';
   import type { SessionPresentationRow } from '@ai-usage/report-core/session-query';
   import { displayTitle } from '../../foundation/presentation/display-title';

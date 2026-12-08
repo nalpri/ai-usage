@@ -17,6 +17,7 @@ export {
   sortButton,
   themeToggleButton,
   toggleButton,
+  topRow,
 } from './components/button';
 export {
   accentFill,
@@ -31,7 +32,14 @@ export {
   sortArrow,
   stableSeriesColor,
 } from './components/chart';
-export { empty, emptyActions, unavailablePanel, unavailableText } from './components/empty-state';
+export { empty, emptyActions, emptyPanel, unavailablePanel, unavailableText } from './components/empty-state';
+export {
+  editorialSection,
+  executiveCaption,
+  executiveEssentialLabel,
+  numericDisplay,
+  sectionDivider,
+} from './components/executive-overview';
 export {
   checkItem,
   checkRow,
@@ -44,7 +52,6 @@ export {
   fieldTextarea,
   searchInput,
 } from './components/field';
-
 export {
   actionRow,
   activeFilters,
@@ -53,14 +60,67 @@ export {
   header,
   headerActions,
   meta,
+  metaStyle,
   page,
   pageStack,
+  section,
   shell,
   summaryPill,
   title,
   toolbarStack,
 } from './components/layout';
-
+// Report-app surfaces (overview, executive summary, skills disclosures).
+// These lived behind the former `./report` entrypoint; there is one public
+// Svelte surface now.
+export {
+  advancedAnalysis,
+  advancedAnalysisContent,
+  advancedAnalysisHeader,
+  advancedAnalysisHeaderText,
+  anatomyHeadline,
+  anatomyLegend,
+  anatomyLegendItem,
+  anatomyLegendLabel,
+  anatomyLegendPercentage,
+  anatomyLegendSwatch,
+  anatomyLegendValue,
+  anatomyLegendValues,
+  heatBody,
+  heatCell,
+  heatCellToday,
+  heatCellZero,
+  heatDayControl,
+  heatDayDetail,
+  heatGrid,
+  heatLegend,
+  heatLegendCell,
+  heatMonths,
+  heatScroll,
+  heatWeekColumn,
+  heatWeekdays,
+  intensityFill,
+  overviewGrid,
+  punchCell,
+  punchCellButton,
+  punchDayLabel,
+  punchDot,
+  punchGrid,
+  punchHourLabel,
+  punchIntensityKey,
+  punchIntensityKeyCell,
+  recordCard,
+  recordLabel,
+  recordSub,
+  recordsGrid,
+  recordsGridTriple,
+  recordValue,
+  rtkNote,
+  topList,
+  topMoney,
+  topRank,
+  topTitle,
+  twoColumns,
+} from './components/overview';
 export {
   groupCount,
   groupHeader,
@@ -76,9 +136,17 @@ export {
   panelHeader,
   panelStyle,
   panelSub,
+  panelSubStyle,
   panelTitle,
+  passivePanel,
 } from './components/panel';
 export { barFill, barTrack } from './components/segment-bar';
+export {
+  skillsDisclosurePanel,
+  skillsDisclosureSummary,
+  skillsPathText,
+  skillsReconcilePlanList,
+} from './components/skills';
 export {
   banner,
   bannerError,
@@ -127,6 +195,7 @@ export {
   sessionViewportSurface,
   sessionViewportSurfaceStyle,
   strongCell,
+  strongCellStyle,
   table,
   tableControls,
   tableWrap,

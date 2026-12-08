@@ -13,7 +13,7 @@
     strongCellStyle,
     table,
     tableWrapStyle,
-  } from '@ai-usage/design-system/report';
+  } from '@ai-usage/design-system/svelte';
   import type { SkillsObservationPresentation, SkillsSelectedPresentation } from '../presentation';
   import {
     ADOPTION_GROUP_COPY,

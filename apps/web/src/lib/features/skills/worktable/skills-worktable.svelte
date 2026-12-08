@@ -1,7 +1,7 @@
 <!-- biome-ignore-all lint/a11y/useValidAriaValues: Svelte serializes these dynamic states to valid true/false ARIA tokens asserted by SSR tests -->
 <script lang="ts">
   import { css, cx } from '@ai-usage/design-system/css';
-  import { meta, muted, statusPill, statusPillInfo, statusPillWarn, strongCell } from '@ai-usage/design-system/report';
+  import { meta, muted, statusPill, statusPillInfo, statusPillWarn, strongCell } from '@ai-usage/design-system/svelte';
   import { count } from '../../../foundation/skills-page-model';
   import { toggleOperation } from '../management/model';
   import type { SkillsManagementOperationEpisodePort } from '../management/operation-episode.svelte';

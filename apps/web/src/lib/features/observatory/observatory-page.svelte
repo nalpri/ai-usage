@@ -1,7 +1,6 @@
 <script lang="ts">
   import { css } from '@ai-usage/design-system/css';
-  import { ghostButton } from '@ai-usage/design-system/report';
-  import { field, page as pageClass, shell } from '@ai-usage/design-system/svelte';
+  import { field, ghostButton, page as pageClass, shell } from '@ai-usage/design-system/svelte';
   import { createQuery } from '@tanstack/svelte-query';
   import { untrack } from 'svelte';
   import { browser } from '$app/env';

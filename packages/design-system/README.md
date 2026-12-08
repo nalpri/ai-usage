@@ -22,7 +22,7 @@ It does not own app routes, report data, local collection, sync or file-transfer
 
 ## Public Interface
 
-The package exposes declared exports for `.`, `./svelte`, `./preset`, `./report`, `./css`, and `./styles.css`. Its build runs `panda lib`, which writes the design-system manifest under `styled-system/panda/` (exported as `./panda/*`, loaded by `apps/web` through Panda's `designSystem` option) and keeps the generated Panda subpaths in `package.json` exports in sync (`./css/*`, `./patterns`, `./patterns/*`, `./tokens`, `./helpers`, `./types`).
+The package exposes declared exports for `.`, `./svelte`, `./preset`, `./css`, and `./styles.css`. The former `./report` entrypoint was retired (ADR 0115 follow-up): report-specific slots are exported from `./svelte` alongside the primitives. Its build runs `panda lib`, which writes the design-system manifest under `styled-system/panda/` (exported as `./panda/*`, loaded by `apps/web` through Panda's `designSystem` option) and keeps the generated Panda subpaths in `package.json` exports in sync (`./css/*`, `./patterns`, `./patterns/*`, `./tokens`, `./helpers`, `./types`).
 
 Two package scripts prepare a Panda consumer's generated output and are run by `apps/web` through `bun --filter`: `remove-panda-1-output <library|consumer> <styled-system directory>` deletes the Panda 1 output Panda 2 never writes (the design-system build runs it on its own `styled-system/`), and `scope-breakpoints-to-screen <raw stylesheet> <stylesheet>` scopes the breakpoint media queries of a raw `panda cssgen` output to `screen`, as Panda 1 wrote them, so printed pages keep the base layout. It replaces the stylesheet only when the result changed, and always removes the raw file.
 

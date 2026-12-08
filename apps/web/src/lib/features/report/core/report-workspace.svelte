@@ -1,8 +1,7 @@
 <!-- biome-ignore-all lint/a11y/noNoninteractiveTabindex lint/a11y/useSemanticElements: the active report region must remain keyboard-reachable after removing primary tabs -->
 <script lang="ts">
   import { css } from '@ai-usage/design-system/css';
-  import { section } from '@ai-usage/design-system/report';
-  import { unavailablePanel, unavailableText } from '@ai-usage/design-system/svelte';
+  import { section, unavailablePanel, unavailableText } from '@ai-usage/design-system/svelte';
   import { onMount, type Snippet } from 'svelte';
   import { useOptionalReportPendingIndicator } from '../../shell/report-pending-context';
   import ReportPendingSurface from './report-pending-surface.svelte';
