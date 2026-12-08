@@ -1,6 +1,6 @@
 <script lang="ts">
   import { css, cx } from '@ai-usage/design-system/css';
-  import { ghostButton } from '@ai-usage/design-system/report';
+  import { ghostButton, panelStyle } from '@ai-usage/design-system/report';
   import { onDestroy, onMount, tick } from 'svelte';
   import { askUnavailableRegionRetry, unavailableRegionStatus } from './unavailable-region-retry';
 
@@ -35,14 +35,12 @@
   });
   let pending = $state(false);
   let failed = $state(false);
-  const panel = css({
-    border: '1px solid token(colors.line)',
+  // The shared panel recipe, narrowed to this region's start-aligned error
+  // copy at the larger radius its compact variant was drawn with.
+  const panel = css(panelStyle, {
     borderRadius: 'lg',
-    p: '16px',
-    display: 'grid',
     gap: '12px',
     justifyItems: 'start',
-    color: 'ink',
     fontSize: '13px',
   });
   const retryButton = css({ minH: '44px', minW: '44px' });
