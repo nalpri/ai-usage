@@ -1,6 +1,6 @@
 <script lang="ts">
   import { css, cx } from '@ai-usage/design-system/css';
-  import { ghostButton, panel } from '@ai-usage/design-system/svelte';
+  import { ghostButton, panelLg } from '@ai-usage/design-system/svelte';
   import { onDestroy, onMount, tick } from 'svelte';
   import { askUnavailableRegionRetry, unavailableRegionStatus } from './unavailable-region-retry';
 
@@ -35,14 +35,6 @@
   });
   let pending = $state(false);
   let failed = $state(false);
-  // The shared panel recipe, narrowed to this region's start-aligned error
-  // copy at the larger radius its compact variant was drawn with.
-  const unavailablePanel = css({
-    borderRadius: 'lg',
-    gap: '12px',
-    justifyItems: 'start',
-    fontSize: '13px',
-  });
   const retryButton = css({ minH: '44px', minW: '44px' });
   const compactPanel = css({ p: { md: '2px', xl: '12px' }, minW: 0, gap: { md: 0, xl: '8px' } });
   const compactText = css({ srOnly: { md: true, xl: false } });
@@ -83,7 +75,7 @@
 <section
   aria-busy={pending}
   aria-label={label}
-  class={cx(panel, unavailablePanel, compact && compactPanel)}
+  class={cx(panelLg, compact && compactPanel)}
   data-region-unavailable
   bind:this={regionElement}
 >

@@ -13,6 +13,17 @@ export const panelStyle = css.raw({
 });
 export const panel = css(panelStyle);
 
+// The panel recipe at the larger radius with start-aligned error copy:
+// the unavailable-region surface, whose compact variant then only
+// re-pads at breakpoints.
+export const panelLgStyle = css.raw({
+  borderRadius: 'lg',
+  gap: '12px',
+  justifyItems: 'start',
+  fontSize: '13px',
+});
+export const panelLg = css(panelStyle, panelLgStyle);
+
 // Same reading rhythm as `panel` without the card chrome: for sections that are read, not operated.
 // Containment stays reserved for interactive charts, tables, forms, alerts, and overlays.
 export const passivePanel = css({

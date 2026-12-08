@@ -134,6 +134,8 @@ export {
   groupValue,
   panel,
   panelHeader,
+  panelLg,
+  panelLgStyle,
   panelStyle,
   panelSub,
   panelSubStyle,
