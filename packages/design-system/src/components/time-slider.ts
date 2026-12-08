@@ -6,6 +6,7 @@ const MOBILE_CHART_OPTIONS_SUMMARY_MIN_HEIGHT = '73px';
 export const presetGroup = css({
   display: 'flex',
   flexWrap: 'wrap',
+  alignItems: 'center',
   gap: '2px',
   justifyContent: 'flex-start',
   minW: 0,
