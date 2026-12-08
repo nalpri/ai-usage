@@ -123,6 +123,8 @@ export {
   timeSliderRangeDrag,
   timeSliderThumb,
 } from './components/time-slider';
+export type { PageHeaderProps } from './svelte/compound/page-header';
+export { default as PageHeader } from './svelte/compound/page-header.svelte';
 export { default as SegmentedControl } from './svelte/compound/segmented-control.svelte';
 export type { TabItem, TabsProps } from './svelte/compound/tabs';
 export { default as Tabs } from './svelte/compound/tabs.svelte';

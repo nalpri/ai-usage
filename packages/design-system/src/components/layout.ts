@@ -75,6 +75,9 @@ export const demoBadge = css({
   color: 'accent',
 });
 
+// Deprecated (ADR 0115): page headings use the PageHeader component, whose
+// `display` text style carries the rendered 30/42px recipe. Kept exported
+// until the barrel cleanup removes it with its last consumer.
 export const title = css({
   fontSize: { base: '28px', md: '36px' },
   lineHeight: { base: '34px', md: '40px' },

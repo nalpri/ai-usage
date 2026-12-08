@@ -60,7 +60,11 @@
 </script>
 <main class={pageClass}>
   <div class={shell}>
-    <WorkspaceHeader description="Follow observed tokens across projects, models and sessions." heading="Observatory" />
+    <WorkspaceHeader
+      description="Follow observed tokens across projects, models and sessions."
+      eyebrow="Observed tokens"
+      heading="Observatory"
+    />
     <div class={content}>
       <form action="/observatory" class={controls} method="GET">
         {#each [...page.url.searchParams].filter(([key]) => key !== 'range' && key !== 'q') as [key, value]}

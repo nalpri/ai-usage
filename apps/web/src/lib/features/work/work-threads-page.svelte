@@ -28,6 +28,7 @@
   import { ssrUnavailableClient } from '../../rpc/ssr-placeholder';
   import { createWorkThreadsClient, type WorkThreadsClient } from '../../rpc/work-threads-client';
   import { useShellNavigationOwner } from '../shell/navigation-owner-context';
+  import WorkspaceHeader from '../shell/workspace-header.svelte';
   import WorkDiskView from './disk/work-disk-view.svelte';
   import WorkJiraSync from './jira/work-jira-sync.svelte';
   import WorkThreadDetail, { type HistoryLayout } from './threads/work-thread-detail.svelte';
@@ -578,9 +579,6 @@
     tabindex="-1"
     class:wt-focus={Boolean(taskId) && !side}
   >
-    {#if data.mode !== 'demo'}
-      <WorkJiraSync {timeZone} />
-    {/if}
     {#if taskId && !side}
       {@render task('page')}
     {:else if view === 'disk'}
@@ -601,23 +599,29 @@
           </div>
         </header>
       {:else}
-        <header class="wt-page-head">
-          <div>
-            <p class="wt-eyebrow">Work</p>
-            <h1>One thread per task.</h1>
-            <p class="wt-subtitle">Sessions pass. The follow-up stays, until you end it.</p>
-          </div>
-          <div class="wt-page-meta">
-            {@render viewSwitch()}
-            {#if data.mode !== 'live'}
-              <span>Synthetic demo</span>
+        <WorkspaceHeader
+          description="Sessions pass. The follow-up stays, until you end it."
+          eyebrow="Work"
+          heading="One thread per task."
+        >
+          {#snippet meta()}
+            {#if data.mode !== 'demo'}
+              <WorkJiraSync {timeZone} />
             {/if}
-            <a class="wt-link" href="/work/sessions">Session intake&nbsp;<span aria-hidden="true">→</span></a>
-            <a class="wt-link" href="/work/sessions#work-delegations-heading"
-              >Delegation results&nbsp;<span aria-hidden="true">→</span></a
-            >
-          </div>
-        </header>
+          {/snippet}
+          {#snippet actions()}
+            <div class="wt-head-actions">
+              {@render viewSwitch()}
+              {#if data.mode !== 'live'}
+                <span>Synthetic demo</span>
+              {/if}
+              <a class="wt-link" href="/work/sessions">Session intake&nbsp;<span aria-hidden="true">→</span></a>
+              <a class="wt-link" href="/work/sessions#work-delegations-heading"
+                >Delegation results&nbsp;<span aria-hidden="true">→</span></a
+              >
+            </div>
+          {/snippet}
+        </WorkspaceHeader>
       {/if}
       {#if listError && view !== 'timeline'}
         <WorkReadFailure
