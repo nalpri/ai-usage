@@ -2,7 +2,7 @@
 <script lang="ts">
   import { css, cx } from '@ai-usage/design-system/css';
   import { ghostButton } from '@ai-usage/design-system/report';
-  import { page as pageClass, shell, toggleButton } from '@ai-usage/design-system/svelte';
+  import { field as fieldInput, page as pageClass, shell, toggleButton } from '@ai-usage/design-system/svelte';
   import { campaignMapTitle } from '@ai-usage/report-core/campaign-map';
   import { sessionQueryFingerprint } from '@ai-usage/report-core/session-query';
   import {
@@ -53,7 +53,6 @@
     detail,
     empty,
     field,
-    input,
     layout,
     mobileBack,
     muted,
@@ -481,7 +480,7 @@
     <form class={toolbar} onsubmit={applyFilters}>
       <label class={field}
         >Find a campaign<input
-          class={input}
+          class={fieldInput}
           name="q"
           placeholder="Title, project, model…"
           title="Search matches source title text, project and model. Display titles omit some Markdown formatting."
@@ -490,7 +489,7 @@
         ></label
       >
       <label class={field}
-        >Period<select class={input} name="range" value={search.range.mode}>
+        >Period<select class={fieldInput} name="range" value={search.range.mode}>
           <option value="today">Today</option>
           <option value="7d">Last 7 days</option>
           <option value="30d">Last 30 days</option>
@@ -502,7 +501,7 @@
         </select></label
       >
       <label class={field}
-        >Harness<select class={input} name="harness" value={harnessSelection}>
+        >Harness<select class={fieldInput} name="harness" value={harnessSelection}>
           {#if search.harness.length > 1}
             <option value={MULTIPLE_HARNESSES}>Multiple harnesses ({search.harness.join(', ')})</option>
           {/if}
