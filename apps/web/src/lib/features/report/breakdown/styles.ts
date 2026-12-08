@@ -54,18 +54,6 @@ export const buttonStyle = css.raw({
 });
 export const button = css(buttonStyle);
 export const selectedButton = css({ borderColor: 'accent', bg: 'accentTint', color: 'ink' });
-export const pill = css({
-  appearance: 'none',
-  minH: '28px',
-  border: '1px solid token(colors.line)',
-  borderRadius: 'full',
-  bg: 'surfaceMuted',
-  color: 'ink',
-  px: '10px',
-  fontSize: '12px',
-  cursor: 'pointer',
-  _focusVisible: { outline: '2px solid token(colors.accent)', outlineOffset: '2px' },
-});
 export const list = css({ display: 'grid', gap: 0 });
 export const item = css({
   display: 'grid',

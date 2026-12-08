@@ -2,19 +2,10 @@
   import { css } from '@ai-usage/design-system/css';
 
   const row = css({ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' });
-  const pill = css({
-    px: '9px',
-    py: '4px',
-    borderRadius: 'full',
-    bg: 'track',
-    color: 'ink',
-    fontSize: '12px',
-    fontWeight: 650,
-  });
 </script>
 
 <script lang="ts">
-  import { Tooltip } from '@ai-usage/design-system/svelte';
+  import { filterChip, Tooltip } from '@ai-usage/design-system/svelte';
   import type { FocusedMachineFreshness } from '@ai-usage/report-core/focused-report-query';
   import { fmtDate, fmtNum } from '../../../foundation/presentation/format';
 
@@ -30,11 +21,11 @@
       {#snippet trigger(
         _triggerProps,
       )}
-        <button {..._triggerProps} class={pill} type="button">Sources observed</button>
+        <button {..._triggerProps} class={filterChip} type="button">Sources observed</button>
       {/snippet}
     </Tooltip>
     {#if freshness.omittedMachines > 0 || freshness.skippedRows > 0}
-      <span class={pill}
+      <span class={filterChip}
         >{fmtNum(freshness.omittedMachines)}
         omitted · {fmtNum(freshness.skippedRows)} rows skipped</span
       >
@@ -44,7 +35,7 @@
       {#snippet trigger(
         _triggerProps,
       )}
-        <button {..._triggerProps} class={pill} type="button">Freshness unavailable</button>
+        <button {..._triggerProps} class={filterChip} type="button">Freshness unavailable</button>
       {/snippet}
     </Tooltip>
   {/if}

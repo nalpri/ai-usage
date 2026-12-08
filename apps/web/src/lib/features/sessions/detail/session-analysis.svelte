@@ -164,16 +164,6 @@
     '& + &': { borderTop: '1px solid token(colors.line)', mt: '10px', pt: '10px' },
   });
   const promptEntryMeta = css({ display: 'flex', flexWrap: 'wrap', gap: '7px', alignItems: 'center' });
-  const pill = css({
-    px: '7px',
-    py: '2px',
-    borderRadius: 'full',
-    bg: 'status.warnSoft',
-    color: 'status.warn',
-    fontSize: '12px',
-    fontWeight: 700,
-    whiteSpace: 'nowrap',
-  });
   const tokenCell = css({ display: { base: 'none', md: 'flex' }, gap: '7px', alignItems: 'center', minW: 0 });
   const tokenTrack = css({ flex: '1 1 auto', h: '6px', overflow: 'hidden', borderRadius: 'sm', bg: 'track' });
   const tokenBar = css({ display: 'block', h: 'full', bg: 'accent' });
@@ -230,6 +220,7 @@
 
 <script lang="ts">
   import { cx } from '@ai-usage/design-system/css';
+  import { statusPill, statusPillWarn } from '@ai-usage/design-system/svelte';
   import type { SessionDetailPhase, SessionDetailResponse } from '@ai-usage/report-core/session-detail';
   import { fmtMeasuredDuration } from '../../../foundation/presentation/format';
   import {
@@ -623,7 +614,7 @@
                             <div class={promptEntryMeta}>
                               <time class={muted} datetime={prompt.timestamp}>{fmtDateTime(prompt.timestamp)}</time>
                               {#if prompt.truncated}
-                                <span class={pill}>Truncated</span>
+                                <span class={cx(statusPill, statusPillWarn)}>Truncated</span>
                               {/if}
                             </div>
                             <span>{prompt.text}</span>
@@ -684,7 +675,7 @@
                               >{fmtDateTime(row.prompt.timestamp)}</time
                             >
                             {#if row.prompt.truncated}
-                              <span class={pill}>Truncated</span>
+                              <span class={cx(statusPill, statusPillWarn)}>Truncated</span>
                             {/if}
                           </div>
                           <span>{row.prompt.text}</span>

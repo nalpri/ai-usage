@@ -5,20 +5,6 @@ export const compactStack = css({ display: 'grid', gap: '7px' });
 export const heading = css({ fontSize: '14px', fontWeight: 600, letterSpacing: '-0.02em' });
 export const muted = css({ color: 'muted', fontSize: '12px' });
 export const pathText = css({ fontFamily: 'mono', fontSize: '12px', color: 'muted', overflowWrap: 'anywhere' });
-export const pill = css.raw({
-  display: 'inline-flex',
-  alignItems: 'center',
-  w: 'fit-content',
-  px: '7px',
-  py: '2px',
-  borderRadius: 'full',
-  bg: 'surfaceMuted',
-  color: 'muted',
-  fontSize: '11px',
-  fontWeight: 700,
-  textTransform: 'uppercase',
-});
-export const infoPill = css.raw({ bg: 'accentTint', color: 'accent' });
 export const buttonStyle = css.raw({
   appearance: 'none',
   border: '1px solid token(colors.lineStrong)',
