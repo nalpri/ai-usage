@@ -106,7 +106,7 @@
     px: '10px',
     pb: '3px',
     color: 'muted',
-    fontSize: '10px',
+    fontSize: '11px',
     fontWeight: 500,
     letterSpacing: '0.12em',
     textTransform: 'uppercase',
@@ -180,7 +180,7 @@
     border: 0,
     bg: 'transparent',
     fontFamily: 'sans',
-    fontSize: '11px',
+    fontSize: '12px',
     fontWeight: 550,
     whiteSpace: 'nowrap',
     textDecoration: 'none',
@@ -603,7 +603,7 @@
 </nav>
 {#if manageOpen}
   <nav aria-label="Manage destinations" class={managePopover} id={managePopoverId}>
-    <span class={css({ color: 'muted', fontSize: '11px', fontWeight: 650, px: '10px', py: '6px' })}>Manage</span>
+    <span class={css({ color: 'muted', fontSize: '12px', fontWeight: 650, px: '10px', py: '6px' })}>Manage</span>
     {#each mobileDestinations.overflow as destination (destination.label)}
       <NavigationLink
         active={destination.active}

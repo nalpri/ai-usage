@@ -36,7 +36,7 @@
     zIndex: 70,
     _open: { animation: 'fadeIn 0.12s ease-out' },
   });
-  const tooltipDetail = css({ color: 'muted', fontSize: '11px' });
+  const tooltipDetail = css({ color: 'muted', fontSize: '12px' });
   const tooltipCount = css({ fontSize: '14px', fontWeight: 650, fontVariantNumeric: 'tabular-nums' });
 </script>
 

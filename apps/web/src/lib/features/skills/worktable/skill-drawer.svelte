@@ -256,7 +256,7 @@
   const pathLine = css({
     color: 'muted',
     fontFamily: 'mono',
-    fontSize: '11px',
+    fontSize: '12px',
     overflowWrap: 'anywhere',
   });
   const section = css({ display: 'grid', gap: '10px', minW: 0 });
@@ -297,7 +297,7 @@
     h: '18px',
     borderRadius: 'xs',
     fontFamily: 'mono',
-    fontSize: '11px',
+    fontSize: '12px',
     fontWeight: 700,
     '&[data-tone="linked"]': { bg: 'status.okSoft', color: 'status.ok' },
     '&[data-tone="missing"]': { bg: 'surfaceMuted', color: 'ink' },
@@ -353,7 +353,7 @@
   const pathText = css({
     color: 'muted',
     fontFamily: 'mono',
-    fontSize: '11px',
+    fontSize: '12px',
     overflowWrap: 'anywhere',
   });
 </script>
@@ -416,7 +416,7 @@
       <p
         class={css({
           color: 'accent',
-          fontSize: '10px',
+          fontSize: '11px',
           letterSpacing: '0.14em',
           textTransform: 'uppercase',
         })}

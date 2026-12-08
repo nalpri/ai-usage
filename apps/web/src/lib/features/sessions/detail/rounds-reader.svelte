@@ -46,7 +46,7 @@
   const railIndex = css({
     textStyle: 'numeric',
     color: 'muted',
-    fontSize: '11px',
+    fontSize: '12px',
     pt: '2px',
     _before: { content: 'attr(data-round-index)' },
   });
@@ -64,10 +64,10 @@
     alignItems: 'center',
     mt: '4px',
     color: 'muted',
-    fontSize: '10.5px',
+    fontSize: '12px',
     lineHeight: 1.4,
   });
-  const railCost = css({ textStyle: 'numeric', color: 'ink', fontSize: '11px', whiteSpace: 'nowrap', pt: '2px' });
+  const railCost = css({ textStyle: 'numeric', color: 'ink', fontSize: '12px', whiteSpace: 'nowrap', pt: '2px' });
   const chip = css.raw({
     display: 'inline-flex',
     alignItems: 'center',
@@ -78,7 +78,7 @@
     bg: 'surfaceMuted',
     color: 'ink',
     fontFamily: 'mono',
-    fontSize: '10px',
+    fontSize: '12px',
     whiteSpace: 'nowrap',
   });
   const chipAgent = css.raw({ bg: 'accentTint', color: 'accent' });
@@ -126,7 +126,7 @@
     gap: '8px',
     alignItems: 'center',
     color: 'muted',
-    fontSize: '11px',
+    fontSize: '12px',
   });
   const pill = css({
     px: '7px',
@@ -134,7 +134,7 @@
     borderRadius: 'full',
     bg: 'status.warnSoft',
     color: 'status.warn',
-    fontSize: '10px',
+    fontSize: '12px',
     fontWeight: 700,
     whiteSpace: 'nowrap',
   });
@@ -165,8 +165,8 @@
     borderRadius: 'sm',
     bg: 'surface',
   });
-  const interactionTitleClass = css({ color: 'ink', fontSize: '12.5px', fontWeight: 600, lineHeight: 1.35 });
-  const interactionMeta = css({ color: 'muted', fontSize: '11px', lineHeight: 1.45, mt: '2px' });
+  const interactionTitleClass = css({ color: 'ink', fontSize: '13px', fontWeight: 600, lineHeight: 1.35 });
+  const interactionMeta = css({ color: 'muted', fontSize: '12px', lineHeight: 1.45, mt: '2px' });
   const interactionValue = css({
     textStyle: 'numeric',
     color: 'ink',
@@ -192,9 +192,9 @@
       cursor: 'pointer',
     },
   });
-  const interactionValueSub = css({ display: 'block', color: 'muted', fontSize: '10px' });
+  const interactionValueSub = css({ display: 'block', color: 'muted', fontSize: '12px' });
   const noteList = css({ display: 'grid', gap: '4px', m: 0, p: 0, listStyle: 'none' });
-  const note = css({ color: 'muted', fontSize: '11px', lineHeight: 1.45 });
+  const note = css({ color: 'muted', fontSize: '12px', lineHeight: 1.45 });
   const empty = css({
     p: '14px',
     border: '1px dashed token(colors.lineStrong)',

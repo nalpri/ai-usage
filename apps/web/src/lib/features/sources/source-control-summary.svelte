@@ -119,7 +119,7 @@
     minH: '44px',
     px: '4px',
     color: 'muted',
-    fontSize: '11px',
+    fontSize: '12px',
     whiteSpace: 'nowrap',
     cursor: 'pointer',
     borderRadius: 'sm',
@@ -150,7 +150,7 @@
   const muted = css({ color: 'muted' });
   const sourceList = css({ display: 'grid', gap: '6px' });
   const sourceRow = css({ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' });
-  const attribution = css({ color: 'muted', fontSize: '10px' });
+  const attribution = css({ color: 'muted', fontSize: '12px' });
   const actions = css({
     display: 'flex',
     alignItems: 'center',

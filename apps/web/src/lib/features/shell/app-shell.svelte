@@ -99,14 +99,14 @@
     borderBottom: '1px solid token(colors.line)',
     bg: 'canvas',
     color: 'muted',
-    fontSize: '11px',
+    fontSize: '12px',
     _print: { display: 'none' },
   });
   const topbarLocation = css({ display: 'flex', alignItems: 'center', gap: '10px', minW: 0 });
   const mobileMark = css({ display: { base: 'flex', md: 'none' }, color: 'accent' });
   const locationRoot = css({ display: { base: 'none', md: 'inline' } });
   const locationCurrent = css({ color: 'ink', overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis' });
-  const workspaceLabel = css({ whiteSpace: 'nowrap', fontSize: '10px', letterSpacing: '0.04em' });
+  const workspaceLabel = css({ whiteSpace: 'nowrap', fontSize: '12px', letterSpacing: '0.04em' });
 
   // Mirrors the rail widths in `app-navigation.svelte`: 56px while it is an icon column, 216px once
   // it carries labels again at `xl`.

@@ -59,7 +59,7 @@ export const twoColumns = css({
 export const anatomyLegend = css({
   display: 'grid',
   color: 'muted',
-  fontSize: '11px',
+  fontSize: '12px',
   m: 0,
 });
 
@@ -258,7 +258,7 @@ export const heatDayDetail = css({
   minW: 0,
   pb: '8px',
   color: 'muted',
-  fontSize: '11px',
+  fontSize: '12px',
   overflowWrap: 'anywhere',
 });
 
@@ -395,7 +395,7 @@ export const recordValue = css({
 
 export const recordSub = css({
   color: 'muted',
-  fontSize: '11px',
+  fontSize: '12px',
   // A second line: one line cut the streak caption mid-date, dropping the only part of it a reader
   // cannot infer from the label. These captions fit on one line on wide viewports anyway.
   lineClamp: 2,

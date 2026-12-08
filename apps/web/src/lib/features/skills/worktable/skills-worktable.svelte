@@ -119,7 +119,7 @@
   });
   const chipLabel = css({
     color: 'muted',
-    fontSize: '11px',
+    fontSize: '12px',
     fontWeight: 600,
     letterSpacing: '0',
     '[aria-pressed="true"] &': { color: 'ink' },
@@ -138,7 +138,7 @@
   const chipQualifier = css({
     color: 'muted',
     fontFamily: 'sans',
-    fontSize: '11px',
+    fontSize: '12px',
     letterSpacing: 'normal',
     lineHeight: 1.4,
   });
@@ -160,10 +160,10 @@
     p: 0,
     listStyle: 'none',
     color: 'muted',
-    fontSize: '11px',
+    fontSize: '12px',
   });
   const notObservable = css({ textDecoration: 'line-through' });
-  const notationLine = css({ color: 'muted', fontSize: '11px' });
+  const notationLine = css({ color: 'muted', fontSize: '12px' });
   const notationDeclared = css({ fontFamily: 'mono', color: 'ink' });
   const notationInferred = css({ fontFamily: 'mono', color: 'muted' });
   const legendRow = css({
@@ -175,7 +175,7 @@
     p: 0,
     listStyle: 'none',
     color: 'muted',
-    fontSize: '11px',
+    fontSize: '12px',
   });
   // A grid child sizes to its content by default, so without an explicit floor the table's own
   // width pushed the page 461px wide at 1280 instead of scrolling inside this box.
@@ -211,7 +211,7 @@
     '& tbody th[scope="row"]': { fontWeight: 400 },
     '& thead th': {
       color: 'muted',
-      fontSize: '11px',
+      fontSize: '12px',
       fontWeight: 600,
       letterSpacing: '0.07em',
       textTransform: 'uppercase',
@@ -270,7 +270,7 @@
     h: '18px',
     borderRadius: 'xs',
     fontFamily: 'mono',
-    fontSize: '11px',
+    fontSize: '12px',
     fontWeight: 700,
     '&[data-tone="linked"]': { bg: 'status.okSoft', color: 'status.ok' },
     '&[data-tone="missing"]': { bg: 'surfaceMuted', color: 'ink' },
@@ -281,7 +281,7 @@
   const declaredCount = css({ fontFamily: 'mono', fontSize: '12px', color: 'ink' });
   const inferredCount = css({ fontFamily: 'mono', fontSize: '12px', color: 'muted' });
   const emptyCount = css({ fontFamily: 'mono', fontSize: '12px', color: 'muted' });
-  const activityCell = css({ fontFamily: 'mono', fontSize: '11px', color: 'muted', whiteSpace: 'nowrap' });
+  const activityCell = css({ fontFamily: 'mono', fontSize: '12px', color: 'muted', whiteSpace: 'nowrap' });
   const staleMark = css({ color: 'status.warn', fontWeight: 650 });
   const actionCell = css({ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px' });
   const foldButton = css({

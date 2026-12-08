@@ -45,7 +45,7 @@ export const statusPill = css({
   px: '8px',
   border: '1px solid transparent',
   borderRadius: 'full',
-  fontSize: '11px',
+  fontSize: '12px',
   fontWeight: 650,
   lineHeight: 1,
   whiteSpace: 'nowrap',

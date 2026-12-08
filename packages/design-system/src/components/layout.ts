@@ -101,7 +101,7 @@ export const summaryPill = css({
   borderRadius: 'full',
   bg: 'surface',
   color: 'ink',
-  fontSize: '11px',
+  fontSize: '12px',
   fontWeight: 600,
 });
 

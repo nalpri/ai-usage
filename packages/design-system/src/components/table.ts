@@ -198,7 +198,7 @@ export const projectSummaryCost = css({
 
 export const projectSummarySessions = css({
   color: 'muted',
-  fontSize: '11px',
+  fontSize: '12px',
 });
 
 export const projectSummaryMetrics = css({
@@ -215,7 +215,7 @@ export const projectSummaryMetric = css({
   m: 0,
   '& dt': {
     color: 'faint',
-    fontSize: '9px',
+    fontSize: '11px',
     fontWeight: 700,
     letterSpacing: '0.06em',
     textTransform: 'uppercase',
@@ -224,7 +224,7 @@ export const projectSummaryMetric = css({
     textStyle: 'numeric',
     m: 0,
     color: 'muted',
-    fontSize: '11px',
+    fontSize: '12px',
     overflowWrap: 'anywhere',
   },
 });
@@ -247,7 +247,7 @@ export const sessionSummaryMobileSortField = css({
   minW: 0,
   flex: '1 1 auto',
   color: 'faint',
-  fontSize: '9px',
+  fontSize: '11px',
   fontWeight: 700,
   letterSpacing: '0.06em',
   textTransform: 'uppercase',
@@ -320,7 +320,7 @@ export const sessionSummaryHeader = css({
 export const sessionSummaryDate = css({
   color: 'muted',
   fontFamily: 'mono',
-  fontSize: '10px',
+  fontSize: '12px',
 });
 
 export const sessionSummaryOpen = css({
@@ -385,7 +385,7 @@ export const sessionSummaryFilter = css({
   color: 'muted',
   cursor: 'pointer',
   fontFamily: 'mono',
-  fontSize: '10.5px',
+  fontSize: '12px',
   lineHeight: 1.2,
   overflowWrap: 'anywhere',
   whiteSpace: 'normal',
@@ -399,7 +399,7 @@ export const sessionSummaryFilter = css({
 export const sessionSummaryStats = css({
   textStyle: 'numeric',
   color: 'faint',
-  fontSize: '10px',
+  fontSize: '12px',
   whiteSpace: 'nowrap',
 });
 

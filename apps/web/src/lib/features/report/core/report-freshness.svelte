@@ -19,7 +19,7 @@
     onApply: () => Promise<void>;
   } = $props();
 
-  const meta = css({ mb: '16px', color: 'muted', fontSize: '11px', lineHeight: 1.5 });
+  const meta = css({ mb: '16px', color: 'muted', fontSize: '12px', lineHeight: 1.5 });
   const update = css({
     display: 'flex',
     alignItems: 'center',

@@ -12,7 +12,7 @@ export const fixedText = css({
   borderLeft: '2px solid token(colors.lineStrong)',
   overflowWrap: 'anywhere',
 });
-export const monoText = css({ fontFamily: 'mono', fontSize: '11px', color: 'muted', overflowWrap: 'anywhere' });
+export const monoText = css({ fontFamily: 'mono', fontSize: '12px', color: 'muted', overflowWrap: 'anywhere' });
 
 // --- Forms --------------------------------------------------------------------------------------
 
@@ -58,7 +58,7 @@ export const fieldTextarea = css({
   resize: 'vertical',
   _focusVisible: { outline: '2px solid token(colors.accent)', outlineOffset: '2px' },
 });
-export const fieldHint = css({ color: 'faint', fontSize: '11px', fontWeight: 400, lineHeight: 1.5 });
+export const fieldHint = css({ color: 'faint', fontSize: '12px', fontWeight: 500, lineHeight: 1.5 });
 export const fieldError = css({ color: 'status.danger', fontSize: '12px', fontWeight: 400, lineHeight: 1.5 });
 export const fieldsetFrame = css({
   display: 'grid',
@@ -179,13 +179,13 @@ export const tableFrameAlways = css({
 });
 export const cardList = css({ display: { base: 'grid', lg: 'none' }, gap: '12px', minW: 0 });
 export const factList = css({ display: 'grid', gap: '8px', m: 0, p: 0, minW: 0 });
-export const factTerm = css({ color: 'muted', fontSize: '11px', fontWeight: 600, letterSpacing: '0.04em' });
-export const factValue = css({ m: 0, color: 'ink', fontSize: '12px', lineHeight: 1.5, overflowWrap: 'anywhere' });
+export const factTerm = css({ color: 'muted', fontSize: '12px', fontWeight: 600, letterSpacing: '0.04em' });
+export const factValue = css({ m: 0, color: 'ink', fontSize: '13px', lineHeight: 1.5, overflowWrap: 'anywhere' });
 /** A monospaced fact value, complete on its own: atoms that conflict resolve by stylesheet order. */
 export const factMono = css({
   m: 0,
   fontFamily: 'mono',
-  fontSize: '11px',
+  fontSize: '12px',
   lineHeight: 1.5,
   color: 'muted',
   overflowWrap: 'anywhere',
@@ -194,8 +194,8 @@ export const factMono = css({
 export const cellMono = css({
   display: 'block',
   fontFamily: 'mono',
-  fontSize: '11px',
-  fontWeight: 400,
+  fontSize: '12px',
+  fontWeight: 500,
   color: 'muted',
   overflowWrap: 'anywhere',
 });

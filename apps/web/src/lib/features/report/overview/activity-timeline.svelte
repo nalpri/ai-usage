@@ -70,7 +70,7 @@
     px: '3px',
     bg: 'surface',
     color: 'muted',
-    fontSize: '10px',
+    fontSize: '12px',
     lineHeight: 1,
     pointerEvents: 'none',
   });
@@ -82,10 +82,10 @@
     minH: '18px',
     overflow: 'hidden',
     color: 'muted',
-    fontSize: '10px',
+    fontSize: '12px',
   });
   const tick = css({ position: 'absolute', top: 0, transform: 'translateX(-50%)', whiteSpace: 'nowrap' });
-  const boundaries = css({ display: 'flex', justifyContent: 'space-between', color: 'muted', fontSize: '11px' });
+  const boundaries = css({ display: 'flex', justifyContent: 'space-between', color: 'muted', fontSize: '12px' });
   const legend = css({ display: 'flex', flexWrap: 'wrap', gap: '8px 12px', mt: '4px' });
   const legendButton = css({
     display: 'inline-flex',
@@ -93,7 +93,7 @@
     alignItems: 'center',
     p: '3px 5px',
     borderRadius: 'sm',
-    fontSize: '11px',
+    fontSize: '12px',
     _hover: { bg: 'track' },
     _disabled: { cursor: 'default', opacity: 0.8 },
   });
@@ -109,7 +109,7 @@
   const percentage = css({ color: 'muted', textStyle: 'numeric' });
   const legendEntry = css({ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0 4px' });
   const rangeTotal = css({ fontWeight: 600, textStyle: 'numeric', mr: '4px' });
-  const readout = css({ display: 'grid', gap: '5px', p: '9px', borderRadius: 'md', bg: 'track', fontSize: '11px' });
+  const readout = css({ display: 'grid', gap: '5px', p: '9px', borderRadius: 'md', bg: 'track', fontSize: '12px' });
   const readoutRow = css({ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: '8px' });
   const valueWithMarker = css({ alignItems: 'center', display: 'inline-flex', flexWrap: 'wrap', gap: '4px' });
   const empty = css({

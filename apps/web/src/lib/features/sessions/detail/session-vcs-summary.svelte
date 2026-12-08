@@ -17,8 +17,8 @@
     alignItems: 'baseline',
     minW: 0,
   });
-  const labelClass = css({ color: 'muted', fontSize: '11px', fontWeight: 650 });
-  const valueClass = css({ color: 'ink', fontSize: '12px', minW: 0 });
+  const labelClass = css({ color: 'muted', fontSize: '12px', fontWeight: 650 });
+  const valueClass = css({ color: 'ink', fontSize: '13px', minW: 0 });
   const truncate = css({ display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' });
   const link = css({
     display: 'inline-flex',
@@ -37,10 +37,10 @@
     alignItems: 'center',
     color: 'muted',
     cursor: 'pointer',
-    fontSize: '11px',
+    fontSize: '12px',
   });
   const branchList = css({ display: 'grid', gap: '4px', listStyle: 'none', m: 0, mt: '6px', p: 0, minW: 0 });
-  const note = css({ color: 'muted', fontSize: '11px', lineHeight: 1.45, m: 0 });
+  const note = css({ color: 'muted', fontSize: '12px', lineHeight: 1.45, m: 0 });
   const actions = css({ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' });
   const SHORT_COMMIT_HASH_LENGTH = 8;
   const ghostButton = css({

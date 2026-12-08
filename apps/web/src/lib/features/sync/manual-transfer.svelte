@@ -46,7 +46,7 @@
   });
   const sectionLabel = css({
     color: 'muted',
-    fontSize: '10px',
+    fontSize: '11px',
     letterSpacing: '0.12em',
     textTransform: 'uppercase',
     fontWeight: 600,

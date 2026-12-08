@@ -41,7 +41,7 @@
     py: { base: '4px', md: '6px' },
   });
   const groupName = css({ alignItems: 'center', display: 'flex', gap: '8px', minW: 0, overflowWrap: 'anywhere' });
-  const groupShare = css({ color: 'muted', fontSize: '11px', textAlign: 'right', whiteSpace: 'nowrap' });
+  const groupShare = css({ color: 'muted', fontSize: '12px', textAlign: 'right', whiteSpace: 'nowrap' });
   const groupValue = css({ fontSize: '12px', fontWeight: 650, textAlign: 'right', whiteSpace: 'nowrap' });
   const metric = css({
     alignContent: 'start',

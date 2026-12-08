@@ -110,10 +110,10 @@
     pt: '14px',
   });
   const axis = css({ display: 'grid', gap: '3px', minW: 0 });
-  const axisLabel = css({ color: 'muted', fontSize: '10px', fontWeight: 700, textTransform: 'uppercase' });
+  const axisLabel = css({ color: 'muted', fontSize: '11px', fontWeight: 700, textTransform: 'uppercase' });
   const axisValue = css({ fontSize: '12px', overflowWrap: 'anywhere' });
   const revisionValue = css({ display: 'flex', alignItems: 'center', gap: '6px', minW: 0 });
-  const revisionCode = css({ overflow: 'hidden', fontFamily: 'mono', fontSize: '11px', textOverflow: 'ellipsis' });
+  const revisionCode = css({ overflow: 'hidden', fontFamily: 'mono', fontSize: '12px', textOverflow: 'ellipsis' });
   const healthySummary = css({
     overflow: 'hidden',
     borderTop: '1px solid token(colors.line)',
@@ -139,9 +139,9 @@
     '& + &': { borderTop: '1px solid token(colors.line)' },
   });
   const healthyName = css({ display: 'grid', gap: '3px', minW: 0 });
-  const statusMeta = css({ color: 'muted', fontSize: '11px', lineHeight: 1.5 });
+  const statusMeta = css({ color: 'muted', fontSize: '12px', lineHeight: 1.5 });
   const sourceName = css({ fontSize: '14px', fontWeight: 700, overflowWrap: 'anywhere' });
-  const sourceId = css({ color: 'muted', fontFamily: 'mono', fontSize: '11px', overflowWrap: 'anywhere' });
+  const sourceId = css({ color: 'muted', fontFamily: 'mono', fontSize: '12px', overflowWrap: 'anywhere' });
   const detailsSummary = css({ color: 'muted', fontSize: '12px', fontWeight: 650, cursor: 'pointer' });
 </script>
 

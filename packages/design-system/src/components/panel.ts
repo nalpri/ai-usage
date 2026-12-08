@@ -8,6 +8,7 @@ export const panelStyle = css.raw({
   border: '1px solid token(colors.line)',
   borderRadius: 'md',
   bg: 'surface',
+  boxShadow: 'card',
   minW: 0,
 });
 export const panel = css(panelStyle);
@@ -36,7 +37,7 @@ export const panelTitle = css({
 
 export const panelSubStyle = css.raw({
   color: 'muted',
-  fontSize: '12px',
+  fontSize: '13px',
   lineHeight: 1.5,
 });
 export const panelSub = css(panelSubStyle);
@@ -45,6 +46,7 @@ export const groupPanel = css({
   border: '1px solid token(colors.line)',
   borderRadius: 'md',
   bg: 'surface',
+  boxShadow: 'card',
   overflow: 'hidden',
 });
 
@@ -65,7 +67,7 @@ export const groupTitle = css({
 
 export const groupCount = css({
   textStyle: 'numeric',
-  fontSize: '11px',
+  fontSize: '12px',
   color: 'faint',
 });
 
@@ -101,7 +103,7 @@ export const groupValue = css({
 
 export const groupPct = css({
   textStyle: 'numeric',
-  fontSize: '11px',
+  fontSize: '12px',
   color: 'muted',
   mt: '2px',
 });

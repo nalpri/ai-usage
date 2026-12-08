@@ -4,7 +4,7 @@ export const stack = css({ display: 'grid', gap: '12px' });
 export const compactStack = css({ display: 'grid', gap: '7px' });
 export const heading = css({ fontSize: '14px', fontWeight: 600, letterSpacing: '-0.02em' });
 export const muted = css({ color: 'muted', fontSize: '12px' });
-export const pathText = css({ fontFamily: 'mono', fontSize: '11px', color: 'muted', overflowWrap: 'anywhere' });
+export const pathText = css({ fontFamily: 'mono', fontSize: '12px', color: 'muted', overflowWrap: 'anywhere' });
 export const pill = css.raw({
   display: 'inline-flex',
   alignItems: 'center',
@@ -14,7 +14,7 @@ export const pill = css.raw({
   borderRadius: 'full',
   bg: 'surfaceMuted',
   color: 'muted',
-  fontSize: '10px',
+  fontSize: '11px',
   fontWeight: 700,
   textTransform: 'uppercase',
 });

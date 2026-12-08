@@ -40,14 +40,14 @@
     justifyItems: 'start',
   });
   const sourceName = css({ fontSize: '15px', fontWeight: 600, overflowWrap: 'anywhere' });
-  const sourceId = css({ color: 'muted', fontFamily: 'mono', fontSize: '11px', overflowWrap: 'anywhere' });
+  const sourceId = css({ color: 'muted', fontFamily: 'mono', fontSize: '12px', overflowWrap: 'anywhere' });
   const axes = css({
     display: 'grid',
     gridTemplateColumns: { base: 'repeat(2, minmax(0, 1fr))', sm: 'repeat(4, minmax(0, 1fr))' },
     gap: '12px 20px',
   });
   const axis = css({ display: 'grid', gap: '3px', minW: 0 });
-  const axisLabel = css({ color: 'muted', fontSize: '10px', fontWeight: 700, textTransform: 'uppercase' });
+  const axisLabel = css({ color: 'muted', fontSize: '11px', fontWeight: 700, textTransform: 'uppercase' });
   const axisValue = css({ fontSize: '12px', overflowWrap: 'anywhere' });
   const detailList = css({ display: 'grid', gap: '5px', color: 'muted', fontSize: '12px', lineHeight: 1.5 });
   const fullRow = css({ gridColumn: '1 / -1' });

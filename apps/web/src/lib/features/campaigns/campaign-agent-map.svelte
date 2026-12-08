@@ -85,7 +85,7 @@
     pb: '20px',
   });
   const metric = css({ display: 'grid', gap: '3px', fontSize: '13px', fontFamily: 'mono' });
-  const label = css({ color: 'muted', fontSize: '10px', fontFamily: 'sans' });
+  const label = css({ color: 'muted', fontSize: '12px', fontFamily: 'sans' });
   const row = css({
     display: 'grid',
     gridTemplateColumns: '24px minmax(0, 1fr)',
@@ -122,7 +122,7 @@
   });
   const nodeTitle = css({ display: 'block', fontWeight: 550, fontSize: '12px', overflowWrap: 'anywhere' });
   const visuallyHidden = css({ srOnly: true });
-  const meta = css({ display: 'block', color: 'muted', fontSize: '10px', lineHeight: 1.6, overflowWrap: 'anywhere' });
+  const meta = css({ display: 'block', color: 'muted', fontSize: '12px', lineHeight: 1.6, overflowWrap: 'anywhere' });
   const track = css({
     position: 'relative',
     h: '28px',
@@ -147,7 +147,7 @@
     justifyContent: 'space-between',
     color: 'muted',
     fontFamily: 'mono',
-    fontSize: '10px',
+    fontSize: '12px',
     gap: '10px',
   });
   const axisGrid = css({
@@ -158,7 +158,7 @@
     pl: '30px',
     pr: '6px',
   });
-  const axisLabel = css({ display: { base: 'none', lg: 'block' }, color: 'muted', fontSize: '10px' });
+  const axisLabel = css({ display: { base: 'none', lg: 'block' }, color: 'muted', fontSize: '12px' });
   const notice = css({
     bg: 'surfaceMuted',
     p: '10px 12px',

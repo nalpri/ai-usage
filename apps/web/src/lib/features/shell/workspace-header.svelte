@@ -37,7 +37,7 @@
   const copy = css({ position: 'relative', zIndex: 1, display: 'grid', gap: '6px', minW: 0, maxW: '100%' });
   const label = css({
     color: 'muted',
-    fontSize: '10px',
+    fontSize: '11px',
     fontWeight: 550,
     letterSpacing: '0.14em',
     textTransform: 'uppercase',

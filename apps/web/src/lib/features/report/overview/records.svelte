@@ -39,8 +39,8 @@
   const sessionContext = css({
     display: 'block',
     color: 'muted',
-    fontSize: '11px',
-    fontWeight: 400,
+    fontSize: '12px',
+    fontWeight: 500,
     lineHeight: 1.6,
     mt: '4px',
     overflow: 'hidden',
@@ -183,7 +183,7 @@
             <span class={sessionContext}>{item.row.projectLabel} · {fmtDateOnly(item.row.date)}</span>
             {#if item.kind === 'campaign'}
               <span
-                class={css({ display: 'block', color: 'muted', fontSize: '11px', fontWeight: 400, lineHeight: 1.5 })}
+                class={css({ display: 'block', color: 'muted', fontSize: '12px', fontWeight: 500, lineHeight: 1.5 })}
                 >Campaign · {fmtCount(item.sessionCount, 'session')}</span
               >
             {/if}

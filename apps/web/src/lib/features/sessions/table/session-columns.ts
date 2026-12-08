@@ -85,7 +85,9 @@ export const sessionTableColumns = [
     label: 'Session',
     widthPx: 260,
   }),
-  column('harness', 'Harness', { align: 'left', format: (row) => row.harness, widthPx: 100 }),
+  // 124px: the longest harness badge ("Claude Code", 108px at the md size) plus cell padding
+  // must fit without bleeding into the Project column.
+  column('harness', 'Harness', { align: 'left', format: (row) => row.harness, widthPx: 124 }),
   column('machine', 'Machine', {
     align: 'left',
     format: (row) => row.source?.machineLabel || '—',

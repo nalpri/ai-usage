@@ -35,7 +35,7 @@
     px: '10px',
     pb: '5px',
     color: 'muted',
-    fontSize: '10px',
+    fontSize: '11px',
     fontWeight: 750,
     letterSpacing: '0.08em',
     textTransform: 'uppercase',
@@ -75,7 +75,7 @@
   const providerValueCompact = css.raw({
     display: { md: 'block', xl: 'none' },
     color: 'ink',
-    fontSize: '9px',
+    fontSize: '12px',
     fontWeight: 700,
     fontVariantNumeric: 'tabular-nums',
     textAlign: 'center',
@@ -114,7 +114,7 @@
   });
   const flyoutTitle = css({
     color: 'muted',
-    fontSize: '10px',
+    fontSize: '11px',
     fontWeight: 750,
     letterSpacing: '0.08em',
     textTransform: 'uppercase',
@@ -123,7 +123,7 @@
   const flyoutTop = css({ display: 'flex', alignItems: 'center', gap: '8px' });
   const flyoutName = css({ flex: 1, color: 'ink', fontSize: '13px', fontWeight: 700 });
   const flyoutHeadline = css({ color: 'ink', fontSize: '13px', fontWeight: 700, fontVariantNumeric: 'tabular-nums' });
-  const flyoutReason = css({ color: 'muted', fontSize: '11px' });
+  const flyoutReason = css({ color: 'muted', fontSize: '12px' });
   // Window labels run long — a per-model weekly cap is named after the model. Pinning the percentage
   // on the label's own line and dropping the reset time beneath it lets the name wrap without ever
   // colliding with its value, which is the same two-line shape the Overview panel uses.
@@ -174,7 +174,7 @@
     justifyContent: 'space-between',
     gap: '10px',
     color: 'muted',
-    fontSize: '11px',
+    fontSize: '12px',
   });
   const windowLabel = css({ minW: 0, overflowWrap: 'anywhere' });
   const windowValue = css({
@@ -184,7 +184,7 @@
     fontVariantNumeric: 'tabular-nums',
     whiteSpace: 'nowrap',
   });
-  const windowMeta = css({ color: 'faint', fontSize: '10px' });
+  const windowMeta = css({ color: 'faint', fontSize: '12px' });
   // The providers nothing measures are stated once, together. Three identical "No quota source"
   // blocks would spend the flyout's height repeating an absence the rings above already show.
   const unmeasuredGroup = css({
@@ -194,7 +194,7 @@
     borderTop: '1px solid token(colors.line)',
   });
   const unmeasuredMarks = css({ display: 'flex', alignItems: 'center', gap: '7px' });
-  const unmeasuredNote = css({ color: 'muted', fontSize: '11px' });
+  const unmeasuredNote = css({ color: 'muted', fontSize: '12px' });
 </script>
 
 <script lang="ts">

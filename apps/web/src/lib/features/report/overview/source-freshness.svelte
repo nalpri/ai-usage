@@ -8,7 +8,7 @@
     borderRadius: 'full',
     bg: 'track',
     color: 'ink',
-    fontSize: '11px',
+    fontSize: '12px',
     fontWeight: 650,
   });
 </script>

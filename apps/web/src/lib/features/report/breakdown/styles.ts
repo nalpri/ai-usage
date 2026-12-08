@@ -62,7 +62,7 @@ export const pill = css({
   bg: 'surfaceMuted',
   color: 'ink',
   px: '10px',
-  fontSize: '11px',
+  fontSize: '12px',
   cursor: 'pointer',
   _focusVisible: { outline: '2px solid token(colors.accent)', outlineOffset: '2px' },
 });
@@ -204,7 +204,7 @@ export const modelTableHeaderCell = css({
   borderBottom: '1px solid token(colors.lineStrong)',
   bg: 'transparent',
   color: 'muted',
-  fontSize: '10px',
+  fontSize: '12px',
   fontWeight: 500,
   letterSpacing: '0.03em',
   lineHeight: 1.35,
@@ -247,7 +247,7 @@ export const modelQualification = css({
   display: 'block',
   mt: '3px',
   color: 'status.warn',
-  fontSize: '11px',
+  fontSize: '12px',
   lineHeight: 1.4,
   overflowWrap: 'anywhere',
 });
@@ -311,7 +311,7 @@ export const modelCardMetrics = css({
 export const modelCardMetric = css({ minW: 0 });
 export const modelCardTerm = css({
   color: 'muted',
-  fontSize: '11px',
+  fontSize: '12px',
   fontWeight: 650,
   lineHeight: 1.35,
 });

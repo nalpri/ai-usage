@@ -11,7 +11,7 @@
   const label = css({
     display: { base: 'none', md: 'block' },
     color: 'muted',
-    fontSize: '10px',
+    fontSize: '11px',
     fontWeight: 500,
     letterSpacing: '0.1em',
     textTransform: 'uppercase',
@@ -47,7 +47,7 @@
     alignItems: 'center',
     gap: '6px',
     color: 'muted',
-    fontSize: '11px',
+    fontSize: '12px',
     fontWeight: 'semibold',
   });
   const input = css({

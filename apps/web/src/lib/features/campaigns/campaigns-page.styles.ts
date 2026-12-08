@@ -3,7 +3,7 @@ import { css } from '@ai-usage/design-system/css';
 export const toolbar = css({ display: 'flex', alignItems: 'end', flexWrap: 'wrap', gap: '12px', mb: '24px' });
 export const viewControls = css({ display: 'flex', flexWrap: 'wrap', gap: '8px', mt: '2px', mb: '20px' });
 export const activeViewButton = css.raw({ bg: 'accentTint', borderColor: 'accent', color: 'ink' });
-export const field = css({ display: 'grid', gap: '5px', color: 'muted', fontSize: '11px' });
+export const field = css({ display: 'grid', gap: '5px', color: 'muted', fontSize: '12px' });
 export const input = css({
   minH: '40px',
   px: '12px',
@@ -56,7 +56,7 @@ export const cardStyle = css.raw({
 export const card = css(cardStyle);
 export const activeCard = css.raw({ bg: 'accentTint', borderColor: 'accent' });
 export const title = css({ fontSize: '13px', fontWeight: 600, lineHeight: 1.45, overflowWrap: 'anywhere' });
-export const muted = css({ color: 'muted', fontSize: '11px', lineHeight: 1.55 });
+export const muted = css({ color: 'muted', fontSize: '12px', lineHeight: 1.55 });
 export const detail = css({
   display: 'grid',
   gap: '16px',

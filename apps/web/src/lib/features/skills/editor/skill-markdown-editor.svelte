@@ -80,7 +80,7 @@
     borderLeft: { base: '1px solid token(colors.line)', md: 0 },
     borderTopRightRadius: { base: 0, md: 'sm' },
     bg: 'surfaceMuted',
-    '& > button': { minH: { base: '44px', md: '32px' }, px: '9px', fontSize: '11px' },
+    '& > button': { minH: { base: '44px', md: '32px' }, px: '9px', fontSize: '12px' },
   });
   const editorArea = css({
     gridArea: 'editor',

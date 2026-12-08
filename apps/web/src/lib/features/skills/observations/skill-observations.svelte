@@ -102,10 +102,10 @@
     overflowWrap: 'anywhere',
     whiteSpace: 'normal',
   });
-  const managedTag = css({ color: 'muted', fontSize: '11px', fontWeight: 500, textTransform: 'none' });
+  const managedTag = css({ color: 'muted', fontSize: '12px', fontWeight: 500, textTransform: 'none' });
   const observedAt = css({ whiteSpace: 'nowrap' });
   const candidateList = css({ display: 'grid', gap: '4px', m: 0, pl: '18px', fontSize: '13px' });
-  const pathText = css({ color: 'muted', fontFamily: 'mono', fontSize: '11px', overflowWrap: 'anywhere' });
+  const pathText = css({ color: 'muted', fontFamily: 'mono', fontSize: '12px', overflowWrap: 'anywhere' });
   const visuallyHidden = css({
     position: 'absolute',
     width: '1px',
@@ -118,7 +118,7 @@
     border: 0,
   });
   const emptyCellMark = css({ color: 'muted' });
-  const staleMark = css({ color: 'status.warn', fontSize: '11px', fontWeight: 650 });
+  const staleMark = css({ color: 'status.warn', fontSize: '12px', fontWeight: 650 });
   const subGroup = css({ display: 'grid', gap: '6px', pt: '10px', borderTop: '1px solid token(colors.line)' });
   const subGroupHeader = css({ display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', gap: '4px 8px' });
   const subGroupTitle = css({ fontSize: '13px', fontWeight: 700 });

@@ -16,7 +16,7 @@ export const statusPill = css({
   border: '1px solid transparent',
   borderRadius: 'full',
   display: 'inline-flex',
-  fontSize: '11px',
+  fontSize: '12px',
   fontWeight: 650,
   h: '22px',
   lineHeight: 1,

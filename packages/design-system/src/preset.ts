@@ -76,8 +76,8 @@ export const aiUsagePreset = definePreset({
           },
         },
         radii: {
-          sm: { value: '6px' },
-          md: { value: '10px' },
+          sm: { value: '8px' },
+          md: { value: '12px' },
           full: { value: '999px' },
         },
       },
@@ -85,7 +85,7 @@ export const aiUsagePreset = definePreset({
         eyebrow: {
           value: {
             fontFamily: 'sans',
-            fontSize: '10px',
+            fontSize: '11px',
             fontWeight: 550,
             letterSpacing: '0.14em',
             textTransform: 'uppercase',
@@ -93,9 +93,9 @@ export const aiUsagePreset = definePreset({
         },
         label: {
           value: {
-            fontSize: '11px',
+            fontSize: '12px',
             fontWeight: 600,
-            letterSpacing: '0.07em',
+            letterSpacing: '0.06em',
             textTransform: 'uppercase',
           },
         },
@@ -111,8 +111,8 @@ export const aiUsagePreset = definePreset({
         colors: {
           // Atelier surfaces: soft mineral paper and cool graphite.
           // The accent belongs to navigation and interaction, not status or chart identity.
-          canvas: dual('#F6F5F8', '#111116'),
-          surface: dual('#FFFFFF', '#17171E'),
+          canvas: dual('#F2F0F6', '#111116'),
+          surface: dual('#FFFFFF', '#1B1B24'),
           surfaceMuted: dual('#EEECF2', '#23222D'),
           controlDefault: dual('#EEECF2', '#23222D'),
           track: dual('#E5E1ED', '#302E3C'),
@@ -124,7 +124,7 @@ export const aiUsagePreset = definePreset({
           faint: dual('#6A6273', '#A19DAF'),
 
           // Hairlines and control borders.
-          line: dual('#DED9E5', '#302D3B'),
+          line: dual('#D5CFE0', '#3A3748'),
           lineStrong: dual('#8A8195', '#7E768C'),
 
           // Lavender is the Atelier interaction accent. Tinted surfaces stay quiet
@@ -196,7 +196,10 @@ export const aiUsagePreset = definePreset({
           },
         },
         shadows: {
-          card: dual('0 1px 2px rgba(39, 35, 47, 0.02)', '0 1px 2px rgba(0, 0, 0, 0.12)'),
+          card: dual(
+            '0 1px 2px rgba(39, 35, 47, 0.02)',
+            '0 1px 2px rgba(0, 0, 0, 0.4), 0 4px 12px rgba(0, 0, 0, 0.25)',
+          ),
           overlay: dual('-12px 0 32px rgba(31, 29, 25, 0.14)', '-12px 0 32px rgba(0, 0, 0, 0.55)'),
         },
       },
