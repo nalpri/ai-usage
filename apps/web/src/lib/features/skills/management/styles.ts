@@ -26,7 +26,7 @@ export const primaryButton = css.raw({
   color: 'accent',
   borderColor: 'line',
   justifySelf: 'start',
-  fontWeight: 650,
+  fontWeight: 600,
   _hover: { bg: 'accentSoft', borderColor: 'accent' },
 });
 export const diagnosticRow = css({
@@ -77,7 +77,7 @@ export const switchButton = css({
       justifyContent: 'center',
       color: 'accent',
       fontSize: '13px',
-      fontWeight: 800,
+      fontWeight: 700,
       lineHeight: 1,
     },
     _after: {

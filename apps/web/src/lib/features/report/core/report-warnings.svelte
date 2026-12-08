@@ -68,7 +68,7 @@
     maxW: '900px',
     pl: '18px',
   });
-  const warningHarness = css({ color: 'ink', fontWeight: 650 });
+  const warningHarness = css({ color: 'ink', fontWeight: 600 });
   const headline = css({ color: 'ink' });
   const cleanupButton = css({
     bg: 'transparent',
@@ -87,7 +87,7 @@
     '& > summary': { cursor: 'pointer', fontSize: '12px', color: 'muted' },
   });
   const selectorGroup = css({ display: 'grid', gap: '2px', mt: '6px' });
-  const selectorMachine = css({ color: 'ink', fontWeight: 650 });
+  const selectorMachine = css({ color: 'ink', fontWeight: 600 });
   const selectorPaths = css({ m: 0, pl: '16px', display: 'grid', gap: '1px' });
   const mono = css({ fontFamily: 'mono', fontSize: '12px', overflowWrap: 'anywhere' });
 

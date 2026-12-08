@@ -316,7 +316,7 @@
     bg: 'surface',
     color: 'ink',
     fontSize: '12px',
-    fontWeight: 650,
+    fontWeight: 600,
     minH: { base: '44px', md: '32px' },
     cursor: 'pointer',
     _hover: { borderColor: 'accent' },

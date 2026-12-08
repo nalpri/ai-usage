@@ -8,7 +8,7 @@ export const statusPill = css({
   border: '1px solid token(colors.line)',
   borderRadius: 'full',
   fontSize: '12px',
-  fontWeight: 650,
+  fontWeight: 600,
   lineHeight: 1,
   whiteSpace: 'nowrap',
 });

@@ -218,7 +218,7 @@
     cursor: 'pointer',
     _focusVisible: { outline: '2px solid token(colors.accent)', outlineOffset: '2px' },
   });
-  const projectTitle = css({ display: 'block', fontSize: '13px', fontWeight: 650, overflowWrap: 'anywhere' });
+  const projectTitle = css({ display: 'block', fontSize: '13px', fontWeight: 600, overflowWrap: 'anywhere' });
   const campaignRow = css({
     px: { base: '10px', md: '20px' },
     py: '9px',

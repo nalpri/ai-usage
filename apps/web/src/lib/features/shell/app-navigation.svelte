@@ -603,7 +603,7 @@
 </nav>
 {#if manageOpen}
   <nav aria-label="Manage destinations" class={managePopover} id={managePopoverId}>
-    <span class={css({ color: 'muted', fontSize: '12px', fontWeight: 650, px: '10px', py: '6px' })}>Manage</span>
+    <span class={css({ color: 'muted', fontSize: '12px', fontWeight: 600, px: '10px', py: '6px' })}>Manage</span>
     {#each mobileDestinations.overflow as destination (destination.label)}
       <NavigationLink
         active={destination.active}

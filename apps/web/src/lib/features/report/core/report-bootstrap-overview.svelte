@@ -22,7 +22,7 @@
     gap: '4px',
     p: '12px',
   });
-  const metricLabel = css({ color: 'muted', fontSize: '12px', fontWeight: 650, textTransform: 'uppercase' });
+  const metricLabel = css({ color: 'muted', fontSize: '12px', fontWeight: 600, textTransform: 'uppercase' });
   const metricValue = css({ color: 'ink', fontSize: '14px', fontWeight: 700 });
 </script>
 

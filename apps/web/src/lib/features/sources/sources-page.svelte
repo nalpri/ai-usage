@@ -151,7 +151,7 @@
   const statusMeta = css({ color: 'muted', fontSize: '12px', lineHeight: 1.5 });
   const sourceName = css({ fontSize: '14px', fontWeight: 700, overflowWrap: 'anywhere' });
   const sourceId = css({ color: 'muted', fontFamily: 'mono', fontSize: '12px', overflowWrap: 'anywhere' });
-  const detailsSummary = css({ color: 'muted', fontSize: '12px', fontWeight: 650, cursor: 'pointer' });
+  const detailsSummary = css({ color: 'muted', fontSize: '12px', fontWeight: 600, cursor: 'pointer' });
 </script>
 
 <main class={page} data-hydrated={controlState.connection === 'stopped' ? 'false' : 'true'} data-route-shell="sources">

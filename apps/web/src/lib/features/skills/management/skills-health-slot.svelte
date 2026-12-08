@@ -187,7 +187,7 @@
   const planLabel = css({
     color: 'muted',
     fontSize: '12px',
-    fontWeight: 650,
+    fontWeight: 600,
     letterSpacing: '0.07em',
     textTransform: 'uppercase',
   });

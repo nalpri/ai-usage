@@ -47,7 +47,7 @@
     bg: 'ink',
     color: 'canvas',
     fontSize: '12px',
-    fontWeight: 650,
+    fontWeight: 600,
     lineHeight: 1.4,
     whiteSpace: 'nowrap',
     boxShadow: 'overlay',

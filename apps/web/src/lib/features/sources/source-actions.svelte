@@ -26,7 +26,7 @@
     alignItems: 'center',
     gap: '7px',
     fontSize: '12px',
-    fontWeight: 650,
+    fontWeight: 600,
   });
 
   const setEnabled = async (event: Event): Promise<void> => {

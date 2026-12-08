@@ -63,7 +63,7 @@
   const runDetails = css({
     color: 'muted',
     fontSize: '12px',
-    '& > summary': { cursor: 'pointer', fontWeight: 650, color: 'ink' },
+    '& > summary': { cursor: 'pointer', fontWeight: 600, color: 'ink' },
     '&[open] > summary': { mb: '6px' },
   });
   const progressStack = css({ display: 'grid', gap: '5px', gridColumn: '1 / -1' });

@@ -247,12 +247,12 @@
   });
   const nameLink = css({
     color: 'ink',
-    fontWeight: 650,
+    fontWeight: 600,
     textDecoration: 'none',
     _hover: { color: 'accent', textDecoration: 'underline' },
     _focusVisible: { outline: '2px solid token(colors.accent)', outlineOffset: '2px' },
   });
-  const nameText = css({ fontWeight: 650 });
+  const nameText = css({ fontWeight: 600 });
   const descriptionText = css({
     color: 'muted',
     fontSize: '11.5px',
@@ -282,7 +282,7 @@
   const inferredCount = css({ fontFamily: 'mono', fontSize: '12px', color: 'muted' });
   const emptyCount = css({ fontFamily: 'mono', fontSize: '12px', color: 'muted' });
   const activityCell = css({ fontFamily: 'mono', fontSize: '12px', color: 'muted', whiteSpace: 'nowrap' });
-  const staleMark = css({ color: 'status.warn', fontWeight: 650 });
+  const staleMark = css({ color: 'status.warn', fontWeight: 600 });
   const actionCell = css({ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px' });
   const foldButton = css({
     appearance: 'none',
@@ -308,7 +308,7 @@
     bg: 'surface',
     color: 'accent',
     fontSize: '12px',
-    fontWeight: 650,
+    fontWeight: 600,
     cursor: 'pointer',
     _hover: { borderColor: 'accent' },
     _focusVisible: { outline: '2px solid token(colors.accent)', outlineOffset: '2px' },
@@ -321,7 +321,7 @@
     bg: 'transparent',
     color: 'muted',
     fontSize: '12px',
-    fontWeight: 650,
+    fontWeight: 600,
     cursor: 'not-allowed',
     opacity: 0.7,
   });

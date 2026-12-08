@@ -70,7 +70,7 @@
   const railCost = css({ textStyle: 'numeric', color: 'ink', fontSize: '12px', whiteSpace: 'nowrap', pt: '2px' });
   const pane = css({ display: 'grid', gap: '16px', minW: 0 });
   const paneHeader = css({ display: 'grid', gap: '4px' });
-  const paneTitle = css({ color: 'ink', fontSize: '15px', fontWeight: 650, lineHeight: 1.3, m: 0 });
+  const paneTitle = css({ color: 'ink', fontSize: '15px', fontWeight: 600, lineHeight: 1.3, m: 0 });
   const paneMeta = css({ color: 'muted', fontSize: '12px', lineHeight: 1.5 });
   const statsRow = css({
     display: 'flex',
@@ -202,7 +202,7 @@
     color: 'ink',
     cursor: 'pointer',
     fontSize: '12px',
-    fontWeight: 650,
+    fontWeight: 600,
     _hover: { borderColor: 'accent', color: 'accent' },
     _focusVisible: { outline: '2px solid token(colors.accent)', outlineOffset: '2px' },
   });

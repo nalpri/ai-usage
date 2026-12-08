@@ -36,7 +36,7 @@
     pb: '5px',
     color: 'muted',
     fontSize: '11px',
-    fontWeight: 750,
+    fontWeight: 700,
     letterSpacing: '0.08em',
     textTransform: 'uppercase',
   });
@@ -57,7 +57,7 @@
     minW: 0,
     color: 'ink',
     fontSize: '12px',
-    fontWeight: 650,
+    fontWeight: 600,
     overflow: 'hidden',
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
@@ -115,7 +115,7 @@
   const flyoutTitle = css({
     color: 'muted',
     fontSize: '11px',
-    fontWeight: 750,
+    fontWeight: 700,
     letterSpacing: '0.08em',
     textTransform: 'uppercase',
   });
@@ -180,7 +180,7 @@
   const windowValue = css({
     color: 'ink',
     flexShrink: 0,
-    fontWeight: 650,
+    fontWeight: 600,
     fontVariantNumeric: 'tabular-nums',
     whiteSpace: 'nowrap',
   });

@@ -116,7 +116,7 @@
     border: 0,
   });
   const emptyCellMark = css({ color: 'muted' });
-  const staleMark = css({ color: 'status.warn', fontSize: '12px', fontWeight: 650 });
+  const staleMark = css({ color: 'status.warn', fontSize: '12px', fontWeight: 600 });
   const subGroup = css({ display: 'grid', gap: '6px', pt: '10px', borderTop: '1px solid token(colors.line)' });
   const subGroupHeader = css({ display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', gap: '4px 8px' });
   const subGroupTitle = css({ fontSize: '13px', fontWeight: 700 });

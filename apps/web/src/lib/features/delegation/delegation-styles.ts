@@ -31,7 +31,7 @@ export const primaryButton = css({
   bg: 'accentTint',
   color: 'accent',
   fontSize: '12px',
-  fontWeight: 650,
+  fontWeight: 600,
   cursor: 'pointer',
   _hover: { bg: 'accentSoft' },
   _focusVisible: { outline: '2px solid token(colors.accent)', outlineOffset: '2px' },

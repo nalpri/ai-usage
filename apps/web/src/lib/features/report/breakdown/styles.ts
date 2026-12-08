@@ -46,7 +46,7 @@ export const buttonStyle = css.raw({
   color: 'muted',
   px: '10px',
   fontSize: '12px',
-  fontWeight: 650,
+  fontWeight: 600,
   cursor: 'pointer',
   _hover: { borderColor: 'accent', color: 'accent' },
   _focusVisible: { outline: '2px solid token(colors.accent)', outlineOffset: '2px' },
@@ -228,7 +228,7 @@ export const modelNameButton = css({
   bg: 'transparent',
   color: 'ink',
   font: 'inherit',
-  fontWeight: 650,
+  fontWeight: 600,
   textAlign: 'left',
   overflowWrap: 'anywhere',
   cursor: 'pointer',
@@ -304,7 +304,7 @@ export const modelCardMetric = css({ minW: 0 });
 export const modelCardTerm = css({
   color: 'muted',
   fontSize: '12px',
-  fontWeight: 650,
+  fontWeight: 600,
   lineHeight: 1.35,
 });
 export const modelCardValue = css({

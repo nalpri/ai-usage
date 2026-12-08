@@ -67,7 +67,7 @@ export const timeChartOptionsSummary = css({
   color: 'ink',
   cursor: 'pointer',
   fontSize: '12px',
-  fontWeight: 650,
+  fontWeight: 600,
   listStyle: 'none',
   _focusVisible: {
     outline: '2px solid token(colors.ink)',

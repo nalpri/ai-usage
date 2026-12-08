@@ -52,7 +52,7 @@
     display: { base: 'none', md: 'block' },
     color: 'faint',
     fontSize: '12px',
-    fontWeight: 650,
+    fontWeight: 600,
   });
   const scaleBreakClass = css({
     position: 'absolute',
@@ -79,7 +79,7 @@
     minW: 0,
     color: 'ink',
     fontSize: '12px',
-    fontWeight: 650,
+    fontWeight: 600,
   });
   const timelineLabelText = css({ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' });
   const timelineMeta = css({ color: 'muted', fontSize: '12px', lineHeight: 1.4, overflowWrap: 'anywhere' });
@@ -185,7 +185,7 @@
     color: 'ink',
     cursor: 'pointer',
     fontSize: '12px',
-    fontWeight: 650,
+    fontWeight: 600,
     _hover: { borderColor: 'accent', color: 'accent' },
     _focusVisible: { outline: '2px solid token(colors.accent)', outlineOffset: '2px' },
   });
@@ -212,7 +212,7 @@
     color: 'ink',
     cursor: 'pointer',
     fontSize: '12px',
-    fontWeight: 650,
+    fontWeight: 600,
     _hover: { borderColor: 'accent', color: 'accent' },
     _focusVisible: { outline: '2px solid token(colors.accent)', outlineOffset: '2px' },
   });

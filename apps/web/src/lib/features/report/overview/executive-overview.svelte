@@ -42,7 +42,7 @@
   });
   const groupName = css({ alignItems: 'center', display: 'flex', gap: '8px', minW: 0, overflowWrap: 'anywhere' });
   const groupShare = css({ color: 'muted', fontSize: '12px', textAlign: 'right', whiteSpace: 'nowrap' });
-  const groupValue = css({ fontSize: '12px', fontWeight: 650, textAlign: 'right', whiteSpace: 'nowrap' });
+  const groupValue = css({ fontSize: '12px', fontWeight: 600, textAlign: 'right', whiteSpace: 'nowrap' });
   const metric = css({
     alignContent: 'start',
     display: 'grid',
@@ -98,10 +98,10 @@
     gap: '8px 16px',
     justifyContent: 'space-between',
   });
-  const modelsTitle = css({ fontSize: '14px', fontWeight: 650, m: 0 });
+  const modelsTitle = css({ fontSize: '14px', fontWeight: 600, m: 0 });
   const action = css({ minH: '44px', textDecoration: 'none' });
   const emptyState = css({ alignContent: 'center', display: 'grid', justifyItems: 'start', minH: '180px' });
-  const emptyTitle = css({ fontSize: '20px', fontWeight: 650, m: 0 });
+  const emptyTitle = css({ fontSize: '20px', fontWeight: 600, m: 0 });
   const srOnly = css({ srOnly: true });
   /** A non-exact API value keeps its provenance marker on the same line. */
   const valueWithMarker = css({ alignItems: 'center', display: 'inline-flex', gap: '6px' });

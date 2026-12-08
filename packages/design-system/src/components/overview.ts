@@ -21,7 +21,7 @@ export const advancedAnalysisHeader = css({
   gap: '4px 12px',
   alignItems: 'center',
   color: 'ink',
-  fontWeight: 650,
+  fontWeight: 600,
   '& h3': {
     fontSize: 'inherit',
     fontWeight: 'inherit',
@@ -113,7 +113,7 @@ export const anatomyHeadline = css({
   '& strong': {
     textStyle: 'numeric',
     color: 'ink',
-    fontWeight: 650,
+    fontWeight: 600,
   },
 });
 
@@ -129,7 +129,7 @@ export const rtkNote = css({
   '& strong': {
     textStyle: 'numeric',
     color: 'ink',
-    fontWeight: 650,
+    fontWeight: 600,
   },
 });
 

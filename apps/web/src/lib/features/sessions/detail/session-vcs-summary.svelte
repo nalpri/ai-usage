@@ -18,7 +18,7 @@
     alignItems: 'baseline',
     minW: 0,
   });
-  const labelClass = css({ color: 'muted', fontSize: '12px', fontWeight: 650 });
+  const labelClass = css({ color: 'muted', fontSize: '12px', fontWeight: 600 });
   const valueClass = css({ color: 'ink', fontSize: '13px', minW: 0 });
   const truncate = css({ display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' });
   const link = css({
