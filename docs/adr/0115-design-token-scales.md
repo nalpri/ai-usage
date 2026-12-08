@@ -73,3 +73,15 @@ design-system choices.
 `tools/check-design-token-usage.ts`, ADR 0013 (compact-visual geometry this
 record does not change), ADR 0114 (the Work stylesheets exception, which
 keeps reading theme tokens only through its aliases).
+
+## Implementation note (2026-12-08)
+
+The harmonisation lots that followed this record also retired the
+`./report` entrypoint into `./svelte` (one public Svelte surface), and
+deliberately did **not** migrate the session/skill detail drawers onto the
+Ark-based DS Drawer: both are feature-managed panels with their own
+tested focus and Escape choreography (including nesting over the discard
+alertdialogs), so they keep their controllers and consume the token
+scales (`overlay` shadow, semantic colours) instead. The two discard
+dialogs likewise keep their controllers; their raw shadows and magic
+z-index moved to the `modal` tokens.

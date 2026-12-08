@@ -36,7 +36,7 @@
   const backdrop = css({
     position: 'fixed',
     inset: 0,
-    zIndex: 80,
+    zIndex: 'modal',
     display: 'grid',
     placeItems: 'center',
     p: '18px',
@@ -51,7 +51,7 @@
     border: '1px solid token(colors.lineStrong)',
     borderRadius: 'md',
     bg: 'surface',
-    boxShadow: 'overlay',
+    boxShadow: 'modal',
   });
   const actions = css({
     display: 'flex',
