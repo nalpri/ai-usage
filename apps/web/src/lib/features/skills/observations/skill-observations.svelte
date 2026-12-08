@@ -1,6 +1,7 @@
 <script lang="ts">
   import { css, cx } from '@ai-usage/design-system/css';
   import {
+    left,
     meta,
     metaStyle,
     muted,
@@ -293,11 +294,11 @@
       <table class={table}>
         <thead>
           <tr>
-            <th scope="col">Skill</th>
+            <th class={left} scope="col">Skill</th>
             {#each view.observableHarnesses as harness (harness.harnessKey)}
-              <th scope="col">{harness.label}</th>
+              <th class={left} scope="col">{harness.label}</th>
             {/each}
-            <th scope="col">{signalLabel}</th>
+            <th class={left} scope="col">{signalLabel}</th>
           </tr>
         </thead>
         <tbody>
@@ -312,7 +313,7 @@
           {:else}
             {#each view.invocationRows as observationRow (observationRow.skillName)}
               <tr data-observation-verdict={observationRow.verdict}>
-                <th class={css(strongCellStyle, skillRowHeader)} scope="row">
+                <th class={cx(css(strongCellStyle, skillRowHeader), left)} scope="row">
                   {observationRow.skillName}
                   <span class={managedTag}>{observationRow.managed ? ' managed' : ' unmanaged'}</span>
                 </th>

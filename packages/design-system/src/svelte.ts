@@ -38,6 +38,7 @@ export {
   shell,
   summaryPill,
   title,
+  toolbarStack,
 } from './components/layout';
 
 export {
@@ -72,6 +73,7 @@ export {
   dateCell,
   desktopTableSurface,
   groupKeyButton,
+  left,
   mobileSummarySurface,
   modelCell,
   muted,

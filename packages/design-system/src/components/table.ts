@@ -7,6 +7,9 @@ export const table = css({
   minW: '1040px',
   tableLayout: 'fixed',
   fontSize: '13px',
+  // No textAlign here: header alignment is owned by consumer atoms (`left`/`right`). A nested
+  // `& th` rule outranks those single-class atoms, which silently pinned numeric headers left
+  // while their cells aligned right; dropping it let the UA stylesheet centre headers instead.
   '& th': {
     position: 'sticky',
     top: 0,
@@ -14,7 +17,7 @@ export const table = css({
     bg: 'surface',
     textStyle: 'label',
     color: 'muted',
-    textAlign: 'left',
+    verticalAlign: 'bottom',
     py: '10px',
     px: '12px',
     borderBottom: '1px solid token(colors.line)',
@@ -127,9 +130,13 @@ export const tableControls = css({
   gap: '10px',
   alignItems: 'center',
   justifyContent: 'flex-end',
+  // Match the right edge of the table content below: the scroller's scrollbar gutter insets the
+  // table, and the owning composition publishes the measured gutter as --table-scrollbar-gutter.
+  paddingRight: 'var(--table-scrollbar-gutter, 0px)',
   _print: { display: 'none' },
 });
 
+export const left = css({ textAlign: 'left' });
 export const right = css({ textAlign: 'right' });
 export const muted = css({ color: 'muted' });
 export const strongCellStyle = css.raw({ fontWeight: 550, overflowWrap: 'anywhere' });

@@ -55,7 +55,7 @@ export const groupHeader = css({
   gridTemplateColumns: 'minmax(0, 1fr) auto',
   gap: '10px',
   alignItems: 'center',
-  p: '14px 16px',
+  p: { base: '14px 16px', md: '20px 22px' },
   borderBottom: '1px solid token(colors.line)',
 });
 
@@ -80,7 +80,7 @@ export const groupRowStyle = css.raw({
   gridTemplateColumns: 'minmax(0, 1fr) 96px',
   gap: '14px',
   alignItems: 'center',
-  px: '16px',
+  px: { base: '16px', md: '22px' },
   py: '12px',
   borderBottom: '1px solid token(colors.line)',
   _last: {

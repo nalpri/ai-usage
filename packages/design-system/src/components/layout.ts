@@ -5,6 +5,14 @@ export const pageStack = css({
   gap: '16px',
 });
 
+// One vertical rhythm for stacked control rows and the surface they operate on. Features used to
+// glue the last row to the surface (0px) while spacing earlier rows ad hoc (14/20/24px).
+export const toolbarStack = css({
+  display: 'grid',
+  gap: '10px',
+  minW: 0,
+});
+
 export const actionRow = css({
   display: 'flex',
   flexWrap: 'wrap',

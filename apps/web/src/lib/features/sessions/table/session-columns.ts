@@ -151,7 +151,7 @@ export const sessionTableColumns = [
     format: (row) => unavailable(row, apiValuePresentation(row).label),
     title:
       'Estimated API-equivalent value at standard prices. Values prefixed with ≥ are lower bounds because some model prices are unavailable.',
-    widthPx: 92,
+    widthPx: 104,
   }),
   column('actual', '$Actual', {
     align: 'right',

@@ -80,7 +80,7 @@
   const comparison = css({
     display: 'grid',
     gap: '6px',
-    p: '12px 16px',
+    p: { base: '12px 16px', md: '12px 22px' },
     borderBottom: '1px solid token(colors.line)',
     minW: 0,
     overflow: 'hidden',

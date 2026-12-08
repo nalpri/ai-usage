@@ -172,6 +172,9 @@ export const modelTableViewport = css({
   maxW: 'full',
   minW: 0,
   overflowX: 'auto',
+  // Share the horizontal bounds of the group header toolbar above instead of bleeding to the
+  // section edge while the toolbar stays inset.
+  px: { base: '16px', md: '22px' },
 });
 export const modelTableStyle = css.raw({
   w: 'full',
@@ -183,7 +186,8 @@ export const modelTable = css(modelTableStyle);
 export const modelTableIntro = css({
   display: 'grid',
   gap: '3px',
-  p: '12px 16px',
+  // Horizontal inset comes from modelTableViewport so the intro shares the table's bounds.
+  p: '12px 0',
   borderBottom: '1px solid token(colors.line)',
 });
 export const modelTableIntroTitle = css({

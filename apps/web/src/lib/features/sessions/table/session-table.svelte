@@ -10,6 +10,7 @@
     ghostButton,
     HarnessBadge,
     highlightMark,
+    left,
     mobileSummarySurface,
     modelCell,
     muted,
@@ -43,6 +44,7 @@
     table as tableClass,
     tableControls,
     tableWrapStyle,
+    toolbarStack,
   } from '@ai-usage/design-system/svelte';
   import type { SessionPresentationRow } from '@ai-usage/report-core/session-query';
   import type { ExpandedState } from '@tanstack/table-core';
@@ -282,6 +284,16 @@
     if (element.style.getPropertyValue('--session-surface-height') !== cssHeight) {
       element.style.setProperty('--session-surface-height', cssHeight);
     }
+    // Publish the scroller's scrollbar gutter so control rows above the surface can end where the
+    // table content ends, on any platform (overlay scrollbars measure 0).
+    const gutter = `${element.offsetWidth - element.clientWidth}px`;
+    const destination = element.closest('[data-sessions-destination]');
+    if (
+      destination instanceof HTMLElement &&
+      destination.style.getPropertyValue('--table-scrollbar-gutter') !== gutter
+    ) {
+      destination.style.setProperty('--table-scrollbar-gutter', gutter);
+    }
     scrollTop = element.scrollTop;
     viewportHeight = element.clientHeight || SESSION_VIEWPORT_FALLBACK_HEIGHT;
   };
@@ -289,6 +301,11 @@
   const updateViewport = (): void => {
     if (surfaceElement) {
       updateViewportFor(surfaceElement, activeMode);
+      return;
+    }
+    const destination = sessionRegionStartElement?.closest('[data-sessions-destination]');
+    if (destination instanceof HTMLElement) {
+      destination.style.setProperty('--table-scrollbar-gutter', '0px');
     }
   };
 
@@ -518,7 +535,12 @@
     {/if}
   </div>
 {:else}
-  <section aria-label="Sessions" class={sessionTableOwner} data-session-mode={activeMode} data-session-table-owner>
+  <section
+    aria-label="Sessions"
+    class={cx(toolbarStack, sessionTableOwner)}
+    data-session-mode={activeMode}
+    data-session-table-owner
+  >
     {#if anchorNotice}
       <p aria-live="polite" role="status">{anchorNotice}</p>
     {/if}
@@ -609,7 +631,7 @@
               {#each visibleColumns as entry (entry.id)}
                 <th
                   aria-sort={ariaSortFor(entry.id)}
-                  class={entry.meta.align === 'right' ? right : undefined}
+                  class={entry.meta.align === 'right' ? right : left}
                   scope="col"
                   title={entry.meta.title}
                   style:width={columnWidth(entry.meta.widthPx)}
