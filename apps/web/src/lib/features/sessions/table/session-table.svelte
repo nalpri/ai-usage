@@ -38,12 +38,11 @@
     sessionSummaryViewport,
     sessionsTable,
     sessionViewportSurface,
-    sessionViewportSurfaceStyle,
     sortArrow,
     sortButton,
     table as tableClass,
     tableControls,
-    tableWrapStyle,
+    tableWrap,
     toolbarStack,
   } from '@ai-usage/design-system/svelte';
   import type { SessionPresentationRow } from '@ai-usage/report-core/session-query';
@@ -615,7 +614,7 @@
 
     {#if activeMode === 'desktop'}
       <div
-        class={cx(css(tableWrapStyle, sessionViewportSurfaceStyle), desktopTableSurface)}
+        class={cx(tableWrap, sessionViewportSurface, desktopTableSurface)}
         data-session-surface="desktop"
         onscroll={updateViewport}
         bind:this={surfaceElement}

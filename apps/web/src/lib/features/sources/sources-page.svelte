@@ -8,7 +8,6 @@
     meta,
     page,
     panel,
-    panelStyle,
     shell,
     statusPill,
   } from '@ai-usage/design-system/svelte';
@@ -89,8 +88,8 @@
     gridTemplateColumns: 'minmax(0, 1fr)',
     gap: 0,
   });
-  const sourceCard = css.raw({ display: 'grid', gap: '14px', minW: 0, p: { base: '18px', md: '22px 24px' } });
-  const publicationCard = css.raw({ borderLeft: '2px solid token(colors.accent)', bg: 'accentTint' });
+  const sourceCard = css({ display: 'grid', gap: '14px', minW: 0, p: { base: '18px', md: '22px 24px' } });
+  const publicationCard = css({ borderLeft: '2px solid token(colors.accent)', bg: 'accentTint' });
   const publicationCompact = css({
     display: 'flex',
     flexWrap: 'wrap',
@@ -198,9 +197,7 @@
           <span>Snapshot {fmtDate(snapshot.generatedAt)}</span>
         </section>
         <section
-          class={publicationHealthy(snapshot.publication)
-            ? publicationCompact
-            : css(panelStyle, sourceCard, publicationCard)}
+          class={publicationHealthy(snapshot.publication) ? publicationCompact : cx(panel, sourceCard, publicationCard)}
           data-publication-treatment={publicationHealthy(snapshot.publication) ? 'compact' : 'prominent'}
         >
           <h2 class={groupTitle}>Report publishing</h2>
@@ -256,7 +253,7 @@
           </details>
         </section>
         {#if firstRun}
-          <section class={css(panelStyle, sourceCard)} data-first-run-guidance>
+          <section class={cx(panel, sourceCard)} data-first-run-guidance>
             <h2 class={groupTitle}>No local history detected yet</h2>
             <p class={meta}>
               ai-usage reads the session history that installed coding tools write on this machine. Use one of these

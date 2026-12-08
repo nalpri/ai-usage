@@ -3,16 +3,13 @@
   import {
     left,
     meta,
-    metaStyle,
     muted,
     panel,
     panelSub,
-    panelSubStyle,
     panelTitle,
     strongCell,
-    strongCellStyle,
     table,
-    tableWrapStyle,
+    tableWrap,
   } from '@ai-usage/design-system/svelte';
   import type { SkillsObservationPresentation, SkillsSelectedPresentation } from '../presentation';
   import {
@@ -93,7 +90,7 @@
   });
   // The shared table style renders every `th` as an uppercase column label. A skill name is data,
   // not a label, so the row header opts out rather than shouting the inventory back at the reader.
-  const skillRowHeader = css.raw({
+  const skillRowHeader = css({
     minW: 0,
     textTransform: 'none',
     letterSpacing: 'normal',
@@ -147,7 +144,7 @@
   });
   // Tighter than the exposure matrix on purpose: six columns of short phrases fit the 1280 band
   // beside the tree, so the "not observable" column stays on screen instead of behind a scroll.
-  const observationsTableWrap = css.raw({
+  const observationsTableWrap = css({
     contain: 'inline-size paint',
     maxW: 'full',
     minH: 'auto',
@@ -290,7 +287,7 @@
          region: a keyboard user must be able to reach the columns a pointer user can drag to. -->
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -- a scrollable region must be keyboard-reachable -->
     <!-- biome-ignore lint/a11y/noNoninteractiveTabindex: axe requires a scrollable region to be keyboard-focusable -->
-    <section aria-label="Skill observations by harness" class={css(tableWrapStyle, observationsTableWrap)} tabindex="0">
+    <section aria-label="Skill observations by harness" class={cx(tableWrap, observationsTableWrap)} tabindex="0">
       <table class={table}>
         <thead>
           <tr>
@@ -313,7 +310,7 @@
           {:else}
             {#each view.invocationRows as observationRow (observationRow.skillName)}
               <tr data-observation-verdict={observationRow.verdict}>
-                <th class={cx(css(strongCellStyle, skillRowHeader), left)} scope="row">
+                <th class={cx(strongCell, skillRowHeader, left)} scope="row">
                   {observationRow.skillName}
                   <span class={managedTag}>{observationRow.managed ? ' managed' : ' unmanaged'}</span>
                 </th>
@@ -434,7 +431,7 @@
                   >{formatObservationCount(group.rows.length, view.invocationLowerBound)}</span
                 >
               </h4>
-              <p class={css(metaStyle, panelSubStyle)}>{ADOPTION_GROUP_COPY[group.residence].description}</p>
+              <p class={cx(meta, panelSub)}>{ADOPTION_GROUP_COPY[group.residence].description}</p>
             </div>
             <ul class={candidateList}>
               {#each group.rows as candidate (candidate.skillName)}
