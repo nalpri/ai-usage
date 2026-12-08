@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { checkItem, fieldError, SelectField, TextField } from '@ai-usage/design-system/svelte';
   import { useQueryClient } from '@tanstack/svelte-query';
   import type { DelegationConfigIssue, DelegationPageClient, DelegationSettingsView } from './delegation-contract';
   import { createDraftSync, createSaveEpisode } from './delegation-draft.svelte';
@@ -16,13 +17,11 @@
     observedFingerprintFor,
   } from './delegation-model';
   import {
-    checkItem,
     dangerButton,
     entryCard,
     entryHeader,
     entryList,
     entryTitle,
-    fieldError,
     fieldGrid,
     fixedText,
     formActions,
@@ -34,8 +33,6 @@
     workStack,
   } from './delegation-styles';
   import SaveNotice from './save-notice.svelte';
-  import SelectField from './select-field.svelte';
-  import TextField from './text-field.svelte';
 
   let {
     client,

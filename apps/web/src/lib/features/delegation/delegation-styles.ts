@@ -22,66 +22,6 @@ export const fieldGrid = css({
   gap: '12px',
   minW: 0,
 });
-export const fieldLabel = css({
-  display: 'grid',
-  gap: '4px',
-  minW: 0,
-  color: 'muted',
-  fontSize: '12px',
-  fontWeight: 600,
-});
-export const fieldInput = css({
-  minH: '44px',
-  w: 'full',
-  minW: 0,
-  px: '10px',
-  border: '1px solid token(colors.lineStrong)',
-  borderRadius: 'sm',
-  bg: 'surface',
-  color: 'ink',
-  fontSize: '13px',
-  fontWeight: 400,
-  _focusVisible: { outline: '2px solid token(colors.accent)', outlineOffset: '2px' },
-  _disabled: { opacity: 0.6 },
-});
-export const fieldTextarea = css({
-  minH: '72px',
-  w: 'full',
-  minW: 0,
-  p: '10px',
-  border: '1px solid token(colors.lineStrong)',
-  borderRadius: 'sm',
-  bg: 'surface',
-  color: 'ink',
-  fontSize: '13px',
-  fontWeight: 400,
-  resize: 'vertical',
-  _focusVisible: { outline: '2px solid token(colors.accent)', outlineOffset: '2px' },
-});
-export const fieldHint = css({ color: 'faint', fontSize: '12px', fontWeight: 500, lineHeight: 1.5 });
-export const fieldError = css({ color: 'status.danger', fontSize: '12px', fontWeight: 400, lineHeight: 1.5 });
-export const fieldsetFrame = css({
-  display: 'grid',
-  gap: '10px',
-  minW: 0,
-  m: 0,
-  p: '12px',
-  border: '1px solid token(colors.line)',
-  borderRadius: 'sm',
-});
-export const fieldsetLegend = css({ color: 'muted', fontSize: '12px', fontWeight: 600, px: '4px' });
-export const checkRow = css({ display: 'flex', flexWrap: 'wrap', gap: '4px 14px', minW: 0 });
-export const checkItem = css({
-  display: 'inline-flex',
-  alignItems: 'center',
-  gap: '6px',
-  minH: '44px',
-  color: 'ink',
-  fontSize: '13px',
-  fontWeight: 400,
-  cursor: 'pointer',
-  '& input': { w: '16px', h: '16px', m: 0, accentColor: 'token(colors.accent)' },
-});
 export const formActions = css({ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px', minW: 0 });
 export const primaryButton = css({
   minH: '44px',

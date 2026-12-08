@@ -32,7 +32,18 @@ export {
   stableSeriesColor,
 } from './components/chart';
 export { empty, emptyActions, unavailablePanel, unavailableText } from './components/empty-state';
-export { searchInput } from './components/field';
+export {
+  checkItem,
+  checkRow,
+  field,
+  fieldError,
+  fieldHint,
+  fieldLabel,
+  fieldsetFrame,
+  fieldsetLegend,
+  fieldTextarea,
+  searchInput,
+} from './components/field';
 
 export {
   actionRow,
@@ -150,6 +161,9 @@ export { default as HarnessBadge } from './svelte/controls/harness-badge.svelte'
 export { default as MetricTile } from './svelte/controls/metric-tile.svelte';
 export type { BarSegment } from './svelte/controls/segment-bar';
 export { default as SegmentBar } from './svelte/controls/segment-bar.svelte';
+export { default as SelectField } from './svelte/controls/select-field.svelte';
+export { default as TextField } from './svelte/controls/text-field.svelte';
+export { default as TextareaField } from './svelte/controls/textarea-field.svelte';
 export { default as Toggle } from './svelte/controls/toggle.svelte';
 export { default as CellWithProvenance } from './svelte/overlays/cell-with-provenance.svelte';
 export { default as Drawer } from './svelte/overlays/drawer.svelte';

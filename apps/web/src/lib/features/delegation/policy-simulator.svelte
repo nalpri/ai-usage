@@ -1,6 +1,6 @@
 <script lang="ts">
   import { cx } from '@ai-usage/design-system/css';
-  import { banner, bannerError } from '@ai-usage/design-system/svelte';
+  import { banner, bannerError, SelectField, TextareaField, TextField } from '@ai-usage/design-system/svelte';
   import { useQueryClient } from '@tanstack/svelte-query';
   import type { DelegationConfigIssue, DelegationPageClient, DelegationSimulateOutcome } from './delegation-contract';
   import { createSimulationEpisode } from './delegation-draft.svelte';
@@ -21,10 +21,7 @@
     workMuted,
     workStack,
   } from './delegation-styles';
-  import SelectField from './select-field.svelte';
   import SimulationResult from './simulation-result.svelte';
-  import TextField from './text-field.svelte';
-  import TextareaField from './textarea-field.svelte';
 
   let { client }: { client: DelegationPageClient | null } = $props();
 

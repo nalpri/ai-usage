@@ -160,6 +160,30 @@ describe('SegmentBar model', () => {
   });
 });
 
+describe('Field components', () => {
+  test('render labelled controls with hint wiring', () => {
+    expect(fixtureHtml).toContain('for="fixture-text"');
+    expect(fixtureHtml).toContain('value="fixture text"');
+    expect(fixtureHtml).toContain('id="fixture-text-hint"');
+    expect(fixtureHtml).toContain('Fixture hint');
+    expect(fixtureHtml).toContain('<option value="alpha" selected="">Alpha</option>');
+    expect(fixtureHtml).toContain('Fixture notes body');
+  });
+
+  test('are exported from the design entrypoint', async () => {
+    const entry: unknown = await viteServer.ssrLoadModule('/packages/design-system/src/svelte.ts');
+    if (typeof entry !== 'object' || entry === null) {
+      throw new Error('The Svelte design entrypoint did not load as a module');
+    }
+    for (const name of ['TextField', 'SelectField', 'TextareaField']) {
+      expect(componentFrom({ default: Reflect.get(entry, name) }, name)).toBeFunction();
+    }
+    for (const name of ['field', 'fieldLabel', 'fieldTextarea', 'fieldHint', 'fieldError']) {
+      expect(entry, name).toHaveProperty(name);
+    }
+  });
+});
+
 describe('Button', () => {
   test('renders variants as button or anchor with pending and disabled states', () => {
     expect(fixtureHtml).toContain('Save fixture');
