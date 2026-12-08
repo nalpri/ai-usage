@@ -80,6 +80,91 @@ export const ghostButtonStyle = css.raw({
 
 export const ghostButton = css(ghostButtonStyle);
 
+// Destructive actions stay quiet until confirmed: soft danger fill at rest,
+// solid danger on hover. The solid variant is reserved for the final confirm
+// action inside a confirmation dialog (ADR 0115 follow-up lots).
+export const dangerButtonStyle = css.raw({
+  appearance: 'none',
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  border: '1px solid token(colors.status.danger)',
+  borderRadius: 'sm',
+  bg: 'status.dangerSoft',
+  color: 'status.danger',
+  minH: { base: '44px', md: '36px' },
+  px: '12px',
+  py: '5px',
+  fontSize: '12px',
+  fontWeight: 550,
+  cursor: 'pointer',
+  transition: 'border-color 0.15s, color 0.15s, background-color 0.15s',
+  _hover: {
+    bg: 'status.danger',
+    color: 'canvas',
+  },
+  '&:active:not(:disabled, [aria-disabled=true])': {
+    bg: 'status.danger',
+    color: 'canvas',
+  },
+  _focusVisible: {
+    outline: '2px solid token(colors.accent)',
+    outlineOffset: '2px',
+  },
+  _disabled: {
+    opacity: 0.45,
+    cursor: 'not-allowed',
+  },
+});
+export const dangerButton = css(dangerButtonStyle);
+
+export const dangerSolidButtonStyle = css.raw({
+  appearance: 'none',
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  border: '1px solid token(colors.status.danger)',
+  borderRadius: 'sm',
+  bg: 'status.danger',
+  color: 'canvas',
+  minH: { base: '44px', md: '36px' },
+  px: '12px',
+  py: '5px',
+  fontSize: '12px',
+  fontWeight: 550,
+  cursor: 'pointer',
+  transition: 'border-color 0.15s, color 0.15s, background-color 0.15s',
+  _hover: {
+    borderColor: 'token(colors.ink)',
+    bg: 'ink',
+  },
+  '&:active:not(:disabled, [aria-disabled=true])': {
+    bg: 'status.danger',
+  },
+  _focusVisible: {
+    outline: '2px solid token(colors.accent)',
+    outlineOffset: '2px',
+  },
+  _disabled: {
+    opacity: 0.45,
+    cursor: 'not-allowed',
+  },
+});
+export const dangerSolidButton = css(dangerSolidButtonStyle);
+
+export const buttonSizeSmStyle = css.raw({
+  minH: '28px',
+  px: '8px',
+  py: '3px',
+});
+export const buttonSizeSm = css(buttonSizeSmStyle);
+
+export const buttonSizeLgStyle = css.raw({
+  minH: '44px',
+  px: '16px',
+});
+export const buttonSizeLg = css(buttonSizeLgStyle);
+
 export const themeToggleButton = css({
   display: 'inline-flex',
   alignItems: 'center',

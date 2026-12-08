@@ -27,27 +27,6 @@ export const statusPillOk = css({ bg: 'status.okSoft', color: 'status.ok' });
 export const statusPillWarn = css({ bg: 'status.warnSoft', color: 'status.warn' });
 export const statusPillInfo = css({ bg: 'surfaceMuted', color: 'muted' });
 
-export const ghostButton = css({
-  _focusVisible: { outline: '2px solid token(colors.accent)', outlineOffset: '2px' },
-  _hover: { borderColor: 'accent', color: 'accent' },
-  alignItems: 'center',
-  appearance: 'none',
-  bg: 'surface',
-  border: '1px solid token(colors.line)',
-  borderRadius: 'sm',
-  color: 'ink',
-  cursor: 'pointer',
-  display: 'inline-flex',
-  fontSize: '12px',
-  fontWeight: 600,
-  justifyContent: 'center',
-  minH: { base: '44px', md: '36px' },
-  px: '12px',
-  py: '5px',
-  transition: 'border-color 0.15s, color 0.15s',
-  _disabled: { cursor: 'not-allowed', opacity: 0.5 },
-});
-
 export const headerTop = css({
   alignItems: 'flex-start',
   display: 'flex',

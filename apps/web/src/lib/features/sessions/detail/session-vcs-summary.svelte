@@ -1,5 +1,6 @@
 <script lang="ts" module>
   import { css } from '@ai-usage/design-system/css';
+  import { ghostButton } from '@ai-usage/design-system/svelte';
 
   const summaryClass = css({
     display: 'grid',
@@ -43,22 +44,6 @@
   const note = css({ color: 'muted', fontSize: '12px', lineHeight: 1.45, m: 0 });
   const actions = css({ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' });
   const SHORT_COMMIT_HASH_LENGTH = 8;
-  const ghostButton = css({
-    display: 'inline-flex',
-    alignItems: 'center',
-    justifyContent: 'center',
-    border: '1px solid token(colors.line)',
-    borderRadius: 'sm',
-    bg: 'surface',
-    color: 'muted',
-    px: '12px',
-    py: '5px',
-    fontSize: '12px',
-    fontWeight: 600,
-    cursor: 'pointer',
-    _hover: { borderColor: 'accent', color: 'accent' },
-    _focusVisible: { outline: '2px solid token(colors.accent)', outlineOffset: '2px' },
-  });
 </script>
 
 <script lang="ts">

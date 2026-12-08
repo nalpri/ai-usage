@@ -18,26 +18,6 @@ export const headerActions = css({
   maxW: '100%',
   _print: { display: 'none' },
 });
-export const ghostButton = css({
-  appearance: 'none',
-  display: 'inline-flex',
-  alignItems: 'center',
-  justifyContent: 'center',
-  border: '1px solid token(colors.line)',
-  borderRadius: 'sm',
-  bg: 'surface',
-  color: 'ink',
-  minH: { base: '44px', md: '36px' },
-  px: '12px',
-  py: '5px',
-  fontSize: '12px',
-  fontWeight: 600,
-  cursor: 'pointer',
-  transition: 'border-color 0.15s, color 0.15s',
-  _hover: { borderColor: 'accent', color: 'accent' },
-  _focusVisible: { outline: '2px solid token(colors.accent)', outlineOffset: '2px' },
-  _disabled: { cursor: 'not-allowed', opacity: 0.45 },
-});
 export const statusPill = css({
   display: 'inline-flex',
   alignItems: 'center',

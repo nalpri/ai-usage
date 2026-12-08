@@ -1,6 +1,6 @@
 <script lang="ts">
   import { css, cx } from '@ai-usage/design-system/css';
-  import { commandButton, panelSub, panelTitle } from '@ai-usage/design-system/svelte';
+  import { commandButton, ghostButton, panelSub, panelTitle } from '@ai-usage/design-system/svelte';
   import type { UsageEngineMergePreviewOutput } from '@ai-usage/usage-engine-control';
   import { onDestroy } from 'svelte';
   import {
@@ -10,7 +10,7 @@
   } from './manual-transfer-client';
   import { formatManualImportSummary, formatTransferBytes } from './manual-transfer-model';
   import ManualTransferProgress from './manual-transfer-progress.svelte';
-  import { actionRow, ghostButton, panelHeader, strongCell } from './styles';
+  import { actionRow, panelHeader, strongCell } from './styles';
 
   let { mutationAvailable, onCompleted }: { mutationAvailable: boolean; onCompleted?: () => Promise<void> | void } =
     $props();
