@@ -1,6 +1,6 @@
 <script lang="ts">
   import { css, cx } from '@ai-usage/design-system/css';
-  import { ghostButton } from '@ai-usage/design-system/svelte';
+  import { ghostButton, statusPill } from '@ai-usage/design-system/svelte';
   import { Popover } from '@ark-ui/svelte/popover';
   import { Portal } from '@ark-ui/svelte/portal';
   import { onDestroy } from 'svelte';
@@ -9,7 +9,6 @@
   import { pendingAriaBusyAttributes } from './model';
   import { presentSourceState, sourceToneClass } from './presentation';
   import { summarizeSourceControlStatus } from './source-control-summary-model';
-  import { statusPill } from './styles';
 
   let { navigationKey = '' }: { navigationKey?: string } = $props();
 

@@ -40,14 +40,6 @@ export const header = css({
   pb: { base: '20px', md: '28px' },
 });
 
-export const headerTop = css({
-  display: 'flex',
-  flexWrap: 'wrap',
-  justifyContent: 'space-between',
-  alignItems: 'flex-start',
-  gap: '16px',
-});
-
 export const headerActions = css({
   display: 'flex',
   flexWrap: 'wrap',

@@ -30,7 +30,7 @@ export {
   sortArrow,
   stableSeriesColor,
 } from './components/chart';
-export { empty, emptyActions, unavailableText } from './components/empty-state';
+export { empty, emptyActions, unavailablePanel, unavailableText } from './components/empty-state';
 export { searchInput } from './components/field';
 
 export {
@@ -40,9 +40,9 @@ export {
   filterSummary,
   header,
   headerActions,
-  headerTop,
   meta,
   page,
+  pageStack,
   shell,
   summaryPill,
   title,
@@ -61,6 +61,7 @@ export {
   groupTitle,
   groupValue,
   panel,
+  panelHeader,
   panelStyle,
   panelSub,
   panelTitle,

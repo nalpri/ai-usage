@@ -1,11 +1,10 @@
 <script lang="ts">
   import { css, cx } from '@ai-usage/design-system/css';
-  import { meta } from '@ai-usage/design-system/svelte';
+  import { meta, statusPill } from '@ai-usage/design-system/svelte';
   import type { SourceControlCommand, SourceControlEntryView } from '@ai-usage/report-core/source-control';
   import { fmtDate, fmtNum } from '../../foundation/presentation/format';
   import { presentSourceProgress, presentSourceState, sourceToneClass } from './presentation';
   import SourceActions from './source-actions.svelte';
-  import { statusPill } from './styles';
   import { summarizeWarnings } from './warning-summary';
 
   let {

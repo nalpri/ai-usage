@@ -1,6 +1,6 @@
 <script lang="ts">
   import { css } from '@ai-usage/design-system/css';
-  import { ghostButton } from '@ai-usage/design-system/svelte';
+  import { actionRow, ghostButton } from '@ai-usage/design-system/svelte';
   import type { SourceControlCommand, SourceControlEntryView } from '@ai-usage/report-core/source-control';
   import {
     pendingAriaBusyAttributes,
@@ -8,7 +8,6 @@
     sourceMutationDisabledReason,
     sourceRunDisabledReason,
   } from './model';
-  import { actionRow } from './styles';
 
   let {
     available,

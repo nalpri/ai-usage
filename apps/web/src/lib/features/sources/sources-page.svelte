@@ -1,6 +1,17 @@
 <script lang="ts">
   import { css, cx } from '@ai-usage/design-system/css';
-  import { ghostButton, meta, page, panel, panelStyle, shell } from '@ai-usage/design-system/svelte';
+  import {
+    actionRow,
+    banner,
+    bannerError,
+    ghostButton,
+    meta,
+    page,
+    panel,
+    panelStyle,
+    shell,
+    statusPill,
+  } from '@ai-usage/design-system/svelte';
   import type { CollectionSourceGroup, SourceControlCommand } from '@ai-usage/report-core/source-control';
   import { onDestroy } from 'svelte';
   import { fmtDate, fmtNum } from '../../foundation/presentation/format';
@@ -27,7 +38,6 @@
   } from './publication-status';
   import SourceActions from './source-actions.svelte';
   import SourceCard from './source-card.svelte';
-  import { actionRow, banner, bannerError, statusPill } from './styles';
 
   const sourceControl = useSourceControl();
   const controlState = $derived(sourceControl.state());
