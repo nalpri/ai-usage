@@ -144,6 +144,7 @@ was deleted.
 | [0110](0110-launch-mode-is-each-harness-declaration.md) | Launch mode is each harness's own declaration: Claude maps only the `entrypoint` values whose meaning Claude Code fixes; an exec session creates no Work task | 2026-12-06 | Accepted; extends 0016, 0017, 0081 |
 | [0111](0111-lineage-evidence-that-outlives-the-transcript.md) | Claude launch instants are stored at collection and outlive the transcript; declared cross-session lineage is a relation between campaigns, not membership | 2026-12-06 | Accepted; extends 0040, 0050, 0075, 0089 |
 | [0114](0114-work-route-stylesheets.md) | The six Work route stylesheets are a bounded exception to Panda styling: they read the theme only through the `--wt-*` aliases, the exception does not grow, and a Work view converges on Panda only when it is reworked | 2026-12-07 | Accepted |
+| [0115](0115-design-token-scales.md) | The preset owns closed scales for spacing, type, radii, elevation, stacking and breakpoints; raw authored values are counted by `tools/check-design-token-usage.ts` and migrate to the scales | 2026-12-08 | Accepted |
 
 ADRs 0015–0021 were recorded on 2026-08-25 by extracting standing decisions
 from executed plans (048/049, 053, 064, 088, 089), merged PRs (#41), and the

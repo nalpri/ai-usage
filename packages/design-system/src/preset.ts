@@ -64,6 +64,27 @@ export const aiUsagePreset = definePreset({
           from: { opacity: '0', transform: 'translateY(-4px)' },
           to: { opacity: '1', transform: 'translateY(0)' },
         },
+        // Header-atmosphere motion, factored out of the app-local <style> in
+        // workspace-header.svelte so the drawing and drifting live with the
+        // theme: slow drift of the contour field, then paths draw themselves in.
+        drift: {
+          from: { transform: 'translate(-8px, 3px) scale(1)' },
+          to: { transform: 'translate(12px, -5px) scale(1.025)' },
+        },
+        drawIn: {
+          from: { strokeDasharray: '1', strokeDashoffset: '1' },
+          to: { strokeDasharray: '1', strokeDashoffset: '0' },
+        },
+      },
+      // Owned breakpoints (ADR 0115): these were Panda's defaults, inherited in
+      // silence. Declaring them here makes the scale a design-system choice;
+      // the screen scoping in screen-breakpoints.ts still applies.
+      breakpoints: {
+        sm: '640px',
+        md: '768px',
+        lg: '1024px',
+        xl: '1280px',
+        '2xl': '1536px',
       },
       tokens: {
         fonts: {
@@ -75,10 +96,73 @@ export const aiUsagePreset = definePreset({
               'ui-monospace, "SF Mono", SFMono-Regular, "Cascadia Code", Menlo, Consolas, "Liberation Mono", monospace',
           },
         },
+        // Spacing redeclares Panda's numeric scale (base 0.25rem per step) so
+        // the rhythm is owned here rather than inherited (ADR 0115). Utilities
+        // take the step key (`p: '4'` = 16px); raw px strings are debt that
+        // tools/check-design-token-usage.ts counts.
+        spacing: {
+          '0': { value: '0px' },
+          px: { value: '1px' },
+          '0.5': { value: '2px' },
+          '1': { value: '4px' },
+          '1.5': { value: '6px' },
+          '2': { value: '8px' },
+          '2.5': { value: '10px' },
+          '3': { value: '12px' },
+          '3.5': { value: '14px' },
+          '4': { value: '16px' },
+          '5': { value: '20px' },
+          '6': { value: '24px' },
+          '7': { value: '28px' },
+          '8': { value: '32px' },
+          '9': { value: '36px' },
+          '10': { value: '40px' },
+          '11': { value: '44px' },
+          '12': { value: '48px' },
+          '14': { value: '56px' },
+          '16': { value: '64px' },
+          '20': { value: '80px' },
+          '24': { value: '96px' },
+        },
+        fontSizes: {
+          micro: { value: '10px' },
+          caption: { value: '11px' },
+          label: { value: '12px' },
+          bodySm: { value: '13px' },
+          body: { value: '14px' },
+          title: { value: '16px' },
+          section: { value: '20px' },
+          displaySm: { value: '24px' },
+          display: { value: '30px' },
+        },
+        // Closed weight set (ADR 0115): the fractional steps the UI actually
+        // uses on system fonts. Anything else is drift to migrate away.
+        fontWeights: {
+          regular: { value: '400' },
+          medium: { value: '500' },
+          strong: { value: '550' },
+          semibold: { value: '600' },
+          bold: { value: '700' },
+        },
+        // Closed radius scale (ADR 0115). xs/lg/xl previously came from Panda's
+        // defaults in silence; sm/md/full were already the house values.
         radii: {
+          xs: { value: '4px' },
           sm: { value: '8px' },
           md: { value: '12px' },
+          lg: { value: '16px' },
+          xl: { value: '24px' },
           full: { value: '999px' },
+        },
+        zIndex: {
+          content: { value: '0' },
+          sticky: { value: '20' },
+          nav: { value: '40' },
+          menu: { value: '50' },
+          drawer: { value: '60' },
+          tooltip: { value: '70' },
+          modal: { value: '80' },
+          toast: { value: '90' },
         },
       },
       textStyles: {
@@ -104,6 +188,40 @@ export const aiUsagePreset = definePreset({
             fontFamily: 'mono',
             fontVariantNumeric: 'tabular-nums',
             letterSpacing: '-0.01em',
+          },
+        },
+        // Page display heading: the 42px/450 recipe every route already renders
+        // through the app-local workspace header (ADR 0115). Weight 450 is the
+        // one sanctioned fractional step outside the fontWeights scale.
+        display: {
+          value: {
+            fontFamily: 'sans',
+            fontSize: { base: '30px', md: '42px' },
+            fontWeight: 450,
+            letterSpacing: '-0.045em',
+            lineHeight: 1.15,
+          },
+        },
+        sectionTitle: {
+          value: {
+            fontFamily: 'sans',
+            fontSize: '15px',
+            fontWeight: 600,
+            letterSpacing: '-0.01em',
+          },
+        },
+        bodySm: {
+          value: {
+            fontFamily: 'sans',
+            fontSize: '13px',
+            lineHeight: 1.5,
+          },
+        },
+        caption: {
+          value: {
+            fontFamily: 'sans',
+            fontSize: '11px',
+            lineHeight: 1.45,
           },
         },
       },
@@ -201,6 +319,14 @@ export const aiUsagePreset = definePreset({
             '0 1px 2px rgba(0, 0, 0, 0.4), 0 4px 12px rgba(0, 0, 0, 0.25)',
           ),
           overlay: dual('-12px 0 32px rgba(31, 29, 25, 0.14)', '-12px 0 32px rgba(0, 0, 0, 0.55)'),
+          popover: dual(
+            '0 4px 16px rgba(39, 35, 47, 0.10), 0 1px 3px rgba(39, 35, 47, 0.06)',
+            '0 4px 16px rgba(0, 0, 0, 0.45), 0 1px 3px rgba(0, 0, 0, 0.35)',
+          ),
+          modal: dual(
+            '0 16px 48px rgba(39, 35, 47, 0.18), 0 2px 8px rgba(39, 35, 47, 0.08)',
+            '0 16px 48px rgba(0, 0, 0, 0.6), 0 2px 8px rgba(0, 0, 0, 0.4)',
+          ),
         },
       },
     },
