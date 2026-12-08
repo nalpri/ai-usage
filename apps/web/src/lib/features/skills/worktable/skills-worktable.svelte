@@ -207,7 +207,7 @@
     width: 'full',
     borderCollapse: 'collapse',
     fontSize: '13px',
-    '& th, & td': { p: '12px 14px', textAlign: 'left', verticalAlign: 'middle' },
+    '& th, & td': { p: '12px 10px', textAlign: 'left', verticalAlign: 'middle' },
     '& tbody th[scope="row"]': { fontWeight: 400 },
     '& thead th': {
       color: 'muted',
