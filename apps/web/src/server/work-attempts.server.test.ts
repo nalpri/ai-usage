@@ -603,4 +603,33 @@ describe('Work attempts server', () => {
       ),
     ).toMatchObject({ message: 'The engine did not complete the release command.', tag: 'EngineUnavailable' });
   });
+
+  test('throws an aborted request before the demo refusal, in every operation', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const options = { mode: 'demo', signal: controller.signal } as const;
+    let executions = 0;
+    const execute = () => {
+      executions += 1;
+      return Promise.reject(new Error('must not execute'));
+    };
+    const failures = await Promise.all([
+      failureOf(listWorkAttemptsForServer({}, { ...options, readers: readers() })),
+      failureOf(
+        startWorkAttemptForServer(
+          {
+            action: 'read-only-review',
+            candidateId: 'declared:["machine-a","claude-code","personal"]',
+            target: { harness: 'claude', sourceSessionId: 'session-a' },
+          },
+          execute,
+          options,
+        ),
+      ),
+      failureOf(releaseWorkAttemptReservationForServer({ attemptId: 'a' }, execute, options)),
+      failureOf(stopWorkAttemptForServer({ attemptId: 'a' }, execute, options)),
+    ]);
+    expect(failures.map((failure) => failure.name)).toEqual(['AbortError', 'AbortError', 'AbortError', 'AbortError']);
+    expect(executions).toBe(0);
+  });
 });
