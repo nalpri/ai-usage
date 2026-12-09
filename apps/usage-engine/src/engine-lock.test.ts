@@ -32,6 +32,7 @@ import {
   UsageEngineWriterLockContendedError,
   usageEngineLockPath,
 } from './engine-lock';
+import { LOCK_TEMPORARY_FILE_PATTERN } from './engine-lock-files';
 import { publishUsageEngineRendezvous, usageEngineRendezvousPath } from './rendezvous-file';
 
 const fixtures: string[] = [];
@@ -2055,9 +2056,12 @@ describe('usage engine writer lock', () => {
       const lockArtefactsIn = async (directory: string): Promise<string[]> =>
         (await readdir(directory)).filter((entry) => LOCK_ARTIFACT_PATTERN.test(entry)).sort();
 
-      /** A temporary file's name carries no start time: only a PID with no process proves its owner dead. */
+      /**
+       * A temporary file's name carries no start time: only a PID with no process proves its owner dead.
+       * Only the name's PID field is compared: its id's digit groups (`-9999-`) can equal this test's PID.
+       */
       const temporaryOwnerIsAlive = (entry: string): boolean =>
-        entry.endsWith('.tmp') && entry.includes(`-${process.pid}-`);
+        LOCK_TEMPORARY_FILE_PATTERN.exec(entry)?.[1] === String(process.pid);
 
       test.each(rows)('$name, owner $state', async (row) => {
         const { lockPath, stateDirectory, storeDirectory } = await staleStore();
