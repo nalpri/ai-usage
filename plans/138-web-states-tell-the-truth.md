@@ -1613,37 +1613,26 @@ lifted for this read, as it was for the settings.
 - Left unread: one job's detail (client `job`, `delegationJobQueryOptions`, `delegationJobIsLive`) has no
   reader in `apps/web/src` outside tests; it was not converted (a dead-code item, not this one).
 
-## Execution note (2026-12-07): project groups compare-and-swap in the engine
+## Execution note — 2026-12-07, the unavailable region states only what it knows
 
-The later packet recorded by the reviews of packet H ("project groups
-compare-and-swap in the engine") ran on branch
-`project-groups-replaced-only-from-current-groups` from `076ae0b7`, and closes
-the three packet H limits of the #155 squash message (the broad refusal with a
-detail open; the engine checks no revision; the event-lag window).
+Note (a) of the retry reviews: the shared unavailable region said "<label> is temporarily unavailable."
+whatever the failure. It is given no failure kind and shows a server refusal, an unreadable or incompatible
+store, a failed chunk import and a render error alike; a render error repeats with the same data and an
+incompatible store does not pass on its own, so "temporarily" was a promise the region cannot keep.
 
-- The engine accepts `replace-project-groups-by-reference` only when the
-  config's project groups equal those of the served revision the command
-  names, compared inside the locked config update; otherwise it refuses with
-  the new control error code `project-groups-stale` and writes nothing. An
-  unknown source reference gets the same code. The protocol version is
-  unchanged. ADR 0116 records the rule.
-- The web answers that code on `projectGroup.save` with the declared
-  `Conflict` and one sentence; a refused save keeps its draft and asks the
-  report again.
-- The browser probe of packet H (`ReportGroupsRead`,
-  `saveProjectGroupsAtRevision`, `reportDestinationReadSinceInvalidation`,
-  `readRevision`) is deleted; `createProjectGroupSave` stays.
-- The editor saves only from the groups of the revision it names. Its list
-  is read again whenever the revision on screen changes, even when the groups
-  array is the same one (`projectGroupEditorListAfterView`; the breakdown
-  passes the revision down to the editor). After its own accepted save, while
-  the view still shows the revision that save was built on, a later editor
-  save is refused on the client with the same sentence and not sent
-  (`createEditorProjectGroupPersist`). Sent at that revision, or sent from its
-  own write at a later revision whose groups equal the older ones, it would
-  be accepted and undo another writer's change.
-- Remaining limit: after one's own accepted save, a second save from the same
-  view is refused until the view shows the first save's publication (with a
-  detail open, until it closes). A view held on a superseded revision past its
-  five-minute served-revision TTL is refused the same way, with the same code,
-  until it reads again.
+- Rule: the shared region says "<label> is unavailable." and, after a failed Retry, "<label> is unavailable.
+  Retry failed. Try again." (`shell/unavailable-region-retry.ts`, `unavailableRegionStatus`). The render
+  failure status of `shell/recoverable-region.svelte` and the compact Retry's tooltip of
+  `shell/unavailable-region.svelte` ("<label> is unavailable. Retry.") use the same base sentence. New copy,
+  offered for the operator's reading.
+- No caller passes or owns a failure kind (Skills, Machine fleet, Provider quota, Report view, Delegation
+  settings, the Work reads, the render boundary), so none relies on the word.
+- Left unchanged, same words but owned by a site that names its failure or by the server: the report request
+  refusal, `report/core/report-errors.ts` ("Report data is temporarily unavailable."),
+  `report/actions/quota-history-owner.svelte`, `sessions/detail/session-detail-chunk-retry.svelte`, and the
+  server messages of `lib/server/rpc/report.ts` and `lib/server/rpc/handler.server.ts`.
+- Tests: `shell/unavailable-region-retry.test.ts` (new: the sentence with and without a failed Retry),
+  `shell/unavailable-region.ssr.test.ts` (new: the rendered status and the compact tooltip); the expected
+  sentence updated in `destination-modules.surface.test.ts`, `work-delegations.ssr.test.ts`,
+  `e2e/region-recovery.spec.ts`, `e2e/report-module-retry.spec.ts`, `e2e/dashboard.spec.ts`,
+  `e2e/delegation.spec.ts` and `e2e/work.spec.ts`.

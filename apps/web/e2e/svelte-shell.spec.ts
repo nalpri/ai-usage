@@ -174,16 +174,12 @@ test('server-renders and reloads every Svelte shell route with accessible naviga
   expect(browserSkillsRequests, 'SSR-hydrated Skills routes must not duplicate Query acquisition').toEqual([]);
 });
 
-// `/work` lets the selected thread name its tab, and the Work pages' own copy belongs to the Work
-// naming step (plan 139 C3), so those two only have to carry one product-suffixed title.
-const WORK_DOCUMENT_TITLE_PATTERN = / · ai-usage$/;
-
 const titledDestinations = [
   { breadcrumb: 'ai-usage / Campaigns', path: '/campaigns', title: 'Campaigns · ai-usage' },
   { breadcrumb: 'ai-usage / Observatory', path: '/observatory', title: 'Observatory · ai-usage' },
   { breadcrumb: 'ai-usage / Delegation', path: '/delegation', title: 'Delegation · ai-usage' },
-  { breadcrumb: 'ai-usage / Work', path: '/work', title: WORK_DOCUMENT_TITLE_PATTERN },
-  { breadcrumb: 'ai-usage / Work / Session intake', path: '/work/sessions', title: WORK_DOCUMENT_TITLE_PATTERN },
+  { breadcrumb: 'ai-usage / Work', path: '/work', title: 'Work · ai-usage' },
+  { breadcrumb: 'ai-usage / Work / Session intake', path: '/work/sessions', title: 'Session intake · ai-usage' },
 ] as const;
 
 test('names every destination once, in the tab and in the header breadcrumb', async ({ page, request }) => {
