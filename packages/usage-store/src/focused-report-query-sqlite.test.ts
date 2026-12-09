@@ -195,7 +195,15 @@ const fixture = async (): Promise<{ database: TestQueryDatabase; revisionDirecto
   return { database, revisionDirectory };
 };
 
-const INVALID_PRESENTATION_ROW_MESSAGE = 'Report revision contains an invalid session presentation row';
+// The reader's fixed prefix, then the row parser's refusal reason: which check or field, never the value.
+const invalidPresentationRow = (reason: string): string =>
+  `Report revision contains an invalid session presentation row: ${reason}`;
+
+const withoutModelLabel = (presentationRow: Record<string, unknown>): Record<string, unknown> => {
+  const { modelLabel: _modelLabel, ...rest } = presentationRow;
+  return rest;
+};
+
 const INVALID_SUPPORT_MESSAGE = 'Report revision session query database contains invalid support context';
 
 /** A published fixture revision with one stored value replaced by a direct write. */
@@ -273,14 +281,19 @@ describe('malformed stored values of a served revision', () => {
   const malformedRows = [
     {
       kind: 'an object of the wrong shape',
-      message: INVALID_PRESENTATION_ROW_MESSAGE,
+      message: invalidPresentationRow('row_json contains an invalid serialized usage row'),
       serialized: '{"unexpected":true}',
     },
-    { kind: 'an array', message: INVALID_PRESENTATION_ROW_MESSAGE, serialized: '[]' },
+    { kind: 'an array', message: invalidPresentationRow('row_json must be an object'), serialized: '[]' },
     {
       kind: 'a row with a wrongly typed total',
-      message: INVALID_PRESENTATION_ROW_MESSAGE,
+      message: invalidPresentationRow('row_json contains an invalid serialized usage row'),
       serialized: JSON.stringify({ ...enrichSessionPresentationRow(rows[0]!), tokenTotal: 'many' }),
+    },
+    {
+      kind: 'a row missing a presentation field',
+      message: invalidPresentationRow('row_json.modelLabel must be a string'),
+      serialized: JSON.stringify(withoutModelLabel(enrichSessionPresentationRow(rows[0]!))),
     },
     // Text that is not JSON already failed (SQLite's "malformed JSON" or the runtime's JSON syntax error).
     { kind: 'text that is not JSON', message: null, serialized: '{invalid' },

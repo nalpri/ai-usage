@@ -1,6 +1,5 @@
 import { isRecord } from '@ai-usage/report-core/datasets';
 import type { ApiPriceMeasurement } from '@ai-usage/report-core/provenance';
-import { decodeOwned } from '@ai-usage/report-core/schema-boundary';
 import {
   parseSessionDetailRequest,
   type SessionDetailAnchorResult,
@@ -26,10 +25,11 @@ import {
   parseSessionCampaignChildrenRequest,
   parseSessionLookupRequest,
   parseSessionNeighborRequest,
+  parseSessionPresentationRow,
   parseSessionQueryRequest,
   type SessionLookupRequest,
   type SessionLookupResult,
-  SessionPresentationRowSchema,
+  SessionQueryValidationError,
   sessionCampaignChildrenFingerprint,
   sessionCampaignCostFields,
   sessionLookupFingerprint,
@@ -39,7 +39,6 @@ import {
   sessionQueryPageOffset,
 } from '@ai-usage/report-core/session-query';
 import { parseSessionVcsContext, type SessionVcsContext } from '@ai-usage/report-core/session-vcs';
-import { Result } from 'effect';
 import { SERVED_REPORT_PROJECTION_SCHEMA_VERSION, type SqliteQueryBinding } from './served-revision';
 import { hydrateCampaignSummaries } from './session-campaign-summaries-sqlite';
 import { createSessionQueryExactRevisionCache } from './session-query-exact-revision-cache';
@@ -490,19 +489,25 @@ const campaignItemCte = (useExactCostSort: boolean): string => `campaign_items A
   GROUP BY visible.campaign_key
 )`;
 
-const decodePresentationRow = decodeOwned(SessionPresentationRowSchema);
-
 /**
- * One stored presentation row (`row_json`) of the served revision, decoded at the read. A row the schema
- * refuses fails the whole read (a page or total silently missing a row would misreport usage); the next
- * publication rewrites the revision. Text that is not JSON fails as `JSON.parse` always made it fail.
+ * One stored presentation row (`row_json`) of the served revision, decoded at the read with
+ * `SessionPresentationRowSchema`. A row the schema refuses fails the whole read (a page or total silently
+ * missing a row would misreport usage) with this reader's plain `Error`, whose message carries the row
+ * parser's reason (which check or field, never the value); the next publication rewrites the revision.
+ * Text that is not JSON fails as `JSON.parse` always made it fail.
  */
 export const parseServedPresentationRow = (serialized: string): SessionPresentationRow => {
   const row: unknown = JSON.parse(serialized);
-  if (Result.isFailure(decodePresentationRow(row))) {
-    throw new Error('Report revision contains an invalid session presentation row');
+  try {
+    return parseSessionPresentationRow(row, 'row_json');
+  } catch (error) {
+    if (!(error instanceof SessionQueryValidationError)) {
+      throw error;
+    }
+    throw new Error(`Report revision contains an invalid session presentation row: ${error.message}`, {
+      cause: error,
+    });
   }
-  return row as SessionPresentationRow;
 };
 
 const campaignDisplayRow = (record: ItemRecord): SessionPresentationRow => {

@@ -248,15 +248,31 @@ const openFixtureWithRowJson = async (sourceSessionId: string, rowJson: string):
   return openServedDatabase(published.dbPath, 'revision-a');
 };
 
-const INVALID_PRESENTATION_ROW_MESSAGE = 'Report revision contains an invalid session presentation row';
+// The reader's fixed prefix, then the row parser's refusal reason: which check or field, never the value.
+const invalidPresentationRow = (reason: string): string =>
+  `Report revision contains an invalid session presentation row: ${reason}`;
+
+const rowWithoutModelLabel = (sourceSessionId: string): Record<string, unknown> => {
+  const { modelLabel: _modelLabel, ...rest } = enrichSessionPresentationRow(fixtureRow(sourceSessionId));
+  return rest;
+};
 
 const malformedRowJsonCases: readonly { kind: string; message: string | null; rowJson: string }[] = [
-  { kind: 'an object of the wrong shape', message: INVALID_PRESENTATION_ROW_MESSAGE, rowJson: '{"unexpected":true}' },
-  { kind: 'an array', message: INVALID_PRESENTATION_ROW_MESSAGE, rowJson: '[]' },
+  {
+    kind: 'an object of the wrong shape',
+    message: invalidPresentationRow('row_json contains an invalid serialized usage row'),
+    rowJson: '{"unexpected":true}',
+  },
+  { kind: 'an array', message: invalidPresentationRow('row_json must be an object'), rowJson: '[]' },
   {
     kind: 'a row with a wrongly typed total',
-    message: INVALID_PRESENTATION_ROW_MESSAGE,
+    message: invalidPresentationRow('row_json contains an invalid serialized usage row'),
     rowJson: JSON.stringify({ ...enrichSessionPresentationRow(fixtureRow('standalone-a')), tokenTotal: 'many' }),
+  },
+  {
+    kind: 'a row missing a presentation field',
+    message: invalidPresentationRow('row_json.modelLabel must be a string'),
+    rowJson: JSON.stringify(rowWithoutModelLabel('standalone-a')),
   },
   // Text that is not JSON already failed every read, with SQLite's "malformed JSON" where a JSON function
   // reads the row first or the runtime's JSON syntax error otherwise; that failure is kept as it is.
