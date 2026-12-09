@@ -17,7 +17,6 @@ import {
   jsonWire,
   NonNegativeSafeInteger,
   ownedParser,
-  PublicMessage,
 } from './schema-conventions';
 
 /**
@@ -191,19 +190,8 @@ export const workRoutingQualificationSchema = Schema.Struct({
   }),
 });
 
-export const workRoutingQualifyErrorTags = ['ForbiddenDemo', 'Unavailable'] as const;
-
-export const workRoutingQualifyOutputSchema = contractSchema(
-  jsonWire(
-    Schema.Union([
-      Schema.Struct({ data: workRoutingQualificationSchema, ok: Schema.Literal(true) }),
-      Schema.Struct({
-        error: Schema.Struct({ message: PublicMessage, tag: Schema.Literals(workRoutingQualifyErrorTags) }),
-        ok: Schema.Literal(false),
-      }),
-    ]),
-  ),
-);
+/** The engine's decision only: a demo or engine failure is one of the procedure's declared errors (plan 137 D2). */
+export const workRoutingQualifyOutputSchema = contractSchema(jsonWire(workRoutingQualificationSchema));
 
 export type WorkRoutingQualifyInput = typeof workRoutingQualifyInputSchema.Type;
 export type WorkRoutingQualification = typeof workRoutingQualificationSchema.Type;
