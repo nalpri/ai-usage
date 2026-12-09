@@ -8,7 +8,7 @@ Reusable Svelte/Panda primitives, report-specific style slots, the Panda preset 
 
 The preset owns closed scales; values outside them are migration debt counted by `tools/check-design-token-usage.ts`:
 
-- **Spacing**: the numeric Panda scale redeclared (step `4` = 16px). Reference steps (`p: '4'`), not pixel strings.
+- **Spacing**: the numeric Panda scale redeclared in rem (step `4` = 1rem = 16px at the default root size). Reference steps (`p: '4'`), not pixel strings.
 - **Type**: named `fontSizes` (`micro` 10px → `display` 30px), `fontWeights` (`regular` 400, `medium` 500, `strong` 550, `semibold` 600, `bold` 700) and `textStyles` by role. Weight 450 exists only in the `display` text style (30px base, 42px at `md`).
 - **Radii**: `xs` 4px, `sm` 8px, `md` 12px, `lg` 16px, `xl` 24px, `full`. Data cells use `xs`.
 - **Elevation/stacking**: shadows `card`, `overlay`, `popover`, `modal`; z-index `content` 0 → `toast` 90.

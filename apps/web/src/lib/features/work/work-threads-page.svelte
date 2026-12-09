@@ -579,6 +579,9 @@
     tabindex="-1"
     class:wt-focus={Boolean(taskId) && !side}
   >
+    {#if data.mode !== 'demo'}
+      <WorkJiraSync {timeZone} />
+    {/if}
     {#if taskId && !side}
       {@render task('page')}
     {:else if view === 'disk'}
@@ -604,11 +607,6 @@
           eyebrow="Work"
           heading="One thread per task."
         >
-          {#snippet meta()}
-            {#if data.mode !== 'demo'}
-              <WorkJiraSync {timeZone} />
-            {/if}
-          {/snippet}
           {#snippet actions()}
             <div class="wt-head-actions">
               {@render viewSwitch()}

@@ -1,14 +1,7 @@
 export {
-  buttonSizeLg,
-  buttonSizeLgStyle,
-  buttonSizeSm,
-  buttonSizeSmStyle,
   commandButton,
   commandButtonStyle,
   dangerButton,
-  dangerButtonStyle,
-  dangerSolidButton,
-  dangerSolidButtonStyle,
   drawerClose,
   filterTextButton,
   ghostButton,
@@ -178,6 +171,7 @@ export {
   sessionCell,
   sessionPagingLoadMore,
   sessionSummaryCard,
+  sessionSummaryCardHeight,
   sessionSummaryDate,
   sessionSummaryFilter,
   sessionSummaryFilters,
@@ -188,6 +182,7 @@ export {
   sessionSummaryMobileSortSelect,
   sessionSummaryOpen,
   sessionSummaryRow,
+  sessionSummaryRowHeight,
   sessionSummaryStats,
   sessionSummaryTitle,
   sessionSummaryValue,
@@ -225,8 +220,6 @@ export { default as PageHeader } from './svelte/compound/page-header.svelte';
 export { default as SegmentedControl } from './svelte/compound/segmented-control.svelte';
 export type { TabItem, TabsProps } from './svelte/compound/tabs';
 export { default as Tabs } from './svelte/compound/tabs.svelte';
-export type { ButtonProps, ButtonSize, ButtonVariant } from './svelte/controls/button';
-export { default as Button } from './svelte/controls/button.svelte';
 export { default as Checkbox } from './svelte/controls/checkbox.svelte';
 export { default as HarnessBadge } from './svelte/controls/harness-badge.svelte';
 export { default as MetricTile } from './svelte/controls/metric-tile.svelte';

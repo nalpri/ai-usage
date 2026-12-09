@@ -130,8 +130,10 @@ describe('session table Svelte rendering', () => {
     expect(body).toContain('aria-setsize="5000"');
     expect(body).toContain('data-session-list-gap="0"');
     expect(body).toContain('data-session-list-padding="0"');
-    expect(body).toContain('data-session-row-height="188"');
-    expect(body).toContain('data-session-card-height="180"');
+    // The reserved mobile geometry shared with the design system (sessionSummaryRowHeight /
+    // sessionSummaryCardHeight); the browser suite pins the measured pixel values.
+    expect(body).toContain('data-session-row-height="228"');
+    expect(body).toContain('data-session-card-height="220"');
     expect(body).toContain('[&amp;_>_button]:min-h_44px');
     expect(body).toContain('[&amp;_>_button]:min-w_44px');
     expect(body).toContain('data-session-row-id');

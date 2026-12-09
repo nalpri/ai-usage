@@ -1,5 +1,4 @@
 <script lang="ts">
-  import Button from './button.svelte';
   import Checkbox from './checkbox.svelte';
   import HarnessBadge from './harness-badge.svelte';
   import MetricTile from './metric-tile.svelte';
@@ -95,14 +94,6 @@
       ]}
     />
     <SegmentBar ariaLabel="Empty proportions" segments={[]} />
-  </div>
-
-  <div data-testid="button-fixture">
-    <Button variant="primary">Save fixture</Button>
-    <Button disabled size="sm">Disabled fixture</Button>
-    <Button href="/fixture" variant="danger">Danger fixture link</Button>
-    <Button pending variant="dangerSolid">Pending fixture</Button>
-    <Button size="lg" variant="quiet">Quiet fixture</Button>
   </div>
 
   <div data-testid="field-fixture">

@@ -22,6 +22,7 @@
     sessionCell,
     sessionPagingLoadMore,
     sessionSummaryCard,
+    sessionSummaryCardHeight,
     sessionSummaryDate,
     sessionSummaryFilter,
     sessionSummaryFilters,
@@ -32,6 +33,7 @@
     sessionSummaryMobileSortSelect,
     sessionSummaryOpen,
     sessionSummaryRow,
+    sessionSummaryRowHeight,
     sessionSummaryStats,
     sessionSummaryTitle,
     sessionSummaryValue,
@@ -494,7 +496,7 @@
       return;
     }
     pendingFocusIndex = targetIndex;
-    surfaceElement?.scrollTo({ top: targetIndex * (activeMode === 'desktop' ? 43 : 188) });
+    surfaceElement?.scrollTo({ top: targetIndex * (activeMode === 'desktop' ? 43 : sessionSummaryRowHeight) });
   };
 
   $effect(() => {
@@ -736,14 +738,14 @@
             class={sessionSummaryRow}
             data-depth={virtualRow.row.depth}
             data-index={virtualRow.index}
-            data-session-row-height="188"
+            data-session-row-height={sessionSummaryRowHeight}
             data-session-row-id={virtualRow.row.id}
           >
             <article
               class={sessionSummaryCard}
               data-depth={virtualRow.row.depth}
               data-selected={selectedRowId === virtualRow.row.id}
-              data-session-card-height="180"
+              data-session-card-height={sessionSummaryCardHeight}
             >
               <header class={cx(sessionSummaryHeader, mobileSessionSummaryHeader)}>
                 <span class={sessionSummaryDate}>{fmtDate(virtualRow.row.original.activeDate)}</span>

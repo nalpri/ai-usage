@@ -1286,6 +1286,7 @@ test('keeps sync limited to explicit file transfers', async ({ page }) => {
   await expect(page.getByRole('list', { name: 'Machine contribution summaries' })).toHaveCount(0);
   const syncSections = page.locator('main[data-route-shell="sync"] > div > section');
   await expect(syncSections).toHaveCount(2);
+  // The shared pageStack rhythm spaces the two Sync sections by one 16px step.
   await expect
     .poll(async () =>
       syncSections.evaluateAll((sections) => {
@@ -1294,7 +1295,7 @@ test('keeps sync limited to explicit file transfers', async ({ page }) => {
         return fleetBox && transferBox ? Math.round(transferBox.top - fleetBox.bottom) : null;
       }),
     )
-    .toBe(36);
+    .toBe(16);
   await page.setViewportSize({ height: 844, width: 361 });
   await expect(page.getByRole('list', { name: 'Machine contribution summaries' })).toHaveCount(0);
   const fileInput = page.locator('input[type="file"][accept=".json,application/json"]');

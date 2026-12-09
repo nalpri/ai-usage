@@ -265,7 +265,7 @@ test('reserves a stable scrollbar gutter on the document scroll root', () => {
 
 test('preset preserves the exact global CSS, keyframes, tokens, and semantic values', () => {
   const presetHash = new Bun.CryptoHasher('sha256').update(JSON.stringify(aiUsagePreset)).digest('hex');
-  expect(presetHash).toBe('c8484e5914a2d148de73b1ca28c574fcb0ec8b2602ae12b2474763d17d787d20');
+  expect(presetHash).toBe('c282e71bcd1b9886b62e5c19c224cc2d772fa8241bd0d28bbbea84b10698c68c');
 });
 
 test('punchcard controls meet the minimum interactive target size', () => {

@@ -84,4 +84,7 @@ tested focus and Escape choreography (including nesting over the discard
 alertdialogs), so they keep their controllers and consume the token
 scales (`overlay` shadow, semantic colours) instead. The two discard
 dialogs likewise keep their controllers; their raw shadows and magic
-z-index moved to the `modal` tokens.
+z-index moved to the `modal` tokens. The Work threads lanes header also
+moved onto the shared workspace header on 2026-12-08, ambient contour
+atmosphere included (the decision keeps the atmosphere on `/work`, as
+`/work/sessions` already had it); report progress stays absent there.

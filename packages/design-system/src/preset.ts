@@ -64,17 +64,6 @@ export const aiUsagePreset = definePreset({
           from: { opacity: '0', transform: 'translateY(-4px)' },
           to: { opacity: '1', transform: 'translateY(0)' },
         },
-        // Header-atmosphere motion, factored out of the app-local <style> in
-        // workspace-header.svelte so the drawing and drifting live with the
-        // theme: slow drift of the contour field, then paths draw themselves in.
-        drift: {
-          from: { transform: 'translate(-8px, 3px) scale(1)' },
-          to: { transform: 'translate(12px, -5px) scale(1.025)' },
-        },
-        drawIn: {
-          from: { strokeDasharray: '1', strokeDashoffset: '1' },
-          to: { strokeDasharray: '1', strokeDashoffset: '0' },
-        },
       },
       // Owned breakpoints (ADR 0115): these were Panda's defaults, inherited in
       // silence. Declaring them here makes the scale a design-system choice;
@@ -96,33 +85,34 @@ export const aiUsagePreset = definePreset({
               'ui-monospace, "SF Mono", SFMono-Regular, "Cascadia Code", Menlo, Consolas, "Liberation Mono", monospace',
           },
         },
-        // Spacing redeclares Panda's numeric scale (base 0.25rem per step) so
-        // the rhythm is owned here rather than inherited (ADR 0115). Utilities
-        // take the step key (`p: '4'` = 16px); raw px strings are debt that
-        // tools/check-design-token-usage.ts counts.
+        // Spacing redeclares Panda's numeric scale (0.25rem per step) so the
+        // rhythm is owned here rather than inherited (ADR 0115). Utilities take
+        // the step key (`p: '4'` = 1rem = 16px at the default root size); rem
+        // steps keep the rhythm scaling with the operator's default font size.
+        // Raw px strings are debt that tools/check-design-token-usage.ts counts.
         spacing: {
           '0': { value: '0px' },
           px: { value: '1px' },
-          '0.5': { value: '2px' },
-          '1': { value: '4px' },
-          '1.5': { value: '6px' },
-          '2': { value: '8px' },
-          '2.5': { value: '10px' },
-          '3': { value: '12px' },
-          '3.5': { value: '14px' },
-          '4': { value: '16px' },
-          '5': { value: '20px' },
-          '6': { value: '24px' },
-          '7': { value: '28px' },
-          '8': { value: '32px' },
-          '9': { value: '36px' },
-          '10': { value: '40px' },
-          '11': { value: '44px' },
-          '12': { value: '48px' },
-          '14': { value: '56px' },
-          '16': { value: '64px' },
-          '20': { value: '80px' },
-          '24': { value: '96px' },
+          '0.5': { value: '0.125rem' },
+          '1': { value: '0.25rem' },
+          '1.5': { value: '0.375rem' },
+          '2': { value: '0.5rem' },
+          '2.5': { value: '0.625rem' },
+          '3': { value: '0.75rem' },
+          '3.5': { value: '0.875rem' },
+          '4': { value: '1rem' },
+          '5': { value: '1.25rem' },
+          '6': { value: '1.5rem' },
+          '7': { value: '1.75rem' },
+          '8': { value: '2rem' },
+          '9': { value: '2.25rem' },
+          '10': { value: '2.5rem' },
+          '11': { value: '2.75rem' },
+          '12': { value: '3rem' },
+          '14': { value: '3.5rem' },
+          '16': { value: '4rem' },
+          '20': { value: '5rem' },
+          '24': { value: '6rem' },
         },
         fontSizes: {
           micro: { value: '10px' },

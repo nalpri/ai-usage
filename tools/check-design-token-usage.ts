@@ -12,8 +12,9 @@ import path from 'node:path';
  * flight — and `--strict` turns every off-scale value into a failure.
  * Raw hex colors in the web app fail in both modes: color tokens own color.
  *
- * The allowed sets below mirror the preset tokens; keep them in sync when the
- * preset scales change (preset.test.ts pins the preset by hash).
+ * The allowed sets below mirror the preset tokens; check-design-token-usage.test.ts
+ * asserts that mirroring against the preset itself, so a scale change cannot drift
+ * past this gate silently (preset.test.ts also pins the preset by hash).
  */
 
 export type TokenCategory =
@@ -55,7 +56,7 @@ const Z_INDEX_PATTERN = /\bzIndex\s*:\s*(?:(\d+)|'([^']+)'|"([^"]+)")/g;
 const BOX_SHADOW_PATTERN = /\bboxShadow\s*:\s*(['"])([^'"]+)\1/g;
 const HEX_COLOR_PATTERN = /#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3})\b/g;
 
-const SPACING_VALUES = new Set([
+export const SPACING_VALUES = new Set([
   '0',
   '0px',
   '1px',
@@ -104,7 +105,7 @@ const SPACING_VALUES = new Set([
   'auto',
   'full',
 ]);
-const FONT_SIZE_VALUES = new Set([
+export const FONT_SIZE_VALUES = new Set([
   '10px',
   '11px',
   '12px',
@@ -126,7 +127,7 @@ const FONT_SIZE_VALUES = new Set([
   'displaySm',
   'display',
 ]);
-const FONT_WEIGHT_VALUES = new Set([
+export const FONT_WEIGHT_VALUES = new Set([
   '400',
   '450',
   '500',
@@ -139,7 +140,7 @@ const FONT_WEIGHT_VALUES = new Set([
   'semibold',
   'bold',
 ]);
-const BORDER_RADIUS_VALUES = new Set([
+export const BORDER_RADIUS_VALUES = new Set([
   '0',
   '0px',
   '4px',
@@ -156,7 +157,7 @@ const BORDER_RADIUS_VALUES = new Set([
   'full',
   'none',
 ]);
-const Z_INDEX_VALUES = new Set([
+export const Z_INDEX_VALUES = new Set([
   '0',
   '20',
   '40',
@@ -174,7 +175,7 @@ const Z_INDEX_VALUES = new Set([
   'modal',
   'toast',
 ]);
-const BOX_SHADOW_VALUES = new Set(['card', 'overlay', 'popover', 'modal', 'none']);
+export const BOX_SHADOW_VALUES = new Set(['card', 'overlay', 'popover', 'modal', 'none']);
 
 const isDynamic = (value: string): boolean =>
   DYNAMIC_VALUE_PATTERN.test(value) ||

@@ -184,30 +184,6 @@ describe('Field components', () => {
   });
 });
 
-describe('Button', () => {
-  test('renders variants as button or anchor with pending and disabled states', () => {
-    expect(fixtureHtml).toContain('Save fixture');
-    expect(fixtureHtml).toContain('type="button"');
-    expect(fixtureHtml).toContain('Disabled fixture');
-    expect(fixtureHtml).toContain('href="/fixture"');
-    expect(fixtureHtml).toContain('Danger fixture link');
-    expect(fixtureHtml).toContain('data-pending="true"');
-    expect(fixtureHtml).toContain('Pending fixture');
-    expect(fixtureHtml).toContain('Quiet fixture');
-  });
-
-  test('is exported from the design entrypoint', async () => {
-    const entry: unknown = await viteServer.ssrLoadModule('/packages/design-system/src/svelte.ts');
-    if (typeof entry !== 'object' || entry === null) {
-      throw new Error('The Svelte design entrypoint did not load as a module');
-    }
-    expect(componentFrom({ default: Reflect.get(entry, 'Button') }, 'Button')).toBeFunction();
-    for (const name of ['dangerButton', 'dangerSolidButton', 'buttonSizeSm', 'buttonSizeLg']) {
-      expect(entry, name).toHaveProperty(name);
-    }
-  });
-});
-
 describe('Svelte design entrypoint', () => {
   test('exports the basic controls beside the chart colour helpers', async () => {
     const entry: unknown = await viteServer.ssrLoadModule('/packages/design-system/src/svelte.ts');

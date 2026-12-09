@@ -176,10 +176,12 @@
     minW: '44px',
     minH: '52px',
     px: '2px',
-    '@media screen and (max-width: 359px)': { px: 0 },
+    '@media screen and (max-width: 359px)': { px: 0, fontSize: '11px' },
     border: 0,
     bg: 'transparent',
     fontFamily: 'sans',
+    // Five ~61px columns at 320px cannot hold 12px nowrap labels without overlapping; below 360px
+    // the bar keeps the compact 11px step (same spirit as the ADR 0013 compact exceptions).
     fontSize: '12px',
     fontWeight: 550,
     whiteSpace: 'nowrap',
