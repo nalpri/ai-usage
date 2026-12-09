@@ -414,7 +414,7 @@ const applyStep = (runtime: WalkRuntime, step: StepName, random: Random): boolea
  * rejected (seed 2 step 55, 52 of 200 seeds). The walk must keep reaching it.
  */
 const hasQueuedUndetectedSource = (state: InternalControlState): boolean =>
-  Object.values(state.sources).some((source) => source.queued && source.availability !== 'detected');
+  Object.values(state.sources).some((source) => source.job === 'queued' && source.availability !== 'detected');
 
 /** RTK holds publications back: enabled, detected, behind, with a job queued or running that can catch up. */
 const rtkHolds = ({ rtkCompletedGeneration, rtkRequiredGeneration, sources }: InternalControlState): boolean => {
@@ -423,7 +423,7 @@ const rtkHolds = ({ rtkCompletedGeneration, rtkRequiredGeneration, sources }: In
     rtk.enabled &&
     rtk.availability === 'detected' &&
     rtkRequiredGeneration > rtkCompletedGeneration &&
-    (rtk.queued || rtk.running)
+    rtk.job !== 'none'
   );
 };
 
@@ -513,7 +513,7 @@ const unownedPublicationDemand = (runtime: WalkRuntime): string | undefined => {
     `explicitRequestPending ${publication.explicitRequestPending}, ` +
     `dirty ${publication.dirtyGeneration} published ${publication.publishedGeneration}, ` +
     `requested ${publication.requestedGeneration} acknowledged ${publication.acknowledgedRequestGeneration}, ` +
-    `rtk ${rtk.enabled ? 'enabled' : 'disabled'} ${rtk.availability} queued ${rtk.queued} running ${rtk.running}, ` +
+    `rtk ${rtk.enabled ? 'enabled' : 'disabled'} ${rtk.availability} job ${rtk.job}, ` +
     `rtk required ${rtkRequiredGeneration} completed ${rtkCompletedGeneration}, ` +
     `retryDueAt ${publication.retryDueAt ?? 'none'}, consecutiveFailures ${publication.consecutiveFailures}`
   );

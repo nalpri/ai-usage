@@ -109,7 +109,7 @@ test('analysis-only task ends, appears in Done, and reopens without changing sou
     page.getByText('No GitHub, Jira or session state was changed by ending it.', { exact: true }),
   ).toBeVisible();
   expect((await detail(request, task.threadId)).row.thread.followState).toBe('done');
-  await page.getByRole('link', { name: '← My work', exact: true }).click();
+  await page.getByRole('link', { name: '← Work', exact: true }).click();
   await page.getByRole('tab', { name: DONE_TAB }).click();
   await expect(page.getByRole('tab', { name: DONE_TAB })).toHaveAttribute('aria-selected', 'true');
   await page.getByRole('searchbox', { name: 'Search tasks' }).fill(task.title);
@@ -142,7 +142,7 @@ test('My work keeps delegation results and human acceptance reachable through se
   await open(page);
   await expect(page.locator('[data-work-thread]')).not.toHaveCount(0);
   await expect(page.locator('[data-work-delegations]')).toHaveCount(0);
-  await page.getByRole('link', { name: 'Delegation results ↗', exact: true }).click();
+  await page.getByRole('link', { name: 'Delegation results', exact: true }).click();
   await expect(page).toHaveURL('/work/sessions#work-delegations-heading');
   const result = page.locator(`[data-work-delegation="${finishedJob}"]`);
   await expect(result).toBeVisible();
@@ -294,17 +294,15 @@ test('Undo of Reopen restores the original closure reason and acknowledgements a
 test('a task exists for a PR with zero sessions and keeps a dated GitHub marker', async ({ page }) => {
   await open(page);
   await expect(row(page, ids.review)).toContainText('0 linked sessions');
-  await expect(row(page, ids.review).getByRole('link', { name: 'PR #1492 ↗', exact: true })).toHaveAttribute(
-    'href',
-    'https://github.example/synthetic/example-shop/pull/1492',
-  );
+  await expect(
+    row(page, ids.review).getByRole('link', { name: 'PR #1492 (opens in a new tab)', exact: true }),
+  ).toHaveAttribute('href', 'https://github.example/synthetic/example-shop/pull/1492');
   await row(page, ids.review).getByRole('link', { name: 'Check cart rounding' }).first().click();
   await expect(page.getByText('0 linked sessions · one task', { exact: true })).toBeVisible();
   await page.locator('summary').filter({ hasText: 'GITHUB' }).click();
-  await expect(page.getByRole('link', { name: 'Open PR #1492 on GitHub ↗', exact: true })).toHaveAttribute(
-    'href',
-    'https://github.example/synthetic/example-shop/pull/1492',
-  );
+  await expect(
+    page.getByRole('link', { name: 'Open PR #1492 on GitHub (opens in a new tab)', exact: true }),
+  ).toHaveAttribute('href', 'https://github.example/synthetic/example-shop/pull/1492');
   await expect(page.getByText('An agent review is not a human approval.', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Sessions', exact: true }).click();
   await expect(
@@ -318,7 +316,7 @@ test('a task that does not exist says so instead of reading forever', async ({ p
   await expect(page.getByRole('heading', { level: 1, name: 'Task not found', exact: true })).toBeVisible();
   await expect(page.getByText('This task could not be found.', { exact: true })).toBeVisible();
   await expect(page.getByText('Reading this task…')).toHaveCount(0);
-  await expect(page.getByRole('link', { name: '← My work', exact: true })).toBeVisible();
+  await expect(page.getByRole('link', { name: '← Work', exact: true })).toBeVisible();
   await assertAxe(page);
 });
 
@@ -584,7 +582,7 @@ test('task availability only names linked sources while My work retains global a
   await open(page, ids.review);
   await expect(page.getByRole('heading', { name: 'Check cart rounding', exact: true })).toBeVisible();
   await expect(page.locator('details[aria-label="Source availability"]')).toHaveCount(0);
-  await page.getByRole('link', { name: '← My work', exact: true }).click();
+  await page.getByRole('link', { name: '← Work', exact: true }).click();
   await expect(page.locator('details[aria-label="Source availability"] summary')).toContainText('Jira disabled');
   // A plain click opens the task beside the list: each keeps its own availability line.
   await row(page, ids.payments).getByRole('link', { name: 'Prevent duplicate payments', exact: true }).click();
@@ -859,7 +857,7 @@ test('searches PR and session titles and preserves filters through task navigati
     'true',
   );
   await expect(page.getByRole('button', { name: 'Check the retry invariant' })).toBeVisible();
-  await page.getByRole('link', { name: '← My work', exact: true }).click();
+  await page.getByRole('link', { name: '← Work', exact: true }).click();
   await expect(page.getByRole('searchbox', { name: 'Search tasks' })).toHaveValue('Compare retry approaches');
   await expect(page.getByRole('combobox', { name: 'Project', exact: true })).toHaveValue('Example shop');
   expect(new URL(page.url()).searchParams.get('q')).toBe(new URL(listUrl).searchParams.get('q'));
@@ -886,7 +884,7 @@ test('keyboard path opens a task, ends follow-up, and operates the tablist', asy
   await end.focus();
   await page.keyboard.press('Enter');
   await expect(page.locator('[data-follow-state="done"]')).toBeVisible();
-  const back = page.getByRole('link', { name: '← My work', exact: true });
+  const back = page.getByRole('link', { name: '← Work', exact: true });
   await back.focus();
   await page.keyboard.press('Enter');
   await page.getByRole('tab', { name: FOLLOWING_TAB }).focus();
@@ -1024,14 +1022,12 @@ test('work exposes artifact links and independent states, with a global recent v
 }) => {
   await open(page);
   await expect(page.getByRole('checkbox', { name: 'Group by project' })).not.toBeChecked();
-  await expect(row(page, ids.payments).getByRole('link', { name: 'PR #1487 ↗', exact: true })).toHaveAttribute(
-    'href',
-    'https://github.example/synthetic/example-shop/pull/1487',
-  );
-  await expect(row(page, ids.payments).getByRole('link', { name: 'SHOP-2085 ↗', exact: true })).toHaveAttribute(
-    'href',
-    'https://jira.example/browse/SHOP-2085',
-  );
+  await expect(
+    row(page, ids.payments).getByRole('link', { name: 'PR #1487 (opens in a new tab)', exact: true }),
+  ).toHaveAttribute('href', 'https://github.example/synthetic/example-shop/pull/1487');
+  await expect(
+    row(page, ids.payments).getByRole('link', { name: 'SHOP-2085 (opens in a new tab)', exact: true }),
+  ).toHaveAttribute('href', 'https://jira.example/browse/SHOP-2085');
   await expect(row(page, ids.payments)).toContainText('Changes requested');
   await expect(row(page, ids.payments)).toContainText('Checks pass');
   // The project leads the row; the timeline and the activity order say when, so no "Updated" line.

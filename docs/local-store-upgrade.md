@@ -604,6 +604,33 @@ the `/sync` preview shows as `superseded`. There is no downgrade path: back up
 the usage store first (see [Backup](#backup)). These changes were validated on
 disposable stores only.
 
+## GPT-6.2 Sol priced (2026-12-07, plan 159 packet E)
+
+The price list gains `gpt-6.2-sol` at its published Standard short-context
+rate. Usage stays at version 5: no schema change, no migration, no row key
+change, so the first start takes no pre-migration snapshot. Stored rows of that
+model, which carried no API value, get one on the first pass of each harness:
+
+- **OpenCode and Cursor** keep costed rows in their database caches, whose
+  versions rise (OpenCode 19, Cursor 10). The first pass re-reads the OpenCode
+  and Cursor databases once, with the CPU and time of a cold pass.
+- **Codex** keeps token counts, not costs, in its session cache and prices
+  every row again on each pass, so its cache version does not move and no
+  rollout is re-read: the first pass prices the cached sessions.
+
+Only rows of `gpt-6.2-sol` change, and only their cost fields (`costApprox`,
+`costKnown`, `costActual` where it is the approximate API cost, and the same
+fields of each model segment); the engine rewrites a row only when its content
+hash changed, so the other rows are re-emitted but not rewritten. No row is
+accepted or rejected differently. The other machine receives the re-costed rows
+of this machine through its next merge bundle, which the `/sync` preview counts
+as `updated`, and re-costs its own rows only when it runs this code. Rollback:
+an older binary ignores the newer OpenCode and Cursor cache versions and
+re-reads those databases, and in every harness it stores those rows without an
+API value again, losing no data. Back up the usage
+store first (see [Backup](#backup)). This change was validated on disposable
+stores only.
+
 ## Reactivated rows in the merge preview (2026-12-07, plan 159)
 
 No store change: no schema, migration or row changes. The merge preview and
