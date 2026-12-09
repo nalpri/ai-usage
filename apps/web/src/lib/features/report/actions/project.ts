@@ -8,8 +8,9 @@ export const PROJECT_GROUPS_CHANGED_SENTENCE =
 /**
  * The project group editor's save. A save names the revision its groups were read at, and the engine
  * replaces the groups only while they still equal that revision's (ADR 0116). When the view has not moved
- * by the time a save is accepted, the editor shows the groups it wrote, which no revision it has read
- * holds (`projectGroupEditorListAfterSave`): while the view still shows the
+ * by the time an accepted save resolves on the client (once the read it triggers has landed or failed),
+ * the editor shows the groups it wrote, which no revision it has read holds
+ * (`projectGroupEditorListAfterSave`): while the view still shows the
  * revision that save was built on (a session detail keeps it open, or the publication has not been read
  * yet), a later save from the editor cannot name its base, and is refused with the stale sentence
  * without being sent. Sent at that revision, it would pass the engine's comparison as soon as another

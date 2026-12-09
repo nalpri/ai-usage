@@ -130,7 +130,8 @@ with no new field and no stored-format change.
   the warning cleanup. With a session detail open that means closing it; the
   report's freshness line already names that way out. Likewise, after a save
   the engine refused, every retry from a view a session detail holds is
-  refused until the detail closes (decision 5). Once the view shows a later
+  refused until the detail closes (unless the config's groups return to the
+  ones that revision holds; decision 5). Once the view shows a later
   revision, the editor lists that revision's groups (decision 7), including
   when the view moved while the editor's own save was pending, so what it
   then saves cannot bring back a group that another writer removed in
