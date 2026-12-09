@@ -39,7 +39,7 @@ unmeasured sessions, as plan 150's Work volume counts them, so a Codex fork
 whose usage its root already holds is not counted when that root is in the same
 total. A total made only of unmeasured sessions: it reads "—" with the mention,
 not `$0.00`, as the Breakdown's all-usage-unavailable row already does and as
-plan 150's "Unknown is never summed as zero" requires.
+plan 150 rules for Work volume ("Unknown never renders as zero").
 
 ## Decision
 
