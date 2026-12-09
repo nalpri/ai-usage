@@ -10,9 +10,17 @@ import {
 } from '@ai-usage/usage-engine-control';
 import { type UsageEngineControlClient, UsageEngineControlError } from '@ai-usage/usage-engine-control/client';
 import { usageEngineCommandCompletionCeilingMs } from '@ai-usage/usage-engine-control/completion';
-import { usageEngineTargetIdFor } from '@ai-usage/usage-engine-control/node';
+import {
+  USAGE_ENGINE_STARTUP_DIAGNOSTIC_MAX_LENGTH,
+  usageEngineTargetIdFor,
+} from '@ai-usage/usage-engine-control/node';
 import { USAGE_STORE_SCHEMA_VERSION } from '@ai-usage/usage-store/reader';
-import { type CliUsageEngineExecution, createCliUsageEngine, createLiveCliUsageEngine } from './usage-engine';
+import {
+  type CliUsageEngineExecution,
+  createCliUsageEngine,
+  createLiveCliUsageEngine,
+  createStartupDiagnosticWatcher,
+} from './usage-engine';
 import type { CliUsagePaths } from './usage-paths';
 
 const status = {
@@ -601,6 +609,22 @@ test('a closed startup line after a stderr line longer than one MiB still parses
     code: 'engine-unavailable',
     message: 'Usage engine foreground process failed (startupFailureKind=writer-lock-contended).',
   });
+});
+
+test('the startup line watcher holds at most one bounded partial line, however long a stderr line runs', () => {
+  const watcher = createStartupDiagnosticWatcher();
+  const encoder = new TextEncoder();
+  const chunk = encoder.encode('y'.repeat(64 * 1024));
+  for (let written = 0; written < 1024 * 1024; written += chunk.length) {
+    watcher.push(chunk);
+    expect(watcher.retainedCharacters()).toBeLessThanOrEqual(USAGE_ENGINE_STARTUP_DIAGNOSTIC_MAX_LENGTH);
+  }
+  watcher.push(encoder.encode('\nusage-engine startupFailureKind=writer-lock-contended'));
+  expect(watcher.retainedCharacters()).toBeLessThanOrEqual(USAGE_ENGINE_STARTUP_DIAGNOSTIC_MAX_LENGTH);
+  watcher.finish();
+
+  expect(watcher.retainedCharacters()).toBe(0);
+  expect(watcher.last()).toEqual({ kind: 'writer-lock-contended' });
 });
 
 test.each([

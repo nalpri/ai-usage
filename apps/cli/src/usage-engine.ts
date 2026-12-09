@@ -222,7 +222,7 @@ const drainDiagnostics = async (
  * parses. Bounded: it holds at most one partial line of `USAGE_ENGINE_STARTUP_DIAGNOSTIC_MAX_LENGTH`
  * characters, and skips a longer line up to its newline. Only parsed fields leave it, never raw text.
  */
-const createStartupDiagnosticWatcher = () => {
+export const createStartupDiagnosticWatcher = () => {
   const decoder = new TextDecoder();
   let partial = '';
   let skippingLine = false;
@@ -265,6 +265,8 @@ const createStartupDiagnosticWatcher = () => {
     },
     last: (): UsageEngineStartupDiagnosticFields | undefined => last,
     push: (bytes: Uint8Array): void => consume(decoder.decode(bytes, { stream: true })),
+    /** The length of the partial line it holds: never above `USAGE_ENGINE_STARTUP_DIAGNOSTIC_MAX_LENGTH`. */
+    retainedCharacters: (): number => partial.length,
   };
 };
 
