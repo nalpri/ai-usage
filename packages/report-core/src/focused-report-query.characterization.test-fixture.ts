@@ -324,6 +324,36 @@ const overviewInputs = (): Input[] => [
     ),
   ],
   [
+    'a top-cost record with more unmeasured sessions than sessions',
+    at(
+      overview,
+      ['view', 'records', 'topCost', 'unmeasuredSessions'],
+      (overview.view.records?.topCost?.sessionCount ?? 0) + 1,
+    ),
+  ],
+  [
+    'a first session shape outlier with more unmeasured sessions than sessions',
+    at(
+      overview,
+      ['view', 'sessionShape', 'outliers', 0, 'unmeasuredSessions'],
+      (overview.view.sessionShape?.outliers[0]?.sessionCount ?? 0) + 1,
+    ),
+  ],
+  [
+    'a last session shape outlier with more unmeasured sessions than sessions',
+    at(
+      overview,
+      [
+        'view',
+        'sessionShape',
+        'outliers',
+        (overview.view.sessionShape?.outliers.length ?? 1) - 1,
+        'unmeasuredSessions',
+      ],
+      (overview.view.sessionShape?.outliers.at(-1)?.sessionCount ?? 0) + 1,
+    ),
+  ],
+  [
     'a session shape point with more unmeasured sessions than sessions',
     at(
       overview,

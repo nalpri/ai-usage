@@ -11444,6 +11444,12 @@ const FOCUSED_REPORT_QUERY_OUTCOMES: Readonly<Record<string, string>> = {
     'refused Error: overview top session.unmeasuredSessions exceeds its sessionCount',
   'overview result | a longest record with more unmeasured sessions than sessions':
     'refused Error: overview records.longest.unmeasuredSessions exceeds its sessionCount',
+  'overview result | a top-cost record with more unmeasured sessions than sessions':
+    'refused Error: overview records.topCost.unmeasuredSessions exceeds its sessionCount',
+  'overview result | a first session shape outlier with more unmeasured sessions than sessions':
+    'refused Error: overview session shape outlier.unmeasuredSessions exceeds its sessionCount',
+  'overview result | a last session shape outlier with more unmeasured sessions than sessions':
+    'refused Error: overview session shape outlier.unmeasuredSessions exceeds its sessionCount',
   'overview result | a session shape point with more unmeasured sessions than sessions':
     'refused Error: overview session shape point.unmeasuredSessions exceeds its sessionCount',
   'overview result | a session shape point with a fractional unmeasured count':
