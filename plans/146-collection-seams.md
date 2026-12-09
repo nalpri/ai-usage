@@ -1788,7 +1788,7 @@ with a resident index return the cold result (rows, warnings, observations, reti
 counts, withheld and deferred counts) and read only the two archives that do not decompress; a changed rollout is
 read again by both; a rollout that changes form between passes is parsed once under its new path; one read under
 another path is served, cached under that path by the next pass, then hit; one that changed during its read is not
-kept and is read again; entries of another version are ignored and deleted by the first write; the file adapter
+kept and is read again; entries of another version are ignored; the file adapter
 keeps no cache for a home not on disk. That commit does not load on its own (it imports the adapter the next commit
 adds), as Fa's F1 commit. Shown instead by running the head tests against the base collector with the seam stubbed
 and never consulted: 14 of the new and moved cases fail there (every assertion that a hit happened, and the
@@ -1796,7 +1796,12 @@ symlink case), and the file-adapter case passes, as expected. After review, two 
 isolates: a reading that followed the rollout to another path is not cached under the listed path even when that
 file is back with the key the listing saw (the next pass reads it), and a rollout a pass found unreadable is read
 again even once it is back at the key its dropped index entry had. Each fails when its guard is removed from the
-collector.
+collector. Two closing cases pin the deletion of entries of another version that the pass does not write again,
+on both write paths: the ordinary path (`deleteStale`: its `version != ?` clause also removes such an entry of a
+listed rollout that changed during its read and of a rollout under the unlisted archived directory, while the
+current-version entries under that directory stay) and the keep-unlisted path past the file budget
+(`deleteOtherVersions`: such an entry of a rollout left out is removed, while the current-version entry of another
+left-out rollout stays). Each fails when its deletion is disabled.
 
 Moved to the memory storage (replaced, not duplicated), from the real-home describe of the same file: "emits one row
 for a session id two rollouts share…", "returns the full collection on a complete pass…", "re-reads one changed
