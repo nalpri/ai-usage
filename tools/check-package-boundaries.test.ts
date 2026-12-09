@@ -1308,7 +1308,7 @@ describe('web contract production closure', () => {
     await writeSource(
       root,
       'packages/web-contract/src/value.ts',
-      "import { oc } from '@orpc/contract';\nimport * as v from 'valibot';\nimport type { Row } from '@ai-usage/report-core/rows';\nexport const value = oc.input(v.string());\n",
+      "import { oc } from '@orpc/contract';\nimport * as Schema from 'effect/Schema';\nimport type { Row } from '@ai-usage/report-core/rows';\nexport const value = oc.input(Schema.String);\n",
     );
     await writeSource(root, 'packages/web-contract/src/value.test.ts', "import 'bun:test';\nimport 'node:fs';\n");
 
