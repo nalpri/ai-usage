@@ -1758,7 +1758,10 @@ No stored row, cache entry, cache key or cache version changes.
   only the history storage. The file adapter keeps today's database and keeps no cache for a home not on disk
   (`homeOnDisk`, now shared with Fa's file adapter in `collector-cache.ts`); `createMemoryCodexSessionCacheStore`
   opens the same schema in an in-memory SQLite database per home, so the memory adapter runs the same statements
-  as the file. `openCodexSessionCache` keeps the `bun:sqlite` import and `preparePrivateSqliteFile`.
+  as the file. `openCodexSessionCache` keeps the `bun:sqlite` import and `preparePrivateSqliteFile`. The seam's
+  names (`CodexSessionCacheStore`, `CodexSessionCacheConnection`, both adapters) are exported from
+  `codex-history.ts` because the tests provide the memory adapter and read its rows; no package export key changed,
+  and the SQLite structural types stay private to the module.
 - The `sessions` directory check asks `storage.exists` once per pass; the second check was the same question.
 - `node:fs` left in this cache code: `homeOnDisk` in `collector-cache.ts` (the file adapters) and
   `preparePrivateSqliteFile`; none in `codex-history.ts`. The plan's `rg` check now matches only the project-root
@@ -1771,7 +1774,12 @@ is keyed changes): neither changed. Probe (base and head trees side by side, a s
 compressed and archived rollouts, VCS contexts, requests, children and state rows): a cache the base wrote is read
 by the head with every entry a hit and no row rewritten, `updated_at` included, and the reverse; the results are
 equal and both trees write the same session JSON. Raising it would re-parse every Codex rollout on the first start
-for no difference. The upgrade document says the Codex cache is kept.
+for no difference. The upgrade document says the Codex cache is kept. This departs from step F2 ("Bump each
+collector's cache version to its current value + 1") and from Fa's note ("Raise the Codex cache version once"): both
+were written before the Codex key was known to keep its values, and the assignment's rule decides. Both reviewers of
+this half found the kept version sound (listed rollouts are regular files, and an entry keyed before a read that
+overlapped a write already missed on the next pass). If the integrator raises it anyway, it is the constant with a
+`// 31:` comment, the version literals of the new tests, upgrade point 6 and the Rollback sentence.
 
 **Tests.** Step 1 (`e0d7debf`, `LC/codex-incremental-collection.test.ts`, "the Codex cache on the collection cache
 contract, on the memory storage"): through `HARNESS_ADAPTERS.codex.collectResult`, `readCodexUsageSessionsResult` and
@@ -1784,7 +1792,11 @@ kept and is read again; entries of another version are ignored and deleted by th
 keeps no cache for a home not on disk. That commit does not load on its own (it imports the adapter the next commit
 adds), as Fa's F1 commit. Shown instead by running the head tests against the base collector with the seam stubbed
 and never consulted: 14 of the new and moved cases fail there (every assertion that a hit happened, and the
-symlink case), and the file-adapter case passes, as expected.
+symlink case), and the file-adapter case passes, as expected. After review, two cases pin rules no other guard
+isolates: a reading that followed the rollout to another path is not cached under the listed path even when that
+file is back with the key the listing saw (the next pass reads it), and a rollout a pass found unreadable is read
+again even once it is back at the key its dropped index entry had. Each fails when its guard is removed from the
+collector.
 
 Moved to the memory storage (replaced, not duplicated), from the real-home describe of the same file: "emits one row
 for a session id two rollouts share…", "returns the full collection on a complete pass…", "re-reads one changed
