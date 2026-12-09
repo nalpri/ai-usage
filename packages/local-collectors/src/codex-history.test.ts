@@ -2692,6 +2692,117 @@ Preserve the existing aggregation semantics.`,
     }
   });
 
+  /** One GPT-6.2 Sol task: 30 input tokens of which 10 cached, 12 output tokens. */
+  const writeGpt62SolSession = (home: string): void => {
+    const sessionPath = path.join(home, '.codex', 'sessions', '2026', '12', 'gpt-6-2-sol.jsonl');
+    mkdirSync(path.dirname(sessionPath), { recursive: true });
+    writeFileSync(
+      sessionPath,
+      jsonl(
+        {
+          timestamp: '2026-12-01T00:00:00.000Z',
+          type: 'session_meta',
+          payload: { id: 'gpt-6-2-sol-thread', cwd: '/work/priced-project' },
+        },
+        {
+          timestamp: '2026-12-01T00:01:00.000Z',
+          type: 'event_msg',
+          payload: { type: 'task_started', turn_id: 'priced-turn' },
+        },
+        {
+          timestamp: '2026-12-01T00:01:00.010Z',
+          type: 'turn_context',
+          payload: { model: 'gpt-6.2-sol', turn_id: 'priced-turn' },
+        },
+        {
+          timestamp: '2026-12-01T00:02:00.000Z',
+          type: 'event_msg',
+          payload: {
+            type: 'token_count',
+            info: {
+              total_token_usage: { total_tokens: 42, input_tokens: 30, cached_input_tokens: 10, output_tokens: 12 },
+            },
+          },
+        },
+        {
+          timestamp: '2026-12-01T00:04:00.000Z',
+          type: 'event_msg',
+          payload: { type: 'task_complete', turn_id: 'priced-turn', duration_ms: 180_000 },
+        },
+      ),
+    );
+  };
+
+  test('prices a GPT-6.2 Sol rollout at its published rates on a cold pass', async () => {
+    const home = mkdtempSync(path.join(tmpdir(), 'ai-usage-codex-gpt-6-2-sol-'));
+    try {
+      writeGpt62SolSession(home);
+
+      const result = await runWithRealStorage(collectCodexResult, home);
+
+      expect(result.rows).toHaveLength(1);
+      // 20 uncached input x $2 + 10 cached input x $0.10 + 12 output x $10, per million tokens.
+      expect(result.rows[0]).toMatchObject({
+        costActual: 0.000_161,
+        costApprox: 0.000_161,
+        costKnown: true,
+        model: 'gpt-6.2-sol',
+        modelSegments: [
+          { costApprox: 0.000_161, costKnown: true, model: 'gpt-6.2-sol', tokCr: 10, tokCw: 0, tokIn: 20, tokOut: 12 },
+        ],
+        tokCr: 10,
+        tokIn: 20,
+        tokOut: 12,
+      });
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  // The Codex session cache holds token counts, not costs: a row is priced from the cached tokens on
+  // every pass, so a newly priced model reaches a session served from the cache without a cache
+  // version raise. The entry is edited to 40 uncached input tokens to prove the warm pass serves it.
+  test('prices a GPT-6.2 Sol session served from the Codex session cache with the current rates', async () => {
+    const home = mkdtempSync(path.join(tmpdir(), 'ai-usage-codex-gpt-6-2-sol-cache-'));
+    try {
+      writeGpt62SolSession(home);
+      await runWithRealStorage(collectCodexResult, home);
+      const db = new Database(path.join(home, '.config', 'ai-usage', 'codex-session-cache.sqlite'));
+      try {
+        const entry = db.query('SELECT file_path, session_json FROM codex_session_cache').get() as {
+          file_path: string;
+          session_json: string;
+        };
+        const session = JSON.parse(entry.session_json) as { phases: { tin: number }[]; tin: number };
+        expect(session.tin).toBe(20);
+        expect(session.phases).toHaveLength(1);
+        session.tin = 40;
+        for (const phase of session.phases) {
+          phase.tin = 40;
+        }
+        db.query('UPDATE codex_session_cache SET session_json = ? WHERE file_path = ?').run(
+          JSON.stringify(session),
+          entry.file_path,
+        );
+      } finally {
+        db.close();
+      }
+
+      const warm = await runWithRealStorage(collectCodexResult, home);
+
+      expect(warm.rows).toHaveLength(1);
+      // 40 uncached input x $2 + 10 cached input x $0.10 + 12 output x $10, per million tokens.
+      expect(warm.rows[0]).toMatchObject({
+        costApprox: 0.000_201,
+        costKnown: true,
+        modelSegments: [{ costApprox: 0.000_201, costKnown: true, model: 'gpt-6.2-sol', tokIn: 40 }],
+        tokIn: 40,
+      });
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   test('caches parsed Codex session files by mtime and size', async () => {
     const home = mkdtempSync(path.join(tmpdir(), 'ai-usage-codex-cache-'));
     try {

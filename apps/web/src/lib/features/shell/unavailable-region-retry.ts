@@ -21,4 +21,4 @@ export const askUnavailableRegionRetry = async (
 
 /** The status an unavailable region announces, after a failed Retry included. */
 export const unavailableRegionStatus = (label: string, retryFailed: boolean): string =>
-  `${label} is temporarily unavailable.${retryFailed ? ' Retry failed. Try again.' : ''}`;
+  `${label} is unavailable.${retryFailed ? ' Retry failed. Try again.' : ''}`;

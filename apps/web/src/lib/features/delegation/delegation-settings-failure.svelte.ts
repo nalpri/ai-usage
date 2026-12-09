@@ -5,7 +5,7 @@ import {
   type QueryFailureObservation,
   retainedServerFailureFor,
 } from '../../query/retained-failure.svelte';
-import { DelegationSettingsReadError } from '../../rpc/delegation-client';
+import { DelegationReadError } from '../../rpc/delegation-client';
 import type { DelegationSettingsLoadFailure } from './delegation-load';
 
 /** The settings have one identity, so the request the served failure and the browser read name is a constant. */
@@ -38,7 +38,7 @@ export const shownDelegationSettingsFailure = (observed: {
   readonly served: DelegationSettingsLoadFailure | null;
 }): string | null => {
   const { browserFailure } = observed;
-  if (browserFailure instanceof DelegationSettingsReadError) {
+  if (browserFailure instanceof DelegationReadError) {
     return browserFailure.message;
   }
   if (browserFailure) {

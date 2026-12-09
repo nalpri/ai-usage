@@ -1,7 +1,12 @@
-import { describe, expect, test } from 'bun:test';
+import { Database } from 'bun:sqlite';
+import { afterEach, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { LocalHistoryStorage } from '@ai-usage/local-machine/local-history';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { createLocalHistoryStorage, LocalHistoryStorage } from '@ai-usage/local-machine/local-history';
 import { OPENCODE_SCHEMA_SQL } from '@ai-usage/local-machine/opencode-schema';
+import { seedHarnessHome } from '@ai-usage/local-machine/testing/harness-home';
 import { TestMemoryStorage } from '@ai-usage/local-machine/testing/memory-storage';
 import { Effect } from 'effect';
 import { HARNESS_ADAPTERS, type HarnessSelection, selectedHarnessAdapters } from './collectors';
@@ -1893,5 +1898,155 @@ describe('Cursor declares held source turns', () => {
     expect(declaration.warnings).toEqual([
       expect.objectContaining({ harness: 'cursor', operation: 'cursorCsv.sourceTurnsSkipped', rejectedRecords: 1 }),
     ]);
+  });
+});
+
+describe('a newly priced model reaches the rows a database cache already holds', () => {
+  const PRICED_MODEL = 'gpt-6.2-sol';
+  const homes: string[] = [];
+  afterEach(() => {
+    for (const home of homes.splice(0)) {
+      rmSync(home, { force: true, recursive: true });
+    }
+  });
+  const runAtHome = <A, E>(home: string, effect: Effect.Effect<A, E, LocalHistoryStorage>) =>
+    Effect.runPromise(effect.pipe(Effect.provideService(LocalHistoryStorage, createLocalHistoryStorage(home))));
+
+  interface CachedRow {
+    costApprox: number;
+    costKnown: boolean;
+    model: string;
+    modelSegments?: { costApprox: number; costKnown: boolean; model: string }[];
+  }
+  /**
+   * Rewrites the cache the collector just wrote as the last version before GPT-6.2 Sol had a price
+   * wrote it: under that version number, with the model's rows and segments unpriced. Pinned on
+   * purpose: a pass that served this entry would keep the model unpriced until the database changes.
+   * Returns the number of rows it unpriced.
+   */
+  const rewriteAsUnpricedEntryOf = (cachePath: string, unpricedVersion: number): number => {
+    const cache = JSON.parse(readFileSync(cachePath, 'utf8')) as {
+      entries: Record<string, { rows: CachedRow[] }>;
+      version: number;
+    };
+    let unpriced = 0;
+    for (const entry of Object.values(cache.entries)) {
+      for (const row of entry.rows) {
+        if (!row.model.endsWith(PRICED_MODEL)) {
+          continue;
+        }
+        row.costApprox = 0;
+        row.costKnown = false;
+        for (const segment of row.modelSegments ?? []) {
+          segment.costApprox = 0;
+          segment.costKnown = false;
+        }
+        unpriced++;
+      }
+    }
+    cache.version = unpricedVersion;
+    writeFileSync(cachePath, JSON.stringify(cache));
+    return unpriced;
+  };
+
+  test('re-costs an OpenCode session cached before GPT-6.2 Sol had a price', async () => {
+    const home = mkdtempSync(path.join(tmpdir(), 'ai-usage-opencode-priced-'));
+    homes.push(home);
+    const fixture = await seedHarnessHome(home, { harnesses: ['opencode'] });
+    const database = new Database(fixture.paths.opencodeDatabase);
+    try {
+      database
+        .prepare(
+          'INSERT INTO session (id, parent_id, title, directory, summary_additions, summary_deletions, time_created, time_updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        )
+        .run(
+          'opencode-priced-session',
+          null,
+          'Priced session',
+          fixture.paths.repository,
+          0,
+          0,
+          Date.parse('2026-12-01T10:00:00.000Z'),
+          Date.parse('2026-12-01T10:01:00.000Z'),
+        );
+      const insertMessage = database.prepare('INSERT INTO message VALUES (?, ?, ?, ?)');
+      insertMessage.run(
+        'opencode-priced-user',
+        'opencode-priced-session',
+        Date.parse('2026-12-01T10:00:00.000Z'),
+        JSON.stringify({ role: 'user', time: { created: '2026-12-01T10:00:00.000Z' } }),
+      );
+      insertMessage.run(
+        'opencode-priced-assistant',
+        'opencode-priced-session',
+        Date.parse('2026-12-01T10:00:10.000Z'),
+        JSON.stringify({
+          role: 'assistant',
+          parentID: 'opencode-priced-user',
+          providerID: 'openai',
+          modelID: PRICED_MODEL,
+          tokens: { input: 1000, output: 100, reasoning: 0, cache: { read: 200, write: 40 } },
+          time: { created: '2026-12-01T10:00:10.000Z', completed: '2026-12-01T10:01:00.000Z' },
+        }),
+      );
+    } finally {
+      database.close();
+    }
+    await runAtHome(home, collectOpenCodeResult);
+    // OpenCode cache version 18 held rows priced before GPT-6.2 Sol had a rate.
+    expect(rewriteAsUnpricedEntryOf(path.join(home, '.config', 'ai-usage', 'opencode-db-cache.json'), 18)).toBe(1);
+
+    const warm = await runAtHome(home, collectOpenCodeResult);
+
+    // 1000 input x $2 + 200 cache reads x $0.10 + 40 cache writes x $2.50 + 100 output x $10, per million.
+    expect(warm.rows.find((row) => row.source?.sourceSessionId === 'opencode-priced-session')).toMatchObject({
+      costApprox: 0.003_12,
+      costKnown: true,
+      modelSegments: [
+        {
+          costApprox: 0.003_12,
+          costKnown: true,
+          model: `openai/${PRICED_MODEL}`,
+          tokCr: 200,
+          tokCw: 40,
+          tokIn: 1000,
+          tokOut: 100,
+        },
+      ],
+    });
+  });
+
+  test('re-costs a Cursor composer cached before GPT-6.2 Sol had a price', async () => {
+    const home = mkdtempSync(path.join(tmpdir(), 'ai-usage-cursor-priced-'));
+    homes.push(home);
+    const fixture = await seedHarnessHome(home, { harnesses: ['cursor'] });
+    const database = new Database(fixture.paths.cursorDatabase);
+    try {
+      const key = `composerData:${fixture.ids.cursor}`;
+      const composer = JSON.parse(
+        (database.query('SELECT value FROM cursorDiskKV WHERE key = ?').get(key) as { value: string }).value,
+      ) as { modelConfig: { modelName: string }; usageData: unknown };
+      composer.modelConfig.modelName = PRICED_MODEL;
+      composer.usageData = { [PRICED_MODEL]: { amount: 1, costInCents: 20 } };
+      database.query('UPDATE cursorDiskKV SET value = ? WHERE key = ?').run(JSON.stringify(composer), key);
+    } finally {
+      database.close();
+    }
+    await runAtHome(home, collectCursorResult());
+    // Cursor cache version 9 held rows priced before GPT-6.2 Sol had a rate.
+    expect(rewriteAsUnpricedEntryOf(path.join(home, '.config', 'ai-usage', 'cursor-db-cache.json'), 9)).toBe(1);
+
+    const warm = await runAtHome(home, collectCursorResult());
+
+    // 25 input x $2 + 5 cache reads x $0.10 + 7 output x $10, per million tokens.
+    expect(warm.rows).toHaveLength(1);
+    expect(warm.rows[0]).toMatchObject({
+      costApprox: 0.000_120_5,
+      costKnown: true,
+      model: PRICED_MODEL,
+      tokCr: 5,
+      tokIn: 25,
+      tokOut: 7,
+    });
   });
 });

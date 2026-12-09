@@ -7,18 +7,30 @@
  *
  * `bun tools/compare-stored-guards.ts --db <copy of usage.sqlite>`
  *
- * Read-only: the report read goes through `@ai-usage/usage-store/reader` (`query_only`), the census opens
- * the file `readonly` with `query_only` set. The output holds counts and sha256 digests only: no row
- * content, no row key, no title, no path. It uses only exports that existed before phase E, so the file
- * runs unchanged on the base commit.
+ * Families: `usageRows` (the stored usage rows), `delegation` (each stored delegation job, evaluation and
+ * qualification read through the store's own reads, then each qualification through the engine's re-check) and
+ * `reviewAttempts` (the stored review attempts read through the store's own read, partition by partition).
+ *
+ * Read-only: the reads go through `@ai-usage/usage-store/reader` (`query_only`); the census, the id
+ * enumeration and the review attempt partitions open the file `readonly` with `query_only` set. The output holds
+ * counts and sha256 digests only: no row content, no row key or id, no title, no path. It uses only exports that
+ * existed before phase E, so the file runs unchanged on the base commit.
  */
 import { Database } from 'bun:sqlite';
 import { createHash } from 'node:crypto';
+import { parseDelegationQualification } from '@ai-usage/report-core/delegation-qualification';
 import { isSerializedMergeRow, migrateLegacySerializedMergeRow } from '@ai-usage/report-core/merge-bundle';
 import { MAX_PORTABLE_USAGE_BYTES } from '@ai-usage/report-core/portable-usage';
 import { parseUsageSnapshot } from '@ai-usage/report-core/snapshot';
-import { queryReportRows } from '@ai-usage/usage-store/reader';
-import { Effect } from 'effect';
+import { REVIEW_ATTEMPT_BOUNDS, type ReviewAttemptState } from '@ai-usage/report-core/work-attempts';
+import {
+  queryDelegationEvaluations,
+  queryDelegationJobs,
+  queryReportRows,
+  queryReviewAttempts,
+  readDelegationQualification,
+} from '@ai-usage/usage-store/reader';
+import { Effect, Result } from 'effect';
 
 export interface GuardCensus {
   readonly accepted: number;
@@ -40,7 +52,82 @@ export interface ReportRowsCount {
   readonly skipped: number;
 }
 
+/**
+ * The stored review attempts as the store's own read returns them (`queryReviewAttempts`), read whole: one read
+ * per (machine, target, state) partition, the finest the read filters, so a list bound truncates nothing unless one
+ * partition holds more rows than the bound (`truncatedReads` counts those reads). A read that fails (a JSON column
+ * that no longer decodes fails it as `corrupt`) is counted by its tag and reason, with the rows of its partition.
+ */
+export interface ReviewAttemptsCount {
+  /** Rows the reads returned as attempts. */
+  readonly attempts: number;
+  /** sha256 of the returned attempts as JSON, partition after partition, in the order each read returns them. */
+  readonly attemptsSha256: string;
+  readonly partitions: number;
+  /** Failed reads by `<tag>, <reason>`. */
+  readonly readFailures: Readonly<Record<string, number>>;
+  readonly rows: number;
+  /** Rows of the partitions whose read failed. */
+  readonly rowsInFailedReads: number;
+  /** Rows no read reached (`rows` less the returned, skipped and failed ones); 0 unless a read was truncated. */
+  readonly rowsNotReached: number;
+  /** Rows the reads counted as no longer valid. */
+  readonly skipped: number;
+  readonly truncatedReads: number;
+  /** Skipped rows listed for their reservation's release (`UnreadableReviewAttempt`). */
+  readonly unreadable: number;
+  /** sha256 of the listed tuples as JSON, in the same order as the attempts. */
+  readonly unreadableSha256: string;
+}
+
+/** Stored rows of one verdict, by count and the sha256 of their sorted ids (never the ids themselves). */
+export interface IdCensus {
+  readonly count: number;
+  readonly idsSha256: string;
+}
+
+/** Rows the store's own read returned, with the sha256 of what it returned, in id order. */
+export interface ReadCensus extends IdCensus {
+  readonly outputSha256: string;
+}
+
+export interface DelegationComparison {
+  readonly evaluations: {
+    /** Per job id that has evaluations, the store's read of them (`queryDelegationEvaluations`). */
+    readonly jobs: number;
+    readonly read: ReadCensus;
+    /** Job ids whose read failed, by failure (tag and reason). */
+    readonly readFailures: Readonly<Record<string, IdCensus>>;
+    readonly skipped: number;
+  };
+  readonly jobs: {
+    /** Per stored job id, the store's read (`queryDelegationJobs({ jobId })`). */
+    readonly ok: ReadCensus;
+    /** Job ids whose read failed, by failure (tag and reason). */
+    readonly readFailures: Readonly<Record<string, IdCensus>>;
+    readonly rows: number;
+    /** Skipped rows the read can no longer release (counted in `skipped` only). */
+    readonly skipped: IdCensus;
+    /** Skipped rows returned as a releasable tuple. */
+    readonly unreadable: IdCensus;
+  };
+  readonly qualifications: {
+    /** Of the qualifications the store returned, those `parseDelegationQualification` accepts (the engine's re-check). */
+    readonly reparsed: ReadCensus;
+    /** Of the qualifications the store returned, those `parseDelegationQualification` refuses. */
+    readonly reparseRefused: IdCensus;
+    /** Qualifications whose read failed, by failure (tag and reason). */
+    readonly readFailures: Readonly<Record<string, IdCensus>>;
+    readonly readSkipped: IdCensus;
+    readonly rows: number;
+  };
+  /** `false` for a store without the delegation tables: every count is then zero. */
+  readonly tables: boolean;
+}
+
 export interface StoredGuardComparison {
+  readonly delegation: DelegationComparison;
+  readonly reviewAttempts: ReviewAttemptsCount;
   readonly usageRows: {
     readonly census: {
       readonly legacyV2Migration: GuardCensus;
@@ -319,13 +406,285 @@ const countReportRows = async (
   return { rows: result.rows.length, rowsSha256: sha256(JSON.stringify(result.rows)), skipped: result.skipped };
 };
 
-export const compareStoredGuards = async (dbPath: string): Promise<StoredGuardComparison> => ({
-  usageRows: {
+interface ReviewAttemptPartition {
+  readonly harness: string;
+  readonly machineId: string;
+  readonly rows: number;
+  readonly sourceSessionId: string;
+  readonly state: string;
+}
+
+const reviewAttemptPartitions = (dbPath: string): readonly ReviewAttemptPartition[] => {
+  const db = new Database(dbPath, { readonly: true, strict: true });
+  try {
+    db.run('PRAGMA query_only = ON');
+    return db
+      .query<ReviewAttemptPartition, []>(
+        `SELECT machine_id AS machineId, target_harness AS harness, source_session_id AS sourceSessionId, state,
+                COUNT(*) AS rows
+           FROM review_attempts
+          GROUP BY machine_id, target_harness, source_session_id, state
+          ORDER BY machine_id, target_harness, source_session_id, state`,
+      )
+      .all();
+  } finally {
+    db.close();
+  }
+};
+
+/** Ids grouped under a verdict; each census digests its ids sorted, so the read order never matters. */
+class IdTally {
+  private readonly ids: string[] = [];
+  private readonly outputs = new Map<string, string>();
+
+  add(id: string, output?: unknown): void {
+    this.ids.push(id);
+    if (output !== undefined) {
+      this.outputs.set(id, JSON.stringify(output));
+    }
+  }
+
+  census(): IdCensus {
+    return { count: this.ids.length, idsSha256: sha256([...this.ids].sort().join('\n')) };
+  }
+
+  readCensus(): ReadCensus {
+    const sorted = [...this.ids].sort();
+    return {
+      count: sorted.length,
+      idsSha256: sha256(sorted.join('\n')),
+      outputSha256: sha256(sorted.map((id) => this.outputs.get(id) ?? '').join('\n')),
+    };
+  }
+}
+
+class FailureTally {
+  private readonly byFailure = new Map<string, IdTally>();
+
+  add(failure: string, id: string): void {
+    const tally = this.byFailure.get(failure) ?? new IdTally();
+    tally.add(id);
+    this.byFailure.set(failure, tally);
+  }
+
+  census(): Readonly<Record<string, IdCensus>> {
+    return Object.fromEntries(
+      [...this.byFailure.entries()]
+        .sort(([left], [right]) => left.localeCompare(right))
+        .map(([failure, tally]) => [failure, tally.census()]),
+    );
+  }
+}
+
+const DELEGATION_TABLES = ['delegation_evaluations', 'delegation_jobs', 'delegation_qualifications'];
+
+/** The ids to read, from a connection opened `readonly` with `query_only` set; `null` without the delegation tables. */
+const delegationIds = (
+  dbPath: string,
+): {
+  readonly evaluationJobIds: readonly string[];
+  readonly jobIds: readonly string[];
+  readonly qualifications: readonly { readonly machineId: string; readonly qualificationId: string }[];
+} | null => {
+  const db = new Database(dbPath, { readonly: true, strict: true });
+  try {
+    db.run('PRAGMA query_only = ON');
+    const tables = db
+      .query<{ name: string }, []>("SELECT name FROM sqlite_schema WHERE type = 'table' AND name LIKE 'delegation_%'")
+      .all()
+      .map(({ name }) => name);
+    if (!DELEGATION_TABLES.every((table) => tables.includes(table))) {
+      return null;
+    }
+    return {
+      evaluationJobIds: db
+        .query<{ job_id: string }, []>('SELECT DISTINCT job_id FROM delegation_evaluations ORDER BY job_id')
+        .all()
+        .map(({ job_id }) => job_id),
+      jobIds: db
+        .query<{ job_id: string }, []>('SELECT DISTINCT job_id FROM delegation_jobs ORDER BY job_id')
+        .all()
+        .map(({ job_id }) => job_id),
+      qualifications: db
+        .query<{ machine_id: string; qualification_id: string }, []>(
+          'SELECT machine_id, qualification_id FROM delegation_qualifications ORDER BY machine_id, qualification_id',
+        )
+        .all()
+        .map((row) => ({ machineId: row.machine_id, qualificationId: row.qualification_id })),
+    };
+  } finally {
+    db.close();
+  }
+};
+
+const countReviewAttempts = async (dbPath: string): Promise<ReviewAttemptsCount> => {
+  const partitions = reviewAttemptPartitions(dbPath);
+  const attempts: unknown[] = [];
+  const unreadable: unknown[] = [];
+  const readFailures: Record<string, number> = {};
+  let skipped = 0;
+  let truncatedReads = 0;
+  let rowsInFailedReads = 0;
+  for (const partition of partitions) {
+    const read = await Effect.runPromise(
+      Effect.result(
+        queryReviewAttempts({
+          dbPath,
+          limit: REVIEW_ATTEMPT_BOUNDS.maxListLimit,
+          machineId: partition.machineId,
+          states: [partition.state as ReviewAttemptState],
+          target: { harness: partition.harness, sourceSessionId: partition.sourceSessionId },
+        }),
+      ),
+    );
+    if (Result.isFailure(read)) {
+      const reason = describeFailure(read.failure);
+      readFailures[reason] = (readFailures[reason] ?? 0) + 1;
+      rowsInFailedReads += partition.rows;
+      continue;
+    }
+    attempts.push(...read.success.attempts);
+    unreadable.push(...read.success.unreadable);
+    skipped += read.success.skipped;
+    truncatedReads += read.success.truncated ? 1 : 0;
+  }
+  const rows = partitions.reduce((total, partition) => total + partition.rows, 0);
+  return {
+    attempts: attempts.length,
+    attemptsSha256: sha256(JSON.stringify(attempts)),
+    partitions: partitions.length,
+    readFailures: Object.fromEntries(Object.entries(readFailures).sort(([left], [right]) => left.localeCompare(right))),
+    rows,
+    rowsInFailedReads,
+    rowsNotReached: rows - attempts.length - skipped - rowsInFailedReads,
+    skipped,
+    truncatedReads,
+    unreadable: unreadable.length,
+    unreadableSha256: sha256(JSON.stringify(unreadable)),
+  };
+};
+
+const settle = async <Value, Failure>(
+  effect: Effect.Effect<Value, Failure>,
+): Promise<{ readonly failure: string } | { readonly value: Value }> => {
+  const result = await Effect.runPromise(Effect.result(effect));
+  return Result.isSuccess(result) ? { value: result.success } : { failure: describeFailure(result.failure) };
+};
+
+const censusDelegationJobs = async (
+  dbPath: string,
+  jobIds: readonly string[],
+): Promise<DelegationComparison['jobs']> => {
+  const ok = new IdTally();
+  const unreadable = new IdTally();
+  const skipped = new IdTally();
+  const failures = new FailureTally();
+  let rows = 0;
+  for (const jobId of jobIds) {
+    const read = await settle(queryDelegationJobs({ dbPath, jobId }));
+    if ('failure' in read) {
+      failures.add(read.failure, jobId);
+      continue;
+    }
+    const { jobs, unreadable: tuples } = read.value;
+    rows += jobs.length + read.value.skipped;
+    for (const job of jobs) {
+      ok.add(jobId, job);
+    }
+    for (const tuple of tuples) {
+      unreadable.add(tuple.jobId);
+    }
+    for (let index = tuples.length; index < read.value.skipped; index += 1) {
+      skipped.add(jobId);
+    }
+  }
+  return {
+    ok: ok.readCensus(),
+    readFailures: failures.census(),
+    rows,
+    skipped: skipped.census(),
+    unreadable: unreadable.census(),
+  };
+};
+
+const censusDelegationEvaluations = async (
+  dbPath: string,
+  jobIds: readonly string[],
+): Promise<DelegationComparison['evaluations']> => {
+  const read = new IdTally();
+  const failures = new FailureTally();
+  let skipped = 0;
+  for (const jobId of jobIds) {
+    const result = await settle(queryDelegationEvaluations({ dbPath, jobIds: [jobId] }));
+    if ('failure' in result) {
+      failures.add(result.failure, jobId);
+      continue;
+    }
+    skipped += result.value.skipped;
+    if (result.value.evaluations.length > 0) {
+      read.add(jobId, result.value.evaluations);
+    }
+  }
+  return { jobs: jobIds.length, read: read.readCensus(), readFailures: failures.census(), skipped };
+};
+
+const censusDelegationQualifications = async (
+  dbPath: string,
+  keys: readonly { readonly machineId: string; readonly qualificationId: string }[],
+): Promise<DelegationComparison['qualifications']> => {
+  const reparsed = new IdTally();
+  const reparseRefused = new IdTally();
+  const readSkipped = new IdTally();
+  const failures = new FailureTally();
+  for (const key of keys) {
+    const id = JSON.stringify([key.machineId, key.qualificationId]);
+    const read = await settle(readDelegationQualification({ dbPath, ...key }));
+    if ('failure' in read) {
+      failures.add(read.failure, id);
+      continue;
+    }
+    if (read.value.record === null) {
+      readSkipped.add(id);
+      continue;
+    }
+    const parsed = parseDelegationQualification(read.value.record.qualification);
+    if (parsed === null) {
+      reparseRefused.add(id);
+    } else {
+      reparsed.add(id, parsed);
+    }
+  }
+  return {
+    readFailures: failures.census(),
+    readSkipped: readSkipped.census(),
+    reparsed: reparsed.readCensus(),
+    reparseRefused: reparseRefused.census(),
+    rows: keys.length,
+  };
+};
+
+const censusDelegation = async (dbPath: string): Promise<DelegationComparison> => {
+  const ids = delegationIds(dbPath);
+  return {
+    evaluations: await censusDelegationEvaluations(dbPath, ids?.evaluationJobIds ?? []),
+    jobs: await censusDelegationJobs(dbPath, ids?.jobIds ?? []),
+    qualifications: await censusDelegationQualifications(dbPath, ids?.qualifications ?? []),
+    tables: ids !== null,
+  };
+};
+
+export const compareStoredGuards = async (dbPath: string): Promise<StoredGuardComparison> => {
+  const usageRows = {
     census: censusUsageRows(dbPath),
     reportRows: await countReportRows(dbPath),
     reportRowsEveryStatus: await countReportRows(dbPath, ['active', 'superseded', 'deleted']),
-  },
-});
+  };
+  return {
+    delegation: await censusDelegation(dbPath),
+    reviewAttempts: await countReviewAttempts(dbPath),
+    usageRows,
+  };
+};
 
 const USAGE = 'Usage: bun tools/compare-stored-guards.ts --db <copy of usage.sqlite>';
 

@@ -5,7 +5,7 @@ import type { QueryStatus } from '@tanstack/svelte-query';
 import { plugin } from 'bun';
 import { compileModule } from 'svelte/compiler';
 import type { QueryFailureObservation } from '../../query/retained-failure.svelte';
-import { DelegationSettingsReadError } from '../../rpc/delegation-client';
+import { DelegationReadError } from '../../rpc/delegation-client';
 import type { DelegationSettingsLoadFailure } from './delegation-load';
 
 const NAMESPACE = 'delegation-settings-failure-client';
@@ -67,7 +67,7 @@ const { shownDelegationSettingsFailure } = (await import(
 )) as typeof import('./delegation-settings-failure.svelte');
 
 const served: DelegationSettingsLoadFailure = { message: 'The served read failed.', tag: 'EngineUnavailable' };
-const browserRefusal = new DelegationSettingsReadError('Unavailable', 'The browser read failed.', { defined: true });
+const browserRefusal = new DelegationReadError('Unavailable', 'The browser read failed.', { defined: true });
 const BROWSER_MESSAGE = 'The browser read failed.';
 
 // The observations Query reports for the settings read, in the order a page meets them.

@@ -186,7 +186,7 @@
                 {#if url}
                   <a class="wt-link" href={url} rel="noopener noreferrer" target="_blank"
                     >Open PR #{fact.number}
-                    on GitHub ↗</a
+                    on GitHub <span aria-hidden="true">↗</span><span class="wt-sr">(opens in a new tab)</span></a
                   >
                 {:else}
                   <p class="wt-meta">No verified web URL available.</p>
