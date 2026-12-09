@@ -1724,3 +1724,90 @@ parsers return unchanged, as their design and the existing work-evidence test (e
 the contract) intend; a parser change that broke it would show as an unrevivable cache entry, read again on every
 pass. `docs/public-package-interfaces.md` still lists `./internal/codex-history` and not `./codex-session-reading`
 (C1's export); documentation is outside this packet.
+
+### 2026-12-09 — Packet F, second half (Codex on the cache entry contract)
+
+Executed on branch `plan-146-f-codex-cache-contract`, cut from the data branch at `ca969e5e` (packets A, C1, Fa and
+C2). Packet status: F DONE for every collector (this note stands in for the status table, which stays as planned).
+No stored row, cache entry, cache key or cache version changes.
+
+**Drift.** C1 and C2 moved the Codex reading into `LM/codex-session-reading.ts`; the cache half of
+`LC/codex-history.ts` kept its meaning: `CODEX_SESSION_CACHE_VERSION = 30`, `codexFileStat` (`fs.statSync`, size and
+`mtimeMs`), `fs.existsSync(codexSessionsDir)` in `loadCodexSessionCache` and in `readCodexSessions`,
+`openCodexSessionCache`, `readCachedCodexSkillObservations`, `writeCodexSessionCache` and the resident index.
+
+**Codex inventory as implemented.** Fa's contract is the rule Codex adopts, not its JSON store: Codex keeps
+`codex-session-cache.sqlite` (same table, same statements, same owner-only file) and its resident index.
+
+- Entry: the parsed session with its counts, keyed by the listed path, size and mtime (ADR 0047 decision 5). It
+  already held everything a warm pass returns: every result field (rows, warnings, observations, retirements,
+  malformed, oversized and rejected counts, completeness, withheld and deferred counts) derives from the sessions.
+  The read's perf counters (bytes, lines, parse time) describe the read, not the result, and a hit reports none.
+- Fingerprint: `storage.readFileMetadata(listedPath)`, its size and `mtimeMs`. The listing never returns a symlink
+  (`isRegularFile` from `lstat`), and `lstat` and `stat` give the same size and mtime for a regular file, so every
+  listed rollout keeps the key it had. A path that is no longer a regular file (a symlink swapped in after the
+  listing) has no key and is read, and the read refuses it (`O_NOFOLLOW`) as an unreadable rollout; `fs.statSync`
+  followed it and served the cached reading. Pinned by a real-home test.
+- Validity: a fresh reading is stored only when the key is the same after the read as before it (Fa's `resolve`
+  rule; Codex took the key before the read only), and a reading made under another path stays uncacheable (ADR 0047
+  decision 3): the next pass lists the rollout there, parses it once and caches it under that path. The resident
+  index keeps the key taken before the read, which a changed rollout never matches again, so the session id it read
+  still marks its siblings as moved on the next pass.
+- Persistence seam: `CodexSessionCacheStore` (`open(home)` gives a connection with `db` and `release`, or null),
+  a `Context.Reference` defaulting to `fileCodexSessionCacheStore`, so `HarnessAdapter.collectResult` still requires
+  only the history storage. The file adapter keeps today's database and keeps no cache for a home not on disk
+  (`homeOnDisk`, now shared with Fa's file adapter in `collector-cache.ts`); `createMemoryCodexSessionCacheStore`
+  opens the same schema in an in-memory SQLite database per home, so the memory adapter runs the same statements
+  as the file. `openCodexSessionCache` keeps the `bun:sqlite` import and `preparePrivateSqliteFile`.
+- The `sessions` directory check asks `storage.exists` once per pass; the second check was the same question.
+- `node:fs` left in this cache code: `homeOnDisk` in `collector-cache.ts` (the file adapters) and
+  `preparePrivateSqliteFile`; none in `codex-history.ts`. The plan's `rg` check now matches only the project-root
+  resolver in `claude.ts`.
+- `codex-history.ts` grows by about 65 lines (the store seam and its two adapters): it must sit beside
+  `openCodexSessionCache`, whose `bun:sqlite` import location plan 136 fixes.
+
+**Cache version.** Kept at 30, under the assignment's rule (a version moves only when what an entry holds or how it
+is keyed changes): neither changed. Probe (base and head trees side by side, a seeded home on disk with plain,
+compressed and archived rollouts, VCS contexts, requests, children and state rows): a cache the base wrote is read
+by the head with every entry a hit and no row rewritten, `updated_at` included, and the reverse; the results are
+equal and both trees write the same session JSON. Raising it would re-parse every Codex rollout on the first start
+for no difference. The upgrade document says the Codex cache is kept.
+
+**Tests.** Step 1 (`e0d7debf`, `LC/codex-incremental-collection.test.ts`, "the Codex cache on the collection cache
+contract, on the memory storage"): through `HARNESS_ADAPTERS.codex.collectResult`, `readCodexUsageSessionsResult` and
+the incremental collector on `TestMemoryStorage` with the memory adapter, a warm full pass and an incremental pass
+with a resident index return the cold result (rows, warnings, observations, retirements, malformed and rejected
+counts, withheld and deferred counts) and read only the two archives that do not decompress; a changed rollout is
+read again by both; a rollout that changes form between passes is parsed once under its new path; one read under
+another path is served, cached under that path by the next pass, then hit; one that changed during its read is not
+kept and is read again; entries of another version are ignored and deleted by the first write; the file adapter
+keeps no cache for a home not on disk. That commit does not load on its own (it imports the adapter the next commit
+adds), as Fa's F1 commit. Shown instead by running the head tests against the base collector with the seam stubbed
+and never consulted: 14 of the new and moved cases fail there (every assertion that a hit happened, and the
+symlink case), and the file-adapter case passes, as expected.
+
+Moved to the memory storage (replaced, not duplicated), from the real-home describe of the same file: "emits one row
+for a session id two rollouts share…", "returns the full collection on a complete pass…", "re-reads one changed
+rollout…", "matches a full collection after rollouts are added, rewritten and deleted…", "re-reads a rollout whose
+stat changed, and drops the entry of a deleted one…", "returns the observations of every rollout sharing the id…",
+"emits the same copy of a shared session id…", "keeps a separate index per collector", the two "returns the
+remaining copy…" cases, "keeps the index equal to a full collection while a rollout is unreadable…", "matches a full
+collection while the archived directory cannot be walked…", "falls back to a complete pass when the cache no longer
+holds a sibling…", "uses the index up to the observation bound…"; and `LC/codex-work-cache.test.ts` (C05). Kept on a
+real home (the file adapter): C2's two guard tests (byte-identical), the state-database cases, "does not read a
+sibling back from a cache entry older than the index" (a cache file that cannot be written) and every cache case of
+`LC/codex-history.test.ts` (owner-only mode, symlinked cache path, archives).
+
+**Warm pass** (packet A's in-process alternation, C2's script: base and head trees in one process, two identical
+seeded homes on disk, synthetic fixture of 2,000 rollouts with a state row each, 50 rounds, the median after the
+fifth, three runs, one-minute load 3.8 to 4.6): full-cache pass +4.7 to +6.7 % (pair medians +5.4 to +5.8 %), incremental
+pass with a resident index +7.5 to +9.2 % (pair medians +7.2 to +9.3 %). Under the +20 % line. The cost is one
+storage Effect per rollout in place of a synchronous `stat`: no fingerprint is known before it, since the listing
+returns paths only and changing it belongs to the reading (C1). A lighter Effect shape measured the same within noise.
+
+**Census and first-start estimate.** Not run: no Codex rollout is re-read by this change, so there is no first-start
+cost to estimate, and the census only served that estimate.
+
+**Operator.** Back up the usage store before the first start on the data branch (`docs/local-store-upgrade.md`,
+"Claude sub-agent sidecars", point 6 and Rollback). `docs/public-package-interfaces.md` now lists
+`./codex-session-reading` in place of the removed `./internal/codex-history`.
