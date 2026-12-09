@@ -3,7 +3,6 @@ import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
 import * as SchemaIssue from 'effect/SchemaIssue';
 import type { CanonicalInstant } from './canonical-instant';
-import { isRecord } from './datasets';
 import { normalizeIsoTimestamp } from './provider-status';
 import { decodeOwned, storedGuard } from './schema-boundary';
 
@@ -355,30 +354,6 @@ export const parseWorkThreadLinkKey = (kind: WorkThreadLinkKind, key: string): P
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-const text = (value: unknown, maxLength: number): string | null =>
-  typeof value === 'string' && value.length <= maxLength ? value : null;
-const requiredText = (value: unknown, maxLength: number): string | null => {
-  const parsed = text(value, maxLength);
-  return parsed === null || parsed.trim().length === 0 ? null : parsed;
-};
-const optionalText = (value: unknown, maxLength: number): string | null | undefined => {
-  if (value === null || value === undefined) {
-    return null;
-  }
-  const parsed = requiredText(value, maxLength);
-  return parsed === null ? undefined : parsed;
-};
-const instant = (value: unknown): CanonicalInstant | null =>
-  typeof value === 'string' ? normalizeIsoTimestamp(value) : null;
-const oneOf = <const Values extends readonly string[]>(values: Values, value: unknown): Values[number] | undefined =>
-  typeof value === 'string' && (values as readonly string[]).includes(value) ? (value as Values[number]) : undefined;
-const optionalOneOf = <const Values extends readonly string[]>(
-  values: Values,
-  value: unknown,
-): Values[number] | null | undefined => (value === null || value === undefined ? null : oneOf(values, value));
-const hasOnlyKeys = (value: Record<string, unknown>, keys: readonly string[]): boolean =>
-  Object.keys(value).every((key) => keys.includes(key));
-
 export const isWorkThreadId = (value: unknown): value is string => typeof value === 'string' && UUID.test(value);
 
 // Field schemas shared by the stored rows below and the wire commands further down (plan 148).
@@ -388,6 +363,37 @@ const RequiredText = (maxLength: number) => Schema.String.check(Schema.isMaxLeng
 /** Absent, `undefined` or `null` all read as `null`. */
 const OptionalText = (maxLength: number) => Schema.optional(Schema.NullOr(RequiredText(maxLength)));
 const RevisionSchema = Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1));
+
+/**
+ * A list read the way the hand parser read it, `Array.prototype.map` then `every`: the length bound
+ * first, then each entry; a hole is skipped and kept, where `Schema.Array` would read it as
+ * `undefined` and refuse it.
+ */
+const HoleTolerantList = <S extends Schema.ConstraintDecoder<unknown>>(
+  item: S,
+  bounds: { readonly maximum: number; readonly minimum: number },
+) =>
+  Schema.declareConstructor<readonly S['Type'][]>()([], () => (input, _self, options) => {
+    if (!Array.isArray(input) || input.length < bounds.minimum || input.length > bounds.maximum) {
+      return Exit.fail(
+        new SchemaIssue.InvalidValue({
+          message: `Expected a list of ${bounds.minimum} to ${bounds.maximum} entries.`,
+        }),
+      );
+    }
+    const decode = Schema.decodeUnknownResult(item, options);
+    const entries: S['Type'][] = new Array(input.length);
+    for (let index = 0; index < input.length; index += 1) {
+      if (index in input) {
+        const decoded = decode(input[index]);
+        if (Result.isFailure(decoded)) {
+          return Exit.fail(new SchemaIssue.Pointer([index], decoded.failure.issue));
+        }
+        entries[index] = decoded.success;
+      }
+    }
+    return Exit.succeed(entries);
+  });
 
 // The stored-row schemas (plan 148 packet E2, decision 6). Each one is a yes/no guard (`storedGuard`: unknown
 // keys refused at every level) that accepts exactly what the hand guard it replaced accepted, pinned by
@@ -521,72 +527,41 @@ export const parseWorkThreadLink = (value: unknown): WorkThreadLink | null =>
       }
     : null;
 
-const textList = (value: unknown, maxLength: number, maxItems: number): readonly string[] | null => {
-  if (value === null || value === undefined) {
-    return [];
-  }
-  if (!Array.isArray(value) || value.length > maxItems) {
-    return null;
-  }
-  const items = value.map((item) => requiredText(item, maxLength));
-  return items.every((item): item is string => item !== null) ? items : null;
-};
+const WorkThreadEventSchema = Schema.Struct({
+  acknowledgedRemainders: Schema.optional(
+    Schema.NullOr(
+      HoleTolerantList(RequiredText(WORK_THREAD_BOUNDS.maxReason), {
+        maximum: WORK_THREAD_BOUNDS.maxAcknowledgedRemainders,
+        minimum: 0,
+      }),
+    ),
+  ),
+  at: StoredInstant,
+  eventId: WorkThreadIdSchema,
+  fromState: OptionalLiteral(WORK_THREAD_FOLLOW_STATES),
+  kind: Schema.Literals(WORK_THREAD_EVENT_KINDS),
+  linkKey: OptionalText(WORK_THREAD_BOUNDS.maxKey),
+  reason: OptionalText(WORK_THREAD_BOUNDS.maxNote),
+  threadId: WorkThreadIdSchema,
+  toState: OptionalLiteral(WORK_THREAD_FOLLOW_STATES),
+});
+const isStoredWorkThreadEvent = storedGuard(WorkThreadEventSchema);
 
-export const parseWorkThreadEvent = (value: unknown): WorkThreadEvent | null => {
-  if (
-    !(
-      isRecord(value) &&
-      hasOnlyKeys(value, [
-        'acknowledgedRemainders',
-        'at',
-        'eventId',
-        'fromState',
-        'kind',
-        'linkKey',
-        'reason',
-        'threadId',
-        'toState',
-      ])
-    )
-  ) {
-    return null;
-  }
-  const kind = oneOf(WORK_THREAD_EVENT_KINDS, value.kind);
-  const at = instant(value.at);
-  const fromState = optionalOneOf(WORK_THREAD_FOLLOW_STATES, value.fromState);
-  const toState = optionalOneOf(WORK_THREAD_FOLLOW_STATES, value.toState);
-  const linkKey = optionalText(value.linkKey, WORK_THREAD_BOUNDS.maxKey);
-  const reason = optionalText(value.reason, WORK_THREAD_BOUNDS.maxNote);
-  const acknowledgedRemainders = textList(
-    value.acknowledgedRemainders,
-    WORK_THREAD_BOUNDS.maxReason,
-    WORK_THREAD_BOUNDS.maxAcknowledgedRemainders,
-  );
-  if (
-    kind === undefined ||
-    at === null ||
-    fromState === undefined ||
-    toState === undefined ||
-    linkKey === undefined ||
-    reason === undefined ||
-    acknowledgedRemainders === null ||
-    !isWorkThreadId(value.eventId) ||
-    !isWorkThreadId(value.threadId)
-  ) {
-    return null;
-  }
-  return {
-    acknowledgedRemainders,
-    at,
-    eventId: value.eventId,
-    fromState,
-    kind,
-    linkKey,
-    reason,
-    threadId: value.threadId,
-    toState,
-  };
-};
+export const parseWorkThreadEvent = (value: unknown): WorkThreadEvent | null =>
+  isStoredWorkThreadEvent(value)
+    ? {
+        // A copy, holes kept (`slice`, as the hand parser's `map` kept them); absent or `null` reads as empty.
+        acknowledgedRemainders: value.acknowledgedRemainders?.slice() ?? [],
+        at: storedInstant(value.at),
+        eventId: value.eventId,
+        fromState: value.fromState ?? null,
+        kind: value.kind,
+        linkKey: value.linkKey ?? null,
+        reason: value.reason ?? null,
+        threadId: value.threadId,
+        toState: value.toState ?? null,
+      }
+    : null;
 
 // ---------------------------------------------------------------------------------------------
 // Commands from the wire, as Effect Schema (plan 148). The stored wait (`parseWait`) and the key
@@ -605,37 +580,6 @@ const WaitSchema = Schema.declareConstructor<WorkThreadWait | null>()([], () => 
     ? Exit.fail(new SchemaIssue.InvalidValue({ message: 'Expected a Work thread wait.' }))
     : Exit.succeed(wait);
 });
-
-/**
- * A list read the way the hand parser read it, `Array.prototype.map` then `every`: the length bound
- * first, then each entry; a hole is skipped and kept, where `Schema.Array` would read it as
- * `undefined` and refuse it.
- */
-const HoleTolerantList = <S extends Schema.ConstraintDecoder<unknown>>(
-  item: S,
-  bounds: { readonly maximum: number; readonly minimum: number },
-) =>
-  Schema.declareConstructor<readonly S['Type'][]>()([], () => (input, _self, options) => {
-    if (!Array.isArray(input) || input.length < bounds.minimum || input.length > bounds.maximum) {
-      return Exit.fail(
-        new SchemaIssue.InvalidValue({
-          message: `Expected a list of ${bounds.minimum} to ${bounds.maximum} entries.`,
-        }),
-      );
-    }
-    const decode = Schema.decodeUnknownResult(item, options);
-    const entries: S['Type'][] = new Array(input.length);
-    for (let index = 0; index < input.length; index += 1) {
-      if (index in input) {
-        const decoded = decode(input[index]);
-        if (Result.isFailure(decoded)) {
-          return Exit.fail(new SchemaIssue.Pointer([index], decoded.failure.issue));
-        }
-        entries[index] = decoded.success;
-      }
-    }
-    return Exit.succeed(entries);
-  });
 
 const LinkInputSchema = Schema.Struct({
   key: RequiredText(WORK_THREAD_BOUNDS.maxKey),
