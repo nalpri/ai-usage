@@ -5,12 +5,18 @@ import { chmodSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { DelegationQualification } from '@ai-usage/report-core/delegation-contracts';
+import type { FocusedReportSupport } from '@ai-usage/report-core/focused-report-query';
+import type { SerializedRow } from '@ai-usage/report-core/report-data';
 import { actualCost, normalizeUsageRow } from '@ai-usage/report-core/usage-row';
 import { REVIEW_ATTEMPT_BOUNDS } from '@ai-usage/report-core/work-attempts';
 import {
+  queryCurrentServedReportRevision,
+  queryCurrentServedReportRevisionBootstrap,
   queryLatestCheckoutStatusObservations,
   queryLatestJiraIssueObservations,
   queryLatestPullRequestObservations,
+  queryServedReportRevisionSupport,
+  queryServedRevisionData,
   querySkillObservations,
 } from '@ai-usage/usage-store/reader';
 import {
@@ -20,12 +26,14 @@ import {
   importLocalRows,
   importPullRequestObservations,
   type NewDelegationJob,
+  publishServedReportRevision,
   queryClaudeDesktopSessions,
   queryClaudeDesktopTurnDeclarations,
   recordDelegationEvaluation,
   requestDelegationJob,
   requestReviewAttempt,
   transitionDelegationJob,
+  updateUsageMachineLabel,
   usageStorePath,
 } from '@ai-usage/usage-store/testing';
 import {
@@ -1157,5 +1165,251 @@ describe('compare-stored-guards: work facts', () => {
       tablePresent: false,
       unreadable: 0,
     });
+  });
+});
+
+const servedRow = (sourceSessionId: string, rootSourceSessionId: string, minute: number): SerializedRow => ({
+  activeDate: `2026-10-20T08:${String(minute).padStart(2, '0')}:00.000Z`,
+  calls: 1,
+  costActual: 0.1,
+  costApprox: 0.1,
+  costKnown: true,
+  costQuota: 0,
+  date: `2026-10-20T08:${String(minute).padStart(2, '0')}:00.000Z`,
+  durationMs: 1000,
+  endDate: `2026-10-20T08:${String(minute).padStart(2, '0')}:00.000Z`,
+  freshTokens: 30,
+  harness: 'Claude Code',
+  lineDelta: 0,
+  linesAdded: 0,
+  linesDeleted: 0,
+  model: 'synthetic-model',
+  name: `Served ${sourceSessionId}`,
+  project: 'synthetic-project',
+  provider: 'Anthropic',
+  sessionLabel: `Served ${sourceSessionId}`,
+  source: {
+    harnessKey: 'claude',
+    machineId: machine.id,
+    machineLabel: machine.label,
+    rootSourceSessionId,
+    sourceSessionId,
+  },
+  tokCr: 0,
+  tokCw: 0,
+  tokIn: 10,
+  tokOut: 20,
+  tokenTotal: 30,
+  tools: 0,
+  turns: 1,
+});
+
+const servedSupport: FocusedReportSupport = {
+  analytics: {
+    averageDurationMs: null,
+    byHarness: [],
+    byModel: [],
+    byProvider: [],
+    costPer100Lines: null,
+    durationMs: 0,
+    durationRows: 0,
+    lineCount: 0,
+    linesA: 0,
+    linesD: 0,
+    meanCost: 0,
+    medianCost: 0,
+    pricedCount: 0,
+    recentSessions: 0,
+    sessionCount: 3,
+    tools: 0,
+    totalCost: 0,
+    turns: 0,
+    unpricedCount: 0,
+  },
+  filters: { limit: null, minTokens: 0, project: null, since: null, sort: 'date' },
+  generatedAt: '2026-10-21T21:10:00.000Z',
+  omittedRows: 0,
+  timeZone: 'UTC',
+};
+
+/**
+ * A disposable store with a published served revision: one campaign of two sessions and one plain session,
+ * then `extraRows`.
+ */
+const servedStore = async (
+  tamper: (db: Database) => void = () => undefined,
+  extraRows: readonly SerializedRow[] = [],
+): Promise<string> => {
+  const dbPath = await syntheticStore(() => undefined);
+  await Effect.runPromise(updateUsageMachineLabel({ dbPath, machine }));
+  await Effect.runPromise(
+    publishServedReportRevision({
+      assemble: () => ({
+        configFingerprint: 'c'.repeat(64),
+        generatedAt: servedSupport.generatedAt,
+        projectAliases: [],
+        projectGroupConfigs: [],
+        rows: [
+          servedRow('root', 'root', 1),
+          servedRow('child', 'root', 2),
+          servedRow('alone', 'alone', 3),
+          ...extraRows,
+        ],
+        sourceAuthorities: Array.from({ length: 3 + extraRows.length }, () => 'local-observed' as const),
+        support: servedSupport,
+      }),
+      dbPath,
+      now: Date.now(),
+      revision: 'revision-served',
+      ttlMs: 300_000,
+    }),
+  );
+  const db = new Database(dbPath);
+  try {
+    tamper(db);
+  } finally {
+    db.close();
+  }
+  return dbPath;
+};
+
+const succeeded = (count: number) => ({ failed: {}, succeeded: count });
+
+describe('compare-stored-guards served revision family', () => {
+  test('reads every page, campaign, anchor and lookup of the current revision and digests the results', async () => {
+    const dbPath = await servedStore();
+    const first = (await compareStoredGuards(dbPath)).servedRevision;
+    const second = (await compareStoredGuards(dbPath)).servedRevision;
+
+    expect(first.current).toBe('present');
+    expect(first.sessions).toMatchObject(succeeded(1));
+    expect(first.campaignChildren).toMatchObject(succeeded(1));
+    // Three distinct rows: the campaign (its root's identity) and the plain session on the page, and the
+    // campaign's other member among its children.
+    expect(first.sessionDetailAnchor).toMatchObject(succeeded(3));
+    expect(first.sessionLookup).toMatchObject(succeeded(3));
+    for (const kind of ['bootstrap', 'breakdown', 'overview', 'support'] as const) {
+      expect([kind, first[kind]]).toMatchObject([kind, succeeded(1)]);
+    }
+    expect(second).toEqual(first);
+    const text = JSON.stringify(first);
+    for (const secret of ['root', 'child', 'alone', 'synthetic', 'session-row-v1', path.dirname(dbPath)]) {
+      expect([secret, text.includes(secret)]).toEqual([secret, false]);
+    }
+  });
+
+  test('follows the cursor of every page of the sessions and of each campaign’s children', async () => {
+    // A third member, so the campaign's children (its members beside the root) span two pages too.
+    const dbPath = await servedStore(undefined, [servedRow('second', 'root', 4)]);
+    const paged = (await compareStoredGuards(dbPath, { servedPageSize: 1 })).servedRevision;
+    const whole = (await compareStoredGuards(dbPath)).servedRevision;
+
+    // One row a page: the campaign and the plain session make two pages of sessions, the campaign's two
+    // other members two pages of children; a whole page holds each.
+    expect(paged.sessions).toMatchObject(succeeded(2));
+    expect(paged.campaignChildren).toMatchObject(succeeded(2));
+    expect(whole.sessions).toMatchObject(succeeded(1));
+    expect(whole.campaignChildren).toMatchObject(succeeded(1));
+    // Every row is met, whatever page it was on: the root, its two other members and the plain session.
+    expect(paged.sessionDetailAnchor).toMatchObject(succeeded(4));
+    expect(paged.sessionDetailAnchor).toEqual(whole.sessionDetailAnchor);
+    expect(paged.sessionLookup).toEqual(whole.sessionLookup);
+    const text = JSON.stringify(paged);
+    for (const secret of ['root', 'child', 'alone', 'synthetic', 'session-row-v1', path.dirname(dbPath)]) {
+      expect([secret, text.includes(secret)]).toEqual([secret, false]);
+    }
+  });
+
+  test('counts a served read that a parser refuses by its error tag, reason and cause class', async () => {
+    const dbPath = await servedStore((db) => {
+      db.run(
+        "UPDATE served_report_rows SET row_json = json_set(row_json, '$.unknownField', 1) WHERE json_extract(row_json, '$.source.sourceSessionId') = 'alone'",
+      );
+    });
+    const comparison = (await compareStoredGuards(dbPath)).servedRevision;
+
+    expect(comparison.current).toBe('present');
+    expect(comparison.sessions.succeeded).toBe(0);
+    expect(Object.values(comparison.sessions.failed)).toEqual([1]);
+    expect(Object.keys(comparison.sessions.failed)[0]).toStartWith('UsageStoreError, ');
+    expect(Object.keys(comparison.sessions.failed)[0]).toEndWith(', SessionQueryValidationError');
+    expect(comparison.sessionLookup).toMatchObject(succeeded(0));
+  });
+
+  test('prints under each single read kind the digest of that read’s own result', async () => {
+    const dbPath = await servedStore();
+    const first = (await compareStoredGuards(dbPath)).servedRevision;
+    const second = (await compareStoredGuards(dbPath)).servedRevision;
+
+    // The digest of one successful read: the sha256 of the line holding the sha256 of its JSON.
+    const digestOf = (value: unknown): string => sha256(sha256(JSON.stringify(value)));
+    const { revision } = await Effect.runPromise(queryCurrentServedReportRevision({ dbPath }));
+    const scope = {
+      filters: { fields: {}, harness: [], machine: [], origin: [], query: '' },
+      range: { from: null, to: null },
+      revision,
+    };
+    const expected = {
+      bootstrap: digestOf(await Effect.runPromise(queryCurrentServedReportRevisionBootstrap({ dbPath }))),
+      breakdown: digestOf(
+        await Effect.runPromise(
+          queryServedRevisionData({
+            dbPath,
+            kind: 'breakdown',
+            request: { includeObservatory: true, query: scope },
+            revision,
+          }),
+        ),
+      ),
+      overview: digestOf(
+        await Effect.runPromise(
+          queryServedRevisionData({
+            dbPath,
+            kind: 'overview',
+            request: { includeAdvanced: true, query: scope, timeline: { dimension: 'model', granularity: 'week' } },
+            revision,
+          }),
+        ),
+      ),
+      support: digestOf(await Effect.runPromise(queryServedReportRevisionSupport({ dbPath, revision }))),
+    };
+    for (const kind of ['bootstrap', 'breakdown', 'overview', 'support'] as const) {
+      expect([kind, first[kind].resultsSha256]).toEqual([kind, expected[kind]]);
+      expect([kind, second[kind].resultsSha256]).toEqual([kind, expected[kind]]);
+    }
+    // Every kind's digest is its own: no two kinds print the same one, and none is the digest of no read.
+    const digests = Object.values(first)
+      .filter((count) => typeof count === 'object')
+      .map((count) => count.resultsSha256);
+    expect(digests).toHaveLength(8);
+    expect(new Set(digests).size).toBe(8);
+    expect(digests).not.toContain(sha256(''));
+  });
+
+  test('counts a refused session detail anchor under the anchor read, beside the lookup that still succeeds', async () => {
+    // The plain session's stored source row carries a source-control context its parser refuses: only the
+    // anchor reads that row's source.
+    const dbPath = await servedStore((db) => {
+      db.run(
+        `UPDATE served_report_rows SET source_row_json = json_set(source_row_json, '$.source.vcs', json('{"bogus":1}')) WHERE json_extract(source_row_json, '$.source.sourceSessionId') = 'alone'`,
+      );
+    });
+    const comparison = (await compareStoredGuards(dbPath)).servedRevision;
+
+    expect(comparison.sessions).toMatchObject(succeeded(1));
+    expect(comparison.sessionDetailAnchor).toMatchObject({
+      failed: { 'UsageStoreError, corrupt, Error': 1 },
+      succeeded: 2,
+    });
+    expect(comparison.sessionLookup).toMatchObject(succeeded(3));
+    expect(comparison.sessionDetailAnchor.resultsSha256).not.toBe(comparison.sessionLookup.resultsSha256);
+  });
+
+  test('names a missing current revision and reads nothing else', async () => {
+    const dbPath = await syntheticStore(() => undefined);
+    const comparison = (await compareStoredGuards(dbPath)).servedRevision;
+
+    expect(comparison.current).toStartWith('UsageStoreError, ');
+    expect(comparison.sessions).toEqual({ failed: {}, resultsSha256: sha256(''), succeeded: 0 });
   });
 });
