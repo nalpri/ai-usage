@@ -35,8 +35,8 @@ import {
 } from '@ai-usage/report-core/work-thread-view';
 import {
   assembleWorkThreadDetail,
+  assembleWorkThreadPage,
   assembleWorkThreadRows,
-  assembleWorkThreadSources,
   mergeWorkThreadEvents,
   mergeWorkThreadLinks,
   type WorkThreadFactRecords,
@@ -1269,7 +1269,14 @@ export const createSyntheticWorkThreadStore = (
       }
       const limit = Math.max(1, Math.min(query.limit, WORK_THREAD_VIEW_BOUNDS.maxPageSize));
       const next = offset + limit;
-      const page = reads.slice(offset, next);
+      const page = assembleWorkThreadPage(
+        runStates,
+        offset < reads.length
+          ? { kind: 'rows', reads: reads.slice(offset, next) }
+          : { kind: 'empty-page', evidence: sessionEvidence(sources.sessions, sources.branchCheckouts, []) },
+        machineId,
+        generatedAt,
+      );
       return Promise.resolve(
         structuredClone({
           combineSuggestions: combineSuggestions(),
@@ -1287,15 +1294,9 @@ export const createSyntheticWorkThreadStore = (
           ]
             .sort()
             .slice(0, WORK_THREAD_VIEW_BOUNDS.maxProjects),
-          rows: page.map((read) => read.row),
+          rows: page.rows,
           skippedEvents: 0,
-          sources: assembleWorkThreadSources(
-            runStates,
-            page.length === 0
-              ? { kind: 'empty-page', evidence: sessionEvidence(sources.sessions, sources.branchCheckouts, []) }
-              : { kind: 'rows', reads: page },
-            machineId,
-          ),
+          sources: page.sources,
         }),
       );
     },

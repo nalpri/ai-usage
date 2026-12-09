@@ -18,7 +18,11 @@ import {
 import { DELEGATION_LIVE_STATES, type DelegationExecutorHarness } from '@ai-usage/report-core/delegation-vocabulary';
 import type { ProviderStatus } from '@ai-usage/report-core/provider-status';
 import type { ReviewTargetDeclaration } from '@ai-usage/report-core/work-attempts';
-import type { ExecutorDeclaration, ExecutorObservation } from '@ai-usage/report-core/work-executors';
+import {
+  EXECUTOR_HARNESS_PROFILES,
+  type ExecutorDeclaration,
+  type ExecutorObservation,
+} from '@ai-usage/report-core/work-executors';
 import {
   type CandidateProvenance,
   qualifyReviewCandidates,
@@ -65,6 +69,7 @@ import { Effect } from 'effect';
 import type { RuntimeMode } from '../lib/foundation/runtime-mode';
 import type { DelegationFailure, DelegationOutcome } from '../lib/server/rpc/delegation';
 import { delegationOk } from '../lib/server/rpc/delegation';
+import type * as E2EFixture from './delegation-e2e-fixture.server';
 import { validateTrustedLocalRequest } from './local-request-trust.server';
 import {
   createResolveSessionRows,
@@ -323,7 +328,7 @@ const routeStatusOf = (
     missing: boundedList(candidate.qualificationActions),
     model: candidate.model,
     poolId: candidate.resourceId ?? candidate.id,
-    provider: candidate.harness === 'claude-code' ? 'anthropic' : 'openai',
+    provider: EXECUTOR_HARNESS_PROFILES[candidate.harness].provider,
     quota: {
       observedAt: quota?.generatedAt ?? null,
       provenance: freshness(candidate.provenance.quota),
@@ -495,18 +500,7 @@ const talliesOf = async (
   }
 };
 
-export const getDelegationSettingsForServer = async (
-  options: DelegationServerOptions = {},
-): Promise<DelegationOutcome<DelegationSettingsView>> => {
-  const mode = options.mode ?? getServerRuntimeMode();
-  options.signal?.throwIfAborted();
-  if (mode === 'demo') {
-    return demoFailure();
-  }
-  if (mode === 'e2e') {
-    const fixture = await import('./delegation-e2e-fixture.server');
-    return delegationOk(await fixture.e2eDelegationSettings());
-  }
+const liveSettings = async (options: DelegationServerOptions): Promise<DelegationOutcome<DelegationSettingsView>> => {
   const readers = options.readers ?? createDelegationServerReaders();
   const declared = await readers.readDeclarations();
   options.signal?.throwIfAborted();
@@ -586,25 +580,14 @@ const boundedJobViews = (
   return { jobs, omitted: views.length - jobs.length };
 };
 
-export const listDelegationJobsForServer = async (
-  input: DelegationJobsInput,
-  options: DelegationServerOptions = {},
-): Promise<
-  DelegationOutcome<{
-    readonly jobs: readonly DelegationJobWebView[];
-    readonly omitted: number;
-    readonly skipped: number;
-  }>
-> => {
-  const mode = options.mode ?? getServerRuntimeMode();
-  options.signal?.throwIfAborted();
-  if (mode === 'demo') {
-    return demoFailure();
-  }
-  if (mode === 'e2e') {
-    const fixture = await import('./delegation-e2e-fixture.server');
-    return delegationOk({ ...(await fixture.e2eDelegationJobs(input)), omitted: 0 });
-  }
+/** One answer of the jobs list: the views kept, the views cut at the tail, the rows that could not be read. */
+interface DelegationJobsPage {
+  readonly jobs: readonly DelegationJobWebView[];
+  readonly omitted: number;
+  readonly skipped: number;
+}
+
+const liveJobs: ReadPort<DelegationJobsInput, DelegationJobsPage> = async (input, options) => {
   const readers = options.readers ?? createDelegationServerReaders();
   const read = await readers.readJobs({
     limit: Math.min(input.limit ?? DELEGATION_WEB_BOUNDS.defaultListLimit, DELEGATION_WEB_BOUNDS.maxListLimit),
@@ -629,26 +612,14 @@ export const listDelegationJobsForServer = async (
   return delegationOk({ jobs, omitted, skipped: read.skipped });
 };
 
-export const getDelegationJobForServer = async (
-  input: DelegationJobInput,
-  options: DelegationServerOptions = {},
-): Promise<DelegationOutcome<DelegationJobWebView>> => {
-  const mode = options.mode ?? getServerRuntimeMode();
-  options.signal?.throwIfAborted();
-  if (mode === 'demo') {
-    return demoFailure();
-  }
-  const notFound: DelegationFailure = { kind: 'not-found', message: 'No delegation job has this id.' };
-  if (mode === 'e2e') {
-    const fixture = await import('./delegation-e2e-fixture.server');
-    const job = await fixture.e2eDelegationJob(input.jobId);
-    return job === null ? notFound : delegationOk(job);
-  }
+const jobNotFound = (): DelegationFailure => ({ kind: 'not-found', message: 'No delegation job has this id.' });
+
+const liveJob: ReadPort<DelegationJobInput, DelegationJobWebView> = async (input, options) => {
   const readers = options.readers ?? createDelegationServerReaders();
   const read = await readers.readJob(input.jobId);
   options.signal?.throwIfAborted();
   if (read.kind === 'store-missing' || read.kind === 'not-found') {
-    return notFound;
+    return jobNotFound();
   }
   if (read.kind !== 'ok') {
     return storeReadFailure(read, 'The delegation job');
@@ -711,28 +682,11 @@ const didNotComplete = (what: string): DelegationFailure => ({
   reason: 'engine-did-not-complete',
 });
 
-const modeGate = (options: CommandOptions): DelegationFailure | RuntimeMode => {
-  const mode = options.mode ?? getServerRuntimeMode();
-  options.signal?.throwIfAborted();
-  if (mode === 'demo') {
-    return demoFailure();
-  }
-  return mode;
-};
-
-export const saveDelegationSettingsForServer = async (
-  input: DelegationSaveSettingsInput,
-  execute: ExecuteDelegationCommand = executeDelegationCommand,
-  options: CommandOptions = {},
-): Promise<DelegationOutcome<DelegationSaveSettingsOutput>> => {
-  const mode = modeGate(options);
-  if (typeof mode !== 'string') {
-    return mode;
-  }
-  if (mode === 'e2e') {
-    const fixture = await import('./delegation-e2e-fixture.server');
-    return await fixture.saveE2EDelegationSettings(input);
-  }
+const liveSave: CommandPort<DelegationSaveSettingsInput, DelegationSaveSettingsOutput> = async (
+  input,
+  execute,
+  options,
+) => {
   const command = parseWebUsageEngineCommand({
     command: 'update-delegation-config',
     expectedRevision: input.expectedRevision,
@@ -784,19 +738,7 @@ export const simulationRequest = (input: DelegationSimulateInput): DelegationReq
   taskCategory: input.taskCategory,
 });
 
-export const simulateDelegationForServer = async (
-  input: DelegationSimulateInput,
-  execute: ExecuteDelegationCommand = executeDelegationCommand,
-  options: CommandOptions = {},
-): Promise<DelegationOutcome<DelegationQualification>> => {
-  const mode = modeGate(options);
-  if (typeof mode !== 'string') {
-    return mode;
-  }
-  if (mode === 'e2e') {
-    const fixture = await import('./delegation-e2e-fixture.server');
-    return delegationOk(await fixture.simulateE2EDelegation(input));
-  }
+const liveSimulate: CommandPort<DelegationSimulateInput, DelegationQualification> = async (input, execute, options) => {
   const command = parseWebUsageEngineCommand({
     command: 'qualify-delegation',
     purpose: 'simulation',
@@ -823,18 +765,7 @@ export const simulateDelegationForServer = async (
   return delegationOk(qualification);
 };
 
-export const cancelDelegationForServer = async (
-  input: DelegationCancelInput,
-  execute: ExecuteDelegationCommand = executeDelegationCommand,
-  options: CommandOptions = {},
-): Promise<DelegationOutcome<DelegationCancelOutput>> => {
-  const mode = modeGate(options);
-  if (typeof mode !== 'string') {
-    return mode;
-  }
-  if (mode === 'e2e') {
-    return runtimeFailure();
-  }
+const liveCancel: CommandPort<DelegationCancelInput, DelegationCancelOutput> = async (input, execute, options) => {
   const command = parseWebUsageEngineCommand({ command: 'cancel-delegation', jobId: input.jobId });
   if (command.command !== 'cancel-delegation') {
     throw new Error('Expected a delegation cancel command.');
@@ -854,18 +785,11 @@ export const cancelDelegationForServer = async (
 export const WEB_EVALUATION_AUTHOR = 'operator' as const;
 export const WEB_EVALUATION_AUTHOR_LABEL = 'web' as const;
 
-export const recordDelegationAcceptanceForServer = async (
-  input: DelegationRecordAcceptanceInput,
-  execute: ExecuteDelegationCommand = executeDelegationCommand,
-  options: CommandOptions = {},
-): Promise<DelegationOutcome<DelegationRecordAcceptanceOutput>> => {
-  const mode = modeGate(options);
-  if (typeof mode !== 'string') {
-    return mode;
-  }
-  if (mode === 'e2e') {
-    return runtimeFailure();
-  }
+const liveRecord: CommandPort<DelegationRecordAcceptanceInput, DelegationRecordAcceptanceOutput> = async (
+  input,
+  execute,
+  options,
+) => {
   const command = parseWebUsageEngineCommand({
     author: WEB_EVALUATION_AUTHOR,
     authorLabel: WEB_EVALUATION_AUTHOR_LABEL,
@@ -903,6 +827,120 @@ export const recordDelegationAcceptanceForServer = async (
   }
   return delegationOk({ evaluationId });
 };
+
+// ---------------------------------------------------------------------------------------------
+// Ports (demo, e2e or live, chosen once per call)
+// ---------------------------------------------------------------------------------------------
+
+type ReadPort<I, T> = (input: I, options: DelegationServerOptions) => Promise<DelegationOutcome<T>>;
+type CommandPort<I, T> = (
+  input: I,
+  execute: ExecuteDelegationCommand,
+  options: CommandOptions,
+) => Promise<DelegationOutcome<T>>;
+
+/** One method per operation: a new operation cannot skip the demo refusal or reach live code in e2e. */
+interface DelegationServerPorts {
+  readonly cancel: CommandPort<DelegationCancelInput, DelegationCancelOutput>;
+  readonly job: ReadPort<DelegationJobInput, DelegationJobWebView>;
+  readonly jobs: ReadPort<DelegationJobsInput, DelegationJobsPage>;
+  readonly record: CommandPort<DelegationRecordAcceptanceInput, DelegationRecordAcceptanceOutput>;
+  readonly save: CommandPort<DelegationSaveSettingsInput, DelegationSaveSettingsOutput>;
+  readonly settings: (options: DelegationServerOptions) => Promise<DelegationOutcome<DelegationSettingsView>>;
+  readonly simulate: CommandPort<DelegationSimulateInput, DelegationQualification>;
+}
+
+const refuseInDemo = (): Promise<DelegationFailure> => Promise.resolve(demoFailure());
+const refuseInRuntime = (): Promise<DelegationFailure> => Promise.resolve(runtimeFailure());
+
+const demoPorts: DelegationServerPorts = {
+  cancel: refuseInDemo,
+  job: refuseInDemo,
+  jobs: refuseInDemo,
+  record: refuseInDemo,
+  save: refuseInDemo,
+  settings: refuseInDemo,
+  simulate: refuseInDemo,
+};
+
+/** The synthetic runtime answers the reads, save and simulation from the fixture and refuses the other commands. */
+const e2ePorts = (fixture: typeof E2EFixture): DelegationServerPorts => ({
+  cancel: refuseInRuntime,
+  job: async (input) => {
+    const job = await fixture.e2eDelegationJob(input.jobId);
+    return job === null ? jobNotFound() : delegationOk(job);
+  },
+  jobs: async (input) => delegationOk({ ...(await fixture.e2eDelegationJobs(input)), omitted: 0 }),
+  record: refuseInRuntime,
+  save: async (input) => await fixture.saveE2EDelegationSettings(input),
+  settings: async () => delegationOk(await fixture.e2eDelegationSettings()),
+  simulate: async (input) => delegationOk(await fixture.simulateE2EDelegation(input)),
+});
+
+const livePorts: DelegationServerPorts = {
+  cancel: liveCancel,
+  job: liveJob,
+  jobs: liveJobs,
+  record: liveRecord,
+  save: liveSave,
+  settings: liveSettings,
+  simulate: liveSimulate,
+};
+
+/** Resolves the mode, throws an aborted request, then picks the bundle; only e2e loads the fixture module. */
+const delegationPortsFor = async (options: CommandOptions): Promise<DelegationServerPorts> => {
+  const mode = options.mode ?? getServerRuntimeMode();
+  options.signal?.throwIfAborted();
+  if (mode === 'demo') {
+    return demoPorts;
+  }
+  if (mode === 'e2e') {
+    return e2ePorts(await import('./delegation-e2e-fixture.server'));
+  }
+  return livePorts;
+};
+
+export const getDelegationSettingsForServer = async (
+  options: DelegationServerOptions = {},
+): Promise<DelegationOutcome<DelegationSettingsView>> => await (await delegationPortsFor(options)).settings(options);
+
+export const listDelegationJobsForServer = async (
+  input: DelegationJobsInput,
+  options: DelegationServerOptions = {},
+): Promise<DelegationOutcome<DelegationJobsPage>> => await (await delegationPortsFor(options)).jobs(input, options);
+
+export const getDelegationJobForServer = async (
+  input: DelegationJobInput,
+  options: DelegationServerOptions = {},
+): Promise<DelegationOutcome<DelegationJobWebView>> => await (await delegationPortsFor(options)).job(input, options);
+
+export const saveDelegationSettingsForServer = async (
+  input: DelegationSaveSettingsInput,
+  execute: ExecuteDelegationCommand = executeDelegationCommand,
+  options: CommandOptions = {},
+): Promise<DelegationOutcome<DelegationSaveSettingsOutput>> =>
+  await (await delegationPortsFor(options)).save(input, execute, options);
+
+export const simulateDelegationForServer = async (
+  input: DelegationSimulateInput,
+  execute: ExecuteDelegationCommand = executeDelegationCommand,
+  options: CommandOptions = {},
+): Promise<DelegationOutcome<DelegationQualification>> =>
+  await (await delegationPortsFor(options)).simulate(input, execute, options);
+
+export const cancelDelegationForServer = async (
+  input: DelegationCancelInput,
+  execute: ExecuteDelegationCommand = executeDelegationCommand,
+  options: CommandOptions = {},
+): Promise<DelegationOutcome<DelegationCancelOutput>> =>
+  await (await delegationPortsFor(options)).cancel(input, execute, options);
+
+export const recordDelegationAcceptanceForServer = async (
+  input: DelegationRecordAcceptanceInput,
+  execute: ExecuteDelegationCommand = executeDelegationCommand,
+  options: CommandOptions = {},
+): Promise<DelegationOutcome<DelegationRecordAcceptanceOutput>> =>
+  await (await delegationPortsFor(options)).record(input, execute, options);
 
 // ---------------------------------------------------------------------------------------------
 // Request-bound entry points (mutations validate the trusted local request first)

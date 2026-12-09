@@ -241,6 +241,30 @@ describe('delegation server: modes', () => {
     }
   });
 
+  test('an aborted request is thrown before the demo refusal, in every operation', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const aborted = { mode: 'demo', signal: controller.signal } as const;
+    const never: ExecuteDelegationCommand = () => Promise.reject(new Error('must not run'));
+    const operations: readonly (() => Promise<unknown>)[] = [
+      () => getDelegationSettingsForServer(aborted),
+      () => listDelegationJobsForServer({}, aborted),
+      () => getDelegationJobForServer({ jobId: JOB_ID }, aborted),
+      () => saveDelegationSettingsForServer({ delegation: {}, expectedRevision: 'x' }, never, aborted),
+      () =>
+        simulateDelegationForServer(
+          { checkoutPath: '/x', scope: { commit: 'HEAD', kind: 'commit' }, taskCategory: 'tests' },
+          never,
+          aborted,
+        ),
+      () => cancelDelegationForServer({ jobId: JOB_ID }, never, aborted),
+      () => recordDelegationAcceptanceForServer({ jobId: JOB_ID, verdict: 'accepted' }, never, aborted),
+    ];
+    for (const operation of operations) {
+      await expect(operation()).rejects.toMatchObject({ name: 'AbortError' });
+    }
+  });
+
   test('e2e answers the fixture for reads, save and simulation, and refuses commands', async () => {
     const e2e = { mode: 'e2e' } as const;
     const settings = await getDelegationSettingsForServer(e2e);
@@ -401,6 +425,33 @@ describe('delegation server: live reads', () => {
         modelResolved: 'claude-opus-4-1-20260901',
       },
     ]);
+  });
+
+  test('a Codex route is billed to the openai provider', async () => {
+    const [claudeDeclaration] = declared.executors.declarations;
+    if (claudeDeclaration === undefined) {
+      throw new Error('fixture: one executor declaration');
+    }
+    const withCodex: DelegationDeclarationsRead = {
+      ...declared,
+      executors: {
+        ...declared.executors,
+        declarations: [
+          ...declared.executors.declarations,
+          { ...claudeDeclaration, accountScope: 'work', harness: 'codex', model: 'gpt-5.3-codex' },
+        ],
+      },
+    };
+    const outcome = await getDelegationSettingsForServer({
+      mode: 'live',
+      readers: readers({ readDeclarations: () => Promise.resolve(withCodex) }),
+    });
+    if (outcome.kind !== 'ok') {
+      throw new Error(`settings: ${outcome.kind}`);
+    }
+    const codexRoute = outcome.data.routes.find((route) => route.harness === 'codex');
+    expect(codexRoute).toMatchObject({ accountScope: 'work', harness: 'codex', provider: 'openai' });
+    expect(outcome.data.routes.find((route) => route.harness === 'claude-code')?.provider).toBe('anthropic');
   });
 
   test('counts observed models over every job from the tallies, not from a window of the newest jobs', async () => {

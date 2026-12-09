@@ -208,10 +208,10 @@ lease, or subprocess exports. Production `report-data` code may import only
   proof expiry, and typed read failures. Opens only an existing database
   read-only and query-only; never creates, migrates, checkpoints, changes
   journal mode, or writes.
-- `./writer`: migrations, normalized imports, enrichment, transfer mutations,
-  source checkpoints/attempts, atomic served-revision publication, recovery,
-  retention, and explicit checkpointing. Production use is restricted to the
-  deep `usage-engine-runtime` and `usage-merge` owners.
+- `./writer`: migrations, normalized imports, write units, enrichment,
+  transfer mutations, source checkpoints/attempts, atomic served-revision
+  publication, recovery, retention, and explicit checkpointing. Production use
+  is restricted to the deep `usage-engine-runtime` and `usage-merge` owners.
 - `./testing`: temporary mixed read/write fixtures for tests and E2E only.
 
 There is deliberately no root export.

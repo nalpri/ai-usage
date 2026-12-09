@@ -20,6 +20,17 @@ import {
   WorkThreadCommandSchema,
 } from '@ai-usage/report-core/work-thread';
 import {
+  WORK_THREAD_BANDS,
+  WORK_THREAD_BASE_REMAINDER_KINDS,
+  WORK_THREAD_COUNTED_REMAINDER_KINDS,
+  WORK_THREAD_PLAIN_REMAINDER_KINDS,
+  WORK_THREAD_REMAINDER_SOURCES,
+  WORK_THREAD_SITUATION_ACTIONS,
+  WORK_THREAD_SITUATION_HINTS,
+  WORK_THREAD_SITUATION_REASONS,
+  WORK_THREAD_WAIT_BASES,
+} from '@ai-usage/report-core/work-thread-situation';
+import {
   WORK_THREAD_FACT_EVENT_KINDS,
   WORK_THREAD_SOURCE_STATES,
   WORK_THREAD_TABS,
@@ -131,6 +142,58 @@ const apiValue = (value: unknown): ApiPriceMeasurement | null => {
     return null;
   }
 };
+/*
+ * The most remainders one row can produce (`deriveWorkThreadSituation` plus the page's sessions
+ * remainder): one per native request it serves; per linked or reached source, at most 5 for a
+ * checkout (unread or failed, stale, files, commits, unknown counts), 9 for a pull request (unread
+ * or failed, stale, then changes requested, checks, conflict, behind base, unresolved threads,
+ * awaiting review, draft or ready to merge) and 3 for a ticket, each marker list bounded by the
+ * link bound, plus one per link with no marker at all; and 4 for the task (partial native-request
+ * coverage, sessions not all read, a running session, the page's sessions source).
+ */
+const MAX_REMAINDERS_PER_ROW =
+  WORK_THREAD_VIEW_BOUNDS.maxNativeRequests + (5 + 9 + 3 + 1) * WORK_THREAD_BOUNDS.maxLinksPerThread + 4;
+const remainderEvidence = {
+  key: boundedText(1, 4096),
+  observedAt: Schema.NullOr(instant),
+  source: Schema.Literals(WORK_THREAD_REMAINDER_SOURCES),
+} as const;
+// One member per kind: `taggedUnion` reads the kind first, then only the member it names.
+const remainder = taggedUnion('kind', [
+  Schema.Struct({ ...remainderEvidence, kind: Schema.Literal('native-request'), request: nativeRequest }),
+  Schema.Struct({
+    ...remainderEvidence,
+    kind: Schema.Literal('local-files'),
+    modified: Schema.NullOr(count),
+    staged: Schema.NullOr(count),
+    untracked: Schema.NullOr(count),
+  }),
+  ...WORK_THREAD_COUNTED_REMAINDER_KINDS.map((kind) =>
+    Schema.Struct({ ...remainderEvidence, kind: Schema.Literal(kind), count }),
+  ),
+  ...WORK_THREAD_BASE_REMAINDER_KINDS.map((kind) =>
+    Schema.Struct({
+      ...remainderEvidence,
+      kind: Schema.Literal(kind),
+      baseRef: Schema.NullOr(boundedText(0, WORK_THREAD_BOUNDS.maxKey)),
+    }),
+  ),
+  Schema.Struct({ ...remainderEvidence, kind: Schema.Literal('source-unavailable'), outcome: text }),
+  ...WORK_THREAD_PLAIN_REMAINDER_KINDS.map((kind) =>
+    Schema.Struct({ ...remainderEvidence, kind: Schema.Literal(kind) }),
+  ),
+]);
+/** A task's reading, computed per read by report-core; the browser words it and never derives it. */
+const reading = Schema.Struct({
+  band: Schema.Literals(WORK_THREAD_BANDS),
+  situation: Schema.Struct({
+    action: Schema.Literals(WORK_THREAD_SITUATION_ACTIONS),
+    hint: Schema.Literals(WORK_THREAD_SITUATION_HINTS),
+    reason: Schema.Literals(WORK_THREAD_SITUATION_REASONS),
+    remainders: boundedArray(remainder, MAX_REMAINDERS_PER_ROW),
+  }),
+  waitSince: Schema.Struct({ at: instant, basis: Schema.Literals(WORK_THREAD_WAIT_BASES) }),
+});
 const reference = Schema.Struct({
   threadId: id,
   title: boundedText(1, WORK_THREAD_BOUNDS.maxTitle),
@@ -156,6 +219,7 @@ export const workThreadRowSchema = Schema.Struct({
     }),
     WORK_THREAD_VIEW_BOUNDS.maxMarksPerRow,
   ),
+  reading,
   runningSessions: count,
   sessionCount: count,
   thread,
