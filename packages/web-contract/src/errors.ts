@@ -1,7 +1,6 @@
 import { contractSchema } from '@ai-usage/report-core/schema-boundary';
 import * as Schema from 'effect/Schema';
-import { type InferOutput, optional, picklist, strictObject } from 'valibot';
-import { PublicMessage, PublicReason, publicMessageSchema, publicReasonSchema } from './schema-conventions';
+import { PublicMessage, PublicReason } from './schema-conventions';
 
 export const publicErrorFamilies = [
   'Conflict',
@@ -17,23 +16,14 @@ export const publicErrorFamilies = [
 
 export type PublicErrorFamily = (typeof publicErrorFamilies)[number];
 
-export const publicErrorSchema = strictObject({
-  message: publicMessageSchema,
-  reason: optional(publicReasonSchema),
-  tag: picklist(publicErrorFamilies),
-});
-
-export type PublicError = InferOutput<typeof publicErrorSchema>;
-export const publicErrorDataSchema = strictObject({
-  reason: optional(publicReasonSchema),
-});
-
-/** A closed public error: one family, a bounded message and an optional stable reason (ADR 0106 twin). */
+/** A closed public error: one family, a bounded message and an optional stable reason (ADR 0106). */
 export const PublicError = Schema.Struct({
   message: PublicMessage,
   reason: Schema.optional(PublicReason),
   tag: Schema.Literals(publicErrorFamilies),
 });
+
+export type PublicError = typeof PublicError.Type;
 
 /** The data every shared public error family carries: at most a stable reason. */
 export const PublicErrorData = Schema.Struct({

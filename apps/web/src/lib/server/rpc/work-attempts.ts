@@ -1,4 +1,8 @@
 import {
+  parseWorkAttemptsListOutput,
+  parseWorkAttemptsReleaseOutput,
+  parseWorkAttemptsStartOutput,
+  parseWorkAttemptsStopOutput,
   type WorkAttemptsListErrorTag,
   type WorkAttemptsListInput,
   type WorkAttemptsListOutput,
@@ -9,13 +13,8 @@ import {
   type WorkAttemptsStopInput,
   type WorkAttemptsStopOutput,
   workAttemptsContract,
-  workAttemptsListOutputSchema,
-  workAttemptsReleaseOutputSchema,
-  workAttemptsStartOutputSchema,
-  workAttemptsStopOutputSchema,
 } from '@ai-usage/web-contract/work-attempts';
 import { implement } from '@orpc/server';
-import { parse } from 'valibot';
 
 /**
  * A `workAttempts.list` read that failed for a reason the server already worded for the browser: the
@@ -113,11 +112,11 @@ export const createWorkAttemptsRpcRouter = (dependencies: WorkAttemptsRpcDepende
   return {
     stop: workAttempts.stop.handler(
       async ({ errors, input, signal }): Promise<WorkAttemptsStopOutput> =>
-        await runWorkEngineCommand(
-          () => dependencies.stop(input, signal),
-          (value) => parse(workAttemptsStopOutputSchema, value),
-          { errors, fallback: 'The stop request did not complete.', ...(signal === undefined ? {} : { signal }) },
-        ),
+        await runWorkEngineCommand(() => dependencies.stop(input, signal), parseWorkAttemptsStopOutput, {
+          errors,
+          fallback: 'The stop request did not complete.',
+          ...(signal === undefined ? {} : { signal }),
+        }),
     ),
     list: workAttempts.list.handler(async ({ errors, input, signal }): Promise<WorkAttemptsListOutput> => {
       let answer: unknown;
@@ -134,26 +133,26 @@ export const createWorkAttemptsRpcRouter = (dependencies: WorkAttemptsRpcDepende
         throw errors.Unavailable({ cause: error, data: {}, message: LIST_UNAVAILABLE_MESSAGE });
       }
       try {
-        return parse(workAttemptsListOutputSchema, answer);
+        return parseWorkAttemptsListOutput(answer);
       } catch (error) {
         throw errors.Unavailable({ cause: error, data: {}, message: LIST_UNAVAILABLE_MESSAGE });
       }
     }),
     release: workAttempts.release.handler(
       async ({ errors, input, signal }): Promise<WorkAttemptsReleaseOutput> =>
-        await runWorkEngineCommand(
-          () => dependencies.release(input, signal),
-          (value) => parse(workAttemptsReleaseOutputSchema, value),
-          { errors, fallback: 'The release could not be recorded.', ...(signal === undefined ? {} : { signal }) },
-        ),
+        await runWorkEngineCommand(() => dependencies.release(input, signal), parseWorkAttemptsReleaseOutput, {
+          errors,
+          fallback: 'The release could not be recorded.',
+          ...(signal === undefined ? {} : { signal }),
+        }),
     ),
     start: workAttempts.start.handler(
       async ({ errors, input, signal }): Promise<WorkAttemptsStartOutput> =>
-        await runWorkEngineCommand(
-          () => dependencies.start(input, signal),
-          (value) => parse(workAttemptsStartOutputSchema, value),
-          { errors, fallback: 'The review could not be started.', ...(signal === undefined ? {} : { signal }) },
-        ),
+        await runWorkEngineCommand(() => dependencies.start(input, signal), parseWorkAttemptsStartOutput, {
+          errors,
+          fallback: 'The review could not be started.',
+          ...(signal === undefined ? {} : { signal }),
+        }),
     ),
   };
 };
