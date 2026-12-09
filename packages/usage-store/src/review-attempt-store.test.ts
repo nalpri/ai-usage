@@ -1487,3 +1487,203 @@ describe('a stored review attempt that decodes but fails its shape check', () =>
     }
   });
 });
+
+describe('stored review attempt columns read through the converted guards (plan 148 packet E2)', () => {
+  const SESSION = '3a7b1c2d-4e5f-4a6b-8c7d-9e0f1a2b3c4d';
+  const scopeJson = {
+    base: 'range-base',
+    baseSha: 'b'.repeat(40),
+    fileCount: 2,
+    files: [
+      { additions: 2, coverage: 'partial', deletions: 1, path: 'src/a.ts', previousPath: null, status: 'modified' },
+      { additions: 0, coverage: 'binary', deletions: 0, path: 'b.bin', previousPath: 'a.bin', status: 'copied' },
+    ],
+    headSha: 'a'.repeat(40),
+    includedBytes: 40,
+    includedLines: 3,
+    kind: 'range',
+    parentCount: 1,
+    patchBytes: 90,
+    patchLines: 7,
+    patchSha256: 'e'.repeat(64),
+    repositoryPrefix: 'packages/a/',
+    subject: null,
+    truncated: true,
+    workingTreeDirty: true,
+  };
+  const codexGuaranteeJson = {
+    accountFingerprint: 'f'.repeat(16),
+    approvalPolicy: 'never',
+    cliVersion: '0.163.0',
+    effort: null,
+    externalTools: 'disabled',
+    kind: 'codex-app-server',
+    managedPolicy: 'inherited',
+    model: 'gpt-model',
+    networkAccess: false,
+    sandbox: 'read-only',
+  };
+
+  /** A running attempt, then the planted columns, written past the table's checks as a damaged row would be. */
+  const plant = async (assignments: Readonly<Record<string, unknown>>): Promise<string> => {
+    const dbPath = await createStore();
+    await run(
+      requestReviewAttempt({ attempt: newAttempt({ attemptId: 'attempt-1', launchSessionId: SESSION }), dbPath }),
+    );
+    await run(transitionReviewAttempt({ at: LATER, attemptId: 'attempt-1', dbPath, patch: { state: 'running' } }));
+    const names = Object.keys(assignments);
+    if (names.length > 0) {
+      const raw = new Database(dbPath);
+      try {
+        raw.exec('PRAGMA ignore_check_constraints = ON');
+        raw
+          .query(`UPDATE review_attempts SET ${names.map((name) => `${name} = ?`).join(', ')} WHERE attempt_id = ?`)
+          .run(...(Object.values(assignments) as never[]), 'attempt-1');
+      } finally {
+        raw.close();
+      }
+    }
+    return dbPath;
+  };
+
+  const tuple = (fields: Partial<UnreadableReviewAttempt> = {}): UnreadableReviewAttempt => ({
+    attemptId: 'attempt-1',
+    endedAt: null,
+    executorHarness: 'claude-code',
+    launchSessionId: SESSION,
+    releasedAt: null,
+    state: 'running',
+    ...fields,
+  });
+
+  test('a codex guarantee and a frozen range read back as stored', async () => {
+    const dbPath = await plant({
+      executor_harness: 'codex',
+      guarantee_json: JSON.stringify(codexGuaranteeJson),
+      scope_json: JSON.stringify(scopeJson),
+    });
+    const read = await run(queryReviewAttempts({ dbPath }));
+    expect(read).toMatchObject({ skipped: 0, truncated: false, unreadable: [] });
+    expect(read.attempts[0]?.guarantee).toStrictEqual<unknown>(codexGuaranteeJson);
+    expect(read.attempts[0]?.scope).toStrictEqual<unknown>(scopeJson);
+  });
+
+  const accepted: readonly {
+    readonly assignments: Readonly<Record<string, unknown>>;
+    readonly expected: Partial<ReviewAttempt>;
+    readonly name: string;
+  }[] = [
+    { assignments: { declaration_json: null }, expected: { declaration: null }, name: 'no stored declaration' },
+    {
+      assignments: { declaration_json: '{"harness":"cursor"}' },
+      expected: { declaration: null },
+      name: 'a stored declaration the executor parser refuses',
+    },
+    {
+      assignments: { requested_at: '2026-10-22T12:00:00+02:00' },
+      expected: { requestedAt: NOW },
+      name: 'a request instant with an offset',
+    },
+    {
+      assignments: { checkout_path: '/home/fixture//work/project/' },
+      expected: { target },
+      name: 'a checkout path with doubled and trailing slashes',
+    },
+    {
+      assignments: { exit_code: -1, validations_json: '["ran tests"]' },
+      expected: { exitCode: -1, validations: ['ran tests'] },
+      name: 'a negative exit code and one validation',
+    },
+  ];
+  for (const entry of accepted) {
+    test(`${entry.name}: read, normalized as before`, async () => {
+      const dbPath = await plant(entry.assignments);
+      const read = await run(queryReviewAttempts({ dbPath }));
+      expect(read).toMatchObject({ attempts: [entry.expected], skipped: 0, unreadable: [] });
+    });
+  }
+
+  const refused: readonly {
+    readonly assignments: Readonly<Record<string, unknown>>;
+    readonly expected: UnreadableReviewAttempt;
+    readonly name: string;
+  }[] = [
+    {
+      assignments: { guarantee_json: JSON.stringify({ ...codexGuaranteeJson, networkAccess: true }) },
+      expected: tuple(),
+      name: 'a codex guarantee with network access',
+    },
+    {
+      assignments: {
+        guarantee_json: JSON.stringify({
+          cliVersion: '2.1.306',
+          effort: null,
+          managedSettings: 'absent',
+          model: null,
+          safeMode: true,
+          settingSources: [],
+          tools: ['Read', 'Bash'],
+        }),
+      },
+      expected: tuple(),
+      name: 'a claude guarantee with a write tool',
+    },
+    {
+      assignments: {
+        scope_json: JSON.stringify({
+          ...scopeJson,
+          fileCount: REVIEW_ATTEMPT_BOUNDS.maxScopeFiles + 1,
+          files: Array.from({ length: REVIEW_ATTEMPT_BOUNDS.maxScopeFiles + 1 }, () => scopeJson.files[0]),
+        }),
+      },
+      expected: tuple(),
+      name: 'a scope listing one file over its bound',
+    },
+    {
+      assignments: { scope_json: JSON.stringify({ ...scopeJson, files: [{ ...scopeJson.files[0], extra: 1 }] }) },
+      expected: tuple(),
+      name: 'a scope file with an unknown key',
+    },
+    {
+      assignments: { scope_json: JSON.stringify({ ...scopeJson, truncated: false }) },
+      expected: tuple(),
+      name: 'a scope whose truncation does not match its counts',
+    },
+    {
+      assignments: { scope_json: JSON.stringify({ ...scopeJson, repositoryPrefix: 'packages/../' }) },
+      expected: tuple(),
+      name: 'a scope whose repository prefix climbs out',
+    },
+    {
+      assignments: {
+        validations_json: JSON.stringify(Array.from({ length: REVIEW_ATTEMPT_BOUNDS.maxValidations + 1 }, () => 'x')),
+      },
+      expected: tuple(),
+      name: 'validations over their bound',
+    },
+    { assignments: { validations_json: '{"0":"a"}' }, expected: tuple(), name: 'validations stored as an object' },
+    { assignments: { checkout_origin: null }, expected: tuple(), name: 'a checkout path without its origin' },
+    {
+      assignments: { project_label: 'x'.repeat(REVIEW_ATTEMPT_BOUNDS.maxText + 1) },
+      expected: tuple(),
+      name: 'a project label over its bound',
+    },
+    { assignments: { pid: -1 }, expected: tuple(), name: 'a negative pid' },
+    {
+      assignments: { ended_at: LATER, release_evidence: 'process-absent', state: 'lost' },
+      expected: tuple({ endedAt: LATER, state: 'lost' }),
+      name: 'a release evidence without its instant on a lost row',
+    },
+  ];
+  for (const entry of refused) {
+    test(`${entry.name}: counted in skipped and listed with the same tuple`, async () => {
+      const dbPath = await plant(entry.assignments);
+      expect(await run(queryReviewAttempts({ dbPath, machineId: MACHINE }))).toEqual({
+        attempts: [],
+        skipped: 1,
+        truncated: false,
+        unreadable: [entry.expected],
+      });
+    });
+  }
+});

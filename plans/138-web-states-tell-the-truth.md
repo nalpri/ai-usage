@@ -1558,3 +1558,81 @@ converts the settings read only, the recipe plan 137 D1 applied to the Work read
   from a served failure to the hydrated browser read is covered by reading.
 - Left as a follow-up: the jobs reads (`jobs`, `job`, used by `features/work/delegations/**`) and the
   mutations still answer `DelegationClientResult`; converting the jobs read is its own item.
+
+## Execution note (2026-12-07): Packet E, step E4, the Delegation jobs read
+
+The follow-up the E2 note names: the Delegations section of Session intake (`/work/sessions`) read the recent
+jobs as a value (`{ ok: false }`) that Query cached as a success, so a failure said "Delegations unavailable
+({tag}: {message})." with no Retry, and a failed poll replaced a list already on screen. The packet's STOP is
+lifted for this read, as it was for the settings.
+
+- Client (`apps/web/src/lib/rpc/delegation-client.ts`): `jobs` answers `DelegationJobsOutput` and rejects
+  every failure. The settings read's error class and failure builder are generalised rather than doubled:
+  `DelegationSettingsReadError` is renamed `DelegationReadError` (the settings files changed their imports
+  only), and one `read` helper serves both reads. A defined error keeps its tag, message and reason; anything
+  else keeps the jobs read's fixed text, "Delegation jobs are unavailable.", with the oRPC code the settings
+  fallback gets (`Unavailable` for an expected transport failure, `UNEXPECTED` otherwise); an abort, the
+  caller's or the transport's, is re-thrown as itself. The job detail and the commands keep
+  `DelegationClientResult`.
+- Query (`query/options/delegation.ts`): the jobs options take the output as data and the failure as the
+  query's error; `delegationJobsHaveLive` reads the output. A failed re-read keeps the list Query had, and the
+  poll goes on at the interval that kept list implies (5 s while a listed job is live, 30 s otherwise; 30 s
+  with no list). `retryOnMount` is false for a failure younger than the stale time (30 s) and true for an
+  older one: there is no prefetch of the jobs, but the query stays cached when the section is left, so a
+  section mounted again soon after its read failed shows that failure and its Retry instead of saying
+  "Reading delegations…" and asking again, while one mounted after an older failure asks again rather than
+  present it as current (the same age rule as a kept list). The poll, Retry and the invalidation after a
+  cancel or an acceptance always ask again.
+- Decision (`features/work/delegations/work-delegations-model.ts`, `workDelegationsShown`): over the failure
+  the section keeps (`createRetainedQueryFailure`, through a Retry and the poll's re-reads, until a read
+  answers) and the list Query holds. The failure is shown whether or not a list is kept, above it when there
+  is one; the section says "Reading delegations…" only with neither a list nor a failure, so never of a read
+  that has already failed. There is no served failure: the document load reads no jobs and the query is
+  disabled on the server, so the server HTML says "Reading delegations…" and the browser reads on hydration.
+  Adding a server read of the jobs would be a load and dehydration change, not made here.
+- Section (`features/work/delegations/work-delegations.svelte`): the failure is the query's only, shown
+  through `WorkReadFailure` (unchanged; its Retry is `refetchAll` over the section's jobs options) with the
+  label "Delegations". The alert says "Delegations could not be read: {message} This does not establish that
+  there are no delegations.", plus " Retry failed." after a failed Retry; {message} is the server's message,
+  "Delegation jobs are unavailable.", or "The request did not complete." for an error that is not a
+  `DelegationReadError`. The region says "Delegations is temporarily unavailable." (shown, not announced).
+  The "Delegations are unavailable." and "Delegations unavailable ({tag}: {message})." branches are gone. The
+  `jobs` prop (a test render seam) narrows to `DelegationJobsOutput`; failure renders go through a query
+  client the fixture is handed.
+- Tests: `rpc/delegation-client.test.ts` (jobs read: the output, defined errors, the fallback judged as the
+  settings fallback is for each cause, aborts); `query/options/delegation.test.ts` (a failing read is the
+  error with no data and polls at 30 s; a failed re-read keeps the list and polls at its interval; a section
+  that mounts after a fresh failure does not ask again, one that mounts after an older failure does); a new `features/work/delegations/work-delegations-failure.test.ts`
+  (the decision as a table, and over sequences of a real Query observer with `WorkReadFailure`'s Retry);
+  `work-delegations.ssr.test.ts` (reading on the server; a first failure, a kept list under a failed re-read,
+  fixed text, one live region, through a seeded query client); three cases appended to `e2e/work.spec.ts`
+  (first read fails then Retry; a Retry that fails again; a failed poll keeps the jobs with the failure above,
+  and the next answering poll removes it), axe clean on the failure states.
+- Limit: a Retry that answers removes the region, and focus falls to the page body as on the other Work
+  surfaces (`WorkReadFailure` takes no `recoveredFocus`; not changed here).
+- Left unread: one job's detail (client `job`, `delegationJobQueryOptions`, `delegationJobIsLive`) has no
+  reader in `apps/web/src` outside tests; it was not converted (a dead-code item, not this one).
+
+## Execution note — 2026-12-07, the unavailable region states only what it knows
+
+Note (a) of the retry reviews: the shared unavailable region said "<label> is temporarily unavailable."
+whatever the failure. It is given no failure kind and shows a server refusal, an unreadable or incompatible
+store, a failed chunk import and a render error alike; a render error repeats with the same data and an
+incompatible store does not pass on its own, so "temporarily" was a promise the region cannot keep.
+
+- Rule: the shared region says "<label> is unavailable." and, after a failed Retry, "<label> is unavailable.
+  Retry failed. Try again." (`shell/unavailable-region-retry.ts`, `unavailableRegionStatus`). The render
+  failure status of `shell/recoverable-region.svelte` and the compact Retry's tooltip of
+  `shell/unavailable-region.svelte` ("<label> is unavailable. Retry.") use the same base sentence. New copy,
+  offered for the operator's reading.
+- No caller passes or owns a failure kind (Skills, Machine fleet, Provider quota, Report view, Delegation
+  settings, the Work reads, the render boundary), so none relies on the word.
+- Left unchanged, same words but owned by a site that names its failure or by the server: the report request
+  refusal, `report/core/report-errors.ts` ("Report data is temporarily unavailable."),
+  `report/actions/quota-history-owner.svelte`, `sessions/detail/session-detail-chunk-retry.svelte`, and the
+  server messages of `lib/server/rpc/report.ts` and `lib/server/rpc/handler.server.ts`.
+- Tests: `shell/unavailable-region-retry.test.ts` (new: the sentence with and without a failed Retry),
+  `shell/unavailable-region.ssr.test.ts` (new: the rendered status and the compact tooltip); the expected
+  sentence updated in `destination-modules.surface.test.ts`, `work-delegations.ssr.test.ts`,
+  `e2e/region-recovery.spec.ts`, `e2e/report-module-retry.spec.ts`, `e2e/dashboard.spec.ts`,
+  `e2e/delegation.spec.ts` and `e2e/work.spec.ts`.

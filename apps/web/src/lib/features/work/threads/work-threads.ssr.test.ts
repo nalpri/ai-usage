@@ -840,9 +840,12 @@ describe('session cascade SSR presentation', () => {
     expect(body).not.toContain('<h1');
     expect(body).toContain('<a class="wt-button" href="/work?task=full">Open full page</a>');
     expect(body).toContain('aria-label="Close task detail"');
-    expect(body).not.toContain('← My work');
+    expect(body).not.toContain('← Work');
     expect(body).not.toContain('One task at a time');
-    expect(html(Detail, { ...cascadeProps, data: payments })).toMatch(PAGE_HEADING_PATTERN);
+    const page = html(Detail, { ...cascadeProps, data: payments });
+    expect(page).toMatch(PAGE_HEADING_PATTERN);
+    // As a full page the task leads back to its destination by the rail's name.
+    expect(page).toContain('>← Work</a>');
   });
   test('the list marks the task shown beside it and no other', () => {
     const props = {
@@ -860,6 +863,54 @@ describe('session cascade SSR presentation', () => {
     expect(selected.split('aria-current="true"').length - 1).toBe(1);
     expect(selected).toContain(
       `aria-current="true" class="wt-task-row" data-work-thread="${WORK_THREADS_FIXTURE_IDS.payments}"`,
+    );
+  });
+});
+
+// A link that leaves the app keeps `↗` for sight and tells a screen reader it opens a new tab instead.
+const NEW_TAB_LINK_PATTERN = /<a [^>]*target="_blank"[^>]*>(.*?)<\/a>/g;
+// The space before the arrow separates the visible label from the announced suffix.
+const NEW_TAB_SUFFIX = ' <span aria-hidden="true">↗</span><span class="wt-sr">(opens in a new tab)</span>';
+const MARKUP_PATTERN = /<[^>]+>/g;
+
+describe('work thread link glyphs', () => {
+  test('every link that leaves the app hides its arrow and announces the new tab', async () => {
+    const listBody = html(List, {
+      dataset: list,
+      rows: list.rows,
+      query,
+      timeZone: 'UTC',
+      href: () => '/work',
+      onOpen: noop,
+      onFilter: noop,
+      onMore: noop,
+    });
+    const detailBodies = await Promise.all(
+      Object.values(WORK_THREADS_FIXTURE_IDS).map(async (id) =>
+        html(Detail, { ...baseDetailProps, data: await detail(id) }),
+      ),
+    );
+    const labels = new Set<string>();
+    for (const body of [listBody, ...detailBodies]) {
+      const links = [...body.matchAll(NEW_TAB_LINK_PATTERN)].map((match) => match[1]?.trim() ?? '');
+      for (const link of links) {
+        expect({ link, announced: link.endsWith(NEW_TAB_SUFFIX) }).toEqual({ link, announced: true });
+        labels.add(link.slice(0, -NEW_TAB_SUFFIX.length).replaceAll(MARKUP_PATTERN, '').trim());
+      }
+      // The arrow appears once per new-tab link and nowhere else.
+      expect(body.split('↗').length - 1).toBe(links.length);
+    }
+    // One link per site that leaves the app: combination preview, Jira intake, the row's PR and
+    // ticket artifacts, the GitHub marker and the task's primary action.
+    expect([...labels]).toEqual(
+      expect.arrayContaining([
+        'SHOP-3100',
+        'SHOP-3001',
+        'PR #1487',
+        'SHOP-2085',
+        'Open PR #1487 on GitHub',
+        'Open PR on GitHub',
+      ]),
     );
   });
 });

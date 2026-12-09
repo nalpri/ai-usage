@@ -1178,79 +1178,113 @@ changed.
   delegation settings model): gzip 344,228 B to 344,333 B (+105 B), brotli
   300,983 B to 301,152 B (+169 B). No `Bundle-Growth:` line was needed.
 
-## Execution note (2026-12-07): packet E2, stored delegation jobs and evaluations
+## Execution note (2026-12-07): packet E2, review attempts
 
-Executed on `plan-148-e2-delegation-stored-rows`, on top of `190282c6`, as
-item `r8-148-E2-delegation` of the 2026-12-06 campaign. Plan 133's seam is
-in place: the delegation store decodes each JSON column with `anyJsonValue`
-under fail-read and hands the record to report-core's parsers, so the
-conversion lives in `report-core/src/delegation-job.ts`, not in the store.
-`delegation-store.ts` is unchanged.
+Executed on `plan-148-e2-review-attempt-stored-rows`, on top of `a4dc942d`,
+as item `r8-148-E2-review` of the 2026-12-06 campaign. The review attempt
+family is not in the E2 list above; the seam inventory names it
+(`review_attempts.*`).
 
-- **Converted** to schemas used as yes or no stored guards (`storedGuard`,
-  decision 6): `parseFrozenDelegationScope`, `parseDelegationExecutedScope`,
-  `parseDelegationHarnessGuarantee`, the usage, `parseDelegationJobResult`,
-  `parseDelegationJob` with its stored request, qualification snapshot and
-  selection, `unreadableDelegationJobFromColumns`,
-  `isDelegationVerdictForKind` and `parseDelegationEvaluation`. The wire
-  parser `parseDelegationEvaluationInput` decides acceptance with one
-  schema through `decodeOwned` and names its issues with the same field
-  schemas, same text and order. Each stored parser builds its result from
-  the original values, in the same key order, instants normalized as
-  before. The stored request, its checkout, scope and client keep reading
-  keys this version does not know (a rest record) and the parser still
-  drops them; the qualification snapshot is still checked for its version
-  and id only and kept as stored.
-- **Failure policies unchanged**: unparseable text fails the read as
-  `corrupt` (the store's seam), a row of the wrong shape is skipped and
-  counted, and a refused job is still offered for release through the same
-  `unreadable` tuple. The plan's "delegation jobs … null" text was stale.
-- **Oracle first, on unchanged code**:
-  `packages/report-core/src/delegation-job.characterization.test.ts`, 3,610
-  cases through the job and evaluation parsers, the four nested parsers,
-  the release columns, the verdict predicate and the evaluation input (with
-  each edge label form), accepted ones with the digest of their exact
-  output; four store cases in `delegation-store.test.ts` through
-  `queryDelegationJobs` (a result kind that disagrees with its review, an
-  extra key in a strict nested fact, a qualification with only version and
-  id, a request with an unknown key). The table passes unchanged after
-  every conversion commit.
-- **One Effect behaviour matched explicitly**: C3's `BoundedList` puts its
-  length bound on the encoded side, which `storedGuard` does not decode
-  (it decodes `Schema.toType`), so the stored lists use
-  `Schema.Array(entry).check(Schema.isMaxLength(n))`. The table caught it
-  (lists one past their bound read as accepted).
-- **ES-03 (qualification half-checked)**: resolved by the engine's full
-  re-check (`parseDelegationQualification` on the record
-  `readDelegationQualification` returns), not by a stricter store read: a
-  full check in the store would refuse rows it accepts today (ADR 0075
-  rule 3, decision 6). The store's check of version, id and purpose is
-  left as it is.
-- **Store-copy comparison**: the delegation family of
-  `tools/compare-stored-guards.ts` now also digests the release tuples
-  (they were counted by id only, and this packet rewrites how they are
-  built). On a `VACUUM INTO` copy of the real store, the branch and a
-  detached worktree of `190282c6` with the tool copied in gave
-  byte-identical outputs. The copy and the worktree were deleted.
-- **Suppressions**: the complexity suppression of
-  `parseDelegationEvaluationInput` is removed (Biome reports it as having
-  no effect once the issue list is a separate function); the file size
-  suppression and the view's complexity suppression stay. None added.
-- **Hand guards still embedded**: C3's `parseDelegationReviewResult` and
-  `parseDelegationSelection` through `Schema.declare` (C3 exported no
-  schema), `isPrintableSkillObservationText` through C3's `BoundedText`,
-  `isRenderableMultilineText` and `normalizeIsoTimestamp` through
-  `Schema.makeFilter`.
-- **Residual difference outside JSON**: as in C3, the strict decode refuses
-  an object with a symbol key, which the hand guards ignored; no stored
-  column can hold one.
-- **First load**: not the expected 0 B. `bun bundle/closure-delta.ts`
-  against a build of `190282c6` reports +55 B gzip (+55 B brotli, +229 B
-  raw, verdict "reported", far under the tripwire). The browser reaches
-  `delegation-job.ts` through `DELEGATION_JOB_BOUNDS`
-  (`web-contract/src/delegation.ts`), and the module's top-level
-  `storedGuard(...)` calls are not tree-shaken, so the delegation route
-  chunk (outside the report first load) carries the new schemas, and
-  `storedGuard` itself now lands in the shared `schema-boundary` chunk,
-  which is in the first load: that helper is the +55 B. No
-  `Bundle-Growth:` line is needed.
+- **Oracle first, on unchanged code** (`51654a28`):
+  `packages/report-core/src/work-attempts-characterization.test.ts`, 1,882
+  stored shapes fed through `parseReviewAttempt`, `parseReviewAttemptScope`,
+  `parseReviewHarnessGuarantee` and `unreadableReviewAttemptFromColumns`, each
+  result pinned whole (refused, or the sha256 of the exact output with key
+  order, holes and `-0` included): every state, result kind, acceptance and
+  release evidence, each optional column absent and present, scope files at
+  and over the bound, each file status and coverage, repository prefixes,
+  one over each bound, extra keys at each level, array holes, unsafe
+  integers, a declaration absent and present. Store cases in
+  `review-attempt-store.test.ts` read planted columns through
+  `queryReviewAttempts`. All passed on `a4dc942d` before any conversion.
+- **Conversion** (`264c383c` scope, `2b329d89` guarantee, `c768078a`
+  attempt): each parser checks its input with one `storedGuard` (unknown keys
+  refused at every level, the scope and guarantee schemas nested in the
+  attempt schema) and builds its result from the original values, with the
+  same normalization (instants, checkout path). The leaf checks reuse the
+  predicates the hand guards used and the cross-field rules are filters, so
+  acceptance is unchanged; the table passes unchanged. The setting source
+  and tool lists keep their hand check as a declared guard, because
+  `Array.prototype.every` skips holes and an element-wise array schema would
+  refuse them. One known difference outside JSON: an own symbol key, which
+  `Object.keys` ignored and the schema refuses; no caller can produce one (the
+  store builds the attempt as an object literal from columns and
+  `JSON.parse` output, the collector builds the scope as a literal). The
+  failure policies stay in the store (a JSON column that does not decode
+  fails the read as `corrupt`; a refused row is skipped, counted and listed
+  by `unreadableReviewAttemptFromColumns`, unchanged).
+- **Hand guards still embedded**: `parseExecutorDeclarations` (the store
+  re-parses the stored declaration with it first; the attempt schema checks
+  only an object or `null`), and `unreadableReviewAttemptFromColumns`, kept as
+  it was so the release tuple of a refused row cannot move.
+- **Store-copy comparison** (operator answer of 2026-12-05):
+  `tools/compare-stored-guards.ts` gained a `reviewAttempts` family
+  (`64d00ce5`) that reads every stored attempt through `queryReviewAttempts`,
+  one read per (machine, target, state) partition. On a `VACUUM INTO` copy of
+  the real store, the outputs of the branch and of a detached worktree of
+  `a4dc942d` were byte-identical (no truncated read, no stored row newly
+  rejected). The characterization table remains the evidence for shapes a
+  store copy does not hold. The copy and the worktree were deleted.
+- **First load**: the converted parsers stay out of it. They sit in a lazy
+  chunk two route nodes share; the initial closure grew by 120 B gzip (brotli
+  +111 B), one more export of the shared Effect Schema chunk and the chunk
+  renames it causes (`bun bundle/closure-delta.ts` against a build of
+  `a4dc942d`).
+
+## Execution note (2026-12-07): packet E2, collection facts
+
+Executed on `plan-148-e2-collection-fact-stored-rows`, on top of `b9546b58`,
+as item `r9-148-E2-collection-facts` of the 2026-12-06 campaign. It covers
+four stored fact families that collection keeps beside the usage rows: Codex
+work observations, skill observations, session launch edges with their
+evidence, and RTK savings enrichments.
+
+- **Oracles first, on unchanged code** (`f3bc39b3`).
+  `packages/report-core/src/collection-facts-characterization.test.ts` is a
+  table of 1,137 stored shapes fed through `parseCodexWorkObservation`,
+  `parseSkillObservation`, `parseSessionLaunchEdge` and
+  `parseSessionLaunchEvidence`. Each result is pinned whole: refused, a thrown
+  class and message, or the sha256 of the exact output. The RTK guard has its
+  own table in `packages/usage-store/src/rtk-savings.test.ts`, with
+  `rtkSavingsFromRow` pinned beside it. Store-level cases read tampered rows
+  back through `queryCodexWorkObservations`, `querySkillObservations`,
+  `querySessionLaunchEdges` and `queryReportRows`, and count the refused rows.
+  All of them passed on `b9546b58` before any conversion.
+- **Conversion, one family per commit** (`6bcfc587`, `0b7317e1`,
+  `2600da3b`, `da69bd3d`). Each guard is now an Effect schema used through
+  `storedGuard`, a yes or no answer. Each parser still builds its result from
+  the original values: instants are normalized, skill texts are trimmed, and a
+  missing nullable skill field reads as `null`. Cross-field rules are filters
+  that reuse the old comparisons on normalized instants. The tables pass
+  unchanged. Two Effect defaults had to be matched. First, `Schema.Array`
+  refuses an array hole, but the hand guard skipped holes in an asynchronous
+  Codex request's question list, so that list is a declared array. Second,
+  `Schema.optionalKey` refuses an `undefined` value, but the skill
+  store passes column values as they come, so nullable skill fields use
+  `Schema.optional`. The RTK schema lives in usage-store beside its type and
+  uses report-core's `storedGuard`. Failure policies are unchanged: the stores
+  skip and count, an import rejects. No query, schema version or migration
+  changed.
+- **Inputs outside the table.** The parsers receive parsed JSON and object
+  literals that stores and collectors build. Symbol keys, accessors and
+  inherited properties never reach them, so the tables leave them out. Effect
+  answers differently on those inputs: it refuses a symbol key that
+  `Object.keys` ignored, and it reads an inherited property.
+- **Comparison family** (`59bed969`). `tools/compare-stored-guards.ts` gains
+  `collectionFacts`. It reads the three tables back through their store
+  queries, partitioned so that no read is truncated. It reports counts, the
+  skipped counters (the three skill refusal counters included), failed and
+  truncated reads, rows no read reached, and sha256 digests of the returned
+  values. The RTK enrichments are read by `queryReportRows`, so the existing
+  `usageRows` family covers them.
+- **Store-copy comparison** (operator answer of 2026-12-06): the tool ran on a
+  `VACUUM INTO` copy of the real store, once on the branch and once on a
+  detached worktree of `b9546b58` with the tool file copied in. The two
+  outputs were byte-identical, `usageRows` included. No read was truncated,
+  failed or left rows unread. The copy and the worktree were deleted.
+- **First load**: 347,550 B gzip on the base and 347,610 B on the branch, +60 B
+  (brotli +36 B), measured with `bun bundle/closure-delta.ts` against a
+  build of `b9546b58`. Browser-side modules import both converted report-core
+  modules: the Work attention client takes `CODEX_WORK_BOUNDS` and the skills
+  contract takes `isPrintableSkillObservationText`. The growth is in the
+  `schema-boundary` chunk. No `Bundle-Growth:` line was needed.
