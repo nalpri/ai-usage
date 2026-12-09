@@ -69,15 +69,14 @@ The CLI relays only those parsed fields and still discards the rest of the
 engine's stderr. A store-only read starts no engine and ignores `LOG_LEVEL`
 and `LOG_FORMAT`. The demo (`bun run demo`) and the production browser harness
 build their own environment, so a log setting exported in the shell does not
-reach them. The production web
-server refuses to start (its startup hook reads the three values), while the
-Vite dev server keeps running and fails every request with the error. The web
-server refuses in every runtime mode, including the e2e mode whose log sink is
-silent, so a value exported in the shell also breaks the dev server the browser
-tests start. `bun run dev` passes `AI_USAGE_LOG_DIR` through to the engine and
-the web server but not `LOG_LEVEL` or `LOG_FORMAT` (turbo runs its dev tasks in
-strict environment mode), so under it those two are neither honoured nor
-refused.
+reach them. The production web server refuses to start (its startup hook
+reads the three values), while the Vite dev server keeps running and fails
+every request with the error. The web server refuses in every runtime mode,
+including the e2e mode whose log sink is silent, so a value exported in
+the shell also breaks the dev server the browser tests start. `bun run dev`
+passes `AI_USAGE_LOG_DIR` through to the engine and the web server but not
+`LOG_LEVEL` or `LOG_FORMAT` (turbo runs its dev tasks in strict environment
+mode), so under it those two are neither honoured nor refused.
 
 Operator settings:
 
