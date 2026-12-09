@@ -610,6 +610,31 @@ describe('incremental Codex collection on the memory storage', () => {
     expect(observationKeys(readable)).toEqual(['one:exposed:alpha']);
   });
 
+  test('reads a rollout again after a pass found it unreadable, even once it is back at the key its index entry had', async () => {
+    const onePath = writeRollout('rollout-one.jsonl', rollout({ id: 'one', minute: 1, skill: 'alpha', total: 100 }));
+    const indexedMtime = stamp;
+    writeRollout('rollout-two.jsonl', rollout({ id: 'two', minute: 2, skill: 'beta', total: 200 }));
+    const collect = createCodexIncrementalCollector();
+    await runCached(collect({ complete: true }), storage);
+
+    touch(onePath);
+    await runCached(collect({ complete: false }), withUnreadable(new Set(['rollout-one.jsonl'])));
+
+    // The unreadable pass dropped the index entry: a key that matches it again is not a reason to trust it.
+    storage.setMtime(onePath, indexedMtime);
+    const reads: string[] = [];
+    const recording = withOverrides(storage, {
+      readLines: (filePath, visit, limits) => {
+        reads.push(path.basename(filePath));
+        return storage.readLines(filePath, visit, limits);
+      },
+    });
+    const back = await runCached(collect({ complete: false }), recording);
+    expect(reads).toEqual(['rollout-one.jsonl']);
+    expect(comparable(back)).toEqual(comparable(await fullCollection()));
+    expect(observationKeys(back)).toEqual(['one:exposed:alpha']);
+  });
+
   test('matches a full collection while the archived directory cannot be walked and once it can again', async () => {
     // An archived rollout and an active one share a session id and expose one skill: one
     // observation identity, two copies. In session order the archived copy wins it.
@@ -1608,6 +1633,36 @@ describe('the Codex cache on the collection cache contract, on the memory storag
 
     await runOn(collectCodexResult, storage, store);
     expect(storage.takeReads()).toEqual(brokenArchives);
+  });
+
+  test('a reading made under another path is not cached under the listed path, even when that file is back unchanged', async () => {
+    const { storage, write } = seed();
+    const store = createMemoryCodexSessionCacheStore();
+    const plainName = 'rollout-2026-01-01T00-01-00-plain.jsonl';
+    const plainPath = `${day}/${plainName}`;
+    await runOn(collectCodexResult, storage, store);
+    storage.takeReads();
+    // The session went on, the archive was written, and the plain file disappeared during the read, then came back
+    // with the size and mtime the listing saw once the read had followed the rollout to the archive.
+    const content = rollout({ id: 'plain', minute: 1, skill: 'alpha', total: 120 });
+    const listedMtime = 1_900_000_000_000;
+    write(plainPath, content);
+    storage.setMtime(plainPath, listedMtime);
+    write(`${plainPath}.zst`, archive(content));
+    storage.moveOnRead(plainPath, () => storage.remove(plainPath));
+    storage.changeOnRead(`${plainPath}.zst`, () => {
+      storage.writeText(plainPath, content);
+      storage.setMtime(plainPath, listedMtime);
+    });
+
+    const racing = await runOn(collectCodexResult, storage, store);
+    expect(storage.takeReads()).toEqual([...brokenArchives, plainName, `${plainName}.zst`].sort());
+    expect(racing.rows.find((row) => row.source?.sourceSessionId === 'plain')?.tokIn).toBe(110);
+
+    // The listed path holds no entry for the archive's reading, so the next pass reads the plain file itself.
+    const next = await runOn(collectCodexResult, storage, store);
+    expect(storage.takeReads()).toEqual([...brokenArchives, plainName].sort());
+    expect(next).toEqual(await runOn(collectCodexResult, storage, createMemoryCodexSessionCacheStore()));
   });
 
   test('a rollout that changed during its read is served but not cached, and read again by the next pass', async () => {
