@@ -1,5 +1,6 @@
 import { isRecord } from '@ai-usage/report-core/datasets';
 import type { ApiPriceMeasurement } from '@ai-usage/report-core/provenance';
+import { decodeOwned } from '@ai-usage/report-core/schema-boundary';
 import {
   parseSessionDetailRequest,
   type SessionDetailAnchorResult,
@@ -28,6 +29,7 @@ import {
   parseSessionQueryRequest,
   type SessionLookupRequest,
   type SessionLookupResult,
+  SessionPresentationRowSchema,
   sessionCampaignChildrenFingerprint,
   sessionCampaignCostFields,
   sessionLookupFingerprint,
@@ -37,6 +39,7 @@ import {
   sessionQueryPageOffset,
 } from '@ai-usage/report-core/session-query';
 import { parseSessionVcsContext, type SessionVcsContext } from '@ai-usage/report-core/session-vcs';
+import { Result } from 'effect';
 import { SERVED_REPORT_PROJECTION_SCHEMA_VERSION, type SqliteQueryBinding } from './served-revision';
 import { hydrateCampaignSummaries } from './session-campaign-summaries-sqlite';
 import { createSessionQueryExactRevisionCache } from './session-query-exact-revision-cache';
@@ -487,14 +490,26 @@ const campaignItemCte = (useExactCostSort: boolean): string => `campaign_items A
   GROUP BY visible.campaign_key
 )`;
 
-const parsePresentationRow = (serialized: string): SessionPresentationRow =>
-  JSON.parse(serialized) as SessionPresentationRow;
+const decodePresentationRow = decodeOwned(SessionPresentationRowSchema);
+
+/**
+ * One stored presentation row (`row_json`) of the served revision, decoded at the read. A row the schema
+ * refuses fails the whole read (a page or total silently missing a row would misreport usage); the next
+ * publication rewrites the revision. Text that is not JSON fails as `JSON.parse` always made it fail.
+ */
+export const parseServedPresentationRow = (serialized: string): SessionPresentationRow => {
+  const row: unknown = JSON.parse(serialized);
+  if (Result.isFailure(decodePresentationRow(row))) {
+    throw new Error('Report revision contains an invalid session presentation row');
+  }
+  return row as SessionPresentationRow;
+};
 
 const campaignDisplayRow = (record: ItemRecord): SessionPresentationRow => {
   if (record.row_json === undefined) {
     throw new Error('Session query database omitted a paged campaign root');
   }
-  const root = parsePresentationRow(record.row_json);
+  const root = parseServedPresentationRow(record.row_json);
   const rootWithoutModelAttribution = { ...root };
   Reflect.deleteProperty(rootWithoutModelAttribution, 'modelSegments');
   Reflect.deleteProperty(rootWithoutModelAttribution, 'costQuota');
@@ -792,13 +807,13 @@ const runCampaignChildren = (
   return {
     campaignKey: request.campaignKey,
     itemCount: count.item_count,
-    items: rows.slice(0, request.query.pageSize).map(({ row_json }) => parsePresentationRow(row_json)),
+    items: rows.slice(0, request.query.pageSize).map(({ row_json }) => parseServedPresentationRow(row_json)),
     nextCursor: hasMore
       ? sessionQueryNextCursor(request.query, requestFingerprint, offset + request.query.pageSize)
       : null,
     requestFingerprint,
     revision: request.query.revision,
-    root: rootRecord ? parsePresentationRow(rootRecord.row_json) : null,
+    root: rootRecord ? parseServedPresentationRow(rootRecord.row_json) : null,
     sessionCount: count.session_count,
   };
 };
@@ -842,8 +857,8 @@ const runNeighbors = (
   );
   return {
     found: neighbor !== null,
-    next: neighbor?.next_json ? parsePresentationRow(neighbor.next_json) : null,
-    previous: neighbor?.previous_json ? parsePresentationRow(neighbor.previous_json) : null,
+    next: neighbor?.next_json ? parseServedPresentationRow(neighbor.next_json) : null,
+    previous: neighbor?.previous_json ? parseServedPresentationRow(neighbor.previous_json) : null,
     requestFingerprint,
     revision: request.query.revision,
   };
@@ -1054,7 +1069,7 @@ const runSessionLookup = (
     throw new Error('Report revision session row identity is not unique');
   }
   const record = records[0] ?? lookupBySourceSession(database, request, trace);
-  const row = record ? parsePresentationRow(record.row_json) : null;
+  const row = record ? parseServedPresentationRow(record.row_json) : null;
   return {
     found: row !== null,
     requestFingerprint: sessionLookupFingerprint(request),

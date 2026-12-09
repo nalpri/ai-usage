@@ -222,6 +222,66 @@ const openRowsDatabase = async (
 const openFixtureDatabase = async (): Promise<{ database: TestQueryDatabase; dbPath: string }> =>
   openRowsDatabase(rows);
 
+const fixtureRow = (sourceSessionId: string): SerializedRow => {
+  const target = rows.find((candidate) => candidate.source?.sourceSessionId === sourceSessionId);
+  if (!target) {
+    throw new Error(`Missing fixture row ${sourceSessionId}`);
+  }
+  return target;
+};
+
+/** A published fixture revision whose one stored presentation row (`row_json`) holds `rowJson`. */
+const openFixtureWithRowJson = async (sourceSessionId: string, rowJson: string): Promise<TestQueryDatabase> => {
+  const published = await openFixtureDatabase();
+  published.database.close();
+  const writerDatabase = new Database(published.dbPath);
+  try {
+    const changed = writerDatabase
+      .query('UPDATE served_report_rows SET row_json = ? WHERE revision = ? AND row_id = ?')
+      .run(rowJson, 'revision-a', sessionRowIdentity(fixtureRow(sourceSessionId)));
+    if (changed.changes !== 1) {
+      throw new Error('Expected exactly one stored presentation row to replace');
+    }
+  } finally {
+    writerDatabase.close();
+  }
+  return openServedDatabase(published.dbPath, 'revision-a');
+};
+
+const INVALID_PRESENTATION_ROW_MESSAGE = 'Report revision contains an invalid session presentation row';
+
+const malformedRowJsonCases: readonly { kind: string; message: string | null; rowJson: string }[] = [
+  { kind: 'an object of the wrong shape', message: INVALID_PRESENTATION_ROW_MESSAGE, rowJson: '{"unexpected":true}' },
+  { kind: 'an array', message: INVALID_PRESENTATION_ROW_MESSAGE, rowJson: '[]' },
+  {
+    kind: 'a row with a wrongly typed total',
+    message: INVALID_PRESENTATION_ROW_MESSAGE,
+    rowJson: JSON.stringify({ ...enrichSessionPresentationRow(fixtureRow('standalone-a')), tokenTotal: 'many' }),
+  },
+  // Text that is not JSON already failed every read, with SQLite's "malformed JSON" where a JSON function
+  // reads the row first or the runtime's JSON syntax error otherwise; that failure is kept as it is.
+  { kind: 'text that is not JSON', message: null, rowJson: '{invalid' },
+];
+
+/**
+ * What a read threw: `<class name>: <message>` when the message is pinned (a decoded refusal is the
+ * reader's plain `Error`), `an Error` when only the failure is pinned.
+ */
+const readFailure = (read: () => unknown, pinnedMessage: string | null): string => {
+  try {
+    read();
+  } catch (error) {
+    if (!(error instanceof Error)) {
+      return 'not an Error';
+    }
+    return pinnedMessage === null ? 'an Error' : `${error.constructor.name}: ${error.message}`;
+  }
+  return 'no failure';
+};
+
+const expectedFailure = (pinnedMessage: string | null): string =>
+  pinnedMessage === null ? 'an Error' : `Error: ${pinnedMessage}`;
+
 describe('durable session query SQLite projections', () => {
   test('hydrates full chronology in the existing batch while preserving filtered costs and classifier rollups', async () => {
     const instant = (minute: number) => new Date(Date.UTC(2026, 6, 1, 10, minute)).toISOString();
@@ -465,6 +525,60 @@ describe('durable session query SQLite projections', () => {
       ).toThrow('invalid JSON');
     } finally {
       database.close();
+    }
+  });
+
+  test.each(malformedRowJsonCases)('fails every presentation row read on $kind in a stored row', async (malformed) => {
+    const { campaignKey } = sessionCampaignIdentityForRow(enrichSessionPresentationRow(fixtureRow('campaign-root')));
+    const pageRequest = queryRequest({ pageSize: 200 });
+    const childrenRequest = { campaignKey, query: pageRequest };
+    const neighborRequest = { query: pageRequest, rowId: sessionRowIdentity(fixtureRow('standalone-a')) };
+    const neighbor = projectSessionNeighbors(rows, neighborRequest);
+    const neighborTarget = (neighbor.previous ?? neighbor.next)?.source?.sourceSessionId;
+    if (typeof neighborTarget !== 'string') {
+      throw new Error('Expected a neighbor of the fixture row');
+    }
+    const reads: { read: (database: TestQueryDatabase) => unknown; target: string }[] = [
+      {
+        read: (database) => executeMaterializedSessionQuery(database, 'sessions', pageRequest),
+        target: 'standalone-a',
+      },
+      {
+        read: (database) => executeMaterializedSessionQuery(database, 'campaign-children', childrenRequest),
+        target: 'campaign-child-a',
+      },
+      {
+        read: (database) => executeMaterializedSessionQuery(database, 'campaign-children', childrenRequest),
+        target: 'campaign-root',
+      },
+      {
+        read: (database) => executeMaterializedSessionQuery(database, 'neighbors', neighborRequest),
+        target: neighborTarget,
+      },
+      {
+        read: (database) =>
+          executeMaterializedSessionQuery(database, 'session-lookup', {
+            revision: 'revision-a',
+            rowId: sessionRowIdentity(fixtureRow('standalone-b')),
+          }),
+        target: 'standalone-b',
+      },
+    ];
+    for (const { read, target } of reads) {
+      const sound = await openFixtureDatabase();
+      try {
+        expect(() => read(sound.database)).not.toThrow();
+      } finally {
+        sound.database.close();
+        resetSessionQueryTotalsCacheForTests();
+      }
+      const database = await openFixtureWithRowJson(target, malformed.rowJson);
+      try {
+        expect(readFailure(() => read(database), malformed.message)).toBe(expectedFailure(malformed.message));
+      } finally {
+        database.close();
+        resetSessionQueryTotalsCacheForTests();
+      }
     }
   });
 

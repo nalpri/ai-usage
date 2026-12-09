@@ -18,12 +18,16 @@ import {
   REPORT_AUDIT_FIXTURE_SEED,
 } from '@ai-usage/report-core/report-budgets';
 import type { SerializedRow } from '@ai-usage/report-core/report-data';
-import { enrichSessionPresentationRow } from '@ai-usage/report-core/session-query';
+import { enrichSessionPresentationRow, sessionRowIdentity } from '@ai-usage/report-core/session-query';
 import { localTimeRowFields } from '@ai-usage/report-core/test-fixtures/local-time-row';
 import { Effect } from 'effect';
 import { executeFocusedReportQuery } from './focused-report-query-sqlite';
 import { createServedRevisionQueryDatabase } from './served-revision';
-import { assertSessionQueryDatabase, type SessionQuerySqliteDatabase } from './session-query-sqlite';
+import {
+  assertSessionQueryDatabase,
+  resetSessionQueryTotalsCacheForTests,
+  type SessionQuerySqliteDatabase,
+} from './session-query-sqlite';
 import { publishServedReportRevision, updateUsageMachineLabel } from './writer';
 
 const UNBOUNDED_PRESENTATION_SCAN_PATTERN = /SELECT\s+row_json\s+FROM\s+session_rows\s+ORDER BY/u;
@@ -190,6 +194,159 @@ const fixture = async (): Promise<{ database: TestQueryDatabase; revisionDirecto
   const database = openServedFixture(dbPath, 'revision-a');
   return { database, revisionDirectory };
 };
+
+const INVALID_PRESENTATION_ROW_MESSAGE = 'Report revision contains an invalid session presentation row';
+const INVALID_SUPPORT_MESSAGE = 'Report revision session query database contains invalid support context';
+
+/** A published fixture revision with one stored value replaced by a direct write. */
+const fixtureWithStoredValue = async (
+  replace: { readonly column: 'row_json'; readonly name: string } | { readonly column: 'support_json' },
+  serialized: string,
+): Promise<TestQueryDatabase> => {
+  const revisionDirectory = await mkdtemp(path.join(tmpdir(), 'ai-usage-focused-malformed-'));
+  temporaryDirectories.add(revisionDirectory);
+  const dbPath = await publishFixture(revisionDirectory, rows, support);
+  const writerDatabase = new Database(dbPath);
+  try {
+    let changed: { readonly changes: number };
+    if (replace.column === 'row_json') {
+      const target = rows.find(({ name }) => name === replace.name);
+      if (!target) {
+        throw new Error(`Missing fixture row ${replace.name}`);
+      }
+      changed = writerDatabase
+        .query('UPDATE served_report_rows SET row_json = ? WHERE revision = ? AND row_id = ?')
+        .run(serialized, 'revision-a', sessionRowIdentity(target));
+    } else {
+      changed = writerDatabase
+        .query('UPDATE served_report_support SET support_json = ? WHERE revision = ?')
+        .run(serialized, 'revision-a');
+    }
+    if (changed.changes !== 1) {
+      throw new Error('Expected exactly one stored value to replace');
+    }
+  } finally {
+    writerDatabase.close();
+  }
+  return openServedFixture(dbPath, 'revision-a');
+};
+
+/**
+ * What a read threw: `<class name>: <message>` when the message is pinned (a decoded refusal is the
+ * reader's plain `Error`), `an Error` when only the failure is pinned.
+ */
+const readFailure = (read: () => unknown, pinnedMessage: string | null): string => {
+  try {
+    read();
+  } catch (error) {
+    if (!(error instanceof Error)) {
+      return 'not an Error';
+    }
+    return pinnedMessage === null ? 'an Error' : `${error.constructor.name}: ${error.message}`;
+  }
+  return 'no failure';
+};
+
+const expectedFailure = (pinnedMessage: string | null): string =>
+  pinnedMessage === null ? 'an Error' : `Error: ${pinnedMessage}`;
+
+describe('malformed stored values of a served revision', () => {
+  // `three` is inside the Overview range and is a top session; `one` is a provider row of the support.
+  const rowReads = [
+    {
+      kind: 'advanced Overview',
+      read: (database: TestQueryDatabase) => executeFocusedReportQuery(database, 'overview', overviewRequest),
+      target: 'three',
+    },
+    {
+      kind: 'Overview',
+      read: (database: TestQueryDatabase) =>
+        executeFocusedReportQuery(database, 'overview', { ...overviewRequest, includeAdvanced: false }),
+      target: 'three',
+    },
+    {
+      kind: 'support',
+      read: (database: TestQueryDatabase) => executeFocusedReportQuery(database, 'support', { revision: 'revision-a' }),
+      target: 'one',
+    },
+  ] as const;
+  const malformedRows = [
+    {
+      kind: 'an object of the wrong shape',
+      message: INVALID_PRESENTATION_ROW_MESSAGE,
+      serialized: '{"unexpected":true}',
+    },
+    { kind: 'an array', message: INVALID_PRESENTATION_ROW_MESSAGE, serialized: '[]' },
+    {
+      kind: 'a row with a wrongly typed total',
+      message: INVALID_PRESENTATION_ROW_MESSAGE,
+      serialized: JSON.stringify({ ...enrichSessionPresentationRow(rows[0]!), tokenTotal: 'many' }),
+    },
+    // Text that is not JSON already failed (SQLite's "malformed JSON" or the runtime's JSON syntax error).
+    { kind: 'text that is not JSON', message: null, serialized: '{invalid' },
+  ] as const;
+
+  for (const { kind: readKind, read, target } of rowReads) {
+    test.each(malformedRows)(`fails the ${readKind} read on $kind in a stored presentation row`, async (malformed) => {
+      const { database: sound } = await fixture();
+      try {
+        expect(() => read(sound)).not.toThrow();
+      } finally {
+        sound.close();
+        resetSessionQueryTotalsCacheForTests();
+      }
+      const database = await fixtureWithStoredValue({ column: 'row_json', name: target }, malformed.serialized);
+      try {
+        expect(readFailure(() => read(database), malformed.message)).toBe(expectedFailure(malformed.message));
+      } finally {
+        database.close();
+        resetSessionQueryTotalsCacheForTests();
+      }
+    });
+  }
+
+  const { generatedAt: _generatedAt, ...supportWithoutGeneratedAt } = support;
+  const malformedSupport = [
+    { kind: 'an array', message: INVALID_SUPPORT_MESSAGE, serialized: '[]' },
+    {
+      kind: 'an object with rows',
+      message: INVALID_SUPPORT_MESSAGE,
+      serialized: JSON.stringify({ ...support, rows: [] }),
+    },
+    {
+      kind: 'an object missing a required field',
+      message: INVALID_SUPPORT_MESSAGE,
+      serialized: JSON.stringify(supportWithoutGeneratedAt),
+    },
+    {
+      kind: 'an object with an unknown field',
+      message: INVALID_SUPPORT_MESSAGE,
+      serialized: JSON.stringify({ ...support, unexpected: true }),
+    },
+    // Text that is not JSON already failed with the runtime's JSON syntax error; it still does.
+    { kind: 'text that is not JSON', message: null, serialized: '{invalid' },
+  ] as const;
+  const supportReads = [
+    ...rowReads,
+    {
+      kind: 'Breakdown',
+      read: (database: TestQueryDatabase) =>
+        executeFocusedReportQuery(database, 'breakdown', { query: overviewRequest.query }),
+    },
+  ] as const;
+
+  for (const { kind: readKind, read } of supportReads) {
+    test.each(malformedSupport)(`fails the ${readKind} read on $kind as stored support`, async (malformed) => {
+      const database = await fixtureWithStoredValue({ column: 'support_json' }, malformed.serialized);
+      try {
+        expect(readFailure(() => read(database), malformed.message)).toBe(expectedFailure(malformed.message));
+      } finally {
+        database.close();
+        resetSessionQueryTotalsCacheForTests();
+      }
+    });
+  }
+});
 
 describe('focused report SQLite queries', () => {
   test('matches pure Overview and Breakdown projections with bounded query counts', async () => {
