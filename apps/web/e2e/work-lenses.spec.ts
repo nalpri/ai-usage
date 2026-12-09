@@ -18,6 +18,7 @@ const ids = {
 const DAY_KEY = /^\d{4}-\d{2}-\d{2}$/;
 const EXAMPLE_SHOP = /Example shop/;
 const SOME_TEXT = /\S/;
+const UNREAD_HISTORY = /history entr(?:y|ies) could not be read/;
 const PRIMARY_CHECKOUT = '/synthetic/example-shop';
 const WORKTREE_CHECKOUT = '/synthetic/example-shop/.claude/worktrees/uploads';
 const OTHER_REPOSITORY_CHECKOUT = '/synthetic/ai-usage';
@@ -219,6 +220,12 @@ test('the Timeline states the history entries its pages could not read, as the l
   await expect(lanesRow(page, ids.payments)).toBeVisible();
   await expect(main.getByText('2 history entries could not be read and are not shown.', { exact: true })).toBeVisible();
   await expect(main.getByText('3 history entries could not be read', { exact: false })).toHaveCount(0);
+  // Back on the Timeline the list's pages are still held, but only the timeline's own count is stated.
+  await lensLink(page, 'Timeline').click();
+  await expect(timeline(page)).toBeVisible();
+  await expect(main.getByText('3 history entries could not be read and are not shown.', { exact: true })).toBeVisible();
+  await expect(main.getByText(UNREAD_HISTORY)).toHaveCount(1);
+  await expect(main.getByText('2 history entries could not be read', { exact: false })).toHaveCount(0);
 });
 
 test("one search's failed timeline is not shown while another search is read", async ({ page }) => {
