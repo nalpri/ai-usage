@@ -1,3 +1,4 @@
+import type { CanonicalInstant } from '@ai-usage/report-core/canonical-instant';
 import type { CodexWorkRequest } from '@ai-usage/report-core/codex-work-observation';
 import { decodeOwned } from '@ai-usage/report-core/schema-boundary';
 import {
@@ -62,6 +63,25 @@ const MALFORMED_MESSAGE = 'The Work attention response did not match the shared 
 const { maxDetailText, maxShortText } = WORK_ATTENTION_BOUNDS;
 
 const decodeWorkAttentionDataset = decodeOwned(workAttentionDatasetSchema);
+
+/** `T` with every `CanonicalInstant` read as the plain string the contract's dataset schema decodes. */
+type WithPlainInstants<T> = T extends CanonicalInstant
+  ? string
+  : T extends readonly (infer Item)[]
+    ? readonly WithPlainInstants<Item>[]
+    : T extends object
+      ? { readonly [Key in keyof T]: WithPlainInstants<T[Key]> }
+      : T;
+
+/**
+ * Restores the `CanonicalInstant` brand on a decoded dataset. The parameter type makes the compiler check
+ * every other field of the contract's decoded value against report-core's `WorkAttentionDataset`, so a
+ * drift between the two (a field made nullable in one only, a renamed or missing key) fails the
+ * typecheck. The brand is the one difference left: the contract's instant check is `isCanonicalInstant`,
+ * the only rule the brand carries.
+ */
+const withInstantBrand = (decoded: WithPlainInstants<WorkAttentionDataset>): WorkAttentionDataset =>
+  decoded as WorkAttentionDataset;
 
 const isNonBlank = (value: string): boolean => value.trim().length > 0;
 
@@ -133,8 +153,7 @@ export const parseWorkAttentionDataset = (value: unknown): WorkAttentionDataset 
   if (isFailure(decoded)) {
     return;
   }
-  // The contract's instant check is `isCanonicalInstant`, the only rule the `CanonicalInstant` brand carries.
-  const dataset = decoded.success as WorkAttentionDataset;
+  const dataset = withInstantBrand(decoded.success);
   return keepsBrowserRules(dataset) ? dataset : undefined;
 };
 
