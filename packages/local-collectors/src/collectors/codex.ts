@@ -106,9 +106,9 @@ export const collectCodexResultWith = (
       observations: result.observations,
       retiredSourceSessionIds: result.retiredSourceSessionIds,
       rows: result.sessions.map(sessionToUsageRow),
-      // Loss first, because the control plane keeps at most eight warnings per source (ADR 0095), as
-      // Claude orders them: what the pass could not read or left out, then the records it read only in
-      // part (lower bounds), then usage validation, then skill evidence.
+      // Loss first (plan 159, design decision 2), because the control plane keeps at most eight
+      // warnings per source (ADR 0095): what the pass could not read or left out, then the lines it
+      // dropped (malformed, oversized), then usage validation, then skill evidence.
       warnings: [
         unreadableWarning,
         fileBudgetWarning,
