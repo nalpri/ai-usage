@@ -49,10 +49,11 @@
       return;
     }
     // No relatedTarget: the reader moved focus to nothing, the window lost focus, or the button was
-    // removed while focused. A removed button never handed focus back to the reader.
+    // removed while focused. A removed button never handed focus back to the reader, and after a window
+    // blur the button is still the document's active element.
     const button = event.currentTarget;
     queueMicrotask(() => {
-      if (button instanceof Node && button.isConnected) {
+      if (button instanceof Node && button.isConnected && document.activeElement !== button) {
         retryHoldsFocus = false;
       }
     });

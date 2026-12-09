@@ -560,6 +560,24 @@ test.describe('focus after a delegation jobs failure leaves', () => {
     await expect(section).toBeFocused();
   });
 
+  test('a poll that answers after the window lost focus still puts focus on the Delegations section', async ({
+    page,
+  }) => {
+    await page.clock.install();
+    const { failure, outage, retry, section } = await openFailed(page);
+    await retry.focus();
+    // What a window blur delivers: a blur with no relatedTarget while the button stays the active element.
+    await retry.evaluate((button) => {
+      button.dispatchEvent(new FocusEvent('blur', { relatedTarget: null }));
+    });
+    await expect(retry).toBeFocused();
+    outage.release();
+    await page.clock.fastForward(PAST_THE_POLL);
+    await expect(failure).toHaveCount(0);
+    await expect(section.locator(`[data-work-delegation="${FINISHED_JOB}"]`)).toBeVisible();
+    await expect(section).toBeFocused();
+  });
+
   test('a poll that answers leaves focus on the control the reader is on', async ({ page }) => {
     await page.clock.install();
     const { failure, outage, section } = await openFailed(page);
