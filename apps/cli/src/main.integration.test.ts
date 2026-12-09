@@ -9,7 +9,7 @@ import { createUsageEngineControlClient } from '@ai-usage/usage-engine-control/c
 import { loadUsageEngineRendezvous } from '@ai-usage/usage-engine-control/node';
 import { importProviderQuotaBatch, updateUsageMachineLabel } from '@ai-usage/usage-store/testing';
 import { Effect } from 'effect';
-import { type RunningCli, withCliSandbox } from './test-support/run-cli';
+import { type CliRunResult, type RunningCli, withCliSandbox } from './test-support/run-cli';
 
 const CODEX_REFRESH_FAILED_WARNING =
   '! codex: Codex quota refresh failed; the last successful history remains available.';
@@ -390,6 +390,73 @@ test('fails an empty stored read without starting an engine and can then publish
     await expect(Bun.file(`${databasePath}.engine.lock`).exists()).resolves.toBe(false);
   });
 });
+
+// Two refused values that differ in every character and in length: a refusal that carried any part
+// of the value would differ between them.
+const REFUSED_VALUES = ['lower/case', 'UPPER_CASE_VALUE'] as const;
+
+test.each([
+  ['LOG_LEVEL', 'log-level-invalid'],
+  ['LOG_FORMAT', 'log-format-invalid'],
+  ['AI_USAGE_PERF', 'perf-flag-invalid'],
+] as const)(
+  'a command that starts its own engine names the closed reason when %s is outside its vocabulary, never the value',
+  async (variable, reason) => {
+    await withCliSandbox(async ({ root, runCli }) => {
+      const results: CliRunResult[] = [];
+      for (const value of REFUSED_VALUES) {
+        results.push(await runCli(['--json', '--harness', 'codex', '--no-cursor'], { env: { [variable]: value } }));
+      }
+
+      for (const result of results) {
+        expect(result).toMatchObject({
+          exitCode: 1,
+          stderr: `Error: Usage engine foreground process failed (startupFailureKind=startup-failure startupReason=${reason}).\n`,
+          stdout: '',
+        });
+      }
+      expect(results[0]?.stderr).toBe(results[1]?.stderr);
+      await expect(Bun.file(path.join(root, 'store', 'usage.sqlite')).exists()).resolves.toBe(false);
+    });
+  },
+  PROCESS_INTEGRATION_TEST_TIMEOUT_MS,
+);
+
+test(
+  'a relative AI_USAGE_LOG_DIR refuses --help and a stored read with one line naming the variable',
+  async () => {
+    await withCliSandbox(async ({ runCli }) => {
+      for (const argv of [['--help'], ['quota', '--stored', '--json']]) {
+        const results: CliRunResult[] = [];
+        for (const value of REFUSED_VALUES) {
+          results.push(await runCli(argv, { env: { AI_USAGE_LOG_DIR: value } }));
+        }
+        for (const result of results) {
+          expect(result).toMatchObject({
+            exitCode: 1,
+            stderr: 'Error: AI_USAGE_LOG_DIR must be unset or an absolute path.\n',
+            stdout: '',
+          });
+        }
+        expect(results[0]?.stderr).toBe(results[1]?.stderr);
+      }
+    });
+  },
+  PROCESS_INTEGRATION_TEST_TIMEOUT_MS,
+);
+
+test.each(['LOG_LEVEL', 'LOG_FORMAT'])(
+  'a stored read ignores a %s outside its vocabulary, since the CLI does not read it',
+  async (variable) => {
+    await withCliSandbox(async ({ runCli }) => {
+      const result = await runCli(['quota', '--stored', '--json'], { env: { [variable]: REFUSED_VALUES[0] } });
+
+      expect(result.exitCode).toBe(0);
+      expect(result.stderr).toBe('');
+      expect(parseQuotaFeed(result.stdout).providers).toEqual([]);
+    });
+  },
+);
 
 // A terminal delivers Ctrl-C to its whole foreground process group, not only to the CLI. The engine
 // must still see one SIGINT, the CLI's, or its second-signal path exits it without cleanup.
