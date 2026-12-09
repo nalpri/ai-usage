@@ -1,13 +1,29 @@
 import { describe, expect, test } from 'bun:test';
+import { collectionSourceDefinitions, parseSourceControlSnapshot } from '@ai-usage/report-core/source-control';
 import type { ReviewAttempt } from '@ai-usage/report-core/work-attempts';
-import type { UsageEngineCommandCompletion, UsageEngineCommandId } from '@ai-usage/usage-engine-control';
-import { UsageStoreError } from '@ai-usage/usage-store/reader';
+import {
+  parseUsageEngineCommandResult,
+  parseUsageEngineStatus,
+  USAGE_ENGINE_PROTOCOL_VERSION,
+  type UsageEngineCommand,
+  type UsageEngineCommandCompletion,
+  type UsageEngineCommandId,
+} from '@ai-usage/usage-engine-control';
+import { createInMemoryUsageEngineControlClient } from '@ai-usage/usage-engine-control/testing';
+import { USAGE_STORE_SCHEMA_VERSION, UsageStoreError } from '@ai-usage/usage-store/reader';
 import { WorkAttemptsReadError, WorkEngineCommandError } from '../lib/server/rpc/work-attempts';
+import {
+  type ExecuteUsageEngineCommandOptions,
+  executeUsageEngineCommandToCompletion,
+} from './usage-engine-command.server';
 import {
   listWorkAttemptsForServer,
   releaseWorkAttemptReservationForServer,
+  releaseWorkAttemptReservationFromRequestForServer,
   startWorkAttemptForServer,
+  startWorkAttemptFromRequestForServer,
   stopWorkAttemptForServer,
+  stopWorkAttemptFromRequestForServer,
   toWorkAttemptWire,
   type WorkAttemptsServerReaders,
 } from './work-attempts.server';
@@ -165,6 +181,97 @@ const START_INPUT = {
 } as const;
 /** An engine command that the request's cancellation interrupts: it aborts the signal, then rejects. */
 type AbortingExecute = () => Promise<never>;
+
+const ENGINE_INSTANCE_ID = 'work-attempts-engine';
+/** How long a cancelled request may take to reach the engine before the case fails instead of hanging. */
+const CANCELLATION_BOUND_MS = 2000;
+const TRUSTED_HOST = '127.0.0.1:4312';
+
+/** A ready engine at the web's store schema version (copied from `usage-engine-command.server.test.ts`). */
+const readyEngineStatus = () => {
+  const sourceControl = parseSourceControlSnapshot({
+    generatedAt: '2026-10-22T10:00:00.000Z',
+    generation: 1,
+    instanceId: ENGINE_INSTANCE_ID,
+    publication: {
+      acknowledgedRequestGeneration: 1,
+      dirty: false,
+      dirtyGeneration: 1,
+      lastOutcome: 'success',
+      lastPublishedAt: '2026-10-22T10:00:00.000Z',
+      pendingDemand: false,
+      publishedGeneration: 1,
+      queued: false,
+      requestedGeneration: 1,
+      revision: 'revision-a',
+      rtkCompletedGeneration: 1,
+      rtkRequiredGeneration: 1,
+      running: false,
+    },
+    queueDepth: 0,
+    runningCount: 0,
+    sources: collectionSourceDefinitions.map((definition) => ({
+      availability: 'detected',
+      cadenceMs: definition.cadenceMs,
+      id: definition.id,
+      label: definition.label,
+      lastOutcome: 'success',
+      lifecycle: 'scheduled',
+      policy: 'enabled',
+      reason: { code: 'none' },
+      warnings: [],
+    })),
+  });
+  return parseUsageEngineStatus({
+    currentPublication: { publishedAt: '2026-10-22T10:00:00.000Z', revision: 'revision-a' },
+    degradedReason: null,
+    generatedAt: '2026-10-22T10:00:00.000Z',
+    generation: 1,
+    instanceId: ENGINE_INSTANCE_ID,
+    protocolVersion: USAGE_ENGINE_PROTOCOL_VERSION,
+    readiness: 'ready',
+    sourceControl,
+    storeSchemaVersion: USAGE_STORE_SCHEMA_VERSION,
+  });
+};
+
+/** The engine command helper the live port runs, given whatever options the port passes. */
+type EngineExecute = (
+  command: UsageEngineCommand,
+  options?: ExecuteUsageEngineCommandOptions,
+) => Promise<UsageEngineCommandCompletion>;
+
+const trustedRequest = (operation: string, signal: AbortSignal): Request =>
+  new Request(`http://${TRUSTED_HOST}/rpc/workAttempts/${operation}`, {
+    headers: { host: TRUSTED_HOST },
+    method: 'POST',
+    signal,
+  });
+
+type SettledWithin =
+  | { readonly kind: 'pending' }
+  | { readonly kind: 'rejected'; readonly error: unknown }
+  | {
+      readonly kind: 'resolved';
+    };
+
+/** How `operation` settled within the bound; the timer is cleared either way. */
+const settledWithin = async (operation: Promise<unknown>, boundMs: number): Promise<SettledWithin> => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      operation.then(
+        (): SettledWithin => ({ kind: 'resolved' }),
+        (error: unknown): SettledWithin => ({ error, kind: 'rejected' }),
+      ),
+      new Promise<SettledWithin>((resolve) => {
+        timer = setTimeout(() => resolve({ kind: 'pending' }), boundMs);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+};
 
 describe('Work attempts server', () => {
   test('preserves Codex native identity and actual controls in the result wire', () => {
@@ -754,6 +861,91 @@ describe('Work attempts server', () => {
       expect(executions).toBe(1);
       expect(failure).not.toBeInstanceOf(WorkEngineCommandError);
       expect(failure.name).toBe('AbortError');
+    },
+  );
+
+  // A request dropped while the engine holds its command (queued behind a collection run, say) must
+  // reach the engine as a cancel of that exact command, through the entry point, the live port and
+  // the engine command helper: a queued command the engine drops never runs.
+  test.each([
+    {
+      expected: {
+        action: 'read-only-review',
+        candidateId: START_INPUT.candidateId,
+        command: 'start-review-attempt',
+        target: { desktopSessionId: null, harness: 'claude', sourceSessionId: 'session-a' },
+      },
+      operation: 'start',
+      run: (request: Request, execute: EngineExecute) =>
+        startWorkAttemptFromRequestForServer(request, START_INPUT, execute, 'live'),
+    },
+    {
+      expected: { attemptId: 'attempt-lost', command: 'release-review-reservation' },
+      operation: 'release',
+      run: (request: Request, execute: EngineExecute) =>
+        releaseWorkAttemptReservationFromRequestForServer(request, { attemptId: 'attempt-lost' }, execute, 'live'),
+    },
+    {
+      expected: { attemptId: 'attempt-1', command: 'stop-review-attempt' },
+      operation: 'stop',
+      run: (request: Request, execute: EngineExecute) =>
+        stopWorkAttemptFromRequestForServer(request, { attemptId: 'attempt-1' }, execute, 'live'),
+    },
+  ] as const)(
+    'cancels the engine $operation command it was waiting on when the request is cancelled',
+    async ({ expected, operation, run }) => {
+      const admittedIds: string[] = [];
+      let signalAdmitted: () => void = () => undefined;
+      const admitted = new Promise<void>((resolve) => {
+        signalAdmitted = resolve;
+      });
+      // Accepts the command and never completes it, like an engine busy with another command.
+      const adapter = createInMemoryUsageEngineControlClient({
+        execute: (_command, commandId) => {
+          admittedIds.push(commandId);
+          signalAdmitted();
+          return parseUsageEngineCommandResult({
+            admission: 'accepted',
+            commandId,
+            instanceId: ENGINE_INSTANCE_ID,
+            ok: true,
+            protocolVersion: USAGE_ENGINE_PROTOCOL_VERSION,
+          });
+        },
+        status: readyEngineStatus(),
+      });
+      try {
+        const controller = new AbortController();
+        const pending = run(trustedRequest(operation, controller.signal), (command, options) =>
+          executeUsageEngineCommandToCompletion(adapter.client, command, options),
+        );
+        // A call that settles before the engine admits its command fails here with its own outcome,
+        // and one that never reaches the engine fails at the bound instead of hanging.
+        const admission = await settledWithin(
+          Promise.race([
+            admitted,
+            pending.then(() => {
+              throw new Error(`The ${operation} call resolved before the engine admitted its command.`);
+            }),
+          ]),
+          CANCELLATION_BOUND_MS,
+        );
+        expect(admission).toEqual({ kind: 'resolved' });
+        controller.abort();
+        const outcome = await settledWithin(pending, CANCELLATION_BOUND_MS);
+        expect(outcome.kind).toBe('rejected');
+        const failure = outcome.kind === 'rejected' ? outcome.error : undefined;
+        if (!(failure instanceof Error)) {
+          throw new Error(`Expected the ${operation} call to reject with an Error.`);
+        }
+        expect(failure).not.toBeInstanceOf(WorkEngineCommandError);
+        expect(failure.name).toBe('AbortError');
+        expect(adapter.commands as unknown).toEqual([expected]);
+        expect(admittedIds).toHaveLength(1);
+        expect(adapter.cancellations).toEqual(admittedIds);
+      } finally {
+        adapter.dispose();
+      }
     },
   );
 });
