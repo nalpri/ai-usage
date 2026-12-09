@@ -1623,3 +1623,99 @@ now turns the cache off for the pass (`disabled`, `unreadable`, on the perf span
 Cursor caches already did, so such a path costs a full Claude read every pass without a warning. Surfacing
 it as a source warning needs a new published warning code in `usage-engine-runtime`, which is outside this
 packet.
+
+### 2026-12-09 — Packet C2: interface decision and execution
+
+Executed on branch `plan-146-c2-immutable-codex-session-facts`, cut from the data branch at `f8fee14a` (packets
+A, C1 and Fa). Packet status: C2 DONE (this note stands in for the status table, which stays as planned).
+Behaviour-preserving: no stored row, cache entry, cache version or session detail changes.
+
+**Drift.** C1 moved the reading into `LM/codex-session-reading.ts`; the plan's citations otherwise only moved:
+`mergeMetadata` (`LM/internal/codex-history.ts`, then about `:2130`), `cloneCodexSession` and a second copy the
+plan does not name, `residentCodexSessionCopy` (`LC/codex-history.ts`), the `oversizedLines` write after `finish()`
+(now in `readCodexRollout`, C1 moved it there) and the sibling observations write in `refreshResidentCodexIndex`.
+The detail also wrote into the session in place (`codex-session-analysis.ts`), and the parser's `analysis` read
+that same object, so the detail's models and the model of a turn recorded as `codex` came from the in-place
+merge.
+
+**Decided interface.**
+
+- `CodexSession` and `CodexSessionPhase` are read-only: every field `readonly`, arrays `readonly`, the skill
+  completeness a read-only nested type; dates are never mutated. The parser accumulates into an internal mutable
+  type and returns the read-only one from `finish()`. Report-core types nested in a session (`SessionVcsContext`,
+  `SkillObservation`, `CodexWorkObservation`) keep their own declarations.
+- `mergeCodexThreadMetadata(session, metadata): CodexSession` in `LM/codex-session-reading.ts` replaces
+  `mergeMetadata`: it returns a new session, never writes its input (a phase recorded as `codex` becomes a new
+  phase, the others are shared), returns its input when there is nothing to merge, and drops a self-parent on a
+  new value.
+- `readCodexRollout` returns `{ ...finished session, oversizedLines }` (the key exists on the parser's empty
+  session, so the cache JSON keeps its key order).
+- `CodexRolloutReading.analysis` takes the session whose facts it renders: `(session, ownership, links?)`, the
+  reading's session or what the merge made of it. The parser's `analysis` and `detail` take it as an optional last
+  argument (default: the parser's own session, so existing callers keep their meaning), and every session fact
+  the detail reads goes through it.
+- The collector writes nothing after `finish()`: a cache hit, a resident hit and a fresh read each merge into a
+  new session; the cache and the index keep the session as read; a sibling's observations replace its emitted
+  session with a new value. The row copies `models` (the row type is mutable and the array is now shared).
+- Both copies are deleted (`cloneCodexSession`, `residentCodexSessionCopy`); no copy remains.
+  `residentCodexRollout` stays: it is the index entry without observations, not a copy anything writes.
+- Export: `LM/codex-session-reading.ts` re-exports the names the collector, the quota backfill and the shape
+  tools use (session types, the parser, the rollout list, the rate-limit decoder, the row facts); local-machine's
+  own tests import the internal module by relative path; `tools/harness-record-shapes.test.ts` imports the parser
+  from the reading module. No importer outside local-machine's `src` remains, so the `./internal/codex-history`
+  subpath is removed (README and the `tools/harness-record-shapes.ts` comment updated).
+
+**Second reader.** A fresh read-only reader on another model (Claude Sonnet) answered "approve with changes".
+Applied: (1) `cloneCodexSession` re-parsed the work observation and the VCS context through the strict parsers the
+cache revival uses, so dropping it could change the cache JSON if the parser's own values were not a fixed point
+of those parsers; I chose to prove it rather than move the parse into `finish()`: a parser test reads a session
+with a VCS context and answered, accepted and refused requests back through both parsers byte for byte, the
+identity test below carries both shapes, and the cache probe compares the JSON each version writes; (2) every
+session fact the detail reads goes through the given session, which a collector test pins (a turn recorded as
+`codex` shows the model the state database gives); (4) the detail takes the merge's return value for the session
+and each ancestor; (5) the sibling observations replace the emitted session by file path; (6) the row copies
+`models`; nothing downstream writes a session's observations, dates or phases; (8) the merge is pinned on a
+deep-frozen session. Not applied: a runtime check that `analysis` receives its own reading's session (the one
+caller sits in the same package and passes the merge of it; the type and its comment state the contract);
+replacing the stale resident hit list as well (nothing reads it after the sibling list is taken); a separate
+public subpath for the rollout list (no reason to state for a second subpath).
+
+**Identity tests** (`LC/codex-incremental-collection.test.ts`, "Codex sessions read as values", committed first
+and green on the base): C1's fixtures plus a VCS context, an answered request and a child whose model, parent,
+nickname and first prompt only the state database gives, on a home on disk. A cold, a warm and an incremental pass
+emit the same rows; inline snapshots record the rows, a digest of every row, every cache entry's session JSON,
+every session detail and the observations, and a changed copy of the resumed thread through the index. A second
+test removes the child's state rows between passes: the next full pass (cache hits) and incremental pass
+(resident hits) equal a collection that never saw them. On the base, removing either copy fails one of the two
+tests. Both pass unchanged on the head.
+
+**Cache.** `CODEX_SESSION_CACHE_VERSION` stays 30. Probe (base and head trees side by side, a seeded home on disk,
+synthetic fixture with plain, compressed and archived rollouts, VCS contexts, requests, children and state rows):
+a cache the base wrote is read by the head with every entry a hit and nothing rewritten, and the reverse; both
+versions write the same session JSON and emit the same collection result.
+
+**Moved tests** (replaced, not duplicated). To the new `LM/codex-session-analysis.test.ts`: "reads state metadata
+for a detail lineage through one database lease", "prefers exact rollout names and continues through suffix
+collisions", "prices a task that switched models like its phases and reports turns past the budget", "reads the
+session detail of a rollout that exists only as an archive", "keeps one file per rollout stem, plain over archive
+and active over archived", "fails the detail of a session left out past the file budget instead of answering not
+found", "fails the detail of a session whose other copy was left out, as collection holds its row back", "the
+detail parses one copy of a session with every line at a time", "is retried for the detail while its identity
+moves, as collection retries it", "that cannot be opened is said in the detail, not shown as no child evidence".
+To `LM/internal/codex-history-parser.test.ts`: "only clears a counter-reset warning when its usage is fully
+attributable" (three cases). Counts (bun's): `LC/codex-history.test.ts` 111 → 98; `LM/internal/codex-history-parser.test.ts`
+3 → 7 (3 moved, 1 new: the stored-form test); `LM/codex-session-analysis.test.ts` 0 → 13 (10 moved, 3 new: the
+merge); total 114 → 118. Cases that read through the collector stay in local-collectors, which local-machine
+cannot import.
+
+**Warm pass** (packet A's in-process alternation protocol: base and head trees in one process, two identical
+seeded homes on disk, synthetic fixture of 2,000 rollouts with a state row each, 50 rounds, the median after the
+fifth, three runs, machine load 8 to 15): full-cache pass base 40.8 to 43.3 ms, head 38.4 to 41.1 ms (-5.1 to
+-5.8 %); incremental pass with a resident index base 24.2 to 25.6 ms, head 24.8 to 25.6 ms (0.0 to +2.3 %). Under
+the +20 % line.
+
+**Residual.** The stored form now rests on the parser emitting a work observation and a VCS context that the strict
+parsers return unchanged, as their design and the existing work-evidence test (every parser observation satisfies
+the contract) intend; a parser change that broke it would show as an unrevivable cache entry, read again on every
+pass. `docs/public-package-interfaces.md` still lists `./internal/codex-history` and not `./codex-session-reading`
+(C1's export); documentation is outside this packet.
