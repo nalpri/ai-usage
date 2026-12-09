@@ -1,8 +1,10 @@
 import { Database } from 'bun:sqlite';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { createHash } from 'node:crypto';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { readCodexSessionAnalysis } from '@ai-usage/local-machine/codex-session-analysis';
 import { LocalHistoryError } from '@ai-usage/local-machine/errors';
 import {
   createLocalHistoryStorage,
@@ -595,5 +597,584 @@ describe('incremental Codex collection', () => {
     expect(result.warnings).toHaveLength(1);
     expect(result.warnings[0]).toMatchObject({ harness: 'codex', operation: 'codex.threadMetadata' });
     expect(incremental.warnings).toEqual(result.warnings);
+  });
+});
+
+describe('Codex sessions read as values: rows, cache and detail through every pass (plan 146 C2)', () => {
+  let home: string;
+  let storage: LocalHistoryStorageService;
+  let stamp = 1_800_000_000;
+  const model = 'gpt-5.6-sol';
+
+  /** One rollout: its session_meta, an optional skill catalogue, one native turn per cumulative total, then `after`. */
+  const valueRollout = (input: {
+    readonly after?: readonly unknown[];
+    readonly id: string;
+    readonly meta?: Record<string, unknown>;
+    readonly minute: number;
+    readonly model?: string;
+    readonly skill?: string;
+    readonly totals: readonly number[];
+  }) => {
+    const at = (second: number) =>
+      `2026-01-01T00:${String(input.minute).padStart(2, '0')}:${String(second).padStart(2, '0')}.000Z`;
+    const catalogue = input.skill
+      ? [
+          {
+            timestamp: at(0),
+            type: 'response_item',
+            payload: {
+              type: 'message',
+              id: `msg-${input.id}-${input.skill}`,
+              role: 'developer',
+              content: [
+                {
+                  type: 'input_text',
+                  text: `### Available skills\n- ${input.skill}: A skill. (file: /home/test/.agents/skills/${input.skill}/SKILL.md)`,
+                },
+              ],
+            },
+          },
+        ]
+      : [];
+    const turns = input.totals.flatMap((total, index) => {
+      const turnId = `${input.id}-turn-${index + 1}`;
+      const second = 1 + index * 10;
+      return [
+        { timestamp: at(second), type: 'event_msg', payload: { type: 'task_started', turn_id: turnId } },
+        { timestamp: at(second + 1), type: 'turn_context', payload: { model: input.model ?? model, turn_id: turnId } },
+        {
+          timestamp: at(second + 2),
+          type: 'event_msg',
+          payload: {
+            type: 'token_count',
+            info: {
+              total_token_usage: {
+                total_tokens: total,
+                input_tokens: total * 0.8,
+                cached_input_tokens: total * 0.4,
+                output_tokens: total * 0.2,
+              },
+            },
+          },
+        },
+        { timestamp: at(second + 3), type: 'event_msg', payload: { type: 'task_complete', turn_id: turnId } },
+      ];
+    });
+    return jsonl(
+      { timestamp: at(0), type: 'session_meta', payload: { id: input.id, cwd: '/work/values', ...input.meta } },
+      ...catalogue,
+      ...turns,
+      ...(input.after ?? []),
+    );
+  };
+
+  /** Writes under `.codex` with a distinct mtime, so a rewrite is never hidden by timestamp resolution. */
+  const write = (relativePath: string, content: string | Uint8Array) => {
+    const filePath = path.join(home, '.codex', relativePath);
+    mkdirSync(path.dirname(filePath), { recursive: true });
+    writeFileSync(filePath, content);
+    stamp += 10;
+    utimesSync(filePath, stamp, stamp);
+  };
+
+  const day = 'sessions/2026/01/01';
+  const forkedChild = () => {
+    const written = '2026-01-01T00:03:00.000Z';
+    const usage = (total: number) => ({
+      total_tokens: total,
+      input_tokens: total * 0.8,
+      cached_input_tokens: total * 0.4,
+      output_tokens: total * 0.2,
+    });
+    const event = (type: string, payload: Record<string, unknown>, timestamp = written) => ({
+      timestamp,
+      type,
+      payload,
+    });
+    return jsonl(
+      event('session_meta', {
+        id: 'fork-child',
+        timestamp: '2026-01-01T00:02:59.000Z',
+        cwd: '/work/values',
+        forked_from_id: 'fork-parent',
+        source: { subagent: { thread_spawn: { parent_thread_id: 'fork-parent', agent_nickname: 'Scout' } } },
+        thread_source: 'subagent',
+      }),
+      event('event_msg', { type: 'task_started', turn_id: 'fork-parent-turn-1' }),
+      event('turn_context', { model, turn_id: 'fork-parent-turn-1' }),
+      event('event_msg', {
+        type: 'token_count',
+        info: { total_token_usage: usage(300), last_token_usage: usage(300) },
+      }),
+      event('event_msg', { type: 'task_complete', turn_id: 'fork-parent-turn-1' }),
+      event('event_msg', { type: 'task_started', turn_id: 'fork-child-turn', started_at: 1_767_225_790 }, written),
+      event('turn_context', { model, turn_id: 'fork-child-turn' }, '2026-01-01T00:03:11.000Z'),
+      event(
+        'event_msg',
+        { type: 'token_count', info: { total_token_usage: usage(360), last_token_usage: usage(60) } },
+        '2026-01-01T00:03:12.000Z',
+      ),
+      event(
+        'event_msg',
+        { type: 'task_complete', turn_id: 'fork-child-turn', started_at: 1_767_225_790, completed_at: 1_767_225_793 },
+        '2026-01-01T00:03:13.000Z',
+      ),
+    );
+  };
+
+  /**
+   * The state database: a child only it links to its root, with the model, first prompt, nickname and
+   * parent its rollout does not carry (the rollout names the model `codex`).
+   */
+  const writeStateDatabase = () => {
+    const state = new Database(path.join(home, '.codex', 'state_5.sqlite'));
+    try {
+      state.exec(`
+        CREATE TABLE threads (
+          id TEXT PRIMARY KEY, cwd TEXT, title TEXT, first_user_message TEXT, source TEXT,
+          thread_source TEXT, model TEXT, created_at INTEGER, updated_at INTEGER
+        );
+        CREATE TABLE thread_spawn_edges (parent_thread_id TEXT, child_thread_id TEXT);
+      `);
+      const insertThread = state.query(`
+        INSERT INTO threads (id, cwd, title, first_user_message, source, thread_source, model, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      insertThread.run(
+        'state-root',
+        '/work/values',
+        'State root',
+        'Run the campaign',
+        'vscode',
+        null,
+        model,
+        null,
+        null,
+      );
+      insertThread.run(
+        'state-child',
+        '/work/values',
+        'State child',
+        'Handle the child task',
+        JSON.stringify({ subagent: { thread_spawn: { agent_nickname: 'state-agent' } } }),
+        'subagent',
+        'gpt-5.9-state',
+        null,
+        null,
+      );
+      state
+        .query('INSERT INTO thread_spawn_edges (parent_thread_id, child_thread_id) VALUES (?, ?)')
+        .run('state-root', 'state-child');
+    } finally {
+      state.close();
+    }
+  };
+
+  const removeStateChild = () => {
+    const state = new Database(path.join(home, '.codex', 'state_5.sqlite'));
+    try {
+      state.exec("DELETE FROM threads WHERE id = 'state-child'; DELETE FROM thread_spawn_edges;");
+    } finally {
+      state.close();
+    }
+  };
+
+  /** Packet C1's fixtures, on a home on disk so the cache and the resident index take part. */
+  const writeFixtures = () => {
+    write(
+      `${day}/rollout-2026-01-01T00-01-00-plain-thread.jsonl`,
+      valueRollout({
+        // A question the operator answered, so the session carries a work observation with a request.
+        after: [
+          {
+            timestamp: '2026-01-01T00:01:30.000Z',
+            type: 'response_item',
+            payload: {
+              type: 'function_call',
+              name: 'request_user_input',
+              call_id: 'plain-question',
+              arguments: JSON.stringify({ questions: [{ id: 'q', question: 'Continue ?' }] }),
+            },
+          },
+          {
+            timestamp: '2026-01-01T00:01:31.000Z',
+            type: 'response_item',
+            payload: {
+              type: 'function_call_output',
+              call_id: 'plain-question',
+              output: JSON.stringify({ answers: { q: { answers: ['yes'] } } }),
+            },
+          },
+        ],
+        id: 'plain-thread',
+        meta: {
+          git: {
+            branch: 'recorded/main',
+            commit_hash: '0123456789abcdef0123456789abcdef01234567',
+            repository_url: 'git@github.com:fixture/project.git',
+          },
+          originator: 'Codex Desktop',
+        },
+        minute: 1,
+        skill: 'alpha',
+        totals: [100, 250],
+      }),
+    );
+    write(
+      `${day}/rollout-2026-01-01T00-02-00-zst-thread.jsonl.zst`,
+      Bun.zstdCompressSync(valueRollout({ id: 'zst-thread', minute: 2, skill: 'beta', totals: [120] })),
+    );
+    write(
+      `${day}/a-resumed-thread.jsonl`,
+      valueRollout({ id: 'resumed-thread', minute: 1, skill: 'alpha', totals: [400, 900] }),
+    );
+    write(
+      `${day}/b-resumed-thread.jsonl`,
+      valueRollout({ id: 'resumed-thread', minute: 9, skill: 'beta', totals: [300] }),
+    );
+    write(`${day}/a-equal-thread.jsonl`, valueRollout({ id: 'equal-thread', minute: 7, totals: [400] }));
+    write(`${day}/b-equal-thread.jsonl`, valueRollout({ id: 'equal-thread', minute: 6, totals: [150, 400] }));
+    write(`${day}/rollout-fork-parent.jsonl`, valueRollout({ id: 'fork-parent', minute: 1, totals: [300] }));
+    write(`${day}/rollout-fork-child.jsonl`, forkedChild());
+    write(`${day}/rollout-state-root.jsonl`, valueRollout({ id: 'state-root', minute: 4, totals: [500] }));
+    write(
+      `${day}/rollout-state-child.jsonl`,
+      valueRollout({ id: 'state-child', minute: 5, model: 'codex', skill: 'gamma', totals: [80] }),
+    );
+    write(
+      'archived_sessions/rollout-2026-01-01T00-05-00-archived-thread.jsonl',
+      valueRollout({ id: 'archived-thread', minute: 5, totals: [70] }),
+    );
+    writeStateDatabase();
+  };
+
+  const sessionIds = [
+    'archived-thread',
+    'equal-thread',
+    'fork-child',
+    'fork-parent',
+    'plain-thread',
+    'resumed-thread',
+    'state-child',
+    'state-root',
+    'zst-thread',
+  ];
+
+  const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 16);
+
+  /** The facts a reader checks first, beside the digest of every field. */
+  const rowSummary = (result: CodexCollectionResult) =>
+    result.rows
+      .map((row) => ({
+        id: row.source?.sourceSessionId,
+        model: row.model,
+        models: row.models,
+        name: row.name,
+        parent: row.source?.parentSourceSessionId ?? null,
+        provider: row.provider,
+        tokens: [row.tokIn, row.tokCr, row.tokOut],
+        turns: row.turns,
+        vcs: row.source?.vcs?.headCommit?.hash ?? null,
+      }))
+      .sort((left, right) => String(left.id).localeCompare(String(right.id)));
+
+  /** Every cache entry, by path under the home, as the collector wrote it. */
+  const cacheEntries = () => {
+    const cache = new Database(path.join(home, '.config', 'ai-usage', 'codex-session-cache.sqlite'), {
+      readonly: true,
+    });
+    try {
+      return (
+        cache
+          .query(
+            'SELECT file_path, size, mtime_ms, session_json, updated_at FROM codex_session_cache ORDER BY file_path',
+          )
+          .all() as { file_path: string; mtime_ms: number; session_json: string; size: number; updated_at: string }[]
+      ).map((row) => ({ ...row, file_path: path.relative(home, row.file_path) }));
+    } finally {
+      cache.close();
+    }
+  };
+
+  /** Each session's detail, without the instant it was observed at. */
+  const details = async () => {
+    const byId: Record<string, unknown> = {};
+    for (const id of sessionIds) {
+      const analysis = await run(readCodexSessionAnalysis(id), storage);
+      byId[id] = analysis ? { ...analysis, detail: { ...analysis.detail, observedAt: null } } : null;
+    }
+    return byId;
+  };
+
+  beforeEach(() => {
+    home = mkdtempSync(path.join(tmpdir(), 'ai-usage-codex-values-'));
+    storage = createLocalHistoryStorage(home);
+  });
+
+  afterEach(() => {
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  test('a cold, a warm and an incremental pass emit the same rows, and the cache keeps what the first read', async () => {
+    writeFixtures();
+
+    const cold = await run(collectCodexResult, storage);
+    const coldCache = cacheEntries();
+    const coldDetails = await details();
+    const warm = await run(collectCodexResult, storage);
+    const collect = createCodexIncrementalCollector();
+    const complete = await run(collect({ complete: true }), storage);
+    const unchanged = await run(collect({ complete: false }), storage);
+
+    expect(rowSummary(cold)).toMatchInlineSnapshot(`
+      [
+        {
+          "id": "archived-thread",
+          "model": "gpt-5.6-sol",
+          "models": [
+            "gpt-5.6-sol",
+          ],
+          "name": "codex archived-thread",
+          "parent": null,
+          "provider": "Codex API",
+          "tokens": [
+            28,
+            28,
+            14,
+          ],
+          "turns": 1,
+          "vcs": null,
+        },
+        {
+          "id": "equal-thread",
+          "model": "gpt-5.6-sol",
+          "models": [
+            "gpt-5.6-sol",
+          ],
+          "name": "codex equal-thread",
+          "parent": null,
+          "provider": "Codex API",
+          "tokens": [
+            160,
+            160,
+            80,
+          ],
+          "turns": 2,
+          "vcs": null,
+        },
+        {
+          "id": "fork-child",
+          "model": "gpt-5.6-sol",
+          "models": [
+            "gpt-5.6-sol",
+          ],
+          "name": "Scout",
+          "parent": "fork-parent",
+          "provider": "Codex API",
+          "tokens": [
+            24,
+            24,
+            12,
+          ],
+          "turns": 1,
+          "vcs": null,
+        },
+        {
+          "id": "fork-parent",
+          "model": "gpt-5.6-sol",
+          "models": [
+            "gpt-5.6-sol",
+          ],
+          "name": "codex fork-parent",
+          "parent": null,
+          "provider": "Codex API",
+          "tokens": [
+            120,
+            120,
+            60,
+          ],
+          "turns": 1,
+          "vcs": null,
+        },
+        {
+          "id": "plain-thread",
+          "model": "gpt-5.6-sol",
+          "models": [
+            "gpt-5.6-sol",
+          ],
+          "name": "codex plain-thread",
+          "parent": null,
+          "provider": "Codex API",
+          "tokens": [
+            100,
+            100,
+            50,
+          ],
+          "turns": 2,
+          "vcs": "0123456789abcdef0123456789abcdef01234567",
+        },
+        {
+          "id": "resumed-thread",
+          "model": "gpt-5.6-sol",
+          "models": [
+            "gpt-5.6-sol",
+          ],
+          "name": "codex resumed-thread",
+          "parent": null,
+          "provider": "Codex API",
+          "tokens": [
+            360,
+            360,
+            180,
+          ],
+          "turns": 2,
+          "vcs": null,
+        },
+        {
+          "id": "state-child",
+          "model": "gpt-5.9-state",
+          "models": [
+            "gpt-5.9-state",
+          ],
+          "name": "state-agent",
+          "parent": "state-root",
+          "provider": "Codex API",
+          "tokens": [
+            32,
+            32,
+            16,
+          ],
+          "turns": 1,
+          "vcs": null,
+        },
+        {
+          "id": "state-root",
+          "model": "gpt-5.6-sol",
+          "models": [
+            "gpt-5.6-sol",
+          ],
+          "name": "Run the campaign",
+          "parent": null,
+          "provider": "Codex API",
+          "tokens": [
+            200,
+            200,
+            100,
+          ],
+          "turns": 1,
+          "vcs": null,
+        },
+        {
+          "id": "zst-thread",
+          "model": "gpt-5.6-sol",
+          "models": [
+            "gpt-5.6-sol",
+          ],
+          "name": "codex zst-thread",
+          "parent": null,
+          "provider": "Codex API",
+          "tokens": [
+            48,
+            48,
+            24,
+          ],
+          "turns": 1,
+          "vcs": null,
+        },
+      ]
+    `);
+    expect({
+      cache: Object.fromEntries(coldCache.map((entry) => [entry.file_path, digest(entry.session_json)])),
+      details: digest(coldDetails),
+      observations: observationKeys(cold),
+      rows: digest(cold.rows),
+      workObservations: digest(cold.workObservations),
+      workRequests: cold.workObservations.flatMap((observation) =>
+        observation.requests.map((request) => `${observation.sourceSessionId}:${request.callId}`),
+      ),
+    }).toMatchInlineSnapshot(`
+      {
+        "cache": {
+          ".codex/archived_sessions/rollout-2026-01-01T00-05-00-archived-thread.jsonl": "456b80fdc3aab966",
+          ".codex/sessions/2026/01/01/a-equal-thread.jsonl": "1c2d118591ae0901",
+          ".codex/sessions/2026/01/01/a-resumed-thread.jsonl": "425a5eff2febc01f",
+          ".codex/sessions/2026/01/01/b-equal-thread.jsonl": "86157d196710ba34",
+          ".codex/sessions/2026/01/01/b-resumed-thread.jsonl": "d7a720ec8c095073",
+          ".codex/sessions/2026/01/01/rollout-2026-01-01T00-01-00-plain-thread.jsonl": "c2941341c48cca84",
+          ".codex/sessions/2026/01/01/rollout-2026-01-01T00-02-00-zst-thread.jsonl.zst": "0f8f285a790dac02",
+          ".codex/sessions/2026/01/01/rollout-fork-child.jsonl": "04209ea8403abd4c",
+          ".codex/sessions/2026/01/01/rollout-fork-parent.jsonl": "6c0fd7e498da071b",
+          ".codex/sessions/2026/01/01/rollout-state-child.jsonl": "83c70c04dddddece",
+          ".codex/sessions/2026/01/01/rollout-state-root.jsonl": "7ce81c2c00a3ccd1",
+        },
+        "details": "0519a056cb8d4527",
+        "observations": [
+          "plain-thread:exposed:alpha",
+          "resumed-thread:exposed:alpha",
+          "resumed-thread:exposed:beta",
+          "state-child:exposed:gamma",
+          "zst-thread:exposed:beta",
+        ],
+        "rows": "a03d0767854d0cf1",
+        "workObservations": "446435f966d8fb8c",
+        "workRequests": [
+          "plain-thread:plain-question",
+        ],
+      }
+    `);
+    // A warm pass reads every rollout from the cache and rewrites nothing in it.
+    expect(warm).toEqual(cold);
+    expect(cacheEntries()).toEqual(coldCache);
+    expect(complete).toEqual(cold);
+    expect(comparable(unchanged)).toEqual(comparable(cold));
+    // No pass changed what the session detail shows.
+    expect(await details()).toEqual(coldDetails);
+
+    // One copy of the resumed thread changes: the index answers for the other copy and its observations.
+    write(
+      `${day}/b-resumed-thread.jsonl`,
+      valueRollout({ id: 'resumed-thread', minute: 9, skill: 'delta', totals: [300, 1200] }),
+    );
+    const changed = await run(collect({ complete: false }), storage);
+    const full = await run(collectCodexResult, storage);
+    expect(comparable(changed)).toEqual(comparable(full));
+    expect({
+      changedObservations: observationKeys(changed),
+      fullRows: digest(full.rows),
+    }).toMatchInlineSnapshot(`
+      {
+        "changedObservations": [
+          "resumed-thread:exposed:alpha",
+          "resumed-thread:exposed:delta",
+        ],
+        "fullRows": "5fe63cbc9acf610f",
+      }
+    `);
+    expect(await run(collect({ complete: false }), storage)).toMatchObject({ observations: [], rows: full.rows });
+  });
+
+  test('metadata removed from the state database between passes is gone from the next pass, full or incremental', async () => {
+    writeFixtures();
+    const stateChild = (result: CodexCollectionResult) => rowSummary(result).find((row) => row.id === 'state-child');
+
+    // The first pass parses every rollout and caches it; the incremental collector's complete pass reads
+    // that cache and fills its index. Both merge the state database's metadata into the child.
+    const first = await run(collectCodexResult, storage);
+    const collect = createCodexIncrementalCollector();
+    await run(collect({ complete: true }), storage);
+    expect(stateChild(first)).toMatchObject({ model: 'gpt-5.9-state', name: 'state-agent', parent: 'state-root' });
+
+    removeStateChild();
+    const incremental = await run(collect({ complete: false }), storage);
+    const full = await run(collectCodexResult, storage);
+    // What a collector that never saw the metadata reads from the same files.
+    rmSync(path.join(home, '.config', 'ai-usage', 'codex-session-cache.sqlite'));
+    const uncached = await run(collectCodexResult, storage);
+
+    expect(stateChild(uncached)).toMatchObject({ model: 'codex', parent: null });
+    expect(stateChild(uncached)?.name).not.toBe('state-agent');
+    expect(full.rows).toEqual(uncached.rows);
+    expect(comparable(incremental)).toEqual(comparable(uncached));
   });
 });
