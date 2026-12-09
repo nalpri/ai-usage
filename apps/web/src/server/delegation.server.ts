@@ -362,10 +362,7 @@ export interface DelegationSettingsInputs {
   readonly declared: DelegationDeclarationsRead;
   readonly now: string;
   readonly observations: readonly ExecutorObservation[];
-  /**
-   * Models jobs requested and what the harness reported, counted over every job; deterministic order, never a
-   * ranking. Carries the store's counts of the groups it did not return (`omitted`) or could not show (`skipped`).
-   */
+  /** Model groups over every job (deterministic order, never a ranking) and the store's counts of groups left out. */
   readonly observedModels: DelegationModelTally;
   readonly providers: readonly ProviderStatus[];
 }
@@ -376,7 +373,7 @@ export interface DelegationSettingsInputs {
  * annotated with the `delegation.routes[]` context and label.
  */
 export const assembleDelegationSettings = (inputs: DelegationSettingsInputs): DelegationSettingsView => {
-  const { declared } = inputs;
+  const { declared, observedModels: tally } = inputs;
   const candidates = qualifyReviewCandidates({
     declarations: declared.executors.declarations,
     executorObservations: inputs.observations,
@@ -390,8 +387,6 @@ export const assembleDelegationSettings = (inputs: DelegationSettingsInputs): De
     )
     .filter((route): route is DelegationRouteStatus => route !== null)
     .slice(0, DELEGATION_QUALIFICATION_BOUNDS.maxRoutes);
-  const tally = inputs.observedModels;
-  const observedModels = tally.rows.slice(0, DELEGATION_WEB_BOUNDS.maxListLimit);
   return parseDelegationSettingsView({
     catalogRevision: declared.revisions.catalogRevision,
     configPath: declared.configPath,
@@ -409,9 +404,8 @@ export const assembleDelegationSettings = (inputs: DelegationSettingsInputs): De
     models: declared.delegation.config.models.map(
       (entry, index): DelegationModelRow => ({ entry, observed: inputs.catalogObserved[index] ?? null }),
     ),
-    observedModels,
-    // Every counted group the list leaves out: past the store bound, outside the harness vocabulary, past the web bound.
-    omittedObservedModels: tally.omitted + tally.skipped + (tally.rows.length - observedModels.length),
+    observedModels: tally.rows.slice(0, DELEGATION_WEB_BOUNDS.maxListLimit),
+    omittedObservedModels: tally.omitted + tally.skipped + tally.rows.slice(DELEGATION_WEB_BOUNDS.maxListLimit).length,
     reviewTargets: {
       issues: declared.reviewTargets.issues.slice(0, DELEGATION_WEB_BOUNDS.maxIssues),
       targets: declared.reviewTargets.targets,
