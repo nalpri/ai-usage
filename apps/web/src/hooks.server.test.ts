@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { LogEnvironmentError } from '@ai-usage/effect-runtime/node';
 import { PerfFlagError } from '@ai-usage/report-core/perf-flag';
 import { init } from './hooks.server.ts';
+import { valueTracesInRefusal } from './log-refusal.test-helper.ts';
 
 const STARTUP_VARIABLES = ['AI_USAGE_PERF', 'LOG_LEVEL', 'LOG_FORMAT', 'AI_USAGE_LOG_DIR'] as const;
 type StartupVariable = (typeof STARTUP_VARIABLES)[number];
@@ -61,8 +62,7 @@ describe('server init hook', () => {
     expect(failure).toBeInstanceOf(LogEnvironmentError);
     expect(failure).toMatchObject({ variable });
     expect(String((failure as Error).message)).toContain(variable);
-    expect(JSON.stringify(failure)).not.toContain('sentinel');
-    expect(String((failure as Error).message)).not.toContain('sentinel');
+    expect(valueTracesInRefusal(failure, 'sentinel')).toEqual([]);
   });
 
   test('starts when the log settings are unset or hold accepted values', async () => {
