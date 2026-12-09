@@ -51,8 +51,10 @@ its surface already puts qualifiers, it reads "N of M sessions without token
 counters", where M is the session count the surface names for that total and N
 counts its unmeasured sessions: the sessions flagged `usageUnavailable`, except
 a Codex fork whose usage its root owns when that root is a measured session of
-the same total. The fork is recognized by the test the Work volume uses (ADR
-0115, plan 150), shared by both engines; its zeros mean "counted in the root",
+the same total. The fork is recognized by the test plan 150 gives the Work
+volume (a Codex session with a declared parent, usage unavailable, a known
+cost and no model segments, covered only when its campaign root is measured),
+shared by both engines; its zeros mean "counted in the root",
 so it lowers nothing. A total with no measured session reads "—" beside the
 same sentence, never a zero it does not know. The count is computed at request
 time by report-core and mirrored by the SQLite engine (ADR 0018); nothing
