@@ -1254,8 +1254,8 @@ the key from a parse equals the key from the row). The detail reads every copy a
 cannot be read, instead of reporting the session ambiguous.
 
 Sidecar evidence is weaker than the transcript's: a sidecar links a child only when the child
-records no direct parent and no parent declares it, never contradicting stronger evidence. The
-census found sidecar ids duplicated under several sessions (copies of whole session directories), so
+records no direct parent and no parent declares it, never contradicting stronger evidence. A
+sidecar id can sit under several sessions (a copy of a whole session directory), so
 a sidecar id named by two parents links neither and raises `claude.lineage-conflict`. Rows carry
 `sidecarChildSourceSessionIds` and `sidecarFingerprint` in the cache (version 28); the fingerprint
 hashes the sidecars' names, sizes and modification times plus the budget and unreadable counts, and
@@ -1294,17 +1294,15 @@ for the stress one), the table gives their means; load average 8 to 11):
 | Every such session with a Workflow run (stress) | 67 ms | 99 ms | +48 % (+17 to +109 % per pair, noisy) | 380 ms | 600 ms |
 
 The plan's case stays under the +20 % STOP. The stress variant, where every sub-agent session also
-holds a Workflow run directory, exceeds it; real history holds Workflow runs in a few percent of
-sessions with sub-agents, close to the middle row. The first version, which listed sidecars through
+holds a Workflow run directory, exceeds it; the verdict is taken on the plan's case, as the STOP
+says. The first version, which listed sidecars through
 the storage, cost +50 % on the plan's case; replaying the walk's listings brought it down.
 
 **Census before the first start** (a read-only copy of the usage store, deleted afterwards, and the
-names and sizes of the Claude history files, never their content): about three quarters of the
-active Claude rows already carry a parent; well under one percent of the parent coverage rows are
-partial; about one spawn edge in twenty has no child. About three in ten sessions have sidecars,
-Workflow runs appear in a few percent of those, about a quarter of agent transcripts have no
-sidecar, and a small share of sidecar ids sits under several sessions. A very small number of
-sessions exceed the sidecar or run budget, which the fingerprint counts.
+names and sizes of the Claude history files, never their content): it measured the parent links,
+partial coverage rows, spawn edges without a child, and how sidecars and Workflow runs are spread,
+so the first start's effects in the upgrade section could be judged. A session past the sidecar or run budget is counted by
+the fingerprint.
 
 **Kept as is.** The prompt-history fallback in `LC/collectors/claude.ts` still reads its own lines:
 it reads `history.jsonl`, not a transcript.
@@ -1576,17 +1574,16 @@ collector test passes unchanged apart from the cache-layout helpers.
 plan's case and Workflow runs in one session in fifty, 40 and 60 rounds: this branch against `f9f963c1`
 +7.7 %, +8.4 %, +8.0 % (plan's case) and +8.4 %, +8.7 %, +13.6 %; against its base `92d1215b` -2.6 % to
 +2.1 % (the walk's listing replaces one `lstat` per transcript). Cold: base 398-527 ms, branch 355-449 ms.
-A warm Claude hit runs no Effect and no storage call per file. OpenCode and Cursor, a seeded real home
-grown to 1,000 OpenCode sessions and 100 Cursor composers (the census's order of magnitude), 200 rounds,
+A warm Claude hit runs no Effect and no storage call per file. OpenCode and Cursor, a synthetic seeded
+home on disk grown to 1,000 OpenCode sessions and 100 Cursor composers, 200 rounds,
 three runs: OpenCode +2.1 to +5.6 % (warm 4-7 ms), Cursor +12.2 to +19.4 % (warm 0.15-0.40 ms). On the
 two-session, one-composer fixture the warm pass is 0.07-0.25 ms and the branch adds a fixed 20-50 µs
 (+13 to +36 %): two metadata reads per database, the missing `-wal` costing a thrown `ENOENT`, where
 `dbStat` asked `lstat` not to throw. Cold passes are unchanged or faster.
 
-**Census** (metadata only, `census/plan-146-F/database-metadata.ts`): the collectors read 2 OpenCode
-databases (about 1.33 GB, plus 18 MB of `-wal`) and 1 Cursor state database (about 203 MB); 24 Cursor
-workspace databases (about 4.6 MB) are read on every Cursor miss already. The first start re-reads those
-three databases once.
+**Census** (metadata only: names and sizes of the database files, never their content): the first start
+re-reads every OpenCode database and the Cursor state database once; the Cursor workspace databases are
+already read on every Cursor miss.
 
 **For Fb (Codex).** Adopt the entry rule, not the JSON store: Codex keeps `codex-session-cache.sqlite` and
 its resident index. A rollout's reading is the parsed session with its counts (already true); a hit
