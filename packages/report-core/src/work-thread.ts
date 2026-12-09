@@ -5,7 +5,7 @@ import * as SchemaIssue from 'effect/SchemaIssue';
 import type { CanonicalInstant } from './canonical-instant';
 import { isRecord } from './datasets';
 import { normalizeIsoTimestamp } from './provider-status';
-import { decodeOwned } from './schema-boundary';
+import { decodeOwned, storedGuard } from './schema-boundary';
 
 /**
  * Work thread: the durable unit of the Work view (CONTEXT.md "Work thread", plan 123). A thread
@@ -382,110 +382,120 @@ const optionalOneOf = <const Values extends readonly string[]>(
   values: Values,
   value: unknown,
 ): Values[number] | null | undefined => (value === null || value === undefined ? null : oneOf(values, value));
-const revision = (value: unknown): number | null =>
-  typeof value === 'number' && Number.isSafeInteger(value) && value >= 1 ? value : null;
 const hasOnlyKeys = (value: Record<string, unknown>, keys: readonly string[]): boolean =>
   Object.keys(value).every((key) => keys.includes(key));
 
 export const isWorkThreadId = (value: unknown): value is string => typeof value === 'string' && UUID.test(value);
 
+// Field schemas shared by the stored rows below and the wire commands further down (plan 148).
+const WorkThreadIdSchema = Schema.String.check(Schema.makeFilter((value: string) => isWorkThreadId(value)));
+const nonBlank = Schema.makeFilter((value: string) => value.trim().length > 0);
+const RequiredText = (maxLength: number) => Schema.String.check(Schema.isMaxLength(maxLength), nonBlank);
+/** Absent, `undefined` or `null` all read as `null`. */
+const OptionalText = (maxLength: number) => Schema.optional(Schema.NullOr(RequiredText(maxLength)));
+const RevisionSchema = Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1));
+
+// The stored-row schemas (plan 148 packet E2, decision 6). Each one is a yes/no guard (`storedGuard`: unknown
+// keys refused at every level) that accepts exactly what the hand guard it replaced accepted, pinned by
+// `work-thread-stored-characterization.test.ts`; the parser then builds its result from the original values,
+// with the normalization it always applied. An optional field may be absent, `undefined` or `null` (read as
+// `null`).
+
+/** An instant text `normalizeIsoTimestamp` reads; a number or a `Date` never was one here. */
+const StoredInstant = Schema.String.check(
+  Schema.makeFilter((value: string) => normalizeIsoTimestamp(value) !== null, { expected: 'an ISO instant' }),
+);
+const StoredOptionalInstant = Schema.optional(Schema.NullOr(StoredInstant));
+const OptionalLiteral = <const Values extends readonly string[]>(values: Values) =>
+  Schema.optional(Schema.NullOr(Schema.Literals(values)));
+
+/** The normalized spelling of an instant the schema already accepted (a refusal there is a defect, not data). */
+const storedInstant = (value: string): CanonicalInstant => {
+  const normalized = normalizeIsoTimestamp(value);
+  if (normalized === null) {
+    throw new TypeError('A Work thread instant the stored guard accepted does not read');
+  }
+  return normalized;
+};
+const storedOptionalInstant = (value: string | null | undefined): CanonicalInstant | null =>
+  value === null || value === undefined ? null : storedInstant(value);
+
+const StoredWaitSchema = Schema.Struct({
+  kind: Schema.Literals(WORK_THREAD_WAIT_KINDS),
+  linkKey: RequiredText(WORK_THREAD_BOUNDS.maxKey),
+  since: StoredInstant,
+});
+const isStoredWait = storedGuard(StoredWaitSchema);
+
+const waitFrom = (wait: typeof StoredWaitSchema.Type): WorkThreadWait => ({
+  kind: wait.kind,
+  linkKey: wait.linkKey,
+  since: storedInstant(wait.since),
+});
+
+/** Absent, `undefined` or `null` is no wait (`null`); a value that is not a wait is `undefined`. */
 const parseWait = (value: unknown): WorkThreadWait | null | undefined => {
   if (value === null || value === undefined) {
     return null;
   }
-  if (!(isRecord(value) && hasOnlyKeys(value, ['kind', 'linkKey', 'since']))) {
-    return;
-  }
-  const kind = oneOf(WORK_THREAD_WAIT_KINDS, value.kind);
-  const linkKey = requiredText(value.linkKey, WORK_THREAD_BOUNDS.maxKey);
-  const since = instant(value.since);
-  return kind && linkKey && since ? { kind, linkKey, since } : undefined;
+  return isStoredWait(value) ? waitFrom(value) : undefined;
 };
 
-const THREAD_KEYS = [
-  'createdAt',
-  'doneAt',
-  'doneReason',
-  'followRevision',
-  'followState',
-  'intent',
-  'machineId',
-  'note',
-  'objective',
-  'origin',
-  'originKey',
-  'projectLabel',
-  'threadId',
-  'title',
-  'updatedAt',
-  'waitingFor',
-  'waitingOn',
-] as const;
+const WorkThreadSchema = Schema.Struct({
+  createdAt: StoredInstant,
+  doneAt: StoredOptionalInstant,
+  doneReason: OptionalText(WORK_THREAD_BOUNDS.maxReason),
+  followRevision: RevisionSchema,
+  followState: Schema.Literals(WORK_THREAD_FOLLOW_STATES),
+  intent: OptionalLiteral(WORK_THREAD_INTENTS),
+  machineId: RequiredText(WORK_THREAD_BOUNDS.maxKey),
+  note: OptionalText(WORK_THREAD_BOUNDS.maxNote),
+  objective: OptionalText(WORK_THREAD_BOUNDS.maxObjective),
+  origin: Schema.Literals(WORK_THREAD_ORIGINS),
+  originKey: OptionalText(WORK_THREAD_BOUNDS.maxKey),
+  projectLabel: OptionalText(WORK_THREAD_BOUNDS.maxTitle),
+  threadId: WorkThreadIdSchema,
+  title: RequiredText(WORK_THREAD_BOUNDS.maxTitle),
+  updatedAt: StoredInstant,
+  waitingFor: OptionalText(WORK_THREAD_BOUNDS.maxWaitingFor),
+  waitingOn: Schema.optional(Schema.NullOr(StoredWaitSchema)),
+}).check(
+  // Only a user thread has no origin key; only a done thread is dated done or says why; only a waiting thread
+  // says what it waits for.
+  Schema.makeFilter(
+    (thread) =>
+      (thread.origin === 'user') === ((thread.originKey ?? null) === null) &&
+      (thread.followState === 'done') === ((thread.doneAt ?? null) !== null) &&
+      (thread.followState === 'done' || (thread.doneReason ?? null) === null) &&
+      (thread.followState === 'waiting' ||
+        ((thread.waitingFor ?? null) === null && (thread.waitingOn ?? null) === null)),
+    { expected: 'the origin key, done and waiting fields the follow state allows' },
+  ),
+);
+const isStoredWorkThread = storedGuard(WorkThreadSchema);
 
 export const parseWorkThread = (value: unknown): WorkThread | null => {
-  if (!(isRecord(value) && hasOnlyKeys(value, THREAD_KEYS))) {
-    return null;
-  }
-  const threadId = isWorkThreadId(value.threadId) ? value.threadId : null;
-  const machineId = requiredText(value.machineId, WORK_THREAD_BOUNDS.maxKey);
-  const title = requiredText(value.title, WORK_THREAD_BOUNDS.maxTitle);
-  const followState = oneOf(WORK_THREAD_FOLLOW_STATES, value.followState);
-  const followRevision = revision(value.followRevision);
-  const origin = oneOf(WORK_THREAD_ORIGINS, value.origin);
-  const intent = optionalOneOf(WORK_THREAD_INTENTS, value.intent);
-  const objective = optionalText(value.objective, WORK_THREAD_BOUNDS.maxObjective);
-  const originKey = optionalText(value.originKey, WORK_THREAD_BOUNDS.maxKey);
-  const projectLabel = optionalText(value.projectLabel, WORK_THREAD_BOUNDS.maxTitle);
-  const note = optionalText(value.note, WORK_THREAD_BOUNDS.maxNote);
-  const waitingFor = optionalText(value.waitingFor, WORK_THREAD_BOUNDS.maxWaitingFor);
-  const waitingOn = parseWait(value.waitingOn);
-  const doneReason = optionalText(value.doneReason, WORK_THREAD_BOUNDS.maxReason);
-  const createdAt = instant(value.createdAt);
-  const updatedAt = instant(value.updatedAt);
-  const doneAt = optionalInstant(value.doneAt);
-  if (
-    threadId === null ||
-    machineId === null ||
-    title === null ||
-    followState === undefined ||
-    followRevision === null ||
-    origin === undefined ||
-    intent === undefined ||
-    objective === undefined ||
-    originKey === undefined ||
-    projectLabel === undefined ||
-    note === undefined ||
-    waitingFor === undefined ||
-    waitingOn === undefined ||
-    doneReason === undefined ||
-    doneAt === undefined ||
-    createdAt === null ||
-    updatedAt === null ||
-    (origin === 'user') !== (originKey === null) ||
-    (followState === 'done') !== (doneAt !== null) ||
-    (followState !== 'done' && doneReason !== null) ||
-    (followState !== 'waiting' && (waitingFor !== null || waitingOn !== null))
-  ) {
+  if (!isStoredWorkThread(value)) {
     return null;
   }
   return {
-    createdAt,
-    doneAt,
-    doneReason,
-    followRevision,
-    followState,
-    intent,
-    machineId,
-    note,
-    objective,
-    origin,
-    originKey,
-    projectLabel,
-    threadId,
-    title,
-    updatedAt,
-    waitingFor,
-    waitingOn,
+    createdAt: storedInstant(value.createdAt),
+    doneAt: storedOptionalInstant(value.doneAt),
+    doneReason: value.doneReason ?? null,
+    followRevision: value.followRevision,
+    followState: value.followState,
+    intent: value.intent ?? null,
+    machineId: value.machineId,
+    note: value.note ?? null,
+    objective: value.objective ?? null,
+    origin: value.origin,
+    originKey: value.originKey ?? null,
+    projectLabel: value.projectLabel ?? null,
+    threadId: value.threadId,
+    title: value.title,
+    updatedAt: storedInstant(value.updatedAt),
+    waitingFor: value.waitingFor ?? null,
+    waitingOn: value.waitingOn === null || value.waitingOn === undefined ? null : waitFrom(value.waitingOn),
   };
 };
 
@@ -586,16 +596,10 @@ export const parseWorkThreadEvent = (value: unknown): WorkThreadEvent | null => 
 };
 
 // ---------------------------------------------------------------------------------------------
-// Commands from the wire, as Effect Schema (plan 148). The shared hand helpers the stored-row
-// parsers also use (`parseWait`, `parseWorkThreadLinkKey`) stay the authority, embedded below.
+// Commands from the wire, as Effect Schema (plan 148). The stored wait (`parseWait`) and the key
+// grammar (`parseWorkThreadLinkKey`), shared with the stored-row parsers, stay the authority, embedded below.
 // ---------------------------------------------------------------------------------------------
 
-const WorkThreadIdSchema = Schema.String.check(Schema.makeFilter((value: string) => isWorkThreadId(value)));
-const nonBlank = Schema.makeFilter((value: string) => value.trim().length > 0);
-const RequiredText = (maxLength: number) => Schema.String.check(Schema.isMaxLength(maxLength), nonBlank);
-/** Absent, `undefined` or `null` all read as `null`. */
-const OptionalText = (maxLength: number) => Schema.optional(Schema.NullOr(RequiredText(maxLength)));
-const RevisionSchema = Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1));
 const LinkKeyOf = (kind: WorkThreadLinkKind) =>
   RequiredText(WORK_THREAD_BOUNDS.maxKey).check(
     Schema.makeFilter((key: string) => parseWorkThreadLinkKey(kind, key) !== null, { expected: `a ${kind} key` }),
