@@ -370,12 +370,6 @@ const optionalText = (value: unknown, maxLength: number): string | null | undefi
 };
 const instant = (value: unknown): CanonicalInstant | null =>
   typeof value === 'string' ? normalizeIsoTimestamp(value) : null;
-const optionalInstant = (value: unknown): CanonicalInstant | null | undefined => {
-  if (value === null || value === undefined) {
-    return null;
-  }
-  return instant(value) ?? undefined;
-};
 const oneOf = <const Values extends readonly string[]>(values: Values, value: unknown): Values[number] | undefined =>
   typeof value === 'string' && (values as readonly string[]).includes(value) ? (value as Values[number]) : undefined;
 const optionalOneOf = <const Values extends readonly string[]>(
@@ -499,34 +493,33 @@ export const parseWorkThread = (value: unknown): WorkThread | null => {
   };
 };
 
-export const parseWorkThreadLink = (value: unknown): WorkThreadLink | null => {
-  if (
-    !(
-      isRecord(value) &&
-      hasOnlyKeys(value, ['createdAt', 'detachedAt', 'key', 'kind', 'linkId', 'provenance', 'threadId'])
-    )
-  ) {
-    return null;
-  }
-  const kind = oneOf(WORK_THREAD_LINK_KINDS, value.kind);
-  const key = requiredText(value.key, WORK_THREAD_BOUNDS.maxKey);
-  const provenance = oneOf(WORK_THREAD_LINK_PROVENANCES, value.provenance);
-  const createdAt = instant(value.createdAt);
-  const detachedAt = optionalInstant(value.detachedAt);
-  if (
-    kind === undefined ||
-    key === null ||
-    parseWorkThreadLinkKey(kind, key) === null ||
-    provenance === undefined ||
-    createdAt === null ||
-    detachedAt === undefined ||
-    !isWorkThreadId(value.linkId) ||
-    !isWorkThreadId(value.threadId)
-  ) {
-    return null;
-  }
-  return { createdAt, detachedAt, key, kind, linkId: value.linkId, provenance, threadId: value.threadId };
-};
+const WorkThreadLinkSchema = Schema.Struct({
+  createdAt: StoredInstant,
+  detachedAt: StoredOptionalInstant,
+  key: RequiredText(WORK_THREAD_BOUNDS.maxKey),
+  kind: Schema.Literals(WORK_THREAD_LINK_KINDS),
+  linkId: WorkThreadIdSchema,
+  provenance: Schema.Literals(WORK_THREAD_LINK_PROVENANCES),
+  threadId: WorkThreadIdSchema,
+}).check(
+  Schema.makeFilter((link) => parseWorkThreadLinkKey(link.kind, link.key) !== null, {
+    expected: 'a key of the link kind',
+  }),
+);
+const isStoredWorkThreadLink = storedGuard(WorkThreadLinkSchema);
+
+export const parseWorkThreadLink = (value: unknown): WorkThreadLink | null =>
+  isStoredWorkThreadLink(value)
+    ? {
+        createdAt: storedInstant(value.createdAt),
+        detachedAt: storedOptionalInstant(value.detachedAt),
+        key: value.key,
+        kind: value.kind,
+        linkId: value.linkId,
+        provenance: value.provenance,
+        threadId: value.threadId,
+      }
+    : null;
 
 const textList = (value: unknown, maxLength: number, maxItems: number): readonly string[] | null => {
   if (value === null || value === undefined) {
