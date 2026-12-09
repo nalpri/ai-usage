@@ -57,12 +57,19 @@ value. A relative or empty `AI_USAGE_LOG_DIR`, a `LOG_LEVEL` other than `debug`,
 with `LogEnvironmentError`, which names the variable and never the value. The
 engine refuses to start, its last stderr line naming
 `startupReason=log-dir-invalid`, `log-level-invalid` or `log-format-invalid`.
-The CLI itself reads only `AI_USAGE_LOG_DIR` and exits with code 1, printing the
-uncaught error with its stack. A CLI command that needs the engine and finds
-none running starts a foreground engine with the CLI's whole environment, so
-with `LOG_LEVEL` or `LOG_FORMAT` outside its vocabulary that engine refuses and
-the command fails with `Error: Usage engine foreground process failed.` (the CLI
-discards the engine's stderr, so the variable is not named). The production web
+The CLI itself reads only `AI_USAGE_LOG_DIR`: a relative or empty value refuses
+every command, `--help` and the store-only reads included, with exit code 1
+and the one line `Error: AI_USAGE_LOG_DIR must be unset or an absolute path.`
+A CLI command that needs the engine and finds none running starts a foreground
+engine with the CLI's whole environment, so with `LOG_LEVEL`, `LOG_FORMAT` or
+`AI_USAGE_PERF` outside its vocabulary that engine refuses and the command
+fails with the engine's closed startup fields, for example
+`Error: Usage engine foreground process failed (startupFailureKind=startup-failure startupReason=log-level-invalid).`
+The CLI relays only those parsed fields and still discards the rest of the
+engine's stderr. A store-only read starts no engine and ignores `LOG_LEVEL` and `LOG_FORMAT`.
+The demo (`bun run demo`) and the production browser harness build their own
+environment, so a log setting exported in the shell does not reach them.
+The production web
 server refuses to start (its startup hook reads the three values), while the
 Vite dev server keeps running and fails every request with the error. The web
 server refuses in every runtime mode, including the e2e mode whose log sink is

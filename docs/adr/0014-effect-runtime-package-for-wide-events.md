@@ -172,11 +172,25 @@ The production Web server refuses to start, because its startup hook reads the
 three values (the Vite dev server answers every request with the error
 instead). The Web server refuses in every runtime mode, including the e2e mode
 whose sink is silent, so a value exported in the shell also breaks the e2e dev
-server. Only an unset variable keeps its
-default, so "no resolvable directory disables the file sink without failing
-the product" (above and in the Decision) now covers only an unset
-`AI_USAGE_LOG_DIR` whose workspace walk finds nothing. `LOG_FORMAT=pretty`
-selects pretty output even when the output is not a terminal.
+server. Only an unset variable keeps its default, so "no resolvable directory
+disables the file sink without failing the product" (above and in the
+Decision) now covers only an unset `AI_USAGE_LOG_DIR` whose workspace walk
+finds nothing. `LOG_FORMAT=pretty` selects pretty output even when the output
+is not a terminal.
+
+Note of 2026-12-09 (plan 148, packet D3 follow-ups): the CLI now names the
+refused setting in both cases above. A relative or empty `AI_USAGE_LOG_DIR`
+refuses every command, `--help` and the store-only reads included, with exit
+code 1 and the one line `Error: AI_USAGE_LOG_DIR must be unset or an absolute
+path.` instead of the uncaught error and its stack. A command whose foreground
+engine fails ends its error with that engine's closed startup fields, for
+example "Usage engine foreground process failed
+(startupFailureKind=startup-failure startupReason=log-level-invalid)." The
+grammar of the engine's line has one owner, `startup-diagnostic.ts` of
+`@ai-usage/usage-engine-control` (exported through its `./node` entry), which
+formats it for the engine and parses it strictly for the CLI; the CLI relays
+only the parsed fields and still discards the rest of the engine's stderr.
+Nothing is newly refused, and exit codes are unchanged.
 
 ## Context
 
