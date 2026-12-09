@@ -219,6 +219,29 @@ describe('incremental Codex collection', () => {
     expect(changed.observations).toEqual(full.observations);
   });
 
+  test('gives each unchanged sibling its own observations when two session ids change in one pass', async () => {
+    writeRollout('rollout-a-first.jsonl', rollout({ id: 'first', minute: 1, skill: 'alpha', total: 900 }));
+    writeRollout('rollout-a-second.jsonl', rollout({ id: 'second', minute: 2, skill: 'beta', total: 900 }));
+    writeRollout('rollout-b-first.jsonl', rollout({ id: 'first', minute: 5, skill: 'gamma', total: 100 }));
+    writeRollout('rollout-b-second.jsonl', rollout({ id: 'second', minute: 6, skill: 'delta', total: 100 }));
+    const collect = createCodexIncrementalCollector();
+    await run(collect({ complete: true }), storage);
+
+    writeRollout('rollout-b-first.jsonl', rollout({ id: 'first', minute: 5, skill: 'epsilon', total: 120 }));
+    writeRollout('rollout-b-second.jsonl', rollout({ id: 'second', minute: 6, skill: 'zeta', total: 120 }));
+    const changed = await run(collect({ complete: false }), storage);
+    const full = await fullCollection();
+
+    expect(comparable(changed)).toEqual(comparable(full));
+    expect(changed.observations).toEqual(full.observations);
+    expect(observationKeys(changed)).toEqual([
+      'first:exposed:alpha',
+      'first:exposed:epsilon',
+      'second:exposed:beta',
+      'second:exposed:zeta',
+    ]);
+  });
+
   test('emits the same copy of a shared session id on complete, incremental and repeated passes', async () => {
     writeRollout('rollout-a-first.jsonl', rollout({ id: 'shared', minute: 1, skill: 'alpha', total: 900 }));
     writeRollout('rollout-b-resumed.jsonl', rollout({ id: 'shared', minute: 5, skill: 'beta', total: 100 }));
@@ -1164,6 +1187,14 @@ describe('Codex sessions read as values: rows, cache and detail through every pa
     const collect = createCodexIncrementalCollector();
     await run(collect({ complete: true }), storage);
     expect(stateChild(first)).toMatchObject({ model: 'gpt-5.9-state', name: 'state-agent', parent: 'state-root' });
+    // An incremental pass while the metadata is present merges it into every resident hit; the index
+    // entries it hits must stay as read, or the removal below would not reach the next incremental pass.
+    const residentWithMetadata = await run(collect({ complete: false }), storage);
+    expect(stateChild(residentWithMetadata)).toMatchObject({
+      model: 'gpt-5.9-state',
+      name: 'state-agent',
+      parent: 'state-root',
+    });
 
     removeStateChild();
     const incremental = await run(collect({ complete: false }), storage);
