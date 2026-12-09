@@ -12,16 +12,20 @@ session known only from prompt history (model `usage unavailable`,
 emits a composer without usage (`collectors/cursor.ts`). Both rows carry
 `usageUnavailable: true`, zero tokens and `costKnown: false`.
 
-The two report engines disagreed about them. The pure engine (report-core)
-already read a model segment with no tokens as priced, so such a session never
-made a total partial. The SQLite engine counted every `cost_known = 0` row, so
-an Overview total that held one read `≥ $x`, or `—` with "Partially measured"
-when nothing else was priced. Pull request #176 aligned the SQLite engine with
-the pure one (`partialPriceSql` in
+The two report engines disagreed about them in the Overview summary and
+campaign items. The pure engine (report-core) already read a model segment
+with no tokens as priced, so such a session never made those totals partial.
+The SQLite aggregates counted every `cost_known = 0` row, so their totals
+marked such a session as a lower bound. That mark was reachable only through
+the non-advanced Overview read, which no production caller sends: the web
+Overview always asks for the advanced view, which projects the stored rows
+through the pure engine. So the live Overview already showed these totals as
+an exact figure, or `$0.00` when no session was measured, with nothing said,
+although they remain lower bounds of real usage. Pull request #176 aligned the
+SQLite aggregates with the pure engine (`partialPriceSql` in
 `packages/usage-store/src/focused-report-query-sqlite.ts`), and found that the
 zero-token unpriced rows it stopped marking are exactly the rows with missing
-counters. Alone, that change would have shown those totals as exact with
-nothing said, although they remain lower bounds of real usage.
+counters.
 
 The operator decided on 2026-12-07, choosing among three options: "≥" is
 reserved for price: it marks only tokens on a model without a price. Sessions
@@ -74,7 +78,12 @@ by itself.
 - The harness, provider, project and model groups, the Breakdown CSV exports
   and the CLI report follow (item `r9-report-partial-price-one-rule`) with the
   same count, so the Models table's number may change where Codex forks are
-  covered. The Work task volume follows (item `r9-150-6-7`).
+  covered. The Work task volume follows (item `r9-150-6-7`). Until that item
+  lands, the rule of the Decision's second paragraph does not yet hold there:
+  an Overview harness group whose only unpriced sessions have no token counters
+  still reads "partially measured" on both engines, and the Breakdown still
+  counts such a session among its unpriced sessions, because both count a
+  session by its own price flag.
 - One predicate carries the root-owned fork test:
   `codexForkUsageOwnedByRoot` in `packages/report-core/src/usage-row.ts`, used
   by the Work volume (`packages/usage-store/src/work-thread-session-evidence.ts`)
