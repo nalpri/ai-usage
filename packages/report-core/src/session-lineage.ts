@@ -1,5 +1,6 @@
+import * as Schema from 'effect/Schema';
 import { isCanonicalInstant } from './canonical-instant';
-import { isRecord } from './datasets';
+import { storedGuard } from './schema-boundary';
 import type { SessionDetail } from './session-detail';
 import type { UsageRowWithOptionalSource } from './types';
 
@@ -116,80 +117,70 @@ export interface SessionLaunchEvidence {
   readonly parentSourceSessionId: string;
 }
 
-const EDGE_KEYS = new Set([
-  'childSourceSessionId',
-  'evidence',
-  'kind',
-  'launchKey',
-  'occurredAt',
-  'parentSourceSessionId',
-]);
-const EVIDENCE_KEYS = new Set(['complete', 'edges', 'parentSourceSessionId']);
-
-const hasExactKeys = (value: Record<string, unknown>, keys: ReadonlySet<string>): boolean => {
-  const own = Object.keys(value);
-  return own.length === keys.size && own.every((key) => keys.has(key));
-};
-
 // Well-formed UTF-16 only: the SQLite binding stores a lone surrogate as U+FFFD, so two distinct ids
 // would collide on one stored key.
-const isLaunchIdentifier = (value: unknown): value is string =>
-  typeof value === 'string' &&
+const isLaunchIdentifier = (value: string): boolean =>
   value.isWellFormed() &&
   value.trim().length > 0 &&
   value.length <= MAX_LAUNCH_IDENTIFIER_LENGTH &&
   !CONTROL_CHARACTERS.test(value);
 
-const isKnown = <T extends string>(values: readonly T[], value: unknown): value is T =>
-  typeof value === 'string' && (values as readonly string[]).includes(value);
+// The stored-fact schemas of launch evidence (plan 148 packet E2, decision 6). Each one is a yes/no guard
+// (`storedGuard`: unknown keys refused) that accepts exactly what the hand guard it replaced accepted, pinned by
+// `collection-facts-characterization.test.ts`; the parsers then build their result from the original values.
+
+const LaunchIdentifier = Schema.String.check(
+  Schema.makeFilter(isLaunchIdentifier, { expected: 'a bounded, well-formed launch identifier' }),
+);
+
+const SessionLaunchEdgeSchema = Schema.Struct({
+  childSourceSessionId: Schema.NullOr(LaunchIdentifier),
+  evidence: Schema.Literals(sessionLaunchEdgeEvidences),
+  kind: Schema.Literals(sessionLaunchEdgeKinds),
+  launchKey: LaunchIdentifier,
+  occurredAt: Schema.String.check(Schema.makeFilter(isCanonicalInstant, { expected: 'a canonical instant' })),
+  parentSourceSessionId: LaunchIdentifier,
+});
+type StoredSessionLaunchEdge = typeof SessionLaunchEdgeSchema.Type;
+
+const SessionLaunchEvidenceSchema = Schema.Struct({
+  complete: Schema.Boolean,
+  edges: Schema.Array(SessionLaunchEdgeSchema).check(Schema.isMaxLength(MAX_SESSION_LAUNCH_EDGES)),
+  parentSourceSessionId: LaunchIdentifier,
+}).check(
+  Schema.makeFilter(
+    (evidence) =>
+      evidence.edges.every((edge) => edge.parentSourceSessionId === evidence.parentSourceSessionId) &&
+      new Set(evidence.edges.map((edge) => edge.launchKey)).size === evidence.edges.length,
+    { expected: 'edges of this parent only, each launch key once' },
+  ),
+);
+
+const isStoredSessionLaunchEdge = storedGuard(SessionLaunchEdgeSchema);
+const isStoredSessionLaunchEvidence = storedGuard(SessionLaunchEvidenceSchema);
+
+const sessionLaunchEdgeFrom = (edge: StoredSessionLaunchEdge): SessionLaunchEdge => ({
+  childSourceSessionId: edge.childSourceSessionId,
+  evidence: edge.evidence,
+  kind: edge.kind,
+  launchKey: edge.launchKey,
+  occurredAt: edge.occurredAt,
+  parentSourceSessionId: edge.parentSourceSessionId,
+});
 
 /** Exact keys, bounded identifiers, a canonical instant, a known kind and evidence; anything else is null. */
-export const parseSessionLaunchEdge = (value: unknown): SessionLaunchEdge | null => {
-  if (!(isRecord(value) && hasExactKeys(value, EDGE_KEYS))) {
-    return null;
-  }
-  const { childSourceSessionId, evidence, kind, launchKey, occurredAt, parentSourceSessionId } = value;
-  if (
-    !(
-      isLaunchIdentifier(parentSourceSessionId) &&
-      isLaunchIdentifier(launchKey) &&
-      (childSourceSessionId === null || isLaunchIdentifier(childSourceSessionId)) &&
-      isCanonicalInstant(occurredAt) &&
-      isKnown(sessionLaunchEdgeKinds, kind) &&
-      isKnown(sessionLaunchEdgeEvidences, evidence)
-    )
-  ) {
-    return null;
-  }
-  return { childSourceSessionId, evidence, kind, launchKey, occurredAt, parentSourceSessionId };
-};
+export const parseSessionLaunchEdge = (value: unknown): SessionLaunchEdge | null =>
+  isStoredSessionLaunchEdge(value) ? sessionLaunchEdgeFrom(value) : null;
 
 /** One parent's evidence: every edge valid, its own, and named by a distinct launch key. */
-export const parseSessionLaunchEvidence = (value: unknown): SessionLaunchEvidence | null => {
-  if (
-    !(
-      isRecord(value) &&
-      hasExactKeys(value, EVIDENCE_KEYS) &&
-      typeof value.complete === 'boolean' &&
-      isLaunchIdentifier(value.parentSourceSessionId) &&
-      Array.isArray(value.edges) &&
-      value.edges.length <= MAX_SESSION_LAUNCH_EDGES
-    )
-  ) {
-    return null;
-  }
-  const edges: SessionLaunchEdge[] = [];
-  const launchKeys = new Set<string>();
-  for (const candidate of value.edges) {
-    const edge = parseSessionLaunchEdge(candidate);
-    if (edge === null || edge.parentSourceSessionId !== value.parentSourceSessionId || launchKeys.has(edge.launchKey)) {
-      return null;
-    }
-    launchKeys.add(edge.launchKey);
-    edges.push(edge);
-  }
-  return { complete: value.complete, edges, parentSourceSessionId: value.parentSourceSessionId };
-};
+export const parseSessionLaunchEvidence = (value: unknown): SessionLaunchEvidence | null =>
+  isStoredSessionLaunchEvidence(value)
+    ? {
+        complete: value.complete,
+        edges: value.edges.map(sessionLaunchEdgeFrom),
+        parentSourceSessionId: value.parentSourceSessionId,
+      }
+    : null;
 
 /**
  * The launch evidence of a parsed Claude transcript: one edge per launch or message tool call, keyed by its
