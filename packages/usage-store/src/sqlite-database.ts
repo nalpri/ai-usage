@@ -58,11 +58,13 @@ export const createTrackedSqliteDatabase = (database: RawSqliteDatabase): Sqlite
 };
 
 /**
- * One `BEGIN IMMEDIATE` write transaction: every check the work runs comes before `COMMIT`, so a failure of the work
- * rolls back and leaves with its own cause, never with the row committed. The `ROLLBACK` runs only while the
+ * One `BEGIN IMMEDIATE` write transaction: every check the work runs comes before `COMMIT`, so a failure that leaves
+ * the work rolls back the work's writes and leaves with its own cause. The `ROLLBACK` runs only while the
  * connection still holds the transaction: SQLite rolls back by itself on some errors (a full disk, an I/O error, out
  * of memory, an interrupt, a trigger's `RAISE(ROLLBACK)`), and a `ROLLBACK` then would throw "no transaction is
- * active" in place of the real cause.
+ * active" in place of the real cause. A work body must not catch a SQLite error and go on: after such a rollback its
+ * later statements run in autocommit and stay written, and `COMMIT` then fails with "cannot commit - no transaction
+ * is active". No caller does this today.
  */
 export const inTransaction = <Value>(db: SqliteDatabase, work: () => Value): Value => {
   db.exec('BEGIN IMMEDIATE');
