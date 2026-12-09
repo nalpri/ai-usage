@@ -1,4 +1,6 @@
 import { describe, expect, test } from 'bun:test';
+import { CODEX_WORK_BOUNDS } from '@ai-usage/report-core/codex-work-observation';
+import { WORK_ATTENTION_BOUNDS } from '@ai-usage/report-core/work-attention';
 import { ORPCError } from '@orpc/client';
 import { syntheticWorkAttentionDataset } from '../features/work/attention/work-attention-synthetic';
 import { nativeQuestionRoot } from '../features/work/attention/work-native.fixture';
@@ -231,6 +233,249 @@ test('native Codex facts survive the browser narrowing with exact question statu
       ],
     }),
   ).toBeUndefined();
+});
+
+/**
+ * Characterization of every outcome of a `work.attention` answer, recorded through the client on the hand
+ * narrowing before the client decoded the contract's own dataset schema (plan 148 packet C4). `same` is the
+ * answer itself, deep-equal; `malformed` the typed `MalformedResponse` failure.
+ */
+describe('Work attention client outcomes (characterization)', () => {
+  type Json = Record<string, unknown>;
+  type Expected = 'malformed' | 'same' | { readonly dataset: unknown };
+  const answer = (): Json => JSON.parse(JSON.stringify(dataset)) as Json;
+  const rootsOf = (value: Json): Json[] => value.roots as Json[];
+  const changed = (change: (value: Json) => void): Json => {
+    const value = answer();
+    change(value);
+    return value;
+  };
+  const root = (value: Json, index: number): Json => rootsOf(value)[index] as Json;
+  const fact = (value: Json, rootIndex: number, factIndex: number): Json =>
+    (root(value, rootIndex).facts as Json[])[factIndex] as Json;
+  const coverage = (value: Json): Json => value.coverage as Json;
+  const drop = (record: Json, key: string): void => {
+    Reflect.deleteProperty(record, key);
+  };
+  const nativeAnswer = (change: (request: Json) => void = () => undefined): Json => {
+    const value = answer();
+    value.roots = [JSON.parse(JSON.stringify(nativeQuestionRoot())) as Json];
+    change((root(value, 0).facts as Json[])[0]?.request as Json);
+    return value;
+  };
+  const questionsOf = (request: Json): Json[] => request.questions as Json[];
+  // The synthetic dataset: root 0 has interpretations and child titles, root 1 a Jira fact (index 2), root 2 a
+  // declared pull request (1), a pull request (2) and a checkout status (3).
+  const cases: readonly (readonly [string, Json, Expected])[] = [
+    ['the synthetic dataset', answer(), 'same'],
+    ['a native Codex request', nativeAnswer(), 'same'],
+    ['an extra key at the root', changed((v) => Object.assign(v, { extra: 1 })), { dataset }],
+    ['an extra key in a root', changed((v) => Object.assign(root(v, 0), { extra: 1 })), { dataset }],
+    ['an extra key in a fact', changed((v) => Object.assign(fact(v, 2, 2), { extra: 1 })), { dataset }],
+    [
+      'an extra key in an interpretation',
+      changed((v) => Object.assign((root(v, 0).interpretations as Json[])[0] as Json, { extra: 1 })),
+      { dataset },
+    ],
+    ['an extra key in the coverage', changed((v) => Object.assign(coverage(v), { extra: 1 })), { dataset }],
+    [
+      'an extra key in a coverage section',
+      changed((v) => Object.assign(coverage(v).jira as Json, { extra: 1 })),
+      { dataset },
+    ],
+    [
+      'an extra key in a provenance',
+      changed((v) => Object.assign(fact(v, 2, 2).provenance as Json, { extra: 1 })),
+      { dataset },
+    ],
+    ['a missing generatedAt', changed((v) => drop(v, 'generatedAt')), 'malformed'],
+    [
+      'a missing machineId at the root',
+      changed((v) => drop(v, 'machineId')),
+      { dataset: { ...dataset, machineId: null } },
+    ],
+    ['a missing root title', changed((v) => drop(root(v, 0), 'title')), 'malformed'],
+    ['a missing fact provenance', changed((v) => drop(fact(v, 2, 2), 'provenance')), 'malformed'],
+    [
+      'a missing interpretation uncertainty',
+      changed((v) => drop((root(v, 0).interpretations as Json[])[0] as Json, 'uncertainty')),
+      'malformed',
+    ],
+    ['a missing coverage window', changed((v) => drop(coverage(v), 'window')), 'malformed'],
+    [
+      'a missing nullable root desktopSessionId',
+      changed((v) => drop(root(v, 0), 'desktopSessionId')),
+      { dataset: changed((v) => Object.assign(root(v, 0), { desktopSessionId: null })) },
+    ],
+    [
+      'a missing nullable fact url',
+      changed((v) => drop(fact(v, 2, 2), 'url')),
+      { dataset: changed((v) => Object.assign(fact(v, 2, 2), { url: null })) },
+    ],
+    [
+      `${WORK_ATTENTION_BOUNDS.maxRoots} roots`,
+      changed((v) => {
+        v.roots = Array.from({ length: WORK_ATTENTION_BOUNDS.maxRoots }, () => root(v, 0));
+        v.totalRoots = WORK_ATTENTION_BOUNDS.maxRoots;
+      }),
+      'same',
+    ],
+    [
+      `${WORK_ATTENTION_BOUNDS.maxRoots + 1} roots`,
+      changed((v) => {
+        v.roots = Array.from({ length: WORK_ATTENTION_BOUNDS.maxRoots + 1 }, () => root(v, 0));
+        v.totalRoots = WORK_ATTENTION_BOUNDS.maxRoots + 1;
+      }),
+      'malformed',
+    ],
+    [
+      `${WORK_ATTENTION_BOUNDS.maxFacts} facts`,
+      changed((v) => {
+        root(v, 2).facts = Array.from({ length: WORK_ATTENTION_BOUNDS.maxFacts }, () => fact(v, 2, 2));
+      }),
+      'same',
+    ],
+    [
+      `${WORK_ATTENTION_BOUNDS.maxFacts + 1} facts`,
+      changed((v) => {
+        root(v, 2).facts = Array.from({ length: WORK_ATTENTION_BOUNDS.maxFacts + 1 }, () => fact(v, 2, 2));
+      }),
+      'malformed',
+    ],
+    [
+      `${WORK_ATTENTION_BOUNDS.maxInterpretations + 1} interpretations`,
+      changed((v) => {
+        const [first] = root(v, 0).interpretations as Json[];
+        root(v, 0).interpretations = Array.from({ length: WORK_ATTENTION_BOUNDS.maxInterpretations + 1 }, () => first);
+      }),
+      'malformed',
+    ],
+    [
+      `${WORK_ATTENTION_BOUNDS.maxChildrenTitles + 1} child titles`,
+      changed((v) => {
+        (root(v, 0).children as Json).titles = Array.from(
+          { length: WORK_ATTENTION_BOUNDS.maxChildrenTitles + 1 },
+          () => 'child',
+        );
+      }),
+      'malformed',
+    ],
+    [
+      `${WORK_ATTENTION_BOUNDS.maxFacts + 1} evidence entries`,
+      changed((v) => {
+        ((root(v, 0).interpretations as Json[])[0] as Json).evidence = Array.from(
+          { length: WORK_ATTENTION_BOUNDS.maxFacts + 1 },
+          () => 'fact-1',
+        );
+      }),
+      'malformed',
+    ],
+    [
+      `${CODEX_WORK_BOUNDS.maxQuestions + 1} Codex questions`,
+      nativeAnswer((request) => {
+        const [first] = questionsOf(request);
+        request.questions = Array.from({ length: CODEX_WORK_BOUNDS.maxQuestions + 1 }, () => first);
+      }),
+      'malformed',
+    ],
+    ['one bad root among good ones', changed((v) => Object.assign(root(v, 27), { attention: 'urgent' })), 'malformed'],
+    ['one bad fact among good ones', changed((v) => Object.assign(fact(v, 2, 3), { outcome: 'maybe' })), 'malformed'],
+    [
+      'a generatedAt with an offset',
+      changed((v) => Object.assign(v, { generatedAt: '2026-10-24T12:00:00+02:00' })),
+      { dataset: { ...dataset, generatedAt: '2026-10-24T10:00:00.000Z' } },
+    ],
+    [
+      'a generatedAt in epoch milliseconds',
+      changed((v) => Object.assign(v, { generatedAt: Date.parse('2026-10-24T10:00:00.000Z') })),
+      { dataset: { ...dataset, generatedAt: '2026-10-24T10:00:00.000Z' } },
+    ],
+    // Values the contract accepts and the browser has always refused.
+    ['fewer total roots than served roots', changed((v) => Object.assign(v, { totalRoots: 1 })), 'malformed'],
+    ['a blank declared pull request host', changed((v) => Object.assign(fact(v, 2, 1), { host: ' ' })), 'malformed'],
+    ['an empty pull request repository', changed((v) => Object.assign(fact(v, 2, 2), { repository: '' })), 'malformed'],
+    [
+      'an empty checkout path in a fact',
+      changed((v) => Object.assign(fact(v, 2, 3), { checkoutPath: '' })),
+      'malformed',
+    ],
+    [
+      'a blank provenance machine',
+      changed((v) => Object.assign(fact(v, 2, 2).provenance as Json, { machineId: ' ' })),
+      'malformed',
+    ],
+    ['a blank fact id', changed((v) => Object.assign(fact(v, 2, 2), { id: ' ' })), 'malformed'],
+    ['an empty root harness', changed((v) => Object.assign(root(v, 0).key as Json, { harness: '' })), 'malformed'],
+    [
+      'a blank evidence entry',
+      changed((v) => Object.assign((root(v, 0).interpretations as Json[])[0] as Json, { evidence: [' '] })),
+      'malformed',
+    ],
+    [
+      `a project label of ${WORK_ATTENTION_BOUNDS.maxShortText + 1} characters`,
+      changed((v) =>
+        Object.assign(root(v, 0).project as Json, { label: 'p'.repeat(WORK_ATTENTION_BOUNDS.maxShortText + 1) }),
+      ),
+      'malformed',
+    ],
+    [
+      `an interpretation of ${WORK_ATTENTION_BOUNDS.maxDetailText + 1} characters`,
+      changed((v) =>
+        Object.assign((root(v, 0).interpretations as Json[])[0] as Json, {
+          text: 't'.repeat(WORK_ATTENTION_BOUNDS.maxDetailText + 1),
+        }),
+      ),
+      'malformed',
+    ],
+    [
+      'an answered Codex question without an id',
+      nativeAnswer((request) => {
+        request.questions = [{ ...questionsOf(request)[0], answeredAt: request.askedAt, id: null }];
+      }),
+      'malformed',
+    ],
+    [
+      'a Codex request acknowledged before it was asked',
+      nativeAnswer((request) => Object.assign(request, { acknowledgedAt: '2020-01-01T00:00:00.000Z' })),
+      'malformed',
+    ],
+    [
+      'a Codex request both acknowledged and rejected',
+      nativeAnswer((request) =>
+        Object.assign(request, { acknowledgedAt: request.askedAt, rejectedAt: request.askedAt }),
+      ),
+      'malformed',
+    ],
+    [
+      'a Codex request rejected before it was asked',
+      nativeAnswer((request) => Object.assign(request, { rejectedAt: '2020-01-01T00:00:00.000Z' })),
+      'malformed',
+    ],
+    [
+      'a Codex question answered before it was asked',
+      nativeAnswer((request) => {
+        request.questions = [{ ...questionsOf(request)[0], answeredAt: '2020-01-01T00:00:00.000Z', id: 'q-1' }];
+      }),
+      'malformed',
+    ],
+    [
+      'a blank Codex question text',
+      nativeAnswer((request) => Object.assign(questionsOf(request)[0] as Json, { text: ' ' })),
+      'malformed',
+    ],
+  ];
+  test.each(cases)('%s', async (_name, response, expected) => {
+    const read = createWorkAttentionClient(rpcAnswering(() => Promise.resolve(response))).attention({});
+    if (expected === 'malformed') {
+      const failure = await failureOf(read);
+      expect([failure.tag, failure.message]).toEqual([
+        'MalformedResponse',
+        'The Work attention response did not match the shared contract.',
+      ]);
+      return;
+    }
+    expect(await read).toEqual((expected === 'same' ? response : expected.dataset) as never);
+  });
 });
 
 test('project scope and exploration window reach the transport instead of being dropped', async () => {
