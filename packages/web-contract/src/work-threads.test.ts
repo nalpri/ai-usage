@@ -239,6 +239,14 @@ describe('Work thread wire contract', () => {
     ]) {
       expect(refuses(withRemainders([remainder]))).toBe(true);
     }
+    // Each count of a local-files remainder is a nullable count: null is unknown, never negative or fractional.
+    const localFiles = { ...evidence, source: 'local', kind: 'local-files', modified: 0, staged: 0, untracked: 0 };
+    const unknownCounts = { ...localFiles, modified: null, staged: null, untracked: null };
+    expect<unknown>(rowOf(withRemainders([unknownCounts])).reading.situation.remainders).toEqual([unknownCounts]);
+    for (const field of ['modified', 'staged', 'untracked'] as const) {
+      expect(refuses(withRemainders([{ ...localFiles, [field]: -1 }]))).toBe(true);
+      expect(refuses(withRemainders([{ ...localFiles, [field]: 0.5 }]))).toBe(true);
+    }
     // The bound holds what a row can produce: its native requests, every marker list and link, the task's own.
     const bound =
       WORK_THREAD_VIEW_BOUNDS.maxNativeRequests + (5 + 9 + 3 + 1) * WORK_THREAD_BOUNDS.maxLinksPerThread + 4;
