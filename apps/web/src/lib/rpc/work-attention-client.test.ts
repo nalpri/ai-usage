@@ -238,11 +238,15 @@ test('native Codex facts survive the browser narrowing with exact question statu
 /**
  * Characterization of every outcome of a `work.attention` answer, recorded through the client on the hand
  * narrowing before the client decoded the contract's own dataset schema (plan 148 packet C4). `same` is the
- * answer itself, deep-equal; `malformed` the typed `MalformedResponse` failure.
+ * answer itself, deep-equal; `malformed` the typed `MalformedResponse` failure. `refusedByContract` marks the
+ * outcomes that changed when the client started decoding the contract's schema: values the contract refuses,
+ * so values the server, which decodes its answer with that schema first, cannot send; its argument is the
+ * dataset the hand narrowing returned for them.
  */
 describe('Work attention client outcomes (characterization)', () => {
   type Json = Record<string, unknown>;
   type Expected = 'malformed' | 'same' | { readonly dataset: unknown };
+  const refusedByContract = (_handNarrowing: { readonly dataset: unknown }): Expected => 'malformed';
   const answer = (): Json => JSON.parse(JSON.stringify(dataset)) as Json;
   const rootsOf = (value: Json): Json[] => value.roots as Json[];
   const changed = (change: (value: Json) => void): Json => {
@@ -264,35 +268,74 @@ describe('Work attention client outcomes (characterization)', () => {
     return value;
   };
   const questionsOf = (request: Json): Json[] => request.questions as Json[];
+  /** An answer whose root 2 carries one more fact (kinds the synthetic dataset does not hold). */
+  const withFact = (extra: Json): Json =>
+    changed((v) => {
+      root(v, 2).facts = [...(root(v, 2).facts as Json[]), extra];
+    });
+  const provenance = {
+    coverage: 'complete',
+    machineId: 'machine-a',
+    observedAt: '2026-06-11T11:00:00.000Z',
+    source: 'claude-desktop',
+  };
+  const codexContext = (patch: Json): Json => ({
+    executionSource: null,
+    forkedFromId: null,
+    id: 'codex-context',
+    kind: 'codex-session-context',
+    originator: 'codex_cli',
+    provenance: { ...provenance, source: 'codex-rollout' },
+    sourceSessionId: 'session-1',
+    threadSource: null,
+    ...patch,
+  });
+  const spawnedFrom = (patch: Json): Json => ({
+    desktopSessionId: 'desktop-1',
+    id: 'spawned-from',
+    kind: 'spawned-from',
+    provenance,
+    taskId: null,
+    title: 'Parent task',
+    ...patch,
+  });
   // The synthetic dataset: root 0 has interpretations and child titles, root 1 a Jira fact (index 2), root 2 a
   // declared pull request (1), a pull request (2) and a checkout status (3).
   const cases: readonly (readonly [string, Json, Expected])[] = [
     ['the synthetic dataset', answer(), 'same'],
     ['a native Codex request', nativeAnswer(), 'same'],
-    ['an extra key at the root', changed((v) => Object.assign(v, { extra: 1 })), { dataset }],
-    ['an extra key in a root', changed((v) => Object.assign(root(v, 0), { extra: 1 })), { dataset }],
-    ['an extra key in a fact', changed((v) => Object.assign(fact(v, 2, 2), { extra: 1 })), { dataset }],
+    ['an extra key at the root', changed((v) => Object.assign(v, { extra: 1 })), refusedByContract({ dataset })],
+    ['an extra key in a root', changed((v) => Object.assign(root(v, 0), { extra: 1 })), refusedByContract({ dataset })],
+    [
+      'an extra key in a fact',
+      changed((v) => Object.assign(fact(v, 2, 2), { extra: 1 })),
+      refusedByContract({ dataset }),
+    ],
     [
       'an extra key in an interpretation',
       changed((v) => Object.assign((root(v, 0).interpretations as Json[])[0] as Json, { extra: 1 })),
-      { dataset },
+      refusedByContract({ dataset }),
     ],
-    ['an extra key in the coverage', changed((v) => Object.assign(coverage(v), { extra: 1 })), { dataset }],
+    [
+      'an extra key in the coverage',
+      changed((v) => Object.assign(coverage(v), { extra: 1 })),
+      refusedByContract({ dataset }),
+    ],
     [
       'an extra key in a coverage section',
       changed((v) => Object.assign(coverage(v).jira as Json, { extra: 1 })),
-      { dataset },
+      refusedByContract({ dataset }),
     ],
     [
       'an extra key in a provenance',
       changed((v) => Object.assign(fact(v, 2, 2).provenance as Json, { extra: 1 })),
-      { dataset },
+      refusedByContract({ dataset }),
     ],
     ['a missing generatedAt', changed((v) => drop(v, 'generatedAt')), 'malformed'],
     [
       'a missing machineId at the root',
       changed((v) => drop(v, 'machineId')),
-      { dataset: { ...dataset, machineId: null } },
+      refusedByContract({ dataset: { ...dataset, machineId: null } }),
     ],
     ['a missing root title', changed((v) => drop(root(v, 0), 'title')), 'malformed'],
     ['a missing fact provenance', changed((v) => drop(fact(v, 2, 2), 'provenance')), 'malformed'],
@@ -305,12 +348,12 @@ describe('Work attention client outcomes (characterization)', () => {
     [
       'a missing nullable root desktopSessionId',
       changed((v) => drop(root(v, 0), 'desktopSessionId')),
-      { dataset: changed((v) => Object.assign(root(v, 0), { desktopSessionId: null })) },
+      refusedByContract({ dataset: changed((v) => Object.assign(root(v, 0), { desktopSessionId: null })) }),
     ],
     [
       'a missing nullable fact url',
       changed((v) => drop(fact(v, 2, 2), 'url')),
-      { dataset: changed((v) => Object.assign(fact(v, 2, 2), { url: null })) },
+      refusedByContract({ dataset: changed((v) => Object.assign(fact(v, 2, 2), { url: null })) }),
     ],
     [
       `${WORK_ATTENTION_BOUNDS.maxRoots} roots`,
@@ -383,12 +426,12 @@ describe('Work attention client outcomes (characterization)', () => {
     [
       'a generatedAt with an offset',
       changed((v) => Object.assign(v, { generatedAt: '2026-10-24T12:00:00+02:00' })),
-      { dataset: { ...dataset, generatedAt: '2026-10-24T10:00:00.000Z' } },
+      refusedByContract({ dataset: { ...dataset, generatedAt: '2026-10-24T10:00:00.000Z' } }),
     ],
     [
       'a generatedAt in epoch milliseconds',
       changed((v) => Object.assign(v, { generatedAt: Date.parse('2026-10-24T10:00:00.000Z') })),
-      { dataset: { ...dataset, generatedAt: '2026-10-24T10:00:00.000Z' } },
+      refusedByContract({ dataset: { ...dataset, generatedAt: '2026-10-24T10:00:00.000Z' } }),
     ],
     // Values the contract accepts and the browser has always refused.
     ['fewer total roots than served roots', changed((v) => Object.assign(v, { totalRoots: 1 })), 'malformed'],
@@ -462,6 +505,60 @@ describe('Work attention client outcomes (characterization)', () => {
       'a blank Codex question text',
       nativeAnswer((request) => Object.assign(questionsOf(request)[0] as Json, { text: ' ' })),
       'malformed',
+    ],
+    ['a blank Codex call id', nativeAnswer((request) => Object.assign(request, { callId: ' ' })), 'malformed'],
+    [
+      'a blank Codex request session',
+      changed((v) => {
+        v.roots = [JSON.parse(JSON.stringify(nativeQuestionRoot())) as Json];
+        Object.assign(fact(v, 0, 0), { sourceSessionId: ' ' });
+      }),
+      'malformed',
+    ],
+    ['a Codex session context', withFact(codexContext({})), 'same'],
+    ['a blank Codex session context session', withFact(codexContext({ sourceSessionId: ' ' })), 'malformed'],
+    ['a spawned-from fact', withFact(spawnedFrom({})), 'same'],
+    ['a blank spawned-from desktop session', withFact(spawnedFrom({ desktopSessionId: ' ' })), 'malformed'],
+    [
+      'a blank declared turn desktop session',
+      changed((v) => Object.assign(fact(v, 0, 0), { desktopSessionId: ' ' })),
+      'malformed',
+    ],
+    ['a blank written branch', changed((v) => Object.assign(fact(v, 0, 2), { branch: ' ' })), 'malformed'],
+    ['an empty proposal title', changed((v) => Object.assign(fact(v, 9, 1), { title: '' })), 'malformed'],
+    ['a blank proposal suggestion', changed((v) => Object.assign(fact(v, 9, 1), { suggestionId: ' ' })), 'malformed'],
+    ['a blank side note session', changed((v) => Object.assign(fact(v, 24, 1), { sessionId: ' ' })), 'malformed'],
+    [
+      'a blank declared pull request repository',
+      changed((v) => Object.assign(fact(v, 2, 1), { repository: ' ' })),
+      'malformed',
+    ],
+    ['an empty declared pull request state', changed((v) => Object.assign(fact(v, 2, 1), { state: '' })), 'malformed'],
+    ['a blank pull request host', changed((v) => Object.assign(fact(v, 2, 2), { host: ' ' })), 'malformed'],
+    ['a blank root machine', changed((v) => Object.assign(root(v, 0).key as Json, { machineId: ' ' })), 'malformed'],
+    [
+      'a blank root session id',
+      changed((v) => Object.assign(root(v, 0).key as Json, { sourceSessionId: ' ' })),
+      'malformed',
+    ],
+    [
+      'a blank session row',
+      changed((v) => Object.assign(root(v, 0), { session: { campaignKey: null, rowId: ' ' } })),
+      'malformed',
+    ],
+    [
+      `a served label of ${WORK_ATTENTION_BOUNDS.maxShortText + 1} characters`,
+      changed((v) =>
+        Object.assign(root(v, 0).project as Json, { servedLabel: 's'.repeat(WORK_ATTENTION_BOUNDS.maxShortText + 1) }),
+      ),
+      'malformed',
+    ],
+    [
+      `a project label of ${WORK_ATTENTION_BOUNDS.maxShortText} characters`,
+      changed((v) =>
+        Object.assign(root(v, 0).project as Json, { label: 'p'.repeat(WORK_ATTENTION_BOUNDS.maxShortText) }),
+      ),
+      'same',
     ],
   ];
   test.each(cases)('%s', async (_name, response, expected) => {
