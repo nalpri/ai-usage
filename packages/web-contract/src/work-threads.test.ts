@@ -1,5 +1,10 @@
 import { describe, expect, test } from 'bun:test';
-import { parseWorkThreadCommand } from '@ai-usage/report-core/work-thread';
+import { parseWorkThreadCommand, WORK_THREAD_BOUNDS } from '@ai-usage/report-core/work-thread';
+import {
+  WORK_THREAD_PLAIN_REMAINDER_KINDS,
+  WORK_THREAD_REMAINDER_KINDS,
+} from '@ai-usage/report-core/work-thread-situation';
+import { WORK_THREAD_VIEW_BOUNDS } from '@ai-usage/report-core/work-thread-view';
 import { type StandardSchemaLike, standardValidate } from './test-fixtures/standard-schema';
 import {
   workThreadsCommandInputSchema,
@@ -58,6 +63,16 @@ const row = {
   links: [],
   markers: { jiraIssues: [], local: [], pullRequests: [] },
   marks: [],
+  reading: {
+    band: 'in-flight',
+    situation: {
+      action: 'copy-context',
+      hint: 'undecided',
+      reason: 'source-unknown',
+      remainders: [{ key: id, observedAt: null, source: 'sessions', kind: 'source-unknown' }],
+    },
+    waitSince: { at, basis: 'activity' },
+  },
   runningSessions: 0,
   sessionCount: 1,
   thread: {
@@ -151,6 +166,93 @@ describe('Work thread wire contract', () => {
     ]) {
       expect(standardValidate(workThreadsListOutputSchema, listWith({ ...row, delegatedSessionCount })).ok).toBe(false);
     }
+  });
+  test('a reading is required and strict, with one shape per remainder kind', () => {
+    const evidence = { key: 'github.com/test/repo#42', observedAt: at, source: 'github' } as const;
+    const request = {
+      key: 'request',
+      sessionKey: 'session:test/codex/one',
+      machineId: 'test',
+      harness: 'codex',
+      sourceSessionId: 'one',
+      callId: null,
+      questionId: null,
+      askedAt: at,
+      answeredAt: null,
+      observedAt: at,
+      text: 'Choose?',
+      state: 'open',
+      evidence: 'codex-request-user-input',
+      detail: 'No attributable answer.',
+    } as const;
+    const every = [
+      { ...evidence, source: 'sessions', kind: 'native-request', request },
+      { ...evidence, source: 'local', kind: 'local-files', modified: 1, staged: null, untracked: 0 },
+      { ...evidence, kind: 'unpushed-commits', count: 2 },
+      { ...evidence, kind: 'running-session', count: 1 },
+      { ...evidence, kind: 'unresolved-review-threads', count: 3 },
+      { ...evidence, kind: 'merge-conflict', baseRef: 'main' },
+      { ...evidence, kind: 'behind-base', baseRef: null },
+      { ...evidence, kind: 'source-unavailable', outcome: 'network' },
+      ...WORK_THREAD_PLAIN_REMAINDER_KINDS.map((kind) => ({ ...evidence, kind })),
+    ];
+    expect(new Set(every.map((item) => item.kind))).toEqual(new Set(WORK_THREAD_REMAINDER_KINDS));
+    const withSituation = (patch: Record<string, unknown>) => ({
+      ...row,
+      reading: { ...row.reading, situation: { ...row.reading.situation, ...patch } },
+    });
+    const withRemainders = (remainders: readonly unknown[]) => withSituation({ remainders });
+    const refuses = (value: unknown) => standardValidate(workThreadsListOutputSchema, listWith(value)).ok === false;
+    expect<unknown>(rowOf(withRemainders(every)).reading.situation.remainders).toEqual(every);
+    // The reading of an analysis or a review with no evidence: nothing remains, no end is suggested.
+    const noEvidence = { action: 'copy-context', hint: 'undecided', reason: 'next-step', remainders: [] };
+    expect<unknown>(rowOf(withSituation(noEvidence)).reading.situation).toEqual(noEvidence);
+    const { reading: _omitted, ...missingReading } = row;
+    expect(refuses(missingReading)).toBe(true);
+    for (const reading of [
+      null,
+      { ...row.reading, extra: true },
+      { ...row.reading, band: 'later' },
+      { ...row.reading, waitSince: { at, basis: 'observed' } },
+      { ...row.reading, waitSince: { at: 'yesterday', basis: 'activity' } },
+      { ...row.reading, waitSince: { at, basis: 'activity', extra: true } },
+      { ...row.reading, situation: { ...row.reading.situation, hint: 'blocked' } },
+      { ...row.reading, situation: { ...row.reading.situation, reason: 'nothing' } },
+      { ...row.reading, situation: { ...row.reading.situation, action: 'merge' } },
+      { ...row.reading, situation: { ...row.reading.situation, extra: true } },
+    ]) {
+      expect(refuses({ ...row, reading })).toBe(true);
+    }
+    for (const remainder of [
+      { ...evidence, kind: 'unknown-kind' },
+      evidence,
+      { ...evidence, kind: 'open-pr', count: 1 },
+      { ...evidence, kind: 'unpushed-commits' },
+      { ...evidence, kind: 'unpushed-commits', count: -1 },
+      { ...evidence, kind: 'merge-conflict' },
+      { ...evidence, kind: 'merge-conflict', baseRef: 'r'.repeat(WORK_THREAD_BOUNDS.maxKey + 1) },
+      { ...evidence, kind: 'source-unavailable', outcome: '' },
+      { ...evidence, kind: 'native-request', request: { ...request, extra: true } },
+      { ...evidence, source: 'disk', kind: 'open-pr' },
+      { ...evidence, key: '', kind: 'open-pr' },
+      { ...evidence, observedAt: '2026-10-24T10:00:00Z', kind: 'open-pr' },
+    ]) {
+      expect(refuses(withRemainders([remainder]))).toBe(true);
+    }
+    // Each count of a local-files remainder is a nullable count: null is unknown, never negative or fractional.
+    const localFiles = { ...evidence, source: 'local', kind: 'local-files', modified: 0, staged: 0, untracked: 0 };
+    const unknownCounts = { ...localFiles, modified: null, staged: null, untracked: null };
+    expect<unknown>(rowOf(withRemainders([unknownCounts])).reading.situation.remainders).toEqual([unknownCounts]);
+    for (const field of ['modified', 'staged', 'untracked'] as const) {
+      expect(refuses(withRemainders([{ ...localFiles, [field]: -1 }]))).toBe(true);
+      expect(refuses(withRemainders([{ ...localFiles, [field]: 0.5 }]))).toBe(true);
+    }
+    // The bound holds what a row can produce: its native requests, every marker list and link, the task's own.
+    const bound =
+      WORK_THREAD_VIEW_BOUNDS.maxNativeRequests + (5 + 9 + 3 + 1) * WORK_THREAD_BOUNDS.maxLinksPerThread + 4;
+    const many = Array.from({ length: bound }, () => ({ ...evidence, kind: 'source-unknown' }));
+    expect(rowOf(withRemainders(many)).reading.situation.remainders).toHaveLength(bound);
+    expect(refuses(withRemainders([...many, many[0]]))).toBe(true);
   });
   test('a task volume is required, exact, and its API value obeys the domain measurement', () => {
     expect(row.volume).toEqual(rowOf(row).volume);
@@ -670,6 +772,8 @@ describe('Work thread contract characterization', () => {
     normalizedJira,
   );
   const listWithRow = (patch: Record<string, unknown>) => listWith({ ...row, ...patch });
+  const { reading: _reading, ...withoutReading } = row;
+  const unknownKind = { key: 'github.com/acme/app#12', kind: 'unknown-kind', observedAt: null, source: 'github' };
   const listCases: readonly (readonly [string, unknown, Expected])[] = [
     ['an empty list', emptyList, accepted(emptyList)],
     ['a full list read through the frozen parsers', sparseList, accepted(normalizedList)],
@@ -747,6 +851,22 @@ describe('Work thread contract characterization', () => {
         volume: { ...row.volume, apiValue: { knownCost: -1, state: 'measured', unpricedFreshTokens: 0 } },
       }),
       refused('rows.0.volume.apiValue'),
+    ],
+    ['a row without its reading', listWith(withoutReading), refused('rows.0.reading')],
+    [
+      'a remainder of an unknown kind',
+      listWithRow({ reading: { ...row.reading, situation: { ...row.reading.situation, remainders: [unknownKind] } } }),
+      refused('rows.0.reading.situation.remainders.0.kind'),
+    ],
+    [
+      'a remainder with a field of another kind',
+      listWithRow({
+        reading: {
+          ...row.reading,
+          situation: { ...row.reading.situation, remainders: [{ ...unknownKind, kind: 'open-pr', count: 1 }] },
+        },
+      }),
+      refused('rows.0.reading.situation.remainders.0.count'),
     ],
     ['a non-canonical instant', { ...emptyList, generatedAt: sparseAt }, refused('generatedAt')],
     ['an infinite count', { ...emptyList, skippedEvents: Number.POSITIVE_INFINITY }, refused('')],
@@ -1015,6 +1135,33 @@ describe('Work thread contract characterization', () => {
       },
     ],
     nativeRequests: [nativeRequest],
+    reading: {
+      band: 'yours',
+      situation: {
+        action: 'resume-session',
+        hint: 'to-resume',
+        reason: 'native-request',
+        remainders: [
+          {
+            key: nativeRequest.key,
+            kind: 'native-request',
+            observedAt: at,
+            request: nativeRequest,
+            source: 'sessions',
+          },
+          {
+            key: 'session:test/codex/one',
+            kind: 'local-files',
+            modified: 1,
+            observedAt: at,
+            source: 'local',
+            staged: null,
+            untracked: 0,
+          },
+        ],
+      },
+      waitSince: { at, basis: 'asked' },
+    },
   };
   const walkedList = { ...normalizedList, rows: [walkedRow] };
   const walkedDetail = {

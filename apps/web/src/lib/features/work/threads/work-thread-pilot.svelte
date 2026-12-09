@@ -18,10 +18,8 @@
     THREAD_TIMELINE_MIN_DAYS,
     type ThreadBand,
     type ThreadLifecycleStep,
-    threadBand,
     threadBandCounts,
     threadSituationCopy,
-    threadWaitSince,
   } from '../work-thread-model';
   import WorkThreadSources from '../work-thread-sources.svelte';
   import WorkCombineSuggestions from './work-combine-suggestions.svelte';
@@ -85,20 +83,18 @@
     continuation?: boolean;
   } = $props();
 
-  // One derivation per row and render: the situation, the band it lands in and when its wait began.
+  // Each row is served with its reading (situation, band, wait start), read with its own page's
+  // time and sources; the pilot words it once per row and render.
   const placed = $derived(
     new Map(
-      rows.map((row) => {
-        const situation = threadSituationCopy(row, dataset.generatedAt, dataset.sources, timeZone);
-        return [
-          row.thread.threadId,
-          {
-            situation,
-            band: threadBand(row, situation, dataset.generatedAt),
-            since: threadWaitSince(row, situation).at,
-          },
-        ];
-      }),
+      rows.map((row) => [
+        row.thread.threadId,
+        {
+          situation: threadSituationCopy(row, timeZone),
+          band: row.reading.band,
+          since: row.reading.waitSince.at,
+        },
+      ]),
     ),
   );
   const placeOf = (row: WorkThreadRow) => {
