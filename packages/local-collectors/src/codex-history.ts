@@ -2,34 +2,32 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  type CodexRolloutReading,
-  type CodexThreadMetadataRead,
-  decideCodexUsageOwnership,
-  pickCodexReadingsById,
-  readCodexRollout,
-  readCodexThreadMetadata as readCodexStateThreadMetadata,
-} from '@ai-usage/local-machine/codex-session-reading';
-import { isMissingHistoryFileError, type LocalHistoryError } from '@ai-usage/local-machine/errors';
-import {
   CODEX_DETAIL_MAX_PHASES,
   type CodexRecordedRateLimits,
   type CodexRolloutFileList,
+  type CodexRolloutReading,
   type CodexSession,
   type CodexSessionPhase,
   type CodexSubagentKind,
   type CodexThreadMetadata,
+  type CodexThreadMetadataRead,
   codexArchivedSessionsDir,
   codexModelSegments,
   codexRolloutListFailure,
   codexRolloutListIncomplete,
   codexRolloutSessionIdCandidates,
+  decideCodexUsageOwnership,
   decodeCodexRateLimitLine,
   isCodexExternalImport,
   listCodexRolloutFilesWith,
   codexSessionsDir as localCodexSessionsDir,
-  mergeMetadata,
+  mergeCodexThreadMetadata,
+  pickCodexReadingsById,
+  readCodexRollout,
   readCodexRolloutWithFallback,
-} from '@ai-usage/local-machine/internal/codex-history';
+  readCodexThreadMetadata as readCodexStateThreadMetadata,
+} from '@ai-usage/local-machine/codex-session-reading';
+import { isMissingHistoryFileError, type LocalHistoryError } from '@ai-usage/local-machine/errors';
 import {
   LocalHistoryStorage,
   type LocalHistoryStorage as LocalHistoryStorageService,
@@ -59,7 +57,7 @@ export {
   codexSessionsDir,
   hasCodexHistory,
   listCodexSessionFiles,
-} from '@ai-usage/local-machine/internal/codex-history';
+} from '@ai-usage/local-machine/codex-session-reading';
 
 /** A file budget per rollout directory other than the default; only tests pass one. */
 interface CodexListBudgets {
@@ -259,45 +257,10 @@ const readCodexThreadMetadata: Effect.Effect<CodexThreadMetadataRead, never, Loc
   }),
 );
 
-const cloneCodexSession = (session: CodexSession): CodexSession => ({
-  ...session,
-  workObservation: session.workObservation === null ? null : parseCodexWorkObservation(session.workObservation),
-  end: session.end ? new Date(session.end) : null,
-  models: [...session.models],
-  skillObservations: session.skillObservations.map((observation) => ({ ...observation })),
-  skillObservationCompleteness: {
-    exposure: { ...session.skillObservationCompleteness.exposure },
-    invocation: { ...session.skillObservationCompleteness.invocation },
-  },
-  phases: session.phases.map((phase) => ({
-    ...phase,
-    end: new Date(phase.end),
-    start: new Date(phase.start),
-  })),
-  start: session.start ? new Date(session.start) : null,
-  ...(session.vcs ? { vcs: parseSessionVcsContext(JSON.parse(JSON.stringify(session.vcs))) } : {}),
-});
-
 const residentCodexRollout = (stat: CodexSessionFileStat, session: CodexSession): ResidentCodexRollout => ({
   ...stat,
   observationCount: session.skillObservations.length,
   session: { ...session, skillObservations: [] },
-});
-
-/**
- * A copy `mergeMetadata` may write to. It reassigns scalar fields and `models` and rewrites each
- * phase's model, so those are copied; dates, the VCS context and the work observation are never
- * written after parsing and stay shared with the resident session.
- */
-const residentCodexSessionCopy = (session: CodexSession): CodexSession => ({
-  ...session,
-  models: [...session.models],
-  phases: session.phases.map((phase) => ({ ...phase })),
-  skillObservations: [],
-  skillObservationCompleteness: {
-    exposure: { ...session.skillObservationCompleteness.exposure },
-    invocation: { ...session.skillObservationCompleteness.invocation },
-  },
 });
 
 const codexSessionCachePath = (storage: LocalHistoryStorageService) =>
@@ -583,11 +546,11 @@ const loadCodexSessionCache = async (storage: LocalHistoryStorageService) => {
 const readCachedCodexSkillObservations = (
   db: SqliteDatabase,
   rollouts: readonly { filePath: string; stat: CodexSessionFileStat }[],
-): Map<string, SkillObservation[]> | null => {
+): Map<string, readonly SkillObservation[]> | null => {
   const select = db.query(
     'SELECT size, mtime_ms, session_json FROM codex_session_cache WHERE file_path = ? AND version = ?',
   );
-  const observations = new Map<string, SkillObservation[]>();
+  const observations = new Map<string, readonly SkillObservation[]>();
   for (const { filePath, stat } of rollouts) {
     const row = select.get(filePath, CODEX_SESSION_CACHE_VERSION) as Omit<CodexSessionCacheRow, 'file_path'> | null;
     // The entry must be the parse the index holds: a cache write that failed leaves an older one.
@@ -763,17 +726,18 @@ const takeCachedCodexRollout = (
   pass.oversizedLines += cachedSession.oversizedLines;
   pass.malformedLines += cachedSession.malformedLines;
   mergeObservationCompleteness(pass.observationCompleteness, cachedSession.skillObservationCompleteness);
-  let session: CodexSession;
+  // A new session: the cached one, shared with the cache entry or the resident index, stays unmerged.
+  const session = mergeCodexThreadMetadata(
+    cachedSession,
+    cachedSession.id ? metadata.get(cachedSession.id) : undefined,
+  );
   if (resident) {
-    session = residentCodexSessionCopy(cachedSession);
     pass.observationCount += resident.get(filePath)?.observationCount ?? 0;
     pass.residentHits.push({ filePath, session, stat });
   } else {
-    session = cloneCodexSession(cachedSession);
-    pass.observationCount += session.skillObservations.length;
+    pass.observationCount += cachedSession.skillObservations.length;
     pass.nextRollouts.set(filePath, residentCodexRollout(stat, cachedSession));
   }
-  mergeMetadata(session, session.id ? metadata.get(session.id) : undefined);
   if (session.id || session.start) {
     pass.sessions.push({ filePath, session });
   }
@@ -824,17 +788,18 @@ const takeParsedCodexRollout = (
   pass.rejectedMetricRecords += reading.rejectedMetricRecords;
   pass.rejectedSkillObservationRecords += reading.session.rejectedSkillObservationRecords;
   pass.skippedLines += reading.skippedLines;
-  const { session } = reading;
-  pass.observationCount += session.skillObservations.length;
-  mergeObservationCompleteness(pass.observationCompleteness, session.skillObservationCompleteness);
+  pass.observationCount += reading.session.skillObservations.length;
+  mergeObservationCompleteness(pass.observationCompleteness, reading.session.skillObservationCompleteness);
   // A rollout read under another path is cached under that path
-  // by the next pass, which lists it there.
+  // by the next pass, which lists it there. The cache and the index keep the session as read.
   if (stat && reading.path === filePath) {
-    const unmerged = cloneCodexSession(session);
-    pass.parsedForCache.push({ filePath, session: unmerged, stat });
-    pass.nextRollouts.set(filePath, residentCodexRollout(stat, unmerged));
+    pass.parsedForCache.push({ filePath, session: reading.session, stat });
+    pass.nextRollouts.set(filePath, residentCodexRollout(stat, reading.session));
   }
-  mergeMetadata(session, session.id ? context.metadata.get(session.id) : undefined);
+  const session = mergeCodexThreadMetadata(
+    reading.session,
+    reading.session.id ? context.metadata.get(reading.session.id) : undefined,
+  );
   if (session.id) {
     pass.movedSessionIds.add(session.id);
   }
@@ -994,8 +959,16 @@ const refreshResidentCodexIndex = (
       pass.incrementalRefused = true;
       return;
     }
-    for (const { filePath, session } of siblings) {
-      session.skillObservations = siblingObservations.get(filePath) ?? [];
+    // The resident copies hold no observations: each sibling's emitted session is replaced by one
+    // that carries the observations its cache entry holds.
+    const siblingFiles = new Set(siblings.map(({ filePath }) => filePath));
+    for (const [position, { filePath, session }] of pass.sessions.entries()) {
+      if (siblingFiles.has(filePath)) {
+        pass.sessions[position] = {
+          filePath,
+          session: { ...session, skillObservations: siblingObservations.get(filePath) ?? [] },
+        };
+      }
     }
   });
 
@@ -1362,7 +1335,7 @@ const codexCollectedSession = (
     provider: subscription ? 'Codex sub' : 'Codex API',
     model: session.model,
     ...(usageOwnedByRoot ? {} : { modelSegments }),
-    models: session.models,
+    models: [...session.models],
     name: codexSessionName(session),
     ...(origin === undefined ? { originProvenance: 'origin-absent' as const } : { origin }),
     titleSource: codexTitleSource(session, isSubagent),

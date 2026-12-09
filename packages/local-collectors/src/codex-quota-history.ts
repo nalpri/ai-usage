@@ -1,12 +1,12 @@
 import path from 'node:path';
-import { LocalHistoryError } from '@ai-usage/local-machine/errors';
-import { HISTORY_LINE_MAX_BYTES } from '@ai-usage/local-machine/history-budgets';
 import {
   codexRolloutStem,
   decodeCodexRateLimitLine,
   isCodexRolloutFileName,
   resolveCodexRolloutFiles,
-} from '@ai-usage/local-machine/internal/codex-history';
+} from '@ai-usage/local-machine/codex-session-reading';
+import { LocalHistoryError } from '@ai-usage/local-machine/errors';
+import { HISTORY_LINE_MAX_BYTES } from '@ai-usage/local-machine/history-budgets';
 import {
   historyPath,
   type LocalHistoryFileMetadata,

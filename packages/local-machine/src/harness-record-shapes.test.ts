@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { parseClaudeSessionFacts } from '@ai-usage/local-machine/claude-session-facts';
-import { createCodexSessionParser } from '@ai-usage/local-machine/internal/codex-history';
+import { createCodexSessionParser } from './internal/codex-history';
 
 /**
  * Real sessions reduced to their record shapes by `tools/harness-record-shapes.ts` (plan 142,

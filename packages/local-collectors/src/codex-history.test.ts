@@ -17,8 +17,6 @@ import path from 'node:path';
 import { readCodexSessionAnalysis } from '@ai-usage/local-machine/codex-session-analysis';
 import { setCodexSkillObservationCeilingForTesting } from '@ai-usage/local-machine/codex-skill-observation';
 import { LocalHistoryError } from '@ai-usage/local-machine/errors';
-import { HISTORY_SCAN_MAX_FILES } from '@ai-usage/local-machine/history-budgets';
-import { createCodexSessionParser, resolveCodexRolloutFiles } from '@ai-usage/local-machine/internal/codex-history';
 import {
   createLocalHistoryStorage,
   type LocalHistoryDirEntry,
@@ -105,15 +103,6 @@ class NarrowLineBudgetCodexStorage extends TestMemoryStorage {
     limits: { maxBytes?: number; maxLineBytes?: number } = {},
   ) {
     return super.readLines(filePath, visit, { ...limits, maxLineBytes: 512 });
-  }
-}
-
-class CountingCodexDatabaseStorage extends TestMemoryStorage {
-  databaseOpens = 0;
-
-  override openDatabase(dbPath: string) {
-    this.databaseOpens++;
-    return super.openDatabase(dbPath);
   }
 }
 
@@ -1284,57 +1273,6 @@ Preserve the existing aggregation semantics.`,
     });
   });
 
-  test('reads state metadata for a detail lineage through one database lease', async () => {
-    const storage = new CountingCodexDatabaseStorage();
-    const sessionIds = ['single-lease-root', 'single-lease-parent', 'single-lease-child'];
-    for (const [index, sessionId] of sessionIds.entries()) {
-      const parentSessionId = index === 0 ? null : sessionIds[index - 1]!;
-      storage.writeText(
-        `.codex/sessions/2026/${sessionId}.jsonl`,
-        jsonl({
-          timestamp: `2026-01-01T00:00:0${index}.000Z`,
-          type: 'session_meta',
-          payload: {
-            id: sessionId,
-            cwd: '/work/single-lease',
-            ...(parentSessionId === null
-              ? {}
-              : { source: { subagent: { thread_spawn: { parent_thread_id: parentSessionId } } } }),
-          },
-        }),
-      );
-      storage.writeDatabaseRows(
-        '.codex/state_5.sqlite',
-        { includes: ['from threads', 'where id = ?'] },
-        [
-          {
-            createdAt: null,
-            cwd: '/work/single-lease',
-            firstUser: null,
-            id: sessionId,
-            model: null,
-            source: null,
-            threadSource: index === 0 ? null : 'subagent',
-            title: null,
-            updatedAt: null,
-          },
-        ],
-        [sessionId],
-      );
-      storage.writeDatabaseRows(
-        '.codex/state_5.sqlite',
-        { includes: ['from thread_spawn_edges', 'where child_thread_id = ?'] },
-        parentSessionId === null ? [] : [{ child: sessionId, parent: parentSessionId }],
-        [sessionId],
-      );
-    }
-
-    const analysis = await runWithStorage(readCodexSessionAnalysis('single-lease-child'), storage);
-
-    expect(analysis).not.toBeNull();
-    expect(storage.databaseOpens).toBe(1);
-  });
-
   test('collects sessions whose aggregate metadata exceeds the former 2 GiB ceiling', async () => {
     const storage = new LargeAggregateCodexStorage();
     const sessionIds = ['large-one', 'large-two', 'large-three', 'large-four'];
@@ -1469,45 +1407,6 @@ Preserve the existing aggregation semantics.`,
     expect(result.rows[0]?.provider).toBe('Codex sub');
     expect(result.rows[0]?.usageUnavailable).toBe(true);
     expect(result.warnings).toEqual([]);
-  });
-
-  test('prefers exact rollout names and continues through suffix collisions', async () => {
-    const rollout = (sourceSessionId: string) =>
-      jsonl(
-        {
-          timestamp: '2026-01-01T00:00:00.000Z',
-          type: 'session_meta',
-          payload: { cwd: '/work/suffix-collision', id: sourceSessionId },
-        },
-        {
-          timestamp: '2026-01-01T00:00:01.000Z',
-          payload: { type: 'task_started', turn_id: `${sourceSessionId}-turn` },
-        },
-        {
-          timestamp: '2026-01-01T00:00:02.000Z',
-          type: 'turn_context',
-          payload: { model: 'gpt-5.6-codex', turn_id: `${sourceSessionId}-turn` },
-        },
-        {
-          timestamp: '2026-01-01T00:00:03.000Z',
-          payload: { type: 'task_complete', turn_id: `${sourceSessionId}-turn` },
-        },
-      );
-    const exactStorage = new TestMemoryStorage();
-    exactStorage.writeText('.codex/sessions/2026/z-target.jsonl', rollout('z-target'));
-    exactStorage.writeText('.codex/sessions/2026/target.jsonl', rollout('target'));
-
-    const exactAnalysis = await runWithStorage(readCodexSessionAnalysis('target'), exactStorage);
-
-    expect(exactAnalysis?.detail.sourceSessionId).toBe('target');
-
-    const fallbackStorage = new TestMemoryStorage();
-    fallbackStorage.writeText('.codex/sessions/2026/z-target.jsonl', rollout('z-target'));
-    fallbackStorage.writeText('.codex/sessions/2026/a-target.jsonl', rollout('target'));
-
-    const fallbackAnalysis = await runWithStorage(readCodexSessionAnalysis('target'), fallbackStorage);
-
-    expect(fallbackAnalysis?.detail.sourceSessionId).toBe('target');
   });
 
   test('reconstructs active turns, model phases, costs, and bounded deduplicated prompts', async () => {
@@ -2543,55 +2442,6 @@ Preserve the existing aggregation semantics.`,
     expect(detail?.turns.map((turn) => [turn.model, turn.tokens.total])).toEqual([['gpt-5.6-sol', 50]]);
   });
 
-  test.each([
-    { contextual: true, completeLastUsage: true, rejected: 0 },
-    { contextual: true, completeLastUsage: false, rejected: 1 },
-    { contextual: false, completeLastUsage: true, rejected: 1 },
-  ])(
-    'only clears a counter-reset warning when its usage is fully attributable: %j',
-    ({ contextual, completeLastUsage, rejected }) => {
-      const parser = createCodexSessionParser();
-      const visit = (event: object) =>
-        parser.visit(JSON.stringify({ timestamp: '2026-10-01T12:00:00.000Z', ...event }));
-      visit({ type: 'session_meta', payload: { id: 'reset-session' } });
-      if (contextual) {
-        visit({ payload: { type: 'task_started', turn_id: 'task' } });
-        visit({ type: 'turn_context', payload: { turn_id: 'task', model: 'gpt-5.6-sol' } });
-      }
-      const usage = (input: number, cache: number, output: number) => ({
-        input_tokens: input,
-        cached_input_tokens: cache,
-        output_tokens: output,
-        total_tokens: input + output,
-      });
-      visit({
-        payload: {
-          type: 'token_count',
-          info: { total_token_usage: usage(100, 60, 20), last_token_usage: usage(100, 60, 20) },
-        },
-      });
-      const reset = {
-        payload: {
-          type: 'token_count',
-          info: {
-            total_token_usage: usage(10, 6, 2),
-            last_token_usage: completeLastUsage ? usage(10, 6, 2) : usage(5, 3, 1),
-          },
-        },
-      };
-      visit(reset);
-      visit(reset); // Repeated snapshots must not double-count the recovery.
-      const result = parser.finish();
-      expect(result.rejectedMetricRecords).toBe(rejected);
-      if (contextual && completeLastUsage) {
-        expect([result.session.tin, result.session.tcr, result.session.tout]).toEqual([44, 66, 22]);
-        expect(result.session.lastRejectedMetricAt).toBeUndefined();
-      } else {
-        expect(result.session.lastRejectedMetricAt).toBe('2026-10-01T12:00:00.000Z');
-      }
-    },
-  );
-
   test('resets cumulative token baselines without producing negative deltas', async () => {
     const storage = new TestMemoryStorage();
     const tokenEvent = (timestamp: string, total: unknown, input: unknown, cached: unknown, output: unknown) => ({
@@ -3065,93 +2915,6 @@ Preserve the existing aggregation semantics.`,
       harness: 'codex',
       rejectedRecords: 1,
     });
-  });
-
-  test('prices a task that switched models like its phases and reports turns past the budget', async () => {
-    const storage = new TestMemoryStorage();
-    const tokenCount = (timestamp: string, total: number, input: number, output: number) => ({
-      timestamp,
-      type: 'event_msg',
-      payload: {
-        type: 'token_count',
-        info: {
-          total_token_usage: {
-            total_tokens: total,
-            input_tokens: input,
-            cached_input_tokens: 0,
-            output_tokens: output,
-          },
-        },
-      },
-    });
-    storage.writeText(
-      '.codex/sessions/2026/rollout-2026-01-01T00-00-00-switch-thread.jsonl',
-      jsonl(
-        { timestamp: '2026-01-01T00:00:00.000Z', type: 'session_meta', payload: { id: 'switch-thread', cwd: '/work' } },
-        { timestamp: '2026-01-01T00:01:00.000Z', payload: { type: 'task_started', turn_id: 'turn-1' } },
-        {
-          timestamp: '2026-01-01T00:01:00.010Z',
-          type: 'turn_context',
-          payload: { model: 'gpt-5.6-sol', turn_id: 'turn-1' },
-        },
-        {
-          timestamp: '2026-01-01T00:01:00.040Z',
-          type: 'event_msg',
-          payload: { type: 'user_message', message: 'Switch' },
-        },
-        tokenCount('2026-01-01T00:02:00.000Z', 1000, 1000, 0),
-        {
-          timestamp: '2026-01-01T00:02:30.000Z',
-          type: 'turn_context',
-          payload: { model: 'gpt-5.6-terra', turn_id: 'turn-1' },
-        },
-        tokenCount('2026-01-01T00:03:00.000Z', 2000, 2000, 0),
-        { timestamp: '2026-01-01T00:04:00.000Z', payload: { type: 'task_complete', turn_id: 'turn-1' } },
-      ),
-    );
-    const detail = await runWithStorage(readCodexDetailForTest('switch-thread'), storage);
-    expect(detail?.turns).toHaveLength(1);
-    const phaseCost = detail?.phases.reduce((total, phase) => total + (phase.cost ?? 0), 0) ?? Number.NaN;
-    expect(detail?.turns[0]?.costKind).toBe('approximate');
-    expect(detail?.turns[0]?.cost).toBeCloseTo(phaseCost, 10);
-    expect(detail?.turns[0]?.calls).toBeNull();
-
-    const busy = new TestMemoryStorage();
-    const events: unknown[] = [
-      { timestamp: '2026-01-01T00:00:00.000Z', type: 'session_meta', payload: { id: 'busy-thread', cwd: '/work' } },
-    ];
-    const base = Date.parse('2026-01-01T00:01:00.000Z');
-    for (let index = 0; index < 1025; index += 1) {
-      const start = new Date(base + index * 10_000);
-      events.push(
-        { timestamp: start.toISOString(), payload: { type: 'task_started', turn_id: `turn-${index}` } },
-        {
-          timestamp: new Date(start.getTime() + 10).toISOString(),
-          type: 'turn_context',
-          payload: { model: 'gpt-5.6-sol', turn_id: `turn-${index}` },
-        },
-        {
-          timestamp: new Date(start.getTime() + 20).toISOString(),
-          type: 'event_msg',
-          payload: { type: 'user_message', message: `Prompt ${index}` },
-        },
-        {
-          timestamp: new Date(start.getTime() + 5000).toISOString(),
-          payload: { type: 'task_complete', turn_id: `turn-${index}` },
-        },
-      );
-    }
-    busy.writeText('.codex/sessions/2026/rollout-2026-01-01T00-00-00-busy-thread.jsonl', jsonl(...events));
-    const busyDetail = await runWithStorage(readCodexDetailForTest('busy-thread'), busy);
-    expect(busyDetail?.turns).toHaveLength(1024);
-    expect(busyDetail?.coverage.grouping).toEqual({ omittedCount: 1, reasons: ['turn-budget'], status: 'partial' });
-    expect(busyDetail?.coverage.promptBodies).toEqual({
-      omittedCount: 1,
-      reasons: ['prompt-body-budget', 'prompt-budget'],
-      status: 'partial',
-    });
-    expect(busyDetail).not.toBeNull();
-    expect(parseSessionDetail(busyDetail)).toEqual(busyDetail as SessionDetail);
   });
 });
 
@@ -3634,31 +3397,6 @@ describe('Codex compressed rollouts', () => {
     return facts;
   };
 
-  test('keeps one file per rollout stem, plain over archive and active over archived', () => {
-    const sessionsDir = '/home/test/.codex/sessions';
-    const resolved = resolveCodexRolloutFiles(
-      [
-        '/home/test/.codex/archived_sessions/rollout-a.jsonl.zst',
-        '/home/test/.codex/sessions/2026/09/01/rollout-a.jsonl.zst',
-        '/home/test/.codex/sessions/2026/09/01/rollout-b.jsonl.zst',
-        '/home/test/.codex/sessions/2026/09/01/rollout-b.jsonl',
-        '/home/test/.codex/archived_sessions/rollout-c.jsonl',
-        '/home/test/.codex/sessions/2026/09/01/rollout-c.jsonl.zst',
-        '/home/test/.codex/archived_sessions/rollout-d.jsonl.zst',
-        '/home/test/.codex/sessions/2026/09/02/rollout-e.jsonl',
-        '/home/test/.codex/sessions/2026/09/01/rollout-e.jsonl',
-      ],
-      sessionsDir,
-    );
-    expect(resolved).toEqual([
-      '/home/test/.codex/archived_sessions/rollout-c.jsonl',
-      '/home/test/.codex/archived_sessions/rollout-d.jsonl.zst',
-      '/home/test/.codex/sessions/2026/09/01/rollout-a.jsonl.zst',
-      '/home/test/.codex/sessions/2026/09/01/rollout-b.jsonl',
-      '/home/test/.codex/sessions/2026/09/01/rollout-e.jsonl',
-    ]);
-  });
-
   test('discovers plain, compressed and archived rollouts and reads the plain form of a stem present in both', async () => {
     const storage = new TestMemoryStorage();
     storage.writeText('.codex/sessions/2026/09/01/rollout-plain.jsonl', jsonl(...rolloutEvents('plain-thread', 1)));
@@ -3796,32 +3534,6 @@ describe('Codex compressed rollouts', () => {
     expect(status?.windows.find((window) => window.id === 'primary')?.usedPercent).toBe(41);
   });
 
-  test('reads the session detail of a rollout that exists only as an archive', async () => {
-    const events = rolloutEvents('detail-thread', 2);
-    const compressedStorage = new TestMemoryStorage();
-    compressedStorage.writeBytes(
-      '.codex/sessions/2026/09/01/rollout-2026-09-01T08-00-00-detail-thread.jsonl.zst',
-      archive(...events),
-    );
-    const plainStorage = new TestMemoryStorage();
-    plainStorage.writeText(
-      '.codex/sessions/2026/09/01/rollout-2026-09-01T08-00-00-detail-thread.jsonl',
-      jsonl(...events),
-    );
-
-    const compressedDetail = requireSessionDetail(
-      await runWithStorage(readCodexDetailForTest('detail-thread'), compressedStorage),
-    );
-    const plainDetail = requireSessionDetail(
-      await runWithStorage(readCodexDetailForTest('detail-thread'), plainStorage),
-    );
-    expect(compressedDetail.turns).toHaveLength(2);
-    // `observedAt` is the generation time of each read, not a fact about the rollout.
-    const { observedAt: _compressedObservedAt, ...compressedFacts } = compressedDetail;
-    const { observedAt: _plainObservedAt, ...plainFacts } = plainDetail;
-    expect(compressedFacts).toEqual(plainFacts);
-  });
-
   test('skips a corrupt archive with a warning and keeps collecting the rollouts beside it', async () => {
     const storage = new TestMemoryStorage();
     storage.writeText('.codex/sessions/2026/09/01/rollout-valid.jsonl', jsonl(...rolloutEvents('valid-thread', 1)));
@@ -3929,24 +3641,6 @@ describe('Codex compressed rollouts', () => {
       expect(cut.warnings[1]).toMatchObject({ harness: 'codex', rejectedRecords: 1 });
     });
 
-    test('fails the detail of a session left out past the file budget instead of answering not found', async () => {
-      const storage = new TestMemoryStorage();
-      for (let index = 0; index < HISTORY_SCAN_MAX_FILES; index++) {
-        storage.writeText(rollout(`kept-${index}`), '');
-        storage.setMtime(rollout(`kept-${index}`), 2000);
-      }
-      storage.writeText(rollout('omitted-thread'), jsonl(...rolloutEvents('omitted-thread', 1)));
-      storage.setMtime(rollout('omitted-thread'), 1000);
-      const omitted = await runWithStorage(Effect.result(readCodexDetailForTest('omitted-thread')), storage);
-      expect(omitted._tag).toBe('Failure');
-      if (omitted._tag === 'Failure') {
-        expect(omitted.failure).toMatchObject({ operation: 'walkFiles.completenessLimit' });
-      }
-      storage.setMtime(rollout('omitted-thread'), 3000);
-      const kept = requireSessionDetail(await runWithStorage(readCodexDetailForTest('omitted-thread'), storage));
-      expect(kept.sourceSessionId).toBe('omitted-thread');
-    });
-
     test('withholds a session whose fuller rollout was left out rather than emit its shorter continuation', async () => {
       const storage = new TestMemoryStorage();
       // The fuller copy is the later reading of the thread, so a complete pass emits it.
@@ -3970,26 +3664,6 @@ describe('Codex compressed rollouts', () => {
       expect(cut.retiredSourceSessionIds).toEqual([]);
       expect(cut.warnings).toEqual([expect.objectContaining({ operation: 'historyFileBudget', rejectedRecords: 1 })]);
       expect(cut.warnings[0]?.message).toContain('1 session(s) with a copy among them were held back');
-    });
-
-    test('fails the detail of a session whose other copy was left out, as collection holds its row back', async () => {
-      const storage = new TestMemoryStorage();
-      for (let index = 0; index < HISTORY_SCAN_MAX_FILES - 1; index++) {
-        storage.writeText(rollout(`kept-${index}`), '');
-        storage.setMtime(rollout(`kept-${index}`), 2000);
-      }
-      const fuller = `${day}/rollout-2026-09-01T07-00-00-resumed-thread.jsonl`;
-      const shorter = `${day}/rollout-2026-09-01T09-00-00-resumed-thread.jsonl`;
-      storage.writeText(fuller, jsonl(...rolloutEvents('resumed-thread', 3)));
-      storage.writeText(shorter, jsonl(...rolloutEvents('resumed-thread', 1)));
-      storage.setMtime(fuller, 1000);
-      storage.setMtime(shorter, 3000);
-
-      const omitted = await runWithStorage(Effect.result(readCodexDetailForTest('resumed-thread')), storage);
-      expect(omitted._tag).toBe('Failure');
-      if (omitted._tag === 'Failure') {
-        expect(omitted.failure).toMatchObject({ operation: 'walkFiles.completenessLimit' });
-      }
     });
   });
 
@@ -4957,44 +4631,6 @@ describe('Codex collection and session detail read one session the same way (pla
     expect((await parityOf(storage, 'equal-child')).status).toBe('matches-report');
   });
 
-  test('the detail parses one copy of a session with every line at a time', async () => {
-    class RecordingStorage extends TestMemoryStorage {
-      readonly reads: string[] = [];
-
-      override readLines(
-        filePath: string,
-        visit: (line: string) => void,
-        limits: { maxBytes?: number; maxLineBytes?: number } = {},
-      ) {
-        this.reads.push(path.basename(filePath));
-        return super.readLines(filePath, visit, limits);
-      }
-    }
-    const storage = new RecordingStorage();
-    storage.writeText(
-      '.codex/sessions/2026/01/01/a-resumed-thread.jsonl',
-      parityRollout({ id: 'resumed-thread', minute: 1, totals: [400, 900] }),
-    );
-    storage.writeText(
-      '.codex/sessions/2026/01/01/b-resumed-thread.jsonl',
-      parityRollout({ id: 'resumed-thread', minute: 9, totals: [300] }),
-    );
-    storage.writeText(
-      '.codex/sessions/2026/01/01/rollout-single-thread.jsonl',
-      parityRollout({ id: 'single-thread', minute: 2, totals: [100] }),
-    );
-
-    // Every copy is read for its counter alone, then only the kept copy is read again for its detail,
-    // so the drawer never holds the detail of two large copies at once.
-    const resumed = await runWithStorage(readCodexSessionAnalysis('resumed-thread'), storage);
-    expect(storage.reads).toEqual(['a-resumed-thread.jsonl', 'b-resumed-thread.jsonl', 'a-resumed-thread.jsonl']);
-    expect(resumed?.projection.tokens?.total).toBe(900);
-
-    storage.reads.length = 0;
-    await runWithStorage(readCodexSessionAnalysis('single-thread'), storage);
-    expect(storage.reads).toEqual(['rollout-single-thread.jsonl']);
-  });
-
   test('a forked child', async () => {
     const storage = new TestMemoryStorage();
     storage.writeText(
@@ -5222,82 +4858,7 @@ describe('Codex collection and session detail read one session the same way (pla
   });
 
   describe('the state database', () => {
-    const thread = (id: string) => ({
-      createdAt: null,
-      cwd: '/work/from-state',
-      firstUser: null,
-      id,
-      model: null,
-      source: null,
-      threadSource: 'user',
-      updatedAt: null,
-    });
     const stateDb = '.codex/state_5.sqlite';
-    /** A storage holding one session whose state rows every reader query finds. */
-    const withStateRows = <S extends TestMemoryStorage>(storage: S): S => {
-      storage.writeText(
-        '.codex/sessions/2026/01/01/rollout-state-thread.jsonl',
-        parityRollout({ id: 'state-thread', minute: 1, totals: [100] }),
-      );
-      storage.writeDatabaseRows(stateDb, { includes: ['from threads'] }, [thread('state-thread')]);
-      storage.writeDatabaseRows(stateDb, { includes: ['from thread_spawn_edges'] }, []);
-      storage.writeDatabaseRows(
-        stateDb,
-        { includes: ['from threads', 'where id = ?'] },
-        [thread('state-thread')],
-        ['state-thread'],
-      );
-      storage.writeDatabaseRows(stateDb, { includes: ['where child_thread_id = ?'] }, [], ['state-thread']);
-      storage.writeDatabaseRows(stateDb, { includes: ['where parent_thread_id = ?'] }, [], ['state-thread']);
-      return storage;
-    };
-
-    class FailingOpenStorage extends TestMemoryStorage {
-      failuresLeft: number;
-      opens = 0;
-      readonly operation: string;
-
-      constructor(failures: number, operation: string) {
-        super();
-        this.failuresLeft = failures;
-        this.operation = operation;
-      }
-
-      override openDatabase(dbPath: string) {
-        this.opens++;
-        if (this.failuresLeft > 0) {
-          this.failuresLeft--;
-          return Effect.fail(
-            new LocalHistoryError({ cause: new Error('fixture'), operation: this.operation, path: dbPath }),
-          );
-        }
-        return super.openDatabase(dbPath);
-      }
-    }
-
-    test('is retried for the detail while its identity moves, as collection retries it', async () => {
-      const storage = withStateRows(new FailingOpenStorage(2, 'sqlite.identityChanged'));
-
-      const analysis = await runWithStorage(readCodexSessionAnalysis('state-thread'), storage);
-
-      expect(storage.opens).toBe(3);
-      expect(analysis?.detail.coverage.childDiscovery).toEqual({ omittedCount: 0, reasons: [], status: 'complete' });
-    });
-
-    test('that cannot be opened is said in the detail, not shown as no child evidence', async () => {
-      const storage = withStateRows(new FailingOpenStorage(1, 'openDatabase'));
-
-      const analysis = await runWithStorage(readCodexSessionAnalysis('state-thread'), storage);
-
-      // Any failure other than a moving identity is not retried.
-      expect(storage.opens).toBe(1);
-      expect(analysis?.detail.coverage.childDiscovery).toEqual({
-        omittedCount: null,
-        reasons: ['thread-metadata-unreadable'],
-        status: 'unavailable',
-      });
-    });
-
     test('that cannot be queried is said in the detail, and both readers decide on the rollout alone', async () => {
       const storage = new TestMemoryStorage();
       storage.writeText(

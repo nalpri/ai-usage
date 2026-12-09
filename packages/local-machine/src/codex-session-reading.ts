@@ -20,6 +20,7 @@ import {
   codexStateDbCandidates,
   codexThreadMetadataFromRow,
   createCodexSessionParser,
+  guardianParentSessionId,
   isCodexExternalImport,
   isCodexUsageOwnedByRoot,
   isCodexUsageOwnershipUndecided,
@@ -33,21 +34,63 @@ import {
   type LocalHistoryStorage as LocalHistoryStorageService,
 } from './local-history';
 import { firstExisting } from './platform-paths';
+import { deriveSessionLabelFromPrompt } from './session-label';
+import { usablePrompt } from './text';
 
 /**
  * The one reading of Codex history that collection and the session detail share (plan 146 C1): the
  * budgets a rollout is read with, which copy stands for a session id, how the state database is read,
  * and who owns a child's usage. Collection keeps its cache, resident index and row conversion on
- * top of it; the detail reads through it uncached.
+ * top of it; the detail reads through it uncached. A reading's session is a value (plan 146 C2).
+ *
+ * The names below are the parts of the internal parser module that collection, the quota backfill
+ * and the shape tools use; outside this package they are reached only through this module.
  */
+
+/** A finished session, its phases and what the state database knows about a thread. */
+export type {
+  CodexSession,
+  CodexSessionPhase,
+  CodexSubagentKind,
+  CodexThreadMetadata,
+} from './internal/codex-history';
+/**
+ * The session facts collection turns into a row, the parser, the rollout list the detail, collection
+ * and the quota backfill share (ADR 0047), and the one decoder of a recorded rate-limit line.
+ */
+export {
+  CODEX_DETAIL_MAX_PHASES,
+  type CodexRecordedRateLimits,
+  type CodexRolloutFileList,
+  codexArchivedSessionsDir,
+  codexModelSegments,
+  codexRolloutListFailure,
+  codexRolloutListIncomplete,
+  codexRolloutSessionIdCandidates,
+  codexRolloutStem,
+  codexSessionsDir,
+  createCodexSessionParser,
+  decodeCodexRateLimitLine,
+  hasCodexHistory,
+  isCodexExternalImport,
+  isCodexRolloutFileName,
+  listCodexRolloutFilesWith,
+  listCodexSessionFiles,
+  readCodexRolloutWithFallback,
+  resolveCodexRolloutFiles,
+} from './internal/codex-history';
 
 /** What one read of one rollout file yields. */
 export interface CodexRolloutReading {
   /**
-   * Present only on a read with `captureDetail`: the session detail and projection under an ownership
-   * decision, with the lines this read lost counted in the grouping coverage.
+   * Present only on a read with `captureDetail`: the detail and projection of `session` under an
+   * ownership decision, with the lines this read lost counted in the grouping coverage. `session` is
+   * this reading's session or what `mergeCodexThreadMetadata` made of it: the parsed rounds are this
+   * reading's, the session facts (model, dates, parent) the given session's.
    */
-  readonly analysis: ((ownership: CodexUsageOwnership, links?: CodexChildLinks) => LocalSessionAnalysis | null) | null;
+  readonly analysis:
+    | ((session: CodexSession, ownership: CodexUsageOwnership, links?: CodexChildLinks) => LocalSessionAnalysis | null)
+    | null;
   readonly bytes: number;
   /** The listed path: the tie key of the copy rule, the same in every pass that lists the file. */
   readonly filePath: string;
@@ -112,19 +155,16 @@ export const readCodexRollout = (
     });
     const { lines: result, parser } = read.value;
     const parsed = parser.finish();
-    // The reader dropped these before the parser could see them, so the count is attached here
-    // rather than produced by `finish`.
-    parsed.session.oversizedLines = result.oversizedLines;
-    const { session } = parsed;
+    // The reader dropped these before the parser could see them, so the count joins the finished
+    // session here rather than being produced by `finish`. A new value: nothing writes the parser's.
+    const session: CodexSession = { ...parsed.session, oversizedLines: result.oversizedLines };
+    const lostLines = session.oversizedLines + session.malformedLines;
     return {
       analysis: options.captureDetail
-        ? (ownership, links) => {
-            const parsedAnalysis = parser.analysis(ownership, links);
+        ? (facts, ownership, links) => {
+            const parsedAnalysis = parser.analysis(ownership, links, facts);
             return parsedAnalysis
-              ? {
-                  ...parsedAnalysis,
-                  detail: withLostLines(parsedAnalysis.detail, session.oversizedLines + session.malformedLines),
-                }
+              ? { ...parsedAnalysis, detail: withLostLines(parsedAnalysis.detail, lostLines) }
               : null;
           }
         : null,
@@ -215,6 +255,50 @@ export const decideCodexUsageOwnership = (
     return 'deferred';
   }
   return isCodexUsageOwnedByRoot(session, byId) ? 'root' : 'session';
+};
+
+/**
+ * `session` with what the state database knows about its thread and the rollout does not say: the
+ * parent, dates, working directory, a model where the rollout only says `codex`, the origin, nickname
+ * and first prompt. Returns a new session and never writes `session` (its phases included), so a
+ * cache entry or a resident index entry merged in one pass keeps nothing of that pass's metadata. A
+ * session that names itself as its parent has none.
+ */
+export const mergeCodexThreadMetadata = (
+  session: CodexSession,
+  metadata: CodexThreadMetadata | undefined,
+): CodexSession => {
+  const merged = metadata ? withCodexThreadMetadata(session, metadata) : session;
+  return merged.id && merged.parent === merged.id ? { ...merged, parent: null } : merged;
+};
+
+const withCodexThreadMetadata = (session: CodexSession, metadata: CodexThreadMetadata): CodexSession => {
+  const metadataModel = session.model === 'codex' ? metadata.model : null;
+  const subagentKind = session.subagentKind ?? metadata.subagentKind;
+  const metadataFirstUser =
+    metadata.firstUser && usablePrompt(metadata.firstUser) ? deriveSessionLabelFromPrompt(metadata.firstUser) : null;
+  return {
+    ...session,
+    parent: session.parent ?? metadata.parent,
+    start: session.start ?? metadata.start,
+    end: session.end ?? metadata.end,
+    cwd: session.cwd ?? metadata.cwd,
+    ...(metadataModel
+      ? {
+          model: metadataModel,
+          models: session.models.map((model) => (model === 'codex' ? metadataModel : model)),
+          phases: session.phases.map((phase) => (phase.model === 'codex' ? { ...phase, model: metadataModel } : phase)),
+        }
+      : {}),
+    threadSource: session.threadSource ?? metadata.threadSource,
+    agentNickname: session.agentNickname ?? metadata.agentNickname,
+    subagentKind,
+    classifierParent:
+      subagentKind === 'guardian' && !session.classifierParent
+        ? guardianParentSessionId(metadata.firstUser)
+        : session.classifierParent,
+    firstUser: session.firstUser ?? metadataFirstUser,
+  };
 };
 
 /** The Codex state database as a read meets it. */

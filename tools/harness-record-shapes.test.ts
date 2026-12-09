@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { parseClaudeSessionFacts } from '@ai-usage/local-machine/claude-session-facts';
-import { createCodexSessionParser } from '@ai-usage/local-machine/internal/codex-history';
+import { createCodexSessionParser } from '@ai-usage/local-machine/codex-session-reading';
 import { scrubHarnessRecords } from './harness-record-shapes';
 
 const toolPath = path.join(import.meta.dir, 'harness-record-shapes.ts');

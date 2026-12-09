@@ -60,78 +60,101 @@ type CodexSubagent =
 
 export type CodexSubagentKind = CodexSubagent['kind'];
 
+/** A finished session's skill evidence bounds, read-only like the session that carries them. */
+type ReadonlySkillObservationCompleteness = {
+  readonly [Channel in keyof SkillObservationCollectionCompleteness]: Readonly<
+    SkillObservationCollectionCompleteness[Channel]
+  >;
+};
+
+/**
+ * A finished Codex session: a value nothing writes after the parser finished, so a cache entry, a
+ * resident index entry and an emitted session may share it. Its dates are never mutated either.
+ */
 export interface CodexSession {
-  activeDurationMs: number | null;
-  agentNickname: string | null;
-  classifierParent: string | null;
-  cwd: string | null;
-  durationPartial: boolean;
-  end: Date | null;
-  firstUser: string | null;
-  hasTokenUsage: boolean;
-  id: string | null;
+  readonly activeDurationMs: number | null;
+  readonly agentNickname: string | null;
+  readonly classifierParent: string | null;
+  readonly cwd: string | null;
+  readonly durationPartial: boolean;
+  readonly end: Date | null;
+  readonly firstUser: string | null;
+  readonly hasTokenUsage: boolean;
+  readonly id: string | null;
   /**
    * Tasks Codex materialized from another harness's transcript
    * (`external-import-turn-N`). They carry that harness's conversation, never
    * Codex usage, so they open no turn and attribute no tokens; a rollout made
    * only of them is not a Codex session (`isCodexExternalImport`).
    */
-  importedTasks: number;
-  lastRejectedMetricAt?: string;
+  readonly importedTasks: number;
+  readonly lastRejectedMetricAt?: string;
   /** `session_meta.source` when it is a plain string: `exec` for `codex exec`, `cli`, `vscode`… */
-  launchSource: string | null;
+  readonly launchSource: string | null;
   /**
    * Lines the prefix gate admitted that the parser then dropped: not valid
    * JSON (a half-written last record) or without a readable timestamp. What
    * they carried is unknown, so a session with any is read as a lower bound
    * and is never classified on what remained (`isCodexExternalImport`).
    */
-  malformedLines: number;
-  maxTotal: number;
-  model: string;
-  models: string[];
-  observedPriorTokenUsage: boolean;
+  readonly malformedLines: number;
+  readonly maxTotal: number;
+  readonly model: string;
+  readonly models: readonly string[];
+  readonly observedPriorTokenUsage: boolean;
   /**
    * Records the reader dropped for exceeding the per-line byte bound, set from
    * the read result rather than by the parser, which never sees them. Carried
    * on the session so a cache hit keeps reporting the read as partial.
    */
-  oversizedLines: number;
-  parent: string | null;
-  phases: CodexSessionPhase[];
-  rejectedMetricRecords: number;
+  readonly oversizedLines: number;
+  readonly parent: string | null;
+  readonly phases: readonly CodexSessionPhase[];
+  readonly rejectedMetricRecords: number;
   /** Distinct rejected skill-observation inputs; shared JSONL failures count once. */
-  rejectedSkillObservationRecords: number;
-  reportPartial: boolean;
+  readonly rejectedSkillObservationRecords: number;
+  readonly reportPartial: boolean;
   /** Producer completeness stays split between exposure and invocation evidence. */
-  skillObservationCompleteness: SkillObservationCollectionCompleteness;
+  readonly skillObservationCompleteness: ReadonlySkillObservationCompleteness;
   /**
    * Codex declares no skill invocations. These are the `exposed` catalogue and
    * the `inferred` exec reads, kept as separate tiers on one list (ADR 0022).
    */
-  skillObservations: SkillObservation[];
-  start: Date | null;
-  subagentKind: CodexSubagentKind | null;
-  subscription: boolean;
-  tcr: number;
-  threadSource: string | null;
-  tin: number;
-  tools: number;
-  tout: number;
-  turns: number;
-  vcs?: SessionVcsContext;
-  workObservation: CodexWorkObservation | null;
+  readonly skillObservations: readonly SkillObservation[];
+  readonly start: Date | null;
+  readonly subagentKind: CodexSubagentKind | null;
+  readonly subscription: boolean;
+  readonly tcr: number;
+  readonly threadSource: string | null;
+  readonly tin: number;
+  readonly tools: number;
+  readonly tout: number;
+  readonly turns: number;
+  readonly vcs?: SessionVcsContext;
+  readonly workObservation: CodexWorkObservation | null;
 }
 
 export interface CodexSessionPhase {
-  effort: string | null;
-  end: Date;
-  model: string;
-  start: Date;
-  tcr: number;
-  tin: number;
-  tout: number;
+  readonly effort: string | null;
+  readonly end: Date;
+  readonly model: string;
+  readonly start: Date;
+  readonly tcr: number;
+  readonly tin: number;
+  readonly tout: number;
 }
+
+/** The session the parser accumulates while it reads; it leaves the parser as a `CodexSession`. */
+type ParsingCodexSession = Omit<
+  { -readonly [Field in keyof CodexSession]: CodexSession[Field] },
+  'models' | 'phases' | 'skillObservationCompleteness'
+> & {
+  models: string[];
+  phases: ParsingCodexSessionPhase[];
+  skillObservationCompleteness: SkillObservationCollectionCompleteness;
+};
+
+type ParsingCodexSessionPhase = { -readonly [Field in keyof CodexSessionPhase]: CodexSessionPhase[Field] };
 
 interface CodexTaskInterval {
   endMs: number;
@@ -608,7 +631,7 @@ export const codexThreadMetadataFromRow = (
   };
 };
 
-const emptySession = (): CodexSession => ({
+const emptySession = (): ParsingCodexSession => ({
   workObservation: null,
   activeDurationMs: null,
   classifierParent: null,
@@ -1002,7 +1025,7 @@ export const createCodexSessionParser = (captureDetail = false, evidenceOnly = f
     }
   };
 
-  const ensurePhase = (at: Date, start?: Date): CodexSessionPhase | null => {
+  const ensurePhase = (at: Date, start?: Date): ParsingCodexSessionPhase | null => {
     const last = session.phases.at(-1);
     if (last?.model === currentModel && last.effort === currentEffort) {
       if (at > last.end) {
@@ -1920,13 +1943,13 @@ export const createCodexSessionParser = (captureDetail = false, evidenceOnly = f
     session.activeDurationMs = mergedIntervalDurationMs(observedTaskIntervals);
   };
 
-  const detailPhases = (): SessionDetailPhase[] => {
-    const sessionStart = session.start;
-    const sessionEnd = session.end;
+  const detailPhases = (finished: CodexSession): SessionDetailPhase[] => {
+    const sessionStart = finished.start;
+    const sessionEnd = finished.end;
     if (!(sessionStart && sessionEnd)) {
       return [];
     }
-    return session.phases.flatMap((phase) => {
+    return finished.phases.flatMap((phase) => {
       const start = phase.start < sessionStart ? sessionStart : phase.start;
       const end = phase.end > sessionEnd ? sessionEnd : phase.end;
       if (end < start) {
@@ -1972,16 +1995,16 @@ export const createCodexSessionParser = (captureDetail = false, evidenceOnly = f
     return tasks.slice(0, CODEX_DETAIL_MAX_TURNS);
   };
 
-  const detailTurns = (): SessionDetailTurn[] => {
+  const detailTurns = (finished: CodexSession): SessionDetailTurn[] => {
     // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
     return detailTasks().map((task, index) => {
-      const model = task.model === 'codex' ? session.model : task.model;
+      const model = task.model === 'codex' ? finished.model : task.model;
       // Same pricing convention as the phases above: each model in effect
       // prices its own tokens, Codex reports cache reads but no billable cache
       // writes, so `cw` stays 0.
       let cost: number | null = 0;
       for (const [bucketModel, tokens] of task.modelTokens) {
-        const pricing = priceFor(bucketModel === 'codex' ? session.model : bucketModel, { at: task.end });
+        const pricing = priceFor(bucketModel === 'codex' ? finished.model : bucketModel, { at: task.end });
         if (!pricing.known && tokens.total > 0) {
           cost = null;
           break;
@@ -2009,13 +2032,17 @@ export const createCodexSessionParser = (captureDetail = false, evidenceOnly = f
     });
   };
 
+  /**
+   * The detail of the parsed rounds with the facts of `finished`: the parser's own session, or that
+   * session with the state database's metadata merged in (`mergeCodexThreadMetadata`).
+   */
   // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
-  const detail = (links: CodexChildLinks = codexChildLinksWithoutDatabase()): SessionDetail | null => {
-    if (!(captureDetail && session.id && session.start && session.end)) {
+  const detail = (links = codexChildLinksWithoutDatabase(), finished: CodexSession = session): SessionDetail | null => {
+    if (!(captureDetail && finished.id && finished.start && finished.end)) {
       return null;
     }
-    const elapsedDurationMs = session.end.getTime() - session.start.getTime();
-    const turns = detailTurns();
+    const elapsedDurationMs = finished.end.getTime() - finished.start.getTime();
+    const turns = detailTurns(finished);
     const openAnchoredTasks = [...openTasks.values()].filter((task) => task.hasContext && !task.replayed).length;
     const omittedTurns = Math.max(0, anchoredTaskCount + openAnchoredTasks - turns.length);
     // Past the turn budget the retained turns no longer cover every observed
@@ -2034,7 +2061,7 @@ export const createCodexSessionParser = (captureDetail = false, evidenceOnly = f
               ),
             ),
           )
-        : (session.activeDurationMs ?? 0);
+        : (finished.activeDurationMs ?? 0);
     const durationPartial = timingPartial || omittedTurns > 0;
     return {
       activeDurationMs,
@@ -2063,18 +2090,18 @@ export const createCodexSessionParser = (captureDetail = false, evidenceOnly = f
           : { omittedCount: 0, reasons: [], status: 'complete' },
       },
       durationStatus: durationPartial ? 'partial' : 'recorded',
-      efforts: [...new Set(session.phases.flatMap((phase) => (phase.effort ? [phase.effort] : [])))],
+      efforts: [...new Set(finished.phases.flatMap((phase) => (phase.effort ? [phase.effort] : [])))],
       elapsedDurationMs,
-      endedAt: session.end.toISOString(),
+      endedAt: finished.end.toISOString(),
       idleDurationMs: Math.max(0, elapsedDurationMs - activeDurationMs),
       interactions: [],
-      models: session.models,
+      models: [...finished.models],
       observedAt: new Date().toISOString(),
-      phases: detailPhases(),
+      phases: detailPhases(finished),
       prompts,
       promptsTruncated,
-      sourceSessionId: session.id,
-      startedAt: session.start.toISOString(),
+      sourceSessionId: finished.id,
+      startedAt: finished.start.toISOString(),
       turns,
       turnsStatus: 'recorded',
     };
@@ -2083,14 +2110,15 @@ export const createCodexSessionParser = (captureDetail = false, evidenceOnly = f
   const analysis = (
     usageOwnership: CodexUsageOwnership = 'session',
     links?: CodexChildLinks,
+    finished: CodexSession = session,
   ): LocalSessionAnalysis | null => {
-    const parsedDetail = detail(links);
+    const parsedDetail = detail(links, finished);
     if (!parsedDetail) {
       return null;
     }
     return {
       detail: parsedDetail,
-      projection: codexProjectionFacts(session, usageOwnership),
+      projection: codexProjectionFacts(finished, usageOwnership),
     };
   };
 
@@ -2120,46 +2148,10 @@ export const createCodexSessionParser = (captureDetail = false, evidenceOnly = f
   };
 };
 
-const removeSelfParent = (session: CodexSession): CodexSession => {
-  if (session.id && session.parent === session.id) {
-    session.parent = null;
-  }
-  return session;
-};
-
-export const mergeMetadata = (session: CodexSession, metadata: CodexThreadMetadata | undefined) => {
-  if (!metadata) {
-    return removeSelfParent(session);
-  }
-  session.parent = session.parent ?? metadata.parent;
-  session.start = session.start ?? metadata.start;
-  session.end = session.end ?? metadata.end;
-  session.cwd = session.cwd ?? metadata.cwd;
-  if (session.model === 'codex' && metadata.model) {
-    session.model = metadata.model;
-    session.models = session.models.map((model) => (model === 'codex' ? (metadata.model ?? model) : model));
-    for (const phase of session.phases) {
-      if (phase.model === 'codex') {
-        phase.model = metadata.model;
-      }
-    }
-  }
-  session.threadSource = session.threadSource ?? metadata.threadSource;
-  session.agentNickname = session.agentNickname ?? metadata.agentNickname;
-  session.subagentKind = session.subagentKind ?? metadata.subagentKind;
-  if (session.subagentKind === 'guardian' && !session.classifierParent) {
-    session.classifierParent = guardianParentSessionId(metadata.firstUser);
-  }
-  const metadataFirstUser =
-    metadata.firstUser && usablePrompt(metadata.firstUser) ? deriveSessionLabelFromPrompt(metadata.firstUser) : null;
-  session.firstUser = session.firstUser ?? metadataFirstUser;
-  return removeSelfParent(session);
-};
-
 const REVIEWED_CODEX_SESSION_ID =
   /Reviewed Codex session id:\s*([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b/iu;
 
-const guardianParentSessionId = (conversation: string | null | undefined): string | null =>
+export const guardianParentSessionId = (conversation: string | null | undefined): string | null =>
   conversation?.match(REVIEWED_CODEX_SESSION_ID)?.[1] ?? null;
 
 const resolveCodexRootId = (session: CodexSession, sessionsById: ReadonlyMap<string, CodexSession>): string | null => {

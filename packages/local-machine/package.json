@@ -13,7 +13,6 @@
     "./codex-skill-observation": "./src/codex-skill-observation.ts",
     "./errors": "./src/errors.ts",
     "./history-budgets": "./src/history-budgets.ts",
-    "./internal/codex-history": "./src/internal/codex-history.ts",
     "./local-git": "./src/local-git.ts",
     "./local-history": "./src/local-history.ts",
     "./machine-config": "./src/machine-config.ts",

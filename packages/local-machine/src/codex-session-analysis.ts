@@ -6,6 +6,7 @@ import {
   type CodexStateDatabase,
   codexChildLinksUnreadable,
   decideCodexUsageOwnership,
+  mergeCodexThreadMetadata,
   pickCodexReading,
   readCodexChildLinks,
   readCodexRollout,
@@ -23,7 +24,6 @@ import {
   codexRolloutSessionIdCandidates,
   isCodexRolloutFileName,
   listCodexRolloutFiles,
-  mergeMetadata,
 } from './internal/codex-history';
 import type { LocalHistoryDatabase, LocalHistoryStorage as LocalHistoryStorageService } from './local-history';
 
@@ -177,11 +177,11 @@ const readCodexDetailAncestors = (
         break;
       }
       remainingBytes = Math.max(0, remainingBytes - read.success.bytes);
-      const ancestor = read.success.reading?.session;
-      if (!ancestor) {
+      const reading = read.success.reading;
+      if (!reading) {
         break;
       }
-      mergeMetadata(ancestor, yield* metadata.thread(ancestorId));
+      const ancestor = mergeCodexThreadMetadata(reading.session, yield* metadata.thread(ancestorId));
       sessionsById.set(ancestorId, ancestor);
       ancestorId = ancestor.parent;
     }
@@ -219,12 +219,12 @@ export const readCodexSessionAnalysis = (
       }
       return null;
     }
-    const { analysis, session } = target;
+    const { analysis } = target;
 
     return yield* withCodexStateDatabase((state) =>
       Effect.gen(function* () {
         const metadata = codexDetailMetadata(state);
-        mergeMetadata(session, yield* metadata.thread(sourceSessionId));
+        const session = mergeCodexThreadMetadata(target.session, yield* metadata.thread(sourceSessionId));
         const { sessionsById, unreadableIds } = yield* readCodexDetailAncestors(session, filesBySessionId, metadata);
         // An ancestor absent from a partial listing may be an unlisted rollout.
         const decision = decideCodexUsageOwnership(
@@ -233,7 +233,7 @@ export const readCodexSessionAnalysis = (
           (sessionId) => listFailure !== null || unreadableIds.has(sessionId),
         );
         const ownership: CodexUsageOwnership = decision === 'deferred' ? 'unknown' : decision;
-        return analysis(ownership, yield* metadata.childLinks(sourceSessionId));
+        return analysis(session, ownership, yield* metadata.childLinks(sourceSessionId));
       }),
     );
   });
