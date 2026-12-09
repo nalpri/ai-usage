@@ -32,7 +32,6 @@ import {
   UsageEngineWriterLockContendedError,
   usageEngineLockPath,
 } from './engine-lock';
-import { LOCK_TEMPORARY_FILE_PATTERN } from './engine-lock-files';
 import { publishUsageEngineRendezvous, usageEngineRendezvousPath } from './rendezvous-file';
 
 const fixtures: string[] = [];
@@ -2058,10 +2057,10 @@ describe('usage engine writer lock', () => {
 
       /**
        * A temporary file's name carries no start time: only a PID with no process proves its owner dead.
-       * Only the name's PID field is compared: its id's digit groups (`-9999-`) can equal this test's PID.
+       * The expectation comes from the planted owner, not from the name: it must not share the product's parsing.
        */
-      const temporaryOwnerIsAlive = (entry: string): boolean =>
-        LOCK_TEMPORARY_FILE_PATTERN.exec(entry)?.[1] === String(process.pid);
+      const temporaryFileRemains = (owner: Owner, entry: string): boolean =>
+        entry.endsWith('.tmp') && owner.pid === process.pid;
 
       test.each(rows)('$name, owner $state', async (row) => {
         const { lockPath, stateDirectory, storeDirectory } = await staleStore();
@@ -2091,7 +2090,9 @@ describe('usage engine writer lock', () => {
         expect((await lstat(lockPath)).nlink).toBe(1);
         await lease.release();
         // A dead owner's files are gone; a temporary file whose PID is alive stays.
-        expect(await lockArtefactsIn(storeDirectory)).toEqual(planted.filter(temporaryOwnerIsAlive));
+        expect(await lockArtefactsIn(storeDirectory)).toEqual(
+          planted.filter((entry) => temporaryFileRemains(owner, entry)),
+        );
       });
 
       test.each([
