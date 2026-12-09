@@ -510,6 +510,111 @@ export const withUsageStoreWriter = <A>(
   );
 };
 
+/** A write unit's connection while the unit is open; `null` once it closed. */
+interface HeldUsageStoreConnection {
+  connection: SqliteDatabase | null;
+}
+
+// Set by the class's static block: the only code outside the class that reads a target's held connection.
+let heldConnectionOf: (target: UsageStoreWriteTarget) => HeldUsageStoreConnection | undefined;
+
+/**
+ * Where a store write runs: on a connection of its own (`usageStoreAt`), or on the connection a write unit
+ * holds (`withUsageStoreUnit`). Opaque: the connection sits in a private field, so the database handle never
+ * leaves the package; `./writer` exports the type only, so only this module constructs one.
+ */
+export class UsageStoreWriteTarget {
+  readonly dbPath: string;
+  // `undefined`: one connection per write.
+  readonly #held: HeldUsageStoreConnection | undefined;
+
+  constructor(dbPath: string, held: HeldUsageStoreConnection | undefined) {
+    this.dbPath = dbPath;
+    this.#held = held;
+  }
+
+  static {
+    heldConnectionOf = (target) => target.#held;
+  }
+}
+
+/** A target whose every write opens, migrates if needed, and closes its own writer connection. */
+export const usageStoreAt = (dbPath: string): UsageStoreWriteTarget => new UsageStoreWriteTarget(dbPath, undefined);
+
+/**
+ * How a store write names its store: by path (one connection for this write) or by a target. The input
+ * types of the writes a write unit can run spread this union.
+ */
+export type UsageStoreWriteInput =
+  | { readonly dbPath: string; readonly store?: never }
+  | { readonly dbPath?: never; readonly store: UsageStoreWriteTarget };
+
+/** The one place `{ dbPath }` and `{ store }` are told apart, by key. */
+export const usageStoreWriteTargetOf = (input: UsageStoreWriteInput): UsageStoreWriteTarget =>
+  input.store === undefined ? usageStoreAt(input.dbPath) : input.store;
+
+/**
+ * Runs `use` on the target's connection: a path target through `withUsageStoreWriter`, a unit on its held
+ * connection without opening or closing anything. `use` keeps its own transaction either way. A closed unit
+ * fails `invalid-input`; a held connection still inside a transaction (a failed write whose `ROLLBACK` also
+ * failed) fails `storage-failure`, so no write joins a transaction it did not begin. Both failures carry
+ * the caller's `operation`.
+ */
+export const withUsageStoreWriteTarget = <A>(
+  target: UsageStoreWriteTarget,
+  operation: string,
+  use: (db: SqliteDatabase) => Effect.Effect<A, UsageStoreError>,
+): Effect.Effect<A, UsageStoreError> => {
+  const held = heldConnectionOf(target);
+  if (held === undefined) {
+    return withUsageStoreWriter(target.dbPath, use);
+  }
+  // Read when the write runs, not when it is built: the unit may have closed in between.
+  return Effect.suspend(() => {
+    const { connection } = held;
+    if (connection === null) {
+      return Effect.fail(
+        usageStoreError(operation, target.dbPath, 'The write unit is already closed', 'invalid-input'),
+      );
+    }
+    if (connection.inTransaction) {
+      return Effect.fail(
+        usageStoreError(
+          operation,
+          target.dbPath,
+          'The write unit connection is still inside a transaction an earlier write left open',
+          'storage-failure',
+        ),
+      );
+    }
+    return use(connection);
+  });
+};
+
+/**
+ * A write unit: one writer connection (opened through `withUsageStoreWriter`, so the test seam sees one
+ * open) for every store write `use` runs with `{ store: unit }`. Each write keeps its own immediate transaction,
+ * so a failure leaves the earlier writes committed, as separate connections would. The connection closes
+ * after `use` on success, failure and interruption, and the unit refuses writes from then on. Open a unit
+ * only after every network or process call that precedes the writes: it holds a connection while it runs.
+ */
+export const withUsageStoreUnit = <A, E>(
+  dbPath: string,
+  use: (unit: UsageStoreWriteTarget) => Effect.Effect<A, E>,
+): Effect.Effect<A, E | UsageStoreError> =>
+  Effect.flatten(
+    withUsageStoreWriter(dbPath, (db) => {
+      const held: HeldUsageStoreConnection = { connection: db };
+      const release = Effect.sync(() => {
+        held.connection = null;
+      });
+      // The caller's failure (or interruption) leaves the writer as an `Exit` and is re-raised after the close.
+      return Effect.exit(Effect.suspend(() => use(new UsageStoreWriteTarget(dbPath, held)))).pipe(
+        Effect.ensuring(release),
+      );
+    }),
+  );
+
 interface UsageStoreReadSnapshot {
   readonly db: SqliteDatabase;
   readonly dbPath: string;

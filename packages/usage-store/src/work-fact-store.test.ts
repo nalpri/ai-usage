@@ -29,6 +29,7 @@ import {
   queryJiraSyncState,
   recordJiraSyncState,
   recordWorkFactRun,
+  withUsageStoreUnit,
 } from './writer';
 
 const temporaryRoots: string[] = [];
@@ -433,6 +434,26 @@ describe('work fact store: pull request observations', () => {
   });
 });
 
+describe('work fact store: pull request observations in a write unit', () => {
+  test('imports through a write unit, and refuses a unit that already closed', async () => {
+    const dbPath = await createStore('pr-unit');
+    const { imported, unit } = await Effect.runPromise(
+      withUsageStoreUnit(dbPath, (store) =>
+        Effect.map(importPullRequestObservations({ store, observations: [pullRequest()] }), (result) => ({
+          imported: result,
+          unit: store,
+        })),
+      ),
+    );
+    expect(imported).toEqual({ inserted: 1, pruned: 0, rejected: 0, unchanged: 0 });
+    const stored = await Effect.runPromise(queryLatestPullRequestObservations({ dbPath }));
+    expect(stored.items.map(({ latest }) => latest.number)).toEqual([66]);
+    expect(await failureReason(importPullRequestObservations({ store: unit, observations: [pullRequest()] }))).toBe(
+      'invalid-input',
+    );
+  });
+});
+
 describe('work fact store: checkout status observations', () => {
   test('round-trips observations and keeps the last successful look beside a failure', async () => {
     const dbPath = await createStore('checkouts');
@@ -764,6 +785,31 @@ const failedJiraIssue = (minute: number, overrides: Partial<JiraIssueObservation
     updatedAt: null,
     ...overrides,
   });
+
+describe('work fact store: run state in a write unit', () => {
+  test('records a run through a write unit, and refuses a unit that already closed', async () => {
+    const dbPath = await createStore('run-unit');
+    const run = {
+      disabled: false,
+      failed: 0,
+      machineId: 'machine-a',
+      message: null,
+      observed: 2,
+      ranAt: at(0),
+      sourceId: 'github.pull-requests' as const,
+    };
+    const { recorded, unit } = await Effect.runPromise(
+      withUsageStoreUnit(dbPath, (store) =>
+        Effect.map(recordWorkFactRun({ ...run, store }), (result) => ({ recorded: result, unit: store })),
+      ),
+    );
+    expect(recorded).toEqual({ changed: true });
+    expect((await Effect.runPromise(queryWorkFactRunStates({ dbPath }))).runs).toMatchObject([
+      { observed: 2, sourceId: 'github.pull-requests' },
+    ]);
+    expect(await failureReason(recordWorkFactRun({ ...run, store: unit }))).toBe('invalid-input');
+  });
+});
 
 describe('work fact store: Jira issue observations', () => {
   test('stores the comments as JSON, re-validates on read, and keeps the last success beside a failure', async () => {

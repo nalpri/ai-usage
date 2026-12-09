@@ -15,16 +15,21 @@ import {
 import { WORK_THREAD_BOUNDS } from '@ai-usage/report-core/work-thread';
 import { WORK_THREAD_VIEW_BOUNDS } from '@ai-usage/report-core/work-thread-view';
 import { Effect, Schema } from 'effect';
-import { withUsageStoreReader, withUsageStoreWriter } from './connections';
+import {
+  type UsageStoreWriteInput,
+  usageStoreWriteTargetOf,
+  withUsageStoreReader,
+  withUsageStoreWriter,
+  withUsageStoreWriteTarget,
+} from './connections';
 import { type UsageStoreError, usageStoreError, usageStoreReadError } from './errors';
 import { booleanColumn, booleanFromColumn } from './sqlite-database';
 import { anyJsonValue, decodeNullableStoredJson, decodeStoredJson } from './stored-json';
 
-export interface ImportPullRequestObservationsInput {
-  readonly dbPath: string;
+export type ImportPullRequestObservationsInput = UsageStoreWriteInput & {
   /** Re-validated with `parsePullRequestObservation`; a row that fails is counted as rejected. */
   readonly observations: readonly unknown[];
-}
+};
 
 export interface ImportCheckoutStatusObservationsInput {
   readonly dbPath: string;
@@ -47,8 +52,7 @@ export interface WorkFactImportResult {
   readonly unchanged: number;
 }
 
-export interface RecordWorkFactRunInput {
-  readonly dbPath: string;
+export type RecordWorkFactRunInput = UsageStoreWriteInput & {
   readonly disabled: boolean;
   readonly failed: number;
   readonly machineId: string;
@@ -57,7 +61,7 @@ export interface RecordWorkFactRunInput {
   readonly outcomeCode?: 'unauthenticated' | null;
   readonly ranAt: Date | string;
   readonly sourceId: WorkFactSourceId;
-}
+};
 
 export interface WorkFactRunState {
   readonly disabled: boolean;
@@ -644,17 +648,18 @@ const retainJiraIssue = (db: SqliteDatabase, key: Pick<JiraIssueObservation, 'ke
 export const importPullRequestObservations = (
   input: ImportPullRequestObservationsInput,
 ): Effect.Effect<WorkFactImportResult, UsageStoreError> => {
+  const target = usageStoreWriteTargetOf(input);
   if (input.observations.length > MAX_WORK_FACT_BATCH) {
     return Effect.fail(
       usageStoreError(
         'importPullRequestObservations',
-        input.dbPath,
+        target.dbPath,
         `Pull request observation batch exceeds ${MAX_WORK_FACT_BATCH} rows`,
         'invalid-input',
       ),
     );
   }
-  return withUsageStoreWriter(input.dbPath, (db) =>
+  return withUsageStoreWriteTarget(target, 'importPullRequestObservations', (db) =>
     Effect.try({
       // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
       try: () => {
@@ -724,7 +729,7 @@ export const importPullRequestObservations = (
         }
         return result;
       },
-      catch: (cause) => usageStoreError('importPullRequestObservations', input.dbPath, cause, 'storage-failure'),
+      catch: (cause) => usageStoreError('importPullRequestObservations', target.dbPath, cause, 'storage-failure'),
     }),
   );
 };
@@ -888,6 +893,7 @@ export const importJiraIssueObservations = (
 export const recordWorkFactRun = (
   input: RecordWorkFactRunInput,
 ): Effect.Effect<{ changed: boolean }, UsageStoreError> => {
+  const target = usageStoreWriteTargetOf(input);
   const ranAt = normalizeIsoTimestamp(input.ranAt);
   const outcomeCode = input.outcomeCode ?? null;
   if (
@@ -901,11 +907,11 @@ export const recordWorkFactRun = (
     !(outcomeCode === null || outcomeCode === 'unauthenticated')
   ) {
     return Effect.fail(
-      usageStoreError('recordWorkFactRun', input.dbPath, 'Work fact run state is invalid', 'invalid-input'),
+      usageStoreError('recordWorkFactRun', target.dbPath, 'Work fact run state is invalid', 'invalid-input'),
     );
   }
   const message = input.message === null ? null : input.message.slice(0, WORK_ATTENTION_BOUNDS.maxDetailText);
-  return withUsageStoreWriter(input.dbPath, (db) =>
+  return withUsageStoreWriteTarget(target, 'recordWorkFactRun', (db) =>
     Effect.try({
       try: () => {
         const existing = db
@@ -943,7 +949,7 @@ export const recordWorkFactRun = (
           (existing.outcome_code ?? null) !== outcomeCode;
         return { changed };
       },
-      catch: (cause) => usageStoreError('recordWorkFactRun', input.dbPath, cause, 'storage-failure'),
+      catch: (cause) => usageStoreError('recordWorkFactRun', target.dbPath, cause, 'storage-failure'),
     }),
   );
 };
