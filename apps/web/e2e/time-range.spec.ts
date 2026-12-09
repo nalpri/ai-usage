@@ -1713,7 +1713,8 @@ test('lands the dragged range once on release while the headline follows the han
   // The amount is summed locally from the buckets already drawn, so the headline stays live while
   // its qualifiers — which only the server knows — say they are lagging rather than mismatching.
   await expect(hero.locator('[aria-busy="true"]').first()).toBeVisible();
-  // The live figure stays at full opacity while the region around it is stale.
+  // The section that wraps the report output keeps full opacity while the drag previews the range
+  // and its qualifiers wait for the server: a preview commits nothing, so nothing may dim the report.
   await expect(page.locator('[data-report-complete-output]')).toHaveCSS('opacity', '1');
 
   const dragged = await headline.textContent();
