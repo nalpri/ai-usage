@@ -2761,6 +2761,82 @@ describe('work-thread reader', () => {
     );
     expect(invalid._tag).toBe('Failure');
   });
+
+  test('measures an open-tab first page and a full timeline refresh over 300 open and 1500 done tasks', async () => {
+    const wallStart = performance.now();
+    const dbPath = await fixture();
+    await publish(
+      dbPath,
+      Array.from({ length: 20_000 }, (_, index) =>
+        session(`timeline-${index}`, { name: `Session ${index}`, sessionLabel: `Session ${index}` }),
+      ),
+    );
+    const db = new Database(dbPath);
+    try {
+      const insert = db.query(
+        `INSERT INTO work_threads (thread_id,machine_id,title,objective,project_label,intent,origin,origin_key,follow_state,follow_revision,waiting_for,waiting_on_json,done_at,done_reason,note,created_at,updated_at,last_activity_at) VALUES (?,?,'Fixture task',NULL,'load',NULL,'user',NULL,?,1,NULL,NULL,?,NULL,NULL,?,?,?)`,
+      );
+      const link = db.query(`INSERT INTO work_thread_links VALUES (?,?,?,?,'user',?,NULL)`);
+      db.transaction(() => {
+        for (let index = 0; index < 1800; index++) {
+          const id = randomUUID();
+          const created = at(-2 - index / 60);
+          const done = index >= 300;
+          insert.run(id, MACHINE, done ? 'done' : 'following', done ? created : null, created, created, created);
+          link.run(randomUUID(), id, 'session', sessionLink(`timeline-${index}`).key, created);
+          for (let key = 0; key < 4; key++) {
+            link.run(randomUUID(), id, 'pull-request', `github.com/fixture/repo#${index * 4 + key + 1}`, created);
+          }
+        }
+      })();
+    } finally {
+      db.close();
+    }
+    const median = (values: readonly number[]) =>
+      [...values].sort((left, right) => left - right)[Math.floor(values.length / 2)];
+    const format = (values: readonly number[]) => values.map((value) => value.toFixed(1)).join(', ');
+    const firstPages: number[] = [];
+    for (let iteration = 0; iteration < 5; iteration++) {
+      const start = performance.now();
+      const list = await run(queryWorkThreadList({ dbPath, query: { ...QUERY, limit: 100 }, now: NOW }));
+      firstPages.push(performance.now() - start);
+      expect(list.rows).toHaveLength(100);
+      expect(list.counts).toEqual({ open: 300, done: 1500 });
+    }
+    // The loop of readWorkTimeline (apps/web work-timeline-load.ts), which report-data cannot import:
+    // per tab, open then done, follow nextCursor for at most 10 pages of the maximum page size.
+    const refreshes: number[] = [];
+    for (let iteration = 0; iteration < 3; iteration++) {
+      let reads = 0;
+      const start = performance.now();
+      for (const tab of ['open', 'done'] as const) {
+        let cursor: string | null = null;
+        for (let page = 0; page < 10; page++) {
+          // Annotated: the cursor feeds the next query, so inference alone would be circular.
+          const list: { readonly nextCursor: string | null } = await run(
+            queryWorkThreadList({
+              dbPath,
+              query: { ...QUERY, cursor, limit: WORK_THREAD_VIEW_BOUNDS.maxPageSize, tab },
+              now: NOW,
+            }),
+          );
+          reads += 1;
+          cursor = list.nextCursor;
+          if (cursor === null) {
+            break;
+          }
+        }
+      }
+      refreshes.push(performance.now() - start);
+      expect(reads).toBe(13);
+    }
+    console.info(
+      `Work open-tab first page, 300 open + 1500 done tasks x 5 links, 20000 served sessions: samples=[${format(firstPages)}] ms; median=${median(firstPages)?.toFixed(1)} ms`,
+    );
+    console.info(
+      `Work timeline refresh (13 list reads), same store: samples=[${format(refreshes)}] ms; median=${median(refreshes)?.toFixed(1)} ms; test wall=${(performance.now() - wallStart).toFixed(0)} ms`,
+    );
+  }, 120_000);
 });
 
 test('a PR branch supplies an exact Jira reference and its observed URL without guessing a site', async () => {

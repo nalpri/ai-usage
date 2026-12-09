@@ -2105,3 +2105,35 @@ Documentation only: reference and diff checks, no `verify`.
   untracked campaign report, not here.
 - Step 3 (the operator's before-and-after comparison on store copies after the
   merge) is still to do.
+
+### Follow-up res3-config-state: a run that cannot use the config (2026-12-07)
+
+Not a plan packet: the follow-up recorded when the typed config failures
+merged (#149).
+
+- `SourceRunError` has an optional `kind: 'config-invalid'`, set only by
+  `configFailure` (`collection-source.ts`): a `LocalHistoryError` naming the
+  config file becomes "The ai-usage config is invalid: <path>"; any other
+  cause stays `sourceFailure`. `readAiUsageConfigForRun` is the runs' config
+  read through it.
+- `collectionSource` owns the run's detection (`detectForRun`): a source names
+  the read behind its `misconfigured` answer (`misconfiguredRead`); the run
+  reads it again and fails with its cause, detects again when it reads, and
+  fails as a plain source failure when the input flips while the run reads it.
+  Cursor (its adapter build), GitHub pull requests and Jira (the config read)
+  use it; the session family's own copy is gone.
+- The completion carries `failureKind: 'config-invalid'` for a marked error,
+  and `reasonAfterCompletion` takes `reasonForAvailability('misconfigured')`.
+- Cursor, GitHub pull requests and Jira: a run that cannot use the config now
+  records `lastOutcome: failed`, `reason: misconfigured` ("The source
+  configuration is invalid."), availability as admitted, stored data kept.
+  Before: `run-failed` for Cursor; `not-detected` with `run-unavailable`
+  (GitHub) or `skipped` with the misconfigured reason (Jira). Every other
+  failure still records `run-failed`.
+- Tests: `source-control-state.test.ts` (both failure kinds),
+  `source-adapters.test.ts` (the GitHub and Jira runs fail as config failures
+  and the other sources run; a repaired config runs as detected; the `kind`
+  of the Cursor failures; the plan 127 characterization of the old
+  unavailable answer now expects the failure), `source-control.test.ts` (a
+  Jira run against a broken config publishes the misconfigured reason and a
+  `failureKind=config-invalid` wide event).

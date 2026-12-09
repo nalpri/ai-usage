@@ -241,7 +241,7 @@ test('renders the collected registry and its observed facts as a resume surface,
   await page.goto('/work/sessions');
   await waitForHydratedWork(page);
   const main = page.getByRole('main');
-  await expect(main.getByRole('heading', { level: 1, name: 'Work', exact: true })).toBeVisible();
+  await expect(main.getByRole('heading', { level: 1, name: 'Session intake', exact: true })).toBeVisible();
 
   // Coverage is the producers' own completeness: 41 registry files seen, 40 parsed, 1 unsupported;
   // the declared pull requests observed through gh; the named checkouts read with git; no Jira
@@ -627,7 +627,7 @@ test('opens the collected root as a drawer at 390px without overflow', async ({ 
   await page.goto('/work/sessions');
   await waitForHydratedWork(page);
   const main = page.getByRole('main');
-  await expect(main.getByRole('heading', { level: 1, name: 'Work', exact: true })).toBeVisible();
+  await expect(main.getByRole('heading', { level: 1, name: 'Session intake', exact: true })).toBeVisible();
   await expect(main.locator('[data-work-aside]')).toBeHidden();
   await expectNoOverflow(page);
   await expectAxeClean(page);

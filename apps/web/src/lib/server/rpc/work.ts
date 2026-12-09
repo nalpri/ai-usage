@@ -1,12 +1,11 @@
 import {
+  parseWorkAttentionOutput,
   type WorkAttentionErrorTag,
   type WorkAttentionInput,
   type WorkAttentionOutput,
-  workAttentionOutputSchema,
   workContract,
 } from '@ai-usage/web-contract/work';
 import { implement } from '@orpc/server';
-import { parse } from 'valibot';
 
 /**
  * A `work.attention` read that failed for a reason the server already worded for the browser: the
@@ -55,8 +54,9 @@ export const createWorkRpcRouter = (dependencies: WorkRpcDependencies) => {
         }
         throw errors.Unavailable({ cause: error, data: {}, message: UNAVAILABLE_MESSAGE });
       }
+      // A refused dataset throws, and so does a decoder that throws: both are the same Unavailable.
       try {
-        return parse(workAttentionOutputSchema, result);
+        return parseWorkAttentionOutput(result);
       } catch (error) {
         throw errors.Unavailable({ cause: error, data: {}, message: UNAVAILABLE_MESSAGE });
       }
