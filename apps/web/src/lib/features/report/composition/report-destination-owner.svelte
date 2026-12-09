@@ -24,10 +24,9 @@
     type SessionRoute,
     sessionListUrl,
     sessionPanelHistoryState,
-    sessionRouteFor,
     sessionRouteUrl,
   } from '../../sessions/detail/session-route';
-  import { dashboardSearchCodec } from '../../shell/navigation';
+  import { dashboardSearchCodec, routedReportDetail, shellPageFor } from '../../shell/navigation';
   import { useShellNavigationOwner } from '../../shell/navigation-owner-context';
   import ReportBootstrapOverview from '../core/report-bootstrap-overview.svelte';
   import ReportStatus, { provideSurfaceRefusal } from '../core/report-status.svelte';
@@ -85,11 +84,12 @@
   let browserNavigate: SearchNavigationIntent<DashboardSearch> = () => false;
   const navigate: SearchNavigationIntent<DashboardSearch> = (update, options) => browserNavigate(update, options);
   const search = $derived(parseDashboardSearchUrl(pageUrl, dashboardSearchCodec));
-  // The detail panel's identity is the pathname: `/sessions/<rowId>` or `/campaigns/<key>` over the
-  // same mounted report. Opening pushes one entry marked as opened from the report; browsing with
-  // j/k replaces it; closing travels back to the list entry when it exists, or navigates to the list
-  // URL after a direct load. History carries identity only, never row data.
-  const detailRoute = $derived(sessionRouteFor(page.url.pathname));
+  // The detail panel's identity is the route the router matched: `/sessions/<rowId>` or
+  // `/campaigns/<key>` over the same mounted report, with the key SvelteKit decoded. Opening pushes
+  // one entry marked as opened from the report; browsing with j/k replaces it; closing travels back
+  // to the list entry when it exists, or navigates to the list URL after a direct load. History
+  // carries identity only, never row data.
+  const detailRoute = $derived(routedReportDetail(page));
   // Closing is a navigation, and SvelteKit resets focus after one. The reader
   // must land back where they opened the panel: the control that had focus
   // when it opened, or the row the panel was showing.
@@ -125,12 +125,13 @@
     // A completed navigation ends the failure it may have followed.
     navigationFailure = null;
     const generation = ++focusRestoreGeneration;
-    const currentRoute = sessionRouteFor(page.url.pathname);
+    const currentPage = shellPageFor(page);
+    const currentRoute = currentPage.kind === 'report' ? currentPage.detail : null;
     const closed = previousRoute !== null && currentRoute === null;
     previousRoute = currentRoute;
     const restore = pendingFocusRestore;
     pendingFocusRestore = null;
-    if (currentRoute !== null || page.url.pathname !== '/' || !(restore || closed)) {
+    if (currentRoute !== null || currentPage.kind !== 'report' || !(restore || closed)) {
       return;
     }
     const openingTrigger = panelTrigger;
@@ -138,7 +139,7 @@
     panelTrigger = null;
     tick()
       .then(() => {
-        if (generation !== focusRestoreGeneration || sessionRouteFor(page.url.pathname) !== null) {
+        if (generation !== focusRestoreGeneration || routedReportDetail(page) !== null) {
           return;
         }
         // The virtual window may have replaced its rows while the detail was

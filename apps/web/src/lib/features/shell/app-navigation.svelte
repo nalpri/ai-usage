@@ -23,15 +23,16 @@
   import { createHistoryFocusReset, documentHistoryFocusPort } from './history-focus';
   import ManageButton from './manage-button.svelte';
   import {
-    activeReportTab,
     ensureHistoryEntryKey,
-    isActiveManagementDestination,
+    isActiveReportTab,
+    isActiveShellDestination,
     mobileNavigationFor,
     navigationTypeForScroll,
     reportDestinationUrl,
     reportExtraDestinations,
     reportTabs,
     shellManagementDestinations,
+    shellPageFor,
     shouldPreserveReportScroll,
     workDestination,
   } from './navigation';
@@ -235,9 +236,11 @@
   // SvelteKit 3 types `page.url` as read-only; the shared URL helpers take a URL.
   const pageUrl = $derived(new URL(page.url.href));
   // The report views are named on the address the report is heading to, the current one while the
-  // page leaves the report; which view is active is still read from the current address.
+  // page leaves the report; which view is active is read from the page on screen.
   const reportUrl = $derived(shellNavigation.headingUrl() ?? pageUrl);
-  const mobileDestinations = $derived(mobileNavigationFor(pageUrl, runtimeMode, reportUrl));
+  // The page on screen, as the router matched it, marks the active destination.
+  const shellPage = $derived(shellPageFor(page));
+  const mobileDestinations = $derived(mobileNavigationFor(page, runtimeMode, reportUrl));
   // SvelteKit 3 has no goto or link option that keeps the scroll position while still resetting
   // focus, which is what SvelteKit 2's `noScroll` alone did. Navigations that ask for it (a shell
   // goto with `preserveScroll`, or a link marked `data-ai-usage-preserve-scroll`) keep SvelteKit's
@@ -517,8 +520,8 @@
   </div>
   <nav aria-label="Work space" class={navigationGroup}>
     <NavigationLink
-      active={isActiveManagementDestination(page.url.pathname, workDestination.href)}
-      class={linkClass(isActiveManagementDestination(page.url.pathname, workDestination.href))}
+      active={isActiveShellDestination(shellPage, workDestination.href)}
+      class={linkClass(isActiveShellDestination(shellPage, workDestination.href))}
       href={workDestination.href}
       icon={workDestination.icon}
       indicator
@@ -529,8 +532,8 @@
     <div class={navigationGroupLabel}>Report</div>
     {#each reportTabs as destination (destination.tab)}
       <NavigationLink
-        active={isReportPathname(page.url.pathname) && activeReportTab(pageUrl) === destination.tab}
-        class={linkClass(isReportPathname(page.url.pathname) && activeReportTab(pageUrl) === destination.tab)}
+        active={isActiveReportTab(shellPage, destination.tab)}
+        class={linkClass(isActiveReportTab(shellPage, destination.tab))}
         href={reportDestinationUrl(reportUrl, destination.tab).href}
         icon={destination.icon}
         indicator
@@ -540,8 +543,8 @@
     {/each}
     {#each reportExtraDestinations as destination (destination.href)}
       <NavigationLink
-        active={page.url.pathname === destination.href}
-        class={linkClass(page.url.pathname === destination.href)}
+        active={isActiveShellDestination(shellPage, destination.href)}
+        class={linkClass(isActiveShellDestination(shellPage, destination.href))}
         href={`${destination.href}${page.url.search}`}
         icon={destination.icon}
         indicator
@@ -554,8 +557,8 @@
       <div class={navigationGroupLabel}>Manage</div>
       {#each shellManagementDestinations as destination (destination.href)}
         <NavigationLink
-          active={isActiveManagementDestination(page.url.pathname, destination.href)}
-          class={linkClass(isActiveManagementDestination(page.url.pathname, destination.href))}
+          active={isActiveShellDestination(shellPage, destination.href)}
+          class={linkClass(isActiveShellDestination(shellPage, destination.href))}
           href={destination.href}
           icon={destination.icon}
           indicator

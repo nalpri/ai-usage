@@ -15,7 +15,7 @@ mock.module('$app/env', () => ({ dev: false }));
  * real behaviour (`mock.module` is process-wide).
  */
 interface DocumentAcquisitionRecorder {
-  readonly acquisitions: { readonly pageUrl: URL; readonly rpc: unknown }[];
+  readonly acquisitions: { readonly detail: unknown; readonly pageUrl: URL; readonly rpc: unknown }[];
   readonly clientRequests: Request[];
   /**
    * The delta the stand-in acquisition answers with. A test compares a load's result with this one
@@ -59,8 +59,8 @@ mock.module('#lib/features/report/core/report-bootstrap.ts', () => ({
 }));
 
 /**
- * SvelteKit reruns a load when a dependency it tracked changes: a `url` property it read, or a
- * `parent()` it awaited, outside `untrack`. Each load is called here with an event that records
+ * SvelteKit reruns a load when a dependency it tracked changes: a `url` property, the `route` id or a
+ * `params` key it read, or a `parent()` it awaited, outside `untrack`. Each load is called here with an event that records
  * those tracked reads, so a load that would become search-scoped (and refetch on every filter or
  * range change) fails here instead of on a network trace.
  */
@@ -69,33 +69,64 @@ interface LoadProbe {
   readonly accessed: string[];
   readonly dependencies: string[];
   readonly event: Record<string, unknown>;
-  /** Tracked dependencies: `url.<property>` and `parent()` read outside `untrack`. */
+  /** Tracked dependencies: `url.<property>`, `route.id`, `params.<key>` and `parent()` read outside `untrack`. */
   readonly tracked: string[];
-  /** `url.<property>` reads made inside `untrack`. */
+  /** `url.<property>`, `route.id` and `params.<key>` reads made inside `untrack`. */
   readonly untracked: string[];
-  /** The `url` the event hands out: a recording proxy over `PAGE_HREF`. */
+  /** The `url` the event hands out: a recording proxy over the routed page's address. */
   readonly url: URL;
 }
 
-const PAGE_HREF = 'http://127.0.0.1:4173/work?q=codex&range=30d';
+const ORIGIN = 'http://127.0.0.1:4173';
+const PAGE_HREF = `${ORIGIN}/work?q=codex&range=30d`;
 
 /** The event fields a probe overrides; `locals` is typed so a server probe states the runtime mode the hook sets. */
 type ProbeFields = Record<string, unknown> & { readonly locals?: App.Locals };
 
-const probeLoadEvent = (fields: ProbeFields, parentData: unknown = {}): LoadProbe => {
+/** The page the router matched for the probed load; by default an address no report route owns. */
+interface ProbeRoute {
+  readonly href: string;
+  readonly id: string | null;
+  readonly params: Readonly<Record<string, string>>;
+}
+const unmatchedRoute: ProbeRoute = { href: PAGE_HREF, id: null, params: {} };
+
+const probeLoadEvent = (
+  fields: ProbeFields,
+  parentData: unknown = {},
+  routed: ProbeRoute = unmatchedRoute,
+): LoadProbe => {
   const accessed: string[] = [];
   const tracked: string[] = [];
   const untracked: string[] = [];
   const dependencies: string[] = [];
   let untrackDepth = 0;
-  const target = new URL(PAGE_HREF);
+  const record = (read: string): void => {
+    (untrackDepth === 0 ? tracked : untracked).push(read);
+  };
+  const target = new URL(routed.href);
   const url = new Proxy(target, {
     get(object, key) {
-      (untrackDepth === 0 ? tracked : untracked).push(`url.${String(key)}`);
+      record(`url.${String(key)}`);
       const value: unknown = Reflect.get(object, key, object);
       return typeof value === 'function' ? value.bind(object) : value;
     },
   });
+  const params = new Proxy(
+    { ...routed.params },
+    {
+      get(object, key) {
+        record(`params.${String(key)}`);
+        return Reflect.get(object, key);
+      },
+    },
+  );
+  const route = {
+    get id() {
+      record('route.id');
+      return routed.id;
+    },
+  };
   const fullEvent: Record<string, unknown> = {
     depends: (...names: string[]) => {
       dependencies.push(...names);
@@ -106,6 +137,8 @@ const probeLoadEvent = (fields: ProbeFields, parentData: unknown = {}): LoadProb
       }
       return Promise.resolve(parentData);
     },
+    params,
+    route,
     untrack: <T>(read: () => T): T => {
       untrackDepth += 1;
       try {
@@ -261,6 +294,34 @@ describe('universal route loads', () => {
     expect(data).toEqual({ mode: 'live', queryState: reportQueryState });
   });
 
+  // Opening a detail changes the route and its params; a filter change changes the URL. The report
+  // layout reads all three untracked, so neither re-runs it.
+  test.each([
+    [
+      'campaignKey',
+      {
+        href: `${ORIGIN}/campaigns/k?range=30d`,
+        id: '/(report)/campaigns/[campaignKey]',
+        params: { campaignKey: 'k' },
+      },
+    ],
+    [
+      'rowId',
+      { href: `${ORIGIN}/%73essions/a%2Fb?range=30d`, id: '/(report)/sessions/[rowId]', params: { rowId: 'a/b' } },
+    ],
+  ] as const)(
+    'the report layout reads the matched route and its %s param without tracking them',
+    async (param, routed) => {
+      const { load } = await import('./(report)/+layout');
+      const probe = probeLoadEvent({ data: { reportQueryState: emptyServerDelta() } }, { runtimeMode: 'live' }, routed);
+
+      await runLoad(load, probe);
+
+      expect(probe.tracked).toEqual([]);
+      expect(probe.untracked).toEqual(['url.href', 'route.id', `params.${param}`]);
+    },
+  );
+
   test('the root layout passes its server data through and reads nothing else from the event', async () => {
     const { load } = await import('./+layout');
     const data = { quotaQueryState: emptyServerDelta(), runtimeMode: 'live' };
@@ -360,7 +421,7 @@ describe('server document acquisition', () => {
     expect(await runLoad(load, probe)).toEqual({ reportQueryState: acquired });
 
     expect(probe.tracked).toEqual([]);
-    expect(probe.untracked).toEqual(['url.href']);
+    expect(probe.untracked).toEqual(['url.href', 'route.id']);
     expect(probe.dependencies).toEqual(['ai-usage:report-root']);
     expect(documentRecorder?.clientRequests).toHaveLength(1);
     expect(documentRecorder?.clientRequests[0]).toBe(request);
@@ -369,6 +430,24 @@ describe('server document acquisition', () => {
     expect(documentRecorder?.acquisitions[0]?.pageUrl).not.toBe(probe.url);
     expect(probe.accessed).not.toContain('fetch');
     expect(fetchCalls).toEqual([]);
+  });
+
+  test('the report layout acquires the panel the router matched, whatever text the address uses', async () => {
+    const { load } = await import('./(report)/+layout.server');
+    const href = `${ORIGIN}/%73essions/a%2Fb?range=30d`;
+    const probe = probeLoadEvent(
+      { fetch: recordFetch, isDataRequest: false, locals: { runtimeMode: 'live' }, request: new Request(href) },
+      {},
+      { href, id: '/(report)/sessions/[rowId]', params: { rowId: 'a/b' } },
+    );
+
+    await runLoad(load, probe);
+
+    expect(probe.tracked).toEqual([]);
+    expect(probe.untracked).toEqual(['url.href', 'route.id', 'params.rowId']);
+    expect(documentRecorder?.acquisitions).toHaveLength(1);
+    expect(documentRecorder?.acquisitions[0]?.detail).toEqual({ kind: 'session', rowId: 'a/b' });
+    expect(documentRecorder?.acquisitions[0]?.pageUrl.href).toBe(href);
   });
 
   test.each([

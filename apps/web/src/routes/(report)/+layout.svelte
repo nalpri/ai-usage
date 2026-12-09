@@ -8,7 +8,7 @@
 </script>
 
 <!-- The one title owner of the report and its session and campaign detail routes. -->
-<svelte:head><title>{shellLocationFor(page.url).documentTitle}</title></svelte:head>
+<svelte:head><title>{shellLocationFor(page).documentTitle}</title></svelte:head>
 <!--
   The report is a layout, not a page, so a session or campaign detail route
   below it keeps the mounted table, its filters and its scroll position. The

@@ -4,5 +4,5 @@
   import { page } from '$app/state';
 </script>
 
-<svelte:head><title>{shellLocationFor(page.url).documentTitle}</title></svelte:head>
+<svelte:head><title>{shellLocationFor(page).documentTitle}</title></svelte:head>
 <SourcesPage />

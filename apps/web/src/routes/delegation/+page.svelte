@@ -7,5 +7,5 @@
   let { data }: PageProps = $props();
 </script>
 
-<svelte:head><title>{shellLocationFor(page.url).documentTitle}</title></svelte:head>
+<svelte:head><title>{shellLocationFor(page).documentTitle}</title></svelte:head>
 <DelegationPage {data} />

@@ -20,6 +20,7 @@ const REPORT_FRESHNESS_PATTERN = /Data as of Jun 11, \d{2}:\d{2}/;
 const REFRESH_ERROR_PATTERN = /data-report-refresh-error/g;
 
 const liveAcquisitionOptions = () => ({
+  detail: null,
   pageUrl: new URL('http://report.invalid/'),
   rpc: createWebRpcClient({
     fetch: () => Promise.reject(new Error('The injected report client owns this test acquisition')),

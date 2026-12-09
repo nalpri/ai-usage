@@ -84,7 +84,7 @@
     }),
   );
 
-  const breadcrumb = $derived(shellLocationFor(page.url).breadcrumb);
+  const breadcrumb = $derived(shellLocationFor(page).breadcrumb);
   // An address no destination owns is named by the product alone; it is not repeated after itself.
   const breadcrumbParents = $derived(breadcrumb.slice(0, -1));
   const breadcrumbCurrent = $derived(breadcrumb.at(-1) ?? PRODUCT_NAME);

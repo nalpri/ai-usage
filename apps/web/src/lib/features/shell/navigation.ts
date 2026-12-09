@@ -1,3 +1,4 @@
+import type { RouteId } from '$app/types';
 import {
   breakdownTabFor,
   type DashboardSearch,
@@ -13,7 +14,7 @@ import {
   parseDashboardSearchUrl,
 } from '../../foundation/navigation/svelte/dashboard-url';
 import type { RuntimeMode } from '../../foundation/runtime-mode';
-import { isReportPathname, sessionRouteFor } from '../sessions/detail/session-route';
+import { isReportPathname, type SessionRoute } from '../sessions/detail/session-route';
 
 export type ShellIconName =
   | 'breakdown'
@@ -89,8 +90,115 @@ export const reportDestinationUrl = (currentUrl: URL, tab: PrimaryDashboardTab):
 export const isManagementPath = (pathname: string): boolean =>
   shellManagementDestinations.some(({ href }) => pathname === href || pathname.startsWith(`${href}/`));
 
-export const isActiveManagementDestination = (pathname: string, href: string): boolean =>
-  pathname === href || pathname.startsWith(`${href}/`);
+/**
+ * What SvelteKit matched for the page on screen: `page` from `$app/state`, or a load event's own
+ * `route`, `params` and `url`. The router decodes the address before it matches it, so this is the
+ * only reading of the current page: a second reading of the raw pathname can disagree with the page
+ * the router renders (`/skills/%67lobal` renders Skills). Addresses the app is going to, not the page
+ * on screen, keep their own URL readings (`isReportPathname`, `sessionRouteFor`).
+ */
+export interface RoutedPage {
+  readonly params: { readonly campaignKey?: string | undefined; readonly rowId?: string | undefined };
+  readonly route: { readonly id: RouteId | null };
+  readonly url: Pick<URL, 'search'>;
+}
+
+/**
+ * Which destination owns the page on screen. The report owns its list and its two detail routes,
+ * with the view its search selects and the panel its route opens; every other page is one rail
+ * destination, or none (a not-found page).
+ */
+export type ShellPage =
+  | { readonly kind: 'report'; readonly detail: SessionRoute | null; readonly tab: PrimaryDashboardTab }
+  | { readonly kind: 'destination'; readonly breadcrumb: readonly [string, ...string[]]; readonly href: string }
+  | { readonly kind: 'unowned' };
+
+type RouteOwner =
+  | { readonly kind: 'report'; readonly detail: SessionRoute['kind'] | null }
+  | Extract<ShellPage, { readonly kind: 'destination' }>
+  | null;
+
+const SESSION_INTAKE_LABEL = 'Session intake';
+const [campaignsDestination, observatoryDestination] = reportExtraDestinations;
+const [skillsDestination, syncDestination, sourcesDestination, delegationDestination] = shellManagementDestinations;
+
+const ownedBy = (destination: ShellDestination, section?: string): RouteOwner => ({
+  breadcrumb: section === undefined ? [destination.label] : [destination.label, section],
+  href: destination.href,
+  kind: 'destination',
+});
+
+/** Every route SvelteKit can match, with the destination that owns it; endpoints render no page. */
+const routeOwners: Readonly<Record<RouteId, RouteOwner>> = {
+  '/(report)': { detail: null, kind: 'report' },
+  '/(report)/campaigns/[campaignKey]': { detail: 'campaign', kind: 'report' },
+  '/(report)/sessions/[rowId]': { detail: 'session', kind: 'report' },
+  '/api/manual-merge/download': null,
+  '/api/manual-merge/upload': null,
+  '/api/source-control': null,
+  '/api/source-control/command': null,
+  '/campaigns': ownedBy(campaignsDestination),
+  '/delegation': ownedBy(delegationDestination),
+  '/observatory': ownedBy(observatoryDestination),
+  '/rpc/[...rest]': null,
+  '/skills': ownedBy(skillsDestination),
+  '/skills/global': ownedBy(skillsDestination),
+  '/skills/global/[skillName]': ownedBy(skillsDestination),
+  '/skills/matrix': ownedBy(skillsDestination),
+  '/skills/projects/[projectKey]': ownedBy(skillsDestination),
+  '/skills/projects/[projectKey]/[skillName]': ownedBy(skillsDestination),
+  '/sources': ownedBy(sourcesDestination),
+  '/sync': ownedBy(syncDestination),
+  '/work': ownedBy(workDestination),
+  '/work/sessions': ownedBy(workDestination, SESSION_INTAKE_LABEL),
+};
+
+const routeParam = (page: RoutedPage, name: 'campaignKey' | 'rowId'): string => {
+  const value = page.params[name];
+  if (value === undefined) {
+    throw new Error(`The matched route ${page.route.id} carries no ${name} parameter.`);
+  }
+  return value;
+};
+
+const reportDetailOf = (page: RoutedPage, detail: SessionRoute['kind'] | null): SessionRoute | null => {
+  switch (detail) {
+    case 'session':
+      return { kind: 'session', rowId: routeParam(page, 'rowId') };
+    case 'campaign':
+      return { campaignKey: routeParam(page, 'campaignKey'), kind: 'campaign' };
+    default:
+      return null;
+  }
+};
+
+export const shellPageFor = (page: RoutedPage): ShellPage => {
+  const routeId = page.route.id;
+  const owner = routeId === null ? null : routeOwners[routeId];
+  if (owner === null) {
+    return { kind: 'unowned' };
+  }
+  if (owner.kind === 'destination') {
+    return owner;
+  }
+  return {
+    detail: reportDetailOf(page, owner.detail),
+    kind: 'report',
+    tab: activeReportTab(new URL(`/${page.url.search}`, 'http://localhost')),
+  };
+};
+
+/** The session or campaign panel the page on screen opens, or `null` when none is open. */
+export const routedReportDetail = (page: RoutedPage): SessionRoute | null => {
+  const shellPage = shellPageFor(page);
+  return shellPage.kind === 'report' ? shellPage.detail : null;
+};
+
+export const isActiveShellDestination = (page: ShellPage, href: string): boolean =>
+  page.kind === 'destination' && page.href === href;
+
+export const isActiveReportTab = (page: ShellPage, tab: PrimaryDashboardTab): boolean =>
+  page.kind === 'report' && page.tab === tab;
 
 interface MobileDestination extends ShellDestination {
   readonly active: boolean;
@@ -99,31 +207,32 @@ interface MobileDestination extends ShellDestination {
 
 /**
  * Four direct destinations and one Manage disclosure, including in the isolated demo. The report
- * views are named on the address the report is heading to; `url`, the current address, marks the
+ * views are named on `reportUrl`, the address the report is heading to; the page on screen marks the
  * active one and names the pages that are not report views.
  */
-export const mobileNavigationFor = (url: URL, runtimeMode: RuntimeMode, reportUrl: URL = url) => {
+export const mobileNavigationFor = (page: RoutedPage, runtimeMode: RuntimeMode, reportUrl: URL) => {
+  const shellPage = shellPageFor(page);
   const primary: readonly MobileDestination[] = [
-    { ...workDestination, active: isActiveManagementDestination(url.pathname, workDestination.href) },
+    { ...workDestination, active: isActiveShellDestination(shellPage, workDestination.href) },
     ...reportTabs.map((destination) => ({
       href: reportDestinationUrl(reportUrl, destination.tab).href,
       icon: destination.icon,
       label: destination.label,
-      active: isReportPathname(url.pathname) && activeReportTab(url) === destination.tab,
+      active: isActiveReportTab(shellPage, destination.tab),
       preserveScroll: true,
     })),
   ];
   const overflow: readonly MobileDestination[] = [
     ...reportExtraDestinations.map((destination) => ({
       ...destination,
-      href: `${destination.href}${url.search}`,
-      active: url.pathname === destination.href,
+      href: `${destination.href}${page.url.search}`,
+      active: isActiveShellDestination(shellPage, destination.href),
     })),
     ...(runtimeMode === 'demo'
       ? []
       : shellManagementDestinations.map((destination) => ({
           ...destination,
-          active: isActiveManagementDestination(url.pathname, destination.href),
+          active: isActiveShellDestination(shellPage, destination.href),
         }))),
   ];
   return { primary, overflow, manageActive: overflow.some((destination) => destination.active) };
@@ -136,43 +245,34 @@ export interface ShellLocation {
 }
 
 export const PRODUCT_NAME = 'ai-usage';
-const SESSION_INTAKE_LABEL = 'Session intake';
-const SKILLS_HREF = '/skills';
-// The route shapes under `src/routes/skills`; any other address below Skills is a not-found page.
-const SKILLS_ROUTE = /^\/skills(?:\/(?:matrix|global(?:\/[^/]+)?|projects\/[^/]+(?:\/[^/]+)?))?$/;
 
 const locationOf = (...breadcrumb: readonly [string, ...string[]]): ShellLocation => ({
   breadcrumb,
   documentTitle: `${breadcrumb.at(-1)} · ${PRODUCT_NAME}`,
 });
 
-/**
- * One name per destination: the breadcrumb and the tab title use the navigation label, so the rail,
- * the header and the browser tab agree (the `h1` keeps `reportDestinationHeading`). An address no
- * destination owns is named by the product alone, never by a generic placeholder.
- */
-export const shellLocationFor = (url: Pick<URL, 'pathname' | 'search'>): ShellLocation => {
-  const { pathname } = url;
-  if (pathname === '/') {
-    const tab = activeReportTab(new URL(`/${url.search}`, 'http://localhost'));
-    return locationOf(reportTabs.find((destination) => destination.tab === tab)?.label ?? reportTabs[0].label);
-  }
-  const detail = sessionRouteFor(pathname);
+const reportLocationOf = (detail: SessionRoute | null, tab: PrimaryDashboardTab): ShellLocation => {
   if (detail !== null) {
     return detail.kind === 'session' ? locationOf('Sessions', 'Session') : locationOf('Campaigns', 'Campaign');
   }
-  if (pathname === workDestination.href) {
-    return locationOf(workDestination.label);
+  return locationOf(reportTabs.find((destination) => destination.tab === tab)?.label ?? reportTabs[0].label);
+};
+
+/**
+ * One name per destination: the breadcrumb and the tab title use the navigation label, so the rail,
+ * the header and the browser tab agree (the `h1` keeps `reportDestinationHeading`). A page no
+ * destination owns (a not-found page) is named by the product alone, never by a generic placeholder.
+ */
+export const shellLocationFor = (page: RoutedPage): ShellLocation => {
+  const shellPage = shellPageFor(page);
+  switch (shellPage.kind) {
+    case 'report':
+      return reportLocationOf(shellPage.detail, shellPage.tab);
+    case 'destination':
+      return locationOf(...shellPage.breadcrumb);
+    default:
+      return { breadcrumb: [PRODUCT_NAME], documentTitle: PRODUCT_NAME };
   }
-  if (pathname === `${workDestination.href}/sessions`) {
-    return locationOf(workDestination.label, SESSION_INTAKE_LABEL);
-  }
-  // Only Skills has child routes, and only its route shapes take its name; any other address below a
-  // destination is a not-found page and must not take that destination's name.
-  const owner = [...reportExtraDestinations, ...shellManagementDestinations].find(({ href }) =>
-    href === SKILLS_HREF ? SKILLS_ROUTE.test(pathname) : pathname === href,
-  );
-  return owner === undefined ? { breadcrumb: [PRODUCT_NAME], documentTitle: PRODUCT_NAME } : locationOf(owner.label);
 };
 
 export const errorDocumentTitle = (status: number): string =>
