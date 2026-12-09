@@ -206,10 +206,16 @@ const withoutModelLabel = (presentationRow: Record<string, unknown>): Record<str
 
 const INVALID_SUPPORT_MESSAGE = 'Report revision session query database contains invalid support context';
 
-/** A published fixture revision with one stored value replaced by a direct write. */
+/**
+ * A published fixture revision with one stored value replaced by a direct write (`null` keeps the stored
+ * row). `detachFromCampaign` also clears the row's `campaign_key`, which the writer always sets, so the
+ * Overview selects it as a plain session through its own root read rather than through a campaign page.
+ */
 const fixtureWithStoredValue = async (
-  replace: { readonly column: 'row_json'; readonly name: string } | { readonly column: 'support_json' },
-  serialized: string,
+  replace:
+    | { readonly column: 'row_json'; readonly detachFromCampaign?: boolean; readonly name: string }
+    | { readonly column: 'support_json' },
+  serialized: string | null,
 ): Promise<TestQueryDatabase> => {
   const revisionDirectory = await mkdtemp(path.join(tmpdir(), 'ai-usage-focused-malformed-'));
   temporaryDirectories.add(revisionDirectory);
@@ -223,8 +229,10 @@ const fixtureWithStoredValue = async (
         throw new Error(`Missing fixture row ${replace.name}`);
       }
       changed = writerDatabase
-        .query('UPDATE served_report_rows SET row_json = ? WHERE revision = ? AND row_id = ?')
-        .run(serialized, 'revision-a', sessionRowIdentity(target));
+        .query(
+          'UPDATE served_report_rows SET row_json = COALESCE(?, row_json), campaign_key = CASE WHEN ? THEN NULL ELSE campaign_key END WHERE revision = ? AND row_id = ?',
+        )
+        .run(serialized, replace.detachFromCampaign === true ? 1 : 0, 'revision-a', sessionRowIdentity(target));
     } else {
       changed = writerDatabase
         .query('UPDATE served_report_support SET support_json = ? WHERE revision = ?')
@@ -317,6 +325,33 @@ describe('malformed stored values of a served revision', () => {
       }
     });
   }
+
+  // The Overview reads a plain session's root itself; every writer-produced row is in a campaign, whose page
+  // read would refuse the row first, so the target (`four`, the most expensive top session) is detached.
+  test.each(malformedRows)(
+    'fails the Overview session-selection read on $kind in a stored row outside any campaign',
+    async (malformed) => {
+      const read = (queried: TestQueryDatabase) =>
+        executeFocusedReportQuery(queried, 'overview', { ...overviewRequest, includeAdvanced: false });
+      const sound = await fixtureWithStoredValue({ column: 'row_json', detachFromCampaign: true, name: 'four' }, null);
+      try {
+        expect(() => read(sound)).not.toThrow();
+      } finally {
+        sound.close();
+        resetSessionQueryTotalsCacheForTests();
+      }
+      const database = await fixtureWithStoredValue(
+        { column: 'row_json', detachFromCampaign: true, name: 'four' },
+        malformed.serialized,
+      );
+      try {
+        expect(readFailure(() => read(database), malformed.message)).toBe(expectedFailure(malformed.message));
+      } finally {
+        database.close();
+        resetSessionQueryTotalsCacheForTests();
+      }
+    },
+  );
 
   const { generatedAt: _generatedAt, ...supportWithoutGeneratedAt } = support;
   const malformedSupport = [

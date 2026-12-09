@@ -548,11 +548,13 @@ describe('durable session query SQLite projections', () => {
     const { campaignKey } = sessionCampaignIdentityForRow(enrichSessionPresentationRow(fixtureRow('campaign-root')));
     const pageRequest = queryRequest({ pageSize: 200 });
     const childrenRequest = { campaignKey, query: pageRequest };
-    const neighborRequest = { query: pageRequest, rowId: sessionRowIdentity(fixtureRow('standalone-a')) };
+    const neighborRequest = { query: pageRequest, rowId: sessionRowIdentity(fixtureRow('campaign-root')) };
     const neighbor = projectSessionNeighbors(rows, neighborRequest);
-    const neighborTarget = (neighbor.previous ?? neighbor.next)?.source?.sourceSessionId;
-    if (typeof neighborTarget !== 'string') {
-      throw new Error('Expected a neighbor of the fixture row');
+    // Both sides are read: a refused `previous` must not be the only path that fails the neighbors read.
+    const previousTarget = neighbor.previous?.source?.sourceSessionId;
+    const nextTarget = neighbor.next?.source?.sourceSessionId;
+    if (typeof previousTarget !== 'string' || typeof nextTarget !== 'string') {
+      throw new Error('Expected a previous and a next neighbor of the fixture row');
     }
     const reads: { read: (database: TestQueryDatabase) => unknown; target: string }[] = [
       {
@@ -569,7 +571,11 @@ describe('durable session query SQLite projections', () => {
       },
       {
         read: (database) => executeMaterializedSessionQuery(database, 'neighbors', neighborRequest),
-        target: neighborTarget,
+        target: previousTarget,
+      },
+      {
+        read: (database) => executeMaterializedSessionQuery(database, 'neighbors', neighborRequest),
+        target: nextTarget,
       },
       {
         read: (database) =>
