@@ -19,15 +19,18 @@ test('compact workspace geometry', async ({ page }) => {
     await expect(header.locator('svg')).toHaveAttribute('viewBox', '0 -140 720 560');
     await expect(header.locator('svg')).toHaveAttribute('preserveAspectRatio', 'none');
     const height = await header.evaluate((el) => el.getBoundingClientRect().height);
-    // Measured 2026-12-09 after the type-scale refresh: report heads 133.6px, Skills 108.3px,
-    // Sources 115.6px. The bounds stay tight so an unintended recipe change still fails.
+    // Measured 2026-12-09 after the type-scale refresh: report heads and Sources about 133.6px,
+    // Skills 108.3px. The bounds stay tight so an unintended recipe change still fails.
     const bounds: Record<string, { max: number; min: number }> = {
       '/': { min: 132, max: 136 },
       '/?tab=sessions': { min: 132, max: 136 },
       '/skills': { min: 106, max: 110 },
       '/sources': { min: 132, max: 136 },
     };
-    const expected = bounds[path] ?? { min: 132, max: 136 };
+    const expected = bounds[path];
+    if (expected === undefined) {
+      throw new Error(`No measured header bounds for ${path}`);
+    }
     expect(height).toBeGreaterThanOrEqual(expected.min);
     expect(height).toBeLessThanOrEqual(expected.max);
   }
