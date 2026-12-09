@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
+import { routedPage } from './kit-router.fixture';
 import { createPreloadHold, type PreloadDataHost, transitionNavigation } from './view-transitions';
 
 const PRELOAD_DATA = 'data-sveltekit-preload-data';
@@ -141,8 +142,8 @@ const installTransitionBrowser = (
 
 const navigationBetween = (from: string, to: string, complete: Promise<void>) => ({
   complete,
-  from: { url: new URL(from) },
-  to: { url: new URL(to) },
+  from: routedPage(from),
+  to: routedPage(to),
   type: 'link',
 });
 
@@ -204,5 +205,101 @@ describe('navigation view transitions', () => {
     expect(deferred).toBeUndefined();
     expect(calls.updates).toBe(0);
     expect(body.value()).toBe('hover');
+  });
+});
+
+/**
+ * A navigation as SvelteKit hands it to `onNavigate`: each end carries the router's match of its
+ * address. `from` is the page on screen; `to` is where the router is going, matched the same way.
+ */
+const routedNavigation = (from: string, to: string | null, delta?: number) => ({
+  complete: Promise.withResolvers<void>().promise,
+  from: routedPage(from),
+  to: to === null ? null : routedPage(to),
+  type: delta === undefined ? 'link' : 'popstate',
+  ...(delta === undefined ? {} : { delta }),
+});
+
+/** What `onNavigate` would start for a navigation: no transition, or one with its direction. */
+const startedTransition = (navigation: ReturnType<typeof routedNavigation>): 'none' | 'forwards' | 'backwards' => {
+  const started: string[][] = [];
+  const never = new Promise<void>(() => undefined);
+  class FakeViewTransition {
+    get types(): unknown {
+      return undefined;
+    }
+  }
+  installBrowser({
+    document: {
+      body: fakeHost(null),
+      querySelectorAll: () => [],
+      startViewTransition: ({ types: transitionTypes }: { readonly types: string[] }) => {
+        started.push(transitionTypes);
+        return { finished: never, ready: never, skipTransition: () => undefined, updateCallbackDone: never };
+      },
+    },
+    matchMedia: () => ({ matches: false }),
+    window: { ViewTransition: FakeViewTransition },
+  });
+  Object.defineProperty(globalThis, 'ViewTransition', { configurable: true, value: FakeViewTransition });
+  let deferred: Promise<void> | undefined;
+  try {
+    deferred = transitionNavigation(navigation);
+  } finally {
+    Reflect.deleteProperty(globalThis, 'ViewTransition');
+  }
+  const [types] = started;
+  if ((deferred === undefined) !== (types === undefined)) {
+    throw new Error('A started transition must defer the navigation, and only a started one may.');
+  }
+  return types === undefined ? 'none' : (types[0] as 'forwards' | 'backwards');
+};
+
+describe('view transitions follow the page the router matched at each end', () => {
+  const encodedDetail = '/%73essions/abc?tab=sessions';
+  const canonicalDetail = '/sessions/abc?tab=sessions';
+  const reportMoves = [
+    ['closes the panel', '/?tab=sessions'],
+    ['browses to the next session', '/sessions/def?tab=sessions'],
+    ['changes a filter', '/sessions/abc?tab=sessions&range=7d'],
+  ] as const;
+
+  test.each(reportMoves)('a report move that %s plays no cross-destination transition', (_move, to) => {
+    expect(startedTransition(routedNavigation(canonicalDetail, to))).toBe('none');
+    expect(startedTransition(routedNavigation(encodedDetail, to))).toBe('none');
+  });
+
+  test.each(reportMoves)('a report move that %s keeps the direction of the canonical address', (_move, to) => {
+    // A tab change makes the report move a transition, so its direction is observable.
+    const toAnalysis = to.replace('tab=sessions', 'tab=models');
+    expect(startedTransition(routedNavigation(canonicalDetail, toAnalysis))).toBe('forwards');
+    expect(startedTransition(routedNavigation(encodedDetail, toAnalysis))).toBe('forwards');
+    const toOverview = to.replace('tab=sessions', 'tab=overview');
+    expect(startedTransition(routedNavigation(canonicalDetail, toOverview))).toBe('backwards');
+    expect(startedTransition(routedNavigation(encodedDetail, toOverview))).toBe('backwards');
+  });
+
+  test('going back to a typed address with an encoded letter stays on the mounted report', () => {
+    expect(startedTransition(routedNavigation('/sessions/def?tab=sessions', encodedDetail, -1))).toBe('none');
+    expect(startedTransition(routedNavigation('/sessions/def?tab=sessions', canonicalDetail, -1))).toBe('none');
+  });
+
+  test('a destination typed with an encoded letter is ordered and compared like its canonical form', () => {
+    expect(startedTransition(routedNavigation('/work/sessions', '/'))).toBe('forwards');
+    expect(startedTransition(routedNavigation('/w%6Frk/sessions', '/'))).toBe('forwards');
+    expect(startedTransition(routedNavigation('/observatory', '/observatory?range=7d'))).toBe('none');
+    expect(startedTransition(routedNavigation('/%6Fbservatory', '/observatory?range=7d'))).toBe('none');
+    expect(startedTransition(routedNavigation('/skills/global', '/skills/matrix'))).toBe('none');
+    expect(startedTransition(routedNavigation('/skills/%67lobal', '/skills/matrix'))).toBe('none');
+  });
+
+  test('ends with no match keep the reading of a non-report address', () => {
+    // Leaving the app: no target, no transition.
+    expect(startedTransition(routedNavigation(canonicalDetail, null))).toBe('none');
+    // A not-found address: the address is all there is, and it is never the report.
+    expect(startedTransition(routedNavigation('/skills/a/b/c/d', '/skills'))).toBe('none');
+    expect(startedTransition(routedNavigation('/sync/x', '/'))).toBe('backwards');
+    expect(startedTransition(routedNavigation(canonicalDetail, '/sessions/%E0%A4%A'))).toBe('forwards');
+    expect(startedTransition(routedNavigation('/work/x', '/campaigns'))).toBe('forwards');
   });
 });

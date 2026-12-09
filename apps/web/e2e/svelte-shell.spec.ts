@@ -792,6 +792,34 @@ test.describe('the shell follows the page the router matched', () => {
     await expect(dialog).toHaveCount(0);
   });
 
+  test('closing the panel of a session address written with an encoded letter stays on the mounted report', async ({
+    page,
+  }) => {
+    const { encoded } = await openFixtureSession(page);
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    // Counts the view transitions the document starts; a report move starts none.
+    await page.addInitScript(() => {
+      const original = document.startViewTransition.bind(document);
+      document.startViewTransition = (update) => {
+        const root = document.documentElement;
+        root.dataset.transitionCount = String(Number(root.dataset.transitionCount ?? 0) + 1);
+        return original(update);
+      };
+    });
+    await page.goto(encoded);
+    await waitForHydratedReport(page);
+    const dialog = sessionDialogOf(page);
+    await expect(dialog).toBeVisible();
+
+    await dialog.getByRole('button', { name: 'Close session details', exact: true }).click();
+    await expect(dialog).toBeHidden();
+    await expect.poll(() => new URL(page.url()).pathname).toBe('/');
+
+    // As from the canonical address: closing the panel is a move inside the report, not a change
+    // of destination, so no cross-destination transition plays over the mounted report.
+    await expect(page.locator('html')).not.toHaveAttribute('data-transition-count');
+  });
+
   // The browser failure gate refuses an unannounced document 404 and only the server marks its own
   // not-found fixture, so this row reads the server-rendered shell: the rail and the title the
   // document carries before hydration, from the same routed reading.

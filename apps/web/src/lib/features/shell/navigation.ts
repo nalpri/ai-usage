@@ -14,7 +14,7 @@ import {
   parseDashboardSearchUrl,
 } from '../../foundation/navigation/svelte/dashboard-url';
 import type { RuntimeMode } from '../../foundation/runtime-mode';
-import { isReportPathname, type SessionRoute, sessionRoutePathname } from '../sessions/detail/session-route';
+import { type SessionRoute, sessionRoutePathname } from '../sessions/detail/session-route';
 
 export type ShellIconName =
   | 'breakdown'
@@ -91,14 +91,15 @@ export const isManagementPath = (pathname: string): boolean =>
   shellManagementDestinations.some(({ href }) => pathname === href || pathname.startsWith(`${href}/`));
 
 /**
- * What SvelteKit matched for the page on screen: `page` from `$app/state`, or a load event's own
- * `route`, `params` and `url`. The router decodes the address before it matches it, so this is the
- * only reading of the current page: a second reading of the raw pathname can disagree with the page
- * the router renders (`/skills/%67lobal` renders Skills). Addresses the app is going to, not the page
- * on screen, keep their own URL readings (`isReportPathname`, `sessionRouteFor`).
+ * What SvelteKit matched for the page on screen: `page` from `$app/state`, a load event's own
+ * `route`, `params` and `url`, or one end of a navigation (`navigation.from`, `navigation.to`;
+ * `params` is `null` there when nothing matched). The router decodes the address before it matches
+ * it, so this is the only reading of the current page: a second reading of the raw pathname can
+ * disagree with the page the router renders (`/skills/%67lobal` renders Skills). Addresses the app
+ * builds and is going to keep their own URL readings (`isReportPathname`, `sessionRouteFor`).
  */
 export interface RoutedPage {
-  readonly params: { readonly campaignKey?: string | undefined; readonly rowId?: string | undefined };
+  readonly params: { readonly campaignKey?: string | undefined; readonly rowId?: string | undefined } | null;
   readonly route: { readonly id: RouteId | null };
   readonly url: Pick<URL, 'search'>;
 }
@@ -154,7 +155,7 @@ const routeOwners: Readonly<Record<RouteId, RouteOwner>> = {
 };
 
 const routeParam = (page: RoutedPage, name: 'campaignKey' | 'rowId'): string => {
-  const value = page.params[name];
+  const value = page.params?.[name];
   if (value === undefined) {
     throw new Error(`The matched route ${page.route.id} carries no ${name} parameter.`);
   }
@@ -300,12 +301,17 @@ export const navigationTypeForScroll = (type: string): 'enter' | 'form' | 'goto'
   return 'link';
 };
 
+/** One end of a SvelteKit navigation: the address and the router's match of it. */
+export type NavigationEnd = RoutedPage & { readonly url: URL };
+
 /**
  * The report index and its session/campaign detail routes share one mounted
- * table, so moving between them keeps the reader's scroll position.
+ * table, so moving between them keeps the reader's scroll position. Each end is
+ * the page the router matched; an end with no match (a not-found address) or no
+ * end at all (leaving the app) is not the report.
  */
-export const shouldPreserveReportScroll = (from: URL | null, to: URL | null): boolean =>
-  from !== null && to !== null && isReportPathname(from.pathname) && isReportPathname(to.pathname);
+export const shouldPreserveReportScroll = (from: NavigationEnd | null, to: NavigationEnd | null): boolean =>
+  from !== null && to !== null && shellPageFor(from).kind === 'report' && shellPageFor(to).kind === 'report';
 
 export interface HistoryEntryState {
   readonly aiUsageNavigationKey?: string;

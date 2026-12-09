@@ -1,8 +1,10 @@
 import { describe, expect, test } from 'bun:test';
 import { atmosphereContours } from './header-atmosphere';
+import { routedPage } from './kit-router.fixture';
 import { shouldTransitionNavigation, transitionDirection } from './view-transitions';
 
-const url = (path: string): URL => new URL(path, 'http://localhost');
+/** One end of a navigation as SvelteKit hands it over: the address and the router's match of it. */
+const end = routedPage;
 
 describe('workspace atmosphere', () => {
   test('geometry is bounded, deterministic and varied by section', () => {
@@ -18,22 +20,22 @@ describe('workspace atmosphere', () => {
 
 describe('navigation motion policy', () => {
   test('path and report tab changes transition', () => {
-    expect(shouldTransitionNavigation(url('/'), url('/work'), false)).toBe(true);
-    expect(shouldTransitionNavigation(url('/'), url('/?tab=sessions'), false)).toBe(true);
-    expect(shouldTransitionNavigation(url('/sessions/abc?tab=sessions'), url('/sessions/abc?tab=models'), false)).toBe(
+    expect(shouldTransitionNavigation(end('/'), end('/work'), false)).toBe(true);
+    expect(shouldTransitionNavigation(end('/'), end('/?tab=sessions'), false)).toBe(true);
+    expect(shouldTransitionNavigation(end('/sessions/abc?tab=sessions'), end('/sessions/abc?tab=models'), false)).toBe(
       true,
     );
   });
   test('report refinements, hashes and non-report tabs do not transition', () => {
     for (const search of ['?filter=x', '?range=week', '?sort=cost', '?selection=1', '#details', '?tab=overview']) {
-      expect(shouldTransitionNavigation(url('/'), url(`/${search}`), false)).toBe(false);
+      expect(shouldTransitionNavigation(end('/'), end(`/${search}`), false)).toBe(false);
     }
-    expect(shouldTransitionNavigation(url('/work'), url('/work?tab=other'), false)).toBe(false);
+    expect(shouldTransitionNavigation(end('/work'), end('/work?tab=other'), false)).toBe(false);
   });
   test('reduced motion and missing endpoints opt out', () => {
-    expect(shouldTransitionNavigation(url('/'), url('/work'), true)).toBe(false);
-    expect(shouldTransitionNavigation(null, url('/work'), false)).toBe(false);
-    expect(shouldTransitionNavigation(url('/'), null, false)).toBe(false);
+    expect(shouldTransitionNavigation(end('/'), end('/work'), true)).toBe(false);
+    expect(shouldTransitionNavigation(null, end('/work'), false)).toBe(false);
+    expect(shouldTransitionNavigation(end('/'), null, false)).toBe(false);
   });
   test('Analysis refinements and aliases remain in the same primary destination', () => {
     for (const [from, to] of [
@@ -42,7 +44,7 @@ describe('navigation motion policy', () => {
       ['/?tab=harnesses', '/?tab=harness-providers'],
       ['/?tab=garbage', '/'],
     ] as const) {
-      expect(shouldTransitionNavigation(url(from), url(to), false)).toBe(false);
+      expect(shouldTransitionNavigation(end(from), end(to), false)).toBe(false);
     }
   });
   test('layout-owned report and management panels do not transition the page', () => {
@@ -53,15 +55,15 @@ describe('navigation motion policy', () => {
       ['/skills/global/a', '/skills/projects/p/b'],
       ['/skills', '/skills/matrix'],
     ] as const) {
-      expect(shouldTransitionNavigation(url(from), url(to), false)).toBe(false);
+      expect(shouldTransitionNavigation(end(from), end(to), false)).toBe(false);
     }
   });
   test('direction follows rail ordering or history delta', () => {
-    expect(transitionDirection(url('/work'), url('/'))).toBe('forwards');
-    expect(transitionDirection(url('/sources'), url('/'))).toBe('backwards');
-    expect(transitionDirection(url('/work'), url('/'), -1)).toBe('backwards');
-    expect(transitionDirection(url('/sessions/x?tab=sessions'), url('/?tab=models'))).toBe('forwards');
-    expect(transitionDirection(url('/unknown'), url('/campaigns'))).toBe('backwards');
-    expect(transitionDirection(url('/delegation'), url('/unknown'))).toBe('forwards');
+    expect(transitionDirection(end('/work'), end('/'))).toBe('forwards');
+    expect(transitionDirection(end('/sources'), end('/'))).toBe('backwards');
+    expect(transitionDirection(end('/work'), end('/'), -1)).toBe('backwards');
+    expect(transitionDirection(end('/sessions/x?tab=sessions'), end('/?tab=models'))).toBe('forwards');
+    expect(transitionDirection(end('/unknown'), end('/campaigns'))).toBe('backwards');
+    expect(transitionDirection(end('/delegation'), end('/unknown'))).toBe('forwards');
   });
 });

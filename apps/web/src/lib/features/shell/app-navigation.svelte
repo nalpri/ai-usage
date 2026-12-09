@@ -276,7 +276,7 @@
     const isHistoryTraversal = navigation.type === 'popstate' && navigation.delta !== undefined;
     const intent = shellNavigation.consumeIntent(navigation.type, navigation.to?.url ?? null);
     const isReplacement = intent.replace;
-    const preserveReportScroll = shouldPreserveReportScroll(navigation.from?.url ?? null, navigation.to?.url ?? null);
+    const preserveReportScroll = shouldPreserveReportScroll(navigation.from, navigation.to);
     sessionWindowAnchorOwner.beginNavigation(preserveReportScroll);
     frameworkScrollPreservation.request(
       navigation.to?.url.href,

@@ -6,6 +6,7 @@ import {
   sessionRouteFor,
   sessionRoutePathname,
 } from '../sessions/detail/session-route';
+import { routedPage } from './kit-router.fixture';
 import {
   activeReportTab,
   ensureHistoryEntryKey,
@@ -15,7 +16,6 @@ import {
   isManagementPath,
   mobileNavigationFor,
   navigationTypeForScroll,
-  type RoutedPage,
   reportDestinationHeading,
   reportDestinationUrl,
   reportExtraDestinations,
@@ -29,71 +29,6 @@ import {
   workDestination,
 } from './navigation';
 import { createShellNavigationOwner } from './navigation-owner-context';
-
-/**
- * The page SvelteKit renders for an address, read from SvelteKit's own matcher: the route table its
- * `svelte-kit sync` generated (in the order the router tries it), its pattern parser, and the
- * `decode_pathname` + `find_route` pair its server and client routers both run. A hand-written route
- * id here could agree with the shell for the wrong reason; this is the router the page follows.
- */
-interface KitRoute {
-  readonly id: string;
-  readonly params: unknown;
-  readonly pattern: RegExp;
-}
-interface KitMatcher {
-  readonly decodePathname: (pathname: string) => string;
-  readonly findRoute: (
-    path: string,
-    routes: readonly KitRoute[],
-    matchers: unknown,
-  ) => { readonly params: Record<string, string>; readonly route: KitRoute } | null;
-  readonly matchers: unknown;
-  readonly routes: readonly KitRoute[];
-}
-
-const field = (module: unknown, name: string): unknown => {
-  if (typeof module !== 'object' || module === null || !(name in module)) {
-    throw new Error(`The SvelteKit module does not export ${name}; did \`svelte-kit sync\` run?`);
-  }
-  return (module as Record<string, unknown>)[name];
-};
-
-const kitMatcher = async (): Promise<KitMatcher> => {
-  const kitEntry = import.meta.resolve('@sveltejs/kit');
-  const routing: unknown = await import(new URL('../utils/routing.js', kitEntry).href);
-  const url: unknown = await import(new URL('../utils/url.js', kitEntry).href);
-  // `bun run test` runs `svelte-kit sync` (phase `check`) first; it writes the client route table.
-  const app: unknown = await import(
-    new URL('../../../../.svelte-kit/check/generated/build/client/app.js', import.meta.url).href
-  );
-  const parseRouteId = field(routing, 'parse_route_id') as (id: string) => Omit<KitRoute, 'id'>;
-  const dictionary = field(app, 'dictionary') as Record<string, unknown>;
-  return {
-    decodePathname: field(url, 'decode_pathname') as KitMatcher['decodePathname'],
-    findRoute: field(routing, 'find_route') as KitMatcher['findRoute'],
-    matchers: field(app, 'matchers'),
-    routes: Object.keys(dictionary).map((id) => ({ id, ...parseRouteId(id) })),
-  };
-};
-const kit = await kitMatcher();
-
-const routedPage = (address: string): RoutedPage & { readonly url: URL } => {
-  const url = new URL(address, 'http://localhost');
-  let path: string;
-  try {
-    path = kit.decodePathname(url.pathname);
-  } catch {
-    // A malformed escape: SvelteKit matches no route and renders its error page.
-    return { params: {}, route: { id: null }, url };
-  }
-  const match = kit.findRoute(path, kit.routes, kit.matchers);
-  return {
-    params: match?.params ?? {},
-    route: { id: (match?.route.id ?? null) as RoutedPage['route']['id'] },
-    url,
-  };
-};
 
 const mobileFor = (address: string, mode: Parameters<typeof mobileNavigationFor>[1], reportAddress = address) =>
   mobileNavigationFor(routedPage(address), mode, new URL(reportAddress, 'http://localhost'));
@@ -170,7 +105,7 @@ describe('Svelte application shell navigation', () => {
   test('publishes Work without changing report or management identities', () => {
     expect(workDestination).toEqual({ href: '/work', icon: 'work', label: 'Work' });
     expect(isManagementPath('/work')).toBe(false);
-    expect(shouldPreserveReportScroll(new URL('http://localhost/work'), new URL('http://localhost/'))).toBe(false);
+    expect(shouldPreserveReportScroll(routedPage('/work'), routedPage('/'))).toBe(false);
   });
   test('names the report views on the address the report is heading to, and marks the current one', () => {
     const navigation = mobileFor('/?tab=sessions', 'live', '/?tab=sessions&q=report&range=2026-01-20..2026-05-18');
@@ -221,23 +156,42 @@ describe('Svelte application shell navigation', () => {
   test('adapts navigation kinds and preserves only intra-report scroll', () => {
     expect(navigationTypeForScroll('popstate')).toBe('popstate');
     expect(navigationTypeForScroll('unknown')).toBe('link');
-    expect(
-      shouldPreserveReportScroll(new URL('http://localhost/?tab=overview'), new URL('http://localhost/?tab=sessions')),
-    ).toBe(true);
-    expect(shouldPreserveReportScroll(new URL('http://localhost/'), new URL('http://localhost/skills'))).toBe(false);
+    expect(shouldPreserveReportScroll(routedPage('/?tab=overview'), routedPage('/?tab=sessions'))).toBe(true);
+    expect(shouldPreserveReportScroll(routedPage('/'), routedPage('/skills'))).toBe(false);
     // Opening or closing a session or campaign panel stays on the same mounted report.
-    expect(
-      shouldPreserveReportScroll(
-        new URL('http://localhost/?tab=sessions'),
-        new URL('http://localhost/sessions/row-1?tab=sessions'),
-      ),
-    ).toBe(true);
-    expect(
-      shouldPreserveReportScroll(new URL('http://localhost/campaigns/c-1?tab=sessions'), new URL('http://localhost/')),
-    ).toBe(true);
-    expect(
-      shouldPreserveReportScroll(new URL('http://localhost/sessions/row-1'), new URL('http://localhost/sync')),
-    ).toBe(false);
+    expect(shouldPreserveReportScroll(routedPage('/?tab=sessions'), routedPage('/sessions/row-1?tab=sessions'))).toBe(
+      true,
+    );
+    expect(shouldPreserveReportScroll(routedPage('/campaigns/c-1?tab=sessions'), routedPage('/'))).toBe(true);
+    expect(shouldPreserveReportScroll(routedPage('/sessions/row-1'), routedPage('/sync'))).toBe(false);
+  });
+
+  describe('reads each end of a navigation as the router matched it', () => {
+    /** The two ends SvelteKit hands `beforeNavigate`: `from` is the page on screen. */
+    const preservesScroll = (from: string, to: string | null): boolean =>
+      shouldPreserveReportScroll(routedPage(from), to === null ? null : routedPage(to));
+    const encodedDetail = '/%73essions/abc?tab=sessions';
+    const canonicalDetail = '/sessions/abc?tab=sessions';
+
+    test.each([
+      ['closes the panel', '/?tab=sessions'],
+      ['browses to the next session', '/sessions/def?tab=sessions'],
+      ['changes a filter', '/sessions/abc?tab=sessions&range=7d'],
+    ] as const)('keeps the report scroll when a direct encoded detail %s, as on its canonical address', (_move, to) => {
+      expect(preservesScroll(canonicalDetail, to)).toBe(true);
+      expect(preservesScroll(encodedDetail, to)).toBe(true);
+    });
+
+    test('keeps the report scroll when going back to a typed address with an encoded letter', () => {
+      expect(preservesScroll('/sessions/def?tab=sessions', encodedDetail)).toBe(true);
+    });
+
+    test('keeps a not-found end and leaving the app off the report, as before', () => {
+      expect(preservesScroll(canonicalDetail, null)).toBe(false);
+      expect(preservesScroll(canonicalDetail, '/sessions/%E0%A4%A')).toBe(false);
+      expect(preservesScroll('/skills/a/b/c/d', '/')).toBe(false);
+      expect(preservesScroll('/%6Fbservatory', '/')).toBe(false);
+    });
   });
 });
 
