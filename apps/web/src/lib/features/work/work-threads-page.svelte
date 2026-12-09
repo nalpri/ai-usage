@@ -224,6 +224,10 @@
   };
   const PANE_FOCUSABLE =
     'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])';
+  // Where focus goes when a failure whose Retry held it leaves: the surface that holds what came back.
+  const threadsFocus = (): HTMLElement | null => document.querySelector<HTMLElement>('[data-work-threads]');
+  const taskFocus = (presentation: 'page' | 'side'): HTMLElement | null =>
+    presentation === 'side' ? document.querySelector<HTMLElement>('[data-work-pane]') : threadsFocus();
   /** While the pane covers the list, Tab goes round inside it: nothing behind it is reachable. */
   const holdTab = (event: KeyboardEvent): void => {
     const pane = document.querySelector<HTMLElement>('[data-work-pane]');
@@ -512,6 +516,7 @@
         label="This task"
         message={detailFailure.current.message}
         reads={() => [detailOptions]}
+        recoveredFocus={() => taskFocus(presentation)}
       />
     {/if}
     {#key detail.row.thread.threadId}
@@ -551,6 +556,7 @@
         label="This task"
         message={detailFailure.current.message}
         reads={() => [detailOptions]}
+        recoveredFocus={() => taskFocus(presentation)}
       />
       {@render leaveTask(presentation)}
     </div>
@@ -585,7 +591,7 @@
     {#if taskId && !side}
       {@render task('page')}
     {:else if view === 'disk'}
-      <WorkDiskView {href} switcher={viewSwitch} threads={clients.threads} {timeZone} />
+      <WorkDiskView {href} recoveredFocus={threadsFocus} switcher={viewSwitch} threads={clients.threads} {timeZone} />
     {:else}
       {#if view === 'pilot'}
         <header class="wt-pilot-head">
@@ -626,6 +632,7 @@
           label="The task list"
           message={listError}
           reads={() => listOptions}
+          recoveredFocus={threadsFocus}
         />
       {/if}
       <!-- The timeline states the count of its own read, in the same words. -->
@@ -641,6 +648,7 @@
           onOpen={openPage}
           onReady={restoreTimeline}
           {query}
+          recoveredFocus={threadsFocus}
           {timeZone}
           url={currentUrl}
         />

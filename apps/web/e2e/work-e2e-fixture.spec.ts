@@ -764,3 +764,153 @@ test('a declared-outcomes refresh that fails while the root drawer is open is sa
   await expect(page.locator('[data-work-read-failure]')).toHaveCount(0);
   await expect(dialog).toBeVisible();
 });
+
+// A Retry that held focus hands it to what came back when its failure leaves the page, whether the Retry or
+// another read made the read answer; focus the reader moved elsewhere stays there.
+test.describe('focus after a declared-outcomes failure leaves', () => {
+  const attentionUnavailable = {
+    body: encodeRpcResponseBody({
+      code: 'Unavailable',
+      data: {},
+      defined: true,
+      message: 'Work attention is unavailable.',
+      status: 500,
+    }),
+    contentType: 'application/json',
+    headers: { 'x-ai-usage-expected-error': 'shell-route' },
+    status: 500,
+  };
+  /** Fails declared-outcome reads until released; with `hold`, the read after the release waits for it. */
+  const attentionOutage = async (page: Page) => {
+    let failing = true;
+    let releaseHeld: (() => void) | undefined;
+    const held = new Promise<void>((resolve) => {
+      releaseHeld = resolve;
+    });
+    let holding = false;
+    await page.route(`**${WORK_ATTENTION_PATH}`, async (route) => {
+      if (failing) {
+        await route.fulfill(attentionUnavailable);
+        return;
+      }
+      if (holding) {
+        await held;
+      }
+      await route.continue();
+    });
+    return {
+      /** The reads answer again; the next one waits for `answer`. */
+      hold: () => {
+        failing = false;
+        holding = true;
+      },
+      answer: () => releaseHeld?.(),
+      release: () => {
+        failing = false;
+      },
+    };
+  };
+  const ranking = (page: Page): Locator =>
+    page.getByRole('main').getByRole('region', { name: 'Declared outcomes ranking', exact: true });
+  /** A first read of a new history window fails: no ranking is on screen yet. */
+  const failFirstRead = async (page: Page) => {
+    await page.goto('/work/sessions');
+    await waitForHydratedWork(page);
+    const outage = await attentionOutage(page);
+    const main = page.getByRole('main');
+    await main.locator('[data-work-project-context] > summary').click();
+    await main.getByRole('combobox', { name: 'History window' }).selectOption('180');
+    await main.getByRole('button', { name: 'Read project context', exact: true }).click();
+    await expect(main.getByText('Declared outcomes are unavailable', { exact: true })).toBeVisible();
+    const retry = main
+      .locator('[data-work-read-failure]')
+      .getByRole('region', { name: 'Declared outcomes' })
+      .getByRole('button', { name: 'Retry' });
+    return { outage, retry };
+  };
+  /** A refresh of the ranking on screen fails: the collection-facts policy asks again once a minute. */
+  const failRefresh = async (page: Page) => {
+    await page.clock.install();
+    await page.goto('/work/sessions');
+    await waitForHydratedWork(page);
+    await expect(rowNamed(page, BLOCKED_TITLE)).toHaveCount(1);
+    const outage = await attentionOutage(page);
+    await page.clock.fastForward('01:05');
+    const failure = page.getByRole('main').locator('[data-work-read-failure]');
+    await expect(failure.getByRole('alert')).toContainText('Work attention is unavailable.');
+    const retry = failure.getByRole('region', { name: 'Declared outcomes' }).getByRole('button', { name: 'Retry' });
+    return { failure, outage, retry };
+  };
+
+  test('a first read that answers on Retry puts focus on the ranking', async ({ page }) => {
+    const { outage, retry } = await failFirstRead(page);
+    outage.release();
+    await retry.focus();
+    await page.keyboard.press('Enter');
+    await expect(rowNamed(page, BLOCKED_TITLE)).toHaveCount(1);
+    await expect(ranking(page)).toBeFocused();
+    await expectAxeClean(page);
+  });
+
+  test('a first read that answers on Retry leaves focus where the reader moved it meanwhile', async ({ page }) => {
+    const { outage, retry } = await failFirstRead(page);
+    outage.hold();
+    await retry.focus();
+    await page.keyboard.press('Enter');
+    await expect(retry).toHaveAttribute('aria-disabled', 'true');
+    const windowSelect = page.getByRole('main').getByRole('combobox', { name: 'History window' });
+    await windowSelect.focus();
+    outage.answer();
+    await expect(rowNamed(page, BLOCKED_TITLE)).toHaveCount(1);
+    await expect(windowSelect).toBeFocused();
+  });
+
+  test('a refresh that answers on Retry puts focus on the ranking kept below', async ({ page }) => {
+    const { failure, outage, retry } = await failRefresh(page);
+    outage.release();
+    await retry.focus();
+    await page.keyboard.press('Enter');
+    await expect(failure).toHaveCount(0);
+    await expect(ranking(page)).toBeFocused();
+  });
+
+  test('a refresh that answers on its own while Retry has focus puts focus on the ranking', async ({ page }) => {
+    const { failure, outage, retry } = await failRefresh(page);
+    await retry.focus();
+    outage.release();
+    await page.clock.fastForward('01:05');
+    await expect(failure).toHaveCount(0);
+    await expect(ranking(page)).toBeFocused();
+  });
+
+  test('a refresh that answers on its own leaves focus on the control the reader is on', async ({ page }) => {
+    const { failure, outage } = await failRefresh(page);
+    const search = page.getByRole('searchbox', { name: 'Search title, project, question, branch or PR' });
+    await search.focus();
+    outage.release();
+    await page.clock.fastForward('01:05');
+    await expect(failure).toHaveCount(0);
+    await expect(search).toBeFocused();
+  });
+
+  test('a refresh that answers on Retry inside the root drawer puts focus on the drawer, not the page', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 900, height: 900 });
+    await page.clock.install();
+    await page.goto('/work/sessions');
+    await waitForHydratedWork(page);
+    await rowNamed(page, BLOCKED_TITLE).click();
+    const dialog = page.getByRole('dialog', { name: 'Selected root', exact: true });
+    await expect(dialog).toBeVisible();
+    const outage = await attentionOutage(page);
+    await page.clock.fastForward('01:05');
+    const failure = dialog.locator('[data-work-read-failure]');
+    await expect(failure.getByRole('alert')).toContainText('Work attention is unavailable.');
+    outage.release();
+    await failure.getByRole('region', { name: 'Declared outcomes' }).getByRole('button', { name: 'Retry' }).focus();
+    await page.keyboard.press('Enter');
+    await expect(failure).toHaveCount(0);
+    await expect(dialog).toBeFocused();
+  });
+});

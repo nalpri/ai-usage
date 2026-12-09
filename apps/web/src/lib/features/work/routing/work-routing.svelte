@@ -88,6 +88,11 @@
     quotaUnavailable: boolean;
     target: SessionPresentationRow;
   } = $props();
+  let rootElement = $state<HTMLElement>();
+  // The "Review this work" section around this simulation holds the routing context: where focus goes
+  // when the failure whose Retry held it leaves.
+  const reviewSectionFocus = (): HTMLElement | null =>
+    rootElement?.closest<HTMLElement>('section[aria-labelledby="work-routing-heading"]') ?? null;
   const rpc = useOptionalWebQueryRpcContext()?.rpc;
   const queryClient = useQueryClient();
   const routingClient = untrack(() =>
@@ -424,7 +429,7 @@
   };
 </script>
 
-<div class={workStack}>
+<div class={workStack} bind:this={rootElement}>
   <p class={workMuted}>
     Target: {displayTitle(target.sessionLabel || target.name)}. Requested action and required capability: read-only
     review. Minimum declared quality: review-capable. Simulation starts no harness and changes no session.
@@ -445,7 +450,14 @@
         ? 'The routing context below is the last answer read and may be out of date.'
         : 'This does not establish that no candidate qualifies.'}
       {#if context === undefined}
-        <WorkReadFailure {caveat} class={workMuted} label="Routing context" {message} reads={() => [contextOptions]} />
+        <WorkReadFailure
+          {caveat}
+          class={workMuted}
+          label="Routing context"
+          {message}
+          reads={() => [contextOptions]}
+          recoveredFocus={reviewSectionFocus}
+        />
       {:else}
         <!-- A supplied failure: no read of this component behind it, so nothing to ask again. -->
         <p class={workMuted} role="status">{message} {caveat}</p>

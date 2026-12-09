@@ -18,11 +18,14 @@
   let {
     threads,
     href,
+    recoveredFocus,
     switcher,
     timeZone,
   }: {
     threads: Pick<WorkThreadsClient, 'list'>;
     href: (threadId: string) => string;
+    /** The page's container of what replaces a failed read: focus goes there when the failure's Retry held it. */
+    recoveredFocus: () => HTMLElement | null;
     /** The page's lens switcher: the way to the other views. */
     switcher: Snippet;
     timeZone: string;
@@ -104,6 +107,7 @@
     label="The checkout list"
     message={failure}
     reads={() => pageOptions}
+    {recoveredFocus}
   />
 {/if}
 {#if newest}

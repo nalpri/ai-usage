@@ -146,8 +146,14 @@
   let openedFromList = false;
   let lastFocusedId: string | null = null;
   let pendingFocusId = $state<string | null>(null);
-  let board = $state<{ focusRoot: (id: string) => Promise<boolean> }>();
+  let board = $state<{ rankingElement: () => HTMLElement | null; focusRoot: (id: string) => Promise<boolean> }>();
   let drawerCloseButton = $state<HTMLButtonElement>();
+  let drawerBody = $state<HTMLElement>();
+  // Where focus goes when a failure whose Retry held it leaves: the ranking on the page, the dialog
+  // itself inside the drawer (focusable as rendered, and the drawer traps focus).
+  const rankingFocus = (): HTMLElement | null => board?.rankingElement() ?? null;
+  const drawerFocus = (): HTMLElement | null =>
+    drawerBody?.closest<HTMLElement>('[data-scope="drawer"][data-part="content"]') ?? null;
   const navigate = (next: URL, replace: boolean): Promise<void> =>
     shellNavigation.goto(next, { replace, reset: false });
   const updateSearch = (patch: Partial<WorkAttentionSearch>): void => {
@@ -338,10 +344,18 @@
 {#snippet refreshFailure(
   message: string,
   caveat: string,
+  recoveredFocus: () => HTMLElement | null,
 )}
   <section class={workPanel}>
     <p class={workHeading}>Declared outcomes could not be refreshed</p>
-    <WorkReadFailure {caveat} class={workMuted} label="Declared outcomes" {message} reads={() => [attentionOptions]} />
+    <WorkReadFailure
+      {caveat}
+      class={workMuted}
+      label="Declared outcomes"
+      {message}
+      reads={() => [attentionOptions]}
+      {recoveredFocus}
+    />
   </section>
 {/snippet}
 
@@ -416,7 +430,11 @@
       {#if dataset}
         <!-- The modal drawer hides the page: while it is open, the one region is in it. -->
         {#if attentionError && !drawerOpen}
-          {@render refreshFailure(attentionError, 'The ranking below is the last answer read and may be out of date.')}
+          {@render refreshFailure(
+            attentionError,
+            'The ranking below is the last answer read and may be out of date.',
+            rankingFocus,
+          )}
         {/if}
         <div class={workLayout}>
           <WorkAttentionBoard
@@ -459,11 +477,12 @@
             preventScroll
             trapFocus
           >
-            <div class={workDrawerBody}>
+            <div class={workDrawerBody} bind:this={drawerBody}>
               {#if attentionError && drawerOpen}
                 {@render refreshFailure(
                   attentionError,
                   'The root below is the last answer read and may be out of date.',
+                  drawerFocus,
                 )}
               {/if}
               {#if selectedRoot}
@@ -482,6 +501,7 @@
               label="Declared outcomes"
               message={attentionError}
               reads={() => [attentionOptions]}
+              recoveredFocus={rankingFocus}
             />
           {:else}
             <!-- No read was asked: nothing to retry until the context is corrected (announced above). -->
