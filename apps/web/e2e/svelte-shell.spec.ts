@@ -734,24 +734,35 @@ test.describe('the shell follows the page the router matched', () => {
     await expect(currentRailItems(page)).toHaveText(['Skills']);
   });
 
-  test('names the session and opens its panel on a session address written with an encoded letter', async ({
-    page,
-  }) => {
+  const sessionDialogOf = (page: Page): Locator => page.getByRole('dialog', { name: 'Session details' });
+  // The fixture's sessions sit in one campaign: a campaign row opens the campaign panel, a session
+  // row below it opens that session. Returns that session's address with its first letter encoded.
+  const openFixtureSession = async (page: Page): Promise<{ encoded: string; sessionTitle: string | null }> => {
     await page.goto('/?tab=sessions');
     await waitForHydratedReport(page);
-    // The fixture's sessions sit in one campaign: a campaign row opens the campaign panel, a session
-    // row below it opens that session.
     await page.getByRole('button', { name: 'Expand campaign Build report UI' }).click();
     await page.locator('tbody tr[data-depth="1"]').first().locator('td').first().click();
-    const dialog = page.getByRole('dialog', { name: 'Session details' });
+    const dialog = sessionDialogOf(page);
     await expect(dialog).toBeVisible();
     const canonical = new URL(page.url());
     expect(canonical.pathname.startsWith('/sessions/'), canonical.pathname).toBe(true);
     const details = dialog.getByRole('region', { name: 'Session details region' });
     const sessionTitle = await details.locator('[title]').first().getAttribute('title');
     expect(sessionTitle).toBeTruthy();
+    return {
+      encoded: `/%73essions/${canonical.pathname.slice('/sessions/'.length)}${canonical.search}`,
+      sessionTitle,
+    };
+  };
 
-    await page.goto(`/%73essions/${canonical.pathname.slice('/sessions/'.length)}${canonical.search}`);
+  test('names the session and opens its panel on a session address written with an encoded letter', async ({
+    page,
+  }) => {
+    const { encoded, sessionTitle } = await openFixtureSession(page);
+    const dialog = sessionDialogOf(page);
+    const details = dialog.getByRole('region', { name: 'Session details region' });
+
+    await page.goto(encoded);
     await waitForHydratedReport(page);
 
     await expect(page).toHaveTitle('Session · ai-usage');
@@ -759,6 +770,26 @@ test.describe('the shell follows the page the router matched', () => {
     await expect(dialog).toBeVisible();
     await expect(details.getByTitle(sessionTitle ?? '', { exact: true }).first()).toBeVisible();
     await expect(currentRailItems(page)).toHaveText(['Sessions']);
+  });
+
+  test('closing the panel of a session address written with an encoded letter replaces its entry', async ({ page }) => {
+    const { encoded } = await openFixtureSession(page);
+    await page.goto('/observatory');
+    await expect(page).toHaveTitle('Observatory · ai-usage');
+    await page.goto(encoded);
+    await waitForHydratedReport(page);
+    const dialog = sessionDialogOf(page);
+    await expect(dialog).toBeVisible();
+
+    await dialog.getByRole('button', { name: 'Close session details', exact: true }).click();
+    await expect(dialog).toBeHidden();
+    await expect.poll(() => new URL(page.url()).pathname).toBe('/');
+
+    // A direct detail has no list entry to return to: closing replaced it, so Back leaves the report
+    // instead of reopening the panel, as it does on the canonical address.
+    await page.goBack();
+    await expect.poll(() => new URL(page.url()).pathname).toBe('/observatory');
+    await expect(dialog).toHaveCount(0);
   });
 
   // The browser failure gate refuses an unannounced document 404 and only the server marks its own

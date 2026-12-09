@@ -26,7 +26,7 @@
     sessionPanelHistoryState,
     sessionRouteUrl,
   } from '../../sessions/detail/session-route';
-  import { dashboardSearchCodec, routedReportDetail, shellPageFor } from '../../shell/navigation';
+  import { dashboardSearchCodec, routedPageUrl, routedReportDetail, shellPageFor } from '../../shell/navigation';
   import { useShellNavigationOwner } from '../../shell/navigation-owner-context';
   import ReportBootstrapOverview from '../core/report-bootstrap-overview.svelte';
   import ReportStatus, { provideSurfaceRefusal } from '../core/report-status.svelte';
@@ -69,8 +69,9 @@
 
   const queryClient = useQueryClient();
   const shellNavigation = useShellNavigationOwner();
-  // SvelteKit 3 types `page.url` as read-only; the shared URL helpers take a URL.
-  const pageUrl = $derived(new URL(page.url.href));
+  // The page on screen, with the canonical path of the panel the router opened, so the history rule
+  // and the addresses built on it name the panel the way the app's own links do.
+  const pageUrl = $derived(routedPageUrl(page));
   // Every request the report sends, and every address it renders, is built on where the page is
   // heading (the shell owns that one heading, its side navigation follows it too): a request made
   // while another is on its way keeps that one's change. The current address while the page leaves.

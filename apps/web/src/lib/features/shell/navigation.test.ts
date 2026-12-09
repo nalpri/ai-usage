@@ -1,5 +1,11 @@
 import { describe, expect, test } from 'bun:test';
-import { type SessionRoute, sessionRouteFor, sessionRoutePathname } from '../sessions/detail/session-route';
+import { createReportNavigation } from '../report/composition/report-navigation';
+import {
+  type SessionRoute,
+  sessionListUrl,
+  sessionRouteFor,
+  sessionRoutePathname,
+} from '../sessions/detail/session-route';
 import {
   activeReportTab,
   ensureHistoryEntryKey,
@@ -14,6 +20,7 @@ import {
   reportDestinationUrl,
   reportExtraDestinations,
   reportTabs,
+  routedPageUrl,
   routedReportDetail,
   shellLocationFor,
   shellManagementDestinations,
@@ -21,6 +28,7 @@ import {
   shouldPreserveReportScroll,
   workDestination,
 } from './navigation';
+import { createShellNavigationOwner } from './navigation-owner-context';
 
 /**
  * The page SvelteKit renders for an address, read from SvelteKit's own matcher: the route table its
@@ -437,5 +445,63 @@ describe('the page the router matched', () => {
     expect(() =>
       routedReportDetail({ params: {}, route: { id: '/(report)/sessions/[rowId]' }, url: { search: '' } }),
     ).toThrow('carries no rowId parameter');
+  });
+});
+
+// The report builds its next addresses (filters, the list it closes to, the neighbour it browses
+// to) and decides its history on the page on screen. On an address the router matched from encoded
+// letters, that page is the canonical address of the panel it opened, never the typed text.
+describe('the address the report builds on', () => {
+  test.each([
+    ['/%73essions/abc?tab=sessions#row', '/sessions/abc?tab=sessions#row'],
+    ['/sessions/a%2Fb?range=7d', '/sessions/a%2Fb?range=7d'],
+    ['/sessions/a%25b', '/sessions/a%25b'],
+    ['/%63ampaigns/k', '/campaigns/k'],
+    ['/?tab=sessions', '/?tab=sessions'],
+    ['/%6Fbservatory', '/%6Fbservatory'],
+    ['/skills/a/b/c/d', '/skills/a/b/c/d'],
+  ])('%s is built on as %s', (address, expected) => {
+    const url = routedPageUrl(routedPage(address));
+
+    expect(`${url.pathname}${url.search}${url.hash}`).toBe(expected);
+  });
+
+  test('closing or filtering a direct detail on an encoded address replaces its entry', async () => {
+    const page = routedPage('/%73essions/abc?tab=sessions');
+    const calls: unknown[] = [];
+    const goto = createReportNavigation({
+      currentState: () => ({}),
+      currentUrl: () => routedPageUrl(page),
+      goto: (_url, options) => {
+        calls.push(options);
+        return Promise.resolve();
+      },
+    });
+    const current = routedPageUrl(page);
+    const filtered = new URL(current);
+    filtered.searchParams.set('range', '7d');
+
+    await goto(sessionListUrl(current), { reset: false });
+    await goto(filtered, { reset: false });
+
+    expect(calls).toEqual([
+      { replace: true, reset: false, state: {} },
+      { replace: true, reset: false, state: {} },
+    ]);
+  });
+
+  test('a filter change from an encoded detail address keeps the report heading while it is on its way', () => {
+    const page = routedPage('/%73essions/abc?tab=sessions');
+    const owner = createShellNavigationOwner({
+      currentUrl: () => routedPageUrl(page),
+      goto: () => new Promise<void>(() => undefined),
+    });
+    const filtered = owner.headingUrl();
+    expect(filtered).not.toBeNull();
+    filtered?.searchParams.set('range', '7d');
+
+    owner.goto(filtered ?? '/').catch(() => undefined);
+
+    expect(owner.headingUrl()?.href).toBe('http://localhost/sessions/abc?tab=sessions&range=7d');
   });
 });

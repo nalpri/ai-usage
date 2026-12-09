@@ -14,7 +14,7 @@ import {
   parseDashboardSearchUrl,
 } from '../../foundation/navigation/svelte/dashboard-url';
 import type { RuntimeMode } from '../../foundation/runtime-mode';
-import { isReportPathname, type SessionRoute } from '../sessions/detail/session-route';
+import { isReportPathname, type SessionRoute, sessionRoutePathname } from '../sessions/detail/session-route';
 
 export type ShellIconName =
   | 'breakdown'
@@ -192,6 +192,21 @@ export const shellPageFor = (page: RoutedPage): ShellPage => {
 export const routedReportDetail = (page: RoutedPage): SessionRoute | null => {
   const shellPage = shellPageFor(page);
   return shellPage.kind === 'report' ? shellPage.detail : null;
+};
+
+/**
+ * The address of the page on screen as the report builds on it: the typed address, with the
+ * canonical path of the panel the router opened. The report's next addresses (filters, the list it
+ * closes to, the neighbour it browses to) and its history rule read their targets by URL, so the
+ * page they start from must name the panel the way the app's own links do.
+ */
+export const routedPageUrl = (page: RoutedPage & { readonly url: Pick<URL, 'href' | 'search'> }): URL => {
+  const url = new URL(page.url.href);
+  const detail = routedReportDetail(page);
+  if (detail !== null) {
+    url.pathname = sessionRoutePathname(detail);
+  }
+  return url;
 };
 
 export const isActiveShellDestination = (page: ShellPage, href: string): boolean =>
