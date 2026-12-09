@@ -1465,6 +1465,108 @@ describe('focused report SQLite queries', () => {
     }
   });
 
+  test('never puts a campaign without any token counters on a value surface at a zero value, on both engines', async () => {
+    // A Codex rollout without a usable token count (no `token_count` total) is collected with one zero-token model
+    // segment and `usageUnavailable`, root and session-owned child alike: no fork its root covers, so both count.
+    const zeroTokenSegment = [
+      { costApprox: 0, costKnown: true, model: 'gpt-5.4', tokCr: 0, tokCw: 0, tokIn: 0, tokOut: 0 },
+    ];
+    const unmeasuredRoot = collectedRow({
+      cost: approximateApiCost,
+      day: 5,
+      harness: 'Codex',
+      harnessKey: 'codex',
+      model: 'gpt-5.4',
+      modelSegments: zeroTokenSegment,
+      name: 'codex-unmeasured-root',
+      provider: 'Codex API',
+      tokens: NO_TOKENS,
+      usageUnavailable: true,
+    });
+    const unmeasuredChild = collectedRow({
+      cost: approximateApiCost,
+      day: 5,
+      harness: 'Codex',
+      harnessKey: 'codex',
+      model: 'gpt-5.4',
+      modelSegments: zeroTokenSegment,
+      name: 'codex-unmeasured-child',
+      parentSourceSessionId: 'codex-unmeasured-root',
+      provider: 'Codex API',
+      tokens: NO_TOKENS,
+      usageUnavailable: true,
+    });
+    /** A measured classifier review of that campaign, a day later: a July 5 range hides it but rolls it up. */
+    const measuredClassifier = collectedRow({
+      cost: approximateApiCost,
+      day: 6,
+      harness: 'Codex',
+      harnessKey: 'codex',
+      model: 'gpt-5.4',
+      name: 'codex-measured-classifier',
+      origin: 'classifier',
+      provider: 'Codex API',
+      rootSourceSessionId: 'codex-unmeasured-root',
+      tokens: { cr: 10, cw: 0, in: 30, out: 20 },
+      usageUnavailable: false,
+    });
+    const requestFor = (range: FocusedOverviewRequest['query']['range'], includeAdvanced: boolean) => ({
+      includeAdvanced,
+      query: { ...overviewRequest.query, range },
+      timeline: { dimension: 'campaign' as const, granularity: 'day' as const },
+    });
+    const fifthOfJuly = { from: '2026-07-05T00:00:00.000Z', to: '2026-07-05T23:59:59.999Z' };
+    const allTime = { from: null, to: null };
+    const withoutClassifier = [codexCampaignRoot, codexChildWithoutUsage, unmeasuredRoot, unmeasuredChild];
+    for (const fixtureRows of [withoutClassifier, [...withoutClassifier, measuredClassifier]]) {
+      const revisionDirectory = await mkdtemp(path.join(tmpdir(), 'ai-usage-focused-unmeasured-campaign-'));
+      temporaryDirectories.add(revisionDirectory);
+      const dbPath = await publishFixture(revisionDirectory, fixtureRows, support);
+      const overviewOf = (request: FocusedOverviewRequest) => {
+        const connection = openServedFixture(dbPath, 'revision-a');
+        try {
+          const overview = executeFocusedReportQuery(connection, 'overview', request);
+          if (!('view' in overview)) {
+            throw new Error('The focused Overview query must return an Overview result');
+          }
+          expect(overview).toEqual(projectFocusedOverview([...fixtureRows], support, request));
+          return overview;
+        } finally {
+          connection.close();
+        }
+      };
+      for (const includeAdvanced of [false, true]) {
+        const unmeasured = overviewOf(requestFor(fifthOfJuly, includeAdvanced));
+        expect(unmeasured.summary).toMatchObject({ sessionCount: 2, totalCost: 0, unmeasuredSessions: 2 });
+        const allUnmeasured = { costKnown: true, kind: 'campaign', sessionCount: 2, unmeasuredSessions: 2 };
+        if (fixtureRows === withoutClassifier) {
+          // Its known zero (zero-token segments are priced, #176) keeps it off the Top sessions and the Top session
+          // card, which both take only items above zero. Only the Longest session card can hold it, without a value.
+          expect(unmeasured.view.topSessions).toEqual([]);
+          expect(unmeasured.view.records?.topCost).toBeNull();
+          expect(unmeasured.view.records?.longest).toMatchObject({ ...allUnmeasured, costApprox: 0 });
+          expect(overviewOf(requestFor(allTime, includeAdvanced)).view.topSessions.map(({ label }) => label)).toEqual([
+            'codex-campaign-root',
+          ]);
+        } else {
+          // The one route to a value beside "2 of 2": a measured classifier review the range hides rolls into the
+          // campaign's value but not into its sessions. That value is measured, not a zero for the unknown.
+          expect(unmeasured.view.topSessions).toEqual([expect.objectContaining(allUnmeasured)]);
+          expect(unmeasured.view.topSessions[0]?.costApprox).toBe(measuredClassifier.costApprox);
+          expect(measuredClassifier.costApprox).toBeGreaterThan(0);
+        }
+
+        // A mixed campaign keeps its measured root's figure as a known value beside its one unmeasured child.
+        const mixed = overviewOf(requestFor(allTime, includeAdvanced)).view.topSessions.find(
+          ({ label }) => label === 'codex-campaign-root',
+        );
+        expect(mixed).toMatchObject({ costKnown: true, kind: 'campaign', sessionCount: 2, unmeasuredSessions: 1 });
+        expect(mixed?.costApprox).toBe(codexCampaignRoot.costApprox);
+        expect(codexCampaignRoot.costApprox).toBeGreaterThan(0);
+      }
+    }
+  });
+
   test('keeps two machines reporting the same campaign session ids as two Overview campaigns', async () => {
     // Machine identity is part of the storage primary key while collector session ids are not
     // machine-scoped. The Overview campaign lookup memoizes by `campaign_key`, so a key that
