@@ -1124,61 +1124,91 @@ Branch `plan-137-b-work-rows-assembled-at-one-seam`, from `aae2afbb`.
   page's `$effect.pre` step that drops the server's failure (the server reads in-process, so a spec
   cannot refuse that read) and a Retry over the previous revision's list (unit-tested only).
 
-### Packet D2 execution note (2026-12-07)
+### Packet E later items execution note (2026-12-07)
 
-Branch `plan-137-d2-work-attempts-and-routing-failures-as-errors`, from `7df7484b`. Step 5 of
-packet D, D1's recipe applied to the review attempts and the routing of the Work session panel.
+- The request standing of a Work root now names the session's own request alone: `workRootStanding`
+  reads `current` or `reconsider` only when the request predicate (ADR 0082) finds a declared request
+  and `attention` is `human-request`. A root kept in "Needs you" only by a Jira reply (no declaration,
+  or a `review_ready` declaration without an action) is headed "Request · Nothing asked" instead of
+  "Request · Current block". A root of a harness that declares no turn status kept by a Jira reply
+  stays `not-declared`: only Claude Desktop declares turns (ADR 0059), so "Nothing asked" would claim
+  a certainty. The Codex branch and the closing interpretations keep their order.
+- `workRootNextAction`: a root whose `attention` is `human-request` without a current request or one
+  to reconsider names the Jira reply ("Read the new Jira reply, then resume the session."). An
+  archived, answered or handled request that a Jira reply brings back now says so, instead of no next
+  action or "Nothing asked of you". The served `attention` and interpretations are unchanged; the
+  read relies on `attention`, not on finding `jira-reply-arrived` in the cut interpretation list.
+- Tests: a table in `work-attention-model.test.ts` (standing, heading label and next action per
+  case), two server-rendered cases in `work-attention.ssr.test.ts` (the report kept by a Jira reply
+  and an archived request kept by one), and one detail row in `e2e/work-e2e-fixture.spec.ts` on the
+  review-ready root kept by a Jira reply. The keyboard row of the same spec started from the last
+  `data-work-standing="current"` row, which was that root; it now starts from the last row above the
+  roots to reconsider, by position, and names it. The synthetic demo dataset has no root kept by a Jira reply
+  alone (its Jira root names an action), so it shows no visible change.
 
-- Contracts (`packages/web-contract`): `workAttempts.list`, `release` and `stop` and
-  `workRouting.qualify` answer their data only; `workAttempts.start` answers its data or the
-  engine's `Refused` refusal, whose `reason` is now required (the engine always names one). The
-  `ForbiddenDemo`/`Unavailable` envelopes are gone; the declared error families and
-  `request-policy.frozen.ts` are unchanged. `work-attempts.ts` stays valibot, `work-routing.ts`
-  Effect Schema.
-- Server: `work-attempts.server.ts` and `work-routing-context.server.ts` return data (or the
-  refusal) and throw `WorkAttemptsReadError` (list: `ForbiddenDemo`, `IncompatibleStore`,
-  `Unavailable`) or `WorkEngineCommandError` (start, release, stop, qualify: `ForbiddenDemo`,
-  `EngineUnavailable`), both in `apps/web/src/lib/server/rpc/work-attempts.ts`, with the same
-  messages and the store or engine failure as `cause`. The handlers map them with
-  `errors.<tag>({ cause, data: {}, message })`; an unexpected throw or an answer the contract
-  refuses keeps the RPC's fallback text with the throw as `cause`; aborts propagate. The routing
-  context handler now passes `cause` (plan 159 K). Two rows in `webFailureCauseRules`.
-- Declared-code decision: a command that cannot run is `EngineUnavailable`, the one family the four
-  mutations declare for it; an undeclared `Unavailable` would reach the browser with
-  `defined: false`. On screen, "Engine qualification unavailable (…)" names `EngineUnavailable`
-  where it named `Unavailable`.
-- Clients: `work-attempts-client.ts` and `work-routing-client.ts` answer data and reject with the
-  defined error, or a `WorkRequestError` carrying today's fallback text; `WorkRoutingClientResult`
-  and the fallback envelopes are gone.
-- Panel: the routing context and review attempts failures come from Query
-  (`createRetainedQueryFailure`; the attempts one keyed by target) and are shown with
-  `WorkReadFailure` (labels "Routing context" and "Review attempts"). An answer already read stays
-  through a failed refresh, with the failure and its Retry shown above it (D1's refresh failure).
-  A read the launch gate depends on that has failed closes the gate, whether or not an earlier
-  answer of that read is still on screen: a failed routing context read closes it with "Launch is
-  not possible: routing context is unavailable (<tag>)." (the candidate and the declared review
-  targets are built from the context), a failed review attempts read with "Launch is not possible:
-  review attempts are unavailable (<tag>)."; when both failed, the context sentence is shown. A
-  failed quota read (the page's `quotaUnavailable`) qualifies no candidate on the quota answer the
-  page still holds, so a simulation is at most conditional and the launch stays closed on the
-  existing conditional sentence; this matches the panel's "No eligible capacity is assumed.". The
-  engine's own qualification is an answer, not a read, and stays until the next one replaces it.
-  A failure supplied as a prop (fixtures, SSR tests) is said without a Retry: no read of the
-  panel stands behind it. The commands catch their rejection (`commandOutcome`) and say the same
-  sentences as before. New sentences: "This does not establish that no candidate qualifies.",
-  "This does not establish that this session has no review attempt.", and for a failed refresh
-  "The routing context below is the last answer read and may be out of date." and "The review
-  attempts below are the last answer read and may be out of date." (D1's wording for its kept
-  ranking, review round 1).
-- Tests: contract (data-only outputs, old envelopes refused, error maps unchanged), RPC handlers,
-  server modules, clients (with a real `RPCLink` round trip through the real router), Query options,
-  model, SSR, `procedure-observation.server.test.ts` (routing context row, `workAttempts.start`
-  engine failure), the observability projection. The browser test went to
-  `apps/web/e2e/work-attempt-production.spec.ts`, not `work-e2e-fixture.spec.ts`: the synthetic
-  e2e runtime passes mode `e2e` to the panel and joins no root to a Session, so it never reads the
-  routing context. The launch gate's rule is pinned by the model test (each failed read, both
-  together), the routing SSR test (a failed quota read with a kept answer gives no candidate a
-  quota) and a production browser case (a real qualification followed by a failed context re-read
-  closes the launch; a passing Retry and a new simulation reopen it).
-- Left: the delegation jobs read of `work-delegations.svelte` still answers `ok: false`; it belongs
-  with plan 138's Delegation Retry.
+### Packet C execution note (2026-12-07)
+
+Steps 0 and 1 only, on main after #159 (plan 150 steps 2 to 5), so every number below includes
+the per-session volume and campaign columns #159 added to the evidence read each list page runs.
+
+- Measurement (step 0): `packages/report-data/src/work-thread-read.test.ts`, "measures an open-tab
+  first page and a full timeline refresh over 300 open and 1500 done tasks": the 20,000 served
+  sessions of the search measurement, 300 open and 1,500 done tasks with 5 links each (one session,
+  four pull requests). (a) is the median of 5 open-tab first pages (`queryWorkThreadList`, limit
+  100). (b) is a full timeline refresh: the loop of `readWorkTimeline`
+  (`apps/web/.../work-timeline-load.ts`) reproduced over `queryWorkThreadList`, because report-data
+  cannot import the web module: per tab, open then done, follow `nextCursor` for at most 10 pages
+  of 100 rows, which is 3 open and 10 done pages, 13 list reads. Printed, never asserted. The test
+  alone takes 11.4 s of wall time on this machine (more than 10 s); it is reported here and the
+  data the plan names is kept.
+- Before step 1, in a gate slot, load average 8.93 at start and 8.61 at end:
+  (a) median 234.3 ms, samples 245.6, 220.7, 237.6, 204.1, 234.3;
+  (b) median 2,673.7 ms, samples 2,720.9, 2,671.3, 2,673.7.
+- After step 1, in a gate slot, load average 10.52 at start and 15.85 at end:
+  (a) median 262.5 ms, samples 287.2, 269.7, 257.7, 262.5, 236.8;
+  (b) median 3,707.8 ms, samples 3,707.8, 5,088.6, 3,598.3.
+- The machine was shared by about fifteen executors and its load rose during the session, so the
+  two single runs above do not compare. Interleaved runs (before, after, six rounds, one gate
+  slot, load average 14 to 22) give (b) medians before 3,429.3, 4,490.0, 4,818.4, 4,440.3,
+  4,029.6, 3,384.3 ms and after 3,968.8, 4,964.9, 4,178.9, 4,307.7, 3,392.8, 2,655.4 ms. A probe
+  that timed only the page query (`queryWorkThreadsPage`, not committed) gave, for the 13 pages,
+  before 2,115.3, 1,544.0, 1,222.8 ms and after 2,009.0, 1,610.5, 1,231.6 ms, and for the open
+  first page before 149.0, 129.0, 93.2 ms and after 130.8, 107.7, 94.1 ms. Step 1 has no
+  measurable effect on this store: the difference is inside this machine's noise.
+- Why: about 65 ms (62 to 78 ms over 5 runs) of each page query is the served-session part of
+  `source_activity`, the aggregate over all 20,000 served rows, which every page recomputes and
+  which the push-down does not touch; the rest of each list read (roughly 150 to 250 ms of the
+  200 to 350 ms) is outside the page query (session evidence, counts, projects, combine
+  suggestions, Jira intake).
+- Step 1: `pageFilter` returns two parts. Tab, not-combined member and search filter inside the
+  `activity` CTE (`FROM work_threads t WHERE …`); project (`effective_project`) and cursor
+  (`activity_at`) filter its rows. The CTE's search parameters come before the project and cursor
+  parameters, in the order of their placeholders. `sourceActivitySql`, `threadActivitySql`,
+  `threadProjectSql`, the input validation, the cursor format and `cursorScope` are unchanged. The
+  decision 3 (a) comment is a TypeScript comment above `workThreadSchemaSql`, outside the DDL
+  string (the stored schema text feeds the schema digest, ADR 0094). It says what the code does:
+  `last_activity_at` is the latest write of the task row through `saveThread` (creation, an
+  operator command, or a seed, wait or branch update), not only an operator command, and no read
+  uses it.
+- Characterization: `packages/usage-store/src/work-thread-store.test.ts`, "Work list page scope
+  before derived activity (characterization)": open, waiting and done tasks, a combination whose
+  member carries a pull request (the kept task derives its project and activity from it, the
+  member is hidden even though its title matches), a search that reaches a kept task only through
+  the link of its combined member, a separated combination whose former member lists on its own,
+  stored and derived project labels, search matches in a title, a link key, a served session title
+  and a Desktop session title, and five tasks tied on one instant. Seven scopes ("open tab";
+  "done tab"; "project"; "search"; "project and search"; "done tab and search"; "done tab,
+  project and search"), each followed through every page of 2 rows by cursor, assert the exact
+  ids per page and every decoded `nextCursor`. Written and passing on `c6e3590b` before the
+  change, passing after it. A mutant that binds the derived parameters before the scope
+  parameters (project, then cursor, then search) fails three of the seven cases ("search";
+  "project and search"; "done tab, project and search"); one that binds them in the old order
+  (project, then search, then cursor) fails two ("project and search"; "done tab, project and
+  search").
+- Verdict on steps 2 and 3: (b) is far above 300 ms before and after step 1, so by the rule of this
+  packet they would be worth doing; they were not done here (they change
+  `web-contract/work-threads.ts`, report-core `work-thread-view.ts` and the synthetic fixture,
+  owned by another item this round). The (b) numbers are well outside the 240 to 360 ms band, so
+  the verdict does not depend on this machine's noise. The measurement also shows that the
+  per-page recomputation of the served-session activity aggregate is a cost of the same order as
+  the overview reads steps 2 and 3 would skip.
