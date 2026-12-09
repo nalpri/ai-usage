@@ -179,6 +179,17 @@ describe('reading the whole task timeline', () => {
     const clean = scripted({ 'open:': page({ rows: [row(1)] }), 'done:': page() });
     expect((await readWorkTimeline(clean.client, unfiltered)).skippedEvents).toBe(0);
   });
+  test('a task repeated across pages is kept once, but each page that carries it counts its unread entries again', async () => {
+    // A page states one total for its rows, not one per row, so the read cannot take a repeated task's share out.
+    const { client } = scripted({
+      'open:': page({ nextCursor: 'open-2', rows: [row(1)], skippedEvents: 4 }),
+      'open:open-2': page({ rows: [row(1)], skippedEvents: 4 }),
+      'done:': page({ rows: [row(1)], skippedEvents: 4 }),
+    });
+    const result = await readWorkTimeline(client, unfiltered);
+    expect(ids(result.rows)).toEqual(ids([row(1)]));
+    expect(result.skippedEvents).toBe(12);
+  });
   test('both tabs can be empty: that is a complete read of nothing', async () => {
     const { calls, client } = scripted({ 'open:': page(), 'done:': page() });
     const result = await readWorkTimeline(client, unfiltered);

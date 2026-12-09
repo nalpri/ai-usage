@@ -26,7 +26,9 @@ export interface WorkTimelineDataset {
   readonly rows: readonly WorkThreadRow[];
   /**
    * History entries the pages could not read, added up: each page counts those of its own rows and
-   * their combined members, so a sum over the pages is the count of the read.
+   * their combined members. A page states one total, not one per row, so a task that two pages both
+   * return (the list moved between page reads) is kept once in `rows` but counted once per page here:
+   * the sum can then exceed the unread entries of the rows kept.
    */
   readonly skippedEvents: number;
   /**
