@@ -101,7 +101,9 @@ describe('executive Overview model', () => {
 
     expect(model.primary.value).toMatchObject({ label: '$100.00', status: 'exact' });
     expect(model.primary.provenance).toBeNull();
-    expect(model.primary.periodScope).toBe('in the last 30 days');
+    expect(model.primary.qualification).toBe(
+      'Standard API-price estimate. This estimate covers work in the last 30 days.',
+    );
     expect(model.primary.comparison).toMatchObject({
       caveat: null,
       figure: '+100%',
@@ -258,16 +260,18 @@ describe('executive Overview model', () => {
       statement: 'No previous period exists before the full recorded range.',
     });
     expect(model.supportMetrics.find(({ key }) => key === 'processed-tokens')?.comparison?.figure).toBeNull();
-    expect(model.primary.periodScope).toBe('across all recorded dates');
+    expect(model.primary.qualification).toBe(
+      'Standard API-price estimate. This estimate covers work across all recorded dates.',
+    );
     expect(model.insight).toBeNull();
   });
 
   test('keeps the 90-day and custom period scope visible in the primary answer', () => {
-    expect(buildExecutiveOverviewModel(modelInput({ rangeMode: '90d' })).primary.periodScope).toBe(
-      'in the last 90 days',
+    expect(buildExecutiveOverviewModel(modelInput({ rangeMode: '90d' })).primary.qualification).toBe(
+      'Standard API-price estimate. This estimate covers work in the last 90 days.',
     );
-    expect(buildExecutiveOverviewModel(modelInput({ rangeMode: 'custom' })).primary.periodScope).toBe(
-      'in the selected custom period',
+    expect(buildExecutiveOverviewModel(modelInput({ rangeMode: 'custom' })).primary.qualification).toBe(
+      'Standard API-price estimate. This estimate covers work in the selected custom period.',
     );
   });
 

@@ -61,7 +61,6 @@ export interface ExecutivePrimaryPresentation {
   readonly comparison: PeriodComparisonPresentation;
   /** "N of M sessions without token counters" beside the value (ADR 0118), or null when none is missing. */
   readonly missingCounters: string | null;
-  readonly periodScope: string;
   readonly provenance: ReturnType<typeof aggregateApiPriceProvenance>;
   /** The line under the value: how it is estimated, then the period it covers. */
   readonly qualification: string;
@@ -326,7 +325,6 @@ export const buildExecutiveOverviewModel = ({
     primary: {
       comparison: apiValueComparison,
       missingCounters,
-      periodScope,
       qualification: primaryQualification(summary, primaryPresentation.provenance, periodScope),
       ...primaryPresentation,
     },
