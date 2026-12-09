@@ -1174,8 +1174,9 @@ const holdCommands = async (
 const OPEN_UNTIL_STEP_MS = 2000;
 /**
  * Ends before the 30 s test timeout: `toPass` stops the wait here even inside a slow page load. An
- * exhausted wait fails with its last attempt's assertion, or with the generic `toPass` timeout when
- * the page load itself was still running at the deadline.
+ * exhausted wait reports the assertion of the last attempt that finished, followed by the timeout
+ * line; the generic `toPass` timeout appears alone only when no attempt finished at all. So a
+ * disclosure assertion at this deadline can also mean the last reload was still loading.
  */
 const OPEN_UNTIL_BUDGET_MS = 20_000;
 /**
