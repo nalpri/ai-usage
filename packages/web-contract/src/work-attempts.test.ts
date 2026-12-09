@@ -331,7 +331,12 @@ describe('Work attempts Web contract', () => {
 });
 
 // Plan 148 packet B4: recorded on the schemas before the Effect Schema conversion. An accepted case
-// pins the whole decoded value; a refused one pins the faulty paths.
+// pins the whole decoded value; a refused one pins the faulty paths. The cases marked "Effect Schema"
+// changed with the conversion, each a malformed value still refused: unknown keys are all reported
+// (the former schemas stopped at the first), an array is refused at the root (the former schemas read
+// it as an object, and the list input accepted `[]` as `{}`), and a guarantee that fits neither
+// member reports the issues of each member it was tried against (the former union reported the
+// guarantee itself unless one member had read it).
 describe('Work attempts contract characterization', () => {
   type Expected =
     | { readonly ok: true; readonly value: unknown }
@@ -371,6 +376,18 @@ describe('Work attempts contract characterization', () => {
   const withGuarantee = (guarantee: Record<string, unknown>) => withAttempt({ guarantee });
   const over = (length: number, item: unknown) => Array.from({ length: length + 1 }, () => item);
   const text = (length: number) => 'x'.repeat(length);
+  const atGuarantee = (...keys: string[]) => refused(...keys.map((key) => `attempts.0.guarantee.${key}`));
+  /** The keys only the Codex member declares, then the ones only the Claude member declares. */
+  const codexOnly = [
+    'accountFingerprint',
+    'approvalPolicy',
+    'externalTools',
+    'kind',
+    'managedPolicy',
+    'networkAccess',
+    'sandbox',
+  ] as const;
+  const claudeOnly = ['managedSettings', 'safeMode', 'settingSources', 'tools'] as const;
 
   const listOutputCases: readonly Case[] = [
     ['the whole list data', listData, same(listData)],
@@ -405,7 +422,8 @@ describe('Work attempts contract characterization', () => {
     ],
     ['no resolved target', { ...listData, target: null }, same({ ...listData, target: null })],
     ['an extra key at the root', { ...listData, zz: 1 }, refused('zz')],
-    ['two extra keys at the root', { ...listData, zy: 1, zz: 1 }, refused('zy')],
+    // Effect Schema: the former schema answered `zy` only.
+    ['two extra keys at the root', { ...listData, zy: 1, zz: 1 }, refused('zy', 'zz')],
     ['an extra key inside an attempt', withAttempt({ zz: 1 }), refused('attempts.0.zz')],
     [
       'an extra key inside the declaration',
@@ -426,12 +444,14 @@ describe('Work attempts contract characterization', () => {
     [
       'an extra key inside a Claude guarantee',
       withGuarantee({ ...claudeGuarantee, zz: 1 }),
-      refused('attempts.0.guarantee'),
+      // Effect Schema: the former union answered `attempts.0.guarantee`.
+      atGuarantee('zz'),
     ],
     [
       'an extra key inside a Codex guarantee',
       withGuarantee({ ...codexGuarantee, zz: 1 }),
-      refused('attempts.0.guarantee'),
+      // Effect Schema: the former union answered `attempts.0.guarantee`.
+      atGuarantee(...codexOnly, 'zz', ...claudeOnly, 'zz'),
     ],
     [
       'an extra key inside the attempt target',
@@ -533,12 +553,14 @@ describe('Work attempts contract characterization', () => {
     [
       'a Codex guarantee with network access',
       withGuarantee({ ...codexGuarantee, networkAccess: true }),
-      refused('attempts.0.guarantee'),
+      // Effect Schema: the former union answered `attempts.0.guarantee`.
+      atGuarantee(...codexOnly, ...claudeOnly),
     ],
     [
       'a Claude guarantee with a write tool',
       withGuarantee({ ...claudeGuarantee, tools: ['Bash'] }),
-      refused('attempts.0.guarantee'),
+      // Effect Schema: the former union answered `attempts.0.guarantee`.
+      atGuarantee('tools.0'),
     ],
     [
       'a Claude guarantee without tools',
@@ -554,21 +576,20 @@ describe('Work attempts contract characterization', () => {
     ['a pull-request scope', withScope({ kind: 'pull-request' }), refused('attempts.0.scope.kind')],
     ['two faulty fields', { ...listData, skipped: -1, truncated: 'no' }, refused('skipped', 'truncated')],
     ['the unreadable list missing', { ...listData, unreadable: undefined }, refused('')],
-    [
-      'an array at the root',
-      [listData],
-      refused('attempts', 'generatedAt', 'skipped', 'target', 'truncated', 'unreadable', '0'),
-    ],
+    // Effect Schema: the former schema read the array as an object, every key missing and `0` extra.
+    ['an array at the root', [listData], refused('')],
     ['null', null, refused('')],
     [
       'an answer envelope',
       { data: listData, ok: true },
-      refused('attempts', 'generatedAt', 'skipped', 'target', 'truncated', 'unreadable', 'data'),
+      // Effect Schema: the former schema answered every missing key, then `data` only.
+      refused('data', 'ok', 'attempts', 'generatedAt', 'skipped', 'target', 'truncated', 'unreadable'),
     ],
     [
       'a declared error as an answer',
       { error: { message: 'x', tag: 'Unavailable' }, ok: false },
-      refused('attempts', 'generatedAt', 'skipped', 'target', 'truncated', 'unreadable', 'error'),
+      // Effect Schema: the former schema answered every missing key, then `error` only.
+      refused('error', 'ok', 'attempts', 'generatedAt', 'skipped', 'target', 'truncated', 'unreadable'),
     ],
   ];
   test.each(listOutputCases)('list output: %s', (_name, value, expected) => {
@@ -591,7 +612,8 @@ describe('Work attempts contract characterization', () => {
       { target: { ...selector, harness: text(maxText + 1) } },
       refused('target.harness'),
     ],
-    ['an array at the root', [], same({})],
+    // Effect Schema: the former schema read the empty array as an empty object and accepted it as `{}`.
+    ['an array at the root', [], refused('')],
   ];
   test.each(listInputCases)('list input: %s', (_name, value, expected) => {
     expect<unknown>(standardValidate(workAttemptsListInputSchema, value)).toEqual(expected);
@@ -615,7 +637,8 @@ describe('Work attempts contract characterization', () => {
     ['another action', { ...start, action: 'write-review' }, refused('action')],
     ['a candidate id one over the bound', { ...start, candidateId: text(maxId + 1) }, refused('candidateId')],
     ['no target', { action: start.action, candidateId: 'c' }, refused('target')],
-    ['an array at the root', [], refused('action', 'candidateId', 'target')],
+    // Effect Schema: the former schema read the array as an object, every key missing.
+    ['an array at the root', [], refused('')],
   ];
   test.each(startInputCases)('start input: %s', (_name, value, expected) => {
     expect<unknown>(standardValidate(workAttemptsStartInputSchema, value)).toEqual(expected);
@@ -647,7 +670,8 @@ describe('Work attempts contract characterization', () => {
     ],
     ['an unknown ok', { ...started, ok: 'yes' }, refused('ok')],
     ['no ok', { data: started.data }, refused('ok')],
-    ['an array at the root', [started], refused('ok')],
+    // Effect Schema: the former schema read the array as an object without `ok`.
+    ['an array at the root', [started], refused('')],
   ];
   test.each(startOutputCases)('start output: %s', (_name, value, expected) => {
     expect<unknown>(standardValidate(workAttemptsStartOutputSchema, value)).toEqual(expected);
@@ -671,7 +695,8 @@ describe('Work attempts contract characterization', () => {
     ['pids one over the bound', { ...released, pids: over(16, 4242) }, refused('pids')],
     ['a zero pid', { ...released, pids: [0] }, refused('pids.0')],
     ['an evidence by age', { ...released, evidence: 'age' }, refused('evidence')],
-    ['an array at the root', [released], refused('attemptId', 'evidence', 'pids', 'releasedAt', 'result', '0')],
+    // Effect Schema: the former schema read the array as an object, every key missing and `0` extra.
+    ['an array at the root', [released], refused('')],
   ];
   test.each(releaseCases)('release output: %s', (_name, value, expected) => {
     expect<unknown>(standardValidate(workAttemptsReleaseOutputSchema, value)).toEqual(expected);
@@ -681,7 +706,8 @@ describe('Work attempts contract characterization', () => {
     ['a stop', { attemptId: 'a', result: 'requested' }, same({ attemptId: 'a', result: 'requested' })],
     ['an extra key', { attemptId: 'a', result: 'requested', zz: 1 }, refused('zz')],
     ['an unknown result', { attemptId: 'a', result: 'killed' }, refused('result')],
-    ['an array at the root', [], refused('attemptId', 'result')],
+    // Effect Schema: the former schema read the array as an object, every key missing.
+    ['an array at the root', [], refused('')],
   ];
   test.each(stopCases)('stop output: %s', (_name, value, expected) => {
     expect<unknown>(standardValidate(workAttemptsStopOutputSchema, value)).toEqual(expected);
@@ -691,7 +717,8 @@ describe('Work attempts contract characterization', () => {
     ['an attempt id', { attemptId: 'a' }, same({ attemptId: 'a' })],
     ['an extra key', { attemptId: 'a', zz: 1 }, refused('zz')],
     ['an attempt id one over the bound', { attemptId: text(maxId + 1) }, refused('attemptId')],
-    ['an array at the root', [], refused('attemptId')],
+    // Effect Schema: the former schema read the array as an object without `attemptId`.
+    ['an array at the root', [], refused('')],
   ];
   test.each(idInputCases)('release and stop input: %s', (_name, value, expected) => {
     expect<unknown>(standardValidate(workAttemptsReleaseInputSchema, value)).toEqual(expected);
