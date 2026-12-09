@@ -356,13 +356,14 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export const isWorkThreadId = (value: unknown): value is string => typeof value === 'string' && UUID.test(value);
 
-// Field schemas shared by the stored rows below and the wire commands further down (plan 148).
-const WorkThreadIdSchema = Schema.String.check(Schema.makeFilter((value: string) => isWorkThreadId(value)));
+// Field schemas shared by the stored rows below, the wire commands further down and the store's replay of a
+// recorded command result (plan 148).
+export const WorkThreadIdSchema = Schema.String.check(Schema.makeFilter((value: string) => isWorkThreadId(value)));
 const nonBlank = Schema.makeFilter((value: string) => value.trim().length > 0);
 const RequiredText = (maxLength: number) => Schema.String.check(Schema.isMaxLength(maxLength), nonBlank);
 /** Absent, `undefined` or `null` all read as `null`. */
 const OptionalText = (maxLength: number) => Schema.optional(Schema.NullOr(RequiredText(maxLength)));
-const RevisionSchema = Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1));
+export const WorkThreadRevisionSchema = Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1));
 
 /**
  * A list read the way the hand parser read it, `Array.prototype.map` then `every`: the length bound
@@ -445,7 +446,7 @@ const WorkThreadSchema = Schema.Struct({
   createdAt: StoredInstant,
   doneAt: StoredOptionalInstant,
   doneReason: OptionalText(WORK_THREAD_BOUNDS.maxReason),
-  followRevision: RevisionSchema,
+  followRevision: WorkThreadRevisionSchema,
   followState: Schema.Literals(WORK_THREAD_FOLLOW_STATES),
   intent: OptionalLiteral(WORK_THREAD_INTENTS),
   machineId: RequiredText(WORK_THREAD_BOUNDS.maxKey),
@@ -590,7 +591,7 @@ const LinkInputSchema = Schema.Struct({
   }),
 );
 
-const ParticipantSchema = Schema.Struct({ expectedRevision: RevisionSchema, threadId: WorkThreadIdSchema });
+const ParticipantSchema = Schema.Struct({ expectedRevision: WorkThreadRevisionSchema, threadId: WorkThreadIdSchema });
 
 const commandId = WorkThreadIdSchema;
 const threadId = WorkThreadIdSchema;
@@ -617,7 +618,7 @@ const SetFollowStateCommand = Schema.Struct({
     ),
   ),
   commandId,
-  expectedRevision: RevisionSchema,
+  expectedRevision: WorkThreadRevisionSchema,
   op: Schema.Literal('set-follow-state'),
   reason: OptionalText(WORK_THREAD_BOUNDS.maxReason),
   threadId,
@@ -687,7 +688,7 @@ const WorkThreadCommandWire = Schema.Union([
     title: RequiredText(WORK_THREAD_BOUNDS.maxTitle),
   }),
   CombineCommand,
-  Schema.Struct({ commandId, expectedRevision: RevisionSchema, op: Schema.Literal('separate'), threadId }),
+  Schema.Struct({ commandId, expectedRevision: WorkThreadRevisionSchema, op: Schema.Literal('separate'), threadId }),
   Schema.Struct({
     commandId,
     dismissed: Schema.Boolean,
