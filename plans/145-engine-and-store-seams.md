@@ -1067,3 +1067,70 @@ The 2026-12-05 operator answer replaced the A1 approval gate: the executor decid
 **Commits.** `a37a3f87` (C2, test-only), `1768b1e1` (C3), `bab32679` (C4 tables and table tests), `a6f2022d` (C5 derivation, store refusal tests, `transition` helper comments). The refusal tests went into C5 rather than C4 so that no commit carries a failing test.
 
 **Field mapping in tests (C3).** `source-control-state.test.ts` and `source-control-state.walk.test.ts` read `job` where they read `queued`/`running`, with the same meaning. Assertions on an internal source's `lifecycle` read it through `sourceLifecycle` and keep their expected values. `source-control.test.ts` and `live.test.ts` read only publication fields and are untouched.
+
+## Execution note (2026-12-07, packet B)
+
+The 2026-12-05 operator answer replaced the B1 approval gate: the executor decided the interface with an independent second reader (a fresh Claude Sonnet session, read-only tools, no edits). OD-2 (a): a failed Work fact run still records nothing. DD-8 holds: no schema, migration, cache version, `exports` map or source-control change.
+
+**Modules.** No existing module fits any of these: the reason for each new file is the 1,000-line cap and one family per module.
+
+- `collection-source.ts` (244 lines): the constructor `collectionSource`, `SourceRunError`, `ScheduledSource`, `SourceRunContext`, `SourceCollectionResult`, the option types the families read (`SourceAdapterOptions`, `WorkFactInputs`), and the helpers `detected`, `notDetected`, `misconfigured`, `sourceUnavailableResult`, `sourceFailure`, `reportProgress`, `abortIfRequested`. The constructor cannot stay in `source-adapters.ts`, as DD-3's wording had it: the registry there imports every family module and every family imports the constructor (a cycle). DD-3's reason holds: `source-adapters.ts` re-exports every name other files imported from it, and the package export is unchanged.
+- `session-sources.ts` (762), `rtk-source.ts` (139), `claude-desktop-session-source.ts` (109), `executor-capabilities-source.ts` (63), `usage-limits-sources.ts` (88: the three provider quota sources and `createQuotaHelperSources`; not named `provider-quota-*.ts`, the prefix of the existing quota refresh modules).
+- The Work fact family in three modules, since one would be about 1,180 lines: `work-fact-sources.ts` (358: the inputs the three sources share, `servedInputsOrEmpty`, `desktopWorkFactInputs`, `WorkFactSourceInput`, `SourceWarning`, and the checkout status source), `pull-request-source.ts` (497), `jira-issue-source.ts` (449).
+- `source-adapters.ts` (380, was 2,873): the registry, the path and Cursor detections and the adapter lookups only it uses, `noSourceProgress`, and re-exports of `ScheduledSource`, `SourceAdapterOptions`, `SourceRunContext`, `SourceRunError`, `WorkFactInputs`, `createSessionSource`, `prepareSkillObservationImport`, `PreparedSkillObservationImport` and `pullRequestRunWarnings`. `candidateCheckoutPaths`, exported and imported nowhere, is module-local in `work-fact-sources.ts`.
+
+**Decided constructor input.** `collectionSource({ dbPath, detect, id, phase, servedProjection, run, beforeDetection?, detectForRun?, unavailable? })`. A run does, in order: the "before" read, `beforeDetection` (if given), `reportProgress({ phase })`, detection (`detectForRun ?? detect`), then `unavailable(availability)` (default `sourceUnavailableResult()`) or `run`, then the "after" read on both paths. `run` is called only on `detected`. `beforeDetection` returns a value `run` receives: the Session family's `{ codexCollectionId, complete }` (with the Codex `start` write and `memory.settled = false`, so a pass that finds its input gone still leaves the next pass complete), the Desktop truncated sweep's `collectedAt`. The Session family passes `detectForRun` (the misconfigured-Cursor repair loop); Jira passes `unavailable` (the disabled run record on `not-detected`, the detection's reason in both cases). Phases: `'reading'` for Session, RTK, Desktop, executors and quota; `'discovering'` for checkouts, pull requests and Jira. The constructor maps no failure: every store call keeps its own `sourceFailure` (the orchestrator's launch decision; this packet moves code).
+
+**Second reader's verdict: "accept with changes".** (1) The order reproduces all eight preambles, the writes before detection and the after-read on the unavailable path; `beforeDetection` must run on the unavailable path too. Kept: it runs before detection on every path. (2) No cycle, no module over the cap; put `JIRA_ISSUE_CANDIDATE_LIMIT` and `pullRequestBranchJiraKeys` in the Jira module, `accountFor` and `ghEnvironment` in the pull request module, `stripRtkContribution` in the Session module, and re-export neither `SourceCollectionResult` nor the helpers from `source-adapters.ts`. All done. (3) Replace the two-variant input with one optional `beforeDetection` defaulting to `Effect.void` and `run(context, prepared)`. Rejected: the default would need an `Effect.void as Effect<Prepared>` assertion (an omitted hook with a typed `run` parameter would then compile and receive `undefined`); the two variants keep it checked by the compiler, and `prepareCollection` narrows instead of asserting. Leaving detection to the two sources with a write before it was advised against too (a constructor with two modes, two preambles left). (4) No mapping around the hooks, `consumingDesktopTargets` keeps wrapping the built source, a fresh unavailable result per run, complexity under the cap without a new suppression: all hold.
+
+**Step 0** (test-only commit before any move): "a run whose store cannot tell its generations fails" (`source-adapters.test.ts`, plan 127 characterization group). A store without its `generation` metadata row fails the run as `SourceRunError` (`sourceId: 'claude.sessions'`) whose cause is a `UsageStoreError` with operation `queryUsageStoreGenerations` and reason `storage-failure`, and imports no row. It passes on the base; with the mutant that drops `error.reason === 'store-missing' &&` from `readStoreGenerations` it fails (the run succeeds with `changed: true`).
+
+**New test of the constructor** (with the fold): "a run whose detection no longer finds the input answers unavailable without collecting": a Session source whose `detect` answers `not-detected` returns the `run-unavailable` result, never calls its adapter, and reports `[{ phase: 'reading' }]`. No existing expectation changed in any commit.
+
+**Commits.** Moves: the shared module, then executors, Claude Desktop, provider quota, RTK, the Work fact shared inputs with checkouts, pull requests, Jira, Session sources (one commit each; each changes only imports, `export` keywords, and in the Session commit the line-1 file-size suppression, which Biome's safe fix removed as unused once the file fell under the cap). Logic: the preamble fold (one commit), the Jira sync state writer (one commit: `jira-sync.ts` owns the only `recordJiraSyncState` call, used by `prepareJiraSync` and by the new `settleJiraSync`, which the source calls where it wrote before, after `applyWorkThreadWaitObservations` and before `recordJiraIntake`).
+
+**Suppressions.** Removed: the `noExcessiveLinesPerFile` one on line 1 of `source-adapters.ts`. Kept, moved with their functions, because Biome still needs them (measured with each removed: RTK run 23, checkout run 33, `prepareJiraSync` 61, cap 20): `rtk-source.ts`, `work-fact-sources.ts` and `jira-sync.ts`. None added.
+
+**Packet A's maintenance note** ("a source run that writes rows and then fails reports no change") is no longer true: packet A's review round 1 closed it with the carried "before" of a failed run. No plan 132 follow-up is left for it.
+
+**Left for the documentation phase (plan 141).** These accepted ADR reference lines point at `source-adapters.ts`, which now only registers or re-exports the code they name: `docs/adr/0037` line 107, `0051` line 104 (checkout and pull request sources, now `work-fact-sources.ts` and `pull-request-source.ts`), `0052` line 101 (executor capabilities, `executor-capabilities-source.ts`), `0054` line 111 (`jira.issues`, `jira-issue-source.ts`), `0089` line 70 (`createSessionSource`, `session-sources.ts`), `0098` line 141 (`supersedeReproducedSessionRows`) and `0100` line 320 (`importDeclaredSessionRows`), both in `session-sources.ts`. Links to `source-adapters.test.ts` still resolve.
+
+## Execution note (2026-12-07, packet D)
+
+The 2026-12-05 operator answer replaced the D1 approval gate: the executor decided the interface with an independent second reader (a fresh Claude Sonnet session with read-only tools, no edits).
+
+**Decided interface.** `packages/usage-engine-runtime/src/tracked-worker-runs.ts` (internal, no `package.json` export), Promise-hosted (DD-6), no queue or single-flight helper (DD-5):
+
+```ts
+createTrackedWorkerRuns<Outcome, Launch extends { readonly outcome: Promise<Outcome> }>({ terminate: (launch) => void })
+  → { isStopping, holdStart(start: Promise<Value>), track(id, launch, { onEnd(outcome, { stopping }), onError(error), afterRemove? }),
+      live, get(id), settle, stopAll(): Promise<number> }
+```
+
+- `onEnd` receives the outcome and `stopping` read in the same synchronous step as the resolution of `launch.outcome`, as both `track` bodies did; each family keeps its own "stopped at shutdown" condition inside its `onEnd`.
+- `onError` is required: it receives a rejected outcome or a throwing `onEnd`, and each family writes its own `write-failed` line there. The run is removed in `finally` either way.
+- `afterRemove` runs after the id left `live()` and before the run's end settles. Delegation uses it to remove the private directory; review attempts pass none.
+- `stopAll` sets stopping, awaits held starts with `allSettled`, terminates every tracked run through the family's `terminate`, awaits their ends and returns the count. Each service's `shutdown` keeps the read of leftover rows, the loss and its log lines, and uses the count where it used `tracked.length`.
+- `get(id)` replaces every per-run use (`runs.has`, the pid in reservation settling and release, cancel and stop terminating one run).
+
+**Second reader's verdict**: "accept, with three small changes"; no behaviour difference found in log text, log order or write order (it checked the `stopping` sampling, `runs.set` against the async body, a throwing `onError` or `afterRemove`, and `holdStart` taking a promise). Points and what was done: (1) keep `onError` required: kept; (2) say in `afterRemove`'s comment that its failure rejects the end and does not reach `onError`: done; (3) the unexported launch interface used in an exported generic: the interface is now exported as `WorkerLaunch<Outcome>`, and the module takes `Outcome` as an explicit type parameter so `onEnd` is typed without an assertion. It also asked that the two `legacy, plan 127` complexity suppressions on the old `track` bodies go if Biome no longer needs them: both went (below).
+
+**Differences kept per family, and where they live now.**
+
+| Difference | Delegation (`delegation.ts`) | Review attempts (`review-attempts.ts`) |
+|---|---|---|
+| Stopped at shutdown | `onEnd`: `stopping && failed && resultKind !== 'cancelled'` | `onEnd`: `stopping && failed` |
+| Terminate at shutdown | `terminate: (launch) => launch.terminate('shutdown')` | `terminate: (launch) => launch.terminate()` |
+| Cleanup after the run left `live()` | `afterRemove`: remove the private directory | none |
+| A start while stopping | `start` answers the `engine-stopping` refusal; the launch step throws `DelegationLaunchFailure` | `start` throws; the launch step throws `Error` |
+| Heartbeat and init while stopping | `runs.isStopping()` | `runs.isStopping()` |
+| Leftover rows at shutdown | `liveJobs`, `markDelegationJobsLost`, its own reason and lines | `queryReviewAttempts`, `markReviewAttemptsLost`, its own reason and lines |
+| One run | cancel: `runs.get(id)?.terminate('cancel')`; lost settling skips `runs.get(id) !== undefined` | stop and release, lost settling: `runs.get(id)` (`terminate()`, `pid`) |
+
+**Why a new module**: two consumers carry the same lifecycle and no existing module owns process bookkeeping (the launchers in `local-collectors` own one process each; `runtime-lifecycle.ts` owns engine startup and shutdown order). Deleting the module would put the copy back in both services.
+
+**Commits**: `d7c6dad5` the module and its test; `08268780` review attempts switch; `e15d3f5f` delegation switch (shas before any rebase).
+
+**Tests**: `tracked-worker-runs.test.ts` (9 tests, fake launches with a deferred outcome and a recorded `terminate`): `settle` waits for every run and `live()` is empty after it; `stopAll` waits for a held start that resolves after it was called and terminates the run that start tracked; a held start that fails stops nothing; `isStopping()` is true at `stopAll` before any terminate; `onEnd` sees `stopping: false` before and `true` after `stopAll`; a throwing `onEnd` and a rejected outcome reach `onError`, the run is removed and its end settles; `afterRemove` runs once the id left `live()`, `settle` waits for it, and it also runs after a failed end. No existing test changed.
+
+**Suppressions**: the two `noExcessiveCognitiveComplexity: legacy, plan 127` suppressions on the old `track` bodies (`delegation.ts`, `review-attempts.ts`) are removed: the `onEnd` bodies are under the limit without them. None was added. The file-size suppression of `delegation.ts` stays (1,656 → 1,636 lines); `review-attempts.ts` is 888 → 867 lines.
