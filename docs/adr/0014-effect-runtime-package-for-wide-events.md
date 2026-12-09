@@ -163,9 +163,16 @@ string included, is refused with `LogEnvironmentError`, which names the
 variable and never the value. The engine refuses to start
 (`startupReason=log-dir-invalid`, `log-level-invalid` or `log-format-invalid`).
 The CLI exits with code 1, because its file sink layer (it reads only
-`AI_USAGE_LOG_DIR`) fails with the error. The production Web server refuses to
-start, because its startup hook reads the three values (the Vite dev server
-answers every request with the error instead). Only an unset variable keeps its
+`AI_USAGE_LOG_DIR`) fails with the error. A CLI command that needs the engine
+and finds none running starts a foreground engine with the CLI's whole
+environment, so an out-of-vocabulary `LOG_LEVEL` or `LOG_FORMAT` makes that
+engine refuse and the command fail with "Usage engine foreground process
+failed." (the CLI discards the engine's stderr, so the variable is not named).
+The production Web server refuses to start, because its startup hook reads the
+three values (the Vite dev server answers every request with the error
+instead). The Web server refuses in every runtime mode, including the e2e mode
+whose sink is silent, so a value exported in the shell also breaks the e2e dev
+server. Only an unset variable keeps its
 default, so "no resolvable directory disables the file sink without failing
 the product" (above and in the Decision) now covers only an unset
 `AI_USAGE_LOG_DIR` whose workspace walk finds nothing. `LOG_FORMAT=pretty`

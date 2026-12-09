@@ -123,7 +123,9 @@ export const runUsageEngineMain = async (
   // Every perf span reads the flag again when it runs; an unrecognised value is refused here, before the
   // store is touched, instead of failing inside a running collection.
   perfEnabled(env);
-  // Same for the log settings: the console sink reads them again when the runtime builds its layers.
+  // Same for the log level and format, which the console sink reads again when the runtime builds its
+  // layers. The log directory is read just after the process paths are resolved (a pure computation that
+  // opens nothing), so all three are refused before the store or the state directory is touched.
   selectConsoleLogLevel(env);
   selectConsoleLogFormat(env);
   const paths = resolveUsageEngineProcessPaths({ env });
