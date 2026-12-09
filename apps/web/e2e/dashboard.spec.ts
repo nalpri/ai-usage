@@ -1529,22 +1529,38 @@ const expectFrameWaitedAtOnset = async (
 };
 
 /**
+ * Once the request lands and the region is current again, the frame leaves at once: the 180 ms wait
+ * belongs to the stale state only, so fresh figures are never framed as stale.
+ */
+const expectFrameLeavesAtOnce = async (page: Page, regionSelector = OVERVIEW_REGION): Promise<void> => {
+  const region = page.locator(regionSelector);
+  await expect(region).not.toHaveAttribute('data-report-stale');
+  // A fade-out transition takes its delay from the current (after-change) style, so this computed
+  // value is the fade-out's delay; it is a style state, not a timing sample, so it cannot race.
+  expect(await region.evaluate((element) => getComputedStyle(element, '::after').transitionDelay)).toBe('0s');
+};
+
+/**
  * Where the overview's frame sits, in CSS pixels: its clearance below the chip row's lowest control
  * (the controls end where the region begins), its clearance above the region's first line of text,
- * and its offsets from the region's bottom and sides.
+ * its offsets from the region's bottom and sides, and how many chip-row controls were measured.
  */
 const overviewFrameGeometry = (
   page: Page,
-): Promise<{ aboveFirstLine: number; belowControls: number; bottom: number; left: number; right: number }> =>
+): Promise<{
+  aboveFirstLine: number;
+  belowControls: number;
+  bottom: number;
+  controls: number;
+  left: number;
+  right: number;
+}> =>
   page.locator(OVERVIEW_REGION).evaluate((element) => {
     const region = element.getBoundingClientRect();
     const frame = getComputedStyle(element, '::after');
     const frameTop = region.top + Number.parseFloat(frame.top);
-    const controlsBottom = Math.max(
-      ...[...document.querySelectorAll('[data-active-filters] button')].map(
-        (control) => control.getBoundingClientRect().bottom,
-      ),
-    );
+    const controls = [...document.querySelectorAll('[data-active-filters] button')];
+    const controlsBottom = Math.max(...controls.map((control) => control.getBoundingClientRect().bottom));
     const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
     let firstLine = Number.POSITIVE_INFINITY;
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
@@ -1563,6 +1579,7 @@ const overviewFrameGeometry = (
       aboveFirstLine: firstLine - (frameTop + Number.parseFloat(frame.borderTopWidth)),
       belowControls: frameTop - controlsBottom,
       bottom: Number.parseFloat(frame.bottom),
+      controls: controls.length,
       left: Number.parseFloat(frame.left),
       right: Number.parseFloat(frame.right),
     };
@@ -1621,6 +1638,8 @@ for (const colorScheme of ['light', 'dark'] as const) {
       await expectStaleRegionReadable(page);
       // The frame clears the chip row above and the first line below without moving either.
       const geometry = await overviewFrameGeometry(page);
+      // The chip row shows "Query: … ×" and "Clear all"; with no control the clearance would be infinite.
+      expect(geometry.controls).toBeGreaterThan(0);
       expect(geometry.belowControls).toBeGreaterThanOrEqual(4);
       expect(geometry.aboveFirstLine).toBeGreaterThan(0);
       expect({ bottom: geometry.bottom, left: geometry.left, right: geometry.right }).toEqual({
@@ -1631,7 +1650,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
     } finally {
       await controlFocusedResponse(page, 'release');
     }
-    await expect(region).not.toHaveAttribute('data-report-stale');
+    await expectFrameLeavesAtOnce(page);
     await expect.poll(async () => (await regionFrame(page)).alpha).toBe(0);
   });
 
@@ -1679,7 +1698,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
       } finally {
         await controlFocusedResponse(page, 'release');
       }
-      await expect(region).not.toHaveAttribute('data-report-stale');
+      await expectFrameLeavesAtOnce(page, PANEL_REGION);
       await expect.poll(async () => (await regionFrame(page, PANEL_REGION)).alpha).toBe(0);
     });
   }
