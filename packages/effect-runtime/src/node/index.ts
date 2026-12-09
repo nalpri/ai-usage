@@ -55,7 +55,7 @@ export {
   ensureOwnedLogDirectory,
   withCooperativeLock,
 } from './lock';
-export type { LogEnvironmentIssue, LogEnvironmentVariable } from './log-environment';
+export type { LogEnvironmentVariable } from './log-environment';
 export { LogEnvironmentError } from './log-environment';
 export { resolveWideEventLogDirectory } from './resolve-log-dir';
 
