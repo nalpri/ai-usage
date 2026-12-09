@@ -44,8 +44,9 @@
     },
     // The overview opens on empty space (its section and headline padding, 30px or more above its
     // first line at every width), so its frame starts 12px down, clear of the chip row's controls
-    // that end where the region begins. A panel's first controls sit at its top edge, so its frame
-    // stays level with it rather than run through them.
+    // that end where the region begins. A panel's first controls (the Sessions toolbar, the Analysis
+    // tab list) start at its top edge, so its frame stays level with that edge: the frame's top runs
+    // along the top of those controls, with no gap to the chip row just above.
     '&[data-report-region="overview"]': { _after: { top: '3' } },
     '&[data-report-stale]': { transitionDelay: '180ms', _after: { opacity: 1 } },
   });

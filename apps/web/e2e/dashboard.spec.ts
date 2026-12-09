@@ -151,7 +151,7 @@ test('locks definitive output while a focused filter response is pending', async
     expect(await changedRegion.evaluate((element) => getComputedStyle(element, '::after').transitionDelay)).toBe(
       '0.18s',
     );
-    // The bar waits the same 180 ms as the dimming before it shows, and keeps the wait under
+    // The bar waits the same 180 ms as the stale frame before it shows, and keeps the wait under
     // reduced motion: a delay is not motion.
     await expect(page.locator('[data-report-progress]')).toHaveCSS('animation-delay', '0.18s');
     await page.emulateMedia({ reducedMotion: 'reduce' });
