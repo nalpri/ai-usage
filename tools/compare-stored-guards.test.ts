@@ -10,9 +10,13 @@ import type { SerializedRow } from '@ai-usage/report-core/report-data';
 import { actualCost, normalizeUsageRow } from '@ai-usage/report-core/usage-row';
 import { REVIEW_ATTEMPT_BOUNDS } from '@ai-usage/report-core/work-attempts';
 import {
+  queryCurrentServedReportRevision,
+  queryCurrentServedReportRevisionBootstrap,
   queryLatestCheckoutStatusObservations,
   queryLatestJiraIssueObservations,
   queryLatestPullRequestObservations,
+  queryServedReportRevisionSupport,
+  queryServedRevisionData,
   querySkillObservations,
 } from '@ai-usage/usage-store/reader';
 import {
@@ -1321,6 +1325,75 @@ describe('compare-stored-guards served revision family', () => {
     expect(Object.keys(comparison.sessions.failed)[0]).toStartWith('UsageStoreError, ');
     expect(Object.keys(comparison.sessions.failed)[0]).toEndWith(', SessionQueryValidationError');
     expect(comparison.sessionLookup).toMatchObject(succeeded(0));
+  });
+
+  test('prints under each single read kind the digest of that read’s own result', async () => {
+    const dbPath = await servedStore();
+    const first = (await compareStoredGuards(dbPath)).servedRevision;
+    const second = (await compareStoredGuards(dbPath)).servedRevision;
+
+    // The digest of one successful read: the sha256 of the line holding the sha256 of its JSON.
+    const digestOf = (value: unknown): string => sha256(sha256(JSON.stringify(value)));
+    const { revision } = await Effect.runPromise(queryCurrentServedReportRevision({ dbPath }));
+    const scope = {
+      filters: { fields: {}, harness: [], machine: [], origin: [], query: '' },
+      range: { from: null, to: null },
+      revision,
+    };
+    const expected = {
+      bootstrap: digestOf(await Effect.runPromise(queryCurrentServedReportRevisionBootstrap({ dbPath }))),
+      breakdown: digestOf(
+        await Effect.runPromise(
+          queryServedRevisionData({
+            dbPath,
+            kind: 'breakdown',
+            request: { includeObservatory: true, query: scope },
+            revision,
+          }),
+        ),
+      ),
+      overview: digestOf(
+        await Effect.runPromise(
+          queryServedRevisionData({
+            dbPath,
+            kind: 'overview',
+            request: { includeAdvanced: true, query: scope, timeline: { dimension: 'model', granularity: 'week' } },
+            revision,
+          }),
+        ),
+      ),
+      support: digestOf(await Effect.runPromise(queryServedReportRevisionSupport({ dbPath, revision }))),
+    };
+    for (const kind of ['bootstrap', 'breakdown', 'overview', 'support'] as const) {
+      expect([kind, first[kind].resultsSha256]).toEqual([kind, expected[kind]]);
+      expect([kind, second[kind].resultsSha256]).toEqual([kind, expected[kind]]);
+    }
+    // Every kind's digest is its own: no two kinds print the same one, and none is the digest of no read.
+    const digests = Object.values(first)
+      .filter((count) => typeof count === 'object')
+      .map((count) => count.resultsSha256);
+    expect(digests).toHaveLength(8);
+    expect(new Set(digests).size).toBe(8);
+    expect(digests).not.toContain(sha256(''));
+  });
+
+  test('counts a refused session detail anchor under the anchor read, beside the lookup that still succeeds', async () => {
+    // The plain session's stored source row carries a source-control context its parser refuses: only the
+    // anchor reads that row's source.
+    const dbPath = await servedStore((db) => {
+      db.run(
+        `UPDATE served_report_rows SET source_row_json = json_set(source_row_json, '$.source.vcs', json('{"bogus":1}')) WHERE json_extract(source_row_json, '$.source.sourceSessionId') = 'alone'`,
+      );
+    });
+    const comparison = (await compareStoredGuards(dbPath)).servedRevision;
+
+    expect(comparison.sessions).toMatchObject(succeeded(1));
+    expect(comparison.sessionDetailAnchor).toMatchObject({
+      failed: { 'UsageStoreError, corrupt, Error': 1 },
+      succeeded: 2,
+    });
+    expect(comparison.sessionLookup).toMatchObject(succeeded(3));
+    expect(comparison.sessionDetailAnchor.resultsSha256).not.toBe(comparison.sessionLookup.resultsSha256);
   });
 
   test('names a missing current revision and reads nothing else', async () => {
