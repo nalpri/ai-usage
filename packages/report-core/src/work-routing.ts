@@ -404,9 +404,7 @@ const assessAvailability = (
   if (observation.authState === 'logged-out') {
     return {
       actions: [
-        harness === 'claude-code'
-          ? 'Sign in the Claude Code CLI (claude auth login)'
-          : 'Sign in the Codex CLI (codex login)',
+        `Sign in the ${executorHarnessLabel(harness)} CLI (${harnessCommand(harness)} ${EXECUTOR_HARNESS_PROFILES[harness].loginCommand})`,
       ],
       availability: 'unavailable',
       provenance: 'observed-now',

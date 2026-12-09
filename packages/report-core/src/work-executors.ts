@@ -228,12 +228,26 @@ export interface ExecutorHarnessProfile {
   readonly command: string;
   /** The provider family: the first segment of its quota key and the harness key its sessions are collected under. */
   readonly family: 'claude' | 'codex';
+  /** The CLI subcommand a person runs to sign the harness in. */
+  readonly loginCommand: string;
   readonly provider: DelegationProvider;
 }
 
 export const EXECUTOR_HARNESS_PROFILES: Readonly<Record<ExecutorHarness, ExecutorHarnessProfile>> = {
-  'claude-code': { authStatusCommand: 'auth status', command: 'claude', family: 'claude', provider: 'anthropic' },
-  codex: { authStatusCommand: 'login status', command: 'codex', family: 'codex', provider: 'openai' },
+  'claude-code': {
+    authStatusCommand: 'auth status',
+    command: 'claude',
+    family: 'claude',
+    loginCommand: 'auth login',
+    provider: 'anthropic',
+  },
+  codex: {
+    authStatusCommand: 'login status',
+    command: 'codex',
+    family: 'codex',
+    loginCommand: 'login',
+    provider: 'openai',
+  },
 };
 
 /** The name a person reads for an executor harness, from the one harness label table. */

@@ -215,12 +215,14 @@ describe('executor declarations', () => {
       authStatusCommand: 'auth status',
       command: 'claude',
       family: 'claude',
+      loginCommand: 'auth login',
       provider: 'anthropic',
     });
     expect(EXECUTOR_HARNESS_PROFILES.codex).toEqual({
       authStatusCommand: 'login status',
       command: 'codex',
       family: 'codex',
+      loginCommand: 'login',
       provider: 'openai',
     });
   });
