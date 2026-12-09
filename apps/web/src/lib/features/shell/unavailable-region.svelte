@@ -99,7 +99,7 @@
     aria-label={compact ? `${label} unavailable. Retry` : undefined}
     class={cx(ghostButton, retryButton)}
     onclick={retry}
-    title={compact ? `${label} is temporarily unavailable. Retry.` : undefined}
+    title={compact ? `${label} is unavailable. Retry.` : undefined}
     type="button"
     bind:this={retryButtonElement}
   >

@@ -1105,45 +1105,52 @@ design-system browser fixture is its accepted exception.
   Back sequence stays at the model seam: holding a traversal on its way in the
   browser needs control over when the report's prefetch resolves.
 
-## Execution note — packet E, part a (2026-12-07)
+## Execution note — packet C, Work part (2026-12-07)
 
-Done on `plan-139-e-a-notices-rename-focus-freshness`, base `c6e3590b`:
+Done on top of `7aafe056` (the shell part of packet C, merged by #163), with
+Operator decision 1 = A.
 
-- **E1 (Skills, Delegation, Sync)**: `Notice` in
-  `packages/design-system/src/svelte/passive/notice.svelte` (props typed in
-  `notice.ts`, exported as `Notice` from `svelte.ts`). Both live containers are
-  always mounted and only the text goes inside them; action, dismiss
-  ("Dismiss notification") and an optional `details` snippet sit outside them.
-  `details` was added to decision 1 because Delegation's conflict notice has two
-  buttons and its invalid and re-apply notices carry a list. The box is drawn
-  on the live container that holds the text when the notice has no controls
-  (so `skills.spec.ts` "refreshes the skills snapshot…" passes unchanged) and on
-  the notice element when it has some; an empty notice takes no space. Consumers:
-  `skills-health-slot.svelte` (floating; the timer and
-  `SUCCESS_MESSAGE_DURATION_MS` became `autoHideMs={5000}` on the passive
-  refresh confirmation only), `skills-configuration.svelte`,
-  `delegation/save-notice.svelte` (every branch),
-  `sync/sync-root.svelte` (the engine-availability panel) and
-  `sync/manual-transfer.svelte` (the operation notice; the merge preview panel
-  is not an operation notice and keeps its own `role="status"`). The Skills
-  `notice`/`errorNotice`/`operationNotice`/`passiveOperationNotice` styles and
-  the Sync `operationPanel`/`errorPanel` styles lost their consumers and are
-  deleted.
-- **E2**: Rename focuses the label field; Save success and Cancel return focus
-  to Rename; a failed save keeps it in the field; "Machine renamed to <label>."
-  goes into a visually hidden polite region outside the view/edit branches.
-- **E3**: `report-freshness.svelte` keeps a visually hidden `aria-live="polite"`
-  region (no `role="status"`), `data-report-update-announcement`, filled with
-  "Report updated · data as of <time>." when the displayed revision changes
-  after the first render.
-- Tests: design-system `passive/notice.test.ts` (SSR) and new rows in
-  `controls/controls.browser.ts`; `e2e/dashboard.spec.ts` rename focus test;
-  `report-components.test.ts` and `e2e/session-detail-integration.scale.ts`
-  announcement assertions; one `e2e/skills.spec.ts` row (two refreshes each
-  confirm). Existing assertions changed only to locate the same role inside a
-  marked notice (`delegation.spec.ts`) or inside the drawer (`skills.spec.ts`).
-
-Left for part b: the Work toast in `work-thread-detail.svelte` (`.wt-toast` in
-`work-threads.css`) moves to `Notice` (`placement: 'floating'`, `action`,
-`onDismiss`), with the Undo size assertion in `work-threads.spec.ts`. Until
-then the done-criterion `rg -n "wt-toast" apps/web/src` still matches.
+- Titles (decision 2): `/work/sessions` takes its tab title from
+  `shellLocationFor` in `routes/work/sessions/+page.svelte` ("Session intake ·
+  ai-usage"); `work-page.svelte` no longer writes one. `/work` keeps the only
+  feature-owned title in `work-threads-page.svelte`: the selected task's title,
+  or "Work · ai-usage".
+- Names (C3): the Pilot `h1` and the lanes eyebrow read "Work", the task's
+  page crumb and the leave-task link read "← Work", the Disk eyebrow reads
+  "Work · Disk", the `/work/sessions` heading reads "Session intake" (eyebrow
+  "Resume" kept), and `docs/delegation.md` says "Work → Delegation results".
+- Glyphs (C5, decision 4): the two in-app link pairs on the Work heads end in
+  `&nbsp;<span aria-hidden="true">→</span>`; the six links that open GitHub
+  or Jira in a new tab (Jira intake, combination preview, PR and ticket
+  artifacts, GitHub marker, the task's "Open PR on GitHub") end in
+  ` <span aria-hidden="true">↗</span><span class="wt-sr">(opens in a new tab)</span>`.
+  The space before the arrow separates the label from the announced suffix
+  (Svelte trims a leading space inside the `.wt-sr` span).
+- Tests: `work-threads.ssr.test.ts` checks every new-tab link of the list and
+  of each fixture task for the hidden arrow and the announced suffix, one
+  arrow per such link and none elsewhere, and the "← Work" page crumb;
+  `work-disk.ssr.test.ts` renders the Disk view head. The e2e assertions that
+  encoded the old copy changed only their names: "← My work" → "← Work", the
+  Pilot heading "My work" → "Work", the `/work/sessions` heading "Work" →
+  "Session intake", "Delegation results ↗" → "Delegation results" (the arrow
+  is hidden), external link names "X ↗" → "X (opens in a new tab)", and
+  `svelte-shell.spec.ts` now expects the exact titles "Work · ai-usage" and
+  "Session intake · ai-usage" instead of any "· ai-usage" title.
+- `compact-review.spec.ts` ("Work mobile utility links and filters stay
+  usable") counted the client boxes of each head link to prove it sits on one
+  line; the hidden arrow is a box of its own (in a fallback font a little
+  higher), so it now counts lines: a box less than half over the previous ones
+  starts a new line. Checked separately: one line gives 1, a wrapped link gives
+  more, also with `line-height: 1`.
+- Not covered by a unit render: the Pilot `h1`, the lanes eyebrow and the
+  in-app `→` links live in `work-threads-page.svelte`, which needs the routed
+  page state to render. `work-pilot.spec.ts` holds them in the browser: the
+  lanes eyebrow "Work", both head link pairs (exact names "Session intake" and
+  "Delegation results", visible text ending in a hidden `→`) in the lanes and
+  Pilot views, and the tab title ("Work · ai-usage", the open task's title on
+  its full page, "Work · ai-usage" again after "← Work").
+- Left for the items that own those lines: two in-app links still show a
+  visible `→` that a screen reader reads as part of the name, "Open “…” →" on a
+  task combined into another (`threads/work-thread-detail.svelte`, combined
+  banner) and "Open task for this day →" (`threads/work-thread-list.svelte`).
+  Neither line was in this item's scope.

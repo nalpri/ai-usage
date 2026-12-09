@@ -434,7 +434,7 @@ describe('Work delegations jobs read state in the server render', () => {
     const client = await seeded([new DelegationReadError('IncompatibleStore', 'Store is busy.', { defined: true })]);
     const body = html({ mode: 'live' }, client);
     expect(body).toContain(`role="alert">${STORE_BUSY} ${CAVEAT}</p>`);
-    expect(body).toContain('Delegations is temporarily unavailable.');
+    expect(body).toContain('Delegations is unavailable.');
     expect(body).toContain('<span>Retry</span></button>');
     expect(body).not.toContain('Reading delegations…');
     expect(body).not.toContain('data-work-delegation=');

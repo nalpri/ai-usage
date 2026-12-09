@@ -45,6 +45,7 @@
   },
   "dependencies": {},
   "devDependencies": {
+    "@ai-usage/local-collectors": "workspace:*",
     "@ai-usage/local-machine": "workspace:*",
     "@ai-usage/report-core": "workspace:*",
     "@ai-usage/usage-engine-control": "workspace:*",

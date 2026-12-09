@@ -91,7 +91,7 @@
 
 <header class="wt-page-head">
   <div>
-    <p class="wt-eyebrow">My work · Disk</p>
+    <p class="wt-eyebrow">Work · Disk</p>
     <h1>Checkouts on this machine</h1>
   </div>
   <div class="wt-page-meta">

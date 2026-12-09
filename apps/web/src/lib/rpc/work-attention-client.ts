@@ -28,9 +28,9 @@ import {
   type WorkRoot,
 } from '@ai-usage/report-core/work-attention';
 import type { WebContractClient } from '@ai-usage/web-contract';
+import { ownedParser } from '@ai-usage/web-contract/schema-conventions';
 import { type WorkAttentionInput, workAttentionInputSchema } from '@ai-usage/web-contract/work';
 import { ORPCError } from '@orpc/client';
-import { parse } from 'valibot';
 
 /**
  * Browser-side reader of `work.attention`. The client narrows an `unknown` response against the
@@ -713,6 +713,9 @@ export const parseWorkAttentionDataset = (value: unknown): WorkAttentionDataset 
 const isDeclaredErrorTag = (code: string): code is WorkAttentionErrorTag =>
   DECLARED_ERROR_TAGS.has(code as WorkAttentionErrorTag);
 
+/** Throws, before any request, for an input the contract refuses (a programming error, not a read failure). */
+const parseWorkAttentionRequest = ownedParser(workAttentionInputSchema, 'Work attention request');
+
 const normalizeRequest = (input: WorkAttentionRequest): WorkAttentionRequest => {
   const limit = input.limit;
   if (
@@ -725,7 +728,7 @@ const normalizeRequest = (input: WorkAttentionRequest): WorkAttentionRequest => 
   ) {
     throw new RangeError(`Work attention limit must be an integer between 1 and ${WORK_ATTENTION_LIMIT_BOUNDS.max}.`);
   }
-  return parse(workAttentionInputSchema, input);
+  return parseWorkAttentionRequest(input);
 };
 
 export const createWorkAttentionClient = (rpc: WorkAttentionRpc): WorkAttentionClient => ({

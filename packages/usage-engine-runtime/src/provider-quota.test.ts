@@ -442,15 +442,21 @@ describe('provider quota orchestration', () => {
           },
         });
         const owner = yield* Effect.forkChild(refresh(input));
-        yield* Deferred.await(entered);
+        expect(yield* completes(entered), 'the owner reached its blocked write').toBe(true);
         const { controller: joinerController, waiting } = joinerAbortController();
         const joiner = yield* Effect.forkChild(refresh({ ...input, signal: joinerController.signal }));
-        yield* Deferred.await(waiting);
+        expect(yield* completes(waiting), 'the joiner registered its abort listener').toBe(true);
         joinerController.abort();
-        const joinerExit = yield* Fiber.await(joiner);
+        const joinerSettled = yield* settles(joiner);
+        expect(Option.isSome(joinerSettled), 'the aborted joiner settled').toBe(true);
         yield* Deferred.succeed(release, undefined);
-        const ownerExit = yield* Fiber.await(owner);
-        return { collectCalls: yield* Ref.get(collectCalls), joinerExit, ownerExit };
+        const ownerSettled = yield* settles(owner);
+        expect(Option.isSome(ownerSettled), 'the owner settled').toBe(true);
+        return {
+          collectCalls: yield* Ref.get(collectCalls),
+          joinerExit: Option.getOrThrow(joinerSettled),
+          ownerExit: Option.getOrThrow(ownerSettled),
+        };
       }),
     );
 
@@ -740,7 +746,7 @@ describe('provider quota orchestration', () => {
         const owner = yield* Effect.forkChild(
           runBoundaryEffect({ boundary: 'test.owner-shared' }, refresh(refreshInput())),
         );
-        yield* Deferred.await(entered);
+        expect(yield* completes(entered), 'the owner reached its blocked write').toBe(true);
         const joiner = yield* Effect.forkChild(
           runBoundaryEffect(
             {
@@ -750,11 +756,11 @@ describe('provider quota orchestration', () => {
             refresh(refreshInput({ signal: joinerController.signal })),
           ),
         );
-        yield* Deferred.await(waiting);
+        expect(yield* completes(waiting), 'the joiner registered its abort listener').toBe(true);
         joinerController.abort();
-        yield* Fiber.await(joiner);
+        expect(Option.isSome(yield* settles(joiner)), 'the aborted joiner settled').toBe(true);
         yield* Deferred.succeed(release, undefined);
-        yield* Fiber.await(owner);
+        expect(Option.isSome(yield* settles(owner)), 'the owner settled').toBe(true);
       }).pipe(Effect.provide(makeTestWideEventSinkLayer(sink))),
     );
 

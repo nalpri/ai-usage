@@ -35,7 +35,7 @@ test('a failed view module keeps its own region and Retry beside a failed read, 
   const refusal = page.locator('[data-report-refresh-error]');
   const moduleFailure = page.getByRole('region', { name: 'Report view' });
   await expect(refusal).toContainText('The report request is temporarily unavailable.');
-  await expect(moduleFailure.getByRole('status')).toHaveText('Report view is temporarily unavailable.');
+  await expect(moduleFailure.getByRole('status')).toHaveText('Report view is unavailable.');
   const { violations } = await new AxeBuilder({ page })
     .include('[data-report-refresh-error]')
     .include('[data-region-unavailable]')
@@ -54,9 +54,7 @@ test('a failed view module keeps its own region and Retry beside a failed read, 
   await page.evaluate((key) => Reflect.set(globalThis, key, 'breakdown'), REPORT_LAZY_MODULE_E2E_FAILURE_KEY);
   await moduleRetry.focus();
   await page.keyboard.press('Enter');
-  await expect(moduleFailure.getByRole('status')).toHaveText(
-    'Report view is temporarily unavailable. Retry failed. Try again.',
-  );
+  await expect(moduleFailure.getByRole('status')).toHaveText('Report view is unavailable. Retry failed. Try again.');
   await expect(moduleFailure).toHaveAttribute('data-test-mounted', 'before-read-retry');
   await expect(moduleRetry).toBeFocused();
 
@@ -234,7 +232,7 @@ test('a module Retry that fails again leaves focus where the reader moved it whi
   const analysis = reportViewsFor(page).getByRole('link', { exact: true, name: 'Analysis' });
   await analysis.click();
   const moduleFailure = page.getByRole('region', { name: 'Report view' });
-  await expect(moduleFailure.getByRole('status')).toHaveText('Report view is temporarily unavailable.');
+  await expect(moduleFailure.getByRole('status')).toHaveText('Report view is unavailable.');
 
   // The module Retry is held, the reader moves focus away, then the module fails again.
   await page.evaluate(
@@ -267,9 +265,7 @@ test('a module Retry that fails again leaves focus where the reader moved it whi
     }
     Reflect.apply(release, undefined, []);
   }, RELEASE_KEY);
-  await expect(moduleFailure.getByRole('status')).toHaveText(
-    'Report view is temporarily unavailable. Retry failed. Try again.',
-  );
+  await expect(moduleFailure.getByRole('status')).toHaveText('Report view is unavailable. Retry failed. Try again.');
   await expect(moduleRetry).toHaveAttribute('aria-disabled', 'false');
   await expect(analysis).toBeFocused();
 });

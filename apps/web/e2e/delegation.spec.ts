@@ -823,7 +823,7 @@ const expectSettingsFailure = async (page: Page): Promise<Locator> => {
   const failure = page.locator('[data-delegation-settings-failure]');
   await expect(failure).toContainText(`Delegation settings could not be read: ${SETTINGS_FAILURE_MESSAGE}`);
   const region = page.getByRole('region', { name: SETTINGS_REGION, exact: true });
-  await expect(region.getByText(`${SETTINGS_REGION} is temporarily unavailable.`)).toBeVisible();
+  await expect(region.getByText(`${SETTINGS_REGION} is unavailable.`)).toBeVisible();
   return region;
 };
 
