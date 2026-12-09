@@ -18,7 +18,11 @@ import {
 import { DELEGATION_LIVE_STATES, type DelegationExecutorHarness } from '@ai-usage/report-core/delegation-vocabulary';
 import type { ProviderStatus } from '@ai-usage/report-core/provider-status';
 import type { ReviewTargetDeclaration } from '@ai-usage/report-core/work-attempts';
-import type { ExecutorDeclaration, ExecutorObservation } from '@ai-usage/report-core/work-executors';
+import {
+  EXECUTOR_HARNESS_PROFILES,
+  type ExecutorDeclaration,
+  type ExecutorObservation,
+} from '@ai-usage/report-core/work-executors';
 import {
   type CandidateProvenance,
   qualifyReviewCandidates,
@@ -324,7 +328,7 @@ const routeStatusOf = (
     missing: boundedList(candidate.qualificationActions),
     model: candidate.model,
     poolId: candidate.resourceId ?? candidate.id,
-    provider: candidate.harness === 'claude-code' ? 'anthropic' : 'openai',
+    provider: EXECUTOR_HARNESS_PROFILES[candidate.harness].provider,
     quota: {
       observedAt: quota?.generatedAt ?? null,
       provenance: freshness(candidate.provenance.quota),

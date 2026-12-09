@@ -4,6 +4,7 @@ import {
   type DelegationEvaluationAuthor,
   type DelegationJobState,
 } from '@ai-usage/report-core/delegation-vocabulary';
+import { type ExecutorHarness, executorHarnessLabel } from '@ai-usage/report-core/work-executors';
 import type {
   DelegationCancelOutput,
   DelegationEvaluationViewWire,
@@ -55,12 +56,8 @@ export const delegationStateLabel = (state: DelegationJobState): string => STATE
 export const isEndedDelegationState = (state: DelegationJobState): boolean =>
   (DELEGATION_ENDED_STATES as readonly DelegationJobState[]).includes(state);
 
-export const delegationHarnessLabel = (harness: 'claude-code' | 'codex' | null): string => {
-  if (harness === 'claude-code') {
-    return 'Claude Code';
-  }
-  return harness === 'codex' ? 'Codex' : 'unknown harness';
-};
+export const delegationHarnessLabel = (harness: ExecutorHarness | null): string =>
+  harness === null ? 'unknown harness' : executorHarnessLabel(harness);
 
 export const shortJobId = (jobId: string): string => jobId.slice(0, 8);
 

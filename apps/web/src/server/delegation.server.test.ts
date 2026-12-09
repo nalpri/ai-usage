@@ -427,6 +427,33 @@ describe('delegation server: live reads', () => {
     ]);
   });
 
+  test('a Codex route is billed to the openai provider', async () => {
+    const [claudeDeclaration] = declared.executors.declarations;
+    if (claudeDeclaration === undefined) {
+      throw new Error('fixture: one executor declaration');
+    }
+    const withCodex: DelegationDeclarationsRead = {
+      ...declared,
+      executors: {
+        ...declared.executors,
+        declarations: [
+          ...declared.executors.declarations,
+          { ...claudeDeclaration, accountScope: 'work', harness: 'codex', model: 'gpt-5.3-codex' },
+        ],
+      },
+    };
+    const outcome = await getDelegationSettingsForServer({
+      mode: 'live',
+      readers: readers({ readDeclarations: () => Promise.resolve(withCodex) }),
+    });
+    if (outcome.kind !== 'ok') {
+      throw new Error(`settings: ${outcome.kind}`);
+    }
+    const codexRoute = outcome.data.routes.find((route) => route.harness === 'codex');
+    expect(codexRoute).toMatchObject({ accountScope: 'work', harness: 'codex', provider: 'openai' });
+    expect(outcome.data.routes.find((route) => route.harness === 'claude-code')?.provider).toBe('anthropic');
+  });
+
   test('counts observed models over every job from the tallies, not from a window of the newest jobs', async () => {
     const entries: unknown[] = [];
     const outcome = await getDelegationSettingsForServer({
