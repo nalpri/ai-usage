@@ -649,6 +649,26 @@ describe('qualifyReviewCandidates', () => {
     }
   });
 
+  test('an unreadable sign-in state names the status command of each CLI', () => {
+    const claudeUnknown = only(
+      qualify({ executorObservations: [observation({ authEvidence: 'exit 2 (unparsed)', authState: 'unknown' })] }),
+    );
+    expect(claudeUnknown).toMatchObject({ availability: 'unknown', provenance: { availability: 'unknown' } });
+    expect(claudeUnknown.qualificationActions).toEqual([
+      `Check \`claude auth status\` on machine ${MACHINE}: the collector could not read the sign-in state (exit 2 (unparsed))`,
+    ]);
+    const codexUnknown = only(
+      qualify({
+        declarations: [declaration({ harness: 'codex' })],
+        executorObservations: [codexObservation({ authEvidence: 'exit 2 (unparsed)', authState: 'unknown' })],
+        providers: [bareQuota('codex')],
+      }),
+    );
+    expect(codexUnknown.qualificationActions).toEqual([
+      `Check \`codex login status\` on machine ${MACHINE}: the collector could not read the sign-in state (exit 2 (unparsed))`,
+    ]);
+  });
+
   test('a stale or crossed-reset quota is named precisely and never restored', () => {
     const stale = only(qualify({ providers: [bareQuota('claude', { generatedAt: '2026-10-21T11:40:00.000Z' })] }));
     expect(stale.provenance.quota).toBe('stale');
