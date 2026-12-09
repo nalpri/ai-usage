@@ -391,10 +391,9 @@ test('production Work threads survive source refresh, follow-up transitions and 
     await expect(taskRow(page, threadId)).toContainText('PR #77');
     await openFullPageFromRow(page, threadId, DISCOVERED_TITLE);
     await page.locator('summary').filter({ hasText: 'GITHUB' }).click();
-    await expect(page.getByRole('link', { name: 'Open PR #77 on GitHub ↗', exact: true })).toHaveAttribute(
-      'href',
-      DISCOVERED_URL,
-    );
+    await expect(
+      page.getByRole('link', { name: 'Open PR #77 on GitHub (opens in a new tab)', exact: true }),
+    ).toHaveAttribute('href', DISCOVERED_URL);
     const before = await readDetail(request, threadId);
     expect(before.row.markers.pullRequests[0]).toMatchObject({ mergeable: 'mergeable', mergeStateStatus: 'CLEAN' });
     await clickEnd(page);
@@ -428,7 +427,7 @@ test('production Work threads survive source refresh, follow-up transitions and 
     await page.reload();
     await hydrated(page);
     await expectDone(page);
-    await page.getByRole('link', { name: '← My work', exact: true }).click();
+    await page.getByRole('link', { name: '← Work', exact: true }).click();
     await page.getByRole('tab', { name: DONE_TAB }).click();
     await expect(page.getByRole('tab', { name: DONE_TAB })).toHaveAttribute('aria-selected', 'true');
     await expect(taskRow(page, threadId)).toBeVisible();
@@ -466,7 +465,7 @@ test('production Work threads survive source refresh, follow-up transitions and 
     const ended = await readDetail(request, analysisId);
     expect(ended.row.thread.followRevision).toBe(analysis.row.thread.followRevision + 1);
     expect(ended.events.at(-1)?.acknowledgedRemainders).toEqual([]);
-    await page.getByRole('link', { name: '← My work', exact: true }).click();
+    await page.getByRole('link', { name: '← Work', exact: true }).click();
     await page.getByRole('tab', { name: DONE_TAB }).click();
     await expect(page.getByRole('tab', { name: DONE_TAB })).toHaveAttribute('aria-selected', 'true');
     await page.getByRole('searchbox', { name: 'Search tasks', exact: true }).fill(ANALYSIS_TITLE);

@@ -294,7 +294,7 @@ A job records three different things:
   `unstructured`); an automated check records which.
 - **Verification** — the calling model's check of the findings
   (`delegation.evaluate`, author `calling-model`).
-- **Acceptance** — yours, in **My work → Delegation results** at
+- **Acceptance** — yours, in **Work → Delegation results** at
   `/work/sessions#work-delegations-heading` (accepted, rejected, taken over).
   `/work` keeps the durable tasks; the session intake and delegation results
   remain secondary.
@@ -305,7 +305,7 @@ it started is gone.
 
 A job also records the worker's own harness session id, as the harness
 reported it at launch (`nativeSessionId`; `ai-usage delegation status` prints
-it as `Worker session`, and `delegation.status` returns it). **My work →
+it as `Worker session`, and `delegation.status` returns it). **Work →
 Delegation results** links a job to that session in the report ("Open session
 detail") once a collection has read the session into the current served
 report; until then it says the worker session is not in the current report

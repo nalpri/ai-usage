@@ -1448,32 +1448,57 @@ Corrections against the tree at `7f0918ea`:
   `git diff 7df7484b -- packages/usage-store/src/migration.ts | rg
   "^[+-].*(CREATE|ALTER|DROP|INSERT|UPDATE)"` finds nothing.
 
-### Packet F1 (2026-12-07)
+### Packet B without B3 (2026-12-07)
 
-- `apps/web/src/server/delegation.server.ts` has one module-private
-  `DelegationServerPorts` (`settings`, `jobs`, `job`, `save`, `simulate`,
-  `cancel`, `record`), typed through two aliases (`ReadPort`, `CommandPort`),
-  and one `delegationPortsFor(options)` that resolves the mode, calls
-  `options.signal?.throwIfAborted()`, then returns `demoPorts` (each method
-  answers `demoFailure()`), `e2ePorts(fixture)` or `livePorts`. Each exported
-  `…ForServer` keeps its signature and default `execute` and only delegates.
-  `modeGate` is gone; the order "mode resolved, abort checked, demo refused"
-  holds for all seven operations.
-- All three bundles live in `delegation.server.ts`. The e2e bundle is built
-  from the module loaded by `await import('./delegation-e2e-fixture.server')`
-  inside `delegationPortsFor` (the static import is `import type` only), so a
-  live path still never loads fixture code. It answers what each branch
-  answered: `delegationOk` around the fixture reads and the simulation,
-  `jobNotFound()` for a missing job, the fixture's own outcome for save,
-  `runtimeFailure()` for cancel and record. The live bodies are unchanged.
-- `mode === 'e2e'` and `mode === 'demo'` each appear once in the module, in
-  `delegationPortsFor`. Line count 961 before, 995 after (cap 1,000, no
-  suppression).
-- Tests: no assertion changed. One test added, because no test covered the
-  abort check that sits between the mode and the demo refusal: an aborted
-  request in demo mode is thrown as an `AbortError` by all seven operations
-  (13 tests before, 14 after).
-- F1.2: `sync-upload.server.ts` is left as it is. It already chooses once, in
-  `loadSyncUploadHandler`, for a single port (`stageHandoff`); a ports bundle
-  for one function would add a type without removing a branch.
-- F2 still waits for plan 137 packet D2.
+- Scope: steps B0, B1, B2 and B4. Step B3 (trimming `usage-store`
+  `writer.ts` and `reader.ts`) moved to a later item that runs after the rest
+  of this plan.
+- B0: plan 135's trust model is option 1 (ADR 0102, "the web listener trusts
+  every local process"), and `safeTokenEqual` had no importer, so
+  `packages/report-core/src/auth.ts` is deleted with its `./auth` key (it had
+  no test).
+- B1, on `b9546b58`: the loop printed five specifiers, not seven. Removed
+  keys: `@ai-usage/local-collectors/datasets`, `@ai-usage/report-core/auth`,
+  `@ai-usage/report-core/quota-window-duration`,
+  `@ai-usage/web-contract/rpc-procedure`, each from its `package.json` and
+  from `docs/public-package-interfaces.md` where it was listed. The modules
+  behind them stay where siblings import them relatively (`datasets.ts` is
+  reached only by its own test now; packet A deletes it).
+  `@ai-usage/local-collectors/codex-history` stays: the fixture strings of
+  `tools/check-package-boundaries.test.ts` import it. Design decision 5 had
+  nothing to do: `@ai-usage/usage-engine-runtime/recovery` and
+  `/source-control` gained importers since the plan was written
+  (`apps/usage-engine/src/main.ts`, `process.ts`, `process-backup.ts`), so
+  they stay and `tools/package-boundary-reviewed-rules.ts` is unchanged.
+- The report-core facade (`src/index.ts`, its `.` key and the "stable
+  pure-domain facade" line of the doc) is deleted (decision 4). Its one
+  importer, `apps/web/e2e/production-report.spec.ts`, imports
+  `collectionSourceDefinitions` from `@ai-usage/report-core/source-control`.
+- B2: `packages/local-collectors/src/index.ts` re-exports by name exactly
+  what other packages import from `@ai-usage/local-collectors`, all in
+  `packages/usage-engine-runtime/src/`: `createClaudeAgentSdkBatchSource`,
+  `ClaudeQuotaCollectionError`, type `ClaudeAgentSdkSourceOptions`,
+  `createCodexAppServerBatchSource`, `collectCodexRolloutQuotaBatch`,
+  `createOpenCodeUsageLimitsBatchSource`, `OpenCodeQuotaCollectionError`,
+  types `ProviderQuotaBatch` and `ProviderQuotaBatchSource`.
+- B4: `tools/check-public-package-exports.ts` stays a script (run by
+  `bun run lint`) and now also fails on an export key whose target is a file
+  under `./src/` and that no file other than its target imports (tests
+  count): `Export <key> of <package> is imported by no file; remove it or
+  import it.` Targets outside `./src/` and wildcard keys are not checked. The
+  importer scan reads the same files with the same exclusions as the import
+  scan (Stryker sandboxes and worktrees under `.claude` included). One
+  addition the plan did not foresee: a `Bun.resolveSync('@ai-usage/…')`
+  counts as an importer, because `tools/check-theme-token-references.ts`
+  locates `@ai-usage/design-system/preset` that way and nothing imports that
+  key; it is not held to the declared-key rule, because
+  `packages/design-system/src/design-entrypoints.test.ts` resolves an
+  undeclared key on purpose to assert that it fails. No exception list.
+  `tools/check-public-package-exports.test.ts` (fixture workspaces, run as a
+  script) gained eight cases: an unimported source key, a key imported only
+  by a test, a key imported only by its own target, a key outside `./src/`,
+  importers in a sandbox or nested worktree not counting, a `Bun.resolveSync`
+  importer, a `Bun.resolveSync` of an undeclared key, and the real
+  repository. On the base tree with the new rule, the real repository failed
+  on the four removed keys (plus `./preset` before the resolution form was
+  counted).

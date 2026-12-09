@@ -3,10 +3,13 @@ import {
   contractSchema,
   decodeOwned,
   EmptyObject,
+  foreignFormat,
   handParser,
 } from '@ai-usage/report-core/schema-boundary';
+import * as Exit from 'effect/Exit';
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
+import * as SchemaIssue from 'effect/SchemaIssue';
 import { custom, maxLength, minLength, pipe, regex, strictObject, string } from 'valibot';
 
 const MAX_PUBLIC_MESSAGE_CHARACTERS = 512;
@@ -170,3 +173,38 @@ export const PublicReason = Schema.String.check(
   Schema.isMaxLength(MAX_PUBLIC_REASON_CHARACTERS, { message: 'Public error reasons exceed the character limit.' }),
   Schema.isPattern(SAFE_PUBLIC_REASON_PATTERN, { message: 'Public error reasons must be stable lowercase tokens.' }),
 );
+
+/** A struct member of `taggedUnion`: its `Tag` field is one literal. */
+type TaggedMember<Tag extends string> = Schema.Struct<
+  { readonly [K in Tag]: Schema.Literal<string | boolean> } & Schema.Struct.Fields
+>;
+
+/**
+ * A union discriminated by its `tag` field, read the way valibot `variant` reads it: the tag is
+ * decoded first, so an unknown or missing tag is one issue at the tag's own path (`Schema.Union`
+ * reports it at the union's path instead), then only the member that tag names decodes the value,
+ * with the caller's parse options.
+ */
+export const taggedUnion = <const Tag extends string, const Members extends readonly TaggedMember<Tag>[]>(
+  tag: Tag,
+  members: Members,
+) => {
+  const tags = members.map((member) => member.fields[tag].literal);
+  const byTag = new Map<unknown, Members[number]>(members.map((member) => [member.fields[tag].literal, member]));
+  const readTag = Schema.decodeUnknownResult(Schema.Struct({ [tag]: Schema.Literals(tags) }), foreignFormat);
+  return Schema.declareConstructor<Members[number]['Type'], Members[number]['Encoded']>()(
+    [],
+    () => (input, _self, options) => {
+      const tagged = readTag(input);
+      if (Result.isFailure(tagged)) {
+        return Exit.fail(tagged.failure.issue);
+      }
+      const member = byTag.get(tagged.success[tag]);
+      if (member === undefined) {
+        return Exit.fail(new SchemaIssue.InvalidValue({ message: `Unknown ${tag}.` }));
+      }
+      const decoded = Schema.decodeUnknownResult(member, options)(input);
+      return Result.isSuccess(decoded) ? Exit.succeed(decoded.success) : Exit.fail(decoded.failure.issue);
+    },
+  );
+};

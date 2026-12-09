@@ -689,6 +689,7 @@ describe('scheduled source adapters', () => {
       const error = failure?._tag === 'Fail' ? failure.error : exit;
       expect(error).toMatchObject({
         _tag: 'SourceRunError',
+        kind: 'config-invalid',
         message: `The ai-usage config is invalid: ${configPath}`,
         sourceId: 'cursor.sessions',
       });
@@ -731,6 +732,8 @@ describe('scheduled source adapters', () => {
         message: 'The source failed while reading or persisting local data.',
         sourceId: 'cursor.sessions',
       });
+      // A refused export is not the ai-usage config: the run is a plain source failure.
+      expect(error instanceof SourceRunError ? error.kind : 'not a SourceRunError').toBeUndefined();
       expect(claudeResult).toMatchObject({ changed: true, inputCount: 1 });
     } finally {
       rmSync(root, { force: true, recursive: true });
@@ -857,6 +860,157 @@ describe('scheduled source adapters', () => {
       const { cause, message } = expected(configPath);
       expect(error).toMatchObject({ _tag: 'SourceRunError', message, sourceId: 'cursor.sessions' });
       expect(error instanceof SourceRunError ? error.cause : undefined).toBeInstanceOf(cause);
+      expect(error instanceof SourceRunError ? error.kind : 'not a SourceRunError').toBe(
+        cause === LocalHistoryError ? 'config-invalid' : undefined,
+      );
+    } finally {
+      rmSync(root, { force: true, recursive: true });
+    }
+  });
+
+  // The GitHub and Jira runs read the config like Cursor: a config that cannot be used fails the run as a config
+  // failure, never as an input that went away, and the other sources of the pass still run.
+  test.each([
+    ['github.pull-requests', { ghAvailable: () => true }],
+    ['jira.issues', { acliAvailable: () => true }],
+  ] as const)(
+    'fails the %s run on an invalid home config and still runs the other sources',
+    async (sourceId, executable) => {
+      const root = mkdtempSync(path.join(tmpdir(), 'engine-source-work-fact-config-'));
+      try {
+        const home = path.join(root, 'home');
+        const storage = createLocalHistoryStorage(home);
+        writeClaudeSession(home);
+        const configPath = aiUsageConfigPath(storage);
+        mkdirSync(path.dirname(configPath), { recursive: true });
+        writeFileSync(configPath, '{"projectAliases":7}', { mode: 0o600 });
+        const registry = await createRegistry(home, { configCwd: root, ...executable });
+        const source = registry.get(sourceId);
+        const claude = registry.get('claude.sessions');
+        if (!(source && claude)) {
+          throw new Error('A source is missing');
+        }
+
+        const detection = await Effect.runPromise(source.detect);
+        const exit = await Effect.runPromiseExit(source.run(progressContext([])));
+        const claudeResult = await Effect.runPromise(claude.run(progressContext([])));
+
+        expect(detection.availability).toBe('misconfigured');
+        const failure = Exit.isFailure(exit) ? exit.cause.reasons.find((reason) => reason._tag === 'Fail') : undefined;
+        const error = failure?._tag === 'Fail' ? failure.error : exit;
+        expect(error).toMatchObject({
+          _tag: 'SourceRunError',
+          kind: 'config-invalid',
+          message: `The ai-usage config is invalid: ${configPath}`,
+          sourceId,
+        });
+        const cause = error instanceof SourceRunError ? error.cause : undefined;
+        expect(cause).toBeInstanceOf(LocalHistoryError);
+        expect(cause).toMatchObject({ path: configPath });
+        expect(claudeResult).toMatchObject({ changed: true, inputCount: 1 });
+      } finally {
+        rmSync(root, { force: true, recursive: true });
+      }
+    },
+  );
+
+  // A config repaired between the run's detection and its second read is a normal run: here the repaired config
+  // disables the source, so the run records the policy instead of calling the CLI.
+  test.each([
+    ['github.pull-requests', { ghAvailable: () => true }, '{"github":{"enabled":false}}'],
+    ['jira.issues', { acliAvailable: () => true }, '{"jira":{"enabled":false}}'],
+  ] as const)(
+    'runs %s as detected when its config is repaired after the run detected it',
+    async (sourceId, executable, repaired) => {
+      const root = mkdtempSync(path.join(tmpdir(), 'engine-source-work-fact-repaired-'));
+      try {
+        const home = path.join(root, 'home');
+        const storage = createLocalHistoryStorage(home);
+        const configPath = aiUsageConfigPath(storage);
+        mkdirSync(path.dirname(configPath), { recursive: true });
+        writeFileSync(configPath, repaired, { mode: 0o600 });
+        let configReads = 0;
+        const repairedAfterFirstRead: typeof storage = {
+          ...storage,
+          readText: (filePath, ...rest) => {
+            if (filePath === configPath) {
+              configReads++;
+              if (configReads === 1) {
+                return Effect.succeed('{"projectAliases":7}');
+              }
+            }
+            return storage.readText(filePath, ...rest);
+          },
+        };
+        const registry = await Effect.runPromise(
+          createScheduledSourceRegistry({ ...isolatedSourceOptions, ...executable, configCwd: root, machine }).pipe(
+            Effect.provideService(LocalHistoryStorage, repairedAfterFirstRead),
+          ),
+        );
+        const source = registry.get(sourceId);
+        if (!source) {
+          throw new Error('The source is missing');
+        }
+
+        const result = await Effect.runPromise(source.run(progressContext([])));
+
+        expect(configReads).toBeGreaterThan(1);
+        expect(result.unavailable?.code).toBe('policy-disabled');
+      } finally {
+        rmSync(root, { force: true, recursive: true });
+      }
+    },
+  );
+
+  // A config valid when the run detects the source and broken when the run body reads it again is a config failure
+  // too, never a plain run failure.
+  test.each([
+    ['github.pull-requests', { ghAvailable: () => true }],
+    ['jira.issues', { acliAvailable: () => true }],
+  ] as const)('fails the %s run when its config breaks after the run detected it', async (sourceId, executable) => {
+    const root = mkdtempSync(path.join(tmpdir(), 'engine-source-work-fact-broken-'));
+    try {
+      const home = path.join(root, 'home');
+      const storage = createLocalHistoryStorage(home);
+      const configPath = aiUsageConfigPath(storage);
+      mkdirSync(path.dirname(configPath), { recursive: true });
+      writeFileSync(configPath, '{}', { mode: 0o600 });
+      let configReads = 0;
+      const brokenAfterFirstRead: typeof storage = {
+        ...storage,
+        readText: (filePath, ...rest) => {
+          if (filePath === configPath) {
+            configReads++;
+            if (configReads > 1) {
+              return Effect.succeed('{"projectAliases":7}');
+            }
+          }
+          return storage.readText(filePath, ...rest);
+        },
+      };
+      const registry = await Effect.runPromise(
+        createScheduledSourceRegistry({ ...isolatedSourceOptions, ...executable, configCwd: root, machine }).pipe(
+          Effect.provideService(LocalHistoryStorage, brokenAfterFirstRead),
+        ),
+      );
+      const source = registry.get(sourceId);
+      if (!source) {
+        throw new Error('The source is missing');
+      }
+      configReads = 0;
+
+      const exit = await Effect.runPromiseExit(source.run(progressContext([])));
+
+      expect(configReads).toBe(2);
+      const failure = Exit.isFailure(exit) ? exit.cause.reasons.find((reason) => reason._tag === 'Fail') : undefined;
+      const error = failure?._tag === 'Fail' ? failure.error : exit;
+      expect(error).toMatchObject({
+        _tag: 'SourceRunError',
+        kind: 'config-invalid',
+        message: `The ai-usage config is invalid: ${configPath}`,
+        sourceId,
+      });
+      expect(error instanceof SourceRunError ? error.cause : undefined).toMatchObject({ path: configPath });
     } finally {
       rmSync(root, { force: true, recursive: true });
     }
@@ -4158,6 +4312,262 @@ describe('source run branches (plan 127 characterization)', () => {
         cause: expect.objectContaining({ reason: 'store-missing' }),
         sourceId: 'claude.sessions',
       });
+    } finally {
+      rmSync(home, { force: true, recursive: true });
+    }
+  });
+
+  test('a run whose store cannot tell its generations fails', async () => {
+    const home = mkdtempSync(path.join(tmpdir(), 'engine-store-generations-unread-'));
+    try {
+      const dbPath = usageStorePath(home);
+      writeClaudeSession(home);
+      await Effect.runPromise(initializeUsageStore({ dbPath }));
+      const { Database } = await import('bun:sqlite');
+      const writable = new Database(dbPath);
+      try {
+        writable.exec("DELETE FROM usage_store_metadata WHERE key = 'generation'");
+      } finally {
+        writable.close();
+      }
+      const source = createSessionSource({
+        adapter: () => Effect.succeed(HARNESS_ADAPTERS.claude),
+        dbPath,
+        detect: Effect.succeed({ availability: 'detected', reason: { code: 'none' } } satisfies SourceDetectionResult),
+        id: 'claude.sessions',
+        label: 'Claude sessions',
+        machine,
+        now: () => new Date('2026-07-16T10:00:00.000Z'),
+        storage: createLocalHistoryStorage(home),
+      });
+
+      const exit = await Effect.runPromiseExit(source.run(progressContext([])));
+
+      // Only a store that does not exist yet reads as zero generations; any other read failure fails the run.
+      const failure = Exit.isFailure(exit) ? exit.cause.reasons.find((reason) => reason._tag === 'Fail') : undefined;
+      expect(failure?._tag === 'Fail' ? failure.error : exit).toMatchObject({
+        _tag: 'SourceRunError',
+        cause: expect.objectContaining({ operation: 'queryUsageStoreGenerations', reason: 'storage-failure' }),
+        sourceId: 'claude.sessions',
+      });
+      const store = new Database(dbPath, { readonly: true });
+      try {
+        expect(store.query('SELECT COUNT(*) AS count FROM usage_rows').get()).toEqual({ count: 0 });
+      } finally {
+        store.close();
+      }
+    } finally {
+      rmSync(home, { force: true, recursive: true });
+    }
+  });
+
+  test('a run whose detection no longer finds the input answers unavailable without collecting', async () => {
+    const home = mkdtempSync(path.join(tmpdir(), 'engine-run-unavailable-'));
+    try {
+      writeClaudeSession(home);
+      let adapterCalls = 0;
+      // The detection writes into the progress list, so the order of the phase and the detection shows.
+      const progress: unknown[] = [];
+      const source = createSessionSource({
+        adapter: () =>
+          Effect.sync(() => {
+            adapterCalls += 1;
+            return HARNESS_ADAPTERS.claude;
+          }),
+        dbPath: usageStorePath(home),
+        detect: Effect.sync(() => {
+          progress.push('detect');
+          return {
+            availability: 'not-detected',
+            reason: { code: 'input-missing', message: 'Gone.' },
+          } satisfies SourceDetectionResult;
+        }),
+        id: 'claude.sessions',
+        label: 'Claude sessions',
+        machine,
+        now: () => new Date('2026-07-16T10:00:00.000Z'),
+        storage: createLocalHistoryStorage(home),
+      });
+
+      const result = await Effect.runPromise(source.run(progressContext(progress)));
+
+      expect(result).toEqual({
+        changed: false,
+        inputCount: 0,
+        outputCount: 0,
+        servedProjectionChanged: false,
+        unavailable: { code: 'run-unavailable', message: 'The supported local input is no longer available.' },
+        warnings: [],
+      });
+      expect(adapterCalls).toBe(0);
+      expect(progress).toEqual([{ phase: 'reading' }, 'detect']);
+    } finally {
+      rmSync(home, { force: true, recursive: true });
+    }
+  });
+
+  test('a Codex pass whose detection no longer finds the input still marks the last collection incomplete', async () => {
+    const home = mkdtempSync(path.join(tmpdir(), 'engine-codex-unavailable-start-'));
+    try {
+      const dbPath = usageStorePath(home);
+      const observation: CodexWorkObservation = {
+        forkedFromId: null,
+        format: 'codex-work-v1',
+        lastEventAt: parseCanonicalInstant('2026-07-16T09:00:00.000Z'),
+        latestUserMessageAt: null,
+        omittedRequests: 0,
+        originator: null,
+        rejectedRecords: 0,
+        requests: [],
+        source: null,
+        sourceSessionId: 'unavailable-start-session',
+        threadSource: null,
+      };
+      const adapter: HarnessAdapter = {
+        collectResult: Effect.succeed({ rows: [], warnings: [], workObservations: [observation] }),
+        metadata: HARNESS_METADATA.codex,
+      };
+      let availability: SourceDetectionResult = { availability: 'detected', reason: { code: 'none' } };
+      const source = createSessionSource({
+        adapter: () => Effect.succeed(adapter),
+        dbPath,
+        detect: Effect.sync(() => availability),
+        id: 'codex.sessions',
+        label: 'Codex sessions',
+        machine,
+        now: () => new Date('2026-07-16T10:00:00.000Z'),
+        storage: createLocalHistoryStorage(home),
+      });
+      const coverage = async () =>
+        (
+          await Effect.runPromise(
+            queryCodexWorkObservations({
+              dbPath,
+              machineId: machine.id,
+              sourceSessionIds: [observation.sourceSessionId],
+            }),
+          )
+        ).incompleteSessionIds;
+      await Effect.runPromise(source.run(progressContext([])));
+      expect(await coverage()).toEqual([]);
+
+      availability = { availability: 'not-detected', reason: { code: 'input-missing', message: 'Gone.' } };
+      const progress: unknown[] = [];
+      const result = await Effect.runPromise(source.run(progressContext(progress)));
+
+      expect(result.unavailable?.code).toBe('run-unavailable');
+      expect(progress).toEqual([{ phase: 'reading' }]);
+      // The pass opened a new collection before its detection, so the older complete one no longer reads as current.
+      expect(await coverage()).toEqual([observation.sourceSessionId]);
+    } finally {
+      rmSync(home, { force: true, recursive: true });
+    }
+  });
+
+  test('a Claude Desktop run whose registry is gone still records its sweep as truncated', async () => {
+    const home = mkdtempSync(path.join(tmpdir(), 'engine-desktop-unavailable-sweep-'));
+    try {
+      writeClaudeDesktopRegistry(home);
+      let now = new Date('2026-10-20T12:00:00.000Z');
+      const registry = await createRegistry(home, { codexLiveAvailable: () => false, now: () => now });
+      const source = registry.get('claude.desktop-sessions');
+      const { Database } = await import('bun:sqlite');
+      // The store exports no read of the sweep record to this package; read its row directly.
+      const sweep = () => {
+        const db = new Database(usageStorePath(home), { readonly: true });
+        try {
+          return db
+            .query(
+              'SELECT machine_id, collected_at, files_seen, files_parsed, truncated FROM claude_desktop_collection_state',
+            )
+            .all();
+        } finally {
+          db.close();
+        }
+      };
+      await Effect.runPromise(source?.run(progressContext([])) ?? Effect.die('missing source'));
+      expect(sweep()).toMatchObject([{ truncated: 0 }]);
+
+      rmSync(path.join(home, '.config', 'Claude'), { force: true, recursive: true });
+      now = new Date('2026-10-20T12:05:00.000Z');
+      const progress: unknown[] = [];
+      const result = await Effect.runPromise(source?.run(progressContext(progress)) ?? Effect.die('missing source'));
+
+      expect(result.unavailable?.code).toBe('run-unavailable');
+      expect(progress).toEqual([{ phase: 'reading' }]);
+      expect(sweep()).toEqual([
+        { collected_at: now.toISOString(), files_parsed: 0, files_seen: 0, machine_id: machine.id, truncated: 1 },
+      ]);
+    } finally {
+      rmSync(home, { force: true, recursive: true });
+    }
+  });
+
+  test('a Jira run whose detection no longer finds acli records a disabled run and names the reason', async () => {
+    const home = mkdtempSync(path.join(tmpdir(), 'engine-jira-unavailable-'));
+    try {
+      const calls: BoundedProcessOptions[] = [];
+      const registry = await createRegistry(home, {
+        acliAvailable: () => false,
+        workFactProcessRunner: fakeJiraRunner(calls),
+      });
+      const source = registry.get('jira.issues');
+      const detection = await Effect.runPromise(source?.detect ?? Effect.die('missing source'));
+      const progress: unknown[] = [];
+
+      const result = await Effect.runPromise(source?.run(progressContext(progress)) ?? Effect.die('missing source'));
+
+      expect(detection.availability).toBe('not-detected');
+      expect(result).toEqual({
+        changed: false,
+        inputCount: 0,
+        outputCount: 0,
+        unavailable: detection.reason,
+        warnings: [],
+      });
+      expect(calls).toEqual([]);
+      expect(progress).toEqual([{ phase: 'discovering' }]);
+      const { runs } = await Effect.runPromise(queryWorkFactRunStates({ dbPath: usageStorePath(home) }));
+      expect(runs).toEqual([
+        expect.objectContaining({ disabled: true, message: 'acli not installed', sourceId: 'jira.issues' }),
+      ]);
+    } finally {
+      rmSync(home, { force: true, recursive: true });
+    }
+  });
+
+  test('a Work fact run whose detection answers misconfigured fails as a config failure, collects nothing and records no run', async () => {
+    const home = mkdtempSync(path.join(tmpdir(), 'engine-work-fact-misconfigured-'));
+    try {
+      const dbPath = usageStorePath(home);
+      await Effect.runPromise(initializeUsageStore({ dbPath }));
+      writeHomeConfig(home, { github: { enabled: 'yes' }, jira: { enabled: 'yes' } });
+      const calls: BoundedProcessOptions[] = [];
+      const registry = await createRegistry(home, {
+        acliAvailable: () => true,
+        ghAvailable: () => true,
+        workFactProcessRunner: fakeJiraRunner(calls),
+      });
+      for (const id of ['jira.issues', 'github.pull-requests'] as const) {
+        const source = registry.get(id);
+        const detection = await Effect.runPromise(source?.detect ?? Effect.die('missing source'));
+        const progress: unknown[] = [];
+
+        const exit = await Effect.runPromiseExit(
+          source?.run(progressContext(progress)) ?? Effect.die('missing source'),
+        );
+
+        expect(detection.availability).toBe('misconfigured');
+        const failure = Exit.isFailure(exit) ? exit.cause.reasons.find((reason) => reason._tag === 'Fail') : undefined;
+        expect(failure?._tag === 'Fail' ? failure.error : exit).toMatchObject({
+          _tag: 'SourceRunError',
+          kind: 'config-invalid',
+          sourceId: id,
+        });
+        expect(progress).toEqual([{ phase: 'discovering' }]);
+      }
+      expect(calls).toEqual([]);
+      expect((await Effect.runPromise(queryWorkFactRunStates({ dbPath }))).runs).toEqual([]);
     } finally {
       rmSync(home, { force: true, recursive: true });
     }

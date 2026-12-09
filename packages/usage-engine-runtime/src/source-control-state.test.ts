@@ -423,6 +423,33 @@ describe('source control state transitions', () => {
     expect(finished.state.sources['claude.sessions'].reason.code).toBe(reason);
   });
 
+  // A run that cannot use the ai-usage config says so: the operator fixes the config, not the input.
+  test.each([
+    ['config-invalid', { code: 'misconfigured', message: 'The source configuration is invalid.' }],
+    [
+      'source-run-error',
+      { code: 'run-failed', message: 'The source run failed; previously stored data was preserved.' },
+    ],
+  ] as const)('records the reason of a run that failed as %s, keeping availability', (failureKind, reason) => {
+    const initial = detectedState('cursor.sessions');
+    const queued = admitSourceJob(initial, 'cursor.sessions', true, 10, 'detection');
+    const started = startSourceJobTransition(queued.state, queued.decision!, 11);
+    const finished = finishSourceJobTransition(
+      started.state,
+      queued.decision!,
+      11,
+      started.decision.rtkTargetGeneration,
+      { _tag: 'failed', cause: { tag: 'SourceRunError' }, failureKind },
+      12,
+    );
+
+    const source = finished.state.sources['cursor.sessions'];
+    expect(source.lastOutcome).toBe('failed');
+    expect(source.reason).toEqual(reason);
+    expect(source.availability).toBe('detected');
+    expect(source.lastSuccessAt).toBeUndefined();
+  });
+
   test('does not record a first success when a source run times out', () => {
     const initial = detectedState('claude.sessions');
     const queued = admitSourceJob(initial, 'claude.sessions', true, 10, 'detection');
