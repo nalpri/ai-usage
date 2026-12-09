@@ -1823,3 +1823,33 @@ cost to estimate, and the census only served that estimate.
 **Operator.** Back up the usage store before the first start on the data branch (`docs/local-store-upgrade.md`,
 "Claude sub-agent sidecars", point 6 and Rollback). `docs/public-package-interfaces.md` now lists
 `./codex-session-reading` in place of the removed `./internal/codex-history`.
+
+### 2026-12-09 — Follow-up: lost transcript lines named by cause
+
+The session detail gave one grouping coverage reason, `record-oversized`, for two losses: a line over the reader's
+per-line bound, and a line the reader could not use as a record (not JSON; for Codex also a record without a readable
+timestamp). Rule: a coverage reason names one cause. A line too large for the reader is `record-oversized`, a line the
+reader could not use as a record is `record-malformed`, and a session with both carries both reasons with the summed
+omitted count. Reason: the two have different remedies, and the panel's sentence must be true of the session it
+describes; collection already warns about them apart (`oversizedHistoryLine`, `malformedHistoryLine`).
+
+- `packages/report-core/src/session-detail.ts`: `record-malformed` joins `sessionDetailCoverageReasons` in sorted position (widened only;
+  the parser and the web contract accept it through that list).
+- `LM/transcript-lost-lines.ts` (new, internal: not a package export): the one `withLostLines`, taking the two counts
+  apart. It replaces the two copies packet A and C1 left in `LM/claude-session-analysis.ts` and
+  `LM/codex-session-reading.ts`. A new module because the two readings share no module about the session detail, and
+  `LM/session-detail.ts` imports both readings.
+- Panel (`apps/web/src/lib/features/sessions/detail/rounds-model.ts`): `record-oversized` now reads "some transcript lines were too large to read" (before:
+  "some transcript lines were too large or malformed to read"); `record-malformed` reads "some transcript lines could
+  not be read as records".
+- Tests: report-core accepts the new reason alone and with `record-oversized`, and still refuses an unknown one; both
+  readings give `record-malformed`, `record-oversized` or both on a fixture with an invalid line, an undated Codex
+  record, an oversized line, or several; a Claude session already partial for unattributed activity keeps its reason
+  and gains the cause; the helper's own test pins an unknown omitted count staying unknown. Two collector tests that
+  encoded the old single reason (`LC/claude-history.test.ts` fixture 4, `LC/codex-history.test.ts` C1 parity) now
+  expect the split.
+
+No cache version moved (Claude 28, Codex 30 on this branch): the detail is computed per read from the transcript, and
+the counts it splits (`unparseableLines` and `oversizedLines` of the Claude reading, `malformedLines` and
+`oversizedLines` of the Codex reading) were already read or cached as they are. Nothing stored changes, so there is no
+upgrade step.

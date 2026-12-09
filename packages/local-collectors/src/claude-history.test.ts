@@ -676,10 +676,11 @@ describe('one Claude reading for collection and detail (plan 146 packet A charac
     const { analysis, status } = await analyzeAgainstReport(home, row, 'torn-line');
     expect(status).toBe('matches-report');
     // Changed by packet A (before: complete, the line dropped silently): the detail reports the line
-    // it could not read, and its projection still equals the row.
+    // it could not read, and its projection still equals the row. The torn line is not JSON, so its
+    // reason is `record-malformed` (before the split: `record-oversized` for every lost line).
     expect(analysis.detail.coverage.grouping).toEqual({
       omittedCount: 1,
-      reasons: ['record-oversized'],
+      reasons: ['record-malformed'],
       status: 'partial',
     });
   });
