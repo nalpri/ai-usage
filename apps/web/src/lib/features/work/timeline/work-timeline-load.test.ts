@@ -1,5 +1,10 @@
 import { describe, expect, test } from 'bun:test';
-import type { WorkThreadRow, WorkThreadSourceStatus } from '@ai-usage/report-core/work-thread-view';
+import { readWorkThread } from '@ai-usage/report-core/work-thread-situation';
+import type {
+  WorkThreadAssembledRow,
+  WorkThreadRow,
+  WorkThreadSourceStatus,
+} from '@ai-usage/report-core/work-thread-view';
 import {
   parseWorkThreadsListOutput,
   type WorkThreadsListInput,
@@ -65,20 +70,26 @@ interface PageInput {
   readonly generatedAt?: string;
   readonly nextCursor?: string | null;
   readonly projects?: readonly string[];
-  readonly rows?: readonly WorkThreadRow[];
+  readonly rows?: readonly WorkThreadAssembledRow[];
   readonly sources?: readonly WorkThreadSourceStatus[];
 }
-/** Parsed like a real answer, so a page the contract would refuse cannot pass for one here. */
-const page = (input: PageInput = {}): WorkThreadsListOutput =>
-  parseWorkThreadsListOutput({
+/**
+ * Parsed like a real answer, so a page the contract would refuse cannot pass for one here. Its rows
+ * carry the reading the server computes for them, from this page's sources and time.
+ */
+const page = (input: PageInput = {}): WorkThreadsListOutput => {
+  const generatedAt = input.generatedAt ?? seed.generatedAt;
+  const sources = input.sources ?? [];
+  return parseWorkThreadsListOutput({
     ...seed,
     counts: input.counts ?? { done: 0, open: 0 },
-    generatedAt: input.generatedAt ?? seed.generatedAt,
+    generatedAt,
     nextCursor: input.nextCursor ?? null,
     projects: input.projects ?? [],
-    rows: input.rows ?? [],
-    sources: input.sources ?? [],
+    rows: (input.rows ?? []).map((item) => ({ ...item, reading: readWorkThread(item, sources, generatedAt) })),
+    sources,
   });
+};
 /** A page the server could not read: the client rejects with the procedure's defined error. */
 const unavailable = new ORPCError('Unavailable', {
   data: {},
@@ -317,7 +328,7 @@ describe('reading the whole task timeline', () => {
       truncated,
     ]);
   });
-  test('each task keeps the source statuses of the page it was read from, so its hint is the list one', async () => {
+  test('each task keeps the reading of the page it was read from, so its hint is the list one', async () => {
     const unread: WorkThreadSourceStatus = { ...ok('sessions'), message: 'Collection failed.', state: 'failed' };
     const { client } = scripted({
       'open:': page({ nextCursor: 'open-2', rows: [linked(1)], sources: [ok('sessions'), ok('github')] }),
@@ -325,29 +336,24 @@ describe('reading the whole task timeline', () => {
       'open:open-2': page({ rows: [linked(2), linked(1)], sources: [unread] }),
       'done:': page({ rows: [linked(3)], sources: [ok('sessions')] }),
     });
-    const result = await readWorkTimeline(client, unfiltered);
-    const data = result;
-    expect([...data.rowSources]).toEqual([
-      [linked(1).thread.threadId, [ok('sessions'), ok('github')]],
-      [linked(2).thread.threadId, [unread]],
-      [linked(3).thread.threadId, [ok('sessions')]],
-    ]);
-    // What is displayed stays the worst of all pages.
+    const data = await readWorkTimeline(client, unfiltered);
+    // What is displayed stays the worst of all pages; a task's reading stays the one of its own page.
     expect(data.sources).toEqual([unread, ok('github')]);
-    const hints = (sourcesOf: (threadId: string) => readonly WorkThreadSourceStatus[]) =>
-      timelineLanes({
-        grouping: 'attention',
-        now: data.generatedAt,
-        rows: data.rows,
-        scale: timelineScale(timelineDomain(data.generatedAt, 'UTC', []), data.generatedAt, 'UTC'),
-        sourcesOf,
-      }).map((lane) => [lane.key, ids(lane.tasks.map((task) => task.row))]);
-    expect(hints((threadId) => data.rowSources.get(threadId) ?? data.sources)).toEqual([
+    expect(data.rows.map((item) => item.reading.situation.hint)).toEqual([
+      'ready-to-close',
+      'undecided',
+      'ready-to-close',
+    ]);
+    const hints = timelineLanes({
+      grouping: 'attention',
+      now: data.generatedAt,
+      rows: data.rows,
+      scale: timelineScale(timelineDomain(data.generatedAt, 'UTC', []), data.generatedAt, 'UTC'),
+    }).map((lane) => [lane.key, ids(lane.tasks.map((task) => task.row))]);
+    expect(hints).toEqual([
       ['undecided', ids([linked(2)])],
       ['ready-to-close', ids([linked(1), linked(3)])],
     ]);
-    // Qualified by the worst of all pages, the two tasks whose sessions were read would be left to decide.
-    expect(hints(() => data.sources)).toEqual([['undecided', ids([linked(1), linked(2), linked(3)])]]);
   });
 });
 

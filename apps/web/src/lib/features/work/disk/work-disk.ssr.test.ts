@@ -3,14 +3,16 @@ import { fileURLToPath } from 'node:url';
 import { type CanonicalInstant, parseCanonicalInstant } from '@ai-usage/report-core/canonical-instant';
 import type { CheckoutStatusObservation, PullRequestObservation } from '@ai-usage/report-core/work-attention';
 import { branchLinkKey } from '@ai-usage/report-core/work-thread';
+import { readWorkThread } from '@ai-usage/report-core/work-thread-situation';
 import type {
+  WorkThreadAssembledRow,
   WorkThreadLocalMarker,
   WorkThreadPullRequestMarker,
   WorkThreadRow,
   WorkThreadSourceStatus,
 } from '@ai-usage/report-core/work-thread-view';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
-import type { Component } from 'svelte';
+import { type Component, createRawSnippet } from 'svelte';
 import { createServer } from 'vite';
 
 const GROUP_HEADING_PATTERN = /<h2 id="wd-group-[a-z-]+">(.*?)<\/h2>/g;
@@ -22,7 +24,11 @@ const server = await createServer({
   configFile: false,
   optimizeDeps: { exclude: ['svelte'], noDiscovery: true },
   plugins: [svelte()],
-  resolve: { conditions: ['svelte'], dedupe: ['svelte'] },
+  resolve: {
+    alias: { '$app/env': fileURLToPath(new URL('../../sync/sync-ssr-environment.fixture.ts', import.meta.url)) },
+    conditions: ['svelte'],
+    dedupe: ['svelte'],
+  },
   root: fileURLToPath(new URL('../../../../../../../', import.meta.url)),
   server: { hmr: false, middlewareMode: true, watch: null, ws: false },
   ssr: { noExternal: true },
@@ -34,6 +40,17 @@ if (!(typeof module === 'object' && module !== null && 'default' in module && ty
   throw new Error('Missing work-disk-table component');
 }
 const Table = module.default as Component;
+const loadComponent = async (path: string): Promise<Component> => {
+  const loaded: unknown = await server.ssrLoadModule(path);
+  if (!(typeof loaded === 'object' && loaded !== null && 'default' in loaded && typeof loaded.default === 'function')) {
+    throw new Error(`Missing ${path}`);
+  }
+  return loaded.default as Component;
+};
+const [View, WithQueryClient] = await Promise.all([
+  loadComponent('/apps/web/src/lib/features/work/disk/work-disk-view.svelte'),
+  loadComponent('/apps/web/src/lib/features/work/threads/work-query-client.fixture.svelte'),
+]);
 const renderer: unknown = await server.ssrLoadModule('svelte/server');
 if (
   !(typeof renderer === 'object' && renderer !== null && 'render' in renderer && typeof renderer.render === 'function')
@@ -135,51 +152,54 @@ const pullRequest = (number: number, overrides: Partial<PullRequestObservation>)
     role: null,
   };
 };
+/** A row as production serves it, read against this page's sources (none) and time. */
+const served = (row: WorkThreadAssembledRow): WorkThreadRow => ({ ...row, reading: readWorkThread(row, [], NOW) });
 const task = (
   threadId: string,
   local: readonly WorkThreadLocalMarker[],
   pullRequests: readonly WorkThreadPullRequestMarker[] = [],
   done = false,
-): WorkThreadRow => ({
-  afterDone: null,
-  combinedThreads: [],
-  delegatedSessionCount: 0,
-  firstActivityAt: LONG_AGO,
-  lastActivityAt: HOUR_AGO,
-  links: [],
-  markers: { jiraIssues: [], local, pullRequests },
-  marks: [],
-  nativeRequestCoverage: 'complete',
-  nativeRequests: [],
-  runningSessions: 0,
-  sessionCount: 0,
-  thread: {
-    createdAt: LONG_AGO,
-    doneAt: done ? HOUR_AGO : null,
-    doneReason: null,
-    followRevision: 1,
-    followState: done ? 'done' : 'following',
-    intent: null,
-    machineId: MACHINE,
-    note: null,
-    objective: null,
-    origin: 'user',
-    originKey: null,
-    projectLabel: REPOSITORY,
-    threadId,
-    title: `Task ${threadId}`,
-    updatedAt: HOUR_AGO,
-    waitingFor: null,
-    waitingOn: null,
-  },
-  volume: {
-    apiValue: { knownCost: 0, state: 'zero', unpricedFreshTokens: 0 },
-    coverage: 'complete',
-    measuredSessions: 0,
-    rootOwnedSessions: 0,
-    unmeasuredSessions: 0,
-  },
-});
+): WorkThreadRow =>
+  served({
+    afterDone: null,
+    combinedThreads: [],
+    delegatedSessionCount: 0,
+    firstActivityAt: LONG_AGO,
+    lastActivityAt: HOUR_AGO,
+    links: [],
+    markers: { jiraIssues: [], local, pullRequests },
+    marks: [],
+    nativeRequestCoverage: 'complete',
+    nativeRequests: [],
+    runningSessions: 0,
+    sessionCount: 0,
+    thread: {
+      createdAt: LONG_AGO,
+      doneAt: done ? HOUR_AGO : null,
+      doneReason: null,
+      followRevision: 1,
+      followState: done ? 'done' : 'following',
+      intent: null,
+      machineId: MACHINE,
+      note: null,
+      objective: null,
+      origin: 'user',
+      originKey: null,
+      projectLabel: REPOSITORY,
+      threadId,
+      title: `Task ${threadId}`,
+      updatedAt: HOUR_AGO,
+      waitingFor: null,
+      waitingOn: null,
+    },
+    volume: {
+      apiValue: { knownCost: 0, state: 'zero', unpricedFreshTokens: 0 },
+      coverage: 'complete',
+      measuredSessions: 0,
+      rootOwnedSessions: 0,
+      unmeasuredSessions: 0,
+    },
+  });
 
 const SAFE = `${ROOT}/.claude/worktrees/retry`;
 const DIRTY = `${ROOT}/.claude/worktrees/dirty`;
@@ -516,5 +536,23 @@ describe('work disk lens SSR presentation', () => {
     const row = rowOf(body, ROOT);
     expect(row).toContain('<span>PR #12</span>');
     expect(row).not.toContain('javascript:');
+  });
+});
+
+describe('work disk view head', () => {
+  test('the eyebrow names the destination by the rail name and the lens', () => {
+    const view = render(WithQueryClient, {
+      props: {
+        view: View,
+        props: {
+          href: (threadId: string) => `/work?task=${threadId}`,
+          switcher: createRawSnippet(() => ({ render: () => '<span>Views</span>' })),
+          threads: { list: () => Promise.reject(new Error('SSR must not read tasks')) },
+          timeZone: 'UTC',
+        },
+      },
+    }).body;
+    expect(view).toContain('<p class="wt-eyebrow">Work · Disk</p>');
+    expect(view).not.toContain('My work');
   });
 });

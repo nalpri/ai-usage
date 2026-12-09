@@ -83,18 +83,15 @@ const attempt = (overrides: Partial<WorkAttemptWire>): WorkAttemptWire => ({
   ...overrides,
 });
 
-type UnreadableWire = Extract<WorkAttemptsListOutput, { ok: true }>['data']['unreadable'][number];
+type UnreadableWire = WorkAttemptsListOutput['unreadable'][number];
 
 const list = (attempts: WorkAttemptWire[], unreadable: UnreadableWire[] = []): WorkAttemptsListOutput => ({
-  data: {
-    attempts,
-    generatedAt: '2026-10-22T10:05:00.000Z',
-    skipped: unreadable.length,
-    target: null,
-    truncated: false,
-    unreadable,
-  },
-  ok: true,
+  attempts,
+  generatedAt: '2026-10-22T10:05:00.000Z',
+  skipped: unreadable.length,
+  target: null,
+  truncated: false,
+  unreadable,
 });
 
 const html = (props: Record<string, unknown>): string =>
@@ -323,8 +320,45 @@ describe('Work attempts Svelte rendering', () => {
     expect(html({ attempts: list([]), pending: false })).toContain('No review attempt for this session yet.');
     expect(html({ attempts: null, pending: true })).toContain('Reading review attempts…');
     expect(html({ attempts: null, pending: false })).toContain('Review attempts are unavailable.');
-    expect(
-      html({ attempts: { error: { message: 'Store is busy.', tag: 'Unavailable' }, ok: false }, pending: false }),
-    ).toContain('Review attempts unavailable (Unavailable: Store is busy.)');
+  });
+
+  test('a supplied failure says what failed and what it does not establish, with no Retry and no client', () => {
+    const failure = { message: 'Store is busy.', tag: 'Unavailable' };
+    for (const pending of [false, true]) {
+      const body = html({ attempts: null, failure, pending });
+      expect(body).toContain(
+        'Review attempts unavailable (Unavailable: Store is busy.). This does not establish that this session has no review attempt.',
+      );
+      expect(body).not.toContain('Reading review attempts…');
+      expect(body).not.toContain('<button');
+    }
+  });
+
+  test('a failed refresh keeps the attempts read and says they may be out of date', () => {
+    const failure = { message: 'Store is busy.', tag: 'Unavailable' };
+    const kept = html({ attempts: list([attempt({ attemptId: 'kept-attempt' })]), failure, pending: false });
+    expect(kept).toContain('data-work-attempt="kept-attempt"');
+    expect(kept).toContain(
+      'Review attempts unavailable (Unavailable: Store is busy.). The review attempts below are the last answer read and may be out of date.',
+    );
+    expect(kept).not.toContain('This does not establish that this session has no review attempt.');
+    expect(kept).not.toContain('<button');
+    // An empty list kept through a failed refresh is said the same way, not as "no attempt yet" alone.
+    const keptEmpty = html({ attempts: list([]), failure, pending: false });
+    expect(keptEmpty).toContain('No review attempt for this session yet.');
+    expect(keptEmpty).toContain('The review attempts below are the last answer read and may be out of date.');
+    // With the read it can ask again, the failure is the shared region with its Retry, above the kept list.
+    const withRetry = html({
+      attempts: list([attempt({ attemptId: 'kept-attempt' })]),
+      failure,
+      pending: false,
+      reads: () => [],
+    });
+    expect(withRetry).toContain('data-work-read-failure');
+    expect(withRetry).toContain('role="alert"');
+    expect(withRetry).toContain('Retry');
+    expect(withRetry.indexOf('data-work-read-failure')).toBeLessThan(
+      withRetry.indexOf('data-work-attempt="kept-attempt"'),
+    );
   });
 });

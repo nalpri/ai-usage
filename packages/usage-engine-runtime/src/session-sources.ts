@@ -606,27 +606,6 @@ const importSessionWorkObservations = (
     }
   });
 
-// Only the Cursor detection reports `misconfigured`: its config, or a managed export it lists, cannot be used.
-// Building the adapter reads both again and fails with the cause, so the run fails instead of reading as a
-// missing input. When they read again, they were repaired since: detect again. When that detection finds them
-// broken again, the run fails with the cause of the next read, or as a source failure when that read succeeds.
-const detectSessionSourceForRun = (input: SessionSourceInput) =>
-  Effect.gen(function* () {
-    const availability = yield* input.detect;
-    if (availability.availability !== 'misconfigured') {
-      return availability;
-    }
-    yield* input.adapter();
-    const again = yield* input.detect;
-    if (again.availability !== 'misconfigured') {
-      return again;
-    }
-    yield* input.adapter();
-    return yield* Effect.fail(
-      sourceFailure(input.id, new Error('The source configuration changed while the run read it.')),
-    );
-  });
-
 /** What a pass decides before its detection, so a pass that finds its input gone still counts as not settled. */
 interface SessionPassStart {
   readonly codexCollectionId: string | null;
@@ -753,8 +732,10 @@ export const createSessionSource = (input: SessionSourceInput): ScheduledSource 
     beforeDetection: () => startSessionPass(input, memory),
     dbPath: input.dbPath,
     detect: input.detect,
-    detectForRun: detectSessionSourceForRun(input),
     id: input.id,
+    // Only the Cursor detection reports `misconfigured`: its config, or a managed export it lists, cannot be
+    // used. Building the adapter reads both again and fails with the cause.
+    misconfiguredRead: Effect.suspend(() => input.adapter()),
     phase: 'reading',
     run: (context, start) => runSessionSource(input, memory, context, start),
     servedProjection: 'always',

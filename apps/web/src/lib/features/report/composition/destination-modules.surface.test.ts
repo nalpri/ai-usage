@@ -57,8 +57,8 @@ const { mountDestinationSurface, mountSyntheticDestinationRead } = (await import
 )) as typeof import('./destination-modules.fixture.svelte');
 
 const bootstrapFailure = new Error('the bootstrap refused');
-const MODULE_ANSWERED = 'Report view is temporarily unavailable.';
-const MODULE_RETRY_FAILED = 'Report view is temporarily unavailable. Retry failed. Try again.';
+const MODULE_ANSWERED = 'Report view is unavailable.';
+const MODULE_RETRY_FAILED = 'Report view is unavailable. Retry failed. Try again.';
 const destinationFailure = new Error('the destination read refused');
 
 type ModuleState = 'failed' | 'keeps failing' | 'loaded';

@@ -57,6 +57,28 @@ describe('Work attention client narrowing', () => {
     await expect(client.attention({ limit: 0 })).rejects.toBeInstanceOf(RangeError);
     await expect(client.attention({ limit: 201 })).rejects.toBeInstanceOf(RangeError);
   });
+  test('a request outside the contract throws before any request, never as a read failure', async () => {
+    let calls = 0;
+    const client = createWorkAttentionClient(
+      rpcAnswering(() => {
+        calls += 1;
+        return Promise.resolve(serialized());
+      }),
+    );
+    for (const request of [
+      { sinceDays: 0 },
+      { scope: { checkoutPaths: ['relative'], kind: 'checkouts' } },
+      { unknownField: 1 } as never,
+    ] as const) {
+      const failure = await client.attention(request).then(
+        () => null,
+        (error: unknown) => error,
+      );
+      expect(failure).toBeInstanceOf(Error);
+      expect(failure).not.toBeInstanceOf(WorkAttentionQueryError);
+    }
+    expect(calls).toBe(0);
+  });
   test.each([
     ['not an object', 'nope'],
     ['a legacy success envelope', { data: dataset, ok: true }],

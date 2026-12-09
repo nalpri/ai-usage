@@ -93,7 +93,7 @@
   } = $props();
   const row = $derived(data.row);
   const thread = $derived(row.thread);
-  const situation = $derived(threadSituationCopy(row, data.generatedAt, data.sources, timeZone));
+  const situation = $derived(threadSituationCopy(row, timeZone));
   const linkedKeys = $derived(
     row.links.filter((link) => link.kind === 'session' && link.detachedAt === null).map((link) => link.key),
   );
@@ -412,7 +412,7 @@
   </nav>
 {:else}
   <nav aria-label="Task navigation" class="wt-crumb">
-    <a class="wt-link" href={backHref} onclick={onBack}>← My work</a><span aria-hidden="true">/</span
+    <a class="wt-link" href={backHref} onclick={onBack}>← Work</a><span aria-hidden="true">/</span
     ><span>{thread.projectLabel ?? 'No project'}</span>
     <div class="wt-neighbors">
       <span>One task at a time</span>
@@ -521,7 +521,9 @@
     </div>
     <div class="wt-actions">
       {#if situation.action === 'open-pr' && openPr}
-        <a class="wt-button wt-primary" href={openPr} rel="noopener noreferrer" target="_blank">Open PR on GitHub ↗</a>
+        <a class="wt-button wt-primary" href={openPr} rel="noopener noreferrer" target="_blank"
+          >Open PR on GitHub <span aria-hidden="true">↗</span><span class="wt-sr">(opens in a new tab)</span></a
+        >
       {:else}
         <button class="wt-button wt-primary" disabled={busy} onclick={primary} type="button">
           {primaryLabel}

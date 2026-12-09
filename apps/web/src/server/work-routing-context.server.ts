@@ -17,6 +17,7 @@ import {
 } from '@ai-usage/web-contract/work-routing';
 import { Effect } from 'effect';
 import type { RuntimeMode } from '../lib/foundation/runtime-mode';
+import { WorkEngineCommandError } from '../lib/server/rpc/work-attempts';
 import { validateTrustedLocalRequest } from './local-request-trust.server';
 import { getServerRuntimeMode } from './runtime-mode.server';
 import {
@@ -147,9 +148,6 @@ export type ExecuteQualifyReviewRoutingCommand = (
   options?: ExecuteUsageEngineCommandOptions,
 ) => Promise<UsageEngineCommandCompletion>;
 
-const qualifyFailure = (tag: 'ForbiddenDemo' | 'Unavailable', message: string): WorkRoutingQualifyOutput =>
-  parseWorkRoutingQualifyOutput({ error: { message, tag }, ok: false });
-
 const executeQualifyCommand: ExecuteQualifyReviewRoutingCommand = async (command, options) => {
   const control = await resolveUsageEngineControlClientForServer();
   return await executeUsageEngineCommandToCompletion(control, command, options);
@@ -174,10 +172,9 @@ export const e2eWorkRoutingQualification = (input: WorkRoutingQualifyInput, now:
       sourceSessionId: input.target.sourceSessionId,
     },
   });
-  return parseWorkRoutingQualifyOutput({
-    data: buildRoutingQualification({ ...decided, executors: { outcome: 'not-run', refreshed: false } }),
-    ok: true,
-  });
+  return parseWorkRoutingQualifyOutput(
+    buildRoutingQualification({ ...decided, executors: { outcome: 'not-run', refreshed: false } }),
+  );
 };
 
 export const qualifyWorkRoutingForServer = async (
@@ -188,7 +185,7 @@ export const qualifyWorkRoutingForServer = async (
   const mode = options.mode ?? getServerRuntimeMode();
   options.signal?.throwIfAborted();
   if (mode === 'demo') {
-    return qualifyFailure('ForbiddenDemo', 'Routing qualification is not available in the demo.');
+    throw new WorkEngineCommandError('ForbiddenDemo', 'Routing qualification is not available in the demo.');
   }
   if (mode === 'e2e') {
     return e2eWorkRoutingQualification(input, (options.now ?? (() => new Date()))());
@@ -212,12 +209,16 @@ export const qualifyWorkRoutingForServer = async (
     if (error instanceof DOMException && error.name === 'AbortError') {
       throw error;
     }
-    return qualifyFailure('Unavailable', 'The engine could not qualify the routing; it may be stopped or busy.');
+    throw new WorkEngineCommandError(
+      'EngineUnavailable',
+      'The engine could not qualify the routing; it may be stopped or busy.',
+      { cause: error },
+    );
   }
   if (completion.state !== 'succeeded' || completion.command !== 'qualify-review-routing') {
-    return qualifyFailure('Unavailable', 'The engine did not complete the routing qualification.');
+    throw new WorkEngineCommandError('EngineUnavailable', 'The engine did not complete the routing qualification.');
   }
-  return parseWorkRoutingQualifyOutput({ data: completion.output.qualification, ok: true });
+  return parseWorkRoutingQualifyOutput(completion.output.qualification);
 };
 
 export const qualifyWorkRoutingFromRequestForServer = async (

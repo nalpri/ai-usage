@@ -5,6 +5,9 @@
 - **Amends**: 0063, 0082
 - **Extends**: 0016, 0078
 
+> Amended 2026-12-07 (plan 137, operator decision 2 (a)): point 5 also covers a task with no
+> evidence at all. See the second sentence of point 5.
+
 ## Context
 
 The Work view ranks each task by whose move it is (ADR 0063, 0082). The ranking treated every
@@ -51,7 +54,9 @@ show which tasks wait on the operator.
    remainder, named as such, and withholds a suggested end like any unread checkout (point 2).
 5. **Absence is not asserted through an unread source.** A task with no pull request (an
    analysis, a review, a branch) and only unread evidence stays undecided: nothing read says the
-   work is finished.
+   work is finished. The same holds for an analysis or a review with no evidence at all: without a
+   linked session read or a source read that succeeded (now or earlier), it reads "to decide" with
+   "Choose the next step", and no end is suggested.
 6. **The unread stays visible, one level down.** Every unread remainder stays in the task's
    remainders, is listed in the task detail, and is shown and recorded with the acknowledged
    remainders when the operator ends the follow-up (ADR 0063). The list shows it on the milestone

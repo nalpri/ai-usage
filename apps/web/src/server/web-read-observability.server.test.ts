@@ -17,6 +17,7 @@ import { ORPCError } from '@orpc/server';
 import { Effect, Exit, Layer } from 'effect';
 import { ReportRpcServiceError } from '../lib/server/rpc/report';
 import { WorkAttentionReadError } from '../lib/server/rpc/work';
+import { WorkAttemptsReadError, WorkEngineCommandError } from '../lib/server/rpc/work-attempts';
 import { WorkThreadServiceUnavailableError } from '../lib/server/rpc/work-threads';
 import { BoundedStdoutProcessError } from './bounded-stdout-process.server';
 import {
@@ -116,6 +117,12 @@ test('projects each web failure class through its own closed field, never its me
     code: 'IncompatibleStore',
     tag: 'WorkAttentionReadError',
   });
+  expect(
+    project(new WorkAttemptsReadError('IncompatibleStore', `Store ${PRIVATE_DB}`, { cause: new Error(PRIVATE_DB) })),
+  ).toEqual({ code: 'IncompatibleStore', tag: 'WorkAttemptsReadError' });
+  expect(
+    project(new WorkEngineCommandError('EngineUnavailable', `Engine ${PRIVATE_DB}`, { cause: new Error(PRIVATE_DB) })),
+  ).toEqual({ code: 'EngineUnavailable', tag: 'WorkEngineCommandError' });
   const serialized = JSON.stringify(store);
   expect(serialized).not.toContain('/private');
   expect(serialized).not.toContain('Bearer');

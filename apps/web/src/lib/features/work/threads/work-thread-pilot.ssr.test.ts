@@ -1,7 +1,8 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import { fileURLToPath } from 'node:url';
 import { parseCanonicalInstant } from '@ai-usage/report-core/canonical-instant';
-import type { WorkThreadMark, WorkThreadRow } from '@ai-usage/report-core/work-thread-view';
+import { readWorkThread } from '@ai-usage/report-core/work-thread-situation';
+import type { WorkThreadAssembledRow, WorkThreadMark, WorkThreadRow } from '@ai-usage/report-core/work-thread-view';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import type { Component } from 'svelte';
 import { createServer } from 'vite';
@@ -14,7 +15,6 @@ import {
   THREAD_LIFECYCLE_STEPS,
   type ThreadBand,
   threadAge,
-  threadBand,
   threadBandCounts,
   threadLifecycle,
   threadLifecycleSummary,
@@ -22,7 +22,6 @@ import {
   threadRecentActivity,
   threadRowMeta,
   threadSituationCopy,
-  threadWaitSince,
 } from '../work-thread-model';
 
 const TAG = /<[^>]+>/g;
@@ -100,10 +99,15 @@ const query = threadListQuery(new URLSearchParams('view=pilot'));
 // Production never reads a session as running (no native lifecycle evidence), so the synthetic
 // runtime cannot either: the in-progress task is given its one running session here.
 const listed = await store.readList(query);
+/** A row as production serves it on this page: a test that changes a row reads it again. */
+const served = (row: WorkThreadAssembledRow): WorkThreadRow => ({
+  ...row,
+  reading: readWorkThread(row, listed.sources, listed.generatedAt),
+});
 const list = {
   ...listed,
   rows: listed.rows.map((row) =>
-    row.thread.threadId === WORK_THREADS_FIXTURE_IDS.sessions ? { ...row, runningSessions: 1 } : row,
+    row.thread.threadId === WORK_THREADS_FIXTURE_IDS.sessions ? served({ ...row, runningSessions: 1 }) : row,
   ),
 };
 const doneQuery = threadListQuery(new URLSearchParams('view=pilot&tab=done'));
@@ -121,13 +125,14 @@ const fixtureRow = (id: string): WorkThreadRow => {
 const payments = fixtureRow(WORK_THREADS_FIXTURE_IDS.payments);
 // The synthetic Claude sessions have no Desktop record, so the store reads their native requests
 // partially; the analysis sample is the analysis task with its sessions read in full.
-const analysis: WorkThreadRow = { ...fixtureRow(WORK_THREADS_FIXTURE_IDS.analysis), nativeRequestCoverage: 'complete' };
+const analysis = served({ ...fixtureRow(WORK_THREADS_FIXTURE_IDS.analysis), nativeRequestCoverage: 'complete' });
 const running = fixtureRow(WORK_THREADS_FIXTURE_IDS.sessions);
-const variant = (row: WorkThreadRow, suffix: number, patch: Partial<WorkThreadRow> = {}): WorkThreadRow => ({
-  ...row,
-  ...patch,
-  thread: { ...row.thread, threadId: `12000000-0000-4000-8000-0000000009${suffix}`, title: `Variant ${suffix}` },
-});
+const variant = (row: WorkThreadRow, suffix: number, patch: Partial<WorkThreadAssembledRow> = {}): WorkThreadRow =>
+  served({
+    ...row,
+    ...patch,
+    thread: { ...row.thread, threadId: `12000000-0000-4000-8000-0000000009${suffix}`, title: `Variant ${suffix}` },
+  });
 /**
  * Undelivered and silent for more than seven days: one with a step of the operator, one in progress.
  * Their waits are dated by their last activity, so no source date keeps them out of the dormant band.
@@ -138,8 +143,8 @@ const dormantRows = [
 ];
 const rows = [...list.rows, ...dormantRows];
 
-const situationOf = (row: WorkThreadRow) => threadSituationCopy(row, NOW, list.sources, 'UTC');
-const bandOf = (row: WorkThreadRow): ThreadBand => threadBand(row, situationOf(row), NOW);
+const situationOf = (row: WorkThreadRow) => threadSituationCopy(row, 'UTC');
+const bandOf = (row: WorkThreadRow): ThreadBand => row.reading.band;
 const pilotProps = (patch: Record<string, unknown> = {}) => ({
   dataset: list,
   rows,
@@ -173,16 +178,19 @@ const chip = (body: string, marker: string) => {
   }
   return found;
 };
-const rowProps = (row: WorkThreadRow, patch: Record<string, unknown> = {}) => ({
-  row,
-  situation: situationOf(row),
-  band: bandOf(row),
-  now: NOW,
-  timeZone: 'UTC',
-  href: `/work?view=pilot&task=${row.thread.threadId}`,
-  onOpen: noop,
-  ...patch,
-});
+const rowProps = (input: WorkThreadAssembledRow, patch: Record<string, unknown> = {}) => {
+  const row = served(input);
+  return {
+    row,
+    situation: situationOf(row),
+    band: bandOf(row),
+    now: NOW,
+    timeZone: 'UTC',
+    href: `/work?view=pilot&task=${row.thread.threadId}`,
+    onOpen: noop,
+    ...patch,
+  };
+};
 
 describe('the Pilot bands', () => {
   const counts = threadBandCounts(rows, bandOf);
@@ -194,7 +202,7 @@ describe('the Pilot bands', () => {
   });
   test('a recent pull request milestone keeps a task out of the dormant band, whatever its last session', () => {
     const silent = variant(payments, 12, { lastActivityAt: instant(-9 * DAY) });
-    expect(Date.parse(threadWaitSince(silent, situationOf(silent)).at)).toBeGreaterThan(Date.parse(instant(-7 * DAY)));
+    expect(Date.parse(silent.reading.waitSince.at)).toBeGreaterThan(Date.parse(instant(-7 * DAY)));
     expect(bandOf(silent)).toBe('yours');
   });
   test('one section per band present, in band order, with its count and note', () => {
@@ -222,7 +230,7 @@ describe('the Pilot bands', () => {
     const yours = sections(body)[0]?.content ?? '';
     const waits = rows
       .filter((row) => bandOf(row) === 'yours')
-      .map((row) => ({ id: row.thread.threadId, since: Date.parse(threadWaitSince(row, situationOf(row)).at) }))
+      .map((row) => ({ id: row.thread.threadId, since: Date.parse(row.reading.waitSince.at) }))
       .sort((left, right) => left.since - right.since || left.id.localeCompare(right.id));
     expect([...yours.matchAll(ROW_ID)].map((match) => match[1])).toEqual(waits.map((wait) => wait.id));
   });
@@ -524,13 +532,13 @@ describe('a compact row', () => {
           },
         ],
       },
-    } as WorkThreadRow;
+    } as WorkThreadAssembledRow;
     const failed = html(CompactRow, rowProps(failing));
     expect(failed).toContain('data-tone="failed"');
     expect(failed).toContain('</span>Fix checks on #1487</p>');
   });
   test('the age dates the wait by its source and names that source', () => {
-    const since = threadWaitSince(payments, situation);
+    const since = payments.reading.waitSince;
     expect(since.basis).toBe('pull-request');
     expect(body).toMatch(
       new RegExp(

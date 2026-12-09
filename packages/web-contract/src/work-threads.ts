@@ -1,5 +1,6 @@
-import { type CanonicalInstant, isCanonicalInstant } from '@ai-usage/report-core/canonical-instant';
+import { isCanonicalInstant } from '@ai-usage/report-core/canonical-instant';
 import { type ApiPriceMeasurement, parseApiPriceMeasurement } from '@ai-usage/report-core/provenance';
+import { contractSchema, decodeOwned, handParser } from '@ai-usage/report-core/schema-boundary';
 import {
   parseCheckoutStatusObservation,
   parseJiraIssueObservation,
@@ -19,6 +20,17 @@ import {
   type WorkThreadCommandResult,
 } from '@ai-usage/report-core/work-thread';
 import {
+  WORK_THREAD_BANDS,
+  WORK_THREAD_BASE_REMAINDER_KINDS,
+  WORK_THREAD_COUNTED_REMAINDER_KINDS,
+  WORK_THREAD_PLAIN_REMAINDER_KINDS,
+  WORK_THREAD_REMAINDER_SOURCES,
+  WORK_THREAD_SITUATION_ACTIONS,
+  WORK_THREAD_SITUATION_HINTS,
+  WORK_THREAD_SITUATION_REASONS,
+  WORK_THREAD_WAIT_BASES,
+} from '@ai-usage/report-core/work-thread-situation';
+import {
   WORK_THREAD_FACT_EVENT_KINDS,
   WORK_THREAD_SOURCE_STATES,
   WORK_THREAD_TABS,
@@ -27,113 +39,101 @@ import {
   type WorkThreadListQuery,
 } from '@ai-usage/report-core/work-thread-view';
 import type { ContractRouterClient } from '@orpc/contract';
-import {
-  array,
-  boolean,
-  custom,
-  finite,
-  type InferOutput,
-  literal,
-  maxLength,
-  maxValue,
-  minLength,
-  minValue,
-  nullable,
-  number,
-  parse,
-  picklist,
-  pipe,
-  safeInteger,
-  safeParse,
-  strictObject,
-  string,
-  transform,
-  variant,
-} from 'valibot';
+import * as Result from 'effect/Result';
+import * as Schema from 'effect/Schema';
 import { publicErrorMap } from './errors';
 import { rpcProcedure } from './rpc-procedure';
-import { isJsonWireValue, publicMessageSchema } from './schema-conventions';
+import {
+  boundedArray,
+  boundedText,
+  jsonWire,
+  NonNegativeSafeInteger,
+  ownedParser,
+  PublicMessage,
+  taggedUnion,
+} from './schema-conventions';
 
-/** Frozen domain parsers remain the authority; normalize their accepted wire values once. */
+const FROZEN_VALUE_MESSAGE = 'Invalid Work thread value.';
+/**
+ * Frozen domain parsers remain the authority; normalize their accepted wire values once. A parser
+ * answers `null` for a value it refuses, which `handParser` (a throw bridge) reads as a throw.
+ */
 const frozenSchema = <T>(parser: (value: unknown) => T | null) =>
-  pipe(
-    custom<T>((value) => parser(value) !== null, 'Invalid Work thread value.'),
-    transform((value) => {
-      const result = parser(value);
-      if (result === null) {
-        throw new Error('Invalid Work thread value.');
-      }
-      return result;
-    }),
-  );
-const instant = custom<CanonicalInstant>(isCanonicalInstant, 'Expected a canonical ISO timestamp.');
-const id = custom<string>(isWorkThreadId, 'Expected a UUID.');
-const text = pipe(string(), minLength(1), maxLength(WORK_THREAD_BOUNDS.maxKey));
-const count = pipe(number(), safeInteger(), minValue(0));
+  handParser((value: unknown): T => {
+    const parsed = parser(value);
+    if (parsed === null) {
+      throw new Error(FROZEN_VALUE_MESSAGE);
+    }
+    return parsed;
+  }, FROZEN_VALUE_MESSAGE);
+const instant = Schema.declare(isCanonicalInstant, { message: 'Expected a canonical ISO timestamp.' });
+const id = Schema.declare(isWorkThreadId, { message: 'Expected a UUID.' });
+const text = boundedText(1, WORK_THREAD_BOUNDS.maxKey);
+const count = NonNegativeSafeInteger;
 // Stored session durations may be fractional milliseconds; reads only widen (ADR 0075).
-const duration = pipe(number(), finite(), minValue(0));
-const revision = pipe(number(), safeInteger(), minValue(1));
+const duration = Schema.Number.check(Schema.isFinite(), Schema.isGreaterThanOrEqualTo(0));
+const revision = Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1));
 const thread = frozenSchema(parseWorkThread);
 const link = frozenSchema(parseWorkThreadLink);
 const event = frozenSchema(parseWorkThreadEvent);
-const source = strictObject({
-  lastRunAt: nullable(instant),
-  message: nullable(publicMessageSchema),
-  source: picklist(['checkouts', 'github', 'jira', 'sessions']),
-  state: picklist(WORK_THREAD_SOURCE_STATES),
+const source = Schema.Struct({
+  lastRunAt: Schema.NullOr(instant),
+  message: Schema.NullOr(PublicMessage),
+  source: Schema.Literals(['checkouts', 'github', 'jira', 'sessions']),
+  state: Schema.Literals(WORK_THREAD_SOURCE_STATES),
 });
 const checkout = frozenSchema(parseCheckoutStatusObservation);
 const pr = frozenSchema(parsePullRequestObservation);
 const jira = frozenSchema(parseJiraIssueObservation);
-const markers = strictObject({
-  local: pipe(
-    array(
-      strictObject({
-        checkoutPath: nullable(pipe(string(), minLength(1), maxLength(4096))),
-        key: text,
-        lastSessionActivityAt: nullable(instant),
-        latest: nullable(checkout),
-        latestSuccessful: nullable(checkout),
-        via: picklist(['branch-link', 'session-checkout']),
-      }),
-    ),
-    maxLength(WORK_THREAD_BOUNDS.maxLinksPerThread),
+const markers = Schema.Struct({
+  local: boundedArray(
+    Schema.Struct({
+      checkoutPath: Schema.NullOr(boundedText(1, 4096)),
+      key: text,
+      lastSessionActivityAt: Schema.NullOr(instant),
+      latest: Schema.NullOr(checkout),
+      latestSuccessful: Schema.NullOr(checkout),
+      via: Schema.Literals(['branch-link', 'session-checkout']),
+    }),
+    WORK_THREAD_BOUNDS.maxLinksPerThread,
   ),
-  pullRequests: pipe(
-    array(
-      strictObject({
-        key: text,
-        latest: nullable(pr),
-        latestSuccessful: nullable(pr),
-        mergeable: nullable(picklist(['mergeable', 'conflicting', 'unknown'])),
-        mergeStateStatus: nullable(text),
-        role: nullable(picklist(['author', 'review-requested', 'team-review-requested'])),
-      }),
-    ),
-    maxLength(WORK_THREAD_BOUNDS.maxLinksPerThread),
+  pullRequests: boundedArray(
+    Schema.Struct({
+      key: text,
+      latest: Schema.NullOr(pr),
+      latestSuccessful: Schema.NullOr(pr),
+      mergeable: Schema.NullOr(Schema.Literals(['mergeable', 'conflicting', 'unknown'])),
+      mergeStateStatus: Schema.NullOr(text),
+      role: Schema.NullOr(Schema.Literals(['author', 'review-requested', 'team-review-requested'])),
+    }),
+    WORK_THREAD_BOUNDS.maxLinksPerThread,
   ),
-  jiraIssues: pipe(
-    array(strictObject({ key: text, latest: nullable(jira), latestSuccessful: nullable(jira) })),
-    maxLength(WORK_THREAD_BOUNDS.maxLinksPerThread),
+  jiraIssues: boundedArray(
+    Schema.Struct({ key: text, latest: Schema.NullOr(jira), latestSuccessful: Schema.NullOr(jira) }),
+    WORK_THREAD_BOUNDS.maxLinksPerThread,
   ),
 });
-const nativeRequest = strictObject({
-  key: pipe(string(), minLength(1), maxLength(4096)),
+const nativeRequest = Schema.Struct({
+  key: boundedText(1, 4096),
   sessionKey: text,
   machineId: text,
   harness: text,
   sourceSessionId: text,
-  callId: nullable(text),
-  questionId: nullable(text),
-  askedAt: nullable(instant),
-  answeredAt: nullable(instant),
+  callId: Schema.NullOr(text),
+  questionId: Schema.NullOr(text),
+  askedAt: Schema.NullOr(instant),
+  answeredAt: Schema.NullOr(instant),
   observedAt: instant,
-  text: pipe(string(), maxLength(WORK_THREAD_VIEW_BOUNDS.maxEpisodeText)),
-  state: picklist(['open', 'answered', 'uncertain', 'withdrawn']),
-  evidence: picklist(['codex-request-user-input', 'codex-request-user-input-async', 'claude-desktop-declaration']),
-  detail: publicMessageSchema,
+  text: boundedText(0, WORK_THREAD_VIEW_BOUNDS.maxEpisodeText),
+  state: Schema.Literals(['open', 'answered', 'uncertain', 'withdrawn']),
+  evidence: Schema.Literals([
+    'codex-request-user-input',
+    'codex-request-user-input-async',
+    'claude-desktop-declaration',
+  ]),
+  detail: PublicMessage,
 });
-const nativeRequests = pipe(array(nativeRequest), maxLength(WORK_THREAD_VIEW_BOUNDS.maxNativeRequests));
+const nativeRequests = boundedArray(nativeRequest, WORK_THREAD_VIEW_BOUNDS.maxNativeRequests);
 /** The domain parser stays the authority on a measurement; a refused one is `null` for `frozenSchema`. */
 const apiValue = (value: unknown): ApiPriceMeasurement | null => {
   try {
@@ -142,123 +142,176 @@ const apiValue = (value: unknown): ApiPriceMeasurement | null => {
     return null;
   }
 };
-const reference = strictObject({
-  threadId: id,
-  title: pipe(string(), minLength(1), maxLength(WORK_THREAD_BOUNDS.maxTitle)),
+/*
+ * The most remainders one row can produce (`deriveWorkThreadSituation` plus the page's sessions
+ * remainder): one per native request it serves; per linked or reached source, at most 5 for a
+ * checkout (unread or failed, stale, files, commits, unknown counts), 9 for a pull request (unread
+ * or failed, stale, then changes requested, checks, conflict, behind base, unresolved threads,
+ * awaiting review, draft or ready to merge) and 3 for a ticket, each marker list bounded by the
+ * link bound, plus one per link with no marker at all; and 4 for the task (partial native-request
+ * coverage, sessions not all read, a running session, the page's sessions source).
+ */
+const MAX_REMAINDERS_PER_ROW =
+  WORK_THREAD_VIEW_BOUNDS.maxNativeRequests + (5 + 9 + 3 + 1) * WORK_THREAD_BOUNDS.maxLinksPerThread + 4;
+const remainderEvidence = {
+  key: boundedText(1, 4096),
+  observedAt: Schema.NullOr(instant),
+  source: Schema.Literals(WORK_THREAD_REMAINDER_SOURCES),
+} as const;
+// One member per kind: `taggedUnion` reads the kind first, then only the member it names.
+const remainder = taggedUnion('kind', [
+  Schema.Struct({ ...remainderEvidence, kind: Schema.Literal('native-request'), request: nativeRequest }),
+  Schema.Struct({
+    ...remainderEvidence,
+    kind: Schema.Literal('local-files'),
+    modified: Schema.NullOr(count),
+    staged: Schema.NullOr(count),
+    untracked: Schema.NullOr(count),
+  }),
+  ...WORK_THREAD_COUNTED_REMAINDER_KINDS.map((kind) =>
+    Schema.Struct({ ...remainderEvidence, kind: Schema.Literal(kind), count }),
+  ),
+  ...WORK_THREAD_BASE_REMAINDER_KINDS.map((kind) =>
+    Schema.Struct({
+      ...remainderEvidence,
+      kind: Schema.Literal(kind),
+      baseRef: Schema.NullOr(boundedText(0, WORK_THREAD_BOUNDS.maxKey)),
+    }),
+  ),
+  Schema.Struct({ ...remainderEvidence, kind: Schema.Literal('source-unavailable'), outcome: text }),
+  ...WORK_THREAD_PLAIN_REMAINDER_KINDS.map((kind) =>
+    Schema.Struct({ ...remainderEvidence, kind: Schema.Literal(kind) }),
+  ),
+]);
+/** A task's reading, computed per read by report-core; the browser words it and never derives it. */
+const reading = Schema.Struct({
+  band: Schema.Literals(WORK_THREAD_BANDS),
+  situation: Schema.Struct({
+    action: Schema.Literals(WORK_THREAD_SITUATION_ACTIONS),
+    hint: Schema.Literals(WORK_THREAD_SITUATION_HINTS),
+    reason: Schema.Literals(WORK_THREAD_SITUATION_REASONS),
+    remainders: boundedArray(remainder, MAX_REMAINDERS_PER_ROW),
+  }),
+  waitSince: Schema.Struct({ at: instant, basis: Schema.Literals(WORK_THREAD_WAIT_BASES) }),
 });
-export const workThreadRowSchema = strictObject({
+const reference = Schema.Struct({
+  threadId: id,
+  title: boundedText(1, WORK_THREAD_BOUNDS.maxTitle),
+});
+export const workThreadRowSchema = Schema.Struct({
   nativeRequests,
-  nativeRequestCoverage: picklist(['complete', 'partial']),
-  afterDone: nullable(strictObject({ count, latestAt: instant })),
-  combinedThreads: pipe(array(reference), maxLength(WORK_THREAD_BOUNDS.maxCombinedThreads)),
+  nativeRequestCoverage: Schema.Literals(['complete', 'partial']),
+  afterDone: Schema.NullOr(Schema.Struct({ count, latestAt: instant })),
+  combinedThreads: boundedArray(reference, WORK_THREAD_BOUNDS.maxCombinedThreads),
   delegatedSessionCount: count,
   firstActivityAt: instant,
   lastActivityAt: instant,
-  links: pipe(array(link), maxLength(WORK_THREAD_BOUNDS.maxLinksPerThread)),
+  links: boundedArray(link, WORK_THREAD_BOUNDS.maxLinksPerThread),
   markers,
-  marks: pipe(
-    array(
-      strictObject({
-        at: instant,
-        fact: nullable(picklist(WORK_THREAD_FACT_EVENT_KINDS)),
-        harness: nullable(text),
-        kind: picklist(['session', 'event']),
-        label: nullable(pipe(string(), minLength(1), maxLength(WORK_THREAD_VIEW_BOUNDS.maxEpisodeText))),
-        source: nullable(strictObject({ key: text, label: text })),
-      }),
-    ),
-    maxLength(WORK_THREAD_VIEW_BOUNDS.maxMarksPerRow),
+  marks: boundedArray(
+    Schema.Struct({
+      at: instant,
+      fact: Schema.NullOr(Schema.Literals(WORK_THREAD_FACT_EVENT_KINDS)),
+      harness: Schema.NullOr(text),
+      kind: Schema.Literals(['session', 'event']),
+      label: Schema.NullOr(boundedText(1, WORK_THREAD_VIEW_BOUNDS.maxEpisodeText)),
+      source: Schema.NullOr(Schema.Struct({ key: text, label: text })),
+    }),
+    WORK_THREAD_VIEW_BOUNDS.maxMarksPerRow,
   ),
+  reading,
   runningSessions: count,
   sessionCount: count,
   thread,
-  volume: strictObject({
+  volume: Schema.Struct({
     apiValue: frozenSchema(apiValue),
-    coverage: picklist(['complete', 'partial']),
+    coverage: Schema.Literals(['complete', 'partial']),
     measuredSessions: count,
     rootOwnedSessions: count,
     unmeasuredSessions: count,
   }),
 });
-export const workThreadsListInputSchema = strictObject({
-  cursor: nullable(pipe(string(), minLength(1), maxLength(4096))),
-  limit: pipe(number(), safeInteger(), minValue(1), maxValue(WORK_THREAD_VIEW_BOUNDS.maxPageSize)),
-  project: nullable(pipe(string(), minLength(1), maxLength(WORK_THREAD_BOUNDS.maxTitle))),
-  search: nullable(pipe(string(), maxLength(WORK_THREAD_VIEW_BOUNDS.maxSearch))),
-  tab: picklist(WORK_THREAD_TABS),
-});
-export const workThreadsDetailInputSchema = strictObject({ threadId: id });
-const jiraIntakeItem = strictObject({ firstSeenAt: instant, issue: nullable(jira), key: text });
-const combineSuggestion = strictObject({
-  blockers: pipe(array(publicMessageSchema), maxLength(WORK_THREAD_VIEW_BOUNDS.maxCombineBlockers)),
-  issue: nullable(jira),
-  keptThreadId: id,
-  participants: pipe(
-    array(
-      strictObject({
-        followRevision: revision,
-        origin: picklist(WORK_THREAD_ORIGINS),
-        pullRequestKeys: pipe(array(text), maxLength(WORK_THREAD_BOUNDS.maxLinksPerThread)),
-        sessionCount: count,
-        threadId: id,
-        title: pipe(string(), minLength(1), maxLength(WORK_THREAD_BOUNDS.maxTitle)),
-      }),
+export const workThreadsListInputSchema = contractSchema(
+  Schema.Struct({
+    cursor: Schema.NullOr(boundedText(1, 4096)),
+    limit: Schema.Number.check(
+      Schema.isInt(),
+      Schema.isGreaterThanOrEqualTo(1),
+      Schema.isLessThanOrEqualTo(WORK_THREAD_VIEW_BOUNDS.maxPageSize),
     ),
-    minLength(2),
-    maxLength(WORK_THREAD_VIEW_BOUNDS.maxCombineParticipants),
-  ),
+    project: Schema.NullOr(boundedText(1, WORK_THREAD_BOUNDS.maxTitle)),
+    search: Schema.NullOr(boundedText(0, WORK_THREAD_VIEW_BOUNDS.maxSearch)),
+    tab: Schema.Literals(WORK_THREAD_TABS),
+  }),
+);
+export const workThreadsDetailInputSchema = contractSchema(Schema.Struct({ threadId: id }));
+const jiraIntakeItem = Schema.Struct({ firstSeenAt: instant, issue: Schema.NullOr(jira), key: text });
+const combineSuggestion = Schema.Struct({
+  blockers: boundedArray(PublicMessage, WORK_THREAD_VIEW_BOUNDS.maxCombineBlockers),
+  issue: Schema.NullOr(jira),
+  keptThreadId: id,
+  participants: Schema.Array(
+    Schema.Struct({
+      followRevision: revision,
+      origin: Schema.Literals(WORK_THREAD_ORIGINS),
+      pullRequestKeys: boundedArray(text, WORK_THREAD_BOUNDS.maxLinksPerThread),
+      sessionCount: count,
+      threadId: id,
+      title: boundedText(1, WORK_THREAD_BOUNDS.maxTitle),
+    }),
+  ).check(Schema.isMinLength(2), Schema.isMaxLength(WORK_THREAD_VIEW_BOUNDS.maxCombineParticipants)),
   ticketKey: text,
 });
-export const workThreadsListDataSchema = strictObject({
-  combineSuggestions: strictObject({
-    items: pipe(array(combineSuggestion), maxLength(WORK_THREAD_VIEW_BOUNDS.maxCombineSuggestions)),
-    truncated: boolean(),
+export const workThreadsListDataSchema = Schema.Struct({
+  combineSuggestions: Schema.Struct({
+    items: boundedArray(combineSuggestion, WORK_THREAD_VIEW_BOUNDS.maxCombineSuggestions),
+    truncated: Schema.Boolean,
   }),
-  counts: strictObject({ done: count, open: count }),
+  counts: Schema.Struct({ done: count, open: count }),
   generatedAt: instant,
-  jiraIntake: strictObject({
-    items: pipe(array(jiraIntakeItem), maxLength(WORK_THREAD_VIEW_BOUNDS.maxJiraIntake)),
-    truncated: boolean(),
+  jiraIntake: Schema.Struct({
+    items: boundedArray(jiraIntakeItem, WORK_THREAD_VIEW_BOUNDS.maxJiraIntake),
+    truncated: Schema.Boolean,
   }),
   machineId: text,
-  nextCursor: nullable(pipe(string(), minLength(1), maxLength(4096))),
-  projects: pipe(array(text), maxLength(WORK_THREAD_VIEW_BOUNDS.maxProjects)),
-  rows: pipe(array(workThreadRowSchema), maxLength(WORK_THREAD_VIEW_BOUNDS.maxPageSize)),
+  nextCursor: Schema.NullOr(boundedText(1, 4096)),
+  projects: boundedArray(text, WORK_THREAD_VIEW_BOUNDS.maxProjects),
+  rows: boundedArray(workThreadRowSchema, WORK_THREAD_VIEW_BOUNDS.maxPageSize),
   skippedEvents: count,
-  sources: pipe(array(source), maxLength(4)),
+  sources: boundedArray(source, 4),
 });
-const episodeText = nullable(pipe(string(), maxLength(WORK_THREAD_VIEW_BOUNDS.maxEpisodeText)));
+const episodeText = Schema.NullOr(boundedText(0, WORK_THREAD_VIEW_BOUNDS.maxEpisodeText));
 const episodeFields = {
   nativeRequests,
-  activeMs: nullable(duration),
-  endedAt: nullable(instant),
+  activeMs: Schema.NullOr(duration),
+  endedAt: Schema.NullOr(instant),
   firstPrompt: episodeText,
   harness: text,
   lastInstruction: episodeText,
-  launchedBy: nullable(strictObject({ harness: text, title: episodeText })),
+  launchedBy: Schema.NullOr(Schema.Struct({ harness: text, title: episodeText })),
   linkKey: text,
   machineId: text,
-  origin: nullable(picklist(['human', 'delegated', 'automated-review'])),
-  projectLabel: nullable(text),
+  origin: Schema.NullOr(Schema.Literals(['human', 'delegated', 'automated-review'])),
+  projectLabel: Schema.NullOr(text),
   question: episodeText,
   result: episodeText,
-  resume: variant('kind', [
-    strictObject({
-      kind: literal('cli-resume'),
-      command: pipe(string(), minLength(1), maxLength(4096)),
-      cwd: nullable(pipe(string(), minLength(1), maxLength(4096))),
+  resume: taggedUnion('kind', [
+    Schema.Struct({
+      kind: Schema.Literal('cli-resume'),
+      command: boundedText(1, 4096),
+      cwd: Schema.NullOr(boundedText(1, 4096)),
     }),
-    strictObject({ kind: literal('none'), reason: publicMessageSchema }),
+    Schema.Struct({ kind: Schema.Literal('none'), reason: PublicMessage }),
   ]),
-  running: nullable(boolean()),
+  running: Schema.NullOr(Schema.Boolean),
   sourceSessionId: text,
-  spanMs: nullable(duration),
+  spanMs: Schema.NullOr(duration),
   startedAt: instant,
   title: episodeText,
 } as const;
 // Validate nested delegations iteratively, bounded independently of JavaScript stack depth.
-const episodeFieldsSchema = strictObject(episodeFields);
-export const workThreadEpisodeSchema = custom<WorkThreadEpisode>((value) => {
+const decodeEpisodeFields = decodeOwned(Schema.Struct(episodeFields));
+const isEpisodeTree = (value: unknown): value is WorkThreadEpisode => {
   const pending: unknown[] = [value];
   let visited = 0;
   while (pending.length > 0) {
@@ -275,72 +328,77 @@ export const workThreadEpisodeSchema = custom<WorkThreadEpisode>((value) => {
     if (
       !Array.isArray(children) ||
       children.length > WORK_THREAD_VIEW_BOUNDS.maxEpisodeChildren ||
-      !safeParse(episodeFieldsSchema, fields).success
+      Result.isFailure(decodeEpisodeFields(fields))
     ) {
       return false;
     }
     pending.push(...children);
   }
   return true;
-}, 'Invalid task session episode.');
-export const workThreadsDetailDataSchema = strictObject({
-  combinedInto: nullable(reference),
-  detachedLinks: pipe(array(link), maxLength(WORK_THREAD_BOUNDS.maxLinksPerThread)),
-  episodes: pipe(array(workThreadEpisodeSchema), maxLength(WORK_THREAD_VIEW_BOUNDS.maxEpisodes)),
-  events: pipe(array(event), maxLength(WORK_THREAD_BOUNDS.maxEventsPerThread)),
-  factEvents: pipe(
-    array(
-      strictObject({
-        actor: nullable(text),
-        at: instant,
-        key: text,
-        kind: picklist(WORK_THREAD_FACT_EVENT_KINDS),
-        label: text,
-        title: nullable(pipe(string(), maxLength(WORK_THREAD_VIEW_BOUNDS.maxEpisodeText))),
-      }),
-    ),
-    maxLength(WORK_THREAD_VIEW_BOUNDS.maxFactEvents),
+};
+export const workThreadEpisodeSchema = Schema.declare(isEpisodeTree, { message: 'Invalid task session episode.' });
+export const workThreadsDetailDataSchema = Schema.Struct({
+  combinedInto: Schema.NullOr(reference),
+  detachedLinks: boundedArray(link, WORK_THREAD_BOUNDS.maxLinksPerThread),
+  episodes: boundedArray(workThreadEpisodeSchema, WORK_THREAD_VIEW_BOUNDS.maxEpisodes),
+  events: boundedArray(event, WORK_THREAD_BOUNDS.maxEventsPerThread),
+  factEvents: boundedArray(
+    Schema.Struct({
+      actor: Schema.NullOr(text),
+      at: instant,
+      key: text,
+      kind: Schema.Literals(WORK_THREAD_FACT_EVENT_KINDS),
+      label: text,
+      title: Schema.NullOr(boundedText(0, WORK_THREAD_VIEW_BOUNDS.maxEpisodeText)),
+    }),
+    WORK_THREAD_VIEW_BOUNDS.maxFactEvents,
   ),
   generatedAt: instant,
   row: workThreadRowSchema,
   skippedEvents: count,
-  sources: pipe(array(source), maxLength(4)),
+  sources: boundedArray(source, 4),
 });
 // A read answers its data only; a failure travels as the procedure's declared `Unavailable` error
 // (ADR 0076). An unknown task is an answer, not a failure: its detail is `null`.
-export const workThreadsListOutputSchema = pipe(
-  custom<unknown>(isJsonWireValue, 'Expected a finite JSON value.'),
-  workThreadsListDataSchema,
-);
-export const workThreadsDetailOutputSchema = pipe(
-  custom<unknown>(isJsonWireValue, 'Expected a finite JSON value.'),
-  nullable(workThreadsDetailDataSchema),
-);
-export const workThreadsCommandInputSchema = frozenSchema(parseWorkThreadCommand);
-export const workThreadsCommandOutputSchema = pipe(
-  custom<unknown>(isJsonWireValue, 'Expected a finite JSON value.'),
-  variant('ok', [
-    strictObject({ ok: literal(true), applied: boolean(), followRevision: revision, threadId: nullable(id) }),
-    strictObject({
-      ok: literal(false),
-      currentRevision: nullable(revision),
-      failure: picklist(WORK_THREAD_COMMAND_FAILURES),
-      message: publicMessageSchema,
-    }),
-  ]),
+export const workThreadsListOutputSchema = contractSchema(jsonWire(workThreadsListDataSchema));
+export const workThreadsDetailOutputSchema = contractSchema(jsonWire(Schema.NullOr(workThreadsDetailDataSchema)));
+export const workThreadsCommandInputSchema = contractSchema(frozenSchema(parseWorkThreadCommand));
+export const workThreadsCommandOutputSchema = contractSchema(
+  jsonWire(
+    taggedUnion('ok', [
+      Schema.Struct({
+        ok: Schema.Literal(true),
+        applied: Schema.Boolean,
+        followRevision: revision,
+        threadId: Schema.NullOr(id),
+      }),
+      Schema.Struct({
+        ok: Schema.Literal(false),
+        currentRevision: Schema.NullOr(revision),
+        failure: Schema.Literals(WORK_THREAD_COMMAND_FAILURES),
+        message: PublicMessage,
+      }),
+    ]),
+  ),
 );
 export type WorkThreadsListInput = WorkThreadListQuery;
-export type WorkThreadsDetailInput = InferOutput<typeof workThreadsDetailInputSchema>;
-export type WorkThreadsListOutput = InferOutput<typeof workThreadsListOutputSchema>;
-export type WorkThreadsDetailOutput = InferOutput<typeof workThreadsDetailOutputSchema>;
+export type WorkThreadsDetailInput = typeof workThreadsDetailInputSchema.Type;
+export type WorkThreadsListOutput = typeof workThreadsListOutputSchema.Type;
+export type WorkThreadsDetailOutput = typeof workThreadsDetailOutputSchema.Type;
 export type WorkThreadsCommandInput = WorkThreadCommand;
 export type WorkThreadsCommandOutput = WorkThreadCommandResult | WorkIntakeCommandResult;
-export const parseWorkThreadsListOutput = (value: unknown): WorkThreadsListOutput =>
-  parse(workThreadsListOutputSchema, value);
-export const parseWorkThreadsDetailOutput = (value: unknown): WorkThreadsDetailOutput =>
-  parse(workThreadsDetailOutputSchema, value);
-export const parseWorkThreadsCommandOutput = (value: unknown): WorkThreadsCommandOutput =>
-  parse(workThreadsCommandOutputSchema, value);
+export const parseWorkThreadsListOutput: (value: unknown) => WorkThreadsListOutput = ownedParser(
+  workThreadsListOutputSchema,
+  'Work threads list',
+);
+export const parseWorkThreadsDetailOutput: (value: unknown) => WorkThreadsDetailOutput = ownedParser(
+  workThreadsDetailOutputSchema,
+  'Work thread detail',
+);
+export const parseWorkThreadsCommandOutput: (value: unknown) => WorkThreadsCommandOutput = ownedParser(
+  workThreadsCommandOutputSchema,
+  'Work thread command',
+);
 export const workThreadsContract = {
   list: rpcProcedure({
     demo: 'synthetic-only',
