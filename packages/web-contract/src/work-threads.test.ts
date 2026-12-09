@@ -294,7 +294,7 @@ describe('Work thread wire contract', () => {
     expect(standardValidate(workThreadsDetailInputSchema, { threadId: 'not-an-id' }).ok).toBe(false);
     expect(decoded(workThreadsDetailInputSchema, { threadId: id })).toEqual({ threadId: id });
   });
-  test('commands are validated and normalized by the frozen parser', () => {
+  test('commands are validated and normalized by the command schema', () => {
     const frozen = parseWorkThreadCommand(base);
     if (frozen === null) {
       throw new Error('Invalid fixture command.');
@@ -1033,9 +1033,28 @@ describe('Work thread contract characterization', () => {
       accepted(parseWorkThreadCommand({ commandId: id, op: 'create', title: 'Synthetic analysis' })),
     ],
     ['a follow-state command', base, accepted(parseWorkThreadCommand(base))],
-    ['an extra key', { ...base, zz: 1 }, refused('')],
+    // Effect Schema: the command bridge answered one issue at the root; the schema names the key.
+    ['an extra key', { ...base, zz: 1 }, refused('zz')],
     ['an array', [base], refused('')],
     ['null', null, refused('')],
+    [
+      'a wait whose instant has an offset, normalized like the parser',
+      {
+        ...base,
+        to: 'waiting',
+        waitingOn: { kind: 'jira-update', linkKey: 'jira:default/SHOP-1', since: '2026-10-24T12:00:00+02:00' },
+      },
+      accepted({
+        ...parseWorkThreadCommand(base),
+        to: 'waiting',
+        waitingOn: { kind: 'jira-update', linkKey: 'jira:default/SHOP-1', since: '2026-10-24T10:00:00.000Z' },
+      }),
+    ],
+    [
+      'a link whose key names another kind',
+      { commandId: id, key: 'jira:default/SHOP-1', kind: 'session', op: 'link', threadId: id },
+      refused(''),
+    ],
   ];
   test.each(commandCases)('command input: %s', (_name, value, expected) => {
     expect<unknown>(standardValidate(workThreadsCommandInputSchema, value)).toEqual(expected);
