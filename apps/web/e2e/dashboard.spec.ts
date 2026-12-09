@@ -1529,6 +1529,46 @@ const expectFrameWaitedAtOnset = async (
 };
 
 /**
+ * Where the overview's frame sits, in CSS pixels: its clearance below the chip row's lowest control
+ * (the controls end where the region begins), its clearance above the region's first line of text,
+ * and its offsets from the region's bottom and sides.
+ */
+const overviewFrameGeometry = (
+  page: Page,
+): Promise<{ aboveFirstLine: number; belowControls: number; bottom: number; left: number; right: number }> =>
+  page.locator(OVERVIEW_REGION).evaluate((element) => {
+    const region = element.getBoundingClientRect();
+    const frame = getComputedStyle(element, '::after');
+    const frameTop = region.top + Number.parseFloat(frame.top);
+    const controlsBottom = Math.max(
+      ...[...document.querySelectorAll('[data-active-filters] button')].map(
+        (control) => control.getBoundingClientRect().bottom,
+      ),
+    );
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    let firstLine = Number.POSITIVE_INFINITY;
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const parent = node.parentElement;
+      if (!(node.textContent?.trim() && parent) || getComputedStyle(parent).position === 'absolute') {
+        continue;
+      }
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      const box = range.getBoundingClientRect();
+      if (box.height > 0) {
+        firstLine = Math.min(firstLine, box.top);
+      }
+    }
+    return {
+      aboveFirstLine: firstLine - (frameTop + Number.parseFloat(frame.borderTopWidth)),
+      belowControls: frameTop - controlsBottom,
+      bottom: Number.parseFloat(frame.bottom),
+      left: Number.parseFloat(frame.left),
+      right: Number.parseFloat(frame.right),
+    };
+  });
+
+/**
  * A stale region keeps the figures the person goes on reading while a request is held or after it
  * failed, so its text keeps the contrast it has when current, and a dashed frame that stands out
  * from the canvas (WCAG 1.4.11, 3:1) marks it instead. Waits for the delayed transition to settle,
@@ -1579,6 +1619,15 @@ for (const colorScheme of ['light', 'dark'] as const) {
       await expect(region).toHaveAttribute('aria-busy', 'true');
       await expectFrameWaitedAtOnset(readOnset, page);
       await expectStaleRegionReadable(page);
+      // The frame clears the chip row above and the first line below without moving either.
+      const geometry = await overviewFrameGeometry(page);
+      expect(geometry.belowControls).toBeGreaterThanOrEqual(4);
+      expect(geometry.aboveFirstLine).toBeGreaterThan(0);
+      expect({ bottom: geometry.bottom, left: geometry.left, right: geometry.right }).toEqual({
+        bottom: 0,
+        left: -8,
+        right: -8,
+      });
     } finally {
       await controlFocusedResponse(page, 'release');
     }
