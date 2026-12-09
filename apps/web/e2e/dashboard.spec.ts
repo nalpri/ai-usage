@@ -147,6 +147,10 @@ test('locks definitive output while a focused filter response is pending', async
       await page.locator('[data-workspace-topbar]').evaluate((element) => element.getBoundingClientRect().height),
     ).toBe(topbarHeight);
     await expect(changedRegion).toHaveCSS('transition-delay', '0.18s');
+    // The section animates nothing itself: the frame its ::after paints is what waits.
+    expect(await changedRegion.evaluate((element) => getComputedStyle(element, '::after').transitionDelay)).toBe(
+      '0.18s',
+    );
     // The bar waits the same 180 ms as the dimming before it shows, and keeps the wait under
     // reduced motion: a delay is not motion.
     await expect(page.locator('[data-report-progress]')).toHaveCSS('animation-delay', '0.18s');
@@ -1476,6 +1480,55 @@ const regionFrame = (
   });
 
 /**
+ * Watches the region turn stale and reads its frame (the ::after that paints the cue) in that same
+ * task, before the browser renders a frame: the frame's own opacity transition must still be waiting
+ * out its delay, so a fast filter change never flashes the frame. Returns a reader for the record.
+ */
+const watchFrameOnset = async (
+  page: Page,
+  regionSelector = OVERVIEW_REGION,
+): Promise<() => Promise<{ delays: number[]; opacity: string; waiting: boolean[] } | null>> => {
+  const recordKey = `__frameOnset:${regionSelector}`;
+  await page.locator(regionSelector).evaluate((element, key) => {
+    const observer = new MutationObserver(() => {
+      if (!element.hasAttribute('data-report-stale')) {
+        return;
+      }
+      observer.disconnect();
+      // getAnimations() flushes the stale style, so the frame's transition is already listed.
+      const frameTransitions = element
+        .getAnimations({ subtree: true })
+        .flatMap(({ effect }) =>
+          effect instanceof KeyframeEffect && effect.target === element && effect.pseudoElement === '::after'
+            ? [effect]
+            : [],
+        );
+      Reflect.set(globalThis, key, {
+        delays: frameTransitions.map((effect) => Number(effect.getTiming().delay)),
+        opacity: getComputedStyle(element, '::after').opacity,
+        // A transition still in its delay has not reached its start: its local time is before the delay.
+        waiting: frameTransitions.map(
+          (effect) => Number(effect.getComputedTiming().localTime ?? 0) < Number(effect.getTiming().delay),
+        ),
+      });
+    });
+    observer.observe(element, { attributeFilter: ['data-report-stale'], attributes: true });
+  }, recordKey);
+  return () => page.evaluate((key) => Reflect.get(globalThis, key) ?? null, recordKey);
+};
+
+const expectFrameWaitedAtOnset = async (
+  readOnset: Awaited<ReturnType<typeof watchFrameOnset>>,
+  page: Page,
+  regionSelector = OVERVIEW_REGION,
+): Promise<void> => {
+  expect(await readOnset()).toEqual({ delays: [180], opacity: '0', waiting: [true] });
+  expect(
+    await page.locator(regionSelector).evaluate((element) => getComputedStyle(element, '::after').transitionDelay),
+  ).toBe('0.18s');
+};
+
+/**
  * A stale region keeps the figures the person goes on reading while a request is held or after it
  * failed, so its text keeps the contrast it has when current, and a dashed frame that stands out
  * from the canvas (WCAG 1.4.11, 3:1) marks it instead. Waits for the delayed transition to settle,
@@ -1516,6 +1569,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
     await page.emulateMedia({ colorScheme, forcedColors: 'active' });
     expect((await regionFrame(page)).alpha).toBe(0);
     await page.emulateMedia({ colorScheme, forcedColors: 'none' });
+    const readOnset = await watchFrameOnset(page);
     await controlFocusedResponse(page, 'arm');
     try {
       await page
@@ -1523,6 +1577,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
         .fill('held-filter');
       await controlFocusedResponse(page, 'waitUntilBlocked');
       await expect(region).toHaveAttribute('aria-busy', 'true');
+      await expectFrameWaitedAtOnset(readOnset, page);
       await expectStaleRegionReadable(page);
     } finally {
       await controlFocusedResponse(page, 'release');
@@ -1536,6 +1591,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
     await page.addInitScript((key) => Reflect.set(globalThis, key, true), FOCUSED_REPORT_E2E_ENABLED_KEY);
     await openHydratedReport(page);
     await page.evaluate((key) => Reflect.set(globalThis, key, true), FOCUSED_REPORT_E2E_FAILURE_KEY);
+    const readOnset = await watchFrameOnset(page);
     await page
       .getByRole('textbox', { name: 'Filter sessions by title, project, model, provider, or harness' })
       .fill('failure-filter');
@@ -1543,6 +1599,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
       'The report request is temporarily unavailable.',
     );
     await expect(page.locator(OVERVIEW_REGION)).toHaveAttribute('aria-busy', 'false');
+    await expectFrameWaitedAtOnset(readOnset, page);
     await expectStaleRegionReadable(page);
   });
 
@@ -1560,6 +1617,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
       const region = page.locator(PANEL_REGION);
       await expect(region).toBeVisible();
       expect((await regionFrame(page, PANEL_REGION)).alpha).toBe(0);
+      const readOnset = await watchFrameOnset(page, PANEL_REGION);
       await controlFocusedResponse(page, 'arm');
       try {
         await page
@@ -1567,6 +1625,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
           .fill('held-filter');
         await controlFocusedResponse(page, 'waitUntilBlocked');
         await expect(region).toHaveAttribute('aria-busy', 'true');
+        await expectFrameWaitedAtOnset(readOnset, page, PANEL_REGION);
         await expectStaleRegionReadable(page, PANEL_REGION);
       } finally {
         await controlFocusedResponse(page, 'release');
