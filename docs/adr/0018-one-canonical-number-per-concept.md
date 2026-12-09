@@ -1,6 +1,6 @@
 # ADR 0018: One canonical number per concept
 
-- **Status**: Accepted
+- **Status**: Accepted; extended by 0118
 - **Date**: 2026-08-25 (records the rule settled by plan 088, merged in the
   086 program on 2026-08-25)
 
