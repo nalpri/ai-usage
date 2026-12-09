@@ -1663,7 +1663,12 @@ merge.
   tools use (session types, the parser, the rollout list, the rate-limit decoder, the row facts); local-machine's
   own tests import the internal module by relative path; `tools/harness-record-shapes.test.ts` imports the parser
   from the reading module. No importer outside local-machine's `src` remains, so the `./internal/codex-history`
-  subpath is removed (README and the `tools/harness-record-shapes.ts` comment updated).
+  subpath is removed (README and the `tools/harness-record-shapes.ts` comment updated). The parser
+  (`createCodexSessionParser`) is public in the reading module only for that shape test: no other code outside
+  local-machine imports it. It stays there rather than keeping the internal subpath because the test needs the
+  parser itself and nothing else from the internal module, and the scope allowed only an import change in that
+  test. `finish()` still returns the parser's own accumulator, typed read-only: a caller that kept visiting after
+  `finish()` would change it, and none does (`readCodexRollout` spreads it into a new value).
 
 **Second reader.** A fresh read-only reader on another model (Claude Sonnet) answered "approve with changes".
 Applied: (1) `cloneCodexSession` re-parsed the work observation and the VCS context through the strict parsers the
